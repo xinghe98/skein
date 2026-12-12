@@ -23,10 +23,12 @@ import (
 )
 
 const (
-	resumeTokenMemKey      = "resume_token"
-	resumeTokenKeyPrefix   = "resume_token:"
-	handoffCursorKeyPrefix = "handoff_cursor:"
-	pendingHandoffMemKey   = "pending_handoff"
+	resumeTokenMemKey            = "resume_token"
+	resumeTokenKeyPrefix         = "resume_token:"
+	handoffCursorKeyPrefix       = "handoff_cursor:"
+	pendingHandoffMemKey         = "pending_handoff"
+	sessionTitleLocaleMemKey     = "title_locale"
+	sessionTitleUserLockedMemKey = "title_user_locked"
 
 	defaultCommandCacheTTL         = 60 * time.Second
 	defaultCommandDiscoveryTimeout = 12 * time.Second
@@ -52,7 +54,7 @@ type commandDiscoveryFlight struct {
 func isInternalMemoryKey(key string) bool {
 	k := strings.TrimSpace(key)
 	switch k {
-	case resumeTokenMemKey, pendingHandoffMemKey, "fork_base_seq", "merge_back_cursor":
+	case resumeTokenMemKey, pendingHandoffMemKey, sessionTitleLocaleMemKey, sessionTitleUserLockedMemKey, "fork_base_seq", "merge_back_cursor":
 		return true
 	}
 	return strings.HasPrefix(k, resumeTokenKeyPrefix) || strings.HasPrefix(k, handoffCursorKeyPrefix)
@@ -98,13 +100,14 @@ type turnState struct {
 }
 
 type steerState struct {
-	turnID             string
-	instruction        string
-	attachments        []protocol.ContextAttachment
-	annotations        []protocol.InlineAnnotation
-	clientMsgID        string
-	logMu              sync.Mutex
-	turnSteeredEmitted bool
+	turnID                 string
+	instruction            string
+	attachments            []protocol.ContextAttachment
+	annotations            []protocol.InlineAnnotation
+	clientMsgID            string
+	hasInjectedAttachments bool
+	logMu                  sync.Mutex
+	turnSteeredEmitted     bool
 }
 
 type queuedTurn struct {
@@ -134,6 +137,9 @@ type liveSession struct {
 	toolKinds        map[string]string
 	lastDiffPatch    string
 	hasDiffBaseline  bool
+	titleLocale      string
+	titleUserLocked  bool
+	titleMetaLoaded  bool
 
 	diffMu sync.Mutex
 }
@@ -164,6 +170,7 @@ func (ls *liveSession) matchPendingSteerLocked(turnID string) *steerState {
 // per-session event persistence + fanout, lazy ResumeToken restoration, and automatic Git diff refreshes.
 type Orchestrator struct {
 	hostID          string
+	defaultLocale   string
 	store           *store.Store
 	hub             *EventHub
 	approvals       *ApprovalQueue
@@ -181,10 +188,11 @@ type Orchestrator struct {
 	onUpdatedMu        sync.RWMutex
 	onHarnessesUpdated func([]protocol.HarnessInfo)
 
-	peerHooksMu       sync.RWMutex
-	sessionEnvBuilder SessionEnvBuilder
-	peerAwareness     PeerAwarenessProvider
-	onSessionClosed   func(sessionID string)
+	peerHooksMu            sync.RWMutex
+	sessionEnvBuilder      SessionEnvBuilder
+	peerAwareness          PeerAwarenessProvider
+	sessionMentionResolver SessionMentionResolver
+	onSessionClosed        func(sessionID string)
 
 	conflictSteerMu sync.Mutex
 	conflictSteered map[conflictSteerKey]struct{}
@@ -219,10 +227,12 @@ type OrchestratorConfig struct {
 	WorktreeMgr           *worktree.Manager
 	Drivers               []adapter.Driver
 	BinaryOverrides       map[string]string
-	OnHarnessesUpdated    func([]protocol.HarnessInfo)
-	SessionEnvBuilder     SessionEnvBuilder
-	PeerAwarenessProvider PeerAwarenessProvider
-	OnSessionClosed       func(sessionID string)
+	DefaultLocale         string
+	OnHarnessesUpdated     func([]protocol.HarnessInfo)
+	SessionEnvBuilder      SessionEnvBuilder
+	PeerAwarenessProvider  PeerAwarenessProvider
+	SessionMentionResolver SessionMentionResolver
+	OnSessionClosed        func(sessionID string)
 }
 
 // NewOrchestrator constructs an Orchestrator and registers all supplied harness drivers.
@@ -236,6 +246,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 	}
 	o := &Orchestrator{
 		hostID:             cfg.HostID,
+		defaultLocale:      strings.TrimSpace(cfg.DefaultLocale),
 		store:              cfg.Store,
 		hub:                cfg.Hub,
 		approvals:          cfg.Approvals,
@@ -243,10 +254,11 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		binaryOverrides:    overrides,
 		drivers:            make(map[protocol.HarnessKind]adapter.Driver),
 		lastProbed:         make(map[protocol.HarnessKind]protocol.HarnessInfo),
-		onHarnessesUpdated: cfg.OnHarnessesUpdated,
-		sessionEnvBuilder:  cfg.SessionEnvBuilder,
-		peerAwareness:      cfg.PeerAwarenessProvider,
-		onSessionClosed:    cfg.OnSessionClosed,
+		onHarnessesUpdated:     cfg.OnHarnessesUpdated,
+		sessionEnvBuilder:      cfg.SessionEnvBuilder,
+		peerAwareness:          cfg.PeerAwarenessProvider,
+		sessionMentionResolver: cfg.SessionMentionResolver,
+		onSessionClosed:        cfg.OnSessionClosed,
 		conflictSteered:    make(map[conflictSteerKey]struct{}),
 		live:               make(map[string]*liveSession),
 		busyOps:            make(map[string]string),
@@ -304,6 +316,14 @@ func (o *Orchestrator) SetSessionEnvBuilder(fn SessionEnvBuilder) {
 func (o *Orchestrator) SetPeerAwarenessProvider(p PeerAwarenessProvider) {
 	o.peerHooksMu.Lock()
 	o.peerAwareness = p
+	o.peerHooksMu.Unlock()
+}
+
+// SetSessionMentionResolver installs the resolver that hydrates explicit @session
+// ContextAttachments into bounded XML context for harness turns.
+func (o *Orchestrator) SetSessionMentionResolver(r SessionMentionResolver) {
+	o.peerHooksMu.Lock()
+	o.sessionMentionResolver = r
 	o.peerHooksMu.Unlock()
 }
 
@@ -1348,9 +1368,10 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 	if accessMode == "" {
 		accessMode = protocol.AccessFullAuto
 	}
+	titleLocale := o.resolveSessionTitleLocale(params.Locale)
 	title := strings.TrimSpace(params.Title)
-	if title == "" {
-		title = "New Thread"
+	if title == "" || protocol.IsPlaceholderSessionTitle(title) {
+		title = protocol.DefaultSessionTitle(titleLocale)
 	}
 
 	now := time.Now().UTC()
@@ -1387,12 +1408,14 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 	}
 
 	ls := &liveSession{
-		sessionID:    sessID,
-		projectID:    proj.ID,
-		worktreeID:   wtID,
-		worktreePath: wtPath,
-		harness:      params.Harness,
-		toolKinds:    make(map[string]string),
+		sessionID:       sessID,
+		projectID:       proj.ID,
+		worktreeID:      wtID,
+		worktreePath:    wtPath,
+		harness:         params.Harness,
+		toolKinds:       make(map[string]string),
+		titleLocale:     titleLocale,
+		titleMetaLoaded: true,
 	}
 	sink := &sessionEventSink{
 		orch: o,
@@ -1404,6 +1427,7 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 	if err := o.store.CreateSession(ctx, sess); err != nil {
 		return protocol.Session{}, err
 	}
+	_ = o.persistSessionTitleLocale(ctx, proj.ID, sessID, titleLocale)
 
 	cfg := o.buildSessionConfig(
 		sessID,
@@ -1647,6 +1671,10 @@ func (o *Orchestrator) startTurnOnLive(
 	attachmentsForHarness := slices.Clone(origAttachments)
 	injected := false
 
+	if hydratedAttachments, hydrated := o.hydrateSessionMentionAttachments(ctx, sessionID, ls.projectID, attachmentsForHarness); hydrated {
+		attachmentsForHarness = hydratedAttachments
+		injected = true
+	}
 	if pendingHandoff != "" {
 		injected = true
 		if strings.TrimSpace(params.Prompt) != "" {
@@ -1668,6 +1696,11 @@ func (o *Orchestrator) startTurnOnLive(
 		ts.hasInjectedPreamble = true
 		ls.mu.Unlock()
 	}
+
+	// Auto-name placeholder/greeting sessions from the user's prompt before dispatching to
+	// the harness so concurrent upstream SessionInfoUpdate events cannot race or clobber
+	// the localized auto-title.
+	o.maybeAutoNameSessionFromPrompt(ctx, ls, params.Prompt, origAttachments)
 
 	if err := ls.handle.StartTurn(ctx, adapter.TurnRequest{
 		TurnID:      turnID,
@@ -1707,6 +1740,81 @@ func (o *Orchestrator) prepareAmbientPreamble(ctx context.Context, sessionID, pr
 		return prep.prepareAmbientPreamble(ctx, sessionID, projectID, 0)
 	}
 	return provider.BuildAmbientPreamble(ctx, sessionID, projectID, 0), nil
+}
+
+const (
+	sessionMentionTotalTokenCap = 1200
+	sessionMentionMinPerCap     = 250
+	sessionMentionMaxPerCap     = 500
+)
+
+func (o *Orchestrator) hydrateSessionMentionAttachments(
+	ctx context.Context,
+	sessionID string,
+	projectID string,
+	attachments []protocol.ContextAttachment,
+) ([]protocol.ContextAttachment, bool) {
+	if len(attachments) == 0 {
+		return attachments, false
+	}
+	o.peerHooksMu.RLock()
+	resolver := o.sessionMentionResolver
+	o.peerHooksMu.RUnlock()
+	if resolver == nil {
+		return attachments, false
+	}
+
+	mentionCount := 0
+	distinctTargets := make(map[string]struct{})
+	for _, att := range attachments {
+		if strings.EqualFold(strings.TrimSpace(att.Kind), protocol.ContextAttachmentSession) {
+			mentionCount++
+			if tid := strings.TrimSpace(att.Path); tid != "" {
+				distinctTargets[tid] = struct{}{}
+			}
+		}
+	}
+	if mentionCount == 0 {
+		return attachments, false
+	}
+
+	divisor := len(distinctTargets)
+	if divisor <= 0 {
+		divisor = mentionCount
+	}
+	perCap := sessionMentionTotalTokenCap / divisor
+	if perCap < sessionMentionMinPerCap {
+		perCap = sessionMentionMinPerCap
+	}
+	if perCap > sessionMentionMaxPerCap {
+		perCap = sessionMentionMaxPerCap
+	}
+
+	resolvedByTarget := make(map[string]string, len(distinctTargets))
+	hydrated := slices.Clone(attachments)
+	changed := false
+	for i, att := range hydrated {
+		if !strings.EqualFold(strings.TrimSpace(att.Kind), protocol.ContextAttachmentSession) {
+			continue
+		}
+		targetID := strings.TrimSpace(att.Path)
+		if targetID == "" {
+			continue
+		}
+		xml, seen := resolvedByTarget[targetID]
+		if !seen {
+			xml = resolver.ResolveSessionMention(ctx, sessionID, projectID, targetID, perCap)
+			resolvedByTarget[targetID] = xml
+		}
+		if xml != "" {
+			hydrated[i].Content = xml
+			changed = true
+		}
+	}
+	if !changed {
+		return attachments, false
+	}
+	return hydrated, true
 }
 
 // QueueTurn enqueues a follow-up prompt into the session's FIFO queue when a turn is active,
@@ -2535,6 +2643,13 @@ func (o *Orchestrator) steerTurnWithHop(ctx context.Context, params protocol.Ste
 		)
 	}
 
+	origAttachments := slices.Clone(params.Attachments)
+	projectID := ls.projectID
+	if projectID == "" {
+		projectID = sess.ProjectID
+	}
+	attachmentsForHarness, hydratedAttachments := o.hydrateSessionMentionAttachments(ctx, sessionID, projectID, origAttachments)
+
 	ls.mu.Lock()
 	if ls.activeTurn == nil {
 		ls.mu.Unlock()
@@ -2554,11 +2669,12 @@ func (o *Orchestrator) steerTurnWithHop(ctx context.Context, params protocol.Ste
 		turnID = active.turnID
 	}
 	st := &steerState{
-		turnID:      turnID,
-		instruction: params.Instruction,
-		attachments: slices.Clone(params.Attachments),
-		annotations: slices.Clone(params.Annotations),
-		clientMsgID: strings.TrimSpace(clientMsgID),
+		turnID:                 turnID,
+		instruction:            params.Instruction,
+		attachments:            origAttachments,
+		annotations:            slices.Clone(params.Annotations),
+		clientMsgID:            strings.TrimSpace(clientMsgID),
+		hasInjectedAttachments: hydratedAttachments,
 	}
 	ls.pendingSteers = append(ls.pendingSteers, st)
 	ls.mu.Unlock()
@@ -2566,7 +2682,7 @@ func (o *Orchestrator) steerTurnWithHop(ctx context.Context, params protocol.Ste
 	if err := ls.handle.SteerTurn(ctx, adapter.SteerRequest{
 		TurnID:      turnID,
 		Instruction: params.Instruction,
-		Attachments: slices.Clone(params.Attachments),
+		Attachments: slices.Clone(attachmentsForHarness),
 		Annotations: slices.Clone(params.Annotations),
 	}); err != nil {
 		ls.mu.Lock()
@@ -2882,6 +2998,12 @@ func (o *Orchestrator) RenameSession(ctx context.Context, sessionID, title strin
 	sess.UpdatedAt = time.Now().UTC()
 	if err := o.store.UpdateSession(ctx, sess); err != nil {
 		return protocol.Session{}, err
+	}
+	_ = o.persistSessionTitleUserLocked(ctx, sess.ProjectID, sess.ID)
+	if ls, ok := o.getLiveSession(sess.ID); ok && ls != nil {
+		ls.mu.Lock()
+		ls.titleUserLocked = true
+		ls.mu.Unlock()
 	}
 	if env, err := o.store.AppendEvent(ctx, sess.ID, "", protocol.EventSessionUpdated, sess); err == nil {
 		sess.LastSeq = env.Seq
@@ -4073,6 +4195,16 @@ func (o *Orchestrator) logTurnSteered(
 			Attachments: slices.Clone(st.attachments),
 			Annotations: slices.Clone(st.annotations),
 		}
+	} else if st.hasInjectedAttachments {
+		// Ensure adapters that echo req.Attachments into EventTurnSteered still record
+		// the clean user attachments on the canonical timeline without hydrated mention XML.
+		if p, ok := decodeAs[protocol.TurnSteeredPayload](customPayload); ok {
+			p.Attachments = slices.Clone(st.attachments)
+			if p.TurnID == "" {
+				p.TurnID = st.turnID
+			}
+			payload = p
+		}
 	}
 	clientMsgID := st.clientMsgID
 	ls.mu.Unlock()
@@ -4273,8 +4405,11 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 	case protocol.EventSessionUpdated:
 		if updated, ok := decodeAs[protocol.Session](payload); ok {
 			if cur, err := s.orch.store.GetSession(ctx, s.ls.sessionID); err == nil {
-				if strings.TrimSpace(updated.Title) != "" {
-					cur.Title = updated.Title
+				if cand := strings.TrimSpace(updated.Title); cand != "" {
+					titleLocale, userLocked := s.orch.sessionTitleMeta(ctx, s.ls)
+					if protocol.ShouldAcceptUpstreamAutoTitle(cur.Title, cand, titleLocale, userLocked) {
+						cur.Title = cand
+					}
 				}
 				if updated.Harness.Valid() && updated.Harness != protocol.HarnessPTY {
 					cur.Harness = updated.Harness

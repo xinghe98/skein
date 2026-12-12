@@ -43,11 +43,16 @@ enum class SkeinStringKey(val id: String) {
     AUTOCOMPLETE_BADGE_MODIFIED("autocomplete_badge_modified"),
     AUTOCOMPLETE_BADGE_SKILL("autocomplete_badge_skill"),
     AUTOCOMPLETE_COMMANDS_TITLE("autocomplete_commands_title"),
+    AUTOCOMPLETE_FILES_SECTION("autocomplete_files_section"),
     AUTOCOMPLETE_FILES_TITLE("autocomplete_files_title"),
     AUTOCOMPLETE_LOADING_COMMANDS("autocomplete_loading_commands"),
     AUTOCOMPLETE_LOADING_FILES("autocomplete_loading_files"),
+    AUTOCOMPLETE_MENTIONS_TITLE("autocomplete_mentions_title"),
     AUTOCOMPLETE_NO_COMMANDS("autocomplete_no_commands"),
     AUTOCOMPLETE_NO_FILES("autocomplete_no_files"),
+    AUTOCOMPLETE_NO_MENTIONS("autocomplete_no_mentions"),
+    AUTOCOMPLETE_SESSION_FILES_COUNT("autocomplete_session_files_count"),
+    AUTOCOMPLETE_SESSIONS_SECTION("autocomplete_sessions_section"),
     COMMIT_ACTION_CONFIRM("commit_action_confirm"),
     COMMIT_APPLIED_TOAST("commit_applied_toast"),
     COMMIT_MERGING("commit_merging"),
@@ -188,6 +193,20 @@ enum class SkeinStringKey(val id: String) {
     LIVE_ACTIVITY_RUNNING("live_activity_running"),
     LIVE_ACTIVITY_TITLE("live_activity_title"),
     LIVE_ACTIVITY_WAITING_APPROVAL("live_activity_waiting_approval"),
+    MARKDOWN_ALERT_CAUTION("markdown_alert_caution"),
+    MARKDOWN_ALERT_IMPORTANT("markdown_alert_important"),
+    MARKDOWN_ALERT_NOTE("markdown_alert_note"),
+    MARKDOWN_ALERT_TIP("markdown_alert_tip"),
+    MARKDOWN_ALERT_WARNING("markdown_alert_warning"),
+    MARKDOWN_FILE_LINK_ATTACH_COMPOSER("markdown_file_link_attach_composer"),
+    MARKDOWN_FILE_LINK_ATTACHED_FEEDBACK("markdown_file_link_attached_feedback"),
+    MARKDOWN_FILE_LINK_COPY_PATH("markdown_file_link_copy_path"),
+    MARKDOWN_FILE_LINK_IN_DIFF_BADGE("markdown_file_link_in_diff_badge"),
+    MARKDOWN_FILE_LINK_LINE("markdown_file_link_line"),
+    MARKDOWN_FILE_LINK_LINES("markdown_file_link_lines"),
+    MARKDOWN_FILE_LINK_OPEN_DIFF("markdown_file_link_open_diff"),
+    MARKDOWN_FILE_LINK_TITLE("markdown_file_link_title"),
+    MARKDOWN_FILE_LINK_WORKSPACE_BADGE("markdown_file_link_workspace_badge"),
     MEMORIES_ADD_TITLE("memories_add_title"),
     MEMORIES_CONTENT_PLACEHOLDER("memories_content_placeholder"),
     MEMORIES_EMPTY("memories_empty"),
@@ -698,11 +717,16 @@ object SkeinStr {
     const val autocomplete_badge_modified: String = "autocomplete_badge_modified"
     const val autocomplete_badge_skill: String = "autocomplete_badge_skill"
     const val autocomplete_commands_title: String = "autocomplete_commands_title"
+    const val autocomplete_files_section: String = "autocomplete_files_section"
     const val autocomplete_files_title: String = "autocomplete_files_title"
     const val autocomplete_loading_commands: String = "autocomplete_loading_commands"
     const val autocomplete_loading_files: String = "autocomplete_loading_files"
+    const val autocomplete_mentions_title: String = "autocomplete_mentions_title"
     const val autocomplete_no_commands: String = "autocomplete_no_commands"
     const val autocomplete_no_files: String = "autocomplete_no_files"
+    const val autocomplete_no_mentions: String = "autocomplete_no_mentions"
+    const val autocomplete_session_files_count: String = "autocomplete_session_files_count"
+    const val autocomplete_sessions_section: String = "autocomplete_sessions_section"
     const val commit_action_confirm: String = "commit_action_confirm"
     const val commit_applied_toast: String = "commit_applied_toast"
     const val commit_merging: String = "commit_merging"
@@ -843,6 +867,20 @@ object SkeinStr {
     const val live_activity_running: String = "live_activity_running"
     const val live_activity_title: String = "live_activity_title"
     const val live_activity_waiting_approval: String = "live_activity_waiting_approval"
+    const val markdown_alert_caution: String = "markdown_alert_caution"
+    const val markdown_alert_important: String = "markdown_alert_important"
+    const val markdown_alert_note: String = "markdown_alert_note"
+    const val markdown_alert_tip: String = "markdown_alert_tip"
+    const val markdown_alert_warning: String = "markdown_alert_warning"
+    const val markdown_file_link_attach_composer: String = "markdown_file_link_attach_composer"
+    const val markdown_file_link_attached_feedback: String = "markdown_file_link_attached_feedback"
+    const val markdown_file_link_copy_path: String = "markdown_file_link_copy_path"
+    const val markdown_file_link_in_diff_badge: String = "markdown_file_link_in_diff_badge"
+    const val markdown_file_link_line: String = "markdown_file_link_line"
+    const val markdown_file_link_lines: String = "markdown_file_link_lines"
+    const val markdown_file_link_open_diff: String = "markdown_file_link_open_diff"
+    const val markdown_file_link_title: String = "markdown_file_link_title"
+    const val markdown_file_link_workspace_badge: String = "markdown_file_link_workspace_badge"
     const val memories_add_title: String = "memories_add_title"
     const val memories_content_placeholder: String = "memories_content_placeholder"
     const val memories_empty: String = "memories_empty"
@@ -1392,7 +1430,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(643) {
+    private fun buildEnUs(): Map<String, String> = buildMap(662) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1432,11 +1470,16 @@ object SkeinStringCatalog {
         put("autocomplete_badge_modified", "modified")
         put("autocomplete_badge_skill", "skill")
         put("autocomplete_commands_title", "Commands")
+        put("autocomplete_files_section", "Files")
         put("autocomplete_files_title", "Files")
         put("autocomplete_loading_commands", "Loading commands…")
         put("autocomplete_loading_files", "Loading workspace files…")
+        put("autocomplete_mentions_title", "Mentions")
         put("autocomplete_no_commands", "No matching commands")
         put("autocomplete_no_files", "No matching files")
+        put("autocomplete_no_mentions", "No matching sessions or files")
+        put("autocomplete_session_files_count", "%1\$d files")
+        put("autocomplete_sessions_section", "Sessions")
         put("commit_action_confirm", "Linear Merge")
         put("commit_applied_toast", "Linear merge applied (%1\$s).")
         put("commit_merging", "Merging…")
@@ -1469,8 +1512,8 @@ object SkeinStringCatalog {
         put("common_sending", "Sending…")
         put("composer_action_interrupt_send", "Interrupt & send")
         put("composer_action_queue", "Queue")
-        put("composer_attach_file", "Attach @file")
-        put("composer_attach_file_hint", "Reference a file in this workspace")
+        put("composer_attach_file", "Attach @file or session")
+        put("composer_attach_file_hint", "Mention workspace files or sibling sessions")
         put("composer_attach_sheet_title", "Add to message")
         put("composer_attachment_read_failed", "Could not read the selected file.")
         put("composer_attachment_too_large", "File exceeds the %1\$d MB attachment limit.")
@@ -1577,6 +1620,20 @@ object SkeinStringCatalog {
         put("live_activity_running", "Running · %1\$s")
         put("live_activity_title", "Skein Agent Activity")
         put("live_activity_waiting_approval", "Approval needed (%1\$d)")
+        put("markdown_alert_caution", "Caution")
+        put("markdown_alert_important", "Important")
+        put("markdown_alert_note", "Note")
+        put("markdown_alert_tip", "Tip")
+        put("markdown_alert_warning", "Warning")
+        put("markdown_file_link_attach_composer", "Reference in Composer")
+        put("markdown_file_link_attached_feedback", "Added to composer")
+        put("markdown_file_link_copy_path", "Copy Path")
+        put("markdown_file_link_in_diff_badge", "Modified")
+        put("markdown_file_link_line", "Line %1\$d")
+        put("markdown_file_link_lines", "Lines %1\$d–%2\$d")
+        put("markdown_file_link_open_diff", "View in Diff")
+        put("markdown_file_link_title", "File Link")
+        put("markdown_file_link_workspace_badge", "Workspace")
         put("memories_add_title", "Add or Update Memory")
         put("memories_content_placeholder", "Memory content…")
         put("memories_empty", "No structured memories saved for this project yet.")
@@ -2038,7 +2095,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(643) {
+    private fun buildZhCn(): Map<String, String> = buildMap(662) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2078,11 +2135,16 @@ object SkeinStringCatalog {
         put("autocomplete_badge_modified", "已修改")
         put("autocomplete_badge_skill", "技能")
         put("autocomplete_commands_title", "斜杠命令")
+        put("autocomplete_files_section", "文件引用")
         put("autocomplete_files_title", "文件引用")
         put("autocomplete_loading_commands", "正在加载命令…")
         put("autocomplete_loading_files", "正在加载工作区文件…")
+        put("autocomplete_mentions_title", "引用")
         put("autocomplete_no_commands", "未找到匹配命令")
         put("autocomplete_no_files", "未找到匹配文件")
+        put("autocomplete_no_mentions", "未找到匹配的会话或文件")
+        put("autocomplete_session_files_count", "%1\$d 个文件")
+        put("autocomplete_sessions_section", "同项目会话")
         put("commit_action_confirm", "确认线性合入")
         put("commit_applied_toast", "已执行线性合入（%1\$s）。")
         put("commit_merging", "合入中…")
@@ -2115,8 +2177,8 @@ object SkeinStringCatalog {
         put("common_sending", "发送中…")
         put("composer_action_interrupt_send", "打断发送")
         put("composer_action_queue", "排队")
-        put("composer_attach_file", "引用 @文件")
-        put("composer_attach_file_hint", "引用当前工作区文件")
+        put("composer_attach_file", "引用 @文件 / 会话")
+        put("composer_attach_file_hint", "引用当前工作区文件或同项目会话")
         put("composer_attach_sheet_title", "添加到消息")
         put("composer_attachment_read_failed", "无法读取所选文件。")
         put("composer_attachment_too_large", "文件超过 %1\$d MB 附件大小限制。")
@@ -2223,6 +2285,20 @@ object SkeinStringCatalog {
         put("live_activity_running", "运行中 · %1\$s")
         put("live_activity_title", "Skein 智能体动态")
         put("live_activity_waiting_approval", "等待审批 (%1\$d)")
+        put("markdown_alert_caution", "注意")
+        put("markdown_alert_important", "重要")
+        put("markdown_alert_note", "说明")
+        put("markdown_alert_tip", "提示")
+        put("markdown_alert_warning", "警告")
+        put("markdown_file_link_attach_composer", "引用到输入框")
+        put("markdown_file_link_attached_feedback", "已添加到输入框")
+        put("markdown_file_link_copy_path", "复制路径")
+        put("markdown_file_link_in_diff_badge", "有变更")
+        put("markdown_file_link_line", "第 %1\$d 行")
+        put("markdown_file_link_lines", "第 %1\$d–%2\$d 行")
+        put("markdown_file_link_open_diff", "在差异中查看")
+        put("markdown_file_link_title", "文件链接")
+        put("markdown_file_link_workspace_badge", "工作区")
         put("memories_add_title", "新增或更新记忆")
         put("memories_content_placeholder", "输入记忆内容…")
         put("memories_empty", "当前项目暂无保存的结构化记忆。")

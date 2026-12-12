@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1273,5 +1274,424 @@ func TestApprovalResolvedDoesNotReviveStoppedOrCancelledSession(t *testing.T) {
 		if got.Status != protocol.SessionRunning {
 			t.Fatalf("%s: expected status=running after normal %q resolution, got %q", tc.id, tc.decision, got.Status)
 		}
+	}
+}
+
+func TestReplayEventsByteBudgetPagination(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	if err := st.UpsertProject(ctx, protocol.Project{
+		ID:       "proj_budget",
+		HostID:   "local",
+		Name:     "skein",
+		RootPath: "/workspace/skein",
+	}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+
+	sessA := protocol.Session{
+		ID:         "sess_budget_a",
+		ProjectID:  "proj_budget",
+		HostID:     "local",
+		Title:      "Budget A",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessFullAuto,
+	}
+	sessB := sessA
+	sessB.ID = "sess_budget_b"
+	sessB.Title = "Budget B"
+	if err := st.CreateSession(ctx, sessA); err != nil {
+		t.Fatalf("CreateSession A: %v", err)
+	}
+	if err := st.CreateSession(ctx, sessB); err != nil {
+		t.Fatalf("CreateSession B: %v", err)
+	}
+
+	// Append 5 medium events (~450B JSON each -> ~700B with 256B overhead),
+	// 1 oversized event (~2500B JSON, exceeding the 1600B test budget on its own),
+	// 1 event on sessB, and 1 trailing medium event on sessA.
+	var allSeqs []uint64
+	var sessASeqs []uint64
+	appendDelta := func(sessionID, msgID string, size int) uint64 {
+		t.Helper()
+		env, err := st.AppendEvent(ctx, sessionID, "turn_1", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: msgID,
+			Role:      protocol.RoleAssistant,
+			Delta:     strings.Repeat("a", size),
+		})
+		if err != nil {
+			t.Fatalf("AppendEvent(%s, %s): %v", sessionID, msgID, err)
+		}
+		allSeqs = append(allSeqs, env.Seq)
+		if sessionID == sessA.ID {
+			sessASeqs = append(sessASeqs, env.Seq)
+		}
+		return env.Seq
+	}
+
+	for i := 0; i < 5; i++ {
+		appendDelta(sessA.ID, "m_med", 400)
+	}
+	oversizedSeq := appendDelta(sessA.ID, "m_huge", 2500)
+	appendDelta(sessB.ID, "m_other_sess", 400)
+	appendDelta(sessA.ID, "m_tail", 400)
+
+	// Budget of 1600 bytes fits 2 medium events (~720B each) per page,
+	// and forces the oversized event (~2800B) into its own 1-event page.
+	st.SetReplayMaxBytesForTest(1600)
+
+	// 1. Global replay across all sessions with large row Limit (so only byte budget paginates).
+	var gotAll []uint64
+	pages := 0
+	oversizedSoloPage := false
+	afterSeq := uint64(0)
+	for {
+		res, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+			AfterSeq: afterSeq,
+			Limit:    100,
+		})
+		if err != nil {
+			t.Fatalf("ReplayEvents page %d (after=%d): %v", pages+1, afterSeq, err)
+		}
+		pages++
+		if !res.Compacted {
+			t.Fatalf("page %d: expected Compacted=true", pages)
+		}
+		if res.CurrentSeq != st.CurrentSeq() {
+			t.Fatalf("page %d: CurrentSeq=%d, want %d", pages, res.CurrentSeq, st.CurrentSeq())
+		}
+		if len(res.Events) == 0 {
+			t.Fatalf("page %d: returned 0 events before HasMore=false", pages)
+		}
+		if len(res.Events) == 1 && res.Events[0].Seq == oversizedSeq {
+			oversizedSoloPage = true
+		}
+		for _, ev := range res.Events {
+			if ev.Seq <= afterSeq {
+				t.Fatalf("non-monotonic seq %d after cursor %d", ev.Seq, afterSeq)
+			}
+			gotAll = append(gotAll, ev.Seq)
+			afterSeq = ev.Seq
+		}
+		if !res.HasMore {
+			break
+		}
+		if pages > 20 {
+			t.Fatalf("pagination did not converge after %d pages (possible infinite loop)", pages)
+		}
+	}
+
+	if pages < 4 {
+		t.Fatalf("expected byte budget to split into >=4 pages, got %d", pages)
+	}
+	if !oversizedSoloPage {
+		t.Fatalf("expected oversized event seq=%d to be delivered as a 1-event page", oversizedSeq)
+	}
+	if len(gotAll) != len(allSeqs) {
+		t.Fatalf("replayed %d events, want %d (got=%v want=%v)", len(gotAll), len(allSeqs), gotAll, allSeqs)
+	}
+	for i := range allSeqs {
+		if gotAll[i] != allSeqs[i] {
+			t.Fatalf("replayed seq[%d]=%d, want %d (got=%v want=%v)", i, gotAll[i], allSeqs[i], gotAll, allSeqs)
+		}
+	}
+
+	// 2. SessionID-filtered replay with the same byte budget.
+	var gotSessA []uint64
+	afterSeq = 0
+	sessPages := 0
+	for {
+		res, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+			SessionID: sessA.ID,
+			AfterSeq:  afterSeq,
+			Limit:     100,
+		})
+		if err != nil {
+			t.Fatalf("ReplayEvents(sessA) page %d: %v", sessPages+1, err)
+		}
+		sessPages++
+		for _, ev := range res.Events {
+			if ev.SessionID != sessA.ID {
+				t.Fatalf("SessionID filter leaked event for %q", ev.SessionID)
+			}
+			gotSessA = append(gotSessA, ev.Seq)
+			afterSeq = ev.Seq
+		}
+		if !res.HasMore {
+			break
+		}
+		if sessPages > 20 {
+			t.Fatalf("sessA pagination did not converge after %d pages", sessPages)
+		}
+	}
+	if sessPages < 4 {
+		t.Fatalf("expected sessA byte-budget replay to span >=4 pages, got %d", sessPages)
+	}
+	if len(gotSessA) != len(sessASeqs) {
+		t.Fatalf("replayed %d sessA events, want %d (got=%v want=%v)", len(gotSessA), len(sessASeqs), gotSessA, sessASeqs)
+	}
+	for i := range sessASeqs {
+		if gotSessA[i] != sessASeqs[i] {
+			t.Fatalf("sessA seq[%d]=%d, want %d", i, gotSessA[i], sessASeqs[i])
+		}
+	}
+}
+
+func TestSnapshotEventCompactionOnAppendAndReopen(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "snapshot-compaction.db")
+
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if err := st.UpsertProject(ctx, protocol.Project{
+		ID:       "proj_snap",
+		HostID:   "local",
+		Name:     "skein",
+		RootPath: "/workspace/skein",
+	}); err != nil {
+		_ = st.Close()
+		t.Fatalf("UpsertProject: %v", err)
+	}
+
+	sessA := protocol.Session{
+		ID:         "sess_snap_a",
+		ProjectID:  "proj_snap",
+		HostID:     "local",
+		Title:      "Snapshot A",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessFullAuto,
+	}
+	sessB := sessA
+	sessB.ID = "sess_snap_b"
+	sessB.Title = "Snapshot B"
+	if err := st.CreateSession(ctx, sessA); err != nil {
+		_ = st.Close()
+		t.Fatalf("CreateSession A: %v", err)
+	}
+	if err := st.CreateSession(ctx, sessB); err != nil {
+		_ = st.Close()
+		t.Fatalf("CreateSession B: %v", err)
+	}
+
+	// Non-snapshot events must all be retained.
+	msg1, err := st.AppendEvent(ctx, sessA.ID, "t1", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "m1", Role: protocol.RoleAssistant, Delta: "hello ",
+	})
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("AppendEvent msg1: %v", err)
+	}
+	tool1, err := st.AppendEvent(ctx, sessA.ID, "t1", protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc1", Name: "read_file", Kind: "read", Status: "running",
+	})
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("AppendEvent tool1: %v", err)
+	}
+
+	// Multiple snapshots on sessA -> only latest per event_type should survive.
+	if _, err := st.AppendEvent(ctx, sessA.ID, "t1", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+		WorktreeID: "wt1", TotalAdditions: 10, TotalDeletions: 2, Patch: "old diff 1",
+	}); err != nil {
+		_ = st.Close()
+		t.Fatalf("AppendEvent diff1: %v", err)
+	}
+	if _, err := st.AppendEvent(ctx, sessA.ID, "t1", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+		WorktreeID: "wt1", TotalAdditions: 25, TotalDeletions: 5, Patch: "old diff 2",
+	}); err != nil {
+		_ = st.Close()
+		t.Fatalf("AppendEvent diff2: %v", err)
+	}
+	diffLatestA, err := st.AppendEvent(ctx, sessA.ID, "t1", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+		WorktreeID: "wt1", TotalAdditions: 42, TotalDeletions: 7, Patch: "latest diff A",
+	})
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("AppendEvent diffLatestA: %v", err)
+	}
+
+	if _, err := st.AppendEvent(ctx, sessA.ID, "", protocol.EventPeerPresenceUpdated, map[string]any{"v": 1}); err != nil {
+		_ = st.Close()
+		t.Fatalf("AppendEvent presence1: %v", err)
+	}
+	presenceLatestA, err := st.AppendEvent(ctx, sessA.ID, "", protocol.EventPeerPresenceUpdated, map[string]any{"v": 2})
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("AppendEvent presenceLatestA: %v", err)
+	}
+
+	if _, err := st.AppendEvent(ctx, sessA.ID, "", protocol.EventPeerOverlapUpdated, map[string]any{"overlaps": 1}); err != nil {
+		_ = st.Close()
+		t.Fatalf("AppendEvent overlap1: %v", err)
+	}
+	overlapLatestA, err := st.AppendEvent(ctx, sessA.ID, "", protocol.EventPeerOverlapUpdated, map[string]any{"overlaps": 0})
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("AppendEvent overlapLatestA: %v", err)
+	}
+
+	// Sibling session's snapshot must remain independent.
+	diffLatestB, err := st.AppendEvent(ctx, sessB.ID, "tb1", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+		WorktreeID: "wt2", TotalAdditions: 9, TotalDeletions: 1, Patch: "latest diff B",
+	})
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("AppendEvent diffLatestB: %v", err)
+	}
+
+	msg2, err := st.AppendEvent(ctx, sessA.ID, "t1", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "m1", Role: protocol.RoleAssistant, Delta: "world",
+	})
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("AppendEvent msg2: %v", err)
+	}
+
+	res, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{AfterSeq: 0, Limit: 100})
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("ReplayEvents after append compaction: %v", err)
+	}
+
+	wantSeqs := []uint64{
+		msg1.Seq,
+		tool1.Seq,
+		diffLatestA.Seq,
+		presenceLatestA.Seq,
+		overlapLatestA.Seq,
+		diffLatestB.Seq,
+		msg2.Seq,
+	}
+	if len(res.Events) != len(wantSeqs) {
+		var gotSeqs []uint64
+		for _, ev := range res.Events {
+			gotSeqs = append(gotSeqs, ev.Seq)
+		}
+		_ = st.Close()
+		t.Fatalf("replayed seqs = %v, want %v", gotSeqs, wantSeqs)
+	}
+	for i, want := range wantSeqs {
+		if res.Events[i].Seq != want {
+			_ = st.Close()
+			t.Fatalf("event[%d].Seq = %d, want %d", i, res.Events[i].Seq, want)
+		}
+	}
+
+	digestA, err := st.GetSessionDigest(ctx, sessA.ID)
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("GetSessionDigest A: %v", err)
+	}
+	if digestA.Additions != 42 || digestA.Deletions != 7 {
+		_ = st.Close()
+		t.Fatalf("digestA diff stats = (+%d/-%d), want (+42/-7)", digestA.Additions, digestA.Deletions)
+	}
+
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close before raw insert: %v", err)
+	}
+
+	// Simulate a pre-existing uncompacted DB containing duplicate snapshot rows
+	// by inserting directly via SQLite, then reopening through store.Open.
+	rawDB, err := sql.Open("sqlite", dbPath+"?_foreign_keys=on")
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	insertRaw := func(sessionID string, sessionSeq uint64, typ protocol.EventType, payload string) uint64 {
+		t.Helper()
+		r, err := rawDB.ExecContext(ctx, `
+			INSERT INTO session_events (session_id, session_seq, turn_id, event_type, payload_json, created_at_ms)
+			VALUES (?, ?, '', ?, ?, ?)
+		`, sessionID, sessionSeq, string(typ), payload, time.Now().UTC().UnixMilli())
+		if err != nil {
+			_ = rawDB.Close()
+			t.Fatalf("raw insert (%s, %s): %v", sessionID, typ, err)
+		}
+		id, err := r.LastInsertId()
+		if err != nil {
+			_ = rawDB.Close()
+			t.Fatalf("raw LastInsertId: %v", err)
+		}
+		return uint64(id)
+	}
+
+	_ = insertRaw(sessA.ID, 100, protocol.EventDiffUpdated, `{"worktree_id":"wt1","patch":"legacy-1"}`)
+	_ = insertRaw(sessA.ID, 101, protocol.EventDiffUpdated, `{"worktree_id":"wt1","patch":"legacy-2"}`)
+	rawDiffLatestA := insertRaw(sessA.ID, 102, protocol.EventDiffUpdated, `{"worktree_id":"wt1","patch":"legacy-3"}`)
+	_ = insertRaw(sessA.ID, 103, protocol.EventPeerPresenceUpdated, `{"v":10}`)
+	rawPresenceLatestA := insertRaw(sessA.ID, 104, protocol.EventPeerPresenceUpdated, `{"v":11}`)
+	_ = insertRaw(sessA.ID, 105, protocol.EventPeerOverlapUpdated, `{"overlaps":3}`)
+	rawOverlapLatestA := insertRaw(sessA.ID, 106, protocol.EventPeerOverlapUpdated, `{"overlaps":4}`)
+	rawMsgA := insertRaw(sessA.ID, 107, protocol.EventMessageDelta, `{"message_id":"m2","role":"assistant","delta":"preserved"}`)
+	_ = insertRaw(sessB.ID, 100, protocol.EventDiffUpdated, `{"worktree_id":"wt2","patch":"legacy-b1"}`)
+	rawDiffLatestB := insertRaw(sessB.ID, 101, protocol.EventDiffUpdated, `{"worktree_id":"wt2","patch":"legacy-b2"}`)
+
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close raw sqlite: %v", err)
+	}
+
+	reopened, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("reopen store for startup compaction: %v", err)
+	}
+	if reopened.CurrentSeq() != rawDiffLatestB {
+		_ = reopened.Close()
+		t.Fatalf("reopened CurrentSeq = %d, want %d", reopened.CurrentSeq(), rawDiffLatestB)
+	}
+
+	replayed, err := reopened.ReplayEvents(ctx, protocol.ReplayEventsParams{AfterSeq: 0, Limit: 100})
+	if err != nil {
+		_ = reopened.Close()
+		t.Fatalf("ReplayEvents after startup compaction: %v", err)
+	}
+
+	wantAfterOpen := []uint64{
+		msg1.Seq,
+		tool1.Seq,
+		msg2.Seq,
+		rawDiffLatestA,
+		rawPresenceLatestA,
+		rawOverlapLatestA,
+		rawMsgA,
+		rawDiffLatestB,
+	}
+	if len(replayed.Events) != len(wantAfterOpen) {
+		var gotSeqs []uint64
+		for _, ev := range replayed.Events {
+			gotSeqs = append(gotSeqs, ev.Seq)
+		}
+		_ = reopened.Close()
+		t.Fatalf("after startup compaction seqs = %v, want %v", gotSeqs, wantAfterOpen)
+	}
+	for i, want := range wantAfterOpen {
+		if replayed.Events[i].Seq != want {
+			_ = reopened.Close()
+			t.Fatalf("after startup compaction event[%d].Seq = %d, want %d", i, replayed.Events[i].Seq, want)
+		}
+	}
+
+	// Verify startup compaction is idempotent on subsequent reopen.
+	if err := reopened.Close(); err != nil {
+		t.Fatalf("close reopened store: %v", err)
+	}
+	reopened2, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("second reopen failed: %v", err)
+	}
+	defer func() { _ = reopened2.Close() }()
+	if reopened2.CurrentSeq() != rawDiffLatestB {
+		t.Fatalf("second reopen CurrentSeq = %d, want %d", reopened2.CurrentSeq(), rawDiffLatestB)
+	}
+	replayed2, err := reopened2.ReplayEvents(ctx, protocol.ReplayEventsParams{AfterSeq: 0, Limit: 100})
+	if err != nil || len(replayed2.Events) != len(wantAfterOpen) {
+		t.Fatalf("second reopen replay len=%d err=%v, want %d", len(replayed2.Events), err, len(wantAfterOpen))
 	}
 }

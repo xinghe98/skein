@@ -1459,6 +1459,13 @@ func (app *App) attachThreadContextMenu(row ui.Element, th *threadItem) {
 	row.ContextMenu(func(menu *ui.Menu) {
 		m := app.msgs()
 
+		menu.Item(m.SessionActionRename()).
+			ID("ctx-session-rename").
+			OnClick(func() {
+				app.selectActiveThread(target)
+				app.startInlineThreadRename()
+			})
+
 		sleepItem := menu.Item(m.SessionActionSleep()).
 			ID("ctx-session-sleep").
 			Disabled(target.Status == protocol.SessionStopped).
@@ -1580,19 +1587,12 @@ func (app *App) renderProjectGroupByID(projID string) {
 				app.notifySidebar()
 			})
 			hdrRow.Children(func() {
-				ui.Text(func() string {
-					app.sidebarRev.Get()
-					app.shellRev.Get()
-					if _, pg := resolveProj(); pg != nil {
-						return projectBadgeCode(pg.Name)
-					}
-					return "--"
-				}).Style(
-					s.FontSize(9),
-					s.FontWeight(s.Bold),
-					s.SingleLine(true),
+				ui.Box().Style(
+					s.Width(20),
+					s.Height(16),
 					s.NoShrink(true),
-					s.Padding(1, 4),
+					s.Align(s.Center),
+					s.Justify(s.Center),
 					s.Radius(RadiusSM),
 					s.Dynamic(func() s.Attr {
 						app.sidebarRev.Get()
@@ -1602,10 +1602,35 @@ func (app *App) renderProjectGroupByID(projID string) {
 						if _, pg := resolveProj(); pg != nil {
 							name = pg.Name
 						}
-						bg, fg := projectBadgeTint(app.currentTheme(), projID+"|"+name)
-						return s.Of(s.TextColor(fg), s.Background(bg))
+						bg, _ := projectBadgeTint(app.currentTheme(), projID+"|"+name)
+						return s.Background(bg)
 					}),
-				)
+				).Children(func() {
+					ui.Text(func() string {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						if _, pg := resolveProj(); pg != nil {
+							return projectBadgeCode(pg.Name)
+						}
+						return "--"
+					}).Style(
+						s.FontSize(9),
+						s.FontWeight(s.Bold),
+						s.SingleLine(true),
+						s.TextColor(func() s.Color {
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							app.themeRev.Get()
+							name := ""
+							if _, pg := resolveProj(); pg != nil {
+								name = pg.Name
+							}
+							_, fg := projectBadgeTint(app.currentTheme(), projID+"|"+name)
+							return fg
+						}),
+					)
+				})
+
 				ui.Text(func() string {
 					app.sidebarRev.Get()
 					app.shellRev.Get()

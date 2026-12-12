@@ -129,6 +129,10 @@ object ProtocolConstants {
     const val OPTIMISTIC_TURN_START = "turn.start"
     const val OPTIMISTIC_TURN_STEER = "turn.steer"
 
+    // ContextAttachment kinds (pkg/protocol/entities.go)
+    const val ATTACHMENT_FILE = "file"
+    const val ATTACHMENT_SESSION = "session"
+
     // Activity categories (internal/client/activity_summary.go)
     const val ACTIVITY_CATEGORY_COMMAND = "command"
     const val ACTIVITY_CATEGORY_EDIT = "edit"

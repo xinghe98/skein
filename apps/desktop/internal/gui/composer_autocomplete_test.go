@@ -22,11 +22,16 @@ type acMockServer struct {
 	activeSrv    *pipeJSONStream
 	seq          uint64
 	sessionSeq   uint64
+	projects     []protocol.Project
+	worktrees    map[string][]protocol.WorktreeInfo
+	sessions     map[string][]protocol.Session
+	presences    map[string][]protocol.PeerPresence
 	filesByWT    map[string][]string
 	commandsByID map[string][]protocol.SlashCommand
 	filesCalls   []protocol.ListWorktreeFilesParams
 	cmdCalls     []protocol.ListSessionCommandsParams
 	turnCalls    []protocol.StartTurnParams
+	createCalls  []protocol.CreateSessionParams
 	diffPatch    string
 	diffFiles    []protocol.DiffFileStat
 }
@@ -164,17 +169,44 @@ func (m *acMockServer) serve(s *pipeJSONStream) {
 			m.mu.Unlock()
 			sendOK(reqID, map[string]any{"subscribed": true})
 		case protocol.MethodProjectList:
-			sendOK(reqID, []protocol.Project{
-				{ID: "proj-ac", HostID: "host-ac", Name: "skein", RootPath: "/repo/skein", DefaultBranch: "main"},
-			})
+			m.mu.Lock()
+			projs := append([]protocol.Project(nil), m.projects...)
+			m.mu.Unlock()
+			if len(projs) == 0 {
+				projs = []protocol.Project{
+					{ID: "proj-ac", HostID: "host-ac", Name: "skein", RootPath: "/repo/skein", DefaultBranch: "main"},
+				}
+			}
+			sendOK(reqID, projs)
 		case protocol.MethodWorktreeList:
-			sendOK(reqID, []protocol.WorktreeInfo{
-				{ID: "wt-ac-main", ProjectID: "proj-ac", Name: "main", Path: "/repo/skein", Branch: "main", BaseBranch: "main", IsMain: true},
-			})
+			var p struct {
+				ProjectID string `json:"project_id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			m.mu.Lock()
+			var wts []protocol.WorktreeInfo
+			if m.worktrees != nil {
+				wts = append([]protocol.WorktreeInfo(nil), m.worktrees[p.ProjectID]...)
+			}
+			m.mu.Unlock()
+			if len(wts) == 0 && (p.ProjectID == "" || p.ProjectID == "proj-ac") {
+				wts = []protocol.WorktreeInfo{
+					{ID: "wt-ac-main", ProjectID: "proj-ac", Name: "main", Path: "/repo/skein", Branch: "main", BaseBranch: "main", IsMain: true},
+				}
+			}
+			sendOK(reqID, wts)
 		case protocol.MethodWorktreeDiff:
+			var p struct {
+				WorktreeID string `json:"worktree_id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			wtID := p.WorktreeID
+			if wtID == "" {
+				wtID = "wt-ac-main"
+			}
 			m.mu.Lock()
 			diff := protocol.DiffUpdatedPayload{
-				WorktreeID:     "wt-ac-main",
+				WorktreeID:     wtID,
 				Patch:          m.diffPatch,
 				Files:          append([]protocol.DiffFileStat(nil), m.diffFiles...),
 				TotalAdditions: 12,
@@ -197,21 +229,68 @@ func (m *acMockServer) serve(s *pipeJSONStream) {
 				Files:      files,
 			})
 		case protocol.MethodSessionList:
-			sendOK(reqID, []protocol.Session{
-				{
-					ID:           "sess-ac-1",
-					ProjectID:    "proj-ac",
-					WorktreeID:   "wt-ac-main",
-					HostID:       "host-ac",
-					Title:        "Autocomplete verification session",
-					Harness:      protocol.HarnessAntigravity,
-					Model:        "gemini-3-pro",
-					AccessMode:   protocol.AccessAsk,
-					Status:       protocol.SessionIdle,
-					Capabilities: caps,
-					CreatedAt:    now.Add(-5 * time.Minute),
-					UpdatedAt:    now,
-				},
+			var p struct {
+				ProjectID string `json:"project_id"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			m.mu.Lock()
+			var sessList []protocol.Session
+			if m.sessions != nil {
+				sessList = append([]protocol.Session(nil), m.sessions[p.ProjectID]...)
+			}
+			m.mu.Unlock()
+			if m.sessions == nil {
+				sessList = []protocol.Session{
+					{
+						ID:           "sess-ac-1",
+						ProjectID:    "proj-ac",
+						WorktreeID:   "wt-ac-main",
+						HostID:       "host-ac",
+						Title:        "Autocomplete verification session",
+						Harness:      protocol.HarnessAntigravity,
+						Model:        "gemini-3-pro",
+						AccessMode:   protocol.AccessAsk,
+						Status:       protocol.SessionIdle,
+						Capabilities: caps,
+						CreatedAt:    now.Add(-5 * time.Minute),
+						UpdatedAt:    now,
+					},
+				}
+			}
+			sendOK(reqID, sessList)
+		case protocol.MethodSessionCreate:
+			var p protocol.CreateSessionParams
+			_ = json.Unmarshal(req.Params, &p)
+			m.mu.Lock()
+			m.createCalls = append(m.createCalls, p)
+			created := protocol.Session{
+				ID:           "sess-ac-draft-new",
+				ProjectID:    p.ProjectID,
+				WorktreeID:   p.WorktreeID,
+				HostID:       "host-ac",
+				Title:        p.Title,
+				Harness:      p.Harness,
+				Model:        p.Model,
+				AccessMode:   p.AccessMode,
+				Status:       protocol.SessionIdle,
+				Capabilities: caps,
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			}
+			if m.sessions != nil {
+				m.sessions[p.ProjectID] = append(m.sessions[p.ProjectID], created)
+			}
+			m.mu.Unlock()
+			sendOK(reqID, created)
+		case protocol.MethodPeerList:
+			var p protocol.PeerListParams
+			_ = json.Unmarshal(req.Params, &p)
+			m.mu.Lock()
+			peers := append([]protocol.PeerPresence(nil), m.presences[p.ProjectID]...)
+			m.mu.Unlock()
+			sendOK(reqID, protocol.PeerListResult{
+				ProjectID: p.ProjectID,
+				Peers:     peers,
 			})
 		case protocol.MethodSessionCommands:
 			var p protocol.ListSessionCommandsParams
@@ -236,12 +315,11 @@ func (m *acMockServer) serve(s *pipeJSONStream) {
 	}
 }
 
-func setupACTestAppWithSize(t *testing.T, locale string, width, height int) (*acMockServer, *gui.App, *ui.Tester, func()) {
+func setupACTestAppWithServer(t *testing.T, srv *acMockServer, locale string, width, height int, targetSessionID string) (*acMockServer, *gui.App, *ui.Tester, func()) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	srv := newACMockServer()
 	pool := client.NewPool(client.PoolOptions{LocalDialer: srv, DisableAutoReconnect: true})
 	if err := pool.AddHost(protocol.HostInfo{
 		ID:            "host-ac",
@@ -265,6 +343,7 @@ func setupACTestAppWithSize(t *testing.T, locale string, width, height int) (*ac
 			_, _ = pool.DiffWorktree(ctx, "host-ac", wt.ID)
 		}
 		_, _ = pool.ListSessions(ctx, "host-ac", p.ID, false)
+		_, _ = pool.ListPeers(ctx, "host-ac", protocol.PeerListParams{ProjectID: p.ID})
 	}
 
 	app := gui.New(gui.Options{
@@ -278,13 +357,21 @@ func setupACTestAppWithSize(t *testing.T, locale string, width, height int) (*ac
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Frame()
-		if app.ActiveThreadID() == "sess-ac-1" {
-			break
+		if app.ActiveThreadID() != "" {
+			if targetSessionID == "" || app.ActiveThreadID() == targetSessionID {
+				break
+			}
+			if app.JumpToThread("host-ac", targetSessionID) {
+				tt.Frame()
+				if app.ActiveThreadID() == targetSessionID {
+					break
+				}
+			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if app.ActiveThreadID() != "sess-ac-1" {
-		t.Fatalf("expected active thread sess-ac-1, got %q", app.ActiveThreadID())
+	if targetSessionID != "" && app.ActiveThreadID() != targetSessionID {
+		t.Fatalf("expected active thread %q, got %q", targetSessionID, app.ActiveThreadID())
 	}
 
 	cleanup := func() {
@@ -292,6 +379,11 @@ func setupACTestAppWithSize(t *testing.T, locale string, width, height int) (*ac
 		_ = pool.Close()
 	}
 	return srv, app, tt, cleanup
+}
+
+func setupACTestAppWithSize(t *testing.T, locale string, width, height int) (*acMockServer, *gui.App, *ui.Tester, func()) {
+	t.Helper()
+	return setupACTestAppWithServer(t, newACMockServer(), locale, width, height, "sess-ac-1")
 }
 
 func setupACTestApp(t *testing.T, locale string) (*acMockServer, *gui.App, *ui.Tester, func()) {
@@ -565,5 +657,509 @@ func TestComposerAutocompleteChineseLocaleAndNarrowBounds(t *testing.T) {
 	waitForACItems(t, tt, app, "command", 4)
 	if !tt.HasText("斜杠命令") || !tt.HasText("技能") || !tt.HasText("命令") {
 		t.Fatal("expected zh-CN slash command labels '斜杠命令', '技能', '命令'")
+	}
+}
+
+func newMultiSessionACMockServer() *acMockServer {
+	now := time.Now().UTC()
+	caps := protocol.Capabilities{
+		CanSteer:            true,
+		CanResume:           true,
+		SupportsThinking:    true,
+		SupportsApprovals:   true,
+		SupportsModelSwitch: true,
+		SupportsCancel:      true,
+	}
+	srv := newACMockServer()
+	srv.projects = []protocol.Project{
+		{ID: "proj-ac", HostID: "host-ac", Name: "skein", RootPath: "/repo/skein", DefaultBranch: "main"},
+		{ID: "proj-other", HostID: "host-ac", Name: "other-repo", RootPath: "/repo/other", DefaultBranch: "main"},
+	}
+	srv.worktrees = map[string][]protocol.WorktreeInfo{
+		"proj-ac": {
+			{ID: "wt-ac-main", ProjectID: "proj-ac", Name: "main", Path: "/repo/skein", Branch: "main", BaseBranch: "main", IsMain: true},
+			{ID: "wt-ac-feat", ProjectID: "proj-ac", Name: "file-links", Path: "/repo/skein-wt", Branch: "feat/file-links", BaseBranch: "main", IsMain: false},
+		},
+		"proj-other": {
+			{ID: "wt-other-main", ProjectID: "proj-other", Name: "main", Path: "/repo/other", Branch: "main", BaseBranch: "main", IsMain: true},
+		},
+	}
+	srv.sessions = map[string][]protocol.Session{
+		"proj-ac": {
+			{
+				ID:           "sess-ac-1",
+				ProjectID:    "proj-ac",
+				WorktreeID:   "wt-ac-main",
+				HostID:       "host-ac",
+				Title:        "Autocomplete verification session",
+				Harness:      protocol.HarnessAntigravity,
+				Model:        "gemini-3-pro",
+				AccessMode:   protocol.AccessAsk,
+				Status:       protocol.SessionIdle,
+				Capabilities: caps,
+				CreatedAt:    now.Add(-10 * time.Minute),
+				UpdatedAt:    now,
+			},
+			{
+				ID:           "sess-ac-2",
+				ProjectID:    "proj-ac",
+				WorktreeID:   "wt-ac-feat",
+				HostID:       "host-ac",
+				Title:        "File Link UI Optimization",
+				Harness:      protocol.HarnessAntigravity,
+				Model:        "gemini-3-pro",
+				AccessMode:   protocol.AccessAutoEdit,
+				Status:       protocol.SessionRunning,
+				Capabilities: caps,
+				CreatedAt:    now.Add(-8 * time.Minute),
+				// Deliberately older than idle sess-ac-3 to verify active-status ranking priority.
+				UpdatedAt: now.Add(-3 * time.Minute),
+			},
+			{
+				ID:           "sess-ac-3",
+				ProjectID:    "proj-ac",
+				WorktreeID:   "wt-ac-main",
+				HostID:       "host-ac",
+				Title:        "Auth Refactor",
+				Harness:      protocol.HarnessCodex,
+				Model:        "gpt-5.3-codex",
+				AccessMode:   protocol.AccessAsk,
+				Status:       protocol.SessionIdle,
+				Capabilities: caps,
+				CreatedAt:    now.Add(-6 * time.Minute),
+				UpdatedAt:    now.Add(-2 * time.Minute),
+			},
+		},
+		"proj-other": {
+			{
+				ID:           "sess-other",
+				ProjectID:    "proj-other",
+				WorktreeID:   "wt-other-main",
+				HostID:       "host-ac",
+				Title:        "Other Project Worker",
+				Harness:      protocol.HarnessOpenCode,
+				Model:        "claude-sonnet",
+				AccessMode:   protocol.AccessAsk,
+				Status:       protocol.SessionRunning,
+				Capabilities: caps,
+				CreatedAt:    now.Add(-4 * time.Minute),
+				UpdatedAt:    now,
+			},
+		},
+	}
+	srv.presences = map[string][]protocol.PeerPresence{
+		"proj-ac": {
+			{
+				SessionID:  "sess-ac-2",
+				ProjectID:  "proj-ac",
+				WorktreeID: "wt-ac-feat",
+				Branch:     "feat/file-links",
+				Harness:    protocol.HarnessAntigravity,
+				Title:      "File Link UI Optimization",
+				Status:     protocol.SessionRunning,
+				ActiveTool: "edit_file",
+				TouchedFiles: []string{
+					"apps/desktop/internal/gui/timeline.go",
+					"apps/desktop/internal/gui/markdown.go",
+				},
+				UpdatedAt: now.Add(-3 * time.Minute),
+			},
+		},
+	}
+	return srv
+}
+
+func TestComposerAtSessionAutocompleteDividerAndAttachments(t *testing.T) {
+	srv, app, tt, cleanup := setupACTestAppWithServer(t, newMultiSessionACMockServer(), "en-US", 1360, 860, "sess-ac-1")
+	defer cleanup()
+
+	// Enter composer INSERT mode and type '@'.
+	tt.Type("i")
+	if app.Vim().Context() != vim.CtxComposer || app.Vim().Mode() != vim.ModeInsert {
+		t.Fatalf("expected composer INSERT, got ctx=%s mode=%s", app.Vim().Context(), app.Vim().Mode())
+	}
+
+	tt.Type("Coordinate with @")
+	waitForACItems(t, tt, app, "file", 7) // 2 sibling sessions + 5 workspace files
+
+	// Header switches from "Files" to "Mentions" when same-project sibling sessions exist.
+	if !tt.HasText("Mentions") {
+		t.Fatalf("expected Mentions header in @ autocomplete popover; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleHeading, "Sessions"); !ok {
+		t.Fatalf("expected Sessions section heading in @ autocomplete popover; access=%+v", tt.AccessAll())
+	}
+	filesHeaderAcc, ok := tt.AccessByRole(ui.RoleHeading, "Files")
+	if !ok {
+		t.Fatalf("expected Files section heading in @ autocomplete popover; access=%+v", tt.AccessAll())
+	}
+
+	// Prominent full-width 2px divider separates Sessions and Files.
+	popAcc, ok := tt.AccessByRole(ui.RoleList, "Mentions")
+	if !ok {
+		t.Fatalf("expected Mentions RoleList popover; access=%+v", tt.AccessAll())
+	}
+	popRect := popAcc.Bounds
+	divRect, ok := tt.Find("composer-ac-section-divider")
+	if !ok {
+		t.Fatal("expected composer-ac-section-divider between Sessions and Files")
+	}
+	if divRect.H < 1.9 || divRect.H > 2.1 {
+		t.Fatalf("expected prominent ~2px section divider height, got %.4f", divRect.H)
+	}
+	if divRect.W < 100 {
+		t.Fatalf("expected full-width section divider, got width %.1f", divRect.W)
+	}
+	if divRect.X < popRect.X-0.5 || divRect.X+divRect.W > popRect.X+popRect.W+0.5 {
+		t.Fatalf("section divider overflows popover horizontally: div=%+v pop=%+v", divRect, popRect)
+	}
+
+	// Strict project & self scoping: sess-other (proj-other) and sess-ac-1 (self) MUST NOT appear as options.
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "Other Project Worker"); ok {
+		t.Fatal("unrelated project session sess-other must not appear in @ autocomplete")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "Autocomplete verification session"); ok {
+		t.Fatal("current session sess-ac-1 must not appear in @ autocomplete")
+	}
+
+	// Active running session sess-ac-2 sorts before idle sess-ac-3, before divider, before files.
+	sess2Acc, ok := tt.AccessByRole(ui.RoleListItem, "File Link UI Optimization")
+	if !ok {
+		t.Fatalf("expected sibling session sess-ac-2 option in @ autocomplete; access=%+v", tt.AccessAll())
+	}
+	sess3Acc, ok := tt.AccessByRole(ui.RoleListItem, "Auth Refactor")
+	if !ok {
+		t.Fatalf("expected sibling session sess-ac-3 option in @ autocomplete; access=%+v", tt.AccessAll())
+	}
+	file1Acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/tls.go")
+	if !ok {
+		t.Fatalf("expected file row internal/transport/tls.go in @ autocomplete; access=%+v", tt.AccessAll())
+	}
+	if !(sess2Acc.Bounds.Y < sess3Acc.Bounds.Y &&
+		sess3Acc.Bounds.Y < divRect.Y &&
+		divRect.Y < filesHeaderAcc.Bounds.Y &&
+		filesHeaderAcc.Bounds.Y < file1Acc.Bounds.Y) {
+		t.Fatalf("unexpected vertical order: sess2=%.1f sess3=%.1f div=%.1f filesHdr=%.1f file1=%.1f",
+			sess2Acc.Bounds.Y, sess3Acc.Bounds.Y, divRect.Y, filesHeaderAcc.Bounds.Y, file1Acc.Bounds.Y)
+	}
+	if !tt.HasText("Antigravity · feat/file-links · 2 files") {
+		t.Fatalf("expected session secondary metadata with touched file count; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("running") || !tt.HasText("idle") {
+		t.Fatalf("expected localized session status badges 'running' and 'idle'; texts=%v", tt.Texts())
+	}
+
+	// Navigating with Down crosses seamlessly from Sessions (0 -> 1) into Files (2).
+	tt.Key(0, ui.KeyDown) // sess-ac-3 (index 1)
+	tt.Frame()
+	if acc, ok := tt.AccessByRole(ui.RoleListItem, "Auth Refactor"); !ok || !acc.Selected {
+		t.Fatalf("expected Down to select Auth Refactor (index 1), ok=%v acc=%+v", ok, acc)
+	}
+	tt.Key(0, ui.KeyDown) // internal/transport/tls.go (index 2, first file)
+	tt.Frame()
+	if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/tls.go"); !ok || !acc.Selected {
+		t.Fatalf("expected second Down to cross divider into first file row, ok=%v acc=%+v", ok, acc)
+	}
+	tt.Key(0, ui.KeyUp)
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+
+	// Filter to "@optimiz" -> matches only sess-ac-2 (0 files match) and hides section divider.
+	tt.Type("optimiz")
+	tt.Frame()
+	if app.ComposerAutocompleteCount() != 1 {
+		t.Fatalf("expected 1 filtered match for @optimiz, got %d", app.ComposerAutocompleteCount())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "File Link UI Optimization"); !ok {
+		t.Fatal("expected sess-ac-2 to match @optimiz")
+	}
+	if _, ok := tt.Find("composer-ac-section-divider"); ok {
+		t.Fatal("section divider must be hidden when no files match")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleHeading, "Files"); ok {
+		t.Fatal("Files section header must be hidden when no files match")
+	}
+
+	// Non-matching query displays unified empty state copy when sibling sessions exist.
+	tt.Type("zzz")
+	tt.Frame()
+	if app.ComposerAutocompleteCount() != 0 {
+		t.Fatalf("expected 0 matches for @optimizzzz, got %d", app.ComposerAutocompleteCount())
+	}
+	if !tt.HasText("No matching sessions or files") {
+		t.Fatalf("expected unified empty state copy 'No matching sessions or files'; texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyBackspace)
+	tt.Key(0, ui.KeyBackspace)
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if app.ComposerAutocompleteCount() != 1 {
+		t.Fatalf("expected 1 match restored after backspace, got %d", app.ComposerAutocompleteCount())
+	}
+
+	// Accept session with Tab -> inserts @[File Link UI Optimization] , closes popup, restores IME.
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if app.IsComposerAutocompleteOpen() {
+		t.Fatal("expected autocomplete popover closed after accepting session with Tab")
+	}
+	wantDraft := "Coordinate with @[File Link UI Optimization] "
+	if got := app.ComposerDraft(); got != wantDraft {
+		t.Fatalf("expected draft %q, got %q", wantDraft, got)
+	}
+	if app.Vim().IsASCIIGuardActive() || !app.Vim().InputMethodEnabled() {
+		t.Fatalf("expected ASCII guard cleared & IME restored after accepting @session, guard=%v ime=%v",
+			app.Vim().IsASCIIGuardActive(), app.Vim().InputMethodEnabled())
+	}
+
+	// Also attach a file via @tls + mouse click.
+	tt.Type("and @tls")
+	tt.Frame()
+	if !app.IsComposerAutocompleteOpen() || app.ComposerAutocompleteCount() < 1 {
+		t.Fatalf("expected @tls to open autocomplete with file match, open=%v count=%d",
+			app.IsComposerAutocompleteOpen(), app.ComposerAutocompleteCount())
+	}
+	rowAcc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/tls.go")
+	if !ok {
+		t.Fatalf("expected clickable RoleListItem for internal/transport/tls.go; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(ui.Point{X: rowAcc.Bounds.X + rowAcc.Bounds.W/2, Y: rowAcc.Bounds.Y + rowAcc.Bounds.H/2})
+	tt.Frame()
+	if app.IsComposerAutocompleteOpen() {
+		t.Fatal("expected autocomplete closed after clicking file row")
+	}
+
+	// Submit with Enter -> turn.start receives BOTH session and file ContextAttachments.
+	tt.Key(0, ui.KeyEnter)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		srv.mu.Lock()
+		n := len(srv.turnCalls)
+		srv.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	srv.mu.Lock()
+	if len(srv.turnCalls) != 1 {
+		srv.mu.Unlock()
+		t.Fatalf("expected 1 turn.start call, got %d", len(srv.turnCalls))
+	}
+	gotAtts := append([]protocol.ContextAttachment(nil), srv.turnCalls[0].Attachments...)
+	srv.mu.Unlock()
+
+	if len(gotAtts) != 2 {
+		t.Fatalf("expected 2 attachments (1 session + 1 file) on turn.start, got %+v", gotAtts)
+	}
+	if gotAtts[0].Kind != protocol.ContextAttachmentSession ||
+		gotAtts[0].Path != "sess-ac-2" ||
+		gotAtts[0].Content != "File Link UI Optimization" {
+		t.Fatalf("unexpected session attachment: %+v", gotAtts[0])
+	}
+	if gotAtts[1].Kind != protocol.ContextAttachmentFile ||
+		gotAtts[1].Path != "internal/transport/tls.go" {
+		t.Fatalf("unexpected file attachment: %+v", gotAtts[1])
+	}
+
+	// Verify timeline renders the session attachment chip with ◈ @<title>.
+	tt.Frame()
+	if !tt.HasText("◈ @File Link UI Optimization") {
+		t.Fatalf("expected timeline user bubble to display session chip '◈ @File Link UI Optimization'; texts=%v", tt.Texts())
+	}
+
+	// Verify zero reactive hygiene violations across the entire autocomplete interaction.
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("detected %d untracked signal reads:\n%v", len(u), u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("detected %d owned-scope signal writes:\n%v", len(w), w)
+	}
+	if st := tt.StaticEffects(); len(st) > 0 {
+		t.Errorf("detected %d static effects:\n%v", len(st), st)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("detected %d outside store writes:\n%v", len(sw), sw)
+	}
+}
+
+func TestComposerAtSessionAutocompleteDraftModeAndChinese(t *testing.T) {
+	_, app, tt, cleanup := setupACTestAppWithServer(t, newMultiSessionACMockServer(), "zh-CN", 920, 580, "sess-ac-1")
+	defer cleanup()
+
+	// 1. Active thread in zh-CN on narrow 920x580 viewport.
+	tt.Type("i")
+	tt.Type("@")
+	waitForACItems(t, tt, app, "file", 7)
+
+	for _, want := range []string{"引用", "同项目会话", "文件引用", "2 个文件"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected zh-CN session autocomplete label %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.Find("composer-ac-section-divider"); !ok {
+		t.Fatal("expected composer-ac-section-divider in zh-CN session autocomplete")
+	}
+	popAcc, ok := tt.AccessByRole(ui.RoleList, "引用")
+	if !ok {
+		t.Fatalf("expected RoleList '引用' in zh-CN; access=%+v", tt.AccessAll())
+	}
+	assertBoundsInViewport(t, "composer-autocomplete-popover-zh", popAcc.Bounds, 920.5, 580.5)
+
+	// Verify zh-CN empty state for combined mentions.
+	tt.Type("zzznoMatch")
+	tt.Frame()
+	if !tt.HasText("未找到匹配的会话或文件") {
+		t.Fatalf("expected zh-CN empty state '未找到匹配的会话或文件'; texts=%v", tt.Texts())
+	}
+	// Exit INSERT back to NORMAL and clear draft.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	// 2. Enter Draft Mode (activeThread == nil) while keeping proj-ac selected:
+	//    collapse other-repo first, confirm proj-ac active, then collapse skein so flatThreads is empty.
+	if err := tt.Click("▾ other-repo"); err != nil {
+		t.Fatalf("collapse other-repo: %v", err)
+	}
+	tt.Frame()
+	if !app.JumpToThread("host-ac", "sess-ac-1") {
+		t.Fatal("expected JumpToThread sess-ac-1 to keep proj-ac selected")
+	}
+	tt.Frame()
+	if err := tt.Click("▾ skein"); err != nil {
+		t.Fatalf("collapse skein to enter draft mode: %v", err)
+	}
+	tt.Frame()
+	if app.ActiveThreadID() != "" {
+		t.Fatalf("expected Draft Mode (ActiveThreadID == \"\"), got %q", app.ActiveThreadID())
+	}
+	if app.SelectedProjectID() != "proj-ac" {
+		t.Fatalf("expected SelectedProjectID == \"proj-ac\" in Draft Mode, got %q", app.SelectedProjectID())
+	}
+
+	// Open composer INSERT and clear prior text, then type '@'.
+	tt.Type("i")
+	for range 16 {
+		tt.Key(0, ui.KeyBackspace)
+	}
+	tt.Type("@")
+	waitForACItems(t, tt, app, "file", 8) // ALL 3 active sessions in proj-ac + 5 workspace files
+
+	for _, title := range []string{"Autocomplete verification session", "File Link UI Optimization", "Auth Refactor"} {
+		if _, ok := tt.AccessByRole(ui.RoleListItem, title); !ok {
+			t.Fatalf("expected Draft Mode to list all proj-ac sessions including %q; access=%+v", title, tt.AccessAll())
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "Other Project Worker"); ok {
+		t.Fatal("Draft Mode must still exclude unrelated project session sess-other")
+	}
+	if _, ok := tt.Find("composer-ac-section-divider"); !ok {
+		t.Fatal("expected composer-ac-section-divider in Draft Mode")
+	}
+}
+
+func TestComposerAtSessionAutocompleteDuplicateTitleAndUnbracketedID(t *testing.T) {
+	now := time.Now().UTC()
+	caps := protocol.Capabilities{
+		CanSteer:            true,
+		CanResume:           true,
+		SupportsThinking:    true,
+		SupportsApprovals:   true,
+		SupportsModelSwitch: true,
+		SupportsCancel:      true,
+	}
+	srv := newACMockServer()
+	srv.projects = []protocol.Project{
+		{ID: "proj-ac", HostID: "host-ac", Name: "skein", RootPath: "/repo/skein", DefaultBranch: "main"},
+	}
+	srv.sessions = map[string][]protocol.Session{
+		"proj-ac": {
+			{
+				ID:           "sess-ac-1",
+				ProjectID:    "proj-ac",
+				WorktreeID:   "wt-ac-main",
+				HostID:       "host-ac",
+				Title:        "Current Session",
+				Harness:      protocol.HarnessAntigravity,
+				Status:       protocol.SessionIdle,
+				Capabilities: caps,
+				CreatedAt:    now.Add(-10 * time.Minute),
+				UpdatedAt:    now,
+			},
+			{
+				ID:           "sess-dup-111111",
+				ProjectID:    "proj-ac",
+				WorktreeID:   "wt-ac-main",
+				HostID:       "host-ac",
+				Title:        "API Cleanup",
+				Harness:      protocol.HarnessCodex,
+				Status:       protocol.SessionRunning,
+				Capabilities: caps,
+				CreatedAt:    now.Add(-8 * time.Minute),
+				UpdatedAt:    now.Add(-1 * time.Minute),
+			},
+			{
+				ID:           "sess-dup-222222",
+				ProjectID:    "proj-ac",
+				WorktreeID:   "wt-ac-main",
+				HostID:       "host-ac",
+				Title:        "API Cleanup",
+				Harness:      protocol.HarnessOpenCode,
+				Status:       protocol.SessionIdle,
+				Capabilities: caps,
+				CreatedAt:    now.Add(-7 * time.Minute),
+				UpdatedAt:    now.Add(-2 * time.Minute),
+			},
+		},
+	}
+
+	srv, app, tt, cleanup := setupACTestAppWithServer(t, srv, "en-US", 1360, 860, "sess-ac-1")
+	defer cleanup()
+
+	tt.Type("i")
+	tt.Type("Compare @cleanup")
+	waitForACItems(t, tt, app, "file", 2)
+
+	// Pick the second duplicate-titled session (sess-dup-222222) -> disambiguated with short ID suffix.
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	wantDraft := "Compare @[API Cleanup (222222)] "
+	if got := app.ComposerDraft(); got != wantDraft {
+		t.Fatalf("expected disambiguated draft %q, got %q", wantDraft, got)
+	}
+
+	// Also add an unbracketed @<sessionID> mention manually and submit.
+	tt.Type("with @sess-dup-111111")
+	tt.Key(ui.Ctrl, ui.KeyE) // dismiss autocomplete so Enter submits literally
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		srv.mu.Lock()
+		n := len(srv.turnCalls)
+		srv.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.turnCalls) != 1 {
+		t.Fatalf("expected 1 turn.start call, got %d", len(srv.turnCalls))
+	}
+	gotAtts := srv.turnCalls[0].Attachments
+	if len(gotAtts) != 2 {
+		t.Fatalf("expected 2 distinct session attachments, got %+v", gotAtts)
+	}
+	if gotAtts[0].Kind != protocol.ContextAttachmentSession || gotAtts[0].Path != "sess-dup-222222" || gotAtts[0].Content != "API Cleanup" ||
+		gotAtts[1].Kind != protocol.ContextAttachmentSession || gotAtts[1].Path != "sess-dup-111111" || gotAtts[1].Content != "API Cleanup" {
+		t.Fatalf("unexpected disambiguated/unbracketed session attachments: %+v", gotAtts)
 	}
 }

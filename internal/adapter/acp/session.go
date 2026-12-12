@@ -1644,7 +1644,7 @@ func resolveAttachmentText(cwd string, att protocol.ContextAttachment) string {
 	if att.Content != "" {
 		return att.Content
 	}
-	if strings.TrimSpace(att.Path) == "" {
+	if !isEmbeddedResourceAttachment(att) {
 		return ""
 	}
 	target := att.Path

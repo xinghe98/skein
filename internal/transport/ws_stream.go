@@ -4,30 +4,106 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const defaultMaxWSFrameBytes = 16 << 20 // 16 MiB for large unified patches and replay pages
+const (
+	defaultMaxWSFrameBytes = 32 << 20 // 32 MiB for large unified patches and replay pages
+	defaultWSPingInterval  = 20 * time.Second
+	defaultWSPingTimeout   = 10 * time.Second
+	defaultWSPingMaxMiss   = 2
+)
 
 type wsStream struct {
-	conn      *websocket.Conn
-	mode      protocol.TransportMode
-	onClose   func() error
-	closeOnce sync.Once
-	closeErr  error
+	conn       *websocket.Conn
+	mode       protocol.TransportMode
+	onClose    func() error
+	pingCtx    context.Context
+	pingCancel context.CancelFunc
+	pingDone   chan struct{}
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 // NewWSStream wraps a github.com/coder/websocket connection into a message-framed
-// transport.Stream with a 16 MiB read limit.
+// transport.Stream with a 32 MiB read limit. Remote TransportWSS streams also run
+// WebSocket Ping/Pong keepalives to detect half-open connections.
 func NewWSStream(conn *websocket.Conn, mode protocol.TransportMode, onClose func() error) Stream {
+	if mode == protocol.TransportWSS {
+		return NewWSStreamWithKeepAlive(conn, mode, defaultWSPingInterval, defaultWSPingTimeout, defaultWSPingMaxMiss, onClose)
+	}
+	return NewWSStreamWithKeepAlive(conn, mode, 0, 0, 0, onClose)
+}
+
+// NewWSStreamWithKeepAlive wraps a github.com/coder/websocket connection into a
+// message-framed transport.Stream with optional WebSocket Ping/Pong keepalives.
+// When interval > 0, a background goroutine periodically pings the peer and force-closes
+// the underlying connection after maxMiss consecutive ping failures/timeouts.
+func NewWSStreamWithKeepAlive(
+	conn *websocket.Conn,
+	mode protocol.TransportMode,
+	interval time.Duration,
+	timeout time.Duration,
+	maxMiss int,
+	onClose func() error,
+) Stream {
 	conn.SetReadLimit(defaultMaxWSFrameBytes)
-	return &wsStream{
+	s := &wsStream{
 		conn:    conn,
 		mode:    mode,
 		onClose: onClose,
+	}
+	if interval > 0 {
+		if timeout <= 0 {
+			timeout = defaultWSPingTimeout
+		}
+		if maxMiss <= 0 {
+			maxMiss = defaultWSPingMaxMiss
+		}
+		s.pingCtx, s.pingCancel = context.WithCancel(context.Background())
+		s.pingDone = make(chan struct{})
+		go s.runPingLoop(interval, timeout, maxMiss)
+	}
+	return s
+}
+
+func (s *wsStream) runPingLoop(interval, timeout time.Duration, maxMiss int) {
+	defer close(s.pingDone)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	misses := 0
+	for {
+		select {
+		case <-s.pingCtx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		pCtx, pCancel := context.WithTimeout(s.pingCtx, timeout)
+		err := s.conn.Ping(pCtx)
+		pCancel()
+
+		if s.pingCtx.Err() != nil {
+			return
+		}
+		if err == nil {
+			misses = 0
+			continue
+		}
+		if errors.Is(err, net.ErrClosed) {
+			return
+		}
+		misses++
+		if misses >= maxMiss {
+			_ = s.conn.CloseNow()
+			return
+		}
 	}
 }
 
@@ -53,9 +129,15 @@ func (s *wsStream) WriteFrame(ctx context.Context, frame []byte) error {
 
 func (s *wsStream) Close() error {
 	s.closeOnce.Do(func() {
+		if s.pingCancel != nil {
+			s.pingCancel()
+		}
 		var errs []error
 		if err := s.conn.Close(websocket.StatusNormalClosure, ""); err != nil {
 			_ = s.conn.CloseNow()
+		}
+		if s.pingDone != nil {
+			<-s.pingDone
 		}
 		if s.onClose != nil {
 			if err := s.onClose(); err != nil {

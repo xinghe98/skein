@@ -563,3 +563,98 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 		t.Fatalf("expected formatted zh-CN activity detail in clipboard, got %q", zhCopied)
 	}
 }
+
+func TestTimelineFoldedSubagentChipExpandsOwnDetailWithoutOpeningToolList(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active smoke thread")
+	}
+
+	baseTS := time.Date(2026, 4, 1, 15, 0, 0, 0, time.UTC)
+	msg := &timelineMessage{
+		ID:      601,
+		MsgKey:  "msg-subagent-inline",
+		Role:    protocol.RoleAssistant,
+		Harness: protocol.HarnessAntigravity,
+		ToolCalls: []client.ToolCallState{
+			{
+				ToolCallID: "tc-cmd-1",
+				Seq:        1,
+				TurnID:     "t-sub",
+				Name:       "bash",
+				Kind:       "execute",
+				Input:      json.RawMessage(`{"command":"go test ./pkg/..."}`),
+				Output:     "ok github.com/xinghe98/skein/pkg/protocol",
+				Status:     "done",
+				Timestamp:  baseTS,
+				UpdatedAt:  baseTS.Add(500 * time.Millisecond),
+			},
+			{
+				ToolCallID: "tc-sub-1",
+				Seq:        2,
+				TurnID:     "t-sub",
+				Name:       "invoke_subagent",
+				Kind:       "subagent",
+				Input:      json.RawMessage(`{"Role":"Mobile UI Auditor","Prompt":"Audit subagent hit targets"}`),
+				Output:     "Found click target hijack in folded subagent chip",
+				Status:     "done",
+				Timestamp:  baseTS.Add(1 * time.Second),
+				UpdatedAt:  baseTS.Add(2 * time.Second),
+			},
+		},
+		WorkLogEntries: []protocol.WorkLogPayload{
+			{
+				EntryID: "tc-sub-1",
+				TurnID:  "t-sub",
+				Kind:    "subagent",
+				Title:   "Subagent Reviewer",
+				Status:  "done",
+			},
+		},
+		Content: "Completed subagent review.",
+		Done:    true,
+	}
+	populateMessageActivity(msg)
+
+	th.PendingApproval = nil
+	th.Messages = []*timelineMessage{
+		{ID: 600, MsgKey: "u-sub", Role: protocol.RoleUser, Content: "Audit subagent cards", Done: true},
+		msg,
+	}
+	app.focusedMsgIdx = 1
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	// Folded by default: summary bar + pinned subagent chip visible, completed command folded.
+	if !tt.HasText("Ran 1 command") || !tt.HasText("🤖 Agent · Subagent Reviewer") {
+		t.Fatalf("expected summary bar and folded subagent chip; texts=%v", tt.Texts())
+	}
+	if tt.HasText("go test ./pkg/...") {
+		t.Fatalf("expected completed command folded before clicking summary bar; texts=%v", tt.Texts())
+	}
+
+	// Clicking the folded subagent chip opens ONLY its own detail drawer, NOT the tool list!
+	if err := tt.Click("🤖 Agent · Subagent Reviewer"); err != nil {
+		t.Fatalf("click folded subagent chip: %v", err)
+	}
+	if app.isToolsExpanded(msg) {
+		t.Fatal("clicking folded subagent chip must NOT expand the main tool summary drawer")
+	}
+	if tt.HasText("go test ./pkg/...") {
+		t.Fatalf("clicking folded subagent chip must keep completed commands folded; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Audit subagent hit targets") || !tt.HasText("Found click target hijack in folded subagent chip") {
+		t.Fatalf("expected folded subagent chip to expand its own input/output detail drawer inline; texts=%v", tt.Texts())
+	}
+
+	// Clicking the subagent chip again collapses its inline detail drawer.
+	if err := tt.Click("🤖 Agent · Subagent Reviewer"); err != nil {
+		t.Fatalf("collapse folded subagent chip: %v", err)
+	}
+	if tt.HasText("Found click target hijack in folded subagent chip") {
+		t.Fatalf("expected subagent detail drawer collapsed on second click; texts=%v", tt.Texts())
+	}
+}

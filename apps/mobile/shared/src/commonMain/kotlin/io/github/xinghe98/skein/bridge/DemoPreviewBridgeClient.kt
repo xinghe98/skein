@@ -104,6 +104,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     override val ptyClosed: Flow<PtyClosedEvent> = _ptyClosed.asSharedFlow()
 
     private val stateLock = PlatformLock()
+    private var activeLocale: String = "en-US"
     private val archivedSessionIds = mutableSetOf<String>()
     private val demoMemories = mutableListOf<MemoryRecord>()
     private val demoPairedClients = LinkedHashMap<String, MutableList<PairedClient>>().apply {
@@ -586,7 +587,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             projectId = projectId,
             worktreeId = resolvedWtId,
             hostId = hostId,
-            title = title.ifBlank { "New Session" },
+            title = title.ifBlank { defaultNewThreadTitle() },
             harness = harness.trim().ifEmpty { "codex" },
             model = model,
             accessMode = accessMode.trim().ifEmpty { ProtocolConstants.ACCESS_FULL_AUTO },
@@ -837,7 +838,19 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         }
     }
 
-    override fun setLocale(localeTag: String) = Unit
+    override fun setLocale(localeTag: String) {
+        val trimmed = localeTag.trim()
+        if (trimmed.isNotEmpty()) {
+            stateLock.withLock { activeLocale = trimmed }
+        }
+    }
+
+    private fun defaultNewThreadTitle(localeOverride: String = ""): String {
+        val effectiveLocale = localeOverride.trim().ifEmpty {
+            stateLock.withLock { activeLocale }
+        }
+        return if (effectiveLocale.startsWith("zh", ignoreCase = true)) "新建会话" else "New Thread"
+    }
 
     override suspend fun openProjectWithName(
         hostId: String,
@@ -959,6 +972,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         reasoningEffort: String,
         accessMode: String,
         createWorktree: Boolean,
+        locale: String,
     ): Result<Session> = runCatching {
         val suffix = randomUuidString().take(8)
         val resolvedWtId = when {
@@ -973,7 +987,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             projectId = projectId,
             worktreeId = resolvedWtId,
             hostId = hostId,
-            title = title.ifBlank { "New Thread" },
+            title = title.ifBlank { defaultNewThreadTitle(locale) },
             harness = resolvedHarness,
             model = model,
             reasoningEffort = reasoningEffort,

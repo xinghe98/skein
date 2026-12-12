@@ -39,6 +39,7 @@ data class SkeinUiActions(
     val onOpenProjectModal: () -> Unit = {},
     val onCloseProjectModal: (dismissedEmpty: Boolean) -> Unit = {},
     val onDismissBanner: () -> Unit = {},
+    val onHandleDeepLink: (String) -> Unit = {},
 
     // Hosts & Pairing
     val onConnectHost: (String) -> Unit = {},
@@ -214,6 +215,7 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onOpenProjectModal = ::openProjectModal,
         onCloseProjectModal = ::closeProjectModal,
         onDismissBanner = ::dismissBanner,
+        onHandleDeepLink = ::handleDeepLink,
         onConnectHost = ::connectHost,
         onDisconnectHost = ::disconnectHost,
         onRemoveHost = ::removeHost,

@@ -1249,15 +1249,25 @@
   "composerNoProjectErr": "Open a project first before sending a message.",
   "headerDraftThread": "New thread",
   "autocompleteFilesTitle": "Files",
+  "autocompleteMentionsTitle": "Mentions",
+  "autocompleteSessionsSection": "Sessions",
+  "autocompleteFilesSection": "Files",
   "autocompleteCommandsTitle": "Commands",
   "autocompleteLoadingFiles": "Loading workspace files…",
   "autocompleteLoadingCommands": "Loading commands…",
   "autocompleteNoFiles": "No matching files",
+  "autocompleteNoMentions": "No matching sessions or files",
   "autocompleteNoCommands": "No matching commands",
   "autocompleteHintKeys": "↑↓ · Tab/↵ · Esc",
   "autocompleteBadgeSkill": "skill",
   "autocompleteBadgeAgent": "cmd",
   "autocompleteBadgeModified": "modified",
+  "autocompleteSessionFilesCount": "{count, plural, one {# file} other {# files}}",
+  "@autocompleteSessionFilesCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
   "settingsRowVimMode": "Vim Mode",
   "settingsRowVimModeDesc": "Enable Vim modal editing, hjkl/Colemak navigation, Leader chords, and :command bar. Turn off for standard desktop input.",
   "settingsSecStandardShortcuts": "Standard Mode Shortcuts",
@@ -1667,6 +1677,7 @@
   "questionActionCancel": "Cancel",
   "questionMultiHint": "Select one or more",
   "questionOptionalBadge": "Optional",
+  "sessionActionRename": "Rename",
   "sessionActionSleep": "Sleep",
   "sessionActionMarkUnread": "Mark as Unread",
   "sessionActionMarkRead": "Mark as Read",
@@ -1916,5 +1927,43 @@
   "usageFootnote": "Aggregated strictly from local Skein turn logs. Uses harness-reported USD cost first, with bundled offline rate table fallback when unreported.",
   "@usageFootnote": {
     "description": "Transparency footnote at the bottom of the Usage page."
+  },
+  "markdownLinkOpenDiff": "Open in Diff",
+  "@markdownLinkOpenDiff": {
+    "description": "Context menu item to jump from a markdown file link to the Diff review panel."
+  },
+  "markdownLinkOpenEditor": "Open in {editor}",
+  "@markdownLinkOpenEditor": {
+    "description": "Context menu item to open a markdown file link in the configured external editor.",
+    "placeholders": {
+      "editor": { "type": "String" }
+    }
+  },
+  "markdownLinkCopyPath": "Copy Path",
+  "@markdownLinkCopyPath": {
+    "description": "Context menu item to copy the resolved path and line range of a markdown file link."
+  },
+  "markdownLinkOpenBrowser": "Open in Browser",
+  "@markdownLinkOpenBrowser": {
+    "description": "Context menu item to open a web link in the default browser."
+  },
+  "markdownLinkCopyUrl": "Copy Link",
+  "@markdownLinkCopyUrl": {
+    "description": "Context menu item to copy the URL of a markdown web link."
+  },
+  "markdownLinkCopiedToast": "Copied {target}",
+  "@markdownLinkCopiedToast": {
+    "description": "Toast confirmation after copying a markdown link or file path.",
+    "placeholders": {
+      "target": { "type": "String" }
+    }
+  },
+  "markdownLinkOpenEditorFailed": "Failed to open {path}: {err}",
+  "@markdownLinkOpenEditorFailed": {
+    "description": "Error toast shown when launching the external editor for a markdown file link fails.",
+    "placeholders": {
+      "path": { "type": "String" },
+      "err": { "type": "String" }
+    }
   }
 }

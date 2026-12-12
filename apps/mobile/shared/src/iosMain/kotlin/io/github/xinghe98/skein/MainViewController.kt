@@ -17,9 +17,14 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import platform.UIKit.UIViewController
 
 private val iosDeepLinkEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+private val iosForegroundEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
 
 fun handleSkeinDeepLink(url: String) {
     iosDeepLinkEvents.tryEmit(url)
+}
+
+fun notifySkeinAppForeground() {
+    iosForegroundEvents.tryEmit(Unit)
 }
 
 fun SkeinRootViewController(
@@ -66,6 +71,12 @@ fun SkeinRootViewController(
     LaunchedEffect(viewModel) {
         iosDeepLinkEvents.collect { url ->
             viewModel.handleDeepLink(url)
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        iosForegroundEvents.collect {
+            viewModel.onAppForeground()
         }
     }
 

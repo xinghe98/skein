@@ -54,6 +54,13 @@ func (app *App) openSettings(page string) {
 		app.settingsPage = settingsPageGeneral
 	}
 	ensureString(&app.editorCmdDraft).Set(app.editorCmd)
+	if app.sessionCreateInFlight {
+		app.sessionCreateUserNavigatedAway = true
+	}
+	if app.awaitingNewThreadID != "" {
+		app.awaitingNewThreadID = ""
+		app.awaitingNewThreadUntil = time.Time{}
+	}
 	app.settingsOpen = true
 	app.vim.SetMode(vim.ModeOverlay)
 	app.vim.SetContext(vim.CtxOverlay)
@@ -2021,7 +2028,7 @@ func (app *App) renderSettingsHostsPage(_ ThemeSpec) {
 												app.bgWG.Add(1)
 												go func(id string) {
 													defer app.bgWG.Done()
-													ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+													ctx, cancel := context.WithTimeout(app.bgCtx, 30*time.Second)
 													defer cancel()
 													if err := app.pool.ConnectHost(ctx, id); err != nil {
 														app.poolMu.Lock()

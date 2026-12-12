@@ -304,6 +304,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "ResizePTY",
         "RespondApproval",
         "RespondQuestionJSON",
+        "ResumeConnections",
         "RetryOptimistic",
         "RevertHunk",
         "RevokePairedClient",
@@ -893,6 +894,10 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     answersJSON: stringArg(args, 3),
                     cancelled: boolArg(args, 4)
                 )
+                return encodeVoid()
+
+            case "ResumeConnections":
+                bridge.resumeConnections()
                 return encodeVoid()
 
             case "RetryOptimistic":

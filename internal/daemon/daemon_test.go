@@ -247,6 +247,7 @@ type testRPCClient struct {
 	eventsCh    chan protocol.EventEnvelope
 	ptyExitCh   chan daemon.PTYExitPayload
 	harnessesCh chan []protocol.HarnessInfo
+	heartbeatCh chan time.Time
 
 	doneCh    chan struct{}
 	closeOnce sync.Once
@@ -259,6 +260,7 @@ func newTestRPCClient(stream transport.Stream) *testRPCClient {
 		eventsCh:    make(chan protocol.EventEnvelope, 256),
 		ptyExitCh:   make(chan daemon.PTYExitPayload, 16),
 		harnessesCh: make(chan []protocol.HarnessInfo, 32),
+		heartbeatCh: make(chan time.Time, 16),
 		doneCh:      make(chan struct{}),
 	}
 	go c.readLoop()
@@ -308,6 +310,16 @@ func (c *testRPCClient) readLoop() {
 				if json.Unmarshal(frame.Params, &payload) == nil {
 					select {
 					case c.harnessesCh <- payload.Harnesses:
+					default:
+					}
+				}
+			case protocol.NotifyHeartbeat:
+				var payload struct {
+					TS time.Time `json:"ts"`
+				}
+				if json.Unmarshal(frame.Params, &payload) == nil {
+					select {
+					case c.heartbeatCh <- payload.TS:
 					default:
 					}
 				}
@@ -5584,4 +5596,182 @@ func TestOrchestratorTurnSendAtomicConcurrentSteerAndInterruptPromote(t *testing
 		t.Fatal("timed out waiting for promoted interrupt prompt dispatch")
 	}
 	hNoSteer.releaseCh <- "end_turn"
+}
+
+func TestRemoteWSSReceivesDaemonHeartbeat(t *testing.T) {
+	restore := daemon.SetDaemonHeartbeatIntervalForTest(25 * time.Millisecond)
+	defer restore()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	homeDir := t.TempDir()
+	srv, err := daemon.NewServer(ctx, daemon.Config{
+		HomeDir:            homeDir,
+		WSSListen:          "127.0.0.1:0",
+		DisableAutoWSS:     true,
+		SkipCatalogPrewarm: true,
+		Drivers:            []adapter.Driver{newMockDriver(protocol.HarnessCodex, false)},
+	})
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("Server.Start failed: %v", err)
+	}
+	defer func() { _ = srv.Shutdown(context.Background()) }()
+
+	// Remote WSS connection must receive daemon.heartbeat once authenticated.
+	wssStream, err := transport.NewWSSDialer().Dial(ctx, transport.EndpointConfig{
+		Address:               "wss://" + srv.WSSAddr() + "/ws",
+		Token:                 srv.LocalToken(),
+		CertFingerprintSHA256: srv.CertFingerprintSHA256(),
+	})
+	if err != nil {
+		t.Fatalf("WSSDialer.Dial failed: %v", err)
+	}
+	wssClient := newTestRPCClient(wssStream)
+	defer wssClient.Close()
+
+	for i := 0; i < 2; i++ {
+		select {
+		case ts := <-wssClient.heartbeatCh:
+			if ts.IsZero() {
+				t.Fatalf("heartbeat #%d had zero timestamp", i+1)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for remote WSS daemon.heartbeat #%d", i+1)
+		}
+	}
+
+	// Local loopback connection should NOT emit daemon.heartbeat.
+	localStream, err := transport.NewLocalDialer().Dial(ctx, transport.EndpointConfig{
+		Address: srv.LoopbackWSURL(),
+		Token:   srv.LocalToken(),
+	})
+	if err != nil {
+		t.Fatalf("LocalDialer.Dial failed: %v", err)
+	}
+	localClient := newTestRPCClient(localStream)
+	defer localClient.Close()
+
+	select {
+	case ts := <-localClient.heartbeatCh:
+		t.Fatalf("unexpected daemon.heartbeat on local loopback connection: %v", ts)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+type failingWriteStream struct {
+	mode       protocol.TransportMode
+	readCh     chan []byte
+	failPush   atomic.Bool
+	writeCount atomic.Int32
+	subAckCh   chan struct{}
+	closedCh   chan struct{}
+	closeOnce  sync.Once
+}
+
+func newFailingWriteStream(mode protocol.TransportMode) *failingWriteStream {
+	return &failingWriteStream{
+		mode:     mode,
+		readCh:   make(chan []byte, 4),
+		subAckCh: make(chan struct{}),
+		closedCh: make(chan struct{}),
+	}
+}
+
+func (s *failingWriteStream) Mode() protocol.TransportMode { return s.mode }
+
+func (s *failingWriteStream) ReadFrame(ctx context.Context) ([]byte, error) {
+	select {
+	case frame := <-s.readCh:
+		return frame, nil
+	case <-s.closedCh:
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *failingWriteStream) WriteFrame(_ context.Context, _ []byte) error {
+	if s.writeCount.Add(1) == 1 {
+		close(s.subAckCh)
+		return nil
+	}
+	if s.failPush.Load() {
+		return errors.New("injected write failure")
+	}
+	return nil
+}
+
+func (s *failingWriteStream) Close() error {
+	s.closeOnce.Do(func() {
+		close(s.closedCh)
+	})
+	return nil
+}
+
+func TestSubscribeEventsWriteFailureClosesStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	srv, err := daemon.NewServer(ctx, daemon.Config{
+		HomeDir:            t.TempDir(),
+		DisableAutoWSS:     true,
+		SkipCatalogPrewarm: true,
+		Drivers:            []adapter.Driver{newMockDriver(protocol.HarnessCodex, false)},
+	})
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("Server.Start failed: %v", err)
+	}
+	defer func() { _ = srv.Shutdown(context.Background()) }()
+
+	stream := newFailingWriteStream(protocol.TransportLocal)
+	stream.failPush.Store(true)
+
+	subReq, err := protocol.NewRequest(protocol.IntID(1), protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatalf("NewRequest failed: %v", err)
+	}
+	rawReq, err := json.Marshal(subReq)
+	if err != nil {
+		t.Fatalf("Marshal subscribe request failed: %v", err)
+	}
+	stream.readCh <- rawReq
+
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		srv.ServeRPCStreamForTest(ctx, stream)
+	}()
+
+	// Wait for events.subscribe RPC response before publishing a live event.
+	select {
+	case <-stream.subAckCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for events.subscribe response")
+	}
+
+	srv.EventHub().Publish(protocol.EventEnvelope{
+		Seq:       1,
+		SessionID: "sess_write_fail",
+		Type:      protocol.EventMessageDelta,
+		Timestamp: time.Now().UTC(),
+	})
+
+	select {
+	case <-stream.closedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected subscribeEvents write failure to close stream promptly")
+	}
+
+	select {
+	case <-serveDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected serveRPCStream to exit after subscribeEvents closed stream")
+	}
 }

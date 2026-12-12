@@ -64,6 +64,7 @@ type Config struct {
 	PTYMgr             *pty.Manager
 	ApprovalPolicy     ApprovalBoundaryPolicy
 	PeerPolicy         *protocol.PeerPolicy
+	DefaultLocale      string
 	SkipCatalogPrewarm bool
 }
 
@@ -200,6 +201,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		WorktreeMgr:     wtMgr,
 		Drivers:         cfg.Drivers,
 		BinaryOverrides: cfg.BinaryOverrides,
+		DefaultLocale:   cfg.DefaultLocale,
 	})
 
 	prevBeforeRemove := wtMgr.OnBeforeRemove
@@ -288,6 +290,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 
 	orch.SetSessionEnvBuilder(srv.peerAuth.BuildSessionEnv)
 	orch.SetPeerAwarenessProvider(srv.peerPresence)
+	orch.SetSessionMentionResolver(srv.peerCoord)
 	orch.SetOnSessionClosed(func(sessionID string) {
 		srv.peerAuth.RevokeSession(sessionID)
 		srv.closePeerConnsForSession(sessionID)
@@ -1008,10 +1011,35 @@ func (s *Server) broadcastNotification(raw []byte) {
 		}
 	}
 	s.connsMu.RUnlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	for _, c := range list {
-		_ = c.writeRaw(ctx, raw)
+	if len(list) == 0 {
+		return
 	}
+
+	frame := append([]byte(nil), raw...)
+	go func() {
+		baseCtx, baseCancel := context.WithCancel(context.Background())
+		defer baseCancel()
+
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-s.shutdownCh:
+				baseCancel()
+			case <-done:
+			}
+		}()
+		defer close(done)
+
+		var wg sync.WaitGroup
+		for _, c := range list {
+			wg.Add(1)
+			go func(conn *rpcConn) {
+				defer wg.Done()
+				writeCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+				defer cancel()
+				_ = conn.writeRaw(writeCtx, frame)
+			}(c)
+		}
+		wg.Wait()
+	}()
 }

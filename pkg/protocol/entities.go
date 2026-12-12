@@ -147,9 +147,21 @@ type SessionDigest struct {
 	UpdatedAt       time.Time        `json:"updated_at"`
 }
 
-// ContextAttachment represents an @file, symbol, diff snippet, or portable handoff attached to a turn.
+// ContextAttachment kind constants.
+const (
+	ContextAttachmentFile           = "file"
+	ContextAttachmentSession        = "session"
+	ContextAttachmentRange          = "range"
+	ContextAttachmentDiffAnnotation = "diff_annotation"
+	ContextAttachmentHandoff        = "handoff"
+)
+
+// ContextAttachment represents an @file, @session, symbol, diff snippet, or portable handoff attached to a turn.
+// For Kind == ContextAttachmentSession ("session"), Path holds the target sibling session ID and
+// Content carries a clean display title on the wire/timeline; the daemon hydrates rich
+// <skein_mentioned_session> XML on the harness turn copy only without polluting persisted events.
 type ContextAttachment struct {
-	Kind      string `json:"kind"` // "file" | "range" | "diff_annotation" | "handoff"
+	Kind      string `json:"kind"` // "file" | "session" | "range" | "diff_annotation" | "handoff"
 	Path      string `json:"path,omitempty"`
 	StartLine int    `json:"start_line,omitempty"`
 	EndLine   int    `json:"end_line,omitempty"`

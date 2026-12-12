@@ -1,5 +1,12 @@
 package daemon
 
+import (
+	"context"
+	"time"
+
+	"github.com/xinghe98/skein/internal/transport"
+)
+
 // LiveSessionCountForTest returns the number of live sessions tracked by o.
 func (o *Orchestrator) LiveSessionCountForTest() int {
 	o.liveMu.RLock()
@@ -37,4 +44,18 @@ func (q *ApprovalQueue) ApprovalEntryStateForTest(approvalID string) (exists, re
 // right before calling store.AppendEvent (after setting entry.resolving = true).
 func (q *ApprovalQueue) SetBeforeResolveAppendForTest(fn func()) {
 	q.testBeforeResolveAppend = fn
+}
+
+// SetDaemonHeartbeatIntervalForTest overrides defaultDaemonHeartbeatInterval and returns a restore func.
+func SetDaemonHeartbeatIntervalForTest(d time.Duration) func() {
+	prev := defaultDaemonHeartbeatInterval
+	defaultDaemonHeartbeatInterval = d
+	return func() {
+		defaultDaemonHeartbeatInterval = prev
+	}
+}
+
+// ServeRPCStreamForTest serves an arbitrary transport.Stream as an authenticated admin connection.
+func (s *Server) ServeRPCStreamForTest(ctx context.Context, stream transport.Stream) {
+	s.serveRPCStream(ctx, stream, authPrincipal{role: authRoleAdmin})
 }

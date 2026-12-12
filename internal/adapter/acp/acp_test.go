@@ -4409,3 +4409,46 @@ func TestACPUsageCacheWriteCostDeltaAndActiveModel(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveAttachmentText_SkipsFilesystemForNonFileKinds(t *testing.T) {
+	dir := t.TempDir()
+	secretPath := filepath.Join(dir, "sess_target.txt")
+	if err := os.WriteFile(secretPath, []byte("TOP_SECRET_DISK_CONTENT"), 0o600); err != nil {
+		t.Fatalf("write fixture file: %v", err)
+	}
+
+	// File and range attachments with empty Content still read from disk.
+	if got := resolveAttachmentText(dir, protocol.ContextAttachment{
+		Kind: protocol.ContextAttachmentFile,
+		Path: "sess_target.txt",
+	}); got != "TOP_SECRET_DISK_CONTENT" {
+		t.Fatalf("expected file attachment to read disk content, got %q", got)
+	}
+
+	// Non-file attachments (session, peer_awareness, handoff, diff_annotation) with empty Content
+	// MUST NOT probe the filesystem even when Path matches an existing file in cwd.
+	for _, kind := range []string{
+		protocol.ContextAttachmentSession,
+		"peer_awareness",
+		protocol.ContextAttachmentHandoff,
+		protocol.ContextAttachmentDiffAnnotation,
+	} {
+		got := resolveAttachmentText(dir, protocol.ContextAttachment{
+			Kind: kind,
+			Path: "sess_target.txt",
+		})
+		if got != "" {
+			t.Fatalf("expected empty text for kind=%q without Content, got %q", kind, got)
+		}
+	}
+
+	// Hydrated session attachment with explicit Content passes through cleanly.
+	xml := `<skein_mentioned_session id="s-2" title="Sibling">ok</skein_mentioned_session>`
+	if got := resolveAttachmentText(dir, protocol.ContextAttachment{
+		Kind:    protocol.ContextAttachmentSession,
+		Path:    "sess_target.txt",
+		Content: xml,
+	}); got != xml {
+		t.Fatalf("expected explicit session Content preserved, got %q", got)
+	}
+}

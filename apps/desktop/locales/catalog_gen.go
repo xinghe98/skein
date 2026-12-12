@@ -7790,6 +7790,42 @@ func (msgs Messages) AutocompleteFilesTitle() string {
 	return Catalog.Format(msgs.locale, "autocompleteFilesTitle", nil)
 }
 
+// AutocompleteMentionsTitle says "Mentions"
+// in the language the app shows.
+func AutocompleteMentionsTitle() string {
+	return i18n.Say(func(l string) string { return In(l).AutocompleteMentionsTitle() })
+}
+
+// AutocompleteMentionsTitle says "Mentions"
+// in the language of msgs.
+func (msgs Messages) AutocompleteMentionsTitle() string {
+	return Catalog.Format(msgs.locale, "autocompleteMentionsTitle", nil)
+}
+
+// AutocompleteSessionsSection says "Sessions"
+// in the language the app shows.
+func AutocompleteSessionsSection() string {
+	return i18n.Say(func(l string) string { return In(l).AutocompleteSessionsSection() })
+}
+
+// AutocompleteSessionsSection says "Sessions"
+// in the language of msgs.
+func (msgs Messages) AutocompleteSessionsSection() string {
+	return Catalog.Format(msgs.locale, "autocompleteSessionsSection", nil)
+}
+
+// AutocompleteFilesSection says "Files"
+// in the language the app shows.
+func AutocompleteFilesSection() string {
+	return i18n.Say(func(l string) string { return In(l).AutocompleteFilesSection() })
+}
+
+// AutocompleteFilesSection says "Files"
+// in the language of msgs.
+func (msgs Messages) AutocompleteFilesSection() string {
+	return Catalog.Format(msgs.locale, "autocompleteFilesSection", nil)
+}
+
 // AutocompleteCommandsTitle says "Commands"
 // in the language the app shows.
 func AutocompleteCommandsTitle() string {
@@ -7836,6 +7872,18 @@ func AutocompleteNoFiles() string {
 // in the language of msgs.
 func (msgs Messages) AutocompleteNoFiles() string {
 	return Catalog.Format(msgs.locale, "autocompleteNoFiles", nil)
+}
+
+// AutocompleteNoMentions says "No matching sessions or files"
+// in the language the app shows.
+func AutocompleteNoMentions() string {
+	return i18n.Say(func(l string) string { return In(l).AutocompleteNoMentions() })
+}
+
+// AutocompleteNoMentions says "No matching sessions or files"
+// in the language of msgs.
+func (msgs Messages) AutocompleteNoMentions() string {
+	return Catalog.Format(msgs.locale, "autocompleteNoMentions", nil)
 }
 
 // AutocompleteNoCommands says "No matching commands"
@@ -7896,6 +7944,18 @@ func AutocompleteBadgeModified() string {
 // in the language of msgs.
 func (msgs Messages) AutocompleteBadgeModified() string {
 	return Catalog.Format(msgs.locale, "autocompleteBadgeModified", nil)
+}
+
+// AutocompleteSessionFilesCount says "{count, plural, one {# file} other {# files}}"
+// in the language the app shows.
+func AutocompleteSessionFilesCount(count int) string {
+	return i18n.Say(func(l string) string { return In(l).AutocompleteSessionFilesCount(count) })
+}
+
+// AutocompleteSessionFilesCount says "{count, plural, one {# file} other {# files}}"
+// in the language of msgs.
+func (msgs Messages) AutocompleteSessionFilesCount(count int) string {
+	return Catalog.Format(msgs.locale, "autocompleteSessionFilesCount", map[string]any{"count": count})
 }
 
 // SettingsRowVimMode says "Vim Mode"
@@ -10046,6 +10106,18 @@ func (msgs Messages) QuestionOptionalBadge() string {
 	return Catalog.Format(msgs.locale, "questionOptionalBadge", nil)
 }
 
+// SessionActionRename says "Rename"
+// in the language the app shows.
+func SessionActionRename() string {
+	return i18n.Say(func(l string) string { return In(l).SessionActionRename() })
+}
+
+// SessionActionRename says "Rename"
+// in the language of msgs.
+func (msgs Messages) SessionActionRename() string {
+	return Catalog.Format(msgs.locale, "sessionActionRename", nil)
+}
+
 // SessionActionSleep says "Sleep"
 // in the language the app shows.
 func SessionActionSleep() string {
@@ -10986,4 +11058,124 @@ func UsageFootnote() string {
 // Transparency footnote at the bottom of the Usage page.
 func (msgs Messages) UsageFootnote() string {
 	return Catalog.Format(msgs.locale, "usageFootnote", nil)
+}
+
+// MarkdownLinkOpenDiff says "Open in Diff"
+// in the language the app shows.
+//
+// Context menu item to jump from a markdown file link to the Diff review
+// panel.
+func MarkdownLinkOpenDiff() string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownLinkOpenDiff() })
+}
+
+// MarkdownLinkOpenDiff says "Open in Diff"
+// in the language of msgs.
+//
+// Context menu item to jump from a markdown file link to the Diff review
+// panel.
+func (msgs Messages) MarkdownLinkOpenDiff() string {
+	return Catalog.Format(msgs.locale, "markdownLinkOpenDiff", nil)
+}
+
+// MarkdownLinkOpenEditor says "Open in {editor}"
+// in the language the app shows.
+//
+// Context menu item to open a markdown file link in the configured external
+// editor.
+func MarkdownLinkOpenEditor(editor string) string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownLinkOpenEditor(editor) })
+}
+
+// MarkdownLinkOpenEditor says "Open in {editor}"
+// in the language of msgs.
+//
+// Context menu item to open a markdown file link in the configured external
+// editor.
+func (msgs Messages) MarkdownLinkOpenEditor(editor string) string {
+	return Catalog.Format(msgs.locale, "markdownLinkOpenEditor", map[string]any{"editor": editor})
+}
+
+// MarkdownLinkCopyPath says "Copy Path"
+// in the language the app shows.
+//
+// Context menu item to copy the resolved path and line range of a markdown
+// file link.
+func MarkdownLinkCopyPath() string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownLinkCopyPath() })
+}
+
+// MarkdownLinkCopyPath says "Copy Path"
+// in the language of msgs.
+//
+// Context menu item to copy the resolved path and line range of a markdown
+// file link.
+func (msgs Messages) MarkdownLinkCopyPath() string {
+	return Catalog.Format(msgs.locale, "markdownLinkCopyPath", nil)
+}
+
+// MarkdownLinkOpenBrowser says "Open in Browser"
+// in the language the app shows.
+//
+// Context menu item to open a web link in the default browser.
+func MarkdownLinkOpenBrowser() string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownLinkOpenBrowser() })
+}
+
+// MarkdownLinkOpenBrowser says "Open in Browser"
+// in the language of msgs.
+//
+// Context menu item to open a web link in the default browser.
+func (msgs Messages) MarkdownLinkOpenBrowser() string {
+	return Catalog.Format(msgs.locale, "markdownLinkOpenBrowser", nil)
+}
+
+// MarkdownLinkCopyUrl says "Copy Link"
+// in the language the app shows.
+//
+// Context menu item to copy the URL of a markdown web link.
+func MarkdownLinkCopyUrl() string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownLinkCopyUrl() })
+}
+
+// MarkdownLinkCopyUrl says "Copy Link"
+// in the language of msgs.
+//
+// Context menu item to copy the URL of a markdown web link.
+func (msgs Messages) MarkdownLinkCopyUrl() string {
+	return Catalog.Format(msgs.locale, "markdownLinkCopyUrl", nil)
+}
+
+// MarkdownLinkCopiedToast says "Copied {target}"
+// in the language the app shows.
+//
+// Toast confirmation after copying a markdown link or file path.
+func MarkdownLinkCopiedToast(target string) string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownLinkCopiedToast(target) })
+}
+
+// MarkdownLinkCopiedToast says "Copied {target}"
+// in the language of msgs.
+//
+// Toast confirmation after copying a markdown link or file path.
+func (msgs Messages) MarkdownLinkCopiedToast(target string) string {
+	return Catalog.Format(msgs.locale, "markdownLinkCopiedToast", map[string]any{"target": target})
+}
+
+// MarkdownLinkOpenEditorFailed says "Failed to open {path}: {err}"
+// in the language the app shows.
+//
+// Error toast shown when launching the external editor for a markdown file
+// link fails.
+func MarkdownLinkOpenEditorFailed(path string, err string) string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownLinkOpenEditorFailed(path, err) })
+}
+
+// MarkdownLinkOpenEditorFailed says "Failed to open {path}: {err}"
+// in the language of msgs.
+//
+// Error toast shown when launching the external editor for a markdown file
+// link fails.
+func (msgs Messages) MarkdownLinkOpenEditorFailed(path string, err string) string {
+	return Catalog.Format(msgs.locale, "markdownLinkOpenEditorFailed", map[string]any{"path": path, "err": err})
 }

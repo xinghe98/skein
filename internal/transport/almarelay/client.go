@@ -56,17 +56,35 @@ func (p *Provider) DialRaw(ctx context.Context, cfg relaybridge.ClientConfig) (r
 	}
 
 	conn.SetReadLimit(MaxClientMessageBytes)
-	return &clientRawConn{conn: conn}, nil
+	return newClientRawConn(conn, p.opts), nil
 }
 
 type clientRawConn struct {
-	conn      *websocket.Conn
-	writeMu   sync.Mutex
-	closeOnce sync.Once
-	closeErr  error
+	conn       *websocket.Conn
+	writeMu    sync.Mutex
+	pingCancel context.CancelFunc
+	pingDone   chan struct{}
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 var _ relaybridge.RawFrameConn = (*clientRawConn)(nil)
+
+func newClientRawConn(conn *websocket.Conn, opts Options) *clientRawConn {
+	c := &clientRawConn{conn: conn}
+	if opts.PingInterval > 0 {
+		pingCtx, pingCancel := context.WithCancel(context.Background())
+		c.pingCancel = pingCancel
+		c.pingDone = make(chan struct{})
+		go func() {
+			defer close(c.pingDone)
+			runWSPingLoop(pingCtx, conn, opts.PingInterval, opts.PingTimeout, opts.PingMaxMiss, func() {
+				_ = conn.CloseNow()
+			})
+		}()
+	}
+	return c
+}
 
 func (c *clientRawConn) ReadRaw(ctx context.Context) ([]byte, error) {
 	_, data, err := c.conn.Read(ctx)
@@ -91,8 +109,14 @@ func (c *clientRawConn) WriteRaw(ctx context.Context, payload []byte) error {
 
 func (c *clientRawConn) Close() error {
 	c.closeOnce.Do(func() {
+		if c.pingCancel != nil {
+			c.pingCancel()
+		}
 		if err := c.conn.Close(websocket.StatusNormalClosure, ""); err != nil {
 			_ = c.conn.CloseNow()
+		}
+		if c.pingDone != nil {
+			<-c.pingDone
 		}
 	})
 	return c.closeErr

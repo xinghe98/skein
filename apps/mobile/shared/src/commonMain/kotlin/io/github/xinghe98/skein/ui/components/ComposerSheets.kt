@@ -6,6 +6,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.GppGood
 import androidx.compose.material.icons.outlined.GppMaybe
 import androidx.compose.material.icons.outlined.Image
@@ -88,9 +90,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.protocol.BranchRef
 import io.github.xinghe98.skein.protocol.HarnessInfo
 import io.github.xinghe98.skein.protocol.ModelInfo
+import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SlashCommand
@@ -2223,6 +2227,210 @@ private fun fuzzyMatchScore(path: String, queryLower: String): Int? {
     return null
 }
 
+internal data class SessionAutocompleteCandidate(
+    val session: Session,
+    val displayTitle: String,
+    val harness: String,
+    val status: String,
+    val branch: String,
+    val activeTool: String,
+    val touchedFileCount: Int,
+)
+
+private data class RankedSessionAutocompleteCandidate(
+    val candidate: SessionAutocompleteCandidate,
+    val score: Int,
+    val activePriority: Int,
+    val updatedAtMs: Long,
+)
+
+internal fun rankSessionAutocompleteCandidates(
+    sessions: List<Session>,
+    peerPresences: Map<String, PeerPresence> = emptyMap(),
+    worktrees: List<WorktreeInfo> = emptyList(),
+    currentSessionId: String? = null,
+    projectId: String? = null,
+    query: String = "",
+    limit: Int = 12,
+): List<SessionAutocompleteCandidate> {
+    if (limit <= 0) return emptyList()
+    val normalizedProjectId = projectId?.trim().orEmpty()
+    val normalizedCurrentId = currentSessionId?.trim().orEmpty()
+    val q = query.trim().lowercase()
+    val seen = LinkedHashSet<String>()
+    val ranked = ArrayList<RankedSessionAutocompleteCandidate>()
+
+    for (session in sessions) {
+        val sid = session.id.trim()
+        if (sid.isEmpty() || !seen.add(sid)) continue
+        if (session.archived) continue
+        if (normalizedProjectId.isNotEmpty() && session.projectId != normalizedProjectId) continue
+        if (normalizedCurrentId.isNotEmpty() && session.id == normalizedCurrentId) continue
+
+        val presence = peerPresences[session.id]
+        val wt = session.worktreeId.takeIf { it.isNotBlank() }?.let { wid ->
+            worktrees.firstOrNull { it.id == wid }
+        }
+
+        val displayTitle = session.title.trim()
+            .ifEmpty { presence?.title?.trim().orEmpty() }
+            .ifEmpty { session.id }
+        val harness = session.harness.trim().ifEmpty { presence?.harness?.trim().orEmpty() }
+        val status = presence?.status?.trim()?.ifEmpty { null }
+            ?: session.status.trim().ifEmpty { ProtocolConstants.SESSION_IDLE }
+        val branch = presence?.branch?.trim()?.ifEmpty { null }
+            ?: wt?.branch?.trim()?.ifEmpty { null }
+            ?: wt?.name?.trim()?.ifEmpty { null }
+            ?: session.sourceContext?.branch?.trim().orEmpty()
+        val activeTool = presence?.activeTool?.trim().orEmpty()
+        val currentIntent = presence?.currentIntent?.trim().orEmpty()
+        val touchedFileCount = presence?.touchedFiles?.size ?: 0
+        val updatedAtMs = IsoTimeParser.parseEpochMillis(
+            presence?.updatedAt?.ifBlank { session.updatedAt } ?: session.updatedAt,
+        ) ?: 0L
+
+        val score = sessionAutocompleteMatchScore(
+            title = displayTitle,
+            branch = branch,
+            sessionId = session.id,
+            harness = harness,
+            currentIntent = currentIntent,
+            activeTool = activeTool,
+            queryLower = q,
+        ) ?: continue
+
+        ranked += RankedSessionAutocompleteCandidate(
+            candidate = SessionAutocompleteCandidate(
+                session = session,
+                displayTitle = displayTitle,
+                harness = harness,
+                status = status,
+                branch = branch,
+                activeTool = activeTool,
+                touchedFileCount = touchedFileCount,
+            ),
+            score = score,
+            activePriority = sessionActivePriority(status),
+            updatedAtMs = updatedAtMs,
+        )
+    }
+
+    val comparator = if (q.isNotEmpty()) {
+        compareByDescending<RankedSessionAutocompleteCandidate> { it.score }
+            .thenByDescending { it.activePriority }
+            .thenByDescending { it.updatedAtMs }
+            .thenBy { it.candidate.displayTitle.lowercase() }
+            .thenBy { it.candidate.session.id }
+    } else {
+        compareByDescending<RankedSessionAutocompleteCandidate> { it.activePriority }
+            .thenByDescending { it.updatedAtMs }
+            .thenBy { it.candidate.displayTitle.lowercase() }
+            .thenBy { it.candidate.session.id }
+    }
+
+    return ranked
+        .sortedWith(comparator)
+        .take(limit)
+        .map { it.candidate }
+}
+
+private fun sessionActivePriority(status: String): Int =
+    when (status.trim().lowercase()) {
+        ProtocolConstants.SESSION_WAITING_APPROVAL,
+        ProtocolConstants.SESSION_RUNNING,
+        -> 2
+        ProtocolConstants.SESSION_ERROR -> 1
+        else -> 0
+    }
+
+private fun sessionAutocompleteMatchScore(
+    title: String,
+    branch: String,
+    sessionId: String,
+    harness: String,
+    currentIntent: String,
+    activeTool: String,
+    queryLower: String,
+): Int? {
+    if (queryLower.isEmpty()) return 10
+    val titleLower = title.lowercase()
+    val branchLower = branch.lowercase()
+    val idLower = sessionId.lowercase()
+    val harnessLower = harness.lowercase()
+    val harnessShortLower = if (harness.isNotBlank()) harnessShortName(harness).lowercase() else ""
+    val intentLower = currentIntent.lowercase()
+    val activeToolLower = activeTool.lowercase()
+
+    var best = 0
+    if (titleLower == queryLower) {
+        best = maxOf(best, 100)
+    } else if (titleLower.startsWith(queryLower)) {
+        best = maxOf(best, 85)
+    } else if (matchesWordStart(titleLower, queryLower)) {
+        best = maxOf(best, 75)
+    } else if (titleLower.contains(queryLower)) {
+        best = maxOf(best, 65)
+    }
+
+    if (branchLower.isNotEmpty()) {
+        if (branchLower.startsWith(queryLower)) {
+            best = maxOf(best, 55)
+        } else if (branchLower.contains(queryLower)) {
+            best = maxOf(best, 45)
+        }
+    }
+
+    if (idLower.startsWith(queryLower)) {
+        best = maxOf(best, 50)
+    } else if (idLower.contains(queryLower)) {
+        best = maxOf(best, 40)
+    }
+
+    if ((harnessLower.isNotEmpty() && harnessLower.contains(queryLower)) ||
+        (harnessShortLower.isNotEmpty() && harnessShortLower.contains(queryLower))
+    ) {
+        best = maxOf(best, 35)
+    }
+
+    if ((intentLower.isNotEmpty() && intentLower.contains(queryLower)) ||
+        (activeToolLower.isNotEmpty() && activeToolLower.contains(queryLower))
+    ) {
+        best = maxOf(best, 30)
+    }
+
+    if (best == 0 && isOrderedSubsequence(titleLower, queryLower)) {
+        best = 20
+    }
+
+    return best.takeIf { it > 0 }
+}
+
+private fun matchesWordStart(textLower: String, queryLower: String): Boolean {
+    var searchFrom = 1
+    while (searchFrom < textLower.length) {
+        val idx = textLower.indexOf(queryLower, startIndex = searchFrom)
+        if (idx < 0) return false
+        val prev = textLower[idx - 1]
+        if (prev.isWhitespace() || prev == '/' || prev == '-' || prev == '_' || prev == '.') {
+            return true
+        }
+        searchFrom = idx + 1
+    }
+    return false
+}
+
+private fun isOrderedSubsequence(textLower: String, queryLower: String): Boolean {
+    if (queryLower.isEmpty()) return true
+    var qi = 0
+    for (ch in textLower) {
+        if (ch == queryLower[qi]) {
+            qi++
+            if (qi == queryLower.length) return true
+        }
+    }
+    return false
+}
+
 @Composable
 fun ComposerAutocompleteTray(
     trigger: AutocompleteTrigger,
@@ -2233,6 +2441,12 @@ fun ComposerAutocompleteTray(
     onSelectCommand: (SlashCommand) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    projectSessions: List<Session> = emptyList(),
+    currentSessionId: String? = null,
+    projectId: String? = null,
+    peerPresences: Map<String, PeerPresence> = emptyMap(),
+    worktrees: List<WorktreeInfo> = emptyList(),
+    onSelectSession: (Session) -> Unit = {},
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -2242,6 +2456,16 @@ fun ComposerAutocompleteTray(
         lastActiveTrigger = trigger
     }
     val shownTrigger = if (trigger.kind != AutocompleteKind.NONE) trigger else lastActiveTrigger
+    val hasSiblingSessions = remember(projectSessions, currentSessionId, projectId) {
+        val normProj = projectId?.trim().orEmpty()
+        val normCurr = currentSessionId?.trim().orEmpty()
+        projectSessions.any { sess ->
+            sess.id.isNotBlank() &&
+                !sess.archived &&
+                (normProj.isEmpty() || sess.projectId == normProj) &&
+                (normCurr.isEmpty() || sess.id != normCurr)
+        }
+    }
 
     AnimatedVisibility(
         visible = trigger.kind != AutocompleteKind.NONE,
@@ -2269,14 +2493,13 @@ fun ComposerAutocompleteTray(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    val headerTitleKey = when {
+                        shownTrigger.kind == AutocompleteKind.COMMANDS -> SkeinStr.autocomplete_commands_title
+                        hasSiblingSessions -> SkeinStr.autocomplete_mentions_title
+                        else -> SkeinStr.autocomplete_files_title
+                    }
                     Text(
-                        text = skeinString(
-                            if (shownTrigger.kind == AutocompleteKind.FILES) {
-                                SkeinStr.autocomplete_files_title
-                            } else {
-                                SkeinStr.autocomplete_commands_title
-                            },
-                        ),
+                        text = skeinString(headerTitleKey),
                         color = colors.textMuted,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -2296,12 +2519,35 @@ fun ComposerAutocompleteTray(
 
                 when (shownTrigger.kind) {
                     AutocompleteKind.FILES -> {
-                        val matches = remember(worktreeFiles, modifiedFiles, shownTrigger.query) {
+                        val sessionMatches = remember(
+                            projectSessions,
+                            peerPresences,
+                            worktrees,
+                            currentSessionId,
+                            projectId,
+                            shownTrigger.query,
+                        ) {
+                            rankSessionAutocompleteCandidates(
+                                sessions = projectSessions,
+                                peerPresences = peerPresences,
+                                worktrees = worktrees,
+                                currentSessionId = currentSessionId,
+                                projectId = projectId,
+                                query = shownTrigger.query,
+                            )
+                        }
+                        val fileMatches = remember(worktreeFiles, modifiedFiles, shownTrigger.query) {
                             rankFileAutocompleteCandidates(worktreeFiles, modifiedFiles, shownTrigger.query)
                         }
-                        if (matches.isEmpty()) {
+                        if (sessionMatches.isEmpty() && fileMatches.isEmpty()) {
                             Text(
-                                text = skeinString(SkeinStr.autocomplete_no_files),
+                                text = skeinString(
+                                    if (hasSiblingSessions) {
+                                        SkeinStr.autocomplete_no_mentions
+                                    } else {
+                                        SkeinStr.autocomplete_no_files
+                                    },
+                                ),
                                 color = colors.textMuted,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = Space2),
@@ -2310,56 +2556,223 @@ fun ComposerAutocompleteTray(
                             LazyColumn(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 196.dp),
+                                    .heightIn(max = if (hasSiblingSessions) 264.dp else 196.dp),
                                 contentPadding = PaddingValues(bottom = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
                             ) {
-                                itemsIndexed(matches, key = { _, it -> "ac-file-${it.path}" }) { idx, item ->
-                                    val base = item.path.substringAfterLast('/')
-                                    val dir = item.path.substringBeforeLast('/', "")
-                                    SkeinSegmentedRow(
-                                        shape = skeinSegmentShape(idx, matches.size, outer = 10.dp, inner = 0.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                        showBottomDivider = idx < matches.lastIndex,
-                                        dividerStartIndent = 34.dp,
-                                        onClick = { onSelectFile(item.path) },
-                                    ) {
+                                if (sessionMatches.isNotEmpty()) {
+                                    item(key = "ac-sec-sessions") {
                                         Row(
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Outlined.Description,
+                                                imageVector = Icons.Outlined.Forum,
                                                 contentDescription = null,
-                                                tint = colors.textMuted,
-                                                modifier = Modifier.size(17.dp),
+                                                tint = colors.activeControlTint,
+                                                modifier = Modifier.size(13.dp),
                                             )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = base,
-                                                    color = colors.text,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                if (dir.isNotEmpty()) {
+                                            Text(
+                                                text = skeinString(SkeinStr.autocomplete_sessions_section),
+                                                color = colors.textMuted,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = "${sessionMatches.size}",
+                                                color = colors.textMuted,
+                                                style = SkeinTypographyTokens.monoSmall,
+                                            )
+                                        }
+                                    }
+
+                                    itemsIndexed(
+                                        items = sessionMatches,
+                                        key = { _, it -> "ac-sess-${it.session.id}" },
+                                    ) { idx, item ->
+                                        val (statusLabelKey, statusAccent) = when (item.status.trim().lowercase()) {
+                                            ProtocolConstants.SESSION_RUNNING ->
+                                                SkeinStr.status_running to tokens.statusWorking
+                                            ProtocolConstants.SESSION_WAITING_APPROVAL ->
+                                                SkeinStr.status_waiting_approval to tokens.statusApproval
+                                            ProtocolConstants.SESSION_ERROR ->
+                                                SkeinStr.status_error to tokens.statusFailed
+                                            ProtocolConstants.SESSION_STOPPED ->
+                                                SkeinStr.status_stopped to colors.textMuted
+                                            else ->
+                                                SkeinStr.status_idle to colors.textMuted
+                                        }
+                                        val metaText = listOfNotNull(
+                                            item.harness.takeIf { it.isNotBlank() }?.let { harnessShortName(it) },
+                                            item.branch.takeIf { it.isNotBlank() },
+                                            item.touchedFileCount.takeIf { it > 0 }?.let {
+                                                skeinString(SkeinStr.autocomplete_session_files_count, it)
+                                            },
+                                        ).joinToString(" · ")
+
+                                        SkeinSegmentedRow(
+                                            shape = skeinSegmentShape(idx, sessionMatches.size, outer = 10.dp, inner = 0.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                            showBottomDivider = idx < sessionMatches.lastIndex,
+                                            dividerStartIndent = 34.dp,
+                                            onClick = { onSelectSession(item.session) },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.size(20.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    if (item.harness.isNotBlank()) {
+                                                        BrandLogo(
+                                                            brand = resolveHarnessBrand(item.harness),
+                                                            size = 16.dp,
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.Forum,
+                                                            contentDescription = null,
+                                                            tint = colors.activeControlTint,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomEnd)
+                                                            .size(6.dp)
+                                                            .clip(CircleShape)
+                                                            .background(statusAccent),
+                                                    )
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = dir,
-                                                        color = colors.textMuted,
-                                                        style = SkeinTypographyTokens.monoSmall,
+                                                        text = item.displayTitle,
+                                                        color = colors.text,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
+                                                    if (metaText.isNotEmpty()) {
+                                                        Text(
+                                                            text = metaText,
+                                                            color = colors.textMuted,
+                                                            style = SkeinTypographyTokens.monoSmall,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
                                                 }
-                                            }
-                                            if (item.modified) {
                                                 SkeinPill(
-                                                    label = skeinString(SkeinStr.autocomplete_badge_modified),
-                                                    accentColor = tokens.statusApproval,
-                                                    monospace = true,
+                                                    label = skeinString(statusLabelKey),
+                                                    accentColor = statusAccent,
                                                 )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (sessionMatches.isNotEmpty() && fileMatches.isNotEmpty()) {
+                                    item(key = "ac-section-divider") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 8.dp),
+                                        ) {
+                                            HorizontalDivider(
+                                                thickness = 1.5.dp,
+                                                color = colors.borderControl.copy(
+                                                    alpha = if (colors.isDark) 0.65f else 0.50f,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (fileMatches.isNotEmpty()) {
+                                    if (hasSiblingSessions) {
+                                        item(key = "ac-sec-files") {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Description,
+                                                    contentDescription = null,
+                                                    tint = colors.textMuted,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                                Text(
+                                                    text = skeinString(SkeinStr.autocomplete_files_section),
+                                                    color = colors.textMuted,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                                Text(
+                                                    text = "${fileMatches.size}",
+                                                    color = colors.textMuted,
+                                                    style = SkeinTypographyTokens.monoSmall,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    itemsIndexed(fileMatches, key = { _, it -> "ac-file-${it.path}" }) { idx, item ->
+                                        val base = item.path.substringAfterLast('/')
+                                        val dir = item.path.substringBeforeLast('/', "")
+                                        SkeinSegmentedRow(
+                                            shape = skeinSegmentShape(idx, fileMatches.size, outer = 10.dp, inner = 0.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                            showBottomDivider = idx < fileMatches.lastIndex,
+                                            dividerStartIndent = 34.dp,
+                                            onClick = { onSelectFile(item.path) },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Description,
+                                                    contentDescription = null,
+                                                    tint = colors.textMuted,
+                                                    modifier = Modifier.size(17.dp),
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = base,
+                                                        color = colors.text,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    if (dir.isNotEmpty()) {
+                                                        Text(
+                                                            text = dir,
+                                                            color = colors.textMuted,
+                                                            style = SkeinTypographyTokens.monoSmall,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                }
+                                                if (item.modified) {
+                                                    SkeinPill(
+                                                        label = skeinString(SkeinStr.autocomplete_badge_modified),
+                                                        accentColor = tokens.statusApproval,
+                                                        monospace = true,
+                                                    )
+                                                }
                                             }
                                         }
                                     }

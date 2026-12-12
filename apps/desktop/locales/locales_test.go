@@ -681,6 +681,32 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := en.UsageFootnote(); got == "" || zh.UsageFootnote() == "" {
 		t.Fatalf("UsageFootnote unexpectedly empty")
 	}
+
+	// Verify @session mention autocomplete bilingual entries.
+	if got := en.AutocompleteMentionsTitle(); got != "Mentions" || zh.AutocompleteMentionsTitle() != "引用" {
+		t.Fatalf("AutocompleteMentionsTitle unexpected: en=%q zh=%q", en.AutocompleteMentionsTitle(), zh.AutocompleteMentionsTitle())
+	}
+	if got := en.AutocompleteSessionsSection(); got != "Sessions" || zh.AutocompleteSessionsSection() != "同项目会话" {
+		t.Fatalf("AutocompleteSessionsSection unexpected: en=%q zh=%q", en.AutocompleteSessionsSection(), zh.AutocompleteSessionsSection())
+	}
+	if got := en.AutocompleteFilesSection(); got != "Files" || zh.AutocompleteFilesSection() != "文件引用" {
+		t.Fatalf("AutocompleteFilesSection unexpected: en=%q zh=%q", en.AutocompleteFilesSection(), zh.AutocompleteFilesSection())
+	}
+	if got := en.AutocompleteNoMentions(); got != "No matching sessions or files" || zh.AutocompleteNoMentions() != "未找到匹配的会话或文件" {
+		t.Fatalf("AutocompleteNoMentions unexpected: en=%q zh=%q", en.AutocompleteNoMentions(), zh.AutocompleteNoMentions())
+	}
+	if got := en.AutocompleteSessionFilesCount(1); got != "1 file" {
+		t.Fatalf("en-US AutocompleteSessionFilesCount(1) = %q", got)
+	}
+	if got := en.AutocompleteSessionFilesCount(3); got != "3 files" {
+		t.Fatalf("en-US AutocompleteSessionFilesCount(3) = %q", got)
+	}
+	if got := zh.AutocompleteSessionFilesCount(1); got != "1 个文件" {
+		t.Fatalf("zh-CN AutocompleteSessionFilesCount(1) = %q", got)
+	}
+	if got := zh.AutocompleteSessionFilesCount(3); got != "3 个文件" {
+		t.Fatalf("zh-CN AutocompleteSessionFilesCount(3) = %q", got)
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

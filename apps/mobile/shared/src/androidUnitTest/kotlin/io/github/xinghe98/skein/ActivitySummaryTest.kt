@@ -15,6 +15,7 @@ import io.github.xinghe98.skein.ui.components.LIVE_ACTIVITY_DWELL_MS
 import io.github.xinghe98.skein.ui.components.buildActivityDetailFileLines
 import io.github.xinghe98.skein.ui.components.buildActivityDetailPreview
 import io.github.xinghe98.skein.ui.components.buildActivityItemCopyText
+import io.github.xinghe98.skein.ui.components.extractSubagentSubtitle
 import io.github.xinghe98.skein.ui.components.filterVisibleLiveActivityItems
 import io.github.xinghe98.skein.ui.components.formatActivityDuration
 import io.github.xinghe98.skein.ui.components.formatActivitySummaryText
@@ -756,5 +757,46 @@ class ActivitySummaryTest {
                 rawColorRegex.containsMatchIn(src),
             )
         }
+    }
+
+    @Test
+    fun `subagent subtitle extraction and inline toggle contract keep tool drawer folded`() {
+        val withRoleJson = ActivityItem(
+            id = "sa-1",
+            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+            title = "Run invoke_subagent",
+            inputText = """{"Role":"Mobile UI Auditor","Prompt":"Check touch targets"}""",
+        )
+        assertEquals("Mobile UI Auditor", extractSubagentSubtitle(withRoleJson))
+
+        val withSummary = ActivityItem(
+            id = "sa-2",
+            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+            title = "Run invoke_subagent",
+            summary = "Verifying parity gates\nsecond line",
+            inputText = """{"Role":"Ignored when summary exists"}""",
+        )
+        assertEquals("Verifying parity gates", extractSubagentSubtitle(withSummary))
+
+        val duplicateTitle = ActivityItem(
+            id = "sa-3",
+            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+            title = "Mobile UI Auditor",
+            summary = "Mobile UI Auditor",
+            inputText = """{"Role":"Mobile UI Auditor","Prompt":"Inspect diff view"}""",
+        )
+        assertEquals("Inspect diff view", extractSubagentSubtitle(duplicateTitle))
+
+        val cardSrc = locateRepoFile(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ActivitySummaryCard.kt",
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "SubagentActivityCard must toggle its own item via onToggleItem",
+            cardSrc.contains("onToggle = { onToggleItem(sa.id) }"),
+        )
+        assertFalse(
+            "SubagentActivityCard must not call onInspectActiveItem (which expands the tool-use drawer)",
+            cardSrc.contains("onInspectActiveItem(sa.id)"),
+        )
     }
 }

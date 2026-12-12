@@ -17,6 +17,7 @@ import (
 const (
 	DefaultAttentionReadyLimit = 12
 	DefaultRankedFilesLimit    = 30
+	DefaultRankedSessionsLimit = 12
 	DefaultPlanMaxUnwindowed   = 6
 	DefaultPlanWindowSize      = 3
 )
@@ -123,6 +124,19 @@ type RankedFileCandidate struct {
 	Path     string `json:"path"`
 	Modified bool   `json:"modified"`
 	Score    int    `json:"score"`
+}
+
+// RankedSessionCandidate represents one scored sibling session match returned by RankProjectSessions.
+type RankedSessionCandidate struct {
+	SessionID    string                 `json:"session_id"`
+	ProjectID    string                 `json:"project_id"`
+	Title        string                 `json:"title"`
+	Harness      protocol.HarnessKind   `json:"harness"`
+	Status       protocol.SessionStatus `json:"status"`
+	Branch       string                 `json:"branch,omitempty"`
+	ActiveTool   string                 `json:"active_tool,omitempty"`
+	TouchedCount int                    `json:"touched_count,omitempty"`
+	Score        int                    `json:"score"`
 }
 
 // LiveActivitySnapshot is the unified live-surface projection consumed by iOS
@@ -741,6 +755,149 @@ func RankWorktreeFiles(files []string, modified []string, query string, limit in
 		ranked = ranked[:limit]
 	}
 	return ranked
+}
+
+// RankProjectSessions ranks sibling sessions within a project for @session mention autocomplete.
+// It filters to the same project (when projectID is non-empty), excludes currentSessionID,
+// merges live PeerPresence and WorktreeInfo metadata, scores matches deterministically across
+// title/branch/session_id/harness/intent/active_tool/subsequence, and sorts by score (when query
+// is non-empty), active status priority, recency, title, and session ID.
+func RankProjectSessions(
+	sessions []protocol.Session,
+	presences map[string]protocol.PeerPresence,
+	worktrees map[string]protocol.WorktreeInfo,
+	currentSessionID string,
+	projectID string,
+	query string,
+	limit int,
+) []RankedSessionCandidate {
+	if limit <= 0 {
+		limit = DefaultRankedSessionsLimit
+	}
+	currentSessionID = strings.TrimSpace(currentSessionID)
+	projectID = strings.TrimSpace(projectID)
+	queryLower := strings.ToLower(strings.TrimSpace(query))
+
+	type rankedSessionRow struct {
+		candidate  RankedSessionCandidate
+		priority   int
+		updatedAt  time.Time
+		titleLower string
+	}
+
+	seen := make(map[string]bool, len(sessions))
+	rows := make([]rankedSessionRow, 0, len(sessions))
+
+	for _, sess := range sessions {
+		id := strings.TrimSpace(sess.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		if currentSessionID != "" && id == currentSessionID {
+			continue
+		}
+		sessProjectID := strings.TrimSpace(sess.ProjectID)
+		if projectID != "" && sessProjectID != projectID {
+			continue
+		}
+		seen[id] = true
+
+		var pres protocol.PeerPresence
+		if presences != nil {
+			pres = presences[id]
+		}
+		var wt protocol.WorktreeInfo
+		if worktrees != nil {
+			if wtID := strings.TrimSpace(sess.WorktreeID); wtID != "" {
+				wt = worktrees[wtID]
+			}
+		}
+
+		status := pres.Status
+		if strings.TrimSpace(string(status)) == "" {
+			status = sess.Status
+		}
+		if strings.TrimSpace(string(status)) == "" {
+			status = protocol.SessionIdle
+		}
+
+		branch := strings.TrimSpace(pres.Branch)
+		if branch == "" {
+			branch = strings.TrimSpace(wt.Branch)
+		}
+		if branch == "" {
+			branch = strings.TrimSpace(wt.Name)
+		}
+		if branch == "" && sess.SourceContext != nil {
+			branch = strings.TrimSpace(sess.SourceContext.Branch)
+		}
+
+		title := strings.TrimSpace(sess.Title)
+		if title == "" {
+			title = strings.TrimSpace(pres.Title)
+		}
+		if title == "" {
+			title = id
+		}
+
+		harness := resolveHarness(sess.Harness, pres.Harness)
+		activeTool := strings.TrimSpace(pres.ActiveTool)
+		currentIntent := strings.TrimSpace(pres.CurrentIntent)
+		touchedCount := len(pres.TouchedFiles)
+
+		score, ok := scoreProjectSessionMatch(title, branch, id, harness, currentIntent, activeTool, queryLower)
+		if !ok {
+			continue
+		}
+
+		updatedAt := sess.UpdatedAt
+		if pres.UpdatedAt.After(updatedAt) {
+			updatedAt = pres.UpdatedAt
+		}
+
+		rows = append(rows, rankedSessionRow{
+			candidate: RankedSessionCandidate{
+				SessionID:    id,
+				ProjectID:    sessProjectID,
+				Title:        title,
+				Harness:      harness,
+				Status:       status,
+				Branch:       branch,
+				ActiveTool:   activeTool,
+				TouchedCount: touchedCount,
+				Score:        score,
+			},
+			priority:   sessionMentionPriority(status),
+			updatedAt:  updatedAt,
+			titleLower: strings.ToLower(title),
+		})
+	}
+
+	sort.Slice(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if queryLower != "" && a.candidate.Score != b.candidate.Score {
+			return a.candidate.Score > b.candidate.Score
+		}
+		if a.priority != b.priority {
+			return a.priority > b.priority
+		}
+		if !a.updatedAt.Equal(b.updatedAt) {
+			return a.updatedAt.After(b.updatedAt)
+		}
+		if a.titleLower != b.titleLower {
+			return a.titleLower < b.titleLower
+		}
+		return a.candidate.SessionID < b.candidate.SessionID
+	})
+
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+	out := make([]RankedSessionCandidate, len(rows))
+	for i, r := range rows {
+		out[i] = r.candidate
+	}
+	return out
 }
 
 // WindowPlanSteps enforces the compact Plan Tray windowing invariant: when len(steps)
@@ -1522,15 +1679,150 @@ func scoreWorktreeFileMatch(normPath, queryLower string) (int, bool) {
 		return 40, true
 	}
 
+	if isOrderedRuneSubsequence(lower, queryLower) {
+		return 20, true
+	}
+	return 0, false
+}
+
+func sessionMentionPriority(status protocol.SessionStatus) int {
+	switch status {
+	case protocol.SessionWaitingApproval, protocol.SessionRunning:
+		return 2
+	case protocol.SessionError:
+		return 1
+	case protocol.SessionIdle, protocol.SessionStopped:
+		return 0
+	default:
+		return 0
+	}
+}
+
+func scoreProjectSessionMatch(
+	title string,
+	branch string,
+	sessionID string,
+	harness protocol.HarnessKind,
+	currentIntent string,
+	activeTool string,
+	queryLower string,
+) (int, bool) {
+	if queryLower == "" {
+		return 10, true
+	}
+
+	best := 0
+	updateBest := func(score int) {
+		if score > best {
+			best = score
+		}
+	}
+
+	titleLower := strings.ToLower(title)
+	if titleLower != "" {
+		switch {
+		case titleLower == queryLower:
+			updateBest(100)
+		case strings.HasPrefix(titleLower, queryLower):
+			updateBest(85)
+		case hasSessionWordPrefix(titleLower, queryLower):
+			updateBest(75)
+		case strings.Contains(titleLower, queryLower):
+			updateBest(65)
+		case isOrderedRuneSubsequence(titleLower, queryLower):
+			updateBest(20)
+		}
+	}
+
+	if branchLower := strings.ToLower(branch); branchLower != "" {
+		switch {
+		case strings.HasPrefix(branchLower, queryLower):
+			updateBest(55)
+		case strings.Contains(branchLower, queryLower):
+			updateBest(45)
+		}
+	}
+
+	if idLower := strings.ToLower(sessionID); idLower != "" {
+		switch {
+		case strings.HasPrefix(idLower, queryLower):
+			updateBest(50)
+		case strings.Contains(idLower, queryLower):
+			updateBest(40)
+		}
+	}
+
+	if matchesHarnessSearch(harness, queryLower) {
+		updateBest(35)
+	}
+
+	intentLower := strings.ToLower(currentIntent)
+	toolLower := strings.ToLower(activeTool)
+	if (intentLower != "" && strings.Contains(intentLower, queryLower)) ||
+		(toolLower != "" && strings.Contains(toolLower, queryLower)) {
+		updateBest(30)
+	}
+
+	if best > 0 {
+		return best, true
+	}
+	return 0, false
+}
+
+func hasSessionWordPrefix(lowerText, queryLower string) bool {
+	if lowerText == "" || queryLower == "" {
+		return false
+	}
+	prevDelim := false
+	for i, r := range lowerText {
+		if prevDelim && strings.HasPrefix(lowerText[i:], queryLower) {
+			return true
+		}
+		prevDelim = r == ' ' || r == '/' || r == '-' || r == '_' || r == '.'
+	}
+	return false
+}
+
+func matchesHarnessSearch(harness protocol.HarnessKind, queryLower string) bool {
+	if queryLower == "" {
+		return false
+	}
+	raw := strings.ToLower(strings.TrimSpace(string(harness)))
+	if raw == "" {
+		return false
+	}
+	if strings.Contains(raw, queryLower) {
+		return true
+	}
+	switch protocol.HarnessKind(raw) {
+	case protocol.HarnessAntigravity:
+		return strings.Contains("antigravity", queryLower)
+	case protocol.HarnessOMP:
+		return strings.Contains("oh-my-pi", queryLower)
+	case protocol.HarnessOpenCode:
+		return strings.Contains("opencode", queryLower)
+	case protocol.HarnessCodex:
+		return strings.Contains("codex", queryLower)
+	case protocol.HarnessDroid:
+		return strings.Contains("droid", queryLower)
+	default:
+		return false
+	}
+}
+
+func isOrderedRuneSubsequence(lowerText, queryLower string) bool {
+	if lowerText == "" || queryLower == "" {
+		return false
+	}
 	qRunes := []rune(queryLower)
 	qi := 0
-	for _, r := range lower {
+	for _, r := range lowerText {
 		if r == qRunes[qi] {
 			qi++
 			if qi == len(qRunes) {
-				return 20, true
+				return true
 			}
 		}
 	}
-	return 0, false
+	return false
 }

@@ -93,8 +93,10 @@ func loadMigrations(fsys fs.FS) ([]migrationFile, error) {
 }
 
 const (
-	defaultReplayLimit = 500
-	maxSummaryRunes    = 160
+	defaultReplayLimit          = 500
+	defaultReplayMaxBytes       = 4 << 20 // 4 MiB serialized payload budget per ReplayEvents page
+	replayEnvelopeOverheadBytes = 256
+	maxSummaryRunes             = 160
 )
 
 // PairedClient aliases pairmodel.PairedClient so *Store directly satisfies
@@ -117,9 +119,10 @@ type MemoryEntry struct {
 
 // Store manages read/write SQLite pools and monotonic global event sequence numbers.
 type Store struct {
-	writeDB    *sql.DB
-	readDB     *sql.DB
-	currentSeq atomic.Uint64
+	writeDB        *sql.DB
+	readDB         *sql.DB
+	currentSeq     atomic.Uint64
+	replayMaxBytes atomic.Int64
 }
 
 // Open opens or initializes the SQLite database at dbPath (supporting ":memory:"
@@ -155,6 +158,11 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 		s := &Store{
 			writeDB: db,
 			readDB:  db,
+		}
+		s.replayMaxBytes.Store(defaultReplayMaxBytes)
+		if err := s.compactSupersededSnapshots(ctx); err != nil {
+			_ = db.Close()
+			return nil, err
 		}
 		if err := s.loadInitialSeq(ctx); err != nil {
 			_ = db.Close()
@@ -212,6 +220,11 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 	s := &Store{
 		writeDB: writeDB,
 		readDB:  readDB,
+	}
+	s.replayMaxBytes.Store(defaultReplayMaxBytes)
+	if err := s.compactSupersededSnapshots(ctx); err != nil {
+		_ = s.Close()
+		return nil, err
 	}
 	if err := s.loadInitialSeq(ctx); err != nil {
 		_ = s.Close()
@@ -462,6 +475,53 @@ func (s *Store) Close() error {
 // CurrentSeq returns the highest committed global event sequence number.
 func (s *Store) CurrentSeq() uint64 {
 	return s.currentSeq.Load()
+}
+
+// SetReplayMaxBytesForTest overrides the per-response byte budget used by ReplayEvents.
+// Passing a value <= 0 restores defaultReplayMaxBytes.
+func (s *Store) SetReplayMaxBytesForTest(maxBytes int) {
+	if maxBytes <= 0 {
+		s.replayMaxBytes.Store(defaultReplayMaxBytes)
+		return
+	}
+	s.replayMaxBytes.Store(int64(maxBytes))
+}
+
+func isSupersededSnapshotEvent(typ protocol.EventType) bool {
+	switch typ {
+	case protocol.EventDiffUpdated,
+		protocol.EventPeerPresenceUpdated,
+		protocol.EventPeerOverlapUpdated:
+		return true
+	default:
+		return false
+	}
+}
+
+// compactSupersededSnapshots removes older superseded pure latest-state snapshot rows
+// from session_events, keeping only the MAX(seq) row per (session_id, event_type).
+func (s *Store) compactSupersededSnapshots(ctx context.Context) error {
+	_, err := s.writeDB.ExecContext(ctx, `
+		DELETE FROM session_events
+		WHERE event_type IN (?, ?, ?)
+		  AND seq NOT IN (
+		      SELECT MAX(seq)
+		      FROM session_events
+		      WHERE event_type IN (?, ?, ?)
+		      GROUP BY session_id, event_type
+		  )
+	`,
+		string(protocol.EventDiffUpdated),
+		string(protocol.EventPeerPresenceUpdated),
+		string(protocol.EventPeerOverlapUpdated),
+		string(protocol.EventDiffUpdated),
+		string(protocol.EventPeerPresenceUpdated),
+		string(protocol.EventPeerOverlapUpdated),
+	)
+	if err != nil {
+		return fmt.Errorf("store: compact superseded snapshot events: %w", err)
+	}
+	return nil
 }
 
 // UpsertProject inserts or updates a tracked workspace project.
@@ -1047,6 +1107,15 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 	}
 	seq := uint64(seqID)
 
+	if isSupersededSnapshotEvent(typ) {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM session_events
+			WHERE session_id = ? AND event_type = ? AND seq < ?
+		`, sessionID, string(typ), seq); err != nil {
+			return env, fmt.Errorf("store: compact superseded %s events: %w", typ, err)
+		}
+	}
+
 	// Apply event projection onto session digest columns without mutating payloadJSON.
 	switch typ {
 	case protocol.EventSessionUpdated:
@@ -1207,6 +1276,10 @@ func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsPa
 	if limit <= 0 {
 		limit = defaultReplayLimit
 	}
+	maxBytes := int(s.replayMaxBytes.Load())
+	if maxBytes <= 0 {
+		maxBytes = defaultReplayMaxBytes
+	}
 
 	var (
 		rows *sql.Rows
@@ -1235,7 +1308,13 @@ func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsPa
 	defer rows.Close()
 
 	events := make([]protocol.EventEnvelope, 0, min(limit+1, 64))
+	accumulatedBytes := 0
+	hasMore := false
 	for rows.Next() {
+		if len(events) >= limit {
+			hasMore = true
+			break
+		}
 		var (
 			env       protocol.EventEnvelope
 			typ       string
@@ -1245,19 +1324,19 @@ func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsPa
 		if err := rows.Scan(&env.Seq, &env.SessionSeq, &env.SessionID, &env.TurnID, &typ, &payload, &createdMs); err != nil {
 			return protocol.ReplayEventsResult{}, fmt.Errorf("store: scan replay event: %w", err)
 		}
+		eventBytes := len(payload) + replayEnvelopeOverheadBytes
+		if len(events) > 0 && accumulatedBytes+eventBytes > maxBytes {
+			hasMore = true
+			break
+		}
 		env.Type = protocol.EventType(typ)
 		env.Timestamp = time.UnixMilli(createdMs).UTC()
 		env.Payload = json.RawMessage(payload)
 		events = append(events, env)
+		accumulatedBytes += eventBytes
 	}
 	if err := rows.Err(); err != nil {
 		return protocol.ReplayEventsResult{}, fmt.Errorf("store: iterate replay events: %w", err)
-	}
-
-	hasMore := false
-	if len(events) > limit {
-		hasMore = true
-		events = events[:limit]
 	}
 
 	curSeq := s.CurrentSeq()

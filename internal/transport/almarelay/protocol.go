@@ -63,6 +63,9 @@ const (
 	defaultMaxBackoff           = 5 * time.Second
 	defaultMaxConcurrentStreams = 256
 	defaultPushTimeout          = 15 * time.Second
+	defaultPingInterval         = 25 * time.Second
+	defaultPingTimeout          = 10 * time.Second
+	defaultPingMaxMiss          = 2
 )
 
 // Options configures a Provider speaking the yetone/alma-relay wire protocol.
@@ -75,6 +78,9 @@ type Options struct {
 	MaxBackoff           time.Duration
 	MaxConcurrentStreams int
 	PushTimeout          time.Duration
+	PingInterval         time.Duration // 0 uses default (25s); negative disables WS ping keepalive
+	PingTimeout          time.Duration // <= 0 uses default (10s)
+	PingMaxMiss          int           // <= 0 uses default (2)
 }
 
 // Provider implements relaybridge.Provider for yetone/alma-relay servers.
@@ -111,6 +117,15 @@ func NewProvider(opts Options) *Provider {
 	}
 	if opts.PushTimeout <= 0 {
 		opts.PushTimeout = defaultPushTimeout
+	}
+	if opts.PingInterval == 0 {
+		opts.PingInterval = defaultPingInterval
+	}
+	if opts.PingTimeout <= 0 {
+		opts.PingTimeout = defaultPingTimeout
+	}
+	if opts.PingMaxMiss <= 0 {
+		opts.PingMaxMiss = defaultPingMaxMiss
 	}
 	return &Provider{opts: opts}
 }

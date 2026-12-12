@@ -109,6 +109,9 @@
       "id": "attention_triage_and_projects_sidebar",
       "summary": "6-mode session classification (Projects default, Attention, Status, Host, Harness, Recent), 2-order sorting (Updated default, Created), collapsible groups, Draft Project Mode, and Open Project modal",
       "shared_go": [
+        "pkg/protocol/session_title.go",
+        "internal/daemon/locale.go",
+        "internal/daemon/session_title.go",
         "internal/client/presenter.go",
         "internal/client/sidebar_group.go",
         "internal/client/pool_hydrate.go",
@@ -117,6 +120,7 @@
       "desktop": [
         "apps/desktop/internal/gui/sidebar.go",
         "apps/desktop/internal/gui/sidebar_group_popover.go",
+        "apps/desktop/internal/gui/session_auto_title_test.go",
         "apps/desktop/internal/gui/project_modal.go"
       ],
       "mobile": [
@@ -124,7 +128,8 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ProjectOpenSheet.kt",
-        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SidebarGroupingTest.kt"
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SidebarGroupingTest.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SessionAutoTitleAndSwipeTest.kt"
       ]
     },
     {
@@ -142,27 +147,34 @@
         "apps/desktop/internal/gui/timeline_loaders.go",
         "apps/desktop/internal/gui/timeline_thinking.go",
         "apps/desktop/internal/gui/timeline_diff_summary.go",
+        "apps/desktop/internal/gui/markdown_links.go",
+        "apps/desktop/internal/gui/markdown_links_test.go",
         "apps/desktop/internal/gui/overlays.go"
       ],
       "mobile": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ActivitySummaryFallback.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ActivitySummaryCard.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/MarkdownLinks.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/MarkdownRenderer.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/PeerCard.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionModals.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ActivitySummaryTest.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/MarkdownRendererTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ThreadWorkspaceParityTest.kt"
       ]
     },
     {
       "id": "composer_telescoping_trays_and_pickers",
-      "summary": "Telescoping control trays, 4-verb Composer (Send/Steer/Queue/Interrupt), @file & /command autocomplete, 3 zero-jump popovers/sheets (Access+Plan, Where/Worktree, Model+Effort+5 Harnesses including Factory Droid)",
+      "summary": "Telescoping control trays, 4-verb Composer (Send/Steer/Queue/Interrupt), @session/@file & /command autocomplete with prominent section divider, 3 zero-jump popovers/sheets (Access+Plan, Where/Worktree, Model+Effort+5 Harnesses including Factory Droid)",
       "shared_go": [
         "pkg/protocol/brand.go",
         "pkg/protocol/capabilities.go",
+        "pkg/protocol/entities.go",
         "internal/adapter/acp/driver.go",
         "internal/adapter/acp/models.go",
         "internal/adapter/acp/session.go",
+        "internal/daemon/peer_mention.go",
         "internal/client/presenter.go",
         "pkg/mobile/bridge.go"
       ],

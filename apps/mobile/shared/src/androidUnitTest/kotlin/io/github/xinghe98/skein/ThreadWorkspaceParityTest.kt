@@ -14,22 +14,27 @@ import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.PeerMessage
+import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.QuestionOption
 import io.github.xinghe98.skein.protocol.QuestionPrompt
+import io.github.xinghe98.skein.protocol.Session
+import io.github.xinghe98.skein.protocol.SessionSourceContext
 import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.WorkLogPayload
+import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.ui.components.AutocompleteKind
 import io.github.xinghe98.skein.ui.components.buildQuestionAnswers
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
 import io.github.xinghe98.skein.ui.components.isQuestionStepAnswered
 import io.github.xinghe98.skein.ui.components.rankFileAutocompleteCandidates
+import io.github.xinghe98.skein.ui.components.rankSessionAutocompleteCandidates
 import io.github.xinghe98.skein.ui.components.resolveQueueTrayPresentation
 import io.github.xinghe98.skein.ui.components.windowedPlanSteps
 import io.github.xinghe98.skein.ui.screens.CommitValidationError
@@ -951,5 +956,266 @@ class ThreadWorkspaceParityTest {
         assertEquals("notes", answers[1].questionId)
         assertTrue(answers[1].optionIds.isEmpty())
         assertEquals("keep WAL enabled", answers[1].other)
+    }
+
+    @Test
+    fun `rankSessionAutocompleteCandidates enforces same-project scoping current and archived exclusion and draft inclusion`() {
+        val sessions = listOf(
+            Session(
+                id = "",
+                projectId = "proj-a",
+                title = "Blank ID",
+                status = ProtocolConstants.SESSION_RUNNING,
+                updatedAt = "2026-12-12T10:05:00Z",
+            ),
+            Session(
+                id = "sess-cur",
+                projectId = "proj-a",
+                title = "Current thread",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                status = ProtocolConstants.SESSION_RUNNING,
+                updatedAt = "2026-12-12T10:04:00Z",
+            ),
+            Session(
+                id = "sess-sib",
+                projectId = "proj-a",
+                title = "Sibling thread",
+                harness = ProtocolConstants.HARNESS_OMP,
+                status = ProtocolConstants.SESSION_IDLE,
+                updatedAt = "2026-12-12T10:03:00Z",
+            ),
+            Session(
+                id = "sess-sib",
+                projectId = "proj-a",
+                title = "Duplicate sibling",
+                harness = ProtocolConstants.HARNESS_OMP,
+                status = ProtocolConstants.SESSION_RUNNING,
+                updatedAt = "2026-12-12T10:09:00Z",
+            ),
+            Session(
+                id = "sess-arch",
+                projectId = "proj-a",
+                title = "Archived sibling",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                archived = true,
+                updatedAt = "2026-12-12T10:08:00Z",
+            ),
+            Session(
+                id = "sess-other",
+                projectId = "proj-b",
+                title = "Other project thread",
+                harness = ProtocolConstants.HARNESS_AGY,
+                status = ProtocolConstants.SESSION_RUNNING,
+                updatedAt = "2026-12-12T10:10:00Z",
+            ),
+        )
+
+        // Active thread mode excludes self, archived, blank IDs, duplicates, and other projects
+        val activeMode = rankSessionAutocompleteCandidates(
+            sessions = sessions,
+            currentSessionId = "sess-cur",
+            projectId = "proj-a",
+        )
+        assertEquals(listOf("sess-sib"), activeMode.map { it.session.id })
+        assertEquals("Sibling thread", activeMode.single().displayTitle)
+
+        // Draft mode (currentSessionId == null) includes all active sessions in project
+        val draftMode = rankSessionAutocompleteCandidates(
+            sessions = sessions,
+            currentSessionId = null,
+            projectId = "proj-a",
+        )
+        assertEquals(listOf("sess-cur", "sess-sib"), draftMode.map { it.session.id })
+    }
+
+    @Test
+    fun `rankSessionAutocompleteCandidates empty query prioritizes active statuses and recency`() {
+        val sessions = listOf(
+            Session(
+                id = "sess-idle-new",
+                projectId = "proj-a",
+                title = "Idle newer",
+                status = ProtocolConstants.SESSION_IDLE,
+                updatedAt = "2026-12-12T11:00:00Z",
+            ),
+            Session(
+                id = "sess-err",
+                projectId = "proj-a",
+                title = "Errored",
+                status = ProtocolConstants.SESSION_ERROR,
+                updatedAt = "2026-12-12T09:00:00Z",
+            ),
+            Session(
+                id = "sess-run-old",
+                projectId = "proj-a",
+                title = "Running older",
+                status = ProtocolConstants.SESSION_RUNNING,
+                updatedAt = "2026-12-12T08:00:00Z",
+            ),
+            Session(
+                id = "sess-approval-new",
+                projectId = "proj-a",
+                title = "Waiting approval newer",
+                status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+                updatedAt = "2026-12-12T10:00:00Z",
+            ),
+            Session(
+                id = "sess-idle-old",
+                projectId = "proj-a",
+                title = "Idle older",
+                status = ProtocolConstants.SESSION_IDLE,
+                updatedAt = "2026-12-12T07:00:00Z",
+            ),
+        )
+
+        val ranked = rankSessionAutocompleteCandidates(
+            sessions = sessions,
+            projectId = "proj-a",
+            query = "",
+        )
+        assertEquals(
+            listOf("sess-approval-new", "sess-run-old", "sess-err", "sess-idle-new", "sess-idle-old"),
+            ranked.map { it.session.id },
+        )
+    }
+
+    @Test
+    fun `rankSessionAutocompleteCandidates ranks query tiers from title exact down to subsequence`() {
+        val baseTime = "2026-12-12T10:00:00Z"
+        val sessions = listOf(
+            Session(id = "s-subseq", projectId = "p", title = "A_x_u_x_t_x_h", harness = "codex", updatedAt = baseTime),
+            Session(id = "s-intent", projectId = "p", title = "Billing cleanup", harness = "codex", updatedAt = baseTime),
+            Session(id = "s-harness", projectId = "p", title = "Docs pass", harness = "authbot", updatedAt = baseTime),
+            Session(id = "id-my-auth-9", projectId = "p", title = "Misc work", harness = "codex", updatedAt = baseTime),
+            Session(id = "s-br-contains", projectId = "p", worktreeId = "wt-br-c", title = "Branch contains", harness = "codex", updatedAt = baseTime),
+            Session(id = "auth-42", projectId = "p", title = "Session id prefix", harness = "codex", updatedAt = baseTime),
+            Session(id = "s-br-prefix", projectId = "p", worktreeId = "wt-br-p", title = "Branch prefix", harness = "codex", updatedAt = baseTime),
+            Session(id = "s-title-contains", projectId = "p", title = "OAuth token flow", harness = "codex", updatedAt = baseTime),
+            Session(id = "s-title-word", projectId = "p", title = "Fix auth refresh", harness = "codex", updatedAt = baseTime),
+            Session(id = "s-title-prefix", projectId = "p", title = "Auth middleware", harness = "codex", updatedAt = baseTime),
+            Session(id = "s-title-exact", projectId = "p", title = "Auth", harness = "codex", updatedAt = baseTime),
+            Session(id = "s-nomatch", projectId = "p", title = "Completely unrelated", harness = "codex", updatedAt = baseTime),
+        )
+        val worktrees = listOf(
+            WorktreeInfo(id = "wt-br-p", projectId = "p", branch = "auth/v2"),
+            WorktreeInfo(id = "wt-br-c", projectId = "p", branch = "feat/auth-refactor"),
+        )
+        val presences = mapOf(
+            "s-intent" to PeerPresence(
+                sessionId = "s-intent",
+                projectId = "p",
+                currentIntent = "Reviewing auth cookie expiry",
+            ),
+        )
+
+        val ranked = rankSessionAutocompleteCandidates(
+            sessions = sessions,
+            peerPresences = presences,
+            worktrees = worktrees,
+            projectId = "p",
+            query = "auth",
+        )
+        assertEquals(
+            listOf(
+                "s-title-exact",    // 100: title exact
+                "s-title-prefix",   // 85: title prefix
+                "s-title-word",     // 75: title word-start
+                "s-title-contains", // 65: title contains
+                "s-br-prefix",      // 55: branch prefix
+                "auth-42",          // 50: session id prefix
+                "s-br-contains",    // 45: branch contains
+                "id-my-auth-9",     // 40: session id contains
+                "s-harness",        // 35: harness match
+                "s-intent",         // 30: presence intent match
+                "s-subseq",         // 20: title ordered subsequence
+            ),
+            ranked.map { it.session.id },
+        )
+
+        // Also verifies harnessShortName ("Antigravity") and activeTool matching
+        val extra = listOf(
+            Session(id = "s-agy", projectId = "p", title = "Planner", harness = ProtocolConstants.HARNESS_AGY, updatedAt = baseTime),
+            Session(id = "s-tool", projectId = "p", title = "Runner", harness = ProtocolConstants.HARNESS_CODEX, updatedAt = baseTime),
+        )
+        val extraPresences = mapOf(
+            "s-tool" to PeerPresence(sessionId = "s-tool", projectId = "p", activeTool = "run_pytest"),
+        )
+        assertEquals(
+            listOf("s-agy"),
+            rankSessionAutocompleteCandidates(extra, extraPresences, projectId = "p", query = "antigrav").map { it.session.id },
+        )
+        assertEquals(
+            listOf("s-tool"),
+            rankSessionAutocompleteCandidates(extra, extraPresences, projectId = "p", query = "pytest").map { it.session.id },
+        )
+    }
+
+    @Test
+    fun `rankSessionAutocompleteCandidates merges PeerPresence live metadata and worktree branch fallbacks`() {
+        val sessions = listOf(
+            Session(
+                id = "sess-live",
+                projectId = "proj-a",
+                worktreeId = "wt-1",
+                title = "",
+                harness = ProtocolConstants.HARNESS_OMP,
+                status = ProtocolConstants.SESSION_IDLE,
+                updatedAt = "2026-12-12T08:00:00Z",
+                sourceContext = SessionSourceContext(branch = "fallback-source"),
+            ),
+            Session(
+                id = "sess-wt",
+                projectId = "proj-a",
+                worktreeId = "wt-2",
+                title = "Worktree fallback",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                status = ProtocolConstants.SESSION_IDLE,
+                updatedAt = "2026-12-12T09:00:00Z",
+            ),
+            Session(
+                id = "sess-src",
+                projectId = "proj-a",
+                title = "Source context fallback",
+                harness = ProtocolConstants.HARNESS_AGY,
+                status = ProtocolConstants.SESSION_IDLE,
+                updatedAt = "2026-12-12T08:30:00Z",
+                sourceContext = SessionSourceContext(branch = "feat/snapshot"),
+            ),
+        )
+        val worktrees = listOf(
+            WorktreeInfo(id = "wt-1", projectId = "proj-a", name = "wt1-name", branch = "wt1-branch"),
+            WorktreeInfo(id = "wt-2", projectId = "proj-a", name = "wt2-name", branch = "feat/wt2"),
+        )
+        val presences = mapOf(
+            "sess-live" to PeerPresence(
+                sessionId = "sess-live",
+                projectId = "proj-a",
+                title = "Live Presence Title",
+                status = ProtocolConstants.SESSION_RUNNING,
+                branch = "feat/live-presence",
+                activeTool = "apply_patch",
+                touchedFiles = listOf("a.kt", "b.kt", "c.kt"),
+                updatedAt = "2026-12-12T10:30:00Z",
+            ),
+        )
+
+        val ranked = rankSessionAutocompleteCandidates(
+            sessions = sessions,
+            peerPresences = presences,
+            worktrees = worktrees,
+            projectId = "proj-a",
+            query = "",
+        )
+        assertEquals(listOf("sess-live", "sess-wt", "sess-src"), ranked.map { it.session.id })
+
+        val live = ranked[0]
+        assertEquals("Live Presence Title", live.displayTitle)
+        assertEquals(ProtocolConstants.SESSION_RUNNING, live.status)
+        assertEquals("feat/live-presence", live.branch)
+        assertEquals("apply_patch", live.activeTool)
+        assertEquals(3, live.touchedFileCount)
+
+        assertEquals("feat/wt2", ranked[1].branch)
+        assertEquals("feat/snapshot", ranked[2].branch)
     }
 }

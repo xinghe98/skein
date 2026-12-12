@@ -112,6 +112,251 @@ internal fun matchesSessionFilter(session: Session, filter: SessionFilter): Bool
             session.status == ProtocolConstants.SESSION_STOPPED
 }
 
+private const val MAX_AUTO_TITLE_CJK_RUNES = 24
+private const val MAX_AUTO_TITLE_LATIN_RUNES = 48
+
+private val autoTitleXmlContextTags = listOf(
+    "context_attachment",
+    "skein_workspace_peers",
+    "skein_mentioned_session",
+)
+
+private val autoTitleWhitespaceRegex = Regex("\\s+")
+
+/**
+ * Pure Layer 1 parity helper mirroring `pkg/protocol.DeriveSessionAutoTitle`.
+ * Derives a clean, concise, locale-aware initial session title from the user prompt
+ * and optional context attachments.
+ */
+internal fun deriveInitialSessionTitle(
+    prompt: String,
+    attachments: List<ContextAttachment>,
+    localeTag: String,
+): String {
+    val isZh = isChineseAutoTitleLocale(localeTag)
+    val cleaned = cleanPromptForAutoTitle(prompt)
+    if (cleaned.isNotEmpty()) {
+        return truncateAutoTitle(cleaned)
+    }
+
+    var firstFile = ""
+    var hasSession = false
+    for (att in attachments) {
+        val kind = att.kind.trim().lowercase()
+        if (kind == ProtocolConstants.ATTACHMENT_SESSION) {
+            hasSession = true
+            continue
+        }
+        if (kind == "peer_awareness") {
+            continue
+        }
+        val path = att.path.trim()
+        if (path.isNotEmpty() && firstFile.isEmpty()) {
+            val normalizedPath = path.replace('\\', '/').trimEnd('/')
+            val base = normalizedPath.substringAfterLast('/').trim()
+            if (base.isNotEmpty() && base != "." && base != "/") {
+                firstFile = base
+            }
+        }
+    }
+
+    if (firstFile.isNotEmpty()) {
+        return truncateAutoTitle(if (isZh) "查看 $firstFile" else "Inspect $firstFile")
+    }
+    if (hasSession) {
+        return if (isZh) "协同会话" else "Peer Session"
+    }
+    if (attachments.isNotEmpty()) {
+        return if (isZh) "附件分析" else "Attachment Analysis"
+    }
+    return if (isZh) "新建会话" else "New Thread"
+}
+
+private fun isChineseAutoTitleLocale(raw: String): Boolean {
+    val normalized = raw.trim()
+        .substringBefore('.')
+        .substringBefore('@')
+        .trim()
+        .replace('_', '-')
+        .lowercase()
+    return normalized == "zh" || normalized.startsWith("zh-")
+}
+
+private fun containsCjkHan(text: String): Boolean =
+    text.any { ch ->
+        ch in '\u4E00'..'\u9FFF' ||
+            ch in '\u3400'..'\u4DBF' ||
+            ch in '\uF900'..'\uFAFF'
+    }
+
+private fun cleanPromptForAutoTitle(raw: String): String {
+    val normalized = stripAutoTitleXmlContextBlocks(
+        raw.replace("\r\n", "\n").replace("\r", "\n"),
+    )
+
+    var firstLine = ""
+    var inFence = false
+    for (line in normalized.split('\n')) {
+        val trimmed = line.trim()
+        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+            inFence = !inFence
+            continue
+        }
+        if (inFence || trimmed.isEmpty()) {
+            continue
+        }
+        firstLine = trimmed
+        break
+    }
+    if (firstLine.isEmpty()) return ""
+
+    firstLine = stripAutoTitleMarkdownLinks(firstLine)
+    while (true) {
+        val trimmed = firstLine.trim()
+        when {
+            trimmed.startsWith("#") -> {
+                val rest = trimmed.trimStart('#')
+                if (rest.startsWith(" ") || rest.startsWith("\t")) {
+                    firstLine = rest.trim()
+                    continue
+                }
+            }
+            trimmed.startsWith(">") -> {
+                firstLine = trimmed.removePrefix(">").trim()
+                continue
+            }
+            trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ") -> {
+                firstLine = trimmed.substring(2).trim()
+                continue
+            }
+        }
+        firstLine = trimmed
+        break
+    }
+
+    firstLine = firstLine
+        .replace("`", "")
+        .replace("**", "")
+        .replace("__", "")
+        .replace("~~", "")
+
+    val collapsed = firstLine.trim().replace(autoTitleWhitespaceRegex, " ")
+    if (collapsed.isEmpty()) return ""
+
+    val sentence = firstMeaningfulAutoTitleSentence(collapsed)
+    return sentence.ifEmpty { collapsed }.trim()
+}
+
+private fun stripAutoTitleXmlContextBlocks(raw: String): String {
+    var s = raw
+    for (tag in autoTitleXmlContextTags) {
+        val openPrefix = "<$tag"
+        val closeTag = "</$tag>"
+        while (true) {
+            val start = s.indexOf(openPrefix)
+            if (start < 0) break
+            val endPos = s.indexOf(closeTag, startIndex = start)
+            if (endPos < 0) break
+            s = s.substring(0, start) + " " + s.substring(endPos + closeTag.length)
+        }
+    }
+    return s
+}
+
+private fun stripAutoTitleMarkdownLinks(s: String): String {
+    if (!s.contains("](")) return s
+    val out = StringBuilder(s.length)
+    var i = 0
+    while (i < s.length) {
+        if (s[i] == '[') {
+            val closeBr = s.indexOf(']', startIndex = i + 1)
+            if (closeBr > i + 1 && closeBr + 1 < s.length && s[closeBr + 1] == '(') {
+                val closeParen = findAutoTitleMatchingParen(s, closeBr + 1)
+                if (closeParen > closeBr + 1) {
+                    out.append(s, i + 1, closeBr)
+                    i = closeParen + 1
+                    continue
+                }
+            }
+        }
+        out.append(s[i])
+        i++
+    }
+    return out.toString()
+}
+
+private fun findAutoTitleMatchingParen(s: String, openIdx: Int): Int {
+    var depth = 0
+    for (i in openIdx until s.length) {
+        when (s[i]) {
+            '(' -> depth++
+            ')' -> {
+                depth--
+                if (depth == 0) return i
+            }
+        }
+    }
+    return -1
+}
+
+private fun firstMeaningfulAutoTitleSentence(s: String): String {
+    val minRunes = if (containsCjkHan(s)) 8 else 16
+    var runeCount = 0
+    var i = 0
+    while (i < s.length) {
+        val ch = s[i]
+        val step = if (ch.isHighSurrogate() && i + 1 < s.length && s[i + 1].isLowSurrogate()) 2 else 1
+        runeCount++
+        if (runeCount >= minRunes && step == 1) {
+            when (ch) {
+                '。', '！', '？', '；' -> return s.substring(0, i).trim()
+                '.', '!', '?' -> {
+                    if (i + 1 < s.length && s[i + 1] == ' ') {
+                        return s.substring(0, i).trim()
+                    }
+                }
+            }
+        }
+        i += step
+    }
+    return s
+}
+
+private fun takeAutoTitleCodePoints(s: String, limit: Int): Pair<String, Boolean> {
+    var count = 0
+    var i = 0
+    while (i < s.length) {
+        if (count == limit) {
+            return s.substring(0, i) to true
+        }
+        val step = if (s[i].isHighSurrogate() && i + 1 < s.length && s[i + 1].isLowSurrogate()) 2 else 1
+        i += step
+        count++
+    }
+    return s to false
+}
+
+private fun truncateAutoTitle(raw: String): String {
+    val s = raw.trim()
+    if (s.isEmpty()) return ""
+    val hasHan = containsCjkHan(s)
+    val limit = if (hasHan) MAX_AUTO_TITLE_CJK_RUNES else MAX_AUTO_TITLE_LATIN_RUNES
+    val (prefix, truncated) = takeAutoTitleCodePoints(s, limit)
+    if (!truncated) return s
+
+    var cut = prefix
+    if (!hasHan) {
+        val minBoundary = prefix.length / 2
+        val lastSpace = prefix.lastIndexOf(' ')
+        if (lastSpace >= minBoundary) {
+            cut = prefix.substring(0, lastSpace)
+        }
+    }
+    val trimmed = cut.trimEnd(' ', '\t', ',', '，', '、', ';', '；', ':', '：', '-', '—')
+    val finalBase = trimmed.ifEmpty { prefix }
+    return "$finalBase…"
+}
+
 enum class SkeinThemeId(val id: String) {
     SKEIN_DARK("skein_dark"),
     EVERFOREST("everforest"),
@@ -185,6 +430,7 @@ data class DraftSessionState(
     val prompt: String = "",
     val attachments: List<ContextAttachment> = emptyList(),
     val isSubmitting: Boolean = false,
+    val submissionId: Long = 0L,
 )
 
 data class ActivePtyState(
@@ -630,6 +876,7 @@ class SkeinAppViewModel(
     private val lastPersistedSeqByHost = HashMap<String, Long>()
     private val lastSeqFlushMsByHost = HashMap<String, Long>()
     private var usageRequestSeq = 0L
+    private var draftSubmissionSeq = 0L
 
     private var hasBaselineSnapshot = false
     private var prevApprovalIds: Set<String> = emptySet()
@@ -833,6 +1080,7 @@ class SkeinAppViewModel(
                 securityAlert = null,
                 bannerMessage = null,
                 detailRoute = null,
+                draftSession = null,
                 usageSummary = null,
                 usageHostFilter = "",
                 usageLoading = false,
@@ -1006,6 +1254,19 @@ class SkeinAppViewModel(
             client.disconnectHost(hostId).onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
             }
+        }
+    }
+
+    /**
+     * Called when the mobile app returns to the foreground (Android `onStart` after stop,
+     * iOS `scenePhase == .active`). Wakes sleeping reconnect timers and runs fast liveness
+     * pings so stale half-open sockets recover immediately without waiting for backoff.
+     */
+    fun onAppForeground() {
+        if (_uiState.value.demoMode) return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.resumeConnections()
         }
     }
 
@@ -1606,7 +1867,18 @@ class SkeinAppViewModel(
             return
         }
         val client = activeClient ?: return
-        val draftSnapshot = draft.copy(prompt = prompt, attachments = attachments, isSubmitting = true)
+        val submissionId = mapLock.withLock {
+            draftSubmissionSeq += 1L
+            draftSubmissionSeq
+        }
+        val effectiveLocale = resolveEffectiveLocaleTag(_uiState.value.language.tag)
+        val initialTitle = deriveInitialSessionTitle(prompt, attachments, effectiveLocale)
+        val draftSnapshot = draft.copy(
+            prompt = prompt,
+            attachments = attachments,
+            isSubmitting = true,
+            submissionId = submissionId,
+        )
         _uiState.update { it.copy(draftSession = draftSnapshot, bannerMessage = null) }
 
         vmScope.launch {
@@ -1616,18 +1888,25 @@ class SkeinAppViewModel(
                 worktreeId = if (draftSnapshot.createWorktree) "" else draftSnapshot.worktreeId,
                 worktreeBranch = if (draftSnapshot.createWorktree) draftSnapshot.branch else "",
                 baseBranch = draftSnapshot.baseBranch,
-                title = prompt.lineSequence().firstOrNull()?.take(60).orEmpty(),
+                title = initialTitle,
                 harness = draftSnapshot.harness,
                 model = draftSnapshot.model,
                 reasoningEffort = draftSnapshot.reasoningEffort,
                 accessMode = draftSnapshot.accessMode,
                 createWorktree = draftSnapshot.createWorktree,
+                locale = effectiveLocale,
             )
+            if (activeClient !== client) return@launch
             if (createRes.isFailure) {
                 val err = createRes.exceptionOrNull()!!
-                _uiState.update {
-                    it.copy(
-                        draftSession = draftSnapshot.copy(isSubmitting = false),
+                _uiState.update { cur ->
+                    val stillOnThisDraft = cur.isAwaitingDraftSubmission(submissionId)
+                    cur.copy(
+                        draftSession = if (stillOnThisDraft) {
+                            draftSnapshot.copy(isSubmitting = false, submissionId = 0L)
+                        } else {
+                            cur.draftSession
+                        },
                         bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
                     )
                 }
@@ -1640,14 +1919,21 @@ class SkeinAppViewModel(
                 prompt = prompt,
                 attachments = attachments,
             )
+            if (activeClient !== client) return@launch
             if (turnRes.isFailure) {
                 val err = turnRes.exceptionOrNull()!!
                 runCatching {
                     client.archiveSession(created.hostId.ifBlank { draftSnapshot.hostId }, created.id, true)
                 }
-                _uiState.update {
-                    it.copy(
-                        draftSession = draftSnapshot.copy(isSubmitting = false),
+                if (activeClient !== client) return@launch
+                _uiState.update { cur ->
+                    val stillOnThisDraft = cur.isAwaitingDraftSubmission(submissionId)
+                    cur.copy(
+                        draftSession = if (stillOnThisDraft) {
+                            draftSnapshot.copy(isSubmitting = false, submissionId = 0L)
+                        } else {
+                            cur.draftSession
+                        },
                         bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
                     )
                 }
@@ -1660,9 +1946,10 @@ class SkeinAppViewModel(
                 } else {
                     cur.nonPlanAccessModeBySession + (created.id to draftSnapshot.accessMode)
                 }
+                val stillOnThisDraft = cur.isAwaitingDraftSubmission(submissionId)
                 cur.copy(
-                    draftSession = null,
-                    detailRoute = DetailRoute.ThreadTimeline(created.id),
+                    draftSession = if (stillOnThisDraft) null else cur.draftSession,
+                    detailRoute = if (stillOnThisDraft) DetailRoute.ThreadTimeline(created.id) else cur.detailRoute,
                     nonPlanAccessModeBySession = nextNonPlan,
                 )
             }
@@ -1672,6 +1959,11 @@ class SkeinAppViewModel(
             }
         }
     }
+
+    private fun SkeinUiState.isAwaitingDraftSubmission(submissionId: Long): Boolean =
+        detailRoute == null &&
+            draftSession?.isSubmitting == true &&
+            draftSession.submissionId == submissionId
 
     // --- Session Operations ---
 
@@ -2531,6 +2823,7 @@ class SkeinAppViewModel(
         _uiState.update {
             it.copy(
                 securityAlert = null,
+                draftSession = null,
                 detailRoute = DetailRoute.QrPairing,
             )
         }

@@ -781,3 +781,204 @@ func TestBuildInterleavedTimeline_PendingThinkingPlaceholderAfterConfirmedSend(t
 		t.Fatalf("expected 3 items when turn is already marked completed, got %d", len(doneItems))
 	}
 }
+
+func TestRankProjectSessions_FilterMergeOrderingAndDraftMode(t *testing.T) {
+	base := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+
+	// Empty input yields non-nil empty slice that marshals to [].
+	empty := client.RankProjectSessions(nil, nil, nil, "", "p1", "", 0)
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("expected non-nil empty slice, got %#v", empty)
+	}
+	rawEmpty, err := json.Marshal(empty)
+	if err != nil || string(rawEmpty) != "[]" {
+		t.Fatalf("expected [] JSON, got %q err=%v", string(rawEmpty), err)
+	}
+
+	sessions := []protocol.Session{
+		{ID: "   ", ProjectID: "p1", Title: "Blank ID skipped"},
+		{ID: "s-self", ProjectID: "p1", Title: "Current Session", Harness: protocol.HarnessCodex, Status: protocol.SessionRunning, UpdatedAt: base.Add(99 * time.Minute)},
+		{ID: "s-other-proj", ProjectID: "p2", Title: "Other Project", Harness: protocol.HarnessCodex, Status: protocol.SessionRunning, UpdatedAt: base.Add(98 * time.Minute)},
+		{ID: "s-idle-new", ProjectID: "p1", WorktreeID: "wt-name-only", Title: "Idle Newer", Harness: protocol.HarnessOpenCode, Status: protocol.SessionIdle, UpdatedAt: base.Add(40 * time.Minute)},
+		{ID: "s-err", ProjectID: "p1", WorktreeID: "wt-branch", Title: "Errored Task", Harness: protocol.HarnessDroid, Status: protocol.SessionError, UpdatedAt: base.Add(10 * time.Minute)},
+		{ID: "s-wait", ProjectID: "p1", Title: "Waiting Review", Harness: protocol.HarnessAntigravity, Status: protocol.SessionIdle, UpdatedAt: base.Add(20 * time.Minute)},
+		{ID: "s-run", ProjectID: "p1", Title: "", Harness: protocol.HarnessOMP, Status: "", SourceContext: &protocol.SessionSourceContext{Branch: "feat/source-ctx"}, UpdatedAt: base.Add(30 * time.Minute)},
+		// Duplicate ID should be ignored (first occurrence wins).
+		{ID: "s-run", ProjectID: "p1", Title: "Duplicate Title", Harness: protocol.HarnessCodex, Status: protocol.SessionStopped, UpdatedAt: base.Add(50 * time.Minute)},
+		// Tie-breaker candidates: same status (idle) and same UpdatedAt.
+		{ID: "s-tie-b", ProjectID: "p1", Title: "alpha", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base.Add(5 * time.Minute)},
+		{ID: "s-tie-a", ProjectID: "p1", Title: "Alpha", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base.Add(5 * time.Minute)},
+		{ID: "s-tie-z", ProjectID: "p1", Title: "beta", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base.Add(5 * time.Minute)},
+		// Empty status & title falls back to idle and SessionID.
+		{ID: "s-fallback-id", ProjectID: "p1", Title: "  ", Harness: protocol.HarnessCodex, UpdatedAt: base.Add(1 * time.Minute)},
+	}
+
+	presences := map[string]protocol.PeerPresence{
+		"s-wait": {
+			SessionID:    "s-wait",
+			ProjectID:    "p1",
+			Status:       protocol.SessionWaitingApproval,
+			Branch:       "feat/pres-branch",
+			ActiveTool:   "edit_file",
+			TouchedFiles: []string{"a.go", "b.go"},
+		},
+		"s-run": {
+			SessionID:    "s-run",
+			ProjectID:    "p1",
+			Title:        "Presence Fallback Title",
+			Status:       protocol.SessionRunning,
+			ActiveTool:   "bash",
+			TouchedFiles: []string{"c.go"},
+		},
+	}
+	worktrees := map[string]protocol.WorktreeInfo{
+		"wt-branch":    {ID: "wt-branch", ProjectID: "p1", Name: "wt-name", Branch: "feat/wt-branch"},
+		"wt-name-only": {ID: "wt-name-only", ProjectID: "p1", Name: "wt-fallback-name", Branch: ""},
+	}
+
+	// Normal mode: filters to p1 and excludes s-self.
+	ranked := client.RankProjectSessions(sessions, presences, worktrees, " s-self ", " p1 ", "", 0)
+	wantOrder := []string{"s-run", "s-wait", "s-err", "s-idle-new", "s-tie-a", "s-tie-b", "s-tie-z", "s-fallback-id"}
+	if len(ranked) != len(wantOrder) {
+		t.Fatalf("got %d ranked sessions, want %d: %+v", len(ranked), len(wantOrder), ranked)
+	}
+	for i, wantID := range wantOrder {
+		if ranked[i].SessionID != wantID {
+			t.Fatalf("ranked[%d].SessionID = %q, want %q (all=%+v)", i, ranked[i].SessionID, wantID, ranked)
+		}
+		if ranked[i].Score != 10 {
+			t.Fatalf("ranked[%d].Score = %d, want 10 for empty query", i, ranked[i].Score)
+		}
+	}
+
+	// Verify metadata resolution priority across presence, worktree, and source context.
+	if ranked[0].Title != "Presence Fallback Title" || ranked[0].Status != protocol.SessionRunning ||
+		ranked[0].Branch != "feat/source-ctx" || ranked[0].ActiveTool != "bash" || ranked[0].TouchedCount != 1 {
+		t.Fatalf("unexpected s-run metadata: %+v", ranked[0])
+	}
+	if ranked[1].Status != protocol.SessionWaitingApproval || ranked[1].Branch != "feat/pres-branch" ||
+		ranked[1].ActiveTool != "edit_file" || ranked[1].TouchedCount != 2 {
+		t.Fatalf("unexpected s-wait metadata: %+v", ranked[1])
+	}
+	if ranked[2].Branch != "feat/wt-branch" {
+		t.Fatalf("expected wt.Branch for s-err, got %+v", ranked[2])
+	}
+	if ranked[3].Branch != "wt-fallback-name" {
+		t.Fatalf("expected wt.Name fallback for s-idle-new, got %+v", ranked[3])
+	}
+	if ranked[7].Title != "s-fallback-id" || ranked[7].Status != protocol.SessionIdle {
+		t.Fatalf("expected ID/idle fallback for s-fallback-id, got %+v", ranked[7])
+	}
+
+	// Draft mode (currentSessionID == ""): includes s-self at top (running + newest).
+	draft := client.RankProjectSessions(sessions, presences, worktrees, "", "p1", "", 0)
+	if len(draft) != len(wantOrder)+1 || draft[0].SessionID != "s-self" {
+		t.Fatalf("expected Draft mode to include s-self first, got len=%d first=%+v", len(draft), draft[0])
+	}
+
+	// Limit capping + default limit (12) when limit <= 0.
+	many := make([]protocol.Session, 20)
+	for i := 0; i < 20; i++ {
+		many[i] = protocol.Session{
+			ID:        fmt.Sprintf("s-%02d", i),
+			ProjectID: "p1",
+			Title:     fmt.Sprintf("Session %02d", i),
+			Status:    protocol.SessionIdle,
+			UpdatedAt: base.Add(time.Duration(i) * time.Minute),
+		}
+	}
+	defaultCapped := client.RankProjectSessions(many, nil, nil, "", "p1", "", 0)
+	if len(defaultCapped) != client.DefaultRankedSessionsLimit {
+		t.Fatalf("default limit len = %d, want %d", len(defaultCapped), client.DefaultRankedSessionsLimit)
+	}
+	explicitCapped := client.RankProjectSessions(many, nil, nil, "", "p1", "", 3)
+	if len(explicitCapped) != 3 || explicitCapped[0].SessionID != "s-19" || explicitCapped[2].SessionID != "s-17" {
+		t.Fatalf("explicit limit=3 mismatch: %+v", explicitCapped)
+	}
+}
+
+func TestRankProjectSessions_QueryScoringTiers(t *testing.T) {
+	base := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	sessions := []protocol.Session{
+		{ID: "id-exact", ProjectID: "p1", Title: "Auth", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base},
+		{ID: "id-prefix", ProjectID: "p1", Title: "Auth Middleware", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base},
+		{ID: "id-word-dash", ProjectID: "p1", Title: "fix-auth-token", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base},
+		{ID: "id-word-slash", ProjectID: "p1", Title: "api/auth", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base},
+		{ID: "id-word-dot", ProjectID: "p1", Title: "pkg.auth", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base},
+		{ID: "id-contains", ProjectID: "p1", Title: "OAuth2 Handler", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base},
+		{ID: "id-branch-prefix", ProjectID: "p1", Title: "Unrelated 1", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, SourceContext: &protocol.SessionSourceContext{Branch: "auth/refactor"}, UpdatedAt: base},
+		{ID: "auth-999", ProjectID: "p1", Title: "Unrelated 2", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, SourceContext: &protocol.SessionSourceContext{Branch: "feat/oauth-lib"}, UpdatedAt: base},
+		{ID: "id-branch-contains", ProjectID: "p1", Title: "Unrelated 3", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, SourceContext: &protocol.SessionSourceContext{Branch: "feat/auth-v2"}, UpdatedAt: base},
+		{ID: "sess-auth-77", ProjectID: "p1", Title: "Unrelated 4", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base},
+		{ID: "id-intent", ProjectID: "p1", Title: "Unrelated 5", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base},
+		{ID: "id-tool", ProjectID: "p1", Title: "Unrelated 6", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base},
+		{ID: "id-subseq", ProjectID: "p1", Title: "A_u_t_h", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base},
+		{ID: "id-nomatch", ProjectID: "p1", Title: "Database Migration", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base},
+	}
+	presences := map[string]protocol.PeerPresence{
+		"id-intent": {SessionID: "id-intent", CurrentIntent: "Debugging auth refresh loop"},
+		"id-tool":   {SessionID: "id-tool", ActiveTool: "auth_verify"},
+	}
+
+	got := client.RankProjectSessions(sessions, presences, nil, "", "p1", "AUTH", 20)
+	want := []struct {
+		id    string
+		score int
+	}{
+		{"id-exact", 100},
+		{"id-prefix", 85},
+		{"id-word-slash", 75}, // "api/auth" < "fix-auth-token" < "pkg.auth"
+		{"id-word-dash", 75},
+		{"id-word-dot", 75},
+		{"id-contains", 65},
+		{"id-branch-prefix", 55},
+		{"auth-999", 50}, // SessionID prefix (50) beats branch contains (45) even though auth-999 also has branch contains!
+		{"id-branch-contains", 45},
+		{"sess-auth-77", 40},
+		{"id-intent", 30},
+		{"id-tool", 30},
+		{"id-subseq", 20},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d matches, want %d: %+v", len(got), len(want), got)
+	}
+	for i, w := range want {
+		if got[i].SessionID != w.id || got[i].Score != w.score {
+			t.Fatalf("got[%d] = {%q, %d}, want {%q, %d} (all=%+v)", i, got[i].SessionID, got[i].Score, w.id, w.score, got)
+		}
+	}
+
+	// Verify harness alias/short-name matching (score 35) for all supported harnesses.
+	harnessSessions := []protocol.Session{
+		{ID: "sess-1", ProjectID: "p1", Title: "Work 1", Harness: protocol.HarnessAntigravity, UpdatedAt: base},
+		{ID: "sess-2", ProjectID: "p1", Title: "Work 2", Harness: protocol.HarnessOMP, UpdatedAt: base},
+		{ID: "sess-3", ProjectID: "p1", Title: "Work 3", Harness: protocol.HarnessOpenCode, UpdatedAt: base},
+		{ID: "sess-4", ProjectID: "p1", Title: "Work 4", Harness: protocol.HarnessCodex, UpdatedAt: base},
+		{ID: "sess-5", ProjectID: "p1", Title: "Work 5", Harness: protocol.HarnessDroid, UpdatedAt: base},
+	}
+	for query, wantID := range map[string]string{
+		"antigravity": "sess-1",
+		"agy":         "sess-1",
+		"oh-my-pi":    "sess-2",
+		"omp":         "sess-2",
+		"opencode":    "sess-3",
+		"codex":       "sess-4",
+		"droid":       "sess-5",
+	} {
+		res := client.RankProjectSessions(harnessSessions, nil, nil, "", "p1", query, 10)
+		if len(res) != 1 || res[0].SessionID != wantID || res[0].Score != 35 {
+			t.Fatalf("harness query %q -> %+v, want [{%s score=35}]", query, res, wantID)
+		}
+	}
+
+	// Verify ActivePriority tie-breaking when two sessions have the same query Score.
+	tieSessions := []protocol.Session{
+		{ID: "s-idle", ProjectID: "p1", Title: "Payments API", Status: protocol.SessionIdle, UpdatedAt: base.Add(10 * time.Minute)},
+		{ID: "s-running", ProjectID: "p1", Title: "Payments UI", Status: protocol.SessionRunning, UpdatedAt: base},
+	}
+	tieRes := client.RankProjectSessions(tieSessions, nil, nil, "", "p1", "payments", 10)
+	if len(tieRes) != 2 || tieRes[0].SessionID != "s-running" || tieRes[1].SessionID != "s-idle" {
+		t.Fatalf("expected running session to beat newer idle session on equal query score, got %+v", tieRes)
+	}
+}

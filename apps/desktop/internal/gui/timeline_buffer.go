@@ -303,6 +303,7 @@ func (app *App) syncComposerFromDraft() {
 	}
 	if app.composerDraft == "" {
 		clear(app.composerPickedFiles)
+		clear(app.composerPickedSessions)
 		app.resetComposerAutocompleteForContextSwitch()
 	}
 	app.notifyComposer()

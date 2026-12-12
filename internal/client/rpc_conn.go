@@ -9,10 +9,13 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/xinghe98/skein/internal/transport"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
+
+const defaultRPCWriteTimeout = 30 * time.Second
 
 type inboundRPCFrame struct {
 	JSONRPC string             `json:"jsonrpc"`
@@ -33,6 +36,9 @@ type queuedNotification struct {
 // notifications (`events.push`, `pty.exit`, `daemon.heartbeat`) over a transport.Stream.
 type RPCConn struct {
 	stream transport.Stream
+
+	connCtx    context.Context
+	connCancel context.CancelFunc
 
 	writeMu sync.Mutex
 	nextID  atomic.Int64
@@ -60,8 +66,11 @@ func NewRPCConn(
 	onNotify func(method string, params json.RawMessage),
 	onDisconnect func(err error),
 ) *RPCConn {
+	connCtx, connCancel := context.WithCancel(context.Background())
 	c := &RPCConn{
 		stream:       stream,
+		connCtx:      connCtx,
+		connCancel:   connCancel,
 		pending:      make(map[string]chan *protocol.Response),
 		closed:       make(chan struct{}),
 		onNotify:     onNotify,
@@ -166,10 +175,44 @@ func (c *RPCConn) Close() error {
 	return c.stream.Close()
 }
 
+// ForceDisconnect tears down the underlying stream without marking the close as
+// user-initiated, so readLoop exits and fires onDisconnect to trigger auto-reconnect.
+func (c *RPCConn) ForceDisconnect(reason error) {
+	if c == nil {
+		return
+	}
+	if reason == nil {
+		reason = io.ErrClosedPipe
+	}
+	c.shutdown(reason)
+}
+
 func (c *RPCConn) writeFrame(ctx context.Context, frame []byte) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	return c.stream.WriteFrame(ctx, frame)
+
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if err := c.connCtx.Err(); err != nil {
+		return c.connectionClosedError()
+	}
+
+	writeCtx, cancel := context.WithTimeout(c.connCtx, defaultRPCWriteTimeout)
+	err := c.stream.WriteFrame(writeCtx, frame)
+	cancel()
+	if err != nil {
+		c.shutdown(err)
+		return err
+	}
+	return nil
 }
 
 func (c *RPCConn) connectionClosedError() error {
@@ -197,6 +240,10 @@ func (c *RPCConn) shutdown(reason error) {
 		}
 		c.mu.Unlock()
 
+		if c.connCancel != nil {
+			c.connCancel()
+		}
+
 		c.notifyMu.Lock()
 		c.notifyStop = true
 		c.notifyCond.Broadcast()
@@ -207,11 +254,7 @@ func (c *RPCConn) shutdown(reason error) {
 }
 
 func (c *RPCConn) readLoop() {
-	readCtx, cancel := context.WithCancel(context.Background())
-	go func() {
-		<-c.closed
-		cancel()
-	}()
+	readCtx := c.connCtx
 
 	var terminalErr error
 	for {
@@ -268,7 +311,7 @@ func (c *RPCConn) readLoop() {
 	<-c.notifyDone
 
 	if !c.userClosed.Load() && c.onDisconnect != nil {
-		c.onDisconnect(terminalErr)
+		c.onDisconnect(c.connectionClosedError())
 	}
 }
 

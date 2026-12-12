@@ -20,12 +20,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -46,6 +44,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CompareArrows
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
@@ -53,8 +52,10 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -72,16 +73,20 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -104,10 +109,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -122,6 +130,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -143,10 +152,12 @@ import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.PeerMessage
+import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionErrorPayload
@@ -155,6 +166,7 @@ import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.WorkLogPayload
+import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
@@ -166,8 +178,11 @@ import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.ComposerAttachSheet
 import io.github.xinghe98.skein.ui.components.ComposerAutocompleteTray
 import io.github.xinghe98.skein.ui.components.DiffStatsText
+import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
+import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.MarkdownText
 import io.github.xinghe98.skein.ui.components.ModelEffortHarnessSheet
+import io.github.xinghe98.skein.ui.components.ParsedFileLink
 import io.github.xinghe98.skein.ui.components.PeerCard
 import io.github.xinghe98.skein.ui.components.SessionErrorTrayCard
 import io.github.xinghe98.skein.ui.components.SkeinBackButton
@@ -176,6 +191,8 @@ import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinHarnessTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedGap
+import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.TelescopingTraysStack
@@ -188,7 +205,9 @@ import io.github.xinghe98.skein.ui.components.localizedEffortLabel
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
+import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
+import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.screens.review.DiffReviewPane
 import io.github.xinghe98.skein.ui.screens.review.EditablePlanPane
 import io.github.xinghe98.skein.ui.screens.review.FilesTreePane
@@ -1176,7 +1195,52 @@ fun ThreadWorkspaceScreen(
 
     val timeline = if (session != null) uiState.timelines[session.id] else null
     val sessionDiff = if (session != null) uiState.diffForSession(session.id) else null
+    val effectiveWorktreeFiles = uiState.worktreeFiles[currentWorktreeId].orEmpty()
     val planSteps = if (session != null) uiState.plans[session.id].orEmpty() else emptyList()
+    val uriHandler = LocalUriHandler.current
+    var inspectedFileLink by remember(session?.id) { mutableStateOf<ParsedFileLink?>(null) }
+    val markdownLinkContext = remember(
+        activeWorktree?.path,
+        resolvedProject?.rootPath,
+        sessionDiff,
+        effectiveWorktreeFiles,
+    ) {
+        val diffStats = when {
+            sessionDiff == null -> emptyList()
+            sessionDiff.files.isNotEmpty() -> sessionDiff.files
+            sessionDiff.patch.isNotBlank() -> actions.parseUnifiedPatch(sessionDiff.patch).map { parsed ->
+                DiffFileStat(
+                    path = parsed.path.ifBlank { parsed.newPath.ifBlank { parsed.oldPath } },
+                    oldPath = parsed.oldPath,
+                    status = parsed.status,
+                    additions = parsed.additions,
+                    deletions = parsed.deletions,
+                )
+            }
+            else -> emptyList()
+        }
+        MarkdownLinkContext(
+            worktreeRootPath = activeWorktree?.path.orEmpty(),
+            projectRootPath = resolvedProject?.rootPath.orEmpty(),
+            diffFiles = diffStats,
+            worktreeFiles = effectiveWorktreeFiles,
+        )
+    }
+    val onMarkdownLinkClick: (MarkdownLinkTarget) -> Unit = remember(uriHandler, actions, session?.id) {
+        { target ->
+            when (target) {
+                is MarkdownLinkTarget.WebUrl -> {
+                    runCatching { uriHandler.openUri(target.url) }
+                }
+                is MarkdownLinkTarget.DeepLink -> {
+                    actions.onHandleDeepLink(target.url)
+                }
+                is MarkdownLinkTarget.FileLink -> {
+                    inspectedFileLink = target.file
+                }
+            }
+        }
+    }
     val sessionOverlaps = if (session != null) uiState.overlapsForSession(session.id) else emptyList()
     val pendingApprovals = remember(session?.id, uiState.approvals) {
         if (session == null) emptyList()
@@ -1255,6 +1319,7 @@ fun ThreadWorkspaceScreen(
             if (uiState.branches[resolvedProjectId] == null) {
                 actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
             }
+            actions.onRefreshPeers(resolvedHostId, resolvedProjectId)
         }
         if (resolvedHostId.isNotBlank() && currentWorktreeId.isNotBlank() &&
             uiState.worktreeFiles[currentWorktreeId] == null
@@ -1594,6 +1659,8 @@ fun ThreadWorkspaceScreen(
                                                 toolsExpanded = toolsExpanded,
                                                 expandedActivityItemIds = turnItemExpandedMap,
                                                 searchQuery = searchQuery,
+                                                linkContext = markdownLinkContext,
+                                                onLinkClick = onMarkdownLinkClick,
                                                 onToggleThought = { expandedThoughts[thoughtKey] = !thoughtExpanded },
                                                 onToggleTools = { expandedTools[thoughtKey] = !toolsExpanded },
                                                 onToggleActivityItem = { itemId ->
@@ -1609,7 +1676,11 @@ fun ThreadWorkspaceScreen(
                                         }
 
                                         is TimelineDisplayItem.SystemMessageItem -> {
-                                            SystemTurnCard(message = item.message)
+                                            SystemTurnCard(
+                                                message = item.message,
+                                                linkContext = markdownLinkContext,
+                                                onLinkClick = onMarkdownLinkClick,
+                                            )
                                         }
 
                                         is TimelineDisplayItem.PeerMessageItem -> {
@@ -1692,7 +1763,6 @@ fun ThreadWorkspaceScreen(
                             val modifiedFileSet = remember(sessionDiff) {
                                 sessionDiff?.files?.map { it.path }?.toSet().orEmpty()
                             }
-                            val effectiveWorktreeFiles = uiState.worktreeFiles[currentWorktreeId].orEmpty()
                             val effectiveCommands = uiState.sessionCommands[sid].orEmpty()
 
                             val isPlanMode = session.accessMode == ProtocolConstants.ACCESS_PLAN
@@ -1752,8 +1822,13 @@ fun ThreadWorkspaceScreen(
                                     modifiedFiles = modifiedFileSet,
                                     commands = effectiveCommands,
                                     onSelectFile = { filePath ->
-                                        if (composerAttachments.none { it.path == filePath }) {
-                                            composerAttachments.add(ContextAttachment(kind = "file", path = filePath))
+                                        if (composerAttachments.none {
+                                            it.kind.equals(ProtocolConstants.ATTACHMENT_FILE, ignoreCase = true) &&
+                                                it.path == filePath
+                                        }) {
+                                            composerAttachments.add(
+                                                ContextAttachment(kind = ProtocolConstants.ATTACHMENT_FILE, path = filePath),
+                                            )
                                         }
                                         val before = composerText.substring(0, activeTrigger.tokenStart)
                                         composerText = before
@@ -1764,6 +1839,28 @@ fun ThreadWorkspaceScreen(
                                         dismissedAutocompleteText = null
                                     },
                                     onDismiss = { dismissedAutocompleteText = composerText },
+                                    projectSessions = projectSessions,
+                                    currentSessionId = sid,
+                                    projectId = resolvedProjectId,
+                                    peerPresences = uiState.peerPresences,
+                                    worktrees = projectWorktrees,
+                                    onSelectSession = { targetSession ->
+                                        if (composerAttachments.none {
+                                            it.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true) &&
+                                                it.path == targetSession.id
+                                        }) {
+                                            composerAttachments.add(
+                                                ContextAttachment(
+                                                    kind = ProtocolConstants.ATTACHMENT_SESSION,
+                                                    path = targetSession.id,
+                                                    content = targetSession.title.trim().ifEmpty { targetSession.id },
+                                                ),
+                                            )
+                                        }
+                                        val before = composerText.substring(0, activeTrigger.tokenStart)
+                                        composerText = before
+                                        dismissedAutocompleteText = null
+                                    },
                                 )
 
                                 ExplicitFourVerbComposer(
@@ -1899,6 +1996,10 @@ fun ThreadWorkspaceScreen(
                 attachments = composerAttachments,
                 attachmentError = attachmentError,
                 worktreeFiles = uiState.worktreeFiles[currentWorktreeId].orEmpty(),
+                projectSessions = projectSessions,
+                projectId = resolvedProjectId,
+                peerPresences = uiState.peerPresences,
+                worktrees = projectWorktrees,
                 dismissedAutocompleteText = dismissedAutocompleteText,
                 onDismissAutocomplete = { dismissedAutocompleteText = composerText },
                 onTextChanged = {
@@ -1907,9 +2008,27 @@ fun ThreadWorkspaceScreen(
                     actions.onUpdateDraftSession { d -> d.copy(prompt = it) }
                 },
                 onAddAttachment = { filePath ->
-                    if (composerAttachments.none { it.path == filePath }) {
-                        val att = ContextAttachment(kind = "file", path = filePath)
+                    if (composerAttachments.none {
+                        it.kind.equals(ProtocolConstants.ATTACHMENT_FILE, ignoreCase = true) &&
+                            it.path == filePath
+                    }) {
+                        val att = ContextAttachment(kind = ProtocolConstants.ATTACHMENT_FILE, path = filePath)
                         composerAttachments.add(att)
+                        actions.onUpdateDraftSession { d -> d.copy(attachments = composerAttachments.toList()) }
+                    }
+                },
+                onAddSessionAttachment = { targetSession ->
+                    if (composerAttachments.none {
+                        it.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true) &&
+                            it.path == targetSession.id
+                    }) {
+                        composerAttachments.add(
+                            ContextAttachment(
+                                kind = ProtocolConstants.ATTACHMENT_SESSION,
+                                path = targetSession.id,
+                                content = targetSession.title.trim().ifEmpty { targetSession.id },
+                            ),
+                        )
                         actions.onUpdateDraftSession { d -> d.copy(attachments = composerAttachments.toList()) }
                     }
                 },
@@ -1930,8 +2049,12 @@ fun ThreadWorkspaceScreen(
                         val atts = composerAttachments.toList()
                         val effectivePrompt = trimmed.ifEmpty {
                             atts.joinToString(" ") { att ->
-                                val base = att.path.substringAfterLast('/').ifBlank { att.path }
-                                "@$base"
+                                if (att.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true)) {
+                                    "@${att.content.trim().ifEmpty { att.path }}"
+                                } else {
+                                    val base = att.path.substringAfterLast('/').ifBlank { att.path }
+                                    "@$base"
+                                }
                             }
                         }
                         if (draft == null && resolvedProject != null) {
@@ -1982,6 +2105,9 @@ fun ThreadWorkspaceScreen(
                 onInsertAtMention = {
                     if (resolvedHostId.isNotBlank() && currentWorktreeId.isNotBlank()) {
                         actions.onRefreshWorktreeFiles(resolvedHostId, currentWorktreeId, "")
+                    }
+                    if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
+                        actions.onRefreshPeers(resolvedHostId, resolvedProjectId)
                     }
                     composerText = if (composerText.isEmpty() || composerText.last().isWhitespace()) {
                         "$composerText@"
@@ -2260,6 +2386,41 @@ fun ThreadWorkspaceScreen(
 
             ActiveSessionModal.NONE -> Unit
         }
+    }
+
+    inspectedFileLink?.let { inspected ->
+        val startLine = inspected.lineStart ?: 0
+        val endLine = inspected.lineEnd ?: 0
+        val alreadyAttached = composerAttachments.any {
+            it.path == inspected.attachPath && it.startLine == startLine && it.endLine == endLine
+        }
+        FileLinkActionSheet(
+            file = inspected,
+            canAttachToComposer = session != null,
+            alreadyAttached = alreadyAttached,
+            onOpenInDiff = { diffPath ->
+                selectedDiffFile = diffPath
+                activePane = ThreadPane.DIFF
+            },
+            onAttachToComposer = { file ->
+                val targetStart = file.lineStart ?: 0
+                val targetEnd = file.lineEnd ?: 0
+                if (composerAttachments.none {
+                        it.path == file.attachPath && it.startLine == targetStart && it.endLine == targetEnd
+                    }
+                ) {
+                    composerAttachments.add(
+                        ContextAttachment(
+                            kind = "file",
+                            path = file.attachPath,
+                            startLine = targetStart,
+                            endLine = targetEnd,
+                        ),
+                    )
+                }
+            },
+            onDismiss = { inspectedFileLink = null },
+        )
     }
 }
 
@@ -2836,13 +2997,22 @@ private fun UserChatBubbleSurface(
                         )
                     }
                     attachments.forEach { att ->
-                        val base = att.path.substringAfterLast('/').ifBlank { att.path }
-                        val label = if (att.startLine > 0) "@$base:L${att.startLine}" else "@$base"
-                        SkeinPill(
-                            label = label,
-                            accentColor = if (colors.isDark) colors.accent else colors.text,
-                            monospace = true,
-                        )
+                        if (att.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true)) {
+                            val label = att.content.trim().ifEmpty { att.path }
+                            SkeinPill(
+                                label = "◈ @$label",
+                                accentColor = colors.statusInfo,
+                                monospace = false,
+                            )
+                        } else {
+                            val base = att.path.substringAfterLast('/').ifBlank { att.path }
+                            val label = if (att.startLine > 0) "@$base:L${att.startLine}" else "@$base"
+                            SkeinPill(
+                                label = label,
+                                accentColor = if (colors.isDark) colors.accent else colors.text,
+                                monospace = true,
+                            )
+                        }
                     }
                     annotations.forEach { ann ->
                         val base = ann.filePath.substringAfterLast('/').ifBlank { ann.filePath }
@@ -3002,6 +3172,8 @@ private fun AssistantTurnCard(
     toolsExpanded: Boolean,
     expandedActivityItemIds: Map<String, Boolean>,
     searchQuery: String,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     onToggleThought: () -> Unit,
     onToggleTools: () -> Unit,
     onToggleActivityItem: (String) -> Unit,
@@ -3190,41 +3362,47 @@ private fun AssistantTurnCard(
             }
         }
 
-        // Expanded verbatim thoughts with subtle 2.dp vertical rail
+        // Expanded verbatim thoughts with subtle 2.dp vertical rail (rendered as compact muted Markdown)
         AnimatedVisibility(
             visible = thoughtExpanded && block.thoughts.any { it.content.isNotBlank() },
             enter = SkeinMotion.expandEnter(reducedMotion),
             exit = SkeinMotion.collapseExit(reducedMotion),
         ) {
-            Row(
+            val thoughtRailColor = colors.text.copy(alpha = if (colors.isDark) 0.14f else 0.16f)
+            val thoughtMarkdown = remember(block.thoughts) {
+                block.thoughts.mapNotNull { it.content.takeIf { c -> c.isNotBlank() } }
+                    .joinToString("\n\n")
+            }
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-                    .padding(start = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(start = 4.dp)
+                    .drawBehind {
+                        val barW = 2.dp.toPx()
+                        drawRoundRect(
+                            color = thoughtRailColor,
+                            topLeft = Offset(0f, 0f),
+                            size = Size(barW, size.height),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                        )
+                    }
+                    .padding(start = 12.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(colors.text.copy(alpha = if (colors.isDark) 0.14f else 0.16f)),
-                )
                 Surface(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     color = SkeinTheme.cardBg,
                     border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                 ) {
-                    SelectionContainer {
-                        Text(
-                            text = block.thoughts.mapNotNull { it.content.takeIf { c -> c.isNotBlank() } }
-                                .joinToString("\n\n"),
-                            color = colors.textMuted,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        )
-                    }
+                    MarkdownText(
+                        markdown = thoughtMarkdown,
+                        linkContext = linkContext,
+                        onLinkClick = onLinkClick,
+                        compactMuted = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
                 }
             }
         }
@@ -3267,6 +3445,8 @@ private fun AssistantTurnCard(
             }
             MarkdownText(
                 markdown = content,
+                linkContext = linkContext,
+                onLinkClick = onLinkClick,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -3315,7 +3495,11 @@ private fun AssistantTurnCard(
 }
 
 @Composable
-private fun SystemTurnCard(message: TimelineMessage) {
+private fun SystemTurnCard(
+    message: TimelineMessage,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     Surface(
@@ -3334,7 +3518,311 @@ private fun SystemTurnCard(message: TimelineMessage) {
                 style = SkeinTypographyTokens.monoSmall,
                 fontWeight = FontWeight.SemiBold,
             )
-            MarkdownText(markdown = message.content, modifier = Modifier.fillMaxWidth())
+            MarkdownText(
+                markdown = message.content,
+                linkContext = linkContext,
+                onLinkClick = onLinkClick,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FileLinkActionSheet(
+    file: ParsedFileLink,
+    canAttachToComposer: Boolean,
+    alreadyAttached: Boolean,
+    onOpenInDiff: (String) -> Unit,
+    onAttachToComposer: (ParsedFileLink) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val clipboard = rememberPlatformClipboard()
+    var copied by remember(file) { mutableStateOf(false) }
+    var attachedFeedback by remember(file) { mutableStateOf(alreadyAttached) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500L)
+            copied = false
+        }
+    }
+
+    val diffFile = file.matchedDiffFile
+    val lineBadgeLabel = when {
+        file.lineStart != null && file.lineEnd != null && file.lineEnd != file.lineStart ->
+            skeinString(SkeinStr.markdown_file_link_lines, file.lineStart, file.lineEnd)
+        file.lineStart != null ->
+            skeinString(SkeinStr.markdown_file_link_line, file.lineStart)
+        else -> null
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        containerColor = SkeinTheme.sheetBg,
+        contentColor = colors.text,
+        scrimColor = tokens.backdropScrim,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(top = 4.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SkeinTheme.chipBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Description,
+                        contentDescription = skeinString(SkeinStr.markdown_file_link_title),
+                        tint = colors.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = file.fileName.ifBlank { skeinString(SkeinStr.markdown_file_link_title) },
+                        color = colors.text,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (lineBadgeLabel != null) {
+                            SkeinPill(
+                                label = lineBadgeLabel,
+                                accentColor = colors.accent,
+                                monospace = true,
+                            )
+                        }
+                        if (diffFile != null) {
+                            SkeinPill(
+                                label = skeinString(SkeinStr.markdown_file_link_in_diff_badge),
+                                accentColor = colors.badgeWarning,
+                            )
+                            if (diffFile.additions > 0 || diffFile.deletions > 0) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.surfaceInset,
+                                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                                ) {
+                                    DiffStatsText(
+                                        additions = diffFile.additions,
+                                        deletions = diffFile.deletions,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        } else if (file.matchedWorktreePath != null || file.relativePath.isNotBlank()) {
+                            SkeinPill(
+                                label = skeinString(SkeinStr.markdown_file_link_workspace_badge),
+                                accentColor = colors.statusInfo,
+                            )
+                        }
+                    }
+                }
+
+                SkeinTonalCircleButton(
+                    icon = Icons.Outlined.Close,
+                    contentDescription = skeinString(SkeinStr.common_close),
+                    onClick = onDismiss,
+                    size = 32.dp,
+                    iconSize = 17.dp,
+                )
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surfaceInset,
+                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = file.copyTarget,
+                        color = colors.text,
+                        style = SkeinTypographyTokens.monoMedium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                }
+            }
+
+            val actionRows = buildList<@Composable (index: Int, count: Int) -> Unit> {
+                if (diffFile != null) {
+                    add { index, count ->
+                        SkeinSegmentedRow(
+                            shape = skeinSegmentShape(index, count),
+                            modifier = Modifier.skeinInsetGroupBorder(
+                                index = index,
+                                count = count,
+                                borderColor = tokens.hairlineBorder,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            onClick = {
+                                onDismiss()
+                                onOpenInDiff(diffFile.path)
+                            },
+                            showBottomDivider = index < count - 1,
+                            dividerStartIndent = 46.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 28.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.CompareArrows,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = skeinString(SkeinStr.markdown_file_link_open_diff),
+                                    color = colors.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.ChevronRight,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (canAttachToComposer) {
+                    add { index, count ->
+                        SkeinSegmentedRow(
+                            shape = skeinSegmentShape(index, count),
+                            modifier = Modifier.skeinInsetGroupBorder(
+                                index = index,
+                                count = count,
+                                borderColor = tokens.hairlineBorder,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            onClick = {
+                                onAttachToComposer(file)
+                                attachedFeedback = true
+                            },
+                            showBottomDivider = index < count - 1,
+                            dividerStartIndent = 46.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 28.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (attachedFeedback) Icons.Outlined.Check else Icons.Outlined.AttachFile,
+                                    contentDescription = null,
+                                    tint = if (attachedFeedback) colors.badgeSuccess else colors.accent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = skeinString(
+                                        if (attachedFeedback) {
+                                            SkeinStr.markdown_file_link_attached_feedback
+                                        } else {
+                                            SkeinStr.markdown_file_link_attach_composer
+                                        },
+                                    ),
+                                    color = if (attachedFeedback) colors.badgeSuccess else colors.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                add { index, count ->
+                    SkeinSegmentedRow(
+                        shape = skeinSegmentShape(index, count),
+                        modifier = Modifier.skeinInsetGroupBorder(
+                            index = index,
+                            count = count,
+                            borderColor = tokens.hairlineBorder,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        onClick = {
+                            clipboard.copyText("file_path", file.copyTarget)
+                            copied = true
+                        },
+                        showBottomDivider = index < count - 1,
+                        dividerStartIndent = 46.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 28.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                contentDescription = null,
+                                tint = if (copied) colors.badgeSuccess else colors.textMuted,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = skeinString(
+                                    if (copied) SkeinStr.common_copied else SkeinStr.markdown_file_link_copy_path,
+                                ),
+                                color = if (copied) colors.badgeSuccess else colors.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
+            ) {
+                actionRows.forEachIndexed { index, renderRow ->
+                    renderRow(index, actionRows.size)
+                }
+            }
         }
     }
 }
@@ -3391,10 +3879,15 @@ private fun DraftWorkspaceContent(
     attachments: List<ContextAttachment>,
     attachmentError: String?,
     worktreeFiles: List<String>,
+    projectSessions: List<Session>,
+    projectId: String,
+    peerPresences: Map<String, PeerPresence>,
+    worktrees: List<WorktreeInfo>,
     dismissedAutocompleteText: String?,
     onDismissAutocomplete: () -> Unit,
     onTextChanged: (String) -> Unit,
     onAddAttachment: (String) -> Unit,
+    onAddSessionAttachment: (Session) -> Unit,
     onRemoveAttachment: (ContextAttachment) -> Unit,
     onDismissAttachmentError: () -> Unit,
     onOpenAttachSheet: () -> Unit,
@@ -3583,6 +4076,15 @@ private fun DraftWorkspaceContent(
                 },
                 onSelectCommand = {},
                 onDismiss = onDismissAutocomplete,
+                projectSessions = projectSessions,
+                currentSessionId = null,
+                projectId = projectId,
+                peerPresences = peerPresences,
+                worktrees = worktrees,
+                onSelectSession = { targetSession ->
+                    onAddSessionAttachment(targetSession)
+                    onTextChanged(composerText.substring(0, activeTrigger.tokenStart))
+                },
             )
 
             ExplicitFourVerbComposer(
@@ -3980,13 +4482,25 @@ private fun ExplicitFourVerbComposer(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         attachments.forEach { att ->
-                            val base = att.path.substringAfterLast('/').ifBlank { att.path }
-                            val isImg = isImageContextAttachment(att)
-                            val isUploadedFile = !isImg && att.content.isNotBlank()
+                            val isSession = att.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true)
+                            val base = if (isSession) {
+                                att.content.trim().ifEmpty { att.path }
+                            } else {
+                                att.path.substringAfterLast('/').ifBlank { att.path }
+                            }
+                            val isImg = !isSession && isImageContextAttachment(att)
+                            val isUploadedFile = !isSession && !isImg && att.content.isNotBlank()
                             Surface(
                                 shape = RoundedCornerShape(7.dp),
                                 color = SkeinTheme.chipBg,
-                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                                border = BorderStroke(
+                                    0.5.dp,
+                                    if (isSession) {
+                                        colors.activeControlTint.copy(alpha = 0.35f)
+                                    } else {
+                                        tokens.hairlineBorder
+                                    },
+                                ),
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -3995,7 +4509,14 @@ private fun ExplicitFourVerbComposer(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    if (isImg) {
+                                    if (isSession) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Forum,
+                                            contentDescription = null,
+                                            tint = colors.activeControlTint,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    } else if (isImg) {
                                         Icon(
                                             imageVector = Icons.Outlined.Image,
                                             contentDescription = null,
@@ -4010,10 +4531,27 @@ private fun ExplicitFourVerbComposer(
                                             modifier = Modifier.size(12.dp),
                                         )
                                     }
+                                    val lineTag = when {
+                                        !isSession && att.startLine > 0 && att.endLine > att.startLine ->
+                                            ":${att.startLine}-${att.endLine}"
+                                        !isSession && att.startLine > 0 -> ":${att.startLine}"
+                                        else -> ""
+                                    }
                                     Text(
-                                        text = if (isImg || isUploadedFile) base else "@$base",
+                                        text = when {
+                                            isSession -> "@$base"
+                                            isImg || isUploadedFile -> base
+                                            else -> "@$base$lineTag"
+                                        },
                                         color = colors.text,
-                                        style = SkeinTypographyTokens.monoSmall.copy(fontSize = 11.sp),
+                                        style = if (isSession) {
+                                            MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                        } else {
+                                            SkeinTypographyTokens.monoSmall.copy(fontSize = 11.sp)
+                                        },
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
@@ -4480,7 +5018,18 @@ fun ThreadTimelineScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val reducedMotion = rememberReducedMotion()
     val density = LocalDensity.current
+    val uriHandler = LocalUriHandler.current
     val sessionKey = session?.id.orEmpty()
+    var inspectedFileLink by remember(sessionKey) { mutableStateOf<ParsedFileLink?>(null) }
+    val onLegacyMarkdownLinkClick: (MarkdownLinkTarget) -> Unit = remember(uriHandler, sessionKey) {
+        { target ->
+            when (target) {
+                is MarkdownLinkTarget.WebUrl -> runCatching { uriHandler.openUri(target.url) }
+                is MarkdownLinkTarget.DeepLink -> Unit
+                is MarkdownLinkTarget.FileLink -> inspectedFileLink = target.file
+            }
+        }
+    }
     val expandedThoughts = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
     val expandedTools = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
     val expandedActivityItems = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
@@ -4624,6 +5173,7 @@ fun ThreadTimelineScreen(
                                 toolsExpanded = toolExp,
                                 expandedActivityItemIds = turnItemExpandedMap,
                                 searchQuery = "",
+                                onLinkClick = onLegacyMarkdownLinkClick,
                                 onToggleThought = { expandedThoughts[item.key] = !tExp },
                                 onToggleTools = { expandedTools[item.key] = !toolExp },
                                 onToggleActivityItem = { itemId ->
@@ -4637,7 +5187,10 @@ fun ThreadTimelineScreen(
                                 onOpenDiff = {},
                             )
                         }
-                        is TimelineDisplayItem.SystemMessageItem -> SystemTurnCard(item.message)
+                        is TimelineDisplayItem.SystemMessageItem -> SystemTurnCard(
+                            message = item.message,
+                            onLinkClick = onLegacyMarkdownLinkClick,
+                        )
                         is TimelineDisplayItem.PeerMessageItem -> {
                             PeerCard(
                                 message = item.peerMessage,
@@ -4762,6 +5315,17 @@ fun ThreadTimelineScreen(
                 }
             }
         }
+    }
+
+    inspectedFileLink?.let { inspected ->
+        FileLinkActionSheet(
+            file = inspected,
+            canAttachToComposer = false,
+            alreadyAttached = false,
+            onOpenInDiff = {},
+            onAttachToComposer = {},
+            onDismiss = { inspectedFileLink = null },
+        )
     }
 }
 

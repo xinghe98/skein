@@ -568,34 +568,39 @@ private fun PickerThreadRow(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SkeinProjectTile(name = entry.projectName, size = 14.dp)
-                Text(
-                    text = entry.projectName,
-                    color = colors.textMuted,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (entry.branch.isNotBlank()) {
-                    Icon(
-                        imageVector = Icons.Outlined.AccountTree,
-                        contentDescription = null,
-                        tint = colors.textMuted.copy(alpha = 0.75f),
-                        modifier = Modifier.size(12.dp),
-                    )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    SkeinProjectTile(name = entry.projectName, size = 14.dp)
                     Text(
-                        text = entry.branch,
+                        text = entry.projectName,
                         color = colors.textMuted,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (entry.branch.isNotBlank()) {
+                        Icon(
+                            imageVector = Icons.Outlined.AccountTree,
+                            contentDescription = null,
+                            tint = colors.textMuted.copy(alpha = 0.75f),
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = entry.branch,
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
                 }
-                Spacer(Modifier.weight(1f))
                 CompositionLocalProvider(LocalContentColor provides colors.textMuted) {
                     BrandLogo(
                         brand = resolveHarnessBrand(entry.session.harness),

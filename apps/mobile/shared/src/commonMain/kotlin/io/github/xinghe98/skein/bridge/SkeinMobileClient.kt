@@ -89,6 +89,7 @@ interface SkeinMobileClient {
         Result.failure(UnsupportedOperationException("addHostManually is not implemented"))
     suspend fun connectHost(hostId: String): Result<Unit>
     suspend fun disconnectHost(hostId: String): Result<Unit>
+    suspend fun resumeConnections(): Result<Unit> = Result.success(Unit)
     suspend fun removeHost(hostId: String): Result<Unit>
     suspend fun refreshSnapshot(): Result<Unit>
     suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest>
@@ -347,6 +348,7 @@ interface SkeinMobileClient {
         reasoningEffort: String = "",
         accessMode: String = "",
         createWorktree: Boolean = false,
+        locale: String = "",
     ): Result<Session> =
         createSession(
             hostId = hostId,

@@ -362,6 +362,13 @@ func (b *Bridge) DisconnectHost(hostID string) error {
 	return b.pool.DisconnectHost(hostID)
 }
 
+// ResumeConnections wakes up sleeping reconnect backoffs for disconnected hosts and
+// runs a fast liveness ping on live hosts so stale half-open sockets recover promptly
+// after mobile background/foreground transitions or Wi-Fi/cellular switches.
+func (b *Bridge) ResumeConnections() {
+	b.pool.ResumeConnections(b.ctx)
+}
+
 // RemoveHost disconnects and removes hostID from the bridge pool.
 func (b *Bridge) RemoveHost(hostID string) error {
 	return b.pool.RemoveHost(hostID)
@@ -624,6 +631,9 @@ func (b *Bridge) CreateSessionParamsJSON(hostID, paramsJSON string) (string, err
 	}
 	params.Harness = protocol.HarnessKind(strings.TrimSpace(string(params.Harness)))
 	params.AccessMode = protocol.AccessMode(strings.TrimSpace(string(params.AccessMode)))
+	if strings.TrimSpace(params.Locale) == "" {
+		params.Locale = b.Locale()
+	}
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	sess, err := b.pool.CreateSession(ctx, hostID, params)
@@ -741,6 +751,7 @@ func (b *Bridge) CreateSessionJSON(hostID, projectID, worktreeID, title, harness
 		WorktreeID:     worktreeID,
 		CreateWorktree: createWorktree,
 		Title:          title,
+		Locale:         b.Locale(),
 		Harness:        protocol.HarnessKind(strings.TrimSpace(harness)),
 		Model:          model,
 		AccessMode:     protocol.AccessMode(strings.TrimSpace(accessMode)),

@@ -1,14 +1,37 @@
 package io.github.xinghe98.skein
 
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import io.github.xinghe98.skein.protocol.DiffFileStat
+import io.github.xinghe98.skein.state.SkeinThemeId
+import io.github.xinghe98.skein.ui.components.MarkdownAlertKind
 import io.github.xinghe98.skein.ui.components.MarkdownBlock
+import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
+import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.MarkdownParser
+import io.github.xinghe98.skein.ui.components.TableColumnAlign
+import io.github.xinghe98.skein.ui.components.buildInlineMarkdownAnnotated
+import io.github.xinghe98.skein.ui.components.formatFileLinkDisplayLabel
 import io.github.xinghe98.skein.ui.components.formatFingerprintGrouped
+import io.github.xinghe98.skein.ui.components.parseMarkdownLinkTarget
+import io.github.xinghe98.skein.ui.components.percentDecodeUtf8
+import io.github.xinghe98.skein.ui.components.resolveInlineCodeFileLink
 import io.github.xinghe98.skein.ui.components.stripMarkdownForPreview
+import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MarkdownRendererTest {
+    private val darkColors = skeinColorsFor(SkeinThemeId.SKEIN_DARK)
+    private val lightColors = skeinColorsFor(SkeinThemeId.SKEIN_LIGHT)
+
     @Test
     fun `parses headings bullets paragraphs and fenced diff blocks`() {
         val md = """
@@ -55,5 +78,345 @@ class MarkdownRendererTest {
             formatFingerprintGrouped("sha256:8f434346648f6b96"),
         )
         assertEquals("-", formatFingerprintGrouped("   "))
+    }
+
+    @Test
+    fun `reproduces user screenshot markdown with clean file links recursive bold code and nested indent`() {
+        val screenshotMd = """
+            15. **`[Mobile]` 细节交互与无障碍小瑕疵**
+               - [ThreadTimelineScreen.kt](file:///C:/Users/mysta/Documents/skein/apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt#L1618) 的底部跳转按钮缺少无障碍描述
+               - [ThreadTimelineScreen.kt](file:///C:/Users/mysta/Documents/skein/apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt#L2768-L2776) 与 `DiffReviewPane.kt:717-757` 的对比
+        """.trimIndent()
+
+        val diffStat = DiffFileStat(
+            path = "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
+            status = "M",
+            additions = 42,
+            deletions = 11,
+        )
+        val context = MarkdownLinkContext(
+            worktreeRootPath = "C:\\Users\\mysta\\Documents\\skein",
+            diffFiles = listOf(diffStat),
+            worktreeFiles = listOf(
+                diffStat.path,
+                "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/DiffReviewPane.kt",
+            ),
+        )
+
+        val blocks = MarkdownParser.parse(screenshotMd)
+        assertEquals(3, blocks.size)
+
+        val item0 = blocks[0] as MarkdownBlock.BulletItem
+        assertEquals("15.", item0.marker)
+        assertEquals(0, item0.indentLevel)
+
+        val item1 = blocks[1] as MarkdownBlock.BulletItem
+        assertEquals("•", item1.marker)
+        assertEquals(1, item1.indentLevel)
+
+        val item2 = blocks[2] as MarkdownBlock.BulletItem
+        assertEquals("•", item2.marker)
+        assertEquals(1, item2.indentLevel)
+
+        // 1. Heading-like bold item with nested inline code `[Mobile]` renders ZERO literal backticks
+        val clicked0 = mutableListOf<MarkdownLinkTarget>()
+        val ann0 = buildInlineMarkdownAnnotated(item0.text, darkColors, context, clicked0::add)
+        assertEquals("[Mobile] 细节交互与无障碍小瑕疵", ann0.text)
+        assertFalse(ann0.text.contains("`"))
+        assertTrue(ann0.spanStyles.any { it.item.fontWeight == FontWeight.SemiBold })
+        assertTrue(ann0.spanStyles.any { it.item.fontFamily == FontFamily.Monospace && it.item.color == darkColors.text })
+        assertTrue("Inline `[Mobile]` should not become a clickable file link", clicked0.isEmpty())
+
+        // 2. Indented bullet 1: file:///...#L1618 renders as ThreadTimelineScreen.kt:1618 with zero file:///
+        val clicked1 = mutableListOf<MarkdownLinkTarget>()
+        val ann1 = buildInlineMarkdownAnnotated(item1.text, darkColors, context, clicked1::add)
+        assertFalse(ann1.text.contains("file:///"))
+        assertTrue(ann1.text.startsWith("ThreadTimelineScreen.kt:1618 的底部跳转按钮"))
+        val links1 = ann1.getLinkAnnotations(0, ann1.length)
+        assertEquals(1, links1.size)
+        val link1 = links1[0].item as LinkAnnotation.Clickable
+        link1.linkInteractionListener?.onClick(link1)
+        assertEquals(1, clicked1.size)
+        val file1 = (clicked1[0] as MarkdownLinkTarget.FileLink).file
+        assertEquals(1618, file1.lineStart)
+        assertNull(file1.lineEnd)
+        assertEquals(":1618", file1.lineSuffix)
+        assertEquals(diffStat, file1.matchedDiffFile)
+        assertEquals(diffStat.path, file1.relativePath)
+        assertEquals("${diffStat.path}:1618", file1.copyTarget)
+        assertEquals(diffStat.path, file1.attachPath)
+
+        // 3. Indented bullet 2: #L2768-L2776 link AND inline-code `DiffReviewPane.kt:717-757` file ref
+        val clicked2 = mutableListOf<MarkdownLinkTarget>()
+        val ann2 = buildInlineMarkdownAnnotated(item2.text, darkColors, context, clicked2::add)
+        assertFalse(ann2.text.contains("file:///"))
+        assertFalse(ann2.text.contains("`"))
+        assertEquals("ThreadTimelineScreen.kt:2768-2776 与 DiffReviewPane.kt:717-757 的对比", ann2.text)
+        val links2 = ann2.getLinkAnnotations(0, ann2.length)
+        assertEquals(2, links2.size)
+        links2.forEach { range ->
+            val clickable = range.item as LinkAnnotation.Clickable
+            clickable.linkInteractionListener?.onClick(clickable)
+        }
+        assertEquals(2, clicked2.size)
+        val rangeFile = (clicked2[0] as MarkdownLinkTarget.FileLink).file
+        assertEquals(2768, rangeFile.lineStart)
+        assertEquals(2776, rangeFile.lineEnd)
+        assertEquals(":2768-2776", rangeFile.lineSuffix)
+
+        val inlineCodeFile = (clicked2[1] as MarkdownLinkTarget.FileLink).file
+        assertEquals("DiffReviewPane.kt", inlineCodeFile.fileName)
+        assertEquals(717, inlineCodeFile.lineStart)
+        assertEquals(757, inlineCodeFile.lineEnd)
+        assertEquals(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/DiffReviewPane.kt",
+            inlineCodeFile.matchedWorktreePath,
+        )
+        assertEquals(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/DiffReviewPane.kt:717-757",
+            inlineCodeFile.copyTarget,
+        )
+    }
+
+    @Test
+    fun `parses nested lists plus bullets task lists headings h1 to h6 and continuation lines`() {
+        val md = """
+            # H1 Title #
+            ## H2 Title
+            #### H4 Title
+            ###### H6 Title
+
+            + Level 0 plus item
+              - [ ] Level 1 unchecked task
+                * [x] Level 2 checked task
+                  with indented continuation
+              - [X] Level 1 uppercase checked
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(md)
+        assertEquals(MarkdownBlock.Heading(1, "H1 Title"), blocks[0])
+        assertEquals(MarkdownBlock.Heading(2, "H2 Title"), blocks[1])
+        assertEquals(MarkdownBlock.Heading(4, "H4 Title"), blocks[2])
+        assertEquals(MarkdownBlock.Heading(6, "H6 Title"), blocks[3])
+
+        assertEquals(MarkdownBlock.BulletItem("•", "Level 0 plus item", indentLevel = 0, checked = null), blocks[4])
+        assertEquals(MarkdownBlock.BulletItem("•", "Level 1 unchecked task", indentLevel = 1, checked = false), blocks[5])
+        assertEquals(
+            MarkdownBlock.BulletItem("•", "Level 2 checked task with indented continuation", indentLevel = 2, checked = true),
+            blocks[6],
+        )
+        assertEquals(MarkdownBlock.BulletItem("•", "Level 1 uppercase checked", indentLevel = 1, checked = true), blocks[7])
+    }
+
+    @Test
+    fun `parses blockquotes all five GitHub alerts horizontal rules GFM tables and extended fences`() {
+        val md = """
+            > Standard quote line
+            > - Quoted bullet
+
+            > [!NOTE]
+            > Informational note
+
+            > [!TIP]
+            > Helpful tip
+
+            > [!IMPORTANT]
+            > Critical contract
+
+            > [!WARNING]
+            > Watch out
+
+            > [!CAUTION]
+            > Destructive operation
+
+            ---
+
+            ***
+
+            | File | Lines | Status |
+            | :--- | :---: | ---: |
+            | `app.go` | 10–20 | OK |
+            | a \| b | `x | y` | Done |
+
+            ~~~kotlin
+            val tilde = true
+            ~~~
+
+            ````markdown
+            ```go
+            fmt.Println("nested")
+            ```
+            ````
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(md)
+        val quote = blocks[0] as MarkdownBlock.Blockquote
+        assertNull(quote.alertKind)
+        assertEquals(2, quote.blocks.size)
+        assertEquals(MarkdownBlock.Paragraph("Standard quote line"), quote.blocks[0])
+        assertEquals(MarkdownBlock.BulletItem("•", "Quoted bullet"), quote.blocks[1])
+
+        val expectedAlerts = listOf(
+            MarkdownAlertKind.NOTE to "Informational note",
+            MarkdownAlertKind.TIP to "Helpful tip",
+            MarkdownAlertKind.IMPORTANT to "Critical contract",
+            MarkdownAlertKind.WARNING to "Watch out",
+            MarkdownAlertKind.CAUTION to "Destructive operation",
+        )
+        expectedAlerts.forEachIndexed { offset, (kind, text) ->
+            val alert = blocks[1 + offset] as MarkdownBlock.Blockquote
+            assertEquals(kind, alert.alertKind)
+            assertEquals(listOf(MarkdownBlock.Paragraph(text)), alert.blocks)
+        }
+
+        assertEquals(MarkdownBlock.HorizontalRule, blocks[6])
+        assertEquals(MarkdownBlock.HorizontalRule, blocks[7])
+
+        val table = blocks[8] as MarkdownBlock.Table
+        assertEquals(listOf("File", "Lines", "Status"), table.headers)
+        assertEquals(
+            listOf(TableColumnAlign.START, TableColumnAlign.CENTER, TableColumnAlign.END),
+            table.alignments,
+        )
+        assertEquals(2, table.rows.size)
+        assertEquals(listOf("`app.go`", "10–20", "OK"), table.rows[0])
+        assertEquals(listOf("a | b", "`x | y`", "Done"), table.rows[1])
+
+        val tildeFence = blocks[9] as MarkdownBlock.CodeBlock
+        assertEquals("kotlin", tildeFence.language)
+        assertEquals(listOf("val tilde = true"), tildeFence.lines)
+
+        val fourTickFence = blocks[10] as MarkdownBlock.CodeBlock
+        assertEquals("markdown", fourTickFence.language)
+        assertEquals(listOf("```go", """fmt.Println("nested")""", "```"), fourTickFence.lines)
+    }
+
+    @Test
+    fun `parses recursive inline formatting escapes balanced parens autolinks and snake_case guard`() {
+        val clicked = mutableListOf<MarkdownLinkTarget>()
+        val input = buildString {
+            append("***both*** ")
+            append("~~old~~ ")
+            append("my_snake_case_name and _real italic_ ")
+            append("""\*escaped\* `)not code` """)
+            append("[Kotlin](https://en.wikipedia.org/wiki/Kotlin_(programming_language) \"Wiki\") ")
+            append("<mailto:dev@example.com> ")
+            append("<skein://session/s1?host=h1> ")
+            append("请看 https://example.com/docs。后续")
+        }
+
+        val ann = buildInlineMarkdownAnnotated(input, lightColors, MarkdownLinkContext.Empty, clicked::add)
+        assertTrue(ann.text.contains("both"))
+        assertTrue(ann.text.contains("old"))
+        assertTrue(ann.text.contains("my_snake_case_name and real italic"))
+        assertTrue(ann.text.contains("*escaped*"))
+        assertTrue(ann.text.contains("Kotlin"))
+        assertTrue(ann.text.contains("dev@example.com"))
+        assertTrue(ann.text.contains("skein://session/s1?host=h1"))
+        assertTrue(ann.text.contains("请看 https://example.com/docs。后续"))
+
+        // Verify snake_case was NOT italicized while _real italic_ WAS italicized
+        val snakeStart = ann.text.indexOf("my_snake_case_name")
+        val snakeEnd = snakeStart + "my_snake_case_name".length
+        assertFalse(
+            "snake_case should never be italicized",
+            ann.spanStyles.any { it.item.fontStyle == FontStyle.Italic && it.start >= snakeStart && it.end <= snakeEnd },
+        )
+        val italicStart = ann.text.indexOf("real italic")
+        assertTrue(
+            ann.spanStyles.any { it.item.fontStyle == FontStyle.Italic && it.start <= italicStart && it.end >= italicStart + 11 },
+        )
+        assertTrue(ann.spanStyles.any { it.item.textDecoration == TextDecoration.LineThrough })
+
+        // Trigger all links and verify exact destinations (balanced parens, mailto, deep link, bare URL trimmed before CJK punct)
+        val links = ann.getLinkAnnotations(0, ann.length)
+        assertEquals(4, links.size)
+        links.forEach { range ->
+            val clickable = range.item as LinkAnnotation.Clickable
+            clickable.linkInteractionListener?.onClick(clickable)
+        }
+        assertEquals(
+            listOf(
+                MarkdownLinkTarget.WebUrl("https://en.wikipedia.org/wiki/Kotlin_(programming_language)"),
+                MarkdownLinkTarget.WebUrl("mailto:dev@example.com"),
+                MarkdownLinkTarget.DeepLink("skein://session/s1?host=h1"),
+                MarkdownLinkTarget.WebUrl("https://example.com/docs"),
+            ),
+            clicked,
+        )
+    }
+
+    @Test
+    fun `decodes percent-encoded CJK file paths and validates inline-code file guards`() {
+        assertEquals("测试 文件 100% done", percentDecodeUtf8("%E6%B5%8B%E8%AF%95%20%E6%96%87%E4%BB%B6%20100%25%20done"))
+        assertEquals("100% raw %ZZ", percentDecodeUtf8("100% raw %ZZ"))
+
+        val target = parseMarkdownLinkTarget(
+            "file://localhost/Users/dev/%E6%B5%8B%E8%AF%95%20%E6%96%87%E4%BB%B6.kt#L12C4",
+            MarkdownLinkContext(worktreeRootPath = "/Users/dev"),
+        ) as MarkdownLinkTarget.FileLink
+        assertEquals("/Users/dev/测试 文件.kt", target.file.decodedPath)
+        assertEquals("测试 文件.kt", target.file.relativePath)
+        assertEquals("测试 文件.kt", target.file.fileName)
+        assertEquals(12, target.file.lineStart)
+        assertEquals(4, target.file.column)
+        assertEquals("测试 文件.kt:12", formatFileLinkDisplayLabel("", target.file))
+        assertEquals("查看这里", formatFileLinkDisplayLabel("查看这里", target.file))
+        assertEquals("测试 文件.kt:12", formatFileLinkDisplayLabel("file:///Users/dev/x.kt", target.file))
+
+        // Positive inline-code file refs
+        assertNotNull(resolveInlineCodeFileLink("DiffReviewPane.kt:717-757"))
+        assertNotNull(resolveInlineCodeFileLink("apps/desktop/internal/gui/app.go"))
+        val winPath = resolveInlineCodeFileLink("C:/Users/mysta/Documents/skein/app.go:42:8")
+        assertNotNull(winPath)
+        assertEquals("C:/Users/mysta/Documents/skein/app.go", winPath!!.decodedPath)
+        assertEquals(42, winPath.lineStart)
+        assertEquals(8, winPath.column)
+
+        // Strict negative guards
+        val nonFiles = listOf(
+            "colors.accent",
+            "v1.2.3",
+            "126dp vs 156dp",
+            "skeinInsetGroupBorder",
+            "@ThreadTimelineScreen.kt",
+            "/plan",
+            "-flag",
+            "https://example.com/a.kt",
+            "skein://session/1",
+            "[Mobile]",
+            "foo.bar()",
+            "line1\nline2",
+        )
+        nonFiles.forEach { sample ->
+            assertNull("Expected '$sample' to NOT resolve as a file link", resolveInlineCodeFileLink(sample))
+        }
+    }
+
+    @Test
+    fun `stripMarkdownForPreview handles file links balanced parens strikethrough tables and alerts`() {
+        val raw = """
+            > [!NOTE]
+            > Updated [ThreadTimelineScreen.kt](file:///C:/Users/mysta/Documents/skein/ThreadTimelineScreen.kt#L1618) and [Kotlin](https://en.wikipedia.org/wiki/Kotlin_(programming_language)).
+            - [x] ~~Legacy parser~~ replaced with ![badge](https://example.com/ok.png)
+
+            | Col A | Col B |
+            | --- | ---: |
+            | `foo` | **bar** |
+
+            ~~~go
+            return nil
+            ~~~
+        """.trimIndent()
+
+        val preview = stripMarkdownForPreview(raw)
+        assertFalse(preview.contains("file:///"))
+        assertFalse(preview.contains("[!NOTE]"))
+        assertFalse(preview.contains("---"))
+        assertFalse(preview.contains("~~"))
+        assertFalse(preview.contains("~~~"))
+        assertTrue(preview.contains("Updated ThreadTimelineScreen.kt and Kotlin."))
+        assertTrue(preview.contains("Legacy parser replaced with badge"))
+        assertTrue(preview.contains("Col A Col B foo bar"))
     }
 }

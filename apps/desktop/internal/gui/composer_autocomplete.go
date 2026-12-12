@@ -4,12 +4,15 @@ import (
 	"context"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -24,15 +27,29 @@ const (
 
 const composerACMaxVisible = 50
 
+type pickedSessionMention struct {
+	Token     string
+	SessionID string
+	Title     string
+}
+
 type composerACItem struct {
-	Kind       composerACKind
-	InsertText string
-	Primary    string
-	Secondary  string
-	InputHint  string
-	Badge      string
-	FilePath   string
-	Modified   bool
+	Kind                composerACKind
+	InsertText          string
+	Primary             string
+	Secondary           string
+	InputHint           string
+	Badge               string
+	FilePath            string
+	Modified            bool
+	IsSession           bool
+	SessionID           string
+	SessionTitle        string
+	SessionHarness      protocol.HarnessKind
+	SessionStatus       protocol.SessionStatus
+	SessionBranch       string
+	SessionActiveTool   string
+	SessionTouchedCount int
 }
 
 var offlineSmokeWorkspaceFiles = []string{
@@ -91,6 +108,7 @@ func (app *App) dismissComposerAutocomplete() {
 	app.composerACItems = nil
 	app.composerACIdx = 0
 	app.composerACScrollNeeded = false
+	app.composerACHasSiblingSessions = false
 	app.notifyComposer()
 	app.notifyOverlay()
 }
@@ -180,12 +198,14 @@ func (app *App) syncComposerAutocompleteState() {
 	if app.vim == nil || app.composerCtrl == nil || app.composerCtrl.buf == nil {
 		app.composerACKind = composerACNone
 		app.composerACItems = nil
+		app.composerACHasSiblingSessions = false
 		return
 	}
 	blocked := app.isComposerInputBlocked()
 	if blocked || app.vim.Context() != vim.CtxComposer || (app.vimEnabled && app.vim.Mode() != vim.ModeInsert) {
 		app.composerACKind = composerACNone
 		app.composerACItems = nil
+		app.composerACHasSiblingSessions = false
 		return
 	}
 
@@ -203,6 +223,7 @@ func (app *App) syncComposerAutocompleteState() {
 	if app.composerACDismissed {
 		app.composerACKind = composerACNone
 		app.composerACItems = nil
+		app.composerACHasSiblingSessions = false
 		return
 	}
 
@@ -221,6 +242,7 @@ func (app *App) syncComposerAutocompleteState() {
 		app.composerACQuery = ""
 		app.composerACItems = nil
 		app.composerACIdx = 0
+		app.composerACHasSiblingSessions = false
 		return
 	}
 
@@ -345,12 +367,252 @@ func (app *App) isComposerACLoading(th *threadItem, kind composerACKind) bool {
 func (app *App) buildComposerACItems(th *threadItem, kind composerACKind, query string) []composerACItem {
 	switch kind {
 	case composerACFiles:
-		return app.buildFileACItems(th, query)
+		sessionItems, hasSiblings := app.buildSessionACItems(th, query)
+		app.composerACHasSiblingSessions = hasSiblings
+		fileItems := app.buildFileACItems(th, query)
+		if len(sessionItems) == 0 {
+			return fileItems
+		}
+		if len(fileItems) == 0 {
+			return sessionItems
+		}
+		combined := make([]composerACItem, 0, len(sessionItems)+len(fileItems))
+		combined = append(combined, sessionItems...)
+		combined = append(combined, fileItems...)
+		return combined
 	case composerACCommands:
+		app.composerACHasSiblingSessions = false
 		return app.buildCommandACItems(th, query)
 	default:
+		app.composerACHasSiblingSessions = false
 		return nil
 	}
+}
+
+func (app *App) candidateProjectSessions(th *threadItem) (
+	sessions []protocol.Session,
+	presences map[string]protocol.PeerPresence,
+	worktrees map[string]protocol.WorktreeInfo,
+	currentSessionID string,
+	projectID string,
+) {
+	var hostID string
+	if th != nil {
+		currentSessionID = strings.TrimSpace(th.ID)
+		projectID = strings.TrimSpace(th.ProjectID)
+		hostID = strings.TrimSpace(th.HostID)
+	} else if pg := app.activeProject(); pg != nil {
+		projectID = strings.TrimSpace(pg.ID)
+		hostID = strings.TrimSpace(pg.HostID)
+	}
+	if projectID == "" {
+		return nil, nil, nil, currentSessionID, ""
+	}
+
+	if app.pool != nil {
+		snap := app.pool.Snapshot()
+		resolvedHost := ""
+		if hostID != "" {
+			resolvedHost = strings.TrimSpace(app.resolvePoolHostID(hostID))
+		}
+		sessions = make([]protocol.Session, 0, len(snap.Sessions))
+		for _, sess := range snap.Sessions {
+			if strings.TrimSpace(sess.ProjectID) != projectID {
+				continue
+			}
+			if resolvedHost != "" {
+				sessHost := strings.TrimSpace(sess.HostID)
+				if sessHost != "" && sessHost != resolvedHost && sessHost != hostID {
+					continue
+				}
+			}
+			sessions = append(sessions, sess)
+		}
+		worktrees = make(map[string]protocol.WorktreeInfo)
+		if projWTs := snap.Worktrees[projectID]; len(projWTs) > 0 {
+			for _, wt := range projWTs {
+				if wtID := strings.TrimSpace(wt.ID); wtID != "" {
+					worktrees[wtID] = wt
+				}
+			}
+		} else {
+			for _, wtList := range snap.Worktrees {
+				for _, wt := range wtList {
+					if wtID := strings.TrimSpace(wt.ID); wtID != "" {
+						worktrees[wtID] = wt
+					}
+				}
+			}
+		}
+		return sessions, snap.PeerPresences, worktrees, currentSessionID, projectID
+	}
+
+	var pg *projectGroup
+	for _, p := range app.projects {
+		if strings.TrimSpace(p.ID) == projectID && (hostID == "" || strings.TrimSpace(p.HostID) == hostID) {
+			pg = p
+			break
+		}
+	}
+	if pg == nil {
+		pg = app.activeProject()
+	}
+	if pg == nil {
+		return nil, nil, nil, currentSessionID, projectID
+	}
+
+	sessions = make([]protocol.Session, 0, len(pg.Threads))
+	presences = make(map[string]protocol.PeerPresence, len(pg.Threads))
+	worktrees = make(map[string]protocol.WorktreeInfo, len(pg.Worktrees))
+	for _, wt := range pg.Worktrees {
+		if wtID := strings.TrimSpace(wt.ID); wtID != "" {
+			worktrees[wtID] = wt
+		}
+	}
+	for _, t := range pg.Threads {
+		if t == nil || strings.TrimSpace(t.ID) == "" {
+			continue
+		}
+		sessions = append(sessions, protocol.Session{
+			ID:         t.ID,
+			ProjectID:  projectID,
+			WorktreeID: t.WorktreeID,
+			HostID:     t.HostID,
+			Title:      t.Title,
+			Harness:    t.Harness,
+			Status:     t.Status,
+			CreatedAt:  t.CreatedAt,
+			UpdatedAt:  t.UpdatedAt,
+		})
+		if t.PeerPresence != nil {
+			presences[t.ID] = *t.PeerPresence
+		} else if br := strings.TrimSpace(t.BranchName); br != "" {
+			if _, hasWT := worktrees[strings.TrimSpace(t.WorktreeID)]; !hasWT {
+				presences[t.ID] = protocol.PeerPresence{
+					SessionID: t.ID,
+					ProjectID: projectID,
+					Title:     t.Title,
+					Harness:   t.Harness,
+					Status:    t.Status,
+					Branch:    br,
+				}
+			}
+		}
+	}
+	return sessions, presences, worktrees, currentSessionID, projectID
+}
+
+func sanitizeSessionMentionLabel(raw, fallbackID string) string {
+	replacer := strings.NewReplacer("\r", " ", "\n", " ", "[", " ", "]", " ")
+	fields := strings.Fields(replacer.Replace(raw))
+	if len(fields) > 0 {
+		return strings.Join(fields, " ")
+	}
+	return strings.TrimSpace(fallbackID)
+}
+
+func shortSessionMentionID(sessionID string) string {
+	id := strings.TrimSpace(sessionID)
+	runes := []rune(id)
+	if len(runes) <= 8 {
+		return id
+	}
+	return string(runes[len(runes)-6:])
+}
+
+func sessionMentionLabelMap(siblings []client.RankedSessionCandidate) map[string]string {
+	sanitized := make(map[string]string, len(siblings))
+	counts := make(map[string]int, len(siblings))
+	for _, cand := range siblings {
+		base := sanitizeSessionMentionLabel(cand.Title, cand.SessionID)
+		sanitized[cand.SessionID] = base
+		counts[strings.ToLower(base)]++
+	}
+	labels := make(map[string]string, len(siblings))
+	for _, cand := range siblings {
+		base := sanitized[cand.SessionID]
+		if counts[strings.ToLower(base)] > 1 {
+			if shortID := shortSessionMentionID(cand.SessionID); shortID != "" {
+				base = base + " (" + shortID + ")"
+			}
+		}
+		labels[cand.SessionID] = base
+	}
+	return labels
+}
+
+func (app *App) buildSessionACItems(th *threadItem, query string) ([]composerACItem, bool) {
+	sessions, presences, worktrees, currentSessionID, projectID := app.candidateProjectSessions(th)
+	if len(sessions) == 0 {
+		return nil, false
+	}
+	allLimit := max(len(sessions), client.DefaultRankedSessionsLimit)
+	allSiblings := client.RankProjectSessions(sessions, presences, worktrees, currentSessionID, projectID, "", allLimit)
+	if len(allSiblings) == 0 {
+		return nil, false
+	}
+
+	labels := sessionMentionLabelMap(allSiblings)
+	ranked := client.RankProjectSessions(sessions, presences, worktrees, currentSessionID, projectID, query, client.DefaultRankedSessionsLimit)
+	if len(ranked) == 0 {
+		return nil, true
+	}
+
+	m := app.msgs()
+	out := make([]composerACItem, 0, len(ranked))
+	for _, cand := range ranked {
+		label := labels[cand.SessionID]
+		if label == "" {
+			label = sanitizeSessionMentionLabel(cand.Title, cand.SessionID)
+		}
+		primary := strings.TrimSpace(cand.Title)
+		if primary == "" {
+			primary = cand.SessionID
+		}
+
+		var metaParts []string
+		if cand.Harness != "" {
+			_, harnessShort := harnessMarkAndShortName(cand.Harness)
+			if strings.TrimSpace(harnessShort) != "" {
+				metaParts = append(metaParts, harnessShort)
+			}
+		}
+		if br := strings.TrimSpace(cand.Branch); br != "" {
+			metaParts = append(metaParts, br)
+		}
+		if cand.TouchedCount > 0 {
+			metaParts = append(metaParts, m.AutocompleteSessionFilesCount(cand.TouchedCount))
+		}
+
+		var badge string
+		switch cand.Status {
+		case protocol.SessionRunning:
+			badge = m.StatusRunning()
+		case protocol.SessionWaitingApproval:
+			badge = m.StatusWaitingApproval()
+		case protocol.SessionError:
+			badge = m.StatusError()
+		default:
+			badge = m.StatusIdle()
+		}
+
+		out = append(out, composerACItem{
+			Kind:                composerACFiles,
+			InsertText:          "@[" + label + "] ",
+			Primary:             primary,
+			Secondary:           strings.Join(metaParts, " · "),
+			Badge:               badge,
+			IsSession:           true,
+			SessionID:           cand.SessionID,
+			SessionTitle:        primary,
+			SessionHarness:      cand.Harness,
+			SessionStatus:       cand.Status,
+			SessionBranch:       cand.Branch,
+			SessionActiveTool:   cand.ActiveTool,
+			SessionTouchedCount: cand.TouchedCount,
+		})
+	}
+	return out, true
 }
 
 func (app *App) candidateWorkspaceFiles(th *threadItem) ([]string, map[string]bool) {
@@ -635,11 +897,23 @@ func (app *App) acceptComposerAutocomplete(idx int) bool {
 		return false
 	}
 
-	if item.Kind == composerACFiles && item.FilePath != "" {
-		if app.composerPickedFiles == nil {
-			app.composerPickedFiles = make(map[string]bool)
+	if item.Kind == composerACFiles {
+		if item.IsSession && item.SessionID != "" {
+			if app.composerPickedSessions == nil {
+				app.composerPickedSessions = make(map[string]pickedSessionMention)
+			}
+			tok := strings.TrimSpace(item.InsertText)
+			app.composerPickedSessions[tok] = pickedSessionMention{
+				Token:     tok,
+				SessionID: item.SessionID,
+				Title:     item.SessionTitle,
+			}
+		} else if item.FilePath != "" {
+			if app.composerPickedFiles == nil {
+				app.composerPickedFiles = make(map[string]bool)
+			}
+			app.composerPickedFiles[item.FilePath] = true
 		}
-		app.composerPickedFiles[item.FilePath] = true
 	}
 
 	app.composerDraft = ctrl.buf.Text()
@@ -661,6 +935,7 @@ func (app *App) acceptComposerAutocomplete(idx int) bool {
 	app.composerACItems = nil
 	app.composerACIdx = 0
 	app.composerACScrollNeeded = false
+	app.composerACHasSiblingSessions = false
 	ctrl.Focus()
 	app.notifyComposer()
 	app.notifyOverlay()
@@ -719,12 +994,153 @@ func (app *App) handleComposerAutocompleteKey(ev ui.InputEvent) bool {
 	return false
 }
 
-// extractPromptAttachments resolves @file mentions in prompt text against picked files,
-// workspace file indexes, and current diff files so adapters receive native ContextAttachments.
+// extractPromptAttachments resolves @[session] / @sessionID mentions and @file mentions
+// in prompt text against picked mentions, sibling project sessions, workspace file indexes,
+// and current diff files so adapters receive native ContextAttachments.
 func (app *App) extractPromptAttachments(th *threadItem, text string) []protocol.ContextAttachment {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
+
+	sessions, presences, worktrees, currentSessionID, projectID := app.candidateProjectSessions(th)
+	allLimit := max(len(sessions), client.DefaultRankedSessionsLimit)
+	allSiblings := client.RankProjectSessions(sessions, presences, worktrees, currentSessionID, projectID, "", allLimit)
+	siblingLabels := sessionMentionLabelMap(allSiblings)
+
+	bySessID := make(map[string]client.RankedSessionCandidate, len(allSiblings))
+	bySessLabel := make(map[string]client.RankedSessionCandidate, len(allSiblings))
+	bySessTitle := make(map[string]client.RankedSessionCandidate, len(allSiblings))
+	titleCount := make(map[string]int, len(allSiblings))
+	bySessRawTitle := make(map[string]client.RankedSessionCandidate, len(allSiblings))
+	rawTitleCount := make(map[string]int, len(allSiblings))
+
+	for _, cand := range allSiblings {
+		bySessID[strings.ToLower(cand.SessionID)] = cand
+		if lbl := strings.TrimSpace(siblingLabels[cand.SessionID]); lbl != "" {
+			bySessLabel[strings.ToLower(lbl)] = cand
+		}
+		san := strings.ToLower(sanitizeSessionMentionLabel(cand.Title, cand.SessionID))
+		titleCount[san]++
+		if titleCount[san] == 1 {
+			bySessTitle[san] = cand
+		} else {
+			delete(bySessTitle, san)
+		}
+		rawT := strings.ToLower(strings.TrimSpace(cand.Title))
+		if rawT != "" {
+			rawTitleCount[rawT]++
+			if rawTitleCount[rawT] == 1 {
+				bySessRawTitle[rawT] = cand
+			} else {
+				delete(bySessRawTitle, rawT)
+			}
+		}
+	}
+
+	var out []protocol.ContextAttachment
+	seenSessions := make(map[string]bool)
+	addSession := func(id, title string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seenSessions[id] {
+			return
+		}
+		title = strings.TrimSpace(title)
+		if title == "" {
+			if cand, ok := bySessID[strings.ToLower(id)]; ok {
+				title = strings.TrimSpace(cand.Title)
+			}
+		}
+		if title == "" {
+			title = id
+		}
+		seenSessions[id] = true
+		out = append(out, protocol.ContextAttachment{
+			Kind:    protocol.ContextAttachmentSession,
+			Path:    id,
+			Content: title,
+		})
+	}
+
+	// 1. Resolve bracketed @[...] session mentions and mask matched spans so inner words
+	// cannot falsely match @file mentions.
+	remaining := []byte(text)
+	for pos := 0; pos < len(text); {
+		rel := strings.Index(text[pos:], "@[")
+		if rel < 0 {
+			break
+		}
+		start := pos + rel
+		if start > 0 {
+			prevRune, _ := utf8.DecodeLastRuneInString(text[:start])
+			if !unicode.IsSpace(prevRune) && !strings.ContainsRune("([{,;:", prevRune) {
+				pos = start + 2
+				continue
+			}
+		}
+		closeRel := strings.IndexByte(text[start+2:], ']')
+		if closeRel < 0 {
+			break
+		}
+		end := start + 2 + closeRel + 1
+		tok := text[start:end]
+		inner := text[start+2 : end-1]
+		matched := false
+
+		if picked, ok := app.composerPickedSessions[tok]; ok && strings.TrimSpace(picked.SessionID) != "" {
+			addSession(picked.SessionID, picked.Title)
+			matched = true
+		} else {
+			innerSanLower := strings.ToLower(sanitizeSessionMentionLabel(inner, ""))
+			innerRawLower := strings.ToLower(strings.TrimSpace(inner))
+			switch {
+			case innerSanLower != "" && bySessLabel[innerSanLower].SessionID != "":
+				cand := bySessLabel[innerSanLower]
+				addSession(cand.SessionID, cand.Title)
+				matched = true
+			case innerSanLower != "" && bySessTitle[innerSanLower].SessionID != "":
+				cand := bySessTitle[innerSanLower]
+				addSession(cand.SessionID, cand.Title)
+				matched = true
+			case innerRawLower != "" && bySessRawTitle[innerRawLower].SessionID != "":
+				cand := bySessRawTitle[innerRawLower]
+				addSession(cand.SessionID, cand.Title)
+				matched = true
+			case innerRawLower != "" && bySessID[innerRawLower].SessionID != "":
+				cand := bySessID[innerRawLower]
+				addSession(cand.SessionID, cand.Title)
+				matched = true
+			}
+		}
+
+		if matched {
+			for i := start; i < end; i++ {
+				remaining[i] = ' '
+			}
+		}
+		pos = end
+	}
+
+	// 2. Resolve unbracketed @<sessionID> mentions against current project siblings.
+	fields := strings.Fields(string(remaining))
+	consumedField := make([]bool, len(fields))
+	for i, field := range fields {
+		if !strings.HasPrefix(field, "@") || len(field) < 2 {
+			continue
+		}
+		raw := strings.TrimPrefix(field, "@")
+		for _, candStr := range []string{raw, strings.TrimRight(raw, ",.;:!?)]}")} {
+			if candStr == "" {
+				continue
+			}
+			if cand, ok := bySessID[strings.ToLower(candStr)]; ok {
+				addSession(cand.SessionID, cand.Title)
+				consumedField[i] = true
+				break
+			}
+		}
+	}
+
+	// 3. Resolve @file mentions against picked files, workspace indexes, and diff files.
 	files, _ := app.candidateWorkspaceFiles(th)
 	knownExact := make(map[string]string, len(files)+len(app.composerPickedFiles))
 	byBase := make(map[string]string, len(files))
@@ -751,10 +1167,9 @@ func (app *App) extractPromptAttachments(th *threadItem, text string) []protocol
 		register(fp)
 	}
 
-	seen := make(map[string]bool)
-	var out []protocol.ContextAttachment
-	for _, field := range strings.Fields(text) {
-		if !strings.HasPrefix(field, "@") || len(field) < 2 {
+	seenFiles := make(map[string]bool)
+	for i, field := range fields {
+		if consumedField[i] || !strings.HasPrefix(field, "@") || len(field) < 2 {
 			continue
 		}
 		raw := strings.TrimPrefix(field, "@")
@@ -774,12 +1189,12 @@ func (app *App) extractPromptAttachments(th *threadItem, text string) []protocol
 				break
 			}
 		}
-		if matched == "" || seen[matched] {
+		if matched == "" || seenFiles[matched] {
 			continue
 		}
-		seen[matched] = true
+		seenFiles[matched] = true
 		out = append(out, protocol.ContextAttachment{
-			Kind: "file",
+			Kind: protocol.ContextAttachmentFile,
 			Path: matched,
 		})
 	}
@@ -792,6 +1207,17 @@ func formatContextAttachmentChips(atts []protocol.ContextAttachment) []string {
 	}
 	out := make([]string, 0, len(atts))
 	for _, a := range atts {
+		if strings.EqualFold(strings.TrimSpace(a.Kind), protocol.ContextAttachmentSession) {
+			label := strings.TrimSpace(a.Content)
+			if label == "" {
+				label = strings.TrimSpace(a.Path)
+			}
+			if label == "" {
+				continue
+			}
+			out = append(out, "◈ @"+label)
+			continue
+		}
 		if strings.TrimSpace(a.Path) == "" {
 			continue
 		}
@@ -829,6 +1255,7 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 		app.composerRev.Get()
 		app.overlayRev.Get()
 		app.vimRev.Get()
+		app.sidebarRev.Get()
 		app.syncComposerAutocompleteState()
 		return app.isComposerAutocompleteOpen()
 	}, func() {
@@ -843,9 +1270,13 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 				Label(func() string {
 					app.composerRev.Get()
 					app.overlayRev.Get()
+					app.sidebarRev.Get()
 					m := app.msgs()
 					if app.composerACKind == composerACCommands {
 						return m.AutocompleteCommandsTitle()
+					}
+					if app.composerACHasSiblingSessions {
+						return m.AutocompleteMentionsTitle()
 					}
 					return m.AutocompleteFilesTitle()
 				}).
@@ -890,9 +1321,13 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 					ui.Text(func() string {
 						app.composerRev.Get()
 						app.overlayRev.Get()
+						app.sidebarRev.Get()
 						m := app.msgs()
 						if app.composerACKind == composerACCommands {
 							return m.AutocompleteCommandsTitle()
+						}
+						if app.composerACHasSiblingSessions {
+							return m.AutocompleteMentionsTitle()
 						}
 						return m.AutocompleteFilesTitle()
 					}).Style(s.FontSize(11), s.FontWeight(s.Bold), s.SingleLine(true), s.TextColor(s.Palette.Text))
@@ -920,13 +1355,25 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 
 			ui.ScrollView().Key("composer-ac-scroll").
 				ScrollbarStyle(popoverScrollbarStyle(nil)).
-				Style(s.Width(s.Fill), s.MaxHeight(220)).
+				Style(
+					s.Width(s.Fill),
+					s.Dynamic(func() s.Attr {
+						app.composerRev.Get()
+						app.overlayRev.Get()
+						app.sidebarRev.Get()
+						if app.composerACKind == composerACFiles && app.composerACHasSiblingSessions {
+							return s.MaxHeight(280)
+						}
+						return s.MaxHeight(220)
+					}),
+				).
 				Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(SpaceHair)).Children(func() {
 						ui.Dynamic(func() {
 							app.composerRev.Get()
 							app.overlayRev.Get()
 							app.themeRev.Get()
+							app.sidebarRev.Get()
 							app.syncComposerAutocompleteState()
 
 							curSpec := app.currentTheme()
@@ -942,6 +1389,8 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 								msg := m.AutocompleteNoFiles()
 								if kind == composerACCommands {
 									msg = m.AutocompleteNoCommands()
+								} else if kind == composerACFiles && app.composerACHasSiblingSessions {
+									msg = m.AutocompleteNoMentions()
 								}
 								if loading {
 									msg = m.AutocompleteLoadingFiles()
@@ -958,12 +1407,31 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 								return
 							}
 
-							for i, it := range items {
-								i, it := i, it
+							renderSectionHeader := func(key, glyph string, glyphCol s.Color, title string, count int) {
+								ui.Row().Key(key).
+									Role(ui.RoleHeading).
+									Label(title).
+									Style(s.Width(s.Fill), s.Padding(SpaceHair, Space2), s.Gap(Space1+1), s.Align(s.Center)).
+									Children(func() {
+										ui.Text(glyph).Style(s.FontSize(10), s.NoShrink(true), s.TextColor(glyphCol))
+										ui.Text(title).Style(s.FontSize(10), s.FontWeight(s.Bold), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
+										ui.Spacer()
+										ui.Text(strconv.Itoa(count)).Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+									})
+							}
+
+							renderItemRow := func(i int, it composerACItem) {
 								isSel := i == app.composerACIdx
 								rowKey := "composer-ac-item-" + it.InsertText
 								rowLabel := it.Primary
-								if it.Secondary != "" && it.Kind == composerACFiles {
+								if it.Kind == composerACFiles && it.IsSession {
+									rowKey = "composer-ac-sess-" + it.SessionID
+									if t := strings.TrimSpace(it.SessionTitle); t != "" {
+										rowLabel = t
+									} else {
+										rowLabel = it.SessionID
+									}
+								} else if it.Secondary != "" && it.Kind == composerACFiles {
 									rowLabel = it.FilePath
 								}
 
@@ -998,6 +1466,48 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 								})
 
 								row.Children(func() {
+									if it.Kind == composerACFiles && it.IsSession {
+										statusCol := s.Palette.TextMuted
+										switch it.SessionStatus {
+										case protocol.SessionRunning:
+											statusCol = curSpec.Tokens.StatusWorking
+										case protocol.SessionWaitingApproval:
+											statusCol = curSpec.Tokens.StatusApproval
+										case protocol.SessionError:
+											statusCol = curSpec.Tokens.StatusFailed
+										}
+										ui.Box().Style(
+											s.Width(6),
+											s.Height(6),
+											s.NoShrink(true),
+											s.Radius(RadiusPill),
+											s.Background(statusCol),
+										)
+										if it.Secondary != "" {
+											ui.Text(it.Primary).
+												Style(s.FontSize(12), s.FontWeight(s.Bold), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.Text))
+											ui.Text(it.Secondary).
+												Style(s.FontSize(11), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).TruncateMiddle()
+										} else {
+											ui.Text(it.Primary).
+												Style(s.FontSize(12), s.FontWeight(s.Bold), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(s.Palette.Text))
+										}
+										if it.Badge != "" {
+											ui.Text(it.Badge).
+												Style(
+													s.FontSize(10),
+													s.FontWeight(s.Bold),
+													s.SingleLine(true),
+													s.NoShrink(true),
+													s.TextColor(statusCol),
+													s.Background(statusCol.Alpha(0.14)),
+													s.Padding(1, Space1+1),
+													s.Radius(RadiusSM),
+												)
+										}
+										return
+									}
+
 									if it.Kind == composerACFiles {
 										glyphCol := s.Palette.TextMuted
 										if it.Modified || isSel {
@@ -1045,6 +1555,54 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 										}
 									})
 								})
+							}
+
+							if kind == composerACFiles {
+								sessionCount := 0
+								for _, it := range items {
+									if !it.IsSession {
+										break
+									}
+									sessionCount++
+								}
+								fileCount := len(items) - sessionCount
+
+								if sessionCount > 0 {
+									renderSectionHeader("composer-ac-section-sessions", "◈", s.Palette.Accent, m.AutocompleteSessionsSection(), sessionCount)
+									for i := 0; i < sessionCount; i++ {
+										renderItemRow(i, items[i])
+									}
+								}
+
+								if sessionCount > 0 && fileCount > 0 {
+									dividerAlpha := float32(0.50)
+									if curSpec.Dark {
+										dividerAlpha = 0.65
+									}
+									ui.Box().Key("composer-ac-section-divider").
+										Role(ui.RoleSeparator).
+										Label("composer-ac-section-divider").
+										Style(
+											s.Width(s.Fill),
+											s.Height(2),
+											s.Margin(SpaceTight, Space1),
+											s.Background(s.Palette.BorderStrong.Alpha(dividerAlpha)),
+										)
+								}
+
+								if fileCount > 0 {
+									if app.composerACHasSiblingSessions {
+										renderSectionHeader("composer-ac-section-files", "◫", s.Palette.TextMuted, m.AutocompleteFilesSection(), fileCount)
+									}
+									for i := sessionCount; i < len(items); i++ {
+										renderItemRow(i, items[i])
+									}
+								}
+								return
+							}
+
+							for i, it := range items {
+								renderItemRow(i, it)
 							}
 						})
 					})

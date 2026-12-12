@@ -161,11 +161,13 @@ type metaFadeState struct {
 }
 
 func (app *App) ensureThoughtMdOpts() *markdown.Options {
-	if app.thoughtMdOpts.Reveal == nil {
-		app.thoughtMdOpts.Reveal = &markdown.Reveal{Unit: markdown.ByWord}
-	}
-	if app.thoughtMdOpts.Theme == nil {
-		app.thoughtMdOpts.Theme = &markdown.Theme{}
+	if app.thoughtMdOpts.Reveal == nil ||
+		app.thoughtMdOpts.Theme == nil ||
+		app.thoughtMdOpts.OnLink == nil ||
+		app.thoughtMdOpts.CodeLink == nil ||
+		app.thoughtMdOpts.LinkMenu == nil ||
+		app.thoughtMdOpts.Preview == nil {
+		app.configureMarkdownOptions()
 	}
 	return &app.thoughtMdOpts
 }
@@ -605,6 +607,7 @@ func syncThoughtMarkdownTheme(dst *markdown.Theme, t *ui.Theme, spec ThemeSpec) 
 	dst.Muted = t.TextMuted
 	dst.Strong = t.Text
 	dst.Link = t.Accent
+	dst.LinkWeight = s.Medium
 	dst.Code = t.TextMuted
 	dst.CodeBackground = spec.Tokens.TrayBg
 	dst.CodeBlockBackground = spec.Tokens.TrayBg

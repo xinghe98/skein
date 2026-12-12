@@ -10,7 +10,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -79,6 +78,10 @@ import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * Anti-flicker dwell window mirroring desktop `liveActivityDwell = 250ms`.
@@ -333,12 +336,51 @@ fun buildActivityItemCopyText(item: ActivityItem): String {
 }
 
 /**
+ * Extracts a concise human-readable subtitle (such as subagent role or task prompt)
+ * for a pinned subagent card so parallel `invoke_subagent` calls are distinguishable
+ * even before expanding their full detail drawer.
+ */
+fun extractSubagentSubtitle(item: ActivityItem, maxChars: Int = 90): String {
+    val cleanTitle = item.title.trim()
+    val cleanSummary = item.summary.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    if (cleanSummary.isNotEmpty() && !cleanSummary.equals(cleanTitle, ignoreCase = true)) {
+        return if (maxChars > 0 && cleanSummary.length > maxChars) {
+            cleanSummary.take(maxChars).trimEnd() + "…"
+        } else {
+            cleanSummary
+        }
+    }
+    val rawInput = item.inputText.trim()
+    if (!rawInput.startsWith("{")) return ""
+    val obj = runCatching { Json.parseToJsonElement(rawInput) as? JsonObject }.getOrNull() ?: return ""
+    val preferredKeys = listOf("Role", "role", "description", "Description", "TypeName", "type_name", "Prompt", "prompt")
+    for (key in preferredKeys) {
+        val prim = obj[key] as? JsonPrimitive ?: continue
+        if (!prim.isString) continue
+        val line = prim.contentOrNull
+            ?.lineSequence()
+            ?.firstOrNull { it.isNotBlank() }
+            ?.trim()
+            .orEmpty()
+        if (line.isNotEmpty() && !line.equals(cleanTitle, ignoreCase = true)) {
+            return if (maxChars > 0 && line.length > maxChars) {
+                line.take(maxChars).trimEnd() + "…"
+            } else {
+                line
+            }
+        }
+    }
+    return ""
+}
+
+/**
  * Collapsible activity summary card shared across Android & iOS via KMP Compose:
  * - Sleek horizontal bordered summary bar ("横框") with wrench icon and categorized counts.
- * - Preserved subagent chips visible while folded.
- * - Steady 250ms dwell-filtered live running rows so rapid micro-calls do not flicker.
+ * - Preserved subagent cards visible while folded with independent inline detail expansion
+ *   (tapping a subagent card expands ONLY that subagent, never hijacking the tool summary drawer).
+ * - Steady 250ms dwell-filtered live running rows with independent inline detail expansion.
  * - Click-to-expand per-item command / summary / files / input / output detail drawer.
- * - `>= 48.dp` touch targets on all interactive rows and chips, strictly using theme tokens.
+ * - Exact visual-to-touch bounds (`>= 46.dp` header rows) strictly using theme tokens.
  */
 @Composable
 fun ActivitySummaryCard(
@@ -347,7 +389,7 @@ fun ActivitySummaryCard(
     expandedItemIds: Map<String, Boolean>,
     onToggleExpanded: () -> Unit,
     onToggleItem: (String) -> Unit,
-    onInspectActiveItem: (String) -> Unit,
+    onInspectActiveItem: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     nowEpochMsProvider: () -> Long = ::currentEpochMillis,
 ) {
@@ -510,66 +552,27 @@ fun ActivitySummaryCard(
             }
         }
 
-        // 2. Preserved subagent chips stay surfaced while folded (tap to inspect in drawer)
+        // 2. Preserved subagent cards stay surfaced while folded and expand ONLY their own detail panel inline
         AnimatedVisibility(
             visible = !expanded && subagents.isNotEmpty(),
             enter = SkeinMotion.expandEnter(reducedMotion),
             exit = SkeinMotion.collapseExit(reducedMotion),
         ) {
-            FlowRow(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                 verticalArrangement = Arrangement.spacedBy(Space1),
             ) {
                 subagents.forEach { sa ->
-                    val chipInteraction = remember { MutableInteractionSource() }
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .skeinPressScale(chipInteraction, pressedScale = 0.96f)
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = chipInteraction,
-                                indication = null,
-                                role = Role.Button,
-                                onClick = { onInspectActiveItem(sa.id) },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = lerp(SkeinTheme.cardBg, tokens.statusPlan, 0.14f),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (sa.active) {
-                                    ActivityCategoryLoader(
-                                        category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
-                                        kind = sa.kind,
-                                        name = sa.name,
-                                        color = tokens.statusPlan,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                                Text(
-                                    text = "${skeinString(SkeinStr.thread_subagent_badge)} · ${sa.title.ifBlank { sa.name }}",
-                                    color = tokens.statusPlan,
-                                    style = SkeinTypographyTokens.monoSmall,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
+                    SubagentActivityCard(
+                        item = sa,
+                        expanded = expandedItemIds[sa.id] ?: false,
+                        onToggle = { onToggleItem(sa.id) },
+                    )
                 }
             }
         }
 
-        // 3. Anti-flicker 250ms dwell-filtered live running rows when folded
+        // 3. Anti-flicker 250ms dwell-filtered live running rows when folded (expand inline without opening full tool drawer)
         AnimatedVisibility(
             visible = !expanded && dwellResult.visibleItems.isNotEmpty(),
             enter = SkeinMotion.expandEnter(reducedMotion),
@@ -582,7 +585,8 @@ fun ActivitySummaryCard(
                 dwellResult.visibleItems.takeLast(2).forEach { activeItem ->
                     ActiveActivityCompactRow(
                         item = activeItem,
-                        onClick = { onInspectActiveItem(activeItem.id) },
+                        expanded = expandedItemIds[activeItem.id] ?: false,
+                        onToggle = { onToggleItem(activeItem.id) },
                     )
                 }
             }
@@ -591,68 +595,230 @@ fun ActivitySummaryCard(
 }
 
 @Composable
-private fun ActiveActivityCompactRow(
+private fun SubagentActivityCard(
     item: ActivityItem,
-    onClick: () -> Unit,
+    expanded: Boolean,
+    onToggle: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    val headerInteraction = remember { MutableInteractionSource() }
+    val chevronDeg by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "subagent-card-chevron",
+    )
+    val normalizedStatus = ActivitySummaryFallback.normalizeStatus(item.status)
+    val statusTint = when {
+        normalizedStatus == "failed" -> tokens.statusFailed
+        normalizedStatus == "done" -> tokens.statusDone
+        normalizedStatus == "pending" -> tokens.statusApproval
+        item.active || normalizedStatus == "running" -> tokens.statusWorking
+        else -> tokens.statusPlan
+    }
+    val statusLabel = when {
+        normalizedStatus == "failed" -> skeinString(SkeinStr.timeline_tool_failed)
+        normalizedStatus == "done" -> skeinString(SkeinStr.timeline_tool_done)
+        normalizedStatus == "pending" -> skeinString(SkeinStr.timeline_tool_pending)
+        else -> skeinString(SkeinStr.timeline_activity_running_status)
+    }
+    val rawTitle = item.title.ifBlank { item.name }.ifBlank { item.kind }
+    val subtitle = remember(item.summary, item.inputText, rawTitle) {
+        extractSubagentSubtitle(item)
+    }
+    val cardBorder = tokens.statusPlan.copy(alpha = if (colors.isDark) 0.28f else 0.22f)
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = lerp(SkeinTheme.cardBg, tokens.statusPlan, 0.09f),
+        border = BorderStroke(0.5.dp, cardBorder),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .defaultMinSize(minHeight = 46.dp)
+                    .skeinPressScale(headerInteraction, pressedScale = 0.99f)
+                    .clickable(
+                        interactionSource = headerInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onToggle,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(tokens.statusPlan.copy(alpha = 0.70f)),
+                )
+                if (item.active) {
+                    ActivityCategoryLoader(
+                        category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                        kind = item.kind,
+                        name = item.name,
+                        color = tokens.statusPlan,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.AccountTree,
+                        contentDescription = null,
+                        tint = tokens.statusPlan,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(SpaceHair),
+                ) {
+                    Text(
+                        text = "${skeinString(SkeinStr.thread_subagent_badge)} · $rawTitle",
+                        color = colors.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            color = colors.textMuted,
+                            style = SkeinTypographyTokens.monoSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                SkeinPill(
+                    label = statusLabel,
+                    accentColor = statusTint,
+                    monospace = true,
+                )
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = skeinString(
+                        if (expanded) SkeinStr.timeline_activity_collapse_cd else SkeinStr.timeline_activity_expand_cd,
+                    ),
+                    tint = tokens.statusPlan,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .rotate(chevronDeg),
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
+            ) {
+                ActivityItemDetailPanel(item = item, railTint = statusTint)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveActivityCompactRow(
+    item: ActivityItem,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
     val interaction = remember { MutableInteractionSource() }
+    val chevronDeg by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "active-activity-chevron",
+    )
     val headline = item.command
         .ifBlank { item.title }
         .ifBlank { item.name }
         .ifBlank { item.kind }
 
     Surface(
-        onClick = onClick,
-        interactionSource = interaction,
-        modifier = Modifier
-            .fillMaxWidth()
-            .skeinPressScale(interaction, pressedScale = 0.985f),
-        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
         color = lerp(SkeinTheme.cardBg, tokens.statusWorking, 0.08f),
+        border = BorderStroke(0.5.dp, tokens.statusWorking.copy(alpha = if (colors.isDark) 0.24f else 0.20f)),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Min)
-                .defaultMinSize(minHeight = 48.dp)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // 2.dp vertical tool rail
-            Box(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
-                    .width(2.dp)
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(tokens.statusWorking.copy(alpha = 0.65f)),
-            )
-            ActivityCategoryLoader(
-                category = item.category,
-                kind = item.kind,
-                name = item.name,
-                color = tokens.statusWorking,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = headline,
-                color = colors.text,
-                style = if (item.category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
-                    SkeinTypographyTokens.monoMedium
-                } else {
-                    MaterialTheme.typography.bodySmall
-                },
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            SkeinPill(
-                label = skeinString(SkeinStr.timeline_activity_running_status),
-                accentColor = tokens.statusWorking,
-            )
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .defaultMinSize(minHeight = 46.dp)
+                    .skeinPressScale(interaction, pressedScale = 0.99f)
+                    .clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onToggle,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // 2.dp vertical tool rail
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(tokens.statusWorking.copy(alpha = 0.65f)),
+                )
+                ActivityCategoryLoader(
+                    category = item.category,
+                    kind = item.kind,
+                    name = item.name,
+                    color = tokens.statusWorking,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = headline,
+                    color = colors.text,
+                    style = if (item.category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
+                        SkeinTypographyTokens.monoMedium
+                    } else {
+                        MaterialTheme.typography.bodySmall
+                    },
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                SkeinPill(
+                    label = skeinString(SkeinStr.timeline_activity_running_status),
+                    accentColor = tokens.statusWorking,
+                )
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = skeinString(
+                        if (expanded) SkeinStr.timeline_activity_collapse_cd else SkeinStr.timeline_activity_expand_cd,
+                    ),
+                    tint = colors.textMuted,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .rotate(chevronDeg),
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
+            ) {
+                ActivityItemDetailPanel(item = item, railTint = tokens.statusWorking)
+            }
         }
     }
 }

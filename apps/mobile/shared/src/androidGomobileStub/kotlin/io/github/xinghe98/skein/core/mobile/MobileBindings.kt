@@ -411,6 +411,10 @@ class Bridge internal constructor(
         notifySnapshotUpdated(true)
     }
 
+    fun resumeConnections() {
+        notifySnapshotUpdated(false)
+    }
+
     @Throws(Exception::class)
     fun hostStateJSON(hostID: String): String {
         val entry = hosts[hostID] ?: throw IllegalStateException("mobile: unknown host")

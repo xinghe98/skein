@@ -47,7 +47,9 @@ public struct SkeinApp: App {
     private let tokenStore: KeychainTokenStore
     private let liveActivityDriver: SwiftLiveActivityDriver
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var latestDeepLink: String?
+    @State private var wasBackgrounded: Bool = false
 
     public init() {
         self.bridge = GomobileSwiftBridge()
@@ -66,6 +68,21 @@ public struct SkeinApp: App {
             .ignoresSafeArea()
             .onOpenURL { url in
                 handleIncomingURL(url)
+            }
+            .onChange(of: scenePhase) { newPhase in
+                switch newPhase {
+                case .background:
+                    wasBackgrounded = true
+                case .active:
+                    if wasBackgrounded {
+                        wasBackgrounded = false
+                        #if canImport(SkeinShared)
+                        MainViewControllerKt.notifySkeinAppForeground()
+                        #endif
+                    }
+                default:
+                    break
+                }
             }
         }
     }

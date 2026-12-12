@@ -1895,6 +1895,15 @@
       "throws": true
     },
     {
+      "go_name": "ResumeConnections",
+      "kotlin_name": "resumeConnections",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [],
+      "go_returns": [],
+      "kotlin_return": "Unit",
+      "throws": false
+    },
+    {
       "go_name": "RetryOptimistic",
       "kotlin_name": "retryOptimistic",
       "source_file": "pkg/mobile/bridge.go",

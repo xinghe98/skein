@@ -118,6 +118,7 @@ type CreateSessionParams struct {
 	WorktreeBranch string      `json:"worktree_branch,omitempty"`
 	BaseBranch     string      `json:"base_branch,omitempty"`
 	Title           string      `json:"title,omitempty"`
+	Locale          string      `json:"locale,omitempty"`
 	Harness         HarnessKind `json:"harness"`
 	Model           string      `json:"model,omitempty"`
 	ReasoningEffort string      `json:"reasoning_effort,omitempty"`

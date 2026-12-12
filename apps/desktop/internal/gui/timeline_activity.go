@@ -569,7 +569,8 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 				}).Style(s.FontSize(12), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 			})
 
-			// 2. Subagent chips remain visible while details are folded.
+			// 2. Subagent chips remain visible while details are folded and toggle ONLY
+			// their own inline detail drawer without opening the full tool-use list.
 			ui.Show(func() bool {
 				app.timelineRev.Get()
 				if app.isToolsExpanded(msg) {
@@ -577,39 +578,81 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 				}
 				return len(resolveMessageActivity(msg).SubagentItems()) > 0
 			}, func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(SpaceTight), s.Wrap(true)).Children(func() {
-					ui.For(func() []indexedActivityItem {
-						app.timelineRev.Get()
-						if app.isToolsExpanded(msg) {
-							return nil
-						}
-						subs := resolveMessageActivity(msg).SubagentItems()
-						out := make([]indexedActivityItem, len(subs))
-						for i, sa := range subs {
-							out[i] = indexedActivityItem{idx: i, item: sa}
-						}
-						return out
-					}, func(e indexedActivityItem) string {
-						return fmt.Sprintf("%d:%s", e.idx, e.item.ID)
-					}, func(e indexedActivityItem) {
-						si, sa := e.idx, e.item
-						ui.Row().Key(fmt.Sprintf("subagent-chip-%d-%d", msg.ID, si)).
-							Style(
-								s.Padding(SpaceHair+1, Space2),
-								s.Gap(Space1),
-								s.Align(s.Center),
-								s.Radius(RadiusPill),
-								s.Dynamic(func() s.Attr {
-									app.themeRev.Get()
-									col := app.currentTheme().Tokens.StatusPlan
-									return s.Of(
-										s.Background(col.Alpha(0.14)),
-										s.BorderWidth(1),
-										s.BorderColor(col.Alpha(0.35)),
-									)
-								}),
-							).
-							Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(SpaceTight), s.Wrap(true)).Children(func() {
+						ui.For(func() []indexedActivityItem {
+							app.timelineRev.Get()
+							if app.isToolsExpanded(msg) {
+								return nil
+							}
+							subs := resolveMessageActivity(msg).SubagentItems()
+							out := make([]indexedActivityItem, len(subs))
+							for i, sa := range subs {
+								out[i] = indexedActivityItem{idx: i, item: sa}
+							}
+							return out
+						}, func(e indexedActivityItem) string {
+							return fmt.Sprintf("%d:%s", e.idx, e.item.ID)
+						}, func(e indexedActivityItem) {
+							si, sa := e.idx, e.item
+							hasDetails := activityItemHasDetails(sa)
+							detailKey := activityDetailKey(foldKey, sa.ID)
+							saExpandedFn := func() bool {
+								app.timelineRev.Get()
+								return hasDetails && app.isActivityItemExpanded(detailKey)
+							}
+							chipLabelFn := func() string {
+								app.themeRev.Get()
+								return "🤖 " + app.msgs().TimelineSubagentBadge() + " · " + sa.Title
+							}
+							chip := ui.Row().Key(fmt.Sprintf("subagent-chip-%d-%d", msg.ID, si)).
+								Style(
+									s.Padding(SpaceHair+1, Space2),
+									s.Gap(Space1),
+									s.Align(s.Center),
+									s.Radius(RadiusPill),
+									transitionInteractiveColors().attr(),
+									s.Dynamic(func() s.Attr {
+										app.themeRev.Get()
+										col := app.currentTheme().Tokens.StatusPlan
+										bgAlpha := float32(0.14)
+										borderAlpha := float32(0.35)
+										if saExpandedFn() {
+											bgAlpha = 0.22
+											borderAlpha = 0.55
+										}
+										base := s.Of(
+											s.Background(col.Alpha(bgAlpha)),
+											s.BorderWidth(1),
+											s.BorderColor(col.Alpha(borderAlpha)),
+										)
+										if !hasDetails {
+											return base
+										}
+										return s.Of(
+											base,
+											s.Hover(s.Background(col.Alpha(0.22)), s.BorderWidth(1), s.BorderColor(col.Alpha(0.55))),
+											s.Pressed(s.Background(col.Alpha(0.26)), s.BorderWidth(1), s.BorderColor(col.Alpha(0.65))),
+										)
+									}),
+								)
+							if hasDetails {
+								chip.Role(ui.RoleButton).
+									Expanded(saExpandedFn).
+									Label(chipLabelFn).
+									Focusable().
+									KeepFocus().
+									TabStop(false).
+									Style(s.Cursor(s.CursorPointer)).
+									OnClick(func() {
+										if app.activityItemExpanded == nil {
+											app.activityItemExpanded = make(map[string]bool)
+										}
+										app.activityItemExpanded[detailKey] = !app.activityItemExpanded[detailKey]
+										app.notifyTimeline()
+									})
+							}
+							chip.Children(func() {
 								if sa.Active {
 									type subLoaderKey struct {
 										themeRev     uint64
@@ -635,10 +678,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 											})
 									})
 								}
-								ui.Text(func() string {
-									app.themeRev.Get()
-									return "🤖 " + app.msgs().TimelineSubagentBadge() + " · " + sa.Title
-								}).Style(
+								ui.Text(chipLabelFn).Style(
 									s.FontSize(11),
 									s.FontWeight(s.Bold),
 									s.SingleLine(true),
@@ -649,7 +689,43 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 										return app.currentTheme().Tokens.StatusPlan
 									}),
 								).TruncateMiddle()
+								if hasDetails {
+									ui.Text(func() string {
+										if saExpandedFn() {
+											return "▾"
+										}
+										return "▸"
+									}).Style(
+										s.FontSize(10),
+										s.NoShrink(true),
+										s.TextColor(func() s.Color {
+											app.themeRev.Get()
+											return app.currentTheme().Tokens.StatusPlan
+										}),
+									)
+								}
 							})
+						})
+					})
+
+					// Inline detail drawers for any expanded folded subagent chips.
+					ui.For(func() []indexedActivityItem {
+						app.timelineRev.Get()
+						if app.isToolsExpanded(msg) {
+							return nil
+						}
+						subs := resolveMessageActivity(msg).SubagentItems()
+						var expandedSubs []indexedActivityItem
+						for i, sa := range subs {
+							if activityItemHasDetails(sa) && app.isActivityItemExpanded(activityDetailKey(foldKey, sa.ID)) {
+								expandedSubs = append(expandedSubs, indexedActivityItem{idx: i, item: sa})
+							}
+						}
+						return expandedSubs
+					}, func(e indexedActivityItem) string {
+						return fmt.Sprintf("sub-detail:%d:%s", e.idx, e.item.ID)
+					}, func(e indexedActivityItem) {
+						app.renderActivityDetailDrawer(app.currentTheme(), msg.ID, 10000+e.idx, e.item)
 					})
 				})
 			})

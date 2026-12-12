@@ -389,6 +389,14 @@ class IosBridgeClient(
             }
         }
 
+    override suspend fun resumeConnections(): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("ResumeConnections")
+                refreshSnapshotInternal()
+            }
+        }
+
     override suspend fun removeHost(hostId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
@@ -712,6 +720,7 @@ class IosBridgeClient(
         reasoningEffort: String,
         accessMode: String,
         createWorktree: Boolean,
+        locale: String,
     ): Result<Session> =
         withContext(ioDispatcher) {
             runCatching {
@@ -726,6 +735,7 @@ class IosBridgeClient(
                     if (model.isNotBlank()) put("model", JsonPrimitive(model))
                     if (reasoningEffort.isNotBlank()) put("reasoning_effort", JsonPrimitive(reasoningEffort))
                     if (accessMode.isNotBlank()) put("access_mode", JsonPrimitive(accessMode))
+                    if (locale.isNotBlank()) put("locale", JsonPrimitive(locale))
                 }.toString()
                 val raw = invokeString("CreateSessionParamsJSON", arg(hostId), arg(params))
                 val sess = ProtocolJson.decodeFromString<Session>(raw)

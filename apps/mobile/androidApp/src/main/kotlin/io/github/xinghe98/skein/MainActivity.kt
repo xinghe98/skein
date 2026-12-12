@@ -14,6 +14,8 @@ import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 
 class MainActivity : AppCompatActivity() {
 
+    private var wasStopped = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -42,6 +44,19 @@ class MainActivity : AppCompatActivity() {
 
             SkeinAppRoot(viewModel = viewModel)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (wasStopped) {
+            wasStopped = false
+            (application as SkeinApplication).appViewModel.onAppForeground()
+        }
+    }
+
+    override fun onStop() {
+        wasStopped = true
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {

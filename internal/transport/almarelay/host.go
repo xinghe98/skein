@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -541,6 +542,20 @@ Registered:
 		readErrCh <- h.readLoop(sess)
 	}()
 
+	var (
+		pingCancel context.CancelFunc
+		pingDone   chan struct{}
+	)
+	if h.opts.PingInterval > 0 {
+		var pingCtx context.Context
+		pingCtx, pingCancel = context.WithCancel(h.ctx)
+		pingDone = make(chan struct{})
+		go func() {
+			defer close(pingDone)
+			runWSPingLoop(pingCtx, sess.conn, h.opts.PingInterval, h.opts.PingTimeout, h.opts.PingMaxMiss, sess.closeNow)
+		}()
+	}
+
 	if h.notifyCh != nil {
 		info := relaybridge.ConnectionInfo{
 			Provider:        ProviderName,
@@ -555,8 +570,14 @@ Registered:
 	}
 
 	readErr := <-readErrCh
+	if pingCancel != nil {
+		pingCancel()
+	}
 	term := h.classifyTerminalClose(readErr, "")
 	sess.closeNow()
+	if pingDone != nil {
+		<-pingDone
+	}
 
 	var (
 		dropStreams []*bridgedStream
@@ -708,6 +729,59 @@ func (h *hostListener) readLoop(sess *agentSession) error {
 			continue
 		}
 		h.handleTextFrame(sess, data)
+	}
+}
+
+func runWSPingLoop(
+	ctx context.Context,
+	conn *websocket.Conn,
+	interval time.Duration,
+	timeout time.Duration,
+	maxMiss int,
+	onDead func(),
+) {
+	if interval <= 0 || conn == nil {
+		return
+	}
+	if timeout <= 0 {
+		timeout = defaultPingTimeout
+	}
+	if maxMiss <= 0 {
+		maxMiss = defaultPingMaxMiss
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	misses := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		pCtx, pCancel := context.WithTimeout(ctx, timeout)
+		err := conn.Ping(pCtx)
+		pCancel()
+
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			misses = 0
+			continue
+		}
+		if errors.Is(err, net.ErrClosed) {
+			return
+		}
+		misses++
+		if misses >= maxMiss {
+			if onDead != nil {
+				onDead()
+			}
+			return
+		}
 	}
 }
 

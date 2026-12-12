@@ -284,10 +284,14 @@ func isPeerAllowedMethod(method string) bool {
 	}
 }
 
+// defaultDaemonHeartbeatInterval controls how often skeind emits daemon.heartbeat
+// notifications on authenticated remote (WSS / Relay) RPC streams.
+var defaultDaemonHeartbeatInterval = 25 * time.Second
+
 func (c *rpcConn) writeRaw(ctx context.Context, frame []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	writeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	writeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	return c.stream.WriteFrame(writeCtx, frame)
 }
@@ -388,6 +392,7 @@ func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.Subscribe
 				return true
 			}
 			if err := c.writeRaw(ctx, raw); err != nil {
+				_ = c.stream.Close()
 				return false
 			}
 			return true
@@ -427,6 +432,47 @@ func (s *Server) serveRPCStream(parentCtx context.Context, stream transport.Stre
 
 	var reqWG sync.WaitGroup
 	defer reqWG.Wait()
+
+	if mode := stream.Mode(); (mode == protocol.TransportWSS || mode == protocol.TransportRelay) && defaultDaemonHeartbeatInterval > 0 {
+		interval := defaultDaemonHeartbeatInterval
+		hbCtx, cancelHB := context.WithCancel(connCtx)
+		hbDone := make(chan struct{})
+		defer func() {
+			cancelHB()
+			<-hbDone
+		}()
+		go func() {
+			defer close(hbDone)
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-hbCtx.Done():
+					return
+				case <-ticker.C:
+				}
+				if !conn.isAuthenticated() {
+					continue
+				}
+				notif, err := protocol.NewNotification(protocol.NotifyHeartbeat, map[string]any{
+					"ts": time.Now().UTC(),
+				})
+				if err != nil {
+					continue
+				}
+				raw, err := json.Marshal(notif)
+				if err != nil {
+					continue
+				}
+				if err := conn.writeRaw(hbCtx, raw); err != nil {
+					if hbCtx.Err() == nil {
+						_ = stream.Close()
+					}
+					return
+				}
+			}
+		}()
+	}
 
 	for {
 		rawFrame, err := stream.ReadFrame(connCtx)

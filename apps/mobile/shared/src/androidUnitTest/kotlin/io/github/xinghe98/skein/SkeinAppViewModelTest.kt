@@ -109,6 +109,8 @@ class SkeinAppViewModelTest {
         var refreshHarnessModelsHandler: (suspend (String, String, Boolean) -> Result<List<HarnessInfo>>)? = null
         var restoreHostsHandler: (suspend (List<StoredHostRecord>) -> Unit)? = null
         var connectHostHandler: (suspend (String) -> Result<Unit>)? = null
+        var createSessionHandler: (suspend (String, String, String) -> Result<Session>)? = null
+        var startTurnWithAttachmentsHandler: (suspend (String, String, String, List<ContextAttachment>) -> Result<String>)? = null
 
         fun updateState(block: (ClientBridgeState) -> ClientBridgeState) {
             _state.update(block)
@@ -192,6 +194,7 @@ class SkeinAppViewModelTest {
             attachments: List<ContextAttachment>,
             clientMsgId: String,
         ): Result<String> {
+            startTurnWithAttachmentsHandler?.let { return it(hostId, sessionId, prompt, attachments) }
             failStartTurn?.let { return Result.failure(it) }
             startedTurns += sessionId to prompt
             return Result.success("cmsg-start-att-1")
@@ -267,7 +270,9 @@ class SkeinAppViewModelTest {
             reasoningEffort: String,
             accessMode: String,
             createWorktree: Boolean,
+            locale: String,
         ): Result<Session> {
+            createSessionHandler?.let { return it(hostId, projectId, title) }
             failCreateSession?.let { return Result.failure(it) }
             val created = Session(
                 id = "sess-created-1",
@@ -2035,6 +2040,157 @@ class SkeinAppViewModelTest {
             assertEquals(DetailRoute.ThreadTimeline(stoppedSess.id), vm.uiState.value.detailRoute)
             assertEquals(listOf(Triple(stoppedSess.id, false, null)), client.sessionStateUpdates)
             assertFalse(vm.uiState.value.sessions.first { it.id == stoppedSess.id }.unread)
+
+            vm.close()
+        }
+
+    @Test
+    fun `submitDraftSession does not hijack navigation when user backs out or switches screens before completion`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val existingSess = Session(
+                id = "sess-existing",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Existing Thread",
+                status = ProtocolConstants.SESSION_IDLE,
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(
+                            HostState(
+                                host = HostInfo(id = "host-1", name = "dev", connected = true),
+                                phase = ProtocolConstants.PHASE_LIVE,
+                            ),
+                        ),
+                        projects = listOf(
+                            Project(id = "proj-1", hostId = "host-1", name = "skein", defaultBranch = "main"),
+                        ),
+                        sessions = linkedMapOf(existingSess.id to existingSess),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            // 1. User submits a new draft session, then immediately navigates back to the Sessions list
+            //    while startTurnWithAttachments is still in flight -> must NOT jump back into the session
+            //    when creation/turn finishes or when the agent streams a reply.
+            val turnGate1 = CompletableDeferred<Result<String>>()
+            var createdSeq = 0
+            client.createSessionHandler = { hostId, projectId, title ->
+                createdSeq += 1
+                val created = Session(
+                    id = "sess-async-$createdSeq",
+                    projectId = projectId,
+                    worktreeId = "wt-main",
+                    hostId = hostId,
+                    title = title.ifBlank { "New" },
+                    harness = ProtocolConstants.HARNESS_CODEX,
+                    accessMode = ProtocolConstants.ACCESS_FULL_AUTO,
+                    status = ProtocolConstants.SESSION_RUNNING,
+                )
+                client.updateState { cur ->
+                    cur.copy(
+                        snapshot = cur.snapshot.copy(
+                            sessions = cur.snapshot.sessions + (created.id to created),
+                        ),
+                    )
+                }
+                Result.success(created)
+            }
+            client.startTurnWithAttachmentsHandler = { _, sessionId, prompt, _ ->
+                client.startedTurns += sessionId to prompt
+                turnGate1.await()
+            }
+
+            vm.startDraftSession(hostId = "host-1", projectId = "proj-1")
+            vm.submitDraftSession(promptOverride = "Hello from draft 1")
+            assertTrue(vm.uiState.value.draftSession?.isSubmitting == true)
+
+            // Immediately go back to parent Sessions list.
+            vm.closeDetail()
+            assertNull(vm.uiState.value.detailRoute)
+            assertNull(vm.uiState.value.draftSession)
+
+            // Complete in-flight turn AND simulate an incoming agent reply on that session.
+            turnGate1.complete(Result.success("cmsg-async-1"))
+            client.updateState { cur ->
+                val target = cur.snapshot.sessions["sess-async-1"]!!
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        sessions = cur.snapshot.sessions + (target.id to target.copy(status = ProtocolConstants.SESSION_IDLE)),
+                        timelines = cur.snapshot.timelines + (
+                            target.id to SessionTimeline(
+                                sessionId = target.id,
+                                messages = listOf(
+                                    TimelineMessage(id = "m-1", role = "assistant", content = "Agent reply"),
+                                ),
+                            )
+                            ),
+                    ),
+                )
+            }
+
+            assertNull(vm.uiState.value.detailRoute)
+            assertNull(vm.uiState.value.draftSession)
+            assertEquals(MainTab.SESSIONS, vm.uiState.value.currentTab)
+            assertEquals(ProtocolConstants.ACCESS_FULL_AUTO, vm.uiState.value.nonPlanAccessModeBySession["sess-async-1"])
+
+            // 2. User submits draft 2, immediately switches to another existing thread -> must stay on existing thread.
+            val turnGate2 = CompletableDeferred<Result<String>>()
+            client.startTurnWithAttachmentsHandler = { _, sessionId, prompt, _ ->
+                client.startedTurns += sessionId to prompt
+                turnGate2.await()
+            }
+            vm.startDraftSession(hostId = "host-1", projectId = "proj-1")
+            vm.submitDraftSession(promptOverride = "Hello from draft 2")
+            vm.openThread(existingSess.id)
+            assertEquals(DetailRoute.ThreadTimeline(existingSess.id), vm.uiState.value.detailRoute)
+            assertNull(vm.uiState.value.draftSession)
+
+            turnGate2.complete(Result.success("cmsg-async-2"))
+            assertEquals(DetailRoute.ThreadTimeline(existingSess.id), vm.uiState.value.detailRoute)
+            assertNull(vm.uiState.value.draftSession)
+
+            // 3. User submits draft 3, backs out, opens a fresh draft 4 -> draft 3 finishing must NOT hijack draft 4.
+            val turnGate3 = CompletableDeferred<Result<String>>()
+            client.startTurnWithAttachmentsHandler = { _, sessionId, prompt, _ ->
+                client.startedTurns += sessionId to prompt
+                turnGate3.await()
+            }
+            vm.startDraftSession(hostId = "host-1", projectId = "proj-1")
+            vm.submitDraftSession(promptOverride = "Hello from draft 3")
+            vm.closeDetail()
+            vm.startDraftSession(hostId = "host-1", projectId = "proj-1")
+            vm.updateDraftSession { it.copy(prompt = "Unsent draft 4") }
+
+            turnGate3.complete(Result.success("cmsg-async-3"))
+            assertNull(vm.uiState.value.detailRoute)
+            assertEquals("Unsent draft 4", vm.uiState.value.draftSession?.prompt)
+            assertFalse(vm.uiState.value.draftSession?.isSubmitting == true)
+
+            // 4. User submits draft 5, immediately backs out, and createSession fails -> must show error banner
+            //    WITHOUT pulling the user back into the closed draft screen.
+            val failGate = CompletableDeferred<Result<Session>>()
+            client.createSessionHandler = { _, _, _ -> failGate.await() }
+            vm.startDraftSession(hostId = "host-1", projectId = "proj-1")
+            vm.submitDraftSession(promptOverride = "Will fail after back")
+            vm.closeDetail()
+            assertNull(vm.uiState.value.draftSession)
+            assertNull(vm.uiState.value.detailRoute)
+
+            failGate.complete(Result.failure(IllegalStateException(ProtocolConstants.ERR_HARNESS_UNAVAILABLE)))
+            assertNull(vm.uiState.value.draftSession)
+            assertNull(vm.uiState.value.detailRoute)
+            assertEquals(
+                SkeinStr.err_harness_unavailable,
+                (vm.uiState.value.bannerMessage as? UiMessageSpec.StringKeySpec)?.key,
+            )
 
             vm.close()
         }

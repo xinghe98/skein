@@ -1,10 +1,15 @@
 package io.github.xinghe98.skein.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,11 +19,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -66,31 +73,38 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
@@ -144,9 +158,76 @@ import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.ui.tooling.preview.Preview
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private val SearchActionBarHeight = 44.dp
+private val SessionSwipeRenameRevealWidth = 88.dp
+private val SessionSwipeMaxRightOverscroll = 112.dp
+private val SessionSwipeArchiveTriggerWidth = 104.dp
+private val SessionSwipeMaxLeftDrag = 148.dp
+
+internal enum class SessionSwipeOutcome {
+    SETTLED,
+    REVEAL_RENAME,
+    TRIGGER_ARCHIVE,
+}
+
+internal fun clampSessionSwipeOffset(
+    rawOffsetPx: Float,
+    renameRevealWidthPx: Float,
+    maxRightOverscrollPx: Float,
+    maxLeftDragPx: Float,
+    enableSwipeArchive: Boolean,
+): Float {
+    if (rawOffsetPx > 0f) {
+        val reveal = renameRevealWidthPx.coerceAtLeast(0f)
+        val maxRight = maxRightOverscrollPx.coerceAtLeast(reveal)
+        if (rawOffsetPx <= reveal) return rawOffsetPx
+        val extra = rawOffsetPx - reveal
+        val overscrollRoom = (maxRight - reveal).coerceAtLeast(0f)
+        val damped = if (overscrollRoom <= 0f) {
+            0f
+        } else {
+            (extra * 0.35f).coerceAtMost(overscrollRoom)
+        }
+        return reveal + damped
+    }
+    if (rawOffsetPx < 0f) {
+        if (!enableSwipeArchive) return 0f
+        val maxLeft = maxLeftDragPx.coerceAtLeast(0f)
+        return rawOffsetPx.coerceAtLeast(-maxLeft)
+    }
+    return 0f
+}
+
+internal fun resolveSessionSwipeRelease(
+    offsetPx: Float,
+    velocityPxPerSec: Float,
+    renameRevealWidthPx: Float,
+    archiveTriggerWidthPx: Float,
+    enableSwipeArchive: Boolean,
+): SessionSwipeOutcome {
+    if (offsetPx > 0f) {
+        if (velocityPxPerSec < -420f) {
+            return SessionSwipeOutcome.SETTLED
+        }
+        val reveal = renameRevealWidthPx.coerceAtLeast(1f)
+        val shouldReveal = offsetPx >= reveal * 0.42f ||
+            (offsetPx > reveal * 0.16f && velocityPxPerSec > 420f)
+        return if (shouldReveal) SessionSwipeOutcome.REVEAL_RENAME else SessionSwipeOutcome.SETTLED
+    }
+    if (offsetPx < 0f && enableSwipeArchive) {
+        val trigger = archiveTriggerWidthPx.coerceAtLeast(1f)
+        val absOffset = -offsetPx
+        val shouldArchive = absOffset >= trigger ||
+            (absOffset >= trigger * 0.55f && velocityPxPerSec < -650f)
+        return if (shouldArchive) SessionSwipeOutcome.TRIGGER_ARCHIVE else SessionSwipeOutcome.SETTLED
+    }
+    return SessionSwipeOutcome.SETTLED
+}
 
 internal class DeleteSessionConfirmState {
     var pendingSession by mutableStateOf<Session?>(null)
@@ -181,6 +262,7 @@ fun SessionsScreen(
     var workingExpanded by rememberSaveable { mutableStateOf(true) }
     var readyExpanded by rememberSaveable { mutableStateOf(true) }
     var renamingSession by remember { mutableStateOf<Session?>(null) }
+    var openSwipeSessionId by remember { mutableStateOf<String?>(null) }
     val deleteConfirmState = remember { DeleteSessionConfirmState() }
 
     val hostNames = remember(uiState.hosts) {
@@ -191,6 +273,20 @@ fun SessionsScreen(
     }
     val sessionById = remember(uiState.sessions) {
         uiState.sessions.associateBy { it.id }
+    }
+    LaunchedEffect(
+        uiState.sessionFilter,
+        uiState.groupMode,
+        uiState.sortOrder,
+        uiState.showArchivedSessions,
+    ) {
+        openSwipeSessionId = null
+    }
+    LaunchedEffect(sessionById, openSwipeSessionId) {
+        val currentOpenId = openSwipeSessionId
+        if (currentOpenId != null && currentOpenId !in sessionById) {
+            openSwipeSessionId = null
+        }
     }
     val approvalsBySession = remember(uiState.approvals) {
         uiState.approvals.groupBy { it.sessionId }
@@ -280,6 +376,7 @@ fun SessionsScreen(
     }
 
     val onNewThreadClick: () -> Unit = {
+        openSwipeSessionId = null
         if (uiState.projects.isNotEmpty()) {
             val activeProjId = uiState.sessions.firstOrNull { it.id == selectedSessionId }?.projectId
             val targetProj = uiState.projects.firstOrNull { it.id == activeProjId }
@@ -433,6 +530,7 @@ fun SessionsScreen(
                                     trailing = {
                                         TextButton(
                                             onClick = {
+                                                openSwipeSessionId = null
                                                 val curIdx = needsYouList.indexOfFirst { it.id == selectedSessionId }
                                                 val nextIdx = if (curIdx >= 0) (curIdx + 1) % needsYouList.size else 0
                                                 actions.onOpenThread(needsYouList[nextIdx].id)
@@ -463,8 +561,16 @@ fun SessionsScreen(
                                 horizontalPad = horizontalPad,
                                 showProjectBadge = true,
                                 enableSwipeArchive = true,
-                                onRequestRename = { renamingSession = it },
-                                onRequestDelete = { deleteConfirmState.request(it) },
+                                openSwipeSessionId = openSwipeSessionId,
+                                onOpenSwipeSessionChange = { openSwipeSessionId = it },
+                                onRequestRename = {
+                                    openSwipeSessionId = null
+                                    renamingSession = it
+                                },
+                                onRequestDelete = {
+                                    openSwipeSessionId = null
+                                    deleteConfirmState.request(it)
+                                },
                             )
                         }
 
@@ -496,8 +602,16 @@ fun SessionsScreen(
                                     horizontalPad = horizontalPad,
                                     showProjectBadge = true,
                                     enableSwipeArchive = true,
-                                    onRequestRename = { renamingSession = it },
-                                    onRequestDelete = { deleteConfirmState.request(it) },
+                                    openSwipeSessionId = openSwipeSessionId,
+                                    onOpenSwipeSessionChange = { openSwipeSessionId = it },
+                                    onRequestRename = {
+                                        openSwipeSessionId = null
+                                        renamingSession = it
+                                    },
+                                    onRequestDelete = {
+                                        openSwipeSessionId = null
+                                        deleteConfirmState.request(it)
+                                    },
                                 )
                             }
                         }
@@ -530,8 +644,16 @@ fun SessionsScreen(
                                     horizontalPad = horizontalPad,
                                     showProjectBadge = true,
                                     enableSwipeArchive = true,
-                                    onRequestRename = { renamingSession = it },
-                                    onRequestDelete = { deleteConfirmState.request(it) },
+                                    openSwipeSessionId = openSwipeSessionId,
+                                    onOpenSwipeSessionChange = { openSwipeSessionId = it },
+                                    onRequestRename = {
+                                        openSwipeSessionId = null
+                                        renamingSession = it
+                                    },
+                                    onRequestDelete = {
+                                        openSwipeSessionId = null
+                                        deleteConfirmState.request(it)
+                                    },
                                 )
                             }
                         }
@@ -572,8 +694,16 @@ fun SessionsScreen(
                                     horizontalPad = horizontalPad,
                                     showProjectBadge = true,
                                     enableSwipeArchive = false,
-                                    onRequestRename = { renamingSession = it },
-                                    onRequestDelete = { deleteConfirmState.request(it) },
+                                    openSwipeSessionId = openSwipeSessionId,
+                                    onOpenSwipeSessionChange = { openSwipeSessionId = it },
+                                    onRequestRename = {
+                                        openSwipeSessionId = null
+                                        renamingSession = it
+                                    },
+                                    onRequestDelete = {
+                                        openSwipeSessionId = null
+                                        deleteConfirmState.request(it)
+                                    },
                                 )
                             }
                         }
@@ -708,8 +838,16 @@ fun SessionsScreen(
                                         horizontalPad = horizontalPad,
                                         showProjectBadge = registeredProject == null,
                                         enableSwipeArchive = true,
-                                        onRequestRename = { renamingSession = it },
-                                        onRequestDelete = { deleteConfirmState.request(it) },
+                                        openSwipeSessionId = openSwipeSessionId,
+                                        onOpenSwipeSessionChange = { openSwipeSessionId = it },
+                                        onRequestRename = {
+                                            openSwipeSessionId = null
+                                            renamingSession = it
+                                        },
+                                        onRequestDelete = {
+                                            openSwipeSessionId = null
+                                            deleteConfirmState.request(it)
+                                        },
                                     )
                                 }
                             }
@@ -833,8 +971,16 @@ fun SessionsScreen(
                                     horizontalPad = horizontalPad,
                                     showProjectBadge = true,
                                     enableSwipeArchive = true,
-                                    onRequestRename = { renamingSession = it },
-                                    onRequestDelete = { deleteConfirmState.request(it) },
+                                    openSwipeSessionId = openSwipeSessionId,
+                                    onOpenSwipeSessionChange = { openSwipeSessionId = it },
+                                    onRequestRename = {
+                                        openSwipeSessionId = null
+                                        renamingSession = it
+                                    },
+                                    onRequestDelete = {
+                                        openSwipeSessionId = null
+                                        deleteConfirmState.request(it)
+                                    },
                                 )
                             }
                         }
@@ -877,8 +1023,16 @@ fun SessionsScreen(
                             horizontalPad = horizontalPad,
                             showProjectBadge = true,
                             enableSwipeArchive = true,
-                            onRequestRename = { renamingSession = it },
-                            onRequestDelete = { deleteConfirmState.request(it) },
+                            openSwipeSessionId = openSwipeSessionId,
+                            onOpenSwipeSessionChange = { openSwipeSessionId = it },
+                            onRequestRename = {
+                                openSwipeSessionId = null
+                                renamingSession = it
+                            },
+                            onRequestDelete = {
+                                openSwipeSessionId = null
+                                deleteConfirmState.request(it)
+                            },
                         )
                     }
                 }
@@ -923,7 +1077,10 @@ fun SessionsScreen(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 SkeinCompactSurface(
-                    onClick = actions.onOpenQuickPicker,
+                    onClick = {
+                        openSwipeSessionId = null
+                        actions.onOpenQuickPicker()
+                    },
                     shape = RoundedCornerShape(9.dp),
                     color = tokens.sliderTrackBg,
                     contentColor = colors.textMuted,
@@ -1034,6 +1191,8 @@ private fun LazyListScope.skeinSessionBucketItems(
     horizontalPad: Dp,
     showProjectBadge: Boolean,
     enableSwipeArchive: Boolean,
+    openSwipeSessionId: String?,
+    onOpenSwipeSessionChange: (String?) -> Unit,
     onRequestRename: (Session) -> Unit,
     onRequestDelete: (Session) -> Unit,
 ) {
@@ -1050,6 +1209,8 @@ private fun LazyListScope.skeinSessionBucketItems(
             uiState.overlapsForSession(session.id).size,
             uiState.digests[session.id]?.overlapCount ?: 0,
         )
+        val canSwipeArchive = enableSwipeArchive && !session.archived
+        val isRenameRevealed = openSwipeSessionId == session.id
 
         Box(
             modifier = Modifier
@@ -1062,33 +1223,27 @@ private fun LazyListScope.skeinSessionBucketItems(
                     borderColor = SkeinTheme.tokens.hairlineBorder,
                 ),
         ) {
-            if (enableSwipeArchive && !session.archived) {
-                SwipeableSkeinSessionRow(
-                    shape = shape,
-                    onArchive = { actions.onArchiveSession(session.id, true) },
-                ) {
-                    SkeinSessionRow(
-                        session = session,
-                        digest = uiState.digests[session.id],
-                        projectName = projectName,
-                        branch = branch,
-                        overlapCount = overlapCount,
-                        pendingApproval = pendingApproval,
-                        pendingApprovalCount = maxOf(pendingApprovals.size, session.unreadApprovals),
-                        shape = shape,
-                        showBottomDivider = showDivider,
-                        selected = session.id == selectedSessionId,
-                        showProjectBadge = showProjectBadge,
-                        onClick = { actions.onOpenThread(session.id) },
-                        onRename = { onRequestRename(session) },
-                        onToggleArchive = { actions.onArchiveSession(session.id, !session.archived) },
-                        onSleep = { actions.onSleepSession(session.id) },
-                        onToggleUnread = { actions.onSetSessionUnread(session.id, !session.unread) },
-                        onToggleMute = { actions.onSetSessionMuted(session.id, !session.muted) },
-                        onDelete = { onRequestDelete(session) },
-                    )
-                }
-            } else {
+            SwipeableSkeinSessionRow(
+                sessionId = session.id,
+                shape = shape,
+                enableSwipeArchive = canSwipeArchive,
+                isRenameRevealed = isRenameRevealed,
+                onRenameRevealedChange = { revealed ->
+                    if (revealed) {
+                        onOpenSwipeSessionChange(session.id)
+                    } else if (openSwipeSessionId == session.id) {
+                        onOpenSwipeSessionChange(null)
+                    }
+                },
+                onRename = {
+                    onOpenSwipeSessionChange(null)
+                    onRequestRename(session)
+                },
+                onArchive = {
+                    onOpenSwipeSessionChange(null)
+                    actions.onArchiveSession(session.id, true)
+                },
+            ) { isSwipeRevealedOrOffset, isSwipeOffset, onDismissSwipe ->
                 SkeinSessionRow(
                     session = session,
                     digest = uiState.digests[session.id],
@@ -1097,11 +1252,25 @@ private fun LazyListScope.skeinSessionBucketItems(
                     overlapCount = overlapCount,
                     pendingApproval = pendingApproval,
                     pendingApprovalCount = maxOf(pendingApprovals.size, session.unreadApprovals),
-                    shape = shape,
+                    shape = if (isSwipeOffset) RectangleShape else shape,
                     showBottomDivider = showDivider,
                     selected = session.id == selectedSessionId,
                     showProjectBadge = showProjectBadge,
-                    onClick = { actions.onOpenThread(session.id) },
+                    onClick = {
+                        if (isSwipeRevealedOrOffset) {
+                            onDismissSwipe()
+                        } else {
+                            if (openSwipeSessionId != null) {
+                                onOpenSwipeSessionChange(null)
+                            }
+                            actions.onOpenThread(session.id)
+                        }
+                    },
+                    onBeforeOpenMenu = {
+                        if (openSwipeSessionId != null) {
+                            onOpenSwipeSessionChange(null)
+                        }
+                    },
                     onRename = { onRequestRename(session) },
                     onToggleArchive = { actions.onArchiveSession(session.id, !session.archived) },
                     onSleep = { actions.onSleepSession(session.id) },
@@ -1395,7 +1564,15 @@ private fun SkeinClassifiedGroupHeader(
     leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
+    val toggleInteraction = remember { MutableInteractionSource() }
+    val togglePressed by toggleInteraction.collectIsPressedAsState()
+    val toggleBg by animateColorAsState(
+        targetValue = if (togglePressed) tokens.insetSidebarHoverBg else Color.Transparent,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "classified-group-toggle-bg",
+    )
     val chevronRotation by animateFloatAsState(
         targetValue = if (collapsed) -90f else 0f,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
@@ -1405,54 +1582,95 @@ private fun SkeinClassifiedGroupHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle)
-            .padding(start = horizontalPad + 2.dp, end = horizontalPad, top = 10.dp, bottom = 4.dp),
+            .padding(start = horizontalPad, end = horizontalPad, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(
-            imageVector = Icons.Outlined.ExpandMore,
-            contentDescription = null,
-            tint = colors.textMuted,
+        Row(
             modifier = Modifier
-                .size(15.dp)
-                .rotate(chevronRotation),
-        )
-        if (statusDotColor != null) {
-            Box(
+                .weight(1f)
+                .defaultMinSize(minHeight = 36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(toggleBg)
+                .clickable(
+                    interactionSource = toggleInteraction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onToggle,
+                )
+                .padding(start = 2.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = colors.textMuted,
                 modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(statusDotColor),
+                    .size(16.dp)
+                    .rotate(chevronRotation),
             )
-        }
-        if (leadingIcon != null) {
-            leadingIcon()
-        }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
-            fontWeight = FontWeight.SemiBold,
-            color = accentColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        if (subtitlePill.isNotBlank()) {
-            SkeinPill(
-                label = subtitlePill,
-                accentColor = colors.textMuted,
-                monospace = true,
+            if (statusDotColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(statusDotColor),
+                )
+            }
+            if (leadingIcon != null) {
+                leadingIcon()
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                ),
+                fontWeight = FontWeight.SemiBold,
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
+            if (subtitlePill.isNotBlank()) {
+                SkeinPill(
+                    label = subtitlePill,
+                    accentColor = colors.textMuted,
+                    monospace = true,
+                )
+            }
+            GroupCountCapsule(count = count)
         }
+    }
+}
+
+@Composable
+private fun GroupCountCapsule(
+    count: Int,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = 20.dp)
+            .clip(CircleShape)
+            .background(tokens.secondaryBtnBg)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
             text = "$count",
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
             color = colors.textMuted,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                lineHeight = 13.sp,
+                fontFeatureSettings = "tnum",
+            ),
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
             softWrap = false,
         )
-        Spacer(modifier = Modifier.weight(1f))
     }
 }
 
@@ -1501,46 +1719,249 @@ private fun localizedHarnessGroupLabel(raw: String): String = when (raw.trim().l
 
 @Composable
 private fun SwipeableSkeinSessionRow(
+    sessionId: String,
     shape: Shape,
+    enableSwipeArchive: Boolean,
+    isRenameRevealed: Boolean,
+    onRenameRevealedChange: (Boolean) -> Unit,
+    onRename: () -> Unit,
     onArchive: () -> Unit,
-    content: @Composable () -> Unit,
+    content: @Composable (isSwipeRevealedOrOffset: Boolean, isSwipeOffset: Boolean, onDismissSwipe: () -> Unit) -> Unit,
 ) {
     val colors = SkeinTheme.colors
-    val dismissState = rememberSwipeToDismissBoxState()
+    val reducedMotion = rememberReducedMotion()
+    val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = false,
-        enableDismissFromEndToStart = true,
-        onDismiss = { direction ->
-            if (direction == SwipeToDismissBoxValue.EndToStart) {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                onArchive()
-            }
-        },
-        backgroundContent = {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                shape = shape,
-                color = colors.surfaceInset,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 18.dp),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Archive,
-                        contentDescription = skeinString(SkeinStr.thread_action_archive),
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(18.dp),
+    val coroutineScope = rememberCoroutineScope()
+
+    val renameRevealWidthPx = with(density) { SessionSwipeRenameRevealWidth.toPx() }
+    val maxRightOverscrollPx = with(density) { SessionSwipeMaxRightOverscroll.toPx() }
+    val archiveTriggerWidthPx = with(density) { SessionSwipeArchiveTriggerWidth.toPx() }
+    val maxLeftDragPx = with(density) { SessionSwipeMaxLeftDrag.toPx() }
+
+    val offsetX = remember(sessionId) { Animatable(if (isRenameRevealed) renameRevealWidthPx else 0f) }
+    var isDragging by remember(sessionId) { mutableStateOf(false) }
+
+    val latestIsRenameRevealed by rememberUpdatedState(isRenameRevealed)
+    val latestOnRenameRevealedChange by rememberUpdatedState(onRenameRevealedChange)
+    val latestOnRename by rememberUpdatedState(onRename)
+    val latestOnArchive by rememberUpdatedState(onArchive)
+    val latestReducedMotion by rememberUpdatedState(reducedMotion)
+
+    LaunchedEffect(isRenameRevealed, renameRevealWidthPx, reducedMotion) {
+        if (!isDragging) {
+            val target = if (isRenameRevealed) renameRevealWidthPx else 0f
+            if (abs(offsetX.value - target) > 0.5f) {
+                if (reducedMotion) {
+                    offsetX.snapTo(target)
+                } else {
+                    offsetX.animateTo(
+                        targetValue = target,
+                        animationSpec = SkeinMotion.fastSpatialSpring(false),
                     )
                 }
             }
-        },
+        }
+    }
+
+    val dismissSwipe: () -> Unit = {
+        latestOnRenameRevealedChange(false)
+        coroutineScope.launch {
+            if (latestReducedMotion) {
+                offsetX.snapTo(0f)
+            } else {
+                offsetX.animateTo(
+                    targetValue = 0f,
+                    animationSpec = SkeinMotion.fastSpatialSpring(false),
+                )
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .pointerInput(sessionId, enableSwipeArchive, renameRevealWidthPx, archiveTriggerWidthPx) {
+                val velocityTracker = VelocityTracker()
+                var rawDragOffset = 0f
+                val overscrollRoom = (maxRightOverscrollPx - renameRevealWidthPx).coerceAtLeast(0f)
+                val maxRawRight = renameRevealWidthPx + if (overscrollRoom > 0f) overscrollRoom / 0.35f else 0f
+                val minRawLeft = if (enableSwipeArchive) -maxLeftDragPx else 0f
+
+                fun settleAfterDrag(cancelled: Boolean) {
+                    isDragging = false
+                    val velocityX = if (cancelled) 0f else velocityTracker.calculateVelocity().x
+                    val outcome = resolveSessionSwipeRelease(
+                        offsetPx = offsetX.value,
+                        velocityPxPerSec = velocityX,
+                        renameRevealWidthPx = renameRevealWidthPx,
+                        archiveTriggerWidthPx = archiveTriggerWidthPx,
+                        enableSwipeArchive = enableSwipeArchive && !cancelled,
+                    )
+                    when (outcome) {
+                        SessionSwipeOutcome.REVEAL_RENAME -> {
+                            if (!latestIsRenameRevealed) {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                            latestOnRenameRevealedChange(true)
+                            coroutineScope.launch {
+                                if (latestReducedMotion) {
+                                    offsetX.snapTo(renameRevealWidthPx)
+                                } else {
+                                    offsetX.animateTo(
+                                        targetValue = renameRevealWidthPx,
+                                        animationSpec = SkeinMotion.fastSpatialSpring(false),
+                                    )
+                                }
+                            }
+                        }
+
+                        SessionSwipeOutcome.TRIGGER_ARCHIVE -> {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            latestOnRenameRevealedChange(false)
+                            coroutineScope.launch {
+                                if (latestReducedMotion) {
+                                    offsetX.snapTo(0f)
+                                } else {
+                                    offsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = SkeinMotion.fastSpatialSpring(false),
+                                    )
+                                }
+                            }
+                            latestOnArchive()
+                        }
+
+                        SessionSwipeOutcome.SETTLED -> {
+                            latestOnRenameRevealedChange(false)
+                            coroutineScope.launch {
+                                if (latestReducedMotion) {
+                                    offsetX.snapTo(0f)
+                                } else {
+                                    offsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = SkeinMotion.fastSpatialSpring(false),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        isDragging = true
+                        rawDragOffset = offsetX.value
+                        velocityTracker.resetTracking()
+                        coroutineScope.launch { offsetX.stop() }
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        rawDragOffset = (rawDragOffset + dragAmount).coerceIn(minRawLeft, maxRawRight)
+                        velocityTracker.addPosition(change.uptimeMillis, Offset(rawDragOffset, 0f))
+                        val clamped = clampSessionSwipeOffset(
+                            rawOffsetPx = rawDragOffset,
+                            renameRevealWidthPx = renameRevealWidthPx,
+                            maxRightOverscrollPx = maxRightOverscrollPx,
+                            maxLeftDragPx = maxLeftDragPx,
+                            enableSwipeArchive = enableSwipeArchive,
+                        )
+                        coroutineScope.launch { offsetX.snapTo(clamped) }
+                    },
+                    onDragEnd = { settleAfterDrag(cancelled = false) },
+                    onDragCancel = { settleAfterDrag(cancelled = true) },
+                )
+            },
     ) {
-        content()
+        val currentOffset = offsetX.value
+        if (abs(currentOffset) > 0.5f) {
+            if (currentOffset > 0.5f) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(colors.accent),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .width(SessionSwipeRenameRevealWidth)
+                            .fillMaxHeight()
+                            .defaultMinSize(minWidth = SessionSwipeRenameRevealWidth, minHeight = 48.dp)
+                            .clickable(role = Role.Button) {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                latestOnRenameRevealedChange(false)
+                                coroutineScope.launch {
+                                    if (latestReducedMotion) {
+                                        offsetX.snapTo(0f)
+                                    } else {
+                                        offsetX.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = SkeinMotion.fastSpatialSpring(false),
+                                        )
+                                    }
+                                }
+                                latestOnRename()
+                            }
+                            .padding(horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = null,
+                            tint = colors.accentText,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = skeinString(SkeinStr.thread_action_rename),
+                            color = colors.accentText,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            } else if (currentOffset < -0.5f && enableSwipeArchive) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(colors.surfaceInset)
+                        .padding(horizontal = 18.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Archive,
+                            contentDescription = skeinString(SkeinStr.thread_action_archive),
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = skeinString(SkeinStr.thread_action_archive),
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .background(if (abs(currentOffset) > 0.5f) SkeinTheme.cardBg else Color.Transparent),
+        ) {
+            content(isRenameRevealed || currentOffset > 1f, abs(currentOffset) > 0.5f, dismissSwipe)
+        }
     }
 }
 
@@ -1558,6 +1979,7 @@ private fun SkeinSessionRow(
     selected: Boolean,
     showProjectBadge: Boolean,
     onClick: () -> Unit,
+    onBeforeOpenMenu: () -> Unit = {},
     onRename: () -> Unit,
     onToggleArchive: () -> Unit,
     onSleep: () -> Unit = {},
@@ -1589,11 +2011,14 @@ private fun SkeinSessionRow(
         SkeinSegmentedRow(
             shape = shape,
             selected = selected,
+            containerColor = SkeinTheme.cardBg,
+            selectedContainerColor = tokens.insetSidebarSelectedBg,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             showBottomDivider = showBottomDivider,
             dividerStartIndent = 12.dp,
             onClick = onClick,
             onLongClick = {
+                onBeforeOpenMenu()
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 menuExpanded = true
             },
@@ -2015,6 +2440,14 @@ private fun ProjectSectionHeader(
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     var menuExpanded by remember { mutableStateOf(false) }
+    val displayName = project.name.ifBlank { project.id }
+    val toggleInteraction = remember { MutableInteractionSource() }
+    val togglePressed by toggleInteraction.collectIsPressedAsState()
+    val toggleBg by animateColorAsState(
+        targetValue = if (togglePressed) tokens.insetSidebarHoverBg else Color.Transparent,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "project-header-toggle-bg",
+    )
     val chevronRotation by animateFloatAsState(
         targetValue = if (collapsed) -90f else 0f,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
@@ -2024,133 +2457,130 @@ private fun ProjectSectionHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle)
             .padding(
-                start = horizontalPad + 2.dp,
-                end = (horizontalPad - 2.dp).coerceAtLeast(8.dp),
-                top = 10.dp,
+                start = horizontalPad,
+                end = horizontalPad,
+                top = 8.dp,
                 bottom = 4.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        SkeinProjectTile(
-            name = project.name.ifBlank { project.id },
-            size = 16.dp,
-        )
-        Icon(
-            imageVector = Icons.Outlined.ExpandMore,
-            contentDescription = null,
-            tint = colors.textMuted,
+        // Dedicated flexible disclosure zone ensures trailing actions always align flush to the right grid edge.
+        Row(
             modifier = Modifier
-                .size(15.dp)
-                .rotate(chevronRotation),
-        )
-        Text(
-            text = project.name.ifBlank { project.id },
-            color = colors.text,
-            style = MaterialTheme.typography.titleSmall.copy(
-                fontSize = 13.sp,
-                lineHeight = 17.sp,
-            ),
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        Text(
-            text = "$sessionCount",
-            color = colors.textMuted,
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-            maxLines = 1,
-            softWrap = false,
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        SkeinCompactSurface(
-            onClick = onNewDraft,
-            shape = RoundedCornerShape(7.dp),
-            color = Color.Transparent,
-            contentColor = colors.textMuted,
-            modifier = Modifier.size(28.dp),
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Add,
-                    contentDescription = skeinString(SkeinStr.sidebar_new_thread),
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(16.dp),
+                .weight(1f)
+                .defaultMinSize(minHeight = 38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(toggleBg)
+                .clickable(
+                    interactionSource = toggleInteraction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onToggle,
                 )
-            }
+                .padding(start = 2.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = colors.textMuted,
+                modifier = Modifier
+                    .size(16.dp)
+                    .rotate(chevronRotation),
+            )
+            SkeinProjectTile(
+                name = displayName,
+                size = 20.dp,
+            )
+            Text(
+                text = displayName,
+                color = colors.text,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                ),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            GroupCountCapsule(count = sessionCount)
         }
-        Box {
-            SkeinCompactSurface(
-                onClick = { menuExpanded = true },
-                shape = RoundedCornerShape(7.dp),
-                color = Color.Transparent,
-                contentColor = colors.textMuted,
-                modifier = Modifier.size(28.dp),
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
+
+        // Fixed-column trailing actions aligned with top-bar action and session card right edge.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SkeinTonalCircleButton(
+                icon = Icons.Outlined.Add,
+                contentDescription = skeinString(SkeinStr.sidebar_new_thread),
+                onClick = onNewDraft,
+                size = 32.dp,
+                iconSize = 16.dp,
+                containerColor = tokens.secondaryBtnBg,
+                contentColor = colors.text,
+            )
+            Box {
+                SkeinTonalCircleButton(
+                    icon = Icons.Outlined.MoreHoriz,
+                    contentDescription = skeinString(SkeinStr.thread_action_more),
+                    onClick = { menuExpanded = true },
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                    containerColor = tokens.secondaryBtnBg,
+                    contentColor = colors.textMuted,
+                )
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = tokens.popoverBg,
+                    shape = RoundedCornerShape(12.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.MoreHoriz,
-                        contentDescription = skeinString(SkeinStr.thread_action_more),
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(16.dp),
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                tint = colors.text,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = skeinString(SkeinStr.common_refresh),
+                                color = colors.text,
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onRefreshWorktrees()
+                        },
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = null,
+                                tint = tokens.statusFailed,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = skeinString(SkeinStr.project_remove_action),
+                                color = tokens.statusFailed,
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onRemoveProject()
+                        },
                     )
                 }
-            }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-                containerColor = tokens.popoverBg,
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                DropdownMenuItem(
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = null,
-                            tint = colors.text,
-                            modifier = Modifier.size(17.dp),
-                        )
-                    },
-                    text = {
-                        Text(
-                            text = skeinString(SkeinStr.common_refresh),
-                            color = colors.text,
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onRefreshWorktrees()
-                    },
-                )
-                DropdownMenuItem(
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = null,
-                            tint = tokens.statusFailed,
-                            modifier = Modifier.size(17.dp),
-                        )
-                    },
-                    text = {
-                        Text(
-                            text = skeinString(SkeinStr.project_remove_action),
-                            color = tokens.statusFailed,
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onRemoveProject()
-                    },
-                )
             }
         }
     }

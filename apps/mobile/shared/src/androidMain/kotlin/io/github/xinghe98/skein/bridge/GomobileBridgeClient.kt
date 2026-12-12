@@ -360,6 +360,14 @@ class GomobileBridgeClient(
             }
         }
 
+    override suspend fun resumeConnections(): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.resumeConnections()
+                refreshSnapshotInternal()
+            }
+        }
+
     override suspend fun removeHost(hostId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
@@ -921,6 +929,7 @@ class GomobileBridgeClient(
         reasoningEffort: String,
         accessMode: String,
         createWorktree: Boolean,
+        locale: String,
     ): Result<Session> =
         withContext(ioDispatcher) {
             runCatching {
@@ -935,6 +944,7 @@ class GomobileBridgeClient(
                     if (model.isNotBlank()) put("model", JsonPrimitive(model))
                     if (reasoningEffort.isNotBlank()) put("reasoning_effort", JsonPrimitive(reasoningEffort))
                     if (accessMode.isNotBlank()) put("access_mode", JsonPrimitive(accessMode))
+                    if (locale.isNotBlank()) put("locale", JsonPrimitive(locale))
                 }.toString()
                 val raw = bridge.createSessionParamsJSON(hostId, params)
                 val session = ProtocolJson.decodeFromString<Session>(raw)

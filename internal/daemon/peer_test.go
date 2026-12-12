@@ -103,6 +103,7 @@ type peerTestHandle struct {
 	mu              sync.Mutex
 	holdTurns       bool
 	echoTurnStarted bool
+	echoTurnSteered bool
 	turnReqs        []adapter.TurnRequest
 	steerReqs       []adapter.SteerRequest
 	turnGates       map[string]chan struct{}
@@ -136,6 +137,12 @@ func (h *peerTestHandle) Capabilities() protocol.Capabilities {
 func (h *peerTestHandle) SetHoldTurns(hold bool) {
 	h.mu.Lock()
 	h.holdTurns = hold
+	h.mu.Unlock()
+}
+
+func (h *peerTestHandle) SetEchoTurnSteered(echo bool) {
+	h.mu.Lock()
+	h.echoTurnSteered = echo
 	h.mu.Unlock()
 }
 
@@ -224,8 +231,26 @@ func (h *peerTestHandle) StartTurn(_ context.Context, req adapter.TurnRequest) e
 
 func (h *peerTestHandle) SteerTurn(_ context.Context, req adapter.SteerRequest) error {
 	h.mu.Lock()
-	h.steerReqs = append(h.steerReqs, req)
+	reqCopy := adapter.SteerRequest{
+		TurnID:      req.TurnID,
+		Instruction: req.Instruction,
+		Attachments: slices.Clone(req.Attachments),
+		Annotations: slices.Clone(req.Annotations),
+	}
+	h.steerReqs = append(h.steerReqs, reqCopy)
+	echo := h.echoTurnSteered
 	h.mu.Unlock()
+
+	if echo {
+		// Deliberately echo req.Attachments to prove Orchestrator strips hydrated
+		// @session XML before persisting EventTurnSteered.
+		_ = h.cfg.Sink.Emit(h.sessCtx, protocol.EventTurnSteered, req.TurnID, protocol.TurnSteeredPayload{
+			TurnID:      req.TurnID,
+			Instruction: req.Instruction,
+			Attachments: slices.Clone(req.Attachments),
+			Annotations: slices.Clone(req.Annotations),
+		})
+	}
 	return nil
 }
 
@@ -1428,5 +1453,411 @@ func TestPeerWakeCooldownConcurrentTOCTOUAndRollback(t *testing.T) {
 	if succeeded != 1 || rateLimited != 1 {
 		t.Fatalf("expected exactly 1 succeeded and 1 ERR_PEER_RATE_LIMITED under concurrent wake, got succeeded=%d rateLimited=%d",
 			succeeded, rateLimited)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// 6. Explicit @session Mention Hydration, Timeline Sanitization, Cross-Project
+//    Isolation & PeerPolicyOff Enforcement
+// -----------------------------------------------------------------------------
+
+func TestPeerSessionMentionHydrationSanitizationAndIsolation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers: []adapter.Driver{drv},
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo1 := initGitRepo(t)
+	repo2 := initGitRepo(t)
+
+	var proj1, proj2 daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo1, Name: "mention-alpha"}, &proj1); err != nil {
+		t.Fatalf("project.open 1: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo2, Name: "mention-beta"}, &proj2); err != nil {
+		t.Fatalf("project.open 2: %v", err)
+	}
+
+	var sessA, sessB, sessOther protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj1.ID, Title: "Frontend Caller", Harness: protocol.HarnessCodex,
+	}, &sessA); err != nil {
+		t.Fatalf("create sessA: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj1.ID, Title: "Auth Backend", Harness: protocol.HarnessCodex,
+	}, &sessB); err != nil {
+		t.Fatalf("create sessB: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj2.ID, Title: "Secret Cross-Project Session", Harness: protocol.HarnessCodex,
+	}, &sessOther); err != nil {
+		t.Fatalf("create sessOther: %v", err)
+	}
+
+	hA := drv.HandleForSession(sessA.ID)
+	hB := drv.HandleForSession(sessB.ID)
+	hOther := drv.HandleForSession(sessOther.ID)
+
+	// Seed rich activity in sibling sessB (prompt, touched file, claimed path).
+	var seedB daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: sessB.ID,
+			Prompt:    "Implement OAuth2 token refresher",
+		},
+	}, &seedB); err != nil {
+		t.Fatalf("seed sessB turn: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, sessB.ID, seedB.TurnID)
+	if err := hB.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, seedB.TurnID, protocol.ToolCallPayload{
+		ToolCallID: "tc_b_edit",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Locations:  []protocol.FileLocation{{Path: "internal/auth/refresh.go"}},
+		Status:     "done",
+	}); err != nil {
+		t.Fatalf("emit sessB tool call: %v", err)
+	}
+	peerCliB := dialLocalRPC(t, ctx, srv, hB.extraEnv["SKEIN_PEER_TOKEN"])
+	var claimRes protocol.PeerClaimResult
+	if err := peerCliB.Call(ctx, protocol.MethodPeerClaim, protocol.PeerClaimParams{
+		Paths: []string{"internal/auth/**"},
+		Note:  "owning auth refresh flow",
+	}, &claimRes); err != nil {
+		t.Fatalf("peer.claim sessB: %v", err)
+	}
+
+	// Seed sensitive activity in cross-project sessOther.
+	var seedOther daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: sessOther.ID,
+			Prompt:    "Top secret billing formula XYZ-999",
+		},
+	}, &seedOther); err != nil {
+		t.Fatalf("seed sessOther turn: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, sessOther.ID, seedOther.TurnID)
+	if err := hOther.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, seedOther.TurnID, protocol.ToolCallPayload{
+		ToolCallID: "tc_other_edit",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Locations:  []protocol.FileLocation{{Path: "billing/secret_formula.go"}},
+		Status:     "done",
+	}); err != nil {
+		t.Fatalf("emit sessOther tool call: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	// 1. StartTurn with @session attachment under default ambient_read policy:
+	//    Harness receives rich hydrated <skein_mentioned_session> XML, while SQLite
+	//    EventTurnStarted keeps the clean original attachment (zero XML pollution!).
+	var t1 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: sessA.ID,
+			Prompt:    "Align login UI with sibling auth changes",
+			Attachments: []protocol.ContextAttachment{
+				{Kind: protocol.ContextAttachmentSession, Path: sessB.ID, Content: sessB.Title},
+			},
+		},
+	}, &t1); err != nil {
+		t.Fatalf("turn.start with @session: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, sessA.ID, t1.TurnID)
+
+	reqs1 := hA.TurnRequests()
+	if len(reqs1) != 1 {
+		t.Fatalf("expected 1 turn request on hA, got %d", len(reqs1))
+	}
+	var hydratedT1 string
+	for _, att := range reqs1[0].Attachments {
+		if att.Kind == protocol.ContextAttachmentSession && att.Path == sessB.ID {
+			hydratedT1 = att.Content
+		}
+	}
+	for _, want := range []string{
+		"<skein_mentioned_session",
+		fmt.Sprintf("id=%q", sessB.ID),
+		`title="Auth Backend"`,
+		`same_worktree="true"`,
+		`policy="ambient_read"`,
+		"<touched_files",
+		"internal/auth/refresh.go",
+		"<claimed_paths",
+		"internal/auth/**",
+		"<digest>",
+		"Implement OAuth2 token refresher",
+		"<collaboration_hint>",
+		"skeind peer read " + sessB.ID,
+		"skeind peer diff " + sessB.ID,
+		"read-only under ambient_read policy",
+		"</skein_mentioned_session>",
+	} {
+		if !strings.Contains(hydratedT1, want) {
+			t.Fatalf("hydrated TurnStart XML missing %q:\n%s", want, hydratedT1)
+		}
+	}
+	if strings.Contains(hydratedT1, "skeind peer send") {
+		t.Fatalf("ambient_read hint must stay read-only, got:\n%s", hydratedT1)
+	}
+
+	rep1, err := srv.Store().ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sessA.ID, Limit: 200})
+	if err != nil {
+		t.Fatalf("ReplayEvents turn 1: %v", err)
+	}
+	checkedT1 := false
+	for _, ev := range rep1.Events {
+		if ev.Type == protocol.EventTurnStarted && ev.TurnID == t1.TurnID {
+			var p protocol.TurnStartedPayload
+			if err := json.Unmarshal(ev.Payload, &p); err != nil {
+				t.Fatalf("unmarshal EventTurnStarted: %v", err)
+			}
+			if len(p.Attachments) != 1 ||
+				p.Attachments[0].Kind != protocol.ContextAttachmentSession ||
+				p.Attachments[0].Path != sessB.ID ||
+				p.Attachments[0].Content != sessB.Title {
+				t.Fatalf("polluted EventTurnStarted attachments: %+v", p.Attachments)
+			}
+			if strings.Contains(p.Attachments[0].Content, "<skein_mentioned_session") {
+				t.Fatalf("EventTurnStarted must not persist hydrated XML: %q", p.Attachments[0].Content)
+			}
+			checkedT1 = true
+		}
+	}
+	if !checkedT1 {
+		t.Fatal("did not find EventTurnStarted for turn #1")
+	}
+
+	// 2. SteerTurn with @session attachment under auto_collaborate policy (with adapter echoing
+	//    req.Attachments): Harness receives hydrated XML with send/ask hint, while EventTurnSteered
+	//    in SQLite preserves the clean original attachment!
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj1.ID,
+		Policy:    ptrMode(protocol.PeerPolicyAutoCollaborate),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy_set auto_collaborate: %v", err)
+	}
+
+	hA.SetHoldTurns(true)
+	hA.SetEchoTurnSteered(true)
+	var t2 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: sessA.ID,
+			Prompt:    "Start refactoring login form",
+		},
+	}, &t2); err != nil {
+		t.Fatalf("turn.start #2 (held): %v", err)
+	}
+
+	var steerRes daemon.SteerTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnSteer, daemon.SteerTurnRPCParams{
+		SteerTurnParams: protocol.SteerTurnParams{
+			SessionID:   sessA.ID,
+			TurnID:      t2.TurnID,
+			Instruction: "Coordinate token schema with sibling",
+			Attachments: []protocol.ContextAttachment{
+				{Kind: protocol.ContextAttachmentSession, Path: sessB.ID, Content: sessB.Title},
+			},
+		},
+	}, &steerRes); err != nil {
+		t.Fatalf("turn.steer with @session: %v", err)
+	}
+
+	hA.SetHoldTurns(false)
+	hA.ReleaseAllTurns()
+	waitForTurnCompletedEvent(t, ctx, srv, sessA.ID, t2.TurnID)
+
+	steers := hA.SteerRequests()
+	if len(steers) != 1 {
+		t.Fatalf("expected 1 steer request on hA, got %d", len(steers))
+	}
+	if len(steers[0].Attachments) != 1 {
+		t.Fatalf("expected 1 steer attachment on hA, got %+v", steers[0].Attachments)
+	}
+	hydratedSteer := steers[0].Attachments[0].Content
+	for _, want := range []string{
+		"<skein_mentioned_session",
+		`policy="auto_collaborate"`,
+		"internal/auth/refresh.go",
+		"skeind peer send --to " + sessB.ID,
+		"skeind peer ask --to " + sessB.ID,
+	} {
+		if !strings.Contains(hydratedSteer, want) {
+			t.Fatalf("hydrated SteerTurn XML missing %q:\n%s", want, hydratedSteer)
+		}
+	}
+
+	rep2, err := srv.Store().ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sessA.ID, Limit: 200})
+	if err != nil {
+		t.Fatalf("ReplayEvents turn 2: %v", err)
+	}
+	checkedSteer := false
+	for _, ev := range rep2.Events {
+		if ev.Type == protocol.EventTurnSteered && ev.TurnID == t2.TurnID {
+			var p protocol.TurnSteeredPayload
+			if err := json.Unmarshal(ev.Payload, &p); err != nil {
+				t.Fatalf("unmarshal EventTurnSteered: %v", err)
+			}
+			if len(p.Attachments) != 1 ||
+				p.Attachments[0].Kind != protocol.ContextAttachmentSession ||
+				p.Attachments[0].Path != sessB.ID ||
+				p.Attachments[0].Content != sessB.Title {
+				t.Fatalf("polluted EventTurnSteered attachments: %+v", p.Attachments)
+			}
+			checkedSteer = true
+		}
+	}
+	if !checkedSteer {
+		t.Fatal("did not find EventTurnSteered for turn #2")
+	}
+
+	// 3. Cross-project @session mention MUST be strictly blocked (zero leakage).
+	var t3 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: sessA.ID,
+			Prompt:    "Attempt cross-project mention",
+			Attachments: []protocol.ContextAttachment{
+				{Kind: protocol.ContextAttachmentSession, Path: sessOther.ID, Content: ""},
+			},
+		},
+	}, &t3); err != nil {
+		t.Fatalf("turn.start #3 (cross-project): %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, sessA.ID, t3.TurnID)
+
+	reqs3 := hA.TurnRequests()
+	lastReq3 := reqs3[len(reqs3)-1]
+	for _, att := range lastReq3.Attachments {
+		for _, forbidden := range []string{
+			"<skein_mentioned_session",
+			"Secret Cross-Project Session",
+			"billing/secret_formula.go",
+			"XYZ-999",
+		} {
+			if strings.Contains(att.Content, forbidden) {
+				t.Fatalf("cross-project mention leaked %q in attachment %+v", forbidden, att)
+			}
+		}
+	}
+
+	// 4. PeerPolicyOff respects isolation: emits policy="off" stub with NO digest/files/claims.
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj1.ID,
+		Policy:    ptrMode(protocol.PeerPolicyOff),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy_set off: %v", err)
+	}
+
+	var t4 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: sessA.ID,
+			Prompt:    "Mention sibling while policy is off",
+			Attachments: []protocol.ContextAttachment{
+				{Kind: protocol.ContextAttachmentSession, Path: sessB.ID, Content: sessB.Title},
+			},
+		},
+	}, &t4); err != nil {
+		t.Fatalf("turn.start #4 (policy=off): %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, sessA.ID, t4.TurnID)
+
+	reqs4 := hA.TurnRequests()
+	lastReq4 := reqs4[len(reqs4)-1]
+	var offContent string
+	for _, att := range lastReq4.Attachments {
+		if att.Kind == protocol.ContextAttachmentSession && att.Path == sessB.ID {
+			offContent = att.Content
+		}
+	}
+	for _, want := range []string{
+		"<skein_mentioned_session",
+		fmt.Sprintf("id=%q", sessB.ID),
+		`title="Auth Backend"`,
+		`policy="off"`,
+		"disabled by project policy",
+		"</skein_mentioned_session>",
+	} {
+		if !strings.Contains(offContent, want) {
+			t.Fatalf("policy=off XML missing %q:\n%s", want, offContent)
+		}
+	}
+	for _, forbidden := range []string{
+		"internal/auth/refresh.go",
+		"internal/auth/**",
+		"Implement OAuth2 token refresher",
+		"<digest>",
+		"<touched_files",
+	} {
+		if strings.Contains(offContent, forbidden) {
+			t.Fatalf("policy=off XML leaked %q:\n%s", forbidden, offContent)
+		}
+	}
+
+	// Confirm EventTurnStarted for turn #4 also kept the clean original title.
+	rep4, err := srv.Store().ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sessA.ID, Limit: 200})
+	if err != nil {
+		t.Fatalf("ReplayEvents turn 4: %v", err)
+	}
+	checkedT4 := false
+	for _, ev := range rep4.Events {
+		if ev.Type == protocol.EventTurnStarted && ev.TurnID == t4.TurnID {
+			var p protocol.TurnStartedPayload
+			if err := json.Unmarshal(ev.Payload, &p); err != nil {
+				t.Fatalf("unmarshal EventTurnStarted turn 4: %v", err)
+			}
+			if len(p.Attachments) != 1 || p.Attachments[0].Content != sessB.Title {
+				t.Fatalf("polluted EventTurnStarted turn 4 attachments: %+v", p.Attachments)
+			}
+			checkedT4 = true
+		}
+	}
+	if !checkedT4 {
+		t.Fatal("did not find EventTurnStarted for turn #4")
+	}
+
+	// 5. Duplicate session mentions in a single turn both hydrate cleanly without timeline pollution.
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj1.ID,
+		Policy:    ptrMode(protocol.PeerPolicyAmbientRead),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy_set ambient_read: %v", err)
+	}
+	var t5 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: sessA.ID,
+			Prompt:    "Duplicate mention check",
+			Attachments: []protocol.ContextAttachment{
+				{Kind: protocol.ContextAttachmentSession, Path: sessB.ID, Content: sessB.Title},
+				{Kind: protocol.ContextAttachmentSession, Path: sessB.ID, Content: sessB.Title},
+			},
+		},
+	}, &t5); err != nil {
+		t.Fatalf("turn.start #5 (duplicate mentions): %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, sessA.ID, t5.TurnID)
+
+	reqs5 := hA.TurnRequests()
+	lastReq5 := reqs5[len(reqs5)-1]
+	hydratedCount := 0
+	for _, att := range lastReq5.Attachments {
+		if att.Kind == protocol.ContextAttachmentSession && att.Path == sessB.ID {
+			if !strings.Contains(att.Content, "<skein_mentioned_session") {
+				t.Fatalf("expected duplicate mention entry hydrated, got %q", att.Content)
+			}
+			hydratedCount++
+		}
+	}
+	if hydratedCount != 2 {
+		t.Fatalf("expected 2 hydrated session attachments, got %d", hydratedCount)
 	}
 }

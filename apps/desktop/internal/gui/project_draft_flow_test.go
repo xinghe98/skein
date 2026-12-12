@@ -1918,3 +1918,114 @@ func TestLocalAutoConnectFailureShowsDiagnosticAndReconnectAction(t *testing.T) 
 		t.Fatalf("expected reconnect action button inside open project modal when local daemon fails to connect")
 	}
 }
+
+func TestCreateSessionRespectsUserNavigationWhileInFlight(t *testing.T) {
+	srv := newDraftFlowMockServer()
+	pool := connectDraftFlowPool(t, srv)
+	repoDir := makeTempGitRepo(t, "nav-guard-repo")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+		DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+			return repoDir, nil
+		},
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	if err := tt.Click("Browse Local Folder…"); err != nil {
+		t.Fatalf("open project: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return !app.IsProjectModalOpen() && app.ProjectCount() == 1 && app.ActiveThreadID() == ""
+	}, "zero-session draft project ready")
+
+	// Seed an initial session so the user has another thread to navigate to.
+	tt.Type("i")
+	tt.Type("Initial session")
+	tt.Key(0, ui.KeyEnter)
+	waitForCondition(t, tt, 4*time.Second, func() bool {
+		return app.ActiveThreadID() != "" && len(app.FlatThreadIDs()) == 1
+	}, "first session created and active")
+	firstSessID := app.ActiveThreadID()
+
+	// 1. Block the second CreateSession behind createSessionGate, click New thread,
+	//    then immediately navigate to Settings while CreateSession is in flight.
+	//    When CreateSession completes, desktop must NOT hijack focus away from Settings or firstSessID.
+	createGate := make(chan struct{})
+	srv.mu.Lock()
+	srv.createSessionGate = createGate
+	srv.mu.Unlock()
+
+	newThreadBtn := requireAccess(t, tt, ui.RoleButton, "New thread")
+	tt.ClickAt(ui.Point{X: newThreadBtn.Bounds.X + newThreadBtn.Bounds.W/2, Y: newThreadBtn.Bounds.Y + newThreadBtn.Bounds.H/2})
+	tt.Frame()
+
+	settingsBtn := requireAccess(t, tt, ui.RoleButton, "Settings")
+	tt.ClickAt(ui.Point{X: settingsBtn.Bounds.X + settingsBtn.Bounds.W/2, Y: settingsBtn.Bounds.Y + settingsBtn.Bounds.H/2})
+	tt.Frame()
+	if !app.IsSettingsOpen() {
+		t.Fatal("expected Settings open after user navigated away during in-flight CreateSession")
+	}
+
+	close(createGate)
+	waitForCondition(t, tt, 4*time.Second, func() bool {
+		return len(app.FlatThreadIDs()) == 2
+	}, "second session created in background")
+	tt.Frame()
+
+	if !app.IsSettingsOpen() {
+		t.Fatal("expected Settings to remain open after background CreateSession completed")
+	}
+	if got := app.ActiveThreadID(); got != firstSessID {
+		t.Fatalf("expected ActiveThreadID to remain %q after user navigated away, got %q", firstSessID, got)
+	}
+
+	// Close Settings, then test switching to another thread while a third CreateSession is in flight.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.IsSettingsOpen() {
+		t.Fatal("expected Settings closed on Escape")
+	}
+
+	var secondSessID string
+	for _, id := range app.FlatThreadIDs() {
+		if id != firstSessID {
+			secondSessID = id
+			break
+		}
+	}
+	if secondSessID == "" {
+		t.Fatalf("expected second session in FlatThreadIDs, got %v", app.FlatThreadIDs())
+	}
+
+	createGate2 := make(chan struct{})
+	srv.mu.Lock()
+	srv.createSessionGate = createGate2
+	srv.mu.Unlock()
+
+	newThreadBtn2 := requireAccess(t, tt, ui.RoleButton, "New thread")
+	tt.ClickAt(ui.Point{X: newThreadBtn2.Bounds.X + newThreadBtn2.Bounds.W/2, Y: newThreadBtn2.Bounds.Y + newThreadBtn2.Bounds.H/2})
+	tt.Frame()
+
+	if !app.JumpToThread(srv.hostID, secondSessID) {
+		t.Fatalf("expected JumpToThread(%q) to succeed while CreateSession is in flight", secondSessID)
+	}
+	tt.Frame()
+	if got := app.ActiveThreadID(); got != secondSessID {
+		t.Fatalf("expected ActiveThreadID == %q, got %q", secondSessID, got)
+	}
+
+	close(createGate2)
+	waitForCondition(t, tt, 4*time.Second, func() bool {
+		return len(app.FlatThreadIDs()) == 3
+	}, "third session created in background")
+	tt.Frame()
+
+	if got := app.ActiveThreadID(); got != secondSessID {
+		t.Fatalf("expected ActiveThreadID to stay on user-selected %q instead of hijacking to new session, got %q", secondSessID, got)
+	}
+}

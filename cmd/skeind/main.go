@@ -156,6 +156,7 @@ func run(ctx context.Context, opts runOptions) error {
 		HostID:          "local",
 		HostName:        hostnameOrFallback(),
 		DaemonVersion:   daemonVersion,
+		DefaultLocale:   cfg.Language,
 		LoopbackListen:  listenAddr,
 		WSSListen:       wssListen,
 		WSSPublicURL:    wssPublicURL,

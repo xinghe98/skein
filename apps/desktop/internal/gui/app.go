@@ -203,9 +203,10 @@ type App struct {
 	starredOrder                []string
 	preferredHarness            protocol.HarnessKind
 	draftAccessMode             protocol.AccessMode
-	draftProjectMode            bool
-	sessionCreateInFlight       bool
-	draftStartingHarness        protocol.HarnessKind
+	draftProjectMode               bool
+	sessionCreateInFlight          bool
+	sessionCreateUserNavigatedAway bool
+	draftStartingHarness           protocol.HarnessKind
 	draftPendingPrompt          string
 	draftPendingAttachments     []string
 	draftPendingSessionID       string
@@ -477,12 +478,14 @@ type App struct {
 	composerACDismissed        bool
 	composerACLastText         string
 	composerACLastCursor       int
-	composerACItems            []composerACItem
-	composerACFilesInFlight    map[string]bool
-	composerACFilesLoaded      map[string]bool
-	composerACCommandsInFlight map[string]bool
-	composerACCommandsLoaded   map[string]bool
-	composerPickedFiles        map[string]bool
+	composerACItems              []composerACItem
+	composerACHasSiblingSessions bool
+	composerACFilesInFlight      map[string]bool
+	composerACFilesLoaded        map[string]bool
+	composerACCommandsInFlight   map[string]bool
+	composerACCommandsLoaded     map[string]bool
+	composerPickedFiles          map[string]bool
+	composerPickedSessions       map[string]pickedSessionMention
 	nextMsgID                  int
 	nextQueueSeq               int
 	streamCounter              int
@@ -601,6 +604,7 @@ func New(opts Options) *App {
 		composerACCommandsInFlight: make(map[string]bool),
 		composerACCommandsLoaded:   make(map[string]bool),
 		composerPickedFiles:        make(map[string]bool),
+		composerPickedSessions:     make(map[string]pickedSessionMention),
 		thoughtExpanded:            make(map[string]bool),
 		toolsExpanded:              make(map[string]bool),
 		activityItemExpanded:       make(map[string]bool),
@@ -683,6 +687,7 @@ func New(opts Options) *App {
 			Theme:  &markdown.Theme{},
 		},
 	}
+	app.configureMarkdownOptions()
 	app.themeIdx = defaultBuiltinThemeIndex(app.themes)
 	if opts.Window != nil {
 		app.win.Store(opts.Window)
@@ -1268,6 +1273,9 @@ func (app *App) selectActiveThread(th *threadItem) {
 	}
 	app.draftProjectMode = false
 	switching := th.ID != app.activeThreadID
+	if app.sessionCreateInFlight && th.ID != app.draftPendingSessionID && th.ID != app.awaitingNewThreadID {
+		app.sessionCreateUserNavigatedAway = true
+	}
 	if app.awaitingNewThreadID != "" && th.ID != app.awaitingNewThreadID {
 		app.awaitingNewThreadID = ""
 		app.awaitingNewThreadUntil = time.Time{}
@@ -1332,6 +1340,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.harnessSwitcherErr = ""
 		app.resetComposerAutocompleteForContextSwitch()
 		clear(app.composerPickedFiles)
+		clear(app.composerPickedSessions)
 	}
 	app.vim.SetActiveTarget(th.ID)
 	app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
@@ -2038,6 +2047,13 @@ func (app *App) selectProject(projIdx int) {
 	}
 	projIdx = max(0, min(projIdx, len(app.projects)-1))
 	pg := app.projects[projIdx]
+	if app.sessionCreateInFlight {
+		app.sessionCreateUserNavigatedAway = true
+	}
+	if app.awaitingNewThreadID != "" {
+		app.awaitingNewThreadID = ""
+		app.awaitingNewThreadUntil = time.Time{}
+	}
 	app.selectedProjIdx = projIdx
 	app.selectedProjectID = pg.ID
 	if app.collapsedProjects != nil {
@@ -2082,6 +2098,7 @@ func (app *App) selectProject(projIdx int) {
 		app.draftCreateWorktree = false
 		app.resetComposerAutocompleteForContextSwitch()
 		clear(app.composerPickedFiles)
+		clear(app.composerPickedSessions)
 		app.diffFiles = nil
 		app.parsedPatches = nil
 		app.planSteps = nil
@@ -2104,22 +2121,6 @@ func (app *App) effectiveDraftAccessMode() protocol.AccessMode {
 	default:
 		return protocol.AccessFullAuto
 	}
-}
-
-func deriveSessionTitleFromPrompt(prompt string, fallback string) string {
-	line := strings.TrimSpace(prompt)
-	if idx := strings.IndexAny(line, "\r\n"); idx >= 0 {
-		line = strings.TrimSpace(line[:idx])
-	}
-	if line == "" {
-		return fallback
-	}
-	runes := []rune(line)
-	const maxRunes = 48
-	if len(runes) > maxRunes {
-		return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
-	}
-	return line
 }
 
 func (app *App) rebuildFlatThreads() {
@@ -4538,14 +4539,22 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	app.draftWorktreeBranch = ""
 	app.draftCreateWorktree = false
 	baseBranch := strings.TrimSpace(pg.DefaultBranch)
-	title := strings.TrimSpace(customTitle)
-	if title == "" {
-		title = m.SidebarNewThread()
-	}
+	localeTag := app.effectiveLocale()
 	trimmedPrompt := strings.TrimSpace(initialPrompt)
 	attsCopy := append([]protocol.ContextAttachment(nil), initialAttachments...)
+	title := strings.TrimSpace(customTitle)
+	if title == "" {
+		if trimmedPrompt != "" || len(attsCopy) > 0 {
+			title = protocol.DeriveSessionAutoTitle(trimmedPrompt, attsCopy, localeTag)
+		} else {
+			title = m.SidebarNewThread()
+		}
+	}
 	var restoreFiles []string
 	for _, att := range attsCopy {
+		if strings.EqualFold(strings.TrimSpace(att.Kind), protocol.ContextAttachmentSession) {
+			continue
+		}
 		if strings.TrimSpace(att.Path) != "" {
 			restoreFiles = append(restoreFiles, strings.TrimSpace(att.Path))
 		}
@@ -4558,6 +4567,7 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 			app.draftProjectMode = true
 		}
 		app.sessionCreateInFlight = true
+		app.sessionCreateUserNavigatedAway = false
 		app.draftStartingHarness = harness
 		app.draftPendingPrompt = trimmedPrompt
 		app.draftPendingAttachments = formatTimelineAttachmentChips(attsCopy, nil)
@@ -4577,6 +4587,7 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 				WorktreeBranch:  worktreeBranch,
 				BaseBranch:      baseBranch,
 				Title:           title,
+				Locale:          localeTag,
 				Harness:         harness,
 				Model:           modelID,
 				ReasoningEffort: effort,
@@ -4794,11 +4805,11 @@ func (app *App) submitPrompt() {
 		}
 		atts := app.extractPromptAttachments(nil, text)
 		clear(app.composerPickedFiles)
+		clear(app.composerPickedSessions)
 		app.composerDraft = ""
 		app.syncComposerFromDraft()
 		projIdx := app.activeProjectIndex()
-		title := deriveSessionTitleFromPrompt(text, app.msgs().SidebarNewThread())
-		app.createNewThreadWithOptionsAndAttachments(projIdx, title, app.effectiveComposerHarness(), app.effectiveDraftAccessMode(), text, atts)
+		app.createNewThreadWithOptionsAndAttachments(projIdx, "", app.effectiveComposerHarness(), app.effectiveDraftAccessMode(), text, atts)
 		app.scrollTimelineToLatestOnSend()
 		if !app.vimEnabled {
 			if app.composerCtrl != nil {
@@ -4815,6 +4826,7 @@ func (app *App) submitPrompt() {
 	}
 	atts := app.extractPromptAttachments(th, text)
 	clear(app.composerPickedFiles)
+	clear(app.composerPickedSessions)
 	app.composerDraft = ""
 	app.syncComposerFromDraft()
 	app.submitPromptTextWithAttachments(text, atts)
@@ -4856,6 +4868,7 @@ func (app *App) queuePrompt() {
 	}
 	atts := app.extractPromptAttachments(th, text)
 	clear(app.composerPickedFiles)
+	clear(app.composerPickedSessions)
 	app.composerDraft = ""
 	app.syncComposerFromDraft()
 	app.queuePromptTextWithAttachments(text, atts)

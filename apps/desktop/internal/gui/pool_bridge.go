@@ -338,38 +338,42 @@ func (app *App) drainPendingAsyncState() {
 		}
 		app.returnToNormalFocus(vim.CtxChat)
 	}
+	createNavSuppressed := app.sessionCreateUserNavigatedAway || app.settingsOpen
 	if draftCreatedSessID != "" {
 		app.draftPendingSessionID = draftCreatedSessID
 	}
 	if draftSessDone {
 		app.sessionCreateInFlight = false
+		app.sessionCreateUserNavigatedAway = false
 		app.draftStartingHarness = ""
 		app.draftPendingPrompt = ""
 		app.draftPendingAttachments = nil
 		app.draftPendingSessionID = ""
-		if draftRestoreText != "" && strings.TrimSpace(app.composerDraft) == "" {
-			app.composerDraft = draftRestoreText
-			app.syncComposerFromDraft()
-		}
-		if len(draftRestoreFiles) > 0 {
-			if app.composerPickedFiles == nil {
-				app.composerPickedFiles = make(map[string]bool, len(draftRestoreFiles))
+		if !createNavSuppressed {
+			if draftRestoreText != "" && strings.TrimSpace(app.composerDraft) == "" {
+				app.composerDraft = draftRestoreText
+				app.syncComposerFromDraft()
 			}
-			for _, fp := range draftRestoreFiles {
-				app.composerPickedFiles[fp] = true
+			if len(draftRestoreFiles) > 0 {
+				if app.composerPickedFiles == nil {
+					app.composerPickedFiles = make(map[string]bool, len(draftRestoreFiles))
+				}
+				for _, fp := range draftRestoreFiles {
+					app.composerPickedFiles[fp] = true
+				}
 			}
+			if draftRestoreWorktree &&
+				(draftRestoreProjID == "" || app.SelectedProjectID() == draftRestoreProjID) &&
+				app.activeThread() == nil &&
+				app.draftWorktreeID == "" &&
+				app.draftWorktreeBranch == "" &&
+				!app.draftCreateWorktree {
+				app.draftWorktreeID = draftRestoreWTID
+				app.draftWorktreeBranch = draftRestoreWTBranch
+				app.draftCreateWorktree = draftRestoreCreateWT
+			}
+			app.focusStandardComposerIfReady()
 		}
-		if draftRestoreWorktree &&
-			(draftRestoreProjID == "" || app.SelectedProjectID() == draftRestoreProjID) &&
-			app.activeThread() == nil &&
-			app.draftWorktreeID == "" &&
-			app.draftWorktreeBranch == "" &&
-			!app.draftCreateWorktree {
-			app.draftWorktreeID = draftRestoreWTID
-			app.draftWorktreeBranch = draftRestoreWTBranch
-			app.draftCreateWorktree = draftRestoreCreateWT
-		}
-		app.focusStandardComposerIfReady()
 	}
 	if openProjErr != "" {
 		if app.projectModalOpen.Peek() {
@@ -490,7 +494,7 @@ func (app *App) drainPendingAsyncState() {
 			app.showToast(app.msgs().PlanRevisedToast(), false)
 		}
 	}
-	if activeTID != "" {
+	if activeTID != "" && !createNavSuppressed {
 		app.draftProjectMode = false
 		app.awaitingNewThreadID = activeTID
 		app.awaitingNewThreadUntil = app.clockNow().Add(10 * time.Second)
@@ -2035,6 +2039,17 @@ func formatTimelineAttachmentChips(atts []protocol.ContextAttachment, anns []pro
 	}
 	out := make([]string, 0, len(atts)+len(anns))
 	for _, a := range atts {
+		if strings.EqualFold(strings.TrimSpace(a.Kind), protocol.ContextAttachmentSession) {
+			label := strings.TrimSpace(a.Content)
+			if label == "" {
+				label = strings.TrimSpace(a.Path)
+			}
+			if label == "" {
+				continue
+			}
+			out = append(out, "◈ @"+label)
+			continue
+		}
 		p := strings.TrimSpace(a.Path)
 		if p == "" {
 			continue

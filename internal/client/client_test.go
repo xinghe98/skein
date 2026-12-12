@@ -90,6 +90,8 @@ type mockDaemonServer struct {
 	onPeerPolicyGet func(protocol.PeerPolicyGetParams) (any, *protocol.RPCError)
 	onPeerPolicySet func(protocol.PeerPolicySetParams) (any, *protocol.RPCError)
 	onTurnStart     func(json.RawMessage) (any, *protocol.RPCError, bool)
+	onDaemonPing    func(context.Context) (any, *protocol.RPCError, bool)
+	handshakeCount  atomic.Int32
 }
 
 func newMockDaemonServer(hostID, hostName, token string, pairing *transport.PairingManager) *mockDaemonServer {
@@ -245,6 +247,7 @@ func (m *mockDaemonServer) dispatch(
 			return nil, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, "invalid bearer token", nil), false
 		}
 		*authenticated = true
+		m.handshakeCount.Add(1)
 		m.mu.Lock()
 		curSeq := m.nextSeq
 		harnesses := append([]protocol.HarnessInfo(nil), m.harnesses...)
@@ -281,6 +284,15 @@ func (m *mockDaemonServer) dispatch(
 	}
 
 	switch method {
+	case protocol.MethodDaemonPing:
+		m.mu.Lock()
+		fn := m.onDaemonPing
+		m.mu.Unlock()
+		if fn != nil {
+			return fn(ctx)
+		}
+		return map[string]any{"pong": true}, nil, false
+
 	case protocol.MethodEventsReplay:
 		var p protocol.ReplayEventsParams
 		_ = json.Unmarshal(params, &p)
@@ -5098,5 +5110,479 @@ func TestPoolSendMessageOptimisticReconciliationAndLegacyFallback(t *testing.T) 
 	tl := snap.Timelines["sess-sm"]
 	if tl == nil || len(tl.Optimistic) != 0 {
 		t.Fatalf("expected optimistic message reconciled/cleared after queued fallback, got %+v", tl)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// Slice C Regression Tests: RPC Write Cancellation Safety, Backfill Gap Auto-Reconnect,
+// and Pool.ResumeConnections (Backoff Wake + Stale Live Liveness Probe)
+// -----------------------------------------------------------------------------
+
+type cancelPoisonStream struct {
+	mu           sync.Mutex
+	closed       bool
+	poisoned     bool
+	writeCalls   atomic.Int32
+	writeEntered chan struct{}
+	allowWrite   chan struct{}
+	readCh       chan []byte
+	closedCh     chan struct{}
+}
+
+func newCancelPoisonStream() *cancelPoisonStream {
+	return &cancelPoisonStream{
+		writeEntered: make(chan struct{}, 4),
+		allowWrite:   make(chan struct{}),
+		readCh:       make(chan []byte, 16),
+		closedCh:     make(chan struct{}),
+	}
+}
+
+func (s *cancelPoisonStream) Mode() protocol.TransportMode { return protocol.TransportWSS }
+
+func (s *cancelPoisonStream) ReadFrame(ctx context.Context) ([]byte, error) {
+	select {
+	case frame := <-s.readCh:
+		return frame, nil
+	case <-s.closedCh:
+		return nil, io.EOF
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *cancelPoisonStream) WriteFrame(ctx context.Context, payload []byte) error {
+	call := s.writeCalls.Add(1)
+	s.mu.Lock()
+	if s.closed || s.poisoned {
+		s.mu.Unlock()
+		return io.ErrClosedPipe
+	}
+	s.mu.Unlock()
+
+	if call == 1 {
+		// Hold the first write open until test signals allowWrite, while watching ctx.Done()
+		// just like coder/websocket's context.AfterFunc -> c.close().
+		s.writeEntered <- struct{}{}
+		select {
+		case <-ctx.Done():
+			s.mu.Lock()
+			s.poisoned = true
+			if !s.closed {
+				s.closed = true
+				close(s.closedCh)
+			}
+			s.mu.Unlock()
+			return ctx.Err()
+		case <-s.allowWrite:
+		}
+	}
+
+	// Echo a successful JSON-RPC response for the request ID.
+	var req protocol.Request
+	if err := json.Unmarshal(payload, &req); err == nil && req.ID != nil {
+		resp, _ := protocol.NewResponse(*req.ID, map[string]any{"ok": true, "method": req.Method})
+		raw, _ := json.Marshal(resp)
+		s.readCh <- raw
+	}
+	return nil
+}
+
+func (s *cancelPoisonStream) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.closed = true
+		close(s.closedCh)
+	}
+	return nil
+}
+
+func TestRPCConnCallerCancelDoesNotKillSharedStream(t *testing.T) {
+	t.Run("mid_write_caller_cancel_does_not_poison_stream", func(t *testing.T) {
+		stream := newCancelPoisonStream()
+		var disconnected atomic.Bool
+		conn := client.NewRPCConn(stream, nil, func(error) {
+			disconnected.Store(true)
+		})
+		defer func() { _ = conn.Close() }()
+
+		// 1. Pre-canceled context must abort before touching stream.WriteFrame.
+		preCanceled, preCancel := context.WithCancel(context.Background())
+		preCancel()
+		if err := conn.Call(preCanceled, protocol.MethodDaemonPing, map[string]any{}, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled for pre-canceled RPC, got %v", err)
+		}
+		if stream.writeCalls.Load() != 0 {
+			t.Fatalf("pre-canceled RPC must not invoke WriteFrame, got %d calls", stream.writeCalls.Load())
+		}
+
+		// 2. Cancel caller context WHILE WriteFrame is in flight.
+		callCtx, cancelCall := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- conn.Call(callCtx, "slow.write", map[string]any{}, nil)
+		}()
+
+		select {
+		case <-stream.writeEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for WriteFrame to start")
+		}
+
+		cancelCall()
+		// Give any hypothetical ctx watcher a moment to observe cancellation before releasing write.
+		time.Sleep(30 * time.Millisecond)
+		close(stream.allowWrite)
+
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected canceled call to return context.Canceled, got %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for canceled RPC to return")
+		}
+
+		stream.mu.Lock()
+		poisoned := stream.poisoned
+		stream.mu.Unlock()
+		if poisoned {
+			t.Fatal("caller context cancellation poisoned the shared transport stream")
+		}
+		if disconnected.Load() {
+			t.Fatal("caller context cancellation unexpectedly triggered onDisconnect")
+		}
+
+		// 3. Subsequent RPCs on the same RPCConn must still succeed cleanly.
+		var out map[string]any
+		if err := conn.Call(context.Background(), protocol.MethodDaemonPing, map[string]any{}, &out); err != nil {
+			t.Fatalf("subsequent RPC after caller cancel failed: %v", err)
+		}
+		if out["ok"] != true {
+			t.Fatalf("unexpected subsequent RPC result: %+v", out)
+		}
+	})
+
+	t.Run("real_websocket_mid_flight_cancel_preserves_connection", func(t *testing.T) {
+		token, err := transport.GenerateBearerToken()
+		if err != nil {
+			t.Fatalf("GenerateBearerToken: %v", err)
+		}
+		mock := newMockDaemonServer("host-cancel-ws", "cancel-ws", token, nil)
+		pingEntered := make(chan struct{}, 1)
+		releasePing := make(chan struct{})
+		t.Cleanup(func() {
+			select {
+			case <-releasePing:
+			default:
+				close(releasePing)
+			}
+		})
+		var pingCalls atomic.Int32
+		mock.onDaemonPing = func(ctx context.Context) (any, *protocol.RPCError, bool) {
+			if pingCalls.Add(1) == 1 {
+				select {
+				case pingEntered <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releasePing:
+				case <-ctx.Done():
+					return nil, nil, false
+				}
+			}
+			return map[string]any{"pong": true}, nil, false
+		}
+
+		srv := startMockHTTPServer(t, mock)
+		wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+		stream, err := transport.NewLocalDialer().Dial(context.Background(), transport.EndpointConfig{
+			HostID:      "host-cancel-ws",
+			PrimaryMode: protocol.TransportLocal,
+			Address:     wsAddr,
+			Token:       token,
+		})
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		var disconnected atomic.Bool
+		conn := client.NewRPCConn(stream, nil, func(error) {
+			disconnected.Store(true)
+		})
+		defer func() { _ = conn.Close() }()
+
+		var hs protocol.AuthHandshakeResponse
+		if err := conn.Call(context.Background(), protocol.MethodAuthHandshake, protocol.AuthHandshakeRequest{
+			Token:         token,
+			ClientName:    "test",
+			ClientVersion: "0.1.0",
+			SchemaVersion: protocol.SchemaVersion,
+		}, &hs); err != nil {
+			t.Fatalf("auth.handshake: %v", err)
+		}
+
+		reqCtx, cancelReq := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- conn.Call(reqCtx, protocol.MethodDaemonPing, map[string]any{}, nil)
+		}()
+
+		select {
+		case <-pingEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for server to receive ping")
+		}
+		cancelReq()
+
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled, got %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for canceled RPC")
+		}
+		close(releasePing)
+
+		if disconnected.Load() {
+			t.Fatal("real websocket RPCConn unexpectedly disconnected after caller cancel")
+		}
+
+		var pong map[string]any
+		if err := conn.Call(context.Background(), protocol.MethodDaemonPing, map[string]any{}, &pong); err != nil {
+			t.Fatalf("subsequent RPC over real websocket failed: %v", err)
+		}
+		if pong["pong"] != true {
+			t.Fatalf("unexpected pong response: %+v", pong)
+		}
+	})
+}
+
+func TestBackfillGapFailureTriggersAutoReconnect(t *testing.T) {
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-bf-fail", "bf-fail", token, nil)
+
+	var all []protocol.EventEnvelope
+	appendEv := func(seq uint64, typ protocol.EventType, payload any) protocol.EventEnvelope {
+		ev, eErr := protocol.NewEventEnvelope(seq, seq, "sess-bf-fail", "t-1", time.Now().UTC(), typ, payload)
+		if eErr != nil {
+			t.Fatalf("NewEventEnvelope: %v", eErr)
+		}
+		all = append(all, *ev)
+		return *ev
+	}
+	appendEv(1, protocol.EventSessionCreated, protocol.Session{
+		ID:     "sess-bf-fail",
+		HostID: "host-bf-fail",
+		Title:  "Backfill Fail Reconnect",
+		Status: protocol.SessionRunning,
+	})
+	for seq := uint64(2); seq <= 5; seq++ {
+		appendEv(seq, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: "msg-bf-fail",
+			Role:      protocol.RoleAssistant,
+			Delta:     fmt.Sprintf("[%d]", seq),
+		})
+	}
+	ev6 := appendEv(6, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-bf-fail",
+		Role:      protocol.RoleAssistant,
+		Delta:     "[6]",
+	})
+	ev7 := appendEv(7, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-bf-fail",
+		Role:      protocol.RoleAssistant,
+		Delta:     "[7]",
+	})
+
+	mock.mu.Lock()
+	mock.events = append([]protocol.EventEnvelope(nil), all[:5]...)
+	mock.nextSeq = 5
+	mock.mu.Unlock()
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	var (
+		phaseMu sync.Mutex
+		phases  []client.ConnectionPhase
+	)
+	pool := client.NewPool(client.PoolOptions{
+		ReconnectSchedule: []time.Duration{25 * time.Millisecond, 50 * time.Millisecond},
+		OnPhaseChange: func(st client.HostState) {
+			if st.Host.ID == "host-bf-fail" {
+				phaseMu.Lock()
+				phases = append(phases, st.Phase)
+				phaseMu.Unlock()
+			}
+		},
+	})
+	defer func() { _ = pool.Close() }()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-bf-fail",
+		Name:    "bf-fail",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(context.Background(), "host-bf-fail"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	var backfillReplayCalls atomic.Int32
+	mock.customReplay = func(p protocol.ReplayEventsParams) (protocol.ReplayEventsResult, *protocol.RPCError, bool) {
+		if backfillReplayCalls.Add(1) == 1 {
+			return protocol.ReplayEventsResult{}, protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "simulated transient replay failure", nil), false
+		}
+		return protocol.ReplayEventsResult{
+			Events:     []protocol.EventEnvelope{ev6, ev7},
+			CurrentSeq: 7,
+			HasMore:    false,
+		}, nil, false
+	}
+
+	// Store seq 6 and 7 on server, push only seq 7 to trigger live backfillGap.
+	mock.mu.Lock()
+	mock.events = append(mock.events, ev6, ev7)
+	mock.nextSeq = 7
+	mock.mu.Unlock()
+	mock.broadcastEvent(ev7)
+
+	// Pool must recover via auto-reconnect (handshakeCount >= 2) and reach PhaseLive at seq 7.
+	waitForCondition(t, 3*time.Second, func() bool {
+		st, ok := pool.HostState("host-bf-fail")
+		return ok && st.Phase == client.PhaseLive && st.Host.Connected && st.SyncLocalSeq == 7 && mock.handshakeCount.Load() >= 2
+	})
+
+	tl := pool.Snapshot().Timelines["sess-bf-fail"]
+	if tl == nil || len(tl.Messages) != 1 || tl.Messages[0].Content != "[2][3][4][5][6][7]" {
+		t.Fatalf("expected full contiguous timeline [2..7] after auto-reconnect, got %+v", tl)
+	}
+
+	phaseMu.Lock()
+	gotPhases := append([]client.ConnectionPhase(nil), phases...)
+	phaseMu.Unlock()
+	if !containsSubsequence(gotPhases, []client.ConnectionPhase{
+		client.PhaseLive,
+		client.PhaseSyncingSeq,
+		client.PhaseDisconnected,
+		client.PhaseLive,
+	}) {
+		t.Fatalf("expected PhaseLive -> PhaseSyncingSeq -> PhaseDisconnected -> PhaseLive, got %v", gotPhases)
+	}
+}
+
+func TestResumeConnectionsWakesBackoffAndDetectsStaleLive(t *testing.T) {
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+
+	// Host A: disconnected and sleeping on a 10s backoff timer.
+	mockA := newMockDaemonServer("host-resume-backoff", "resume-backoff", token, nil)
+	mockA.appendEvent("sess-a", "", protocol.EventSessionCreated, protocol.Session{
+		ID:     "sess-a",
+		HostID: "host-resume-backoff",
+		Title:  "Backoff Host",
+		Status: protocol.SessionIdle,
+	})
+	srvA := startMockHTTPServer(t, mockA)
+	wsAddrA := "ws://" + strings.TrimPrefix(srvA.URL, "http://") + "/ws"
+
+	// Host B: appears PhaseLive, but first daemon.ping hangs (simulating half-open dead TCP socket).
+	mockB := newMockDaemonServer("host-resume-stale", "resume-stale", token, nil)
+	releaseHungPing := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-releaseHungPing:
+		default:
+			close(releaseHungPing)
+		}
+	})
+	var pingCallsB atomic.Int32
+	mockB.onDaemonPing = func(ctx context.Context) (any, *protocol.RPCError, bool) {
+		if pingCallsB.Add(1) == 1 {
+			select {
+			case <-releaseHungPing:
+			case <-ctx.Done():
+			}
+			return nil, nil, false
+		}
+		return map[string]any{"pong": true}, nil, false
+	}
+	srvB := startMockHTTPServer(t, mockB)
+	wsAddrB := "ws://" + strings.TrimPrefix(srvB.URL, "http://") + "/ws"
+
+	// Host C: manually disconnected; must NOT be reconnected by ResumeConnections.
+	mockC := newMockDaemonServer("host-resume-manual", "resume-manual", token, nil)
+	srvC := startMockHTTPServer(t, mockC)
+	wsAddrC := "ws://" + strings.TrimPrefix(srvC.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{
+		ReconnectSchedule: []time.Duration{10 * time.Second},
+		ResumePingTimeout: 150 * time.Millisecond,
+	})
+	defer func() { _ = pool.Close() }()
+
+	for _, h := range []protocol.HostInfo{
+		{ID: "host-resume-backoff", Name: "resume-backoff", Mode: protocol.TransportLocal, Address: wsAddrA},
+		{ID: "host-resume-stale", Name: "resume-stale", Mode: protocol.TransportLocal, Address: wsAddrB},
+		{ID: "host-resume-manual", Name: "resume-manual", Mode: protocol.TransportLocal, Address: wsAddrC},
+	} {
+		if err := pool.AddHost(h, token); err != nil {
+			t.Fatalf("AddHost(%s): %v", h.ID, err)
+		}
+		if err := pool.ConnectHost(context.Background(), h.ID); err != nil {
+			t.Fatalf("ConnectHost(%s): %v", h.ID, err)
+		}
+	}
+
+	// Manually disconnect Host C.
+	if err := pool.DisconnectHost("host-resume-manual"); err != nil {
+		t.Fatalf("DisconnectHost(host-resume-manual): %v", err)
+	}
+
+	// Trigger unexpected disconnect on Host A so it sleeps on the 10s reconnect backoff.
+	mockA.dropTurnStarts.Store(true)
+	_, _ = pool.StartTurn(context.Background(), "host-resume-backoff", protocol.StartTurnParams{
+		SessionID: "sess-a",
+		Prompt:    "force drop",
+	}, "cmsg-resume-drop")
+	mockA.dropTurnStarts.Store(false)
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		st, ok := pool.HostState("host-resume-backoff")
+		return ok && st.Phase == client.PhaseDisconnected
+	})
+
+	// Call ResumeConnections and verify:
+	// (a) Host A wakes immediately (well under the 10s backoff) and returns to PhaseLive.
+	// (b) Host B fails the 150ms daemon.ping liveness probe, force-disconnects, and reconnects to PhaseLive.
+	// (c) Host C remains manually disconnected.
+	started := time.Now()
+	pool.ResumeConnections(context.Background())
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		stA, okA := pool.HostState("host-resume-backoff")
+		stB, okB := pool.HostState("host-resume-stale")
+		return okA && stA.Phase == client.PhaseLive && stA.Host.Connected && mockA.handshakeCount.Load() >= 2 &&
+			okB && stB.Phase == client.PhaseLive && stB.Host.Connected && mockB.handshakeCount.Load() >= 2
+	})
+	if elapsed := time.Since(started); elapsed >= 3*time.Second {
+		t.Fatalf("expected ResumeConnections recovery well before 10s backoff, took %v", elapsed)
+	}
+
+	if stC, okC := pool.HostState("host-resume-manual"); !okC || stC.Phase != client.PhaseDisconnected {
+		t.Fatalf("expected manually disconnected host to stay PhaseDisconnected, got %+v", stC)
+	}
+	if mockC.handshakeCount.Load() != 1 {
+		t.Fatalf("expected manually disconnected host not to reconnect, got %d handshakes", mockC.handshakeCount.Load())
 	}
 }

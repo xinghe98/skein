@@ -24,12 +24,13 @@ import (
 )
 
 const (
-	defaultClientName     = "skein-client"
-	defaultClientVersion  = "0.1.0"
-	defaultWSSDialTimeout = 4 * time.Second
-	replayPageLimit       = 500
-	backfillReplayLimit   = 200
-	maxSeqGapRetries      = 3
+	defaultClientName        = "skein-client"
+	defaultClientVersion     = "0.1.0"
+	defaultWSSDialTimeout    = 4 * time.Second
+	defaultResumePingTimeout = 4 * time.Second
+	replayPageLimit          = 500
+	backfillReplayLimit      = 200
+	maxSeqGapRetries         = 3
 
 	// Remote pairing management RPC methods (aligned with internal/daemon/router.go).
 	MethodAuthPairInvite   = "auth.pair_invite"
@@ -89,6 +90,8 @@ type PoolOptions struct {
 	DisableAutoReconnect bool
 	// ReconnectSchedule overrides the default backoff intervals (1s -> 2s -> 4s -> 15s).
 	ReconnectSchedule []time.Duration
+	// ResumePingTimeout overrides the default liveness probe timeout (4s) used by ResumeConnections.
+	ResumePingTimeout time.Duration
 
 	OnEvent       func(hostID string, env protocol.EventEnvelope)
 	OnPhaseChange func(state HostState)
@@ -109,9 +112,10 @@ type hostEntry struct {
 	pairingExpiresAt time.Time
 	localLastSeq     uint64
 	liveEpoch        uint64
-	manualDisconnect bool
-	reconnSeq        uint64
-	reconnCancel     context.CancelFunc
+	manualDisconnect       bool
+	immediateNextReconnect bool
+	reconnSeq              uint64
+	reconnCancel           context.CancelFunc
 
 	conn                   *RPCConn
 	harnessesUpdatedOnConn bool
@@ -155,6 +159,7 @@ type Pool struct {
 	closed     atomic.Bool
 	reconnWG   sync.WaitGroup
 	backfillWG sync.WaitGroup
+	probeWG    sync.WaitGroup
 }
 
 // NewPool constructs a multi-host client Pool with all four zero-telemetry transport modes.
@@ -170,6 +175,9 @@ func NewPool(opts PoolOptions) *Pool {
 	}
 	if opts.WSSDialTimeout <= 0 {
 		opts.WSSDialTimeout = defaultWSSDialTimeout
+	}
+	if opts.ResumePingTimeout <= 0 {
+		opts.ResumePingTimeout = defaultResumePingTimeout
 	}
 
 	localD := opts.LocalDialer
@@ -502,6 +510,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	}
 	prevConn := entry.conn
 	entry.conn = nil
+	entry.immediateNextReconnect = false
 	entry.catchingUp = false
 	entry.backfilling = false
 	entry.catchupQueue = nil
@@ -1055,6 +1064,7 @@ func (p *Pool) failHostConnection(hostID string, expectedConn *RPCConn, rpcErr *
 	if e, ok := p.hosts[hostID]; ok {
 		if expectedConn == nil || e.conn == nil || e.conn == expectedConn {
 			e.conn = nil
+			e.immediateNextReconnect = false
 			e.catchingUp = false
 			e.backfilling = false
 			e.catchupQueue = nil
@@ -1090,6 +1100,8 @@ func (p *Pool) handleUnexpectedDisconnect(hostID string, conn *RPCConn, err erro
 
 	p.mu.Lock()
 	if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+		immediate := e.immediateNextReconnect
+		e.immediateNextReconnect = false
 		e.conn = nil
 		e.catchingUp = false
 		e.backfilling = false
@@ -1104,14 +1116,8 @@ func (p *Pool) handleUnexpectedDisconnect(hostID string, conn *RPCConn, err erro
 		}
 		clear(e.ptys)
 
-		if !p.closed.Load() && !p.opts.DisableAutoReconnect && !e.manualDisconnect && !isNonFallbackSecurityError(rpcErr) {
-			p.cancelReconnectLocked(e)
-			reconnCtx, cancelReconn := context.WithCancel(p.bgCtx)
-			e.reconnCancel = cancelReconn
-			seq := e.reconnSeq
-			schedule := p.effectiveReconnectSchedule()
-			p.reconnWG.Add(1)
-			go p.runAutoReconnect(reconnCtx, hostID, seq, schedule)
+		if !isNonFallbackSecurityError(rpcErr) {
+			p.scheduleReconnectLocked(e, hostID, immediate)
 		}
 	}
 	p.mu.Unlock()
@@ -1129,6 +1135,107 @@ func (p *Pool) cancelReconnectLocked(e *hostEntry) {
 	if e.reconnCancel != nil {
 		e.reconnCancel()
 		e.reconnCancel = nil
+	}
+}
+
+func (p *Pool) scheduleReconnectLocked(e *hostEntry, hostID string, immediateFirst bool) {
+	if p.closed.Load() || p.opts.DisableAutoReconnect || e == nil || e.manualDisconnect {
+		return
+	}
+	p.cancelReconnectLocked(e)
+	reconnCtx, cancelReconn := context.WithCancel(p.bgCtx)
+	e.reconnCancel = cancelReconn
+	seq := e.reconnSeq
+	base := p.effectiveReconnectSchedule()
+	var schedule []time.Duration
+	if immediateFirst {
+		schedule = make([]time.Duration, 0, len(base)+1)
+		schedule = append(schedule, 0)
+		schedule = append(schedule, base...)
+	} else {
+		schedule = base
+	}
+	p.reconnWG.Add(1)
+	go p.runAutoReconnect(reconnCtx, hostID, seq, schedule)
+}
+
+// ResumeConnections wakes up sleeping auto-reconnect backoff timers for disconnected hosts
+// and probes live connections with daemon.ping to detect silent half-open TCP drops after
+// OS sleep/wake or network transitions (e.g., Wi-Fi <-> 5G).
+func (p *Pool) ResumeConnections(ctx context.Context) {
+	if p.closed.Load() {
+		return
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+
+	type liveProbeTarget struct {
+		hostID string
+		conn   *RPCConn
+	}
+	var liveTargets []liveProbeTarget
+
+	p.mu.Lock()
+	if p.closed.Load() {
+		p.mu.Unlock()
+		return
+	}
+	for _, hostID := range p.hostOrder {
+		e, ok := p.hosts[hostID]
+		if !ok || e.manualDisconnect {
+			continue
+		}
+		switch e.state.Phase {
+		case PhaseDisconnected:
+			if e.conn == nil && !(e.state.LastError != nil && isNonFallbackSecurityError(e.state.LastError)) {
+				p.scheduleReconnectLocked(e, hostID, true)
+			}
+		case PhaseLive:
+			if e.conn != nil {
+				liveTargets = append(liveTargets, liveProbeTarget{
+					hostID: hostID,
+					conn:   e.conn,
+				})
+				p.probeWG.Add(1)
+			}
+		}
+	}
+	p.mu.Unlock()
+
+	pingTimeout := p.opts.ResumePingTimeout
+	if pingTimeout <= 0 {
+		pingTimeout = defaultResumePingTimeout
+	}
+	for _, target := range liveTargets {
+		go func(hostID string, conn *RPCConn) {
+			defer p.probeWG.Done()
+			pingCtx, cancel := context.WithTimeout(p.bgCtx, pingTimeout)
+			var pong json.RawMessage
+			err := conn.Call(pingCtx, protocol.MethodDaemonPing, map[string]any{}, &pong)
+			cancel()
+			if err == nil {
+				return
+			}
+			var rpcErr *protocol.RPCError
+			if errors.As(err, &rpcErr) && rpcErr != nil && rpcErr.Code == protocol.CodeMethodNotFound {
+				return
+			}
+			if p.closed.Load() || p.bgCtx.Err() != nil {
+				return
+			}
+
+			p.mu.Lock()
+			e, ok := p.hosts[hostID]
+			stillActive := ok && !e.manualDisconnect && e.conn == conn
+			if stillActive {
+				e.immediateNextReconnect = true
+			}
+			p.mu.Unlock()
+			if stillActive {
+				conn.ForceDisconnect(err)
+			}
+		}(target.hostID, target.conn)
 	}
 }
 
@@ -1169,7 +1276,7 @@ func (p *Pool) runAutoReconnect(ctx context.Context, hostID string, seq uint64, 
 			return
 		}
 
-		dialCtx, dialCancel := context.WithTimeout(ctx, 10*time.Second)
+		dialCtx, dialCancel := context.WithTimeout(ctx, 45*time.Second)
 		err := p.connectHost(dialCtx, hostID, true)
 		dialCancel()
 		if err == nil {
@@ -1434,7 +1541,7 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 			}
 		}
 
-		callCtx, cancel := context.WithTimeout(p.bgCtx, 10*time.Second)
+		callCtx, cancel := context.WithTimeout(p.bgCtx, 30*time.Second)
 		var page protocol.ReplayEventsResult
 		err := conn.Call(callCtx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
 			AfterSeq: afterSeq,
@@ -1452,10 +1559,8 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 				return
 			}
 			e.backfilling = false
-			host := e.state.Host
 			p.mu.Unlock()
-			_ = conn.Close()
-			p.failHostConnection(hostID, conn, normalizeSecurityOrTransportError(host, err))
+			conn.ForceDisconnect(err)
 			return
 		}
 
@@ -1541,10 +1646,8 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 			}
 			e.backfilling = false
 			gapErr := fmt.Errorf("client: persistent event sequence gap on host %s at seq %d", hostID, e.localLastSeq+1)
-			host := e.state.Host
 			p.mu.Unlock()
-			_ = conn.Close()
-			p.failHostConnection(hostID, conn, normalizeSecurityOrTransportError(host, gapErr))
+			conn.ForceDisconnect(gapErr)
 			return
 		}
 		if err := sleepWithContext(p.bgCtx, time.Duration(gapRetries)*50*time.Millisecond); err != nil {
@@ -1568,6 +1671,7 @@ func (p *Pool) DisconnectHost(hostID string) error {
 		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "unknown host", map[string]any{"host_id": hostID})
 	}
 	e.manualDisconnect = true
+	e.immediateNextReconnect = false
 	p.cancelReconnectLocked(e)
 	conn := e.conn
 	e.conn = nil
@@ -1645,6 +1749,7 @@ func (p *Pool) Close() error {
 	}
 	p.reconnWG.Wait()
 	p.backfillWG.Wait()
+	p.probeWG.Wait()
 	return errors.Join(errs...)
 }
 

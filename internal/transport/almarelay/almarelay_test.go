@@ -1177,3 +1177,228 @@ func TestHealthzEndpoint(t *testing.T) {
 		t.Fatalf("unexpected /healthz payload: %+v", payload)
 	}
 }
+
+func TestWebSocketPingKeepAlive(t *testing.T) {
+	t.Run("host reconnects after stalled relay misses pings", func(t *testing.T) {
+		var attempts atomic.Int32
+		releaseStalled := make(chan struct{})
+		defer close(releaseStalled)
+
+		spy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				return
+			}
+			defer ws.CloseNow()
+
+			if _, _, err := ws.Read(r.Context()); err != nil {
+				return
+			}
+			if err := ws.Write(r.Context(), websocket.MessageText, []byte(`{"t":"registered","proto":3,"window":1048576}`)); err != nil {
+				return
+			}
+
+			if attempts.Add(1) == 1 {
+				// First connection stalls without reading, so Pong is never sent.
+				<-releaseStalled
+				return
+			}
+
+			// Subsequent connection reads continuously so Ping/Pong succeeds.
+			for {
+				if _, _, err := ws.Read(r.Context()); err != nil {
+					return
+				}
+			}
+		}))
+		defer spy.Close()
+
+		connected := make(chan relaybridge.ConnectionInfo, 4)
+		p := almarelay.NewProvider(almarelay.Options{
+			InitialBackoff: 10 * time.Millisecond,
+			MaxBackoff:     30 * time.Millisecond,
+			PingInterval:   15 * time.Millisecond,
+			PingTimeout:    25 * time.Millisecond,
+			PingMaxMiss:    2,
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		listener, err := p.ListenRaw(ctx, relaybridge.HostConfig{
+			RelayURL:   spy.URL,
+			RouteToken: testRouteToken,
+			HostName:   "keepalive-host",
+			Version:    "1.0.0",
+			OnConnected: func(info relaybridge.ConnectionInfo) {
+				connected <- info
+			},
+		})
+		if err != nil {
+			t.Fatalf("ListenRaw failed: %v", err)
+		}
+		defer listener.Close()
+
+		// Connection #1 establishes.
+		select {
+		case <-connected:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for initial host connection")
+		}
+
+		// Stalled connection #1 should miss pings, force-close, and automatically reconnect as #2.
+		select {
+		case <-connected:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for host reconnect after missed pings")
+		}
+
+		// Connection #2 is healthy; it must stay connected across multiple ping intervals.
+		select {
+		case <-connected:
+			t.Fatal("unexpected reconnect on healthy host connection")
+		case <-time.After(120 * time.Millisecond):
+		}
+
+		if got := attempts.Load(); got != 2 {
+			t.Fatalf("agent connect attempts = %d, want 2", got)
+		}
+	})
+
+	t.Run("client closes promptly when relay stalls and stays alive when healthy", func(t *testing.T) {
+		releaseStalled := make(chan struct{})
+		defer close(releaseStalled)
+
+		stalledSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				return
+			}
+			defer ws.CloseNow()
+			_ = ws.Write(r.Context(), websocket.MessageBinary, []byte("initial-frame"))
+			// Stall without calling ws.Read so Pong is never returned.
+			<-releaseStalled
+		}))
+		defer stalledSrv.Close()
+
+		p := almarelay.NewProvider(almarelay.Options{
+			PingInterval: 15 * time.Millisecond,
+			PingTimeout:  25 * time.Millisecond,
+			PingMaxMiss:  2,
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		rawConn, err := p.DialRaw(ctx, relaybridge.ClientConfig{
+			RelayURL:   stalledSrv.URL,
+			RouteToken: testRouteToken,
+		})
+		if err != nil {
+			t.Fatalf("DialRaw failed: %v", err)
+		}
+		defer rawConn.Close()
+
+		first, err := rawConn.ReadRaw(ctx)
+		if err != nil {
+			t.Fatalf("initial ReadRaw failed: %v", err)
+		}
+		if string(first) != "initial-frame" {
+			t.Fatalf("initial frame = %q, want %q", string(first), "initial-frame")
+		}
+
+		readDone := make(chan error, 1)
+		go func() {
+			_, rErr := rawConn.ReadRaw(ctx)
+			readDone <- rErr
+		}()
+
+		select {
+		case rErr := <-readDone:
+			if rErr == nil {
+				t.Fatal("expected ReadRaw error after stalled client pings")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for stalled clientRawConn to close after missed pings")
+		}
+
+		// Healthy relay keeps clientRawConn alive across multiple ping intervals.
+		healthySrv := relaytest.New(relaytest.Options{MaxProtocol: 3})
+		defer healthySrv.Close()
+
+		healthyProvider := almarelay.NewProvider(almarelay.Options{
+			PingInterval: 15 * time.Millisecond,
+			PingTimeout:  80 * time.Millisecond,
+			PingMaxMiss:  2,
+		})
+		listener, err := healthyProvider.ListenRaw(ctx, relaybridge.HostConfig{
+			RelayURL:   healthySrv.URL(),
+			RouteToken: testRouteToken,
+		})
+		if err != nil {
+			t.Fatalf("healthy ListenRaw failed: %v", err)
+		}
+		defer listener.Close()
+		if !healthySrv.WaitForAgent(3 * time.Second) {
+			t.Fatal("timed out waiting for healthy relay agent")
+		}
+
+		cliConn, err := healthyProvider.DialRaw(ctx, relaybridge.ClientConfig{
+			RelayURL:   healthySrv.URL(),
+			RouteToken: testRouteToken,
+		})
+		if err != nil {
+			t.Fatalf("healthy DialRaw failed: %v", err)
+		}
+		defer cliConn.Close()
+
+		hostConn, err := listener.AcceptRaw(ctx)
+		if err != nil {
+			t.Fatalf("healthy AcceptRaw failed: %v", err)
+		}
+		defer hostConn.Close()
+
+		// Keep client reader running to process Pong frames while echoing across multiple ping intervals.
+		cliRecv := make(chan string, 8)
+		cliErr := make(chan error, 1)
+		go func() {
+			for {
+				b, rErr := cliConn.ReadRaw(ctx)
+				if rErr != nil {
+					cliErr <- rErr
+					return
+				}
+				cliRecv <- string(b)
+			}
+		}()
+		go func() {
+			for {
+				b, rErr := hostConn.ReadRaw(ctx)
+				if rErr != nil {
+					return
+				}
+				if wErr := hostConn.WriteRaw(ctx, b); wErr != nil {
+					return
+				}
+			}
+		}()
+
+		for i := 0; i < 3; i++ {
+			time.Sleep(25 * time.Millisecond)
+			msg := fmt.Sprintf("alive-%d", i)
+			if err := cliConn.WriteRaw(ctx, []byte(msg)); err != nil {
+				t.Fatalf("healthy WriteRaw #%d failed: %v", i, err)
+			}
+			select {
+			case got := <-cliRecv:
+				if got != msg {
+					t.Fatalf("healthy echo #%d = %q, want %q", i, got, msg)
+				}
+			case rErr := <-cliErr:
+				t.Fatalf("healthy client ReadRaw failed unexpectedly: %v", rErr)
+			case <-time.After(time.Second):
+				t.Fatalf("timed out waiting for healthy echo #%d", i)
+			}
+		}
+	})
+}
