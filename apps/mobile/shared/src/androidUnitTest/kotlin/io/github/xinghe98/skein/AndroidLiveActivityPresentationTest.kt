@@ -242,7 +242,7 @@ class AndroidLiveActivityPresentationTest {
     }
 
     // -------------------------------------------------------------------------
-    // 3. Approval & Input priority (T3 Code exact rules)
+    // 3. Approval & Input priority rules
     // -------------------------------------------------------------------------
 
     @Test

@@ -11128,7 +11128,7 @@ func (msgs Messages) UsageJumpToSessionHint() string {
 	return Catalog.Format(msgs.locale, "usageJumpToSessionHint", nil)
 }
 
-// UsageFootnote says "Aggregated strictly from local Skein turn logs. Uses harness-reported USD cost first, with bundled offline rate table…"
+// UsageFootnote says "Aggregated strictly from local Skein turn logs. Uses harness-reported USD cost first; unreported turns are automatica…"
 // in the language the app shows.
 //
 // Transparency footnote at the bottom of the Usage page.
@@ -11136,7 +11136,7 @@ func UsageFootnote() string {
 	return i18n.Say(func(l string) string { return In(l).UsageFootnote() })
 }
 
-// UsageFootnote says "Aggregated strictly from local Skein turn logs. Uses harness-reported USD cost first, with bundled offline rate table…"
+// UsageFootnote says "Aggregated strictly from local Skein turn logs. Uses harness-reported USD cost first; unreported turns are automatica…"
 // in the language of msgs.
 //
 // Transparency footnote at the bottom of the Usage page.

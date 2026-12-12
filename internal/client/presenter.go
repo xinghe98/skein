@@ -57,7 +57,7 @@ const (
 	LiveStatusError           = "error"
 )
 
-// LiveActivityPhase constants for T3-style multi-row Android Live Updates /
+// LiveActivityPhase constants for multi-row Android Live Updates /
 // ColorOS Fluid Cloud and iOS Dynamic Island cards.
 const (
 	LivePhaseRunning         = "running"
@@ -157,7 +157,7 @@ type RankedSessionCandidate struct {
 	Score        int                    `json:"score"`
 }
 
-// LiveActivityRow represents one prioritized session row rendered in T3-style
+// LiveActivityRow represents one prioritized session row rendered in
 // multi-row Android Live Updates / ColorOS Fluid Cloud and iOS Dynamic Island cards.
 type LiveActivityRow struct {
 	SessionID       string               `json:"session_id"`
