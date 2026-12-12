@@ -50,8 +50,13 @@ func (app *App) renderRightPanel(_ ThemeSpec) {
 				if app.usesInsetCardChrome(tb) {
 					return insetPaneCardAttr(spec, tb, spec.Tokens.CardBg, diffFocused)
 				}
+				panelBg := spec.SidebarBg
+				if !spec.Dark && spec.UI != nil {
+					panelBg = spec.UI.Background.MixOklab(spec.SidebarBg, 0.45).SRGB()
+					panelBg.A = spec.SidebarBg.A
+				}
 				return s.Of(
-					s.Background(spec.HeaderBg),
+					s.Background(panelBg),
 					s.Radius(0),
 					s.BorderWidth(0, 0, 0, 1),
 					s.BorderColor(paneFocusBorderColor(spec, diffFocused)),
@@ -1664,7 +1669,7 @@ func (app *App) renderStatusBar(_ ThemeSpec) {
 					app.shellRev.Get()
 					app.themeRev.Get()
 					spec := app.currentTheme()
-					statusBg := spec.SidebarBg
+					statusBg := spec.HeaderBg
 					if app.usesInsetCardChrome(computeTitleBarClearance(c.TitleBar().Get())) && !app.settingsOpen {
 						statusBg = spec.Tokens.InsetFrameBg
 					}

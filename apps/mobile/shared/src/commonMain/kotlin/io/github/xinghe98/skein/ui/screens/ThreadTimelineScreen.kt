@@ -2799,7 +2799,7 @@ private fun UserChatBubbleSurface(
     val bubbleBg = if (colors.isDark) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
-        colors.surfaceHover
+        colors.surfaceInset
     }
     val highlightBg = lerp(bubbleBg, colors.accent, 0.24f)
     val bubbleShape = RoundedCornerShape(18.dp)

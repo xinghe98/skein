@@ -15,7 +15,7 @@ import platform.Foundation.dataWithContentsOfFile
 import platform.posix.memcpy
 
 @OptIn(ExperimentalForeignApi::class)
-private fun loadBundledMiSansBytes(): ByteArray? = runCatching {
+private fun loadBundledGeistBytes(): ByteArray? = runCatching {
     val resourceName = SkeinUiFontAssetFileName.substringBeforeLast('.')
     val resourceType = SkeinUiFontAssetFileName.substringAfterLast('.', missingDelimiterValue = "ttf")
     val path = NSBundle.mainBundle.pathForResource(resourceName, ofType = resourceType)
@@ -34,13 +34,13 @@ private fun loadBundledMiSansBytes(): ByteArray? = runCatching {
 }.getOrNull()
 
 private val iosSkeinSansFontFamily: FontFamily by lazy {
-    val bytes = loadBundledMiSansBytes() ?: return@lazy FontFamily.SansSerif
+    val bytes = loadBundledGeistBytes() ?: return@lazy FontFamily.SansSerif
     runCatching {
         // Distinct identity per weight prevents Skia/Skiko typeface cache collisions
         // when instantiating multiple wght coordinates from the same VF byte buffer.
         FontFamily(
             Font(
-                identity = "MiSans-Regular",
+                identity = "Geist-Regular",
                 data = bytes,
                 weight = FontWeight.Normal,
                 style = FontStyle.Normal,
@@ -49,7 +49,7 @@ private val iosSkeinSansFontFamily: FontFamily by lazy {
                 ),
             ),
             Font(
-                identity = "MiSans-Medium",
+                identity = "Geist-Medium",
                 data = bytes,
                 weight = FontWeight.Medium,
                 style = FontStyle.Normal,
@@ -58,7 +58,7 @@ private val iosSkeinSansFontFamily: FontFamily by lazy {
                 ),
             ),
             Font(
-                identity = "MiSans-SemiBold",
+                identity = "Geist-SemiBold",
                 data = bytes,
                 weight = FontWeight.SemiBold,
                 style = FontStyle.Normal,
@@ -67,7 +67,7 @@ private val iosSkeinSansFontFamily: FontFamily by lazy {
                 ),
             ),
             Font(
-                identity = "MiSans-Bold",
+                identity = "Geist-Bold",
                 data = bytes,
                 weight = FontWeight.Bold,
                 style = FontStyle.Normal,

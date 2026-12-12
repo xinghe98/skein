@@ -58,7 +58,7 @@ func TestEnsureBuiltinFontsRegisteredIdempotentAndVisible(t *testing.T) {
 	}
 }
 
-func TestBuiltinAndCustomThemesUseBundledMiSansPrimaryFont(t *testing.T) {
+func TestBuiltinAndCustomThemesUseBundledGeistPrimaryFont(t *testing.T) {
 	wantFamily := GeneratedMetrics().Typography.UIFontFamily
 	if wantFamily == "" {
 		t.Fatal("GeneratedMetrics().Typography.UIFontFamily is empty")
@@ -79,8 +79,8 @@ func TestBuiltinAndCustomThemesUseBundledMiSansPrimaryFont(t *testing.T) {
 
 	customDir := t.TempDir()
 	files := map[string]string{
-		"custom_dark.toml":  "name = \"Custom MiSans Dark\"\ndark = true\n",
-		"custom_light.toml": "name = \"Custom MiSans Light\"\ndark = false\n",
+		"custom_dark.toml":  "name = \"Custom Geist Dark\"\ndark = true\n",
+		"custom_light.toml": "name = \"Custom Geist Light\"\ndark = false\n",
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(customDir, name), []byte(content), 0o600); err != nil {

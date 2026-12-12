@@ -5,6 +5,7 @@ package gui
 import (
 	"image/color"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -16,7 +17,7 @@ func TestWindowsPlatformRenderThemePreservesCanonicalAndDisablesClearType(t *tes
 		t.Fatal("BuiltinThemes() returned empty slice")
 	}
 
-	wantFont := "MiSans VF, Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
+	wantFont := "Geist, Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
 	if got := platformDefaultUIFont(); got != wantFont {
 		t.Fatalf("platformDefaultUIFont() = %q, want %q", got, wantFont)
 	}
@@ -127,12 +128,10 @@ func TestWindowsRenderedShellHasOpaqueBackbufferAndZeroClearTypeFringing(t *test
 	}
 }
 
-// TestWindowsMiSansVFSemiboldGlyphWeightUniformity guards against the Windows
-// DirectWrite alias-rewriting bug (MyGo dwrite_windows.go givenFaces) where
-// registering MiSansVF.ttf under an alias ("MiSans" != OpenType name[1] "MiSans VF")
-// caused specific CJK glyphs and composite radicals at Semibold (600) — such as
-// 无/行/放/新/差/环/联/会/话/预 — to drop back to thin Regular weight or mix halves.
-func TestWindowsMiSansVFSemiboldGlyphWeightUniformity(t *testing.T) {
+// TestWindowsGeistAndCJKFallbackWeightUniformity verifies that Windows DirectWrite
+// renders both bundled Geist Latin glyphs and Microsoft YaHei UI CJK fallback glyphs
+// with uniform, clean Semibold (600) weight progression over Regular (400).
+func TestWindowsGeistAndCJKFallbackWeightUniformity(t *testing.T) {
 	if err := EnsureBuiltinFontsRegistered(); err != nil {
 		t.Fatalf("EnsureBuiltinFontsRegistered() failed: %v", err)
 	}
@@ -173,16 +172,78 @@ func TestWindowsMiSansVFSemiboldGlyphWeightUniformity(t *testing.T) {
 		return ink
 	}
 
+	for _, ch := range []string{"A", "g", "8"} {
+		regInk := measureInk(ch, 400)
+		semiInk := measureInk(ch, style.Semibold)
+		if regInk < 800 {
+			t.Fatalf("Latin Geist glyph %q Regular(400) ink = %d, expected rendered glyph", ch, regInk)
+		}
+		ratio := float64(semiInk) / float64(regInk)
+		if ratio < 1.20 {
+			t.Errorf("Latin Geist glyph %q Semibold(600) ink ratio = %.2f (regular=%d semibold=%d), want >= 1.20",
+				ch, ratio, regInk, semiInk)
+		}
+	}
 	for _, ch := range []string{"无", "行", "放", "新", "差", "环", "联", "会", "话", "预"} {
 		regInk := measureInk(ch, 400)
 		semiInk := measureInk(ch, style.Semibold)
-		if regInk < 2000 {
-			t.Fatalf("glyph %q Regular(400) ink = %d, expected rendered glyph", ch, regInk)
+		if regInk < 800 {
+			t.Fatalf("CJK fallback glyph %q Regular(400) ink = %d, expected rendered glyph", ch, regInk)
 		}
 		ratio := float64(semiInk) / float64(regInk)
-		if ratio < 1.25 {
-			t.Errorf("glyph %q Semibold(600) ink ratio = %.2f (regular=%d semibold=%d), want >= 1.25 (suspected DirectWrite VF weight corruption)",
+		if ratio < 1.10 {
+			t.Errorf("CJK fallback glyph %q Semibold(600) ink ratio = %.2f (regular=%d semibold=%d), want >= 1.10",
 				ch, ratio, regInk, semiInk)
 		}
+	}
+}
+
+// TestWindowsFlatChromeUsesPureCanvasBackgroundNotInsetFrame guards against the
+// regression where skein-root painted InsetFrameBg (#EFEFEF) behind a transparent
+// center workspace under Windows integrated titlebars (producing a dingy gray
+// center chat canvas darker than the sidebar), and verifies the Orca-aligned
+// 3-step light surface allocation: Sidebar (#F5F5F5) < Right Inspector (#FAFAFA)
+// < Center Chat Canvas (#FEFEFE/#FFFFFF) & Status Bar (#FFFFFF).
+func TestWindowsFlatChromeUsesPureCanvasBackgroundNotInsetFrame(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "zh-CN"})
+	defer app.Close()
+	// Dusk Light (index 5)
+	app.themeIdx = 5
+	app.insetCards = true
+	app.rightPanelOpen = true
+
+	tt := ui.NewTesterWith(app.View, 1440, 860, ui.TesterOptions{Dark: false})
+	tt.SetScale(1)
+	// Simulate Windows integrated titlebar (caption buttons on right, no macOS traffic lights).
+	tt.SetTitleBar(ui.TitleBar{Height: 44, Right: 138, Bottom: 44})
+	tt.Advance(time.Second)
+	tt.Frame()
+	img := tt.Image()
+
+	// Sidebar body (x=40, y=500) must be Orca light gray SidebarBg (#F5F5F5 = 245).
+	sidebarPx := img.RGBAAt(40, 500)
+	// Center chat canvas margin (x=700, y=500) must be bright UI.Background (#FEFEFE = 254).
+	centerPx := img.RGBAAt(700, 500)
+	// Right inspector panel header blank area (x=1400, y=20) must be Orca soft #FAFAFA (250).
+	rightPx := img.RGBAAt(1400, 20)
+	// Bottom status bar blank area (x=700, y=848) must be crisp HeaderBg (#FFFFFF = 255).
+	statusPx := img.RGBAAt(700, 848)
+
+	if sidebarPx.R != 245 || sidebarPx.G != 245 || sidebarPx.B != 245 {
+		t.Fatalf("sidebar body = %v, want Orca SidebarBg (245,245,245,255)", sidebarPx)
+	}
+	if centerPx.R < 253 || centerPx.G < 253 || centerPx.B < 253 {
+		t.Fatalf("center chat canvas = %v, want near-pure white (>=253), not InsetFrameBg gray", centerPx)
+	}
+	if int(centerPx.G) <= int(sidebarPx.G)+5 {
+		t.Fatalf("expected center chat canvas (%v) to be clearly brighter than sidebar (%v) under Windows integrated chrome",
+			centerPx, sidebarPx)
+	}
+	if rightPx.G <= sidebarPx.G || rightPx.G >= centerPx.G {
+		t.Fatalf("expected right inspector (%v) to sit between sidebar (%v) and center canvas (%v)",
+			rightPx, sidebarPx, centerPx)
+	}
+	if statusPx.R < 254 || statusPx.G < 254 || statusPx.B < 254 {
+		t.Fatalf("bottom status bar = %v, want crisp HeaderBg white (>=254)", statusPx)
 	}
 }

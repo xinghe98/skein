@@ -1752,7 +1752,6 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 								style.Padding(10, 14),
 								style.Gap(6),
 								style.Radius(14),
-								style.Background(style.Palette.Surface),
 								style.BorderWidth(1),
 								style.Dynamic(func() style.Attr {
 									app.timelineRev.Get()
@@ -1761,6 +1760,10 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 									visual := isVisualFn()
 									focused := isFocusedFn()
 									spec := app.currentTheme()
+									bubbleBg := spec.SidebarBg
+									if spec.Dark && spec.UI != nil {
+										bubbleBg = spec.UI.SurfaceHover
+									}
 									bubbleBorder := style.Palette.Border
 									if visual {
 										bubbleBorder = spec.StatusVisual
@@ -1770,9 +1773,9 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 										bubbleBorder = style.Palette.Accent
 									}
 									if visual {
-										return style.Of(style.BorderColor(bubbleBorder), style.Width(style.Fill))
+										return style.Of(style.Background(bubbleBg), style.BorderColor(bubbleBorder), style.Width(style.Fill))
 									}
-									return style.Of(style.BorderColor(bubbleBorder), style.MaxWidth(560), style.MinWidth(0))
+									return style.Of(style.Background(bubbleBg), style.BorderColor(bubbleBorder), style.MaxWidth(560), style.MinWidth(0))
 								}),
 							)
 						bubbleCol.Children(func() {

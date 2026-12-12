@@ -96,12 +96,12 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 		t.Fatalf("buttons = %+v, want %+v", spec.Buttons, wantButtons)
 	}
 	wantTypography := TypographyTokens{
-		UIFontFamily:     "MiSans VF",
-		UIFontAsset:      "design/fonts/ttf/MiSansVF.ttf",
-		VFWeightRegular:  330,
-		VFWeightMedium:   380,
-		VFWeightSemibold: 520,
-		VFWeightBold:     630,
+		UIFontFamily:     "Geist",
+		UIFontAsset:      "design/fonts/ttf/GeistVF.ttf",
+		VFWeightRegular:  400,
+		VFWeightMedium:   500,
+		VFWeightSemibold: 600,
+		VFWeightBold:     700,
 	}
 	if spec.Typography != wantTypography {
 		t.Fatalf("typography = %+v, want %+v", spec.Typography, wantTypography)
@@ -137,7 +137,7 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read tokens.json: %v", err)
 	}
-	corrupted := bytes.Replace(raw, []byte("#121212"), []byte("#ZZZZZZ"), 1)
+	corrupted := bytes.Replace(raw, []byte("#161616"), []byte("#ZZZZZZ"), 1)
 	badPath := filepath.Join(badDir, "tokens.json")
 	if err := os.WriteFile(badPath, corrupted, 0o600); err != nil {
 		t.Fatalf("write bad tokens.json: %v", err)
@@ -392,7 +392,7 @@ func TestGeneratedOutputsIdempotentAndCheckDetectsDrift(t *testing.T) {
 	copyFile("design/tokens.json")
 	copyFile("locales/mobile/en-US.json")
 	copyFile("locales/mobile/zh-CN.json")
-	fontDst := filepath.Join(tmp, "design", "fonts", "ttf", "MiSansVF.ttf")
+	fontDst := filepath.Join(tmp, "design", "fonts", "ttf", "GeistVF.ttf")
 	if err := os.MkdirAll(filepath.Dir(fontDst), 0o755); err != nil {
 		t.Fatalf("mkdir font dir: %v", err)
 	}
@@ -561,8 +561,8 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 		"object SkeinGeneratedTokens",
 		"val orderedThemeIds: List<String>",
 		"val palettesById: Map<String, GeneratedThemePalette>",
-		"Color(0xFF121212)",
-		"Color(0xFF141414)",
+		"Color(0xFF161616)",
+		"Color(0xFF0A0A0A)",
 	} {
 		if !strings.Contains(ktTokens, needle) {
 			t.Errorf("SkeinTokensGen.kt missing expected token %q", needle)

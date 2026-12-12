@@ -5077,7 +5077,8 @@ func (app *App) View() {
 		root.Draw(func(p *ui.Painter, r ui.Rect) {
 			raw := app.rawCurrentTheme()
 			bg := raw.UI.Background
-			if app.insetCards && !app.settingsOpen {
+			tb := computeTitleBarClearance(c.TitleBar().Get())
+			if app.usesInsetCardChrome(tb) && !app.settingsOpen {
 				bg = raw.Tokens.InsetFrameBg
 			}
 			p.Fill(r, bg, 0)
@@ -5294,7 +5295,7 @@ func (app *App) renderWorkspaceArea(_ ThemeSpec) {
 					tb := computeTitleBarClearance(c.TitleBar().Get())
 					if !app.usesInsetCardChrome(tb) {
 						return style.Of(
-							style.Background(spec.Transparent),
+							style.Background(spec.UI.Background),
 							style.Radius(0),
 							style.BorderWidth(0),
 						)

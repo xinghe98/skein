@@ -5,7 +5,7 @@ package gui
 import "github.com/egoist/mygo/ui"
 
 func platformDefaultUIFont() string {
-	return GeneratedMetrics().Typography.UIFontFamily
+	return GeneratedMetrics().Typography.UIFontFamily + ", PingFang SC, Noto Sans CJK SC, Helvetica Neue, sans-serif"
 }
 
 func platformUseGrayscaleTextBackdrop() bool {

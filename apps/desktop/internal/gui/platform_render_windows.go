@@ -26,14 +26,12 @@ import (
 // lower glyph atlas texture bandwidth.
 const windowsGrayscaleSurfaceAlpha float32 = 254.0 / 255.0
 
-// platformDefaultUIFont returns the Windows default UI font stack.
+// platformDefaultUIFont returns the Windows default UI font stack matching Orca.
 //
-// Bundled MiSans (variable font registered via EnsureBuiltinFontsRegistered)
-// leads the stack for consistent cross-platform Latin + CJK typography across
-// all weights, followed by Windows 11's "Segoe UI Variable Text" (which uses
-// NATURAL_SYMMETRIC 2D AA across all weights, avoiding legacy Windows 7
-// "Segoe UI" weight-split snapping), "Microsoft YaHei UI" for extended CJK
-// fallback, and "Segoe UI" on Windows 10.
+// Bundled Geist (variable font registered via EnsureBuiltinFontsRegistered,
+// standard CSS wght 100..900) renders Latin, digits, and UI symbols cleanly,
+// while CJK falls back natively to "Microsoft YaHei UI" via DirectWrite's
+// IDWriteFontFallbackBuilder alongside Windows 11 "Segoe UI Variable Text".
 func platformDefaultUIFont() string {
 	return GeneratedMetrics().Typography.UIFontFamily + ", Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
 }

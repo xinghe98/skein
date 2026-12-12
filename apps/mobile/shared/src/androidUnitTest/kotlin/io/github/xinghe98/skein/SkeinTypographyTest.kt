@@ -71,16 +71,16 @@ class SkeinTypographyTest {
         val expectedSemibold = typo.getValue("vf_weight_semibold").jsonPrimitive.int
         val expectedBold = typo.getValue("vf_weight_bold").jsonPrimitive.int
 
-        assertEquals("MiSans VF", expectedFamily)
-        assertEquals("design/fonts/ttf/MiSansVF.ttf", expectedAsset)
-        assertEquals(330, expectedRegular)
-        assertEquals(380, expectedMedium)
-        assertEquals(520, expectedSemibold)
-        assertEquals(630, expectedBold)
+        assertEquals("Geist", expectedFamily)
+        assertEquals("design/fonts/ttf/GeistVF.ttf", expectedAsset)
+        assertEquals(400, expectedRegular)
+        assertEquals(500, expectedMedium)
+        assertEquals(600, expectedSemibold)
+        assertEquals(700, expectedBold)
 
         assertEquals(expectedFamily, SkeinGeneratedTokens.UiFontFamily)
         assertEquals(expectedAsset, SkeinGeneratedTokens.UiFontAsset)
-        assertEquals("MiSansVF.ttf", SkeinUiFontAssetFileName)
+        assertEquals("GeistVF.ttf", SkeinUiFontAssetFileName)
         assertEquals(expectedRegular, SkeinGeneratedTokens.UiFontVfWeightRegular)
         assertEquals(expectedMedium, SkeinGeneratedTokens.UiFontVfWeightMedium)
         assertEquals(expectedSemibold, SkeinGeneratedTokens.UiFontVfWeightSemibold)
@@ -97,10 +97,10 @@ class SkeinTypographyTest {
     }
 
     @Test
-    fun `canonical MiSansVF ttf exists on disk with valid TrueType SFNT magic header`() {
+    fun `canonical GeistVF ttf exists on disk with valid TrueType SFNT magic header`() {
         val fontFile = locateRepoFile(SkeinGeneratedTokens.UiFontAsset)
         assertTrue("Expected canonical variable font at ${fontFile.path}", fontFile.isFile)
-        assertTrue("Expected non-trivial MiSansVF.ttf payload", fontFile.length() > 1_000_000L)
+        assertTrue("Expected non-trivial GeistVF.ttf payload", fontFile.length() > 64_000L)
 
         val magic = ByteArray(4)
         fontFile.inputStream().use { stream ->
@@ -126,7 +126,7 @@ class SkeinTypographyTest {
     }
 
     @Test
-    fun `iOS Info plist declares UIAppFonts and project yml bundles MiSansVF only in main app target`() {
+    fun `iOS Info plist declares UIAppFonts and project yml bundles GeistVF only in main app target`() {
         val plistFile = locateRepoFile("apps/mobile/iosApp/SkeinApp/Info.plist")
         val plist = plistFile.readText(Charsets.UTF_8)
         val uiAppFontsRegex = Regex(
@@ -147,20 +147,20 @@ class SkeinTypographyTest {
         val widgetTargetSection = projectYml.substring(splitIdx)
 
         val resourcePathMatch = Regex(
-            """-\s*path:\s*(\S*design/fonts/ttf/MiSansVF\.ttf)\s*\r?\n\s*buildPhase:\s*resources""",
+            """-\s*path:\s*(\S*design/fonts/ttf/GeistVF\.ttf)\s*\r?\n\s*buildPhase:\s*resources""",
         ).find(mainTargetSection)
         assertNotNull(
-            "project.yml Skein app target must bundle design/fonts/ttf/MiSansVF.ttf in buildPhase: resources",
+            "project.yml Skein app target must bundle design/fonts/ttf/GeistVF.ttf in buildPhase: resources",
             resourcePathMatch,
         )
         val resolvedFont = File(projectYmlFile.parentFile, resourcePathMatch!!.groupValues[1]).canonicalFile
         assertEquals(
-            "project.yml relative font path must resolve to canonical design/fonts/ttf/MiSansVF.ttf",
+            "project.yml relative font path must resolve to canonical design/fonts/ttf/GeistVF.ttf",
             locateRepoFile(SkeinGeneratedTokens.UiFontAsset).canonicalFile,
             resolvedFont,
         )
         assertFalse(
-            "SkeinLiveActivityWidget must NOT bundle MiSansVF.ttf under WidgetKit's 30 MB Jetsam budget",
+            "SkeinLiveActivityWidget must NOT bundle GeistVF.ttf under WidgetKit's 30 MB Jetsam budget",
             widgetTargetSection.contains(SkeinUiFontAssetFileName),
         )
     }

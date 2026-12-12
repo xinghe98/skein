@@ -501,7 +501,7 @@ fun skeinColorsFor(themeId: SkeinThemeId): SkeinColors =
     }
 
 // Mobile expressive typography scale: crisp tight display/headline tracking + airy body rhythm.
-// All 14 sans-serif Material 3 slots bind to the single-source MiSans variable typeface;
+// All 14 sans-serif Material 3 slots bind to the single-source Geist variable typeface (with native OS CJK fallback);
 // labelSmall and SkeinTypographyTokens.mono* stay monospace for technical identifiers & metrics.
 internal fun buildSkeinTypography(sansFontFamily: FontFamily): Typography = Typography(
     displayLarge = TextStyle(

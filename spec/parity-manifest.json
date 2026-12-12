@@ -15,7 +15,7 @@
     ],
     "single_sources": [
       "design/tokens.json",
-      "design/fonts/ttf/MiSansVF.ttf",
+      "design/fonts/ttf/GeistVF.ttf",
       "locales/mobile/en-US.json",
       "locales/mobile/zh-CN.json",
       "apps/desktop/locales/en-US.json",
@@ -38,11 +38,11 @@
   "features": [
     {
       "id": "design_system_6_themes_oklab",
-      "summary": "6 built-in themes (Skein Dark, Everforest, Gruvbox, Skein Light, Dusk Dark, Dusk Light), single-source bundled MiSans VF typography, Oklab optical ink, concentric radius, WCAG AA gates",
+      "summary": "6 built-in themes (Skein Dark, Everforest, Gruvbox, Skein Light, Dusk Dark, Dusk Light), single-source bundled Geist VF typography, Oklab optical ink, concentric radius, WCAG AA gates",
       "shared_go": [
         "design/tokens.json",
-        "design/fonts/ttf/MiSansVF.ttf",
-        "design/fonts/misans.go",
+        "design/fonts/ttf/GeistVF.ttf",
+        "design/fonts/geist.go",
         "cmd/skein-gen/main.go"
       ],
       "desktop": [
@@ -309,7 +309,7 @@
     },
     {
       "id": "windows_directwrite_text_rendering",
-      "reason": "Windows-only DirectWrite/MyGo grayscale antialiasing surface boundary (disabling 3x1 RGB ClearType fringing) and OS fallback font suffix behind bundled MiSans; Android/iOS Compose Multiplatform & CoreText natively render grayscale AA without ClearType RGB subpixel fringing",
+      "reason": "Windows-only DirectWrite/MyGo grayscale antialiasing surface boundary (disabling 3x1 RGB ClearType fringing) and OS fallback font suffix behind bundled Geist; Android/iOS Compose Multiplatform & CoreText natively render grayscale AA without ClearType RGB subpixel fringing",
       "paths": [
         "apps/desktop/internal/gui/platform_render_windows.go",
         "apps/desktop/internal/gui/platform_render_other.go"

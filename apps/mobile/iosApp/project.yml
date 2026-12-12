@@ -30,9 +30,9 @@ targets:
       - path: SkeinApp
       - path: SkeinLiveActivityWidget/SkeinAgentActivityAttributes.swift
       - path: SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift
-      # Single-source MiSans variable font bundled ONLY in the main app target
+      # Single-source Geist variable font bundled ONLY in the main app target
       # (omitted from SkeinLiveActivityWidget under WidgetKit's 30 MB Jetsam cap).
-      - path: ../../../design/fonts/ttf/MiSansVF.ttf
+      - path: ../../../design/fonts/ttf/GeistVF.ttf
         buildPhase: resources
     info:
       path: SkeinApp/Info.plist

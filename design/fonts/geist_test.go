@@ -7,14 +7,14 @@ import (
 	"unicode/utf16"
 )
 
-func TestMiSansVFEmbeddedValidVariableTrueType(t *testing.T) {
-	data := MiSansVF()
-	if len(data) < 1<<20 {
-		t.Fatalf("MiSansVF() size = %d bytes, expected full CJK variable font (>1 MB)", len(data))
+func TestGeistVFEmbeddedValidVariableTrueType(t *testing.T) {
+	data := GeistVF()
+	if len(data) < 64<<10 {
+		t.Fatalf("GeistVF() size = %d bytes, expected variable TrueType font (>=64 KB)", len(data))
 	}
 	// TrueType SFNT magic: 0x00010000
 	if !bytes.Equal(data[:4], []byte{0x00, 0x01, 0x00, 0x00}) {
-		t.Fatalf("MiSansVF() SFNT header = %x, want 00010000 (TrueType)", data[:4])
+		t.Fatalf("GeistVF() SFNT header = %x, want 00010000 (TrueType)", data[:4])
 	}
 
 	numTables := int(binary.BigEndian.Uint16(data[4:6]))
@@ -40,14 +40,14 @@ func TestMiSansVFEmbeddedValidVariableTrueType(t *testing.T) {
 		}
 	}
 	if !hasFvar || !hasOS2 || len(nameTab) < 6 {
-		t.Fatalf("MiSansVF() missing required SFNT tables: fvar=%t OS/2=%t nameLen=%d", hasFvar, hasOS2, len(nameTab))
+		t.Fatalf("GeistVF() missing required SFNT tables: fvar=%t OS/2=%t nameLen=%d", hasFvar, hasOS2, len(nameTab))
 	}
 
-	// Verify FamilyMiSans matches the OpenType Windows English name[1] family
+	// Verify FamilyGeist matches the OpenType Windows English name[1] family
 	// name verbatim so Windows DirectWrite never takes the alias-rewriting path.
 	gotFamily := readWindowsEnglishName(nameTab, 1)
-	if gotFamily != FamilyMiSans {
-		t.Fatalf("MiSansVF() OpenType name[1] = %q, want FamilyMiSans = %q", gotFamily, FamilyMiSans)
+	if gotFamily != FamilyGeist {
+		t.Fatalf("GeistVF() OpenType name[1] = %q, want FamilyGeist = %q", gotFamily, FamilyGeist)
 	}
 }
 

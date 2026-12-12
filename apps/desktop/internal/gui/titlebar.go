@@ -98,50 +98,56 @@ func (app *App) shellOuterInsets(tb titleBarClearance) edgeInsets {
 	return edgeInsets{Top: v, Right: h, Bottom: v, Left: h}
 }
 
-// paneFocusBorderColor returns a restrained, zero-glare border color for a
-// workspace pane: quiet HairlineBorder at rest, gently blended toward the
-// theme accent when focused (avoiding a harsh opaque neon box around a full
-// viewport pane).
+// paneFocusBorderColor returns a restrained, neutral border color for a
+// workspace pane: quiet HairlineBorder at rest, subtly strengthened toward
+// primary ink when focused (matching Orca's calm monochrome chrome without
+// harsh tinted full-height pane outlines).
 func paneFocusBorderColor(spec ThemeSpec, focused bool) style.Color {
 	base := spec.Tokens.HairlineBorder
 	if !focused {
 		return base
 	}
-	accent := spec.Tokens.ActiveBorder
+	ink := spec.Tokens.ActiveBorder
 	if spec.UI != nil {
 		if base.Themed() {
 			base = spec.UI.Resolve(base)
 		}
-		if accent.Themed() {
-			accent = spec.UI.Resolve(accent)
+		if spec.UI.Text.A > 0 {
+			ink = spec.UI.Text
+		}
+		if ink.Themed() {
+			ink = spec.UI.Resolve(ink)
 		}
 	}
-	t := float32(0.42)
+	t := float32(0.14)
 	if spec.Dark {
-		t = 0.50
+		t = 0.22
 	}
-	return base.MixOklab(accent, t)
+	return base.MixOklab(ink, t)
 }
 
 // paneFocusHeaderBorder returns the bottom border width and color for a pane's
-// 44px top header bar. In flat / Windows-flush chrome, a subtle 1.5px tinted
+// 44px top header bar. In flat / Windows-flush chrome, a subtle 1.5px neutral
 // hairline under the focused pane's header gives a calm, crisp focus cue with
-// zero full-window outline clutter.
+// zero glare.
 func paneFocusHeaderBorder(spec ThemeSpec, focused bool) (float32, style.Color) {
 	base := spec.Tokens.HairlineBorder
 	if !focused {
 		return 1, base
 	}
-	accent := spec.Tokens.ActiveBorder
+	ink := spec.Tokens.ActiveBorder
 	if spec.UI != nil {
 		if base.Themed() {
 			base = spec.UI.Resolve(base)
 		}
-		if accent.Themed() {
-			accent = spec.UI.Resolve(accent)
+		if spec.UI.Text.A > 0 {
+			ink = spec.UI.Text
+		}
+		if ink.Themed() {
+			ink = spec.UI.Resolve(ink)
 		}
 	}
-	return 1.5, base.MixOklab(accent, 0.72)
+	return 1.5, base.MixOklab(ink, 0.26)
 }
 
 // insetPaneCardAttr returns the border and corner geometry for an inset

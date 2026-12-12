@@ -91,8 +91,8 @@ private struct LiveActivityCopy: Sendable {
 /// Styling helpers for Skein's Dynamic Island & Lock Screen Live Activity surfaces.
 ///
 /// Note on typography: `SkeinWidgetTokens.uiFontFamily` tracks the shared design token
-/// (`"MiSans VF"`), while this WidgetKit extension intentionally keeps native Apple system
-/// typography rather than embedding the ~19 MB `MiSansVF.ttf` font file under WidgetKit's
+/// (`"Geist"`), while this WidgetKit extension intentionally keeps native Apple system
+/// typography rather than embedding `GeistVF.ttf` under WidgetKit's
 /// strict 30 MB Jetsam memory budget.
 private enum LiveActivityStyle {
     /// Dynamic Island always renders on a hardware-black pill; keep dark themes

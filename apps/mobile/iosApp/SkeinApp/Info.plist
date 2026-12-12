@@ -52,7 +52,7 @@
 	<false/>
 	<key>UIAppFonts</key>
 	<array>
-		<string>MiSansVF.ttf</string>
+		<string>GeistVF.ttf</string>
 	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
