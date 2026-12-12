@@ -374,6 +374,7 @@ func groupSessionsByHarness(sessions []protocol.Session) []SidebarGroup {
 		protocol.HarnessOMP,
 		protocol.HarnessOpenCode,
 		protocol.HarnessAntigravity,
+		protocol.HarnessDroid,
 	}
 	seen := make(map[protocol.HarnessKind]bool, len(canonicalOrder))
 	orderedKinds := make([]protocol.HarnessKind, 0, len(byHarness))

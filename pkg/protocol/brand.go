@@ -11,6 +11,7 @@ const (
 	BrandOMP         BrandID = "omp"
 	BrandOpenCode    BrandID = "opencode"
 	BrandAntigravity BrandID = "antigravity"
+	BrandDroid       BrandID = "droid"
 
 	// Model providers
 	BrandOpenAI     BrandID = "openai"
@@ -30,7 +31,7 @@ const (
 // Valid reports whether b is a canonical BrandID.
 func (b BrandID) Valid() bool {
 	switch b {
-	case BrandCodex, BrandOMP, BrandOpenCode, BrandAntigravity,
+	case BrandCodex, BrandOMP, BrandOpenCode, BrandAntigravity, BrandDroid,
 		BrandOpenAI, BrandAnthropic, BrandGoogle, BrandXAI,
 		BrandDeepSeek, BrandZhipu, BrandQwen, BrandMoonshot,
 		BrandMeta, BrandMistral, BrandMiniMax, BrandOpenRouter:
@@ -52,6 +53,8 @@ func ResolveHarnessBrand(kind HarnessKind) BrandID {
 		return BrandOpenCode
 	case HarnessAntigravity, "antigravity":
 		return BrandAntigravity
+	case HarnessDroid, "factory":
+		return BrandDroid
 	default:
 		return ""
 	}
@@ -240,6 +243,8 @@ func matchProviderBrand(raw string) BrandID {
 		return BrandOMP
 	case strings.Contains(p, "antigravity"):
 		return BrandAntigravity
+	case strings.Contains(p, "droid") || strings.Contains(p, "factory"):
+		return BrandDroid
 	case strings.Contains(p, "openrouter") || strings.Contains(p, "routing"):
 		return BrandOpenRouter
 	default:

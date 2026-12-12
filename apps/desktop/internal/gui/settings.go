@@ -630,7 +630,7 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 		{
 			ID:       "default-harness",
 			Page:     m.SettingsPageGeneral(),
-			Keywords: m.SettingsPageGeneral() + " " + m.SettingsRowDefaultHarness() + " " + m.SettingsRowDefaultHarnessDesc() + " harness agent codex omp opencode agy 引擎 默认",
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsRowDefaultHarness() + " " + m.SettingsRowDefaultHarnessDesc() + " harness agent codex omp opencode agy droid 引擎 默认",
 			Render:   app.renderSettingRowDefaultHarness,
 		},
 		{
@@ -1156,6 +1156,7 @@ func (app *App) renderSettingRowDefaultHarness(_ ThemeSpec) {
 		{ID: string(protocol.HarnessOMP), Label: string(protocol.HarnessOMP)},
 		{ID: string(protocol.HarnessOpenCode), Label: string(protocol.HarnessOpenCode)},
 		{ID: string(protocol.HarnessAntigravity), Label: string(protocol.HarnessAntigravity)},
+		{ID: string(protocol.HarnessDroid), Label: string(protocol.HarnessDroid)},
 	}
 	renderSettingsRow("default-harness", m.SettingsRowDefaultHarness(), m.SettingsRowDefaultHarnessDesc(), func() {
 		renderSegmentedControl("default-harness", opts, func() string {

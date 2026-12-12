@@ -29,6 +29,8 @@ func harnessMarkAndShortName(kind protocol.HarnessKind) (mark, shortName string)
 		return "◎", "OpenCode"
 	case protocol.HarnessAntigravity:
 		return "✦", "Antigravity"
+	case protocol.HarnessDroid:
+		return "❖", "Droid"
 	default:
 		if kind != "" {
 			return "●", string(kind)
@@ -1194,7 +1196,7 @@ func (app *App) renderModelPickerStage2() {
 			style.Gap(Space1),
 		).
 		Children(func() {
-			// 1. Horizontal Provider Tab Bar (Starred + Codex / OMP / OpenCode / Antigravity)
+			// 1. Horizontal Provider Tab Bar (Starred + Codex / OMP / OpenCode / Antigravity / Droid)
 			ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
 				ui.Row().Key("model-picker-tabs").
 					Role(ui.RoleTabList).

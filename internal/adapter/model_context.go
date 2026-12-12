@@ -172,6 +172,12 @@ func NormalizeProviderName(slug string) string {
 		return "Moonshot"
 	case "qwen", "alibaba":
 		return "Qwen"
+	case "minimax":
+		return "MiniMax"
+	case "nvidia":
+		return "NVIDIA"
+	case "factory", "droid":
+		return "Factory"
 	default:
 		return titleCaseSlug(trimmed)
 	}
@@ -239,6 +245,23 @@ func inferProviderByPrefix(lower string) string {
 		return "DeepSeek"
 	case strings.HasPrefix(lower, "glm"):
 		return "Zhipu"
+	case strings.HasPrefix(lower, "mistral"),
+		strings.HasPrefix(lower, "mixtral"),
+		strings.HasPrefix(lower, "codestral"),
+		strings.HasPrefix(lower, "devstral"),
+		strings.HasPrefix(lower, "pixtral"),
+		strings.HasPrefix(lower, "ministral"):
+		return "Mistral"
+	case strings.HasPrefix(lower, "kimi"), strings.HasPrefix(lower, "moonshot"):
+		return "Moonshot"
+	case strings.HasPrefix(lower, "qwen"), strings.HasPrefix(lower, "qwq"), strings.HasPrefix(lower, "qvq"):
+		return "Qwen"
+	case strings.HasPrefix(lower, "minimax"), strings.HasPrefix(lower, "abab"):
+		return "MiniMax"
+	case strings.HasPrefix(lower, "llama"):
+		return "Meta"
+	case strings.HasPrefix(lower, "nemotron"):
+		return "NVIDIA"
 	default:
 		return ""
 	}

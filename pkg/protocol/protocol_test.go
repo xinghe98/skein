@@ -55,13 +55,23 @@ func TestGoldenHandshakeFixture(t *testing.T) {
 	if !respResult.ZeroTelemetry {
 		t.Fatal("expected zero_telemetry = true")
 	}
-	if len(respResult.Harnesses) != 4 {
-		t.Fatalf("expected 4 harnesses, got %d", len(respResult.Harnesses))
+	if len(respResult.Harnesses) != 5 {
+		t.Fatalf("expected 5 harnesses, got %d", len(respResult.Harnesses))
 	}
+	hasDroid := false
 	for _, h := range respResult.Harnesses {
 		if !h.Kind.Valid() {
 			t.Fatalf("invalid harness kind %q", h.Kind)
 		}
+		if h.Kind == protocol.HarnessDroid {
+			hasDroid = true
+			if !h.Capabilities.CanSteer {
+				t.Fatalf("expected droid harness can_steer=true, got %+v", h.Capabilities)
+			}
+		}
+	}
+	if !hasDroid {
+		t.Fatal("expected droid harness in handshake fixture")
 	}
 }
 

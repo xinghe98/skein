@@ -147,6 +147,7 @@ enum class SkeinStringKey(val id: String) {
     HANDOFF_TOKENS_SUMMARY("handoff_tokens_summary"),
     HARNESS_AGY("harness_agy"),
     HARNESS_CODEX("harness_codex"),
+    HARNESS_DROID("harness_droid"),
     HARNESS_OMP("harness_omp"),
     HARNESS_OPENCODE("harness_opencode"),
     HOSTS_ADD_MANUAL("hosts_add_manual"),
@@ -756,6 +757,7 @@ object SkeinStr {
     const val handoff_tokens_summary: String = "handoff_tokens_summary"
     const val harness_agy: String = "harness_agy"
     const val harness_codex: String = "harness_codex"
+    const val harness_droid: String = "harness_droid"
     const val harness_omp: String = "harness_omp"
     const val harness_opencode: String = "harness_opencode"
     const val hosts_add_manual: String = "hosts_add_manual"
@@ -1300,7 +1302,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(597) {
+    private fun buildEnUs(): Map<String, String> = buildMap(598) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1444,6 +1446,7 @@ object SkeinStringCatalog {
         put("handoff_tokens_summary", "%1\$d / %2\$d tokens · %3\$d items")
         put("harness_agy", "Antigravity")
         put("harness_codex", "Codex")
+        put("harness_droid", "Droid")
         put("harness_omp", "Oh-My-Pi")
         put("harness_opencode", "OpenCode")
         put("hosts_add_manual", "Add Local / SSH")
@@ -1900,7 +1903,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(597) {
+    private fun buildZhCn(): Map<String, String> = buildMap(598) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2044,6 +2047,7 @@ object SkeinStringCatalog {
         put("handoff_tokens_summary", "%1\$d / %2\$d tokens · %3\$d 项")
         put("harness_agy", "Antigravity")
         put("harness_codex", "Codex")
+        put("harness_droid", "Droid")
         put("harness_omp", "Oh-My-Pi")
         put("harness_opencode", "OpenCode")
         put("hosts_add_manual", "手动添加本机 / SSH")

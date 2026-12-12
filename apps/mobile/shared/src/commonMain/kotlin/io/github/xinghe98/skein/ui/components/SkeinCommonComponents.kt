@@ -403,6 +403,7 @@ fun harnessGlyph(harness: String): String =
         ProtocolConstants.HARNESS_OMP -> "◆"
         ProtocolConstants.HARNESS_OPENCODE -> "◎"
         ProtocolConstants.HARNESS_AGY, "antigravity" -> "✦"
+        ProtocolConstants.HARNESS_DROID, "factory" -> "❖"
         else -> "◇"
     }
 
@@ -412,6 +413,7 @@ fun harnessShortName(harness: String): String =
         ProtocolConstants.HARNESS_OMP -> "OMP"
         ProtocolConstants.HARNESS_OPENCODE -> "OpenCode"
         ProtocolConstants.HARNESS_AGY, "antigravity" -> "Antigravity"
+        ProtocolConstants.HARNESS_DROID, "factory" -> "Droid"
         else -> harness.trim().ifBlank { "Agent" }
     }
 

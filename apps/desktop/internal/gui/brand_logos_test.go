@@ -14,13 +14,14 @@ import (
 // brand_logos/ is registered, parses cleanly with zero unsupported SVG features,
 // has a 24x24 viewBox/size, and rasterizes accurately — both theme-adaptive
 // monochrome currentColor harness marks (Codex, OpenCode) and chromatic brand
-// marks (OMP, Antigravity, and all upstream model providers).
+// marks (OMP, Antigravity, Droid, and all upstream model providers).
 func TestBrandLogosParseSupportedAndRasterizeColor(t *testing.T) {
 	want := []protocol.BrandID{
 		protocol.BrandCodex,
 		protocol.BrandOMP,
 		protocol.BrandOpenCode,
 		protocol.BrandAntigravity,
+		protocol.BrandDroid,
 		protocol.BrandOpenAI,
 		protocol.BrandAnthropic,
 		protocol.BrandGoogle,
@@ -133,6 +134,7 @@ func TestBrandLogosParseSupportedAndRasterizeColor(t *testing.T) {
 		colored := 0
 		ompWarmPink, ompCoolCyan := 0, 0
 		agyRedOrange, agyYellowGreen, agyBlue := 0, 0, 0
+		droidOrange := 0
 		for y := 0; y < 24; y++ {
 			for x := 0; x < 24; x++ {
 				px := img.RGBAAt(x, y)
@@ -162,6 +164,9 @@ func TestBrandLogosParseSupportedAndRasterizeColor(t *testing.T) {
 					if b > r+40 && b >= 140 {
 						agyBlue++
 					}
+					if r >= 190 && r > g+60 && g > b+35 {
+						droidOrange++
+					}
 				}
 			}
 		}
@@ -179,6 +184,11 @@ func TestBrandLogosParseSupportedAndRasterizeColor(t *testing.T) {
 		if it.id == protocol.BrandAntigravity {
 			if agyRedOrange < 5 || agyYellowGreen < 5 || agyBlue < 10 {
 				t.Fatalf("antigravity.svg missing rainbow hues (redOrange=%d, yellowGreen=%d, blue=%d)", agyRedOrange, agyYellowGreen, agyBlue)
+			}
+		}
+		if it.id == protocol.BrandDroid {
+			if droidOrange < 40 {
+				t.Fatalf("droid.svg missing expected Factory orange gradient pixels (droidOrange=%d)", droidOrange)
 			}
 		}
 	}
@@ -212,6 +222,9 @@ func TestBrandLogosParseSupportedAndRasterizeColor(t *testing.T) {
 	if harnessBrandLogoSVG(protocol.HarnessAntigravity) != brandLogoAntigravity {
 		t.Fatalf("harnessBrandLogoSVG(HarnessAntigravity) did not return brandLogoAntigravity")
 	}
+	if harnessBrandLogoSVG(protocol.HarnessDroid) != brandLogoDroid {
+		t.Fatalf("harnessBrandLogoSVG(HarnessDroid) did not return brandLogoDroid")
+	}
 	if brandLogoSVG(protocol.BrandID("unknown")) != brandLogoOpenRouter {
 		t.Fatalf("brandLogoSVG(unknown) must fall back to brandLogoOpenRouter")
 	}
@@ -223,5 +236,13 @@ func TestBrandLogosParseSupportedAndRasterizeColor(t *testing.T) {
 	}
 	if got := modelBrandLogoSVG(routingGrok, protocol.HarnessOMP); got != brandLogoXAI {
 		t.Fatalf("modelBrandLogoSVG(routing-group Grok 4.7) did not return brandLogoXAI")
+	}
+	droidAuto := protocol.ModelInfo{
+		ID:          "auto",
+		DisplayName: "Auto Model",
+		Provider:    "Factory",
+	}
+	if got := modelBrandLogoSVG(droidAuto, protocol.HarnessDroid); got != brandLogoDroid {
+		t.Fatalf("modelBrandLogoSVG(Factory Auto Model) did not return brandLogoDroid")
 	}
 }

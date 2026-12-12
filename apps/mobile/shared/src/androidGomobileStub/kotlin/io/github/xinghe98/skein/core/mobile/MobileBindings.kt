@@ -1953,6 +1953,7 @@ class Bridge internal constructor(
                 Triple("omp", "Oh-My-Pi", true),
                 Triple("opencode", "OpenCode", false),
                 Triple("agy", "Antigravity", true),
+                Triple("droid", "Droid", true),
             ).forEach { (kind, display, canSteer) ->
                 add(
                     buildJsonObject {

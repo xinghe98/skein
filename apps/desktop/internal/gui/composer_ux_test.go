@@ -143,7 +143,7 @@ func TestComposerTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	if !app.IsModelPickerExpanded() {
 		t.Fatal("expected clicking Stage 1 current model row to expand to Stage 2")
 	}
-	for _, tabName := range []string{"Starred", "Codex", "OMP", "OpenCode", "Antigravity"} {
+	for _, tabName := range []string{"Starred", "Codex", "OMP", "OpenCode", "Antigravity", "Droid"} {
 		if _, ok := tt.AccessByRole(ui.RoleTab, tabName); !ok {
 			t.Fatalf("Stage 2 missing provider tab %q", tabName)
 		}

@@ -10,13 +10,14 @@ const (
 	HarnessAntigravity HarnessKind = "agy"
 	HarnessCodex       HarnessKind = "codex"
 	HarnessOMP         HarnessKind = "omp"
+	HarnessDroid       HarnessKind = "droid"
 	HarnessPTY         HarnessKind = "pty"
 )
 
 // Valid reports whether k is a known HarnessKind.
 func (k HarnessKind) Valid() bool {
 	switch k {
-	case HarnessOpenCode, HarnessAntigravity, HarnessCodex, HarnessOMP, HarnessPTY:
+	case HarnessOpenCode, HarnessAntigravity, HarnessCodex, HarnessOMP, HarnessDroid, HarnessPTY:
 		return true
 	default:
 		return false

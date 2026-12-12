@@ -77,6 +77,20 @@
             "supports_model_switch": true,
             "supports_cancel": true
           }
+        },
+        {
+          "kind": "droid",
+          "display_name": "Droid",
+          "available": true,
+          "version": "1.17.2",
+          "capabilities": {
+            "can_steer": true,
+            "can_resume": true,
+            "supports_thinking": true,
+            "supports_approvals": true,
+            "supports_model_switch": true,
+            "supports_cancel": true
+          }
         }
       ]
     }

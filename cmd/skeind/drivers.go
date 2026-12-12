@@ -11,15 +11,12 @@ import (
 )
 
 func builtinDrivers(cfg config.AppConfig) []adapter.Driver {
-	agyBinary := strings.TrimSpace(cfg.Harnesses["agy"].Binary)
-	if agyBinary == "" {
-		agyBinary = strings.TrimSpace(cfg.Harnesses["antigravity"].Binary)
-	}
 	return []adapter.Driver{
-		acp.NewOpenCodeDriver(cfg.Harnesses["opencode"].Binary),
-		acp.NewAntigravityDriver(agyBinary),
-		codex.NewDriver(cfg.Harnesses["codex"].Binary),
-		omp.NewDriver(cfg.Harnesses["omp"].Binary),
+		acp.NewOpenCodeDriver(config.HarnessBinary(cfg, "opencode")),
+		acp.NewAntigravityDriver(config.HarnessBinary(cfg, "agy")),
+		acp.NewDroidDriver(config.HarnessBinary(cfg, "droid")),
+		codex.NewDriver(config.HarnessBinary(cfg, "codex")),
+		omp.NewDriver(config.HarnessBinary(cfg, "omp")),
 	}
 }
 
@@ -32,6 +29,12 @@ func binaryOverrides(cfg config.AppConfig) map[string]string {
 		if trimmed := strings.TrimSpace(hc.Binary); trimmed != "" {
 			overrides[strings.ToLower(strings.TrimSpace(kind))] = trimmed
 		}
+	}
+	if agyBin := config.HarnessBinary(cfg, "agy"); agyBin != "" && overrides["agy"] == "" {
+		overrides["agy"] = agyBin
+	}
+	if droidBin := config.HarnessBinary(cfg, "droid"); droidBin != "" && overrides["droid"] == "" {
+		overrides["droid"] = droidBin
 	}
 	if len(overrides) == 0 {
 		return nil

@@ -591,6 +591,7 @@ func (app *App) buildHarnessGroups(threads []*threadItem, sortOrder client.Sideb
 		protocol.HarnessOMP,
 		protocol.HarnessOpenCode,
 		protocol.HarnessAntigravity,
+		protocol.HarnessDroid,
 	}
 	seen := make(map[protocol.HarnessKind]bool, len(canonical))
 	groups := make([]sidebarThreadGroup, 0, len(byKind))

@@ -66,6 +66,11 @@ func offlineSmokeSlashCommands(harness protocol.HarnessKind) []protocol.SlashCom
 		return append(base,
 			protocol.SlashCommand{Name: "commit", Description: "Summarize workspace changes and create a semantic commit", Source: "skill"},
 		)
+	case protocol.HarnessDroid:
+		return append(base,
+			protocol.SlashCommand{Name: "security-review", Description: "Audit workspace changes for security risks and access boundaries", Source: "agent"},
+			protocol.SlashCommand{Name: "simplify", Description: "Refactor changed code for clarity, reuse, and maintainability", Source: "agent"},
+		)
 	default:
 		return base
 	}

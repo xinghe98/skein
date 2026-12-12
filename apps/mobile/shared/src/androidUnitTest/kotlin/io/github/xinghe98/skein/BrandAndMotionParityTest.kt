@@ -9,10 +9,14 @@ import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.state.InMemoryAppPreferences
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ANTIGRAVITY_ARCH_PATH_DATA
+import io.github.xinghe98.skein.ui.components.DROID_CORE_PATH_DATA
+import io.github.xinghe98.skein.ui.components.DROID_FRAME_PATH_DATA
 import io.github.xinghe98.skein.ui.components.OMP_PI_PATH_DATA
 import io.github.xinghe98.skein.ui.components.OPENAI_BLOSSOM_PATH_DATA
 import io.github.xinghe98.skein.ui.components.OPENCODE_FRAME_PATH_DATA
 import io.github.xinghe98.skein.ui.components.SkeinBrandId
+import io.github.xinghe98.skein.ui.components.harnessGlyph
+import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.parseBrandPathNodes
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
@@ -26,13 +30,19 @@ import org.junit.Test
 class BrandAndMotionParityTest {
 
     @Test
-    fun `resolveHarnessBrand maps all 4 structured harnesses and falls back to OpenRouter`() {
+    fun `resolveHarnessBrand maps all 5 structured harnesses and falls back to OpenRouter`() {
         assertEquals(SkeinBrandId.CODEX, resolveHarnessBrand(ProtocolConstants.HARNESS_CODEX))
         assertEquals(SkeinBrandId.OMP, resolveHarnessBrand(ProtocolConstants.HARNESS_OMP))
         assertEquals(SkeinBrandId.OPENCODE, resolveHarnessBrand(ProtocolConstants.HARNESS_OPENCODE))
         assertEquals(SkeinBrandId.ANTIGRAVITY, resolveHarnessBrand(ProtocolConstants.HARNESS_AGY))
         assertEquals(SkeinBrandId.ANTIGRAVITY, resolveHarnessBrand("antigravity"))
+        assertEquals(SkeinBrandId.DROID, resolveHarnessBrand(ProtocolConstants.HARNESS_DROID))
+        assertEquals(SkeinBrandId.DROID, resolveHarnessBrand("factory"))
         assertEquals(SkeinBrandId.OPENROUTER, resolveHarnessBrand("unknown"))
+        assertEquals("❖", harnessGlyph(ProtocolConstants.HARNESS_DROID))
+        assertEquals("❖", harnessGlyph("factory"))
+        assertEquals("Droid", harnessShortName(ProtocolConstants.HARNESS_DROID))
+        assertEquals("Droid", harnessShortName("factory"))
     }
 
     @Test
@@ -62,6 +72,10 @@ class BrandAndMotionParityTest {
         assertEquals(SkeinBrandId.META, resolveModelBrand("meta-llama/llama-3.3-70b", "Llama 3.3", "", ProtocolConstants.HARNESS_OPENCODE))
         assertEquals(SkeinBrandId.MISTRAL, resolveModelBrand("codestral-latest", "Codestral", "Mistral", ProtocolConstants.HARNESS_OPENCODE))
         assertEquals(SkeinBrandId.MINIMAX, resolveModelBrand("minimax-m1", "MiniMax M1", "MiniMax", ProtocolConstants.HARNESS_OMP))
+        assertEquals(SkeinBrandId.DROID, resolveModelBrand("auto", "Auto Model", "factory", ProtocolConstants.HARNESS_DROID))
+        assertEquals(SkeinBrandId.DROID, resolveModelBrand("auto", "Auto Model", "", ProtocolConstants.HARNESS_DROID))
+        assertEquals(SkeinBrandId.ANTHROPIC, resolveModelBrand("claude-opus-5-5", "Opus 5.5", "anthropic", ProtocolConstants.HARNESS_DROID))
+        assertEquals(SkeinBrandId.ANTHROPIC, resolveModelBrand("claude-opus-5-5", "Opus 5.5", "factory", ProtocolConstants.HARNESS_DROID))
         // Bounded token guard: "iso3" / "pro" must NOT falsely match OpenAI o3
         assertEquals(
             SkeinBrandId.OMP,
@@ -114,6 +128,11 @@ class BrandAndMotionParityTest {
         assertEquals("M128 96H384V416H128ZM192 160V352H320V160Z", OPENCODE_FRAME_PATH_DATA)
         assertTrue(ANTIGRAVITY_ARCH_PATH_DATA.startsWith("M21.751 22.607"))
         assertTrue(ANTIGRAVITY_ARCH_PATH_DATA.endsWith("9.714 9.715z"))
+        assertEquals(
+            "M7.5 2.5H16.5L21.5 7.5V16.5L16.5 21.5H7.5L2.5 16.5V7.5ZM9.2 6.5L6.5 9.2V14.8L9.2 17.5H14.8L17.5 14.8V9.2L14.8 6.5Z",
+            DROID_FRAME_PATH_DATA,
+        )
+        assertEquals("M9.5 10H14.5V14H9.5Z", DROID_CORE_PATH_DATA)
 
         // 1. Codex / OpenAI 6-petal blossom (8 closed subpaths, 8 SVG arcs including compressed arc flags)
         val blossomNodes = parseBrandPathNodes(OPENAI_BLOSSOM_PATH_DATA)
@@ -187,6 +206,19 @@ class BrandAndMotionParityTest {
         assertEquals(0.815f, agyLeftSweep.x3, 1e-4f)
         assertEquals(21.1f, agyLeftSweep.y3, 1e-4f)
         assertEquals(PathNode.Close, agyNodes.last())
+
+        // 5. Droid chamfered octagonal frame (2 closed subpaths for EvenOdd cutout) + central core
+        val droidFrameNodes = parseBrandPathNodes(DROID_FRAME_PATH_DATA)
+        assertEquals(18, droidFrameNodes.size)
+        assertEquals(PathNode.MoveTo(7.5f, 2.5f), droidFrameNodes.first())
+        assertEquals(2, droidFrameNodes.count { it === PathNode.Close })
+        assertEquals(PathNode.Close, droidFrameNodes.last())
+
+        val droidCoreNodes = parseBrandPathNodes(DROID_CORE_PATH_DATA)
+        assertEquals(5, droidCoreNodes.size)
+        assertEquals(PathNode.MoveTo(9.5f, 10f), droidCoreNodes.first())
+        assertEquals(1, droidCoreNodes.count { it === PathNode.Close })
+        assertEquals(PathNode.Close, droidCoreNodes.last())
     }
 
     @Test

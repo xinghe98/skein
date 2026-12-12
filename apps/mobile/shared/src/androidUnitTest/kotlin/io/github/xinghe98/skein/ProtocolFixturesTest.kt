@@ -130,11 +130,14 @@ class ProtocolFixturesTest {
 
         val resp = ProtocolJson.decodeFromJsonElement<AuthHandshakeResponse>(fixture.response.result!!)
         assertTrue(resp.zeroTelemetry)
-        assertEquals(4, resp.harnesses.size)
+        assertEquals(5, resp.harnesses.size)
         val openCode = resp.harnesses.first { it.kind == "opencode" }
         val agy = resp.harnesses.first { it.kind == "agy" }
+        val droid = resp.harnesses.first { it.kind == ProtocolConstants.HARNESS_DROID }
         assertFalse(openCode.capabilities.canSteer)
         assertTrue(agy.capabilities.canSteer)
+        assertEquals("Droid", droid.displayName)
+        assertTrue(droid.capabilities.canSteer)
     }
 
     @Test

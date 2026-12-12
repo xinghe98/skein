@@ -495,6 +495,16 @@ func seedOfflineSmokeHarnesses() []protocol.HarnessInfo {
 				{ID: "gemini-4-carbon", DisplayName: "Gemini 4 Carbon", Provider: "Google", ReasoningEffort: "medium", Efforts: []string{"low", "medium", "high"}},
 			},
 		},
+		{
+			Kind:          protocol.HarnessDroid,
+			DisplayName:   "Droid",
+			Available:     true,
+			CatalogStatus: "ready",
+			Models: []protocol.ModelInfo{
+				{ID: "claude-opus-5-5", DisplayName: "Opus 5.5", Provider: "Anthropic", ReasoningEffort: "high", Efforts: []string{"low", "medium", "high", "xhigh", "max"}, Default: true},
+				{ID: "auto", DisplayName: "Auto Model", Provider: "Factory"},
+			},
+		},
 	}
 }
 

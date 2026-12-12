@@ -1,5 +1,6 @@
 // Package acp implements the unified Agent Client Protocol (ACP v1) harness
-// adapter for OpenCode (`opencode acp`) and Antigravity (`agy acp --stdio --disable-telemetry`).
+// adapter for OpenCode (`opencode acp`), Antigravity (`agy acp --stdio --disable-telemetry`),
+// and Factory Droid (`droid exec --output-format acp --cwd <cwd>`).
 //
 // Hard Invariants:
 //   - Zero dependency on github.com/egoist/mygo or any GUI package.
@@ -34,6 +35,7 @@ const (
 	defaultHandshakeTimeout     = 15 * time.Second
 	defaultCloseTimeout         = 4 * time.Second
 	openCodeDiscoveryTimeout    = 25 * time.Second
+	droidDiscoveryTimeout       = 25 * time.Second
 	antigravityDiscoveryTimeout = 90 * time.Second
 	defaultCommandWaitTimeout   = 1500 * time.Millisecond
 	probeMaxOutputBytes         = 8 * 1024
@@ -63,6 +65,13 @@ var (
 		displayName: "Antigravity",
 		defaultEnv:  nil,
 	}
+
+	droidProfile = harnessProfile{
+		kind:        protocol.HarnessDroid,
+		baseName:    "droid",
+		displayName: "Droid",
+		defaultEnv:  nil,
+	}
 )
 
 // sessionTransport abstracts the stdio streams and lifecycle of either a real
@@ -75,7 +84,7 @@ type sessionTransport interface {
 	Close(ctx context.Context) error
 }
 
-// Driver implements adapter.Driver for an ACP v1 harness (OpenCode or Antigravity).
+// Driver implements adapter.Driver for an ACP v1 harness (OpenCode, Antigravity, or Droid).
 type Driver struct {
 	profile        harnessProfile
 	binaryOverride string
@@ -109,6 +118,15 @@ func NewOpenCodeDriver(binaryOverride string) adapter.Driver {
 func NewAntigravityDriver(binaryOverride string) adapter.Driver {
 	return &Driver{
 		profile:        antigravityProfile,
+		binaryOverride: strings.TrimSpace(binaryOverride),
+	}
+}
+
+// NewDroidDriver constructs an ACP adapter.Driver for Factory Droid
+// (`droid exec --output-format acp --cwd <cwd>`).
+func NewDroidDriver(binaryOverride string) adapter.Driver {
+	return &Driver{
+		profile:        droidProfile,
 		binaryOverride: strings.TrimSpace(binaryOverride),
 	}
 }
@@ -262,10 +280,14 @@ func (d *Driver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (a
 
 // DiscoveryTimeout returns the harness-appropriate timeout for dynamic ACP model discovery.
 func (d *Driver) DiscoveryTimeout() time.Duration {
-	if d.profile.kind == protocol.HarnessAntigravity {
+	switch d.profile.kind {
+	case protocol.HarnessAntigravity:
 		return antigravityDiscoveryTimeout
+	case protocol.HarnessDroid:
+		return droidDiscoveryTimeout
+	default:
+		return openCodeDiscoveryTimeout
 	}
-	return openCodeDiscoveryTimeout
 }
 
 // ContextFingerprint returns a deterministic SHA-256 hash covering the resolved binary,
@@ -351,6 +373,34 @@ func (d *Driver) contextFingerprintForBin(binPath string) string {
 			"AGY_HOME",
 			"ANTHROPIC_API_KEY",
 			"OPENAI_API_KEY",
+		}
+
+	case protocol.HarnessDroid:
+		// Intentionally omit ~/.factory/org-managed-settings.cache.json because
+		// `droid exec` refreshes its mtime on startup, which would otherwise
+		// trigger ModelCatalogManager's mid-discovery context-race retry loop.
+		if home != "" {
+			configPaths = append(configPaths,
+				filepath.Join(home, ".factory", "settings.json"),
+				filepath.Join(home, ".factory", "auth.v2.keyring"),
+				filepath.Join(home, ".factory", "host.json"),
+			)
+		}
+		if xdgCfg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdgCfg != "" {
+			configPaths = append(configPaths, filepath.Join(xdgCfg, "factory", "settings.json"))
+		}
+		if factoryHome := strings.TrimSpace(os.Getenv("FACTORY_HOME")); factoryHome != "" {
+			configPaths = append(configPaths, filepath.Join(factoryHome, "settings.json"))
+		}
+		envKeys = []string{
+			"FACTORY_API_KEY",
+			"FACTORY_HOME",
+			"ANTHROPIC_API_KEY",
+			"OPENAI_API_KEY",
+			"GEMINI_API_KEY",
+			"XAI_API_KEY",
+			"DEEPSEEK_API_KEY",
+			"OPENROUTER_API_KEY",
 		}
 	}
 
@@ -457,6 +507,22 @@ func (d *Driver) DiscoverModels(ctx context.Context) (adapter.ModelDiscoveryResu
 	})
 	if err != nil {
 		return adapter.ModelDiscoveryResult{}, classifyACPCatalogError(discCtx, err, transport.StderrTail(stderrDiagnosticBytes))
+	}
+
+	if acpMetaSupportsFactoryModelsList(initResp.AgentCapabilities.Meta) {
+		rawFactory, facErr := acp.SendRequest[json.RawMessage](conn, discCtx, "_factory/models/list", map[string]any{})
+		if facErr == nil {
+			models := extractFactoryModelsList(rawFactory, readFactoryDefaultModelID())
+			return adapter.ModelDiscoveryResult{
+				Models:      models,
+				ContextHash: ctxHash,
+				FetchedAt:   time.Now().UTC(),
+			}, nil
+		}
+		var reqErr *acp.RequestError
+		if !errors.As(facErr, &reqErr) || reqErr.Code != protocol.CodeMethodNotFound {
+			return adapter.ModelDiscoveryResult{}, classifyACPCatalogError(discCtx, facErr, transport.StderrTail(stderrDiagnosticBytes))
+		}
 	}
 
 	var rawResp acpRawSessionResponse
@@ -678,6 +744,11 @@ func (d *Driver) buildSessionArgs(cwd string) ([]string, error) {
 		if d.testArgsOverride != nil {
 			args = slices.Clone(d.testArgsOverride)
 		}
+	case protocol.HarnessDroid:
+		args = []string{"exec", "--output-format", "acp", "--cwd", cwd}
+		if d.testArgsOverride != nil {
+			args = slices.Clone(d.testArgsOverride)
+		}
 	default:
 		return nil, protocol.NewRPCError(
 			protocol.CodeInvalidParams,
@@ -738,7 +809,7 @@ func baselineCapabilities() protocol.Capabilities {
 
 func baselineCapabilitiesFor(kind protocol.HarnessKind) protocol.Capabilities {
 	return protocol.Capabilities{
-		CanSteer:            kind == protocol.HarnessAntigravity,
+		CanSteer:            kind == protocol.HarnessAntigravity || kind == protocol.HarnessDroid,
 		CanResume:           true,
 		SupportsThinking:    true,
 		SupportsApprovals:   true,
@@ -810,6 +881,23 @@ func fallbackDirsFor(kind protocol.HarnessKind) []string {
 		default:
 			add("/usr/local/bin")
 			add("/usr/bin")
+		}
+	case protocol.HarnessDroid:
+		if home != "" {
+			add(filepath.Join(home, "bin"))
+			add(filepath.Join(home, ".local", "bin"))
+			add(filepath.Join(home, ".factory", "bin"))
+		}
+		if runtime.GOOS == "windows" {
+			if localAppData != "" {
+				add(filepath.Join(localAppData, "factory", "bin"))
+			}
+			if appData != "" {
+				add(filepath.Join(appData, "npm"))
+			}
+		} else {
+			add("/opt/homebrew/bin")
+			add("/usr/local/bin")
 		}
 	}
 	return dirs

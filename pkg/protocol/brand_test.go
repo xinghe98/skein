@@ -4,7 +4,7 @@ import "testing"
 
 func TestBrandIDValid(t *testing.T) {
 	all := []BrandID{
-		BrandCodex, BrandOMP, BrandOpenCode, BrandAntigravity,
+		BrandCodex, BrandOMP, BrandOpenCode, BrandAntigravity, BrandDroid,
 		BrandOpenAI, BrandAnthropic, BrandGoogle, BrandXAI,
 		BrandDeepSeek, BrandZhipu, BrandQwen, BrandMoonshot,
 		BrandMeta, BrandMistral, BrandMiniMax, BrandOpenRouter,
@@ -36,6 +36,8 @@ func TestResolveHarnessBrand(t *testing.T) {
 		{HarnessOpenCode, BrandOpenCode},
 		{HarnessAntigravity, BrandAntigravity},
 		{HarnessKind("antigravity"), BrandAntigravity},
+		{HarnessDroid, BrandDroid},
+		{HarnessKind("factory"), BrandDroid},
 		{HarnessKind(" CODEX "), BrandCodex},
 		{HarnessPTY, ""},
 		{HarnessKind(""), ""},
@@ -415,6 +417,30 @@ func TestResolveModelBrand(t *testing.T) {
 			provider:    "Antigravity",
 			harness:     HarnessAntigravity,
 			want:        BrandAntigravity,
+		},
+		{
+			name:        "Factory Auto Model resolves BrandDroid",
+			modelID:     "auto",
+			displayName: "Auto Model",
+			provider:    "Factory",
+			harness:     HarnessDroid,
+			want:        BrandDroid,
+		},
+		{
+			name:        "Droid hosted Claude resolves BrandAnthropic",
+			modelID:     "claude-opus-5-5",
+			displayName: "Opus 5.5",
+			provider:    "Anthropic",
+			harness:     HarnessDroid,
+			want:        BrandAnthropic,
+		},
+		{
+			name:        "Droid unknown model falls back to BrandDroid",
+			modelID:     "beam-1.0",
+			displayName: "Beam 1.0",
+			provider:    "",
+			harness:     HarnessDroid,
+			want:        BrandDroid,
 		},
 		{
 			name:        "Provider company must NOT false-match OMP",

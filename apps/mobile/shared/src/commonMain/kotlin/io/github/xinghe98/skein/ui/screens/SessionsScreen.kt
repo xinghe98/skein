@@ -1479,6 +1479,7 @@ private fun localizedHarnessGroupLabel(raw: String): String = when (raw.trim().l
     ProtocolConstants.HARNESS_OMP -> skeinString(SkeinStr.harness_omp)
     ProtocolConstants.HARNESS_OPENCODE -> skeinString(SkeinStr.harness_opencode)
     ProtocolConstants.HARNESS_AGY, "antigravity" -> skeinString(SkeinStr.harness_agy)
+    ProtocolConstants.HARNESS_DROID, "factory" -> skeinString(SkeinStr.harness_droid)
     "", "unknown" -> skeinString(SkeinStr.sidebar_harness_unknown)
     else -> harnessShortName(raw)
 }

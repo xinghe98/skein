@@ -45,9 +45,12 @@ func runHelperACPProcess() {
 	args := os.Args[1:]
 
 	if len(args) == 1 && args[0] == "--version" {
-		if mode == "agy" {
+		switch mode {
+		case "agy":
 			_, _ = fmt.Fprintln(os.Stdout, "1.5.22")
-		} else {
+		case "droid":
+			_, _ = fmt.Fprintln(os.Stdout, "1.17.2")
+		default:
 			_, _ = fmt.Fprintln(os.Stdout, "1.19.6")
 		}
 		os.Exit(0)
@@ -86,6 +89,13 @@ func runHelperACPProcess() {
 		if os.Getenv("OPENCODE_DISABLE_AUTOUPDATE") != "1" {
 			_, _ = fmt.Fprintf(os.Stderr, "opencode helper missing OPENCODE_DISABLE_AUTOUPDATE=1\n")
 			os.Exit(5)
+		}
+	case "droid":
+		wantCwd := os.Getenv(helperCwdKey)
+		expected := []string{"exec", "--output-format", "acp", "--cwd", wantCwd}
+		if !slices.Equal(args, expected) {
+			_, _ = fmt.Fprintf(os.Stderr, "droid helper got unexpected args %v, want %v\n", args, expected)
+			os.Exit(8)
 		}
 	}
 
@@ -254,6 +264,7 @@ type mockACPAgent struct {
 
 	enableResume      bool
 	enableLoadSession bool
+	agentCapsMeta     acp.Meta
 
 	initCalls     int
 	lastInitReq   acp.InitializeRequest
@@ -354,6 +365,7 @@ func (a *mockACPAgent) Initialize(_ context.Context, params acp.InitializeReques
 			Version: "1.19.6",
 		},
 		AgentCapabilities: acp.AgentCapabilities{
+			Meta:        a.agentCapsMeta,
 			LoadSession: a.enableLoadSession,
 			PromptCapabilities: acp.PromptCapabilities{
 				EmbeddedContext: true,
@@ -688,6 +700,13 @@ func TestSubprocessProbeAndRealHelperRoundtrip(t *testing.T) {
 			driver:      NewOpenCodeDriver(os.Args[0]).(*Driver),
 			wantVersion: "1.19.6",
 			wantKind:    protocol.HarnessOpenCode,
+		},
+		{
+			name:        "DroidSubprocess",
+			mode:        "droid",
+			driver:      NewDroidDriver(os.Args[0]).(*Driver),
+			wantVersion: "1.17.2",
+			wantKind:    protocol.HarnessDroid,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2843,6 +2862,7 @@ func TestACPCommandDiscovererAndAntigravityCompliance(t *testing.T) {
 		}{
 			{name: "antigravity", driver: NewAntigravityDriver(os.Args[0]).(*Driver), mode: "agy"},
 			{name: "opencode", driver: NewOpenCodeDriver(os.Args[0]).(*Driver), mode: "opencode"},
+			{name: "droid", driver: NewDroidDriver(os.Args[0]).(*Driver), mode: "droid"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				tc.driver.testDiscoverEnv = map[string]string{
@@ -2988,6 +3008,7 @@ func TestACPSubprocessPropagatesPeerExtraEnv(t *testing.T) {
 	}{
 		{name: "opencode", driver: NewOpenCodeDriver(os.Args[0]), mode: "opencode"},
 		{name: "antigravity", driver: NewAntigravityDriver(os.Args[0]), mode: "agy"},
+		{name: "droid", driver: NewDroidDriver(os.Args[0]), mode: "droid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handle, err := tc.driver.StartSession(ctx, adapter.SessionConfig{
@@ -3151,5 +3172,859 @@ func TestACPAntigravityPromptSteersMidTurn(t *testing.T) {
 	}
 	if completedCount != 1 {
 		t.Fatalf("expected single EventTurnCompleted after steered continuation settles, got %d", completedCount)
+	}
+}
+
+// --- 8. Factory Droid ACP Support (`droid exec --output-format acp --cwd <cwd>`) ---
+
+func TestDroidModelDiscovererFactoryModelsListAndFallback(t *testing.T) {
+	ctx := context.Background()
+
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("FACTORY_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("FACTORY_API_KEY", "fk-test-1")
+
+	factoryDir := filepath.Join(fakeHome, ".factory")
+	if err := os.MkdirAll(factoryDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settingsPath := filepath.Join(factoryDir, "settings.json")
+	if err := os.WriteFile(settingsPath, []byte(`{"model":"glm-5.3"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	drv := NewDroidDriver("").(*Driver)
+	if drv.Kind() != protocol.HarnessDroid {
+		t.Fatalf("Droid Kind() = %q, want %q", drv.Kind(), protocol.HarnessDroid)
+	}
+	if drv.DiscoveryTimeout() != 25*time.Second {
+		t.Fatalf("Droid DiscoveryTimeout() = %v, want 25s", drv.DiscoveryTimeout())
+	}
+	if !baselineCapabilitiesFor(protocol.HarnessDroid).CanSteer {
+		t.Fatal("expected Droid baseline Capabilities.CanSteer = true")
+	}
+
+	fp1, err := drv.ContextFingerprint(ctx)
+	if err != nil || fp1 == "" {
+		t.Fatalf("ContextFingerprint failed: fp=%q err=%v", fp1, err)
+	}
+
+	t.Run("factory_models_list_zero_ghost_session_and_provider_inference", func(t *testing.T) {
+		var mu sync.Mutex
+		var methods []string
+		var spawnedArgs []string
+
+		d := NewDroidDriver("").(*Driver)
+		d.testSpawnAttempted = func(_ string, args []string) {
+			spawnedArgs = slices.Clone(args)
+		}
+		d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+			return newRawACPPipeTransport(func(req rawRPCRequest, send func(any)) {
+				mu.Lock()
+				methods = append(methods, req.Method)
+				mu.Unlock()
+				switch req.Method {
+				case "initialize":
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"result": map[string]any{
+							"protocolVersion": 1,
+							"agentCapabilities": map[string]any{
+								"loadSession": true,
+								"promptCapabilities": map[string]any{
+									"image":           true,
+									"embeddedContext": true,
+								},
+								"sessionCapabilities": map[string]any{
+									"list":   map[string]any{},
+									"resume": map[string]any{},
+									"close":  map[string]any{},
+									"fork":   map[string]any{},
+								},
+								"_meta": map[string]any{
+									"terminal-auth": true,
+									"factory": map[string]any{
+										"modelsList":         true,
+										"promptWhileRunning": true,
+										"messageRetraction":  true,
+									},
+								},
+							},
+						},
+					})
+				case "_factory/models/list":
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"result": map[string]any{
+							"models": []map[string]any{
+								{
+									"id":                        "auto",
+									"displayName":               "Auto",
+									"shortDisplayName":          "Auto",
+									"modelProvider":             "factory",
+									"supportedReasoningEfforts": []string{"none"},
+									"defaultReasoningEffort":    "none",
+									"isCustom":                  false,
+									"disabled":                  false,
+								},
+								{
+									"id":                        "deepseek-v4.1-flash",
+									"displayName":               "DeepSeek V4.1 Flash",
+									"modelProvider":             "factory",
+									"supportedReasoningEfforts": []string{"low", "medium", "high"},
+									"defaultReasoningEffort":    "medium",
+									"disabled":                  false,
+								},
+								{
+									"id":                        "glm-5.3",
+									"displayName":               "GLM 5.3",
+									"modelProvider":             "factory",
+									"supportedReasoningEfforts": []string{"low", "high"},
+									"defaultReasoningEffort":    "high",
+									"disabled":                  false,
+								},
+								{
+									"id":                        "claude-opus-5-5",
+									"displayName":               "Opus 5.5",
+									"shortDisplayName":          "Opus 5.5",
+									"modelProvider":             "anthropic",
+									"supportedReasoningEfforts": []string{"low", "medium", "high", "xhigh", "max"},
+									"defaultReasoningEffort":    "medium",
+									"disabled":                  false,
+								},
+								{
+									"id":                        "qwen3.8-max",
+									"displayName":               "Qwen 3.8 Max",
+									"modelProvider":             "factory",
+									"supportedReasoningEfforts": []string{"low", "medium", "high"},
+									"defaultReasoningEffort":    "medium",
+									"disabled":                  false,
+								},
+								{
+									"id":                        "kimi-k2.5",
+									"displayName":               "Kimi K2.5",
+									"modelProvider":             "factory",
+									"supportedReasoningEfforts": []string{"off"},
+									"defaultReasoningEffort":    "off",
+									"disabled":                  false,
+								},
+								{
+									"id":                        "minimax-m2.5",
+									"displayName":               "MiniMax M2.5",
+									"modelProvider":             "factory",
+									"supportedReasoningEfforts": []string{"medium"},
+									"defaultReasoningEffort":    "medium",
+									"disabled":                  false,
+								},
+								{
+									"id":                        "nemotron-ultra",
+									"displayName":               "Nemotron Ultra",
+									"modelProvider":             "factory",
+									"supportedReasoningEfforts": []string{"low", "high"},
+									"defaultReasoningEffort":    "low",
+									"disabled":                  false,
+								},
+								{
+									"id":            "deprecated-model",
+									"displayName":   "Deprecated",
+									"modelProvider": "factory",
+									"disabled":      true,
+								},
+							},
+						},
+					})
+				}
+			}), nil
+		}
+
+		res, err := d.DiscoverModels(ctx)
+		if err != nil {
+			t.Fatalf("Droid DiscoverModels failed: %v", err)
+		}
+		if len(spawnedArgs) != 5 || spawnedArgs[0] != "exec" || spawnedArgs[1] != "--output-format" || spawnedArgs[2] != "acp" || spawnedArgs[3] != "--cwd" {
+			t.Fatalf("unexpected Droid launch args: %v", spawnedArgs)
+		}
+		mu.Lock()
+		gotMethods := slices.Clone(methods)
+		mu.Unlock()
+		if !slices.Equal(gotMethods, []string{"initialize", "_factory/models/list"}) {
+			t.Fatalf("expected zero-ghost RPC sequence [initialize _factory/models/list], got %v", gotMethods)
+		}
+
+		if len(res.Models) != 8 {
+			t.Fatalf("expected 8 enabled models (disabled filtered out), got %d: %+v", len(res.Models), res.Models)
+		}
+		// settings.json specifies "glm-5.3" -> marked Default and hoisted to index 0.
+		if res.Models[0].ID != "glm-5.3" || !res.Models[0].Default || res.Models[0].Provider != "Zhipu" {
+			t.Fatalf("expected glm-5.3 hoisted as default at index 0, got %+v", res.Models[0])
+		}
+
+		byID := make(map[string]protocol.ModelInfo, len(res.Models))
+		for _, m := range res.Models {
+			byID[m.ID] = m
+		}
+		if _, exists := byID["deprecated-model"]; exists {
+			t.Fatal("disabled model must be skipped")
+		}
+		if m := byID["auto"]; m.Provider != "Factory" || len(m.Efforts) != 0 || m.ReasoningEffort != "" {
+			t.Fatalf("auto expected Factory + non-reasoning empty Efforts, got %+v", m)
+		}
+		if m := byID["deepseek-v4.1-flash"]; m.Provider != "DeepSeek" || !slices.Equal(m.Efforts, []string{"low", "medium", "high"}) || m.ReasoningEffort != "medium" {
+			t.Fatalf("deepseek-v4.1-flash mismatch: %+v", m)
+		}
+		if m := byID["claude-opus-5-5"]; m.Provider != "Anthropic" || m.DisplayName != "Opus 5.5" || !slices.Equal(m.Efforts, []string{"low", "medium", "high", "xhigh", "max"}) || m.ReasoningEffort != "medium" {
+			t.Fatalf("claude-opus-5-5 mismatch: %+v", m)
+		}
+		if m := byID["qwen3.8-max"]; m.Provider != "Qwen" {
+			t.Fatalf("qwen3.8-max provider mismatch: %+v", m)
+		}
+		if m := byID["kimi-k2.5"]; m.Provider != "Moonshot" || len(m.Efforts) != 0 || m.ReasoningEffort != "" {
+			t.Fatalf("kimi-k2.5 expected Moonshot + non-reasoning for single 'off', got %+v", m)
+		}
+		if m := byID["minimax-m2.5"]; m.Provider != "MiniMax" {
+			t.Fatalf("minimax-m2.5 provider mismatch: %+v", m)
+		}
+		if m := byID["nemotron-ultra"]; m.Provider != "NVIDIA" {
+			t.Fatalf("nemotron-ultra provider mismatch: %+v", m)
+		}
+	})
+
+	t.Run("factory_models_list_default_fallback_to_claude_opus_5_5", func(t *testing.T) {
+		raw := json.RawMessage(`{"models":[
+			{"id":"auto","displayName":"Auto","modelProvider":"factory","supportedReasoningEfforts":["none"],"defaultReasoningEffort":"none"},
+			{"id":"claude-opus-5-5","displayName":"Opus 5.5","modelProvider":"anthropic","supportedReasoningEfforts":["low","medium","high"],"defaultReasoningEffort":"medium"}
+		]}`)
+		models := extractFactoryModelsList(raw, "")
+		if len(models) != 2 || models[0].ID != "claude-opus-5-5" || !models[0].Default {
+			t.Fatalf("expected fallback default claude-opus-5-5 hoisted to index 0, got %+v", models)
+		}
+	})
+
+	t.Run("factory_models_list_method_not_found_falls_back_to_session_new", func(t *testing.T) {
+		var mu sync.Mutex
+		var methods []string
+
+		d := NewDroidDriver("").(*Driver)
+		d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+			return newRawACPPipeTransport(func(req rawRPCRequest, send func(any)) {
+				mu.Lock()
+				methods = append(methods, req.Method)
+				mu.Unlock()
+				switch req.Method {
+				case "initialize":
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"result": map[string]any{
+							"protocolVersion": 1,
+							"agentCapabilities": map[string]any{
+								"sessionCapabilities": map[string]any{
+									"close": map[string]any{},
+								},
+								"_meta": map[string]any{
+									"factory": map[string]any{
+										"modelsList": true,
+									},
+								},
+							},
+						},
+					})
+				case "_factory/models/list":
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"error": map[string]any{
+							"code":    -32601,
+							"message": "Method not found",
+						},
+					})
+				case "session/new":
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"result":  droidSessionNewPayload("claude-opus-5-5", "high", "auto-medium"),
+					})
+				case "session/close":
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"result":  map[string]any{},
+					})
+				}
+			}), nil
+		}
+
+		res, err := d.DiscoverModels(ctx)
+		if err != nil {
+			t.Fatalf("DiscoverModels fallback failed: %v", err)
+		}
+		mu.Lock()
+		gotMethods := slices.Clone(methods)
+		mu.Unlock()
+		if !slices.Equal(gotMethods, []string{"initialize", "_factory/models/list", "session/new", "session/close"}) {
+			t.Fatalf("expected fallback RPC sequence, got %v", gotMethods)
+		}
+		if len(res.Models) == 0 || res.Models[0].ID != "claude-opus-5-5" || !res.Models[0].Default {
+			t.Fatalf("unexpected fallback models: %+v", res.Models)
+		}
+	})
+
+	// Mutating ~/.factory/settings.json must invalidate ContextFingerprint.
+	if err := os.WriteFile(settingsPath, []byte(`{"model":"claude-opus-5-5"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fp2, err := drv.ContextFingerprint(ctx)
+	if err != nil || fp2 == fp1 {
+		t.Fatalf("expected Droid ContextFingerprint to change on settings.json edit: fp1=%q fp2=%q err=%v", fp1, fp2, err)
+	}
+}
+
+func droidSessionNewPayload(currentModel, currentEffort, currentAutonomy string) map[string]any {
+	return map[string]any{
+		"sessionId": "ses_droid_1",
+		"configOptions": []map[string]any{
+			{
+				"id":           "autonomy_level",
+				"name":         "Autonomy Level",
+				"type":         "select",
+				"category":     "mode",
+				"currentValue": currentAutonomy,
+				"options": []map[string]any{
+					{"value": "normal", "name": "Normal"},
+					{"value": "spec", "name": "Spec"},
+					{"value": "auto-low", "name": "Auto Low"},
+					{"value": "auto-medium", "name": "Auto Medium"},
+					{"value": "auto-high", "name": "Auto High"},
+				},
+			},
+			{
+				"id":           "model",
+				"name":         "Model",
+				"type":         "select",
+				"category":     "model",
+				"currentValue": currentModel,
+				"options": []map[string]any{
+					{
+						"value": "auto",
+						"name":  "Auto",
+						"_meta": map[string]any{
+							"factory": map[string]any{
+								"supportedReasoningEfforts": []string{"none"},
+								"defaultReasoningEffort":    "none",
+							},
+						},
+					},
+					{
+						"value": "claude-opus-5-5",
+						"name":  "Opus 5.5",
+						"_meta": map[string]any{
+							"factory": map[string]any{
+								"supportedReasoningEfforts": []string{"low", "medium", "high", "xhigh", "max"},
+								"defaultReasoningEffort":    "medium",
+							},
+						},
+					},
+					{
+						"value": "qwen3.8-max",
+						"name":  "Qwen 3.8 Max",
+						"_meta": map[string]any{
+							"factory": map[string]any{
+								"supportedReasoningEfforts": []string{"low", "medium", "high"},
+								"defaultReasoningEffort":    "medium",
+							},
+						},
+					},
+					{
+						"value": "deepseek-v4.1-flash",
+						"name":  "DeepSeek V4.1 Flash",
+						"_meta": map[string]any{
+							"factory": map[string]any{
+								"supportedReasoningEfforts": []string{"low", "medium", "high"},
+								"defaultReasoningEffort":    "low",
+							},
+						},
+					},
+					{
+						// Plain model without _meta.factory should fall back to reasoning_effort options
+						// even though legacy models.availableModels is non-empty without effort suffixes.
+						"value": "gpt-5.3-codex",
+						"name":  "GPT-5.3 Codex",
+					},
+				},
+			},
+			{
+				"id":           "reasoning_effort",
+				"name":         "Reasoning Effort",
+				"type":         "select",
+				"category":     "thought_level",
+				"currentValue": currentEffort,
+				"options": []map[string]any{
+					{"value": "low", "name": "Low"},
+					{"value": "medium", "name": "Medium"},
+					{"value": "high", "name": "High"},
+					{"value": "xhigh", "name": "XHigh"},
+					{"value": "max", "name": "Max"},
+				},
+			},
+		},
+		"models": map[string]any{
+			"currentModelId": currentModel,
+			"availableModels": []map[string]any{
+				{"modelId": "auto", "name": "Auto"},
+				{"modelId": "claude-opus-5-5", "name": "Opus 5.5"},
+				{"modelId": "qwen3.8-max", "name": "Qwen 3.8 Max"},
+				{"modelId": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash"},
+				{"modelId": "gpt-5.3-codex", "name": "GPT-5.3 Codex"},
+			},
+		},
+		"modes": map[string]any{
+			"currentModeId": currentAutonomy,
+			"availableModes": []map[string]any{
+				{"id": "normal", "name": "Normal"},
+				{"id": "spec", "name": "Spec"},
+				{"id": "auto-low", "name": "Auto Low"},
+				{"id": "auto-medium", "name": "Auto Medium"},
+				{"id": "auto-high", "name": "Auto High"},
+			},
+		},
+	}
+}
+
+func TestDroidExtractACPModelsPreservesQwenMaxAndMetaEfforts(t *testing.T) {
+	payloadBytes, err := json.Marshal(droidSessionNewPayload("claude-opus-5-5", "high", "auto-medium"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rawResp acpRawSessionResponse
+	if err := json.Unmarshal(payloadBytes, &rawResp); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify BOTH parseRawConfigOptions and fromSDKConfigOptions produce identical Droid results.
+	var sdkResp acp.NewSessionResponse
+	if err := json.Unmarshal(payloadBytes, &sdkResp); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		selects []acpConfigSelect
+	}{
+		{name: "parseRawConfigOptions", selects: parseRawConfigOptions(rawResp.ConfigOptions)},
+		{name: "fromSDKConfigOptions", selects: fromSDKConfigOptions(sdkResp.ConfigOptions)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extracted := extractACPModels(tc.selects, rawResp.Models, droidProfile)
+			if extracted.ModelConfigID != "model" {
+				t.Fatalf("ModelConfigID = %q, want %q", extracted.ModelConfigID, "model")
+			}
+			if extracted.ThoughtConfigID != "reasoning_effort" {
+				t.Fatalf("ThoughtConfigID = %q, want %q", extracted.ThoughtConfigID, "reasoning_effort")
+			}
+			if len(extracted.Models) != 5 {
+				t.Fatalf("expected 5 models, got %d: %+v", len(extracted.Models), extracted.Models)
+			}
+			if extracted.Models[0].ID != "claude-opus-5-5" || !extracted.Models[0].Default || extracted.Models[0].ReasoningEffort != "high" {
+				t.Fatalf("expected current model claude-opus-5-5 at index 0 with CurrentEffort=high, got %+v", extracted.Models[0])
+			}
+
+			byID := make(map[string]protocol.ModelInfo, len(extracted.Models))
+			for _, m := range extracted.Models {
+				byID[m.ID] = m
+			}
+
+			// qwen3.8-max MUST NOT have "-max" stripped!
+			qwen, ok := byID["qwen3.8-max"]
+			if !ok {
+				t.Fatalf("qwen3.8-max was stripped or missing from extracted models: %+v", extracted.Models)
+			}
+			if qwen.Provider != "Qwen" || qwen.DisplayName != "Qwen 3.8 Max" || !slices.Equal(qwen.Efforts, []string{"low", "medium", "high"}) || qwen.ReasoningEffort != "medium" {
+				t.Fatalf("unexpected qwen3.8-max metadata: %+v", qwen)
+			}
+
+			// auto has supportedReasoningEfforts:["none"] -> non-reasoning (nil Efforts).
+			autoModel := byID["auto"]
+			if autoModel.Provider != "Factory" || len(autoModel.Efforts) != 0 || autoModel.ReasoningEffort != "" {
+				t.Fatalf("unexpected auto metadata: %+v", autoModel)
+			}
+
+			// Non-current model with per-model defaultReasoningEffort="low" preserves its own default.
+			ds := byID["deepseek-v4.1-flash"]
+			if ds.Provider != "DeepSeek" || !slices.Equal(ds.Efforts, []string{"low", "medium", "high"}) || ds.ReasoningEffort != "low" {
+				t.Fatalf("unexpected deepseek-v4.1-flash metadata: %+v", ds)
+			}
+
+			// Plain model without _meta.factory falls back to thoughtEfforts despite non-empty legacy models!
+			gpt := byID["gpt-5.3-codex"]
+			if gpt.Provider != "OpenAI" || !slices.Equal(gpt.Efforts, []string{"low", "medium", "high", "xhigh", "max"}) || gpt.ReasoningEffort != "high" {
+				t.Fatalf("expected gpt-5.3-codex to fall back to thoughtEfforts, got %+v", gpt)
+			}
+		})
+	}
+
+	t.Run("legacy_only_preserves_qwen38_max_and_parses_meta", func(t *testing.T) {
+		qwenMeta, _ := acp.NewMeta(map[string]any{
+			"factory": map[string]any{
+				"supportedReasoningEfforts": []string{"low", "medium", "high"},
+				"defaultReasoningEffort":    "medium",
+			},
+		})
+		autoMeta, _ := acp.NewMeta(map[string]any{
+			"factory": map[string]any{
+				"supportedReasoningEfforts": []string{"none"},
+				"defaultReasoningEffort":    "none",
+			},
+		})
+		extracted := extractACPModels(nil, &acpLegacyModels{
+			CurrentModelId: "qwen3.8-max",
+			AvailableModels: []acpLegacyModel{
+				{ModelId: "auto", Name: "Auto", Meta: autoMeta},
+				{ModelId: "qwen3.8-max", Name: "Qwen 3.8 Max", Meta: qwenMeta},
+			},
+		}, droidProfile)
+		if len(extracted.Models) != 2 {
+			t.Fatalf("expected 2 models, got %+v", extracted.Models)
+		}
+		if extracted.Models[0].ID != "qwen3.8-max" || !extracted.Models[0].Default || !slices.Equal(extracted.Models[0].Efforts, []string{"low", "medium", "high"}) || extracted.Models[0].ReasoningEffort != "medium" {
+			t.Fatalf("unexpected legacy qwen3.8-max model[0]: %+v", extracted.Models[0])
+		}
+		if extracted.Models[1].ID != "auto" || len(extracted.Models[1].Efforts) != 0 {
+			t.Fatalf("unexpected legacy auto model[1]: %+v", extracted.Models[1])
+		}
+	})
+}
+
+func TestDroidAutonomyAccessModeSyncAndTransitions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Part 1: Verify initial AccessMode sync when Droid session/new defaults to "auto-medium".
+	for _, tc := range []struct {
+		name         string
+		reqMode      protocol.AccessMode
+		wantAutonomy string
+		wantAccess   protocol.AccessMode
+	}{
+		{name: "default_empty_maps_to_normal", reqMode: "", wantAutonomy: "normal", wantAccess: protocol.AccessAsk},
+		{name: "ask_maps_to_normal", reqMode: protocol.AccessAsk, wantAutonomy: "normal", wantAccess: protocol.AccessAsk},
+		{name: "auto_edit_maps_to_auto_low", reqMode: protocol.AccessAutoEdit, wantAutonomy: "auto-low", wantAccess: protocol.AccessAutoEdit},
+		{name: "full_auto_maps_to_auto_high", reqMode: protocol.AccessFullAuto, wantAutonomy: "auto-high", wantAccess: protocol.AccessFullAuto},
+		{name: "plan_maps_to_spec", reqMode: protocol.AccessPlan, wantAutonomy: "spec", wantAccess: protocol.AccessPlan},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				mu           sync.Mutex
+				currAutonomy = "auto-medium"
+				configCalls  []struct{ ConfigID, Value string }
+			)
+			d := NewDroidDriver("").(*Driver)
+			d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+				return newRawACPPipeTransport(func(req rawRPCRequest, send func(any)) {
+					switch req.Method {
+					case "initialize":
+						send(map[string]any{
+							"jsonrpc": "2.0",
+							"id":      req.ID,
+							"result": map[string]any{
+								"protocolVersion": 1,
+								"agentCapabilities": map[string]any{
+									"sessionCapabilities": map[string]any{"close": map[string]any{}},
+								},
+							},
+						})
+					case "session/new":
+						mu.Lock()
+						payload := droidSessionNewPayload("claude-opus-5-5", "high", currAutonomy)
+						mu.Unlock()
+						send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": payload})
+					case "session/set_config_option":
+						var p struct {
+							ConfigID string `json:"configId"`
+							Value    string `json:"value"`
+						}
+						_ = json.Unmarshal(req.Params, &p)
+						mu.Lock()
+						configCalls = append(configCalls, struct{ ConfigID, Value string }{p.ConfigID, p.Value})
+						if p.ConfigID == "autonomy_level" {
+							currAutonomy = p.Value
+						}
+						payload := droidSessionNewPayload("claude-opus-5-5", "high", currAutonomy)
+						mu.Unlock()
+						send(map[string]any{
+							"jsonrpc": "2.0",
+							"id":      req.ID,
+							"result":  map[string]any{"configOptions": payload["configOptions"]},
+						})
+					case "session/close":
+						send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{}})
+					}
+				}), nil
+			}
+
+			handle, err := d.StartSession(ctx, adapter.SessionConfig{
+				SessionID:    "sess-droid-init-" + tc.name,
+				WorktreePath: t.TempDir(),
+				AccessMode:   tc.reqMode,
+			})
+			if err != nil {
+				t.Fatalf("StartSession failed: %v", err)
+			}
+			defer func() { _ = handle.Close() }()
+
+			mu.Lock()
+			gotCalls := slices.Clone(configCalls)
+			gotAutonomy := currAutonomy
+			mu.Unlock()
+			if len(gotCalls) != 1 || gotCalls[0].ConfigID != "autonomy_level" || gotCalls[0].Value != tc.wantAutonomy {
+				t.Fatalf("expected initial autonomy_level=%q call, got %+v", tc.wantAutonomy, gotCalls)
+			}
+			if gotAutonomy != tc.wantAutonomy {
+				t.Fatalf("upstream autonomy = %q, want %q", gotAutonomy, tc.wantAutonomy)
+			}
+			sh := handle.(*sessionHandle)
+			sh.mu.Lock()
+			gotAccess := sh.accessMode
+			sh.mu.Unlock()
+			if gotAccess != tc.wantAccess {
+				t.Fatalf("session accessMode = %q, want %q", gotAccess, tc.wantAccess)
+			}
+		})
+	}
+
+	// Part 2: Runtime SetAccessMode transitions & upstream CurrentModeUpdate mapping.
+	t.Run("runtime_transitions_and_upstream_current_mode_updates", func(t *testing.T) {
+		var (
+			mu           sync.Mutex
+			currAutonomy = "auto-medium"
+			configCalls  []struct{ ConfigID, Value string }
+			rawTransport *rawACPPipeTransport
+		)
+		sink := newRecordingSink()
+		d := NewDroidDriver("").(*Driver)
+		d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+			rawTransport = newRawACPPipeTransport(func(req rawRPCRequest, send func(any)) {
+				switch req.Method {
+				case "initialize":
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"result": map[string]any{
+							"protocolVersion": 1,
+							"agentCapabilities": map[string]any{
+								"sessionCapabilities": map[string]any{"close": map[string]any{}},
+							},
+						},
+					})
+				case "session/new":
+					mu.Lock()
+					payload := droidSessionNewPayload("claude-opus-5-5", "high", currAutonomy)
+					mu.Unlock()
+					send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": payload})
+				case "session/set_config_option":
+					var p struct {
+						ConfigID string `json:"configId"`
+						Value    string `json:"value"`
+					}
+					_ = json.Unmarshal(req.Params, &p)
+					mu.Lock()
+					configCalls = append(configCalls, struct{ ConfigID, Value string }{p.ConfigID, p.Value})
+					if p.ConfigID == "autonomy_level" {
+						currAutonomy = p.Value
+					}
+					payload := droidSessionNewPayload("claude-opus-5-5", "high", currAutonomy)
+					mu.Unlock()
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"result":  map[string]any{"configOptions": payload["configOptions"]},
+					})
+				case "session/close":
+					send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{}})
+				}
+			})
+			return rawTransport, nil
+		}
+
+		handle, err := d.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-droid-runtime",
+			WorktreePath: t.TempDir(),
+			AccessMode:   protocol.AccessAsk,
+			Sink:         sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		transitions := []struct {
+			target       protocol.AccessMode
+			wantAutonomy string
+		}{
+			{protocol.AccessAutoEdit, "auto-low"},
+			{protocol.AccessFullAuto, "auto-high"},
+			{protocol.AccessPlan, "spec"},
+			{protocol.AccessAsk, "normal"},
+		}
+		for _, tr := range transitions {
+			if err := handle.SetAccessMode(ctx, tr.target); err != nil {
+				t.Fatalf("SetAccessMode(%s) failed: %v", tr.target, err)
+			}
+			mu.Lock()
+			gotAutonomy := currAutonomy
+			mu.Unlock()
+			if gotAutonomy != tr.wantAutonomy {
+				t.Fatalf("after SetAccessMode(%s), upstream autonomy = %q, want %q", tr.target, gotAutonomy, tr.wantAutonomy)
+			}
+		}
+
+		// Upstream CurrentModeUpdate notifications map Droid autonomy modes to canonical AccessMode.
+		for _, up := range []struct {
+			modeID     string
+			wantAccess protocol.AccessMode
+		}{
+			{"spec", protocol.AccessPlan},
+			{"auto-low", protocol.AccessAutoEdit},
+			{"auto-medium", protocol.AccessFullAuto},
+			{"normal", protocol.AccessAsk},
+		} {
+			sink.reset()
+			rawTransport.sendNotification("session/update", map[string]any{
+				"sessionId": "ses_droid_1",
+				"update": map[string]any{
+					"sessionUpdate": "current_mode_update",
+					"currentModeId": up.modeID,
+				},
+			})
+			sink.waitFor(t, 3*time.Second, func(evs []recordedEvent) bool {
+				for _, e := range evs {
+					if e.typ == protocol.EventSessionUpdated {
+						if sess, ok := e.payload.(protocol.Session); ok && sess.AccessMode == up.wantAccess {
+							return true
+						}
+					}
+				}
+				return false
+			})
+		}
+	})
+}
+
+func TestDroidPromptWhileRunningSteersMidTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	worktree := t.TempDir()
+	turn1Entered := make(chan struct{})
+	turn1Release := make(chan struct{})
+	steerReceived := make(chan string, 1)
+
+	agent := newMockACPAgent()
+	meta, err := acp.NewMeta(map[string]any{
+		"terminal-auth": true,
+		"factory": map[string]any{
+			"modelsList":         true,
+			"promptWhileRunning": true,
+			"messageRetraction":  true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent.agentCapsMeta = meta
+
+	var promptCalls atomic.Int32
+	agent.promptHandler = func(pCtx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+		n := promptCalls.Add(1)
+		if n == 1 {
+			_ = a.conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("Droid working on turn 1..."),
+			})
+			close(turn1Entered)
+			<-turn1Release
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+		var text string
+		for _, b := range params.Prompt {
+			if b.Text != nil {
+				text += b.Text.Text
+			}
+		}
+		steerReceived <- text
+		_ = a.conn.SessionUpdate(pCtx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentMessageText("Droid applied steer: " + text),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+
+	sink := newRecordingSink()
+	d := NewDroidDriver("").(*Driver)
+	d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+		return newPipeTransport(agent), nil
+	}
+
+	handle, err := d.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-droid-steer",
+		WorktreePath: worktree,
+		Sink:         sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+
+	if !handle.Capabilities().CanSteer {
+		t.Fatalf("expected Droid ACP CanSteer=true via agentCapabilities._meta.factory.promptWhileRunning, got %+v", handle.Capabilities())
+	}
+
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-droid-1", Prompt: "Initial Droid task"}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	<-turn1Entered
+
+	if err := handle.SteerTurn(ctx, adapter.SteerRequest{
+		TurnID:      "turn-droid-1",
+		Instruction: "Also cover edge cases",
+	}); err != nil {
+		t.Fatalf("SteerTurn: %v", err)
+	}
+
+	select {
+	case got := <-steerReceived:
+		if got != "Also cover edge cases" {
+			t.Fatalf("unexpected steered prompt text: %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Droid concurrent session/prompt steer")
+	}
+
+	close(turn1Release)
+
+	evs := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		hasSteered, hasCompleted := false, false
+		for _, ev := range evs {
+			if ev.typ == protocol.EventTurnSteered {
+				hasSteered = true
+			}
+			if ev.typ == protocol.EventTurnCompleted {
+				hasCompleted = true
+			}
+		}
+		return hasSteered && hasCompleted
+	})
+	completedCount := 0
+	for _, ev := range evs {
+		if ev.typ == protocol.EventTurnCompleted {
+			completedCount++
+		}
+	}
+	if completedCount != 1 {
+		t.Fatalf("expected single EventTurnCompleted after Droid steered continuation settles, got %d", completedCount)
 	}
 }

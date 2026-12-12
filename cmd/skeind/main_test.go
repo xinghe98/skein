@@ -72,22 +72,24 @@ func TestSkeindBuiltinDrivers(t *testing.T) {
 	cfg.Harnesses = map[string]config.HarnessConfig{
 		"opencode": {Binary: "/opt/bin/opencode"},
 		"agy":      {Binary: "/opt/bin/agy"},
+		"droid":    {Binary: "/opt/bin/droid"},
 		"codex":    {Binary: "/opt/bin/codex"},
 		"omp":      {Binary: "/opt/bin/omp"},
 	}
 
 	drivers := builtinDrivers(cfg)
-	if len(drivers) != 4 {
-		t.Fatalf("expected 4 builtin drivers, got %d", len(drivers))
+	if len(drivers) != 5 {
+		t.Fatalf("expected 5 builtin drivers, got %d", len(drivers))
 	}
 
-	seen := make(map[protocol.HarnessKind]bool, 4)
+	seen := make(map[protocol.HarnessKind]bool, 5)
 	for _, d := range drivers {
 		seen[d.Kind()] = true
 	}
 	for _, want := range []protocol.HarnessKind{
 		protocol.HarnessOpenCode,
 		protocol.HarnessAntigravity,
+		protocol.HarnessDroid,
 		protocol.HarnessCodex,
 		protocol.HarnessOMP,
 	} {
@@ -97,8 +99,18 @@ func TestSkeindBuiltinDrivers(t *testing.T) {
 	}
 
 	overrides := binaryOverrides(cfg)
-	if overrides["agy"] != "/opt/bin/agy" || overrides["codex"] != "/opt/bin/codex" {
+	if overrides["agy"] != "/opt/bin/agy" || overrides["droid"] != "/opt/bin/droid" || overrides["codex"] != "/opt/bin/codex" {
 		t.Fatalf("unexpected binaryOverrides: %+v", overrides)
+	}
+
+	// Verify [harnesses.factory] acts as fallback alias for droid.
+	factoryCfg := config.DefaultConfig()
+	factoryCfg.Harnesses = map[string]config.HarnessConfig{
+		"factory": {Binary: "/custom/factory/droid"},
+	}
+	factoryOverrides := binaryOverrides(factoryCfg)
+	if factoryOverrides["droid"] != "/custom/factory/droid" {
+		t.Fatalf("expected [harnesses.factory] fallback override for droid, got %+v", factoryOverrides)
 	}
 }
 

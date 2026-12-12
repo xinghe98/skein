@@ -11,7 +11,7 @@ import (
 // Vector brand SVG logos for harnesses and upstream model providers.
 // Kept separate from icons/ so Lucide monochrome stroke icons stay isolated
 // from brand marks. Render via renderBrandLogo (ui.Image), never ui.Icon, so
-// multi-color fills/gradients (OMP, Antigravity, model providers) are preserved
+// multi-color fills/gradients (OMP, Antigravity, Droid, model providers) are preserved
 // verbatim while theme-adaptive monochrome harness marks (Codex, OpenCode)
 // resolve currentColor from the element's inherited TextColor.
 //
@@ -27,6 +27,7 @@ var brandLogoFiles = []struct {
 	{protocol.BrandOMP, "omp.svg", &brandLogoOMP},
 	{protocol.BrandOpenCode, "opencode.svg", &brandLogoOpenCode},
 	{protocol.BrandAntigravity, "antigravity.svg", &brandLogoAntigravity},
+	{protocol.BrandDroid, "droid.svg", &brandLogoDroid},
 	{protocol.BrandOpenAI, "openai.svg", &brandLogoOpenAI},
 	{protocol.BrandAnthropic, "anthropic.svg", &brandLogoAnthropic},
 	{protocol.BrandGoogle, "google.svg", &brandLogoGoogle},
@@ -46,6 +47,7 @@ var (
 	brandLogoOMP         *ui.SVG
 	brandLogoOpenCode    *ui.SVG
 	brandLogoAntigravity *ui.SVG
+	brandLogoDroid       *ui.SVG
 	brandLogoOpenAI      *ui.SVG
 	brandLogoAnthropic   *ui.SVG
 	brandLogoGoogle      *ui.SVG

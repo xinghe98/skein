@@ -454,10 +454,45 @@ binary = "/opt/codex/bin/codex"
 	reverseAliasCfg := config.AppConfig{
 		Harnesses: map[string]config.HarnessConfig{
 			"antigravity": {Binary: "/custom/antigravity-agy"},
+			"factory":     {Binary: "/custom/factory-droid"},
 		},
 	}
 	if got := config.HarnessBinary(reverseAliasCfg, "agy"); got != "/custom/antigravity-agy" {
 		t.Fatalf("HarnessBinary(agy from antigravity) = %q, want /custom/antigravity-agy", got)
+	}
+	if got := config.HarnessBinary(reverseAliasCfg, "droid"); got != "/custom/factory-droid" {
+		t.Fatalf("HarnessBinary(droid from factory) = %q, want /custom/factory-droid", got)
+	}
+
+	// Verify default_harness = "droid" and [harnesses.droid] parse cleanly.
+	droidTOML := `default_harness = "droid"
+
+[harnesses.droid]
+binary = "/opt/factory/bin/droid"
+`
+	if err := os.WriteFile(cfgPath, []byte(droidTOML), 0o600); err != nil {
+		t.Fatalf("write droidTOML: %v", err)
+	}
+	snapDroid, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload droidTOML failed: err=%v diags=%+v", err, diags)
+	}
+	if snapDroid.Config.DefaultHarness != "droid" {
+		t.Fatalf("expected DefaultHarness=droid, got %q", snapDroid.Config.DefaultHarness)
+	}
+	if got := config.HarnessBinary(snapDroid.Config, "droid"); got != "/opt/factory/bin/droid" {
+		t.Fatalf("HarnessBinary(droid) = %q, want /opt/factory/bin/droid", got)
+	}
+	if got := config.HarnessBinary(snapDroid.Config, "factory"); got != "/opt/factory/bin/droid" {
+		t.Fatalf("HarnessBinary(factory alias) = %q, want /opt/factory/bin/droid", got)
+	}
+	// Restore validPhysicalTOML so subsequent assertions see snapPhysical as the retained snapshot.
+	if err := os.WriteFile(cfgPath, []byte(validPhysicalTOML), 0o600); err != nil {
+		t.Fatalf("restore validPhysicalTOML: %v", err)
+	}
+	snapPhysical, diags, err = mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload restored validPhysicalTOML failed: err=%v diags=%+v", err, diags)
 	}
 
 	// 3. Invalid match_mode and submit_focus emit DiagCodeInvalidEnum and retain previous snapshot.

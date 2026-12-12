@@ -16,6 +16,7 @@ var structuredHarnesses = []protocol.HarnessKind{
 	protocol.HarnessOMP,
 	protocol.HarnessOpenCode,
 	protocol.HarnessAntigravity,
+	protocol.HarnessDroid,
 }
 
 type pendingToastItem struct {
@@ -25,7 +26,7 @@ type pendingToastItem struct {
 
 func isStructuredHarness(k protocol.HarnessKind) bool {
 	switch k {
-	case protocol.HarnessCodex, protocol.HarnessOMP, protocol.HarnessOpenCode, protocol.HarnessAntigravity:
+	case protocol.HarnessCodex, protocol.HarnessOMP, protocol.HarnessOpenCode, protocol.HarnessAntigravity, protocol.HarnessDroid:
 		return true
 	default:
 		return false
@@ -63,6 +64,8 @@ func defaultModelLabelForHarness(k protocol.HarnessKind, hs client.HostState, ha
 		return "opencode"
 	case protocol.HarnessAntigravity:
 		return "agy acp"
+	case protocol.HarnessDroid:
+		return "droid acp"
 	default:
 		if k != "" {
 			return string(k)

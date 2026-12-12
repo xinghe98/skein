@@ -35,6 +35,7 @@ enum class SkeinBrandId {
     OMP,
     OPENCODE,
     ANTIGRAVITY,
+    DROID,
     OPENAI,
     ANTHROPIC,
     GOOGLE,
@@ -55,6 +56,7 @@ private fun resolveHarnessBrandOrNull(harness: String): SkeinBrandId? =
         ProtocolConstants.HARNESS_OMP, "oh-my-pi", "ohmypi" -> SkeinBrandId.OMP
         ProtocolConstants.HARNESS_OPENCODE -> SkeinBrandId.OPENCODE
         ProtocolConstants.HARNESS_AGY, "antigravity" -> SkeinBrandId.ANTIGRAVITY
+        ProtocolConstants.HARNESS_DROID, "factory" -> SkeinBrandId.DROID
         else -> null
     }
 
@@ -184,6 +186,7 @@ private fun matchProviderBrand(raw: String): SkeinBrandId? {
         p.contains("opencode") -> SkeinBrandId.OPENCODE
         hasBoundedToken(p, "omp") -> SkeinBrandId.OMP
         p.contains("antigravity") -> SkeinBrandId.ANTIGRAVITY
+        p.contains("droid") || p.contains("factory") -> SkeinBrandId.DROID
         p.contains("openrouter") || p.contains("routing") -> SkeinBrandId.OPENROUTER
         else -> null
     }
@@ -219,7 +222,7 @@ private fun hasTokenPrefix(s: String, tok: String): Boolean {
     return false
 }
 
-// Official vector path data for the 4 harnesses (+ OpenAI).
+// Official vector path data for the 5 harnesses (+ OpenAI).
 internal const val OPENAI_BLOSSOM_PATH_DATA: String =
     "M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473z" +
         "m10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163z" +
@@ -240,6 +243,12 @@ internal const val ANTIGRAVITY_ARCH_PATH_DATA: String =
     "M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 " +
         "5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 " +
         "5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"
+
+internal const val DROID_FRAME_PATH_DATA: String =
+    "M7.5 2.5H16.5L21.5 7.5V16.5L16.5 21.5H7.5L2.5 16.5V7.5ZM9.2 6.5L6.5 9.2V14.8L9.2 17.5H14.8L17.5 14.8V9.2L14.8 6.5Z"
+
+internal const val DROID_CORE_PATH_DATA: String =
+    "M9.5 10H14.5V14H9.5Z"
 
 /**
  * Expands SVG 1.1/2 compressed arc flags (e.g. `a.797.797 0 00-.856 0` or `A4.482 4.482 0 014.21 6.327`)
@@ -359,6 +368,14 @@ private val antigravityArchPath: Path by lazy {
     buildBrandPath(ANTIGRAVITY_ARCH_PATH_DATA)
 }
 
+private val droidFramePath: Path by lazy {
+    buildBrandPath(DROID_FRAME_PATH_DATA, PathFillType.EvenOdd)
+}
+
+private val droidCorePath: Path by lazy {
+    buildBrandPath(DROID_CORE_PATH_DATA, PathFillType.NonZero)
+}
+
 // Official brand palette constants (exempt via DesignLintTest allowedColorTokenFiles + inline allow).
 private val BrandOmpPink = Color(0xFFF84FCC) // design-lint:allow
 private val BrandOmpViolet = Color(0xFF9362F4) // design-lint:allow
@@ -368,6 +385,9 @@ private val BrandAntigravityGreen = Color(0xFF00B95C) // design-lint:allow
 private val BrandAntigravityRed = Color(0xFFFC413D) // design-lint:allow
 private val BrandAntigravityYellow = Color(0xFFFFE432) // design-lint:allow
 private val BrandAntigravityGold = Color(0xFFFBBC04) // design-lint:allow
+private val BrandDroidLightOrange = Color(0xFFFF8A4C) // design-lint:allow
+private val BrandDroidOrange = Color(0xFFEF6F2E) // design-lint:allow
+private val BrandDroidDeepOrange = Color(0xFFD9531E) // design-lint:allow
 private val BrandOpenAiGreen = Color(0xFF10A37F) // design-lint:allow
 private val BrandAnthropicClay = Color(0xFFD97757) // design-lint:allow
 private val BrandGoogleBlue = Color(0xFF4285F4) // design-lint:allow
@@ -458,6 +478,19 @@ fun BrandLogo(
     } else {
         null
     }
+    val droidBrush = if (brand == SkeinBrandId.DROID) {
+        remember {
+            Brush.linearGradient(
+                0f to BrandDroidLightOrange,
+                0.5f to BrandDroidOrange,
+                1f to BrandDroidDeepOrange,
+                start = Offset(2.5f, 2.5f),
+                end = Offset(21.5f, 21.5f),
+            )
+        }
+    } else {
+        null
+    }
 
     Canvas(modifier = semanticsMod.size(size)) {
         val w = this.size.width
@@ -539,6 +572,26 @@ fun BrandLogo(
                             )
                         }
                     }
+                }
+            }
+
+            SkeinBrandId.DROID -> {
+                val scale = d / 24f
+                withTransform({
+                    translate(left = ox, top = oy)
+                    scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero)
+                }) {
+                    val brush = requireNotNull(droidBrush)
+                    drawPath(
+                        path = droidFramePath,
+                        brush = brush,
+                        alpha = effectiveAlpha,
+                    )
+                    drawPath(
+                        path = droidCorePath,
+                        brush = brush,
+                        alpha = effectiveAlpha,
+                    )
                 }
             }
 

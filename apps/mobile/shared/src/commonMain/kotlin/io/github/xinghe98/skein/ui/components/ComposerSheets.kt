@@ -112,6 +112,7 @@ private val STRUCTURED_HARNESSES = listOf(
     ProtocolConstants.HARNESS_OMP,
     ProtocolConstants.HARNESS_OPENCODE,
     ProtocolConstants.HARNESS_AGY,
+    ProtocolConstants.HARNESS_DROID,
 )
 
 private const val TAB_STARRED = "starred"
@@ -1150,6 +1151,7 @@ private fun localizedHarnessTabName(kind: String): String =
         ProtocolConstants.HARNESS_OMP -> skeinString(SkeinStr.harness_omp)
         ProtocolConstants.HARNESS_OPENCODE -> skeinString(SkeinStr.harness_opencode)
         ProtocolConstants.HARNESS_AGY -> skeinString(SkeinStr.harness_agy)
+        ProtocolConstants.HARNESS_DROID -> skeinString(SkeinStr.harness_droid)
         else -> harnessShortName(kind)
     }
 

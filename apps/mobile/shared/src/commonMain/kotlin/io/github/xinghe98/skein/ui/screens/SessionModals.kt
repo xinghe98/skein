@@ -105,6 +105,7 @@ private val HANDOFF_HARNESS_OPTIONS = listOf(
     ProtocolConstants.HARNESS_OMP,
     ProtocolConstants.HARNESS_OPENCODE,
     ProtocolConstants.HARNESS_AGY,
+    ProtocolConstants.HARNESS_DROID,
 )
 
 // -----------------------------------------------------------------------------

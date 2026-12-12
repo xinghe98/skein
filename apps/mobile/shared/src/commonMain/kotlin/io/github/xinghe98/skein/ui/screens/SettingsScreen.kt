@@ -362,7 +362,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 1B. Default Harness (4 tactile pills)
+                        // 1B. Default Harness (5 tactile pills)
                         1 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(
@@ -389,6 +389,7 @@ fun SettingsScreen(
                                         ProtocolConstants.HARNESS_OMP to SkeinStr.harness_omp,
                                         ProtocolConstants.HARNESS_OPENCODE to SkeinStr.harness_opencode,
                                         ProtocolConstants.HARNESS_AGY to SkeinStr.harness_agy,
+                                        ProtocolConstants.HARNESS_DROID to SkeinStr.harness_droid,
                                     ).forEach { (kind, labelKey) ->
                                         SkeinActionPill(
                                             label = skeinString(labelKey),

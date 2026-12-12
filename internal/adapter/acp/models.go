@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,9 +17,10 @@ import (
 )
 
 type acpLegacyModel struct {
-	ModelId     string `json:"modelId"`
-	Name        string `json:"name,omitempty"`
-	Description string `json:"description,omitempty"`
+	ModelId     string   `json:"modelId"`
+	Name        string   `json:"name,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Meta        acp.Meta `json:"_meta,omitempty"`
 }
 
 type acpLegacyModels struct {
@@ -39,10 +42,205 @@ type acpRawSessionResponse struct {
 }
 
 type acpSelectItem struct {
-	Value       string
-	Name        string
-	Description string
-	Group       string
+	Value             string
+	Name              string
+	Description       string
+	Group             string
+	HasMetaEfforts    bool
+	MetaEfforts       []string
+	MetaDefaultEffort string
+	MetaProvider      string
+}
+
+type acpFactoryAgentCapabilitiesMeta struct {
+	ModelsList         bool `json:"modelsList"`
+	PromptWhileRunning bool `json:"promptWhileRunning"`
+	MessageRetraction  bool `json:"messageRetraction"`
+}
+
+func parseFactoryAgentCapsMeta(meta acp.Meta) (acpFactoryAgentCapabilitiesMeta, bool) {
+	if len(meta) == 0 {
+		return acpFactoryAgentCapabilitiesMeta{}, false
+	}
+	var f acpFactoryAgentCapabilitiesMeta
+	if err := meta.Get("factory", &f); err != nil {
+		return acpFactoryAgentCapabilitiesMeta{}, false
+	}
+	return f, true
+}
+
+func acpMetaSupportsFactoryModelsList(meta acp.Meta) bool {
+	f, ok := parseFactoryAgentCapsMeta(meta)
+	return ok && f.ModelsList
+}
+
+func acpAgentCapsSupportsPromptWhileRunning(meta acp.Meta) bool {
+	f, ok := parseFactoryAgentCapsMeta(meta)
+	return ok && f.PromptWhileRunning
+}
+
+// normalizeFactoryReasoningEfforts normalizes and orders reasoning effort levels,
+// treating models whose ONLY supported levels are "none"/"off" as non-reasoning (nil).
+func normalizeFactoryReasoningEfforts(raw []string) []string {
+	sorted := adapter.SortEffortLevels(raw)
+	if len(sorted) == 0 {
+		return nil
+	}
+	hasReasoning := false
+	for _, lvl := range sorted {
+		if lvl != "none" && lvl != "off" {
+			hasReasoning = true
+			break
+		}
+	}
+	if !hasReasoning {
+		return nil
+	}
+	return sorted
+}
+
+func parseFactoryModelMeta(meta acp.Meta) (efforts []string, defaultEffort, provider string, hasExplicitEfforts bool) {
+	if len(meta) == 0 {
+		return nil, "", "", false
+	}
+	var f struct {
+		SupportedReasoningEfforts []string `json:"supportedReasoningEfforts"`
+		DefaultReasoningEffort    string   `json:"defaultReasoningEffort"`
+		ModelProvider             string   `json:"modelProvider"`
+	}
+	if err := meta.Get("factory", &f); err != nil {
+		return nil, "", "", false
+	}
+	if f.SupportedReasoningEfforts != nil {
+		hasExplicitEfforts = true
+		efforts = normalizeFactoryReasoningEfforts(f.SupportedReasoningEfforts)
+	}
+	if def := adapter.NormalizeEffortLevel(f.DefaultReasoningEffort); def != "" {
+		if len(efforts) == 0 && !hasExplicitEfforts {
+			if def != "none" && def != "off" {
+				defaultEffort = def
+			}
+		} else if len(efforts) > 0 && slices.Contains(efforts, def) {
+			defaultEffort = def
+		}
+	}
+	provider = strings.TrimSpace(f.ModelProvider)
+	return efforts, defaultEffort, provider, hasExplicitEfforts
+}
+
+type factoryModelEntry struct {
+	ID                        string   `json:"id"`
+	DisplayName               string   `json:"displayName,omitempty"`
+	ShortDisplayName          string   `json:"shortDisplayName,omitempty"`
+	ModelProvider             string   `json:"modelProvider,omitempty"`
+	SupportedReasoningEfforts []string `json:"supportedReasoningEfforts,omitempty"`
+	DefaultReasoningEffort    string   `json:"defaultReasoningEffort,omitempty"`
+	IsCustom                  bool     `json:"isCustom,omitempty"`
+	Disabled                  bool     `json:"disabled,omitempty"`
+}
+
+func extractFactoryModelsList(raw json.RawMessage, preferredDefaultID string) []protocol.ModelInfo {
+	var payload struct {
+		Models []factoryModelEntry `json:"models"`
+	}
+	if len(bytes.TrimSpace(raw)) == 0 || json.Unmarshal(raw, &payload) != nil || len(payload.Models) == 0 {
+		return nil
+	}
+
+	out := make([]protocol.ModelInfo, 0, len(payload.Models))
+	seen := make(map[string]struct{}, len(payload.Models))
+	for _, m := range payload.Models {
+		if m.Disabled {
+			continue
+		}
+		id := strings.TrimSpace(m.ID)
+		if id == "" {
+			continue
+		}
+		key := strings.ToLower(id)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+
+		displayName := nonEmpty(strings.TrimSpace(m.DisplayName), strings.TrimSpace(m.ShortDisplayName), id)
+		provider := adapter.InferProviderFromModelID(id, displayName)
+		if provider == "" {
+			provider = adapter.NormalizeProviderName(m.ModelProvider)
+		}
+
+		efforts := normalizeFactoryReasoningEfforts(m.SupportedReasoningEfforts)
+		reasoningEffort := ""
+		if def := adapter.NormalizeEffortLevel(m.DefaultReasoningEffort); def != "" && len(efforts) > 0 && slices.Contains(efforts, def) {
+			reasoningEffort = def
+		}
+
+		out = append(out, protocol.ModelInfo{
+			ID:              id,
+			DisplayName:     displayName,
+			Provider:        provider,
+			ReasoningEffort: reasoningEffort,
+			Efforts:         efforts,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+
+	defaultIdx := -1
+	if pref := strings.TrimSpace(preferredDefaultID); pref != "" {
+		for i := range out {
+			if strings.EqualFold(out[i].ID, pref) {
+				defaultIdx = i
+				break
+			}
+		}
+	}
+	if defaultIdx < 0 {
+		for i := range out {
+			if strings.EqualFold(out[i].ID, "claude-opus-5-5") {
+				defaultIdx = i
+				break
+			}
+		}
+	}
+	if defaultIdx >= 0 {
+		out[defaultIdx].Default = true
+		if defaultIdx > 0 {
+			def := out[defaultIdx]
+			copy(out[1:defaultIdx+1], out[0:defaultIdx])
+			out[0] = def
+		}
+	}
+	return out
+}
+
+func readFactoryDefaultModelID() string {
+	var candidates []string
+	if factoryHome := strings.TrimSpace(os.Getenv("FACTORY_HOME")); factoryHome != "" {
+		candidates = append(candidates, filepath.Join(factoryHome, "settings.json"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		candidates = append(candidates, filepath.Join(home, ".factory", "settings.json"))
+	}
+	if xdgCfg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdgCfg != "" {
+		candidates = append(candidates, filepath.Join(xdgCfg, "factory", "settings.json"))
+	}
+	for _, p := range candidates {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var settings struct {
+			Model string `json:"model"`
+		}
+		if json.Unmarshal(data, &settings) == nil {
+			if m := strings.TrimSpace(settings.Model); m != "" {
+				return m
+			}
+		}
+	}
+	return ""
 }
 
 type acpConfigSelect struct {
@@ -101,14 +299,16 @@ func parseRawConfigOptions(raw []json.RawMessage) []acpConfigSelect {
 		}
 		for _, rawOpt := range opt.Options {
 			var item struct {
-				Group       string `json:"group"`
-				Name        string `json:"name"`
-				Value       string `json:"value"`
-				Description string `json:"description"`
+				Group       string   `json:"group"`
+				Name        string   `json:"name"`
+				Value       string   `json:"value"`
+				Description string   `json:"description"`
+				Meta        acp.Meta `json:"_meta"`
 				Options     []struct {
-					Value       string `json:"value"`
-					Name        string `json:"name"`
-					Description string `json:"description"`
+					Value       string   `json:"value"`
+					Name        string   `json:"name"`
+					Description string   `json:"description"`
+					Meta        acp.Meta `json:"_meta"`
 				} `json:"options"`
 			}
 			if err := json.Unmarshal(rawOpt, &item); err != nil {
@@ -121,11 +321,16 @@ func parseRawConfigOptions(raw []json.RawMessage) []acpConfigSelect {
 					if val == "" {
 						continue
 					}
+					metaEffs, metaDef, metaProv, hasMeta := parseFactoryModelMeta(child.Meta)
 					sel.Items = append(sel.Items, acpSelectItem{
-						Value:       val,
-						Name:        strings.TrimSpace(child.Name),
-						Description: strings.TrimSpace(child.Description),
-						Group:       grpName,
+						Value:             val,
+						Name:              strings.TrimSpace(child.Name),
+						Description:       strings.TrimSpace(child.Description),
+						Group:             grpName,
+						HasMetaEfforts:    hasMeta,
+						MetaEfforts:       metaEffs,
+						MetaDefaultEffort: metaDef,
+						MetaProvider:      metaProv,
 					})
 				}
 				continue
@@ -134,10 +339,15 @@ func parseRawConfigOptions(raw []json.RawMessage) []acpConfigSelect {
 			if val == "" {
 				continue
 			}
+			metaEffs, metaDef, metaProv, hasMeta := parseFactoryModelMeta(item.Meta)
 			sel.Items = append(sel.Items, acpSelectItem{
-				Value:       val,
-				Name:        strings.TrimSpace(item.Name),
-				Description: strings.TrimSpace(item.Description),
+				Value:             val,
+				Name:              strings.TrimSpace(item.Name),
+				Description:       strings.TrimSpace(item.Description),
+				HasMetaEfforts:    hasMeta,
+				MetaEfforts:       metaEffs,
+				MetaDefaultEffort: metaDef,
+				MetaProvider:      metaProv,
 			})
 		}
 		out = append(out, sel)
@@ -175,10 +385,15 @@ func fromSDKConfigOptions(opts []acp.SessionConfigOption) []acpConfigSelect {
 				if item.Description != nil {
 					desc = strings.TrimSpace(*item.Description)
 				}
+				metaEffs, metaDef, metaProv, hasMeta := parseFactoryModelMeta(item.Meta)
 				parsed.Items = append(parsed.Items, acpSelectItem{
-					Value:       val,
-					Name:        strings.TrimSpace(item.Name),
-					Description: desc,
+					Value:             val,
+					Name:              strings.TrimSpace(item.Name),
+					Description:       desc,
+					HasMetaEfforts:    hasMeta,
+					MetaEfforts:       metaEffs,
+					MetaDefaultEffort: metaDef,
+					MetaProvider:      metaProv,
 				})
 			}
 		} else if sel.Options.Grouped != nil {
@@ -193,11 +408,16 @@ func fromSDKConfigOptions(opts []acp.SessionConfigOption) []acpConfigSelect {
 					if item.Description != nil {
 						desc = strings.TrimSpace(*item.Description)
 					}
+					metaEffs, metaDef, metaProv, hasMeta := parseFactoryModelMeta(item.Meta)
 					parsed.Items = append(parsed.Items, acpSelectItem{
-						Value:       val,
-						Name:        strings.TrimSpace(item.Name),
-						Description: desc,
-						Group:       grpName,
+						Value:             val,
+						Name:              strings.TrimSpace(item.Name),
+						Description:       desc,
+						Group:             grpName,
+						HasMetaEfforts:    hasMeta,
+						MetaEfforts:       metaEffs,
+						MetaDefaultEffort: metaDef,
+						MetaProvider:      metaProv,
 					})
 				}
 			}
@@ -262,6 +482,11 @@ func stripAnyEffortSuffixFromID(id string) (baseID, effort string, ok bool) {
 // splitEffortSuffix extracts a trailing effort suffix from an ACP model display
 // name (e.g. `"Gemini 4 Neon (XHigh)"`) or model ID (e.g. `"gemini-4-neon-xhigh"`).
 func splitEffortSuffix(id, name string) (baseID, baseName, effort string, ok bool) {
+	baseID, baseName, effort, ok, _ = splitEffortSuffixDetailed(id, name)
+	return baseID, baseName, effort, ok
+}
+
+func splitEffortSuffixDetailed(id, name string) (baseID, baseName, effort string, ok, fromNameParen bool) {
 	trimmedID := strings.TrimSpace(id)
 	trimmedName := strings.TrimSpace(name)
 
@@ -274,15 +499,15 @@ func splitEffortSuffix(id, name string) (baseID, baseName, effort string, ok boo
 				if bID == "" {
 					bID = trimmedID
 				}
-				return bID, bName, eff, true
+				return bID, bName, eff, true, true
 			}
 		}
 	}
 
 	if bID, eff, matched := stripAnyEffortSuffixFromID(trimmedID); matched && bID != "" {
-		return bID, trimmedName, eff, true
+		return bID, trimmedName, eff, true, false
 	}
-	return trimmedID, trimmedName, "", false
+	return trimmedID, trimmedName, "", false, false
 }
 
 func extractProviderAndDisplayName(id, rawName, group string) (provider, displayName string) {
@@ -317,7 +542,7 @@ func extractProviderAndDisplayName(id, rawName, group string) (provider, display
 	return provider, displayName
 }
 
-func extractACPModels(selects []acpConfigSelect, legacy *acpLegacyModels, _ harnessProfile) acpExtractedModels {
+func extractACPModels(selects []acpConfigSelect, legacy *acpLegacyModels, profile harnessProfile) acpExtractedModels {
 	var res acpExtractedModels
 
 	var modelSel, thoughtSel *acpConfigSelect
@@ -327,7 +552,8 @@ func extractACPModels(selects []acpConfigSelect, legacy *acpLegacyModels, _ harn
 			strings.EqualFold(sel.ID, "model")
 		isThought := strings.EqualFold(sel.Category, string(acp.SessionConfigOptionCategoryThoughtLevel)) ||
 			strings.EqualFold(sel.ID, "thought_level") ||
-			strings.EqualFold(sel.ID, "thinking_level")
+			strings.EqualFold(sel.ID, "thinking_level") ||
+			strings.EqualFold(sel.ID, "reasoning_effort")
 		if isModel && modelSel == nil {
 			modelSel = sel
 		}
@@ -367,52 +593,123 @@ func extractACPModels(selects []acpConfigSelect, legacy *acpLegacyModels, _ harn
 		}
 	}
 
-	// Parse legacy `models.availableModels` into exact per-base-model effort lists.
+	// Parse legacy `models.availableModels` into exact per-base-model effort lists
+	// and optional per-model `_meta.factory` reasoning metadata.
 	hasLegacy := legacy != nil && len(legacy.AvailableModels) > 0
 	legacyEffortsByID := make(map[string][]string)
 	legacyEffortsByName := make(map[string][]string)
 	legacyKnownIDs := make(map[string]bool)
+	legacyHasMetaEffortsByID := make(map[string]bool)
+	legacyMetaEffortsByID := make(map[string][]string)
+	legacyMetaDefaultByID := make(map[string]string)
+	legacyMetaProviderByID := make(map[string]string)
 	var legCurBase, legCurEff string
 
+	type parsedLegacyModel struct {
+		raw               acpLegacyModel
+		baseID            string
+		baseName          string
+		effort            string
+		matched           bool
+		fromNameParen     bool
+		hasMetaEfforts    bool
+		metaEfforts       []string
+		metaDefaultEffort string
+		metaProvider      string
+	}
+	var parsedLegacy []parsedLegacyModel
+	legacyGroupCount := make(map[string]int)
+
 	if legacy != nil {
-		if cur := strings.TrimSpace(legacy.CurrentModelId); cur != "" {
-			curName := ""
-			for _, lm := range legacy.AvailableModels {
-				if strings.EqualFold(strings.TrimSpace(lm.ModelId), cur) {
-					curName = lm.Name
-					break
+		parsedLegacy = make([]parsedLegacyModel, len(legacy.AvailableModels))
+		for i, lm := range legacy.AvailableModels {
+			mEffs, mDef, mProv, hasMeta := parseFactoryModelMeta(lm.Meta)
+			pl := parsedLegacyModel{
+				raw:               lm,
+				baseID:            strings.TrimSpace(lm.ModelId),
+				baseName:          strings.TrimSpace(lm.Name),
+				hasMetaEfforts:    hasMeta,
+				metaEfforts:       mEffs,
+				metaDefaultEffort: mDef,
+				metaProvider:      mProv,
+			}
+			if !hasMeta {
+				bID, bName, eff, matched, fromParen := splitEffortSuffixDetailed(lm.ModelId, lm.Name)
+				pl.baseID = bID
+				pl.baseName = bName
+				pl.effort = eff
+				pl.matched = matched
+				pl.fromNameParen = fromParen
+				if matched && bID != "" {
+					legacyGroupCount[strings.ToLower(strings.TrimSpace(bID))]++
 				}
 			}
-			bID, _, eff, _ := splitEffortSuffix(cur, curName)
-			legCurBase = bID
-			legCurEff = eff
+			parsedLegacy[i] = pl
 		}
-		for _, lm := range legacy.AvailableModels {
-			bID, bName, eff, matched := splitEffortSuffix(lm.ModelId, lm.Name)
-			idKey := strings.ToLower(strings.TrimSpace(bID))
-			if idKey != "" {
-				legacyKnownIDs[idKey] = true
-			}
-			if matched && eff != "" {
+
+		curRaw := strings.TrimSpace(legacy.CurrentModelId)
+		for _, pl := range parsedLegacy {
+			rawID := strings.TrimSpace(pl.raw.ModelId)
+			rawKey := strings.ToLower(rawID)
+			collapse := !pl.hasMetaEfforts && pl.matched && pl.effort != "" &&
+				(legacyGroupCount[strings.ToLower(strings.TrimSpace(pl.baseID))] >= 2 || pl.fromNameParen)
+
+			if collapse {
+				idKey := strings.ToLower(strings.TrimSpace(pl.baseID))
 				if idKey != "" {
-					legacyEffortsByID[idKey] = append(legacyEffortsByID[idKey], eff)
+					legacyKnownIDs[idKey] = true
+					legacyEffortsByID[idKey] = append(legacyEffortsByID[idKey], pl.effort)
 				}
-				if nameKey := strings.ToLower(strings.TrimSpace(bName)); nameKey != "" {
-					legacyEffortsByName[nameKey] = append(legacyEffortsByName[nameKey], eff)
+				if nameKey := strings.ToLower(strings.TrimSpace(pl.baseName)); nameKey != "" {
+					legacyEffortsByName[nameKey] = append(legacyEffortsByName[nameKey], pl.effort)
 				}
+				if curRaw != "" && strings.EqualFold(rawID, curRaw) {
+					legCurBase = pl.baseID
+					legCurEff = pl.effort
+				}
+			} else {
+				if rawKey != "" {
+					legacyKnownIDs[rawKey] = true
+					if pl.hasMetaEfforts {
+						legacyHasMetaEffortsByID[rawKey] = true
+						legacyMetaEffortsByID[rawKey] = pl.metaEfforts
+						legacyMetaDefaultByID[rawKey] = pl.metaDefaultEffort
+					}
+					if pl.metaProvider != "" {
+						legacyMetaProviderByID[rawKey] = pl.metaProvider
+					}
+				}
+				if curRaw != "" && strings.EqualFold(rawID, curRaw) {
+					legCurBase = rawID
+					legCurEff = ""
+				}
+			}
+		}
+		if curRaw != "" && legCurBase == "" {
+			bID, _, eff, matched, _ := splitEffortSuffixDetailed(curRaw, "")
+			if matched && legacyGroupCount[strings.ToLower(strings.TrimSpace(bID))] >= 2 {
+				legCurBase = bID
+				legCurEff = eff
+			} else {
+				legCurBase = curRaw
 			}
 		}
 	}
+	hasLegacyEffortCatalog := len(legacyEffortsByID) > 0 || len(legacyEffortsByName) > 0
 
 	if modelSel != nil {
 		res.ModelConfigID = acp.SessionConfigId(modelSel.ID)
 	}
 
 	type baseCandidate struct {
-		id               string
-		name             string
-		group            string
-		collapsedEfforts []string
+		id                string
+		name              string
+		group             string
+		collapsedEfforts  []string
+		hasMetaEfforts    bool
+		metaEfforts       []string
+		metaDefaultEffort string
+		metaProvider      string
 	}
 
 	var candidates []baseCandidate
@@ -434,6 +731,7 @@ func extractACPModels(selects []acpConfigSelect, legacy *acpLegacyModels, _ harn
 		}
 
 		// Detect Antigravity 1.2-style effort-suffixed entries directly inside configOptions[model].
+		// Never split models that carry explicit per-model `_meta.factory` reasoning metadata.
 		type parsedOption struct {
 			item   acpSelectItem
 			baseID string
@@ -444,6 +742,15 @@ func extractACPModels(selects []acpConfigSelect, legacy *acpLegacyModels, _ harn
 		parsedOpts := make([]parsedOption, len(filtered))
 		effortGroupCount := make(map[string]int)
 		for i, item := range filtered {
+			if item.HasMetaEfforts {
+				parsedOpts[i] = parsedOption{
+					item:   item,
+					baseID: item.Value,
+					bName:  item.Name,
+					parsed: false,
+				}
+				continue
+			}
 			bID, bName, eff, ok := splitEffortSuffix(item.Value, item.Name)
 			parsedOpts[i] = parsedOption{
 				item:   item,
@@ -460,7 +767,7 @@ func extractACPModels(selects []acpConfigSelect, legacy *acpLegacyModels, _ harn
 		seenBase := make(map[string]int, len(parsedOpts))
 		for _, po := range parsedOpts {
 			lowerBase := strings.ToLower(po.baseID)
-			if po.parsed && effortGroupCount[lowerBase] >= 2 {
+			if po.parsed && !po.item.HasMetaEfforts && effortGroupCount[lowerBase] >= 2 {
 				if res.VariantByModelEffort == nil {
 					res.VariantByModelEffort = make(map[string]map[string]string)
 					res.VariantToBase = make(map[string]acpCollapsedVariant)
@@ -492,10 +799,29 @@ func extractACPModels(selects []acpConfigSelect, legacy *acpLegacyModels, _ harn
 				continue
 			}
 			seenBase[valKey] = len(candidates)
+
+			hasMetaEff := po.item.HasMetaEfforts
+			metaEffs := po.item.MetaEfforts
+			metaDef := po.item.MetaDefaultEffort
+			metaProv := po.item.MetaProvider
+			if !hasMetaEff && legacyHasMetaEffortsByID[valKey] {
+				hasMetaEff = true
+				metaEffs = legacyMetaEffortsByID[valKey]
+				if metaDef == "" {
+					metaDef = legacyMetaDefaultByID[valKey]
+				}
+			}
+			if metaProv == "" {
+				metaProv = legacyMetaProviderByID[valKey]
+			}
 			candidates = append(candidates, baseCandidate{
-				id:    po.item.Value,
-				name:  nonEmpty(po.item.Name, po.item.Value),
-				group: po.item.Group,
+				id:                po.item.Value,
+				name:              nonEmpty(po.item.Name, po.item.Value),
+				group:             po.item.Group,
+				hasMetaEfforts:    hasMetaEff,
+				metaEfforts:       metaEffs,
+				metaDefaultEffort: metaDef,
+				metaProvider:      metaProv,
 			})
 		}
 
@@ -515,29 +841,39 @@ func extractACPModels(selects []acpConfigSelect, legacy *acpLegacyModels, _ harn
 			res.CurrentEffort = legCurEff
 		}
 	} else if hasLegacy {
-		// Fallback: build models directly from `legacyModels.AvailableModels` collapsed by effort suffix.
-		seenBase := make(map[string]int, len(legacy.AvailableModels))
-		for _, lm := range legacy.AvailableModels {
-			bID, bName, eff, matched := splitEffortSuffix(lm.ModelId, lm.Name)
-			if bID == "" {
+		// Fallback: build models directly from `legacyModels.AvailableModels`.
+		seenBase := make(map[string]int, len(parsedLegacy))
+		for _, pl := range parsedLegacy {
+			collapse := !pl.hasMetaEfforts && pl.matched && pl.effort != "" &&
+				(legacyGroupCount[strings.ToLower(strings.TrimSpace(pl.baseID))] >= 2 || pl.fromNameParen)
+
+			candID := strings.TrimSpace(pl.raw.ModelId)
+			candName := strings.TrimSpace(pl.raw.Name)
+			var effs []string
+			if collapse {
+				candID = pl.baseID
+				candName = pl.baseName
+				effs = []string{pl.effort}
+			}
+			if candID == "" {
 				continue
 			}
-			key := strings.ToLower(bID)
+			key := strings.ToLower(candID)
 			if idx, exists := seenBase[key]; exists {
-				if matched && eff != "" {
-					candidates[idx].collapsedEfforts = append(candidates[idx].collapsedEfforts, eff)
+				if len(effs) > 0 {
+					candidates[idx].collapsedEfforts = append(candidates[idx].collapsedEfforts, effs...)
 				}
 				continue
 			}
 			seenBase[key] = len(candidates)
-			var effs []string
-			if matched && eff != "" {
-				effs = []string{eff}
-			}
 			candidates = append(candidates, baseCandidate{
-				id:               bID,
-				name:             nonEmpty(bName, bID),
-				collapsedEfforts: effs,
+				id:                candID,
+				name:              nonEmpty(candName, candID),
+				collapsedEfforts:  effs,
+				hasMetaEfforts:    pl.hasMetaEfforts,
+				metaEfforts:       pl.metaEfforts,
+				metaDefaultEffort: pl.metaDefaultEffort,
+				metaProvider:      pl.metaProvider,
 			})
 		}
 		if res.CurrentModel == "" {
@@ -556,12 +892,20 @@ func extractACPModels(selects []acpConfigSelect, legacy *acpLegacyModels, _ harn
 	defaultIdx := -1
 	for _, c := range candidates {
 		provider, displayName := extractProviderAndDisplayName(c.id, c.name, c.group)
+		if provider == "" && c.metaProvider != "" {
+			provider = adapter.NormalizeProviderName(c.metaProvider)
+		}
+		if provider == "" && profile.kind == protocol.HarnessDroid {
+			provider = "Factory"
+		}
 
 		var efforts []string
 		switch {
+		case c.hasMetaEfforts:
+			efforts = slices.Clone(c.metaEfforts)
 		case len(c.collapsedEfforts) > 0:
 			efforts = adapter.SortEffortLevels(c.collapsedEfforts)
-		case hasLegacy:
+		case hasLegacyEffortCatalog:
 			idKey := strings.ToLower(c.id)
 			if rawEffs := legacyEffortsByID[idKey]; len(rawEffs) > 0 {
 				efforts = adapter.SortEffortLevels(rawEffs)
@@ -574,15 +918,22 @@ func extractACPModels(selects []acpConfigSelect, legacy *acpLegacyModels, _ harn
 			efforts = slices.Clone(thoughtEfforts)
 		}
 
-		reasoningEffort := ""
-		if res.CurrentEffort != "" && len(efforts) > 0 && slices.Contains(efforts, res.CurrentEffort) {
-			reasoningEffort = res.CurrentEffort
-		}
-
 		isDefault := false
 		if res.CurrentModel != "" && defaultIdx < 0 && strings.EqualFold(c.id, res.CurrentModel) {
 			isDefault = true
 			defaultIdx = len(out)
+		}
+
+		reasoningEffort := ""
+		if len(efforts) > 0 {
+			switch {
+			case isDefault && res.CurrentEffort != "" && slices.Contains(efforts, res.CurrentEffort):
+				reasoningEffort = res.CurrentEffort
+			case c.metaDefaultEffort != "" && slices.Contains(efforts, c.metaDefaultEffort):
+				reasoningEffort = c.metaDefaultEffort
+			case res.CurrentEffort != "" && slices.Contains(efforts, res.CurrentEffort):
+				reasoningEffort = res.CurrentEffort
+			}
 		}
 
 		out = append(out, protocol.ModelInfo{

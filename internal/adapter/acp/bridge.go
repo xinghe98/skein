@@ -71,9 +71,7 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 			onModelsChanged = s.onModelsChanged
 		case u.CurrentModeUpdate != nil:
 			s.currentUpstreamMode = string(u.CurrentModeUpdate.CurrentModeId)
-			if strings.EqualFold(s.currentUpstreamMode, "plan") {
-				s.accessMode = protocol.AccessPlan
-			}
+			s.syncAccessModeFromUpstreamLocked()
 		}
 		s.mu.Unlock()
 		if modelsChanged && onModelsChanged != nil {
@@ -371,11 +369,7 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 
 	case u.CurrentModeUpdate != nil:
 		s.currentUpstreamMode = string(u.CurrentModeUpdate.CurrentModeId)
-		if strings.EqualFold(s.currentUpstreamMode, "plan") {
-			s.accessMode = protocol.AccessPlan
-		} else if s.accessMode == protocol.AccessPlan {
-			s.accessMode = protocol.AccessAsk
-		}
+		s.syncAccessModeFromUpstreamLocked()
 		out = append(out, queuedEmit{
 			typ:     protocol.EventSessionUpdated,
 			turnID:  "",

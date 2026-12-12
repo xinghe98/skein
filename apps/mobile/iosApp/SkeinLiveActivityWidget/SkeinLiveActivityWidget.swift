@@ -164,6 +164,8 @@ private enum LiveActivityStyle {
             return "CX"
         case "omp":
             return "OM"
+        case "droid", "factory":
+            return "DR"
         case "pty":
             return "PT"
         default:

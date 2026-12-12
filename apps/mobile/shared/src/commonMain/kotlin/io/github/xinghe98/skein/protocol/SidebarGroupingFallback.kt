@@ -21,6 +21,7 @@ object SidebarGroupingFallback {
         ProtocolConstants.HARNESS_OMP,
         ProtocolConstants.HARNESS_OPENCODE,
         CANONICAL_HARNESS_ANTIGRAVITY,
+        ProtocolConstants.HARNESS_DROID,
     )
 
     fun normalizeGroupMode(raw: String?): SessionGroupMode =
@@ -39,6 +40,7 @@ object SidebarGroupingFallback {
         val trimmed = raw.trim().lowercase()
         return when (trimmed) {
             ProtocolConstants.HARNESS_AGY, CANONICAL_HARNESS_ANTIGRAVITY -> CANONICAL_HARNESS_ANTIGRAVITY
+            ProtocolConstants.HARNESS_DROID, "factory" -> ProtocolConstants.HARNESS_DROID
             else -> trimmed
         }
     }

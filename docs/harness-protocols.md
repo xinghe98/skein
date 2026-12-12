@@ -7,9 +7,10 @@
 > - **OMP**: `omp/19.1.1` (embedded `omp://rpc.md`, `omp://approval-mode.md`, compiled JS RPC dispatcher inspection + live `--mode rpc` stdio probe)
 > - **OpenCode**: `1.19.6` (`opencode acp --help` + live `initialize` / `session/new` stdio probe)
 > - **Antigravity**: `1.5.22` (`agy.exe --version` + `agy.exe acp --help` — strict zero `-p`/`--print` compliance)
+> - **Factory Droid**: `1.17.2` (`droid --version` + live `droid exec --output-format acp --cwd <cwd>` `initialize` / `_factory/models/list` / `session/new` stdio probe)
 > - **ACP Go SDK**: `github.com/coder/acp-go-sdk v0.20.0` (`ProtocolVersionNumber = 1`, `SchemaVersion = "1.32.0"`)
 
-This document specifies the exact subprocess invocation, wire framing, JSON schemas, capability negotiation, bidirectional approval correlation, canonical `pkg/protocol` event normalization, and shutdown lifecycle for all four structured agent harnesses supported by `skeind`. Wave 2 adapter implementations (`internal/adapter/acp`, `internal/adapter/codex`, `internal/adapter/omp`) MUST conform strictly to these rules.
+This document specifies the exact subprocess invocation, wire framing, JSON schemas, capability negotiation, bidirectional approval correlation, canonical `pkg/protocol` event normalization, and shutdown lifecycle for all five structured agent harnesses supported by `skeind`. Wave 2 adapter implementations (`internal/adapter/acp`, `internal/adapter/codex`, `internal/adapter/omp`) MUST conform strictly to these rules.
 
 ---
 
@@ -28,6 +29,7 @@ On Windows, Node.js / Scoop / npm global `bin` directories place **three** sibli
 | `HarnessOMP` (`"omp"`) | `omp` | `omp/19.1.1` | `exec.LookPath("omp")`, `~/.local/bin/omp`, `/opt/homebrew/bin/omp` | `omp.exe` -> `omp.cmd` -> `omp.bat` (verified: `%LOCALAPPDATA%\Tern\omp\bin\omp.exe`) | Native Bun-compiled `omp.exe` (direct child, no wrapper) |
 | `HarnessOpenCode` (`"opencode"`) | `opencode` | `1.19.6` | `exec.LookPath("opencode")`, `~/.opencode/bin/opencode`, `/opt/homebrew/bin/opencode` | `opencode.exe` -> `opencode.cmd` -> `opencode.bat` (verified: `...\nodejs-lts\current\bin\opencode.cmd` or direct `...\node_modules\opencode-ai\bin\opencode.exe`) | `cmd.exe` -> `opencode.exe` (or direct `opencode.exe` if unwrapped) |
 | `HarnessAntigravity` (`"agy"`) | `agy` | `1.5.22` | `exec.LookPath("agy")`, `~/.local/bin/agy`, `/Applications/Antigravity.app/Contents/Resources/app/bin/agy` | `agy.exe` -> `agy.cmd` -> `agy.bat` (verified: `%LOCALAPPDATA%\agy\bin\agy.exe`) | Native `agy.exe` |
+| `HarnessDroid` (`"droid"`) | `droid` | `1.17.2` | `exec.LookPath("droid")`, `~/bin/droid`, `~/.local/bin/droid`, `~/.factory/bin/droid`, `/opt/homebrew/bin/droid`, `/usr/local/bin/droid` | `droid.exe` -> `droid.cmd` -> `droid.bat` (fallbacks: `~/bin`, `~/.local/bin`, `~/.factory/bin`, `%LOCALAPPDATA%\factory\bin`, `%APPDATA%\npm`) | Native `droid.exe` (direct child) |
 
 #### Normative `ResolveHarnessBinary` Rules (`internal/adapter`)
 
@@ -39,10 +41,10 @@ On Windows, Node.js / Scoop / npm global `bin` directories place **three** sibli
 
 ### 1.2 `stderr` Ring-Buffer Isolation
 
-All four harnesses write non-protocol diagnostics to `stderr`:
+All five harnesses write non-protocol diagnostics to `stderr`:
 - **Codex** writes Rust `tracing` lines (e.g. `2026-... ERROR codex_app_server_transport::transport: ...`) to `stderr`.
 - **OMP** mirrors session persistence warnings/errors (`process.stderr.write(...)`) to `stderr`.
-- **OpenCode / Antigravity** write runtime warnings, stack traces, and `--print-logs` output to `stderr`.
+- **OpenCode / Antigravity / Droid** write runtime warnings, stack traces, and `--print-logs` output to `stderr`.
 
 **Mandatory Rule**:
 - `cmd.Stdout` MUST be exclusively owned by the NDJSON protocol reader (`io.ReadCloser`). **NEVER** merge `cmd.Stderr` into `cmd.Stdout`.
@@ -92,23 +94,23 @@ Every `SessionHandle.Close()` implementation MUST execute a deterministic 3-stag
 
 UI components in `apps/*` render controls strictly from `session.Capabilities` (`pkg/protocol/capabilities.go`), never branching on `HarnessKind`. Adapters MUST advertise the **Static Probe Baseline** in `Driver.Probe()` and refine capabilities dynamically during `StartSession()` handshake, emitting `EventSessionUpdated` whenever capabilities or active model/mode change.
 
-| Capability Field (`pkg/protocol`) | Codex (`codex app-server`) | OMP (`omp --mode rpc`) | OpenCode ACP (`opencode acp`) | Antigravity ACP (`agy acp`) | Dynamic Renegotiation Source |
-| --- | --- | --- | --- | --- | --- |
-| `CanSteer` (`can_steer`) | **`true`** (`turn/steer`) | **`true`** (`{"type":"steer"}`) | **`false`** *(ACP v1 has no mid-turn steer method)* | **`false`** *(ACP v1 has no mid-turn steer method)* | Static per wire protocol |
-| `CanResume` (`can_resume`) | **`true`** (`thread/resume`) | **`true`** (`--resume` / `switch_session` / `open_session`) | **Dynamic** (`true` on v1.19.6) | **Dynamic** | ACP: `initResp.AgentCapabilities.LoadSession \|\| initResp.AgentCapabilities.SessionCapabilities.Resume != nil` |
-| `SupportsThinking` (`supports_thinking`) | **`true`** (`item/reasoning/*`) | **`true`** (`thinking_delta` + `thinkingLevels`) | **`true`** (`agent_thought_chunk`) | **`true`** (`agent_thought_chunk`) | Codex: model `supportedReasoningEfforts`; OMP: `state.thinkingLevels`; ACP: `agent_thought_chunk` + `category == "thought_level"` |
-| `SupportsApprovals` (`supports_approvals`) | **`true`** (`item/*/requestApproval`) | **`true`** (`extension_ui_request`) | **`true`** (`session/request_permission`) | **`true`** (`session/request_permission`) | Static `true` across all 4 structured harnesses |
-| `SupportsModelSwitch` (`supports_model_switch`) | **`true`** (`turn/start.model` + `model/list`) | **`true`** (`set_model` + `get_available_models`) | **Dynamic** (`true` when `model` configOption present) | **Dynamic** (`true` when `model` configOption present) | ACP: `NewSessionResponse.ConfigOptions` contains a `select` with `Category == "model"` or `Id == "model"` |
-| `SupportsCancel` (`supports_cancel`) | **`true`** (`turn/interrupt`) | **`true`** (`{"type":"abort"}`) | **`true`** (`session/cancel`) | **`true`** (`session/cancel`) | Static `true` across all 4 structured harnesses |
+| Capability Field (`pkg/protocol`) | Codex (`codex app-server`) | OMP (`omp --mode rpc`) | OpenCode ACP (`opencode acp`) | Antigravity ACP (`agy acp`) | Factory Droid ACP (`droid exec --output-format acp`) | Dynamic Renegotiation Source |
+| --- | --- | --- | --- | --- | --- | --- |
+| `CanSteer` (`can_steer`) | **`true`** (`turn/steer`) | **`true`** (`{"type":"steer"}`) | **`false`** *(unless `_session/steering` or `promptWhileRunning` advertised)* | **`true`** *(concurrent `session/prompt` steer)* | **Dynamic (`true` on v1.17.2)** *(concurrent `session/prompt` via `_meta.factory.promptWhileRunning`)* | ACP: `initResp.Meta.steering.supported` or `initResp.AgentCapabilities.Meta.factory.promptWhileRunning` (always `true` for Antigravity) |
+| `CanResume` (`can_resume`) | **`true`** (`thread/resume`) | **`true`** (`--resume` / `switch_session` / `open_session`) | **Dynamic** (`true` on v1.19.6) | **Dynamic** | **Dynamic** (`true` on v1.17.2: `loadSession` + `sessionCapabilities.resume`) | ACP: `initResp.AgentCapabilities.LoadSession \|\| initResp.AgentCapabilities.SessionCapabilities.Resume != nil` |
+| `SupportsThinking` (`supports_thinking`) | **`true`** (`item/reasoning/*`) | **`true`** (`thinking_delta` + `thinkingLevels`) | **`true`** (`agent_thought_chunk`) | **`true`** (`agent_thought_chunk`) | **`true`** (`agent_thought_chunk` + `reasoning_effort` configOption) | Codex: model `supportedReasoningEfforts`; OMP: `state.thinkingLevels`; ACP: `agent_thought_chunk` + `category == "thought_level"` / `id == "reasoning_effort"` |
+| `SupportsApprovals` (`supports_approvals`) | **`true`** (`item/*/requestApproval`) | **`true`** (`extension_ui_request`) | **`true`** (`session/request_permission`) | **`true`** (`session/request_permission`) | **`true`** (`session/request_permission`) | Static `true` across all 5 structured harnesses |
+| `SupportsModelSwitch` (`supports_model_switch`) | **`true`** (`turn/start.model` + `model/list`) | **`true`** (`set_model` + `get_available_models`) | **Dynamic** (`true` when `model` configOption present) | **Dynamic** (`true` when `model` configOption present) | **Dynamic** (`true` on v1.17.2; `model` configOption + `_factory/models/list`) | ACP: `NewSessionResponse.ConfigOptions` contains a `select` with `Category == "model"` or `Id == "model"` |
+| `SupportsCancel` (`supports_cancel`) | **`true`** (`turn/interrupt`) | **`true`** (`{"type":"abort"}`) | **`true`** (`session/cancel`) | **`true`** (`session/cancel`) | **`true`** (`session/cancel`) | Static `true` across all 5 structured harnesses |
 
-### 2.2 `protocol.AccessMode` Wire Mapping Across All 4 Harnesses
+### 2.2 `protocol.AccessMode` Wire Mapping Across All 5 Harnesses
 
-| `protocol.AccessMode` | Semantic Contract in Skein | Codex (`approvalPolicy` + `sandbox`) | OMP (`--approval-mode` + Adapter Policy) | OpenCode ACP (`mode` ConfigOption / Permission Policy) | Antigravity ACP (`mode` ConfigOption / `SetSessionMode` + Permission Policy) |
-| --- | --- | --- | --- | --- | --- |
-| `AccessAsk` (`"ask"`) | Read-only tools auto-run; file edits, shell commands, network & mutating MCP prompt user | `approvalPolicy: "untrusted"`, `sandbox: "workspace-write"` | `--approval-mode default`; forward all `extension_ui_request` prompts to `ApprovalGate` | Mode `"build"` (default); forward all `session/request_permission` calls to `ApprovalGate` | Default agent mode; forward all `session/request_permission` calls to `ApprovalGate` |
-| `AccessAutoEdit` (`"auto_edit"`) | Workspace file edits auto-approved; shell commands & external actions prompt user | `approvalPolicy: "on-request"`, `sandbox: "workspace-write"` (auto-accept `item/fileChange/requestApproval` inside `WorktreePath`) | `--approval-mode autoEdit` (or `--approval-mode default` + adapter auto-approves workspace file-edit prompts) | Mode `"build"`; adapter auto-selects `allow_once` when `ToolCall.Kind == "edit"` inside `WorktreePath`, forwards `execute`/external to `ApprovalGate` | Adapter auto-selects `allow_once` when `ToolCall.Kind == "edit"` inside `WorktreePath`, forwards `execute`/external to `ApprovalGate` |
-| `AccessFullAuto` (`"full_auto"`) | Autonomous execution within session policy without interactive blocks | `approvalPolicy: "never"`, `sandbox: "danger-full-access"` (or `"workspace-write"` if host-restricted) | `--approval-mode yolo` (or adapter auto-approves all tool approval `extension_ui_request`s) | Mode `"build"`; adapter auto-selects `allow_once` on `session/request_permission` | Adapter auto-selects `allow_once` on `session/request_permission` |
-| `AccessPlan` (`"plan"`) | Read-only exploration & structured plan authoring; mutating edits/commands denied | `approvalPolicy: "untrusted"`, `sandbox: "read-only"` | `--approval-mode plan` (read-only system prompt & policy) | `SetSessionConfigOption(configId="mode", value="plan")` (verified on OpenCode 1.19.6); reject mutating `RequestPermission` | Switch to `"plan"` mode if advertised in `ConfigOptions`/`Modes`; reject mutating `RequestPermission` |
+| `protocol.AccessMode` | Semantic Contract in Skein | Codex (`approvalPolicy` + `sandbox`) | OMP (`--approval-mode` + Adapter Policy) | OpenCode ACP (`mode` ConfigOption / Permission Policy) | Antigravity ACP (`mode` ConfigOption / `SetSessionMode` + Permission Policy) | Factory Droid ACP (`autonomy_level` ConfigOption + Permission Policy) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `AccessAsk` (`"ask"`) | Read-only tools auto-run; file edits, shell commands, network & mutating MCP prompt user | `approvalPolicy: "untrusted"`, `sandbox: "workspace-write"` | `--approval-mode default`; forward all `extension_ui_request` prompts to `ApprovalGate` | Mode `"build"` (default); forward all `session/request_permission` calls to `ApprovalGate` | Default agent mode; forward all `session/request_permission` calls to `ApprovalGate` | `autonomy_level: "normal"` (synced immediately after `session/new` even if Droid defaults to `"auto-medium"`); forward `session/request_permission` to `ApprovalGate` |
+| `AccessAutoEdit` (`"auto_edit"`) | Workspace file edits auto-approved; shell commands & external actions prompt user | `approvalPolicy: "on-request"`, `sandbox: "workspace-write"` (auto-accept `item/fileChange/requestApproval` inside `WorktreePath`) | `--approval-mode autoEdit` (or `--approval-mode default` + adapter auto-approves workspace file-edit prompts) | Mode `"build"`; adapter auto-selects `allow_once` when `ToolCall.Kind == "edit"` inside `WorktreePath`, forwards `execute`/external to `ApprovalGate` | Adapter auto-selects `allow_once` when `ToolCall.Kind == "edit"` inside `WorktreePath`, forwards `execute`/external to `ApprovalGate` | `autonomy_level: "auto-low"` (fallback `"normal"`); adapter also auto-approves workspace-contained edits and escalates external/shell actions |
+| `AccessFullAuto` (`"full_auto"`) | Autonomous execution within session policy without interactive blocks | `approvalPolicy: "never"`, `sandbox: "danger-full-access"` (or `"workspace-write"` if host-restricted) | `--approval-mode yolo` (or adapter auto-approves all tool approval `extension_ui_request`s) | Mode `"build"`; adapter auto-selects `allow_once` on `session/request_permission` | Adapter auto-selects `allow_once` on `session/request_permission` | `autonomy_level: "auto-high"` (fallback `"auto-medium"`, `"auto-low"`); adapter auto-selects `allow_once` on `session/request_permission` |
+| `AccessPlan` (`"plan"`) | Read-only exploration & structured plan authoring; mutating edits/commands denied | `approvalPolicy: "untrusted"`, `sandbox: "read-only"` | `--approval-mode plan` (read-only system prompt & policy) | `SetSessionConfigOption(configId="mode", value="plan")` (verified on OpenCode 1.19.6); reject mutating `RequestPermission` | Switch to `"plan"` mode if advertised in `ConfigOptions`/`Modes`; reject mutating `RequestPermission` | `autonomy_level: "spec"` (`SetSessionConfigOption(configId="autonomy_level", value="spec")`); reject mutating `RequestPermission` |
 
 ### 2.3 `ContextAttachment` & `InlineAnnotation` Serialization Contract
 
@@ -119,8 +121,8 @@ When `TurnRequest.Attachments` or `SteerRequest.Annotations` are non-empty:
   - Ranges & diff annotations (`Kind == "range" | "diff_annotation"` or `InlineAnnotation`): format deterministic XML-tagged context blocks prepended to the text `UserInput` (`<context_attachment path="..." lines="10-25">...</context_attachment>` / `<diff_review_note file="..." side="new" line="42">...</diff_review_note>`).
 - **OMP**:
   - Inline base64 images (`images: [{"type": "image", "data": "<base64>", "mimeType": "image/png"}]`) + `@relative/path` or `<context_attachment>` blocks in `message`.
-- **OpenCode ACP / Antigravity ACP**:
-  - When `initResp.AgentCapabilities.PromptCapabilities.EmbeddedContext == true` (verified `true` on OpenCode 1.19.6): encode `ContextAttachment` as `acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///...", Text: content}})` or `acp.ResourceLinkBlock(name, fileURI)`.
+- **OpenCode ACP / Antigravity ACP / Factory Droid ACP**:
+  - When `initResp.AgentCapabilities.PromptCapabilities.EmbeddedContext == true` (verified `true` on OpenCode 1.19.6 and Factory Droid 1.17.2): encode `ContextAttachment` as `acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///...", Text: content}})` or `acp.ResourceLinkBlock(name, fileURI)`.
   - When `PromptCapabilities.Image == true`: encode image attachments via `acp.ImageBlock(base64Data, mimeType)`.
   - Otherwise fall back to `acp.TextBlock(...)` with deterministic `<context_attachment>` formatting.
 
@@ -461,21 +463,21 @@ To answer `extension_ui_request` (`id: reqID`):
 
 ---
 
-## 5. Harnesses 3 & 4: OpenCode ACP (`opencode acp`) & Antigravity ACP (`agy acp --stdio --disable-telemetry`)
+## 5. Harnesses 3, 4 & 5: OpenCode ACP (`opencode acp`), Antigravity ACP (`agy acp --stdio --disable-telemetry`) & Factory Droid ACP (`droid exec --output-format acp`)
 
-Both OpenCode and Antigravity implement the **Agent Client Protocol (ACP) v1** (`ProtocolVersionNumber = 1`, JSON-RPC 2.0 over `\n`-delimited stdio) and share a single unified `internal/adapter/acp` package parameterized by a thin `HarnessProfile` (`opencode` vs `agy`).
+OpenCode, Antigravity, and Factory Droid all implement the **Agent Client Protocol (ACP) v1** (`ProtocolVersionNumber = 1`, JSON-RPC 2.0 over `\n`-delimited stdio) and share a single unified `internal/adapter/acp` package parameterized by a thin `HarnessProfile` (`opencode` vs `agy` vs `droid`).
 
 ### 5.1 Per-Harness CLI Invocations & Transport Rules
 
-| Property | OpenCode ACP (`protocol.HarnessOpenCode`) | Antigravity ACP (`protocol.HarnessAntigravity`) |
-| --- | --- | --- |
-| **Verified Version** | `1.19.6` | `1.5.22` |
-| **Version Probe Args** | `opencode --version` | `agy --version` *(NEVER `-p` or `--print`)* |
-| **Session Spawn Args** | `[]string{"acp", "--cwd", cfg.WorktreePath}` | `adapter.AntigravityACPArgs()` -> `[]string{"acp", "--stdio", "--disable-telemetry"}` |
-| **Pre-Spawn Gate** | Standard binary path check | **MANDATORY `adapter.ValidateAntigravityArgs(args)`** |
-| **Working Directory** | `cmd.Dir = cfg.WorktreePath` | `cmd.Dir = cfg.WorktreePath` |
-| **Extra Env Vars** | `NO_COLOR=1`, `TERM=dumb`, `OPENCODE_DISABLE_AUTOUPDATE=1` | `NO_COLOR=1`, `TERM=dumb` |
-| **Framing** | Standard JSON-RPC 2.0 (`"jsonrpc": "2.0"`) over NDJSON (`\n`). Managed by `acp.NewClientSideConnection(client, stdin, stdout)` (`1 MiB` initial / `10 MiB` max line scanner buffer, `1024`-entry ordered notification queue). | Identical |
+| Property | OpenCode ACP (`protocol.HarnessOpenCode`) | Antigravity ACP (`protocol.HarnessAntigravity`) | Factory Droid ACP (`protocol.HarnessDroid`) |
+| --- | --- | --- | --- |
+| **Verified Version** | `1.19.6` | `1.5.22` | `1.17.2` |
+| **Version Probe Args** | `opencode --version` | `agy --version` *(NEVER `-p` or `--print`)* | `droid --version` |
+| **Session Spawn Args** | `[]string{"acp", "--cwd", cfg.WorktreePath}` | `adapter.AntigravityACPArgs()` -> `[]string{"acp", "--stdio", "--disable-telemetry"}` | `[]string{"exec", "--output-format", "acp", "--cwd", cfg.WorktreePath}` *(NEVER `--disable-builtin-skills`)* |
+| **Pre-Spawn Gate** | Standard binary path check | **MANDATORY `adapter.ValidateAntigravityArgs(args)`** | Standard binary path check |
+| **Working Directory** | `cmd.Dir = cfg.WorktreePath` | `cmd.Dir = cfg.WorktreePath` | `cmd.Dir = cfg.WorktreePath` |
+| **Extra Env Vars** | `NO_COLOR=1`, `TERM=dumb`, `OPENCODE_DISABLE_AUTOUPDATE=1` | `NO_COLOR=1`, `TERM=dumb` | `NO_COLOR=1`, `TERM=dumb` |
+| **Framing** | Standard JSON-RPC 2.0 (`"jsonrpc": "2.0"`) over NDJSON (`\n`). Managed by `acp.NewClientSideConnection(client, stdin, stdout)` (`1 MiB` initial / `10 MiB` max line scanner buffer, `1024`-entry ordered notification queue). | Identical | Identical |
 
 ### 5.2 Handshake, Session Setup, Prompt, Permission & Cancel Sequence Diagram
 
@@ -538,6 +540,14 @@ sequenceDiagram
 4. **Cumulative `PromptResponse.Usage` Accounting**:
    - Per ACP schema `1.32.0` (`types_gen.go` lines 15146-15153), `Usage.InputTokens`, `OutputTokens`, `ThoughtTokens`, and `CachedReadTokens` are **session-cumulative totals across all turns** (`"Total input tokens across all turns"`).
    - The ACP adapter MUST store `prevUsage acp.Usage` per session and compute per-turn deltas (`max(0, curr.InputTokens - prev.InputTokens)`, etc.) when populating `TurnCompletedPayload.Usage` (falling back to `curr` if `curr.TotalTokens < prev.TotalTokens`, e.g., after context compaction/reset).
+
+5. **Factory Droid ACP Specifics (Verified Live on `droid 1.17.2`)**:
+   - **Launch Args**: `droid exec --output-format acp --cwd <WorktreePath>`. **NEVER** pass `--disable-builtin-skills` — Droid explicitly forbids that flag in ACP mode.
+   - **Zero-Ghost Model Discovery (`_factory/models/list`)**: When `initResp.AgentCapabilities.Meta["factory"].modelsList == true`, `DiscoverModels` calls `_factory/models/list` (`params: {}`) directly instead of `session/new` so discovery does not create empty session files in `~/.factory/sessions/`. Disabled models (`disabled: true`) are skipped, models whose only supported reasoning effort is `"none"` or `"off"` (such as `"auto"`) are normalized to non-reasoning (`Efforts: nil`), provider names are derived from model IDs first (preventing Factory-proxied DeepSeek/GLM/Kimi/Qwen/Mistral/MiniMax/Nemotron models from collapsing into `"Factory"`), and the default model is read best-effort from `$FACTORY_HOME/settings.json` / `~/.factory/settings.json` (fallback `"claude-opus-5-5"`). On JSON-RPC `-32601` (`MethodNotFound`), discovery falls back cleanly to `session/options` -> `session/new`.
+   - **Per-Model Reasoning Metadata (`_meta.factory`)**: On `session/new`, Droid returns `configOptions` for `autonomy_level` (`category: "mode"`), `model` (`category: "model"`, each option carrying `_meta.factory.{supportedReasoningEfforts, defaultReasoningEffort}`), and `reasoning_effort` (`category: "thought_level"`). `extractACPModels` prioritizes per-model `_meta.factory` efforts and preserves model IDs like `qwen3.8-max` without stripping `-max`.
+   - **Autonomy-Level Access Mode Sync**: Droid's `autonomy_level` options (`normal`, `spec`, `auto-low`, `auto-medium`, `auto-high`) map bidirectionally with `protocol.AccessMode` (`AccessAsk` <-> `normal`, `AccessPlan` <-> `spec`, `AccessAutoEdit` <-> `auto-low`, `AccessFullAuto` <-> `auto-high`/`auto-medium`). Because Droid's `session/new` may default to `"auto-medium"`, `startACPSession` immediately synchronizes `autonomy_level` upstream to the requested `AccessMode` (default `AccessAsk` -> `"normal"`).
+   - **Mid-Turn Steering (`promptWhileRunning`)**: When `initResp.AgentCapabilities.Meta["factory"].promptWhileRunning == true`, the session enables `CanSteer = true` and delivers mid-turn `SteerTurn` instructions via concurrent `session/prompt` calls.
+   - **Context Fingerprint**: Tracks the resolved `droid` binary, `~/.factory/{settings.json, auth.v2.keyring, host.json}` (intentionally excluding `org-managed-settings.cache.json`, whose mtime is rewritten on every `droid exec` startup), optional `$XDG_CONFIG_HOME/factory/settings.json` / `$FACTORY_HOME/settings.json`, and provider/Factory API key environment variables (`FACTORY_API_KEY`, `FACTORY_HOME`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`).
 
 ### 5.4 Exhaustive Mapping to All 16 `pkg/protocol.EventType` Constants
 

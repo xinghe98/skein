@@ -174,12 +174,36 @@ func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
 		}
 		assertSymmetricHorizontalMargins(t, "zh-CN/Stage2/search", pop2, searchField.Bounds.X, searchField.Bounds.X+searchField.Bounds.W)
 
-		// Narrow viewport should still clamp cleanly with symmetric margins.
+		// Narrow viewport should still clamp cleanly with symmetric margins and fit all 6 tabs.
 		tt.Resize(380, 760)
 		tt.Frame()
 		popNarrow := findModelPickerPopup(t, tt)
 		if popNarrow.W > 380 {
 			t.Fatalf("narrow viewport popover width %.1f exceeds window width 380", popNarrow.W)
+		}
+		tabListNarrow := findRoleInsideRect(t, tt, ui.RoleTabList, popNarrow)
+		assertSymmetricHorizontalMargins(t, "narrow/Stage2/tab-list", popNarrow, tabListNarrow.Bounds.X, tabListNarrow.Bounds.X+tabListNarrow.Bounds.W)
+		narrowTabOrder := []string{"已加星标", "Codex", "OMP", "OpenCode", "Antigravity", "Droid"}
+		var prevNarrowTab ui.AccessInfo
+		for i, label := range narrowTabOrder {
+			acc, ok := tt.AccessByRole(ui.RoleTab, label)
+			if !ok || acc.Offscreen || acc.Bounds.W <= 0 || acc.Bounds.H <= 0 {
+				t.Fatalf("narrow viewport missing visible RoleTab %q; ok=%v acc=%+v", label, ok, acc)
+			}
+			if acc.Bounds.X < tabListNarrow.Bounds.X-0.5 || acc.Bounds.X+acc.Bounds.W > tabListNarrow.Bounds.X+tabListNarrow.Bounds.W+0.5 {
+				t.Fatalf("narrow viewport tab %q bounds %+v escape tab list %+v", label, acc.Bounds, tabListNarrow.Bounds)
+			}
+			if i > 0 {
+				if prevNarrowTab.Bounds.X+prevNarrowTab.Bounds.W > acc.Bounds.X+0.5 {
+					t.Fatalf("narrow viewport tabs %q (%+v) and %q (%+v) overlap horizontally",
+						prevNarrowTab.Name, prevNarrowTab.Bounds, acc.Name, acc.Bounds)
+				}
+				if math.Abs(float64(prevNarrowTab.Bounds.Y-acc.Bounds.Y)) > 1.0 || math.Abs(float64(prevNarrowTab.Bounds.H-acc.Bounds.H)) > 1.0 {
+					t.Fatalf("narrow viewport tabs %q (%+v) and %q (%+v) misaligned vertically",
+						prevNarrowTab.Name, prevNarrowTab.Bounds, acc.Name, acc.Bounds)
+				}
+			}
+			prevNarrowTab = acc
 		}
 		scrollNarrow := findScrollInsideRect(t, tt, popNarrow)
 		assertSymmetricHorizontalMargins(t, "narrow/Stage2/scroll", popNarrow, scrollNarrow.Bounds.X, scrollNarrow.Bounds.X+scrollNarrow.Bounds.W)
@@ -279,7 +303,7 @@ func TestModelPickerAllFiveHarnessTabsFullNamesNoOverlap(t *testing.T) {
 
 			tt := ui.NewTester(app.View, 1380, 860)
 
-			providerNames := []string{"Codex", "OMP", "OpenCode", "Antigravity"}
+			providerNames := []string{"Codex", "OMP", "OpenCode", "Antigravity", "Droid"}
 			beforeCounts := make(map[string]int, len(providerNames))
 			beforeTexts := tt.Texts()
 			for _, name := range providerNames {
@@ -311,7 +335,7 @@ func TestModelPickerAllFiveHarnessTabsFullNamesNoOverlap(t *testing.T) {
 				t.Fatal("failed to measure unconstrained text width for Antigravity")
 			}
 
-			tabOrder := []string{tc.starredName, "Codex", "OMP", "OpenCode", "Antigravity"}
+			tabOrder := []string{tc.starredName, "Codex", "OMP", "OpenCode", "Antigravity", "Droid"}
 			popRect := findModelPickerPopup(t, tt)
 
 			verifyTabs := func(activeTab string) {
@@ -378,6 +402,7 @@ func TestModelPickerAllFiveHarnessTabsFullNamesNoOverlap(t *testing.T) {
 				label       string
 				placeholder string
 			}{
+				{"Droid", fmt.Sprintf(tc.searchAgentFmt, "Droid")},
 				{"Antigravity", fmt.Sprintf(tc.searchAgentFmt, "Antigravity")},
 				{"OpenCode", fmt.Sprintf(tc.searchAgentFmt, "OpenCode")},
 				{"Codex", fmt.Sprintf(tc.searchAgentFmt, "Codex")},

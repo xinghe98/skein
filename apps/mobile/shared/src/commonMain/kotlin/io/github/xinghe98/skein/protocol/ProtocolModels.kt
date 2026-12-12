@@ -60,6 +60,7 @@ object ProtocolConstants {
     const val HARNESS_AGY = "agy"
     const val HARNESS_CODEX = "codex"
     const val HARNESS_OMP = "omp"
+    const val HARNESS_DROID = "droid"
     const val HARNESS_PTY = "pty"
 
     // Approval decisions

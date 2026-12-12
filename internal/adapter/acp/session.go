@@ -202,6 +202,7 @@ func startACPSession(
 	s.mu.Lock()
 	s.agentCaps = initResp.AgentCapabilities
 	s.sessionSteering = acpMetaSupportsSteering(initResp.Meta)
+	s.promptSteers = profile.kind == protocol.HarnessAntigravity || acpAgentCapsSupportsPromptWhileRunning(initResp.AgentCapabilities.Meta)
 	s.caps.CanSteer = s.sessionSteering || s.promptSteers
 	s.mu.Unlock()
 
@@ -280,12 +281,19 @@ func startACPSession(
 		}
 	}
 
-	// Apply initial Plan mode upstream if requested.
-	if accessMode == protocol.AccessPlan {
-		if err := s.syncUpstreamMode(handshakeCtx, protocol.AccessPlan); err != nil {
+	// Apply initial access mode upstream when Plan mode is requested or upstream
+	// advertises autonomy-level modes (e.g., Factory Droid `autonomy_level`).
+	s.mu.Lock()
+	upstreamHasAutonomy := hasAutonomyModes(s.modeOptionValues) || hasAutonomyModes(s.legacyModeValues)
+	s.mu.Unlock()
+	if accessMode == protocol.AccessPlan || upstreamHasAutonomy {
+		if err := s.syncUpstreamMode(handshakeCtx, accessMode); err != nil {
 			sessionCancel()
-			return nil, s.wrapHandshakeError("ACP initial plan mode configuration failed", err)
+			return nil, s.wrapHandshakeError("ACP initial access mode configuration failed", err)
 		}
+		s.mu.Lock()
+		s.accessMode = accessMode
+		s.mu.Unlock()
 	}
 
 	go s.watchDisconnect()
@@ -373,7 +381,8 @@ func (s *sessionHandle) applyConfigStateLocked(
 				continue
 			}
 			isMode := (sel.Category != nil && *sel.Category == acp.SessionConfigOptionCategoryMode) ||
-				strings.EqualFold(string(sel.Id), "mode")
+				strings.EqualFold(string(sel.Id), "mode") ||
+				strings.EqualFold(string(sel.Id), "autonomy_level")
 			if isMode {
 				s.modeConfigID = sel.Id
 				if sel.CurrentValue != "" {
@@ -419,11 +428,7 @@ func (s *sessionHandle) applyConfigStateLocked(
 		}
 	}
 
-	if strings.EqualFold(s.currentUpstreamMode, "plan") {
-		s.accessMode = protocol.AccessPlan
-	} else if s.accessMode == "" {
-		s.accessMode = protocol.AccessAsk
-	}
+	s.syncAccessModeFromUpstreamLocked()
 
 	s.caps = protocol.Capabilities{
 		CanSteer:            s.sessionSteering || s.promptSteers,
@@ -1154,7 +1159,7 @@ func (s *sessionHandle) syncUpstreamMode(ctx context.Context, mode protocol.Acce
 
 	if modeCfgID != "" {
 		target := chooseUpstreamModeValue(mode, currUpstream, modeOpts)
-		if target != "" && target != currUpstream {
+		if target != "" && !strings.EqualFold(target, currUpstream) {
 			resp, err := s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
 				ValueId: &acp.SetSessionConfigOptionValueId{
 					SessionId: sid,
@@ -1166,7 +1171,13 @@ func (s *sessionHandle) syncUpstreamMode(ctx context.Context, mode protocol.Acce
 				return convertACPError("failed to set ACP mode config option", err, s.transport.StderrTail(stderrDiagnosticBytes))
 			}
 			s.mu.Lock()
-			modelsChanged, updatedModels := s.applyConfigStateLocked(resp.ConfigOptions, nil)
+			var modelsChanged bool
+			var updatedModels []protocol.ModelInfo
+			if len(resp.ConfigOptions) > 0 {
+				modelsChanged, updatedModels = s.applyConfigStateLocked(resp.ConfigOptions, nil)
+			} else {
+				s.currentUpstreamMode = target
+			}
 			s.accessMode = mode
 			cb := s.onModelsChanged
 			s.mu.Unlock()
@@ -1180,7 +1191,7 @@ func (s *sessionHandle) syncUpstreamMode(ctx context.Context, mode protocol.Acce
 
 	if hasLegacy {
 		target := chooseUpstreamModeValue(mode, currUpstream, legacyOpts)
-		if target != "" && target != currUpstream {
+		if target != "" && !strings.EqualFold(target, currUpstream) {
 			if _, err := s.conn.SetSessionMode(ctx, acp.SetSessionModeRequest{
 				SessionId: sid,
 				ModeId:    acp.SessionModeId(target),
@@ -1196,12 +1207,66 @@ func (s *sessionHandle) syncUpstreamMode(ctx context.Context, mode protocol.Acce
 	return nil
 }
 
+func hasAutonomyModes(available []string) bool {
+	hasNormal := false
+	hasAuto := false
+	for _, v := range available {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "normal":
+			hasNormal = true
+		case "auto-low", "auto-medium", "auto-high":
+			hasAuto = true
+		}
+	}
+	return hasNormal && hasAuto
+}
+
+func isPlanUpstreamMode(mode string) bool {
+	return strings.EqualFold(mode, "plan") || strings.EqualFold(mode, "spec")
+}
+
+func mapUpstreamModeToAccessMode(upstream string) (protocol.AccessMode, bool) {
+	switch strings.ToLower(strings.TrimSpace(upstream)) {
+	case "plan", "spec":
+		return protocol.AccessPlan, true
+	case "normal":
+		return protocol.AccessAsk, true
+	case "auto-low":
+		return protocol.AccessAutoEdit, true
+	case "auto-medium", "auto-high":
+		return protocol.AccessFullAuto, true
+	default:
+		return "", false
+	}
+}
+
+func (s *sessionHandle) syncAccessModeFromUpstreamLocked() {
+	if mapped, ok := mapUpstreamModeToAccessMode(s.currentUpstreamMode); ok {
+		s.accessMode = mapped
+		return
+	}
+	if s.currentUpstreamMode != "" && s.accessMode == protocol.AccessPlan {
+		s.accessMode = protocol.AccessAsk
+	} else if s.accessMode == "" {
+		s.accessMode = protocol.AccessAsk
+	}
+}
+
 func chooseUpstreamModeValue(desired protocol.AccessMode, current string, available []string) string {
-	if desired == protocol.AccessPlan {
-		for _, v := range available {
-			if strings.EqualFold(v, "plan") {
-				return v
+	findOption := func(candidates ...string) string {
+		for _, want := range candidates {
+			for _, v := range available {
+				if strings.EqualFold(v, want) {
+					return v
+				}
 			}
+		}
+		return ""
+	}
+
+	if desired == protocol.AccessPlan {
+		if v := findOption("plan", "spec"); v != "" {
+			return v
 		}
 		if len(available) == 0 {
 			return "plan"
@@ -1209,20 +1274,26 @@ func chooseUpstreamModeValue(desired protocol.AccessMode, current string, availa
 		return ""
 	}
 
-	// Non-plan access mode: only need to switch upstream if currently in "plan".
-	if !strings.EqualFold(current, "plan") && current != "" {
-		return current
-	}
-	preferred := []string{"build", "code", "default", "agent"}
-	for _, pref := range preferred {
-		for _, v := range available {
-			if strings.EqualFold(v, pref) {
-				return v
-			}
+	if hasAutonomyModes(available) {
+		switch desired {
+		case protocol.AccessAsk:
+			return findOption("normal")
+		case protocol.AccessAutoEdit:
+			return findOption("auto-low", "normal")
+		case protocol.AccessFullAuto:
+			return findOption("auto-high", "auto-medium", "auto-low")
 		}
 	}
+
+	// Non-plan access mode: only need to switch upstream if currently in "plan"/"spec".
+	if !isPlanUpstreamMode(current) && current != "" {
+		return current
+	}
+	if v := findOption("build", "code", "default", "agent"); v != "" {
+		return v
+	}
 	for _, v := range available {
-		if !strings.EqualFold(v, "plan") {
+		if !isPlanUpstreamMode(v) {
 			return v
 		}
 	}

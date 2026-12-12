@@ -65,6 +65,9 @@ ime_mode = "remember"
 # Supports {file} and {line} placeholders; when omitted, appends "+<line> <file>" (nvim/vim style).
 editor = "nvim"
 
+# Optional default harness for new threads: "" (auto) | "codex" | "omp" | "opencode" | "agy" | "droid"
+default_harness = ""
+
 [layout]
 sidebar_width = 248.0
 right_panel_width = 440.0
@@ -118,9 +121,12 @@ binary = "codex"
 
 [harnesses.agy]          # "agy" and "antigravity" act as mutual fallback aliases
 binary = "agy"           # Arguments are locked by internal/adapter to: acp --stdio --disable-telemetry
+
+[harnesses.droid]        # "droid" and "factory" act as mutual fallback aliases
+binary = "droid"         # Launched via: droid exec --output-format acp --cwd <worktree>
 ```
 
-> **Antigravity Compliance & Unknown-Key Guard:** `skein` enforces `agy acp --stdio --disable-telemetry` inside `internal/adapter` (never `-p` / `--print`), and `[harnesses.agy]` / `[harnesses.antigravity]` act as mutual fallback aliases via `config.HarnessBinary`. Any misspelled or unknown key in `config.toml` triggers `ERR_CONFIG_UNKNOWN_KEY` with exact line numbers and preserves the previous valid snapshot.
+> **Harness Aliases, Antigravity Compliance & Unknown-Key Guard:** `skein` enforces `agy acp --stdio --disable-telemetry` inside `internal/adapter` (never `-p` / `--print`), `[harnesses.agy]` / `[harnesses.antigravity]` and `[harnesses.droid]` / `[harnesses.factory]` act as mutual fallback aliases via `config.HarnessBinary`, and `default_harness` accepts `"codex"`, `"omp"`, `"opencode"`, `"agy"`, or `"droid"` (or `""` for automatic selection). Any misspelled or unknown key in `config.toml` triggers `ERR_CONFIG_UNKNOWN_KEY` with exact line numbers and preserves the previous valid snapshot.
 
 ### Status Bar, Layout & View Options (`[layout]`)
 

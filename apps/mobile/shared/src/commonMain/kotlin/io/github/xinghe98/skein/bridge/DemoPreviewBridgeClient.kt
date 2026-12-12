@@ -1607,6 +1607,25 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     ),
                     catalogStatus = "ready",
                 ),
+                HarnessInfo(
+                    kind = ProtocolConstants.HARNESS_DROID,
+                    displayName = "Droid",
+                    available = true,
+                    version = "1.17.2",
+                    capabilities = Capabilities(
+                        canSteer = true,
+                        canResume = true,
+                        supportsThinking = true,
+                        supportsApprovals = true,
+                        supportsModelSwitch = true,
+                        supportsCancel = true,
+                    ),
+                    models = listOf(
+                        ModelInfo("claude-opus-5-5", "Opus 5.5", "high", default = true, provider = "anthropic", efforts = stdEfforts),
+                        ModelInfo("auto", "Auto Model", "medium", default = false, provider = "factory", efforts = stdEfforts),
+                    ),
+                    catalogStatus = "ready",
+                ),
             )
         }
 

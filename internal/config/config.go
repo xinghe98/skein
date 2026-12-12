@@ -222,6 +222,10 @@ func HarnessBinary(cfg AppConfig, kind string) string {
 		return lookup("antigravity")
 	case "antigravity":
 		return lookup("agy")
+	case "droid":
+		return lookup("factory")
+	case "factory":
+		return lookup("droid")
 	}
 	return ""
 }
@@ -237,6 +241,14 @@ func normalizeHarnesses(harnesses map[string]HarnessConfig) {
 	}
 	if antiBin != "" && strings.TrimSpace(harnesses["agy"].Binary) == "" {
 		harnesses["agy"] = HarnessConfig{Binary: antiBin}
+	}
+	droidBin := HarnessBinary(AppConfig{Harnesses: harnesses}, "droid")
+	factoryBin := HarnessBinary(AppConfig{Harnesses: harnesses}, "factory")
+	if droidBin != "" && strings.TrimSpace(harnesses["factory"].Binary) == "" {
+		harnesses["factory"] = HarnessConfig{Binary: droidBin}
+	}
+	if factoryBin != "" && strings.TrimSpace(harnesses["droid"].Binary) == "" {
+		harnesses["droid"] = HarnessConfig{Binary: factoryBin}
 	}
 }
 
@@ -350,6 +362,9 @@ wake_cooldown_sec = 5
 #
 # [harnesses.codex]
 # binary = "codex"
+#
+# [harnesses.droid]
+# binary = "droid"
 `
 }
 
@@ -675,7 +690,7 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 	}
 
 	switch strings.TrimSpace(cfg.DefaultHarness) {
-	case "", string(protocol.HarnessCodex), string(protocol.HarnessOMP), string(protocol.HarnessOpenCode), string(protocol.HarnessAntigravity):
+	case "", string(protocol.HarnessCodex), string(protocol.HarnessOMP), string(protocol.HarnessOpenCode), string(protocol.HarnessAntigravity), string(protocol.HarnessDroid):
 	default:
 		line, col := findKeyLineCol(raw, "", "default_harness")
 		diags = append(diags, Diagnostic{
@@ -683,7 +698,7 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 			Line:    line,
 			Column:  col,
 			Code:    DiagCodeInvalidEnum,
-			Message: fmt.Sprintf("invalid default_harness %q (allowed: empty, codex, omp, opencode, agy)", cfg.DefaultHarness),
+			Message: fmt.Sprintf("invalid default_harness %q (allowed: empty, codex, omp, opencode, agy, droid)", cfg.DefaultHarness),
 		})
 	}
 

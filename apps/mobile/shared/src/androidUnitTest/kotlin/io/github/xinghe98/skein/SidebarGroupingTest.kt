@@ -320,6 +320,69 @@ class SidebarGroupingTest {
     }
 
     @Test
+    fun `droid harness groups after antigravity in canonical order and factory alias normalizes to droid`() {
+        assertEquals(ProtocolConstants.HARNESS_DROID, SidebarGroupingFallback.normalizeHarnessKey(ProtocolConstants.HARNESS_DROID))
+        assertEquals(ProtocolConstants.HARNESS_DROID, SidebarGroupingFallback.normalizeHarnessKey("factory"))
+        assertEquals(ProtocolConstants.HARNESS_DROID, SidebarGroupingFallback.normalizeHarnessKey("  FACTORY "))
+
+        val base = sampleSnapshot()
+        val snap = base.copy(
+            sessions = base.sessions + mapOf(
+                "s-droid" to Session(
+                    id = "s-droid",
+                    projectId = "proj-a",
+                    hostId = "host-local",
+                    title = "Droid patch pass",
+                    harness = ProtocolConstants.HARNESS_DROID,
+                    status = ProtocolConstants.SESSION_RUNNING,
+                    createdAt = "2026-12-06T09:51:00Z",
+                    updatedAt = "2026-12-06T09:58:00Z",
+                ),
+                "s-factory" to Session(
+                    id = "s-factory",
+                    projectId = "proj-a",
+                    hostId = "host-local",
+                    title = "Factory legacy alias",
+                    harness = "factory",
+                    status = ProtocolConstants.SESSION_IDLE,
+                    createdAt = "2026-12-06T09:52:00Z",
+                    updatedAt = "2026-12-06T09:57:00Z",
+                ),
+                "s-custom" to Session(
+                    id = "s-custom",
+                    projectId = "proj-a",
+                    hostId = "host-local",
+                    title = "Custom harness thread",
+                    harness = "custom-agent",
+                    status = ProtocolConstants.SESSION_IDLE,
+                    createdAt = "2026-12-06T09:53:00Z",
+                    updatedAt = "2026-12-06T09:20:00Z",
+                ),
+            ),
+        )
+
+        val harnesses = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.HARNESS, SessionSortOrder.UPDATED)
+        assertEquals(
+            listOf("codex", "omp", "opencode", "antigravity", "droid", "custom-agent"),
+            harnesses.map { it.harness },
+        )
+        val droidGroup = harnesses[4]
+        assertEquals("harness:droid", droidGroup.key)
+        assertEquals(ProtocolConstants.HARNESS_DROID, droidGroup.harness)
+        assertEquals(listOf("s-droid", "s-factory"), droidGroup.sessionIds)
+        assertEquals(2, droidGroup.totalCount)
+
+        val filteredByDroid = SidebarGroupingFallback.groupSessions(
+            snap = snap,
+            mode = SessionGroupMode.HARNESS,
+            sortOrder = SessionSortOrder.UPDATED,
+            query = "droid",
+        )
+        assertEquals(1, filteredByDroid.size)
+        assertEquals(listOf("s-droid", "s-factory"), filteredByDroid.first().sessionIds)
+    }
+
+    @Test
     fun `sidebar classification catalogs are symmetrical and mobile sources pass raw-color and WebView lint`() {
         val enJson = Json.parseToJsonElement(
             locateRepoFile("locales/mobile/en-US.json").readText(Charsets.UTF_8),
@@ -345,6 +408,7 @@ class SidebarGroupingTest {
             "sidebar_section_settled",
             "sidebar_host_local",
             "sidebar_harness_unknown",
+            "harness_droid",
             "settings_sidebar_sort_label",
             "settings_sidebar_sort_desc",
         )
