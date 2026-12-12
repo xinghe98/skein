@@ -153,12 +153,11 @@ fun SettingsScreen(
         uiState.hosts.associate { it.host.id to it.host.name.ifBlank { it.host.id } }
     }
     val liveHostCount = remember(uiState.hosts) {
-        uiState.hosts.count { it.isLive || it.host.connected }
+        uiState.hosts.count { it.isLive || (it.host.connected && !it.isConnectingOrSyncing) }
     }
-    val targetPeerHostId = remember(uiState.hosts) {
-        uiState.hosts.firstOrNull { it.isLive || it.host.connected }?.host?.id
-            ?: uiState.hosts.firstOrNull()?.host?.id.orEmpty()
-    }
+    val targetPeerHostId = uiState.settingsPeerTargetHost?.host?.id.orEmpty()
+    val isPeerPolicyLocked = uiState.isSettingsPeerPolicyLocked
+    val isAddProjectLocked = uiState.isSettingsAddProjectLocked
     val currentPeerPolicy = uiState.effectivePeerPolicy(targetPeerHostId, "")
     val isPeerPolicyOff = currentPeerPolicy.policy == ProtocolConstants.PEER_POLICY_OFF
     val detectedHarnesses = remember(uiState.hosts) {
@@ -169,8 +168,6 @@ fun SettingsScreen(
             .distinct()
     }
 
-    val isAppConnecting = uiState.isAppConnecting
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -178,10 +175,7 @@ fun SettingsScreen(
     ) {
         LazyColumn(
             state = listState,
-            userScrollEnabled = !isAppConnecting,
-            modifier = Modifier
-                .fillMaxSize()
-                .skeinDisabledGrayscale(disabled = isAppConnecting),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = topInset + 8.dp,
                 bottom = SkeinFloatingChromeBottomPadding,
@@ -197,7 +191,11 @@ fun SettingsScreen(
                 val transportLabel = skeinString(PlatformBuildInfo.transportLabelKey)
                 val hostRatio = "$liveHostCount/${uiState.hosts.size}"
                 val dotColor by animateColorAsState(
-                    targetValue = if (liveHostCount > 0) colors.badgeSuccess else colors.textMuted.copy(alpha = 0.45f),
+                    targetValue = when {
+                        liveHostCount > 0 -> colors.badgeSuccess
+                        uiState.connectingHosts.isNotEmpty() -> tokens.statusApproval
+                        else -> colors.textMuted.copy(alpha = 0.45f)
+                    },
                     animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
                     label = "settings-hero-dot",
                 )
@@ -553,106 +551,120 @@ fun SettingsScreen(
                         }
 
                         // 1F. Peer Collaboration Policy (4-way radio cards with detailed bilingual descriptions)
-                        5 -> SkeinSegmentedRow(shape = shape) {
-                            Column(
-                                modifier = Modifier.alpha(if (targetPeerHostId.isNotBlank()) 1f else 0.5f),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    SkeinIconTile(
-                                        icon = Icons.Outlined.Groups,
-                                        tint = colors.statusRelay,
-                                    )
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = skeinString(SkeinStr.settings_peer_section),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = colors.text,
-                                        )
-                                        Text(
-                                            text = skeinString(SkeinStr.settings_peer_section_hint),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.textMuted,
-                                        )
-                                    }
-                                }
+                        5 -> {
+                            val peerControlsEnabled = targetPeerHostId.isNotBlank() && !isPeerPolicyLocked
+                            SkeinSegmentedRow(shape = shape) {
                                 Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    peerOptions.forEach { (policyValue, labelText, descText) ->
-                                        val isSelected = currentPeerPolicy.policy == policyValue
-                                        val radioInteraction = remember { MutableInteractionSource() }
-                                        val radioBg by animateColorAsState(
-                                            targetValue = if (isSelected) {
-                                                tokens.insetSidebarSelectedBg
-                                            } else {
-                                                colors.surfaceInset
-                                            },
-                                            animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-                                            label = "peer-policy-card-bg",
+                                    modifier = Modifier
+                                        .skeinDisabledGrayscale(
+                                            disabled = isPeerPolicyLocked,
+                                            consumePointerEvents = false,
                                         )
-                                        Surface(
-                                            onClick = {
-                                                if (targetPeerHostId.isNotBlank()) {
-                                                    actions.onUpdatePeerPolicy(
-                                                        targetPeerHostId,
-                                                        "",
-                                                        currentPeerPolicy.copy(policy = policyValue),
-                                                    )
-                                                }
-                                            },
-                                            enabled = targetPeerHostId.isNotBlank(),
-                                            interactionSource = radioInteraction,
-                                            shape = RoundedCornerShape(9.dp),
-                                            color = radioBg,
-                                            border = BorderStroke(
-                                                width = if (isSelected) 1.dp else 0.5.dp,
-                                                color = if (isSelected) colors.activeControlTint else tokens.hairlineBorder,
-                                            ),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .defaultMinSize(minHeight = 40.dp)
-                                                .skeinPressScale(radioInteraction, pressedScale = 0.99f),
+                                        .alpha(if (targetPeerHostId.isNotBlank() || isPeerPolicyLocked) 1f else 0.5f),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        SkeinIconTile(
+                                            icon = Icons.Outlined.Groups,
+                                            tint = colors.statusRelay,
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
-                                            Row(
+                                            Text(
+                                                text = skeinString(SkeinStr.settings_peer_section),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = colors.text,
+                                            )
+                                            Text(
+                                                text = skeinString(SkeinStr.settings_peer_section_hint),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textMuted,
+                                            )
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        peerOptions.forEach { (policyValue, labelText, descText) ->
+                                            val isSelected = currentPeerPolicy.policy == policyValue
+                                            val radioInteraction = remember { MutableInteractionSource() }
+                                            val radioBg by animateColorAsState(
+                                                targetValue = if (isSelected) {
+                                                    tokens.insetSidebarSelectedBg
+                                                } else {
+                                                    colors.surfaceInset
+                                                },
+                                                animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                                                label = "peer-policy-card-bg",
+                                            )
+                                            Surface(
+                                                onClick = {
+                                                    if (peerControlsEnabled) {
+                                                        actions.onUpdatePeerPolicy(
+                                                            targetPeerHostId,
+                                                            "",
+                                                            currentPeerPolicy.copy(policy = policyValue),
+                                                        )
+                                                    }
+                                                },
+                                                enabled = peerControlsEnabled,
+                                                interactionSource = radioInteraction,
+                                                shape = RoundedCornerShape(9.dp),
+                                                color = radioBg,
+                                                border = BorderStroke(
+                                                    width = if (isSelected) 1.dp else 0.5.dp,
+                                                    color = if (isSelected) colors.activeControlTint else tokens.hairlineBorder,
+                                                ),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    .defaultMinSize(minHeight = 40.dp)
+                                                    .then(
+                                                        if (peerControlsEnabled) {
+                                                            Modifier.skeinPressScale(radioInteraction, pressedScale = 0.99f)
+                                                        } else {
+                                                            Modifier
+                                                        },
+                                                    ),
                                             ) {
-                                                Column(
-                                                    modifier = Modifier.weight(1f),
-                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                 ) {
-                                                    Text(
-                                                        text = labelText,
-                                                        color = colors.text,
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                    Text(
-                                                        text = descText,
-                                                        color = colors.textMuted,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                    )
-                                                }
-                                                if (isSelected) {
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.Check,
-                                                        contentDescription = null,
-                                                        tint = colors.activeControlTint,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
+                                                    Column(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = labelText,
+                                                            color = colors.text,
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Text(
+                                                            text = descText,
+                                                            color = colors.textMuted,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                        )
+                                                    }
+                                                    if (isSelected) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.Check,
+                                                            contentDescription = null,
+                                                            tint = colors.activeControlTint,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -663,7 +675,7 @@ fun SettingsScreen(
 
                         // 1G. Sibling Context Updates Toggle
                         else -> {
-                            val ambientEnabled = targetPeerHostId.isNotBlank() && !isPeerPolicyOff
+                            val ambientEnabled = targetPeerHostId.isNotBlank() && !isPeerPolicyLocked && !isPeerPolicyOff
                             val ambientChecked = currentPeerPolicy.ambient == ProtocolConstants.PEER_AMBIENT_DELTA
                             SkeinSegmentedRow(
                                 shape = shape,
@@ -687,7 +699,11 @@ fun SettingsScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .alpha(if (ambientEnabled) 1f else 0.5f),
+                                        .skeinDisabledGrayscale(
+                                            disabled = isPeerPolicyLocked,
+                                            consumePointerEvents = false,
+                                        )
+                                        .alpha(if (ambientEnabled || isPeerPolicyLocked) 1f else 0.5f),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
@@ -714,7 +730,7 @@ fun SettingsScreen(
                                         checked = ambientChecked,
                                         enabled = ambientEnabled,
                                         onCheckedChange = { enabled ->
-                                            if (targetPeerHostId.isNotBlank()) {
+                                            if (ambientEnabled) {
                                                 val nextAmbient = if (enabled) {
                                                     ProtocolConstants.PEER_AMBIENT_DELTA
                                                 } else {
@@ -1023,10 +1039,15 @@ fun SettingsScreen(
 
                         idx == rowCount - 1 -> SkeinSegmentedRow(
                             shape = shape,
-                            onClick = actions.onOpenProjectModal,
+                            onClick = if (!isAddProjectLocked) actions.onOpenProjectModal else null,
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .skeinDisabledGrayscale(
+                                        disabled = isAddProjectLocked,
+                                        consumePointerEvents = false,
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
@@ -1051,8 +1072,15 @@ fun SettingsScreen(
 
                         else -> {
                             val proj = projects[idx]
+                            val isProjHostConnecting = uiState.isHostConnecting(proj.hostId)
                             SkeinSegmentedRow(shape = shape) {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(
+                                    modifier = Modifier.skeinDisabledGrayscale(
+                                        disabled = isProjHostConnecting,
+                                        consumePointerEvents = false,
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1089,6 +1117,7 @@ fun SettingsScreen(
                                             icon = Icons.Outlined.DeleteOutline,
                                             contentDescription = skeinString(SkeinStr.project_remove_action),
                                             onClick = { actions.onRemoveProject(proj.hostId, proj.id) },
+                                            enabled = !isProjHostConnecting,
                                             size = 30.dp,
                                             iconSize = 15.dp,
                                             containerColor = lerp(colors.surfaceInset, tokens.statusFailed, 0.14f),
@@ -1114,6 +1143,7 @@ fun SettingsScreen(
                                             label = skeinString(SkeinStr.sidebar_new_thread),
                                             containerColor = tokens.primaryBtnBg,
                                             contentColor = tokens.primaryBtnText,
+                                            enabled = !isProjHostConnecting,
                                             onClick = {
                                                 actions.onStartDraftSession(proj.hostId, proj.id, "")
                                                 actions.onSelectTab(MainTab.SESSIONS)
@@ -1124,6 +1154,7 @@ fun SettingsScreen(
                                             label = skeinString(SkeinStr.common_open),
                                             containerColor = tokens.secondaryBtnBg,
                                             contentColor = colors.text,
+                                            enabled = !isProjHostConnecting,
                                             onClick = {
                                                 actions.onSetGroupMode(SessionGroupMode.PROJECTS)
                                                 actions.onSelectTab(MainTab.SESSIONS)
@@ -1468,9 +1499,11 @@ private fun SettingsActionPill(
     contentColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     SkeinCompactSurface(
         onClick = onClick,
+        enabled = enabled,
         shape = RoundedCornerShape(9.dp),
         color = containerColor,
         contentColor = contentColor,
@@ -1722,7 +1755,10 @@ private fun buildRedactedDiagnosticsJson(uiState: SkeinUiState): String {
         put("default_access_mode", JsonPrimitive(uiState.defaultAccessMode))
         put("demo_mode", JsonPrimitive(uiState.demoMode))
         put("host_count", JsonPrimitive(uiState.hosts.size))
-        put("live_host_count", JsonPrimitive(uiState.hosts.count { it.isLive || it.host.connected }))
+        put(
+            "live_host_count",
+            JsonPrimitive(uiState.hosts.count { it.isLive || (it.host.connected && !it.isConnectingOrSyncing) }),
+        )
         put("project_count", JsonPrimitive(uiState.projects.size))
         put("session_count", JsonPrimitive(uiState.sessions.size))
         put("pending_approval_count", JsonPrimitive(uiState.approvals.size))

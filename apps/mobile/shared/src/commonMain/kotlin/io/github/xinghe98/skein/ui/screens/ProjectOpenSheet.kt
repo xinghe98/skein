@@ -52,6 +52,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
+import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ConnectionPhaseBadge
@@ -60,6 +61,7 @@ import io.github.xinghe98.skein.ui.components.SkeinProjectTile
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
+import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -82,20 +84,29 @@ fun ProjectOpenSheet(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val sortedHosts = remember(uiState.hosts) {
-        uiState.hosts.sortedByDescending { it.isLive || it.host.connected }
+        uiState.hosts.sortedWith(
+            compareByDescending<HostState> { it.isLive || (it.host.connected && !it.isConnectingOrSyncing) }
+                .thenBy { it.isConnectingOrSyncing },
+        )
     }
     var selectedHostId by remember {
-        mutableStateOf(sortedHosts.firstOrNull()?.host?.id.orEmpty())
+        mutableStateOf(
+            sortedHosts.firstOrNull { !it.isConnectingOrSyncing }?.host?.id.orEmpty(),
+        )
     }
     var rootPath by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var showEmptyPathError by remember { mutableStateOf(false) }
 
     LaunchedEffect(sortedHosts) {
-        if (selectedHostId.isBlank() || sortedHosts.none { it.host.id == selectedHostId }) {
-            selectedHostId = sortedHosts.firstOrNull()?.host?.id.orEmpty()
+        val currentSelected = sortedHosts.firstOrNull { it.host.id == selectedHostId }
+        if (currentSelected == null || currentSelected.isConnectingOrSyncing) {
+            selectedHostId = sortedHosts.firstOrNull { !it.isConnectingOrSyncing }?.host?.id.orEmpty()
         }
     }
+
+    val selectedHost = sortedHosts.firstOrNull { it.host.id == selectedHostId }
+    val canSubmitProject = selectedHost != null && !selectedHost.isConnectingOrSyncing
 
     val hostNames = remember(uiState.hosts) {
         uiState.hosts.associate { it.host.id to it.host.name.ifBlank { it.host.id } }
@@ -240,15 +251,25 @@ fun ProjectOpenSheet(
                                     horizontalPadding = 0.dp,
                                 ) { idx, shape ->
                                     val hs = sortedHosts[idx]
-                                    val selected = hs.host.id == selectedHostId
+                                    val isHostConnecting = hs.isConnectingOrSyncing
+                                    val selected = !isHostConnecting && hs.host.id == selectedHostId
                                     SkeinSegmentedRow(
                                         shape = shape,
                                         selected = selected,
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                        onClick = { selectedHostId = hs.host.id },
+                                        onClick = if (!isHostConnecting) {
+                                            { selectedHostId = hs.host.id }
+                                        } else {
+                                            null
+                                        },
                                     ) {
                                         Row(
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .skeinDisabledGrayscale(
+                                                    disabled = isHostConnecting,
+                                                    consumePointerEvents = false,
+                                                ),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
@@ -311,16 +332,26 @@ fun ProjectOpenSheet(
                                     horizontalPadding = 0.dp,
                                 ) { idx, shape ->
                                     val proj = uiState.projects[idx]
+                                    val isProjHostConnecting = uiState.isHostConnecting(proj.hostId)
                                     SkeinSegmentedRow(
                                         shape = shape,
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                        onClick = {
-                                            actions.onCloseProjectModal(false)
-                                            actions.onStartDraftSession(proj.hostId, proj.id, "")
+                                        onClick = if (!isProjHostConnecting) {
+                                            {
+                                                actions.onCloseProjectModal(false)
+                                                actions.onStartDraftSession(proj.hostId, proj.id, "")
+                                            }
+                                        } else {
+                                            null
                                         },
                                     ) {
                                         Row(
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .skeinDisabledGrayscale(
+                                                    disabled = isProjHostConnecting,
+                                                    consumePointerEvents = false,
+                                                ),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
@@ -438,11 +469,11 @@ fun ProjectOpenSheet(
                                         showEmptyPathError = true
                                         return@Button
                                     }
-                                    if (selectedHostId.isNotBlank()) {
+                                    if (canSubmitProject) {
                                         actions.onOpenProject(selectedHostId, trimmedPath, displayName.trim())
                                     }
                                 },
-                                enabled = selectedHostId.isNotBlank(),
+                                enabled = canSubmitProject,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(44.dp),

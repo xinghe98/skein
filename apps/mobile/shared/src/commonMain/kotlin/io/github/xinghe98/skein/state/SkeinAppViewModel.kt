@@ -287,10 +287,44 @@ data class SkeinUiState(
 
     /**
      * True while the app is actively attempting to connect/sync and has no live host yet.
-     * Non-host-card UI surfaces are grayed out and disabled while tabs and host cards stay active.
+     * Non-host-card workspace surfaces are grayed out and disabled while tabs, host cards,
+     * and local app settings remain active.
      */
     val isAppConnecting: Boolean
         get() = !demoMode && connectingHosts.isNotEmpty() && !isAnyHostLive
+
+    /**
+     * True when the specific host [hostId] is currently dialing or catching up events.
+     */
+    fun isHostConnecting(hostId: String): Boolean {
+        val trimmed = hostId.trim()
+        if (trimmed.isEmpty()) return false
+        return hosts.any { it.host.id == trimmed && it.isConnectingOrSyncing }
+    }
+
+    /**
+     * Host currently targeted by the Settings Peer Collaboration Policy rows.
+     * Prefers a live/ready host so multi-host setups remain editable while another host reconnects.
+     */
+    val settingsPeerTargetHost: HostState?
+        get() = hosts.firstOrNull { it.isLive }
+            ?: hosts.firstOrNull { it.host.connected && !it.isConnectingOrSyncing }
+            ?: hosts.firstOrNull()
+
+    /**
+     * True when Settings Peer Collaboration Policy rows are blocked because their target host
+     * is currently dialing/syncing, or because reconnecting is in progress with no live host.
+     */
+    val isSettingsPeerPolicyLocked: Boolean
+        get() = settingsPeerTargetHost?.isConnectingOrSyncing == true ||
+            (connectingHosts.isNotEmpty() && !isAnyHostLive)
+
+    /**
+     * True when Settings "Add Project" has no live host available while at least one host
+     * is dialing/syncing.
+     */
+    val isSettingsAddProjectLocked: Boolean
+        get() = connectingHosts.isNotEmpty() && !isAnyHostLive
 
     val syncProgressLabelArg: String
         get() {

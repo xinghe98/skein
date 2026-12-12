@@ -169,6 +169,16 @@ func isLocalHostState(hs client.HostState) bool {
 func (app *App) defaultProjectTargetHostID() string {
 	hosts := app.availableProjectHosts()
 	for _, hs := range hosts {
+		if isLocalHostState(hs) && !app.isHostConnectingOrSyncing(hs.Host.ID) {
+			return hs.Host.ID
+		}
+	}
+	for _, hs := range hosts {
+		if !app.isHostConnectingOrSyncing(hs.Host.ID) {
+			return hs.Host.ID
+		}
+	}
+	for _, hs := range hosts {
 		if isLocalHostState(hs) {
 			return hs.Host.ID
 		}
@@ -183,9 +193,19 @@ func (app *App) selectedProjectTargetHost() client.HostState {
 	hosts := app.availableProjectHosts()
 	if app.openProjTargetHostID != "" {
 		for _, hs := range hosts {
-			if hs.Host.ID == app.openProjTargetHostID {
+			if hs.Host.ID == app.openProjTargetHostID && !app.isHostConnectingOrSyncing(hs.Host.ID) {
 				return hs
 			}
+		}
+	}
+	for _, hs := range hosts {
+		if isLocalHostState(hs) && !app.isHostConnectingOrSyncing(hs.Host.ID) {
+			return hs
+		}
+	}
+	for _, hs := range hosts {
+		if !app.isHostConnectingOrSyncing(hs.Host.ID) {
+			return hs
 		}
 	}
 	for _, hs := range hosts {
@@ -561,7 +581,8 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 						Children(func() {
 							for _, hs := range hosts {
 								hs := hs
-								selected := hs.Host.ID == targetHost.Host.ID
+								hostConnecting := app.isHostConnectingOrSyncing(hs.Host.ID)
+								selected := !hostConnecting && hs.Host.ID == targetHost.Host.ID
 								lbl := formatHostCapsule(hs)
 								if lbl == "" {
 									lbl = hs.Host.Name
@@ -578,14 +599,14 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 								btn := ui.Button(lbl).Key("project-host-" + hs.Host.ID).
 									Role(ui.RoleRadio).
 									Checked(selected).
-									Disabled(busy).
+									Disabled(busy || hostConnecting).
 									Style(
 										s.Padding(3, 10),
 										transitionInteractiveColors().attr(),
 										stateStyle,
 									)
 								btn.OnClick(func() {
-									if !isBusy() {
+									if !isBusy() && !hostConnecting {
 										app.openProjTargetHostID = hs.Host.ID
 										app.openProjModalErr = ""
 										app.notifyOverlay()
@@ -875,11 +896,14 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 			}).Key("btn-project-modal-submit").
 				Disabled(func() bool {
 					app.overlayRev.Get()
-					return strings.TrimSpace(draftSig.Get()) == "" || isBusy()
+					app.shellRev.Get()
+					targetHost := app.selectedProjectTargetHost()
+					return strings.TrimSpace(draftSig.Get()) == "" || isBusy() || app.isHostConnectingOrSyncing(targetHost.Host.ID)
 				}).
 				Style(s.Padding(6, 16)).
 				OnClick(func() {
-					if strings.TrimSpace(draftSig.Peek()) != "" && !isBusy() {
+					targetHost := app.selectedProjectTargetHost()
+					if strings.TrimSpace(draftSig.Peek()) != "" && !isBusy() && !app.isHostConnectingOrSyncing(targetHost.Host.ID) {
 						app.submitOpenProject(draftSig.Peek())
 					}
 				})

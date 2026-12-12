@@ -2196,6 +2196,60 @@ func (app *App) hasLivePoolHost(hostID string) bool {
 	return ok && hs.Phase == client.PhaseLive
 }
 
+func isConnectingOrSyncingPhase(phase client.ConnectionPhase) bool {
+	switch phase {
+	case client.PhaseConnectingLocal, client.PhaseConnectingSSH, client.PhaseConnectingWSS, client.PhaseFallbackRelay, client.PhaseSyncingSeq:
+		return true
+	default:
+		return false
+	}
+}
+
+func (app *App) isHostConnectingOrSyncing(hostID string) bool {
+	hid := app.resolvePoolHostID(hostID)
+	if hid == "" {
+		hid = strings.TrimSpace(hostID)
+	}
+	if hid == "" {
+		return false
+	}
+	if app.pool != nil {
+		if hs, ok := app.pool.HostState(hid); ok {
+			return isConnectingOrSyncingPhase(hs.Phase)
+		}
+	}
+	for _, hs := range app.hosts {
+		if hs.Host.ID == hid {
+			return isConnectingOrSyncingPhase(hs.Phase)
+		}
+	}
+	return false
+}
+
+func (app *App) isSettingsAddProjectLocked() bool {
+	hosts := app.effectiveHosts()
+	hasConnecting := false
+	hasLive := false
+	for _, hs := range hosts {
+		phase := hs.Phase
+		if app.pool != nil {
+			if live, ok := app.pool.HostState(hs.Host.ID); ok {
+				phase = live.Phase
+			}
+		}
+		if phase == client.PhaseLive {
+			hasLive = true
+		} else if isConnectingOrSyncingPhase(phase) {
+			hasConnecting = true
+		}
+	}
+	return hasConnecting && !hasLive
+}
+
+func (app *App) isSettingsPeerPolicyLocked() bool {
+	return app.isSettingsAddProjectLocked()
+}
+
 func (app *App) hostBannerStatus(hs client.HostState) string {
 	lbl, _, _ := app.hostBannerBadge(app.currentTheme(), hs)
 	return lbl

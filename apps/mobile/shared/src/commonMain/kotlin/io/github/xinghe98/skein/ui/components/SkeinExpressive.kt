@@ -126,14 +126,20 @@ val SkeinFloatingChromeBottomPadding: Dp = 78.dp
 
 /**
  * Renders a UI subtree in a desaturated grayscale + muted opacity disabled visual state
- * while intercepting all touch/pointer events at [PointerEventPass.Initial] and exposing
- * disabled accessibility semantics.
+ * while exposing disabled accessibility semantics.
+ *
+ * When [consumePointerEvents] is true (default), all touch/pointer events are also intercepted
+ * at [PointerEventPass.Initial] to lock an entire pane. Set [consumePointerEvents] to false
+ * when applying this modifier to individual disabled rows inside a scrollable container (such
+ * as a `LazyColumn`) where interactive descendants already pass `enabled = false` / `onClick = null`,
+ * so vertical scroll drags starting on the disabled row still scroll the list smoothly.
  *
  * When [disabled] is false and settled, draws content directly with zero offscreen layer cost.
  */
 fun Modifier.skeinDisabledGrayscale(
     disabled: Boolean,
     disabledAlpha: Float = 0.46f,
+    consumePointerEvents: Boolean = true,
 ): Modifier = composed {
     val reducedMotion = rememberReducedMotion()
     val progress by animateFloatAsState(
@@ -165,8 +171,8 @@ fun Modifier.skeinDisabledGrayscale(
                 }
             }
         }
-        .pointerInput(disabled) {
-            if (!disabled) return@pointerInput
+        .pointerInput(disabled, consumePointerEvents) {
+            if (!disabled || !consumePointerEvents) return@pointerInput
             awaitPointerEventScope {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)

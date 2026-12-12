@@ -792,9 +792,19 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Keywords: m.SettingsPageProjects() + " " + m.SettingsPageProjectsDesc() + " project repository git folder open 项目 仓库 文件夹",
 			Render: func(spec ThemeSpec) {
 				renderSettingsRow("search-projects", m.SettingsPageProjects(), m.SettingsPageProjectsDesc(), func() {
-					ui.PrimaryButton(m.SettingsProjectsAddBtn()).Key("btn-search-add-proj").Style(s.Padding(5, 12)).
+					addLocked := func() bool {
+						app.settingsRev.Get()
+						app.shellRev.Get()
+						app.overlayRev.Get()
+						return app.isSettingsAddProjectLocked()
+					}
+					ui.PrimaryButton(m.SettingsProjectsAddBtn()).Key("btn-search-add-proj").
+						Disabled(addLocked).
+						Style(s.Padding(5, 12)).
 						OnClick(func() {
-							app.openProjectModal(false)
+							if !app.isSettingsAddProjectLocked() {
+								app.openProjectModal(false)
+							}
 						})
 				})
 			},
@@ -962,7 +972,15 @@ func (app *App) renderSettingRowPeerPolicy(_ ThemeSpec) {
 		},
 	}
 
+	peerLocked := func() bool {
+		app.settingsRev.Get()
+		app.shellRev.Get()
+		app.overlayRev.Get()
+		return app.isSettingsPeerPolicyLocked()
+	}
+
 	ui.Column().Key("settings-row-peer-policy").
+		Disabled(peerLocked).
 		Style(s.Width(s.Fill), s.Padding(Space3, Space4), s.Gap(SpaceSnug)).
 		Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(SpaceHair)).Children(func() {
@@ -984,6 +1002,7 @@ func (app *App) renderSettingRowPeerPolicy(_ ThemeSpec) {
 						card := ui.Row().Key("seg-peer-policy-"+opt.ID).
 							Role(ui.RoleRadio).
 							Checked(isActive).
+							Disabled(peerLocked).
 							Label(opt.Label).
 							Focusable().
 							Style(
@@ -1008,6 +1027,9 @@ func (app *App) renderSettingRowPeerPolicy(_ ThemeSpec) {
 								transitionInteractiveColors().attr(),
 							)
 						card.OnClick(func() {
+							if app.isSettingsPeerPolicyLocked() {
+								return
+							}
 							if string(app.PeerPolicyMode()) != opt.ID {
 								_ = reg.Execute(actionPeerSetPolicy, map[string]string{"policy": opt.ID})
 								app.notifySettings()
@@ -1047,10 +1069,11 @@ func (app *App) renderSettingRowPeerPolicy(_ ThemeSpec) {
 func (app *App) renderSettingRowPeerAmbient(_ ThemeSpec) {
 	m := app.msgs()
 	reg := app.vim.Registry()
-	policyOff := func() bool {
+	ambientDisabled := func() bool {
 		app.settingsRev.Get()
 		app.shellRev.Get()
-		return app.PeerPolicyMode() == protocol.PeerPolicyOff
+		app.overlayRev.Get()
+		return app.PeerPolicyMode() == protocol.PeerPolicyOff || app.isSettingsPeerPolicyLocked()
 	}
 	sig := boundSwitchSignal(app.PeerAmbientMode() == protocol.PeerAmbientDelta, func() bool {
 		app.settingsRev.Get()
@@ -1060,9 +1083,9 @@ func (app *App) renderSettingRowPeerAmbient(_ ThemeSpec) {
 	renderSettingsRow("peer-ambient", m.SettingsRowPeerAmbient(), m.SettingsRowPeerAmbientDesc(), func() {
 		ui.Switch(sig, "").Key("switch-settings-peer-ambient").
 			Label(m.SettingsRowPeerAmbient()).
-			Disabled(policyOff).
+			Disabled(ambientDisabled).
 			OnChange(func() {
-				if app.PeerPolicyMode() == protocol.PeerPolicyOff {
+				if app.PeerPolicyMode() == protocol.PeerPolicyOff || app.isSettingsPeerPolicyLocked() {
 					return
 				}
 				next := string(protocol.PeerAmbientOff)
@@ -1757,10 +1780,20 @@ func (app *App) renderSettingBlockDiagnostics(_ ThemeSpec) {
 
 func (app *App) renderSettingsProjectsPage(_ ThemeSpec) {
 	m := app.msgs()
+	addLocked := func() bool {
+		app.settingsRev.Get()
+		app.shellRev.Get()
+		app.overlayRev.Get()
+		return app.isSettingsAddProjectLocked()
+	}
 	renderSettingsPageHeader(m.SettingsPageProjects(), m.SettingsPageProjectsDesc(), func() {
-		ui.PrimaryButton(m.SettingsProjectsAddBtn()).Key("btn-settings-add-project").Style(s.Padding(6, 14)).
+		ui.PrimaryButton(m.SettingsProjectsAddBtn()).Key("btn-settings-add-project").
+			Disabled(addLocked).
+			Style(s.Padding(6, 14)).
 			OnClick(func() {
-				app.openProjectModal(false)
+				if !app.isSettingsAddProjectLocked() {
+					app.openProjectModal(false)
+				}
 			})
 	})
 
@@ -1770,14 +1803,19 @@ func (app *App) renderSettingsProjectsPage(_ ThemeSpec) {
 				app.settingsRev.Get()
 				app.sidebarRev.Get()
 				app.shellRev.Get()
+				app.overlayRev.Get()
 				app.themeRev.Get()
 				spec := app.currentTheme()
 				if len(app.projects) == 0 {
 					ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(28, 20), s.Gap(10)).Children(func() {
 						ui.Text(m.SettingsProjectsEmpty()).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
-						ui.PrimaryButton(m.SettingsProjectsAddBtn()).Key("btn-settings-projects-empty-add").Style(s.Padding(6, 14)).
+						ui.PrimaryButton(m.SettingsProjectsAddBtn()).Key("btn-settings-projects-empty-add").
+							Disabled(addLocked).
+							Style(s.Padding(6, 14)).
 							OnClick(func() {
-								app.openProjectModal(false)
+								if !app.isSettingsAddProjectLocked() {
+									app.openProjectModal(false)
+								}
 							})
 					})
 					return
@@ -1787,7 +1825,9 @@ func (app *App) renderSettingsProjectsPage(_ ThemeSpec) {
 					if i > 0 {
 						renderSettingsRule()
 					}
+					hostConnecting := app.isHostConnectingOrSyncing(pg.HostID)
 					ui.Row().Key("settings-proj-"+pg.ID).
+						Disabled(hostConnecting).
 						Style(
 							s.Width(s.Fill), s.MinHeight(56), s.Padding(12, 16), s.Gap(12), s.Align(s.Center), s.Wrap(true),
 							s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.45))),
@@ -1812,15 +1852,23 @@ func (app *App) renderSettingsProjectsPage(_ ThemeSpec) {
 							})
 							ui.Row().Style(s.NoShrink(true), s.Gap(6), s.Align(s.Center)).Children(func() {
 								ui.Button(m.SettingsProjectOpenBtn()).Key("btn-settings-proj-focus-" + pg.ID).
+									Disabled(hostConnecting).
 									KeepFocus().Style(s.Padding(4, 10)).
 									OnClick(func() {
+										if hostConnecting {
+											return
+										}
 										app.focusProject(pg)
 										app.notifyShell()
 										app.notifySettings()
 									})
 								ui.Button(m.SettingsProjectNewThreadBtn()).Key("btn-settings-proj-new-" + pg.ID).
+									Disabled(hostConnecting).
 									KeepFocus().Style(s.Padding(4, 10)).
 									OnClick(func() {
+										if hostConnecting {
+											return
+										}
 										app.closeSettings()
 										app.createNewThread(i)
 										if !app.vimEnabled {

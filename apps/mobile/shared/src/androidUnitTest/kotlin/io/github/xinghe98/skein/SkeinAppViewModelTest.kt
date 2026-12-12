@@ -37,11 +37,14 @@ import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.security.InMemoryTokenStore
 import io.github.xinghe98.skein.security.StoredHostRecord
+import io.github.xinghe98.skein.state.AppLanguage
+import io.github.xinghe98.skein.state.ApprovalPolicyMode
 import io.github.xinghe98.skein.state.DetailRoute
 import io.github.xinghe98.skein.state.InMemoryAppPreferences
 import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SessionFilter
 import io.github.xinghe98.skein.state.SkeinAppViewModel
+import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.matchesSessionFilter
 import io.github.xinghe98.skein.state.toUiActions
 import io.github.xinghe98.skein.ui.screens.DeleteSessionConfirmState
@@ -1742,6 +1745,124 @@ class SkeinAppViewModelTest {
             retryGate.complete(Result.failure(IllegalStateException("cancelled")))
             assertFalse(vm.uiState.value.isAppConnecting)
 
+            vm.close()
+        }
+
+    @Test
+    fun `settings stays interactive while reconnecting and only locks connecting host items`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val hostA = HostInfo(
+                id = "host-a",
+                name = "dev-box-a",
+                mode = ProtocolConstants.TRANSPORT_WSS,
+                address = "wss://10.0.0.8:49280/ws",
+            )
+            val hostB = HostInfo(
+                id = "host-b",
+                name = "dev-box-b",
+                mode = ProtocolConstants.TRANSPORT_WSS,
+                address = "wss://10.0.0.9:49280/ws",
+            )
+            val projA = Project(id = "proj-a", hostId = hostA.id, name = "alpha", rootPath = "/repo/alpha")
+            val projB = Project(id = "proj-b", hostId = hostB.id, name = "beta", rootPath = "/repo/beta")
+
+            val tokenStore = InMemoryTokenStore(
+                listOf(StoredHostRecord(host = hostA, token = "tok-a", lastSeq = 5L)),
+            )
+            val connectGate = CompletableDeferred<Result<Unit>>()
+            val client = FakeMobileClient().apply {
+                connectHostHandler = { connectGate.await() }
+            }
+            val vm = SkeinAppViewModel(
+                tokenStore = tokenStore,
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            // 1. Single host dialing: Settings local preferences remain mutable while host-bound items lock.
+            assertTrue(vm.uiState.value.isAppConnecting)
+            assertTrue(vm.uiState.value.isHostConnecting(hostA.id))
+            assertEquals(hostA.id, vm.uiState.value.settingsPeerTargetHost?.host?.id)
+            assertTrue(vm.uiState.value.isSettingsPeerPolicyLocked)
+            assertTrue(vm.uiState.value.isSettingsAddProjectLocked)
+
+            vm.selectTab(MainTab.SETTINGS)
+            vm.setLanguage(AppLanguage.ZH_CN)
+            vm.setTheme(SkeinThemeId.EVERFOREST)
+            vm.setDefaultHarness(ProtocolConstants.HARNESS_OMP)
+            vm.setDefaultAccessMode(ProtocolConstants.ACCESS_ASK)
+            vm.setApprovalPolicy(ApprovalPolicyMode.ASK_ALL)
+            vm.setInsetCards(false)
+            assertEquals(AppLanguage.ZH_CN, vm.uiState.value.language)
+            assertEquals(SkeinThemeId.EVERFOREST, vm.uiState.value.theme)
+            assertEquals(ProtocolConstants.HARNESS_OMP, vm.uiState.value.defaultHarness)
+            assertEquals(ProtocolConstants.ACCESS_ASK, vm.uiState.value.defaultAccessMode)
+            assertEquals(ApprovalPolicyMode.ASK_ALL, vm.uiState.value.approvalPolicy)
+            assertFalse(vm.uiState.value.insetCards)
+
+            // 2. Multi-host (host-a syncing + host-b live): only host-a projects lock; host-b stays live.
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(
+                            HostState(
+                                host = hostA.copy(connected = true),
+                                activeMode = hostA.mode,
+                                phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+                                syncLocalSeq = 5L,
+                                syncTargetSeq = 15L,
+                            ),
+                            HostState(
+                                host = hostB.copy(connected = true),
+                                activeMode = hostB.mode,
+                                phase = ProtocolConstants.PHASE_LIVE,
+                            ),
+                        ),
+                        projects = listOf(projA, projB),
+                    ),
+                )
+            }
+            assertFalse(vm.uiState.value.isAppConnecting)
+            assertTrue(vm.uiState.value.isHostConnecting(projA.hostId))
+            assertFalse(vm.uiState.value.isHostConnecting(projB.hostId))
+            assertEquals(hostB.id, vm.uiState.value.settingsPeerTargetHost?.host?.id)
+            assertFalse(vm.uiState.value.isSettingsPeerPolicyLocked)
+            assertFalse(vm.uiState.value.isSettingsAddProjectLocked)
+
+            // 3. Multi-host (host-a connecting + host-b disconnected): host-a projects + peer + add-project lock.
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(
+                            HostState(
+                                host = hostA.copy(connected = false),
+                                activeMode = hostA.mode,
+                                phase = ProtocolConstants.PHASE_CONNECTING_WSS,
+                            ),
+                            HostState(
+                                host = hostB.copy(connected = false),
+                                activeMode = hostB.mode,
+                                phase = ProtocolConstants.PHASE_DISCONNECTED,
+                            ),
+                        ),
+                        projects = listOf(projA, projB),
+                    ),
+                )
+            }
+            assertTrue(vm.uiState.value.isAppConnecting)
+            assertTrue(vm.uiState.value.isHostConnecting(projA.hostId))
+            assertFalse(vm.uiState.value.isHostConnecting(projB.hostId))
+            assertTrue(vm.uiState.value.isSettingsPeerPolicyLocked)
+            assertTrue(vm.uiState.value.isSettingsAddProjectLocked)
+
+            // 4. Disconnecting host-a clears all Settings host lockouts immediately.
+            vm.disconnectHost(hostA.id)
+            assertFalse(vm.uiState.value.isHostConnecting(projA.hostId))
+            assertFalse(vm.uiState.value.isSettingsPeerPolicyLocked)
+            assertFalse(vm.uiState.value.isSettingsAddProjectLocked)
+
+            connectGate.complete(Result.failure(IllegalStateException("cancelled")))
             vm.close()
         }
 
