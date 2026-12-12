@@ -1435,6 +1435,11 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 	ls.handle = handle
 
 	sess.Capabilities = handle.Capabilities()
+	if sess.Model == "" {
+		if resolved := resolveHandleActiveModel(handle); resolved != "" {
+			sess.Model = resolved
+		}
+	}
 	if err := o.store.UpdateSession(ctx, sess); err != nil {
 		o.cleanupFailedSessionCreate(ls, sessID)
 		return protocol.Session{}, err
@@ -3103,6 +3108,9 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 
 	ls.handle = newHandle
 	sess.Harness = params.Harness
+	if targetModel == "" {
+		targetModel = resolveHandleActiveModel(newHandle)
+	}
 	sess.Model = targetModel
 	sess.ReasoningEffort = effectiveEffort
 	sess.Capabilities = newHandle.Capabilities()
@@ -3339,6 +3347,11 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 	ls.handle = newHandle
 	sess.WorktreeID = targetWT
 	sess.Capabilities = newHandle.Capabilities()
+	if sess.Model == "" {
+		if resolved := resolveHandleActiveModel(newHandle); resolved != "" {
+			sess.Model = resolved
+		}
+	}
 	sess.SourceContext = &protocol.SessionSourceContext{
 		RepoRoot:     proj.RootPath,
 		WorktreePath: targetWtPath,
@@ -3698,6 +3711,11 @@ func (o *Orchestrator) ensureLiveSession(ctx context.Context, sessionID string) 
 
 	ls.handle = handle
 	sess.Capabilities = handle.Capabilities()
+	if sess.Model == "" {
+		if resolved := resolveHandleActiveModel(handle); resolved != "" {
+			sess.Model = resolved
+		}
+	}
 	_ = o.store.UpdateSession(ctx, sess)
 	if rtp, ok := handle.(adapter.ResumeTokenProvider); ok {
 		_ = o.persistResumeTokenForHarness(ctx, sess.ProjectID, sess.ID, sess.Harness, rtp.ResumeToken())
@@ -4303,20 +4321,27 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 			s.ls.hasDiffBaseline = true
 			s.ls.mu.Unlock()
 		}
+
+	case protocol.EventTurnCompleted:
+		if completed, ok := decodeAs[protocol.TurnCompletedPayload](payload); ok {
+			outPayload = s.enrichTurnCompletedPayload(ctx, completed)
+		}
 	}
 
 	env, err := s.orch.store.AppendEvent(ctx, s.ls.sessionID, turnID, typ, outPayload)
 	if err != nil {
 		return err
 	}
-	s.orch.hub.Publish(env)
 
 	switch typ {
 	case protocol.EventTurnCompleted:
+		completed, hasCompleted := decodeAs[protocol.TurnCompletedPayload](outPayload)
 		stopReason := ""
-		if completed, ok := decodeAs[protocol.TurnCompletedPayload](payload); ok {
+		if hasCompleted {
 			stopReason = completed.StopReason
 		}
+		// Clear activeTurn BEFORE recording usage or publishing turn.completed so
+		// callers reacting immediately to turn.completed never race into ERR_SESSION_BUSY.
 		var nextQueued *queuedTurn
 		s.ls.mu.Lock()
 		if s.ls.activeTurn != nil && (turnID == "" || s.ls.activeTurn.turnID == turnID) {
@@ -4329,6 +4354,10 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 			nextQueued = &item
 		}
 		s.ls.mu.Unlock()
+		if hasCompleted {
+			s.recordTurnCompletedUsage(ctx, env, turnID, completed)
+		}
+		s.orch.hub.Publish(env)
 		harness := s.ls.harness
 		if s.ls.handle != nil {
 			if hk := s.ls.handle.Kind(); hk != "" {
@@ -4347,6 +4376,7 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 		}
 
 	case protocol.EventToolCallUpdated:
+		s.orch.hub.Publish(env)
 		if tc, ok := decodeAs[protocol.ToolCallUpdatePayload](payload); ok && tc.Status == "done" {
 			s.ls.mu.Lock()
 			kind := s.ls.toolKinds[tc.ToolCallID]
@@ -4357,9 +4387,127 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 				s.orch.triggerBackgroundDiffRefresh(s.ls, turnID)
 			}
 		}
+
+	default:
+		s.orch.hub.Publish(env)
 	}
 
 	return nil
+}
+
+func resolveHandleActiveModel(handle adapter.SessionHandle) string {
+	if handle == nil {
+		return ""
+	}
+	if amp, ok := handle.(adapter.ActiveModelProvider); ok {
+		return strings.TrimSpace(amp.ActiveModel())
+	}
+	return ""
+}
+
+func (s *sessionEventSink) enrichTurnCompletedPayload(ctx context.Context, completed protocol.TurnCompletedPayload) protocol.TurnCompletedPayload {
+	harness := completed.Harness
+	if harness == "" && s.ls.handle != nil {
+		if hk := s.ls.handle.Kind(); hk != "" {
+			harness = hk
+		}
+	}
+	if harness == "" {
+		harness = s.ls.harness
+	}
+
+	model := strings.TrimSpace(completed.Model)
+	if model == "" {
+		model = resolveHandleActiveModel(s.ls.handle)
+	}
+	if (harness == "" || model == "") && s.orch != nil && s.orch.store != nil {
+		if sess, err := s.orch.store.GetSession(ctx, s.ls.sessionID); err == nil {
+			if harness == "" {
+				harness = sess.Harness
+			}
+			if model == "" {
+				model = strings.TrimSpace(sess.Model)
+			}
+		}
+	}
+
+	completed.Harness = harness
+	completed.Model = model
+	if completed.Usage != nil {
+		u := *completed.Usage
+		costUSD, costSrc := protocol.EstimateUsageCost(harness, model, u)
+		u.CostUSD = costUSD
+		u.CostSource = costSrc
+		completed.Usage = &u
+	}
+	return completed
+}
+
+func (s *sessionEventSink) recordTurnCompletedUsage(ctx context.Context, env protocol.EventEnvelope, turnID string, completed protocol.TurnCompletedPayload) {
+	if s.orch == nil || s.orch.store == nil {
+		return
+	}
+	// Skip immediately cancelled turns that produced no token/cost metrics.
+	if completed.Usage == nil && strings.EqualFold(strings.TrimSpace(completed.StopReason), "cancelled") {
+		return
+	}
+
+	harness := completed.Harness
+	model := strings.TrimSpace(completed.Model)
+	sessionTitle := ""
+	projectID := s.ls.projectID
+	projectName := ""
+
+	if sess, err := s.orch.store.GetSession(ctx, s.ls.sessionID); err == nil {
+		sessionTitle = sess.Title
+		if projectID == "" {
+			projectID = sess.ProjectID
+		}
+		if harness == "" {
+			harness = sess.Harness
+		}
+		if model == "" {
+			model = strings.TrimSpace(sess.Model)
+		}
+	}
+	if projectID != "" {
+		if proj, err := s.orch.store.GetProject(ctx, projectID); err == nil {
+			projectName = proj.Name
+		}
+	}
+
+	tid := strings.TrimSpace(completed.TurnID)
+	if tid == "" {
+		tid = strings.TrimSpace(turnID)
+	}
+
+	rec := store.UsageRecord{
+		EventSeq:     env.Seq,
+		SessionID:    s.ls.sessionID,
+		TurnID:       tid,
+		ProjectID:    projectID,
+		ProjectName:  projectName,
+		SessionTitle: sessionTitle,
+		Harness:      harness,
+		Model:        model,
+		StopReason:   completed.StopReason,
+		DurationMs:   completed.DurationMs,
+		CreatedAt:    env.Timestamp,
+	}
+	if completed.Usage != nil {
+		u := *completed.Usage
+		rec.InputTokens = u.InputTokens
+		rec.OutputTokens = u.OutputTokens
+		rec.ReasoningTokens = u.ReasoningTokens
+		rec.CachedTokens = u.CachedTokens
+		rec.CacheWriteTokens = u.CacheWriteTokens
+		rec.TotalTokens = protocol.EffectiveTotalTokens(harness, u)
+		rec.CostUSD = u.CostUSD
+		rec.CostSource = u.CostSource
+	} else {
+		rec.CostSource = protocol.UsageCostSourceUnknown
+	}
+	_ = s.orch.store.RecordUsage(ctx, rec)
 }
 
 func withOptionalTurnHarness(payload any, harness protocol.HarnessKind) (any, error) {

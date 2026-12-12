@@ -56,6 +56,14 @@ import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.ToolCallState
+import io.github.xinghe98.skein.protocol.UsageDailyPoint
+import io.github.xinghe98.skein.protocol.UsageHarnessBreakdown
+import io.github.xinghe98.skein.protocol.UsageModelBreakdown
+import io.github.xinghe98.skein.protocol.UsageProjectBreakdown
+import io.github.xinghe98.skein.protocol.UsageRecentSession
+import io.github.xinghe98.skein.protocol.UsageSummaryParams
+import io.github.xinghe98.skein.protocol.UsageSummaryResult
+import io.github.xinghe98.skein.protocol.UsageTotals
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
@@ -1475,6 +1483,13 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         }
     }
 
+    override suspend fun getUsageSummary(
+        hostId: String,
+        params: UsageSummaryParams,
+    ): Result<UsageSummaryResult> = runCatching {
+        buildDemoUsageSummary(hostId = hostId, params = params)
+    }
+
     override fun parsePairingPreview(rawJson: String): Result<PairingBundle> = runCatching {
         val bundle = ProtocolJson.decodeFromString<PairingBundle>(rawJson)
         require(bundle.schemaVersion == ProtocolConstants.SCHEMA_VERSION) {
@@ -1528,6 +1543,571 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     }
 
     companion object {
+        private data class DemoUsageEntry(
+            val daysAgo: Int,
+            val hostId: String,
+            val projectId: String,
+            val projectName: String,
+            val sessionId: String,
+            val sessionTitle: String,
+            val harness: String,
+            val model: String,
+            val displayName: String,
+            val provider: String,
+            val brand: String,
+            val turns: Long,
+            val inputTokens: Long,
+            val outputTokens: Long,
+            val reasoningTokens: Long,
+            val cachedTokens: Long,
+            val cacheWriteTokens: Long,
+            val costUsd: Double,
+            val costSource: String,
+            val unpricedTurns: Long = 0L,
+        ) {
+            val totalTokens: Long
+                get() = if (harness == ProtocolConstants.HARNESS_CODEX) {
+                    (inputTokens - cachedTokens).coerceAtLeast(0L) + cachedTokens + cacheWriteTokens + outputTokens
+                } else {
+                    inputTokens + cachedTokens + cacheWriteTokens + outputTokens + reasoningTokens
+                }
+
+            val cacheContextDenom: Long
+                get() = if (harness == ProtocolConstants.HARNESS_CODEX) {
+                    maxOf(inputTokens, cachedTokens) + cacheWriteTokens
+                } else {
+                    inputTokens + cachedTokens + cacheWriteTokens
+                }
+        }
+
+        private fun demoUsageEntries(): List<DemoUsageEntry> = listOf(
+            // Today (daysAgo = 0)
+            DemoUsageEntry(
+                daysAgo = 0,
+                hostId = "host-devbox",
+                projectId = "proj-skein",
+                projectName = "skein",
+                sessionId = "sess-ssh-pinning",
+                sessionTitle = "SSH keepalive & Ed25519 pinning",
+                harness = ProtocolConstants.HARNESS_OMP,
+                model = "claude-sonnet-4-5",
+                displayName = "Claude Sonnet 4.5",
+                provider = "anthropic",
+                brand = "anthropic",
+                turns = 9L,
+                inputTokens = 148_000L,
+                outputTokens = 34_200L,
+                reasoningTokens = 12_400L,
+                cachedTokens = 312_000L,
+                cacheWriteTokens = 28_000L,
+                costUsd = 1.64,
+                costSource = ProtocolConstants.USAGE_COST_SOURCE_REPORTED,
+            ),
+            DemoUsageEntry(
+                daysAgo = 0,
+                hostId = "host-devbox",
+                projectId = "proj-skein",
+                projectName = "skein",
+                sessionId = "sess-ssh-pinning",
+                sessionTitle = "SSH keepalive & Ed25519 pinning",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                model = "gpt-5.3-codex",
+                displayName = "GPT-5.3 Codex",
+                provider = "openai",
+                brand = "openai",
+                turns = 6L,
+                inputTokens = 290_000L,
+                outputTokens = 41_500L,
+                reasoningTokens = 18_000L,
+                cachedTokens = 165_000L,
+                cacheWriteTokens = 0L,
+                costUsd = 0.92,
+                costSource = ProtocolConstants.USAGE_COST_SOURCE_ESTIMATED,
+            ),
+            DemoUsageEntry(
+                daysAgo = 0,
+                hostId = "host-lab-gpu-01",
+                projectId = "proj-trainer",
+                projectName = "trainer",
+                sessionId = "sess-eval-export",
+                sessionTitle = "Export quantized checkpoint metrics",
+                harness = ProtocolConstants.HARNESS_OPENCODE,
+                model = "gpt-5-codex",
+                displayName = "GPT-5 Codex",
+                provider = "openai",
+                brand = "openai",
+                turns = 5L,
+                inputTokens = 96_000L,
+                outputTokens = 22_800L,
+                reasoningTokens = 6_400L,
+                cachedTokens = 144_000L,
+                cacheWriteTokens = 11_000L,
+                costUsd = 0.78,
+                costSource = ProtocolConstants.USAGE_COST_SOURCE_REPORTED,
+            ),
+            // Within 7d (daysAgo = 1..6)
+            DemoUsageEntry(
+                daysAgo = 1,
+                hostId = "host-lab-gpu-01",
+                projectId = "proj-skein",
+                projectName = "skein",
+                sessionId = "sess-relay-bench",
+                sessionTitle = "X25519 relay frame benchmark",
+                harness = ProtocolConstants.HARNESS_AGY,
+                model = "gemini-2.5-pro",
+                displayName = "Gemini 2.5 Pro",
+                provider = "google",
+                brand = "google",
+                turns = 8L,
+                inputTokens = 182_000L,
+                outputTokens = 38_400L,
+                reasoningTokens = 15_200L,
+                cachedTokens = 240_000L,
+                cacheWriteTokens = 0L,
+                costUsd = 0.84,
+                costSource = ProtocolConstants.USAGE_COST_SOURCE_ESTIMATED,
+            ),
+            DemoUsageEntry(
+                daysAgo = 2,
+                hostId = "host-devbox",
+                projectId = "proj-skein",
+                projectName = "skein",
+                sessionId = "sess-ssh-pinning",
+                sessionTitle = "SSH keepalive & Ed25519 pinning",
+                harness = ProtocolConstants.HARNESS_OMP,
+                model = "claude-sonnet-4-5",
+                displayName = "Claude Sonnet 4.5",
+                provider = "anthropic",
+                brand = "anthropic",
+                turns = 11L,
+                inputTokens = 210_000L,
+                outputTokens = 48_600L,
+                reasoningTokens = 16_800L,
+                cachedTokens = 490_000L,
+                cacheWriteTokens = 36_000L,
+                costUsd = 2.38,
+                costSource = ProtocolConstants.USAGE_COST_SOURCE_REPORTED,
+            ),
+            DemoUsageEntry(
+                daysAgo = 3,
+                hostId = "host-devbox",
+                projectId = "proj-skein",
+                projectName = "skein",
+                sessionId = "sess-demo-droid-acp",
+                sessionTitle = "Factory Droid autonomy & ACP parity",
+                harness = ProtocolConstants.HARNESS_DROID,
+                model = "claude-opus-4-6",
+                displayName = "Claude Opus 4.6",
+                provider = "anthropic",
+                brand = "anthropic",
+                turns = 6L,
+                inputTokens = 124_000L,
+                outputTokens = 26_400L,
+                reasoningTokens = 9_200L,
+                cachedTokens = 210_000L,
+                cacheWriteTokens = 18_000L,
+                costUsd = 1.42,
+                costSource = ProtocolConstants.USAGE_COST_SOURCE_REPORTED,
+            ),
+            DemoUsageEntry(
+                daysAgo = 4,
+                hostId = "host-devbox",
+                projectId = "proj-skein",
+                projectName = "skein",
+                sessionId = "sess-demo-kmp-parity",
+                sessionTitle = "KMP design tokens & WCAG contrast gates",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                model = "gpt-5.3-codex",
+                displayName = "GPT-5.3 Codex",
+                provider = "openai",
+                brand = "openai",
+                turns = 10L,
+                inputTokens = 440_000L,
+                outputTokens = 62_000L,
+                reasoningTokens = 24_500L,
+                cachedTokens = 260_000L,
+                cacheWriteTokens = 0L,
+                costUsd = 1.48,
+                costSource = ProtocolConstants.USAGE_COST_SOURCE_ESTIMATED,
+            ),
+            DemoUsageEntry(
+                daysAgo = 5,
+                hostId = "host-lab-gpu-01",
+                projectId = "proj-trainer",
+                projectName = "trainer",
+                sessionId = "sess-eval-export",
+                sessionTitle = "Export quantized checkpoint metrics",
+                harness = ProtocolConstants.HARNESS_OPENCODE,
+                model = "gpt-5-codex",
+                displayName = "GPT-5 Codex",
+                provider = "openai",
+                brand = "openai",
+                turns = 7L,
+                inputTokens = 132_000L,
+                outputTokens = 29_500L,
+                reasoningTokens = 9_100L,
+                cachedTokens = 198_000L,
+                cacheWriteTokens = 14_000L,
+                costUsd = 1.06,
+                costSource = ProtocolConstants.USAGE_COST_SOURCE_REPORTED,
+            ),
+            // Within 30d (daysAgo = 7..29)
+            DemoUsageEntry(
+                daysAgo = 9,
+                hostId = "host-devbox",
+                projectId = "proj-skein",
+                projectName = "skein",
+                sessionId = "sess-demo-relay-e2ee",
+                sessionTitle = "E2EE ChaCha20-Poly1305 blind relay handshake",
+                harness = ProtocolConstants.HARNESS_OMP,
+                model = "claude-sonnet-4-5",
+                displayName = "Claude Sonnet 4.5",
+                provider = "anthropic",
+                brand = "anthropic",
+                turns = 14L,
+                inputTokens = 264_000L,
+                outputTokens = 58_000L,
+                reasoningTokens = 21_000L,
+                cachedTokens = 610_000L,
+                cacheWriteTokens = 42_000L,
+                costUsd = 3.12,
+                costSource = ProtocolConstants.USAGE_COST_SOURCE_REPORTED,
+            ),
+            DemoUsageEntry(
+                daysAgo = 14,
+                hostId = "host-lab-gpu-01",
+                projectId = "proj-skein",
+                projectName = "skein",
+                sessionId = "sess-relay-bench",
+                sessionTitle = "X25519 relay frame benchmark",
+                harness = ProtocolConstants.HARNESS_AGY,
+                model = "gemini-2.5-pro",
+                displayName = "Gemini 2.5 Pro",
+                provider = "google",
+                brand = "google",
+                turns = 6L,
+                inputTokens = 138_000L,
+                outputTokens = 27_400L,
+                reasoningTokens = 11_200L,
+                cachedTokens = 172_000L,
+                cacheWriteTokens = 0L,
+                costUsd = 0.62,
+                costSource = ProtocolConstants.USAGE_COST_SOURCE_ESTIMATED,
+            ),
+            DemoUsageEntry(
+                daysAgo = 21,
+                hostId = "host-devbox",
+                projectId = "proj-skein",
+                projectName = "skein",
+                sessionId = "sess-demo-worktree-merge",
+                sessionTitle = "Linear worktree squash & conflict guard",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                model = "gpt-5.3-codex",
+                displayName = "GPT-5.3 Codex",
+                provider = "openai",
+                brand = "openai",
+                turns = 8L,
+                inputTokens = 320_000L,
+                outputTokens = 45_000L,
+                reasoningTokens = 17_000L,
+                cachedTokens = 190_000L,
+                cacheWriteTokens = 0L,
+                costUsd = 1.04,
+                costSource = ProtocolConstants.USAGE_COST_SOURCE_ESTIMATED,
+            ),
+            // Beyond 30d (included in "all")
+            DemoUsageEntry(
+                daysAgo = 42,
+                hostId = "host-lab-gpu-01",
+                projectId = "proj-trainer",
+                projectName = "trainer",
+                sessionId = "sess-demo-fp8-calibration",
+                sessionTitle = "FP8 calibration kernel sweep",
+                harness = ProtocolConstants.HARNESS_OMP,
+                model = "claude-sonnet-4-5",
+                displayName = "Claude Sonnet 4.5",
+                provider = "anthropic",
+                brand = "anthropic",
+                turns = 12L,
+                inputTokens = 230_000L,
+                outputTokens = 51_000L,
+                reasoningTokens = 14_000L,
+                cachedTokens = 480_000L,
+                cacheWriteTokens = 30_000L,
+                costUsd = 2.65,
+                costSource = ProtocolConstants.USAGE_COST_SOURCE_REPORTED,
+            ),
+        )
+
+        private fun combineCostSources(a: String, b: String): String {
+            val na = a.trim().lowercase()
+            val nb = b.trim().lowercase()
+            if (na.isEmpty()) return nb
+            if (nb.isEmpty()) return na
+            if (na == nb) return na
+            if (na == ProtocolConstants.USAGE_COST_SOURCE_UNKNOWN) return nb
+            if (nb == ProtocolConstants.USAGE_COST_SOURCE_UNKNOWN) return na
+            return ProtocolConstants.USAGE_COST_SOURCE_MIXED
+        }
+
+        private fun computeShare(part: Double, total: Double): Double {
+            if (part <= 0.0 || total <= 0.0) return 0.0
+            return (part / total).coerceAtMost(1.0)
+        }
+
+        private fun buildDemoUsageSummary(
+            hostId: String,
+            params: UsageSummaryParams,
+        ): UsageSummaryResult {
+            val nowMs = currentEpochMillis()
+            val tzOffsetMs = params.tzOffsetMinutes.toLong() * 60_000L
+            val dayMs = 86_400_000L
+            val normalizedRange = when (params.range.trim().lowercase()) {
+                ProtocolConstants.USAGE_RANGE_TODAY -> ProtocolConstants.USAGE_RANGE_TODAY
+                ProtocolConstants.USAGE_RANGE_7D -> ProtocolConstants.USAGE_RANGE_7D
+                ProtocolConstants.USAGE_RANGE_ALL -> ProtocolConstants.USAGE_RANGE_ALL
+                else -> ProtocolConstants.USAGE_RANGE_30D
+            }
+            val maxDaysAgo = when (normalizedRange) {
+                ProtocolConstants.USAGE_RANGE_TODAY -> 0
+                ProtocolConstants.USAGE_RANGE_7D -> 6
+                ProtocolConstants.USAGE_RANGE_30D -> 29
+                else -> Int.MAX_VALUE
+            }
+            val hostFilter = hostId.trim()
+            val harnessFilter = params.harness.trim().lowercase()
+            val projectFilter = params.projectId.trim()
+
+            val filtered = demoUsageEntries().filter { entry ->
+                entry.daysAgo <= maxDaysAgo &&
+                    (hostFilter.isEmpty() || entry.hostId == hostFilter) &&
+                    (harnessFilter.isEmpty() || entry.harness.equals(harnessFilter, ignoreCase = true)) &&
+                    (projectFilter.isEmpty() || entry.projectId == projectFilter)
+            }
+
+            val toIso = IsoTimeParser.formatEpochMillis(nowMs)
+            val fromIso = when (normalizedRange) {
+                ProtocolConstants.USAGE_RANGE_TODAY -> IsoTimeParser.formatEpochMillis(nowMs - dayMs)
+                ProtocolConstants.USAGE_RANGE_7D -> IsoTimeParser.formatEpochMillis(nowMs - 7L * dayMs)
+                ProtocolConstants.USAGE_RANGE_30D -> IsoTimeParser.formatEpochMillis(nowMs - 30L * dayMs)
+                else -> null
+            }
+
+            if (filtered.isEmpty()) {
+                return UsageSummaryResult(
+                    hostId = hostFilter,
+                    range = normalizedRange,
+                    from = fromIso,
+                    to = toIso,
+                    totals = UsageTotals(),
+                    byModel = emptyList(),
+                    byHarness = emptyList(),
+                    byProject = emptyList(),
+                    daily = emptyList(),
+                    recentSessions = emptyList(),
+                    generatedAt = toIso,
+                )
+            }
+
+            var totalTurns = 0L
+            var totalInput = 0L
+            var totalOutput = 0L
+            var totalReasoning = 0L
+            var totalCached = 0L
+            var totalCacheWrite = 0L
+            var totalTokens = 0L
+            var totalCost = 0.0
+            var reportedCost = 0.0
+            var estimatedCost = 0.0
+            var unpricedTurns = 0L
+            var totalCacheDenom = 0L
+            val allSessionIds = LinkedHashSet<String>()
+
+            filtered.forEach { e ->
+                allSessionIds += e.sessionId
+                totalTurns += e.turns
+                totalInput += e.inputTokens
+                totalOutput += e.outputTokens
+                totalReasoning += e.reasoningTokens
+                totalCached += e.cachedTokens
+                totalCacheWrite += e.cacheWriteTokens
+                totalTokens += e.totalTokens
+                totalCost += e.costUsd
+                when (e.costSource) {
+                    ProtocolConstants.USAGE_COST_SOURCE_REPORTED -> reportedCost += e.costUsd
+                    ProtocolConstants.USAGE_COST_SOURCE_ESTIMATED -> estimatedCost += e.costUsd
+                }
+                unpricedTurns += e.unpricedTurns
+                totalCacheDenom += e.cacheContextDenom
+            }
+
+            val totals = UsageTotals(
+                turns = totalTurns,
+                sessions = allSessionIds.size.toLong(),
+                inputTokens = totalInput,
+                outputTokens = totalOutput,
+                reasoningTokens = totalReasoning,
+                cachedTokens = totalCached,
+                cacheWriteTokens = totalCacheWrite,
+                totalTokens = totalTokens,
+                costUsd = totalCost,
+                reportedCostUsd = reportedCost,
+                estimatedCostUsd = estimatedCost,
+                unpricedTurns = unpricedTurns,
+                cacheHitRate = computeShare(totalCached.toDouble(), totalCacheDenom.toDouble()),
+            )
+
+            val byModel = filtered
+                .groupBy { it.model to it.harness }
+                .values
+                .map { group ->
+                    val first = group.first()
+                    val mTokens = group.sumOf { it.totalTokens }
+                    val mCost = group.sumOf { it.costUsd }
+                    val minDaysAgo = group.minOf { it.daysAgo }
+                    UsageModelBreakdown(
+                        model = first.model,
+                        displayName = first.displayName,
+                        provider = first.provider,
+                        brand = first.brand,
+                        harness = first.harness,
+                        turns = group.sumOf { it.turns },
+                        sessions = group.map { it.sessionId }.distinct().size.toLong(),
+                        inputTokens = group.sumOf { it.inputTokens },
+                        outputTokens = group.sumOf { it.outputTokens },
+                        reasoningTokens = group.sumOf { it.reasoningTokens },
+                        cachedTokens = group.sumOf { it.cachedTokens },
+                        cacheWriteTokens = group.sumOf { it.cacheWriteTokens },
+                        totalTokens = mTokens,
+                        costUsd = mCost,
+                        costSource = group.fold("") { acc, item -> combineCostSources(acc, item.costSource) },
+                        tokenShare = computeShare(mTokens.toDouble(), totalTokens.toDouble()),
+                        costShare = computeShare(mCost, totalCost),
+                        lastUsedAt = IsoTimeParser.formatEpochMillis(nowMs - minDaysAgo.toLong() * dayMs),
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<UsageModelBreakdown> { it.costUsd }
+                        .thenByDescending { it.totalTokens }
+                        .thenByDescending { it.turns }
+                        .thenBy { it.model }
+                        .thenBy { it.harness },
+                )
+
+            val byHarness = filtered
+                .groupBy { it.harness }
+                .values
+                .map { group ->
+                    val harness = group.first().harness
+                    val hTokens = group.sumOf { it.totalTokens }
+                    val hCost = group.sumOf { it.costUsd }
+                    UsageHarnessBreakdown(
+                        harness = harness,
+                        brand = harness,
+                        turns = group.sumOf { it.turns },
+                        sessions = group.map { it.sessionId }.distinct().size.toLong(),
+                        totalTokens = hTokens,
+                        costUsd = hCost,
+                        tokenShare = computeShare(hTokens.toDouble(), totalTokens.toDouble()),
+                        costShare = computeShare(hCost, totalCost),
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<UsageHarnessBreakdown> { it.costUsd }
+                        .thenByDescending { it.totalTokens }
+                        .thenBy { it.harness },
+                )
+
+            val byProject = filtered
+                .groupBy { it.projectId }
+                .values
+                .map { group ->
+                    val first = group.first()
+                    val pTokens = group.sumOf { it.totalTokens }
+                    UsageProjectBreakdown(
+                        projectId = first.projectId,
+                        projectName = first.projectName,
+                        turns = group.sumOf { it.turns },
+                        sessions = group.map { it.sessionId }.distinct().size.toLong(),
+                        totalTokens = pTokens,
+                        costUsd = group.sumOf { it.costUsd },
+                        tokenShare = computeShare(pTokens.toDouble(), totalTokens.toDouble()),
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<UsageProjectBreakdown> { it.costUsd }
+                        .thenByDescending { it.totalTokens }
+                        .thenBy { it.projectName },
+                )
+
+            val dailyByDate = LinkedHashMap<String, UsageDailyPoint>()
+            val bucketSpanDays = when (normalizedRange) {
+                ProtocolConstants.USAGE_RANGE_TODAY -> 1
+                ProtocolConstants.USAGE_RANGE_7D -> 7
+                ProtocolConstants.USAGE_RANGE_30D -> 14
+                else -> 14
+            }
+            for (d in (bucketSpanDays - 1) downTo 0) {
+                val dateKey = IsoTimeParser.formatEpochMillis(nowMs + tzOffsetMs - d.toLong() * dayMs).substring(0, 10)
+                dailyByDate[dateKey] = UsageDailyPoint(date = dateKey)
+            }
+            filtered.forEach { e ->
+                val dateKey = IsoTimeParser.formatEpochMillis(nowMs + tzOffsetMs - e.daysAgo.toLong() * dayMs).substring(0, 10)
+                val prev = dailyByDate[dateKey] ?: UsageDailyPoint(date = dateKey)
+                dailyByDate[dateKey] = prev.copy(
+                    turns = prev.turns + e.turns,
+                    inputTokens = prev.inputTokens + e.inputTokens,
+                    outputTokens = prev.outputTokens + e.outputTokens,
+                    cachedTokens = prev.cachedTokens + e.cachedTokens,
+                    totalTokens = prev.totalTokens + e.totalTokens,
+                    costUsd = prev.costUsd + e.costUsd,
+                )
+            }
+            val daily = dailyByDate.values.sortedBy { it.date }
+
+            val recentSessions = filtered
+                .groupBy { it.sessionId }
+                .values
+                .map { group ->
+                    val newest = group.minBy { it.daysAgo }
+                    UsageRecentSession(
+                        sessionId = newest.sessionId,
+                        hostId = newest.hostId,
+                        title = newest.sessionTitle,
+                        projectId = newest.projectId,
+                        projectName = newest.projectName,
+                        harness = newest.harness,
+                        model = newest.model,
+                        brand = newest.brand,
+                        turns = group.sumOf { it.turns },
+                        totalTokens = group.sumOf { it.totalTokens },
+                        costUsd = group.sumOf { it.costUsd },
+                        costSource = group.fold("") { acc, item -> combineCostSources(acc, item.costSource) },
+                        lastUsedAt = IsoTimeParser.formatEpochMillis(nowMs - newest.daysAgo.toLong() * dayMs),
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<UsageRecentSession> { it.lastUsedAt }
+                        .thenByDescending { it.costUsd }
+                        .thenByDescending { it.totalTokens }
+                        .thenBy { it.sessionId },
+                )
+
+            return UsageSummaryResult(
+                hostId = hostFilter,
+                range = normalizedRange,
+                from = fromIso,
+                to = toIso,
+                totals = totals,
+                byModel = byModel,
+                byHarness = byHarness,
+                byProject = byProject,
+                daily = daily,
+                recentSessions = recentSessions,
+                generatedAt = toIso,
+            )
+        }
+
         private fun defaultDemoHarnesses(): List<HarnessInfo> {
             val stdEfforts = listOf("low", "medium", "high", "max")
             return listOf(

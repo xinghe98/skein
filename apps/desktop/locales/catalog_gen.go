@@ -10249,3 +10249,741 @@ func SessionDeleteConfirmAction() string {
 func (msgs Messages) SessionDeleteConfirmAction() string {
 	return Catalog.Format(msgs.locale, "sessionDeleteConfirmAction", nil)
 }
+
+// SidebarUsage says "Usage"
+// in the language the app shows.
+//
+// Sidebar footer button label and tooltip for local Skein usage statistics.
+func SidebarUsage() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarUsage() })
+}
+
+// SidebarUsage says "Usage"
+// in the language of msgs.
+//
+// Sidebar footer button label and tooltip for local Skein usage statistics.
+func (msgs Messages) SidebarUsage() string {
+	return Catalog.Format(msgs.locale, "sidebarUsage", nil)
+}
+
+// SettingsPageUsage says "Usage"
+// in the language the app shows.
+//
+// Settings navigation item and page title for local Skein usage statistics.
+func SettingsPageUsage() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPageUsage() })
+}
+
+// SettingsPageUsage says "Usage"
+// in the language of msgs.
+//
+// Settings navigation item and page title for local Skein usage statistics.
+func (msgs Messages) SettingsPageUsage() string {
+	return Catalog.Format(msgs.locale, "settingsPageUsage", nil)
+}
+
+// SettingsPageUsageDesc says "Local usage recorded by Skein · No external billing APIs"
+// in the language the app shows.
+//
+// Subtitle on the Usage settings page clarifying purely local aggregation.
+func SettingsPageUsageDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPageUsageDesc() })
+}
+
+// SettingsPageUsageDesc says "Local usage recorded by Skein · No external billing APIs"
+// in the language of msgs.
+//
+// Subtitle on the Usage settings page clarifying purely local aggregation.
+func (msgs Messages) SettingsPageUsageDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPageUsageDesc", nil)
+}
+
+// ActionDescUsageOpen says "Open Usage & Spend"
+// in the language the app shows.
+//
+// Action description for opening the Usage & Spend page.
+func ActionDescUsageOpen() string {
+	return i18n.Say(func(l string) string { return In(l).ActionDescUsageOpen() })
+}
+
+// ActionDescUsageOpen says "Open Usage & Spend"
+// in the language of msgs.
+//
+// Action description for opening the Usage & Spend page.
+func (msgs Messages) ActionDescUsageOpen() string {
+	return Catalog.Format(msgs.locale, "actionDescUsageOpen", nil)
+}
+
+// UsageRefreshBtn says "Refresh"
+// in the language the app shows.
+//
+// Button label to reload local usage statistics.
+func UsageRefreshBtn() string {
+	return i18n.Say(func(l string) string { return In(l).UsageRefreshBtn() })
+}
+
+// UsageRefreshBtn says "Refresh"
+// in the language of msgs.
+//
+// Button label to reload local usage statistics.
+func (msgs Messages) UsageRefreshBtn() string {
+	return Catalog.Format(msgs.locale, "usageRefreshBtn", nil)
+}
+
+// UsageRangeToday says "Today"
+// in the language the app shows.
+//
+// Time range option covering today in local time.
+func UsageRangeToday() string {
+	return i18n.Say(func(l string) string { return In(l).UsageRangeToday() })
+}
+
+// UsageRangeToday says "Today"
+// in the language of msgs.
+//
+// Time range option covering today in local time.
+func (msgs Messages) UsageRangeToday() string {
+	return Catalog.Format(msgs.locale, "usageRangeToday", nil)
+}
+
+// UsageRange7d says "7d"
+// in the language the app shows.
+//
+// Time range option covering the last 7 days.
+func UsageRange7d() string {
+	return i18n.Say(func(l string) string { return In(l).UsageRange7d() })
+}
+
+// UsageRange7d says "7d"
+// in the language of msgs.
+//
+// Time range option covering the last 7 days.
+func (msgs Messages) UsageRange7d() string {
+	return Catalog.Format(msgs.locale, "usageRange7d", nil)
+}
+
+// UsageRange30d says "30d"
+// in the language the app shows.
+//
+// Time range option covering the last 30 days.
+func UsageRange30d() string {
+	return i18n.Say(func(l string) string { return In(l).UsageRange30d() })
+}
+
+// UsageRange30d says "30d"
+// in the language of msgs.
+//
+// Time range option covering the last 30 days.
+func (msgs Messages) UsageRange30d() string {
+	return Catalog.Format(msgs.locale, "usageRange30d", nil)
+}
+
+// UsageRangeAll says "All"
+// in the language the app shows.
+//
+// Time range option covering all recorded local history.
+func UsageRangeAll() string {
+	return i18n.Say(func(l string) string { return In(l).UsageRangeAll() })
+}
+
+// UsageRangeAll says "All"
+// in the language of msgs.
+//
+// Time range option covering all recorded local history.
+func (msgs Messages) UsageRangeAll() string {
+	return Catalog.Format(msgs.locale, "usageRangeAll", nil)
+}
+
+// UsageFilterAllHarnesses says "All"
+// in the language the app shows.
+//
+// Filter pill selecting all agent harnesses.
+func UsageFilterAllHarnesses() string {
+	return i18n.Say(func(l string) string { return In(l).UsageFilterAllHarnesses() })
+}
+
+// UsageFilterAllHarnesses says "All"
+// in the language of msgs.
+//
+// Filter pill selecting all agent harnesses.
+func (msgs Messages) UsageFilterAllHarnesses() string {
+	return Catalog.Format(msgs.locale, "usageFilterAllHarnesses", nil)
+}
+
+// UsageFilterAllHosts says "All Hosts"
+// in the language the app shows.
+//
+// Filter pill aggregating usage across all connected hosts.
+func UsageFilterAllHosts() string {
+	return i18n.Say(func(l string) string { return In(l).UsageFilterAllHosts() })
+}
+
+// UsageFilterAllHosts says "All Hosts"
+// in the language of msgs.
+//
+// Filter pill aggregating usage across all connected hosts.
+func (msgs Messages) UsageFilterAllHosts() string {
+	return Catalog.Format(msgs.locale, "usageFilterAllHosts", nil)
+}
+
+// UsageLoading says "Loading local usage…"
+// in the language the app shows.
+//
+// Status message shown while fetching usage statistics from skeind.
+func UsageLoading() string {
+	return i18n.Say(func(l string) string { return In(l).UsageLoading() })
+}
+
+// UsageLoading says "Loading local usage…"
+// in the language of msgs.
+//
+// Status message shown while fetching usage statistics from skeind.
+func (msgs Messages) UsageLoading() string {
+	return Catalog.Format(msgs.locale, "usageLoading", nil)
+}
+
+// UsageErrorPrefix says "Failed to load usage: {err}"
+// in the language the app shows.
+//
+// Error banner message when usage.summary fails.
+func UsageErrorPrefix(err string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageErrorPrefix(err) })
+}
+
+// UsageErrorPrefix says "Failed to load usage: {err}"
+// in the language of msgs.
+//
+// Error banner message when usage.summary fails.
+func (msgs Messages) UsageErrorPrefix(err string) string {
+	return Catalog.Format(msgs.locale, "usageErrorPrefix", map[string]any{"err": err})
+}
+
+// UsageEmptyTitle says "No local usage recorded yet"
+// in the language the app shows.
+//
+// Empty state title when no turns have been recorded locally.
+func UsageEmptyTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UsageEmptyTitle() })
+}
+
+// UsageEmptyTitle says "No local usage recorded yet"
+// in the language of msgs.
+//
+// Empty state title when no turns have been recorded locally.
+func (msgs Messages) UsageEmptyTitle() string {
+	return Catalog.Format(msgs.locale, "usageEmptyTitle", nil)
+}
+
+// UsageEmptyDesc says "Usage is tallied locally as you run turns through Skein across Codex, OMP, OpenCode, and Antigravity. No external bil…"
+// in the language the app shows.
+//
+// Empty state body explaining local Skein usage recording.
+func UsageEmptyDesc() string {
+	return i18n.Say(func(l string) string { return In(l).UsageEmptyDesc() })
+}
+
+// UsageEmptyDesc says "Usage is tallied locally as you run turns through Skein across Codex, OMP, OpenCode, and Antigravity. No external bil…"
+// in the language of msgs.
+//
+// Empty state body explaining local Skein usage recording.
+func (msgs Messages) UsageEmptyDesc() string {
+	return Catalog.Format(msgs.locale, "usageEmptyDesc", nil)
+}
+
+// UsageEmptyFilteredTitle says "No usage matches this filter"
+// in the language the app shows.
+//
+// Empty state title when active filters match zero turns.
+func UsageEmptyFilteredTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UsageEmptyFilteredTitle() })
+}
+
+// UsageEmptyFilteredTitle says "No usage matches this filter"
+// in the language of msgs.
+//
+// Empty state title when active filters match zero turns.
+func (msgs Messages) UsageEmptyFilteredTitle() string {
+	return Catalog.Format(msgs.locale, "usageEmptyFilteredTitle", nil)
+}
+
+// UsageEmptyFilteredDesc says "Try expanding the time range or clearing the harness and host filters."
+// in the language the app shows.
+//
+// Empty state guidance when active filters match zero turns.
+func UsageEmptyFilteredDesc() string {
+	return i18n.Say(func(l string) string { return In(l).UsageEmptyFilteredDesc() })
+}
+
+// UsageEmptyFilteredDesc says "Try expanding the time range or clearing the harness and host filters."
+// in the language of msgs.
+//
+// Empty state guidance when active filters match zero turns.
+func (msgs Messages) UsageEmptyFilteredDesc() string {
+	return Catalog.Format(msgs.locale, "usageEmptyFilteredDesc", nil)
+}
+
+// UsageKpiSpend says "Spend"
+// in the language the app shows.
+//
+// Hero KPI card label for total USD spend.
+func UsageKpiSpend() string {
+	return i18n.Say(func(l string) string { return In(l).UsageKpiSpend() })
+}
+
+// UsageKpiSpend says "Spend"
+// in the language of msgs.
+//
+// Hero KPI card label for total USD spend.
+func (msgs Messages) UsageKpiSpend() string {
+	return Catalog.Format(msgs.locale, "usageKpiSpend", nil)
+}
+
+// UsageKpiTokens says "Total Tokens"
+// in the language the app shows.
+//
+// Hero KPI card label for total tokens.
+func UsageKpiTokens() string {
+	return i18n.Say(func(l string) string { return In(l).UsageKpiTokens() })
+}
+
+// UsageKpiTokens says "Total Tokens"
+// in the language of msgs.
+//
+// Hero KPI card label for total tokens.
+func (msgs Messages) UsageKpiTokens() string {
+	return Catalog.Format(msgs.locale, "usageKpiTokens", nil)
+}
+
+// UsageKpiActivity says "Activity"
+// in the language the app shows.
+//
+// Hero KPI card label for turns, sessions, and models.
+func UsageKpiActivity() string {
+	return i18n.Say(func(l string) string { return In(l).UsageKpiActivity() })
+}
+
+// UsageKpiActivity says "Activity"
+// in the language of msgs.
+//
+// Hero KPI card label for turns, sessions, and models.
+func (msgs Messages) UsageKpiActivity() string {
+	return Catalog.Format(msgs.locale, "usageKpiActivity", nil)
+}
+
+// UsageKpiReportedSub says "Reported {amount}"
+// in the language the app shows.
+//
+// Spend subline segment showing harness-reported USD cost.
+func UsageKpiReportedSub(amount string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageKpiReportedSub(amount) })
+}
+
+// UsageKpiReportedSub says "Reported {amount}"
+// in the language of msgs.
+//
+// Spend subline segment showing harness-reported USD cost.
+func (msgs Messages) UsageKpiReportedSub(amount string) string {
+	return Catalog.Format(msgs.locale, "usageKpiReportedSub", map[string]any{"amount": amount})
+}
+
+// UsageKpiEstimatedSub says "Est. {amount}"
+// in the language the app shows.
+//
+// Spend subline segment showing offline-estimated USD cost.
+func UsageKpiEstimatedSub(amount string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageKpiEstimatedSub(amount) })
+}
+
+// UsageKpiEstimatedSub says "Est. {amount}"
+// in the language of msgs.
+//
+// Spend subline segment showing offline-estimated USD cost.
+func (msgs Messages) UsageKpiEstimatedSub(amount string) string {
+	return Catalog.Format(msgs.locale, "usageKpiEstimatedSub", map[string]any{"amount": amount})
+}
+
+// UsageKpiUnpricedTurns says "{count, plural, one {# unpriced turn} other {# unpriced turns}}"
+// in the language the app shows.
+//
+// Spend subline segment noting turns without a rate card match.
+func UsageKpiUnpricedTurns(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UsageKpiUnpricedTurns(count) })
+}
+
+// UsageKpiUnpricedTurns says "{count, plural, one {# unpriced turn} other {# unpriced turns}}"
+// in the language of msgs.
+//
+// Spend subline segment noting turns without a rate card match.
+func (msgs Messages) UsageKpiUnpricedTurns(count int) string {
+	return Catalog.Format(msgs.locale, "usageKpiUnpricedTurns", map[string]any{"count": count})
+}
+
+// UsageKpiTokenBreakdown says "In {input} · Out {output} · Cache {cached}"
+// in the language the app shows.
+//
+// Token KPI card subline splitting input, output, and cached tokens.
+func UsageKpiTokenBreakdown(input string, output string, cached string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageKpiTokenBreakdown(input, output, cached) })
+}
+
+// UsageKpiTokenBreakdown says "In {input} · Out {output} · Cache {cached}"
+// in the language of msgs.
+//
+// Token KPI card subline splitting input, output, and cached tokens.
+func (msgs Messages) UsageKpiTokenBreakdown(input string, output string, cached string) string {
+	return Catalog.Format(msgs.locale, "usageKpiTokenBreakdown", map[string]any{"input": input, "output": output, "cached": cached})
+}
+
+// UsageKpiCacheRate says "Cache {pct}%"
+// in the language the app shows.
+//
+// Compact pill badge displaying prompt cache hit percentage.
+func UsageKpiCacheRate(pct int) string {
+	return i18n.Say(func(l string) string { return In(l).UsageKpiCacheRate(pct) })
+}
+
+// UsageKpiCacheRate says "Cache {pct}%"
+// in the language of msgs.
+//
+// Compact pill badge displaying prompt cache hit percentage.
+func (msgs Messages) UsageKpiCacheRate(pct int) string {
+	return Catalog.Format(msgs.locale, "usageKpiCacheRate", map[string]any{"pct": pct})
+}
+
+// UsageKpiTurnsCount says "{count, plural, one {# turn} other {# turns}}"
+// in the language the app shows.
+//
+// Activity KPI hero value showing total turn count.
+func UsageKpiTurnsCount(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UsageKpiTurnsCount(count) })
+}
+
+// UsageKpiTurnsCount says "{count, plural, one {# turn} other {# turns}}"
+// in the language of msgs.
+//
+// Activity KPI hero value showing total turn count.
+func (msgs Messages) UsageKpiTurnsCount(count int) string {
+	return Catalog.Format(msgs.locale, "usageKpiTurnsCount", map[string]any{"count": count})
+}
+
+// UsageKpiSessionsModels says "{sessions, plural, one {# session} other {# sessions}} · {models, plural, one {# model} other {# models}}"
+// in the language the app shows.
+//
+// Activity KPI subline showing distinct sessions and models.
+func UsageKpiSessionsModels(sessions int, models int) string {
+	return i18n.Say(func(l string) string { return In(l).UsageKpiSessionsModels(sessions, models) })
+}
+
+// UsageKpiSessionsModels says "{sessions, plural, one {# session} other {# sessions}} · {models, plural, one {# model} other {# models}}"
+// in the language of msgs.
+//
+// Activity KPI subline showing distinct sessions and models.
+func (msgs Messages) UsageKpiSessionsModels(sessions int, models int) string {
+	return Catalog.Format(msgs.locale, "usageKpiSessionsModels", map[string]any{"sessions": sessions, "models": models})
+}
+
+// UsageSecDaily says "Daily Activity"
+// in the language the app shows.
+//
+// Card title for the daily activity bar chart.
+func UsageSecDaily() string {
+	return i18n.Say(func(l string) string { return In(l).UsageSecDaily() })
+}
+
+// UsageSecDaily says "Daily Activity"
+// in the language of msgs.
+//
+// Card title for the daily activity bar chart.
+func (msgs Messages) UsageSecDaily() string {
+	return Catalog.Format(msgs.locale, "usageSecDaily", nil)
+}
+
+// UsageChartMetricTokens says "Tokens"
+// in the language the app shows.
+//
+// Chart metric toggle option for token volume.
+func UsageChartMetricTokens() string {
+	return i18n.Say(func(l string) string { return In(l).UsageChartMetricTokens() })
+}
+
+// UsageChartMetricTokens says "Tokens"
+// in the language of msgs.
+//
+// Chart metric toggle option for token volume.
+func (msgs Messages) UsageChartMetricTokens() string {
+	return Catalog.Format(msgs.locale, "usageChartMetricTokens", nil)
+}
+
+// UsageChartMetricCost says "Cost"
+// in the language the app shows.
+//
+// Chart metric toggle option for USD cost.
+func UsageChartMetricCost() string {
+	return i18n.Say(func(l string) string { return In(l).UsageChartMetricCost() })
+}
+
+// UsageChartMetricCost says "Cost"
+// in the language of msgs.
+//
+// Chart metric toggle option for USD cost.
+func (msgs Messages) UsageChartMetricCost() string {
+	return Catalog.Format(msgs.locale, "usageChartMetricCost", nil)
+}
+
+// UsageChartPeak says "Peak {value}"
+// in the language the app shows.
+//
+// Peak daily value indicator beside the daily chart title.
+func UsageChartPeak(value string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageChartPeak(value) })
+}
+
+// UsageChartPeak says "Peak {value}"
+// in the language of msgs.
+//
+// Peak daily value indicator beside the daily chart title.
+func (msgs Messages) UsageChartPeak(value string) string {
+	return Catalog.Format(msgs.locale, "usageChartPeak", map[string]any{"value": value})
+}
+
+// UsageSecByModel says "By Model"
+// in the language the app shows.
+//
+// Section title for usage grouped by model.
+func UsageSecByModel() string {
+	return i18n.Say(func(l string) string { return In(l).UsageSecByModel() })
+}
+
+// UsageSecByModel says "By Model"
+// in the language of msgs.
+//
+// Section title for usage grouped by model.
+func (msgs Messages) UsageSecByModel() string {
+	return Catalog.Format(msgs.locale, "usageSecByModel", nil)
+}
+
+// UsageSecByHarness says "By Harness"
+// in the language the app shows.
+//
+// Section title for usage grouped by harness.
+func UsageSecByHarness() string {
+	return i18n.Say(func(l string) string { return In(l).UsageSecByHarness() })
+}
+
+// UsageSecByHarness says "By Harness"
+// in the language of msgs.
+//
+// Section title for usage grouped by harness.
+func (msgs Messages) UsageSecByHarness() string {
+	return Catalog.Format(msgs.locale, "usageSecByHarness", nil)
+}
+
+// UsageSecByProject says "By Project"
+// in the language the app shows.
+//
+// Section title for usage grouped by project.
+func UsageSecByProject() string {
+	return i18n.Say(func(l string) string { return In(l).UsageSecByProject() })
+}
+
+// UsageSecByProject says "By Project"
+// in the language of msgs.
+//
+// Section title for usage grouped by project.
+func (msgs Messages) UsageSecByProject() string {
+	return Catalog.Format(msgs.locale, "usageSecByProject", nil)
+}
+
+// UsageSecRecentSessions says "Recent Sessions"
+// in the language the app shows.
+//
+// Section title for recent sessions ranked by local usage.
+func UsageSecRecentSessions() string {
+	return i18n.Say(func(l string) string { return In(l).UsageSecRecentSessions() })
+}
+
+// UsageSecRecentSessions says "Recent Sessions"
+// in the language of msgs.
+//
+// Section title for recent sessions ranked by local usage.
+func (msgs Messages) UsageSecRecentSessions() string {
+	return Catalog.Format(msgs.locale, "usageSecRecentSessions", nil)
+}
+
+// UsageUnknownModel says "Unknown Model"
+// in the language the app shows.
+//
+// Fallback display name when a usage record has no model identifier.
+func UsageUnknownModel() string {
+	return i18n.Say(func(l string) string { return In(l).UsageUnknownModel() })
+}
+
+// UsageUnknownModel says "Unknown Model"
+// in the language of msgs.
+//
+// Fallback display name when a usage record has no model identifier.
+func (msgs Messages) UsageUnknownModel() string {
+	return Catalog.Format(msgs.locale, "usageUnknownModel", nil)
+}
+
+// UsageUnknownProject says "Untitled Project"
+// in the language the app shows.
+//
+// Fallback display name when a project breakdown has no project name.
+func UsageUnknownProject() string {
+	return i18n.Say(func(l string) string { return In(l).UsageUnknownProject() })
+}
+
+// UsageUnknownProject says "Untitled Project"
+// in the language of msgs.
+//
+// Fallback display name when a project breakdown has no project name.
+func (msgs Messages) UsageUnknownProject() string {
+	return Catalog.Format(msgs.locale, "usageUnknownProject", nil)
+}
+
+// UsageUntitledSession says "Untitled Session"
+// in the language the app shows.
+//
+// Fallback display title when a recent session has no title.
+func UsageUntitledSession() string {
+	return i18n.Say(func(l string) string { return In(l).UsageUntitledSession() })
+}
+
+// UsageUntitledSession says "Untitled Session"
+// in the language of msgs.
+//
+// Fallback display title when a recent session has no title.
+func (msgs Messages) UsageUntitledSession() string {
+	return Catalog.Format(msgs.locale, "usageUntitledSession", nil)
+}
+
+// UsageModelTokenDetail says "{turns, plural, one {# turn} other {# turns}} · In {input} · Out {output} · Cache {cached}"
+// in the language the app shows.
+//
+// Secondary line for a model breakdown row.
+func UsageModelTokenDetail(turns int, input string, output string, cached string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageModelTokenDetail(turns, input, output, cached) })
+}
+
+// UsageModelTokenDetail says "{turns, plural, one {# turn} other {# turns}} · In {input} · Out {output} · Cache {cached}"
+// in the language of msgs.
+//
+// Secondary line for a model breakdown row.
+func (msgs Messages) UsageModelTokenDetail(turns int, input string, output string, cached string) string {
+	return Catalog.Format(msgs.locale, "usageModelTokenDetail", map[string]any{"turns": turns, "input": input, "output": output, "cached": cached})
+}
+
+// UsageTurnsSessionsDetail says "{turns, plural, one {# turn} other {# turns}} · {sessions, plural, one {# session} other {# sessions}}"
+// in the language the app shows.
+//
+// Secondary line showing turn and session counts for harness or project
+// rows.
+func UsageTurnsSessionsDetail(turns int, sessions int) string {
+	return i18n.Say(func(l string) string { return In(l).UsageTurnsSessionsDetail(turns, sessions) })
+}
+
+// UsageTurnsSessionsDetail says "{turns, plural, one {# turn} other {# turns}} · {sessions, plural, one {# session} other {# sessions}}"
+// in the language of msgs.
+//
+// Secondary line showing turn and session counts for harness or project
+// rows.
+func (msgs Messages) UsageTurnsSessionsDetail(turns int, sessions int) string {
+	return Catalog.Format(msgs.locale, "usageTurnsSessionsDetail", map[string]any{"turns": turns, "sessions": sessions})
+}
+
+// UsageSessionMeta says "{model} · {turns, plural, one {# turn} other {# turns}}"
+// in the language the app shows.
+//
+// Secondary line for a recent session row.
+func UsageSessionMeta(model string, turns int) string {
+	return i18n.Say(func(l string) string { return In(l).UsageSessionMeta(model, turns) })
+}
+
+// UsageSessionMeta says "{model} · {turns, plural, one {# turn} other {# turns}}"
+// in the language of msgs.
+//
+// Secondary line for a recent session row.
+func (msgs Messages) UsageSessionMeta(model string, turns int) string {
+	return Catalog.Format(msgs.locale, "usageSessionMeta", map[string]any{"model": model, "turns": turns})
+}
+
+// UsageCostSourceEstimated says "est."
+// in the language the app shows.
+//
+// Compact provenance pill for offline-estimated cost.
+func UsageCostSourceEstimated() string {
+	return i18n.Say(func(l string) string { return In(l).UsageCostSourceEstimated() })
+}
+
+// UsageCostSourceEstimated says "est."
+// in the language of msgs.
+//
+// Compact provenance pill for offline-estimated cost.
+func (msgs Messages) UsageCostSourceEstimated() string {
+	return Catalog.Format(msgs.locale, "usageCostSourceEstimated", nil)
+}
+
+// UsageCostSourceMixed says "mixed"
+// in the language the app shows.
+//
+// Compact provenance pill for a mix of reported and estimated cost.
+func UsageCostSourceMixed() string {
+	return i18n.Say(func(l string) string { return In(l).UsageCostSourceMixed() })
+}
+
+// UsageCostSourceMixed says "mixed"
+// in the language of msgs.
+//
+// Compact provenance pill for a mix of reported and estimated cost.
+func (msgs Messages) UsageCostSourceMixed() string {
+	return Catalog.Format(msgs.locale, "usageCostSourceMixed", nil)
+}
+
+// UsageCostSourceUnknown says "unpriced"
+// in the language the app shows.
+//
+// Compact provenance pill when no pricing rate is available.
+func UsageCostSourceUnknown() string {
+	return i18n.Say(func(l string) string { return In(l).UsageCostSourceUnknown() })
+}
+
+// UsageCostSourceUnknown says "unpriced"
+// in the language of msgs.
+//
+// Compact provenance pill when no pricing rate is available.
+func (msgs Messages) UsageCostSourceUnknown() string {
+	return Catalog.Format(msgs.locale, "usageCostSourceUnknown", nil)
+}
+
+// UsageJumpToSessionHint says "Open session"
+// in the language the app shows.
+//
+// Tooltip on clickable recent session rows.
+func UsageJumpToSessionHint() string {
+	return i18n.Say(func(l string) string { return In(l).UsageJumpToSessionHint() })
+}
+
+// UsageJumpToSessionHint says "Open session"
+// in the language of msgs.
+//
+// Tooltip on clickable recent session rows.
+func (msgs Messages) UsageJumpToSessionHint() string {
+	return Catalog.Format(msgs.locale, "usageJumpToSessionHint", nil)
+}
+
+// UsageFootnote says "Aggregated strictly from local Skein turn logs. Uses harness-reported USD cost first, with bundled offline rate table…"
+// in the language the app shows.
+//
+// Transparency footnote at the bottom of the Usage page.
+func UsageFootnote() string {
+	return i18n.Say(func(l string) string { return In(l).UsageFootnote() })
+}
+
+// UsageFootnote says "Aggregated strictly from local Skein turn logs. Uses harness-reported USD cost first, with bundled offline rate table…"
+// in the language of msgs.
+//
+// Transparency footnote at the bottom of the Usage page.
+func (msgs Messages) UsageFootnote() string {
+	return Catalog.Format(msgs.locale, "usageFootnote", nil)
+}

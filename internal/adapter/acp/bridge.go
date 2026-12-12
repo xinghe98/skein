@@ -72,6 +72,13 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		case u.CurrentModeUpdate != nil:
 			s.currentUpstreamMode = string(u.CurrentModeUpdate.CurrentModeId)
 			s.syncAccessModeFromUpstreamLocked()
+		case u.UsageUpdate != nil:
+			if u.UsageUpdate.Cost != nil &&
+				u.UsageUpdate.Cost.Amount > 0 &&
+				strings.EqualFold(strings.TrimSpace(u.UsageUpdate.Cost.Currency), "USD") {
+				s.prevReportedCostUSD = u.UsageUpdate.Cost.Amount
+				s.hasPrevReportedCost = true
+			}
 		}
 		s.mu.Unlock()
 		if modelsChanged && onModelsChanged != nil {
@@ -397,8 +404,10 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 			})
 		}
 
-	case u.UsageUpdate != nil,
-		u.UserMessageChunk != nil,
+	case u.UsageUpdate != nil:
+		s.recordReportedCostLocked(u.UsageUpdate.Cost)
+
+	case u.UserMessageChunk != nil,
 		u.CompactionUpdate != nil,
 		u.CompactionSummaryChunk != nil,
 		u.PromptSuggestionsUpdate != nil,

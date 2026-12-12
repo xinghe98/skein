@@ -3549,3 +3549,279 @@ func TestMobileBridgeSendMessageAndPromoteQueuedTurn(t *testing.T) {
 		t.Fatalf("unexpected PromoteQueuedTurnJSON result=%+v req=%+v", promoRes, gotPromote)
 	}
 }
+
+func TestMobileBridgeGetUsageSummaryJSON(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	from1 := now.Add(-7 * 24 * time.Hour)
+	from2 := now.Add(-14 * 24 * time.Hour)
+
+	makeHost := func(hostID string, summaryFn func(protocol.UsageSummaryParams) protocol.UsageSummaryResult) (string, transport.RelayIdentity, *protocol.UsageSummaryParams, *sync.Mutex) {
+		relaySrv, relayID := newMockRelayServer(t)
+		var mu sync.Mutex
+		var last protocol.UsageSummaryParams
+		serveHostStream := func(ctx context.Context, stream transport.Stream) {
+			for {
+				raw, err := stream.ReadFrame(ctx)
+				if err != nil {
+					return
+				}
+				var req protocol.Request
+				if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+					continue
+				}
+				var resp *protocol.Response
+				switch req.Method {
+				case protocol.MethodAuthHandshake:
+					resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+						HostID:        hostID,
+						HostName:      hostID,
+						DaemonVersion: "0.2.0",
+						SchemaVersion: protocol.SchemaVersion,
+						CurrentSeq:    0,
+						ZeroTelemetry: true,
+					})
+				case protocol.MethodEventsReplay:
+					resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{CurrentSeq: 0})
+				case protocol.MethodEventsSubscribe:
+					resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+				case protocol.MethodUsageSummary:
+					var p protocol.UsageSummaryParams
+					_ = json.Unmarshal(req.Params, &p)
+					mu.Lock()
+					last = p
+					mu.Unlock()
+					resp, _ = protocol.NewResponse(*req.ID, summaryFn(p))
+				default:
+					resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+				}
+				out, _ := json.Marshal(resp)
+				_ = stream.WriteFrame(ctx, out)
+			}
+		}
+		startMockRelayHost(t, relaySrv, relayID, serveHostStream)
+		return relaySrv.URL(), relayID, &last, &mu
+	}
+
+	relayURL1, relayID1, lastParams1, mu1 := makeHost("host-usage-1", func(p protocol.UsageSummaryParams) protocol.UsageSummaryResult {
+		return protocol.UsageSummaryResult{
+			Range: p.Range,
+			From:  &from1,
+			To:    now,
+			Totals: protocol.UsageTotals{
+				Turns:           4,
+				Sessions:        2,
+				InputTokens:     4000,
+				OutputTokens:    1000,
+				CachedTokens:    2000,
+				TotalTokens:     7000,
+				CostUSD:         0.25,
+				ReportedCostUSD: 0.25,
+				CacheHitRate:    0.5,
+			},
+			ByModel: []protocol.UsageModelBreakdown{{
+				Model:       "gpt-5.3-codex",
+				Harness:     protocol.HarnessCodex,
+				Turns:       4,
+				Sessions:    2,
+				TotalTokens: 7000,
+				CostUSD:     0.25,
+				CostSource:  protocol.UsageCostSourceReported,
+				LastUsedAt:  now.Add(-5 * time.Minute),
+			}},
+			ByHarness: []protocol.UsageHarnessBreakdown{{
+				Harness:     protocol.HarnessCodex,
+				Turns:       4,
+				Sessions:    2,
+				TotalTokens: 7000,
+				CostUSD:     0.25,
+			}},
+			Daily: []protocol.UsageDailyPoint{{
+				Date:        "2026-12-12",
+				Turns:       4,
+				TotalTokens: 7000,
+				CostUSD:     0.25,
+			}},
+			RecentSessions: []protocol.UsageRecentSession{{
+				SessionID:   "sess-u1",
+				Title:       "Usage host 1",
+				Harness:     protocol.HarnessCodex,
+				Model:       "gpt-5.3-codex",
+				Turns:       4,
+				TotalTokens: 7000,
+				CostUSD:     0.25,
+				LastUsedAt:  now.Add(-5 * time.Minute),
+			}},
+			GeneratedAt: now,
+		}
+	})
+
+	relayURL2, relayID2, lastParams2, mu2 := makeHost("host-usage-2", func(p protocol.UsageSummaryParams) protocol.UsageSummaryResult {
+		return protocol.UsageSummaryResult{
+			Range: p.Range,
+			From:  &from2,
+			To:    now,
+			Totals: protocol.UsageTotals{
+				Turns:            2,
+				Sessions:         1,
+				InputTokens:      2000,
+				OutputTokens:     1000,
+				CachedTokens:     0,
+				TotalTokens:      3000,
+				CostUSD:          0.75,
+				EstimatedCostUSD: 0.75,
+			},
+			ByModel: []protocol.UsageModelBreakdown{{
+				Model:       "gpt-5.3-codex",
+				Harness:     protocol.HarnessCodex,
+				Turns:       2,
+				Sessions:    1,
+				TotalTokens: 3000,
+				CostUSD:     0.75,
+				CostSource:  protocol.UsageCostSourceEstimated,
+				LastUsedAt:  now,
+			}},
+			ByHarness: []protocol.UsageHarnessBreakdown{{
+				Harness:     protocol.HarnessCodex,
+				Turns:       2,
+				Sessions:    1,
+				TotalTokens: 3000,
+				CostUSD:     0.75,
+			}},
+			Daily: []protocol.UsageDailyPoint{
+				{Date: "2026-12-11", Turns: 1, TotalTokens: 1000, CostUSD: 0.25},
+				{Date: "2026-12-12", Turns: 1, TotalTokens: 2000, CostUSD: 0.50},
+			},
+			RecentSessions: []protocol.UsageRecentSession{{
+				SessionID:   "sess-u2",
+				Title:       "Usage host 2",
+				Harness:     protocol.HarnessCodex,
+				Model:       "gpt-5.3-codex",
+				Turns:       2,
+				TotalTokens: 3000,
+				CostUSD:     0.75,
+				LastUsedAt:  now,
+			}},
+			GeneratedAt: now,
+		}
+	})
+
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+
+	// 1. All-hosts call with 0 connected hosts returns initialized empty JSON.
+	emptyJSON, err := bridge.GetUsageSummaryJSON("", "")
+	if err != nil {
+		t.Fatalf("GetUsageSummaryJSON(0 hosts): %v", err)
+	}
+	var emptyRes protocol.UsageSummaryResult
+	if err := json.Unmarshal([]byte(emptyJSON), &emptyRes); err != nil {
+		t.Fatalf("unmarshal empty usage JSON: %v (raw=%s)", err, emptyJSON)
+	}
+	if emptyRes.Range != protocol.UsageRange30D || emptyRes.ByModel == nil || emptyRes.Daily == nil || emptyRes.RecentSessions == nil {
+		t.Fatalf("unexpected 0-host usage JSON result: %+v (raw=%s)", emptyRes, emptyJSON)
+	}
+
+	// Register and connect both hosts.
+	for _, spec := range []struct {
+		id  string
+		url string
+		rid transport.RelayIdentity
+	}{
+		{"host-usage-1", relayURL1, relayID1},
+		{"host-usage-2", relayURL2, relayID2},
+	} {
+		hostBytes, _ := json.Marshal(protocol.HostInfo{
+			ID:                  spec.id,
+			Name:                spec.id,
+			Mode:                protocol.TransportRelay,
+			Address:             spec.url,
+			RelayURL:            spec.url,
+			RelayRouteID:        spec.rid.RouteID,
+			HostPublicKeyX25519: spec.rid.PublicKeyX25519,
+		})
+		if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok-"+spec.id); err != nil {
+			t.Fatalf("AddLocalOrSSHHostJSON(%s): %v", spec.id, err)
+		}
+		if err := bridge.ConnectHost(spec.id); err != nil {
+			t.Fatalf("ConnectHost(%s): %v", spec.id, err)
+		}
+	}
+
+	// 2. Single-host call with explicit paramsJSON.
+	singleJSON, err := bridge.GetUsageSummaryJSON("host-usage-1", `{"range":"7d","tz_offset_minutes":480}`)
+	if err != nil {
+		t.Fatalf("GetUsageSummaryJSON(single): %v", err)
+	}
+	var singleRes protocol.UsageSummaryResult
+	if err := json.Unmarshal([]byte(singleJSON), &singleRes); err != nil {
+		t.Fatalf("unmarshal single usage JSON: %v", err)
+	}
+	mu1.Lock()
+	gotP1 := *lastParams1
+	mu1.Unlock()
+	if gotP1.Range != protocol.UsageRange7D || gotP1.TimezoneOffsetMinutes != 480 {
+		t.Fatalf("unexpected single-host RPC params: %+v", gotP1)
+	}
+	if singleRes.HostID != "host-usage-1" || singleRes.Totals.Turns != 4 || singleRes.Totals.TotalTokens != 7000 {
+		t.Fatalf("unexpected single-host usage result: %+v", singleRes)
+	}
+	if len(singleRes.RecentSessions) != 1 || singleRes.RecentSessions[0].HostID != "host-usage-1" {
+		t.Fatalf("expected single-host recent session stamped with host-usage-1, got %+v", singleRes.RecentSessions)
+	}
+
+	// 3. Single-host call with "{}" defaults range to 30d.
+	defaultJSON, err := bridge.GetUsageSummaryJSON("host-usage-2", "{}")
+	if err != nil {
+		t.Fatalf("GetUsageSummaryJSON({}): %v", err)
+	}
+	var defaultRes protocol.UsageSummaryResult
+	if err := json.Unmarshal([]byte(defaultJSON), &defaultRes); err != nil {
+		t.Fatalf("unmarshal default usage JSON: %v", err)
+	}
+	mu2.Lock()
+	gotP2 := *lastParams2
+	mu2.Unlock()
+	if gotP2.Range != protocol.UsageRange30D || defaultRes.HostID != "host-usage-2" {
+		t.Fatalf("unexpected default-params result: params=%+v res=%+v", gotP2, defaultRes)
+	}
+
+	// 4. All-hosts aggregated call (`hostID == ""`).
+	allJSON, err := bridge.GetUsageSummaryJSON("", `{"range":"30d"}`)
+	if err != nil {
+		t.Fatalf("GetUsageSummaryJSON(all): %v", err)
+	}
+	var allRes protocol.UsageSummaryResult
+	if err := json.Unmarshal([]byte(allJSON), &allRes); err != nil {
+		t.Fatalf("unmarshal all-hosts usage JSON: %v", err)
+	}
+	if allRes.HostID != "" || allRes.Totals.Turns != 6 || allRes.Totals.Sessions != 3 || allRes.Totals.TotalTokens != 10000 {
+		t.Fatalf("unexpected all-hosts usage totals: %+v", allRes)
+	}
+	if diff := allRes.Totals.CostUSD - 1.00; diff < -1e-6 || diff > 1e-6 {
+		t.Fatalf("all-hosts CostUSD = %.6f, want 1.00", allRes.Totals.CostUSD)
+	}
+	if len(allRes.ByModel) != 1 || allRes.ByModel[0].CostSource != protocol.UsageCostSourceMixed {
+		t.Fatalf("expected merged mixed model entry, got %+v", allRes.ByModel)
+	}
+	if len(allRes.Daily) != 2 || allRes.Daily[0].Date != "2026-12-11" || allRes.Daily[1].Date != "2026-12-12" || allRes.Daily[1].Turns != 5 {
+		t.Fatalf("unexpected merged daily points: %+v", allRes.Daily)
+	}
+	if len(allRes.RecentSessions) != 2 || allRes.RecentSessions[0].SessionID != "sess-u2" || allRes.RecentSessions[1].SessionID != "sess-u1" {
+		t.Fatalf("unexpected merged recent sessions: %+v", allRes.RecentSessions)
+	}
+
+	// 5. Invalid paramsJSON returns error.
+	if out, err := bridge.GetUsageSummaryJSON("host-usage-1", "{invalid-json"); err == nil || out != "" {
+		t.Fatalf("expected error on invalid paramsJSON, got out=%q err=%v", out, err)
+	}
+
+	// 6. Invalid usage range returns CodeInvalidParams RPCError.
+	if out, err := bridge.GetUsageSummaryJSON("", `{"range":"bogus"}`); err == nil || out != "" {
+		t.Fatalf("expected error on invalid range, got out=%q err=%v", out, err)
+	} else {
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeInvalidParams {
+			t.Fatalf("expected CodeInvalidParams RPCError, got %T (%v)", err, err)
+		}
+	}
+}

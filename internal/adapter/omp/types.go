@@ -351,39 +351,78 @@ type ompContentItem struct {
 	Text string `json:"text"`
 }
 
+type ompUsageCost struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cacheRead"`
+	CacheWrite float64 `json:"cacheWrite"`
+	Total      float64 `json:"total"`
+}
+
 type ompUsage struct {
-	Input           int64 `json:"input"`
-	InputTokens     int64 `json:"inputTokens"`
-	Output          int64 `json:"output"`
-	OutputTokens    int64 `json:"outputTokens"`
-	CacheRead       int64 `json:"cacheRead"`
-	CachedTokens    int64 `json:"cachedTokens"`
-	Reasoning       int64 `json:"reasoning"`
-	ReasoningTokens int64 `json:"reasoningTokens"`
-	ThinkingTokens  int64 `json:"thinkingTokens"`
+	Input            int64         `json:"input"`
+	InputTokens      int64         `json:"inputTokens"`
+	Output           int64         `json:"output"`
+	OutputTokens     int64         `json:"outputTokens"`
+	CacheRead        int64         `json:"cacheRead"`
+	CachedTokens     int64         `json:"cachedTokens"`
+	CacheWrite       int64         `json:"cacheWrite"`
+	CacheWriteTokens int64         `json:"cacheWriteTokens"`
+	Reasoning        int64         `json:"reasoning"`
+	ReasoningTokens  int64         `json:"reasoningTokens"`
+	ThinkingTokens   int64         `json:"thinkingTokens"`
+	Cost             *ompUsageCost `json:"cost,omitempty"`
 }
 
 func (u ompUsage) toTokenUsage() (protocol.TokenUsage, bool) {
-	inTok := max(u.Input, u.InputTokens)
-	outTok := max(u.Output, u.OutputTokens)
-	cacheTok := max(u.CacheRead, u.CachedTokens)
-	reasonTok := max(u.Reasoning, max(u.ReasoningTokens, u.ThinkingTokens))
-	present := inTok > 0 || outTok > 0 || cacheTok > 0 || reasonTok > 0
+	inTok := max(int64(0), max(u.Input, u.InputTokens))
+	outTok := max(int64(0), max(u.Output, u.OutputTokens))
+	cacheTok := max(int64(0), max(u.CacheRead, u.CachedTokens))
+	cacheWriteTok := max(int64(0), max(u.CacheWrite, u.CacheWriteTokens))
+	reasonTok := max(int64(0), max(u.Reasoning, max(u.ReasoningTokens, u.ThinkingTokens)))
+	var costUSD float64
+	var costSource string
+	if u.Cost != nil && u.Cost.Total > 0 {
+		costUSD = u.Cost.Total
+		costSource = protocol.UsageCostSourceReported
+	}
+	present := inTok > 0 || outTok > 0 || cacheTok > 0 || cacheWriteTok > 0 || reasonTok > 0 || costUSD > 0
 	return protocol.TokenUsage{
-		InputTokens:     inTok,
-		OutputTokens:    outTok,
-		ReasoningTokens: reasonTok,
-		CachedTokens:    cacheTok,
+		InputTokens:      inTok,
+		OutputTokens:     outTok,
+		ReasoningTokens:  reasonTok,
+		CachedTokens:     cacheTok,
+		CacheWriteTokens: cacheWriteTok,
+		CostUSD:          costUSD,
+		CostSource:       costSource,
 	}, present
 }
 
 type ompMessage struct {
-	Role         string           `json:"role"`
-	StopReason   string           `json:"stopReason"`
-	ErrorMessage string           `json:"errorMessage,omitempty"`
-	Content      []ompContentItem `json:"content"`
-	Text         string           `json:"text"`
-	Usage        *ompUsage        `json:"usage"`
+	Role          string           `json:"role"`
+	Provider      string           `json:"provider,omitempty"`
+	Model         string           `json:"model,omitempty"`
+	UpstreamModel string           `json:"upstreamModel,omitempty"`
+	StopReason    string           `json:"stopReason"`
+	ErrorMessage  string           `json:"errorMessage,omitempty"`
+	Content       []ompContentItem `json:"content"`
+	Text          string           `json:"text"`
+	Usage         *ompUsage        `json:"usage"`
+}
+
+func (m ompMessage) canonicalModel() string {
+	model := strings.TrimSpace(m.Model)
+	if model == "" {
+		model = strings.TrimSpace(m.UpstreamModel)
+	}
+	if model == "" {
+		return ""
+	}
+	prov := strings.TrimSpace(m.Provider)
+	if prov != "" && !strings.HasPrefix(model, prov+"/") {
+		return prov + "/" + model
+	}
+	return model
 }
 
 type messageEndFrame struct {

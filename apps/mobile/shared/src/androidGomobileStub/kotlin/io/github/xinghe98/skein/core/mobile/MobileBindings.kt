@@ -791,6 +791,51 @@ class Bridge internal constructor(
     }
 
     @Throws(Exception::class)
+    fun getUsageSummaryJSON(hostID: String, paramsJSON: String): String {
+        val trimmedHost = hostID.trim()
+        if (trimmedHost.isNotEmpty()) {
+            requireConnectedHost(trimmedHost)
+        }
+        var range = "30d"
+        val trimmedParams = paramsJSON.trim()
+        if (trimmedParams.isNotEmpty()) {
+            val obj = json.parseToJsonElement(trimmedParams).jsonObject
+            val r = obj["range"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (r.isNotEmpty()) {
+                range = r
+            }
+        }
+        val now = Instant.now().toString()
+        return buildJsonObject {
+            if (trimmedHost.isNotEmpty()) {
+                put("host_id", JsonPrimitive(trimmedHost))
+            }
+            put("range", JsonPrimitive(range))
+            put("to", JsonPrimitive(now))
+            put(
+                "totals",
+                buildJsonObject {
+                    put("turns", JsonPrimitive(0))
+                    put("sessions", JsonPrimitive(0))
+                    put("input_tokens", JsonPrimitive(0))
+                    put("output_tokens", JsonPrimitive(0))
+                    put("reasoning_tokens", JsonPrimitive(0))
+                    put("cached_tokens", JsonPrimitive(0))
+                    put("cache_write_tokens", JsonPrimitive(0))
+                    put("total_tokens", JsonPrimitive(0))
+                    put("cost_usd", JsonPrimitive(0.0))
+                },
+            )
+            put("by_model", buildJsonArray {})
+            put("by_harness", buildJsonArray {})
+            put("by_project", buildJsonArray {})
+            put("daily", buildJsonArray {})
+            put("recent_sessions", buildJsonArray {})
+            put("generated_at", JsonPrimitive(now))
+        }.toString()
+    }
+
+    @Throws(Exception::class)
     fun createSessionJSON(
         hostID: String,
         projectID: String,

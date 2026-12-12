@@ -51,6 +51,8 @@ import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
+import io.github.xinghe98.skein.protocol.UsageSummaryParams
+import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1249,6 +1251,18 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 bridge.revokePairedClient(hostId, clientId)
+            }
+        }
+
+    override suspend fun getUsageSummary(
+        hostId: String,
+        params: UsageSummaryParams,
+    ): Result<UsageSummaryResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val paramsJson = ProtocolJson.encodeToString(params)
+                val raw = bridge.getUsageSummaryJSON(hostId, paramsJson)
+                ProtocolJson.decodeFromString<UsageSummaryResult>(raw)
             }
         }
 

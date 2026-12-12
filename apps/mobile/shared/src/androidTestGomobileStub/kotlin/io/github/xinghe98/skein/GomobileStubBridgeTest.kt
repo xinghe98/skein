@@ -18,6 +18,7 @@ import io.github.xinghe98.skein.protocol.PtyOutputEvent
 import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SidebarGroup
+import io.github.xinghe98.skein.protocol.UsageSummaryParams
 import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -705,5 +706,31 @@ class GomobileStubBridgeTest {
             outJob.cancel()
             closeJob.cancel()
             demo.close()
+        }
+
+    @Test
+    fun `gomobile bridge client forwards getUsageSummary through Android stub`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val client = GomobileBridgeClient(ioDispatcher = dispatcher, snapshotDispatcher = dispatcher)
+
+            val host = HostInfo(
+                id = "host-usage-stub",
+                name = "usage-box",
+                mode = ProtocolConstants.TRANSPORT_LOCAL,
+                address = "ws://127.0.0.1:49280/ws",
+            )
+            client.restoreHosts(listOf(StoredHostRecord(host, "tok-usage")))
+            client.connectHost(host.id).getOrThrow()
+
+            val allRes = client.getUsageSummary("", UsageSummaryParams(range = "7d")).getOrThrow()
+            assertEquals("7d", allRes.range)
+            assertEquals(0L, allRes.totals.turns)
+
+            val hostRes = client.getUsageSummary(host.id, UsageSummaryParams(range = "today")).getOrThrow()
+            assertEquals(host.id, hostRes.hostId)
+            assertEquals("today", hostRes.range)
+
+            client.close()
         }
 }

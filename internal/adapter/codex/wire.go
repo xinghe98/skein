@@ -494,7 +494,17 @@ type codexTokenBreakdown struct {
 	OutputTokens          int64 `json:"outputTokens"`
 	ReasoningOutputTokens int64 `json:"reasoningOutputTokens"`
 	CachedInputTokens     int64 `json:"cachedInputTokens"`
+	CacheWriteInputTokens int64 `json:"cacheWriteInputTokens"`
 	TotalTokens           int64 `json:"totalTokens"`
+}
+
+func (b codexTokenBreakdown) hasAny() bool {
+	return b.InputTokens > 0 ||
+		b.OutputTokens > 0 ||
+		b.ReasoningOutputTokens > 0 ||
+		b.CachedInputTokens > 0 ||
+		b.CacheWriteInputTokens > 0 ||
+		b.TotalTokens > 0
 }
 
 type threadNameUpdatedParams struct {

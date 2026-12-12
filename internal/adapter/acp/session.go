@@ -108,6 +108,11 @@ type sessionHandle struct {
 	prevUsage    acp.Usage
 	hasPrevUsage bool
 
+	prevReportedCostUSD float64
+	hasPrevReportedCost bool
+	turnReportedCostUSD float64
+	hasTurnReportedCost bool
+
 	activeTurn   *turnState
 	steeringTurn *turnState
 	pendingPerms map[string]context.CancelFunc
@@ -119,6 +124,7 @@ var (
 	_ adapter.SessionHandle          = (*sessionHandle)(nil)
 	_ adapter.ResumeTokenProvider    = (*sessionHandle)(nil)
 	_ adapter.ReasoningEffortSetter  = (*sessionHandle)(nil)
+	_ adapter.ActiveModelProvider    = (*sessionHandle)(nil)
 	_ adapter.ModelCatalogObserver   = (*sessionHandle)(nil)
 	_ adapter.CommandCatalogObserver = (*sessionHandle)(nil)
 )
@@ -503,6 +509,13 @@ func (s *sessionHandle) ResumeToken() string {
 	return string(s.acpSessionID)
 }
 
+// ActiveModel implements adapter.ActiveModelProvider.
+func (s *sessionHandle) ActiveModel() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.model
+}
+
 // DiscoveredModels implements adapter.ModelCatalogObserver.
 func (s *sessionHandle) DiscoveredModels() []protocol.ModelInfo {
 	s.mu.Lock()
@@ -580,6 +593,8 @@ func (s *sessionHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) 
 		done:         make(chan struct{}),
 	}
 	s.activeTurn = ts
+	s.turnReportedCostUSD = 0
+	s.hasTurnReportedCost = false
 	s.mu.Unlock()
 
 	blocks := buildPromptBlocks(s.cwd, promptCaps, req)
@@ -610,12 +625,13 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 		Prompt:    blocks,
 	})
 
+	var usageDelta *protocol.TokenUsage
 	for {
 		// Flush any open thought/assistant message segments and compute per-turn Usage delta.
 		var pendingEvents []queuedEmit
-		var usageDelta *protocol.TokenUsage
 		var wasCancelled bool
 		var promoted *turnState
+		var resolvedModel string
 
 		s.mu.Lock()
 		pendingEvents = append(pendingEvents, s.flushActiveThoughtLocked(cur)...)
@@ -623,7 +639,15 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 		wasCancelled = cur.cancelRequested
 		if resp.Usage != nil {
 			u := s.computeTurnUsageDeltaLocked(*resp.Usage)
-			usageDelta = &u
+			if usageDelta == nil {
+				usageDelta = &u
+			} else {
+				usageDelta.InputTokens += u.InputTokens
+				usageDelta.OutputTokens += u.OutputTokens
+				usageDelta.ReasoningTokens += u.ReasoningTokens
+				usageDelta.CachedTokens += u.CachedTokens
+				usageDelta.CacheWriteTokens += u.CacheWriteTokens
+			}
 		}
 		if s.steeringTurn != nil && !s.closed {
 			promoted = s.steeringTurn
@@ -632,6 +656,16 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 			s.activeTurn = promoted
 			cur.promptCancel()
 		} else {
+			if s.hasTurnReportedCost && s.turnReportedCostUSD > 0 {
+				if usageDelta == nil {
+					usageDelta = &protocol.TokenUsage{}
+				}
+				usageDelta.CostUSD = s.turnReportedCostUSD
+				usageDelta.CostSource = protocol.UsageCostSourceReported
+			}
+			s.turnReportedCostUSD = 0
+			s.hasTurnReportedCost = false
+			resolvedModel = strings.TrimSpace(s.model)
 			for id, cancel := range s.pendingPerms {
 				cancel()
 				delete(s.pendingPerms, id)
@@ -666,55 +700,81 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 			TurnID:     cur.turnID,
 			StopReason: stopReason,
 			DurationMs: durationMs,
+			Harness:    s.profile.kind,
+			Model:      resolvedModel,
 			Usage:      usageDelta,
 		})
 		return
 	}
 }
 
+func (s *sessionHandle) recordReportedCostLocked(cost *acp.Cost) {
+	if cost == nil || cost.Amount <= 0 || !strings.EqualFold(strings.TrimSpace(cost.Currency), "USD") {
+		return
+	}
+	amount := cost.Amount
+	var delta float64
+	if !s.hasPrevReportedCost || amount < s.prevReportedCostUSD {
+		delta = amount
+	} else {
+		delta = amount - s.prevReportedCostUSD
+	}
+	s.prevReportedCostUSD = amount
+	s.hasPrevReportedCost = true
+	if delta > 0 {
+		s.turnReportedCostUSD += delta
+		s.hasTurnReportedCost = true
+	}
+}
+
 func (s *sessionHandle) computeTurnUsageDeltaLocked(curr acp.Usage) protocol.TokenUsage {
 	currThought := derefInt64(curr.ThoughtTokens)
 	currCached := derefInt64(curr.CachedReadTokens)
+	currCacheWrite := derefInt64(curr.CachedWriteTokens)
 	currTotal := curr.TotalTokens
 	if currTotal == 0 {
-		currTotal = curr.InputTokens + curr.OutputTokens + currThought
+		currTotal = curr.InputTokens + curr.OutputTokens + currThought + currCached + currCacheWrite
 	}
 
 	if !s.hasPrevUsage {
 		s.prevUsage = curr
 		s.hasPrevUsage = true
 		return protocol.TokenUsage{
-			InputTokens:     max(int64(0), curr.InputTokens),
-			OutputTokens:    max(int64(0), curr.OutputTokens),
-			ReasoningTokens: max(int64(0), currThought),
-			CachedTokens:    max(int64(0), currCached),
+			InputTokens:      max(int64(0), curr.InputTokens),
+			OutputTokens:     max(int64(0), curr.OutputTokens),
+			ReasoningTokens:  max(int64(0), currThought),
+			CachedTokens:     max(int64(0), currCached),
+			CacheWriteTokens: max(int64(0), currCacheWrite),
 		}
 	}
 
 	prev := s.prevUsage
 	prevThought := derefInt64(prev.ThoughtTokens)
 	prevCached := derefInt64(prev.CachedReadTokens)
+	prevCacheWrite := derefInt64(prev.CachedWriteTokens)
 	prevTotal := prev.TotalTokens
 	if prevTotal == 0 {
-		prevTotal = prev.InputTokens + prev.OutputTokens + prevThought
+		prevTotal = prev.InputTokens + prev.OutputTokens + prevThought + prevCached + prevCacheWrite
 	}
 
 	s.prevUsage = curr
 	if currTotal < prevTotal {
 		// Context compaction/reset occurred; treat curr as fresh baseline.
 		return protocol.TokenUsage{
-			InputTokens:     max(int64(0), curr.InputTokens),
-			OutputTokens:    max(int64(0), curr.OutputTokens),
-			ReasoningTokens: max(int64(0), currThought),
-			CachedTokens:    max(int64(0), currCached),
+			InputTokens:      max(int64(0), curr.InputTokens),
+			OutputTokens:     max(int64(0), curr.OutputTokens),
+			ReasoningTokens:  max(int64(0), currThought),
+			CachedTokens:     max(int64(0), currCached),
+			CacheWriteTokens: max(int64(0), currCacheWrite),
 		}
 	}
 
 	return protocol.TokenUsage{
-		InputTokens:     max(int64(0), curr.InputTokens-prev.InputTokens),
-		OutputTokens:    max(int64(0), curr.OutputTokens-prev.OutputTokens),
-		ReasoningTokens: max(int64(0), currThought-prevThought),
-		CachedTokens:    max(int64(0), currCached-prevCached),
+		InputTokens:      max(int64(0), curr.InputTokens-prev.InputTokens),
+		OutputTokens:     max(int64(0), curr.OutputTokens-prev.OutputTokens),
+		ReasoningTokens:  max(int64(0), currThought-prevThought),
+		CachedTokens:     max(int64(0), currCached-prevCached),
+		CacheWriteTokens: max(int64(0), currCacheWrite-prevCacheWrite),
 	}
 }
 

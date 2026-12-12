@@ -41,6 +41,8 @@ const (
 
 	MethodHarnessRefreshModels = "harness.refresh_models"
 
+	MethodUsageSummary = "usage.summary"
+
 	MethodMemoryList   = "memory.list"
 	MethodMemoryUpsert = "memory.upsert"
 

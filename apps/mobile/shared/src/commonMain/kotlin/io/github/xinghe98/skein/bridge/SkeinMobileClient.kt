@@ -43,6 +43,8 @@ import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
+import io.github.xinghe98.skein.protocol.UsageSummaryParams
+import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.flow.Flow
@@ -383,6 +385,12 @@ interface SkeinMobileClient {
         force: Boolean = true,
     ): Result<List<HarnessInfo>> =
         Result.failure(UnsupportedOperationException("refreshHarnessModels is not implemented"))
+
+    suspend fun getUsageSummary(
+        hostId: String,
+        params: UsageSummaryParams = UsageSummaryParams(),
+    ): Result<UsageSummaryResult> =
+        Result.failure(UnsupportedOperationException("getUsageSummary is not implemented"))
 
     suspend fun startTurnWithAttachments(
         hostId: String,

@@ -148,6 +148,10 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 			_ = db.Close()
 			return nil, err
 		}
+		if err := backfillUsageFromEvents(ctx, db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 		s := &Store{
 			writeDB: db,
 			readDB:  db,
@@ -182,6 +186,10 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 		return nil, err
 	}
 	if err := migrate(ctx, writeDB); err != nil {
+		_ = writeDB.Close()
+		return nil, err
+	}
+	if err := backfillUsageFromEvents(ctx, writeDB); err != nil {
 		_ = writeDB.Close()
 		return nil, err
 	}

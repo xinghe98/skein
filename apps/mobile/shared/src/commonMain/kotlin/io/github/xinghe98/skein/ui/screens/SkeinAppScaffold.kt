@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Dns
@@ -94,11 +95,13 @@ private val ExpandedLayoutBreakpoint = 840.dp
 private sealed interface CompactRoute {
     data object MainTabs : CompactRoute
     data object QrPairing : CompactRoute
+    data object Usage : CompactRoute
     data class Thread(val sessionId: String?) : CompactRoute
 }
 
 private enum class ExpandedRoute {
     PAIRING,
+    USAGE,
     SESSIONS,
     HOSTS,
     APPROVALS,
@@ -269,6 +272,7 @@ private fun CompactPhoneShell(
 
     val currentRoute: CompactRoute = when (val detail = uiState.detailRoute) {
         is DetailRoute.QrPairing -> CompactRoute.QrPairing
+        is DetailRoute.Usage -> CompactRoute.Usage
         is DetailRoute.ThreadTimeline -> CompactRoute.Thread(detail.sessionId)
         null -> if (uiState.draftSession != null) CompactRoute.Thread(null) else CompactRoute.MainTabs
     }
@@ -320,6 +324,14 @@ private fun CompactPhoneShell(
                         onQrScanned = actions.onQrScanned,
                         onClear = actions.onClearPairing,
                         onSubmitPair = actions.onSubmitPairing,
+                    )
+                }
+
+                CompactRoute.Usage -> {
+                    UsageScreen(
+                        uiState = uiState,
+                        actions = actions,
+                        onBack = onCloseWorkspace,
                     )
                 }
 
@@ -440,11 +452,13 @@ private fun ExpandedSkeinShell(
     }
     val canShowReviewPane = uiState.currentTab == MainTab.SESSIONS &&
         uiState.detailRoute !is DetailRoute.QrPairing &&
+        uiState.detailRoute !is DetailRoute.Usage &&
         !isDraftMode &&
         activeSessionId != null
 
     val expandedRoute = when {
         uiState.detailRoute is DetailRoute.QrPairing -> ExpandedRoute.PAIRING
+        uiState.detailRoute is DetailRoute.Usage -> ExpandedRoute.USAGE
         else -> when (uiState.currentTab) {
             MainTab.HOSTS -> ExpandedRoute.HOSTS
             MainTab.SESSIONS -> ExpandedRoute.SESSIONS
@@ -582,9 +596,7 @@ private fun ExpandedSkeinShell(
             Spacer(modifier = Modifier.weight(1f))
 
             Column(
-                modifier = Modifier
-                    .padding(bottom = 12.dp)
-                    .skeinDisabledGrayscale(disabled = uiState.isAppConnecting),
+                modifier = Modifier.padding(bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -593,8 +605,20 @@ private fun ExpandedSkeinShell(
                     contentDescription = skeinString(SkeinStr.sidebar_picker_button),
                     onClick = actions.onOpenQuickPicker,
                     enabled = !uiState.isAppConnecting,
+                    modifier = Modifier.skeinDisabledGrayscale(disabled = uiState.isAppConnecting),
                     size = 34.dp,
                     iconSize = 16.dp,
+                )
+
+                val usageActive = uiState.detailRoute is DetailRoute.Usage
+                SkeinTonalCircleButton(
+                    icon = Icons.Outlined.BarChart,
+                    contentDescription = skeinString(SkeinStr.usage_action_open_cd),
+                    onClick = actions.onOpenUsage,
+                    size = 34.dp,
+                    iconSize = 16.dp,
+                    containerColor = if (usageActive) tokens.primaryBtnBg else tokens.secondaryBtnBg,
+                    contentColor = if (usageActive) tokens.primaryBtnText else colors.textMuted,
                 )
 
                 if (canShowReviewPane) {
@@ -603,6 +627,7 @@ private fun ExpandedSkeinShell(
                         contentDescription = skeinString(SkeinStr.thread_tab_diff),
                         onClick = onToggleReviewPanel,
                         enabled = !uiState.isAppConnecting,
+                        modifier = Modifier.skeinDisabledGrayscale(disabled = uiState.isAppConnecting),
                         size = 34.dp,
                         iconSize = 16.dp,
                         containerColor = if (reviewPanelOpen) {
@@ -635,9 +660,9 @@ private fun ExpandedSkeinShell(
                 .padding(framePad),
             transitionSpec = {
                 when {
-                    targetState == ExpandedRoute.PAIRING ->
+                    targetState == ExpandedRoute.PAIRING || targetState == ExpandedRoute.USAGE ->
                         SkeinMotion.screenPushTransition(forward = true, reducedMotion = reducedMotion)
-                    initialState == ExpandedRoute.PAIRING ->
+                    initialState == ExpandedRoute.PAIRING || initialState == ExpandedRoute.USAGE ->
                         SkeinMotion.screenPushTransition(forward = false, reducedMotion = reducedMotion)
                     else ->
                         SkeinMotion.tabSwitchTransition(
@@ -664,6 +689,21 @@ private fun ExpandedSkeinShell(
                                 onQrScanned = actions.onQrScanned,
                                 onClear = actions.onClearPairing,
                                 onSubmitPair = actions.onSubmitPairing,
+                            )
+                        }
+                    }
+
+                    ExpandedRoute.USAGE -> {
+                        SkeinPaneFrame(
+                            insetCards = inset,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        ) {
+                            UsageScreen(
+                                uiState = uiState,
+                                actions = actions,
+                                onBack = onCloseWorkspace,
                             )
                         }
                     }

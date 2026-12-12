@@ -705,6 +705,7 @@ func (app *App) commandCompletionCandidates(seed string) []string {
 		"shortcuts",
 		"keymap",
 		"hosts",
+		"usage",
 		"open",
 		"picker",
 		"reload",
@@ -814,6 +815,10 @@ func (app *App) executeCommandLine(raw string) {
 	case "hosts", "remote", "pair":
 		app.closeCommandBar()
 		app.openSettings(settingsPageHosts)
+		return
+	case "usage", "tokens", "cost":
+		app.closeCommandBar()
+		app.openSettings(settingsPageUsage)
 		return
 	case "open", "project":
 		app.closeCommandBar()

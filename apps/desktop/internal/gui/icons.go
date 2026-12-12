@@ -31,6 +31,7 @@ var iconFiles = []struct {
 	{"square-pen.svg", &iconSquarePen},
 	{"settings.svg", &iconSettings},
 	{"monitor-smartphone.svg", &iconMonitorSmartphone},
+	{"bar-chart-3.svg", &iconBarChart3},
 	{"folder-git-2.svg", &iconFolderGit2},
 	{"git-fork.svg", &iconGitFork},
 	{"git-branch.svg", &iconGitBranch},
@@ -61,6 +62,7 @@ var (
 	iconSquarePen         *ui.SVG // new thread (Ctrl+N)
 	iconSettings          *ui.SVG // settings
 	iconMonitorSmartphone *ui.SVG // remote hosts & pairing
+	iconBarChart3         *ui.SVG // local usage & spend statistics
 	iconFolderGit2        *ui.SVG // main worktree checkout
 	iconGitFork           *ui.SVG // isolated worktree
 	iconGitBranch         *ui.SVG // branch not yet checked out (create-from-branch rows only)

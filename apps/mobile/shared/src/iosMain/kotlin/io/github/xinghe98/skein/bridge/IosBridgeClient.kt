@@ -48,6 +48,8 @@ import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
+import io.github.xinghe98.skein.protocol.UsageSummaryParams
+import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1129,6 +1131,18 @@ class IosBridgeClient(
     override suspend fun revokePairedClient(hostId: String, clientId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching { invokeUnit("RevokePairedClient", arg(hostId), arg(clientId)) }
+        }
+
+    override suspend fun getUsageSummary(
+        hostId: String,
+        params: UsageSummaryParams,
+    ): Result<UsageSummaryResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val paramsJson = ProtocolJson.encodeToString(params)
+                val raw = invokeString("GetUsageSummaryJSON", arg(hostId), arg(paramsJson))
+                ProtocolJson.decodeFromString<UsageSummaryResult>(raw)
+            }
         }
 
     override fun classifyApprovalBoundary(req: ApprovalRequest, workspaceRoot: String): String =

@@ -50,6 +50,7 @@ type activeTurnState struct {
 	attachments         []protocol.ContextAttachment
 	startedAt           time.Time
 	startedOnce         sync.Once
+	model               string
 	usage               protocol.TokenUsage
 	hasUsage            bool
 	lastStopReason      string
@@ -83,7 +84,7 @@ type ompProc struct {
 }
 
 // sessionHandle implements adapter.SessionHandle, adapter.ResumeTokenProvider,
-// adapter.ReasoningEffortSetter, and adapter.ModelCatalogObserver.
+// adapter.ReasoningEffortSetter, adapter.ActiveModelProvider, and adapter.ModelCatalogObserver.
 type sessionHandle struct {
 	binPath string
 	cfg     adapter.SessionConfig
@@ -113,6 +114,7 @@ var (
 	_ adapter.SessionHandle         = (*sessionHandle)(nil)
 	_ adapter.ResumeTokenProvider   = (*sessionHandle)(nil)
 	_ adapter.ReasoningEffortSetter = (*sessionHandle)(nil)
+	_ adapter.ActiveModelProvider   = (*sessionHandle)(nil)
 	_ adapter.ModelCatalogObserver  = (*sessionHandle)(nil)
 )
 
@@ -144,6 +146,12 @@ func (h *sessionHandle) ResumeToken() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.resumeToken
+}
+
+func (h *sessionHandle) ActiveModel() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.model
 }
 
 func (h *sessionHandle) DiscoveredModels() []protocol.ModelInfo {
@@ -1301,12 +1309,20 @@ func (h *sessionHandle) onMessageEnd(f messageEndFrame) {
 		if f.Message.StopReason != "" {
 			ts.lastStopReason = f.Message.StopReason
 		}
+		if msgModel := f.Message.canonicalModel(); msgModel != "" {
+			ts.model = msgModel
+		}
 		if f.Message.Usage != nil {
 			if u, present := f.Message.Usage.toTokenUsage(); present {
 				ts.usage.InputTokens += u.InputTokens
 				ts.usage.OutputTokens += u.OutputTokens
 				ts.usage.ReasoningTokens += u.ReasoningTokens
 				ts.usage.CachedTokens += u.CachedTokens
+				ts.usage.CacheWriteTokens += u.CacheWriteTokens
+				ts.usage.CostUSD += u.CostUSD
+				if u.CostUSD > 0 {
+					ts.usage.CostSource = protocol.UsageCostSourceReported
+				}
 				ts.hasUsage = true
 			}
 		}
@@ -1602,11 +1618,15 @@ func (h *sessionHandle) completeTurn(f promptResultFrame) {
 	var durMs int64
 	var usagePtr *protocol.TokenUsage
 	var lastStop string
+	resolvedModel := strings.TrimSpace(h.model)
 
 	if ts != nil {
 		turnID = ts.turnID
 		durMs = max(int64(0), time.Since(ts.startedAt).Milliseconds())
 		lastStop = ts.lastStopReason
+		if m := strings.TrimSpace(ts.model); m != "" {
+			resolvedModel = m
+		}
 		if ts.hasUsage {
 			uCopy := ts.usage
 			usagePtr = &uCopy
@@ -1666,6 +1686,8 @@ func (h *sessionHandle) completeTurn(f promptResultFrame) {
 		TurnID:     turnID,
 		StopReason: stopReason,
 		DurationMs: durMs,
+		Harness:    protocol.HarnessOMP,
+		Model:      resolvedModel,
 		Usage:      usagePtr,
 	})
 }
@@ -2021,6 +2043,17 @@ func (h *sessionHandle) handleUnexpectedDisconnect(p *ompProc, eofErr error) {
 	ts := h.activeTurn
 	h.activeTurn = nil
 	h.status = protocol.SessionError
+	resolvedModel := strings.TrimSpace(h.model)
+	var disconnectUsage *protocol.TokenUsage
+	if ts != nil {
+		if m := strings.TrimSpace(ts.model); m != "" {
+			resolvedModel = m
+		}
+		if ts.hasUsage {
+			uCopy := ts.usage
+			disconnectUsage = &uCopy
+		}
+	}
 
 	var approvals []*pendingApproval
 	for id, pa := range h.pendingApprovals {
@@ -2072,6 +2105,9 @@ func (h *sessionHandle) handleUnexpectedDisconnect(p *ompProc, eofErr error) {
 			TurnID:     ts.turnID,
 			StopReason: "error",
 			DurationMs: durMs,
+			Harness:    protocol.HarnessOMP,
+			Model:      resolvedModel,
+			Usage:      disconnectUsage,
 		})
 	}
 }

@@ -259,6 +259,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "GetPeerPolicyJSON",
         "GetSessionDigestJSON",
         "GetSessionJSON",
+        "GetUsageSummaryJSON",
         "GroupedSessionsJSON",
         "HostStateJSON",
         "HydrateHostWorkspaceJSON",
@@ -578,6 +579,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     try bridge.getSessionJSON(
                         stringArg(args, 0),
                         sessionID: stringArg(args, 1)
+                    )
+                )
+
+            case "GetUsageSummaryJSON":
+                return encodeResult(
+                    try bridge.getUsageSummaryJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
                     )
                 )
 

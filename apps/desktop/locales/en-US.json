@@ -1688,5 +1688,233 @@
     }
   },
   "sessionDeleteConfirmCancel": "Cancel",
-  "sessionDeleteConfirmAction": "Delete"
+  "sessionDeleteConfirmAction": "Delete",
+  "sidebarUsage": "Usage",
+  "@sidebarUsage": {
+    "description": "Sidebar footer button label and tooltip for local Skein usage statistics."
+  },
+  "settingsPageUsage": "Usage",
+  "@settingsPageUsage": {
+    "description": "Settings navigation item and page title for local Skein usage statistics."
+  },
+  "settingsPageUsageDesc": "Local usage recorded by Skein · No external billing APIs",
+  "@settingsPageUsageDesc": {
+    "description": "Subtitle on the Usage settings page clarifying purely local aggregation."
+  },
+  "actionDescUsageOpen": "Open Usage & Spend",
+  "@actionDescUsageOpen": {
+    "description": "Action description for opening the Usage & Spend page."
+  },
+  "usageRefreshBtn": "Refresh",
+  "@usageRefreshBtn": {
+    "description": "Button label to reload local usage statistics."
+  },
+  "usageRangeToday": "Today",
+  "@usageRangeToday": {
+    "description": "Time range option covering today in local time."
+  },
+  "usageRange7d": "7d",
+  "@usageRange7d": {
+    "description": "Time range option covering the last 7 days."
+  },
+  "usageRange30d": "30d",
+  "@usageRange30d": {
+    "description": "Time range option covering the last 30 days."
+  },
+  "usageRangeAll": "All",
+  "@usageRangeAll": {
+    "description": "Time range option covering all recorded local history."
+  },
+  "usageFilterAllHarnesses": "All",
+  "@usageFilterAllHarnesses": {
+    "description": "Filter pill selecting all agent harnesses."
+  },
+  "usageFilterAllHosts": "All Hosts",
+  "@usageFilterAllHosts": {
+    "description": "Filter pill aggregating usage across all connected hosts."
+  },
+  "usageLoading": "Loading local usage…",
+  "@usageLoading": {
+    "description": "Status message shown while fetching usage statistics from skeind."
+  },
+  "usageErrorPrefix": "Failed to load usage: {err}",
+  "@usageErrorPrefix": {
+    "description": "Error banner message when usage.summary fails.",
+    "placeholders": {
+      "err": { "type": "String" }
+    }
+  },
+  "usageEmptyTitle": "No local usage recorded yet",
+  "@usageEmptyTitle": {
+    "description": "Empty state title when no turns have been recorded locally."
+  },
+  "usageEmptyDesc": "Usage is tallied locally as you run turns through Skein across Codex, OMP, OpenCode, and Antigravity. No external billing or balance APIs are queried.",
+  "@usageEmptyDesc": {
+    "description": "Empty state body explaining local Skein usage recording."
+  },
+  "usageEmptyFilteredTitle": "No usage matches this filter",
+  "@usageEmptyFilteredTitle": {
+    "description": "Empty state title when active filters match zero turns."
+  },
+  "usageEmptyFilteredDesc": "Try expanding the time range or clearing the harness and host filters.",
+  "@usageEmptyFilteredDesc": {
+    "description": "Empty state guidance when active filters match zero turns."
+  },
+  "usageKpiSpend": "Spend",
+  "@usageKpiSpend": {
+    "description": "Hero KPI card label for total USD spend."
+  },
+  "usageKpiTokens": "Total Tokens",
+  "@usageKpiTokens": {
+    "description": "Hero KPI card label for total tokens."
+  },
+  "usageKpiActivity": "Activity",
+  "@usageKpiActivity": {
+    "description": "Hero KPI card label for turns, sessions, and models."
+  },
+  "usageKpiReportedSub": "Reported {amount}",
+  "@usageKpiReportedSub": {
+    "description": "Spend subline segment showing harness-reported USD cost.",
+    "placeholders": {
+      "amount": { "type": "String" }
+    }
+  },
+  "usageKpiEstimatedSub": "Est. {amount}",
+  "@usageKpiEstimatedSub": {
+    "description": "Spend subline segment showing offline-estimated USD cost.",
+    "placeholders": {
+      "amount": { "type": "String" }
+    }
+  },
+  "usageKpiUnpricedTurns": "{count, plural, one {# unpriced turn} other {# unpriced turns}}",
+  "@usageKpiUnpricedTurns": {
+    "description": "Spend subline segment noting turns without a rate card match.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "usageKpiTokenBreakdown": "In {input} · Out {output} · Cache {cached}",
+  "@usageKpiTokenBreakdown": {
+    "description": "Token KPI card subline splitting input, output, and cached tokens.",
+    "placeholders": {
+      "input": { "type": "String" },
+      "output": { "type": "String" },
+      "cached": { "type": "String" }
+    }
+  },
+  "usageKpiCacheRate": "Cache {pct}%",
+  "@usageKpiCacheRate": {
+    "description": "Compact pill badge displaying prompt cache hit percentage.",
+    "placeholders": {
+      "pct": { "type": "int" }
+    }
+  },
+  "usageKpiTurnsCount": "{count, plural, one {# turn} other {# turns}}",
+  "@usageKpiTurnsCount": {
+    "description": "Activity KPI hero value showing total turn count.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "usageKpiSessionsModels": "{sessions, plural, one {# session} other {# sessions}} · {models, plural, one {# model} other {# models}}",
+  "@usageKpiSessionsModels": {
+    "description": "Activity KPI subline showing distinct sessions and models.",
+    "placeholders": {
+      "sessions": { "type": "int" },
+      "models": { "type": "int" }
+    }
+  },
+  "usageSecDaily": "Daily Activity",
+  "@usageSecDaily": {
+    "description": "Card title for the daily activity bar chart."
+  },
+  "usageChartMetricTokens": "Tokens",
+  "@usageChartMetricTokens": {
+    "description": "Chart metric toggle option for token volume."
+  },
+  "usageChartMetricCost": "Cost",
+  "@usageChartMetricCost": {
+    "description": "Chart metric toggle option for USD cost."
+  },
+  "usageChartPeak": "Peak {value}",
+  "@usageChartPeak": {
+    "description": "Peak daily value indicator beside the daily chart title.",
+    "placeholders": {
+      "value": { "type": "String" }
+    }
+  },
+  "usageSecByModel": "By Model",
+  "@usageSecByModel": {
+    "description": "Section title for usage grouped by model."
+  },
+  "usageSecByHarness": "By Harness",
+  "@usageSecByHarness": {
+    "description": "Section title for usage grouped by harness."
+  },
+  "usageSecByProject": "By Project",
+  "@usageSecByProject": {
+    "description": "Section title for usage grouped by project."
+  },
+  "usageSecRecentSessions": "Recent Sessions",
+  "@usageSecRecentSessions": {
+    "description": "Section title for recent sessions ranked by local usage."
+  },
+  "usageUnknownModel": "Unknown Model",
+  "@usageUnknownModel": {
+    "description": "Fallback display name when a usage record has no model identifier."
+  },
+  "usageUnknownProject": "Untitled Project",
+  "@usageUnknownProject": {
+    "description": "Fallback display name when a project breakdown has no project name."
+  },
+  "usageUntitledSession": "Untitled Session",
+  "@usageUntitledSession": {
+    "description": "Fallback display title when a recent session has no title."
+  },
+  "usageModelTokenDetail": "{turns, plural, one {# turn} other {# turns}} · In {input} · Out {output} · Cache {cached}",
+  "@usageModelTokenDetail": {
+    "description": "Secondary line for a model breakdown row.",
+    "placeholders": {
+      "turns": { "type": "int" },
+      "input": { "type": "String" },
+      "output": { "type": "String" },
+      "cached": { "type": "String" }
+    }
+  },
+  "usageTurnsSessionsDetail": "{turns, plural, one {# turn} other {# turns}} · {sessions, plural, one {# session} other {# sessions}}",
+  "@usageTurnsSessionsDetail": {
+    "description": "Secondary line showing turn and session counts for harness or project rows.",
+    "placeholders": {
+      "turns": { "type": "int" },
+      "sessions": { "type": "int" }
+    }
+  },
+  "usageSessionMeta": "{model} · {turns, plural, one {# turn} other {# turns}}",
+  "@usageSessionMeta": {
+    "description": "Secondary line for a recent session row.",
+    "placeholders": {
+      "model": { "type": "String" },
+      "turns": { "type": "int" }
+    }
+  },
+  "usageCostSourceEstimated": "est.",
+  "@usageCostSourceEstimated": {
+    "description": "Compact provenance pill for offline-estimated cost."
+  },
+  "usageCostSourceMixed": "mixed",
+  "@usageCostSourceMixed": {
+    "description": "Compact provenance pill for a mix of reported and estimated cost."
+  },
+  "usageCostSourceUnknown": "unpriced",
+  "@usageCostSourceUnknown": {
+    "description": "Compact provenance pill when no pricing rate is available."
+  },
+  "usageJumpToSessionHint": "Open session",
+  "@usageJumpToSessionHint": {
+    "description": "Tooltip on clickable recent session rows."
+  },
+  "usageFootnote": "Aggregated strictly from local Skein turn logs. Uses harness-reported USD cost first, with bundled offline rate table fallback when unreported.",
+  "@usageFootnote": {
+    "description": "Transparency footnote at the bottom of the Usage page."
+  }
 }

@@ -83,6 +83,14 @@ type ReasoningEffortSetter interface {
 	SetReasoningEffort(ctx context.Context, effort string) error
 }
 
+// ActiveModelProvider is an optional extension implemented by live SessionHandles
+// that report the concrete model ID negotiated or active in the upstream harness
+// (for example when a session starts with an empty model override and inherits the
+// harness default model).
+type ActiveModelProvider interface {
+	ActiveModel() string
+}
+
 // ModelCatalogFailureCode classifies dynamic model catalog discovery failures so
 // callers know whether cached models may be preserved (transient errors) or must
 // be invalidated immediately (auth_required / missing_executable).

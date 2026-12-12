@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -842,6 +843,61 @@ func runHelperPromptScenario(
 				"stopReason":   "error",
 				"errorMessage": "provider overloaded: try again shortly",
 				"content":      []map[string]any{},
+			},
+		})
+		writeOut(map[string]any{
+			"type":           "prompt_result",
+			"id":             turnID,
+			"agentInvoked":   true,
+			"status":         "completed",
+			"sessionSettled": true,
+		})
+
+	case strings.Contains(promptText, "[SCENARIO:USAGE_COST_MULTI_MSG]"):
+		writeOut(map[string]any{
+			"type":      "message_end",
+			"messageId": "msg-usage-1",
+			"message": map[string]any{
+				"role":       "assistant",
+				"provider":   "anthropic",
+				"model":      "claude-sonnet-4-5",
+				"stopReason": "toolUse",
+				"content":    []map[string]any{{"type": "text", "text": "Step 1"}},
+				"usage": map[string]any{
+					"input":      1000,
+					"output":     200,
+					"cacheRead":  300,
+					"cacheWrite": 150,
+					"reasoning":  40,
+					"cost": map[string]any{
+						"input":      0.0030,
+						"output":     0.0030,
+						"cacheRead":  0.0001,
+						"cacheWrite": 0.0005,
+						"total":      0.0066,
+					},
+				},
+			},
+		})
+		writeOut(map[string]any{
+			"type":      "message_end",
+			"messageId": "msg-usage-2",
+			"message": map[string]any{
+				"role":       "assistant",
+				"provider":   "anthropic",
+				"model":      "anthropic/claude-sonnet-4-5",
+				"stopReason": "stop",
+				"content":    []map[string]any{{"type": "text", "text": "Step 2 done."}},
+				"usage": map[string]any{
+					"inputTokens":      500,
+					"outputTokens":     120,
+					"cachedTokens":     600,
+					"cacheWriteTokens": 80,
+					"reasoningTokens":  25,
+					"cost": map[string]any{
+						"total": 0.0044,
+					},
+				},
 			},
 		})
 		writeOut(map[string]any{
@@ -2715,5 +2771,114 @@ func TestOMPFormatPromptUploadedImages(t *testing.T) {
 	}
 	if images[1].MimeType != "image/jpeg" || images[1].Data != jpgB64 {
 		t.Fatalf("images[1] mismatch: %+v", images[1])
+	}
+}
+
+func TestOMPUsageCacheWriteCostAccumulationAndActiveModel(t *testing.T) {
+	// 1. Direct unit checks on ompUsage.toTokenUsage and ompMessage.canonicalModel.
+	t.Run("unit_helpers", func(t *testing.T) {
+		u, ok := (ompUsage{CacheWrite: 120}).toTokenUsage()
+		if !ok || u.CacheWriteTokens != 120 || u.CostUSD != 0 || u.CostSource != "" {
+			t.Fatalf("cacheWrite-only toTokenUsage mismatch: u=%+v ok=%v", u, ok)
+		}
+		uCostOnly, ok := (ompUsage{Cost: &ompUsageCost{Total: 0.0125}}).toTokenUsage()
+		if !ok || math.Abs(uCostOnly.CostUSD-0.0125) > 1e-9 || uCostOnly.CostSource != protocol.UsageCostSourceReported {
+			t.Fatalf("cost-only toTokenUsage mismatch: u=%+v ok=%v", uCostOnly, ok)
+		}
+		uZeroCost, ok := (ompUsage{Cost: &ompUsageCost{Total: 0}}).toTokenUsage()
+		if ok || uZeroCost.CostUSD != 0 || uZeroCost.CostSource != "" {
+			t.Fatalf("zero-cost toTokenUsage should not be present: u=%+v ok=%v", uZeroCost, ok)
+		}
+		if got := (ompMessage{Provider: "anthropic", Model: "claude-sonnet-4-5"}).canonicalModel(); got != "anthropic/claude-sonnet-4-5" {
+			t.Fatalf("canonicalModel(provider+model) = %q", got)
+		}
+		if got := (ompMessage{Provider: "anthropic", Model: "anthropic/claude-sonnet-4-5"}).canonicalModel(); got != "anthropic/claude-sonnet-4-5" {
+			t.Fatalf("canonicalModel(prefixed) = %q", got)
+		}
+		if got := (ompMessage{Model: "gpt-5"}).canonicalModel(); got != "gpt-5" {
+			t.Fatalf("canonicalModel(model-only) = %q", got)
+		}
+		if got := (ompMessage{Provider: "openrouter", UpstreamModel: "deepseek-r1"}).canonicalModel(); got != "openrouter/deepseek-r1" {
+			t.Fatalf("canonicalModel(upstreamModel fallback) = %q", got)
+		}
+	})
+
+	// 2. End-to-end subprocess check covering multi-message accumulation, CacheWriteTokens,
+	// reported CostUSD/CostSource, ActiveModel(), and TurnCompletedPayload.Harness/Model.
+	t.Setenv(envHelperMode, "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	sink := newRecordingSink()
+	drv := NewDriver(helperExecutablePath(t))
+	handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-omp-usage",
+		WorktreePath: t.TempDir(),
+		AccessMode:   protocol.AccessAsk,
+		Sink:         sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+
+	amp, ok := handle.(adapter.ActiveModelProvider)
+	if !ok {
+		t.Fatal("OMP SessionHandle must implement adapter.ActiveModelProvider")
+	}
+	if got := amp.ActiveModel(); got != "openai/gpt-5" {
+		t.Fatalf("initial ActiveModel() = %q, want %q", got, "openai/gpt-5")
+	}
+
+	// Turn 1: two message_end frames with CacheWrite/CacheWriteTokens, Cost, and per-message Model.
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "turn-usage-1",
+		Prompt: "[SCENARIO:USAGE_COST_MULTI_MSG]",
+	}); err != nil {
+		t.Fatalf("Turn 1 StartTurn failed: %v", err)
+	}
+	done1Ev := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+	done1 := done1Ev.Payload.(protocol.TurnCompletedPayload)
+	if done1.Harness != protocol.HarnessOMP {
+		t.Fatalf("Turn 1 Harness = %q, want %q", done1.Harness, protocol.HarnessOMP)
+	}
+	if done1.Model != "anthropic/claude-sonnet-4-5" {
+		t.Fatalf("Turn 1 Model = %q, want %q", done1.Model, "anthropic/claude-sonnet-4-5")
+	}
+	if done1.Usage == nil {
+		t.Fatal("Turn 1 expected non-nil Usage")
+	}
+	if done1.Usage.InputTokens != 1500 ||
+		done1.Usage.OutputTokens != 320 ||
+		done1.Usage.CachedTokens != 900 ||
+		done1.Usage.CacheWriteTokens != 230 ||
+		done1.Usage.ReasoningTokens != 65 {
+		t.Fatalf("Turn 1 accumulated token usage mismatch: %+v", *done1.Usage)
+	}
+	if math.Abs(done1.Usage.CostUSD-0.0110) > 1e-9 || done1.Usage.CostSource != protocol.UsageCostSourceReported {
+		t.Fatalf("Turn 1 cost mismatch: CostUSD=%v CostSource=%q", done1.Usage.CostUSD, done1.Usage.CostSource)
+	}
+
+	// Switch session model and run Turn 2 (no message-level model -> must fall back to h.model).
+	if err := handle.SetModel(ctx, "anthropic/claude-opus-4-6"); err != nil {
+		t.Fatalf("SetModel failed: %v", err)
+	}
+	if got := amp.ActiveModel(); got != "anthropic/claude-opus-4-6" {
+		t.Fatalf("post-SetModel ActiveModel() = %q, want %q", got, "anthropic/claude-opus-4-6")
+	}
+
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{
+		TurnID: "turn-usage-2",
+		Prompt: "[SCENARIO:SIMPLE]",
+	}); err != nil {
+		t.Fatalf("Turn 2 StartTurn failed: %v", err)
+	}
+	done2Ev := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+	done2 := done2Ev.Payload.(protocol.TurnCompletedPayload)
+	if done2.TurnID != "turn-usage-2" {
+		t.Fatalf("expected turn-usage-2 completion, got %+v", done2)
+	}
+	if done2.Harness != protocol.HarnessOMP || done2.Model != "anthropic/claude-opus-4-6" {
+		t.Fatalf("Turn 2 Harness/Model = (%q, %q), want (%q, %q)", done2.Harness, done2.Model, protocol.HarnessOMP, "anthropic/claude-opus-4-6")
 	}
 }

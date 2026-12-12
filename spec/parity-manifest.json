@@ -24,7 +24,10 @@
       "pkg/mobile/pty.go",
       "internal/client/presenter.go",
       "internal/client/activity_summary.go",
-      "internal/client/sidebar_group.go"
+      "internal/client/sidebar_group.go",
+      "internal/client/usage.go",
+      "pkg/protocol/usage.go",
+      "pkg/protocol/pricing.go"
     ],
     "generator": "cmd/skein-gen",
     "generated_artifacts": [
@@ -153,14 +156,19 @@
     },
     {
       "id": "composer_telescoping_trays_and_pickers",
-      "summary": "Telescoping control trays, 4-verb Composer (Send/Steer/Queue/Interrupt), @file & /command autocomplete, 3 zero-jump popovers/sheets (Access+Plan, Where/Worktree, Model+Effort+Harness)",
+      "summary": "Telescoping control trays, 4-verb Composer (Send/Steer/Queue/Interrupt), @file & /command autocomplete, 3 zero-jump popovers/sheets (Access+Plan, Where/Worktree, Model+Effort+5 Harnesses including Factory Droid)",
       "shared_go": [
         "pkg/protocol/brand.go",
+        "pkg/protocol/capabilities.go",
+        "internal/adapter/acp/driver.go",
+        "internal/adapter/acp/models.go",
+        "internal/adapter/acp/session.go",
         "internal/client/presenter.go",
         "pkg/mobile/bridge.go"
       ],
       "desktop": [
         "apps/desktop/internal/gui/brand_logos.go",
+        "apps/desktop/internal/gui/brand_logos/droid.svg",
         "apps/desktop/internal/gui/session_controls.go",
         "apps/desktop/internal/gui/composer_autocomplete.go",
         "apps/desktop/internal/gui/composer_access_popover.go",
@@ -253,17 +261,45 @@
     },
     {
       "id": "settings_and_diagnostics",
-      "summary": "5-section Settings (General / Appearance / Projects / Hosts & Security / About & Diagnostics), Peer policy, sound cues, theme switching, sanitized diagnostics",
+      "summary": "6-section Settings (General / Appearance / Projects / Hosts & Security / Usage / About & Diagnostics), host-scoped reconnect lockout, Peer policy, sound cues, theme switching, sanitized diagnostics",
       "shared_go": [
         "pkg/mobile/bridge.go"
       ],
       "desktop": [
         "apps/desktop/internal/gui/settings.go",
+        "apps/desktop/internal/gui/pool_bridge.go",
+        "apps/desktop/internal/gui/settings_reconnect_test.go",
         "apps/desktop/internal/gui/config_bridge.go"
       ],
       "mobile": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt"
+      ]
+    },
+    {
+      "id": "local_usage_analytics",
+      "summary": "Local-only Skein usage statistics (models, tokens, cache hit rate, harness-reported & offline-rate estimated USD spend, daily activity chart, harness/project/session breakdowns) with zero external billing API calls",
+      "shared_go": [
+        "pkg/protocol/usage.go",
+        "pkg/protocol/pricing.go",
+        "internal/store/migrations/007_usage_ledger.sql",
+        "internal/store/usage_store.go",
+        "internal/client/usage.go",
+        "pkg/mobile/bridge.go"
+      ],
+      "desktop": [
+        "apps/desktop/internal/gui/icons/bar-chart-3.svg",
+        "apps/desktop/internal/gui/usage_view.go",
+        "apps/desktop/internal/gui/usage_view_test.go",
+        "apps/desktop/internal/gui/sidebar.go",
+        "apps/desktop/internal/gui/settings.go"
+      ],
+      "mobile": [
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/UsageScreen.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/platform/PlatformTimezone.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/platform/PlatformTimezone.android.kt",
+        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/platform/PlatformTimezone.ios.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/UsageParityTest.kt"
       ]
     }
   ],

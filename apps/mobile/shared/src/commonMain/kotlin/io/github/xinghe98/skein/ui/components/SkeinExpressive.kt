@@ -801,6 +801,7 @@ fun SkeinActionPill(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     count: Int? = null,
     icon: ImageVector? = null,
     leadingContent: (@Composable () -> Unit)? = null,
@@ -820,6 +821,7 @@ fun SkeinActionPill(
     )
     SkeinCompactSurface(
         onClick = onClick,
+        enabled = enabled,
         shape = CircleShape,
         color = container,
         contentColor = fg,

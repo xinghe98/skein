@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -4027,4 +4028,384 @@ func TestDroidPromptWhileRunningSteersMidTurn(t *testing.T) {
 	if completedCount != 1 {
 		t.Fatalf("expected single EventTurnCompleted after Droid steered continuation settles, got %d", completedCount)
 	}
+}
+
+func TestACPUsageCacheWriteCostDeltaAndActiveModel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	t.Run("opencode_cache_write_cost_deltas_and_active_model", func(t *testing.T) {
+		worktree := t.TempDir()
+		agent := newMockACPAgent()
+		var promptCalls atomic.Int32
+
+		agent.promptHandler = func(pCtx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+			n := promptCalls.Add(1)
+			conn := a.peer()
+			sid := params.SessionId
+
+			switch n {
+			case 1:
+				// Two USD cumulative UsageUpdate notifications + one non-USD (ignored).
+				_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+					SessionId: sid,
+					Update: acp.SessionUpdate{
+						UsageUpdate: &acp.SessionUsageUpdate{
+							Size: 200000,
+							Used: 1200,
+							Cost: &acp.Cost{Amount: 0.010, Currency: "USD"},
+						},
+					},
+				})
+				_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+					SessionId: sid,
+					Update: acp.SessionUpdate{
+						UsageUpdate: &acp.SessionUsageUpdate{
+							Size: 200000,
+							Used: 1730,
+							Cost: &acp.Cost{Amount: 99.0, Currency: "EUR"},
+						},
+					},
+				})
+				_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+					SessionId: sid,
+					Update: acp.SessionUpdate{
+						UsageUpdate: &acp.SessionUsageUpdate{
+							Size: 200000,
+							Used: 1730,
+							Cost: &acp.Cost{Amount: 0.025, Currency: "USD"},
+						},
+					},
+				})
+				thought1 := int64(50)
+				cached1 := int64(300)
+				cacheWrite1 := int64(180)
+				return acp.PromptResponse{
+					StopReason: acp.StopReasonEndTurn,
+					Usage: &acp.Usage{
+						InputTokens:       1000,
+						OutputTokens:      200,
+						ThoughtTokens:     &thought1,
+						CachedReadTokens:  &cached1,
+						CachedWriteTokens: &cacheWrite1,
+						TotalTokens:       1730,
+					},
+				}, nil
+
+			case 2:
+				// Cumulative USD cost + cumulative token counts (including CachedWriteTokens).
+				_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+					SessionId: sid,
+					Update: acp.SessionUpdate{
+						UsageUpdate: &acp.SessionUsageUpdate{
+							Size: 200000,
+							Used: 4470,
+							Cost: &acp.Cost{Amount: 0.060, Currency: "usd"},
+						},
+					},
+				})
+				thought2 := int64(90)
+				cached2 := int64(900)
+				cacheWrite2 := int64(430)
+				return acp.PromptResponse{
+					StopReason: acp.StopReasonEndTurn,
+					Usage: &acp.Usage{
+						InputTokens:       2500, // +1500
+						OutputTokens:      550,  // +350
+						ThoughtTokens:     &thought2, // +40
+						CachedReadTokens:  &cached2,  // +600
+						CachedWriteTokens: &cacheWrite2, // +250
+						TotalTokens:       4470,
+					},
+				}, nil
+
+			case 3:
+				// Cost reset (< previous 0.060) and nil PromptResponse.Usage -> allocates TokenUsage for cost.
+				_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+					SessionId: sid,
+					Update: acp.SessionUpdate{
+						UsageUpdate: &acp.SessionUsageUpdate{
+							Size: 200000,
+							Used: 500,
+							Cost: &acp.Cost{Amount: 0.012, Currency: "USD"},
+						},
+					},
+				})
+				return acp.PromptResponse{
+					StopReason: acp.StopReasonEndTurn,
+					Usage:      nil,
+				}, nil
+
+			default:
+				// Unchanged cumulative cost -> delta 0, nil Usage -> stays nil.
+				_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+					SessionId: sid,
+					Update: acp.SessionUpdate{
+						UsageUpdate: &acp.SessionUsageUpdate{
+							Size: 200000,
+							Used: 500,
+							Cost: &acp.Cost{Amount: 0.012, Currency: "USD"},
+						},
+					},
+				})
+				return acp.PromptResponse{
+					StopReason: acp.StopReasonEndTurn,
+					Usage:      nil,
+				}, nil
+			}
+		}
+
+		sink := newRecordingSink()
+		d := NewOpenCodeDriver("").(*Driver)
+		d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+			return newPipeTransport(agent), nil
+		}
+
+		handle, err := d.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-acp-usage",
+			WorktreePath: worktree,
+			Sink:         sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		amp, ok := handle.(adapter.ActiveModelProvider)
+		if !ok {
+			t.Fatal("ACP SessionHandle must implement adapter.ActiveModelProvider")
+		}
+		if got := amp.ActiveModel(); got != "anthropic/claude-sonnet-4-5" {
+			t.Fatalf("initial ActiveModel() = %q, want %q", got, "anthropic/claude-sonnet-4-5")
+		}
+
+		waitDone := func(turnID string) protocol.TurnCompletedPayload {
+			t.Helper()
+			evs := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+				for _, e := range evs {
+					if e.typ == protocol.EventTurnCompleted && e.turnID == turnID {
+						return true
+					}
+				}
+				return false
+			})
+			for _, e := range evs {
+				if e.typ == protocol.EventTurnCompleted && e.turnID == turnID {
+					return e.payload.(protocol.TurnCompletedPayload)
+				}
+			}
+			t.Fatalf("missing TurnCompleted for %s", turnID)
+			return protocol.TurnCompletedPayload{}
+		}
+
+		// Turn 1
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "t1", Prompt: "first"}); err != nil {
+			t.Fatalf("Turn 1 StartTurn: %v", err)
+		}
+		done1 := waitDone("t1")
+		if done1.Harness != protocol.HarnessOpenCode || done1.Model != "anthropic/claude-sonnet-4-5" {
+			t.Fatalf("Turn 1 Harness/Model = (%q, %q)", done1.Harness, done1.Model)
+		}
+		if done1.Usage == nil ||
+			done1.Usage.InputTokens != 1000 ||
+			done1.Usage.OutputTokens != 200 ||
+			done1.Usage.ReasoningTokens != 50 ||
+			done1.Usage.CachedTokens != 300 ||
+			done1.Usage.CacheWriteTokens != 180 ||
+			math.Abs(done1.Usage.CostUSD-0.025) > 1e-9 ||
+			done1.Usage.CostSource != protocol.UsageCostSourceReported {
+			t.Fatalf("Turn 1 unexpected usage: %+v", done1.Usage)
+		}
+
+		// Switch model before Turn 2
+		if err := handle.SetModel(ctx, "openai/gpt-5.3-codex"); err != nil {
+			t.Fatalf("SetModel: %v", err)
+		}
+		if got := amp.ActiveModel(); got != "openai/gpt-5.3-codex" {
+			t.Fatalf("post-SetModel ActiveModel() = %q, want %q", got, "openai/gpt-5.3-codex")
+		}
+
+		// Turn 2
+		sink.reset()
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "t2", Prompt: "second"}); err != nil {
+			t.Fatalf("Turn 2 StartTurn: %v", err)
+		}
+		done2 := waitDone("t2")
+		if done2.Harness != protocol.HarnessOpenCode || done2.Model != "openai/gpt-5.3-codex" {
+			t.Fatalf("Turn 2 Harness/Model = (%q, %q)", done2.Harness, done2.Model)
+		}
+		if done2.Usage == nil ||
+			done2.Usage.InputTokens != 1500 ||
+			done2.Usage.OutputTokens != 350 ||
+			done2.Usage.ReasoningTokens != 40 ||
+			done2.Usage.CachedTokens != 600 ||
+			done2.Usage.CacheWriteTokens != 250 ||
+			math.Abs(done2.Usage.CostUSD-0.035) > 1e-9 ||
+			done2.Usage.CostSource != protocol.UsageCostSourceReported {
+			t.Fatalf("Turn 2 unexpected usage delta: %+v", done2.Usage)
+		}
+
+		// Turn 3: reset cost baseline + nil resp.Usage -> cost attached on newly allocated TokenUsage.
+		sink.reset()
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "t3", Prompt: "third"}); err != nil {
+			t.Fatalf("Turn 3 StartTurn: %v", err)
+		}
+		done3 := waitDone("t3")
+		if done3.Usage == nil ||
+			done3.Usage.InputTokens != 0 ||
+			done3.Usage.OutputTokens != 0 ||
+			done3.Usage.CacheWriteTokens != 0 ||
+			math.Abs(done3.Usage.CostUSD-0.012) > 1e-9 ||
+			done3.Usage.CostSource != protocol.UsageCostSourceReported {
+			t.Fatalf("Turn 3 unexpected cost-only usage after reset: %+v", done3.Usage)
+		}
+
+		// Turn 4: unchanged cumulative cost -> delta is 0 and TurnCompleted.Usage stays nil.
+		sink.reset()
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "t4", Prompt: "fourth"}); err != nil {
+			t.Fatalf("Turn 4 StartTurn: %v", err)
+		}
+		done4 := waitDone("t4")
+		if done4.Usage != nil {
+			t.Fatalf("Turn 4 expected nil Usage when no new tokens or cost delta, got %+v", done4.Usage)
+		}
+	})
+
+	t.Run("antigravity_harness_and_model_on_turn_completed", func(t *testing.T) {
+		agent := newMockACPAgent()
+		agent.promptHandler = func(_ context.Context, _ *mockACPAgent, _ acp.PromptRequest) (acp.PromptResponse, error) {
+			cw := int64(75)
+			return acp.PromptResponse{
+				StopReason: acp.StopReasonEndTurn,
+				Usage: &acp.Usage{
+					InputTokens:       300,
+					OutputTokens:      90,
+					CachedWriteTokens: &cw,
+					TotalTokens:       465,
+				},
+			}, nil
+		}
+
+		sink := newRecordingSink()
+		d := NewAntigravityDriver("").(*Driver)
+		d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+			return newPipeTransport(agent), nil
+		}
+
+		handle, err := d.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-agy-usage",
+			WorktreePath: t.TempDir(),
+			Sink:         sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		if got := handle.(adapter.ActiveModelProvider).ActiveModel(); got != "anthropic/claude-sonnet-4-5" {
+			t.Fatalf("Antigravity ActiveModel() = %q", got)
+		}
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "agy-t1", Prompt: "hello"}); err != nil {
+			t.Fatalf("StartTurn: %v", err)
+		}
+		evs := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+			for _, e := range evs {
+				if e.typ == protocol.EventTurnCompleted && e.turnID == "agy-t1" {
+					return true
+				}
+			}
+			return false
+		})
+		var done *protocol.TurnCompletedPayload
+		for _, e := range evs {
+			if e.typ == protocol.EventTurnCompleted && e.turnID == "agy-t1" {
+				p := e.payload.(protocol.TurnCompletedPayload)
+				done = &p
+			}
+		}
+		if done == nil || done.Harness != protocol.HarnessAntigravity || done.Model != "anthropic/claude-sonnet-4-5" {
+			t.Fatalf("unexpected Antigravity TurnCompletedPayload: %+v", done)
+		}
+		if done.Usage == nil || done.Usage.CacheWriteTokens != 75 || done.Usage.CostUSD != 0 || done.Usage.CostSource != "" {
+			t.Fatalf("unexpected Antigravity Usage: %+v", done.Usage)
+		}
+	})
+
+	t.Run("droid_harness_and_model_on_turn_completed", func(t *testing.T) {
+		agent := newMockACPAgent()
+		agent.promptHandler = func(pCtx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+			_ = a.peer().SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update: acp.SessionUpdate{
+					UsageUpdate: &acp.SessionUsageUpdate{
+						Size: 200000,
+						Used: 840,
+						Cost: &acp.Cost{Amount: 0.018, Currency: "USD"},
+					},
+				},
+			})
+			cw := int64(110)
+			cached := int64(230)
+			return acp.PromptResponse{
+				StopReason: acp.StopReasonEndTurn,
+				Usage: &acp.Usage{
+					InputTokens:       400,
+					OutputTokens:      100,
+					CachedReadTokens:  &cached,
+					CachedWriteTokens: &cw,
+					TotalTokens:       840,
+				},
+			}, nil
+		}
+
+		sink := newRecordingSink()
+		d := NewDroidDriver("").(*Driver)
+		d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+			return newPipeTransport(agent), nil
+		}
+
+		handle, err := d.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-droid-usage",
+			WorktreePath: t.TempDir(),
+			Sink:         sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		if got := handle.(adapter.ActiveModelProvider).ActiveModel(); got != "anthropic/claude-sonnet-4-5" {
+			t.Fatalf("Droid ActiveModel() = %q", got)
+		}
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "droid-t1", Prompt: "hello droid"}); err != nil {
+			t.Fatalf("StartTurn: %v", err)
+		}
+		evs := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+			for _, e := range evs {
+				if e.typ == protocol.EventTurnCompleted && e.turnID == "droid-t1" {
+					return true
+				}
+			}
+			return false
+		})
+		var done *protocol.TurnCompletedPayload
+		for _, e := range evs {
+			if e.typ == protocol.EventTurnCompleted && e.turnID == "droid-t1" {
+				p := e.payload.(protocol.TurnCompletedPayload)
+				done = &p
+			}
+		}
+		if done == nil || done.Harness != protocol.HarnessDroid || done.Model != "anthropic/claude-sonnet-4-5" {
+			t.Fatalf("unexpected Droid TurnCompletedPayload: %+v", done)
+		}
+		if done.Usage == nil ||
+			done.Usage.InputTokens != 400 ||
+			done.Usage.OutputTokens != 100 ||
+			done.Usage.CachedTokens != 230 ||
+			done.Usage.CacheWriteTokens != 110 ||
+			math.Abs(done.Usage.CostUSD-0.018) > 1e-9 ||
+			done.Usage.CostSource != protocol.UsageCostSourceReported {
+			t.Fatalf("unexpected Droid Usage: %+v", done.Usage)
+		}
+	})
 }

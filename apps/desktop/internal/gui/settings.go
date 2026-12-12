@@ -21,6 +21,7 @@ const (
 	settingsPageShortcuts  = "shortcuts"
 	settingsPageProjects   = "projects"
 	settingsPageHosts      = "hosts"
+	settingsPageUsage      = "usage"
 	settingsPageAbout      = "about"
 
 	desktopAppVersion = "0.1.0"
@@ -65,6 +66,9 @@ func (app *App) openSettings(page string) {
 		if app.activePairBundle != nil {
 			app.startPairingTicker()
 		}
+	}
+	if app.settingsPage == settingsPageUsage {
+		app.refreshUsageSummaryAsync()
 	}
 	app.notifyShell()
 	app.notifySettings()
@@ -122,6 +126,9 @@ func (app *App) selectSettingsPage(page string) {
 	} else {
 		app.stopPairingTicker()
 	}
+	if page == settingsPageUsage {
+		app.refreshUsageSummaryAsync()
+	}
 	app.notifySettings()
 }
 
@@ -132,6 +139,7 @@ func (app *App) stepSettingsPage(delta int) {
 		settingsPageShortcuts,
 		settingsPageProjects,
 		settingsPageHosts,
+		settingsPageUsage,
 		settingsPageAbout,
 	}
 	cur := 0
@@ -439,6 +447,7 @@ func (app *App) renderSettingsShell(_ ThemeSpec) {
 							[]settingsNavItem{
 								{id: settingsPageProjects, icon: "▤", labelFn: func() string { app.settingsRev.Get(); return app.msgs().SettingsPageProjects() }},
 								{id: settingsPageHosts, icon: "⬡", labelFn: func() string { app.settingsRev.Get(); return app.msgs().SettingsPageHosts() }},
+								{id: settingsPageUsage, svgIcon: iconBarChart3, labelFn: func() string { app.settingsRev.Get(); return app.msgs().SettingsPageUsage() }},
 							},
 						)
 						app.renderSettingsNavGroup(
@@ -535,6 +544,8 @@ func (app *App) renderSettingsShell(_ ThemeSpec) {
 														app.renderSettingsProjectsPage(spec)
 													case settingsPageHosts:
 														app.renderSettingsHostsPage(spec)
+													case settingsPageUsage:
+														app.renderSettingsUsagePage(spec)
 													case settingsPageAbout:
 														app.renderSettingsAboutPage(spec)
 													default:
@@ -552,6 +563,7 @@ func (app *App) renderSettingsShell(_ ThemeSpec) {
 type settingsNavItem struct {
 	id         string
 	icon       string
+	svgIcon    *ui.SVG
 	labelFn    func() string
 	hasWarning func() bool
 }
@@ -588,11 +600,21 @@ func (app *App) renderSettingsNavGroup(headingFn func() string, items []settings
 				app.selectSettingsPage(it.id)
 			})
 			row.Children(func() {
-				ui.Text(it.icon).Style(
-					s.FontSize(12),
-					s.TextColor(s.Palette.TextMuted),
-					s.When(isActive, s.TextColor(s.Palette.Accent)),
-				)
+				if it.svgIcon != nil {
+					ui.Icon(it.svgIcon).Style(
+						s.Width(13),
+						s.Height(13),
+						s.NoShrink(true),
+						s.TextColor(s.Palette.TextMuted),
+						s.When(isActive, s.TextColor(s.Palette.Accent)),
+					)
+				} else {
+					ui.Text(it.icon).Style(
+						s.FontSize(12),
+						s.TextColor(s.Palette.TextMuted),
+						s.When(isActive, s.TextColor(s.Palette.Accent)),
+					)
+				}
 				ui.Text(it.labelFn).
 					Style(
 						s.FontSize(13), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted), s.Grow(1),
@@ -818,6 +840,19 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 					ui.Button(m.SettingsPageHosts() + " →").Key("btn-search-goto-hosts").Style(s.Padding(5, 12)).
 						OnClick(func() {
 							app.selectSettingsPage(settingsPageHosts)
+						})
+				})
+			},
+		},
+		{
+			ID:       "usage",
+			Page:     m.SettingsPageUsage(),
+			Keywords: m.SettingsPageUsage() + " " + m.SettingsPageUsageDesc() + " usage spend cost token tokens model models harness 用量 统计 花费 费用 模型",
+			Render: func(spec ThemeSpec) {
+				renderSettingsRow("search-usage", m.SettingsPageUsage(), m.SettingsPageUsageDesc(), func() {
+					ui.Button(m.SettingsPageUsage() + " →").Key("btn-search-goto-usage").Style(s.Padding(5, 12)).
+						OnClick(func() {
+							app.selectSettingsPage(settingsPageUsage)
 						})
 				})
 			},

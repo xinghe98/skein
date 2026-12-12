@@ -172,6 +172,19 @@ object ProtocolConstants {
     const val LIVE_STATUS_IDLE = "idle"
     const val LIVE_STATUS_ERROR = "error"
 
+    // Local usage statistics RPC method, ranges, and cost sources (pkg/protocol/usage.go + methods.go)
+    const val METHOD_USAGE_SUMMARY = "usage.summary"
+
+    const val USAGE_RANGE_TODAY = "today"
+    const val USAGE_RANGE_7D = "7d"
+    const val USAGE_RANGE_30D = "30d"
+    const val USAGE_RANGE_ALL = "all"
+
+    const val USAGE_COST_SOURCE_REPORTED = "reported"
+    const val USAGE_COST_SOURCE_ESTIMATED = "estimated"
+    const val USAGE_COST_SOURCE_MIXED = "mixed"
+    const val USAGE_COST_SOURCE_UNKNOWN = "unknown"
+
     // Event types (pkg/protocol/events.go)
     const val EVENT_SESSION_CREATED = "session.created"
     const val EVENT_SESSION_UPDATED = "session.updated"
@@ -476,6 +489,9 @@ data class TokenUsage(
     @SerialName("output_tokens") val outputTokens: Long = 0L,
     @SerialName("reasoning_tokens") val reasoningTokens: Long = 0L,
     @SerialName("cached_tokens") val cachedTokens: Long = 0L,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Long = 0L,
+    @SerialName("cost_usd") val costUsd: Double = 0.0,
+    @SerialName("cost_source") val costSource: String = "",
 )
 
 @Serializable
@@ -1171,6 +1187,133 @@ data class TurnQueuedPayload(
     val attachments: List<ContextAttachment> = emptyList(),
     val action: String = "",
     val position: Int = 0,
+)
+
+@Serializable
+data class TurnCompletedPayload(
+    @SerialName("turn_id") val turnId: String = "",
+    @SerialName("stop_reason") val stopReason: String = "",
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+    val harness: String = "",
+    val model: String = "",
+    val usage: TokenUsage? = null,
+)
+
+// -----------------------------------------------------------------------------
+// Local Skein Usage Statistics DTOs (pkg/protocol/usage.go)
+// -----------------------------------------------------------------------------
+
+@Serializable
+data class UsageSummaryParams(
+    val range: String = ProtocolConstants.USAGE_RANGE_30D,
+    val harness: String = "",
+    @SerialName("project_id") val projectId: String = "",
+    @SerialName("tz_offset_minutes") val tzOffsetMinutes: Int = 0,
+)
+
+@Serializable
+data class UsageTotals(
+    val turns: Long = 0L,
+    val sessions: Long = 0L,
+    @SerialName("input_tokens") val inputTokens: Long = 0L,
+    @SerialName("output_tokens") val outputTokens: Long = 0L,
+    @SerialName("reasoning_tokens") val reasoningTokens: Long = 0L,
+    @SerialName("cached_tokens") val cachedTokens: Long = 0L,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Long = 0L,
+    @SerialName("total_tokens") val totalTokens: Long = 0L,
+    @SerialName("cost_usd") val costUsd: Double = 0.0,
+    @SerialName("reported_cost_usd") val reportedCostUsd: Double = 0.0,
+    @SerialName("estimated_cost_usd") val estimatedCostUsd: Double = 0.0,
+    @SerialName("unpriced_turns") val unpricedTurns: Long = 0L,
+    @SerialName("cache_hit_rate") val cacheHitRate: Double = 0.0,
+)
+
+@Serializable
+data class UsageModelBreakdown(
+    val model: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    val provider: String = "",
+    val brand: String = "",
+    val harness: String = "",
+    val turns: Long = 0L,
+    val sessions: Long = 0L,
+    @SerialName("input_tokens") val inputTokens: Long = 0L,
+    @SerialName("output_tokens") val outputTokens: Long = 0L,
+    @SerialName("reasoning_tokens") val reasoningTokens: Long = 0L,
+    @SerialName("cached_tokens") val cachedTokens: Long = 0L,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Long = 0L,
+    @SerialName("total_tokens") val totalTokens: Long = 0L,
+    @SerialName("cost_usd") val costUsd: Double = 0.0,
+    @SerialName("cost_source") val costSource: String = "",
+    @SerialName("token_share") val tokenShare: Double = 0.0,
+    @SerialName("cost_share") val costShare: Double = 0.0,
+    @SerialName("last_used_at") val lastUsedAt: String = "",
+)
+
+@Serializable
+data class UsageHarnessBreakdown(
+    val harness: String = "",
+    val brand: String = "",
+    val turns: Long = 0L,
+    val sessions: Long = 0L,
+    @SerialName("total_tokens") val totalTokens: Long = 0L,
+    @SerialName("cost_usd") val costUsd: Double = 0.0,
+    @SerialName("token_share") val tokenShare: Double = 0.0,
+    @SerialName("cost_share") val costShare: Double = 0.0,
+)
+
+@Serializable
+data class UsageProjectBreakdown(
+    @SerialName("project_id") val projectId: String = "",
+    @SerialName("project_name") val projectName: String = "",
+    val turns: Long = 0L,
+    val sessions: Long = 0L,
+    @SerialName("total_tokens") val totalTokens: Long = 0L,
+    @SerialName("cost_usd") val costUsd: Double = 0.0,
+    @SerialName("token_share") val tokenShare: Double = 0.0,
+)
+
+@Serializable
+data class UsageDailyPoint(
+    val date: String = "",
+    val turns: Long = 0L,
+    @SerialName("input_tokens") val inputTokens: Long = 0L,
+    @SerialName("output_tokens") val outputTokens: Long = 0L,
+    @SerialName("cached_tokens") val cachedTokens: Long = 0L,
+    @SerialName("total_tokens") val totalTokens: Long = 0L,
+    @SerialName("cost_usd") val costUsd: Double = 0.0,
+)
+
+@Serializable
+data class UsageRecentSession(
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("host_id") val hostId: String = "",
+    val title: String = "",
+    @SerialName("project_id") val projectId: String = "",
+    @SerialName("project_name") val projectName: String = "",
+    val harness: String = "",
+    val model: String = "",
+    val brand: String = "",
+    val turns: Long = 0L,
+    @SerialName("total_tokens") val totalTokens: Long = 0L,
+    @SerialName("cost_usd") val costUsd: Double = 0.0,
+    @SerialName("cost_source") val costSource: String = "",
+    @SerialName("last_used_at") val lastUsedAt: String = "",
+)
+
+@Serializable
+data class UsageSummaryResult(
+    @SerialName("host_id") val hostId: String = "",
+    val range: String = ProtocolConstants.USAGE_RANGE_30D,
+    val from: String? = null,
+    val to: String = "",
+    val totals: UsageTotals = UsageTotals(),
+    @SerialName("by_model") val byModel: List<UsageModelBreakdown> = emptyList(),
+    @SerialName("by_harness") val byHarness: List<UsageHarnessBreakdown> = emptyList(),
+    @SerialName("by_project") val byProject: List<UsageProjectBreakdown> = emptyList(),
+    val daily: List<UsageDailyPoint> = emptyList(),
+    @SerialName("recent_sessions") val recentSessions: List<UsageRecentSession> = emptyList(),
+    @SerialName("generated_at") val generatedAt: String = "",
 )
 
 @Serializable

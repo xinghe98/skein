@@ -18,6 +18,7 @@ import io.github.xinghe98.skein.platform.PlatformLock
 import io.github.xinghe98.skein.platform.createPlatformLiveClient
 import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.platform.currentIsoTimestamp
+import io.github.xinghe98.skein.platform.currentTimezoneOffsetMinutes
 import io.github.xinghe98.skein.platform.randomUuidString
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
@@ -55,6 +56,8 @@ import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
+import io.github.xinghe98.skein.protocol.UsageSummaryParams
+import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.TokenStore
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +90,7 @@ enum class MainTab {
 sealed class DetailRoute {
     data class ThreadTimeline(val sessionId: String) : DetailRoute()
     data object QrPairing : DetailRoute()
+    data object Usage : DetailRoute()
 }
 
 enum class SessionFilter {
@@ -272,6 +276,13 @@ data class SkeinUiState(
     val liveActivitySnapshot: LiveActivitySnapshotDto = LiveActivitySnapshotDto(),
     val refreshingModelKeys: Set<String> = emptySet(),
     val modelRefreshError: UiMessageSpec? = null,
+    val usageSummary: UsageSummaryResult? = null,
+    val usageRange: String = ProtocolConstants.USAGE_RANGE_30D,
+    val usageHarnessFilter: String = "",
+    val usageHostFilter: String = "",
+    val usageChartMetric: String = "tokens",
+    val usageLoading: Boolean = false,
+    val usageError: String? = null,
 ) {
     val syncingHosts: List<HostState>
         get() = hosts.filter { it.isSyncing }
@@ -325,6 +336,20 @@ data class SkeinUiState(
      */
     val isSettingsAddProjectLocked: Boolean
         get() = connectingHosts.isNotEmpty() && !isAnyHostLive
+
+    /**
+     * True when refreshing local Usage stats is blocked for the currently queried host scope
+     * (either the selected host is reconnecting/syncing, or all hosts are connecting with none live).
+     */
+    val isUsageRefreshLocked: Boolean
+        get() {
+            val hid = usageHostFilter.trim()
+            return if (hid.isNotEmpty()) {
+                isHostConnecting(hid)
+            } else {
+                isAppConnecting
+            }
+        }
 
     val syncProgressLabelArg: String
         get() {
@@ -604,6 +629,7 @@ class SkeinAppViewModel(
     private val optimisticPeerPolicyKeys = HashSet<String>()
     private val lastPersistedSeqByHost = HashMap<String, Long>()
     private val lastSeqFlushMsByHost = HashMap<String, Long>()
+    private var usageRequestSeq = 0L
 
     private var hasBaselineSnapshot = false
     private var prevApprovalIds: Set<String> = emptySet()
@@ -645,6 +671,75 @@ class SkeinAppViewModel(
 
     fun openPairing() {
         _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.QrPairing) }
+    }
+
+    fun openUsage() {
+        _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.Usage) }
+        refreshUsage()
+    }
+
+    fun refreshUsage() {
+        val client = activeClient ?: return
+        val snapshot = _uiState.value
+        val hostId = snapshot.usageHostFilter.trim()
+        val params = UsageSummaryParams(
+            range = snapshot.usageRange.ifBlank { ProtocolConstants.USAGE_RANGE_30D },
+            harness = snapshot.usageHarnessFilter.trim(),
+            projectId = "",
+            tzOffsetMinutes = currentTimezoneOffsetMinutes(),
+        )
+        val reqSeq = mapLock.withLock {
+            usageRequestSeq += 1L
+            usageRequestSeq
+        }
+        _uiState.update { it.copy(usageLoading = true, usageError = null) }
+        vmScope.launch {
+            val result = client.getUsageSummary(hostId, params)
+            val isLatest = mapLock.withLock { reqSeq == usageRequestSeq }
+            if (!isLatest || activeClient !== client) return@launch
+            result.onSuccess { summary ->
+                _uiState.update {
+                    it.copy(
+                        usageSummary = summary,
+                        usageLoading = false,
+                        usageError = null,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        usageLoading = false,
+                        usageError = err.message?.takeIf { m -> m.isNotBlank() } ?: err.toString(),
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectUsageRange(range: String) {
+        val normalized = range.trim().lowercase().ifEmpty { ProtocolConstants.USAGE_RANGE_30D }
+        if (_uiState.value.usageRange == normalized && _uiState.value.usageSummary != null) return
+        _uiState.update { it.copy(usageRange = normalized) }
+        refreshUsage()
+    }
+
+    fun selectUsageHarness(harness: String) {
+        val normalized = harness.trim().lowercase()
+        if (_uiState.value.usageHarnessFilter == normalized && _uiState.value.usageSummary != null) return
+        _uiState.update { it.copy(usageHarnessFilter = normalized) }
+        refreshUsage()
+    }
+
+    fun selectUsageHost(hostId: String) {
+        val normalized = hostId.trim()
+        if (_uiState.value.usageHostFilter == normalized && _uiState.value.usageSummary != null) return
+        _uiState.update { it.copy(usageHostFilter = normalized) }
+        refreshUsage()
+    }
+
+    fun selectUsageChartMetric(metric: String) {
+        val normalized = if (metric.trim().lowercase() == "cost") "cost" else "tokens"
+        _uiState.update { it.copy(usageChartMetric = normalized) }
     }
 
     fun closeDetail() {
@@ -706,6 +801,7 @@ class SkeinAppViewModel(
             "hosts", "host" -> selectTab(MainTab.HOSTS)
             "settings" -> selectTab(MainTab.SETTINGS)
             "pair", "pairing" -> openPairing()
+            "usage" -> openUsage()
         }
     }
 
@@ -737,6 +833,10 @@ class SkeinAppViewModel(
                 securityAlert = null,
                 bannerMessage = null,
                 detailRoute = null,
+                usageSummary = null,
+                usageHostFilter = "",
+                usageLoading = false,
+                usageError = null,
             )
         }
         attachClient(demoMode = enabled, restorePersisted = !enabled)

@@ -62,8 +62,8 @@ type cachedItemMeta struct {
 }
 
 // Session implements adapter.SessionHandle, adapter.ResumeTokenProvider,
-// adapter.ReasoningEffortSetter, adapter.ModelCatalogObserver, and
-// adapter.CommandCatalogObserver over a dedicated `codex app-server` stdio subprocess.
+// adapter.ReasoningEffortSetter, adapter.ActiveModelProvider, adapter.ModelCatalogObserver,
+// and adapter.CommandCatalogObserver over a dedicated `codex app-server` stdio subprocess.
 type Session struct {
 	proc         *adapter.ManagedProcess
 	sink         adapter.EventSink
@@ -104,9 +104,12 @@ type Session struct {
 	turnReadyCh       chan struct{}
 	activeSkeinTurnID string
 	activeCodexTurnID string
+	activeTurnModel   string
 	activeTurnStart   time.Time
 	turnIDMap         map[string]string // codexTurnID -> skeinTurnID
 	lastTokenUsage    *protocol.TokenUsage
+	prevThreadTotal   *codexTokenBreakdown
+	latestTurnTotal   *codexTokenBreakdown
 	thoughtStarts     map[string]time.Time
 	msgBuffers        map[string]*strings.Builder
 	activeItems       map[string]*cachedItemMeta
@@ -126,6 +129,7 @@ var (
 	_ adapter.SessionHandle          = (*Session)(nil)
 	_ adapter.ResumeTokenProvider    = (*Session)(nil)
 	_ adapter.ReasoningEffortSetter  = (*Session)(nil)
+	_ adapter.ActiveModelProvider    = (*Session)(nil)
 	_ adapter.ModelCatalogObserver   = (*Session)(nil)
 	_ adapter.CommandCatalogObserver = (*Session)(nil)
 )
@@ -183,6 +187,20 @@ func (s *Session) ResumeToken() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.threadID
+}
+
+// ActiveModel returns the concrete active model ID for this Codex session.
+func (s *Session) ActiveModel() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activeModelLocked()
+}
+
+func (s *Session) activeModelLocked() string {
+	if m := strings.TrimSpace(s.overrideModel); m != "" {
+		return m
+	}
+	return strings.TrimSpace(s.model)
 }
 
 // DiscoveredModels returns a snapshot of models discovered during session startup.
@@ -429,8 +447,10 @@ func (s *Session) StartTurn(ctx context.Context, req adapter.TurnRequest) error 
 	s.turnReadyCh = make(chan struct{})
 	s.activeSkeinTurnID = skeinTurnID
 	s.activeCodexTurnID = ""
+	s.activeTurnModel = strings.TrimSpace(model)
 	s.activeTurnStart = now
 	s.lastTokenUsage = nil
+	s.latestTurnTotal = nil
 	s.msgBuffers = make(map[string]*strings.Builder)
 	s.thoughtStarts = make(map[string]time.Time)
 	s.activeItems = make(map[string]*cachedItemMeta)
@@ -456,6 +476,7 @@ func (s *Session) StartTurn(ctx context.Context, req adapter.TurnRequest) error 
 		if s.pendingTurnStart == meta {
 			s.pendingTurnStart = nil
 			s.activeSkeinTurnID = ""
+			s.activeTurnModel = ""
 			if s.turnReadyCh != nil {
 				close(s.turnReadyCh)
 				s.turnReadyCh = nil
@@ -1187,14 +1208,32 @@ func (s *Session) handleNotification(env codexEnvelope) {
 		if err := json.Unmarshal(env.Params, &p); err != nil {
 			return
 		}
-		usage := &protocol.TokenUsage{
-			InputTokens:     p.TokenUsage.Last.InputTokens,
-			OutputTokens:    p.TokenUsage.Last.OutputTokens,
-			ReasoningTokens: p.TokenUsage.Last.ReasoningOutputTokens,
-			CachedTokens:    p.TokenUsage.Last.CachedInputTokens,
+		var lastUsage *protocol.TokenUsage
+		if p.TokenUsage.Last.hasAny() {
+			lastUsage = &protocol.TokenUsage{
+				InputTokens:      max(int64(0), p.TokenUsage.Last.InputTokens),
+				OutputTokens:     max(int64(0), p.TokenUsage.Last.OutputTokens),
+				ReasoningTokens:  max(int64(0), p.TokenUsage.Last.ReasoningOutputTokens),
+				CachedTokens:     max(int64(0), p.TokenUsage.Last.CachedInputTokens),
+				CacheWriteTokens: max(int64(0), p.TokenUsage.Last.CacheWriteInputTokens),
+			}
 		}
+		hasTotal := p.TokenUsage.Total.hasAny()
 		s.mu.Lock()
-		s.lastTokenUsage = usage
+		if !s.handshakeDone.Load() {
+			if hasTotal {
+				tot := p.TokenUsage.Total
+				s.prevThreadTotal = &tot
+			}
+		} else {
+			if lastUsage != nil {
+				s.lastTokenUsage = lastUsage
+			}
+			if hasTotal {
+				tot := p.TokenUsage.Total
+				s.latestTurnTotal = &tot
+			}
+		}
 		s.mu.Unlock()
 
 	case "turn/completed":
@@ -1552,12 +1591,25 @@ func (s *Session) handleTurnCompleted(p turnLifecycleParams) {
 	}
 
 	s.mu.Lock()
-	usage := s.lastTokenUsage
-	startedAt := s.activeTurnStart
+	var usage *protocol.TokenUsage
+	if s.latestTurnTotal != nil {
+		curr := *s.latestTurnTotal
+		usage = computeCodexTurnUsageDelta(curr, s.prevThreadTotal)
+		s.prevThreadTotal = &curr
+		s.latestTurnTotal = nil
+	} else {
+		usage = s.lastTokenUsage
+	}
 	s.lastTokenUsage = nil
+	resolvedModel := strings.TrimSpace(s.activeTurnModel)
+	if resolvedModel == "" {
+		resolvedModel = s.activeModelLocked()
+	}
+	startedAt := s.activeTurnStart
 	if s.activeCodexTurnID == p.Turn.ID || p.Turn.ID == "" {
 		s.activeCodexTurnID = ""
 		s.activeSkeinTurnID = ""
+		s.activeTurnModel = ""
 		if s.turnReadyCh != nil {
 			close(s.turnReadyCh)
 			s.turnReadyCh = nil
@@ -1612,8 +1664,29 @@ func (s *Session) handleTurnCompleted(p turnLifecycleParams) {
 		TurnID:     turnID,
 		StopReason: stopReason,
 		DurationMs: durMs,
+		Harness:    protocol.HarnessCodex,
+		Model:      resolvedModel,
 		Usage:      usage,
 	})
+}
+
+func computeCodexTurnUsageDelta(curr codexTokenBreakdown, prev *codexTokenBreakdown) *protocol.TokenUsage {
+	if prev == nil || curr.InputTokens < prev.InputTokens || curr.TotalTokens < prev.TotalTokens {
+		return &protocol.TokenUsage{
+			InputTokens:      max(int64(0), curr.InputTokens),
+			OutputTokens:     max(int64(0), curr.OutputTokens),
+			ReasoningTokens:  max(int64(0), curr.ReasoningOutputTokens),
+			CachedTokens:     max(int64(0), curr.CachedInputTokens),
+			CacheWriteTokens: max(int64(0), curr.CacheWriteInputTokens),
+		}
+	}
+	return &protocol.TokenUsage{
+		InputTokens:      max(int64(0), curr.InputTokens-prev.InputTokens),
+		OutputTokens:     max(int64(0), curr.OutputTokens-prev.OutputTokens),
+		ReasoningTokens:  max(int64(0), curr.ReasoningOutputTokens-prev.ReasoningOutputTokens),
+		CachedTokens:     max(int64(0), curr.CachedInputTokens-prev.CachedInputTokens),
+		CacheWriteTokens: max(int64(0), curr.CacheWriteInputTokens-prev.CacheWriteInputTokens),
+	}
 }
 
 // --- Bidirectional Server->Client Approval Handling ---

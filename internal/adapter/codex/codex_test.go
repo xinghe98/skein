@@ -1806,6 +1806,9 @@ func runMockCodexAppServer(args []string) int {
 	case "verify_uploaded_inline_images":
 		return runScenarioVerifyUploadedInlineImages(readFrameHandlingModels, sendRaw, activeThreadID, os.Getenv("MOCK_IMAGE_PATHS_OUT"))
 
+	case "multi_step_usage_totals":
+		return runScenarioMultiStepUsageTotals(readFrameHandlingModels, sendRaw, activeThreadID)
+
 	case "ignore_stdin_eof":
 		for {
 			if _, ok := readFrameHandlingModels(); !ok {
@@ -3105,6 +3108,307 @@ func runScenarioVerifyUploadedInlineImages(
 			"turn":     map[string]any{"id": "turn_inline_img_ok", "status": "completed", "durationMs": 15},
 		},
 	})
+	for {
+		if _, ok := readFrame(); !ok {
+			return 0
+		}
+	}
+}
+
+func TestCodexMultiStepUsageTotalsCacheWriteAndActiveModel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	sink := newRecordingSink()
+	drv := codex.NewDriver(testExecutable(t))
+	sess, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-codex-usage-totals",
+		WorktreePath: t.TempDir(),
+		AccessMode:   protocol.AccessAsk,
+		ExtraEnv: map[string]string{
+			"MOCK_CODEX_SCENARIO": "multi_step_usage_totals",
+		},
+		Sink: sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	amp, ok := sess.(adapter.ActiveModelProvider)
+	if !ok {
+		t.Fatal("Codex Session must implement adapter.ActiveModelProvider")
+	}
+	if got := amp.ActiveModel(); got != "gpt-5.3-codex" {
+		t.Fatalf("initial ActiveModel() = %q, want %q", got, "gpt-5.3-codex")
+	}
+
+	waitTurnDone := func(turnID string) protocol.TurnCompletedPayload {
+		t.Helper()
+		evs := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+			for _, ev := range evs {
+				if ev.Type == protocol.EventTurnCompleted && ev.TurnID == turnID {
+					return true
+				}
+			}
+			return false
+		})
+		for _, ev := range evs {
+			if ev.Type == protocol.EventTurnCompleted && ev.TurnID == turnID {
+				return ev.Payload.(protocol.TurnCompletedPayload)
+			}
+		}
+		t.Fatalf("missing TurnCompleted for %s", turnID)
+		return protocol.TurnCompletedPayload{}
+	}
+
+	// Turn 1: two steps within one turn -> must emit exact cumulative total (not just last step!).
+	if err := sess.StartTurn(ctx, adapter.TurnRequest{TurnID: "sk-usage-1", Prompt: "multi-step turn 1"}); err != nil {
+		t.Fatalf("Turn 1 StartTurn: %v", err)
+	}
+	done1 := waitTurnDone("sk-usage-1")
+	if done1.Harness != protocol.HarnessCodex || done1.Model != "gpt-5.3-codex" {
+		t.Fatalf("Turn 1 Harness/Model = (%q, %q)", done1.Harness, done1.Model)
+	}
+	want1 := protocol.TokenUsage{
+		InputTokens:      2600,
+		OutputTokens:     400,
+		ReasoningTokens:  90,
+		CachedTokens:     1100,
+		CacheWriteTokens: 170,
+	}
+	if done1.Usage == nil || *done1.Usage != want1 {
+		t.Fatalf("Turn 1 Usage = %+v, want %+v", done1.Usage, want1)
+	}
+
+	// Switch model before Turn 2 -> ActiveModel() and Turn 2 Model must update.
+	if err := sess.SetModel(ctx, "gpt-5.4-codex"); err != nil {
+		t.Fatalf("SetModel: %v", err)
+	}
+	if got := amp.ActiveModel(); got != "gpt-5.4-codex" {
+		t.Fatalf("post-SetModel ActiveModel() = %q, want %q", got, "gpt-5.4-codex")
+	}
+
+	// Turn 2: two steps with cumulative thread totals -> must emit exact delta (latestTotal - prevThreadTotal).
+	if err := sess.StartTurn(ctx, adapter.TurnRequest{TurnID: "sk-usage-2", Prompt: "multi-step turn 2"}); err != nil {
+		t.Fatalf("Turn 2 StartTurn: %v", err)
+	}
+	done2 := waitTurnDone("sk-usage-2")
+	if done2.Harness != protocol.HarnessCodex || done2.Model != "gpt-5.4-codex" {
+		t.Fatalf("Turn 2 Harness/Model = (%q, %q)", done2.Harness, done2.Model)
+	}
+	want2 := protocol.TokenUsage{
+		InputTokens:      1800,
+		OutputTokens:     300,
+		ReasoningTokens:  60,
+		CachedTokens:     1200,
+		CacheWriteTokens: 120,
+	}
+	if done2.Usage == nil || *done2.Usage != want2 {
+		t.Fatalf("Turn 2 Usage = %+v, want %+v", done2.Usage, want2)
+	}
+
+	// Turn 3: counter reset/compaction (total < prevThreadTotal) -> treated as fresh baseline.
+	if err := sess.StartTurn(ctx, adapter.TurnRequest{TurnID: "sk-usage-3", Prompt: "post-compaction turn 3"}); err != nil {
+		t.Fatalf("Turn 3 StartTurn: %v", err)
+	}
+	done3 := waitTurnDone("sk-usage-3")
+	if done3.Harness != protocol.HarnessCodex || done3.Model != "gpt-5.4-codex" {
+		t.Fatalf("Turn 3 Harness/Model = (%q, %q)", done3.Harness, done3.Model)
+	}
+	want3 := protocol.TokenUsage{
+		InputTokens:      900,
+		OutputTokens:     120,
+		ReasoningTokens:  20,
+		CachedTokens:     300,
+		CacheWriteTokens: 40,
+	}
+	if done3.Usage == nil || *done3.Usage != want3 {
+		t.Fatalf("Turn 3 Usage = %+v, want %+v", done3.Usage, want3)
+	}
+}
+
+func runScenarioMultiStepUsageTotals(
+	readFrame func() (mockInFrame, bool),
+	sendRaw func(map[string]any),
+	threadID string,
+) int {
+	// Turn 1: 2 steps in one turn.
+	f1, ok := readFrame()
+	if !ok || f1.Method != "turn/start" {
+		return 2
+	}
+	sendRaw(map[string]any{
+		"id":     f1.ID,
+		"result": map[string]any{"turn": map[string]any{"id": "turn_ms_1", "status": "inProgress"}},
+	})
+	sendRaw(map[string]any{
+		"method": "thread/tokenUsage/updated",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   "turn_ms_1",
+			"tokenUsage": map[string]any{
+				"last": map[string]any{
+					"inputTokens":           1000,
+					"outputTokens":          150,
+					"reasoningOutputTokens": 30,
+					"cachedInputTokens":     200,
+					"cacheWriteInputTokens": 50,
+					"totalTokens":           1150,
+				},
+				"total": map[string]any{
+					"inputTokens":           1000,
+					"outputTokens":          150,
+					"reasoningOutputTokens": 30,
+					"cachedInputTokens":     200,
+					"cacheWriteInputTokens": 50,
+					"totalTokens":           1150,
+				},
+			},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "thread/tokenUsage/updated",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   "turn_ms_1",
+			"tokenUsage": map[string]any{
+				"last": map[string]any{
+					"inputTokens":           1600,
+					"outputTokens":          250,
+					"reasoningOutputTokens": 60,
+					"cachedInputTokens":     900,
+					"cacheWriteInputTokens": 120,
+					"totalTokens":           1850,
+				},
+				"total": map[string]any{
+					"inputTokens":           2600,
+					"outputTokens":          400,
+					"reasoningOutputTokens": 90,
+					"cachedInputTokens":     1100,
+					"cacheWriteInputTokens": 170,
+					"totalTokens":           3000,
+				},
+			},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "turn/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": "turn_ms_1", "status": "completed", "durationMs": 200},
+		},
+	})
+
+	// Turn 2: 2 steps with cumulative totals.
+	f2, ok := readFrame()
+	if !ok || f2.Method != "turn/start" {
+		return 2
+	}
+	sendRaw(map[string]any{
+		"id":     f2.ID,
+		"result": map[string]any{"turn": map[string]any{"id": "turn_ms_2", "status": "inProgress"}},
+	})
+	sendRaw(map[string]any{
+		"method": "thread/tokenUsage/updated",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   "turn_ms_2",
+			"tokenUsage": map[string]any{
+				"last": map[string]any{
+					"inputTokens":           1000,
+					"outputTokens":          150,
+					"reasoningOutputTokens": 30,
+					"cachedInputTokens":     600,
+					"cacheWriteInputTokens": 50,
+					"totalTokens":           1150,
+				},
+				"total": map[string]any{
+					"inputTokens":           3600,
+					"outputTokens":          550,
+					"reasoningOutputTokens": 120,
+					"cachedInputTokens":     1700,
+					"cacheWriteInputTokens": 220,
+					"totalTokens":           4150,
+				},
+			},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "thread/tokenUsage/updated",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   "turn_ms_2",
+			"tokenUsage": map[string]any{
+				"last": map[string]any{
+					"inputTokens":           800,
+					"outputTokens":          150,
+					"reasoningOutputTokens": 30,
+					"cachedInputTokens":     600,
+					"cacheWriteInputTokens": 70,
+					"totalTokens":           950,
+				},
+				"total": map[string]any{
+					"inputTokens":           4400,
+					"outputTokens":          700,
+					"reasoningOutputTokens": 150,
+					"cachedInputTokens":     2300,
+					"cacheWriteInputTokens": 290,
+					"totalTokens":           5100,
+				},
+			},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "turn/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": "turn_ms_2", "status": "completed", "durationMs": 220},
+		},
+	})
+
+	// Turn 3: counter reset/compaction where total < prevThreadTotal.
+	f3, ok := readFrame()
+	if !ok || f3.Method != "turn/start" {
+		return 2
+	}
+	sendRaw(map[string]any{
+		"id":     f3.ID,
+		"result": map[string]any{"turn": map[string]any{"id": "turn_ms_3", "status": "inProgress"}},
+	})
+	sendRaw(map[string]any{
+		"method": "thread/tokenUsage/updated",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turnId":   "turn_ms_3",
+			"tokenUsage": map[string]any{
+				"last": map[string]any{
+					"inputTokens":           900,
+					"outputTokens":          120,
+					"reasoningOutputTokens": 20,
+					"cachedInputTokens":     300,
+					"cacheWriteInputTokens": 40,
+					"totalTokens":           1020,
+				},
+				"total": map[string]any{
+					"inputTokens":           900,
+					"outputTokens":          120,
+					"reasoningOutputTokens": 20,
+					"cachedInputTokens":     300,
+					"cacheWriteInputTokens": 40,
+					"totalTokens":           1020,
+				},
+			},
+		},
+	})
+	sendRaw(map[string]any{
+		"method": "turn/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": "turn_ms_3", "status": "completed", "durationMs": 95},
+		},
+	})
+
 	for {
 		if _, ok := readFrame(); !ok {
 			return 0

@@ -61,6 +61,7 @@ func (app *App) initSignals() {
 	app.overlayRev = ui.NewSignal(uint64(0))
 	app.terminalRev = ui.NewSignal(uint64(0))
 	app.pairingTickRev = ui.NewSignal(uint64(0))
+	app.usageRev = ui.NewSignal(uint64(0))
 }
 
 func bumpRev(sig *ui.Signal[uint64]) {
@@ -102,6 +103,7 @@ func (app *App) notifySettings()    { app.bumpDomainRev(app.settingsRev) }
 func (app *App) notifyOverlay()     { app.bumpDomainRev(app.overlayRev) }
 func (app *App) notifyTerminal()    { app.bumpDomainRev(app.terminalRev) }
 func (app *App) notifyPairingTick() { app.bumpDomainRev(app.pairingTickRev) }
+func (app *App) notifyUsage()       { app.bumpDomainRev(app.usageRev) }
 
 func (app *App) notifyWorkspace() {
 	if app == nil {
@@ -134,6 +136,7 @@ func (app *App) notifyAll() {
 	bumpRev(app.overlayRev)
 	bumpRev(app.terminalRev)
 	bumpRev(app.pairingTickRev)
+	bumpRev(app.usageRev)
 }
 
 // diffNoteDraft returns the persistent text signal for an inline diff note.
@@ -188,6 +191,7 @@ func (app *App) drainAllAsyncAndSync() {
 	}
 	app.flushExpiredPTYPrefix(app.clockNow())
 	app.drainPendingAsyncState()
+	app.drainPendingUsageResult()
 	app.syncPendingRemoteAsyncResults()
 	app.applyPendingPoolMergeResult()
 	app.syncFromPoolIfNeeded()

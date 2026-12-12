@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -126,6 +127,7 @@ import io.github.xinghe98.skein.ui.components.SkeinProjectTile
 import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
+import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
@@ -302,17 +304,23 @@ fun SessionsScreen(
             .background(containerBg),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Host Connection Status Card stays vivid and interactive even while app is connecting
-            Box(
+            // Host Connection Status Card + Usage Statistics shortcut
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = topContentPadding),
+                    .padding(
+                        start = horizontalPad,
+                        end = horizontalPad,
+                        top = topContentPadding + 4.dp,
+                        bottom = 4.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SessionsHostStatusRow(
                     hosts = uiState.hosts,
                     liveHostCount = liveHostCount,
                     totalHostCount = totalHostCount,
-                    horizontalPad = horizontalPad,
                     onClick = {
                         if (uiState.hosts.isEmpty()) {
                             actions.onOpenPairing()
@@ -321,6 +329,14 @@ fun SessionsScreen(
                         }
                     },
                     onReconnect = { hostId -> actions.onConnectHost(hostId) },
+                    modifier = Modifier.weight(1f),
+                )
+                SkeinTonalCircleButton(
+                    icon = Icons.Outlined.BarChart,
+                    contentDescription = skeinString(SkeinStr.usage_action_open_cd),
+                    onClick = actions.onOpenUsage,
+                    size = 32.dp,
+                    iconSize = 16.dp,
                 )
             }
 
@@ -1103,9 +1119,9 @@ private fun SessionsHostStatusRow(
     hosts: List<HostState>,
     liveHostCount: Int,
     totalHostCount: Int,
-    horizontalPad: Dp,
     onClick: () -> Unit,
     onReconnect: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1155,9 +1171,8 @@ private fun SessionsHostStatusRow(
         contentColor = statusTextColor,
         border = BorderStroke(0.5.dp, tokens.hairlineBorder),
         pressedScale = 0.99f,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = horizontalPad, vertical = 4.dp)
             .height(32.dp),
     ) {
         Row(

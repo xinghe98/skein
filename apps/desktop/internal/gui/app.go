@@ -47,6 +47,7 @@ const (
 	actionProjectOpenModal = "app.open_project"
 	actionSettingsOpen     = "app.settings_open"
 	actionSettingsClose    = "app.settings_close"
+	actionUsageOpen        = "app.usage_open"
 	actionPeerSetPolicy    = "peer.set_policy"
 	actionPeerJumpToThread = "peer.jump_to_thread"
 )
@@ -259,6 +260,18 @@ type App struct {
 	configSaveNotice      string
 	disabledPlugins       []string
 
+	// Local Usage Statistics page state
+	usageSummary       *protocol.UsageSummaryResult
+	usageRange         protocol.UsageRange
+	usageHarnessFilter protocol.HarnessKind
+	usageHostFilter    string
+	usageChartMetric   string // "tokens" | "cost"
+	usageLoading       bool
+	usageErr           string
+	usageReqSeq        uint64
+	usageMu            sync.Mutex
+	pendingUsage       *pendingUsageOutcome
+
 	// Fine-grained retained-signals layers (Layer A splits + Layer C persistent drafts + Layer D domain revisions)
 	sidebarWidthSig        *ui.Signal[float32]
 	rightPanelWidthSig     *ui.Signal[float32]
@@ -279,6 +292,7 @@ type App struct {
 	overlayRev         *ui.Signal[uint64]
 	terminalRev        *ui.Signal[uint64]
 	pairingTickRev     *ui.Signal[uint64]
+	usageRev           *ui.Signal[uint64]
 
 	toastMu      sync.Mutex
 	toastText    string
@@ -576,6 +590,8 @@ func New(opts Options) *App {
 		usingLivePool:              bootConnecting,
 		directoryPicker:            opts.DirectoryPicker,
 		settingsPage:               settingsPageGeneral,
+		usageRange:                 protocol.UsageRange30D,
+		usageChartMetric:           "tokens",
 		bgCtx:                      bgCtx,
 		bgCancel:                   bgCancel,
 		hostMap:                    make(map[string]client.HostState),
@@ -3747,6 +3763,11 @@ func (app *App) registerActions() {
 
 	reg.Register(actionSettingsClose, "Close Settings and return to workspace", func(map[string]string) error {
 		app.closeSettings()
+		return nil
+	})
+
+	reg.Register(actionUsageOpen, "Open Usage & Spend", func(map[string]string) error {
+		app.openSettings(settingsPageUsage)
 		return nil
 	})
 

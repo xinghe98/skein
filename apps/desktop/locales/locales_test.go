@@ -625,6 +625,62 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := zh.SessionDeleteConfirmAction(); got != "确认删除" {
 		t.Fatalf("zh-CN SessionDeleteConfirmAction = %q", got)
 	}
+
+	// Verify local Usage Statistics bilingual entries.
+	if got := en.SidebarUsage(); got != "Usage" || zh.SidebarUsage() != "用量统计" {
+		t.Fatalf("SidebarUsage unexpected: en=%q zh=%q", en.SidebarUsage(), zh.SidebarUsage())
+	}
+	if got := en.SettingsPageUsage(); got != "Usage" || zh.SettingsPageUsage() != "用量统计" {
+		t.Fatalf("SettingsPageUsage unexpected: en=%q zh=%q", en.SettingsPageUsage(), zh.SettingsPageUsage())
+	}
+	if got := en.SettingsPageUsageDesc(); !strings.Contains(got, "Local usage recorded by Skein") {
+		t.Fatalf("en-US SettingsPageUsageDesc = %q", got)
+	}
+	if got := zh.SettingsPageUsageDesc(); !strings.Contains(got, "仅统计本地通过 Skein 使用的记录") {
+		t.Fatalf("zh-CN SettingsPageUsageDesc = %q", got)
+	}
+	if got := en.UsageKpiSpend(); got != "Spend" || zh.UsageKpiSpend() != "花费" {
+		t.Fatalf("UsageKpiSpend unexpected: en=%q zh=%q", en.UsageKpiSpend(), zh.UsageKpiSpend())
+	}
+	if got := en.UsageKpiTokens(); got != "Total Tokens" || zh.UsageKpiTokens() != "Token 总量" {
+		t.Fatalf("UsageKpiTokens unexpected: en=%q zh=%q", en.UsageKpiTokens(), zh.UsageKpiTokens())
+	}
+	if got := en.UsageKpiActivity(); got != "Activity" || zh.UsageKpiActivity() != "使用情况" {
+		t.Fatalf("UsageKpiActivity unexpected: en=%q zh=%q", en.UsageKpiActivity(), zh.UsageKpiActivity())
+	}
+	if got := en.UsageKpiCacheRate(72); got != "Cache 72%" || zh.UsageKpiCacheRate(72) != "缓存 72%" {
+		t.Fatalf("UsageKpiCacheRate unexpected: en=%q zh=%q", en.UsageKpiCacheRate(72), zh.UsageKpiCacheRate(72))
+	}
+	if got := en.UsageKpiTurnsCount(1); got != "1 turn" {
+		t.Fatalf("en-US UsageKpiTurnsCount(1) = %q", got)
+	}
+	if got := en.UsageKpiTurnsCount(12); got != "12 turns" || zh.UsageKpiTurnsCount(12) != "12 轮" {
+		t.Fatalf("UsageKpiTurnsCount(12) unexpected: en=%q zh=%q", en.UsageKpiTurnsCount(12), zh.UsageKpiTurnsCount(12))
+	}
+	if got := en.UsageKpiSessionsModels(3, 2); got != "3 sessions · 2 models" {
+		t.Fatalf("en-US UsageKpiSessionsModels = %q", got)
+	}
+	if got := zh.UsageKpiSessionsModels(3, 2); got != "3 个会话 · 2 个模型" {
+		t.Fatalf("zh-CN UsageKpiSessionsModels = %q", got)
+	}
+	if got := en.UsageSecDaily(); got != "Daily Activity" || zh.UsageSecDaily() != "每日趋势" {
+		t.Fatalf("UsageSecDaily unexpected: en=%q zh=%q", en.UsageSecDaily(), zh.UsageSecDaily())
+	}
+	if got := en.UsageChartPeak("1.25M"); got != "Peak 1.25M" || zh.UsageChartPeak("1.25M") != "峰值 1.25M" {
+		t.Fatalf("UsageChartPeak unexpected: en=%q zh=%q", en.UsageChartPeak("1.25M"), zh.UsageChartPeak("1.25M"))
+	}
+	if got := en.UsageModelTokenDetail(4, "12K", "3.4K", "8.1K"); !strings.Contains(got, "4 turns") || !strings.Contains(got, "In 12K") {
+		t.Fatalf("en-US UsageModelTokenDetail = %q", got)
+	}
+	if got := zh.UsageModelTokenDetail(4, "12K", "3.4K", "8.1K"); !strings.Contains(got, "4 轮") || !strings.Contains(got, "输入 12K") {
+		t.Fatalf("zh-CN UsageModelTokenDetail = %q", got)
+	}
+	if got := en.UsageCostSourceEstimated(); got != "est." || zh.UsageCostSourceEstimated() != "估算" {
+		t.Fatalf("UsageCostSourceEstimated unexpected: en=%q zh=%q", en.UsageCostSourceEstimated(), zh.UsageCostSourceEstimated())
+	}
+	if got := en.UsageFootnote(); got == "" || zh.UsageFootnote() == "" {
+		t.Fatalf("UsageFootnote unexpectedly empty")
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

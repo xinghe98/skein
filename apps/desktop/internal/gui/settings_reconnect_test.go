@@ -122,4 +122,22 @@ func TestDesktopSettingsReconnectScopesLockoutToConnectingHost(t *testing.T) {
 		t.Fatalf("expected exactly 1 disabled and 1 enabled project New Thread button across hosts; disabled=%d enabled=%d",
 			disabledNewCount, enabledNewCount)
 	}
+
+	// 3. Usage page remains accessible while a host reconnects, and only the
+	// reconnecting host's Usage filter pill is disabled.
+	app.selectSettingsPage(settingsPageUsage)
+	tt.Frame()
+
+	accAllHosts, ok := tt.AccessByRole(ui.RoleRadio, app.msgs().UsageFilterAllHosts())
+	if !ok || accAllHosts.Disabled {
+		t.Fatalf("expected All Hosts usage filter enabled while one host is live; ok=%v acc=%+v", ok, accAllHosts)
+	}
+	accReconnHost, ok := tt.AccessByRole(ui.RoleRadio, "dev-reconn")
+	if !ok || !accReconnHost.Disabled {
+		t.Fatalf("expected reconnecting host usage filter pill Disabled=true; ok=%v acc=%+v", ok, accReconnHost)
+	}
+	accLiveHost, ok := tt.AccessByRole(ui.RoleRadio, "dev-live")
+	if !ok || accLiveHost.Disabled {
+		t.Fatalf("expected live host usage filter pill enabled; ok=%v acc=%+v", ok, accLiveHost)
+	}
 }

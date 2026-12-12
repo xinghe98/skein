@@ -583,6 +583,51 @@ enum class SkeinStringKey(val id: String) {
     TRANSPORT_RELAY("transport_relay"),
     TRANSPORT_SSH("transport_ssh"),
     TRANSPORT_WSS("transport_wss"),
+    USAGE_ACTION_OPEN_CD("usage_action_open_cd"),
+    USAGE_ACTION_REFRESH("usage_action_refresh"),
+    USAGE_CHART_METRIC_COST("usage_chart_metric_cost"),
+    USAGE_CHART_METRIC_TOKENS("usage_chart_metric_tokens"),
+    USAGE_CHART_PEAK_LABEL("usage_chart_peak_label"),
+    USAGE_CHART_TITLE("usage_chart_title"),
+    USAGE_COST_BADGE_EST("usage_cost_badge_est"),
+    USAGE_COST_BADGE_MIXED("usage_cost_badge_mixed"),
+    USAGE_COST_BADGE_UNPRICED("usage_cost_badge_unpriced"),
+    USAGE_EMPTY_BODY("usage_empty_body"),
+    USAGE_EMPTY_TITLE("usage_empty_title"),
+    USAGE_ERROR_PREFIX("usage_error_prefix"),
+    USAGE_FILTER_ALL_HARNESSES("usage_filter_all_harnesses"),
+    USAGE_FILTER_ALL_HOSTS("usage_filter_all_hosts"),
+    USAGE_FOOTNOTE("usage_footnote"),
+    USAGE_HARNESS_META("usage_harness_meta"),
+    USAGE_KPI_CACHE_RATE("usage_kpi_cache_rate"),
+    USAGE_KPI_COST_ESTIMATED_ONLY("usage_kpi_cost_estimated_only"),
+    USAGE_KPI_COST_LABEL("usage_kpi_cost_label"),
+    USAGE_KPI_COST_REPORTED_EST("usage_kpi_cost_reported_est"),
+    USAGE_KPI_COST_REPORTED_ONLY("usage_kpi_cost_reported_only"),
+    USAGE_KPI_COST_UNPRICED("usage_kpi_cost_unpriced"),
+    USAGE_KPI_SESSIONS_MODELS("usage_kpi_sessions_models"),
+    USAGE_KPI_TOKENS_BREAKDOWN("usage_kpi_tokens_breakdown"),
+    USAGE_KPI_TOKENS_LABEL("usage_kpi_tokens_label"),
+    USAGE_KPI_TURNS_LABEL("usage_kpi_turns_label"),
+    USAGE_KPI_TURNS_VALUE("usage_kpi_turns_value"),
+    USAGE_LOADING("usage_loading"),
+    USAGE_MODEL_CACHE_META("usage_model_cache_meta"),
+    USAGE_MODEL_META("usage_model_meta"),
+    USAGE_MODEL_UNKNOWN("usage_model_unknown"),
+    USAGE_PROJECT_UNKNOWN("usage_project_unknown"),
+    USAGE_RANGE_30D("usage_range_30d"),
+    USAGE_RANGE_7D("usage_range_7d"),
+    USAGE_RANGE_ALL("usage_range_all"),
+    USAGE_RANGE_TODAY("usage_range_today"),
+    USAGE_SECTION_HARNESSES("usage_section_harnesses"),
+    USAGE_SECTION_MODELS("usage_section_models"),
+    USAGE_SECTION_PROJECTS("usage_section_projects"),
+    USAGE_SECTION_SESSIONS("usage_section_sessions"),
+    USAGE_SESSION_META("usage_session_meta"),
+    USAGE_SETTINGS_ROW_SUBTITLE("usage_settings_row_subtitle"),
+    USAGE_SETTINGS_ROW_TITLE("usage_settings_row_title"),
+    USAGE_SUBTITLE("usage_subtitle"),
+    USAGE_TITLE("usage_title"),
     WHERE_BRANCH_CURRENT("where_branch_current"),
     WHERE_BRANCH_DEFAULT("where_branch_default"),
     WHERE_BRANCH_FROM_BRANCH("where_branch_from_branch"),
@@ -1193,6 +1238,51 @@ object SkeinStr {
     const val transport_relay: String = "transport_relay"
     const val transport_ssh: String = "transport_ssh"
     const val transport_wss: String = "transport_wss"
+    const val usage_action_open_cd: String = "usage_action_open_cd"
+    const val usage_action_refresh: String = "usage_action_refresh"
+    const val usage_chart_metric_cost: String = "usage_chart_metric_cost"
+    const val usage_chart_metric_tokens: String = "usage_chart_metric_tokens"
+    const val usage_chart_peak_label: String = "usage_chart_peak_label"
+    const val usage_chart_title: String = "usage_chart_title"
+    const val usage_cost_badge_est: String = "usage_cost_badge_est"
+    const val usage_cost_badge_mixed: String = "usage_cost_badge_mixed"
+    const val usage_cost_badge_unpriced: String = "usage_cost_badge_unpriced"
+    const val usage_empty_body: String = "usage_empty_body"
+    const val usage_empty_title: String = "usage_empty_title"
+    const val usage_error_prefix: String = "usage_error_prefix"
+    const val usage_filter_all_harnesses: String = "usage_filter_all_harnesses"
+    const val usage_filter_all_hosts: String = "usage_filter_all_hosts"
+    const val usage_footnote: String = "usage_footnote"
+    const val usage_harness_meta: String = "usage_harness_meta"
+    const val usage_kpi_cache_rate: String = "usage_kpi_cache_rate"
+    const val usage_kpi_cost_estimated_only: String = "usage_kpi_cost_estimated_only"
+    const val usage_kpi_cost_label: String = "usage_kpi_cost_label"
+    const val usage_kpi_cost_reported_est: String = "usage_kpi_cost_reported_est"
+    const val usage_kpi_cost_reported_only: String = "usage_kpi_cost_reported_only"
+    const val usage_kpi_cost_unpriced: String = "usage_kpi_cost_unpriced"
+    const val usage_kpi_sessions_models: String = "usage_kpi_sessions_models"
+    const val usage_kpi_tokens_breakdown: String = "usage_kpi_tokens_breakdown"
+    const val usage_kpi_tokens_label: String = "usage_kpi_tokens_label"
+    const val usage_kpi_turns_label: String = "usage_kpi_turns_label"
+    const val usage_kpi_turns_value: String = "usage_kpi_turns_value"
+    const val usage_loading: String = "usage_loading"
+    const val usage_model_cache_meta: String = "usage_model_cache_meta"
+    const val usage_model_meta: String = "usage_model_meta"
+    const val usage_model_unknown: String = "usage_model_unknown"
+    const val usage_project_unknown: String = "usage_project_unknown"
+    const val usage_range_30d: String = "usage_range_30d"
+    const val usage_range_7d: String = "usage_range_7d"
+    const val usage_range_all: String = "usage_range_all"
+    const val usage_range_today: String = "usage_range_today"
+    const val usage_section_harnesses: String = "usage_section_harnesses"
+    const val usage_section_models: String = "usage_section_models"
+    const val usage_section_projects: String = "usage_section_projects"
+    const val usage_section_sessions: String = "usage_section_sessions"
+    const val usage_session_meta: String = "usage_session_meta"
+    const val usage_settings_row_subtitle: String = "usage_settings_row_subtitle"
+    const val usage_settings_row_title: String = "usage_settings_row_title"
+    const val usage_subtitle: String = "usage_subtitle"
+    const val usage_title: String = "usage_title"
     const val where_branch_current: String = "where_branch_current"
     const val where_branch_default: String = "where_branch_default"
     const val where_branch_from_branch: String = "where_branch_from_branch"
@@ -1302,7 +1392,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(598) {
+    private fun buildEnUs(): Map<String, String> = buildMap(643) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1882,6 +1972,51 @@ object SkeinStringCatalog {
         put("transport_relay", "E2EE Relay")
         put("transport_ssh", "SSH")
         put("transport_wss", "Direct WSS")
+        put("usage_action_open_cd", "Open usage statistics")
+        put("usage_action_refresh", "Refresh")
+        put("usage_chart_metric_cost", "Cost")
+        put("usage_chart_metric_tokens", "Tokens")
+        put("usage_chart_peak_label", "Peak %1\$s")
+        put("usage_chart_title", "Daily Activity")
+        put("usage_cost_badge_est", "est.")
+        put("usage_cost_badge_mixed", "mixed")
+        put("usage_cost_badge_unpriced", "—")
+        put("usage_empty_body", "Start a turn in Skein to track models, token counts, and estimated spend locally.")
+        put("usage_empty_title", "No local usage recorded yet")
+        put("usage_error_prefix", "Could not load usage: %1\$s")
+        put("usage_filter_all_harnesses", "All Engines")
+        put("usage_filter_all_hosts", "All Hosts")
+        put("usage_footnote", "Calculated strictly from local Skein session logs. Exact cost reported by OMP/OpenCode is used first; other models use built-in offline reference rates.")
+        put("usage_harness_meta", "%1\$d turns · %2\$d sessions")
+        put("usage_kpi_cache_rate", "Cache %1\$d%%")
+        put("usage_kpi_cost_estimated_only", "Estimated from local model rates")
+        put("usage_kpi_cost_label", "Spend")
+        put("usage_kpi_cost_reported_est", "Reported %1\$s · Est. %2\$s")
+        put("usage_kpi_cost_reported_only", "Reported by local harnesses")
+        put("usage_kpi_cost_unpriced", "%1\$d unpriced turns")
+        put("usage_kpi_sessions_models", "%1\$d sessions · %2\$d models")
+        put("usage_kpi_tokens_breakdown", "In %1\$s · Out %2\$s · Cache %3\$s")
+        put("usage_kpi_tokens_label", "Tokens")
+        put("usage_kpi_turns_label", "Activity")
+        put("usage_kpi_turns_value", "%1\$d turns")
+        put("usage_loading", "Loading local usage…")
+        put("usage_model_cache_meta", "Cache %1\$s · Reason %2\$s")
+        put("usage_model_meta", "%1\$d turns · In %2\$s · Out %3\$s")
+        put("usage_model_unknown", "Unknown Model")
+        put("usage_project_unknown", "Unnamed Project")
+        put("usage_range_30d", "30d")
+        put("usage_range_7d", "7d")
+        put("usage_range_all", "All")
+        put("usage_range_today", "Today")
+        put("usage_section_harnesses", "By Harness")
+        put("usage_section_models", "By Model")
+        put("usage_section_projects", "By Project")
+        put("usage_section_sessions", "Recent Sessions")
+        put("usage_session_meta", "%1\$s · %2\$d turns")
+        put("usage_settings_row_subtitle", "Local models, tokens, and estimated cost")
+        put("usage_settings_row_title", "Usage & Spend")
+        put("usage_subtitle", "Local Skein activity · No external billing APIs")
+        put("usage_title", "Usage")
         put("where_branch_current", "Current")
         put("where_branch_default", "Default")
         put("where_branch_from_branch", "Create from branch")
@@ -1903,7 +2038,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(598) {
+    private fun buildZhCn(): Map<String, String> = buildMap(643) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2483,6 +2618,51 @@ object SkeinStringCatalog {
         put("transport_relay", "E2EE 中继")
         put("transport_ssh", "SSH")
         put("transport_wss", "直连 WSS")
+        put("usage_action_open_cd", "打开用量统计")
+        put("usage_action_refresh", "刷新")
+        put("usage_chart_metric_cost", "花费")
+        put("usage_chart_metric_tokens", "Token")
+        put("usage_chart_peak_label", "峰值 %1\$s")
+        put("usage_chart_title", "每日趋势")
+        put("usage_cost_badge_est", "估算")
+        put("usage_cost_badge_mixed", "混合")
+        put("usage_cost_badge_unpriced", "—")
+        put("usage_empty_body", "在 Skein 中完成任意一轮对话后，这里会自动统计模型、Token 与花费情况。")
+        put("usage_empty_title", "暂无本地使用记录")
+        put("usage_error_prefix", "无法加载用量统计：%1\$s")
+        put("usage_filter_all_harnesses", "全部引擎")
+        put("usage_filter_all_hosts", "全部主机")
+        put("usage_footnote", "数据完全来自本地 Skein 会话记录，绝不请求外部余额或账单接口。优先使用 OMP/OpenCode 回报的实际花费，其余模型按内置离线费率估算。")
+        put("usage_harness_meta", "%1\$d 轮 · %2\$d 个会话")
+        put("usage_kpi_cache_rate", "缓存命中 %1\$d%%")
+        put("usage_kpi_cost_estimated_only", "按本地内置费率估算")
+        put("usage_kpi_cost_label", "花费")
+        put("usage_kpi_cost_reported_est", "实报 %1\$s · 估算 %2\$s")
+        put("usage_kpi_cost_reported_only", "由本地引擎直接回报")
+        put("usage_kpi_cost_unpriced", "%1\$d 轮未匹配费率")
+        put("usage_kpi_sessions_models", "%1\$d 个会话 · %2\$d 个模型")
+        put("usage_kpi_tokens_breakdown", "输入 %1\$s · 输出 %2\$s · 缓存 %3\$s")
+        put("usage_kpi_tokens_label", "Token 总量")
+        put("usage_kpi_turns_label", "使用情况")
+        put("usage_kpi_turns_value", "%1\$d 轮")
+        put("usage_loading", "正在汇总本地用量…")
+        put("usage_model_cache_meta", "缓存 %1\$s · 推理 %2\$s")
+        put("usage_model_meta", "%1\$d 轮 · 输入 %2\$s · 输出 %3\$s")
+        put("usage_model_unknown", "未知模型")
+        put("usage_project_unknown", "未命名项目")
+        put("usage_range_30d", "30天")
+        put("usage_range_7d", "7天")
+        put("usage_range_all", "全部")
+        put("usage_range_today", "今天")
+        put("usage_section_harnesses", "按引擎统计")
+        put("usage_section_models", "按模型统计")
+        put("usage_section_projects", "按项目统计")
+        put("usage_section_sessions", "近期会话用量")
+        put("usage_session_meta", "%1\$s · %2\$d 轮")
+        put("usage_settings_row_subtitle", "统计本地模型、Token 消耗与估算花费")
+        put("usage_settings_row_title", "用量与花费")
+        put("usage_subtitle", "仅统计本地通过 Skein 使用的记录，不请求外部余额接口")
+        put("usage_title", "用量统计")
         put("where_branch_current", "当前")
         put("where_branch_default", "默认")
         put("where_branch_from_branch", "从分支新建")

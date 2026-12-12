@@ -1,0 +1,593 @@
+package io.github.xinghe98.skein
+
+import io.github.xinghe98.skein.bridge.ClientBridgeState
+import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
+import io.github.xinghe98.skein.bridge.IssuedTokenEvent
+import io.github.xinghe98.skein.bridge.SecurityAlertEvent
+import io.github.xinghe98.skein.bridge.SkeinMobileClient
+import io.github.xinghe98.skein.core.mobile.Bridge
+import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.SkeinStringCatalog
+import io.github.xinghe98.skein.protocol.HostInfo
+import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.PairingBundle
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.TokenUsage
+import io.github.xinghe98.skein.protocol.TurnCompletedPayload
+import io.github.xinghe98.skein.protocol.UsageSummaryParams
+import io.github.xinghe98.skein.protocol.UsageSummaryResult
+import io.github.xinghe98.skein.protocol.UsageTotals
+import io.github.xinghe98.skein.security.InMemoryTokenStore
+import io.github.xinghe98.skein.security.StoredHostRecord
+import io.github.xinghe98.skein.state.DetailRoute
+import io.github.xinghe98.skein.state.InMemoryAppPreferences
+import io.github.xinghe98.skein.state.SkeinAppViewModel
+import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.state.toUiActions
+import io.github.xinghe98.skein.ui.components.SkeinBrandId
+import io.github.xinghe98.skein.ui.screens.formatCompactTokens
+import io.github.xinghe98.skein.ui.screens.formatCostUsd
+import io.github.xinghe98.skein.ui.screens.resolveUsageBrand
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class UsageParityTest {
+
+    @Test
+    fun `usage summary DTOs deserialize Go wire format accurately`() {
+        assertEquals("usage.summary", ProtocolConstants.METHOD_USAGE_SUMMARY)
+
+        val wireJson = """
+            {
+              "host_id": "host-devbox",
+              "range": "30d",
+              "from": "2026-11-12T00:00:00Z",
+              "to": "2026-12-12T10:00:00Z",
+              "totals": {
+                "turns": 15,
+                "sessions": 4,
+                "input_tokens": 14000,
+                "output_tokens": 3000,
+                "reasoning_tokens": 700,
+                "cached_tokens": 10000,
+                "cache_write_tokens": 500,
+                "total_tokens": 20000,
+                "cost_usd": 2.0,
+                "reported_cost_usd": 0.6,
+                "estimated_cost_usd": 1.4,
+                "unpriced_turns": 2,
+                "cache_hit_rate": 0.5
+              },
+              "by_model": [
+                {
+                  "model": "claude-sonnet-4.5",
+                  "display_name": "Claude Sonnet 4.5",
+                  "provider": "anthropic",
+                  "brand": "anthropic",
+                  "harness": "omp",
+                  "turns": 9,
+                  "sessions": 2,
+                  "input_tokens": 6000,
+                  "output_tokens": 1800,
+                  "reasoning_tokens": 400,
+                  "cached_tokens": 6000,
+                  "cache_write_tokens": 500,
+                  "total_tokens": 12000,
+                  "cost_usd": 1.25,
+                  "cost_source": "reported",
+                  "token_share": 0.6,
+                  "cost_share": 0.625,
+                  "last_used_at": "2026-12-12T09:50:00Z"
+                }
+              ],
+              "by_harness": [
+                {
+                  "harness": "omp",
+                  "brand": "omp",
+                  "turns": 9,
+                  "sessions": 2,
+                  "total_tokens": 12000,
+                  "cost_usd": 1.25,
+                  "token_share": 0.6,
+                  "cost_share": 0.625
+                }
+              ],
+              "by_project": [
+                {
+                  "project_id": "proj-skein",
+                  "project_name": "skein",
+                  "turns": 15,
+                  "sessions": 4,
+                  "total_tokens": 20000,
+                  "cost_usd": 2.0,
+                  "token_share": 1.0
+                }
+              ],
+              "daily": [
+                {
+                  "date": "2026-12-11",
+                  "turns": 6,
+                  "input_tokens": 5000,
+                  "output_tokens": 1200,
+                  "cached_tokens": 4000,
+                  "total_tokens": 8000,
+                  "cost_usd": 0.75
+                },
+                {
+                  "date": "2026-12-12",
+                  "turns": 9,
+                  "input_tokens": 9000,
+                  "output_tokens": 1800,
+                  "cached_tokens": 6000,
+                  "total_tokens": 12000,
+                  "cost_usd": 1.25
+                }
+              ],
+              "recent_sessions": [
+                {
+                  "session_id": "sess-ssh-pinning",
+                  "host_id": "host-devbox",
+                  "title": "SSH keepalive & Ed25519 pinning",
+                  "project_id": "proj-skein",
+                  "project_name": "skein",
+                  "harness": "omp",
+                  "model": "claude-sonnet-4.5",
+                  "brand": "anthropic",
+                  "turns": 9,
+                  "total_tokens": 12000,
+                  "cost_usd": 1.25,
+                  "cost_source": "reported",
+                  "last_used_at": "2026-12-12T09:50:00Z"
+                }
+              ],
+              "generated_at": "2026-12-12T10:00:00Z"
+            }
+        """.trimIndent()
+
+        val decoded = ProtocolJson.decodeFromString<UsageSummaryResult>(wireJson)
+        assertEquals("host-devbox", decoded.hostId)
+        assertEquals("30d", decoded.range)
+        assertEquals("2026-11-12T00:00:00Z", decoded.from)
+        assertEquals(15L, decoded.totals.turns)
+        assertEquals(4L, decoded.totals.sessions)
+        assertEquals(500L, decoded.totals.cacheWriteTokens)
+        assertEquals(20_000L, decoded.totals.totalTokens)
+        assertEquals(2.0, decoded.totals.costUsd, 1e-9)
+        assertEquals(0.6, decoded.totals.reportedCostUsd, 1e-9)
+        assertEquals(1.4, decoded.totals.estimatedCostUsd, 1e-9)
+        assertEquals(2L, decoded.totals.unpricedTurns)
+        assertEquals(0.5, decoded.totals.cacheHitRate, 1e-9)
+
+        assertEquals(1, decoded.byModel.size)
+        assertEquals("claude-sonnet-4.5", decoded.byModel[0].model)
+        assertEquals("Claude Sonnet 4.5", decoded.byModel[0].displayName)
+        assertEquals("reported", decoded.byModel[0].costSource)
+        assertEquals(1, decoded.byHarness.size)
+        assertEquals("omp", decoded.byHarness[0].harness)
+        assertEquals(1, decoded.byProject.size)
+        assertEquals("skein", decoded.byProject[0].projectName)
+        assertEquals(2, decoded.daily.size)
+        assertEquals("2026-12-11", decoded.daily[0].date)
+        assertEquals("2026-12-12", decoded.daily[1].date)
+        assertEquals(1, decoded.recentSessions.size)
+        assertEquals("sess-ssh-pinning", decoded.recentSessions[0].sessionId)
+
+        // Extended TokenUsage & TurnCompletedPayload wire compatibility
+        val turnJson = """
+            {
+              "turn_id": "t-42",
+              "stop_reason": "end_turn",
+              "duration_ms": 1820,
+              "harness": "omp",
+              "model": "claude-sonnet-4.5",
+              "usage": {
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "reasoning_tokens": 100,
+                "cached_tokens": 4000,
+                "cache_write_tokens": 250,
+                "cost_usd": 0.0185,
+                "cost_source": "reported"
+              }
+            }
+        """.trimIndent()
+        val turn = ProtocolJson.decodeFromString<TurnCompletedPayload>(turnJson)
+        assertEquals("t-42", turn.turnId)
+        assertEquals("omp", turn.harness)
+        assertEquals("claude-sonnet-4.5", turn.model)
+        assertEquals(
+            TokenUsage(
+                inputTokens = 1200L,
+                outputTokens = 340L,
+                reasoningTokens = 100L,
+                cachedTokens = 4000L,
+                cacheWriteTokens = 250L,
+                costUsd = 0.0185,
+                costSource = "reported",
+            ),
+            turn.usage,
+        )
+
+        // Params wire keys
+        val encodedParams = ProtocolJson.encodeToString(
+            UsageSummaryParams(
+                range = "7d",
+                harness = "codex",
+                projectId = "proj-skein",
+                tzOffsetMinutes = 480,
+            ),
+        )
+        assertTrue(encodedParams.contains("\"range\":\"7d\""))
+        assertTrue(encodedParams.contains("\"harness\":\"codex\""))
+        assertTrue(encodedParams.contains("\"project_id\":\"proj-skein\""))
+        assertTrue(encodedParams.contains("\"tz_offset_minutes\":480"))
+    }
+
+    @Test
+    fun `demo preview bridge client returns consistent usage summaries across ranges harnesses and hosts`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val demo = DemoPreviewBridgeClient()
+
+            val today = demo.getUsageSummary("", UsageSummaryParams(range = ProtocolConstants.USAGE_RANGE_TODAY)).getOrThrow()
+            val d7 = demo.getUsageSummary("", UsageSummaryParams(range = ProtocolConstants.USAGE_RANGE_7D)).getOrThrow()
+            val d30 = demo.getUsageSummary("", UsageSummaryParams(range = ProtocolConstants.USAGE_RANGE_30D)).getOrThrow()
+            val all = demo.getUsageSummary("", UsageSummaryParams(range = ProtocolConstants.USAGE_RANGE_ALL)).getOrThrow()
+
+            assertTrue("today turns must be positive", today.totals.turns > 0L)
+            assertTrue("7d turns (${d7.totals.turns}) > today (${today.totals.turns})", d7.totals.turns > today.totals.turns)
+            assertTrue("30d turns (${d30.totals.turns}) > 7d (${d7.totals.turns})", d30.totals.turns > d7.totals.turns)
+            assertTrue("all turns (${all.totals.turns}) > 30d (${d30.totals.turns})", all.totals.turns > d30.totals.turns)
+
+            assertTrue("30d should include reported and estimated spend", d30.totals.reportedCostUsd > 0.0 && d30.totals.estimatedCostUsd > 0.0)
+            assertTrue("30d should include multiple models", d30.byModel.size >= 3)
+            assertTrue("30d should include daily points", d30.daily.isNotEmpty())
+            val demoSessionIds = demo.state.value.snapshot.sessions.keys
+            assertTrue(
+                "30d recent sessions should match live demo session IDs for click-through navigation",
+                d30.recentSessions.any { it.sessionId in demoSessionIds },
+            )
+
+            // Harness filter narrows strictly to matching harness (Codex & Droid)
+            val codexOnly = demo.getUsageSummary(
+                "",
+                UsageSummaryParams(range = ProtocolConstants.USAGE_RANGE_30D, harness = ProtocolConstants.HARNESS_CODEX),
+            ).getOrThrow()
+            assertTrue(codexOnly.totals.turns > 0L)
+            assertTrue(codexOnly.byModel.all { it.harness == ProtocolConstants.HARNESS_CODEX })
+            assertTrue(codexOnly.byHarness.all { it.harness == ProtocolConstants.HARNESS_CODEX })
+            assertTrue(codexOnly.recentSessions.all { it.harness == ProtocolConstants.HARNESS_CODEX })
+
+            val droidOnly = demo.getUsageSummary(
+                "",
+                UsageSummaryParams(range = ProtocolConstants.USAGE_RANGE_30D, harness = ProtocolConstants.HARNESS_DROID),
+            ).getOrThrow()
+            assertTrue("droid demo usage turns must be positive", droidOnly.totals.turns > 0L)
+            assertTrue(droidOnly.byModel.all { it.harness == ProtocolConstants.HARNESS_DROID })
+            assertTrue(droidOnly.byHarness.all { it.harness == ProtocolConstants.HARNESS_DROID })
+            assertTrue(droidOnly.recentSessions.all { it.harness == ProtocolConstants.HARNESS_DROID })
+
+            // Host filter narrows strictly to matching host
+            val devboxOnly = demo.getUsageSummary(
+                "host-devbox",
+                UsageSummaryParams(range = ProtocolConstants.USAGE_RANGE_30D),
+            ).getOrThrow()
+            assertEquals("host-devbox", devboxOnly.hostId)
+            assertTrue(devboxOnly.totals.turns in 1L until d30.totals.turns)
+            assertTrue(devboxOnly.recentSessions.all { it.hostId == "host-devbox" })
+
+            // Unmatched harness produces clean empty summary
+            val none = demo.getUsageSummary(
+                "",
+                UsageSummaryParams(range = ProtocolConstants.USAGE_RANGE_30D, harness = "nonexistent"),
+            ).getOrThrow()
+            assertEquals(0L, none.totals.turns)
+            assertTrue(none.byModel.isEmpty())
+
+            demo.close()
+        }
+
+    @Test
+    fun `compiled gomobile Bridge exposes getUsageSummaryJSON`() {
+        val method = Bridge::class.java.methods.firstOrNull { m ->
+            m.name == "getUsageSummaryJSON" &&
+                m.parameterTypes.map { it.name } == listOf("java.lang.String", "java.lang.String")
+        }
+        assertNotNull("Bridge must expose getUsageSummaryJSON(String, String)", method)
+        assertEquals("java.lang.String", method!!.returnType.name)
+    }
+
+    @Test
+    fun `formatCompactTokens matches Go FormatCompactTokens 1 to 1 across all edge cases`() {
+        val vectors = listOf(
+            -500L to "0",
+            -1L to "0",
+            0L to "0",
+            42L to "42",
+            842L to "842",
+            999L to "999",
+            1_000L to "1K",
+            1_200L to "1.2K",
+            1_500L to "1.5K",
+            12_500L to "12.5K",
+            48_500L to "48.5K",
+            99_900L to "99.9K",
+            99_950L to "100K",
+            100_000L to "100K",
+            999_000L to "999K",
+            999_500L to "1M",
+            1_000_000L to "1M",
+            1_250_000L to "1.25M",
+            14_200_000L to "14.2M",
+            14_000_000L to "14M",
+            100_000_000L to "100M",
+            999_500_000L to "1B",
+            1_000_000_000L to "1B",
+            1_120_000_000L to "1.12B",
+            12_500_000_000L to "12.5B",
+            120_000_000_000L to "120B",
+        )
+        vectors.forEach { (input, expected) ->
+            assertEquals("formatCompactTokens($input)", expected, formatCompactTokens(input))
+        }
+    }
+
+    @Test
+    fun `formatCostUsd matches Go FormatCostUSD 1 to 1 across all edge cases`() {
+        val vectors = listOf(
+            Triple(0.0, ProtocolConstants.USAGE_COST_SOURCE_UNKNOWN, "—"),
+            Triple(-1.5, ProtocolConstants.USAGE_COST_SOURCE_UNKNOWN, "—"),
+            Triple(Double.NaN, ProtocolConstants.USAGE_COST_SOURCE_UNKNOWN, "—"),
+            Triple(0.0, ProtocolConstants.USAGE_COST_SOURCE_ESTIMATED, "$0.00"),
+            Triple(0.0, ProtocolConstants.USAGE_COST_SOURCE_REPORTED, "$0.00"),
+            Triple(0.0, "", "$0.00"),
+            Triple(-0.25, "", "$0.00"),
+            Triple(Double.POSITIVE_INFINITY, "", "$0.00"),
+            Triple(0.0001, ProtocolConstants.USAGE_COST_SOURCE_ESTIMATED, "$0.0001"),
+            Triple(0.0042, ProtocolConstants.USAGE_COST_SOURCE_REPORTED, "$0.0042"),
+            Triple(0.01, ProtocolConstants.USAGE_COST_SOURCE_REPORTED, "$0.01"),
+            Triple(12.48, ProtocolConstants.USAGE_COST_SOURCE_MIXED, "$12.48"),
+            Triple(999.99, ProtocolConstants.USAGE_COST_SOURCE_REPORTED, "$999.99"),
+            Triple(999.999, ProtocolConstants.USAGE_COST_SOURCE_REPORTED, "$1,000.00"),
+            Triple(1000.0, ProtocolConstants.USAGE_COST_SOURCE_REPORTED, "$1,000.00"),
+            Triple(1234.56, ProtocolConstants.USAGE_COST_SOURCE_REPORTED, "$1,234.56"),
+            Triple(1234567.89, ProtocolConstants.USAGE_COST_SOURCE_REPORTED, "$1,234,567.89"),
+        )
+        vectors.forEach { (usd, source, expected) ->
+            assertEquals("formatCostUsd($usd, $source)", expected, formatCostUsd(usd, source))
+        }
+    }
+
+    @Test
+    fun `view model opens usage screen switches filters and ignores stale concurrent responses`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(demoMode = true),
+                scope = CoroutineScope(SupervisorJob() + dispatcher),
+            )
+            val actions = vm.toUiActions()
+
+            // openUsage sets route and loads demo summary
+            actions.onOpenUsage()
+            assertEquals(DetailRoute.Usage, vm.uiState.value.detailRoute)
+            assertFalse(vm.uiState.value.usageLoading)
+            assertNull(vm.uiState.value.usageError)
+            val initial30d = vm.uiState.value.usageSummary
+            assertNotNull(initial30d)
+            assertEquals("30d", initial30d!!.range)
+
+            // Switch range to 7d
+            actions.onSelectUsageRange(ProtocolConstants.USAGE_RANGE_7D)
+            assertEquals("7d", vm.uiState.value.usageRange)
+            assertEquals("7d", vm.uiState.value.usageSummary?.range)
+            assertTrue(vm.uiState.value.usageSummary!!.totals.turns < initial30d.totals.turns)
+
+            // Switch harness filter to codex
+            actions.onSelectUsageHarness(ProtocolConstants.HARNESS_CODEX)
+            assertEquals(ProtocolConstants.HARNESS_CODEX, vm.uiState.value.usageHarnessFilter)
+            assertTrue(vm.uiState.value.usageSummary!!.byModel.all { it.harness == ProtocolConstants.HARNESS_CODEX })
+
+            // Switch host filter and chart metric
+            actions.onSelectUsageHost("host-devbox")
+            assertEquals("host-devbox", vm.uiState.value.usageHostFilter)
+            assertEquals("host-devbox", vm.uiState.value.usageSummary?.hostId)
+
+            actions.onSelectUsageChartMetric("cost")
+            assertEquals("cost", vm.uiState.value.usageChartMetric)
+            actions.onSelectUsageChartMetric("tokens")
+            assertEquals("tokens", vm.uiState.value.usageChartMetric)
+
+            // Close and reopen via deep link
+            actions.onCloseDetail()
+            assertNull(vm.uiState.value.detailRoute)
+            vm.handleDeepLink("skein://usage")
+            assertEquals(DetailRoute.Usage, vm.uiState.value.detailRoute)
+
+            vm.close()
+
+            // Verify stale response guard using controllable async client
+            val firstDeferred = CompletableDeferred<Result<UsageSummaryResult>>()
+            val secondDeferred = CompletableDeferred<Result<UsageSummaryResult>>()
+            var callCount = 0
+            val racingClient = object : SkeinMobileClient {
+                private val _state = MutableStateFlow(ClientBridgeState())
+                override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
+                private val _tokens = MutableSharedFlow<IssuedTokenEvent>()
+                override val issuedTokens: Flow<IssuedTokenEvent> = _tokens.asSharedFlow()
+                private val _alerts = MutableSharedFlow<SecurityAlertEvent>()
+                override val securityAlerts: Flow<SecurityAlertEvent> = _alerts.asSharedFlow()
+                override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
+                override suspend fun registerAndConnectPairing(bundleJson: String) = Result.failure<HostInfo>(UnsupportedOperationException())
+                override suspend fun connectHost(hostId: String) = Result.success(Unit)
+                override suspend fun disconnectHost(hostId: String) = Result.success(Unit)
+                override suspend fun removeHost(hostId: String) = Result.success(Unit)
+                override suspend fun refreshSnapshot() = Result.success(Unit)
+                override suspend fun fetchSessionDigest(hostId: String, sessionId: String) = Result.failure<SessionDigest>(UnsupportedOperationException())
+                override suspend fun startTurn(hostId: String, sessionId: String, prompt: String, clientMsgId: String) = Result.success("")
+                override suspend fun steerTurn(hostId: String, sessionId: String, turnId: String, instruction: String, clientMsgId: String) = Result.success("")
+                override suspend fun retryOptimistic(clientMsgId: String) = Result.success(Unit)
+                override suspend fun dismissOptimistic(clientMsgId: String) = false
+                override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String) = Result.success(Unit)
+                override suspend fun respondApproval(hostId: String, sessionId: String, approvalId: String, decision: String, note: String) = Result.success(Unit)
+                override fun setLocale(localeTag: String) = Unit
+                override fun parsePairingPreview(rawJson: String) = Result.failure<PairingBundle>(UnsupportedOperationException())
+                override fun close() = Unit
+                override suspend fun getUsageSummary(hostId: String, params: UsageSummaryParams): Result<UsageSummaryResult> {
+                    callCount += 1
+                    return if (callCount == 1) firstDeferred.await() else secondDeferred.await()
+                }
+            }
+
+            val raceVm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(demoMode = false),
+                liveClientFactory = { racingClient },
+                scope = CoroutineScope(SupervisorJob() + dispatcher),
+            )
+            raceVm.openUsage()
+            assertTrue(raceVm.uiState.value.usageLoading)
+
+            raceVm.selectUsageRange(ProtocolConstants.USAGE_RANGE_TODAY)
+            // Complete the newer request first
+            secondDeferred.complete(
+                Result.success(
+                    UsageSummaryResult(
+                        range = ProtocolConstants.USAGE_RANGE_TODAY,
+                        totals = UsageTotals(turns = 3L, totalTokens = 3_000L),
+                    ),
+                ),
+            )
+            assertFalse(raceVm.uiState.value.usageLoading)
+            assertEquals("today", raceVm.uiState.value.usageSummary?.range)
+            assertEquals(3L, raceVm.uiState.value.usageSummary?.totals?.turns)
+
+            // Late completion of older request must be ignored
+            firstDeferred.complete(
+                Result.success(
+                    UsageSummaryResult(
+                        range = ProtocolConstants.USAGE_RANGE_30D,
+                        totals = UsageTotals(turns = 99L, totalTokens = 999_000L),
+                    ),
+                ),
+            )
+            assertEquals("today", raceVm.uiState.value.usageSummary?.range)
+            assertEquals(3L, raceVm.uiState.value.usageSummary?.totals?.turns)
+
+            raceVm.close()
+        }
+
+    @Test
+    fun `all 45 usage i18n keys resolve in both en-US and zh-CN`() {
+        val keys = listOf(
+            SkeinStr.usage_title,
+            SkeinStr.usage_subtitle,
+            SkeinStr.usage_settings_row_title,
+            SkeinStr.usage_settings_row_subtitle,
+            SkeinStr.usage_action_open_cd,
+            SkeinStr.usage_action_refresh,
+            SkeinStr.usage_range_today,
+            SkeinStr.usage_range_7d,
+            SkeinStr.usage_range_30d,
+            SkeinStr.usage_range_all,
+            SkeinStr.usage_filter_all_harnesses,
+            SkeinStr.usage_filter_all_hosts,
+            SkeinStr.usage_kpi_cost_label,
+            SkeinStr.usage_kpi_tokens_label,
+            SkeinStr.usage_kpi_turns_label,
+            SkeinStr.usage_kpi_turns_value,
+            SkeinStr.usage_kpi_sessions_models,
+            SkeinStr.usage_kpi_cost_reported_est,
+            SkeinStr.usage_kpi_cost_reported_only,
+            SkeinStr.usage_kpi_cost_estimated_only,
+            SkeinStr.usage_kpi_cost_unpriced,
+            SkeinStr.usage_kpi_tokens_breakdown,
+            SkeinStr.usage_kpi_cache_rate,
+            SkeinStr.usage_chart_title,
+            SkeinStr.usage_chart_metric_tokens,
+            SkeinStr.usage_chart_metric_cost,
+            SkeinStr.usage_chart_peak_label,
+            SkeinStr.usage_section_models,
+            SkeinStr.usage_section_harnesses,
+            SkeinStr.usage_section_projects,
+            SkeinStr.usage_section_sessions,
+            SkeinStr.usage_model_unknown,
+            SkeinStr.usage_project_unknown,
+            SkeinStr.usage_model_meta,
+            SkeinStr.usage_model_cache_meta,
+            SkeinStr.usage_cost_badge_est,
+            SkeinStr.usage_cost_badge_mixed,
+            SkeinStr.usage_cost_badge_unpriced,
+            SkeinStr.usage_harness_meta,
+            SkeinStr.usage_session_meta,
+            SkeinStr.usage_empty_title,
+            SkeinStr.usage_empty_body,
+            SkeinStr.usage_loading,
+            SkeinStr.usage_error_prefix,
+            SkeinStr.usage_footnote,
+        )
+        assertEquals(45, keys.size)
+        keys.forEach { key ->
+            val en = SkeinStringCatalog.raw("en-US", key)
+            val zh = SkeinStringCatalog.raw("zh-CN", key)
+            assertTrue("Missing en-US value for $key", en.isNotBlank() && en != key)
+            assertTrue("Missing zh-CN value for $key", zh.isNotBlank() && zh != key)
+        }
+    }
+
+    @Test
+    fun `resolveUsageBrand recognizes droid and factory brand identifiers`() {
+        assertEquals(SkeinBrandId.DROID, resolveUsageBrand(brand = "droid"))
+        assertEquals(SkeinBrandId.DROID, resolveUsageBrand(brand = "factory"))
+        assertEquals(SkeinBrandId.DROID, resolveUsageBrand(brand = "", model = "custom-local", harness = ProtocolConstants.HARNESS_DROID))
+        assertEquals(SkeinBrandId.ANTHROPIC, resolveUsageBrand(brand = "", model = "claude-opus-4-6", harness = ProtocolConstants.HARNESS_DROID))
+    }
+
+    @Test
+    fun `usage refresh lock scopes strictly to reconnecting host while keeping live hosts active`() {
+        val reconnHost = HostState(
+            host = HostInfo(id = "host-reconn", name = "reconn", mode = ProtocolConstants.TRANSPORT_WSS, connected = false),
+            activeMode = ProtocolConstants.TRANSPORT_WSS,
+            phase = ProtocolConstants.PHASE_CONNECTING_WSS,
+        )
+        val liveHost = HostState(
+            host = HostInfo(id = "host-live", name = "live", mode = ProtocolConstants.TRANSPORT_WSS, connected = true),
+            activeMode = ProtocolConstants.TRANSPORT_WSS,
+            phase = ProtocolConstants.PHASE_LIVE,
+        )
+
+        val singleReconn = SkeinUiState(hosts = listOf(reconnHost), usageHostFilter = "")
+        assertTrue(singleReconn.isUsageRefreshLocked)
+
+        val multiPartialAll = SkeinUiState(hosts = listOf(reconnHost, liveHost), usageHostFilter = "")
+        assertFalse(multiPartialAll.isUsageRefreshLocked)
+        assertTrue(multiPartialAll.isHostConnecting("host-reconn"))
+        assertFalse(multiPartialAll.isHostConnecting("host-live"))
+
+        val multiSelectedReconn = multiPartialAll.copy(usageHostFilter = "host-reconn")
+        assertTrue(multiSelectedReconn.isUsageRefreshLocked)
+
+        val multiSelectedLive = multiPartialAll.copy(usageHostFilter = "host-live")
+        assertFalse(multiSelectedLive.isUsageRefreshLocked)
+    }
+}

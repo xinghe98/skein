@@ -703,6 +703,34 @@ func (b *Bridge) RefreshHarnessModelsJSON(hostID, harness string, force bool) (s
 	return marshalJSONString(list)
 }
 
+// GetUsageSummaryJSON fetches local Skein usage statistics from a specific host
+// (when hostID is non-empty) or aggregated across all connected hosts (when hostID is empty).
+// paramsJSON is an optional JSON-encoded protocol.UsageSummaryParams.
+func (b *Bridge) GetUsageSummaryJSON(hostID, paramsJSON string) (string, error) {
+	var params protocol.UsageSummaryParams
+	if trimmed := strings.TrimSpace(paramsJSON); trimmed != "" {
+		if err := json.Unmarshal([]byte(trimmed), &params); err != nil {
+			return "", err
+		}
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+
+	var (
+		res protocol.UsageSummaryResult
+		err error
+	)
+	if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID == "" {
+		res, err = b.pool.GetAllHostsUsageSummary(ctx, params)
+	} else {
+		res, err = b.pool.GetUsageSummary(ctx, trimmedHostID, params)
+	}
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(res)
+}
+
 // CreateSessionJSON creates a new orchestrated agent session on hostID (optionally
 // creating an isolated worktree when createWorktree is true) and returns protocol.Session JSON.
 func (b *Bridge) CreateSessionJSON(hostID, projectID, worktreeID, title, harness, model, accessMode string, createWorktree bool) (string, error) {

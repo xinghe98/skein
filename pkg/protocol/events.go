@@ -103,12 +103,15 @@ type TurnQueuedPayload struct {
 	Interrupt   bool                `json:"interrupt,omitempty"`
 }
 
-// TokenUsage reports optional token metrics at turn completion.
+// TokenUsage reports optional token and cost metrics at turn completion.
 type TokenUsage struct {
-	InputTokens     int64 `json:"input_tokens"`
-	OutputTokens    int64 `json:"output_tokens"`
-	ReasoningTokens int64 `json:"reasoning_tokens,omitempty"`
-	CachedTokens    int64 `json:"cached_tokens,omitempty"`
+	InputTokens      int64   `json:"input_tokens"`
+	OutputTokens     int64   `json:"output_tokens"`
+	ReasoningTokens  int64   `json:"reasoning_tokens,omitempty"`
+	CachedTokens     int64   `json:"cached_tokens,omitempty"`
+	CacheWriteTokens int64   `json:"cache_write_tokens,omitempty"`
+	CostUSD          float64 `json:"cost_usd,omitempty"`
+	CostSource       string  `json:"cost_source,omitempty"` // "reported" | "estimated" | "unknown"
 }
 
 // TurnCompletedPayload is carried by EventTurnCompleted.
@@ -116,6 +119,8 @@ type TurnCompletedPayload struct {
 	TurnID     string      `json:"turn_id"`
 	StopReason string      `json:"stop_reason"` // "end_turn" | "cancelled" | "max_tokens" | "error"
 	DurationMs int64       `json:"duration_ms,omitempty"`
+	Harness    HarnessKind `json:"harness,omitempty"`
+	Model      string      `json:"model,omitempty"`
 	Usage      *TokenUsage `json:"usage,omitempty"`
 }
 

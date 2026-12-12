@@ -880,6 +880,40 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 					_ = reg.Execute(actionRemoteHostsOpen, nil)
 				})
 
+				usageBtn := ui.ButtonBase().Key("btn-sidebar-usage").
+					Group().
+					Label(func() string {
+						app.shellRev.Get()
+						return app.msgs().SidebarUsage()
+					}).
+					Tooltip(func() string {
+						app.shellRev.Get()
+						return app.msgs().SidebarUsage()
+					}).
+					KeepFocus().
+					Style(
+						s.NoShrink(true),
+						s.Radius(RadiusMD),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.Width(28),
+						s.Height(28),
+						transitionInteractiveColors().attr(),
+						rowHoverStyle,
+					)
+				usageBtn.Children(func() {
+					ui.Icon(iconBarChart3).Style(
+						s.Width(16),
+						s.Height(16),
+						s.TextColor(s.Palette.TextMuted),
+						s.GroupHover(s.TextColor(s.Palette.Text)),
+					)
+				})
+				usageBtn.OnClick(func() {
+					_ = reg.Execute(actionUsageOpen, nil)
+				})
+
 				ui.Spacer()
 			})
 	})
