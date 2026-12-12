@@ -6037,3 +6037,451 @@ func TestEmitDiffClearsStaleSessionCountsWithoutBaseline(t *testing.T) {
 		t.Fatalf("expected cleared session counts 0/0, got +%d -%d", updated.Additions, updated.Deletions)
 	}
 }
+
+func TestIdleStoppedEventEvictsHandleAndResumesOnNextTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	drv := newMockDriver(protocol.HarnessCodex, false)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers: []adapter.Driver{drv},
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+
+	repo := initGitRepo(t)
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{
+		Path: repo,
+		Name: "idle-stop-resume-repo",
+	}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+	wt := openRes.Worktrees[0]
+
+	var sess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID:  openRes.ID,
+		WorktreeID: wt.ID,
+		Title:      "Idle Stop Resume Session",
+		Harness:    protocol.HarnessCodex,
+	}, &sess); err != nil {
+		t.Fatalf("session.create: %v", err)
+	}
+
+	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{
+		SessionIDs: []string{sess.ID},
+	}, nil); err != nil {
+		t.Fatalf("events.subscribe: %v", err)
+	}
+
+	// Run an initial turn so the session completes cleanly and persists its ResumeToken.
+	var firstTurn protocol.SendTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "initial turn",
+	}, &firstTurn); err != nil {
+		t.Fatalf("first turn.send: %v", err)
+	}
+	cli.WaitForEvent(t, 5*time.Second, func(env protocol.EventEnvelope) bool {
+		return env.SessionID == sess.ID && env.Type == protocol.EventTurnCompleted && env.TurnID == firstTurn.TurnID
+	})
+
+	handles := drv.Handles()
+	if len(handles) != 1 {
+		t.Fatalf("expected 1 handle after first turn, got %d", len(handles))
+	}
+	firstHandle := handles[0]
+	expectedToken := firstHandle.ResumeToken()
+	if expectedToken == "" {
+		t.Fatalf("expected non-empty resume token from first handle")
+	}
+
+	credPath := srv.PeerAuth().CredPathForSession(sess.ID)
+	if credPath == "" {
+		t.Fatalf("expected non-empty peer cred path for session %s", sess.ID)
+	}
+	if _, err := os.Stat(credPath); err != nil {
+		t.Fatalf("expected peer cred file %q to exist while live: %v", credPath, err)
+	}
+	issuedToken := firstHandle.cfg.ExtraEnv["SKEIN_PEER_TOKEN"]
+	if issuedToken == "" || !srv.PeerAuth().IsTokenValidForSession(issuedToken, sess.ID) {
+		t.Fatalf("expected active peer token to be valid before idle exit")
+	}
+
+	beforeStop, err := srv.Store().GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession before idle stop: %v", err)
+	}
+	if beforeStop.Status != protocol.SessionIdle {
+		t.Fatalf("expected session idle before subprocess exit, got %q", beforeStop.Status)
+	}
+
+	// Sleep so any unwanted UpdatedAt bump on idle stop is observable.
+	time.Sleep(25 * time.Millisecond)
+
+	// Simulate an idle subprocess exiting cleanly and emitting EventSessionUpdated(SessionStopped).
+	if err := firstHandle.cfg.Sink.Emit(ctx, protocol.EventSessionUpdated, "", protocol.Session{
+		ID:     sess.ID,
+		Status: protocol.SessionStopped,
+	}); err != nil {
+		t.Fatalf("emit idle stopped event: %v", err)
+	}
+
+	stoppedEv := cli.WaitForEvent(t, 5*time.Second, func(env protocol.EventEnvelope) bool {
+		if env.SessionID != sess.ID || env.Type != protocol.EventSessionUpdated {
+			return false
+		}
+		var payload protocol.Session
+		return json.Unmarshal(env.Payload, &payload) == nil && payload.Status == protocol.SessionStopped
+	})
+	var stoppedPayload protocol.Session
+	if err := json.Unmarshal(stoppedEv.Payload, &stoppedPayload); err != nil {
+		t.Fatalf("unmarshal stopped EventSessionUpdated: %v", err)
+	}
+	if !stoppedPayload.UpdatedAt.Equal(beforeStop.UpdatedAt) {
+		t.Fatalf("expected stopped event UpdatedAt preserved (%v), got %v", beforeStop.UpdatedAt, stoppedPayload.UpdatedAt)
+	}
+
+	afterStop, err := srv.Store().GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession after idle stop: %v", err)
+	}
+	if afterStop.Status != protocol.SessionStopped {
+		t.Fatalf("expected session status stopped, got %q", afterStop.Status)
+	}
+	if !afterStop.UpdatedAt.Equal(beforeStop.UpdatedAt) {
+		t.Fatalf("expected stored UpdatedAt preserved (%v), got %v", beforeStop.UpdatedAt, afterStop.UpdatedAt)
+	}
+
+	// Peer credential must be revoked and removed from disk upon eviction.
+	if srv.PeerAuth().IsTokenValidForSession(issuedToken, sess.ID) {
+		t.Fatalf("expected peer token to be revoked after idle stop eviction")
+	}
+	if _, err := os.Stat(credPath); !os.IsNotExist(err) {
+		t.Fatalf("expected peer cred file %q to be removed after idle stop eviction, stat err=%v", credPath, err)
+	}
+
+	// Next StartTurn must seamlessly respawn a fresh handle with the persisted ResumeToken.
+	var secondTurn protocol.SendTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "second turn after idle exit",
+	}, &secondTurn); err != nil {
+		t.Fatalf("second turn.send: %v", err)
+	}
+	cli.WaitForEvent(t, 5*time.Second, func(env protocol.EventEnvelope) bool {
+		return env.SessionID == sess.ID && env.Type == protocol.EventTurnCompleted && env.TurnID == secondTurn.TurnID
+	})
+
+	handles = drv.Handles()
+	if len(handles) != 2 {
+		t.Fatalf("expected fresh handle spawned on next turn (len=2), got %d", len(handles))
+	}
+	if handles[1].cfg.ResumeToken != expectedToken {
+		t.Fatalf("expected respawned handle ResumeToken=%q, got %q", expectedToken, handles[1].cfg.ResumeToken)
+	}
+
+	afterResume, err := srv.Store().GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession after resume turn: %v", err)
+	}
+	if afterResume.Status != protocol.SessionIdle {
+		t.Fatalf("expected session idle after resumed turn, got %q", afterResume.Status)
+	}
+}
+
+func TestDaemonStartupCleansStalePeerCredsAndRecoversInterruptedSessions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	homeDir := t.TempDir()
+	dbPath := filepath.Join(homeDir, "state.db")
+
+	// Seed SQLite state as if a prior skeind process tree was force-killed.
+	seedStore, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("open seed store: %v", err)
+	}
+	proj := protocol.Project{
+		ID:            "proj_startup",
+		HostID:        "local",
+		Name:          "startup-heal",
+		RootPath:      filepath.Join(homeDir, "repo"),
+		DefaultBranch: "main",
+	}
+	if err := seedStore.UpsertProject(ctx, proj); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	wt := protocol.WorktreeInfo{
+		ID:        "wt_startup",
+		ProjectID: proj.ID,
+		Name:      "main",
+		Path:      proj.RootPath,
+		Branch:    "main",
+		IsMain:    true,
+	}
+	if err := seedStore.UpsertWorktree(ctx, wt); err != nil {
+		t.Fatalf("UpsertWorktree: %v", err)
+	}
+
+	seedSess := func(id, title string) {
+		t.Helper()
+		if err := seedStore.CreateSession(ctx, protocol.Session{
+			ID:         id,
+			ProjectID:  proj.ID,
+			WorktreeID: wt.ID,
+			HostID:     "local",
+			Title:      title,
+			Harness:    protocol.HarnessCodex,
+			AccessMode: protocol.AccessAsk,
+			Status:     protocol.SessionIdle,
+		}); err != nil {
+			t.Fatalf("CreateSession %s: %v", id, err)
+		}
+	}
+
+	seedSess("sess_stale_err", "Idle Disconnect Error")
+	seedSess("sess_orphan_run", "Orphan Running")
+	seedSess("sess_real_turn_err", "Genuine Mid-Turn Error")
+
+	if _, err := seedStore.AppendEvent(ctx, "sess_stale_err", "", protocol.EventSessionError, protocol.SessionErrorPayload{
+		Error:       *protocol.NewRPCError(protocol.CodeHarnessUnavailable, protocol.ErrHarnessUnavailable, "process killed", nil),
+		Recoverable: true,
+	}); err != nil {
+		t.Fatalf("seed idle disconnect error: %v", err)
+	}
+	if _, err := seedStore.AppendEvent(ctx, "sess_orphan_run", "turn_orphan", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "turn_orphan",
+		Prompt: "still running when killed",
+	}); err != nil {
+		t.Fatalf("seed orphan running: %v", err)
+	}
+	if _, err := seedStore.AppendEvent(ctx, "sess_real_turn_err", "turn_real", protocol.EventSessionError, protocol.SessionErrorPayload{
+		Error:       *protocol.NewRPCError(protocol.CodeHarnessUnavailable, protocol.ErrHarnessUnavailable, "real mid-turn failure", nil),
+		Recoverable: true,
+	}); err != nil {
+		t.Fatalf("seed real mid-turn error: %v", err)
+	}
+
+	beforeStaleErr, err := seedStore.GetSession(ctx, "sess_stale_err")
+	if err != nil {
+		t.Fatalf("GetSession sess_stale_err: %v", err)
+	}
+	beforeOrphanRun, err := seedStore.GetSession(ctx, "sess_orphan_run")
+	if err != nil {
+		t.Fatalf("GetSession sess_orphan_run: %v", err)
+	}
+	if err := seedStore.Close(); err != nil {
+		t.Fatalf("close seed store: %v", err)
+	}
+
+	// Seed a leftover peer credential file and an unrelated file in <homeDir>/run/.
+	runDir := filepath.Join(homeDir, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatalf("mkdir runDir: %v", err)
+	}
+	staleCredPath := filepath.Join(runDir, "peer_sess_stale.json")
+	if err := os.WriteFile(staleCredPath, []byte(`{"token":"stale"}`), 0o600); err != nil {
+		t.Fatalf("write stale cred file: %v", err)
+	}
+	unrelatedPath := filepath.Join(runDir, "keep_me.txt")
+	if err := os.WriteFile(unrelatedPath, []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write unrelated file: %v", err)
+	}
+
+	time.Sleep(25 * time.Millisecond)
+
+	// Start a fresh daemon.Server rooted at homeDir.
+	srv, err := daemon.NewServer(ctx, daemon.Config{
+		HomeDir:            homeDir,
+		HostID:             "test-host",
+		HostName:           "test-host",
+		LoopbackListen:     "127.0.0.1:0",
+		DisableAutoWSS:     true,
+		SkipCatalogPrewarm: true,
+		Drivers:            []adapter.Driver{newMockDriver(protocol.HarnessCodex, false)},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("Server.Start: %v", err)
+	}
+	defer func() {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutCancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+
+	// Stale peer_*.json file must be deleted, while non-peer files remain untouched.
+	if _, err := os.Stat(staleCredPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale cred file %q to be deleted on startup, stat err=%v", staleCredPath, err)
+	}
+	if _, err := os.Stat(unrelatedPath); err != nil {
+		t.Fatalf("expected unrelated file %q to remain untouched: %v", unrelatedPath, err)
+	}
+
+	// Verify idle-disconnect error and orphan running sessions were healed to stopped preserving UpdatedAt.
+	healedErr, err := srv.Store().GetSession(ctx, "sess_stale_err")
+	if err != nil {
+		t.Fatalf("GetSession healed sess_stale_err: %v", err)
+	}
+	if healedErr.Status != protocol.SessionStopped {
+		t.Fatalf("sess_stale_err status = %q, want %q", healedErr.Status, protocol.SessionStopped)
+	}
+	if !healedErr.UpdatedAt.Equal(beforeStaleErr.UpdatedAt) {
+		t.Fatalf("sess_stale_err updated_at changed: before=%v after=%v", beforeStaleErr.UpdatedAt, healedErr.UpdatedAt)
+	}
+
+	healedRun, err := srv.Store().GetSession(ctx, "sess_orphan_run")
+	if err != nil {
+		t.Fatalf("GetSession healed sess_orphan_run: %v", err)
+	}
+	if healedRun.Status != protocol.SessionStopped {
+		t.Fatalf("sess_orphan_run status = %q, want %q", healedRun.Status, protocol.SessionStopped)
+	}
+	if !healedRun.UpdatedAt.Equal(beforeOrphanRun.UpdatedAt) {
+		t.Fatalf("sess_orphan_run updated_at changed: before=%v after=%v", beforeOrphanRun.UpdatedAt, healedRun.UpdatedAt)
+	}
+
+	// Genuine mid-turn error session must remain error.
+	untouchedErr, err := srv.Store().GetSession(ctx, "sess_real_turn_err")
+	if err != nil {
+		t.Fatalf("GetSession sess_real_turn_err: %v", err)
+	}
+	if untouchedErr.Status != protocol.SessionError {
+		t.Fatalf("sess_real_turn_err status = %q, want %q", untouchedErr.Status, protocol.SessionError)
+	}
+}
+
+type shutdownEmitDriver struct {
+	*mockDriver
+}
+
+func (d *shutdownEmitDriver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	base, err := d.mockDriver.StartSession(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &shutdownEmitHandle{mockSessionHandle: base.(*mockSessionHandle)}, nil
+}
+
+type shutdownEmitHandle struct {
+	*mockSessionHandle
+}
+
+func (h *shutdownEmitHandle) Close() error {
+	// Simulate a subprocess reader racing to emit error + stopped events during daemon shutdown.
+	_ = h.cfg.Sink.Emit(context.Background(), protocol.EventSessionError, "", protocol.SessionErrorPayload{
+		Error:       *protocol.NewRPCError(protocol.CodeHarnessUnavailable, protocol.ErrHarnessUnavailable, "eof during shutdown", nil),
+		Recoverable: true,
+	})
+	_ = h.cfg.Sink.Emit(context.Background(), protocol.EventSessionUpdated, "", protocol.Session{
+		ID:     h.cfg.SessionID,
+		Status: protocol.SessionStopped,
+	})
+	return h.mockSessionHandle.Close()
+}
+
+func TestShutdownDropsSpuriousSessionErrorAndStoppedEvents(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	homeDir := t.TempDir()
+	drv := &shutdownEmitDriver{mockDriver: newMockDriver(protocol.HarnessCodex, false)}
+	srv, err := daemon.NewServer(ctx, daemon.Config{
+		HomeDir:            homeDir,
+		HostID:             "test-host",
+		HostName:           "test-host",
+		LoopbackListen:     "127.0.0.1:0",
+		DisableAutoWSS:     true,
+		SkipCatalogPrewarm: true,
+		Drivers:            []adapter.Driver{drv},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("Server.Start: %v", err)
+	}
+
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{
+		Path: repo,
+		Name: "shutdown-guard-repo",
+	}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+	wt := openRes.Worktrees[0]
+
+	var sess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID:  openRes.ID,
+		WorktreeID: wt.ID,
+		Title:      "Shutdown Guard Session",
+		Harness:    protocol.HarnessCodex,
+	}, &sess); err != nil {
+		t.Fatalf("session.create: %v", err)
+	}
+	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{
+		SessionIDs: []string{sess.ID},
+	}, nil); err != nil {
+		t.Fatalf("events.subscribe: %v", err)
+	}
+
+	var sendRes protocol.SendTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "quick turn before shutdown",
+	}, &sendRes); err != nil {
+		t.Fatalf("turn.send: %v", err)
+	}
+	cli.WaitForEvent(t, 5*time.Second, func(env protocol.EventEnvelope) bool {
+		return env.SessionID == sess.ID && env.Type == protocol.EventTurnCompleted && env.TurnID == sendRes.TurnID
+	})
+
+	beforeShutdown, err := srv.Store().GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession before shutdown: %v", err)
+	}
+	if beforeShutdown.Status != protocol.SessionIdle {
+		t.Fatalf("expected idle before shutdown, got %q", beforeShutdown.Status)
+	}
+
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutCancel()
+	if err := srv.Shutdown(shutCtx); err != nil {
+		t.Fatalf("Server.Shutdown: %v", err)
+	}
+
+	reopened, err := store.Open(ctx, filepath.Join(homeDir, "state.db"))
+	if err != nil {
+		t.Fatalf("reopen state.db: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	afterShutdown, err := reopened.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession after shutdown: %v", err)
+	}
+	if afterShutdown.Status != protocol.SessionIdle {
+		t.Fatalf("expected session status to remain idle after shutdown, got %q", afterShutdown.Status)
+	}
+	if !afterShutdown.UpdatedAt.Equal(beforeShutdown.UpdatedAt) {
+		t.Fatalf("expected UpdatedAt preserved across shutdown (%v), got %v", beforeShutdown.UpdatedAt, afterShutdown.UpdatedAt)
+	}
+	replayed, err := reopened.ReplayEvents(ctx, protocol.ReplayEventsParams{
+		SessionID: sess.ID,
+		AfterSeq:  beforeShutdown.LastSeq,
+	})
+	if err != nil {
+		t.Fatalf("ReplayEvents after shutdown: %v", err)
+	}
+	for _, ev := range replayed.Events {
+		if ev.Type == protocol.EventSessionError || ev.Type == protocol.EventSessionUpdated {
+			t.Fatalf("unexpected spurious shutdown event persisted: seq=%d type=%s payload=%s", ev.Seq, ev.Type, string(ev.Payload))
+		}
+	}
+}

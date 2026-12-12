@@ -103,13 +103,20 @@ type ToolCallState struct {
 	UpdatedAt  time.Time               `json:"updated_at,omitempty"`
 }
 
-// TurnSummary records completion status and optional token usage for a turn.
+// TurnSummary records completion status, live streaming telemetry, and optional token usage for a turn.
 type TurnSummary struct {
-	TurnID     string               `json:"turn_id"`
-	StopReason string               `json:"stop_reason"`
-	DurationMs int64                `json:"duration_ms,omitempty"`
-	Usage      *protocol.TokenUsage `json:"usage,omitempty"`
-	Completed  bool                 `json:"completed"`
+	TurnID                string               `json:"turn_id"`
+	StopReason            string               `json:"stop_reason"`
+	DurationMs            int64                `json:"duration_ms,omitempty"`
+	Usage                 *protocol.TokenUsage `json:"usage,omitempty"`
+	Completed             bool                 `json:"completed"`
+	StartedAt             time.Time            `json:"started_at,omitempty"`
+	FirstTokenAt          time.Time            `json:"first_token_at,omitempty"`
+	LastTokenAt           time.Time            `json:"last_token_at,omitempty"`
+	ActiveStreamMs        int64                `json:"active_stream_ms,omitempty"`
+	StreamedTokenUnits    int64                `json:"streamed_token_units,omitempty"`
+	EstimatedOutputTokens int64                `json:"estimated_output_tokens,omitempty"`
+	LiveTokensPerSec      float64              `json:"live_tokens_per_sec,omitempty"`
 }
 
 // QueuedTurn represents a follow-up prompt waiting in a session's FIFO turn queue.
@@ -317,6 +324,12 @@ type projectionStore struct {
 	sessionAppliedSeqs      map[string]map[uint64]uint64
 	sessionBackfilled       map[string]bool
 	sessionSawCreate        map[string]bool
+	turnStreamTrack         map[string]*turnStreamTracker
+}
+
+type turnStreamTracker struct {
+	samples    []turnStreamSample
+	lastToolAt time.Time
 }
 
 func newProjectionStore() *projectionStore {
@@ -343,6 +356,7 @@ func newProjectionStore() *projectionStore {
 		sessionAppliedSeqs:      make(map[string]map[uint64]uint64),
 		sessionBackfilled:       make(map[string]bool),
 		sessionSawCreate:        make(map[string]bool),
+		turnStreamTrack:         make(map[string]*turnStreamTracker),
 	}
 }
 
@@ -659,6 +673,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			if ev.Type == protocol.EventSessionCreated {
 				ps.sessionSawCreate[sess.ID] = true
 			}
+			updatedStatus := sess.Status
 			if ev.Type == protocol.EventSessionUpdated {
 				if existing, ok := ps.sessions[sess.ID]; ok {
 					sess = mergeSessionUpdate(existing, sess)
@@ -671,7 +686,19 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				sess.LastSeq = ev.Seq
 			}
 			ps.sessions[sess.ID] = cloneSession(sess)
-			ps.ensureTimeline(sess.ID)
+			tl := ps.ensureTimeline(sess.ID)
+			if ev.Type == protocol.EventSessionUpdated {
+				if updatedStatus == protocol.SessionStopped || updatedStatus == protocol.SessionIdle {
+					tl.LastError = nil
+				}
+				if updatedStatus == protocol.SessionStopped {
+					delete(ps.approvals, sess.ID)
+					delete(ps.approvalHosts, sess.ID)
+					cur := ps.sessions[sess.ID]
+					cur.UnreadApprovals = 0
+					ps.sessions[sess.ID] = cur
+				}
+			}
 		}
 
 	case protocol.EventSessionDeleted:
@@ -688,6 +715,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			delete(ps.plans, targetID)
 			delete(ps.approvals, targetID)
 			delete(ps.sessionCommands, targetID)
+			ps.cleanupSessionTurnTrackers(targetID)
 			ps.cleanupSessionPeerState(targetID)
 		}
 
@@ -720,6 +748,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				ClientMsgID: p.ClientMsgID,
 				Timestamp:   ev.Timestamp,
 			})
+			ps.recordTurnStarted(tl, sid, turnID, ev.Timestamp)
 			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
 				s.Status = protocol.SessionRunning
 			})
@@ -833,13 +862,18 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				usageCopy = &u
 			}
 			if turnID != "" {
-				tl.Turns[turnID] = TurnSummary{
-					TurnID:     turnID,
-					StopReason: p.StopReason,
-					DurationMs: p.DurationMs,
-					Usage:      usageCopy,
-					Completed:  true,
+				if tl.Turns == nil {
+					tl.Turns = make(map[string]TurnSummary)
 				}
+				prev := tl.Turns[turnID]
+				prev.TurnID = turnID
+				prev.StopReason = p.StopReason
+				prev.DurationMs = p.DurationMs
+				prev.Usage = usageCopy
+				prev.Completed = true
+				prev.LiveTokensPerSec = 0
+				tl.Turns[turnID] = prev
+				delete(ps.turnStreamTrack, turnTrackKey(sid, turnID))
 			}
 			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
 				if p.StopReason == "error" {
@@ -865,9 +899,13 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		}
 		tl := ps.ensureTimeline(sid)
 		idx, resolvedID := findOrScopeTimelineMessage(tl.Messages, ev.TurnID, msgID)
+		effectiveTurnID := ev.TurnID
 		if idx >= 0 {
 			tl.Messages[idx].Content += p.Delta
 			tl.Messages[idx].Streaming = true
+			if effectiveTurnID == "" {
+				effectiveTurnID = tl.Messages[idx].TurnID
+			}
 			if tl.Messages[idx].Role == protocol.RoleAssistant && tl.Messages[idx].Harness == "" {
 				tid := tl.Messages[idx].TurnID
 				if tid == "" {
@@ -890,6 +928,9 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				Streaming: true,
 				Timestamp: ev.Timestamp,
 			})
+		}
+		if role == protocol.RoleAssistant {
+			ps.recordTurnDelta(tl, sid, effectiveTurnID, p.Delta, ev.Timestamp)
 		}
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
 
@@ -949,8 +990,12 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		}
 		tl := ps.ensureTimeline(sid)
 		idx, resolvedID := findOrScopeThoughtBlock(tl.Thoughts, ev.TurnID, thID)
+		effectiveTurnID := ev.TurnID
 		if idx >= 0 {
 			tl.Thoughts[idx].Content += p.Delta
+			if effectiveTurnID == "" {
+				effectiveTurnID = tl.Thoughts[idx].TurnID
+			}
 			if p.DurationMs > 0 {
 				tl.Thoughts[idx].DurationMs = p.DurationMs
 			}
@@ -968,6 +1013,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				Timestamp:  ev.Timestamp,
 			})
 		}
+		ps.recordTurnDelta(tl, sid, effectiveTurnID, p.Delta, ev.Timestamp)
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
 
 	case protocol.EventWorkLogEntry:
@@ -1021,6 +1067,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		} else {
 			tl.ToolCalls = append(tl.ToolCalls, tc)
 		}
+		ps.recordTurnToolActivity(sid, ev.TurnID, ev.Timestamp)
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
 
 	case protocol.EventToolCallUpdated:
@@ -1063,6 +1110,11 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				UpdatedAt:  ev.Timestamp,
 			})
 		}
+		toolTurnID := ev.TurnID
+		if toolTurnID == "" && idx >= 0 {
+			toolTurnID = tl.ToolCalls[idx].TurnID
+		}
+		ps.recordTurnToolActivity(sid, toolTurnID, ev.Timestamp)
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
 
 	case protocol.EventDiffUpdated:

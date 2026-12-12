@@ -83,6 +83,7 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         val app = application as SkeinApplication
         app.liveActivityBridge.setAppInForeground(true)
+        app.liveActivityBridge.resyncIfActive()
         if (wasStopped) {
             wasStopped = false
             app.appViewModel.onAppForeground()

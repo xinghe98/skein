@@ -1213,7 +1213,19 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 					listEl.Key("messages-timeline").
 						TrackScroll(app.timelineScroll).
 						Role(ui.RoleLog).
-						Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(18, 24), style.Gap(Space4))
+						Style(
+							style.Width(style.Fill),
+							style.Height(style.Fill),
+							style.Gap(Space4),
+							style.Dynamic(func() style.Attr {
+								winH := c.Size().Get().Height
+								padV := float32(18)
+								if winH > 0 && winH < 620 {
+									padV = Space1
+								}
+								return style.Padding(padV, 24)
+							}),
+						)
 
 					// Render empty/draft states outside the virtual ui.List so dynamic text updates
 					// always run normal non-virtual flexbox layout even when the viewport size is unchanged.
@@ -2141,26 +2153,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 				)
 			})
 
-			type diffSummaryRef struct {
-				show bool
-				th   *threadItem
-				msg  *timelineMessage
-			}
-			ui.DynamicOn(func() diffSummaryRef {
-				app.timelineRev.Get()
-				app.sidebarRev.Get()
-				app.shellRev.Get()
-				curTh, curMsg := resolve()
-				if curTh == nil || curMsg == nil || !curMsg.ShowFilesChip {
-					return diffSummaryRef{}
-				}
-				return diffSummaryRef{show: true, th: curTh, msg: curMsg}
-			}, func(ref diffSummaryRef) {
-				if !ref.show {
-					return
-				}
-				app.renderTimelineDiffSummary(app.currentTheme(), ref.th, ref.msg)
-			})
+			app.renderTimelineAssistantFooter(threadID, msgID, msgIdxFn)
 		})
 	})
 }

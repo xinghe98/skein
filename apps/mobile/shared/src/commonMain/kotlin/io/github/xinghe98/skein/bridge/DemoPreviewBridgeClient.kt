@@ -55,7 +55,9 @@ import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.protocol.TokenUsage
 import io.github.xinghe98.skein.protocol.ToolCallState
+import io.github.xinghe98.skein.protocol.TurnSummary
 import io.github.xinghe98.skein.protocol.UsageDailyPoint
 import io.github.xinghe98.skein.protocol.UsageHarnessBreakdown
 import io.github.xinghe98.skein.protocol.UsageModelBreakdown
@@ -295,7 +297,8 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         clientMsgId: String,
     ): Result<String> = runCatching {
         val msgId = clientMsgId.ifBlank { "cmsg-${randomUuidString().take(8)}" }
-        val now = currentIsoTimestamp()
+        val nowMs = currentEpochMillis()
+        val now = IsoTimeParser.formatEpochMillis(nowMs)
         _state.update { cur ->
             val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
             val newMsg = TimelineMessage(
@@ -316,7 +319,25 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 streaming = false,
                 timestamp = now,
             )
-            val nextTl = tl.copy(messages = tl.messages + newMsg + replyMsg)
+            val demoTurn = TurnSummary(
+                turnId = newMsg.turnId,
+                stopReason = "end_turn",
+                durationMs = 3_100L,
+                activeStreamMs = 2_400L,
+                startedAt = IsoTimeParser.formatEpochMillis(nowMs - 3_100L),
+                firstTokenAt = IsoTimeParser.formatEpochMillis(nowMs - 2_680L),
+                lastTokenAt = now,
+                usage = TokenUsage(
+                    inputTokens = 4_200L,
+                    outputTokens = 196L,
+                    cachedTokens = 1_800L,
+                ),
+                completed = true,
+            )
+            val nextTl = tl.copy(
+                messages = tl.messages + newMsg + replyMsg,
+                turns = tl.turns + (newMsg.turnId to demoTurn),
+            )
             val nextSnap = cur.snapshot.copy(
                 timelines = cur.snapshot.timelines + (sessionId to nextTl),
             )
@@ -1086,7 +1107,8 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         clientMsgId: String,
     ): Result<String> = runCatching {
         val msgId = clientMsgId.ifBlank { "cmsg-${randomUuidString().take(8)}" }
-        val now = currentIsoTimestamp()
+        val nowMs = currentEpochMillis()
+        val now = IsoTimeParser.formatEpochMillis(nowMs)
         _state.update { cur ->
             val sess = cur.snapshot.sessions[sessionId]
             val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
@@ -1111,7 +1133,25 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 timestamp = now,
                 harness = sess?.harness.orEmpty(),
             )
-            val nextTl = tl.copy(messages = tl.messages + newMsg + replyMsg)
+            val demoTurn = TurnSummary(
+                turnId = newMsg.turnId,
+                stopReason = "end_turn",
+                durationMs = 2_850L,
+                activeStreamMs = 2_200L,
+                startedAt = IsoTimeParser.formatEpochMillis(nowMs - 2_850L),
+                firstTokenAt = IsoTimeParser.formatEpochMillis(nowMs - 2_400L),
+                lastTokenAt = now,
+                usage = TokenUsage(
+                    inputTokens = 5_100L + attachments.size * 640L,
+                    outputTokens = 184L,
+                    cachedTokens = 2_100L,
+                ),
+                completed = true,
+            )
+            val nextTl = tl.copy(
+                messages = tl.messages + newMsg + replyMsg,
+                turns = tl.turns + (newMsg.turnId to demoTurn),
+            )
             val nextSnap = cur.snapshot.copy(timelines = cur.snapshot.timelines + (sessionId to nextTl))
             cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
         }
@@ -2769,6 +2809,35 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     ),
                 ),
                 peerMessages = listOf(demoPeerMsg),
+                turns = mapOf(
+                    "turn-00" to TurnSummary(
+                        turnId = "turn-00",
+                        stopReason = "end_turn",
+                        durationMs = 8_400L,
+                        activeStreamMs = 6_400L,
+                        startedAt = "2026-12-03T03:40:00Z",
+                        firstTokenAt = "2026-12-03T03:40:00.680Z",
+                        lastTokenAt = "2026-12-03T03:40:08.400Z",
+                        usage = TokenUsage(
+                            inputTokens = 14_800L,
+                            outputTokens = 620L,
+                            reasoningTokens = 180L,
+                            cachedTokens = 6_200L,
+                        ),
+                        completed = true,
+                    ),
+                    "turn-01" to TurnSummary(
+                        turnId = "turn-01",
+                        completed = false,
+                        startedAt = "2026-12-03T03:45:00Z",
+                        firstTokenAt = "2026-12-03T03:45:00.520Z",
+                        lastTokenAt = "2026-12-03T03:45:03.720Z",
+                        activeStreamMs = 3_200L,
+                        streamedTokenUnits = 24_800L,
+                        estimatedOutputTokens = 248L,
+                        liveTokensPerSec = 78.4,
+                    ),
+                ),
                 queuedTurns = listOf(
                     QueuedTurn(
                         queueId = "q-demo-1",
@@ -2818,6 +2887,19 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                         timestamp = "2026-12-03T03:44:15Z",
                     ),
                 ),
+                turns = mapOf(
+                    "turn-eval" to TurnSummary(
+                        turnId = "turn-eval",
+                        completed = false,
+                        startedAt = "2026-12-03T03:44:00Z",
+                        firstTokenAt = "2026-12-03T03:44:01.100Z",
+                        lastTokenAt = "2026-12-03T03:44:20.000Z",
+                        activeStreamMs = 4_800L,
+                        streamedTokenUnits = 19_200L,
+                        estimatedOutputTokens = 192L,
+                        liveTokensPerSec = 42.6,
+                    ),
+                ),
             ).let { it.copy(activitySummary = it.resolvedActivitySummary()) }
 
             val tlIdle = SessionTimeline(
@@ -2832,6 +2914,25 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                         streaming = false,
                         timestamp = "2026-12-03T03:10:00Z",
                         harness = "agy",
+                    ),
+                ),
+                turns = mapOf(
+                    "turn-bench" to TurnSummary(
+                        turnId = "turn-bench",
+                        stopReason = "end_turn",
+                        durationMs = 14_200L,
+                        activeStreamMs = 11_400L,
+                        startedAt = "2026-12-03T03:09:45Z",
+                        firstTokenAt = "2026-12-03T03:09:45.420Z",
+                        lastTokenAt = "2026-12-03T03:09:59.200Z",
+                        usage = TokenUsage(
+                            inputTokens = 18_400L,
+                            outputTokens = 1_180L,
+                            reasoningTokens = 320L,
+                            cachedTokens = 9_600L,
+                            cacheWriteTokens = 1_200L,
+                        ),
+                        completed = true,
                     ),
                 ),
                 lastError = SessionErrorPayload(

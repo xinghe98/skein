@@ -1,0 +1,541 @@
+package gui
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/internal/vim"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+func TestTimelineTurnMetricsPoolBridgeProjection(t *testing.T) {
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	sess := protocol.Session{
+		ID:        "sess-metrics-proj",
+		Harness:   protocol.HarnessOMP,
+		Status:    protocol.SessionRunning,
+		UpdatedAt: t0,
+	}
+
+	// 1. Multi-segment completed turn (2 assistant messages sharing TurnID "t1") +
+	//    live streaming turn ("t2") + unkeyed completed/streaming assistant messages.
+	tl := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Content: "Implement pinning", Timestamp: t0},
+			{ID: "a1-seg1", Seq: 2, TurnID: "t1", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: "Checking tls.go...", Streaming: false, Timestamp: t0.Add(time.Second)},
+			{ID: "a1-seg2", Seq: 4, TurnID: "t1", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: "Done implementing pinning.", Streaming: false, Timestamp: t0.Add(5 * time.Second)},
+			{ID: "u2", Seq: 5, TurnID: "t2", Role: protocol.RoleUser, Content: "Add tests", Timestamp: t0.Add(6 * time.Second)},
+			{ID: "a2-live", Seq: 6, TurnID: "t2", Role: protocol.RoleAssistant, Harness: protocol.HarnessCodex, Content: "Writing unit tests for TLS verification...", Streaming: true, Timestamp: t0.Add(7 * time.Second)},
+			{ID: "a-unkeyed-done", Seq: 7, TurnID: "", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: "Legacy unkeyed completed reply.", Streaming: false, Timestamp: t0.Add(8 * time.Second)},
+			{ID: "a-unkeyed-live", Seq: 8, TurnID: "", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: "Streaming unkeyed reply content for fallback token estimation.", Streaming: true, Timestamp: t0.Add(9 * time.Second)},
+		},
+		Thoughts: []client.ThoughtBlock{
+			{ThoughtID: "th1", Seq: 3, TurnID: "t1", Content: "Analyzing verify callback", DurationMs: 900, Completed: true, Timestamp: t0.Add(2 * time.Second)},
+		},
+		Turns: map[string]client.TurnSummary{
+			"t1": {
+				TurnID:         "t1",
+				Completed:      true,
+				DurationMs:     4800,
+				StartedAt:      t0,
+				FirstTokenAt:   t0.Add(420 * time.Millisecond),
+				LastTokenAt:    t0.Add(4800 * time.Millisecond),
+				ActiveStreamMs: 3200,
+				Usage: &protocol.TokenUsage{
+					InputTokens:     9620,
+					OutputTokens:    2180,
+					ReasoningTokens: 440,
+					CachedTokens:    600,
+				},
+			},
+			"t2": {
+				TurnID:                "t2",
+				Completed:             false,
+				StartedAt:             t0.Add(6 * time.Second),
+				FirstTokenAt:          t0.Add(6350 * time.Millisecond),
+				LastTokenAt:           t0.Add(8500 * time.Millisecond),
+				ActiveStreamMs:        2150,
+				EstimatedOutputTokens: 420,
+				LiveTokensPerSec:      58.4,
+			},
+		},
+	}
+
+	msgs := app.buildTimelineFromSnapshotWithState(sess, tl, protocol.DiffUpdatedPayload{}, client.StateSnapshot{})
+	byKey := make(map[string]*timelineMessage, len(msgs))
+	for _, m := range msgs {
+		byKey[m.MsgKey] = m
+	}
+
+	// Segment 1 of multi-segment turn t1 must NOT carry duplicate TurnMetrics.
+	seg1 := byKey["a1-seg1"]
+	if seg1 == nil || seg1.TurnID != "t1" {
+		t.Fatalf("expected a1-seg1 with TurnID=t1, got %+v", seg1)
+	}
+	if seg1.TurnMetrics != nil {
+		t.Fatalf("multi-segment turn must not double-attach TurnMetrics to earlier segment: got %+v", seg1.TurnMetrics)
+	}
+
+	// Segment 2 (final assistant message of t1) carries exact completed TurnMetrics.
+	seg2 := byKey["a1-seg2"]
+	if seg2 == nil || seg2.TurnMetrics == nil {
+		t.Fatalf("expected a1-seg2 to carry completed TurnMetrics; got %+v", seg2)
+	}
+	if seg2.TurnMetrics.IsLive || seg2.TurnMetrics.IsEstimated {
+		t.Fatalf("expected exact completed TurnMetrics (IsLive=false, IsEstimated=false), got %+v", seg2.TurnMetrics)
+	}
+	if seg2.TurnMetrics.TotalTokens != 12840 || seg2.TurnMetrics.InputTokens != 9620 || seg2.TurnMetrics.OutputTokens != 2180 || seg2.TurnMetrics.ReasoningTokens != 440 || seg2.TurnMetrics.CachedTokens != 600 {
+		t.Fatalf("unexpected completed token breakdown: %+v", seg2.TurnMetrics)
+	}
+	if seg2.TurnMetrics.TTFTMs != 420 || seg2.TurnMetrics.DurationMs != 4800 || seg2.TurnMetrics.TokensPerSec <= 0 {
+		t.Fatalf("unexpected completed timing/speed metrics: %+v", seg2.TurnMetrics)
+	}
+
+	// Live streaming turn t2 carries live estimated TurnMetrics.
+	liveMsg := byKey["a2-live"]
+	if liveMsg == nil || liveMsg.TurnMetrics == nil {
+		t.Fatalf("expected a2-live to carry live TurnMetrics; got %+v", liveMsg)
+	}
+	if !liveMsg.TurnMetrics.IsLive || !liveMsg.TurnMetrics.IsEstimated {
+		t.Fatalf("expected live estimated TurnMetrics on a2-live, got %+v", liveMsg.TurnMetrics)
+	}
+	if liveMsg.TurnMetrics.TokensPerSec != 58.4 || liveMsg.TurnMetrics.TotalTokens != 420 || liveMsg.TurnMetrics.TTFTMs != 350 {
+		t.Fatalf("unexpected live TurnMetrics values: %+v", liveMsg.TurnMetrics)
+	}
+
+	// Unkeyed completed assistant message has nil TurnMetrics (no synthetic noise);
+	// unkeyed live streaming assistant message gets fallback estimated tokens.
+	unkeyedDone := byKey["a-unkeyed-done"]
+	if unkeyedDone == nil || unkeyedDone.TurnMetrics != nil {
+		t.Fatalf("unkeyed completed assistant message should not attach fallback TurnMetrics, got %+v", unkeyedDone)
+	}
+	unkeyedLive := byKey["a-unkeyed-live"]
+	if unkeyedLive == nil || unkeyedLive.TurnMetrics == nil || !unkeyedLive.TurnMetrics.IsLive || !unkeyedLive.TurnMetrics.IsEstimated || unkeyedLive.TurnMetrics.TotalTokens <= 0 {
+		t.Fatalf("expected fallback live TurnMetrics on unkeyed streaming assistant message, got %+v", unkeyedLive)
+	}
+
+	// 2. Pending synthetic assistant card (thought-only turn before first message delta)
+	//    preserves TurnID and projects live TurnMetrics from tl.Turns[turnID].
+	tlPending := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u3", Seq: 1, TurnID: "t3", Role: protocol.RoleUser, Content: "Think deeply", Timestamp: t0},
+		},
+		Thoughts: []client.ThoughtBlock{
+			{ThoughtID: "th3", Seq: 2, TurnID: "t3", Content: "Evaluating latency budget across transports.", Completed: false, Timestamp: t0.Add(200 * time.Millisecond)},
+		},
+		Turns: map[string]client.TurnSummary{
+			"t3": {
+				TurnID:                "t3",
+				Completed:             false,
+				StartedAt:             t0,
+				FirstTokenAt:          t0.Add(200 * time.Millisecond),
+				LastTokenAt:           t0.Add(1200 * time.Millisecond),
+				ActiveStreamMs:        1000,
+				EstimatedOutputTokens: 64,
+				LiveTokensPerSec:      41.5,
+			},
+		},
+	}
+	pendingMsgs := app.buildTimelineFromSnapshotWithState(sess, tlPending, protocol.DiffUpdatedPayload{}, client.StateSnapshot{})
+	if len(pendingMsgs) != 2 {
+		t.Fatalf("expected 2 messages for pending thought turn, got %d", len(pendingMsgs))
+	}
+	pCard := pendingMsgs[1]
+	if pCard.TurnID != "t3" || pCard.TurnMetrics == nil || !pCard.TurnMetrics.IsLive || pCard.TurnMetrics.TokensPerSec != 41.5 {
+		t.Fatalf("expected pending card to preserve TurnID=t3 and live TurnMetrics, got turnID=%q metrics=%+v", pCard.TurnID, pCard.TurnMetrics)
+	}
+}
+
+func TestTimelineTurnMetricsFormattingBilingual(t *testing.T) {
+	exact := &client.TurnMetrics{
+		TokensPerSec:    78.4,
+		TotalTokens:     12840,
+		InputTokens:     9620,
+		OutputTokens:    2180,
+		ReasoningTokens: 440,
+		CachedTokens:    600,
+		DurationMs:      4820,
+		TTFTMs:          410,
+	}
+
+	tipEn := formatTurnMetricsTooltip(exact, "en-US")
+	for _, want := range []string{"Speed 78.4 tok/s", "Total 12.8K tok", "In 9.6K", "Out 2.2K", "Reason 440", "Cache 600", "Time 4.8s", "TTFT 410ms"} {
+		if !strings.Contains(tipEn, want) {
+			t.Errorf("en-US tooltip missing %q: %q", want, tipEn)
+		}
+	}
+	if strings.Contains(tipEn, "Generating") || strings.Contains(tipEn, "Est.") {
+		t.Errorf("exact completed tooltip should not contain live/estimated tags: %q", tipEn)
+	}
+
+	tipZh := formatTurnMetricsTooltip(exact, "zh-CN")
+	for _, want := range []string{"吞吐 78.4 tok/s", "总计 1.28万 tok", "输入 9620", "输出 2180", "推理 440", "缓存 600", "耗时 4.8s", "首字 410ms"} {
+		if !strings.Contains(tipZh, want) {
+			t.Errorf("zh-CN tooltip missing %q: %q", want, tipZh)
+		}
+	}
+
+	// Verify 亿 in zh-CN vs M in en-US and omitting zero fields.
+	hugeSparse := &client.TurnMetrics{
+		TokensPerSec: 142.0,
+		TotalTokens:  125_000_000,
+		InputTokens:  100_000_000,
+		OutputTokens: 25_000_000,
+		DurationMs:   12_000,
+	}
+	zhSparse := formatTurnMetricsTooltip(hugeSparse, "zh-CN")
+	if !strings.Contains(zhSparse, "1.25亿 tok") || !strings.Contains(zhSparse, "输入 1亿") || !strings.Contains(zhSparse, "耗时 12s") {
+		t.Errorf("zh-CN large token formatting unexpected: %q", zhSparse)
+	}
+	for _, forbid := range []string{"推理", "缓存", "首字"} {
+		if strings.Contains(zhSparse, forbid) {
+			t.Errorf("zero field %q must be omitted from zh-CN tooltip: %q", forbid, zhSparse)
+		}
+	}
+
+	enSparse := formatTurnMetricsTooltip(hugeSparse, "en-US")
+	if !strings.Contains(enSparse, "125M tok") || !strings.Contains(enSparse, "In 100M") || !strings.Contains(enSparse, "Time 12s") {
+		t.Errorf("en-US large token formatting unexpected: %q", enSparse)
+	}
+	for _, forbid := range []string{"Reason", "Cache", "TTFT"} {
+		if strings.Contains(enSparse, forbid) {
+			t.Errorf("zero field %q must be omitted from en-US tooltip: %q", forbid, enSparse)
+		}
+	}
+
+	// Live estimated vs completed estimated tags.
+	liveEst := &client.TurnMetrics{
+		TokensPerSec: 52.3,
+		TotalTokens:  840,
+		OutputTokens: 840,
+		DurationMs:   1600,
+		IsLive:       true,
+		IsEstimated:  true,
+	}
+	if got := formatTurnMetricsTooltip(liveEst, "en-US"); !strings.Contains(got, "~52.3 tok/s") || !strings.Contains(got, "~840 tok") || !strings.Contains(got, "Generating") || strings.Contains(got, "Est.") {
+		t.Errorf("en-US live estimated tooltip unexpected: %q", got)
+	}
+	if got := formatTurnMetricsTooltip(liveEst, "zh-CN"); !strings.Contains(got, "生成中") || strings.Contains(got, "估算") {
+		t.Errorf("zh-CN live estimated tooltip unexpected: %q", got)
+	}
+
+	doneEst := *liveEst
+	doneEst.IsLive = false
+	if got := formatTurnMetricsTooltip(&doneEst, "en-US"); !strings.Contains(got, "Est.") || strings.Contains(got, "Generating") {
+		t.Errorf("en-US completed estimated tooltip unexpected: %q", got)
+	}
+	if got := formatTurnMetricsTooltip(&doneEst, "zh-CN"); !strings.Contains(got, "估算") || strings.Contains(got, "生成中") {
+		t.Errorf("zh-CN completed estimated tooltip unexpected: %q", got)
+	}
+}
+
+func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active smoke thread")
+	}
+	th.PendingApproval = nil
+	th.Status = protocol.SessionRunning
+	th.Messages = []*timelineMessage{
+		{
+			ID:      301,
+			MsgKey:  "tm-u1",
+			Role:    protocol.RoleUser,
+			Content: "Show completed and live throughput metrics.",
+			Done:    true,
+		},
+		{
+			ID:      302,
+			MsgKey:  "tm-a1",
+			TurnID:  "turn-done",
+			Role:    protocol.RoleAssistant,
+			Harness: protocol.HarnessOMP,
+			Content: "Completed reply with exact token usage.",
+			Done:    true,
+			TurnMetrics: &client.TurnMetrics{
+				TokensPerSec:    78.4,
+				TotalTokens:     12840,
+				InputTokens:     9620,
+				OutputTokens:    2180,
+				ReasoningTokens: 440,
+				CachedTokens:    600,
+				DurationMs:      4820,
+				ActiveStreamMs:  3340,
+				TTFTMs:          410,
+			},
+		},
+		{
+			ID:      303,
+			MsgKey:  "tm-a2",
+			TurnID:  "turn-live",
+			Role:    protocol.RoleAssistant,
+			Harness: protocol.HarnessCodex,
+			Content: "Streaming second reply in real time...",
+			Done:    false,
+			TurnMetrics: &client.TurnMetrics{
+				TokensPerSec:   48.2,
+				TotalTokens:    840,
+				OutputTokens:   840,
+				DurationMs:     1450,
+				ActiveStreamMs: 1450,
+				TTFTMs:         320,
+				IsLive:         true,
+				IsEstimated:    true,
+			},
+		},
+	}
+	app.planSteps = nil
+
+	tt := ui.NewTesterWith(app.View, 1380, 900, ui.TesterOptions{Now: baseNow})
+
+	// 1. Both completed exact and live estimated metrics render cleanly.
+	for _, want := range []string{"78.4 tok/s", "12.8K tok", "~48.2 tok/s", "~840 tok", "Generating"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing expected turn metrics text %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// 2. Headless rendering is strictly deterministic with zero animation frame spin.
+	if tt.FrameRequested() {
+		t.Fatal("headless turn metrics render must not schedule infinite animation frames")
+	}
+	snapBefore := cloneRGBA(tt.Image())
+	tt.Advance(240 * time.Millisecond)
+	tt.Frame()
+	if tt.FrameRequested() {
+		t.Fatal("headless turn metrics must remain idle after clock advance")
+	}
+	if !imageRGBAEqual(snapBefore, tt.Image()) {
+		t.Fatal("expected deterministic static painting in headless mode")
+	}
+
+	// 3. Click completed turn metrics button to toggle inline breakdown strip open & closed,
+	//    preserving Vim NORMAL mode and IME off.
+	doneLabel := "78.4 tok/s · 12.8K tok"
+	acc, ok := tt.AccessByRole(ui.RoleButton, doneLabel)
+	if !ok {
+		t.Fatalf("missing RoleButton %q; access=%+v", doneLabel, tt.AccessAll())
+	}
+	if acc.Expanded {
+		t.Fatal("expected turn metrics breakdown collapsed by default")
+	}
+	if tt.HasText("In 9.6K") {
+		t.Fatal("inline breakdown must stay hidden before clicking")
+	}
+
+	tt.ClickAt(ui.Point{X: acc.Bounds.X + acc.Bounds.W/2, Y: acc.Bounds.Y + acc.Bounds.H/2})
+	for _, want := range []string{"In 9.6K", "Out 2.2K", "Reason 440", "Cache 600", "Time 4.8s", "TTFT 410ms"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expanded inline breakdown missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if app.Vim().Mode() != vim.ModeNormal || app.Vim().InputMethodEnabled() {
+		t.Fatalf("clicking turn metrics must preserve Vim NORMAL mode and IME off; mode=%s ime=%v",
+			app.Vim().Mode(), app.Vim().InputMethodEnabled())
+	}
+
+	// Switch to zh-CN while expanded -> readout & breakdown localize immediately.
+	app.localeOverride = "zh-CN"
+	app.notifyAll()
+	tt.Frame()
+	for _, want := range []string{"1.28万 tok", "生成中", "输入 9620", "输出 2180", "推理 440", "缓存 600", "耗时 4.8s", "首字 410ms"} {
+		if !tt.HasText(want) {
+			t.Fatalf("zh-CN turn metrics missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// Click again to collapse in zh-CN.
+	zhAcc, ok := tt.AccessByRole(ui.RoleButton, "78.4 tok/s · 1.28万 tok")
+	if !ok {
+		t.Fatalf("missing zh-CN RoleButton; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(ui.Point{X: zhAcc.Bounds.X + zhAcc.Bounds.W/2, Y: zhAcc.Bounds.Y + zhAcc.Bounds.H/2})
+	if tt.HasText("输入 9620") {
+		t.Fatal("expected zh-CN inline breakdown collapsed after second click")
+	}
+
+	// Flip through light theme & back to en-US to verify clean reactive rebuilds.
+	app.selectThemeByName("Dusk Light")
+	app.localeOverride = "en-US"
+	app.notifyAll()
+	tt.Frame()
+	if !tt.HasText("12.8K tok") || !tt.HasText("Generating") {
+		t.Fatalf("expected en-US metrics after theme/locale flip; texts=%v", tt.Texts())
+	}
+
+	// 4. Zero reactive hygiene violations.
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("detected %d untracked signal reads:\n%v", len(u), u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("detected %d owned-scope signal writes:\n%v", len(w), w)
+	}
+	if s := tt.StaticEffects(); len(s) > 0 {
+		t.Errorf("detected %d static effects:\n%v", len(s), s)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("detected %d outside store writes:\n%v", len(sw), sw)
+	}
+}
+
+func TestTimelineTurnMetricsLivePulseAndReduceMotion(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	// Real desktop mode (Headless: false): live turn schedules capped 15fps frames
+	// and stops scheduling as soon as IsLive transitions to false.
+	app := New(Options{Headless: false, InitialLocale: "en-US"})
+	defer app.Close()
+	th := app.activeThread()
+	th.PendingApproval = nil
+	th.Status = protocol.SessionIdle
+	liveMsg := &timelineMessage{
+		ID:      401,
+		MsgKey:  "tm-pulse",
+		TurnID:  "turn-pulse",
+		Role:    protocol.RoleAssistant,
+		Harness: protocol.HarnessOMP,
+		Content: "Streaming token burst.",
+		Done:    true,
+		TurnMetrics: &client.TurnMetrics{
+			TokensPerSec: 88.0,
+			TotalTokens:  520,
+			OutputTokens: 520,
+			IsLive:       true,
+			IsEstimated:  true,
+		},
+	}
+	th.Messages = []*timelineMessage{
+		{ID: 400, MsgKey: "tm-pulse-u", Role: protocol.RoleUser, Content: "Pulse test", Done: true},
+		liveMsg,
+	}
+	app.planSteps = nil
+
+	tt := ui.NewTesterWith(app.View, 1280, 760, ui.TesterOptions{Now: baseNow})
+	if !tt.FrameRequested() && tt.Timers() == 0 {
+		t.Fatal("expected live turn metrics gauge in non-headless mode to schedule capped 15fps animation frames")
+	}
+	liveImgA := cloneRGBA(tt.Image())
+	tt.Advance(350 * time.Millisecond)
+	liveImgB := cloneRGBA(tt.Image())
+	if imageRGBAEqual(liveImgA, liveImgB) {
+		t.Fatal("expected live turn metrics gauge to animate leading bar smoothly when clock advances")
+	}
+
+	// Stop live streaming -> must stop scheduling frames and remain static.
+	liveMsg.TurnMetrics.IsLive = false
+	liveMsg.TurnMetrics.IsEstimated = false
+	app.notifyTimeline()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if tt.FrameRequested() || tt.Timers() > 0 {
+		t.Fatalf("expected completed turn metrics gauge to stop scheduling frames, got frameReq=%v timers=%d",
+			tt.FrameRequested(), tt.Timers())
+	}
+	doneImgA := cloneRGBA(tt.Image())
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	if !imageRGBAEqual(doneImgA, tt.Image()) {
+		t.Fatal("expected completed turn metrics gauge to render statically without drift")
+	}
+
+	// ReduceMotion: live turn must NOT schedule animation frames or drift.
+	appRM := New(Options{Headless: false, InitialLocale: "en-US"})
+	defer appRM.Close()
+	thRM := appRM.activeThread()
+	thRM.PendingApproval = nil
+	thRM.Status = protocol.SessionIdle
+	thRM.Messages = []*timelineMessage{
+		{ID: 410, MsgKey: "tm-rm-u", Role: protocol.RoleUser, Content: "ReduceMotion pulse test", Done: true},
+		{
+			ID:      411,
+			MsgKey:  "tm-rm-a",
+			TurnID:  "turn-rm",
+			Role:    protocol.RoleAssistant,
+			Harness: protocol.HarnessOMP,
+			Content: "Streaming token burst under ReduceMotion.",
+			Done:    true,
+			TurnMetrics: &client.TurnMetrics{
+				TokensPerSec: 88.0,
+				TotalTokens:  520,
+				OutputTokens: 520,
+				IsLive:       true,
+				IsEstimated:  true,
+			},
+		},
+	}
+	appRM.planSteps = nil
+	ttRM := ui.NewTesterWith(appRM.View, 1280, 760, ui.TesterOptions{
+		Now:          baseNow,
+		ReduceMotion: true,
+		Preferences: ui.Preferences{
+			ReduceMotion: true,
+		},
+	})
+	ttRM.Advance(300 * time.Millisecond)
+	if ttRM.FrameRequested() || ttRM.Timers() > 0 {
+		t.Fatalf("expected ReduceMotion live turn metrics gauge to render statically without frame requests; frameReq=%v timers=%d",
+			ttRM.FrameRequested(), ttRM.Timers())
+	}
+	rmImgA := cloneRGBA(ttRM.Image())
+	ttRM.Advance(350 * time.Millisecond)
+	ttRM.Frame()
+	if !imageRGBAEqual(rmImgA, ttRM.Image()) {
+		t.Fatal("expected ReduceMotion live turn metrics gauge to stay static across clock advances")
+	}
+}
+
+func TestTimelineTurnMetricsWCAGAAContrastAllBuiltinThemes(t *testing.T) {
+	const minAA = 4.5
+	for _, spec := range BuiltinThemes() {
+		u := spec.UI
+		tok := spec.Tokens
+		fastCol := ThroughputTierColor(spec, client.ThroughputTierFast)
+		steadyCol := ThroughputTierColor(spec, client.ThroughputTierSteady)
+		slowCol := ThroughputTierColor(spec, client.ThroughputTierSlow)
+
+		checks := []struct {
+			name string
+			fg   style.Color
+			bg   style.Color
+		}{
+			{"Fast/Background", fastCol, u.Background},
+			{"Fast/CardBg", fastCol, tok.CardBg},
+			{"Fast/SurfaceHover", fastCol, u.SurfaceHover},
+			{"Steady/Background", steadyCol, u.Background},
+			{"Steady/CardBg", steadyCol, tok.CardBg},
+			{"Steady/SurfaceHover", steadyCol, u.SurfaceHover},
+			{"Slow/Background", slowCol, u.Background},
+			{"Slow/CardBg", slowCol, tok.CardBg},
+			{"Slow/SurfaceHover", slowCol, u.SurfaceHover},
+			{"LivePill/Background", tok.StatusWorking, BlendOver(tok.StatusWorking.Alpha(0.14), u.Background)},
+			{"LivePill/CardBg", tok.StatusWorking, BlendOver(tok.StatusWorking.Alpha(0.14), tok.CardBg)},
+			{"EstimatedPill/TrayBg", u.TextMuted, tok.TrayBg},
+			{"DetailText/TrayBg", u.TextMuted, tok.TrayBg},
+		}
+		for _, chk := range checks {
+			if ratio := ContrastRatio(chk.fg, chk.bg); ratio < minAA {
+				t.Errorf("theme %q %s failed WCAG AA: %.2f:1 < %.1f:1", spec.Name, chk.name, ratio, minAA)
+			}
+		}
+	}
+}

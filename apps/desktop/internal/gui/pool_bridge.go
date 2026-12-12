@@ -173,6 +173,8 @@ func localizeRPCErrorWith(m locales.Messages, err error) string {
 			return m.ErrPeerRateLimited(extractRPCIntArg(rpcErr.Args, "retry_after_sec", "retryAfterSec"))
 		case protocol.ErrPeerScopeDenied:
 			return m.ErrPeerScopeDenied()
+		case protocol.ErrPeerTargetNotWorking:
+			return m.ErrPeerTargetNotWorking(extractRPCStringArg(rpcErr.Args, "status"))
 		}
 		if strings.TrimSpace(rpcErr.Message) != "" {
 			return rpcErr.Message
@@ -1682,6 +1684,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 	// Aggregate all thought blocks per turnID in chronological order so multi-segment
 	// reasoning (e.g., think -> tool -> think -> answer) is preserved verbatim.
 	thoughtByTurn := make(map[string]*aggregatedThought, len(tl.Thoughts))
+	rawThoughtsByTurn := make(map[string][]client.ThoughtBlock, len(tl.Thoughts))
 	var thoughtTurnOrder []string
 	var unkeyedThought aggregatedThought
 	for _, tb := range tl.Thoughts {
@@ -1693,6 +1696,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 				thoughtTurnOrder = append(thoughtTurnOrder, tb.TurnID)
 			}
 			agg.add(tb)
+			rawThoughtsByTurn[tb.TurnID] = append(rawThoughtsByTurn[tb.TurnID], tb)
 		} else {
 			unkeyedThought.add(tb)
 		}
@@ -1853,6 +1857,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 		tm := &timelineMessage{
 			ID:          stableIntID(key),
 			MsgKey:      key,
+			TurnID:      m.TurnID,
 			Role:        m.Role,
 			Attachments: atts,
 			ThoughtOpen: thoughtOpen,
@@ -1949,6 +1954,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 		pendingCard := &timelineMessage{
 			ID:             stableIntID(key),
 			MsgKey:         key,
+			TurnID:         turnID,
 			Role:           protocol.RoleAssistant,
 			Harness:        resolveTimelineHarness(harnessByTurn[turnID], sess.Harness),
 			ThoughtOpen:    app.thoughtExpanded[key],
@@ -2002,6 +2008,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			ToolCalls:   append([]client.ToolCallState(nil), unkeyedTools...),
 		}
 		if lastUserTurnID != "" && !assistantTurnSeen[lastUserTurnID] {
+			pendingCard.TurnID = lastUserTurnID
 			pendingCard.PeerTrigger = clonePeerTrigger(peerTriggerByTurn[lastUserTurnID])
 		}
 		if unkeyedThought.hasAny {
@@ -2064,9 +2071,59 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			}
 		}
 	}
-	for _, entry := range normalEntries {
-		if entry.msg != nil && entry.msg.Role == protocol.RoleAssistant {
-			populateMessageActivity(entry.msg)
+	lastAssistantIdxByTurn := make(map[string]int)
+	for i, entry := range normalEntries {
+		if entry.msg == nil || entry.msg.Role != protocol.RoleAssistant {
+			continue
+		}
+		populateMessageActivity(entry.msg)
+		if tid := strings.TrimSpace(entry.msg.TurnID); tid != "" {
+			lastAssistantIdxByTurn[tid] = i
+		}
+	}
+	for i, entry := range normalEntries {
+		tm := entry.msg
+		if tm == nil || tm.Role != protocol.RoleAssistant {
+			continue
+		}
+		tid := strings.TrimSpace(tm.TurnID)
+		if tid != "" {
+			if lastAssistantIdxByTurn[tid] != i {
+				continue
+			}
+			var summaryPtr *client.TurnSummary
+			if len(tl.Turns) > 0 {
+				if s, ok := tl.Turns[tid]; ok {
+					sCopy := s
+					summaryPtr = &sCopy
+				}
+			}
+			var msgPtr *client.TimelineMessage
+			if tm.Content != "" {
+				msgPtr = &client.TimelineMessage{
+					TurnID:    tid,
+					Role:      tm.Role,
+					Harness:   tm.Harness,
+					Content:   tm.Content,
+					Streaming: !tm.Done,
+				}
+			}
+			tm.TurnMetrics = client.ComputeTurnMetrics(tm.Harness, summaryPtr, msgPtr, rawThoughtsByTurn[tid], !tm.Done)
+		} else if !tm.Done {
+			var msgPtr *client.TimelineMessage
+			if tm.Content != "" {
+				msgPtr = &client.TimelineMessage{
+					Role:      tm.Role,
+					Harness:   tm.Harness,
+					Content:   tm.Content,
+					Streaming: true,
+				}
+			}
+			var unkeyedThoughts []client.ThoughtBlock
+			if tm.ThoughtText != "" {
+				unkeyedThoughts = []client.ThoughtBlock{{Content: tm.ThoughtText}}
+			}
+			tm.TurnMetrics = client.ComputeTurnMetrics(tm.Harness, nil, msgPtr, unkeyedThoughts, true)
 		}
 	}
 
@@ -2256,6 +2313,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			out = append(out, &timelineMessage{
 				ID:               stableIntID(key),
 				MsgKey:           key,
+				TurnID:           lastUserTurnID,
 				Role:             protocol.RoleAssistant,
 				Harness:          resolveTimelineHarness(lastUserHarness, sess.Harness),
 				ThoughtOpen:      app.thoughtExpanded[key],

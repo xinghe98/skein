@@ -4452,3 +4452,139 @@ func TestResolveAttachmentText_SkipsFilesystemForNonFileKinds(t *testing.T) {
 		t.Fatalf("expected explicit session Content preserved, got %q", got)
 	}
 }
+
+func TestACPIdleDisconnectTransitionsToStoppedWithoutError(t *testing.T) {
+	t.Run("idle_exit_emits_stopped_without_error", func(t *testing.T) {
+		ctx := context.Background()
+		agent := newMockACPAgent()
+		sink := newRecordingSink()
+
+		var pt *pipeTransport
+		d := NewOpenCodeDriver("").(*Driver)
+		d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+			pt = newPipeTransport(agent)
+			return pt, nil
+		}
+
+		handle, err := d.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-acp-idle-exit",
+			WorktreePath: t.TempDir(),
+			Sink:         sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		sink.reset()
+
+		// Simulate an unexpected idle subprocess exit (EOF on agent stdout without calling handle.Close()).
+		_ = pt.agentStdoutW.Close()
+		_ = pt.clientStdinW.Close()
+
+		evs := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+			for _, ev := range evs {
+				if ev.typ == protocol.EventSessionUpdated {
+					if snap, ok := ev.payload.(protocol.Session); ok && snap.Status == protocol.SessionStopped {
+						return true
+					}
+				}
+			}
+			return false
+		})
+
+		var stoppedSnap *protocol.Session
+		for _, ev := range evs {
+			if ev.typ == protocol.EventSessionError {
+				t.Fatalf("idle ACP subprocess exit must NOT emit EventSessionError, got: %+v", ev.payload)
+			}
+			if ev.typ == protocol.EventSessionUpdated {
+				if snap, ok := ev.payload.(protocol.Session); ok && snap.Status == protocol.SessionStopped {
+					cp := snap
+					stoppedSnap = &cp
+				}
+			}
+		}
+		if stoppedSnap == nil {
+			t.Fatal("expected EventSessionUpdated with Status == SessionStopped")
+		}
+		if stoppedSnap.ID != "sess-acp-idle-exit" || stoppedSnap.Harness != protocol.HarnessOpenCode {
+			t.Fatalf("unexpected stopped session snapshot: %+v", *stoppedSnap)
+		}
+
+		// Subsequent StartTurn on the dead handle must fail cleanly instead of hanging.
+		turnErr := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "after-idle-exit", Prompt: "hi"})
+		var rpcErr *protocol.RPCError
+		if !errors.As(turnErr, &rpcErr) || rpcErr.ErrorCode != protocol.ErrHarnessUnavailable {
+			t.Fatalf("expected ErrHarnessUnavailable after idle exit, got %v", turnErr)
+		}
+	})
+
+	t.Run("active_turn_disconnect_still_emits_session_error", func(t *testing.T) {
+		ctx := context.Background()
+		agent := newMockACPAgent()
+		sink := newRecordingSink()
+
+		turnStarted := make(chan struct{})
+		agent.promptHandler = func(pCtx context.Context, _ *mockACPAgent, _ acp.PromptRequest) (acp.PromptResponse, error) {
+			close(turnStarted)
+			<-pCtx.Done()
+			return acp.PromptResponse{}, pCtx.Err()
+		}
+
+		var pt *pipeTransport
+		d := NewOpenCodeDriver("").(*Driver)
+		d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+			pt = newPipeTransport(agent)
+			return pt, nil
+		}
+
+		handle, err := d.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-acp-active-crash",
+			WorktreePath: t.TempDir(),
+			Sink:         sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		sink.reset()
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-crash", Prompt: "work"}); err != nil {
+			t.Fatalf("StartTurn failed: %v", err)
+		}
+
+		select {
+		case <-turnStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for promptHandler to start")
+		}
+
+		// Kill the transport mid-turn.
+		_ = pt.agentStdoutW.Close()
+		_ = pt.clientStdinW.Close()
+
+		evs := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+			for _, ev := range evs {
+				if ev.typ == protocol.EventSessionError {
+					return true
+				}
+			}
+			return false
+		})
+
+		var errPayload *protocol.SessionErrorPayload
+		for _, ev := range evs {
+			if ev.typ == protocol.EventSessionError {
+				p := ev.payload.(protocol.SessionErrorPayload)
+				errPayload = &p
+			}
+		}
+		if errPayload == nil {
+			t.Fatal("expected EventSessionError on mid-turn ACP disconnect")
+		}
+		if errPayload.Recoverable {
+			t.Fatalf("expected Recoverable == false on mid-turn disconnect, got %+v", *errPayload)
+		}
+	})
+}

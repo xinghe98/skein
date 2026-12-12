@@ -269,6 +269,12 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := zh.ErrPeerScopeDenied(); !strings.Contains(got, "越权") {
 		t.Fatalf("zh-CN ErrPeerScopeDenied = %q", got)
 	}
+	if got := en.ErrPeerTargetNotWorking("idle"); got != "Target session is not working (idle); non-working sessions are read-only." {
+		t.Fatalf("en-US ErrPeerTargetNotWorking = %q", got)
+	}
+	if got := zh.ErrPeerTargetNotWorking("idle"); got != "目标会话当前未在运行中（idle）；非运行中会话仅支持只读查阅。" {
+		t.Fatalf("zh-CN ErrPeerTargetNotWorking = %q", got)
+	}
 	if got := en.PeerCardJumpToThread(); got != "Jump to thread" || zh.PeerCardJumpToThread() != "跳转到对话" {
 		t.Fatalf("PeerCardJumpToThread unexpected: en=%q zh=%q", en.PeerCardJumpToThread(), zh.PeerCardJumpToThread())
 	}
@@ -738,6 +744,38 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	}
 	if got := en.SidebarChildBadge(); got != "Child" || zh.SidebarChildBadge() != "子会话" {
 		t.Fatalf("SidebarChildBadge unexpected: en=%q zh=%q", en.SidebarChildBadge(), zh.SidebarChildBadge())
+	}
+
+	// Verify OMP-style assistant reply turn metrics bilingual entries.
+	if got := en.TimelineTurnMetricsLive(); got != "Generating" || zh.TimelineTurnMetricsLive() != "生成中" {
+		t.Fatalf("TimelineTurnMetricsLive unexpected: en=%q zh=%q", en.TimelineTurnMetricsLive(), zh.TimelineTurnMetricsLive())
+	}
+	if got := en.TimelineTurnMetricsEstimated(); got != "Est." || zh.TimelineTurnMetricsEstimated() != "估算" {
+		t.Fatalf("TimelineTurnMetricsEstimated unexpected: en=%q zh=%q", en.TimelineTurnMetricsEstimated(), zh.TimelineTurnMetricsEstimated())
+	}
+	if got := en.TimelineTurnMetricsDetailSpeed("78.4 tok/s"); got != "Speed 78.4 tok/s" || zh.TimelineTurnMetricsDetailSpeed("78.4 tok/s") != "吞吐 78.4 tok/s" {
+		t.Fatalf("TimelineTurnMetricsDetailSpeed unexpected: en=%q zh=%q", en.TimelineTurnMetricsDetailSpeed("78.4 tok/s"), zh.TimelineTurnMetricsDetailSpeed("78.4 tok/s"))
+	}
+	if got := en.TimelineTurnMetricsDetailTotal("12.8K tok"); got != "Total 12.8K tok" || zh.TimelineTurnMetricsDetailTotal("1.28万 tok") != "总计 1.28万 tok" {
+		t.Fatalf("TimelineTurnMetricsDetailTotal unexpected: en=%q zh=%q", en.TimelineTurnMetricsDetailTotal("12.8K tok"), zh.TimelineTurnMetricsDetailTotal("1.28万 tok"))
+	}
+	if got := en.TimelineTurnMetricsDetailInput("9.6K"); got != "In 9.6K" || zh.TimelineTurnMetricsDetailInput("9620") != "输入 9620" {
+		t.Fatalf("TimelineTurnMetricsDetailInput unexpected: en=%q zh=%q", en.TimelineTurnMetricsDetailInput("9.6K"), zh.TimelineTurnMetricsDetailInput("9620"))
+	}
+	if got := en.TimelineTurnMetricsDetailOutput("2.2K"); got != "Out 2.2K" || zh.TimelineTurnMetricsDetailOutput("2180") != "输出 2180" {
+		t.Fatalf("TimelineTurnMetricsDetailOutput unexpected: en=%q zh=%q", en.TimelineTurnMetricsDetailOutput("2.2K"), zh.TimelineTurnMetricsDetailOutput("2180"))
+	}
+	if got := en.TimelineTurnMetricsDetailReasoning("440"); got != "Reason 440" || zh.TimelineTurnMetricsDetailReasoning("440") != "推理 440" {
+		t.Fatalf("TimelineTurnMetricsDetailReasoning unexpected: en=%q zh=%q", en.TimelineTurnMetricsDetailReasoning("440"), zh.TimelineTurnMetricsDetailReasoning("440"))
+	}
+	if got := en.TimelineTurnMetricsDetailCached("600"); got != "Cache 600" || zh.TimelineTurnMetricsDetailCached("600") != "缓存 600" {
+		t.Fatalf("TimelineTurnMetricsDetailCached unexpected: en=%q zh=%q", en.TimelineTurnMetricsDetailCached("600"), zh.TimelineTurnMetricsDetailCached("600"))
+	}
+	if got := en.TimelineTurnMetricsDetailDuration("4.8s"); got != "Time 4.8s" || zh.TimelineTurnMetricsDetailDuration("4.8s") != "耗时 4.8s" {
+		t.Fatalf("TimelineTurnMetricsDetailDuration unexpected: en=%q zh=%q", en.TimelineTurnMetricsDetailDuration("4.8s"), zh.TimelineTurnMetricsDetailDuration("4.8s"))
+	}
+	if got := en.TimelineTurnMetricsDetailTtft("410ms"); got != "TTFT 410ms" || zh.TimelineTurnMetricsDetailTtft("410ms") != "首字 410ms" {
+		t.Fatalf("TimelineTurnMetricsDetailTtft unexpected: en=%q zh=%q", en.TimelineTurnMetricsDetailTtft("410ms"), zh.TimelineTurnMetricsDetailTtft("410ms"))
 	}
 }
 

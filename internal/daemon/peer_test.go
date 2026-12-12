@@ -498,7 +498,17 @@ func TestPeerScopedAuthTransportAndRBAC(t *testing.T) {
 		t.Fatalf("expected only sibling sessB in proj1, got %+v", listRes)
 	}
 
-	// Verify peer cannot forge from_session_id in peer.send.
+	// Verify peer cannot forge from_session_id in peer.send (target sessB must be actively working).
+	hB := drv.HandleForSession(sessB.ID)
+	hB.SetHoldTurns(true)
+	var tbAuth daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sessB.ID, Prompt: "working on alpha-b"},
+	}, &tbAuth); err != nil {
+		t.Fatalf("turn.start sessB: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
 	var sendRes protocol.PeerSendResult
 	if err := peerCli.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
 		FromSessionID: sessB.ID, // spoofed!
@@ -510,6 +520,9 @@ func TestPeerScopedAuthTransportAndRBAC(t *testing.T) {
 	if sendRes.Message.FromSessionID != sessA.ID {
 		t.Fatalf("expected bound sender %q, got %q", sessA.ID, sendRes.Message.FromSessionID)
 	}
+	hB.SetHoldTurns(false)
+	hB.ReleaseAllTurns()
+	waitForTurnCompletedEvent(t, ctx, srv, sessB.ID, tbAuth.TurnID)
 
 	// Verify cross-project scope denial on peer.* methods.
 	var dummy any
@@ -635,7 +648,6 @@ func TestPeerScopedAuthTransportAndRBAC(t *testing.T) {
 	}
 
 	// Verify ArchiveSession revokes peer token & deletes cred file for sessB.
-	hB := drv.HandleForSession(sessB.ID)
 	credFileB := hB.extraEnv["SKEIN_PEER_CRED_FILE"]
 	tokenB := hB.extraEnv["SKEIN_PEER_TOKEN"]
 	if err := adminCli.Call(ctx, protocol.MethodSessionArchive, daemon.SessionArchiveParams{SessionID: sessB.ID}, &dummy); err != nil {
@@ -712,6 +724,17 @@ func TestPeerPresenceOverlapAmbientInjectionAndSanitization(t *testing.T) {
 
 	hA := drv.HandleForSession(sessA.ID)
 	hB := drv.HandleForSession(sessB.ID)
+
+	// Start an active turn on sessB so sessB is actively working (only working siblings
+	// participate in live ambient awareness and overlap coordination).
+	hB.SetHoldTurns(true)
+	var tb0 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sessB.ID, Prompt: "Refactor router middleware"},
+	}, &tb0); err != nil {
+		t.Fatalf("turn.start sessB: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
 
 	// Start Turn 1 on sessA with a normal user attachment.
 	// Expect ambient <skein_workspace_peers> injected as ContextAttachment{Kind: "peer_awareness"},
@@ -878,10 +901,20 @@ func TestPeerPresenceOverlapAmbientInjectionAndSanitization(t *testing.T) {
 			digest.OverlapCount, digest.UnreadPeerCount)
 	}
 
-	// Release Turn 3, then run Turn 4 on sessA -> MUST inject updated ambient XML containing overlaps + sanitized unread message!
+	// Release Turn 3, declare sessA's claim on pkg/shared.go, then run Turn 4 on sessA ->
+	// MUST inject updated ambient XML containing overlaps (against working sessB's pkg/** claim) + sanitized unread message!
 	hA.SetHoldTurns(false)
 	hA.ReleaseAllTurns()
 	waitForTurnCompletedEvent(t, ctx, srv, sessA.ID, t3.TurnID)
+
+	peerCliA := dialLocalRPC(t, ctx, srv, hA.extraEnv["SKEIN_PEER_TOKEN"])
+	var claimResA protocol.PeerClaimResult
+	if err := peerCliA.Call(ctx, protocol.MethodPeerClaim, protocol.PeerClaimParams{
+		Paths: []string{"pkg/shared.go"},
+		Note:  "continuing shared refactor",
+	}, &claimResA); err != nil {
+		t.Fatalf("peer.claim sessA: %v", err)
+	}
 
 	var t4 daemon.StartTurnRPCResult
 	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
@@ -918,6 +951,9 @@ func TestPeerPresenceOverlapAmbientInjectionAndSanitization(t *testing.T) {
 	if xml := srv.PeerPresence().BuildAmbientPreamble(ctx, sessB.ID, proj.ID, 400); xml != "" {
 		t.Fatalf("expected empty ambient preamble when ambient=off, got %q", xml)
 	}
+	hB.SetHoldTurns(false)
+	hB.ReleaseAllTurns()
+	waitForTurnCompletedEvent(t, ctx, srv, sessB.ID, tb0.TurnID)
 }
 
 // -----------------------------------------------------------------------------
@@ -965,8 +1001,38 @@ func TestPeerSendGuardrailsHopDepthCooldownAndAskOnWake(t *testing.T) {
 	peerB := dialLocalRPC(t, ctx, srv, hB.extraEnv["SKEIN_PEER_TOKEN"])
 	peerC := dialLocalRPC(t, ctx, srv, hC.extraEnv["SKEIN_PEER_TOKEN"])
 
+	// Keep sessA, sessB, sessC actively working when testing live peer guardrails.
+	hA.SetHoldTurns(true)
+	hB.SetHoldTurns(true)
+	hC.SetHoldTurns(true)
+	var tA0, tB0, tC0 daemon.StartTurnRPCResult
+	for _, tc := range []struct {
+		sessID string
+		prompt string
+		out    *daemon.StartTurnRPCResult
+	}{
+		{sessA.ID, "working on A", &tA0},
+		{sessB.ID, "working on B", &tB0},
+		{sessC.ID, "working on C", &tC0},
+	} {
+		if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+			StartTurnParams: protocol.StartTurnParams{SessionID: tc.sessID, Prompt: tc.prompt},
+		}, tc.out); err != nil {
+			t.Fatalf("start held turn on %s: %v", tc.sessID, err)
+		}
+	}
+	t.Cleanup(func() {
+		hA.SetHoldTurns(false)
+		hB.SetHoldTurns(false)
+		hC.SetHoldTurns(false)
+		hA.ReleaseAllTurns()
+		hB.ReleaseAllTurns()
+		hC.ReleaseAllTurns()
+	})
+	srv.PeerPresence().Sync(ctx)
+
 	// 3a. Default policy is auto_collaborate; switching explicitly to ambient_read allows
-	// silent send while rejecting wake with ErrPeerDisabled.
+	// silent send to working peers while rejecting wake with ErrPeerDisabled.
 	var defPolRes protocol.PeerPolicyGetResult
 	if err := adminCli.Call(ctx, protocol.MethodPeerPolicyGet, protocol.PeerPolicyGetParams{
 		ProjectID: proj.ID,
@@ -1055,11 +1121,11 @@ func TestPeerSendGuardrailsHopDepthCooldownAndAskOnWake(t *testing.T) {
 	if err := <-denyErrCh; !protocol.IsErrorCode(err, protocol.ErrPeerDisabled) {
 		t.Fatalf("expected ErrPeerDisabled after wake denial, got %v", err)
 	}
-	if len(hB.TurnRequests()) != 0 {
-		t.Fatalf("sessB must not have been woken after denial, got %d turns", len(hB.TurnRequests()))
+	if len(hB.TurnRequests()) != 1 {
+		t.Fatalf("sessB must not have been woken/queued after denial, got %d turns", len(hB.TurnRequests()))
 	}
 
-	// Second attempt: ApproveSession -> wakes sessB and caches grant for (sessA, sessB).
+	// Second attempt: ApproveSession -> queues onto working sessB and caches grant for (sessA, sessB).
 	approveResCh := make(chan protocol.PeerSendResult, 1)
 	approveErrCh := make(chan error, 1)
 	go func() {
@@ -1088,12 +1154,9 @@ func TestPeerSendGuardrailsHopDepthCooldownAndAskOnWake(t *testing.T) {
 		t.Fatalf("approved wake failed: %v", err)
 	}
 	aprSendRes := <-approveResCh
-	if !aprSendRes.Woke || aprSendRes.ApprovalID != pending[0].ApprovalID {
-		t.Fatalf("expected Woke=true with ApprovalID=%q, got %+v", pending[0].ApprovalID, aprSendRes)
+	if !aprSendRes.Queued || aprSendRes.ApprovalID != pending[0].ApprovalID {
+		t.Fatalf("expected Queued=true with ApprovalID=%q on working target, got %+v", pending[0].ApprovalID, aprSendRes)
 	}
-	waitForCondition(t, 3*time.Second, "sessB completes woken turn", func() bool {
-		return !srv.Orchestrator().IsSessionRunning(sessB.ID)
-	})
 
 	// Third attempt (same pair A->B): MUST succeed immediately using cached session grant without approval!
 	var cachedRes protocol.PeerSendResult
@@ -1102,14 +1165,11 @@ func TestPeerSendGuardrailsHopDepthCooldownAndAskOnWake(t *testing.T) {
 	}, &cachedRes); err != nil {
 		t.Fatalf("cached ask_on_wake failed: %v", err)
 	}
-	if !cachedRes.Woke || cachedRes.ApprovalID != "" {
-		t.Fatalf("expected immediate cached wake without new approval, got %+v", cachedRes)
+	if !cachedRes.Queued || cachedRes.ApprovalID != "" {
+		t.Fatalf("expected immediate cached queue without new approval, got %+v", cachedRes)
 	}
-	waitForCondition(t, 3*time.Second, "sessB completes cached wake turn", func() bool {
-		return !srv.Orchestrator().IsSessionRunning(sessB.ID)
-	})
 
-	// 3d. Broadcast NEVER wakes idle sessions.
+	// 3d. Broadcast NEVER wakes/queues/steers any sibling session.
 	turnsBefore := len(hC.TurnRequests())
 	var bcastRes protocol.PeerSendResult
 	if err := peerA.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
@@ -1121,7 +1181,7 @@ func TestPeerSendGuardrailsHopDepthCooldownAndAskOnWake(t *testing.T) {
 		t.Fatalf("broadcast must never wake/queue/steer, got %+v", bcastRes)
 	}
 	if len(hC.TurnRequests()) != turnsBefore {
-		t.Fatalf("idle sessC must not be woken by broadcast")
+		t.Fatalf("sessC must not be woken by broadcast")
 	}
 
 	// 3e. Hop-depth circuit breaker (max_hop_depth = 2): A(0) -> B(1) -> C(2) -> A(3 BLOCKED!).
@@ -1134,21 +1194,7 @@ func TestPeerSendGuardrailsHopDepthCooldownAndAskOnWake(t *testing.T) {
 		t.Fatalf("set auto_collaborate max_hop_depth=2: %v", err)
 	}
 
-	hB.SetHoldTurns(true)
-	hC.SetHoldTurns(true)
-
-	// Hop 1: A (idle/hop 0) -> wakes B (runs at hop 1)
-	var hop1Res protocol.PeerSendResult
-	if err := peerA.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
-		ToSessionID: sessB.ID, Body: "hop 1", Wake: true,
-	}, &hop1Res); err != nil {
-		t.Fatalf("hop 1 A->B failed: %v", err)
-	}
-	if got := srv.Orchestrator().ActiveTurnHopDepth(sessB.ID); got != 1 {
-		t.Fatalf("expected sessB active turn hopDepth=1, got %d", got)
-	}
-
-	// While B is running, test QueueTurn default vs SteerTurn opt-in.
+	// While B is working, test QueueTurn default vs SteerTurn opt-in.
 	var qRes protocol.PeerSendResult
 	if err := peerA.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
 		ToSessionID: sessB.ID, Body: "queued while busy", Wake: true, Steer: false,
@@ -1158,6 +1204,7 @@ func TestPeerSendGuardrailsHopDepthCooldownAndAskOnWake(t *testing.T) {
 	if !qRes.Queued || qRes.Steered {
 		t.Fatalf("expected Queued=true, Steered=false when target running and steer=false, got %+v", qRes)
 	}
+	// Hop 1: A (hop 0) -> steers working B (raises active turn hopDepth to 1)
 	var stRes protocol.PeerSendResult
 	if err := peerA.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
 		ToSessionID: sessB.ID, Body: "steered while busy", Wake: true, Steer: true,
@@ -1167,11 +1214,14 @@ func TestPeerSendGuardrailsHopDepthCooldownAndAskOnWake(t *testing.T) {
 	if !stRes.Steered {
 		t.Fatalf("expected Steered=true when target running and steer=true & CanSteer=true, got %+v", stRes)
 	}
+	if got := srv.Orchestrator().ActiveTurnHopDepth(sessB.ID); got != 1 {
+		t.Fatalf("expected sessB active turn hopDepth=1, got %d", got)
+	}
 
-	// Hop 2: B (hop 1) -> wakes C (runs at hop 2)
+	// Hop 2: B (hop 1) -> steers working C (raises active turn hopDepth to 2)
 	var hop2Res protocol.PeerSendResult
 	if err := peerB.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
-		ToSessionID: sessC.ID, Body: "hop 2", Wake: true,
+		ToSessionID: sessC.ID, Body: "hop 2", Wake: true, Steer: true,
 	}, &hop2Res); err != nil {
 		t.Fatalf("hop 2 B->C failed: %v", err)
 	}
@@ -1188,15 +1238,7 @@ func TestPeerSendGuardrailsHopDepthCooldownAndAskOnWake(t *testing.T) {
 		t.Fatalf("expected ErrPeerHopLimitExceeded on hop 3, got %v", err)
 	}
 
-	hB.SetHoldTurns(false)
-	hC.SetHoldTurns(false)
-	hB.ReleaseAllTurns()
-	hC.ReleaseAllTurns()
-	waitForCondition(t, 4*time.Second, "sessB and sessC idle", func() bool {
-		return !srv.Orchestrator().IsSessionRunning(sessB.ID) && !srv.Orchestrator().IsSessionRunning(sessC.ID)
-	})
-
-	// 3f. Wake cooldown rate limiting (wake_cooldown_sec = 30).
+	// 3f. Wake cooldown rate limiting (wake_cooldown_sec = 30) while sessC is working.
 	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
 		ProjectID:       proj.ID,
 		WakeCooldownSec: ptrInt(30),
@@ -1289,7 +1331,22 @@ func TestPeerWaitDigestDiffAndConcurrency(t *testing.T) {
 		t.Fatalf("expected Matched=true Reason=idle, got %+v", waitIdleRes)
 	}
 
-	// 4b. peer.wait until="reply" with reply_to_id: wakes reactively when B replies!
+	// 4b. peer.wait until="reply" with reply_to_id: wakes reactively when working B replies to working A!
+	hA.SetHoldTurns(true)
+	hB.SetHoldTurns(true)
+	var taReply, tbReply daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sessA.ID, Prompt: "wait for B"},
+	}, &taReply); err != nil {
+		t.Fatalf("turn.start on A: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sessB.ID, Prompt: "handle question"},
+	}, &tbReply); err != nil {
+		t.Fatalf("turn.start on B: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
 	var qMsg protocol.PeerSendResult
 	if err := peerA.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
 		ToSessionID: sessB.ID, Kind: protocol.PeerMsgQuestion, Body: "what port?",
@@ -1329,6 +1386,12 @@ func TestPeerWaitDigestDiffAndConcurrency(t *testing.T) {
 	if !waitReplyRes.Matched || waitReplyRes.Reply == nil || waitReplyRes.Reply.Body != "port 8080" {
 		t.Fatalf("expected reply match with 'port 8080', got %+v", waitReplyRes)
 	}
+	hA.SetHoldTurns(false)
+	hB.SetHoldTurns(false)
+	hA.ReleaseAllTurns()
+	hB.ReleaseAllTurns()
+	waitForTurnCompletedEvent(t, ctx, srv, sessA.ID, taReply.TurnID)
+	waitForTurnCompletedEvent(t, ctx, srv, sessB.ID, tbReply.TurnID)
 
 	// 4c. peer.wait timeout returns TimedOut=true, Matched=false.
 	var timeoutRes protocol.PeerWaitResult
@@ -1461,6 +1524,21 @@ func TestPeerWakeCooldownConcurrentTOCTOUAndRollback(t *testing.T) {
 	}
 	peerA1 := dialLocalRPC(t, ctx, srv, credA.Token)
 	peerA2 := dialLocalRPC(t, ctx, srv, credA.Token)
+
+	// Keep target sessB actively working so ask_on_wake approval & cooldown TOCTOU paths execute.
+	hB := drv.HandleForSession(sessB.ID)
+	hB.SetHoldTurns(true)
+	var tbTOCTOU daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sessB.ID, Prompt: "active target work"},
+	}, &tbTOCTOU); err != nil {
+		t.Fatalf("turn.start sessB: %v", err)
+	}
+	t.Cleanup(func() {
+		hB.SetHoldTurns(false)
+		hB.ReleaseAllTurns()
+	})
+	srv.PeerPresence().Sync(ctx)
 
 	// Trigger a wake under ask_on_wake, deny the approval, and verify cooldown reservation is rolled back.
 	denyDone := make(chan error, 1)
@@ -1741,8 +1819,10 @@ func TestPeerSessionMentionHydrationSanitizationAndIsolation(t *testing.T) {
 	}
 
 	// 2. SteerTurn with @session attachment under auto_collaborate policy (with adapter echoing
-	//    req.Attachments): Harness receives hydrated XML with send/ask hint, while EventTurnSteered
-	//    in SQLite preserves the clean original attachment!
+	//    req.Attachments):
+	//    - When mentioned sessB is idle (not working), <collaboration_hint> MUST instruct read-only inspection.
+	//    - When mentioned sessB is working (running), <collaboration_hint> includes send/ask coordination.
+	//    - EventTurnSteered in SQLite preserves the clean original attachment!
 	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
 		ProjectID: proj1.ID,
 		Policy:    ptrMode(protocol.PeerPolicyAutoCollaborate),
@@ -1762,6 +1842,34 @@ func TestPeerSessionMentionHydrationSanitizationAndIsolation(t *testing.T) {
 		t.Fatalf("turn.start #2 (held): %v", err)
 	}
 
+	// First steer while sessB is idle -> hydrated XML MUST keep digest/files AND emit read-only hint.
+	var steerIdleRes daemon.SteerTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnSteer, daemon.SteerTurnRPCParams{
+		SteerTurnParams: protocol.SteerTurnParams{
+			SessionID:   sessA.ID,
+			TurnID:      t2.TurnID,
+			Instruction: "Inspect finished sibling auth changes",
+			Attachments: []protocol.ContextAttachment{
+				{Kind: protocol.ContextAttachmentSession, Path: sessB.ID, Content: sessB.Title},
+			},
+		},
+	}, &steerIdleRes); err != nil {
+		t.Fatalf("turn.steer with idle @session: %v", err)
+	}
+
+	// Now start an active turn on sessB so sessB is working -> steer XML emits live send/ask hint.
+	hB.SetHoldTurns(true)
+	var tbWorking daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: sessB.ID,
+			Prompt:    "Continue auth refresh endpoint",
+		},
+	}, &tbWorking); err != nil {
+		t.Fatalf("turn.start sessB working: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
 	var steerRes daemon.SteerTurnRPCResult
 	if err := adminCli.Call(ctx, protocol.MethodTurnSteer, daemon.SteerTurnRPCParams{
 		SteerTurnParams: protocol.SteerTurnParams{
@@ -1776,27 +1884,48 @@ func TestPeerSessionMentionHydrationSanitizationAndIsolation(t *testing.T) {
 		t.Fatalf("turn.steer with @session: %v", err)
 	}
 
+	hB.SetHoldTurns(false)
+	hB.ReleaseAllTurns()
+	waitForTurnCompletedEvent(t, ctx, srv, sessB.ID, tbWorking.TurnID)
 	hA.SetHoldTurns(false)
 	hA.ReleaseAllTurns()
 	waitForTurnCompletedEvent(t, ctx, srv, sessA.ID, t2.TurnID)
 
 	steers := hA.SteerRequests()
-	if len(steers) != 1 {
-		t.Fatalf("expected 1 steer request on hA, got %d", len(steers))
+	if len(steers) != 2 {
+		t.Fatalf("expected 2 steer requests on hA, got %d", len(steers))
 	}
-	if len(steers[0].Attachments) != 1 {
-		t.Fatalf("expected 1 steer attachment on hA, got %+v", steers[0].Attachments)
-	}
-	hydratedSteer := steers[0].Attachments[0].Content
+	hydratedIdleSteer := steers[0].Attachments[0].Content
 	for _, want := range []string{
 		"<skein_mentioned_session",
+		`status="idle"`,
+		`policy="auto_collaborate"`,
+		"internal/auth/refresh.go",
+		"is not working (status=idle) and is read-only",
+		"skeind peer read " + sessB.ID,
+	} {
+		if !strings.Contains(hydratedIdleSteer, want) {
+			t.Fatalf("hydrated idle SteerTurn XML missing %q:\n%s", want, hydratedIdleSteer)
+		}
+	}
+	if strings.Contains(hydratedIdleSteer, "skeind peer send") || strings.Contains(hydratedIdleSteer, "skeind peer ask") {
+		t.Fatalf("idle mentioned session hint must stay read-only, got:\n%s", hydratedIdleSteer)
+	}
+
+	if len(steers[1].Attachments) != 1 {
+		t.Fatalf("expected 1 steer attachment on hA, got %+v", steers[1].Attachments)
+	}
+	hydratedSteer := steers[1].Attachments[0].Content
+	for _, want := range []string{
+		"<skein_mentioned_session",
+		`status="running"`,
 		`policy="auto_collaborate"`,
 		"internal/auth/refresh.go",
 		`skeind peer send --to ` + sessB.ID + ` "<msg>" --wake`,
 		`skeind peer ask --to ` + sessB.ID + ` "<msg>"`,
 	} {
 		if !strings.Contains(hydratedSteer, want) {
-			t.Fatalf("hydrated SteerTurn XML missing %q:\n%s", want, hydratedSteer)
+			t.Fatalf("hydrated working SteerTurn XML missing %q:\n%s", want, hydratedSteer)
 		}
 	}
 
@@ -3030,7 +3159,8 @@ func TestPeerAmbientPolicyHintCursorInvalidationAndBudget(t *testing.T) {
 		t.Fatalf("expected empty ambient XML for subsequent solo call, got %q", xml)
 	}
 
-	// Create sibling session -> ambient_read emits policy="ambient_read" and read-only collaboration_hint.
+	// Create sibling session -> while idle, ambient preamble emits "" (zero noise for non-working siblings).
+	// Once sibling starts working (SessionRunning), ambient_read emits policy="ambient_read" and read-only hint.
 	var sessB protocol.Session
 	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
 		ProjectID: proj.ID, Title: "Sibling-B", Harness: protocol.HarnessCodex,
@@ -3039,11 +3169,29 @@ func TestPeerAmbientPolicyHintCursorInvalidationAndBudget(t *testing.T) {
 	}
 	srv.PeerPresence().Sync(ctx)
 
+	if idleXML := srv.PeerPresence().BuildAmbientPreamble(ctx, sessA.ID, proj.ID, 400); idleXML != "" {
+		t.Fatalf("expected empty ambient XML when sibling sessB is idle, got %q", idleXML)
+	}
+
+	hB := drv.HandleForSession(sessB.ID)
+	hB.SetHoldTurns(true)
+	var tbAmb daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sessB.ID, Prompt: "working on sibling B"},
+	}, &tbAmb); err != nil {
+		t.Fatalf("start turn on sessB: %v", err)
+	}
+	t.Cleanup(func() {
+		hB.SetHoldTurns(false)
+		hB.ReleaseAllTurns()
+	})
+	srv.PeerPresence().Sync(ctx)
+
 	xmlRead := srv.PeerPresence().BuildAmbientPreamble(ctx, sessA.ID, proj.ID, 400)
 	for _, want := range []string{
 		fmt.Sprintf(`<skein_workspace_peers project=%q mode="delta" policy="ambient_read">`, proj.ID),
 		sessB.ID,
-		`<collaboration_hint>Read-only awareness (ambient_read): inspect siblings via ` + "`skeind peer read <id>`" + ` or ` + "`skeind peer diff <id>`" + `, or leave a silent note via ` + "`skeind peer send <id> \"<msg>\"`" + ` (wake disabled).</collaboration_hint>`,
+		`<collaboration_hint>Read-only awareness (ambient_read): inspect siblings (working or non-working) via ` + "`skeind peer list`" + `, ` + "`skeind peer read <id>`" + `, or ` + "`skeind peer diff <id>`" + `, or leave a silent note to a working sibling via ` + "`skeind peer send <id> \"<msg>\"`" + ` (wake disabled).</collaboration_hint>`,
 		"</skein_workspace_peers>",
 	} {
 		if !strings.Contains(xmlRead, want) {
@@ -3068,7 +3216,7 @@ func TestPeerAmbientPolicyHintCursorInvalidationAndBudget(t *testing.T) {
 	}
 
 	xmlAsk := srv.PeerPresence().BuildAmbientPreamble(ctx, sessA.ID, proj.ID, 400)
-	wantWakeHint := `<collaboration_hint>Coordinate with siblings via ` + "`skeind peer read <id>`" + `, ` + "`skeind peer diff <id>`" + `, ` + "`skeind peer send <id> \"<msg>\" --wake`" + `, or ` + "`skeind peer ask <id> \"<msg>\"`" + `.</collaboration_hint>`
+	wantWakeHint := `<collaboration_hint>Coordinate with working siblings via ` + "`skeind peer read <id>`" + `, ` + "`skeind peer diff <id>`" + `, ` + "`skeind peer send <id> \"<msg>\" --wake`" + `, or ` + "`skeind peer ask <id> \"<msg>\"`" + `. Non-working sessions are read-only (` + "`skeind peer list`" + ` / ` + "`read`" + ` / ` + "`diff`" + `).</collaboration_hint>`
 	for _, want := range []string{
 		fmt.Sprintf(`<skein_workspace_peers project=%q mode="delta" policy="ask_on_wake">`, proj.ID),
 		wantWakeHint,
@@ -3086,9 +3234,9 @@ func TestPeerAmbientPolicyHintCursorInvalidationAndBudget(t *testing.T) {
 		t.Fatalf("peer.policy_set auto_collaborate: %v", err)
 	}
 
-	xmlAuto := srv.PeerPresence().BuildAmbientPreamble(ctx, sessA.ID, proj.ID, 128)
-	if len(xmlAuto) == 0 || len(xmlAuto) > 128*4 {
-		t.Fatalf("auto_collaborate XML length out of tight budget [1..512]: len=%d\n%s", len(xmlAuto), xmlAuto)
+	xmlAuto := srv.PeerPresence().BuildAmbientPreamble(ctx, sessA.ID, proj.ID, 160)
+	if len(xmlAuto) == 0 || len(xmlAuto) > 160*4 {
+		t.Fatalf("auto_collaborate XML length out of tight budget [1..640]: len=%d\n%s", len(xmlAuto), xmlAuto)
 	}
 	if !strings.Contains(xmlAuto, `policy="auto_collaborate"`) || !strings.Contains(xmlAuto, wantWakeHint) {
 		t.Fatalf("auto_collaborate XML missing policy or hint:\n%s", xmlAuto)
@@ -3153,6 +3301,16 @@ func TestPeerWakeMessageBranchProvenanceAndReplyHint(t *testing.T) {
 	hB := drv.HandleForSession(sessB.ID)
 	peerA := dialLocalRPC(t, ctx, srv, hA.extraEnv["SKEIN_PEER_TOKEN"])
 
+	// Hold an active working turn on sessB so peer.send --wake delivers to a working peer.
+	hB.SetHoldTurns(true)
+	var tb0 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sessB.ID, Prompt: "working on endpoint"},
+	}, &tb0); err != nil {
+		t.Fatalf("turn.start sessB: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
 	var sendRes protocol.PeerSendResult
 	if err := peerA.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
 		ToSessionID: sessB.ID,
@@ -3163,14 +3321,16 @@ func TestPeerWakeMessageBranchProvenanceAndReplyHint(t *testing.T) {
 	}, &sendRes); err != nil {
 		t.Fatalf("peer.send wake: %v", err)
 	}
-	if !sendRes.Woke {
-		t.Fatalf("expected Woke=true, got %+v", sendRes)
+	if !sendRes.Queued {
+		t.Fatalf("expected Queued=true on working sessB, got %+v", sendRes)
 	}
-	waitForCondition(t, 4*time.Second, "sessB receives woken turn", func() bool {
-		return len(hB.TurnRequests()) == 1
+	hB.SetHoldTurns(false)
+	hB.ReleaseAllTurns()
+	waitForCondition(t, 4*time.Second, "sessB dequeues peer turn", func() bool {
+		return len(hB.TurnRequests()) == 2
 	})
 
-	gotPrompt := hB.TurnRequests()[0].Prompt
+	gotPrompt := hB.TurnRequests()[1].Prompt
 	wantPrompt := fmt.Sprintf(
 		"<skein_peer_message id=%q from=%q from_title=%q from_harness=%q from_branch=%q kind=%q hop_depth=\"1\">\n"+
 			"Should endpoint return 201 or 200?\n"+
@@ -3188,5 +3348,374 @@ func TestPeerWakeMessageBranchProvenanceAndReplyHint(t *testing.T) {
 	)
 	if gotPrompt != wantPrompt {
 		t.Fatalf("woken peer prompt schema mismatch:\n got:\n%s\n\nwant:\n%s", gotPrompt, wantPrompt)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// 13. Working-Only Active Collaboration & Read-Only Non-Working Sessions
+// -----------------------------------------------------------------------------
+
+func TestPeerWorkingOnlyCollaborationAndReadOnlyNonWorking(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		SkipCatalogPrewarm: true,
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	// Seed a pre-existing dirty file on the shared worktree BEFORE any session starts.
+	if err := os.WriteFile(filepath.Join(repo, "preexisting_dirty.txt"), []byte("from earlier work\n"), 0o600); err != nil {
+		t.Fatalf("write preexisting_dirty.txt: %v", err)
+	}
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "working-only"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID:       proj.ID,
+		Policy:          ptrMode(protocol.PeerPolicyAutoCollaborate),
+		SteerOnConflict: ptrBool(true),
+		WakeCooldownSec: ptrInt(0),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy_set: %v", err)
+	}
+
+	var sessWorkA, sessWorkB, sessIdle, sessErr, sessStopped protocol.Session
+	for _, tc := range []struct {
+		title string
+		out   *protocol.Session
+	}{
+		{"Worker-A", &sessWorkA},
+		{"Worker-B", &sessWorkB},
+		{"Finished-Idle", &sessIdle},
+		{"Errored-Task", &sessErr},
+		{"Stopped-Task", &sessStopped},
+	} {
+		if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+			ProjectID: proj.ID, Title: tc.title, Harness: protocol.HarnessCodex,
+		}, tc.out); err != nil {
+			t.Fatalf("create %s: %v", tc.title, err)
+		}
+	}
+
+	hA := drv.HandleForSession(sessWorkA.ID)
+	hB := drv.HandleForSession(sessWorkB.ID)
+	hIdle := drv.HandleForSession(sessIdle.ID)
+	hErr := drv.HandleForSession(sessErr.ID)
+	peerA := dialLocalRPC(t, ctx, srv, hA.extraEnv["SKEIN_PEER_TOKEN"])
+	peerIdle := dialLocalRPC(t, ctx, srv, hIdle.extraEnv["SKEIN_PEER_TOKEN"])
+
+	// 1. Seed rich history on sessIdle (prompt + edited file + claim) then let it finish -> idle.
+	var tIdle daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sessIdle.ID, Prompt: "Document auth flow design"},
+	}, &tIdle); err != nil {
+		t.Fatalf("turn.start sessIdle: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, sessIdle.ID, tIdle.TurnID)
+	if err := hIdle.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, tIdle.TurnID, protocol.ToolCallPayload{
+		ToolCallID: "tc_idle_edit",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Locations:  []protocol.FileLocation{{Path: "shared/config.go"}},
+		Status:     "done",
+	}); err != nil {
+		t.Fatalf("emit idle edit: %v", err)
+	}
+	var claimIdle protocol.PeerClaimResult
+	if err := peerIdle.Call(ctx, protocol.MethodPeerClaim, protocol.PeerClaimParams{
+		Paths: []string{"shared/**"},
+		Note:  "old claim from finished task",
+	}, &claimIdle); err != nil {
+		t.Fatalf("peer.claim sessIdle: %v", err)
+	}
+
+	// Put sessErr into error state and sessStopped into stopped state.
+	if err := hErr.cfg.Sink.Emit(ctx, protocol.EventSessionError, "", protocol.SessionErrorPayload{
+		Error: *protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "synthetic failure", nil),
+	}); err != nil {
+		t.Fatalf("emit sessErr error: %v", err)
+	}
+	if err := srv.Orchestrator().CloseSession(sessStopped.ID); err != nil {
+		t.Fatalf("CloseSession(sessStopped): %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	// 2. Start ONLY sessWorkA on the shared worktree and have it edit shared/config.go.
+	//    Verify:
+	//    - Ambient preamble injects ONLY <skein_peer_tools> (ZERO <skein_workspace_peers> for non-working siblings!)
+	//    - ZERO overlaps against idle/error/stopped sessions (even though sessIdle edited & claimed shared/config.go!)
+	//    - ZERO SteerOnConflict notices delivered to sessWorkA!
+	hA.SetHoldTurns(true)
+	var tA1 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sessWorkA.ID, Prompt: "Update shared/config.go"},
+	}, &tA1); err != nil {
+		t.Fatalf("turn.start sessWorkA: %v", err)
+	}
+	t.Cleanup(func() {
+		hA.SetHoldTurns(false)
+		hB.SetHoldTurns(false)
+		hA.ReleaseAllTurns()
+		hB.ReleaseAllTurns()
+	})
+	srv.PeerPresence().Sync(ctx)
+
+	reqsA := hA.TurnRequests()
+	if len(reqsA) != 1 {
+		t.Fatalf("expected 1 turn request on hA, got %d", len(reqsA))
+	}
+	for _, att := range reqsA[0].Attachments {
+		if att.Kind == "peer_awareness" && strings.Contains(att.Content, "<skein_workspace_peers") {
+			t.Fatalf("expected ZERO <skein_workspace_peers> when only non-working siblings exist, got:\n%s", att.Content)
+		}
+	}
+
+	if err := hA.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, tA1.TurnID, protocol.ToolCallPayload{
+		ToolCallID: "tc_a_edit",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Locations:  []protocol.FileLocation{{Path: "shared/config.go"}},
+		Status:     "running",
+	}); err != nil {
+		t.Fatalf("emit workA edit: %v", err)
+	}
+	// Also simulate shared-worktree fan-out EventDiffUpdated (TurnID="") with pre-existing dirty files.
+	if err := hIdle.cfg.Sink.Emit(ctx, protocol.EventDiffUpdated, "", protocol.DiffUpdatedPayload{
+		WorktreeID: sessIdle.WorktreeID,
+		Files: []protocol.DiffFileStat{
+			{Path: "preexisting_dirty.txt", Status: "M", Additions: 1},
+			{Path: "shared/config.go", Status: "M", Additions: 2},
+		},
+	}); err != nil {
+		t.Fatalf("emit fanout diff: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+	time.Sleep(120 * time.Millisecond)
+
+	var listSolo protocol.PeerListResult
+	if err := peerA.Call(ctx, protocol.MethodPeerList, protocol.PeerListParams{}, &listSolo); err != nil {
+		t.Fatalf("peer.list solo working: %v", err)
+	}
+	if len(listSolo.Peers) < 4 {
+		t.Fatalf("expected non-working siblings still discoverable in peer.list, got %+v", listSolo.Peers)
+	}
+	if len(listSolo.Overlaps) != 0 {
+		t.Fatalf("expected 0 overlaps against non-working sessions, got %+v", listSolo.Overlaps)
+	}
+	if got := len(hA.SteerRequests()); got != 0 {
+		t.Fatalf("expected 0 conflict steers when no other session is working, got %d (%+v)", got, hA.SteerRequests())
+	}
+
+	// 3. Working session A CAN read non-working sessions via peer.digest (read) and peer.diff!
+	var digIdle protocol.PeerDigestResult
+	if err := peerA.Call(ctx, protocol.MethodPeerDigest, protocol.PeerDigestParams{
+		TargetSessionID: sessIdle.ID,
+		Mode:            "full",
+	}, &digIdle); err != nil {
+		t.Fatalf("expected peer.digest on idle session to succeed, got %v", err)
+	}
+	if !strings.Contains(digIdle.DigestText, "Document auth flow design") {
+		t.Fatalf("expected idle session digest content readable, got %+v", digIdle)
+	}
+	if !slices.Contains(digIdle.TouchedFiles, "shared/config.go") {
+		t.Fatalf("expected idle session historical touched file preserved for reading, got %+v", digIdle.TouchedFiles)
+	}
+	var diffIdle protocol.PeerDiffResult
+	if err := peerA.Call(ctx, protocol.MethodPeerDiff, protocol.PeerDiffParams{
+		TargetSessionID: sessIdle.ID,
+	}, &diffIdle); err != nil {
+		t.Fatalf("expected peer.diff on idle session to succeed, got %v", err)
+	}
+
+	// 4. Active collaboration (peer.send silent / --wake / --steer) targeting non-working sessions
+	//    (idle, error, stopped) MUST be rejected with ERR_PEER_TARGET_NOT_WORKING and NEVER wake them!
+	idleTurnsBefore := len(hIdle.TurnRequests())
+	for _, tc := range []struct {
+		name   string
+		target string
+		wake   bool
+		steer  bool
+	}{
+		{"idle_silent", sessIdle.ID, false, false},
+		{"idle_wake", sessIdle.ID, true, false},
+		{"idle_steer", sessIdle.ID, true, true},
+		{"error_wake", sessErr.ID, true, false},
+		{"stopped_wake", sessStopped.ID, true, false},
+	} {
+		var sr protocol.PeerSendResult
+		err := peerA.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
+			ToSessionID: tc.target,
+			Kind:        protocol.PeerMsgQuestion,
+			Body:        "should not disturb " + tc.name,
+			Wake:        tc.wake,
+			Steer:       tc.steer,
+		}, &sr)
+		if !protocol.IsErrorCode(err, protocol.ErrPeerTargetNotWorking) {
+			t.Fatalf("%s: expected ERR_PEER_TARGET_NOT_WORKING, got res=%+v err=%v", tc.name, sr, err)
+		}
+	}
+	if len(hIdle.TurnRequests()) != idleTurnsBefore {
+		t.Fatalf("idle session must NEVER be woken; turns grew from %d to %d", idleTurnsBefore, len(hIdle.TurnRequests()))
+	}
+
+	// 5. Start sessWorkB on the SAME shared worktree editing a DIFFERENT file (other/feature.go):
+	//    MUST still produce 0 overlaps and 0 conflict steers despite preexisting_dirty.txt!
+	hB.SetHoldTurns(true)
+	var tB1 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sessWorkB.ID, Prompt: "Edit other/feature.go"},
+	}, &tB1); err != nil {
+		t.Fatalf("turn.start sessWorkB: %v", err)
+	}
+	if err := hB.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, tB1.TurnID, protocol.ToolCallPayload{
+		ToolCallID: "tc_b_other",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Locations:  []protocol.FileLocation{{Path: "other/feature.go"}},
+		Status:     "running",
+	}); err != nil {
+		t.Fatalf("emit workB other edit: %v", err)
+	}
+	// Emit worktree diff for both preexisting + A's + B's files -> B must NOT falsely overlap A!
+	if err := hB.cfg.Sink.Emit(ctx, protocol.EventDiffUpdated, tB1.TurnID, protocol.DiffUpdatedPayload{
+		WorktreeID: sessWorkB.WorktreeID,
+		Files: []protocol.DiffFileStat{
+			{Path: "other/feature.go", Status: "M", Additions: 1},
+			{Path: "preexisting_dirty.txt", Status: "M", Additions: 1},
+			{Path: "shared/config.go", Status: "M", Additions: 2},
+		},
+	}); err != nil {
+		t.Fatalf("emit workB diff: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+	time.Sleep(120 * time.Millisecond)
+
+	if ovs := srv.PeerPresence().OverlapsForProject(proj.ID); len(ovs) != 0 {
+		t.Fatalf("expected 0 overlaps when working A and B edit different files on shared worktree, got %+v", ovs)
+	}
+	if len(hA.SteerRequests()) != 0 || len(hB.SteerRequests()) != 0 {
+		t.Fatalf("expected 0 steers when A and B edit disjoint files, got A=%d B=%d", len(hA.SteerRequests()), len(hB.SteerRequests()))
+	}
+
+	// 6. Now have working sessWorkB edit the SAME file (shared/config.go) -> REAL overlap + 1 steer!
+	if err := hB.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, tB1.TurnID, protocol.ToolCallPayload{
+		ToolCallID: "tc_b_same",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Locations:  []protocol.FileLocation{{Path: "shared/config.go"}},
+		Status:     "running",
+	}); err != nil {
+		t.Fatalf("emit workB same edit: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+	waitForCondition(t, 4*time.Second, "working overlap steer delivered to sessWorkA", func() bool {
+		return len(hA.SteerRequests()) == 1
+	})
+	if !strings.Contains(hA.SteerRequests()[0].Instruction, sessWorkB.ID) ||
+		strings.Contains(hA.SteerRequests()[0].Instruction, sessIdle.ID) {
+		t.Fatalf("conflict steer must cite ONLY working sessWorkB (never sessIdle), got %q", hA.SteerRequests()[0].Instruction)
+	}
+
+	// 7. Put sessWorkB into waiting_approval -> overlap MUST immediately clear AND peer.send to B MUST fail!
+	aprCtx, cancelApr := context.WithCancel(ctx)
+	aprDone := make(chan struct{})
+	go func() {
+		defer close(aprDone)
+		_, _ = srv.Orchestrator().Approvals().RequestApproval(aprCtx, protocol.ApprovalRequest{
+			SessionID: sessWorkB.ID,
+			TurnID:    tB1.TurnID,
+			Kind:      protocol.ApprovalCommand,
+			Command:   "rm -rf /tmp/probe",
+			Options:   []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+		})
+	}()
+	waitForCondition(t, 4*time.Second, "sessWorkB enters waiting_approval and clears overlaps", func() bool {
+		srv.PeerPresence().Sync(ctx)
+		return !srv.Orchestrator().IsSessionWorking(sessWorkB.ID) && len(srv.PeerPresence().OverlapsForProject(proj.ID)) == 0
+	})
+	var srWaitApr protocol.PeerSendResult
+	if err := peerA.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
+		ToSessionID: sessWorkB.ID,
+		Body:        "blocked while waiting approval",
+		Wake:        true,
+	}, &srWaitApr); !protocol.IsErrorCode(err, protocol.ErrPeerTargetNotWorking) {
+		t.Fatalf("expected ERR_PEER_TARGET_NOT_WORKING for waiting_approval target, got res=%+v err=%v", srWaitApr, err)
+	}
+	// Resolve sessWorkB's approval -> resumes working!
+	var pendingB []protocol.ApprovalRequest
+	if err := adminCli.Call(ctx, protocol.MethodApprovalList, daemon.ApprovalListParams{SessionID: sessWorkB.ID}, &pendingB); err != nil || len(pendingB) != 1 {
+		t.Fatalf("expected 1 pending approval on sessWorkB, got %+v err=%v", pendingB, err)
+	}
+	var decB protocol.ApprovalResolution
+	if err := adminCli.Call(ctx, protocol.MethodApprovalRespond, protocol.RespondApprovalParams{
+		ApprovalID: pendingB[0].ApprovalID,
+		SessionID:  sessWorkB.ID,
+		Decision:   protocol.DecisionApproveOnce,
+	}, &decB); err != nil {
+		t.Fatalf("approve sessWorkB: %v", err)
+	}
+	cancelApr()
+	<-aprDone
+	waitForCondition(t, 4*time.Second, "sessWorkB resumes working", func() bool {
+		srv.PeerPresence().Sync(ctx)
+		return srv.Orchestrator().IsSessionWorking(sessWorkB.ID)
+	})
+
+	// 8. ask_on_wake race safety: target sessWorkB is working when peer.send --wake starts,
+	//    then finishes (-> idle) while user approval is pending -> approving MUST NOT cold-wake B!
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID,
+		Policy:    ptrMode(protocol.PeerPolicyAskOnWake),
+	}, &polRes); err != nil {
+		t.Fatalf("set ask_on_wake: %v", err)
+	}
+	raceErrCh := make(chan error, 1)
+	go func() {
+		var r protocol.PeerSendResult
+		raceErrCh <- peerA.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
+			ToSessionID: sessWorkB.ID,
+			Body:        "race test after B finishes",
+			Wake:        true,
+		}, &r)
+	}()
+	var pendingA []protocol.ApprovalRequest
+	waitForCondition(t, 4*time.Second, "pending peer_wake approval on caller sessWorkA", func() bool {
+		if err := adminCli.Call(ctx, protocol.MethodApprovalList, daemon.ApprovalListParams{SessionID: sessWorkA.ID}, &pendingA); err != nil {
+			return false
+		}
+		return len(pendingA) == 1 && pendingA[0].Boundary == protocol.BoundaryPeerWake
+	})
+	// Finish sessWorkB BEFORE user clicks Approve!
+	hB.SetHoldTurns(false)
+	hB.ReleaseAllTurns()
+	waitForTurnCompletedEvent(t, ctx, srv, sessWorkB.ID, tB1.TurnID)
+	turnsBBeforeApprove := len(hB.TurnRequests())
+
+	var decA protocol.ApprovalResolution
+	if err := adminCli.Call(ctx, protocol.MethodApprovalRespond, protocol.RespondApprovalParams{
+		ApprovalID: pendingA[0].ApprovalID,
+		SessionID:  sessWorkA.ID,
+		Decision:   protocol.DecisionApproveOnce,
+	}, &decA); err != nil {
+		t.Fatalf("approve peer_wake on A: %v", err)
+	}
+	if err := <-raceErrCh; !protocol.IsErrorCode(err, protocol.ErrPeerTargetNotWorking) {
+		t.Fatalf("expected ERR_PEER_TARGET_NOT_WORKING when target finished during approval wait, got %v", err)
+	}
+	if len(hB.TurnRequests()) != turnsBBeforeApprove {
+		t.Fatalf("sessWorkB must NOT be cold-woken after finishing during approval wait: got %d turns, want %d",
+			len(hB.TurnRequests()), turnsBBeforeApprove)
+	}
+	srv.PeerPresence().Sync(ctx)
+	if ovs := srv.PeerPresence().OverlapsForProject(proj.ID); len(ovs) != 0 {
+		t.Fatalf("expected 0 overlaps after sessWorkB finished, got %+v", ovs)
 	}
 }

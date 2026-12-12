@@ -1887,3 +1887,222 @@ func TestSessionParentSessionIDPersistence(t *testing.T) {
 		t.Fatalf("reopened ListSessions missing %s", child.ID)
 	}
 }
+
+func TestRecoverInterruptedSessionsOnStartup(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "startup-recover.db")
+
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	proj := protocol.Project{
+		ID:            "proj_rec",
+		HostID:        "local",
+		Name:          "recover-test",
+		RootPath:      "/workspace/recover-test",
+		DefaultBranch: "main",
+	}
+	if err := st.UpsertProject(ctx, proj); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	wt := protocol.WorktreeInfo{
+		ID:        "wt_rec",
+		ProjectID: proj.ID,
+		Name:      "main",
+		Path:      proj.RootPath,
+		Branch:    "main",
+		IsMain:    true,
+	}
+	if err := st.UpsertWorktree(ctx, wt); err != nil {
+		t.Fatalf("UpsertWorktree: %v", err)
+	}
+
+	makeSess := func(id, title string) {
+		t.Helper()
+		if err := st.CreateSession(ctx, protocol.Session{
+			ID:         id,
+			ProjectID:  proj.ID,
+			WorktreeID: wt.ID,
+			HostID:     "local",
+			Title:      title,
+			Harness:    protocol.HarnessCodex,
+			AccessMode: protocol.AccessAsk,
+			Status:     protocol.SessionIdle,
+		}); err != nil {
+			t.Fatalf("CreateSession %s: %v", id, err)
+		}
+	}
+
+	makeSess("sess_running", "Orphan Running")
+	makeSess("sess_waiting", "Orphan Waiting Approval")
+	makeSess("sess_idle_disconnect", "Idle Disconnect Error")
+	makeSess("sess_midturn_err", "Real Mid-Turn Error")
+	makeSess("sess_non_harness_err", "Non-Harness Error")
+	makeSess("sess_idle_ok", "Healthy Idle")
+
+	// 1. Orphan running session with active tool.
+	if _, err := st.AppendEvent(ctx, "sess_running", "turn_r1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "turn_r1",
+		Prompt: "run build",
+	}); err != nil {
+		t.Fatalf("append running turn.started: %v", err)
+	}
+	if _, err := st.AppendEvent(ctx, "sess_running", "turn_r1", protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc_1",
+		Name:       "shell",
+		Kind:       "execute",
+		Status:     "running",
+	}); err != nil {
+		t.Fatalf("append running tool.started: %v", err)
+	}
+
+	// 2. Orphan waiting_approval session with pending approval.
+	if _, err := st.AppendEvent(ctx, "sess_waiting", "turn_w1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "turn_w1",
+		Prompt: "edit file",
+	}); err != nil {
+		t.Fatalf("append waiting turn.started: %v", err)
+	}
+	if _, err := st.AppendEvent(ctx, "sess_waiting", "turn_w1", protocol.EventApprovalRequested, protocol.ApprovalRequest{
+		ApprovalID: "apr_w1",
+		SessionID:  "sess_waiting",
+		TurnID:     "turn_w1",
+		Kind:       protocol.ApprovalCommand,
+		Command:    "rm -rf tmp",
+		Options:    []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+	}); err != nil {
+		t.Fatalf("append waiting approval.requested: %v", err)
+	}
+
+	// 3. Spurious idle subprocess disconnect error (turn_id == "" + ERR_HARNESS_UNAVAILABLE).
+	if _, err := st.AppendEvent(ctx, "sess_idle_disconnect", "", protocol.EventSessionError, protocol.SessionErrorPayload{
+		Error:       *protocol.NewRPCError(protocol.CodeHarnessUnavailable, protocol.ErrHarnessUnavailable, "subprocess exited", nil),
+		Recoverable: true,
+	}); err != nil {
+		t.Fatalf("append idle disconnect error: %v", err)
+	}
+
+	// 4. Genuine mid-turn error (turn_id != "") — must remain error untouched.
+	if _, err := st.AppendEvent(ctx, "sess_midturn_err", "turn_e1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "turn_e1",
+		Prompt: "mid-turn crash",
+	}); err != nil {
+		t.Fatalf("append midturn start: %v", err)
+	}
+	if _, err := st.AppendEvent(ctx, "sess_midturn_err", "turn_e1", protocol.EventSessionError, protocol.SessionErrorPayload{
+		Error:       *protocol.NewRPCError(protocol.CodeHarnessUnavailable, protocol.ErrHarnessUnavailable, "crashed mid-turn", nil),
+		Recoverable: true,
+	}); err != nil {
+		t.Fatalf("append midturn error: %v", err)
+	}
+
+	// 5. Non-harness error (turn_id == "" but ERR_INTERNAL) — must remain error untouched.
+	if _, err := st.AppendEvent(ctx, "sess_non_harness_err", "", protocol.EventSessionError, protocol.SessionErrorPayload{
+		Error:       *protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "internal failure", nil),
+		Recoverable: false,
+	}); err != nil {
+		t.Fatalf("append non-harness error: %v", err)
+	}
+
+	// Snapshot pre-recovery states & timestamps.
+	before := make(map[string]protocol.Session)
+	for _, id := range []string{
+		"sess_running", "sess_waiting", "sess_idle_disconnect",
+		"sess_midturn_err", "sess_non_harness_err", "sess_idle_ok",
+	} {
+		s, err := st.GetSession(ctx, id)
+		if err != nil {
+			t.Fatalf("GetSession(%s) before: %v", id, err)
+		}
+		before[id] = s
+	}
+
+	// Sleep briefly so any unwanted updated_at_ms bump would be detectable.
+	time.Sleep(20 * time.Millisecond)
+
+	recovered, err := st.RecoverInterruptedSessionsOnStartup(ctx)
+	if err != nil {
+		t.Fatalf("RecoverInterruptedSessionsOnStartup: %v", err)
+	}
+	if recovered != 3 {
+		t.Fatalf("recovered = %d, want 3", recovered)
+	}
+
+	// Verify (a) orphan running & waiting_approval and (b) idle disconnect recovered to stopped preserving UpdatedAt.
+	for _, id := range []string{"sess_running", "sess_waiting", "sess_idle_disconnect"} {
+		got, err := st.GetSession(ctx, id)
+		if err != nil {
+			t.Fatalf("GetSession(%s) after: %v", id, err)
+		}
+		if got.Status != protocol.SessionStopped {
+			t.Fatalf("%s status = %q, want %q", id, got.Status, protocol.SessionStopped)
+		}
+		if got.UnreadApprovals != 0 {
+			t.Fatalf("%s unread_approvals = %d, want 0", id, got.UnreadApprovals)
+		}
+		if !got.UpdatedAt.Equal(before[id].UpdatedAt) {
+			t.Fatalf("%s updated_at bumped: before=%v after=%v", id, before[id].UpdatedAt, got.UpdatedAt)
+		}
+		if got.LastSeq <= before[id].LastSeq {
+			t.Fatalf("%s expected new session.updated event seq > %d, got %d", id, before[id].LastSeq, got.LastSeq)
+		}
+
+		dig, err := st.GetSessionDigest(ctx, id)
+		if err != nil {
+			t.Fatalf("GetSessionDigest(%s): %v", id, err)
+		}
+		if dig.Status != protocol.SessionStopped || dig.ActiveTool != "" || dig.PendingApproval != nil {
+			t.Fatalf("%s digest not converged: %+v", id, dig)
+		}
+		if !dig.UpdatedAt.Equal(before[id].UpdatedAt) {
+			t.Fatalf("%s digest updated_at bumped: before=%v after=%v", id, before[id].UpdatedAt, dig.UpdatedAt)
+		}
+
+		replayed, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+			SessionID: id,
+			AfterSeq:  before[id].LastSeq,
+		})
+		if err != nil {
+			t.Fatalf("ReplayEvents(%s): %v", id, err)
+		}
+		if len(replayed.Events) != 1 || replayed.Events[0].Type != protocol.EventSessionUpdated {
+			t.Fatalf("%s expected 1 EventSessionUpdated recovery event, got %+v", id, replayed.Events)
+		}
+	}
+
+	// Verify (c) genuine mid-turn error, non-harness error, and healthy idle remain untouched.
+	for _, tc := range []struct {
+		id         string
+		wantStatus protocol.SessionStatus
+	}{
+		{"sess_midturn_err", protocol.SessionError},
+		{"sess_non_harness_err", protocol.SessionError},
+		{"sess_idle_ok", protocol.SessionIdle},
+	} {
+		got, err := st.GetSession(ctx, tc.id)
+		if err != nil {
+			t.Fatalf("GetSession(%s) after: %v", tc.id, err)
+		}
+		if got.Status != tc.wantStatus {
+			t.Fatalf("%s status = %q, want %q", tc.id, got.Status, tc.wantStatus)
+		}
+		if got.LastSeq != before[tc.id].LastSeq {
+			t.Fatalf("%s last_seq changed: before=%d after=%d", tc.id, before[tc.id].LastSeq, got.LastSeq)
+		}
+		if !got.UpdatedAt.Equal(before[tc.id].UpdatedAt) {
+			t.Fatalf("%s updated_at changed: before=%v after=%v", tc.id, before[tc.id].UpdatedAt, got.UpdatedAt)
+		}
+	}
+
+	// Idempotent on second call.
+	recoveredAgain, err := st.RecoverInterruptedSessionsOnStartup(ctx)
+	if err != nil {
+		t.Fatalf("second RecoverInterruptedSessionsOnStartup: %v", err)
+	}
+	if recoveredAgain != 0 {
+		t.Fatalf("second recovered = %d, want 0", recoveredAgain)
+	}
+}

@@ -563,6 +563,7 @@ func TestPeerErrorCodesAndHelpers(t *testing.T) {
 	errHop := protocol.NewPeerHopLimitError(4, 5)
 	errRate := protocol.NewPeerRateLimitedError(5, map[string]any{"target_session_id": "sess_b"})
 	errScope := protocol.NewPeerScopeDeniedError("", map[string]any{"from_project_id": "p1", "to_project_id": "p2"})
+	errNotWorking := protocol.NewPeerTargetNotWorkingError("sess_idle", protocol.SessionIdle)
 
 	cases := []struct {
 		err      *protocol.RPCError
@@ -573,6 +574,7 @@ func TestPeerErrorCodesAndHelpers(t *testing.T) {
 		{errHop, protocol.CodePolicyViolation, protocol.ErrPeerHopLimitExceeded},
 		{errRate, protocol.CodeRateLimited, protocol.ErrPeerRateLimited},
 		{errScope, protocol.CodePolicyViolation, protocol.ErrPeerScopeDenied},
+		{errNotWorking, protocol.CodeConflict, protocol.ErrPeerTargetNotWorking},
 	}
 	for _, tc := range cases {
 		if tc.err.Code != tc.wantCode || tc.err.ErrorCode != tc.wantEC {
@@ -592,6 +594,24 @@ func TestPeerErrorCodesAndHelpers(t *testing.T) {
 	}
 	if errRate.Args["retry_after_sec"] != 5 || errRate.Args["target_session_id"] != "sess_b" {
 		t.Fatalf("unexpected rate limit args: %+v", errRate.Args)
+	}
+	if errNotWorking.Args["to_session_id"] != "sess_idle" || errNotWorking.Args["status"] != string(protocol.SessionIdle) {
+		t.Fatalf("unexpected target-not-working args: %+v", errNotWorking.Args)
+	}
+
+	if !protocol.SessionRunning.IsWorking() {
+		t.Fatal("expected SessionRunning.IsWorking() = true")
+	}
+	for _, st := range []protocol.SessionStatus{
+		protocol.SessionIdle,
+		protocol.SessionWaitingApproval,
+		protocol.SessionError,
+		protocol.SessionStopped,
+		"",
+	} {
+		if st.IsWorking() {
+			t.Fatalf("expected %q.IsWorking() = false", st)
+		}
 	}
 
 	nonPeer := protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "not found", nil)

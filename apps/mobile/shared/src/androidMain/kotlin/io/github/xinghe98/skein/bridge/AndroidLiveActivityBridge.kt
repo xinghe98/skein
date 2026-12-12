@@ -28,8 +28,24 @@ interface AndroidLiveActivityRenderer {
     fun cancel()
 }
 
+internal fun dispatchLiveActivityToHost(
+    ongoing: Boolean,
+    ensureForeground: () -> Boolean,
+    fallbackNotify: () -> Unit,
+    detachForeground: () -> Unit,
+) {
+    if (ongoing) {
+        if (!ensureForeground()) {
+            fallbackNotify()
+        }
+    } else {
+        detachForeground()
+    }
+}
+
 class AndroidFluidCloudNotifier(
     context: Context,
+    private val foregroundHost: AndroidForegroundHost = SkeinLiveActivityService.createHost(context),
 ) : AndroidLiveActivityRenderer {
     private val appContext: Context = context.applicationContext
 
@@ -74,16 +90,24 @@ class AndroidFluidCloudNotifier(
             builder.addAction(0, model.dismissActionLabel, dismissPendingIntent)
         }
 
-        try {
-            NotificationManagerCompat.from(appContext)
-                .notify(NOTIFICATION_TAG, NOTIFICATION_ID, builder.build())
-        } catch (_: SecurityException) {
-            // Permission may be revoked between check and notify.
-        }
+        val notification = builder.build()
+        dispatchLiveActivityToHost(
+            ongoing = model.ongoing,
+            ensureForeground = { foregroundHost.ensureForeground(notification) },
+            fallbackNotify = {
+                try {
+                    NotificationManagerCompat.from(appContext)
+                        .notify(NOTIFICATION_ID, notification)
+                } catch (_: SecurityException) {
+                    // Permission may be revoked between check and notify.
+                }
+            },
+            detachForeground = { foregroundHost.detachForeground(notification) },
+        )
     }
 
     override fun cancel() {
-        cancelDirect(appContext)
+        foregroundHost.stopAndRemove()
     }
 
     private fun canPostNotifications(): Boolean {
@@ -177,12 +201,7 @@ class AndroidFluidCloudNotifier(
             "io.github.xinghe98.skein.action.DISMISS_LIVE_ACTIVITY"
 
         internal fun cancelDirect(context: Context) {
-            try {
-                NotificationManagerCompat.from(context.applicationContext)
-                    .cancel(NOTIFICATION_TAG, NOTIFICATION_ID)
-            } catch (_: Throwable) {
-                // Ignore if notification service is unavailable during shutdown or tests.
-            }
+            SkeinLiveActivityService.cancelDirectNotifications(context)
         }
     }
 }

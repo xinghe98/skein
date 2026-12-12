@@ -1,6 +1,10 @@
 package io.github.xinghe98.skein
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.SystemClock
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import io.github.xinghe98.skein.audio.SkeinSoundPlayer
@@ -26,6 +30,8 @@ class SkeinApplication : Application() {
     lateinit var appViewModel: SkeinAppViewModel
         private set
 
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
     override fun onCreate() {
         super.onCreate()
         tokenStore = KeystoreTokenStore(this)
@@ -46,9 +52,69 @@ class SkeinApplication : Application() {
             ),
             liveActivityBridge = liveActivityBridge,
         )
+        registerNetworkMonitor()
+    }
+
+    private fun registerNetworkMonitor() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            @Volatile
+            private var lastNetworkHandle: Long = -1L
+
+            @Volatile
+            private var sawNetworkLoss: Boolean = false
+
+            @Volatile
+            private var lastResumeElapsedMs: Long = 0L
+
+            override fun onAvailable(network: Network) {
+                val handle = network.networkHandle
+                val prev = lastNetworkHandle
+                lastNetworkHandle = handle
+                if (prev == -1L && !sawNetworkLoss) {
+                    // Initial default-network registration on cold launch.
+                    return
+                }
+                if (handle != prev || sawNetworkLoss) {
+                    sawNetworkLoss = false
+                    triggerResumeDebounced()
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                if (sawNetworkLoss && networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    sawNetworkLoss = false
+                    lastNetworkHandle = network.networkHandle
+                    triggerResumeDebounced()
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (network.networkHandle == lastNetworkHandle) {
+                    sawNetworkLoss = true
+                }
+            }
+
+            private fun triggerResumeDebounced() {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastResumeElapsedMs < NETWORK_RESUME_DEBOUNCE_MS) {
+                    return
+                }
+                lastResumeElapsedMs = now
+                appViewModel.onNetworkAvailable()
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (_: Throwable) {
+            // Best-effort network monitor; foreground resume still triggers recovery.
+        }
     }
 
     companion object {
+        private const val NETWORK_RESUME_DEBOUNCE_MS = 1000L
+
         fun applyAppLocale(language: AppLanguage) {
             val locales = when (language) {
                 AppLanguage.AUTO -> LocaleListCompat.getEmptyLocaleList()

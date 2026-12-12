@@ -720,11 +720,11 @@ func TestPeerSettingsPolicyAndDeltaToggleLiveAndPersisted(t *testing.T) {
 		"Off",
 		"Completely isolated. Sibling sessions do not share file-overlap alerts, context updates, or peer messages.",
 		"Ambient Read",
-		"Read-only awareness. Sessions see sibling activity and file overlaps to avoid conflicts, without waking each other.",
+		"Read-only awareness. Sessions can read any sibling and see file overlaps among working sessions, without messaging or waking peers.",
 		"Ask on Wake",
-		"Ask before waking a peer. A session can request help from another session, but you approve each wake first.",
+		"Ask before waking a working peer. Working sessions can request help from other working sessions with your approval; non-working sessions remain read-only.",
 		"Auto",
-		"Autonomous peer handshakes. Sibling sessions automatically notify, wake, and coordinate on shared files.",
+		"Autonomous working-peer handshakes. Working sessions automatically notify, wake, and coordinate on shared files; non-working sessions remain read-only.",
 		"Sibling Context Updates",
 	} {
 		if !tt.HasText(want) {
@@ -1013,6 +1013,12 @@ func TestPeerErrorCodesBilingualLocalization(t *testing.T) {
 			err:    protocol.NewPeerScopeDeniedError("", nil),
 			wantEN: "outside the permitted project or session scope",
 			wantZH: "无权跨项目或越权访问",
+		},
+		{
+			name:   "ERR_PEER_TARGET_NOT_WORKING",
+			err:    protocol.NewPeerTargetNotWorkingError("sess-idle", protocol.SessionIdle),
+			wantEN: "Target session is not working (idle); non-working sessions are read-only.",
+			wantZH: "目标会话当前未在运行中（idle）；非运行中会话仅支持只读查阅。",
 		},
 	}
 
@@ -1367,11 +1373,11 @@ func TestPeerSettingsPolicyDetailedSubtitlesZhCN(t *testing.T) {
 		"关闭",
 		"完全隔离。同项目其他会话之间不共享文件修改提醒、上下文增量，也不互发协同消息。",
 		"无感感知",
-		"只读感知。会话能看到同项目其他会话正在改哪些文件以避免冲突，但不会主动唤醒对方。",
+		"只读感知。会话可只读查阅同项目其他会话，并感知运行中会话之间的文件碰撞，但不会互发消息或唤醒对方。",
 		"唤醒审批",
-		"唤醒前先经你批准。会话可以向同项目其他会话发起协作请求，但每次唤醒对方前都会弹窗确认。",
+		"唤醒运行中同伴前需经你批准。运行中会话经确认后可与其他运行中会话协作；非运行中会话仅支持只读查阅。",
 		"自动协同",
-		"全自动协同。同项目会话会自动互相通知、按需唤醒并分工协调对同一文件的改动。",
+		"运行中会话全自动协同。运行中会话会自动互相通知、按需唤醒并协调共同修改的文件；非运行中会话仅支持只读查阅。",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected zh-CN Peer Collaboration settings subtitle %q; texts=%v", want, tt.Texts())

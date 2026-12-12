@@ -639,6 +639,13 @@ func TestPeerCLIStructuredPeerErrorsAndEnvFallback(t *testing.T) {
 			rpcErr:   protocol.NewPeerScopeDeniedError("cross-project read denied", nil),
 			wantCode: protocol.ErrPeerScopeDenied,
 		},
+		{
+			name:     "target_not_working",
+			method:   protocol.MethodPeerSend,
+			args:     []string{"ask", "sess-idle", "what changed?", "--json"},
+			rpcErr:   protocol.NewPeerTargetNotWorkingError("sess-idle", protocol.SessionIdle),
+			wantCode: protocol.ErrPeerTargetNotWorking,
+		},
 	}
 
 	for _, tc := range cases {
@@ -741,6 +748,39 @@ func TestPeerCLIStructuredPeerErrorsAndEnvFallback(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &askTimeout); err != nil || !askTimeout.Wait.TimedOut || askTimeout.Sent.Message.ID != "msg-timeout" {
 		t.Fatalf("unexpected ask timeout result: err=%v res=%+v", err, askTimeout)
 	}
+	// Verify `list` text formatting marks non-working peers as read-only while keeping working peers clean.
+	t.Run("list_marks_non_working_read_only", func(t *testing.T) {
+		srv.on(protocol.MethodPeerList, func(json.RawMessage) (any, *protocol.RPCError) {
+			return protocol.PeerListResult{
+				ProjectID: "proj-a",
+				Peers: []protocol.PeerPresence{
+					{SessionID: "sess-run", ProjectID: "proj-a", Harness: protocol.HarnessCodex, Branch: "main", Status: protocol.SessionRunning, LastSeq: 10},
+					{SessionID: "sess-idle", ProjectID: "proj-a", Harness: protocol.HarnessAntigravity, Branch: "main", Status: protocol.SessionIdle, LastSeq: 8},
+					{SessionID: "sess-err", ProjectID: "proj-a", Harness: protocol.HarnessOMP, Branch: "main", Status: protocol.SessionError, LastSeq: 5},
+				},
+				Policy: protocol.DefaultPeerPolicy(),
+			}, nil
+		})
+		var stdout, stderr bytes.Buffer
+		code := Run(context.Background(), []string{"list"}, RunOptions{
+			Stdout:    &stdout,
+			Stderr:    &stderr,
+			LookupEnv: env,
+		})
+		if code != 0 {
+			t.Fatalf("list exit=%d stderr=%s", code, stderr.String())
+		}
+		out := stdout.String()
+		for _, want := range []string{
+			"- sess-run [running]",
+			"- sess-idle [idle, read-only]",
+			"- sess-err [error, read-only]",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("peer list text missing %q:\n%s", want, out)
+			}
+		}
+	})
 }
 
 func TestPeerCLIUsageValidationAndHelp(t *testing.T) {

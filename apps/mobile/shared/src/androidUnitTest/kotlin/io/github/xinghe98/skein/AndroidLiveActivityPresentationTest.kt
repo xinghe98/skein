@@ -6,6 +6,7 @@ import io.github.xinghe98.skein.bridge.AndroidLiveActivityPhase
 import io.github.xinghe98.skein.bridge.AndroidLiveActivityRenderer
 import io.github.xinghe98.skein.bridge.AndroidLiveActivityRow
 import io.github.xinghe98.skein.bridge.buildAndroidLiveActivityCardModel
+import io.github.xinghe98.skein.bridge.dispatchLiveActivityToHost
 import io.github.xinghe98.skein.protocol.LiveActivityRowDto
 import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
 import io.github.xinghe98.skein.protocol.ProtocolConstants
@@ -934,6 +935,57 @@ class AndroidLiveActivityPresentationTest {
         bridge.handleDismiss()
         bridge.resyncIfActive()
         assertEquals(2, renderer.renderedModels.size)
+    }
+
+    @Test
+    fun `foreground host routing promotes ongoing runs falls back when OS blocks and detaches on completion`() {
+        var fgsStarts = 0
+        var fallbackPosts = 0
+        var detachCalls = 0
+        var allowFgsStart = true
+
+        // 1. Ongoing run while FGS start is allowed promotes directly without fallback notify.
+        dispatchLiveActivityToHost(
+            ongoing = true,
+            ensureForeground = {
+                fgsStarts++
+                allowFgsStart
+            },
+            fallbackNotify = { fallbackPosts++ },
+            detachForeground = { detachCalls++ },
+        )
+        assertEquals(1, fgsStarts)
+        assertEquals(0, fallbackPosts)
+        assertEquals(0, detachCalls)
+
+        // 2. Ongoing run when Android 12+ blocks background FGS start falls back to direct notify.
+        allowFgsStart = false
+        dispatchLiveActivityToHost(
+            ongoing = true,
+            ensureForeground = {
+                fgsStarts++
+                allowFgsStart
+            },
+            fallbackNotify = { fallbackPosts++ },
+            detachForeground = { detachCalls++ },
+        )
+        assertEquals(2, fgsStarts)
+        assertEquals(1, fallbackPosts)
+        assertEquals(0, detachCalls)
+
+        // 3. Terminal non-ongoing completion card detaches FGS to release locks and stop service.
+        dispatchLiveActivityToHost(
+            ongoing = false,
+            ensureForeground = {
+                fgsStarts++
+                true
+            },
+            fallbackNotify = { fallbackPosts++ },
+            detachForeground = { detachCalls++ },
+        )
+        assertEquals(2, fgsStarts)
+        assertEquals(1, fallbackPosts)
+        assertEquals(1, detachCalls)
     }
 
     // -------------------------------------------------------------------------

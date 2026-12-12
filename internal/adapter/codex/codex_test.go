@@ -1820,6 +1820,24 @@ func runMockCodexAppServer(args []string) int {
 			}
 		}
 
+	case "idle_exit_on_signal_file":
+		signalPath := os.Getenv("MOCK_EXIT_SIGNAL_FILE")
+		go func() {
+			for {
+				if signalPath != "" {
+					if _, err := os.Stat(signalPath); err == nil {
+						os.Exit(1)
+					}
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+		for {
+			if _, ok := readFrameHandlingModels(); !ok {
+				return 0
+			}
+		}
+
 	default:
 		for {
 			if _, ok := readFrameHandlingModels(); !ok {
@@ -3462,5 +3480,73 @@ func runScenarioMultiStepUsageTotals(
 		if _, ok := readFrame(); !ok {
 			return 0
 		}
+	}
+}
+
+func TestIdleSubprocessExitTransitionsToStoppedWithoutError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	signalPath := filepath.Join(t.TempDir(), "exit-now")
+	sink := newRecordingSink()
+	drv := codex.NewDriver(testExecutable(t))
+	sess, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-codex-idle-exit",
+		WorktreePath: t.TempDir(),
+		AccessMode:   protocol.AccessAsk,
+		ExtraEnv: map[string]string{
+			"MOCK_CODEX_SCENARIO":   "idle_exit_on_signal_file",
+			"MOCK_EXIT_SIGNAL_FILE": signalPath,
+		},
+		Sink: sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	// Trigger unexpected subprocess exit while the session is completely idle.
+	if err := os.WriteFile(signalPath, []byte("exit"), 0o600); err != nil {
+		t.Fatalf("write exit signal file: %v", err)
+	}
+
+	events := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, ev := range evs {
+			if ev.Type == protocol.EventSessionUpdated {
+				if snap, ok := ev.Payload.(protocol.Session); ok && snap.Status == protocol.SessionStopped {
+					return true
+				}
+			}
+		}
+		return false
+	})
+
+	var stoppedSnap *protocol.Session
+	for _, ev := range events {
+		if ev.Type == protocol.EventSessionError {
+			t.Fatalf("idle Codex subprocess exit must NOT emit EventSessionError, got: %+v", ev.Payload)
+		}
+		if ev.Type == protocol.EventSessionUpdated {
+			if snap, ok := ev.Payload.(protocol.Session); ok && snap.Status == protocol.SessionStopped {
+				cp := snap
+				stoppedSnap = &cp
+			}
+		}
+	}
+	if stoppedSnap == nil {
+		t.Fatal("expected EventSessionUpdated with Status == SessionStopped")
+	}
+	if stoppedSnap.ID != "sess-codex-idle-exit" || stoppedSnap.Harness != protocol.HarnessCodex || stoppedSnap.Model != "gpt-5.3-codex" {
+		t.Fatalf("unexpected stopped session snapshot: %+v", *stoppedSnap)
+	}
+
+	// Subsequent StartTurn fails cleanly with *protocol.RPCError rather than hanging.
+	turnErr := sess.StartTurn(ctx, adapter.TurnRequest{TurnID: "after-idle-exit", Prompt: "ping"})
+	if turnErr == nil {
+		t.Fatal("expected StartTurn after idle subprocess exit to fail")
+	}
+	var rpcErr *protocol.RPCError
+	if !errors.As(turnErr, &rpcErr) {
+		t.Fatalf("expected *protocol.RPCError after idle exit, got %T: %v", turnErr, turnErr)
 	}
 }

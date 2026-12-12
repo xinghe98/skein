@@ -8402,6 +8402,18 @@ func (msgs Messages) ErrPeerScopeDenied() string {
 	return Catalog.Format(msgs.locale, "errPeerScopeDenied", nil)
 }
 
+// ErrPeerTargetNotWorking says "Target session is not working ({status}); non-working sessions are read-only."
+// in the language the app shows.
+func ErrPeerTargetNotWorking(status string) string {
+	return i18n.Say(func(l string) string { return In(l).ErrPeerTargetNotWorking(status) })
+}
+
+// ErrPeerTargetNotWorking says "Target session is not working ({status}); non-working sessions are read-only."
+// in the language of msgs.
+func (msgs Messages) ErrPeerTargetNotWorking(status string) string {
+	return Catalog.Format(msgs.locale, "errPeerTargetNotWorking", map[string]any{"status": status})
+}
+
 // SidebarOverlapTooltip says "{count, plural, one {# file overlap} other {# file overlaps}}: {files} ({peers})"
 // in the language the app shows.
 func SidebarOverlapTooltip(count int, files string, peers string) string {
@@ -8762,13 +8774,13 @@ func (msgs Messages) SettingsPeerPolicyAmbientRead() string {
 	return Catalog.Format(msgs.locale, "settingsPeerPolicyAmbientRead", nil)
 }
 
-// SettingsPeerPolicyAmbientReadDesc says "Read-only awareness. Sessions see sibling activity and file overlaps to avoid conflicts, without waking each other."
+// SettingsPeerPolicyAmbientReadDesc says "Read-only awareness. Sessions can read any sibling and see file overlaps among working sessions, without messaging or…"
 // in the language the app shows.
 func SettingsPeerPolicyAmbientReadDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsPeerPolicyAmbientReadDesc() })
 }
 
-// SettingsPeerPolicyAmbientReadDesc says "Read-only awareness. Sessions see sibling activity and file overlaps to avoid conflicts, without waking each other."
+// SettingsPeerPolicyAmbientReadDesc says "Read-only awareness. Sessions can read any sibling and see file overlaps among working sessions, without messaging or…"
 // in the language of msgs.
 func (msgs Messages) SettingsPeerPolicyAmbientReadDesc() string {
 	return Catalog.Format(msgs.locale, "settingsPeerPolicyAmbientReadDesc", nil)
@@ -8786,13 +8798,13 @@ func (msgs Messages) SettingsPeerPolicyAskOnWake() string {
 	return Catalog.Format(msgs.locale, "settingsPeerPolicyAskOnWake", nil)
 }
 
-// SettingsPeerPolicyAskOnWakeDesc says "Ask before waking a peer. A session can request help from another session, but you approve each wake first."
+// SettingsPeerPolicyAskOnWakeDesc says "Ask before waking a working peer. Working sessions can request help from other working sessions with your approval; n…"
 // in the language the app shows.
 func SettingsPeerPolicyAskOnWakeDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsPeerPolicyAskOnWakeDesc() })
 }
 
-// SettingsPeerPolicyAskOnWakeDesc says "Ask before waking a peer. A session can request help from another session, but you approve each wake first."
+// SettingsPeerPolicyAskOnWakeDesc says "Ask before waking a working peer. Working sessions can request help from other working sessions with your approval; n…"
 // in the language of msgs.
 func (msgs Messages) SettingsPeerPolicyAskOnWakeDesc() string {
 	return Catalog.Format(msgs.locale, "settingsPeerPolicyAskOnWakeDesc", nil)
@@ -8810,13 +8822,13 @@ func (msgs Messages) SettingsPeerPolicyAutoCollaborate() string {
 	return Catalog.Format(msgs.locale, "settingsPeerPolicyAutoCollaborate", nil)
 }
 
-// SettingsPeerPolicyAutoCollaborateDesc says "Autonomous peer handshakes. Sibling sessions automatically notify, wake, and coordinate on shared files."
+// SettingsPeerPolicyAutoCollaborateDesc says "Autonomous working-peer handshakes. Working sessions automatically notify, wake, and coordinate on shared files; non-…"
 // in the language the app shows.
 func SettingsPeerPolicyAutoCollaborateDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsPeerPolicyAutoCollaborateDesc() })
 }
 
-// SettingsPeerPolicyAutoCollaborateDesc says "Autonomous peer handshakes. Sibling sessions automatically notify, wake, and coordinate on shared files."
+// SettingsPeerPolicyAutoCollaborateDesc says "Autonomous working-peer handshakes. Working sessions automatically notify, wake, and coordinate on shared files; non-…"
 // in the language of msgs.
 func (msgs Messages) SettingsPeerPolicyAutoCollaborateDesc() string {
 	return Catalog.Format(msgs.locale, "settingsPeerPolicyAutoCollaborateDesc", nil)
@@ -8834,13 +8846,13 @@ func (msgs Messages) SettingsRowPeerAmbient() string {
 	return Catalog.Format(msgs.locale, "settingsRowPeerAmbient", nil)
 }
 
-// SettingsRowPeerAmbientDesc says "Share brief updates on sibling branches and overlapping files only when they change."
+// SettingsRowPeerAmbientDesc says "Share brief updates on working sibling branches and their overlapping files only when they change; non-working sessio…"
 // in the language the app shows.
 func SettingsRowPeerAmbientDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsRowPeerAmbientDesc() })
 }
 
-// SettingsRowPeerAmbientDesc says "Share brief updates on sibling branches and overlapping files only when they change."
+// SettingsRowPeerAmbientDesc says "Share brief updates on working sibling branches and their overlapping files only when they change; non-working sessio…"
 // in the language of msgs.
 func (msgs Messages) SettingsRowPeerAmbientDesc() string {
 	return Catalog.Format(msgs.locale, "settingsRowPeerAmbientDesc", nil)
@@ -8858,13 +8870,13 @@ func (msgs Messages) SettingsRowPeerSteerOnConflict() string {
 	return Catalog.Format(msgs.locale, "settingsRowPeerSteerOnConflict", nil)
 }
 
-// SettingsRowPeerSteerOnConflictDesc says "Automatically nudge running sessions mid-turn when another sibling touches the same file."
+// SettingsRowPeerSteerOnConflictDesc says "Automatically nudge working sessions mid-turn when another working sibling modifies the same file; non-working sessio…"
 // in the language the app shows.
 func SettingsRowPeerSteerOnConflictDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsRowPeerSteerOnConflictDesc() })
 }
 
-// SettingsRowPeerSteerOnConflictDesc says "Automatically nudge running sessions mid-turn when another sibling touches the same file."
+// SettingsRowPeerSteerOnConflictDesc says "Automatically nudge working sessions mid-turn when another working sibling modifies the same file; non-working sessio…"
 // in the language of msgs.
 func (msgs Messages) SettingsRowPeerSteerOnConflictDesc() string {
 	return Catalog.Format(msgs.locale, "settingsRowPeerSteerOnConflictDesc", nil)
@@ -11364,4 +11376,170 @@ func SidebarChildBadge() string {
 // sidebar.
 func (msgs Messages) SidebarChildBadge() string {
 	return Catalog.Format(msgs.locale, "sidebarChildBadge", nil)
+}
+
+// TimelineTurnMetricsLive says "Generating"
+// in the language the app shows.
+//
+// Subtle live status tag shown alongside streaming token speed and count
+// beneath an active assistant reply.
+func TimelineTurnMetricsLive() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsLive() })
+}
+
+// TimelineTurnMetricsLive says "Generating"
+// in the language of msgs.
+//
+// Subtle live status tag shown alongside streaming token speed and count
+// beneath an active assistant reply.
+func (msgs Messages) TimelineTurnMetricsLive() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsLive", nil)
+}
+
+// TimelineTurnMetricsEstimated says "Est."
+// in the language the app shows.
+//
+// Compact indicator marking estimated token metrics when exact harness
+// usage is unavailable.
+func TimelineTurnMetricsEstimated() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsEstimated() })
+}
+
+// TimelineTurnMetricsEstimated says "Est."
+// in the language of msgs.
+//
+// Compact indicator marking estimated token metrics when exact harness
+// usage is unavailable.
+func (msgs Messages) TimelineTurnMetricsEstimated() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsEstimated", nil)
+}
+
+// TimelineTurnMetricsDetailSpeed says "Speed {speed}"
+// in the language the app shows.
+//
+// Throughput speed entry in the assistant reply metrics breakdown.
+func TimelineTurnMetricsDetailSpeed(speed string) string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsDetailSpeed(speed) })
+}
+
+// TimelineTurnMetricsDetailSpeed says "Speed {speed}"
+// in the language of msgs.
+//
+// Throughput speed entry in the assistant reply metrics breakdown.
+func (msgs Messages) TimelineTurnMetricsDetailSpeed(speed string) string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsDetailSpeed", map[string]any{"speed": speed})
+}
+
+// TimelineTurnMetricsDetailTotal says "Total {tokens}"
+// in the language the app shows.
+//
+// Total token count entry in the assistant reply metrics breakdown.
+func TimelineTurnMetricsDetailTotal(tokens string) string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsDetailTotal(tokens) })
+}
+
+// TimelineTurnMetricsDetailTotal says "Total {tokens}"
+// in the language of msgs.
+//
+// Total token count entry in the assistant reply metrics breakdown.
+func (msgs Messages) TimelineTurnMetricsDetailTotal(tokens string) string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsDetailTotal", map[string]any{"tokens": tokens})
+}
+
+// TimelineTurnMetricsDetailInput says "In {tokens}"
+// in the language the app shows.
+//
+// Input token count entry in the assistant reply metrics breakdown.
+func TimelineTurnMetricsDetailInput(tokens string) string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsDetailInput(tokens) })
+}
+
+// TimelineTurnMetricsDetailInput says "In {tokens}"
+// in the language of msgs.
+//
+// Input token count entry in the assistant reply metrics breakdown.
+func (msgs Messages) TimelineTurnMetricsDetailInput(tokens string) string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsDetailInput", map[string]any{"tokens": tokens})
+}
+
+// TimelineTurnMetricsDetailOutput says "Out {tokens}"
+// in the language the app shows.
+//
+// Output token count entry in the assistant reply metrics breakdown.
+func TimelineTurnMetricsDetailOutput(tokens string) string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsDetailOutput(tokens) })
+}
+
+// TimelineTurnMetricsDetailOutput says "Out {tokens}"
+// in the language of msgs.
+//
+// Output token count entry in the assistant reply metrics breakdown.
+func (msgs Messages) TimelineTurnMetricsDetailOutput(tokens string) string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsDetailOutput", map[string]any{"tokens": tokens})
+}
+
+// TimelineTurnMetricsDetailReasoning says "Reason {tokens}"
+// in the language the app shows.
+//
+// Reasoning token count entry in the assistant reply metrics breakdown.
+func TimelineTurnMetricsDetailReasoning(tokens string) string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsDetailReasoning(tokens) })
+}
+
+// TimelineTurnMetricsDetailReasoning says "Reason {tokens}"
+// in the language of msgs.
+//
+// Reasoning token count entry in the assistant reply metrics breakdown.
+func (msgs Messages) TimelineTurnMetricsDetailReasoning(tokens string) string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsDetailReasoning", map[string]any{"tokens": tokens})
+}
+
+// TimelineTurnMetricsDetailCached says "Cache {tokens}"
+// in the language the app shows.
+//
+// Cached token count entry in the assistant reply metrics breakdown.
+func TimelineTurnMetricsDetailCached(tokens string) string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsDetailCached(tokens) })
+}
+
+// TimelineTurnMetricsDetailCached says "Cache {tokens}"
+// in the language of msgs.
+//
+// Cached token count entry in the assistant reply metrics breakdown.
+func (msgs Messages) TimelineTurnMetricsDetailCached(tokens string) string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsDetailCached", map[string]any{"tokens": tokens})
+}
+
+// TimelineTurnMetricsDetailDuration says "Time {duration}"
+// in the language the app shows.
+//
+// Turn duration entry in the assistant reply metrics breakdown.
+func TimelineTurnMetricsDetailDuration(duration string) string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsDetailDuration(duration) })
+}
+
+// TimelineTurnMetricsDetailDuration says "Time {duration}"
+// in the language of msgs.
+//
+// Turn duration entry in the assistant reply metrics breakdown.
+func (msgs Messages) TimelineTurnMetricsDetailDuration(duration string) string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsDetailDuration", map[string]any{"duration": duration})
+}
+
+// TimelineTurnMetricsDetailTtft says "TTFT {duration}"
+// in the language the app shows.
+//
+// Time-to-first-token latency entry in the assistant reply metrics
+// breakdown.
+func TimelineTurnMetricsDetailTtft(duration string) string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsDetailTtft(duration) })
+}
+
+// TimelineTurnMetricsDetailTtft says "TTFT {duration}"
+// in the language of msgs.
+//
+// Time-to-first-token latency entry in the assistant reply metrics
+// breakdown.
+func (msgs Messages) TimelineTurnMetricsDetailTtft(duration string) string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsDetailTtft", map[string]any{"duration": duration})
 }

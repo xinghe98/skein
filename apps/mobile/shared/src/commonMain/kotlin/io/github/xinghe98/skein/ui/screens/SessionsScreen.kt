@@ -95,6 +95,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -164,6 +165,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val SearchActionBarHeight = 44.dp
+
+/** Extra space between the floating search/action row and the floating bottom tab pill. */
+private val SearchActionBarNavGap = 8.dp
 private val SessionSwipeRenameRevealWidth = 88.dp
 private val SessionSwipeMaxRightOverscroll = 112.dp
 private val SessionSwipeArchiveTriggerWidth = 104.dp
@@ -1044,30 +1048,34 @@ fun SessionsScreen(
         // Status bar fade scrim as list scrolls cleanly under status bar
         SkeinStatusBarScrim(scrolled = scrolled, color = containerBg)
 
-        // Bottom-docked search + action bar:
-        // [ Search Box ... ] [ Open Project ] [ New Session (rightmost) ]
+        // Search + action row: [ Search Box ... ] [ Open Project ] [ New Session (rightmost) ]
+        // Docked on a hairline-topped slab in the tablet pane; on phones it floats with no slab
+        // above the floating bottom tab pill, so its controls are made opaque against the list.
+        val searchFieldBg = tokens.sliderTrackBg.compositeOver(containerBg)
+        val openProjectBg = tokens.secondaryBtnBg.compositeOver(containerBg)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .then(
                     if (compactPane) {
-                        Modifier
+                        Modifier.background(colors.headerBg.copy(alpha = 0.96f))
                     } else {
                         Modifier
                             .navigationBarsPadding()
-                            .padding(bottom = SkeinBottomNavBarFootprint)
+                            .padding(bottom = SkeinBottomNavBarFootprint + SearchActionBarNavGap)
                     },
                 )
-                .background(colors.headerBg.copy(alpha = 0.96f))
                 .skeinDisabledGrayscale(disabled = isAppConnecting),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.5.dp)
-                    .background(tokens.hairlineBorder),
-            )
+            if (compactPane) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(tokens.hairlineBorder),
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1083,7 +1091,7 @@ fun SessionsScreen(
                         actions.onOpenQuickPicker()
                     },
                     shape = RoundedCornerShape(9.dp),
-                    color = tokens.sliderTrackBg,
+                    color = searchFieldBg,
                     contentColor = colors.textMuted,
                     pressedScale = 0.99f,
                     modifier = Modifier
@@ -1117,7 +1125,7 @@ fun SessionsScreen(
                 SkeinCompactSurface(
                     onClick = actions.onOpenProjectModal,
                     shape = RoundedCornerShape(9.dp),
-                    color = tokens.secondaryBtnBg,
+                    color = openProjectBg,
                     contentColor = colors.text,
                     modifier = Modifier.size(32.dp),
                 ) {

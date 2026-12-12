@@ -1338,6 +1338,12 @@
     }
   },
   "errPeerScopeDenied": "Peer access denied outside the permitted project or session scope.",
+  "errPeerTargetNotWorking": "Target session is not working ({status}); non-working sessions are read-only.",
+  "@errPeerTargetNotWorking": {
+    "placeholders": {
+      "status": { "type": "String" }
+    }
+  },
   "sidebarOverlapTooltip": "{count, plural, one {# file overlap} other {# file overlaps}}: {files} ({peers})",
   "@sidebarOverlapTooltip": {
     "placeholders": {
@@ -1424,15 +1430,15 @@
   "settingsPeerPolicyOff": "Off",
   "settingsPeerPolicyOffDesc": "Completely isolated. Sibling sessions do not share file-overlap alerts, context updates, or peer messages.",
   "settingsPeerPolicyAmbientRead": "Ambient Read",
-  "settingsPeerPolicyAmbientReadDesc": "Read-only awareness. Sessions see sibling activity and file overlaps to avoid conflicts, without waking each other.",
+  "settingsPeerPolicyAmbientReadDesc": "Read-only awareness. Sessions can read any sibling and see file overlaps among working sessions, without messaging or waking peers.",
   "settingsPeerPolicyAskOnWake": "Ask on Wake",
-  "settingsPeerPolicyAskOnWakeDesc": "Ask before waking a peer. A session can request help from another session, but you approve each wake first.",
+  "settingsPeerPolicyAskOnWakeDesc": "Ask before waking a working peer. Working sessions can request help from other working sessions with your approval; non-working sessions remain read-only.",
   "settingsPeerPolicyAutoCollaborate": "Auto",
-  "settingsPeerPolicyAutoCollaborateDesc": "Autonomous peer handshakes. Sibling sessions automatically notify, wake, and coordinate on shared files.",
+  "settingsPeerPolicyAutoCollaborateDesc": "Autonomous working-peer handshakes. Working sessions automatically notify, wake, and coordinate on shared files; non-working sessions remain read-only.",
   "settingsRowPeerAmbient": "Sibling Context Updates",
-  "settingsRowPeerAmbientDesc": "Share brief updates on sibling branches and overlapping files only when they change.",
+  "settingsRowPeerAmbientDesc": "Share brief updates on working sibling branches and their overlapping files only when they change; non-working sessions stay read-only.",
   "settingsRowPeerSteerOnConflict": "Conflict Auto-Steer",
-  "settingsRowPeerSteerOnConflictDesc": "Automatically nudge running sessions mid-turn when another sibling touches the same file.",
+  "settingsRowPeerSteerOnConflictDesc": "Automatically nudge working sessions mid-turn when another working sibling modifies the same file; non-working sessions never trigger conflict alerts.",
   "actionDescPeerSetPolicy": "Update peer collaboration policy",
   "actionDescPeerJumpToThread": "Jump to sibling peer thread",
   "timelineActivityRanCommands": "{count, plural, one {Ran # command} other {Ran # commands}}",
@@ -2019,5 +2025,69 @@
   "sidebarChildBadge": "Child",
   "@sidebarChildBadge": {
     "description": "Compact label for a spawned child thread lineage indicator in the sidebar."
+  },
+  "timelineTurnMetricsLive": "Generating",
+  "@timelineTurnMetricsLive": {
+    "description": "Subtle live status tag shown alongside streaming token speed and count beneath an active assistant reply."
+  },
+  "timelineTurnMetricsEstimated": "Est.",
+  "@timelineTurnMetricsEstimated": {
+    "description": "Compact indicator marking estimated token metrics when exact harness usage is unavailable."
+  },
+  "timelineTurnMetricsDetailSpeed": "Speed {speed}",
+  "@timelineTurnMetricsDetailSpeed": {
+    "description": "Throughput speed entry in the assistant reply metrics breakdown.",
+    "placeholders": {
+      "speed": { "type": "String" }
+    }
+  },
+  "timelineTurnMetricsDetailTotal": "Total {tokens}",
+  "@timelineTurnMetricsDetailTotal": {
+    "description": "Total token count entry in the assistant reply metrics breakdown.",
+    "placeholders": {
+      "tokens": { "type": "String" }
+    }
+  },
+  "timelineTurnMetricsDetailInput": "In {tokens}",
+  "@timelineTurnMetricsDetailInput": {
+    "description": "Input token count entry in the assistant reply metrics breakdown.",
+    "placeholders": {
+      "tokens": { "type": "String" }
+    }
+  },
+  "timelineTurnMetricsDetailOutput": "Out {tokens}",
+  "@timelineTurnMetricsDetailOutput": {
+    "description": "Output token count entry in the assistant reply metrics breakdown.",
+    "placeholders": {
+      "tokens": { "type": "String" }
+    }
+  },
+  "timelineTurnMetricsDetailReasoning": "Reason {tokens}",
+  "@timelineTurnMetricsDetailReasoning": {
+    "description": "Reasoning token count entry in the assistant reply metrics breakdown.",
+    "placeholders": {
+      "tokens": { "type": "String" }
+    }
+  },
+  "timelineTurnMetricsDetailCached": "Cache {tokens}",
+  "@timelineTurnMetricsDetailCached": {
+    "description": "Cached token count entry in the assistant reply metrics breakdown.",
+    "placeholders": {
+      "tokens": { "type": "String" }
+    }
+  },
+  "timelineTurnMetricsDetailDuration": "Time {duration}",
+  "@timelineTurnMetricsDetailDuration": {
+    "description": "Turn duration entry in the assistant reply metrics breakdown.",
+    "placeholders": {
+      "duration": { "type": "String" }
+    }
+  },
+  "timelineTurnMetricsDetailTtft": "TTFT {duration}",
+  "@timelineTurnMetricsDetailTtft": {
+    "description": "Time-to-first-token latency entry in the assistant reply metrics breakdown.",
+    "placeholders": {
+      "duration": { "type": "String" }
+    }
   }
 }

@@ -670,9 +670,6 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 				cancel()
 				delete(s.pendingPerms, id)
 			}
-			if s.activeTurn == cur {
-				s.activeTurn = nil
-			}
 		}
 		s.mu.Unlock()
 
@@ -694,6 +691,14 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 		if promptErr != nil && stopReason == "error" {
 			s.emitPromptError(cur.turnID, promptErr)
 		}
+
+		// Clear activeTurn only after emitPromptError has claimed any disconnect,
+		// so watchDisconnect cannot mistake a mid-turn disconnect for an idle exit.
+		s.mu.Lock()
+		if s.activeTurn == cur {
+			s.activeTurn = nil
+		}
+		s.mu.Unlock()
 
 		durationMs := max(int64(0), time.Since(ts.startedAt).Milliseconds())
 		s.emit(context.Background(), protocol.EventTurnCompleted, cur.turnID, protocol.TurnCompletedPayload{
@@ -1433,21 +1438,13 @@ func (s *sessionHandle) watchDisconnect() {
 		return
 	}
 	s.unexpectedDisconnectEmitted = true
+	s.closed = true
+	snap := s.sessionSnapshotLocked()
+	snap.Status = protocol.SessionStopped
 	s.mu.Unlock()
 
-	args := map[string]any{"harness": string(s.profile.kind)}
-	if tail := s.transport.StderrTail(stderrDiagnosticBytes); tail != "" {
-		args["stderr_tail"] = tail
-	}
-	s.emit(context.Background(), protocol.EventSessionError, "", protocol.SessionErrorPayload{
-		Recoverable: false,
-		Error: *protocol.NewRPCError(
-			protocol.CodeInternalError,
-			protocol.ErrHarnessUnavailable,
-			"ACP agent subprocess disconnected unexpectedly",
-			args,
-		),
-	})
+	s.sessionCancel()
+	s.emit(context.Background(), protocol.EventSessionUpdated, "", snap)
 }
 
 func (s *sessionHandle) emitPromptError(turnID string, err error) {

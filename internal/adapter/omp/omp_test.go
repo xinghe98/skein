@@ -198,6 +198,18 @@ func runHelperOMPSubprocess(args []string) int {
 	steerCh := make(chan string, 4)
 	abortCh := make(chan struct{}, 4)
 
+	if exitSignal := strings.TrimSpace(os.Getenv("SKEIN_TEST_OMP_EXIT_SIGNAL_FILE")); exitSignal != "" {
+		go func() {
+			for {
+				if _, err := os.Stat(exitSignal); err == nil {
+					_, _ = fmt.Fprintln(os.Stderr, "simulated abrupt omp subprocess exit")
+					os.Exit(1)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+	}
+
 	var turnWG sync.WaitGroup
 	reader := bufio.NewReaderSize(os.Stdin, 256*1024)
 
@@ -3175,6 +3187,127 @@ func TestOMPInitialModelAndReasoningEffortHandshake(t *testing.T) {
 		recs := readHelperRecords(t, logPath)
 		if len(recs) != 1 || !recs[0].CleanEOF {
 			t.Fatalf("expected clean subprocess shutdown on invalid initial model, got %+v", recs)
+		}
+	})
+}
+
+func TestOMPIdleSubprocessExitTransitionsToStoppedWithoutError(t *testing.T) {
+	t.Setenv(envHelperMode, "1")
+
+	t.Run("idle_exit_emits_stopped_without_error", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		logPath := filepath.Join(t.TempDir(), "omp-idle-exit.jsonl")
+		signalPath := filepath.Join(t.TempDir(), "exit-now")
+		sink := newRecordingSink()
+		drv := NewDriver(helperExecutablePath(t))
+
+		handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-omp-idle-exit",
+			WorktreePath: t.TempDir(),
+			AccessMode:   protocol.AccessAsk,
+			Sink:         sink,
+			ExtraEnv: map[string]string{
+				envHelperLog:                     logPath,
+				"SKEIN_TEST_OMP_EXIT_SIGNAL_FILE": signalPath,
+			},
+		})
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		// Trigger unexpected subprocess exit while the session is completely idle.
+		if err := os.WriteFile(signalPath, []byte("exit"), 0o600); err != nil {
+			t.Fatalf("write exit signal file: %v", err)
+		}
+
+		var stoppedSnap *protocol.Session
+		deadline := time.After(5 * time.Second)
+		for stoppedSnap == nil {
+			select {
+			case ev := <-sink.notify:
+				if ev.Type == protocol.EventSessionError {
+					t.Fatalf("idle OMP subprocess exit must NOT emit EventSessionError, got: %+v", ev.Payload)
+				}
+				if ev.Type == protocol.EventSessionUpdated {
+					if snap, ok := ev.Payload.(protocol.Session); ok && snap.Status == protocol.SessionStopped {
+						cp := snap
+						stoppedSnap = &cp
+					}
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for EventSessionUpdated(SessionStopped); events=%+v", sink.snapshot())
+			}
+		}
+
+		if stoppedSnap.ID != "sess-omp-idle-exit" || stoppedSnap.Harness != protocol.HarnessOMP {
+			t.Fatalf("unexpected stopped session snapshot: %+v", *stoppedSnap)
+		}
+		for _, ev := range sink.snapshot() {
+			if ev.Type == protocol.EventSessionError {
+				t.Fatalf("idle OMP subprocess exit emitted unexpected EventSessionError: %+v", ev.Payload)
+			}
+		}
+
+		// Subsequent StartTurn fails cleanly rather than hanging.
+		turnErr := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "after-idle-exit", Prompt: "hello"})
+		assertRPCError(t, turnErr, protocol.CodeInvalidRequest, protocol.ErrSessionNotFound)
+	})
+
+	t.Run("active_turn_exit_still_emits_session_error", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		logPath := filepath.Join(t.TempDir(), "omp-active-crash.jsonl")
+		signalPath := filepath.Join(t.TempDir(), "crash-now")
+		sink := newRecordingSink()
+		gate := &scriptedApprovalGate{
+			fn: func(reqCtx context.Context, _ protocol.ApprovalRequest) (protocol.ApprovalResolution, error) {
+				<-reqCtx.Done()
+				return protocol.ApprovalResolution{}, reqCtx.Err()
+			},
+		}
+		drv := NewDriver(helperExecutablePath(t))
+
+		handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-omp-active-crash",
+			WorktreePath: t.TempDir(),
+			AccessMode:   protocol.AccessAsk,
+			Sink:         sink,
+			Approvals:    gate,
+			ExtraEnv: map[string]string{
+				envHelperLog:                     logPath,
+				"SKEIN_TEST_OMP_EXIT_SIGNAL_FILE": signalPath,
+			},
+		})
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{
+			TurnID: "turn-omp-crash",
+			Prompt: "[SCENARIO:CANCEL]",
+		}); err != nil {
+			t.Fatalf("StartTurn failed: %v", err)
+		}
+		_ = sink.waitForEvent(t, protocol.EventApprovalRequested, 5*time.Second)
+
+		if err := os.WriteFile(signalPath, []byte("crash"), 0o600); err != nil {
+			t.Fatalf("write crash signal file: %v", err)
+		}
+
+		errEv := sink.waitForEvent(t, protocol.EventSessionError, 5*time.Second)
+		errPayload := errEv.Payload.(protocol.SessionErrorPayload)
+		if errPayload.Recoverable {
+			t.Fatalf("expected Recoverable == false on mid-turn OMP crash, got %+v", errPayload)
+		}
+		doneEv := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+		donePayload := doneEv.Payload.(protocol.TurnCompletedPayload)
+		if donePayload.StopReason != "error" || donePayload.TurnID != "turn-omp-crash" {
+			t.Fatalf("expected error TurnCompletedPayload for turn-omp-crash, got %+v", donePayload)
 		}
 	})
 }

@@ -254,6 +254,7 @@ object ProtocolConstants {
     const val ERR_PEER_HOP_LIMIT_EXCEEDED = "ERR_PEER_HOP_LIMIT_EXCEEDED"
     const val ERR_PEER_RATE_LIMITED = "ERR_PEER_RATE_LIMITED"
     const val ERR_PEER_SCOPE_DENIED = "ERR_PEER_SCOPE_DENIED"
+    const val ERR_PEER_TARGET_NOT_WORKING = "ERR_PEER_TARGET_NOT_WORKING"
 }
 
 @Serializable
@@ -639,7 +640,33 @@ data class TurnSummary(
     @SerialName("duration_ms") val durationMs: Long = 0L,
     val usage: TokenUsage? = null,
     val completed: Boolean = false,
+    @SerialName("started_at") val startedAt: String = "",
+    @SerialName("first_token_at") val firstTokenAt: String = "",
+    @SerialName("last_token_at") val lastTokenAt: String = "",
+    @SerialName("active_stream_ms") val activeStreamMs: Long = 0L,
+    @SerialName("streamed_token_units") val streamedTokenUnits: Long = 0L,
+    @SerialName("estimated_output_tokens") val estimatedOutputTokens: Long = 0L,
+    @SerialName("live_tokens_per_sec") val liveTokensPerSec: Double = 0.0,
 )
+
+@Serializable
+data class TurnMetrics(
+    @SerialName("tokens_per_sec") val tokensPerSec: Double = 0.0,
+    @SerialName("total_tokens") val totalTokens: Long = 0L,
+    @SerialName("input_tokens") val inputTokens: Long = 0L,
+    @SerialName("output_tokens") val outputTokens: Long = 0L,
+    @SerialName("reasoning_tokens") val reasoningTokens: Long = 0L,
+    @SerialName("cached_tokens") val cachedTokens: Long = 0L,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Long = 0L,
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+    @SerialName("active_stream_ms") val activeStreamMs: Long = 0L,
+    @SerialName("ttft_ms") val ttftMs: Long = 0L,
+    @SerialName("is_live") val isLive: Boolean = false,
+    @SerialName("is_estimated") val isEstimated: Boolean = false,
+) {
+    val hasDisplayData: Boolean
+        get() = totalTokens > 0L || tokensPerSec > 0.0
+}
 
 @Serializable
 data class OptimisticMessage(
@@ -949,6 +976,7 @@ data class TimelineRenderItemDto(
     @SerialName("diff_files_count") val diffFilesCount: Int = 0,
     @SerialName("diff_additions") val diffAdditions: Int = 0,
     @SerialName("diff_deletions") val diffDeletions: Int = 0,
+    @SerialName("turn_metrics") val turnMetrics: TurnMetrics? = null,
     @SerialName("peer_message") val peerMessage: PeerMessage? = null,
     val optimistic: OptimisticMessage? = null,
     @SerialName("session_error") val sessionError: SessionErrorPayload? = null,

@@ -367,6 +367,53 @@ func (m *PeerAuthManager) RevokeAll() {
 	}
 }
 
+// CleanupStaleCredFiles scans <HomeDir>/run/ and deletes any regular `peer_*.json`
+// credential file that is not currently tracked in m.bySession. It is safe and
+// idempotent when homeDir is empty or <HomeDir>/run/ does not exist.
+func (m *PeerAuthManager) CleanupStaleCredFiles() {
+	if m == nil || m.homeDir == "" {
+		return
+	}
+	runDir := filepath.Join(m.homeDir, "run")
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	entries, err := os.ReadDir(runDir)
+	if err != nil {
+		return
+	}
+
+	tracked := make(map[string]struct{}, len(m.bySession))
+	normalizeName := func(name string) string {
+		if runtime.GOOS == "windows" {
+			return strings.ToLower(name)
+		}
+		return name
+	}
+	for sessionID, cred := range m.bySession {
+		if cred != nil && cred.credPath != "" {
+			tracked[normalizeName(filepath.Base(cred.credPath))] = struct{}{}
+		} else if sessionID != "" {
+			tracked[normalizeName("peer_"+sessionID+".json")] = struct{}{}
+		}
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() || !entry.Type().IsRegular() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, "peer_") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		if _, active := tracked[normalizeName(name)]; active {
+			continue
+		}
+		_ = os.Remove(filepath.Join(runDir, name))
+	}
+}
+
 // CredPathForSession returns the expected credential file path for sessionID (or "" if homeDir is unset).
 func (m *PeerAuthManager) CredPathForSession(sessionID string) string {
 	if m == nil || !isSafePeerCredSessionID(strings.TrimSpace(sessionID)) {

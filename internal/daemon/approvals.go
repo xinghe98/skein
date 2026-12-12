@@ -424,6 +424,29 @@ func (q *ApprovalQueue) ListPending(sessionID string) []protocol.ApprovalRequest
 	return out
 }
 
+// HasPending reports whether sessionID currently has at least one unresolved,
+// non-expired approval request awaiting a user decision.
+func (q *ApprovalQueue) HasPending(sessionID string) bool {
+	if q == nil {
+		return false
+	}
+	filterSess := strings.TrimSpace(sessionID)
+	if filterSess == "" {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, entry := range q.entries {
+		if entry.resolved || entry.expired {
+			continue
+		}
+		if entry.req.SessionID == filterSess {
+			return true
+		}
+	}
+	return false
+}
+
 // CancelSessionApprovals cancels all pending approval requests for sessionID,
 // synchronously persisting fallback DecisionDeny events before waking waiting
 // harness goroutines so subsequent session transitions (such as SleepSession)

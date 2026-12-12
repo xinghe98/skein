@@ -64,6 +64,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1163,6 +1164,7 @@ class SkeinAppViewModelTest {
                 ProtocolConstants.ERR_PEER_HOP_LIMIT_EXCEEDED to SkeinStr.err_peer_hop_limit_exceeded,
                 ProtocolConstants.ERR_PEER_RATE_LIMITED to SkeinStr.err_peer_rate_limited,
                 ProtocolConstants.ERR_PEER_SCOPE_DENIED to SkeinStr.err_peer_scope_denied,
+                ProtocolConstants.ERR_PEER_TARGET_NOT_WORKING to SkeinStr.err_peer_target_not_working,
             )
             expectedMap.forEach { (code, key) ->
                 val spec = SkeinErrorLocalizer.fromThrowable(IllegalStateException("failed with $code")) as? UiMessageSpec.StringKeySpec
@@ -1170,6 +1172,39 @@ class SkeinAppViewModelTest {
                 assertTrue("Missing en-US translation for $key", SkeinStringCatalog.resolve("en-US", key).isNotBlank())
                 assertTrue("Missing zh-CN translation for $key", SkeinStringCatalog.resolve("zh-CN", key).isNotBlank())
             }
+
+            val notWorkingSpec = SkeinErrorLocalizer.fromRpcError(
+                RPCError(
+                    code = -32005,
+                    errorCode = ProtocolConstants.ERR_PEER_TARGET_NOT_WORKING,
+                    args = mapOf(
+                        "to_session_id" to JsonPrimitive("sess-idle"),
+                        "status" to JsonPrimitive(ProtocolConstants.SESSION_IDLE),
+                    ),
+                ),
+            )
+            assertEquals(
+                "Target session is not working (idle); non-working sessions are read-only.",
+                notWorkingSpec.resolve("en-US"),
+            )
+            assertEquals(
+                "目标会话当前未在运行中（idle）；非运行中会话仅支持只读查阅。",
+                notWorkingSpec.resolve("zh-CN"),
+            )
+            val notWorkingFallback = SkeinErrorLocalizer.fromRpcError(
+                RPCError(
+                    code = -32005,
+                    errorCode = ProtocolConstants.ERR_PEER_TARGET_NOT_WORKING,
+                ),
+            )
+            assertEquals(
+                "Target session is not working (?); non-working sessions are read-only.",
+                notWorkingFallback.resolve("en-US"),
+            )
+            assertEquals(
+                "目标会话当前未在运行中（?）；非运行中会话仅支持只读查阅。",
+                notWorkingFallback.resolve("zh-CN"),
+            )
 
             val vm = SkeinAppViewModel(
                 tokenStore = InMemoryTokenStore(),

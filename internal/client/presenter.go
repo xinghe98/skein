@@ -89,6 +89,7 @@ type TimelineRenderItem struct {
 	DiffFilesCount         int                           `json:"diff_files_count,omitempty"`
 	DiffAdditions          int                           `json:"diff_additions,omitempty"`
 	DiffDeletions          int                           `json:"diff_deletions,omitempty"`
+	TurnMetrics            *TurnMetrics                  `json:"turn_metrics,omitempty"`
 	PeerMessage            *protocol.PeerMessage         `json:"peer_message,omitempty"`
 	PeerTrigger            *PeerTurnTrigger              `json:"peer_trigger,omitempty"`
 	PeerDirection          PeerDirection                 `json:"peer_direction,omitempty"`
@@ -617,6 +618,37 @@ func BuildInterleavedTimeline(
 		existing.DiffFilesCount = len(diff.Files)
 		existing.DiffAdditions = addTotal
 		existing.DiffDeletions = delTotal
+	}
+
+	// Attach per-turn token throughput and total token metrics to the final
+	// assistant render item of each turn so multi-segment turns do not duplicate badges.
+	lastAssistantByTurn := make(map[string]int)
+	for i := range normalEntries {
+		item := &normalEntries[i].item
+		if item.Kind != TimelineKindAssistantTurn {
+			continue
+		}
+		if tid := strings.TrimSpace(item.TurnID); tid != "" {
+			lastAssistantByTurn[tid] = i
+		}
+	}
+	for i := range normalEntries {
+		item := &normalEntries[i].item
+		if item.Kind != TimelineKindAssistantTurn {
+			continue
+		}
+		tid := strings.TrimSpace(item.TurnID)
+		if tid != "" && lastAssistantByTurn[tid] != i {
+			continue
+		}
+		var summary *TurnSummary
+		if tid != "" && len(tl.Turns) > 0 {
+			if s, ok := tl.Turns[tid]; ok {
+				sCopy := s
+				summary = &sCopy
+			}
+		}
+		item.TurnMetrics = ComputeTurnMetrics(item.Harness, summary, item.Message, item.Thoughts, item.IsStreaming)
 	}
 
 	// Interleave PeerMessage entries chronologically / by delivered_seq via two-pointer merge.

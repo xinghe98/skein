@@ -324,6 +324,17 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 // zero-config auto-restored when active paired devices exist), optional outbound
 // E2EE Relay host loop, and writes <HomeDir>/daemon.json (0600) when WriteEndpoint is enabled.
 func (s *Server) Start(ctx context.Context) error {
+	if s.peerAuth != nil {
+		s.peerAuth.CleanupStaleCredFiles()
+	}
+	if s.store != nil {
+		if n, recErr := s.store.RecoverInterruptedSessionsOnStartup(ctx); recErr != nil {
+			slog.Warn("skeind failed to recover interrupted sessions on startup", "err", recErr)
+		} else if n > 0 {
+			slog.Info("recovered interrupted sessions on startup", "count", n)
+		}
+	}
+
 	loopbackLn, err := net.Listen("tcp", s.loopbackListenCfg)
 	if err != nil {
 		return fmt.Errorf("daemon: listen loopback %q: %w", s.loopbackListenCfg, err)

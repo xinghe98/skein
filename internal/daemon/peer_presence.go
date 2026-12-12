@@ -39,11 +39,13 @@ type PeerPresenceConfig struct {
 }
 
 type peerSessionRecord struct {
-	presence         protocol.PeerPresence
-	diffFiles        []string
-	toolTouchedFiles []string
-	toolKinds        map[string]string
-	claimedPaths     []string
+	presence            protocol.PeerPresence
+	diffFiles           []string
+	toolTouchedFiles    []string
+	activeTurnFiles     []string
+	sessionTouchedFiles []string
+	toolKinds           map[string]string
+	claimedPaths        []string
 }
 
 type peerWorktreeMeta struct {
@@ -76,6 +78,7 @@ type PeerPresenceTracker struct {
 	projectSessions    map[string]map[string]struct{}        // projectID -> set(sessionID)
 	projectRoots       map[string]string                     // projectID -> rootPath
 	worktrees          map[string]peerWorktreeMeta           // worktreeID -> meta
+	worktreeDiffFiles  map[string][]string                   // worktreeKey -> last observed diff files
 	claimsByProject    map[string][]protocol.PeerClaim       // projectID -> claims
 	overlapsByProject  map[string][]protocol.FileOverlap     // projectID -> overlaps
 	overlapCountBySess map[string]int                        // sessionID -> overlap count
@@ -110,6 +113,7 @@ func NewPeerPresenceTracker(ctx context.Context, cfg PeerPresenceConfig) *PeerPr
 		projectSessions:    make(map[string]map[string]struct{}),
 		projectRoots:       make(map[string]string),
 		worktrees:          make(map[string]peerWorktreeMeta),
+		worktreeDiffFiles:  make(map[string][]string),
 		claimsByProject:    make(map[string][]protocol.PeerClaim),
 		overlapsByProject:  make(map[string][]protocol.FileOverlap),
 		overlapCountBySess: make(map[string]int),
@@ -302,7 +306,7 @@ func (t *PeerPresenceTracker) dispatchEmitJob(job peerEmitJob) {
 		var emitted bool
 		if t.store != nil && strings.TrimSpace(job.anchorSessionID) != "" {
 			emitCtx, cancel := context.WithTimeout(t.bgCtx, 3*time.Second)
-			env, err := t.store.AppendEvent(emitCtx, job.anchorSessionID, "", job.eventType, job.payload)
+			env, err := t.store.AppendEventPreservingUpdatedAt(emitCtx, job.anchorSessionID, "", job.eventType, job.payload)
 			cancel()
 			if err == nil {
 				t.hub.Publish(env)
@@ -595,6 +599,7 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 
 	presenceChanged := false
 	filesChanged := false
+	wasWorking := rec.presence.Status.IsWorking()
 	projID := rec.presence.ProjectID
 	wtPath := rec.presence.WorktreePath
 	projRoot := t.projectRoots[projID]
@@ -621,6 +626,10 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 			if prev.WorktreeID != rec.presence.WorktreeID || prev.WorktreePath != rec.presence.WorktreePath {
 				filesChanged = true
 			}
+			if !rec.presence.Status.IsWorking() && rec.presence.Status != protocol.SessionWaitingApproval {
+				rec.toolTouchedFiles = nil
+				rec.activeTurnFiles = nil
+			}
 		}
 
 	case protocol.EventTurnStarted:
@@ -632,6 +641,8 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 			}
 			rec.presence.Status = protocol.SessionRunning
 			rec.presence.ActiveTool = ""
+			rec.toolTouchedFiles = nil
+			rec.activeTurnFiles = nil
 			if intent != "" {
 				rec.presence.CurrentIntent = intent
 			}
@@ -643,6 +654,8 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 		}
 		rec.presence.Status = protocol.SessionIdle
 		rec.presence.ActiveTool = ""
+		rec.toolTouchedFiles = nil
+		rec.activeTurnFiles = nil
 
 	case protocol.EventApprovalRequested:
 		if rec.presence.Status != protocol.SessionWaitingApproval {
@@ -662,6 +675,8 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 		}
 		rec.presence.Status = protocol.SessionError
 		rec.presence.ActiveTool = ""
+		rec.toolTouchedFiles = nil
+		rec.activeTurnFiles = nil
 
 	case protocol.EventToolCallStarted:
 		var p protocol.ToolCallPayload
@@ -676,20 +691,28 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 			}
 			if isFileMutatingTool(kind, p.Name) {
 				before := slices.Clone(rec.presence.TouchedFiles)
+				beforeActive := slices.Clone(rec.activeTurnFiles)
 				for _, loc := range p.Locations {
 					if norm := normalizePeerPath(loc.Path, wtPath, projRoot); norm != "" {
 						rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, norm)
+						rec.activeTurnFiles = appendUniqueSorted(rec.activeTurnFiles, norm)
+						rec.sessionTouchedFiles = appendUniqueSorted(rec.sessionTouchedFiles, norm)
 					}
 				}
 				for _, inputPath := range extractPathsFromToolInput(p.Input) {
 					if norm := normalizePeerPath(inputPath, wtPath, projRoot); norm != "" {
 						rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, norm)
+						rec.activeTurnFiles = appendUniqueSorted(rec.activeTurnFiles, norm)
+						rec.sessionTouchedFiles = appendUniqueSorted(rec.sessionTouchedFiles, norm)
 					}
 				}
-				rec.presence.TouchedFiles = mergeSortedStrings(rec.diffFiles, rec.toolTouchedFiles)
+				rec.presence.TouchedFiles = mergeSortedStrings(rec.diffFiles, rec.sessionTouchedFiles)
 				if !slices.Equal(before, rec.presence.TouchedFiles) {
-					filesChanged = true
 					presenceChanged = true
+					filesChanged = true
+				}
+				if !slices.Equal(beforeActive, rec.activeTurnFiles) {
+					filesChanged = true
 				}
 			}
 		}
@@ -705,15 +728,21 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 			kind := rec.toolKinds[p.ToolCallID]
 			if p.Additions > 0 || p.Deletions > 0 || isFileMutatingTool(kind, "") {
 				before := slices.Clone(rec.presence.TouchedFiles)
+				beforeActive := slices.Clone(rec.activeTurnFiles)
 				for _, loc := range p.Locations {
 					if norm := normalizePeerPath(loc.Path, wtPath, projRoot); norm != "" {
 						rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, norm)
+						rec.activeTurnFiles = appendUniqueSorted(rec.activeTurnFiles, norm)
+						rec.sessionTouchedFiles = appendUniqueSorted(rec.sessionTouchedFiles, norm)
 					}
 				}
-				rec.presence.TouchedFiles = mergeSortedStrings(rec.diffFiles, rec.toolTouchedFiles)
+				rec.presence.TouchedFiles = mergeSortedStrings(rec.diffFiles, rec.sessionTouchedFiles)
 				if !slices.Equal(before, rec.presence.TouchedFiles) {
-					filesChanged = true
 					presenceChanged = true
+					filesChanged = true
+				}
+				if !slices.Equal(beforeActive, rec.activeTurnFiles) {
+					filesChanged = true
 				}
 			}
 			if status == "done" || status == "failed" {
@@ -726,15 +755,21 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 		if json.Unmarshal(env.Payload, &p) == nil {
 			if strings.EqualFold(strings.TrimSpace(p.Kind), "edit") && len(p.FilePaths) > 0 {
 				before := slices.Clone(rec.presence.TouchedFiles)
+				beforeActive := slices.Clone(rec.activeTurnFiles)
 				for _, fp := range p.FilePaths {
 					if norm := normalizePeerPath(fp, wtPath, projRoot); norm != "" {
 						rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, norm)
+						rec.activeTurnFiles = appendUniqueSorted(rec.activeTurnFiles, norm)
+						rec.sessionTouchedFiles = appendUniqueSorted(rec.sessionTouchedFiles, norm)
 					}
 				}
-				rec.presence.TouchedFiles = mergeSortedStrings(rec.diffFiles, rec.toolTouchedFiles)
+				rec.presence.TouchedFiles = mergeSortedStrings(rec.diffFiles, rec.sessionTouchedFiles)
 				if !slices.Equal(before, rec.presence.TouchedFiles) {
-					filesChanged = true
 					presenceChanged = true
+					filesChanged = true
+				}
+				if !slices.Equal(beforeActive, rec.activeTurnFiles) {
+					filesChanged = true
 				}
 			}
 		}
@@ -743,21 +778,79 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 		var p protocol.DiffUpdatedPayload
 		if json.Unmarshal(env.Payload, &p) == nil {
 			before := slices.Clone(rec.presence.TouchedFiles)
+			beforeActive := slices.Clone(rec.activeTurnFiles)
 			nextDiff := make([]string, 0, len(p.Files))
 			for _, f := range p.Files {
 				if norm := normalizePeerPath(f.Path, wtPath, projRoot); norm != "" {
 					nextDiff = appendUniqueSorted(nextDiff, norm)
 				}
 			}
-			rec.diffFiles = nextDiff
-			// EventDiffUpdated is the authoritative working tree snapshot, so clear stale tool guesses.
-			rec.toolTouchedFiles = nil
-			rec.presence.TouchedFiles = slices.Clone(rec.diffFiles)
+			wtKey := sessionWorktreeKey(rec.presence)
+			if wtKey == "" && strings.TrimSpace(p.WorktreeID) != "" {
+				wtKey = "id:" + strings.TrimSpace(p.WorktreeID)
+			}
+			sharedWT := wtKey != "" && t.isSharedWorktreeLocked(projID, env.SessionID, wtKey)
+			prevWTDiff, hasPrevWTDiff := t.worktreeDiffFiles[wtKey]
+
+			if len(nextDiff) == 0 {
+				rec.diffFiles = nil
+				if !sharedWT {
+					rec.toolTouchedFiles = nil
+					rec.activeTurnFiles = nil
+					rec.presence.TouchedFiles = nil
+				} else if strings.TrimSpace(env.TurnID) != "" {
+					rec.toolTouchedFiles = nil
+					rec.activeTurnFiles = nil
+					rec.presence.TouchedFiles = slices.Clone(rec.sessionTouchedFiles)
+				}
+			} else if sharedWT {
+				// On a shared worktree, fan-out / reconcile events (empty TurnID) and pre-existing
+				// dirty baseline files must NEVER pollute or wipe sibling sessions' per-turn edits.
+				if strings.TrimSpace(env.TurnID) != "" && rec.presence.Status.IsWorking() {
+					if hasPrevWTDiff {
+						addedDelta := diffAddedSortedStrings(nextDiff, prevWTDiff)
+						for _, f := range addedDelta {
+							if t.isFileActivelyTouchedByOtherWorkingLocked(projID, env.SessionID, wtKey, f) {
+								continue
+							}
+							rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, f)
+							rec.activeTurnFiles = appendUniqueSorted(rec.activeTurnFiles, f)
+						}
+					}
+					rec.sessionTouchedFiles = mergeSortedStrings(rec.sessionTouchedFiles, rec.activeTurnFiles)
+					rec.presence.TouchedFiles = slices.Clone(rec.sessionTouchedFiles)
+				}
+			} else {
+				// Isolated worktree: diff snapshot belongs solely to this session's checkout.
+				rec.diffFiles = nextDiff
+				rec.toolTouchedFiles = nil
+				if strings.TrimSpace(env.TurnID) != "" && rec.presence.Status.IsWorking() {
+					rec.activeTurnFiles = slices.Clone(nextDiff)
+				}
+				rec.sessionTouchedFiles = mergeSortedStrings(rec.sessionTouchedFiles, nextDiff)
+				rec.presence.TouchedFiles = slices.Clone(rec.diffFiles)
+			}
+
+			if wtKey != "" {
+				if len(nextDiff) == 0 {
+					delete(t.worktreeDiffFiles, wtKey)
+				} else {
+					t.worktreeDiffFiles[wtKey] = nextDiff
+				}
+			}
+
 			if !slices.Equal(before, rec.presence.TouchedFiles) {
-				filesChanged = true
 				presenceChanged = true
+				filesChanged = true
+			}
+			if !slices.Equal(beforeActive, rec.activeTurnFiles) {
+				filesChanged = true
 			}
 		}
+	}
+
+	if wasWorking != rec.presence.Status.IsWorking() {
+		filesChanged = true
 	}
 
 	if presenceChanged {
@@ -808,7 +901,10 @@ func (t *PeerPresenceTracker) applyPeerMessageEvent(env protocol.EventEnvelope) 
 		t.unreadCountBySess[msg.ToSessionID]++
 	} else if msg.ProjectID != "" {
 		for sid := range t.projectSessions[msg.ProjectID] {
-			if sid != msg.FromSessionID {
+			if sid == msg.FromSessionID {
+				continue
+			}
+			if rec := t.sessions[sid]; rec != nil && rec.presence.Status.IsWorking() {
 				t.unreadCountBySess[sid]++
 			}
 		}
@@ -1129,7 +1225,7 @@ func (t *PeerPresenceTracker) prepareAmbientPreamble(ctx context.Context, sessio
 
 	t.mu.RLock()
 	allPeers := t.buildProjectPeersLocked(projectID)
-	allOverlaps := cloneFileOverlaps(t.overlapsByProject[projectID])
+	allOverlaps := t.computeProjectOverlapsLocked(projectID, sessionID)
 	prevCursor := t.cursors[sessionID]
 	toolsInjected := t.toolsHintInjected[sessionID]
 	prevDelivered := t.deliveredUnreadIDs[sessionID]
@@ -1142,6 +1238,11 @@ func (t *PeerPresenceTracker) prepareAmbientPreamble(ctx context.Context, sessio
 	siblings := make([]protocol.PeerPresence, 0, len(allPeers))
 	for _, p := range allPeers {
 		if p.SessionID == sessionID {
+			continue
+		}
+		// Only actively working siblings participate in live ambient collaboration.
+		// Non-working sessions remain inspectable on demand via `skeind peer list|read|diff`.
+		if !p.Status.IsWorking() {
 			continue
 		}
 		siblings = append(siblings, p)
@@ -1169,6 +1270,7 @@ func (t *PeerPresenceTracker) prepareAmbientPreamble(ctx context.Context, sessio
 		peersXML          string
 		fingerprint       string
 		updatePeersCursor bool
+		clearPeersCursor  bool
 		newDeliveredIDs   []string
 	)
 	if len(siblings) > 0 || len(allOverlaps) > 0 || len(freshUnread) > 0 {
@@ -1183,9 +1285,18 @@ func (t *PeerPresenceTracker) prepareAmbientPreamble(ctx context.Context, sessio
 				}
 			}
 		}
+	} else if prevCursor != "" {
+		clearPeersCursor = true
 	}
 
 	if toolsXML == "" && peersXML == "" {
+		if clearPeersCursor {
+			t.mu.Lock()
+			if t.cursors[sessionID] == prevCursor {
+				delete(t.cursors, sessionID)
+			}
+			t.mu.Unlock()
+		}
 		return "", nil
 	}
 
@@ -1203,6 +1314,9 @@ func (t *PeerPresenceTracker) prepareAmbientPreamble(ctx context.Context, sessio
 		t.mu.Lock()
 		if wantToolsHint {
 			t.toolsHintInjected[sessionID] = true
+		}
+		if clearPeersCursor {
+			delete(t.cursors, sessionID)
 		}
 		if updatePeersCursor {
 			t.cursors[sessionID] = fingerprint
@@ -1226,9 +1340,9 @@ func renderPeerToolsXML(mode protocol.PeerPolicyMode) string {
 		return fmt.Sprintf(
 			"<skein_peer_tools policy=%q>\n"+
 				"Workspace peer CLI (`skeind peer`, auth pre-configured via SKEIN_* env):\n"+
-				"- Discover harnesses/models/efforts: `skeind peer harnesses [--refresh] [--json]`\n"+
-				"- Spawn managed child session: `skeind peer spawn --harness <kind> [--model <id>] [--effort <level>] [--prompt \"<task>\"] [--worktree] [--wait]`\n"+
-				"- Inspect & coordinate peers: `skeind peer list`, `skeind peer read <id>`, `skeind peer diff <id>`, `skeind peer send <id> \"<msg>\" [--wake]`, `skeind peer ask <id> \"<msg>\"`, `skeind peer wait <id>`\n"+
+				"- Read-only inspection (any sibling session, including non-working): `skeind peer list`, `skeind peer read <id>`, `skeind peer diff <id>`\n"+
+				"- Live collaboration (working `status=running` siblings only; non-working sessions are read-only): `skeind peer send <id> \"<msg>\" [--wake] [--steer]`, `skeind peer ask <id> \"<msg>\"`, `skeind peer wait <id>`\n"+
+				"- Discover harnesses/models/efforts & spawn child: `skeind peer harnesses [--refresh] [--json]`, `skeind peer spawn --harness <kind> [--model <id>] [--effort <level>] [--prompt \"<task>\"] [--worktree] [--wait]`\n"+
 				"</skein_peer_tools>",
 			sanitizeXMLAttr(string(mode)),
 		)
@@ -1237,7 +1351,7 @@ func renderPeerToolsXML(mode protocol.PeerPolicyMode) string {
 			"<skein_peer_tools policy=%q>\n"+
 				"Workspace peer CLI (read-only under ambient_read; auth pre-configured via SKEIN_* env):\n"+
 				"- Discover harnesses/models/efforts: `skeind peer harnesses [--refresh] [--json]`\n"+
-				"- Inspect peers: `skeind peer list`, `skeind peer read <id>`, `skeind peer diff <id>`\n"+
+				"- Inspect peers (working or non-working): `skeind peer list`, `skeind peer read <id>`, `skeind peer diff <id>`\n"+
 				"</skein_peer_tools>",
 			sanitizeXMLAttr(string(mode)),
 		)
@@ -1276,6 +1390,35 @@ func (t *PeerPresenceTracker) buildProjectPeersLocked(projectID string) []protoc
 func (t *PeerPresenceTracker) recomputeProjectOverlapsLocked(projectID string) ([]protocol.FileOverlap, bool) {
 	sessSet := t.projectSessions[projectID]
 	prevOverlaps := t.overlapsByProject[projectID]
+	nextOverlaps := t.computeProjectOverlapsLocked(projectID, "")
+
+	changed := !equalFileOverlaps(prevOverlaps, nextOverlaps)
+	if len(nextOverlaps) == 0 {
+		delete(t.overlapsByProject, projectID)
+	} else {
+		t.overlapsByProject[projectID] = nextOverlaps
+	}
+
+	// Refresh per-session overlap counts for O(1) SessionDigest enrichment.
+	for sid := range sessSet {
+		t.overlapCountBySess[sid] = 0
+	}
+	for _, ov := range nextOverlaps {
+		for _, sid := range ov.SessionIDs {
+			t.overlapCountBySess[sid]++
+		}
+	}
+
+	return nextOverlaps, changed
+}
+
+// computeProjectOverlapsLocked computes live file overlaps among currently working
+// (SessionRunning) sessions in projectID. When assumeWorkingSessionID is non-empty
+// (used while preparing an incoming turn's ambient preamble just before EventTurnStarted),
+// that session is also treated as working without mutating stored tracker state.
+func (t *PeerPresenceTracker) computeProjectOverlapsLocked(projectID, assumeWorkingSessionID string) []protocol.FileOverlap {
+	sessSet := t.projectSessions[projectID]
+	prevOverlaps := t.overlapsByProject[projectID]
 
 	// Preserve original DetectedAt timestamps for ongoing overlaps.
 	prevDetected := make(map[string]time.Time, len(prevOverlaps))
@@ -1283,9 +1426,14 @@ func (t *PeerPresenceTracker) recomputeProjectOverlapsLocked(projectID string) (
 		prevDetected[overlapIdentityKey(ov)] = ov.DetectedAt
 	}
 
+	// Only currently working (SessionRunning) sessions participate in live overlap detection.
 	recs := make([]*peerSessionRecord, 0, len(sessSet))
 	for sid := range sessSet {
-		if rec := t.sessions[sid]; rec != nil {
+		rec := t.sessions[sid]
+		if rec == nil {
+			continue
+		}
+		if rec.presence.Status.IsWorking() || (assumeWorkingSessionID != "" && sid == assumeWorkingSessionID) {
 			recs = append(recs, rec)
 		}
 	}
@@ -1293,11 +1441,14 @@ func (t *PeerPresenceTracker) recomputeProjectOverlapsLocked(projectID string) (
 		return recs[i].presence.SessionID < recs[j].presence.SessionID
 	})
 
-	// Collect all concrete touched files and all claimed globs.
+	// Collect active touched files and claimed globs exclusively for working sessions.
+	overlapFilesBySess := make(map[string][]string, len(recs))
 	touchedSet := make(map[string]struct{})
 	claimSet := make(map[string]struct{})
 	for _, rec := range recs {
-		for _, f := range rec.presence.TouchedFiles {
+		activeFiles := t.activeOverlapFilesLocked(projectID, rec, assumeWorkingSessionID)
+		overlapFilesBySess[rec.presence.SessionID] = activeFiles
+		for _, f := range activeFiles {
 			touchedSet[f] = struct{}{}
 		}
 		for _, c := range rec.presence.ClaimedPaths {
@@ -1346,11 +1497,11 @@ func (t *PeerPresenceTracker) recomputeProjectOverlapsLocked(projectID string) (
 		return ov
 	}
 
-	// 1. Concrete touched files: any session touching f OR holding a claim matching f.
+	// 1. Concrete touched files: any working session touching f OR holding a claim matching f.
 	for f := range touchedSet {
 		var involved []*peerSessionRecord
 		for _, rec := range recs {
-			matched := slices.Contains(rec.presence.TouchedFiles, f)
+			matched := slices.Contains(overlapFilesBySess[rec.presence.SessionID], f)
 			if !matched {
 				for _, pat := range rec.presence.ClaimedPaths {
 					if matchPeerGlob(pat, f) {
@@ -1368,7 +1519,7 @@ func (t *PeerPresenceTracker) recomputeProjectOverlapsLocked(projectID string) (
 		}
 	}
 
-	// 2. Claim-vs-claim overlaps (when two sessions claim the same or overlapping glob even before editing).
+	// 2. Claim-vs-claim overlaps (when two working sessions claim the same or overlapping glob even before editing).
 	// Concrete touched-vs-claim overlaps are already emitted with exact file paths in pass 1.
 	for pat := range claimSet {
 		if _, exists := overlapMap[pat]; exists {
@@ -1399,25 +1550,7 @@ func (t *PeerPresenceTracker) recomputeProjectOverlapsLocked(projectID string) (
 	sort.Slice(nextOverlaps, func(i, j int) bool {
 		return nextOverlaps[i].FilePath < nextOverlaps[j].FilePath
 	})
-
-	changed := !equalFileOverlaps(prevOverlaps, nextOverlaps)
-	if len(nextOverlaps) == 0 {
-		delete(t.overlapsByProject, projectID)
-	} else {
-		t.overlapsByProject[projectID] = nextOverlaps
-	}
-
-	// Refresh per-session overlap counts for O(1) SessionDigest enrichment.
-	for sid := range sessSet {
-		t.overlapCountBySess[sid] = 0
-	}
-	for _, ov := range nextOverlaps {
-		for _, sid := range ov.SessionIDs {
-			t.overlapCountBySess[sid]++
-		}
-	}
-
-	return nextOverlaps, changed
+	return nextOverlaps
 }
 
 func computePeerAwarenessFingerprint(
@@ -1475,9 +1608,9 @@ func renderAmbientPeersXML(
 	var hint string
 	switch policyMode {
 	case protocol.PeerPolicyAskOnWake, protocol.PeerPolicyAutoCollaborate:
-		hint = "Coordinate with siblings via `skeind peer read <id>`, `skeind peer diff <id>`, `skeind peer send <id> \"<msg>\" --wake`, or `skeind peer ask <id> \"<msg>\"`."
+		hint = "Coordinate with working siblings via `skeind peer read <id>`, `skeind peer diff <id>`, `skeind peer send <id> \"<msg>\" --wake`, or `skeind peer ask <id> \"<msg>\"`. Non-working sessions are read-only (`skeind peer list` / `read` / `diff`)."
 	default:
-		hint = "Read-only awareness (ambient_read): inspect siblings via `skeind peer read <id>` or `skeind peer diff <id>`, or leave a silent note via `skeind peer send <id> \"<msg>\"` (wake disabled)."
+		hint = "Read-only awareness (ambient_read): inspect siblings (working or non-working) via `skeind peer list`, `skeind peer read <id>`, or `skeind peer diff <id>`, or leave a silent note to a working sibling via `skeind peer send <id> \"<msg>\"` (wake disabled)."
 	}
 	hintBlock := "<collaboration_hint>" + hint + "</collaboration_hint>\n"
 
@@ -1806,6 +1939,77 @@ func mergeSortedStrings(a, b []string) []string {
 		out = appendUniqueSorted(out, s)
 	}
 	return out
+}
+
+func diffAddedSortedStrings(next, prev []string) []string {
+	if len(next) == 0 {
+		return nil
+	}
+	var out []string
+	for _, s := range next {
+		if _, ok := slices.BinarySearch(prev, s); !ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func sessionWorktreeKey(p protocol.PeerPresence) string {
+	if id := strings.TrimSpace(p.WorktreeID); id != "" {
+		return "id:" + id
+	}
+	if wp := strings.TrimSpace(p.WorktreePath); wp != "" {
+		return "path:" + normalizeComparePath(wp)
+	}
+	return ""
+}
+
+func (t *PeerPresenceTracker) isSharedWorktreeLocked(projectID, sessionID, wtKey string) bool {
+	if wtKey == "" {
+		return false
+	}
+	for sid := range t.projectSessions[projectID] {
+		if sid == sessionID {
+			continue
+		}
+		if other := t.sessions[sid]; other != nil && sessionWorktreeKey(other.presence) == wtKey {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *PeerPresenceTracker) isFileActivelyTouchedByOtherWorkingLocked(projectID, sessionID, wtKey, filePath string) bool {
+	if filePath == "" {
+		return false
+	}
+	for sid := range t.projectSessions[projectID] {
+		if sid == sessionID {
+			continue
+		}
+		other := t.sessions[sid]
+		if other == nil || !other.presence.Status.IsWorking() {
+			continue
+		}
+		if wtKey != "" && sessionWorktreeKey(other.presence) != wtKey {
+			continue
+		}
+		if slices.Contains(other.activeTurnFiles, filePath) || slices.Contains(other.toolTouchedFiles, filePath) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *PeerPresenceTracker) activeOverlapFilesLocked(projectID string, rec *peerSessionRecord, assumeWorkingSessionID string) []string {
+	if rec == nil || (!rec.presence.Status.IsWorking() && (assumeWorkingSessionID == "" || rec.presence.SessionID != assumeWorkingSessionID)) {
+		return nil
+	}
+	wtKey := sessionWorktreeKey(rec.presence)
+	if wtKey != "" && t.isSharedWorktreeLocked(projectID, rec.presence.SessionID, wtKey) {
+		return rec.activeTurnFiles
+	}
+	return mergeSortedStrings(rec.diffFiles, rec.activeTurnFiles)
 }
 
 func overlapIdentityKey(ov protocol.FileOverlap) string {

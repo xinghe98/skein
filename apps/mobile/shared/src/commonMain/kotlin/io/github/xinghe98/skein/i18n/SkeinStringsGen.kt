@@ -137,6 +137,7 @@ enum class SkeinStringKey(val id: String) {
     ERR_PEER_HOP_LIMIT_EXCEEDED("err_peer_hop_limit_exceeded"),
     ERR_PEER_RATE_LIMITED("err_peer_rate_limited"),
     ERR_PEER_SCOPE_DENIED("err_peer_scope_denied"),
+    ERR_PEER_TARGET_NOT_WORKING("err_peer_target_not_working"),
     ERR_PROJECT_NOT_FOUND("err_project_not_found"),
     ERR_RELAY_E2EE_AUTH_FAILED("err_relay_e2ee_auth_failed"),
     ERR_RELAY_ROUTE_NOT_FOUND("err_relay_route_not_found"),
@@ -616,6 +617,16 @@ enum class SkeinStringKey(val id: String) {
     TIMELINE_TOOL_HEADER("timeline_tool_header"),
     TIMELINE_TOOL_PENDING("timeline_tool_pending"),
     TIMELINE_TOOL_RUNNING("timeline_tool_running"),
+    TIMELINE_TURN_METRICS_DETAIL_CACHED("timeline_turn_metrics_detail_cached"),
+    TIMELINE_TURN_METRICS_DETAIL_DURATION("timeline_turn_metrics_detail_duration"),
+    TIMELINE_TURN_METRICS_DETAIL_INPUT("timeline_turn_metrics_detail_input"),
+    TIMELINE_TURN_METRICS_DETAIL_OUTPUT("timeline_turn_metrics_detail_output"),
+    TIMELINE_TURN_METRICS_DETAIL_REASONING("timeline_turn_metrics_detail_reasoning"),
+    TIMELINE_TURN_METRICS_DETAIL_SPEED("timeline_turn_metrics_detail_speed"),
+    TIMELINE_TURN_METRICS_DETAIL_TOTAL("timeline_turn_metrics_detail_total"),
+    TIMELINE_TURN_METRICS_DETAIL_TTFT("timeline_turn_metrics_detail_ttft"),
+    TIMELINE_TURN_METRICS_ESTIMATED("timeline_turn_metrics_estimated"),
+    TIMELINE_TURN_METRICS_LIVE("timeline_turn_metrics_live"),
     TIMELINE_WORKLOG_HEADER("timeline_worklog_header"),
     TRANSPORT_LOCAL("transport_local"),
     TRANSPORT_RELAY("transport_relay"),
@@ -830,6 +841,7 @@ object SkeinStr {
     const val err_peer_hop_limit_exceeded: String = "err_peer_hop_limit_exceeded"
     const val err_peer_rate_limited: String = "err_peer_rate_limited"
     const val err_peer_scope_denied: String = "err_peer_scope_denied"
+    const val err_peer_target_not_working: String = "err_peer_target_not_working"
     const val err_project_not_found: String = "err_project_not_found"
     const val err_relay_e2ee_auth_failed: String = "err_relay_e2ee_auth_failed"
     const val err_relay_route_not_found: String = "err_relay_route_not_found"
@@ -1309,6 +1321,16 @@ object SkeinStr {
     const val timeline_tool_header: String = "timeline_tool_header"
     const val timeline_tool_pending: String = "timeline_tool_pending"
     const val timeline_tool_running: String = "timeline_tool_running"
+    const val timeline_turn_metrics_detail_cached: String = "timeline_turn_metrics_detail_cached"
+    const val timeline_turn_metrics_detail_duration: String = "timeline_turn_metrics_detail_duration"
+    const val timeline_turn_metrics_detail_input: String = "timeline_turn_metrics_detail_input"
+    const val timeline_turn_metrics_detail_output: String = "timeline_turn_metrics_detail_output"
+    const val timeline_turn_metrics_detail_reasoning: String = "timeline_turn_metrics_detail_reasoning"
+    const val timeline_turn_metrics_detail_speed: String = "timeline_turn_metrics_detail_speed"
+    const val timeline_turn_metrics_detail_total: String = "timeline_turn_metrics_detail_total"
+    const val timeline_turn_metrics_detail_ttft: String = "timeline_turn_metrics_detail_ttft"
+    const val timeline_turn_metrics_estimated: String = "timeline_turn_metrics_estimated"
+    const val timeline_turn_metrics_live: String = "timeline_turn_metrics_live"
     const val timeline_worklog_header: String = "timeline_worklog_header"
     const val transport_local: String = "transport_local"
     const val transport_relay: String = "transport_relay"
@@ -1468,7 +1490,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(681) {
+    private fun buildEnUs(): Map<String, String> = buildMap(692) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1602,6 +1624,7 @@ object SkeinStringCatalog {
         put("err_peer_hop_limit_exceeded", "Peer collaboration hop limit exceeded (%1\$s/%2\$s).")
         put("err_peer_rate_limited", "Peer wake rate limited; retry after %1\$ss.")
         put("err_peer_scope_denied", "Peer access denied outside the permitted project or session scope.")
+        put("err_peer_target_not_working", "Target session is not working (%1\$s); non-working sessions are read-only.")
         put("err_project_not_found", "Project %1\$s was not found.")
         put("err_relay_e2ee_auth_failed", "E2EE Relay host key verification failed for %1\$s (expected %2\$s, got %3\$s).")
         put("err_relay_route_not_found", "E2EE Relay route %1\$s is offline or not bound.")
@@ -1902,20 +1925,20 @@ object SkeinStringCatalog {
         put("settings_live_updates_status_notif_off", "Notifications off")
         put("settings_live_updates_status_promo_off", "Live updates off")
         put("settings_live_updates_status_ready", "Active")
-        put("settings_peer_ambient_desc", "Share brief updates on sibling branches and overlapping files only when they change.")
+        put("settings_peer_ambient_desc", "Share brief updates on working sibling branches and their overlapping files only when they change; non-working sessions stay read-only.")
         put("settings_peer_ambient_label", "Sibling Context Updates")
         put("settings_peer_policy_ambient_read", "Ambient Read")
-        put("settings_peer_policy_ambient_read_desc", "Read-only awareness. Sessions see sibling activity and file overlaps to avoid conflicts, without waking each other.")
+        put("settings_peer_policy_ambient_read_desc", "Read-only awareness. Sessions can read any sibling and see file overlaps among working sessions, without messaging or waking peers.")
         put("settings_peer_policy_ask_on_wake", "Ask on Wake")
-        put("settings_peer_policy_ask_on_wake_desc", "Ask before waking a peer. A session can request help from another session, but you approve each wake first.")
+        put("settings_peer_policy_ask_on_wake_desc", "Ask before waking a working peer. Working sessions can request help from other working sessions with your approval; non-working sessions remain read-only.")
         put("settings_peer_policy_auto_collaborate", "Auto Collaborate")
-        put("settings_peer_policy_auto_collaborate_desc", "Autonomous peer handshakes. Sibling sessions automatically notify, wake, and coordinate on shared files.")
+        put("settings_peer_policy_auto_collaborate_desc", "Autonomous working-peer handshakes. Working sessions automatically notify, wake, and coordinate on shared files; non-working sessions remain read-only.")
         put("settings_peer_policy_label", "Collaboration Policy")
         put("settings_peer_policy_off", "Off")
         put("settings_peer_policy_off_desc", "Completely isolated. Sibling sessions do not share file-overlap alerts, context updates, or peer messages.")
         put("settings_peer_section", "Peer Collaboration")
         put("settings_peer_section_hint", "Control how sibling sessions in the same project observe overlaps and collaborate.")
-        put("settings_peer_steer_conflict_desc", "Automatically nudge running sessions mid-turn when another sibling touches the same file.")
+        put("settings_peer_steer_conflict_desc", "Automatically nudge working sessions mid-turn when another working sibling modifies the same file; non-working sessions never trigger conflict alerts.")
         put("settings_peer_steer_conflict_label", "Conflict Auto-Steer")
         put("settings_projects_add_btn", "Open Project")
         put("settings_projects_empty", "No projects opened on connected hosts yet.")
@@ -2081,6 +2104,16 @@ object SkeinStringCatalog {
         put("timeline_tool_header", "Tools (%1\$d)")
         put("timeline_tool_pending", "pending")
         put("timeline_tool_running", "running")
+        put("timeline_turn_metrics_detail_cached", "Cache %1\$s")
+        put("timeline_turn_metrics_detail_duration", "Time %1\$s")
+        put("timeline_turn_metrics_detail_input", "In %1\$s")
+        put("timeline_turn_metrics_detail_output", "Out %1\$s")
+        put("timeline_turn_metrics_detail_reasoning", "Reason %1\$s")
+        put("timeline_turn_metrics_detail_speed", "Speed %1\$s")
+        put("timeline_turn_metrics_detail_total", "Total %1\$s")
+        put("timeline_turn_metrics_detail_ttft", "TTFT %1\$s")
+        put("timeline_turn_metrics_estimated", "Est.")
+        put("timeline_turn_metrics_live", "Generating")
         put("timeline_worklog_header", "WorkLog (%1\$d)")
         put("transport_local", "Local")
         put("transport_relay", "E2EE Relay")
@@ -2152,7 +2185,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(681) {
+    private fun buildZhCn(): Map<String, String> = buildMap(692) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2286,6 +2319,7 @@ object SkeinStringCatalog {
         put("err_peer_hop_limit_exceeded", "已超过多会话协同跳转深度上限（%1\$s/%2\$s）。")
         put("err_peer_rate_limited", "同伴会话唤醒触发冷却限流，请 %1\$s 秒后再试。")
         put("err_peer_scope_denied", "无权跨项目或越权访问目标同伴会话。")
+        put("err_peer_target_not_working", "目标会话当前未在运行中（%1\$s）；非运行中会话仅支持只读查阅。")
         put("err_project_not_found", "未找到项目 %1\$s。")
         put("err_relay_e2ee_auth_failed", "端到端中继主机 %1\$s 密钥校验失败（期望 %2\$s，实际 %3\$s）。")
         put("err_relay_route_not_found", "端到端加密中继路由 %1\$s 未上线或未绑定。")
@@ -2586,20 +2620,20 @@ object SkeinStringCatalog {
         put("settings_live_updates_status_notif_off", "通知权限未开启")
         put("settings_live_updates_status_promo_off", "流体云 / 实时通知未开启")
         put("settings_live_updates_status_ready", "已就绪")
-        put("settings_peer_ambient_desc", "仅在兄弟分支或碰撞文件变化时，为当前对话补充精简背景摘要。")
+        put("settings_peer_ambient_desc", "仅在运行中兄弟分支或其碰撞文件变化时，为当前对话补充精简背景摘要；非运行中会话仅支持只读查阅。")
         put("settings_peer_ambient_label", "变更上下文同步")
         put("settings_peer_policy_ambient_read", "无感感知")
-        put("settings_peer_policy_ambient_read_desc", "只读感知。会话能看到同项目其他会话正在改哪些文件以避免冲突，但不会主动唤醒对方。")
+        put("settings_peer_policy_ambient_read_desc", "只读感知。会话可只读查阅同项目其他会话，并感知运行中会话之间的文件碰撞，但不会互发消息或唤醒对方。")
         put("settings_peer_policy_ask_on_wake", "唤醒审批")
-        put("settings_peer_policy_ask_on_wake_desc", "唤醒前先经你批准。会话可以向同项目其他会话发起协作请求，但每次唤醒对方前都会弹窗确认。")
+        put("settings_peer_policy_ask_on_wake_desc", "唤醒运行中同伴前需经你批准。运行中会话经确认后可与其他运行中会话协作；非运行中会话仅支持只读查阅。")
         put("settings_peer_policy_auto_collaborate", "自动协同")
-        put("settings_peer_policy_auto_collaborate_desc", "全自动协同。同项目会话会自动互相通知、按需唤醒并分工协调对同一文件的改动。")
+        put("settings_peer_policy_auto_collaborate_desc", "运行中会话全自动协同。运行中会话会自动互相通知、按需唤醒并协调共同修改的文件；非运行中会话仅支持只读查阅。")
         put("settings_peer_policy_label", "协作策略")
         put("settings_peer_policy_off", "关闭")
         put("settings_peer_policy_off_desc", "完全隔离。同项目其他会话之间不共享文件修改提醒、上下文增量，也不互发协同消息。")
         put("settings_peer_section", "多会话协同")
         put("settings_peer_section_hint", "控制同项目多个并行会话如何感知文件碰撞与彼此协作。")
-        put("settings_peer_steer_conflict_desc", "当同项目其他会话修改了相同文件时，自动向运行中的对话插入一次精简冲突提醒。")
+        put("settings_peer_steer_conflict_desc", "当同项目其他运行中会话修改相同文件时，自动向运行中的对话插入一次精简冲突提醒；非运行中会话不触发冲突告警。")
         put("settings_peer_steer_conflict_label", "文件冲突自动插话")
         put("settings_projects_add_btn", "打开项目")
         put("settings_projects_empty", "已连接主机上暂无已打开的项目。")
@@ -2765,6 +2799,16 @@ object SkeinStringCatalog {
         put("timeline_tool_header", "工具调用 (%1\$d)")
         put("timeline_tool_pending", "等待中")
         put("timeline_tool_running", "执行中")
+        put("timeline_turn_metrics_detail_cached", "缓存 %1\$s")
+        put("timeline_turn_metrics_detail_duration", "耗时 %1\$s")
+        put("timeline_turn_metrics_detail_input", "输入 %1\$s")
+        put("timeline_turn_metrics_detail_output", "输出 %1\$s")
+        put("timeline_turn_metrics_detail_reasoning", "推理 %1\$s")
+        put("timeline_turn_metrics_detail_speed", "吞吐 %1\$s")
+        put("timeline_turn_metrics_detail_total", "总计 %1\$s")
+        put("timeline_turn_metrics_detail_ttft", "首字 %1\$s")
+        put("timeline_turn_metrics_estimated", "估算")
+        put("timeline_turn_metrics_live", "生成中")
         put("timeline_worklog_header", "工作日志 (%1\$d)")
         put("transport_local", "本机")
         put("transport_relay", "E2EE 中继")

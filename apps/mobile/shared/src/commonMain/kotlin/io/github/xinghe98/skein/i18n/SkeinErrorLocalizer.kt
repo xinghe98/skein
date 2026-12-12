@@ -60,6 +60,7 @@ object SkeinErrorLocalizer {
                 "hopDepth" to error.argString("hopDepth").ifBlank { error.argString("hop_depth") },
                 "maxHopDepth" to error.argString("maxHopDepth").ifBlank { error.argString("max_hop_depth") },
                 "retryAfterSec" to error.argString("retryAfterSec").ifBlank { error.argString("retry_after_sec") },
+                "status" to error.argString("status"),
             ),
             fallbackMessage = error.message,
         )
@@ -164,6 +165,11 @@ object SkeinErrorLocalizer {
                 )
             ProtocolConstants.ERR_PEER_SCOPE_DENIED ->
                 UiMessageSpec.StringKeySpec(SkeinStr.err_peer_scope_denied)
+            ProtocolConstants.ERR_PEER_TARGET_NOT_WORKING ->
+                UiMessageSpec.StringKeySpec(
+                    SkeinStr.err_peer_target_not_working,
+                    listOf(args["status"].orEmpty().ifBlank { "?" }),
+                )
             else -> {
                 if (errorCode.isNotBlank()) {
                     UiMessageSpec.StringKeySpec(
@@ -213,5 +219,6 @@ object SkeinErrorLocalizer {
         ProtocolConstants.ERR_PEER_HOP_LIMIT_EXCEEDED,
         ProtocolConstants.ERR_PEER_RATE_LIMITED,
         ProtocolConstants.ERR_PEER_SCOPE_DENIED,
+        ProtocolConstants.ERR_PEER_TARGET_NOT_WORKING,
     )
 }

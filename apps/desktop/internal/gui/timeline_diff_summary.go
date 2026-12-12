@@ -17,6 +17,15 @@ func (app *App) renderTimelineDiffSummary(_ ThemeSpec, th *threadItem, msg *time
 	if th == nil || msg == nil {
 		return
 	}
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+		app.renderTimelineDiffSummaryChip(th, msg, true)
+	})
+}
+
+func (app *App) renderTimelineDiffSummaryChip(th *threadItem, msg *timelineMessage, leading bool) {
+	if th == nil || msg == nil {
+		return
+	}
 
 	diffStats := func() (fileCount, additions, deletions int) {
 		fileCount, additions, deletions = msg.FilesChanged, msg.DiffAdd, msg.DiffDel
@@ -35,97 +44,99 @@ func (app *App) renderTimelineDiffSummary(_ ThemeSpec, th *threadItem, msg *time
 		style.GroupPressed(style.TextColor(style.Palette.Text)),
 	)
 
-	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-		btn := ui.ButtonBase().Key("chip-files-changed").
-			Role(ui.RoleButton).
-			Group().
-			Label(func() string {
-				app.timelineRev.Get()
-				app.themeRev.Get()
-				fc, add, del := diffStats()
-				return formatDiffSummaryA11yLabel(app.msgs().TimelineFilesChangedCount(fc), add, del)
-			}).
-			KeepFocus().
-			TabStop(false).
-			Style(
-				style.Height(assistantMetaRowH+Space1),
-				style.Padding(0, SpaceTight),
-				style.Margin(0, 0, 0, -SpaceTight),
-				style.Radius(RadiusSM),
-				style.Gap(SpaceTight),
-				style.Align(style.Center),
-				style.Cursor(style.CursorPointer),
-				transitionInteractiveColors().attr(),
-				style.Dynamic(func() style.Attr {
-					app.themeRev.Get()
-					spec := app.currentTheme()
-					return style.Of(
-						style.Background(spec.Transparent),
-						style.Hover(style.Background(style.Palette.SurfaceHover)),
-						style.Pressed(style.Background(spec.Tokens.MenuSelectedBg)),
-					)
-				}),
+	btnAttrs := []style.Attr{
+		style.Height(assistantMetaRowH + Space1),
+		style.Padding(0, SpaceTight),
+		style.Radius(RadiusSM),
+		style.Gap(SpaceTight),
+		style.Align(style.Center),
+		style.Cursor(style.CursorPointer),
+		transitionInteractiveColors().attr(),
+		style.Dynamic(func() style.Attr {
+			app.themeRev.Get()
+			spec := app.currentTheme()
+			return style.Of(
+				style.Background(spec.Transparent),
+				style.Hover(style.Background(style.Palette.SurfaceHover)),
+				style.Pressed(style.Background(spec.Tokens.MenuSelectedBg)),
 			)
+		}),
+	}
+	if leading {
+		btnAttrs = append(btnAttrs, style.Margin(0, 0, 0, -SpaceTight))
+	}
 
-		btn.Children(func() {
+	btn := ui.ButtonBase().Key("chip-files-changed").
+		Role(ui.RoleButton).
+		Group().
+		Label(func() string {
+			app.timelineRev.Get()
+			app.themeRev.Get()
+			fc, add, del := diffStats()
+			return formatDiffSummaryA11yLabel(app.msgs().TimelineFilesChangedCount(fc), add, del)
+		}).
+		KeepFocus().
+		TabStop(false).
+		Style(btnAttrs...)
+
+	btn.Children(func() {
+		ui.Text(func() string {
+			app.timelineRev.Get()
+			app.themeRev.Get()
+			fc, _, _ := diffStats()
+			return app.msgs().TimelineFilesChangedCount(fc)
+		}).Style(style.FontSize(12), style.FontFeatures("tnum"), style.SingleLine(true), mutedToInk)
+
+		// Either side is omitted when it is zero ("+64" alone, no "-0").
+		ui.Show(func() bool {
+			app.timelineRev.Get()
+			_, add, _ := diffStats()
+			return add > 0
+		}, func() {
 			ui.Text(func() string {
 				app.timelineRev.Get()
-				app.themeRev.Get()
-				fc, _, _ := diffStats()
-				return app.msgs().TimelineFilesChangedCount(fc)
-			}).Style(style.FontSize(12), style.FontFeatures("tnum"), style.SingleLine(true), mutedToInk)
-
-			// Either side is omitted when it is zero ("+64" alone, no "-0").
-			ui.Show(func() bool {
-				app.timelineRev.Get()
 				_, add, _ := diffStats()
-				return add > 0
-			}, func() {
-				ui.Text(func() string {
-					app.timelineRev.Get()
-					_, add, _ := diffStats()
-					return "+" + formatDiffCountWithCommas(add)
-				}).Style(
-					style.FontSize(12),
-					style.FontFeatures("tnum"),
-					style.SingleLine(true),
-					style.NoShrink(true),
-					style.TextColor(func() style.Color {
-						app.themeRev.Get()
-						return app.currentTheme().BadgeAddition
-					}),
-				)
-			})
-			ui.Show(func() bool {
+				return "+" + formatDiffCountWithCommas(add)
+			}).Style(
+				style.FontSize(12),
+				style.FontFeatures("tnum"),
+				style.SingleLine(true),
+				style.NoShrink(true),
+				style.TextColor(func() style.Color {
+					app.themeRev.Get()
+					return app.currentTheme().BadgeAddition
+				}),
+			)
+		})
+		ui.Show(func() bool {
+			app.timelineRev.Get()
+			_, _, del := diffStats()
+			return del > 0
+		}, func() {
+			ui.Text(func() string {
 				app.timelineRev.Get()
 				_, _, del := diffStats()
-				return del > 0
-			}, func() {
-				ui.Text(func() string {
-					app.timelineRev.Get()
-					_, _, del := diffStats()
-					return "-" + formatDiffCountWithCommas(del)
-				}).Style(
-					style.FontSize(12),
-					style.FontFeatures("tnum"),
-					style.SingleLine(true),
-					style.NoShrink(true),
-					style.TextColor(func() style.Color {
-						app.themeRev.Get()
-						return app.currentTheme().BadgeDeletion
-					}),
-				)
-			})
-			ui.Text("›").
-				Style(style.FontSize(12), style.SingleLine(true), style.NoShrink(true), mutedToInk)
+				return "-" + formatDiffCountWithCommas(del)
+			}).Style(
+				style.FontSize(12),
+				style.FontFeatures("tnum"),
+				style.SingleLine(true),
+				style.NoShrink(true),
+				style.TextColor(func() style.Color {
+					app.themeRev.Get()
+					return app.currentTheme().BadgeDeletion
+				}),
+			)
 		})
+		ui.Text("›").
+			Style(style.FontSize(12), style.SingleLine(true), style.NoShrink(true), mutedToInk)
+	})
 
-		btn.OnClick(func() {
-			app.rightPanelOpen = true
-			app.rightTab = rightTabDiff
-			app.notifyShell()
-			app.notifyDiff()
-		})
+	btn.OnClick(func() {
+		app.rightPanelOpen = true
+		app.rightTab = rightTabDiff
+		app.notifyShell()
+		app.notifyDiff()
 	})
 }
 

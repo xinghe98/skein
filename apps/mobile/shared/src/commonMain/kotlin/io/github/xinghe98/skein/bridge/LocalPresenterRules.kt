@@ -20,6 +20,7 @@ import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
 import io.github.xinghe98.skein.protocol.ToolCallState
+import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import kotlin.math.max
@@ -317,6 +318,36 @@ object LocalPresenterRules {
                         diffDeletions = delSum,
                     ),
                 )
+            }
+        }
+
+        // Attach per-turn token throughput and total token metrics to the final
+        // assistant render item of each turn so multi-segment turns do not duplicate badges.
+        val lastAssistantByTurn = HashMap<String, Int>()
+        entries.forEachIndexed { idx, entry ->
+            if (entry.item.kind == ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN) {
+                val tid = entry.item.turnId.trim()
+                if (tid.isNotEmpty()) {
+                    lastAssistantByTurn[tid] = idx
+                }
+            }
+        }
+        entries.indices.forEach { idx ->
+            val entry = entries[idx]
+            val item = entry.item
+            if (item.kind != ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN) return@forEach
+            val tid = item.turnId.trim()
+            if (tid.isNotEmpty() && lastAssistantByTurn[tid] != idx) return@forEach
+            val summary = if (tid.isNotEmpty()) timeline.turns[tid] else null
+            val metrics = TurnMetricsFallback.computeTurnMetrics(
+                harness = item.harness,
+                summary = summary,
+                message = item.message,
+                thoughts = item.thoughts,
+                isStreaming = item.isStreaming,
+            )
+            if (metrics != null) {
+                entries[idx] = entry.copy(item = item.copy(turnMetrics = metrics))
             }
         }
 

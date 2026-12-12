@@ -1298,6 +1298,19 @@ class SkeinAppViewModel(
         }
     }
 
+    /**
+     * Called by platform network monitors (Android `ConnectivityManager.NetworkCallback`,
+     * iOS `NWPathMonitor`) when the active network interface changes or connectivity returns
+     * so background WSS/Relay tunnels recover immediately without waiting for backoff.
+     */
+    fun onNetworkAvailable() {
+        if (_uiState.value.demoMode) return
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.resumeConnections()
+        }
+    }
+
     fun removeHost(hostId: String) {
         if (hostId.isNotBlank()) {
             mapLock.withLock { connectingHostIds.remove(hostId) }

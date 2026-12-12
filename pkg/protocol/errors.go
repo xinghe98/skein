@@ -65,6 +65,7 @@ const (
 	ErrPeerHopLimitExceeded    ErrorCode = "ERR_PEER_HOP_LIMIT_EXCEEDED"
 	ErrPeerRateLimited         ErrorCode = "ERR_PEER_RATE_LIMITED"
 	ErrPeerScopeDenied         ErrorCode = "ERR_PEER_SCOPE_DENIED"
+	ErrPeerTargetNotWorking    ErrorCode = "ERR_PEER_TARGET_NOT_WORKING"
 )
 
 // RPCError carries both JSON-RPC 2.0 standard fields and structured i18n metadata.
@@ -142,6 +143,23 @@ func NewPeerScopeDeniedError(debugMsg string, args map[string]any) *RPCError {
 	return NewRPCError(CodePolicyViolation, ErrPeerScopeDenied, debugMsg, args)
 }
 
+// NewPeerTargetNotWorkingError constructs a structured error when an active peer
+// collaboration call (such as peer.send or peer.ask) targets a non-working session.
+// Non-working sessions remain accessible via read-only peer.list / peer.digest / peer.diff.
+func NewPeerTargetNotWorkingError(targetSessionID string, status SessionStatus) *RPCError {
+	if status == "" {
+		status = SessionIdle
+	}
+	msg := fmt.Sprintf(
+		"target peer session %s is not working (status=%s); only working sessions participate in active collaboration — use read-only 'skeind peer read %s' or 'skeind peer diff %s' to inspect it",
+		targetSessionID, status, targetSessionID, targetSessionID,
+	)
+	return NewRPCError(CodeConflict, ErrPeerTargetNotWorking, msg, map[string]any{
+		"to_session_id": targetSessionID,
+		"status":        string(status),
+	})
+}
+
 // IsErrorCode reports whether err wraps an *RPCError with the given canonical ErrorCode.
 func IsErrorCode(err error, code ErrorCode) bool {
 	var rpcErr *RPCError
@@ -155,7 +173,7 @@ func IsPeerError(err error) bool {
 		return false
 	}
 	switch rpcErr.ErrorCode {
-	case ErrPeerDisabled, ErrPeerHopLimitExceeded, ErrPeerRateLimited, ErrPeerScopeDenied:
+	case ErrPeerDisabled, ErrPeerHopLimitExceeded, ErrPeerRateLimited, ErrPeerScopeDenied, ErrPeerTargetNotWorking:
 		return true
 	default:
 		return false

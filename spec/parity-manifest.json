@@ -26,6 +26,7 @@
       "internal/client/activity_summary.go",
       "internal/client/sidebar_group.go",
       "internal/client/usage.go",
+      "internal/client/turn_metrics.go",
       "pkg/protocol/usage.go",
       "pkg/protocol/pricing.go",
       "pkg/protocol/pricing_catalog.go"
@@ -135,11 +136,12 @@
     },
     {
       "id": "thread_timeline_peer_and_subagents",
-      "summary": "Multi-turn interleaved timeline, per-turn harness badge, compact aggregated activity summary with 250ms dwell and expandable details, synthetic placeholder, subagent pinning, Peer overlap/messages (including session-initiated peer.spawn / peer.harnesses, PeerMsgSpawn cards, and parent_session_id lineage navigation), memories, handoff",
+      "summary": "Multi-turn interleaved timeline, per-turn harness badge, OMP-style per-reply token throughput meter and locale-aware total token counter, compact aggregated activity summary with 250ms dwell and expandable details, synthetic placeholder, subagent pinning, Peer overlap/messages (including session-initiated peer.spawn / peer.harnesses, PeerMsgSpawn cards, and parent_session_id lineage navigation), memories, handoff",
       "shared_go": [
         "internal/client/presenter.go",
         "internal/client/peer_timeline.go",
         "internal/client/activity_summary.go",
+        "internal/client/turn_metrics.go",
         "internal/client/pool.go",
         "pkg/mobile/bridge.go"
       ],
@@ -148,6 +150,8 @@
         "apps/desktop/internal/gui/timeline_activity.go",
         "apps/desktop/internal/gui/timeline_loaders.go",
         "apps/desktop/internal/gui/timeline_thinking.go",
+        "apps/desktop/internal/gui/timeline_turn_metrics.go",
+        "apps/desktop/internal/gui/timeline_turn_metrics_test.go",
         "apps/desktop/internal/gui/timeline_peer_glyphs.go",
         "apps/desktop/internal/gui/timeline_peer_glyphs_test.go",
         "apps/desktop/internal/gui/timeline_diff_summary.go",
@@ -159,7 +163,9 @@
       ],
       "mobile": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ActivitySummaryFallback.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/TurnMetricsFallback.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ActivitySummaryCard.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TurnMetricsBadge.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/MarkdownLinks.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/MarkdownRenderer.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
@@ -167,6 +173,7 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/PeerSelvedge.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionModals.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ActivitySummaryTest.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/TurnMetricsParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/MarkdownRendererTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/PeerSelvedgeParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ThreadWorkspaceParityTest.kt"

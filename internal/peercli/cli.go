@@ -1017,8 +1017,12 @@ func formatPeerList(w io.Writer, res protocol.PeerListResult) {
 	_, _ = fmt.Fprintf(w, "peers (%d) project=%s policy=%s ambient=%s\n",
 		len(res.Peers), fallbackDash(res.ProjectID), fallbackDash(string(res.Policy.Policy)), fallbackDash(string(res.Policy.Ambient)))
 	for _, p := range res.Peers {
+		statusBadge := fallbackDash(string(p.Status))
+		if !p.Status.IsWorking() {
+			statusBadge += ", read-only"
+		}
 		line := fmt.Sprintf("- %s [%s] %s branch=%s seq=%d",
-			p.SessionID, fallbackDash(string(p.Status)), fallbackDash(string(p.Harness)), fallbackDash(p.Branch), p.LastSeq)
+			p.SessionID, statusBadge, fallbackDash(string(p.Harness)), fallbackDash(p.Branch), p.LastSeq)
 		if p.Title != "" {
 			line += fmt.Sprintf(" title=%q", p.Title)
 		}

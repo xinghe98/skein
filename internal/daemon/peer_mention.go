@@ -344,10 +344,21 @@ func renderMentionedSessionXML(in mentionedSessionRenderInput) string {
 	var hint string
 	switch in.Policy {
 	case protocol.PeerPolicyAskOnWake, protocol.PeerPolicyAutoCollaborate:
-		hint = fmt.Sprintf(
-			"Coordinate with this sibling session using `skeind peer read %s`, `skeind peer diff %s`, `skeind peer send --to %s \"<msg>\" --wake`, or `skeind peer ask --to %s \"<msg>\"`.",
-			in.SessionID, in.SessionID, in.SessionID, in.SessionID,
-		)
+		if protocol.SessionStatus(in.Status).IsWorking() {
+			hint = fmt.Sprintf(
+				"Coordinate with this working sibling session using `skeind peer read %s`, `skeind peer diff %s`, `skeind peer send --to %s \"<msg>\" --wake`, or `skeind peer ask --to %s \"<msg>\"`.",
+				in.SessionID, in.SessionID, in.SessionID, in.SessionID,
+			)
+		} else {
+			statusLabel := strings.TrimSpace(in.Status)
+			if statusLabel == "" {
+				statusLabel = string(protocol.SessionIdle)
+			}
+			hint = fmt.Sprintf(
+				"This sibling session is not working (status=%s) and is read-only; inspect it with `skeind peer read %s` or `skeind peer diff %s` without messaging or waking it.",
+				statusLabel, in.SessionID, in.SessionID,
+			)
+		}
 	default:
 		hint = fmt.Sprintf(
 			"Inspect this sibling session with `skeind peer read %s` or `skeind peer diff %s` (read-only under ambient_read policy).",

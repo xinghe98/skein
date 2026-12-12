@@ -140,6 +140,7 @@ type timelinePeerCard struct {
 type timelineMessage struct {
 	ID               int
 	MsgKey           string
+	TurnID           string
 	Role             protocol.MessageRole
 	Harness          protocol.HarnessKind
 	Attachments      []string
@@ -156,6 +157,7 @@ type timelineMessage struct {
 	Activity         client.ActivitySummary
 	PeerCard         *timelinePeerCard
 	PeerTrigger      *client.PeerTurnTrigger
+	TurnMetrics      *client.TurnMetrics
 	Content          string
 	Done             bool
 	ShowFilesChip    bool
@@ -280,6 +282,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			},
 			{
 				ID:             2,
+				TurnID:         "smoke-turn-1",
 				Role:           protocol.RoleAssistant,
 				Harness:        protocol.HarnessOMP,
 				ThoughtSec:     "1.4",
@@ -290,6 +293,17 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 				WorkLogEntries: sshWorkLogs,
 				ToolCalls:      sshToolCalls,
 				Activity:       sshActivity,
+				TurnMetrics: &client.TurnMetrics{
+					TokensPerSec:    78.4,
+					TotalTokens:     12840,
+					InputTokens:     9620,
+					OutputTokens:    2180,
+					ReasoningTokens: 440,
+					CachedTokens:    600,
+					DurationMs:      4820,
+					ActiveStreamMs:  3340,
+					TTFTMs:          410,
+				},
 				Done:           true,
 				ShowFilesChip:  true,
 				FilesChanged:   2,
@@ -342,9 +356,20 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			},
 			{
 				ID:         11,
+				TurnID:     "smoke-turn-codex-1",
 				Role:       protocol.RoleAssistant,
 				Harness:    protocol.HarnessCodex,
 				ThoughtSec: "0.8",
+				TurnMetrics: &client.TurnMetrics{
+					TokensPerSec:   112.0,
+					TotalTokens:    8640,
+					InputTokens:    6100,
+					OutputTokens:   1540,
+					CachedTokens:   1000,
+					DurationMs:     1380,
+					ActiveStreamMs: 1380,
+					TTFTMs:         280,
+				},
 				Done:       true,
 				Content: "Native window initialized with `CGO_ENABLED=0`:\n\n" +
 					"1. **ActionRegistry** decouples all modal keys (`qwerty-hjkl` ↔ `colemak-neui`).\n" +
@@ -393,8 +418,18 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 			},
 			{
 				ID:      21,
+				TurnID:  "smoke-turn-agy-1",
 				Role:    protocol.RoleAssistant,
 				Harness: protocol.HarnessAntigravity,
+				TurnMetrics: &client.TurnMetrics{
+					TokensPerSec:   64.5,
+					TotalTokens:    5420,
+					InputTokens:    4200,
+					OutputTokens:   1220,
+					DurationMs:     1890,
+					ActiveStreamMs: 1890,
+					TTFTMs:         360,
+				},
 				Done:    true,
 				Content: "Confirmed: `adapter.ValidateAntigravityArgs` blocks `-p` / `--print` with `ERR_ANTIGRAVITY_PRINT_BLOCKED`.",
 			},

@@ -88,6 +88,13 @@ const (
 	SessionStopped         SessionStatus = "stopped"
 )
 
+// IsWorking reports whether s represents an actively executing ("working") session
+// eligible for live peer collaboration and overlap coordination. Non-working sessions
+// (idle, waiting_approval, error, stopped) are strictly read-only for peers.
+func (s SessionStatus) IsWorking() bool {
+	return s == SessionRunning
+}
+
 // AccessMode controls tool execution autonomy requested for a session.
 type AccessMode string
 

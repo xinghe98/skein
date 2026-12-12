@@ -5921,3 +5921,193 @@ func TestDiffWorktreeAndHydrateClearStaleSessionCounts(t *testing.T) {
 		t.Fatalf("HydrateHostWorkspace Phase 4 failed to clear stale session counts: +%d -%d, want +0 -0", sess.Additions, sess.Deletions)
 	}
 }
+
+func TestSessionUpdatedStoppedClearsStaleTimelineError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-recover", "recover-box", token, nil)
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	var received atomic.Int32
+	pool := client.NewPool(client.PoolOptions{
+		DisableAutoReconnect: true,
+		OnEvent: func(_ string, _ protocol.EventEnvelope) {
+			received.Add(1)
+		},
+	})
+	defer func() { _ = pool.Close() }()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-recover",
+		Name:    "recover-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-recover"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	const sid = "sess-recover"
+
+	// 1. Create session, add a pending approval, and emit a non-recoverable EventSessionError.
+	mock.appendEvent(sid, "", protocol.EventSessionCreated, protocol.Session{
+		ID:        sid,
+		ProjectID: "proj-recover",
+		HostID:    "host-recover",
+		Title:     "Initial Title",
+		Harness:   protocol.HarnessCodex,
+		Status:    protocol.SessionRunning,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	mock.appendEvent(sid, "turn-1", protocol.EventApprovalRequested, protocol.ApprovalRequest{
+		ApprovalID: "appr-1",
+		SessionID:  sid,
+		TurnID:     "turn-1",
+		Kind:       protocol.ApprovalCommand,
+		Boundary:   protocol.BoundaryCommand,
+		Title:      "Run command",
+		Command:    "echo hi",
+		Options:    []protocol.ApprovalDecision{protocol.DecisionApproveOnce, protocol.DecisionDeny},
+		CreatedAt:  now.Add(1 * time.Second),
+	})
+	mock.appendEvent(sid, "turn-1", protocol.EventSessionError, protocol.SessionErrorPayload{
+		Error: protocol.RPCError{
+			Code:      protocol.CodeHarnessUnavailable,
+			ErrorCode: protocol.ErrHarnessUnavailable,
+			Message:   "unexpected subprocess disconnect",
+		},
+		Recoverable: false,
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		return received.Load() == 3
+	})
+
+	snap := pool.Snapshot()
+	sess := snap.Sessions[sid]
+	tl := snap.Timelines[sid]
+	if sess.Status != protocol.SessionError {
+		t.Fatalf("status after EventSessionError = %q, want %q", sess.Status, protocol.SessionError)
+	}
+	if tl == nil || tl.LastError == nil {
+		t.Fatalf("expected non-nil tl.LastError after EventSessionError, got %+v", tl)
+	}
+	if len(snap.Approvals[sid]) != 1 || sess.UnreadApprovals != 1 {
+		t.Fatalf("expected 1 pending approval before recovery, got approvals=%d unread=%d", len(snap.Approvals[sid]), sess.UnreadApprovals)
+	}
+
+	// 2. Metadata-only EventSessionUpdated (empty Status, new Title) must NOT clear tl.LastError or approvals.
+	mock.appendEvent(sid, "", protocol.EventSessionUpdated, protocol.Session{
+		ID:        sid,
+		Title:     "Renamed While Errored",
+		UpdatedAt: now.Add(2 * time.Second),
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		return received.Load() == 4
+	})
+
+	snap = pool.Snapshot()
+	sess = snap.Sessions[sid]
+	tl = snap.Timelines[sid]
+	if sess.Title != "Renamed While Errored" {
+		t.Fatalf("title after metadata-only update = %q, want %q", sess.Title, "Renamed While Errored")
+	}
+	if sess.Status != protocol.SessionError {
+		t.Fatalf("status after metadata-only update = %q, want %q", sess.Status, protocol.SessionError)
+	}
+	if tl == nil || tl.LastError == nil {
+		t.Fatalf("metadata-only EventSessionUpdated accidentally cleared tl.LastError")
+	}
+	if len(snap.Approvals[sid]) != 1 || sess.UnreadApprovals != 1 {
+		t.Fatalf("metadata-only EventSessionUpdated accidentally modified approvals: approvals=%d unread=%d", len(snap.Approvals[sid]), sess.UnreadApprovals)
+	}
+
+	// 3. EventSessionUpdated with Status: SessionStopped clears stale tl.LastError and pending approvals.
+	mock.appendEvent(sid, "", protocol.EventSessionUpdated, protocol.Session{
+		ID:        sid,
+		Status:    protocol.SessionStopped,
+		UpdatedAt: now.Add(3 * time.Second),
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		return received.Load() == 5
+	})
+
+	snap = pool.Snapshot()
+	sess = snap.Sessions[sid]
+	tl = snap.Timelines[sid]
+	if sess.Status != protocol.SessionStopped {
+		t.Fatalf("status after SessionStopped update = %q, want %q", sess.Status, protocol.SessionStopped)
+	}
+	if tl == nil || tl.LastError != nil {
+		t.Fatalf("expected tl.LastError cleared on SessionStopped, got %+v", tl)
+	}
+	if len(snap.Approvals[sid]) != 0 || sess.UnreadApprovals != 0 {
+		t.Fatalf("expected pending approvals cleared on SessionStopped, got approvals=%d unread=%d", len(snap.Approvals[sid]), sess.UnreadApprovals)
+	}
+
+	// 4. EventSessionUpdated with Status: SessionIdle also clears stale tl.LastError,
+	// while a subsequent metadata-only update on an already-idle session with a recoverable error does NOT.
+	mock.appendEvent(sid, "turn-2", protocol.EventSessionError, protocol.SessionErrorPayload{
+		Error: protocol.RPCError{
+			Code:      protocol.CodeHarnessUnavailable,
+			ErrorCode: protocol.ErrHarnessUnavailable,
+			Message:   "transient failure",
+		},
+		Recoverable: false,
+	})
+	mock.appendEvent(sid, "", protocol.EventSessionUpdated, protocol.Session{
+		ID:        sid,
+		Status:    protocol.SessionIdle,
+		UpdatedAt: now.Add(4 * time.Second),
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		return received.Load() == 7
+	})
+
+	snap = pool.Snapshot()
+	sess = snap.Sessions[sid]
+	tl = snap.Timelines[sid]
+	if sess.Status != protocol.SessionIdle {
+		t.Fatalf("status after SessionIdle update = %q, want %q", sess.Status, protocol.SessionIdle)
+	}
+	if tl == nil || tl.LastError != nil {
+		t.Fatalf("expected tl.LastError cleared on SessionIdle, got %+v", tl)
+	}
+
+	// Recoverable error keeps Status == SessionIdle while setting tl.LastError.
+	mock.appendEvent(sid, "turn-3", protocol.EventSessionError, protocol.SessionErrorPayload{
+		Error: protocol.RPCError{
+			Code:      protocol.CodeHarnessUnavailable,
+			ErrorCode: protocol.ErrHarnessUnavailable,
+			Message:   "recoverable warning",
+		},
+		Recoverable: true,
+	})
+	mock.appendEvent(sid, "", protocol.EventSessionUpdated, protocol.Session{
+		ID:        sid,
+		Title:     "Renamed While Idle With Recoverable Error",
+		UpdatedAt: now.Add(5 * time.Second),
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		return received.Load() == 9
+	})
+
+	snap = pool.Snapshot()
+	sess = snap.Sessions[sid]
+	tl = snap.Timelines[sid]
+	if sess.Status != protocol.SessionIdle || sess.Title != "Renamed While Idle With Recoverable Error" {
+		t.Fatalf("unexpected session after metadata-only update on idle session: %+v", sess)
+	}
+	if tl == nil || tl.LastError == nil {
+		t.Fatalf("metadata-only EventSessionUpdated on already-idle session accidentally cleared tl.LastError")
+	}
+}

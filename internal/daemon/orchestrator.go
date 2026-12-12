@@ -1773,6 +1773,27 @@ func (o *Orchestrator) IsSessionRunning(sessionID string) bool {
 	return running
 }
 
+func (o *Orchestrator) hasPendingApproval(sessionID string) bool {
+	if o == nil || o.approvals == nil {
+		return false
+	}
+	return o.approvals.HasPending(sessionID)
+}
+
+// IsSessionWorking reports whether sessionID is actively executing a turn ("working" state)
+// and NOT paused waiting for user approval. Only working sessions participate in live peer
+// collaboration, file-overlap detection, and conflict auto-steering.
+func (o *Orchestrator) IsSessionWorking(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || o == nil {
+		return false
+	}
+	if !o.IsSessionRunning(sid) {
+		return false
+	}
+	return !o.hasPendingApproval(sid)
+}
+
 func (o *Orchestrator) startTurnOnLive(
 	ctx context.Context,
 	ls *liveSession,
@@ -2092,6 +2113,84 @@ func (o *Orchestrator) QueuePeerTurn(ctx context.Context, params protocol.QueueT
 		QueueID:   queueID,
 		SessionID: sessionID,
 		Position:  0,
+	}, nil
+}
+
+// QueuePeerTurnIfWorking atomically enqueues a peer-originated follow-up prompt ONLY when
+// sessionID is actively working (has an active or dispatching turn and no pending user
+// approval). Unlike QueuePeerTurn, it NEVER cold-starts or wakes a non-working session,
+// returning ERR_PEER_TARGET_NOT_WORKING instead.
+func (o *Orchestrator) QueuePeerTurnIfWorking(ctx context.Context, params protocol.QueueTurnParams, hopDepth int) (protocol.QueueTurnResult, error) {
+	if hopDepth < 0 {
+		hopDepth = 0
+	}
+	sessionID := strings.TrimSpace(params.SessionID)
+	if sessionID == "" {
+		return protocol.QueueTurnResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
+	}
+	if strings.TrimSpace(params.Prompt) == "" && len(params.Attachments) == 0 {
+		return protocol.QueueTurnResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "prompt or attachments must not be empty", nil)
+	}
+
+	resolveStatus := func() protocol.SessionStatus {
+		if o.hasPendingApproval(sessionID) {
+			return protocol.SessionWaitingApproval
+		}
+		if o.store != nil {
+			if sess, err := o.store.GetSession(ctx, sessionID); err == nil && sess.Status != "" && sess.Status != protocol.SessionRunning {
+				return sess.Status
+			}
+		}
+		return protocol.SessionIdle
+	}
+
+	ls, ok := o.getLiveSession(sessionID)
+	if !ok || ls == nil {
+		return protocol.QueueTurnResult{}, protocol.NewPeerTargetNotWorkingError(sessionID, resolveStatus())
+	}
+
+	queueID, err := randomPrefixedID("q_")
+	if err != nil {
+		return protocol.QueueTurnResult{}, err
+	}
+
+	ls.mu.Lock()
+	if (ls.activeTurn == nil && ls.dispatchingCount == 0) || o.hasPendingApproval(sessionID) {
+		ls.mu.Unlock()
+		return protocol.QueueTurnResult{}, protocol.NewPeerTargetNotWorkingError(sessionID, resolveStatus())
+	}
+	item := queuedTurn{
+		queueID:     queueID,
+		prompt:      params.Prompt,
+		attachments: slices.Clone(params.Attachments),
+		hopDepth:    hopDepth,
+		createdAt:   time.Now().UTC(),
+	}
+	ls.queuedTurns = append(ls.queuedTurns, item)
+	pos := len(ls.queuedTurns)
+	ls.mu.Unlock()
+
+	env, appErr := o.store.AppendEvent(ctx, sessionID, "", protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+		QueueID:     queueID,
+		SessionID:   sessionID,
+		Prompt:      item.prompt,
+		Attachments: slices.Clone(item.attachments),
+		Action:      "queued",
+		Position:    pos,
+	})
+	if appErr != nil {
+		ls.mu.Lock()
+		if idx := slices.IndexFunc(ls.queuedTurns, func(q queuedTurn) bool { return q.queueID == queueID }); idx >= 0 {
+			ls.queuedTurns = slices.Delete(ls.queuedTurns, idx, idx+1)
+		}
+		ls.mu.Unlock()
+		return protocol.QueueTurnResult{}, appErr
+	}
+	o.hub.Publish(env)
+	return protocol.QueueTurnResult{
+		QueueID:   queueID,
+		SessionID: sessionID,
+		Position:  pos,
 	}, nil
 }
 
@@ -2775,9 +2874,23 @@ func (o *Orchestrator) SteerTurn(ctx context.Context, params protocol.SteerTurnP
 
 // SteerPeerTurn injects a peer-originated mid-turn steer and raises the active turn's hopDepth
 // to at least hopDepth so peer steer ping-pong stays bounded by max_hop_depth.
+// Only actively working sessions (active turn, no pending user approval) may be steered;
+// non-working targets fail with ERR_PEER_TARGET_NOT_WORKING.
 func (o *Orchestrator) SteerPeerTurn(ctx context.Context, params protocol.SteerTurnParams, hopDepth int) (string, error) {
 	if hopDepth < 0 {
 		hopDepth = 0
+	}
+	sessionID := strings.TrimSpace(params.SessionID)
+	if sessionID != "" && !o.IsSessionWorking(sessionID) {
+		status := protocol.SessionIdle
+		if o.hasPendingApproval(sessionID) {
+			status = protocol.SessionWaitingApproval
+		} else if o.store != nil {
+			if sess, err := o.store.GetSession(ctx, sessionID); err == nil && sess.Status != "" && sess.Status != protocol.SessionRunning {
+				status = sess.Status
+			}
+		}
+		return "", protocol.NewPeerTargetNotWorkingError(sessionID, status)
 	}
 	return o.steerTurnWithHop(ctx, params, "", hopDepth)
 }
@@ -3847,6 +3960,17 @@ func (o *Orchestrator) ReconcileWorktreeDiff(ctx context.Context, worktreeID str
 	}
 }
 
+// isClosing reports whether Orchestrator shutdown has started.
+func (o *Orchestrator) isClosing() bool {
+	if o == nil {
+		return true
+	}
+	o.bgMu.Lock()
+	closing := o.closing || (o.bgCtx != nil && o.bgCtx.Err() != nil)
+	o.bgMu.Unlock()
+	return closing
+}
+
 // Close shuts down background workers, dynamic model catalog discovery, and all live SessionHandles.
 func (o *Orchestrator) Close() error {
 	o.bgMu.Lock()
@@ -3892,7 +4016,8 @@ func (o *Orchestrator) Close() error {
 
 // HandlePeerOverlapsUpdated evaluates policy.SteerOnConflict when project overlaps change,
 // sending at most one single-line SteerTurn warning per (targetSession, otherSession, filePath)
-// for live active turns whose harness supports mid-turn steering.
+// for actively working sessions (not waiting for approval) colliding with other currently working
+// sessions, when the target harness supports mid-turn steering.
 func (o *Orchestrator) HandlePeerOverlapsUpdated(ctx context.Context, _ string, overlaps []protocol.FileOverlap, policy protocol.PeerPolicy) {
 	if !policy.SteerOnConflict || policy.Policy == protocol.PeerPolicyOff || len(overlaps) == 0 {
 		return
@@ -3906,6 +4031,9 @@ func (o *Orchestrator) HandlePeerOverlapsUpdated(ctx context.Context, _ string, 
 			continue
 		}
 		for i, targetID := range ov.SessionIDs {
+			if o.hasPendingApproval(targetID) {
+				continue
+			}
 			ls, ok := o.getLiveSession(targetID)
 			if !ok || ls == nil || ls.handle == nil || !ls.handle.Capabilities().CanSteer {
 				continue
@@ -3927,6 +4055,10 @@ func (o *Orchestrator) HandlePeerOverlapsUpdated(ctx context.Context, _ string, 
 			o.conflictSteerMu.Lock()
 			for j, otherID := range ov.SessionIDs {
 				if j == i || otherID == targetID {
+					continue
+				}
+				// Defense-in-depth: never steer or cite a sibling session that is no longer actively working.
+				if !o.IsSessionWorking(otherID) {
 					continue
 				}
 				k := conflictSteerKey{
@@ -4572,6 +4704,10 @@ type sessionEventSink struct {
 }
 
 func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, turnID string, payload any) error {
+	if s.orch.isClosing() && (typ == protocol.EventSessionError || typ == protocol.EventSessionUpdated) {
+		return nil
+	}
+
 	s.ls.mu.Lock()
 	active := s.ls.activeTurn
 	if turnID == "" && active != nil && typ != protocol.EventSessionCreated && typ != protocol.EventSessionUpdated {
@@ -4594,6 +4730,7 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 	}
 
 	outPayload := payload
+	isStoppedTransition := false
 
 	switch typ {
 	case protocol.EventTurnStarted:
@@ -4653,6 +4790,7 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 
 	case protocol.EventSessionUpdated:
 		if updated, ok := decodeAs[protocol.Session](payload); ok {
+			isStoppedTransition = updated.Status == protocol.SessionStopped
 			if cur, err := s.orch.store.GetSession(ctx, s.ls.sessionID); err == nil {
 				if cand := strings.TrimSpace(updated.Title); cand != "" {
 					titleLocale, userLocked := s.orch.sessionTitleMeta(ctx, s.ls)
@@ -4678,6 +4816,9 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 				if updated.Status != "" {
 					cur.Status = updated.Status
 				}
+				if isStoppedTransition {
+					cur.UnreadApprovals = 0
+				}
 				if updated.SourceContext != nil {
 					cp := *updated.SourceContext
 					cur.SourceContext = &cp
@@ -4685,7 +4826,9 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 				if updated.Capabilities != (protocol.Capabilities{}) {
 					cur.Capabilities = updated.Capabilities
 				}
-				cur.UpdatedAt = time.Now().UTC()
+				if !isStoppedTransition {
+					cur.UpdatedAt = time.Now().UTC()
+				}
 				_ = s.orch.store.UpdateSession(ctx, cur)
 				outPayload = cur
 			}
@@ -4712,7 +4855,15 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 		}
 	}
 
-	env, err := s.orch.store.AppendEvent(ctx, s.ls.sessionID, turnID, typ, outPayload)
+	var (
+		env protocol.EventEnvelope
+		err error
+	)
+	if isStoppedTransition {
+		env, err = s.orch.store.AppendEventPreservingUpdatedAt(ctx, s.ls.sessionID, turnID, typ, outPayload)
+	} else {
+		env, err = s.orch.store.AppendEvent(ctx, s.ls.sessionID, turnID, typ, outPayload)
+	}
 	if err != nil {
 		return err
 	}
@@ -4738,6 +4889,7 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 			nextQueued = &item
 		}
 		s.ls.mu.Unlock()
+		s.orch.clearConflictSteerForSession(s.ls.sessionID)
 		if hasCompleted {
 			s.recordTurnCompletedUsage(ctx, env, turnID, completed)
 		}
@@ -4771,6 +4923,34 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 				s.orch.triggerBackgroundDiffRefresh(s.ls, turnID)
 			}
 		}
+
+	case protocol.EventSessionUpdated:
+		s.orch.hub.Publish(env)
+		if isStoppedTransition {
+			if s.ls.handle != nil {
+				if rtp, ok := s.ls.handle.(adapter.ResumeTokenProvider); ok {
+					harness := s.ls.harness
+					if hk := s.ls.handle.Kind(); hk != "" {
+						harness = hk
+					}
+					_ = s.orch.persistResumeTokenForHarness(ctx, s.ls.projectID, s.ls.sessionID, harness, rtp.ResumeToken())
+				}
+			}
+			s.orch.liveMu.Lock()
+			evicted := s.orch.live[s.ls.sessionID] == s.ls
+			if evicted {
+				delete(s.orch.live, s.ls.sessionID)
+			}
+			s.orch.liveMu.Unlock()
+			if evicted {
+				s.orch.clearSessionCommands(s.ls.sessionID)
+				s.orch.notifySessionClosed(s.ls.sessionID)
+			}
+		}
+
+	case protocol.EventSessionError:
+		s.orch.clearConflictSteerForSession(s.ls.sessionID)
+		s.orch.hub.Publish(env)
 
 	default:
 		s.orch.hub.Publish(env)

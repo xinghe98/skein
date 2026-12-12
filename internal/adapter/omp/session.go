@@ -845,7 +845,7 @@ func (h *sessionHandle) Close() error {
 	defer h.lifecycleMu.Unlock()
 
 	h.mu.Lock()
-	if h.closed {
+	if h.closed && h.activeProc == nil {
 		h.mu.Unlock()
 		return nil
 	}
@@ -951,11 +951,11 @@ func (p *ompProc) callRPC(
 	}
 }
 
-func (p *ompProc) failAllPending(err error) {
+func (p *ompProc) failAllPending(err error) int {
 	p.pendingMu.Lock()
 	if p.pendingClosed {
 		p.pendingMu.Unlock()
-		return
+		return 0
 	}
 	p.pendingClosed = true
 	calls := make([]*pendingRPCCall, 0, len(p.pending))
@@ -968,6 +968,7 @@ func (p *ompProc) failAllPending(err error) {
 	for _, c := range calls {
 		c.ch <- rpcCallResult{err: err}
 	}
+	return len(calls)
 }
 
 func (p *ompProc) gracefulClose(ctx context.Context) error {
@@ -1067,10 +1068,10 @@ func (p *ompProc) readLoop() {
 				map[string]any{"stderr_tail": p.proc.StderrTail(4096)},
 			)
 		}
-		p.failAllPending(failErr)
+		failedRPCs := p.failAllPending(failErr)
 
 		if !p.closing.Load() && p.parent != nil {
-			p.parent.handleUnexpectedDisconnect(p, eofErr)
+			p.parent.handleUnexpectedDisconnect(p, eofErr, failedRPCs > 0)
 		}
 	}()
 
@@ -2159,7 +2160,7 @@ func (h *sessionHandle) emitProtocolError(err error, recoverable bool) {
 	})
 }
 
-func (h *sessionHandle) handleUnexpectedDisconnect(p *ompProc, eofErr error) {
+func (h *sessionHandle) handleUnexpectedDisconnect(p *ompProc, eofErr error, hasPendingRPC bool) {
 	h.mu.Lock()
 	if h.closed || h.activeProc != p {
 		h.mu.Unlock()
@@ -2167,7 +2168,6 @@ func (h *sessionHandle) handleUnexpectedDisconnect(p *ompProc, eofErr error) {
 	}
 	ts := h.activeTurn
 	h.activeTurn = nil
-	h.status = protocol.SessionError
 	resolvedModel := strings.TrimSpace(h.model)
 	var disconnectUsage *protocol.TokenUsage
 	if ts != nil {
@@ -2185,6 +2185,27 @@ func (h *sessionHandle) handleUnexpectedDisconnect(p *ompProc, eofErr error) {
 		approvals = append(approvals, pa)
 		delete(h.pendingApprovals, id)
 	}
+
+	if ts == nil && len(approvals) == 0 && !hasPendingRPC {
+		h.status = protocol.SessionStopped
+		h.closed = true
+		snap := protocol.Session{
+			ID:              h.cfg.SessionID,
+			Title:           h.title,
+			Harness:         protocol.HarnessOMP,
+			Model:           resolvedModel,
+			ReasoningEffort: h.reasoningEffort,
+			AccessMode:      h.accessMode,
+			Status:          protocol.SessionStopped,
+			Capabilities:    h.capabilities,
+			UpdatedAt:       time.Now().UTC(),
+		}
+		h.mu.Unlock()
+		h.emit(context.Background(), protocol.EventSessionUpdated, "", snap)
+		return
+	}
+
+	h.status = protocol.SessionError
 	h.mu.Unlock()
 
 	for _, pa := range approvals {

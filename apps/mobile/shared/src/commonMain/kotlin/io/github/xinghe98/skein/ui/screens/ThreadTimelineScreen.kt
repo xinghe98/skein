@@ -168,6 +168,8 @@ import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.ToolCallState
+import io.github.xinghe98.skein.protocol.TurnMetrics
+import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.state.DraftSessionState
@@ -201,6 +203,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.TelescopingTraysStack
+import io.github.xinghe98.skein.ui.components.TurnMetricsFooter
 import io.github.xinghe98.skein.ui.components.WhereWorktreeSheet
 import io.github.xinghe98.skein.ui.components.buildSearchHighlightedText
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
@@ -271,6 +274,7 @@ internal sealed class TimelineDisplayItem {
         val diffFilesCount: Int,
         val diffAdditions: Int,
         val diffDeletions: Int,
+        val turnMetrics: TurnMetrics? = null,
         val peerTrigger: PeerTurnTrigger? = null,
     ) : TimelineDisplayItem() {
         val activeToolCalls: List<ToolCallState>
@@ -912,6 +916,36 @@ internal fun buildInterleavedTimelineItems(
         )
     }
 
+    // Attach OMP-style per-turn token throughput & total token metrics to the final
+    // assistant block of each turn so multi-segment turns do not duplicate footers.
+    val lastAssistantByTurn = HashMap<String, Int>()
+    normalEntries.forEachIndexed { idx, entry ->
+        val blk = entry.item as? TimelineDisplayItem.AssistantTurnBlock ?: return@forEachIndexed
+        val tid = blk.turnId.trim()
+        if (tid.isNotEmpty()) {
+            lastAssistantByTurn[tid] = idx
+        }
+    }
+    normalEntries.indices.forEach { idx ->
+        val existingEntry = normalEntries[idx]
+        val blk = existingEntry.item as? TimelineDisplayItem.AssistantTurnBlock ?: return@forEach
+        val tid = blk.turnId.trim()
+        if (tid.isNotEmpty() && lastAssistantByTurn[tid] != idx) return@forEach
+        val summary = if (tid.isNotEmpty()) timeline.turns[tid] else null
+        val metrics = TurnMetricsFallback.computeTurnMetrics(
+            harness = blk.harness,
+            summary = summary,
+            message = blk.message,
+            thoughts = blk.thoughts,
+            isStreaming = blk.isStreaming,
+        )
+        if (metrics != null) {
+            normalEntries[idx] = existingEntry.copy(
+                item = blk.copy(turnMetrics = metrics),
+            )
+        }
+    }
+
     // Interleave PeerMessage cards chronologically / by deliveredSeq
     val orderedPeers = when {
         timeline.peerMessages.isNotEmpty() && timeline.peerMessages.all { it.deliveredSeq > 0L } -> {
@@ -1125,7 +1159,12 @@ private fun timelineItemContentWeight(item: TimelineDisplayItem): Int =
             } else {
                 0
             }
-            msgWeight + thoughtWeight + toolWeight + activityWeight + workLogWeight + diffWeight
+            val metricsWeight = if (item.turnMetrics?.hasDisplayData == true) {
+                if (item.turnMetrics.isLive) 7 else 13
+            } else {
+                0
+            }
+            msgWeight + thoughtWeight + toolWeight + activityWeight + workLogWeight + diffWeight + metricsWeight
         }
         is TimelineDisplayItem.UserTurnItem -> {
             item.message.content.length +
@@ -3906,6 +3945,15 @@ private fun AssistantTurnCard(
                 markdown = content,
                 linkContext = linkContext,
                 onLinkClick = onLinkClick,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        // 3b. OMP-style Per-Turn Token Throughput & Total Token Footer
+        val turnMetrics = block.turnMetrics
+        if (turnMetrics != null && turnMetrics.hasDisplayData) {
+            TurnMetricsFooter(
+                metrics = turnMetrics,
                 modifier = Modifier.fillMaxWidth(),
             )
         }

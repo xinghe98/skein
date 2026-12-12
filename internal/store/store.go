@@ -1116,6 +1116,98 @@ func (s *Store) GetSessionDigest(ctx context.Context, sessionID string) (protoco
 	return d, nil
 }
 
+// RecoverInterruptedSessionsOnStartup heals sessions left in non-resumable transient states
+// after a prior daemon crash or force-kill (since no harness subprocess survives across restarts):
+//   - sessions stuck in `running` or `waiting_approval`
+//   - sessions stuck in `error` whose latest `session.error` event has an empty `turn_id` and
+//     `Error.ErrorCode == protocol.ErrHarnessUnavailable` (spurious idle subprocess disconnect)
+//
+// Each matched session is transitioned to `stopped` via AppendEventPreservingUpdatedAt so both
+// the `sessions` projection columns (`status`, `active_tool`, `unread_approvals`,
+// `pending_approval_json`) and the canonical event log converge without bumping `updated_at_ms`.
+func (s *Store) RecoverInterruptedSessionsOnStartup(ctx context.Context) (int, error) {
+	if s == nil {
+		return 0, nil
+	}
+
+	type candidate struct {
+		id     string
+		status protocol.SessionStatus
+	}
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT id, status
+		FROM sessions
+		WHERE status IN (?, ?, ?)
+		ORDER BY id ASC
+	`, string(protocol.SessionRunning), string(protocol.SessionWaitingApproval), string(protocol.SessionError))
+	if err != nil {
+		return 0, fmt.Errorf("store: list interrupted sessions for startup recovery: %w", err)
+	}
+
+	var candidates []candidate
+	for rows.Next() {
+		var id, st string
+		if scanErr := rows.Scan(&id, &st); scanErr != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("store: scan interrupted session candidate: %w", scanErr)
+		}
+		candidates = append(candidates, candidate{id: id, status: protocol.SessionStatus(st)})
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		_ = rows.Close()
+		return 0, fmt.Errorf("store: iterate interrupted session candidates: %w", iterErr)
+	}
+	_ = rows.Close()
+
+	var toRecover []string
+	for _, c := range candidates {
+		switch c.status {
+		case protocol.SessionRunning, protocol.SessionWaitingApproval:
+			toRecover = append(toRecover, c.id)
+		case protocol.SessionError:
+			var turnID, payloadJSON string
+			qErr := s.readDB.QueryRowContext(ctx, `
+				SELECT turn_id, payload_json
+				FROM session_events
+				WHERE session_id = ? AND event_type = ?
+				ORDER BY seq DESC
+				LIMIT 1
+			`, c.id, string(protocol.EventSessionError)).Scan(&turnID, &payloadJSON)
+			if errors.Is(qErr, sql.ErrNoRows) {
+				continue
+			}
+			if qErr != nil {
+				return 0, fmt.Errorf("store: query latest session.error for %q: %w", c.id, qErr)
+			}
+			if strings.TrimSpace(turnID) != "" {
+				continue
+			}
+			var errPayload protocol.SessionErrorPayload
+			if json.Unmarshal([]byte(payloadJSON), &errPayload) != nil {
+				continue
+			}
+			if errPayload.Error.ErrorCode == protocol.ErrHarnessUnavailable {
+				toRecover = append(toRecover, c.id)
+			}
+		}
+	}
+
+	recovered := 0
+	for _, id := range toRecover {
+		sess, err := s.GetSession(ctx, id)
+		if err != nil {
+			return recovered, fmt.Errorf("store: load session %q for startup recovery: %w", id, err)
+		}
+		sess.Status = protocol.SessionStopped
+		sess.UnreadApprovals = 0
+		if _, err := s.AppendEventPreservingUpdatedAt(ctx, sess.ID, "", protocol.EventSessionUpdated, sess); err != nil {
+			return recovered, fmt.Errorf("store: recover interrupted session %q: %w", sess.ID, err)
+		}
+		recovered++
+	}
+	return recovered, nil
+}
+
 // AppendEvent atomically allocates monotonic global `seq` + `session_seq`, persists
 // the canonical event (preserving any `client_msg_id` field verbatim in `payload_json`),
 // and updates the projected digest columns on `sessions` inside a single write transaction.

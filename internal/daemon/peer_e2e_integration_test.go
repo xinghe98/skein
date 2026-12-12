@@ -236,17 +236,41 @@ func TestPeerCLIToRealDaemonEndToEndAndSecurity(t *testing.T) {
 		t.Fatalf("peercli list --include-self expected 2 peers, got %+v", listWithSelf.Peers)
 	}
 
-	// 3. peercli claim on both sessions -> verify overlap detection.
-	claimA := runPeerCLIJSON[protocol.PeerClaimResult](t, ctx, envA, "claim", "README.md", "--note", "alpha docs", "--json")
-	if len(claimA.Claims) != 1 {
-		t.Fatalf("claimA expected 1 claim, got %+v", claimA)
+	// 3. peercli claim on both sessions: while idle, NO overlap is raised; once both sessions
+	//    are actively working (SessionRunning), overlap detection and direct peer.send succeed!
+	claimAIdle := runPeerCLIJSON[protocol.PeerClaimResult](t, ctx, envA, "claim", "README.md", "--note", "alpha docs", "--json")
+	if len(claimAIdle.Claims) != 1 {
+		t.Fatalf("claimA expected 1 claim, got %+v", claimAIdle)
 	}
-	claimB := runPeerCLIJSON[protocol.PeerClaimResult](t, ctx, envB, "claim", "README.md", "--note", "beta docs", "--json")
-	if len(claimB.Overlaps) != 1 || claimB.Overlaps[0].FilePath != "README.md" {
-		t.Fatalf("claimB expected README.md overlap, got %+v", claimB.Overlaps)
+	claimBIdle := runPeerCLIJSON[protocol.PeerClaimResult](t, ctx, envB, "claim", "README.md", "--note", "beta docs", "--json")
+	if len(claimBIdle.Overlaps) != 0 {
+		t.Fatalf("expected 0 overlaps while both sessions are idle, got %+v", claimBIdle.Overlaps)
 	}
 
-	// 4. peercli send & messages (--unread --mark-read).
+	// Hold active working turns on both sessA and sessB -> overlap & live peer messaging engage.
+	handleA.SetHoldTurns(true)
+	handleB.SetHoldTurns(true)
+	if _, err := adminPool.StartTurn(ctx, hs.Host.ID, protocol.StartTurnParams{
+		SessionID: sessA.ID,
+		Prompt:    "Work on alpha docs",
+	}, "cmsg-peer-a-work"); err != nil {
+		t.Fatalf("StartTurn(A work): %v", err)
+	}
+	if _, err := adminPool.StartTurn(ctx, hs.Host.ID, protocol.StartTurnParams{
+		SessionID: sessB.ID,
+		Prompt:    "Work on beta docs",
+	}, "cmsg-peer-b-work"); err != nil {
+		t.Fatalf("StartTurn(B work): %v", err)
+	}
+	waitUntil(t, 5*time.Second, "sessA and sessB working with README.md overlap", func() bool {
+		if !srv.Orchestrator().IsSessionWorking(sessA.ID) || !srv.Orchestrator().IsSessionWorking(sessB.ID) {
+			return false
+		}
+		list := runPeerCLIJSON[protocol.PeerListResult](t, ctx, envA, "list", "--json")
+		return len(list.Overlaps) == 1 && list.Overlaps[0].FilePath == "README.md"
+	})
+
+	// 4. peercli send & messages (--unread --mark-read) between working sessions.
 	sentQ := runPeerCLIJSON[protocol.PeerSendResult](t, ctx, envA,
 		"send", sessB.ID, "Can you check README.md?", "--kind", "question", "--json")
 	if sentQ.Message.ID == "" || sentQ.Message.FromSessionID != sessA.ID || sentQ.Message.ToSessionID != sessB.ID {
@@ -258,7 +282,16 @@ func TestPeerCLIToRealDaemonEndToEndAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected inboxB: %+v", inboxB)
 	}
 
-	// 5. peercli read (full digest) after running a real turn on sessB.
+	// Release initial held turns so we can verify read-only inspection of non-working sessions next.
+	handleA.SetHoldTurns(false)
+	handleB.SetHoldTurns(false)
+	handleA.ReleaseAllTurns()
+	handleB.ReleaseAllTurns()
+	waitUntil(t, 5*time.Second, "sessA and sessB return to idle", func() bool {
+		return !srv.Orchestrator().IsSessionRunning(sessA.ID) && !srv.Orchestrator().IsSessionRunning(sessB.ID)
+	})
+
+	// 5. peercli read (full digest) after running a real turn on sessB — works even while sessB is idle!
 	if _, err := adminPool.StartTurn(ctx, hs.Host.ID, protocol.StartTurnParams{
 		SessionID: sessB.ID,
 		Prompt:    "Summarize README updates for peer alpha",
@@ -268,7 +301,7 @@ func TestPeerCLIToRealDaemonEndToEndAndSecurity(t *testing.T) {
 	waitUntil(t, 5*time.Second, "sessB turn completed", func() bool {
 		snap := adminPool.Snapshot()
 		return snap.Sessions[sessB.ID].Status == protocol.SessionIdle &&
-			snap.Timelines[sessB.ID] != nil && len(snap.Timelines[sessB.ID].Messages) >= 2
+			snap.Timelines[sessB.ID] != nil && len(snap.Timelines[sessB.ID].Messages) >= 4
 	})
 
 	digestB := runPeerCLIJSON[protocol.PeerDigestResult](t, ctx, envA, "read", sessB.ID, "--full", "--json")
@@ -276,7 +309,7 @@ func TestPeerCLIToRealDaemonEndToEndAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected peercli read digestB: %+v", digestB)
 	}
 
-	// 6. peercli diff against real modified file in sessB's worktree.
+	// 6. peercli diff against real modified file in sessB's worktree (works while sessB is idle!).
 	readmeB := filepath.Join(wtB.Path, "README.md")
 	if err := os.WriteFile(readmeB, []byte("# skein\nupdated by peer beta\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile(README.md): %v", err)
@@ -286,13 +319,24 @@ func TestPeerCLIToRealDaemonEndToEndAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected peercli diffB: %+v", diffB)
 	}
 
-	// 7. peercli wait: (a) idle immediate, (b) reactive reply, (c) reactive waiting_approval.
+	// 7. peercli wait: (a) idle immediate, (b) reactive reply (between working sessions), (c) reactive waiting_approval.
 	waitIdle := runPeerCLIJSON[protocol.PeerWaitResult](t, ctx, envA, "wait", sessB.ID, "--until", "idle", "--timeout", "2s", "--json")
 	if !waitIdle.Matched || waitIdle.Reason != string(protocol.SessionIdle) {
 		t.Fatalf("expected immediate idle wait match, got %+v", waitIdle)
 	}
 
-	// (b) Reactive wait --until reply.
+	// (b) Reactive wait --until reply (hold sessA working so B can reply to working A).
+	handleA.SetHoldTurns(true)
+	if _, err := adminPool.StartTurn(ctx, hs.Host.ID, protocol.StartTurnParams{
+		SessionID: sessA.ID,
+		Prompt:    "Await peer beta reply",
+	}, "cmsg-peer-a-await"); err != nil {
+		t.Fatalf("StartTurn(A await): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "sessA running", func() bool {
+		return srv.Orchestrator().IsSessionWorking(sessA.ID)
+	})
+
 	replyWaitCh := make(chan protocol.PeerWaitResult, 1)
 	go func() {
 		replyWaitCh <- runPeerCLIJSON[protocol.PeerWaitResult](t, ctx, envA,
@@ -309,6 +353,11 @@ func TestPeerCLIToRealDaemonEndToEndAndSecurity(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for peercli wait --until reply")
 	}
+	handleA.SetHoldTurns(false)
+	handleA.ReleaseAllTurns()
+	waitUntil(t, 3*time.Second, "sessA returns to idle", func() bool {
+		return !srv.Orchestrator().IsSessionRunning(sessA.ID)
+	})
 
 	// (c) Reactive wait --until waiting_approval (cross-slice B1<->B2 seam fix).
 	handleB.SetHoldTurns(true)
@@ -549,7 +598,7 @@ func TestPeerDaemonToClientPoolAndMobileBridgeEndToEnd(t *testing.T) {
 		t.Fatalf("SetPeerPolicy(project auto): %v", err)
 	}
 
-	// 3. Create two sessions, create overlap via peercli claim, send a peer message,
+	// 3. Create two working sessions, create overlap via peercli claim, send a peer message,
 	//    and verify live projection on BOTH client.Pool and pkg/mobile.Bridge.
 	sessA, err := pool.CreateSession(ctx, hostID, protocol.CreateSessionParams{
 		ProjectID: proj.ID,
@@ -571,6 +620,25 @@ func TestPeerDaemonToClientPoolAndMobileBridgeEndToEnd(t *testing.T) {
 	handleB := drv.HandleForSession(sessB.ID)
 	envA := map[string]string{peercli.EnvCredFile: handleA.extraEnv[peercli.EnvCredFile]}
 	envB := map[string]string{peercli.EnvCredFile: handleB.extraEnv[peercli.EnvCredFile]}
+
+	// Start active working turns on both sessions so overlap & peer messaging engage.
+	handleA.SetHoldTurns(true)
+	handleB.SetHoldTurns(true)
+	if _, err := pool.StartTurn(ctx, hostID, protocol.StartTurnParams{
+		SessionID: sessA.ID,
+		Prompt:    "Working on Bridge Alpha",
+	}, "cmsg-bridge-a-work"); err != nil {
+		t.Fatalf("StartTurn(A work): %v", err)
+	}
+	if _, err := pool.StartTurn(ctx, hostID, protocol.StartTurnParams{
+		SessionID: sessB.ID,
+		Prompt:    "Working on Bridge Beta",
+	}, "cmsg-bridge-b-work"); err != nil {
+		t.Fatalf("StartTurn(B work): %v", err)
+	}
+	waitUntil(t, 5*time.Second, "sessA and sessB working", func() bool {
+		return srv.Orchestrator().IsSessionWorking(sessA.ID) && srv.Orchestrator().IsSessionWorking(sessB.ID)
+	})
 
 	_ = runPeerCLIJSON[protocol.PeerClaimResult](t, ctx, envA, "claim", "internal/api.go", "--note", "A owns api", "--json")
 	_ = runPeerCLIJSON[protocol.PeerClaimResult](t, ctx, envB, "claim", "internal/api.go", "--note", "B touches api", "--json")
@@ -629,6 +697,14 @@ func TestPeerDaemonToClientPoolAndMobileBridgeEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected mobile ListPeerMessagesJSON: %+v", mobMsgs)
 	}
 
+	// Finish sessA's initial held turn while keeping sessB working so sessA's next turn
+	// receives fresh <skein_workspace_peers> delta for working sessB + unread peer message!
+	handleA.SetHoldTurns(false)
+	handleA.ReleaseAllTurns()
+	waitUntil(t, 5*time.Second, "sessA initial held turn completed", func() bool {
+		return !srv.Orchestrator().IsSessionRunning(sessA.ID)
+	})
+
 	// 4. B2<->B1<->B3 ambient injection + EventTurnStarted sanitization end-to-end:
 	//    Start a turn on sessA with a user attachment; verify harness receives peer_awareness
 	//    at index 0 while Pool's projected timeline stays completely clean.
@@ -643,24 +719,36 @@ func TestPeerDaemonToClientPoolAndMobileBridgeEndToEnd(t *testing.T) {
 	waitUntil(t, 5*time.Second, "sessA turn completed and projected cleanly", func() bool {
 		snap := pool.Snapshot()
 		tl := snap.Timelines[sessA.ID]
-		return snap.Sessions[sessA.ID].Status == protocol.SessionIdle && tl != nil && len(tl.Messages) >= 2
+		return snap.Sessions[sessA.ID].Status == protocol.SessionIdle && tl != nil && len(tl.Messages) >= 4
+	})
+	handleB.SetHoldTurns(false)
+	handleB.ReleaseAllTurns()
+	waitUntil(t, 5*time.Second, "sessB held turn completed", func() bool {
+		return !srv.Orchestrator().IsSessionRunning(sessB.ID)
 	})
 
 	reqsA := handleA.TurnRequests()
-	if len(reqsA) != 1 {
-		t.Fatalf("expected 1 TurnRequest on handleA, got %d", len(reqsA))
+	if len(reqsA) != 2 {
+		t.Fatalf("expected 2 TurnRequests on handleA, got %d", len(reqsA))
 	}
-	if len(reqsA[0].Attachments) != 2 ||
-		reqsA[0].Attachments[0].Kind != "peer_awareness" ||
-		!strings.Contains(reqsA[0].Attachments[0].Content, "<skein_workspace_peers") ||
-		reqsA[0].Attachments[1].Path != "README.md" {
-		t.Fatalf("expected harness TurnRequest to contain peer_awareness + README.md, got %+v", reqsA[0].Attachments)
+	lastReqA := reqsA[len(reqsA)-1]
+	if len(lastReqA.Attachments) != 2 ||
+		lastReqA.Attachments[0].Kind != "peer_awareness" ||
+		!strings.Contains(lastReqA.Attachments[0].Content, "<skein_workspace_peers") ||
+		lastReqA.Attachments[1].Path != "README.md" {
+		t.Fatalf("expected harness TurnRequest to contain peer_awareness + README.md, got %+v", lastReqA.Attachments)
 	}
 
 	tlA := pool.Snapshot().Timelines[sessA.ID]
-	userMsg := tlA.Messages[0]
-	if userMsg.Role != protocol.RoleUser || userMsg.Content != "Coordinate on internal/api.go" {
-		t.Fatalf("unexpected projected user message: %+v", userMsg)
+	var userMsg *client.TimelineMessage
+	for i := range tlA.Messages {
+		if tlA.Messages[i].Role == protocol.RoleUser && tlA.Messages[i].Content == "Coordinate on internal/api.go" {
+			userMsg = &tlA.Messages[i]
+			break
+		}
+	}
+	if userMsg == nil {
+		t.Fatalf("did not find projected user message for Coordinate on internal/api.go: %+v", tlA.Messages)
 	}
 	if len(userMsg.Attachments) != 1 || userMsg.Attachments[0].Kind != "file" || userMsg.Attachments[0].Path != "README.md" {
 		t.Fatalf("expected peer_awareness stripped from projected EventTurnStarted attachments, got %+v", userMsg.Attachments)

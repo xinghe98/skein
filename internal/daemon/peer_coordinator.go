@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -614,12 +613,21 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 		)
 	}
 
-	// Under ambient_read, silent mailbox messages are allowed, while wake requests are rejected.
+	// Under ambient_read, silent mailbox messages to working peers are allowed, while wake requests are rejected.
 	if params.Wake && policy.Policy == protocol.PeerPolicyAmbientRead {
 		return protocol.PeerSendResult{}, protocol.NewPeerDisabledError(
 			"peer wake is disabled under ambient_read policy",
 			map[string]any{"project_id": projectID, "policy": string(policy.Policy)},
 		)
+	}
+
+	// Only actively working sessions participate in live peer collaboration.
+	// Non-working sessions (idle, waiting_approval, error, stopped) are strictly read-only
+	// and must be inspected via peer.list / peer.digest / peer.diff instead of messaging/waking.
+	if toSessionID != "" {
+		if working, status := c.checkTargetWorking(ctx, toSessionID, targetSess); !working {
+			return protocol.PeerSendResult{}, protocol.NewPeerTargetNotWorkingError(toSessionID, status)
+		}
 	}
 
 	// Enforce hop-depth circuit breaker.
@@ -741,6 +749,11 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 					},
 				)
 			}
+			// Re-verify target is still actively working after waiting on user approval so a
+			// target that finished while the prompt was pending is never woken cold.
+			if working, status := c.checkTargetWorking(ctx, toSessionID, targetSess); !working {
+				return protocol.PeerSendResult{}, protocol.NewPeerTargetNotWorkingError(toSessionID, status)
+			}
 		}
 	}
 
@@ -812,21 +825,22 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 
 	if wantWake && c.orch != nil {
 		peerPrompt := formatPeerMessagePrompt(persisted)
-		running := c.orch.IsSessionRunning(toSessionID)
 		dispatched := false
 
-		if running && params.Steer && hasTargetSess && targetSess.Capabilities.CanSteer {
+		if params.Steer && hasTargetSess && targetSess.Capabilities.CanSteer {
 			if _, steerErr := c.orch.SteerPeerTurn(ctx, protocol.SteerTurnParams{
 				SessionID:   toSessionID,
 				Instruction: peerPrompt,
 			}, nextHop); steerErr == nil {
 				result.Steered = true
 				dispatched = true
+			} else if protocol.IsErrorCode(steerErr, protocol.ErrPeerTargetNotWorking) {
+				return result, steerErr
 			}
 		}
 
-		if !dispatched && running {
-			qRes, qErr := c.orch.QueuePeerTurn(ctx, protocol.QueueTurnParams{
+		if !dispatched {
+			qRes, qErr := c.orch.QueuePeerTurnIfWorking(ctx, protocol.QueueTurnParams{
 				SessionID: toSessionID,
 				Prompt:    peerPrompt,
 			}, nextHop)
@@ -839,35 +853,6 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 				result.Queued = true
 			}
 			dispatched = true
-		}
-
-		if !dispatched {
-			if _, startErr := c.orch.StartPeerTurn(ctx, protocol.StartTurnParams{
-				SessionID: toSessionID,
-				Prompt:    peerPrompt,
-			}, nextHop); startErr != nil {
-				var rpcErr *protocol.RPCError
-				if errors.As(startErr, &rpcErr) && rpcErr.ErrorCode == protocol.ErrSessionBusy {
-					qRes, qErr := c.orch.QueuePeerTurn(ctx, protocol.QueueTurnParams{
-						SessionID: toSessionID,
-						Prompt:    peerPrompt,
-					}, nextHop)
-					if qErr != nil {
-						return result, qErr
-					}
-					if qRes.Position == 0 {
-						result.Woke = true
-					} else {
-						result.Queued = true
-					}
-					dispatched = true
-				} else {
-					return result, startErr
-				}
-			} else {
-				result.Woke = true
-				dispatched = true
-			}
 		}
 
 		if dispatched {
@@ -2138,6 +2123,37 @@ func (c *PeerCoordinator) emitProjectOrHostEvent(ctx context.Context, projectID 
 			Payload:   raw,
 		})
 	}
+}
+
+func (c *PeerCoordinator) checkTargetWorking(ctx context.Context, sessionID string, targetSess protocol.Session) (bool, protocol.SessionStatus) {
+	if c.presence != nil {
+		c.presence.Sync(ctx)
+	}
+	status := targetSess.Status
+	if c.presence != nil {
+		if pres, ok := c.presence.GetSessionPresence(sessionID); ok && pres.Status != "" {
+			status = pres.Status
+		}
+	}
+	if status == "" {
+		status = protocol.SessionIdle
+	}
+	if c.orch != nil {
+		if !c.orch.IsSessionWorking(sessionID) {
+			if c.approvals != nil && c.approvals.HasPending(sessionID) {
+				return false, protocol.SessionWaitingApproval
+			}
+			if status.IsWorking() {
+				return false, protocol.SessionIdle
+			}
+			return false, status
+		}
+		if status == protocol.SessionWaitingApproval {
+			return false, protocol.SessionWaitingApproval
+		}
+		return true, protocol.SessionRunning
+	}
+	return status.IsWorking(), status
 }
 
 func (c *PeerCoordinator) resolveCallerProject(ctx context.Context, caller PeerCaller, callerSessionID string) (string, error) {

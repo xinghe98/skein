@@ -952,8 +952,17 @@ func (s *Session) readLoop() {
 		pendingApps = append(pendingApps, pa)
 		delete(s.pendingApprovals, k)
 	}
+	hasActiveWork := s.activeCodexTurnID != "" || s.activeSkeinTurnID != "" || s.pendingTurnStart != nil || len(pendingCalls) > 0 || len(pendingApps) > 0
+	var stoppedSnap protocol.Session
 	if !closing {
-		s.status = protocol.SessionError
+		if hasActiveWork {
+			s.status = protocol.SessionError
+		} else {
+			s.status = protocol.SessionStopped
+			stoppedSnap = s.sessionSnapshotLocked()
+			stoppedSnap.Model = s.activeModelLocked()
+			stoppedSnap.Status = protocol.SessionStopped
+		}
 	}
 	s.mu.Unlock()
 
@@ -972,10 +981,14 @@ func (s *Session) readLoop() {
 	}
 
 	if !closing && s.handshakeDone.Load() {
-		s.emit(context.Background(), protocol.EventSessionError, "", protocol.SessionErrorPayload{
-			Error:       *rpcErr,
-			Recoverable: false,
-		})
+		if hasActiveWork {
+			s.emit(context.Background(), protocol.EventSessionError, "", protocol.SessionErrorPayload{
+				Error:       *rpcErr,
+				Recoverable: false,
+			})
+		} else {
+			s.emit(context.Background(), protocol.EventSessionUpdated, "", stoppedSnap)
+		}
 	}
 }
 
