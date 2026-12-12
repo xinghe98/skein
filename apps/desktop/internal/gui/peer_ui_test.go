@@ -731,8 +731,8 @@ func TestPeerSettingsPolicyAndDeltaToggleLiveAndPersisted(t *testing.T) {
 			t.Fatalf("expected Peer Collaboration settings row text %q; texts=%v", want, tt.Texts())
 		}
 	}
-	if app.PeerPolicyMode() != protocol.PeerPolicyAutoCollaborate || app.PeerAmbientMode() != protocol.PeerAmbientDelta {
-		t.Fatalf("unexpected default peer policy state: policy=%s ambient=%s", app.PeerPolicyMode(), app.PeerAmbientMode())
+	if app.PeerPolicyMode() != protocol.PeerPolicyAutoCollaborate || app.PeerAmbientMode() != protocol.PeerAmbientDelta || !app.PeerSteerOnConflict() {
+		t.Fatalf("unexpected default peer policy state: policy=%s ambient=%s steer=%v", app.PeerPolicyMode(), app.PeerAmbientMode(), app.PeerSteerOnConflict())
 	}
 
 	// 1. Switch collaboration policy to Ask on Wake -> updates live pool & persists config.toml.
@@ -2025,11 +2025,11 @@ func TestPeerSettingsConflictAutoSteerLiveAndPersisted(t *testing.T) {
 	if !tt.HasText("Conflict Auto-Steer") {
 		t.Fatalf("expected Conflict Auto-Steer row in peer settings; texts=%v", tt.Texts())
 	}
-	if app.PeerSteerOnConflict() {
-		t.Fatal("expected PeerSteerOnConflict default false")
+	if !app.PeerSteerOnConflict() {
+		t.Fatal("expected PeerSteerOnConflict default true")
 	}
 
-	// 1. Toggle Conflict Auto-Steer ON -> sends steer_on_conflict: true RPC & persists to config.toml.
+	// 1. Toggle Conflict Auto-Steer OFF -> sends steer_on_conflict: false RPC & persists to config.toml.
 	steerSwitch := requireAccess(t, tt, ui.RoleSwitch, "Conflict Auto-Steer")
 	tt.ClickAt(ui.Point{X: steerSwitch.Bounds.X + steerSwitch.Bounds.W/2, Y: steerSwitch.Bounds.Y + steerSwitch.Bounds.H/2})
 	waitForCondition(t, tt, 2*time.Second, func() bool {
@@ -2037,26 +2037,26 @@ func TestPeerSettingsConflictAutoSteerLiveAndPersisted(t *testing.T) {
 			return false
 		}
 		b, rErr := os.ReadFile(filepath.Join(homeDir, config.ConfigFileName))
-		return rErr == nil && strings.Contains(string(b), "steer_on_conflict = true")
+		return rErr == nil && strings.Contains(string(b), "steer_on_conflict = false")
 	}, "peer.policy_set RPC and config.toml persistence for Conflict Auto-Steer")
 
-	if !app.PeerSteerOnConflict() {
-		t.Fatal("expected app.PeerSteerOnConflict() == true after toggling ON")
+	if app.PeerSteerOnConflict() {
+		t.Fatal("expected app.PeerSteerOnConflict() == false after toggling OFF")
 	}
 	mock.mu.Lock()
 	gotSteerParam := mock.lastPolicySet.SteerOnConflict
 	gotPolicySteer := mock.policy.SteerOnConflict
 	mock.mu.Unlock()
-	if gotSteerParam == nil || !*gotSteerParam || !gotPolicySteer {
-		t.Fatalf("expected mock daemon to receive steer_on_conflict=true; param=%v policy=%v", gotSteerParam, gotPolicySteer)
+	if gotSteerParam == nil || *gotSteerParam || gotPolicySteer {
+		t.Fatalf("expected mock daemon to receive steer_on_conflict=false; param=%v policy=%v", gotSteerParam, gotPolicySteer)
 	}
 
 	snap, diags, reloadErr := cfgMgr.Reload()
 	if reloadErr != nil || len(diags) > 0 {
 		t.Fatalf("expected clean config.toml reload, err=%v diags=%+v", reloadErr, diags)
 	}
-	if !snap.Config.Peer.SteerOnConflict {
-		t.Fatalf("expected reloaded Peer.SteerOnConflict == true; got %+v", snap.Config.Peer)
+	if snap.Config.Peer.SteerOnConflict {
+		t.Fatalf("expected reloaded Peer.SteerOnConflict == false; got %+v", snap.Config.Peer)
 	}
 
 	// 2. Verify RPC failure rolls back PeerSteerOnConflict cleanly.
@@ -2065,8 +2065,8 @@ func TestPeerSettingsConflictAutoSteerLiveAndPersisted(t *testing.T) {
 	steerSwitch = requireAccess(t, tt, ui.RoleSwitch, "Conflict Auto-Steer")
 	tt.ClickAt(ui.Point{X: steerSwitch.Bounds.X + steerSwitch.Bounds.W/2, Y: steerSwitch.Bounds.Y + steerSwitch.Bounds.H/2})
 	waitForCondition(t, tt, 2*time.Second, func() bool {
-		return mock.policySetCalls.Load() > callsBeforeFail && app.PeerSteerOnConflict()
-	}, "RPC failure rollback of Conflict Auto-Steer to true")
+		return mock.policySetCalls.Load() > callsBeforeFail && !app.PeerSteerOnConflict()
+	}, "RPC failure rollback of Conflict Auto-Steer to false")
 	mock.failPolicySet.Store(false)
 
 	// 3. Switch policy to Off -> Conflict Auto-Steer switch becomes disabled and ignores clicks.
@@ -2083,7 +2083,7 @@ func TestPeerSettingsConflictAutoSteerLiveAndPersisted(t *testing.T) {
 	tt.Frame()
 	time.Sleep(40 * time.Millisecond)
 	tt.Frame()
-	if mock.policySetCalls.Load() != callsWhileOff || !app.PeerSteerOnConflict() {
+	if mock.policySetCalls.Load() != callsWhileOff || app.PeerSteerOnConflict() {
 		t.Fatalf("expected disabled Conflict Auto-Steer switch under Off policy to ignore clicks; calls=%d->%d steer=%v",
 			callsWhileOff, mock.policySetCalls.Load(), app.PeerSteerOnConflict())
 	}

@@ -174,6 +174,7 @@ func MergeUsageSummaries(
 
 	var (
 		earliestFrom    time.Time
+		latestSyncedAt  time.Time
 		totalCacheDenom float64
 	)
 
@@ -183,6 +184,13 @@ func MergeUsageSummaries(
 			fromUTC := r.From.UTC()
 			if earliestFrom.IsZero() || fromUTC.Before(earliestFrom) {
 				earliestFrom = fromUTC
+			}
+		}
+		out.PricingSource = mergePricingSource(out.PricingSource, r.PricingSource)
+		if r.PricingSyncedAt != nil && !r.PricingSyncedAt.IsZero() {
+			ts := r.PricingSyncedAt.UTC()
+			if latestSyncedAt.IsZero() || ts.After(latestSyncedAt) {
+				latestSyncedAt = ts
 			}
 		}
 
@@ -210,13 +218,18 @@ func MergeUsageSummaries(
 			acc, exists := modelMap[key]
 			if !exists {
 				cp := protocol.UsageModelBreakdown{
-					Model:       key.model,
-					DisplayName: strings.TrimSpace(m.DisplayName),
-					Provider:    strings.TrimSpace(m.Provider),
-					Brand:       m.Brand,
-					Harness:     key.harness,
-					CostSource:  protocol.CombineCostSources("", m.CostSource),
-					LastUsedAt:  m.LastUsedAt,
+					Model:                  key.model,
+					DisplayName:            strings.TrimSpace(m.DisplayName),
+					Provider:               strings.TrimSpace(m.Provider),
+					Brand:                  m.Brand,
+					Harness:                key.harness,
+					CostSource:             protocol.CombineCostSources("", m.CostSource),
+					InputPricePerMTok:      m.InputPricePerMTok,
+					OutputPricePerMTok:     m.OutputPricePerMTok,
+					CacheReadPricePerMTok:  m.CacheReadPricePerMTok,
+					CacheWritePricePerMTok: m.CacheWritePricePerMTok,
+					PricingSource:          strings.TrimSpace(m.PricingSource),
+					LastUsedAt:             m.LastUsedAt,
 				}
 				acc = &cp
 				modelMap[key] = acc
@@ -229,6 +242,15 @@ func MergeUsageSummaries(
 				}
 				if acc.Brand == "" {
 					acc.Brand = m.Brand
+				}
+				if (m.InputPricePerMTok > 0 || m.OutputPricePerMTok > 0) &&
+					((acc.InputPricePerMTok <= 0 && acc.OutputPricePerMTok <= 0) ||
+						pricingSourceRank(m.PricingSource) > pricingSourceRank(acc.PricingSource)) {
+					acc.InputPricePerMTok = m.InputPricePerMTok
+					acc.OutputPricePerMTok = m.OutputPricePerMTok
+					acc.CacheReadPricePerMTok = m.CacheReadPricePerMTok
+					acc.CacheWritePricePerMTok = m.CacheWritePricePerMTok
+					acc.PricingSource = strings.TrimSpace(m.PricingSource)
 				}
 				acc.CostSource = protocol.CombineCostSources(acc.CostSource, m.CostSource)
 				if m.LastUsedAt.After(acc.LastUsedAt) {
@@ -332,6 +354,10 @@ func MergeUsageSummaries(
 	if !earliestFrom.IsZero() {
 		cp := earliestFrom
 		out.From = &cp
+	}
+	if !latestSyncedAt.IsZero() {
+		cp := latestSyncedAt
+		out.PricingSyncedAt = &cp
 	}
 
 	if out.Totals.CachedTokens > 0 && totalCacheDenom > 0 {
@@ -505,6 +531,49 @@ func FormatCompactTokens(n int64) string {
 	return formatCompactBillions(float64(n) / 1_000_000_000.0)
 }
 
+// FormatCompactTokensForLocale formats a token count using locale-appropriate
+// compact units: Chinese locales (`zh*`) use 万 (10^4) and 亿 (10^8), while
+// other locales use K / M / B via FormatCompactTokens.
+func FormatCompactTokensForLocale(n int64, locale string) string {
+	if !isChineseLocaleTag(locale) {
+		return FormatCompactTokens(n)
+	}
+	if n <= 0 {
+		return "0"
+	}
+	if n < 10_000 {
+		return strconv.FormatInt(n, 10)
+	}
+	if n < 100_000_000 {
+		v := float64(n) / 10_000.0
+		if v >= 9999.5 {
+			return formatCompactYi(float64(n) / 100_000_000.0)
+		}
+		if v >= 99.95 {
+			return fmt.Sprintf("%.0f万", v)
+		}
+		if v >= 9.995 {
+			return trimCompactDecimal(fmt.Sprintf("%.1f", v)) + "万"
+		}
+		return trimCompactDecimal(fmt.Sprintf("%.2f", v)) + "万"
+	}
+	return formatCompactYi(float64(n) / 100_000_000.0)
+}
+
+func formatCompactYi(v float64) string {
+	if v >= 99.95 {
+		return fmt.Sprintf("%.0f亿", v)
+	}
+	if v >= 9.995 {
+		return trimCompactDecimal(fmt.Sprintf("%.1f", v)) + "亿"
+	}
+	return trimCompactDecimal(fmt.Sprintf("%.2f", v)) + "亿"
+}
+
+func isChineseLocaleTag(locale string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "zh")
+}
+
 func formatCompactMillions(v float64) string {
 	if v >= 999.5 {
 		return formatCompactBillions(v / 1_000.0)
@@ -560,6 +629,63 @@ func FormatCostUSD(usd float64, costSource string) string {
 		return "$" + intPart + "." + fracPart
 	}
 	return "$" + intPart
+}
+
+// FormatModelRatePerMTok formats input/output USD-per-1M-token rates into a
+// compact human-readable label shared across desktop and mobile surfaces
+// (e.g. "$3/$15 /1M", "$1.75/$14 /1M", "$0.2/$1.25 /1M").
+// Returns "" when both rates are non-positive or non-finite.
+func FormatModelRatePerMTok(inPerMTok, outPerMTok float64) string {
+	return FormatModelRatePerMTokForLocale(inPerMTok, outPerMTok, "en-US")
+}
+
+// FormatModelRatePerMTokForLocale formats input/output USD-per-1M-token rates
+// using locale-appropriate per-million unit labels ("/百万" for zh*, "/1M" otherwise).
+func FormatModelRatePerMTokForLocale(inPerMTok, outPerMTok float64, locale string) string {
+	if math.IsNaN(inPerMTok) || math.IsInf(inPerMTok, 0) || inPerMTok < 0 {
+		inPerMTok = 0
+	}
+	if math.IsNaN(outPerMTok) || math.IsInf(outPerMTok, 0) || outPerMTok < 0 {
+		outPerMTok = 0
+	}
+	if inPerMTok <= 0 && outPerMTok <= 0 {
+		return ""
+	}
+	unit := " /1M"
+	if isChineseLocaleTag(locale) {
+		unit = " /百万"
+	}
+	return formatCompactUSDPrice(inPerMTok) + "/" + formatCompactUSDPrice(outPerMTok) + unit
+}
+
+func formatCompactUSDPrice(v float64) string {
+	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return "$0"
+	}
+	if v < 0.01 {
+		return "$" + trimCompactDecimal(fmt.Sprintf("%.4f", v))
+	}
+	return "$" + trimCompactDecimal(fmt.Sprintf("%.2f", v))
+}
+
+func pricingSourceRank(src string) int {
+	switch strings.ToLower(strings.TrimSpace(src)) {
+	case protocol.UsagePricingSourceOnline:
+		return 3
+	case protocol.UsagePricingSourceCache:
+		return 2
+	case protocol.UsagePricingSourceBuiltin:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func mergePricingSource(a, b string) string {
+	if pricingSourceRank(b) > pricingSourceRank(a) {
+		return strings.ToLower(strings.TrimSpace(b))
+	}
+	return strings.ToLower(strings.TrimSpace(a))
 }
 
 func groupThousands(digits string) string {

@@ -619,6 +619,16 @@ internal fun buildDigestsFromSnapshot(snap: StateSnapshot): Map<String, SessionD
         val pendingAppr = snap.approvals[sid]?.firstOrNull()
         val overlaps = snap.overlapsForSession(sid).size
         val unreadPeers = tl?.peerMessages?.count { it.readAt == null } ?: 0
+        val liveDiff = snap.diffs[sid] ?: snap.diffForWorktree(sess.worktreeId)
+        val (additions, deletions) = if (liveDiff != null) {
+            val fileAdd = liveDiff.files.sumOf { it.additions.coerceAtLeast(0) }
+            val fileDel = liveDiff.files.sumOf { it.deletions.coerceAtLeast(0) }
+            val add = if (fileAdd > 0) fileAdd else liveDiff.totalAdditions.coerceAtLeast(0)
+            val del = if (fileDel > 0) fileDel else liveDiff.totalDeletions.coerceAtLeast(0)
+            add to del
+        } else {
+            sess.additions to sess.deletions
+        }
         SessionDigest(
             sessionId = sid,
             lastSeq = sess.lastSeq,
@@ -627,8 +637,8 @@ internal fun buildDigestsFromSnapshot(snap: StateSnapshot): Map<String, SessionD
             summary = lastMsg,
             activeTool = activeTool,
             pendingApproval = pendingAppr,
-            additions = sess.additions,
-            deletions = sess.deletions,
+            additions = additions,
+            deletions = deletions,
             updatedAt = sess.updatedAt,
             overlapCount = overlaps,
             unreadPeerCount = unreadPeers,

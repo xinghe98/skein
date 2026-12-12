@@ -52,7 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.UsageDailyPoint
@@ -112,6 +114,33 @@ fun formatCompactTokens(n: Long): String {
     return formatCompactBillions(n.toDouble() / 1_000_000_000.0)
 }
 
+/**
+ * Formats a token count using locale-appropriate compact units matching Go
+ * `internal/client/usage.go` (`FormatCompactTokensForLocale`):
+ * Chinese locales (`zh*`) use 万 (10^4) and 亿 (10^8); other locales use K/M/B.
+ */
+fun formatCompactTokens(n: Long, localeTag: String): String {
+    if (!SkeinStringCatalog.isChineseLocale(localeTag)) {
+        return formatCompactTokens(n)
+    }
+    if (n <= 0L) return "0"
+    if (n < 10_000L) return n.toString()
+    if (n < 100_000_000L) {
+        val v = n.toDouble() / 10_000.0
+        if (v >= 9999.5) return formatCompactYi(n.toDouble() / 100_000_000.0)
+        if (v >= 99.95) return "${formatFixedDecimal(v, 0)}万"
+        if (v >= 9.995) return "${trimCompactDecimal(formatFixedDecimal(v, 1))}万"
+        return "${trimCompactDecimal(formatFixedDecimal(v, 2))}万"
+    }
+    return formatCompactYi(n.toDouble() / 100_000_000.0)
+}
+
+private fun formatCompactYi(v: Double): String {
+    if (v >= 99.95) return "${formatFixedDecimal(v, 0)}亿"
+    if (v >= 9.995) return "${trimCompactDecimal(formatFixedDecimal(v, 1))}亿"
+    return "${trimCompactDecimal(formatFixedDecimal(v, 2))}亿"
+}
+
 private fun formatCompactMillions(v: Double): String {
     if (v >= 999.5) return formatCompactBillions(v / 1_000.0)
     if (v >= 99.95) return "${formatFixedDecimal(v, 0)}M"
@@ -157,6 +186,33 @@ fun formatCostUsd(usd: Double, costSource: String = ""): String {
     } else {
         "\$${groupThousands(formatted)}"
     }
+}
+
+/**
+ * Formats input/output USD-per-1M-token rates into a compact human-readable label
+ * matching Go `internal/client/usage.go` (`FormatModelRatePerMTok` /
+ * `FormatModelRatePerMTokForLocale`):
+ * e.g. `"$3/$15 /1M"` (en-US) or `"$3/$15 /百万"` (zh-CN).
+ * Returns `""` when both rates are non-positive or non-finite.
+ */
+fun formatModelRatePerMtok(
+    inPerMtok: Double,
+    outPerMtok: Double,
+    localeTag: String = "en-US",
+): String {
+    val safeIn = if (inPerMtok.isNaN() || inPerMtok.isInfinite() || inPerMtok < 0.0) 0.0 else inPerMtok
+    val safeOut = if (outPerMtok.isNaN() || outPerMtok.isInfinite() || outPerMtok < 0.0) 0.0 else outPerMtok
+    if (safeIn <= 0.0 && safeOut <= 0.0) return ""
+    val unit = if (SkeinStringCatalog.isChineseLocale(localeTag)) " /百万" else " /1M"
+    return "${formatCompactUsdPrice(safeIn)}/${formatCompactUsdPrice(safeOut)}$unit"
+}
+
+private fun formatCompactUsdPrice(v: Double): String {
+    if (v <= 0.0 || v.isNaN() || v.isInfinite()) return "$0"
+    if (v < 0.01) {
+        return "\$${trimCompactDecimal(formatFixedDecimal(v, 4))}"
+    }
+    return "\$${trimCompactDecimal(formatFixedDecimal(v, 2))}"
 }
 
 internal fun formatFixedDecimal(value: Double, decimals: Int): String {
@@ -221,6 +277,9 @@ fun UsageScreen(
     val summary = uiState.usageSummary
     val existingSessionIds = remember(uiState.sessions) {
         uiState.sessions.mapTo(HashSet()) { it.id }
+    }
+    val projectsById = remember(uiState.projects) {
+        uiState.projects.associateBy { it.id }
     }
     val selectedRangeIdx = UsageRangeOptions
         .indexOfFirst { it.first == uiState.usageRange }
@@ -506,6 +565,7 @@ fun UsageScreen(
                         val palette = tokens.identityPalette
                         SkeinSegmentedGroup(count = summary.byProject.size) { idx, shape ->
                             val item = summary.byProject[idx]
+                            val project = projectsById[item.projectId]
                             val barColor = if (palette.isNotEmpty()) {
                                 palette[idx % palette.size]
                             } else {
@@ -515,6 +575,8 @@ fun UsageScreen(
                                 item = item,
                                 barColor = barColor,
                                 shape = shape,
+                                iconPngBase64 = project?.iconPngBase64.orEmpty(),
+                                iconHash = project?.iconHash.orEmpty(),
                             )
                         }
                     }
@@ -699,8 +761,9 @@ private fun TokensKpiCard(
                 )
             }
         }
+        val localeTag = LocalSkeinLocale.current
         Text(
-            text = formatCompactTokens(totals.totalTokens),
+            text = formatCompactTokens(totals.totalTokens, localeTag),
             style = SkeinTypographyTokens.monoLarge.copy(
                 fontSize = 21.sp,
                 lineHeight = 26.sp,
@@ -714,9 +777,9 @@ private fun TokensKpiCard(
         Text(
             text = skeinString(
                 SkeinStr.usage_kpi_tokens_breakdown,
-                formatCompactTokens(totals.inputTokens),
-                formatCompactTokens(totals.outputTokens),
-                formatCompactTokens(totals.cachedTokens),
+                formatCompactTokens(totals.inputTokens, localeTag),
+                formatCompactTokens(totals.outputTokens, localeTag),
+                formatCompactTokens(totals.cachedTokens, localeTag),
             ),
             style = SkeinTypographyTokens.monoSmall.copy(fontFeatureSettings = "tnum"),
             color = colors.textMuted,
@@ -782,10 +845,11 @@ private fun UsageDailyChartCard(
         daily.map { pt -> if (isCost) pt.costUsd.coerceAtLeast(0.0) else pt.totalTokens.coerceAtLeast(0L).toDouble() }
     }
     val peakValue = values.maxOrNull() ?: 0.0
+    val localeTag = LocalSkeinLocale.current
     val peakFormatted = if (isCost) {
         formatCostUsd(peakValue)
     } else {
-        formatCompactTokens(peakValue.toLong())
+        formatCompactTokens(peakValue.toLong(), localeTag)
     }
     val barFillColor = if (isCost) tokens.statusDone else colors.accent
     val trackColor = tokens.sliderTrackBg
@@ -1005,16 +1069,24 @@ private fun UsageModelRow(
                     fillColor = barColor,
                 )
 
+                val localeTag = LocalSkeinLocale.current
+                val baseModelMeta = skeinString(
+                    SkeinStr.usage_model_meta,
+                    item.turns,
+                    formatCompactTokens(item.inputTokens, localeTag),
+                    formatCompactTokens(item.outputTokens, localeTag),
+                )
+                val rateLabel = formatModelRatePerMtok(item.inputPricePerMtok, item.outputPricePerMtok, localeTag)
+                val modelMetaText = if (rateLabel.isNotBlank()) {
+                    "$baseModelMeta · $rateLabel"
+                } else {
+                    baseModelMeta
+                }
                 Text(
-                    text = skeinString(
-                        SkeinStr.usage_model_meta,
-                        item.turns,
-                        formatCompactTokens(item.inputTokens),
-                        formatCompactTokens(item.outputTokens),
-                    ),
+                    text = modelMetaText,
                     style = SkeinTypographyTokens.monoSmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.textMuted,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
 
@@ -1022,8 +1094,8 @@ private fun UsageModelRow(
                     Text(
                         text = skeinString(
                             SkeinStr.usage_model_cache_meta,
-                            formatCompactTokens(item.cachedTokens),
-                            formatCompactTokens(item.reasoningTokens),
+                            formatCompactTokens(item.cachedTokens, localeTag),
+                            formatCompactTokens(item.reasoningTokens, localeTag),
                         ),
                         style = SkeinTypographyTokens.monoSmall.copy(fontFeatureSettings = "tnum"),
                         color = tokens.mutedFileText,
@@ -1109,6 +1181,8 @@ private fun UsageProjectRow(
     item: UsageProjectBreakdown,
     barColor: Color,
     shape: androidx.compose.ui.graphics.Shape,
+    iconPngBase64: String = "",
+    iconHash: String = "",
 ) {
     val colors = SkeinTheme.colors
     val label = item.projectName.ifBlank { item.projectId }.ifBlank { skeinString(SkeinStr.usage_project_unknown) }
@@ -1125,6 +1199,8 @@ private fun UsageProjectRow(
             SkeinProjectTile(
                 name = label,
                 size = 28.dp,
+                iconPngBase64 = iconPngBase64,
+                iconHash = iconHash,
             )
 
             Column(
@@ -1270,8 +1346,9 @@ private fun UsageRightMetricsColumn(
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
+        val localeTag = LocalSkeinLocale.current
         Text(
-            text = formatCompactTokens(totalTokens),
+            text = formatCompactTokens(totalTokens, localeTag),
             style = SkeinTypographyTokens.monoSmall.copy(
                 fontWeight = FontWeight.SemiBold,
                 fontFeatureSettings = "tnum",

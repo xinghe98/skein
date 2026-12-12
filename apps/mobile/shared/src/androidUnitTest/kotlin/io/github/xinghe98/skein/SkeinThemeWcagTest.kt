@@ -803,6 +803,19 @@ class SkeinThemeWcagTest {
                 minRatio = 4.5,
             )
             assertTrue(
+                "${themeId.name} floating nav bar must stay translucent, got alpha ${nav.barSurface.alpha}",
+                nav.barSurface.alpha in 0.70f..0.90f,
+            )
+            assertEquals(3, nav.barWorstCaseSurfaces.size)
+            nav.barWorstCaseSurfaces.forEachIndexed { idx, composite ->
+                assertContrastAtLeast(
+                    label = "${themeId.name} unfocused nav tab ink on translucent bar composite #$idx",
+                    fg = nav.unfocusedInk,
+                    bg = composite,
+                    minRatio = 4.5,
+                )
+            }
+            assertTrue(
                 "${themeId.name} focused contrast (${String.format("%.2f", focusedOnCapsule)}:1) must clearly exceed " +
                     "unfocused contrast (${String.format("%.2f", unfocusedOnBar)}:1) by >= 4.0",
                 focusedOnCapsule - unfocusedOnBar >= 4.0,

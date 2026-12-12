@@ -14,7 +14,7 @@ func TestPeerPolicyModesValidationAndDefaults(t *testing.T) {
 	def := protocol.DefaultPeerPolicy()
 	if def.Policy != protocol.PeerPolicyAutoCollaborate ||
 		def.Ambient != protocol.PeerAmbientDelta ||
-		def.SteerOnConflict ||
+		!def.SteerOnConflict ||
 		def.MaxHopDepth != 4 ||
 		def.TokenCap != 400 ||
 		def.WakeCooldownSec != 5 {

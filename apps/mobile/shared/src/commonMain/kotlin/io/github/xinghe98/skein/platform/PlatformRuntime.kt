@@ -42,6 +42,25 @@ expect fun PlatformBackHandler(
 @Composable
 expect fun rememberPlatformReduceMotion(): Boolean
 
+data class PlatformLiveUpdatesStatus(
+    val supported: Boolean = false,
+    val notificationsEnabled: Boolean = true,
+    val promotedUpdatesSupported: Boolean = false,
+    val promotedUpdatesEnabled: Boolean = false,
+)
+
+interface PlatformLiveUpdatesController {
+    val status: PlatformLiveUpdatesStatus
+    fun requestNotificationPermission()
+    fun openLiveUpdateSettings()
+    fun refreshStatus()
+}
+
+@Composable
+expect fun rememberPlatformLiveUpdatesController(
+    onPermissionResult: (Boolean) -> Unit = {},
+): PlatformLiveUpdatesController
+
 data class QrMatrix(
     val width: Int,
     val height: Int,

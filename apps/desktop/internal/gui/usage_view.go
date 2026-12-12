@@ -91,6 +91,10 @@ func (app *App) setUsageChartMetric(metric string) {
 // time range, harness filter, and host filter. In demo/offline mode without a
 // connected pool, it synthesizes a deterministic local sample summary.
 func (app *App) refreshUsageSummaryAsync() {
+	app.refreshUsageSummaryAsyncWithOptions(false)
+}
+
+func (app *App) refreshUsageSummaryAsyncWithOptions(refreshPricing bool) {
 	if app == nil {
 		return
 	}
@@ -128,7 +132,7 @@ func (app *App) refreshUsageSummaryAsync() {
 	app.notifyUsage()
 
 	app.bgWG.Add(1)
-	go func(seq uint64, r protocol.UsageRange, h protocol.HarnessKind, hid string, tzMin int, m locales.Messages) {
+	go func(seq uint64, r protocol.UsageRange, h protocol.HarnessKind, hid string, tzMin int, forcePricing bool, m locales.Messages) {
 		defer app.bgWG.Done()
 		ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 		defer cancel()
@@ -137,6 +141,7 @@ func (app *App) refreshUsageSummaryAsync() {
 			Range:                 r,
 			Harness:               h,
 			TimezoneOffsetMinutes: tzMin,
+			RefreshPricing:        forcePricing,
 		}
 		var (
 			res protocol.UsageSummaryResult
@@ -163,7 +168,7 @@ func (app *App) refreshUsageSummaryAsync() {
 		app.pendingUsage = outcome
 		app.usageMu.Unlock()
 		app.postUI(app.drainPendingUsageResult)
-	}(reqSeq, rng, harness, hostID, tzOffsetMin, msgs)
+	}(reqSeq, rng, harness, hostID, tzOffsetMin, refreshPricing, msgs)
 }
 
 func (app *App) drainPendingUsageResult() {
@@ -242,7 +247,7 @@ func (app *App) renderSettingsUsagePage(_ ThemeSpec) {
 		})
 		refreshBtn.OnClick(func() {
 			if !app.usageLoading && !app.isUsageRefreshLocked() {
-				app.refreshUsageSummaryAsync()
+				app.refreshUsageSummaryAsyncWithOptions(true)
 			}
 		})
 	})
@@ -572,11 +577,12 @@ func (app *App) renderUsageHeroKPIRow(spec ThemeSpec, m locales.Messages, summar
 			})
 
 			// Card 2: Total Tokens
-			tokensHero := client.FormatCompactTokens(totals.TotalTokens)
+			loc := app.effectiveLocale()
+			tokensHero := client.FormatCompactTokensForLocale(totals.TotalTokens, loc)
 			tokensSub := m.UsageKpiTokenBreakdown(
-				client.FormatCompactTokens(totals.InputTokens),
-				client.FormatCompactTokens(totals.OutputTokens),
-				client.FormatCompactTokens(totals.CachedTokens),
+				client.FormatCompactTokensForLocale(totals.InputTokens, loc),
+				client.FormatCompactTokensForLocale(totals.OutputTokens, loc),
+				client.FormatCompactTokensForLocale(totals.CachedTokens, loc),
 			)
 			cachePct := int(math.Round(math.Max(0, math.Min(1, totals.CacheHitRate)) * 100))
 			ui.Column().Key("usage-kpi-tokens").Style(cardStyle).Children(func() {
@@ -647,7 +653,7 @@ func (app *App) renderUsageDailyChartCard(spec ThemeSpec, m locales.Messages, da
 		}
 	}
 
-	peakStr := client.FormatCompactTokens(maxTokens)
+	peakStr := client.FormatCompactTokensForLocale(maxTokens, app.effectiveLocale())
 	barCol := spec.UI.Accent
 	if metric == "cost" {
 		costSrc := ""
@@ -792,13 +798,17 @@ func (app *App) renderUsageByModelSection(spec ThemeSpec, m locales.Messages, mo
 				if name == "" {
 					name = m.UsageUnknownModel()
 				}
+				loc := app.effectiveLocale()
 				barCol := spec.Tokens.IdentityPalette[i%len(spec.Tokens.IdentityPalette)]
 				detail := m.UsageModelTokenDetail(
 					int(item.Turns),
-					client.FormatCompactTokens(item.InputTokens),
-					client.FormatCompactTokens(item.OutputTokens),
-					client.FormatCompactTokens(item.CachedTokens),
+					client.FormatCompactTokensForLocale(item.InputTokens, loc),
+					client.FormatCompactTokensForLocale(item.OutputTokens, loc),
+					client.FormatCompactTokensForLocale(item.CachedTokens, loc),
 				)
+				if rate := client.FormatModelRatePerMTokForLocale(item.InputPricePerMTok, item.OutputPricePerMTok, loc); rate != "" {
+					detail += " · " + rate
+				}
 
 				ui.Row().Key(fmt.Sprintf("usage-model-row-%d", i)).
 					Style(
@@ -844,7 +854,7 @@ func (app *App) renderUsageByModelSection(spec ThemeSpec, m locales.Messages, mo
 						})
 
 						ui.Column().Style(s.NoShrink(true), s.Align(s.End), s.Gap(SpaceHair)).Children(func() {
-							ui.Text(client.FormatCompactTokens(item.TotalTokens)).Style(
+							ui.Text(client.FormatCompactTokensForLocale(item.TotalTokens, app.effectiveLocale())).Style(
 								s.FontSize(13),
 								s.FontWeight(s.Bold),
 								s.FontFeatures("tnum"),
@@ -914,7 +924,7 @@ func (app *App) renderUsageByHarnessSection(spec ThemeSpec, m locales.Messages, 
 						})
 
 						ui.Column().Style(s.NoShrink(true), s.Align(s.End), s.Gap(SpaceHair)).Children(func() {
-							ui.Text(client.FormatCompactTokens(item.TotalTokens)).Style(
+							ui.Text(client.FormatCompactTokensForLocale(item.TotalTokens, app.effectiveLocale())).Style(
 								s.FontSize(13),
 								s.FontWeight(s.Bold),
 								s.FontFeatures("tnum"),
@@ -961,6 +971,9 @@ func (app *App) renderUsageByProjectSection(spec ThemeSpec, m locales.Messages, 
 						s.Align(s.Center),
 					).
 					Children(func() {
+						iconHash, iconB64 := app.projectIconForID(item.ProjectID)
+						renderProjectBadge(spec, item.ProjectID, name, iconHash, iconB64, 20, 20, 9, 0, 0)
+
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(Space1)).Children(func() {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space2)).Children(func() {
 								ui.Text(name).Style(
@@ -982,7 +995,7 @@ func (app *App) renderUsageByProjectSection(spec ThemeSpec, m locales.Messages, 
 						})
 
 						ui.Column().Style(s.NoShrink(true), s.Align(s.End), s.Gap(SpaceHair)).Children(func() {
-							ui.Text(client.FormatCompactTokens(item.TotalTokens)).Style(
+							ui.Text(client.FormatCompactTokensForLocale(item.TotalTokens, app.effectiveLocale())).Style(
 								s.FontSize(13),
 								s.FontWeight(s.Bold),
 								s.FontFeatures("tnum"),
@@ -1069,7 +1082,7 @@ func (app *App) renderUsageRecentSessionsSection(spec ThemeSpec, m locales.Messa
 					})
 
 					ui.Column().Style(s.NoShrink(true), s.Align(s.End), s.Gap(SpaceHair)).Children(func() {
-						ui.Text(client.FormatCompactTokens(rs.TotalTokens)).Style(
+						ui.Text(client.FormatCompactTokensForLocale(rs.TotalTokens, app.effectiveLocale())).Style(
 							s.FontSize(13),
 							s.FontWeight(s.Bold),
 							s.FontFeatures("tnum"),
@@ -1336,6 +1349,7 @@ func buildSampleUsageSummary(
 		ByProject:      []protocol.UsageProjectBreakdown{},
 		Daily:          []protocol.UsageDailyPoint{},
 		RecentSessions: []protocol.UsageRecentSession{},
+		PricingSource:  protocol.UsagePricingSourceOnline,
 		GeneratedAt:    now.UTC(),
 	}
 	if rng != protocol.UsageRangeAll {
@@ -1406,6 +1420,13 @@ func buildSampleUsageSummary(
 				Brand:       protocol.ResolveModelBrand(e.model, e.displayName, e.provider, e.harness),
 				Harness:     e.harness,
 				LastUsedAt:  ts,
+			}
+			if pricing, matched := protocol.LookupModelPricing(e.model); matched {
+				mb.InputPricePerMTok = pricing.InputPerMTok
+				mb.OutputPricePerMTok = pricing.OutputPerMTok
+				mb.CacheReadPricePerMTok = pricing.CacheReadPerMTok
+				mb.CacheWritePricePerMTok = pricing.CacheWritePerMTok
+				mb.PricingSource = protocol.UsagePricingSourceOnline
 			}
 			modelMap[mk] = mb
 			modelSess[mk] = make(map[string]bool)

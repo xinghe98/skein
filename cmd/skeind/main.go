@@ -163,8 +163,9 @@ func run(ctx context.Context, opts runOptions) error {
 		RelayURL:        relayURL,
 		RelayKey:        relayKey,
 		RelayAutoBind:   relayAutoBind,
-		WriteEndpoint:   true,
-		Drivers:         builtinDrivers(cfg),
+		WriteEndpoint:       true,
+		EnableOnlinePricing: !envTruthy(os.Getenv("SKEIN_DISABLE_ONLINE_PRICING")),
+		Drivers:             builtinDrivers(cfg),
 		BinaryOverrides: binaryOverrides(cfg),
 		ApprovalPolicy: daemon.ApprovalBoundaryPolicy{
 			AutoApproveWorkspaceWrites: cfg.Approval.Mode == "boundary" && cfg.Approval.AutoApproveWorkspaceWrites,
@@ -193,6 +194,15 @@ func run(ctx context.Context, opts runOptions) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+func envTruthy(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 func hostnameOrFallback() string {

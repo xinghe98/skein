@@ -592,16 +592,17 @@ class GomobileStubBridgeTest {
 
             val defaultPolicy = client.getPeerPolicy(manualHost.id, proj.id).getOrThrow()
             assertEquals(ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE, defaultPolicy.policy)
+            assertTrue(defaultPolicy.steerOnConflict)
 
             val newPolicy = PeerPolicy(
                 policy = ProtocolConstants.PEER_POLICY_ASK_ON_WAKE,
                 ambient = ProtocolConstants.PEER_AMBIENT_DELTA,
-                steerOnConflict = true,
+                steerOnConflict = false,
             )
             client.setPeerPolicy(manualHost.id, proj.id, newPolicy).getOrThrow()
             val fetchedPolicy = client.getPeerPolicy(manualHost.id, proj.id).getOrThrow()
             assertEquals(ProtocolConstants.PEER_POLICY_ASK_ON_WAKE, fetchedPolicy.policy)
-            assertTrue(fetchedPolicy.steerOnConflict)
+            assertFalse(fetchedPolicy.steerOnConflict)
             val peerList = client.listPeers(manualHost.id, proj.id).getOrThrow()
             assertEquals(ProtocolConstants.PEER_POLICY_ASK_ON_WAKE, peerList.policy.policy)
             val peerMsgs = client.listPeerMessages(manualHost.id, sessionId = sess.id, limit = 20).getOrThrow()

@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -119,10 +120,35 @@ type MemoryEntry struct {
 
 // Store manages read/write SQLite pools and monotonic global event sequence numbers.
 type Store struct {
-	writeDB        *sql.DB
-	readDB         *sql.DB
-	currentSeq     atomic.Uint64
-	replayMaxBytes atomic.Int64
+	writeDB         *sql.DB
+	readDB          *sql.DB
+	currentSeq      atomic.Uint64
+	replayMaxBytes  atomic.Int64
+	pricingMu       sync.RWMutex
+	pricingResolver protocol.PricingResolver
+}
+
+// SetPricingResolver configures an optional dynamic model pricing resolver
+// (typically backed by synced online pricing catalogs) used by RecordUsage and
+// QueryUsageSummary when harness-reported USD cost is absent.
+func (s *Store) SetPricingResolver(r protocol.PricingResolver) {
+	if s == nil {
+		return
+	}
+	s.pricingMu.Lock()
+	s.pricingResolver = r
+	s.pricingMu.Unlock()
+}
+
+// PricingResolver returns the active dynamic model pricing resolver, if any.
+func (s *Store) PricingResolver() protocol.PricingResolver {
+	if s == nil {
+		return nil
+	}
+	s.pricingMu.RLock()
+	r := s.pricingResolver
+	s.pricingMu.RUnlock()
+	return r
 }
 
 // Open opens or initializes the SQLite database at dbPath (supporting ":memory:"
@@ -524,7 +550,18 @@ func (s *Store) compactSupersededSnapshots(ctx context.Context) error {
 	return nil
 }
 
+// ProjectIconState holds the persisted normalized project logo icon and probe cache metadata.
+type ProjectIconState struct {
+	IconPNGBase64     string
+	IconHash          string
+	IconSource        string
+	IconSourceMtimeMs int64
+	IconProbedAtMs    int64
+}
+
 // UpsertProject inserts or updates a tracked workspace project.
+// Existing cached project icon columns are preserved when the incoming Project
+// does not specify new icon fields.
 func (s *Store) UpsertProject(ctx context.Context, p protocol.Project) error {
 	if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.RootPath) == "" {
 		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project id and root_path are required", nil)
@@ -544,17 +581,65 @@ func (s *Store) UpsertProject(ctx context.Context, p protocol.Project) error {
 	}
 
 	_, err := s.writeDB.ExecContext(ctx, `
-		INSERT INTO projects (id, host_id, name, root_path, default_branch, created_at_ms, updated_at_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO projects (
+			id, host_id, name, root_path, default_branch,
+			icon_png_base64, icon_hash, icon_source,
+			created_at_ms, updated_at_ms
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
-			host_id        = excluded.host_id,
-			name           = excluded.name,
-			root_path      = excluded.root_path,
-			default_branch = excluded.default_branch,
-			updated_at_ms  = excluded.updated_at_ms
-	`, p.ID, p.HostID, p.Name, p.RootPath, branch, createdMs, updatedMs)
+			host_id         = excluded.host_id,
+			name            = excluded.name,
+			root_path       = excluded.root_path,
+			default_branch  = excluded.default_branch,
+			icon_png_base64 = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_png_base64 ELSE projects.icon_png_base64 END,
+			icon_hash       = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_hash ELSE projects.icon_hash END,
+			icon_source     = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_source ELSE projects.icon_source END,
+			updated_at_ms   = excluded.updated_at_ms
+	`, p.ID, p.HostID, p.Name, p.RootPath, branch, p.IconPNGBase64, p.IconHash, p.IconSource, createdMs, updatedMs)
 	if err != nil {
 		return fmt.Errorf("store: upsert project %q: %w", p.ID, err)
+	}
+	return nil
+}
+
+// GetProjectIconState fetches the persisted icon payload and probe cache metadata for projectID.
+func (s *Store) GetProjectIconState(ctx context.Context, projectID string) (ProjectIconState, error) {
+	var st ProjectIconState
+	err := s.readDB.QueryRowContext(ctx, `
+		SELECT icon_png_base64, icon_hash, icon_source, icon_source_mtime_ms, icon_probed_at_ms
+		FROM projects WHERE id = ?
+	`, projectID).Scan(&st.IconPNGBase64, &st.IconHash, &st.IconSource, &st.IconSourceMtimeMs, &st.IconProbedAtMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return st, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "project not found", map[string]any{"project_id": projectID})
+	}
+	if err != nil {
+		return st, fmt.Errorf("store: get project icon state %q: %w", projectID, err)
+	}
+	return st, nil
+}
+
+// UpdateProjectIcon atomically persists the project's detected icon and probe metadata
+// without modifying projects.updated_at_ms so sidebar ordering remains stable.
+func (s *Store) UpdateProjectIcon(ctx context.Context, projectID string, st ProjectIconState) error {
+	if strings.TrimSpace(projectID) == "" {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project_id is required", nil)
+	}
+	res, err := s.writeDB.ExecContext(ctx, `
+		UPDATE projects
+		SET icon_png_base64 = ?,
+			icon_hash = ?,
+			icon_source = ?,
+			icon_source_mtime_ms = ?,
+			icon_probed_at_ms = ?
+		WHERE id = ?
+	`, st.IconPNGBase64, st.IconHash, st.IconSource, st.IconSourceMtimeMs, st.IconProbedAtMs, projectID)
+	if err != nil {
+		return fmt.Errorf("store: update project icon %q: %w", projectID, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "project not found", map[string]any{"project_id": projectID})
 	}
 	return nil
 }
@@ -564,9 +649,9 @@ func (s *Store) GetProject(ctx context.Context, projectID string) (protocol.Proj
 	var p protocol.Project
 	var createdMs, updatedMs int64
 	err := s.readDB.QueryRowContext(ctx, `
-		SELECT id, host_id, name, root_path, default_branch, created_at_ms, updated_at_ms
+		SELECT id, host_id, name, root_path, default_branch, icon_png_base64, icon_hash, icon_source, created_at_ms, updated_at_ms
 		FROM projects WHERE id = ?
-	`, projectID).Scan(&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &createdMs, &updatedMs)
+	`, projectID).Scan(&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &p.IconPNGBase64, &p.IconHash, &p.IconSource, &createdMs, &updatedMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "project not found", map[string]any{"project_id": projectID})
 	}
@@ -581,7 +666,7 @@ func (s *Store) GetProject(ctx context.Context, projectID string) (protocol.Proj
 // ListProjects lists all tracked projects ordered by most recently updated.
 func (s *Store) ListProjects(ctx context.Context) ([]protocol.Project, error) {
 	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT id, host_id, name, root_path, default_branch, created_at_ms, updated_at_ms
+		SELECT id, host_id, name, root_path, default_branch, icon_png_base64, icon_hash, icon_source, created_at_ms, updated_at_ms
 		FROM projects
 		ORDER BY updated_at_ms DESC, name ASC
 	`)
@@ -594,7 +679,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]protocol.Project, error) {
 	for rows.Next() {
 		var p protocol.Project
 		var createdMs, updatedMs int64
-		if err := rows.Scan(&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &createdMs, &updatedMs); err != nil {
+		if err := rows.Scan(&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &p.IconPNGBase64, &p.IconHash, &p.IconSource, &createdMs, &updatedMs); err != nil {
 			return nil, fmt.Errorf("store: scan project: %w", err)
 		}
 		p.CreatedAt = time.UnixMilli(createdMs).UTC()

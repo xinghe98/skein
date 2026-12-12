@@ -29,6 +29,7 @@ import io.github.xinghe98.skein.state.toUiActions
 import io.github.xinghe98.skein.ui.components.SkeinBrandId
 import io.github.xinghe98.skein.ui.screens.formatCompactTokens
 import io.github.xinghe98.skein.ui.screens.formatCostUsd
+import io.github.xinghe98.skein.ui.screens.formatModelRatePerMtok
 import io.github.xinghe98.skein.ui.screens.resolveUsageBrand
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -56,6 +57,9 @@ class UsageParityTest {
     @Test
     fun `usage summary DTOs deserialize Go wire format accurately`() {
         assertEquals("usage.summary", ProtocolConstants.METHOD_USAGE_SUMMARY)
+        assertEquals("online", ProtocolConstants.USAGE_PRICING_SOURCE_ONLINE)
+        assertEquals("cache", ProtocolConstants.USAGE_PRICING_SOURCE_CACHE)
+        assertEquals("builtin", ProtocolConstants.USAGE_PRICING_SOURCE_BUILTIN)
 
         val wireJson = """
             {
@@ -95,6 +99,11 @@ class UsageParityTest {
                   "total_tokens": 12000,
                   "cost_usd": 1.25,
                   "cost_source": "reported",
+                  "input_price_per_mtok": 3.0,
+                  "output_price_per_mtok": 15.0,
+                  "cache_read_price_per_mtok": 0.3,
+                  "cache_write_price_per_mtok": 3.75,
+                  "pricing_source": "online",
                   "token_share": 0.6,
                   "cost_share": 0.625,
                   "last_used_at": "2026-12-12T09:50:00Z"
@@ -160,6 +169,8 @@ class UsageParityTest {
                   "last_used_at": "2026-12-12T09:50:00Z"
                 }
               ],
+              "pricing_source": "online",
+              "pricing_synced_at": "2026-12-12T09:55:00Z",
               "generated_at": "2026-12-12T10:00:00Z"
             }
         """.trimIndent()
@@ -182,6 +193,13 @@ class UsageParityTest {
         assertEquals("claude-sonnet-4.5", decoded.byModel[0].model)
         assertEquals("Claude Sonnet 4.5", decoded.byModel[0].displayName)
         assertEquals("reported", decoded.byModel[0].costSource)
+        assertEquals(3.0, decoded.byModel[0].inputPricePerMtok, 1e-9)
+        assertEquals(15.0, decoded.byModel[0].outputPricePerMtok, 1e-9)
+        assertEquals(0.3, decoded.byModel[0].cacheReadPricePerMtok, 1e-9)
+        assertEquals(3.75, decoded.byModel[0].cacheWritePricePerMtok, 1e-9)
+        assertEquals("online", decoded.byModel[0].pricingSource)
+        assertEquals("online", decoded.pricingSource)
+        assertEquals("2026-12-12T09:55:00Z", decoded.pricingSyncedAt)
         assertEquals(1, decoded.byHarness.size)
         assertEquals("omp", decoded.byHarness[0].harness)
         assertEquals(1, decoded.byProject.size)
@@ -229,18 +247,21 @@ class UsageParityTest {
         )
 
         // Params wire keys
+        assertFalse(UsageSummaryParams().refreshPricing)
         val encodedParams = ProtocolJson.encodeToString(
             UsageSummaryParams(
                 range = "7d",
                 harness = "codex",
                 projectId = "proj-skein",
                 tzOffsetMinutes = 480,
+                refreshPricing = true,
             ),
         )
         assertTrue(encodedParams.contains("\"range\":\"7d\""))
         assertTrue(encodedParams.contains("\"harness\":\"codex\""))
         assertTrue(encodedParams.contains("\"project_id\":\"proj-skein\""))
         assertTrue(encodedParams.contains("\"tz_offset_minutes\":480"))
+        assertTrue(encodedParams.contains("\"refresh_pricing\":true"))
     }
 
     @Test
@@ -260,6 +281,16 @@ class UsageParityTest {
 
             assertTrue("30d should include reported and estimated spend", d30.totals.reportedCostUsd > 0.0 && d30.totals.estimatedCostUsd > 0.0)
             assertTrue("30d should include multiple models", d30.byModel.size >= 3)
+            assertEquals(ProtocolConstants.USAGE_PRICING_SOURCE_ONLINE, d30.pricingSource)
+            assertNotNull(d30.pricingSyncedAt)
+            assertTrue(
+                "30d demo models should include per-1M pricing metadata",
+                d30.byModel.all {
+                    it.inputPricePerMtok > 0.0 &&
+                        it.outputPricePerMtok > 0.0 &&
+                        it.pricingSource == ProtocolConstants.USAGE_PRICING_SOURCE_ONLINE
+                },
+            )
             assertTrue("30d should include daily points", d30.daily.isNotEmpty())
             val demoSessionIds = demo.state.value.snapshot.sessions.keys
             assertTrue(
@@ -348,7 +379,48 @@ class UsageParityTest {
         )
         vectors.forEach { (input, expected) ->
             assertEquals("formatCompactTokens($input)", expected, formatCompactTokens(input))
+            assertEquals("formatCompactTokens($input, en-US)", expected, formatCompactTokens(input, "en-US"))
         }
+    }
+
+    @Test
+    fun `formatCompactTokens zh-CN matches Go FormatCompactTokensForLocale wan and yi 1 to 1 across all edge cases`() {
+        val vectors = listOf(
+            -500L to "0",
+            -1L to "0",
+            0L to "0",
+            42L to "42",
+            842L to "842",
+            999L to "999",
+            1_200L to "1200",
+            9_999L to "9999",
+            10_000L to "1万",
+            12_500L to "1.25万",
+            48_500L to "4.85万",
+            99_900L to "9.99万",
+            99_950L to "10万",
+            100_000L to "10万",
+            125_000L to "12.5万",
+            999_000L to "99.9万",
+            999_500L to "100万",
+            1_000_000L to "100万",
+            1_250_000L to "125万",
+            14_200_000L to "1420万",
+            99_990_000L to "9999万",
+            99_995_000L to "1亿",
+            100_000_000L to "1亿",
+            125_000_000L to "1.25亿",
+            999_500_000L to "10亿",
+            1_000_000_000L to "10亿",
+            1_120_000_000L to "11.2亿",
+            12_500_000_000L to "125亿",
+            120_000_000_000L to "1200亿",
+        )
+        vectors.forEach { (input, expected) ->
+            assertEquals("formatCompactTokens($input, zh-CN)", expected, formatCompactTokens(input, "zh-CN"))
+        }
+        assertEquals("$3/$15 /百万", formatModelRatePerMtok(3.0, 15.0, "zh-CN"))
+        assertEquals("$1.75/$14 /1M", formatModelRatePerMtok(1.75, 14.0, "en-US"))
     }
 
     @Test
@@ -376,6 +448,87 @@ class UsageParityTest {
             assertEquals("formatCostUsd($usd, $source)", expected, formatCostUsd(usd, source))
         }
     }
+
+    @Test
+    fun `formatModelRatePerMtok matches Go FormatModelRatePerMTok 1 to 1 across all edge cases`() {
+        val vectors = listOf(
+            Triple(0.0, 0.0, ""),
+            Triple(-1.0, 0.0, ""),
+            Triple(Double.NaN, Double.POSITIVE_INFINITY, ""),
+            Triple(3.0, 15.0, "$3/$15 /1M"),
+            Triple(1.75, 14.0, "$1.75/$14 /1M"),
+            Triple(0.20, 1.25, "$0.2/$1.25 /1M"),
+            Triple(0.05, 0.40, "$0.05/$0.4 /1M"),
+            Triple(0.003, 0.012, "$0.003/$0.01 /1M"),
+            Triple(0.003, 0.009, "$0.003/$0.009 /1M"),
+        )
+        vectors.forEach { (inRate, outRate, expected) ->
+            assertEquals("formatModelRatePerMtok($inRate, $outRate)", expected, formatModelRatePerMtok(inRate, outRate))
+        }
+    }
+
+    @Test
+    fun `onRefreshUsage forces pricing refresh while filter switches keep refreshPricing false`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val recordedParams = mutableListOf<UsageSummaryParams>()
+            val recordingClient = object : SkeinMobileClient {
+                private val _state = MutableStateFlow(ClientBridgeState())
+                override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
+                private val _tokens = MutableSharedFlow<IssuedTokenEvent>()
+                override val issuedTokens: Flow<IssuedTokenEvent> = _tokens.asSharedFlow()
+                private val _alerts = MutableSharedFlow<SecurityAlertEvent>()
+                override val securityAlerts: Flow<SecurityAlertEvent> = _alerts.asSharedFlow()
+                override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
+                override suspend fun registerAndConnectPairing(bundleJson: String) = Result.failure<HostInfo>(UnsupportedOperationException())
+                override suspend fun connectHost(hostId: String) = Result.success(Unit)
+                override suspend fun disconnectHost(hostId: String) = Result.success(Unit)
+                override suspend fun removeHost(hostId: String) = Result.success(Unit)
+                override suspend fun refreshSnapshot() = Result.success(Unit)
+                override suspend fun fetchSessionDigest(hostId: String, sessionId: String) = Result.failure<SessionDigest>(UnsupportedOperationException())
+                override suspend fun startTurn(hostId: String, sessionId: String, prompt: String, clientMsgId: String) = Result.success("")
+                override suspend fun steerTurn(hostId: String, sessionId: String, turnId: String, instruction: String, clientMsgId: String) = Result.success("")
+                override suspend fun retryOptimistic(clientMsgId: String) = Result.success(Unit)
+                override suspend fun dismissOptimistic(clientMsgId: String) = false
+                override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String) = Result.success(Unit)
+                override suspend fun respondApproval(hostId: String, sessionId: String, approvalId: String, decision: String, note: String) = Result.success(Unit)
+                override fun setLocale(localeTag: String) = Unit
+                override fun parsePairingPreview(rawJson: String) = Result.failure<PairingBundle>(UnsupportedOperationException())
+                override fun close() = Unit
+                override suspend fun getUsageSummary(hostId: String, params: UsageSummaryParams): Result<UsageSummaryResult> {
+                    recordedParams += params
+                    return Result.success(
+                        UsageSummaryResult(
+                            hostId = hostId,
+                            range = params.range,
+                            totals = UsageTotals(turns = 1L, totalTokens = 1_000L),
+                            pricingSource = ProtocolConstants.USAGE_PRICING_SOURCE_ONLINE,
+                        ),
+                    )
+                }
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(demoMode = false),
+                liveClientFactory = { recordingClient },
+                scope = CoroutineScope(SupervisorJob() + dispatcher),
+            )
+            val actions = vm.toUiActions()
+
+            actions.onOpenUsage()
+            actions.onSelectUsageRange(ProtocolConstants.USAGE_RANGE_7D)
+            actions.onRefreshUsage()
+
+            assertEquals(3, recordedParams.size)
+            assertFalse("openUsage should not force pricing refresh", recordedParams[0].refreshPricing)
+            assertEquals(ProtocolConstants.USAGE_RANGE_7D, recordedParams[1].range)
+            assertFalse("onSelectUsageRange should send refreshPricing=false", recordedParams[1].refreshPricing)
+            assertEquals(ProtocolConstants.USAGE_RANGE_7D, recordedParams[2].range)
+            assertTrue("onRefreshUsage should send refreshPricing=true", recordedParams[2].refreshPricing)
+
+            vm.close()
+        }
 
     @Test
     fun `view model opens usage screen switches filters and ignores stale concurrent responses`() =

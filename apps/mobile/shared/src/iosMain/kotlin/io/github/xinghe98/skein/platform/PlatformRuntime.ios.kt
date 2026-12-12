@@ -123,6 +123,24 @@ actual fun rememberPlatformReduceMotion(): Boolean = remember {
     UIAccessibilityIsReduceMotionEnabled()
 }
 
+@Composable
+actual fun rememberPlatformLiveUpdatesController(
+    onPermissionResult: (Boolean) -> Unit,
+): PlatformLiveUpdatesController = remember {
+    object : PlatformLiveUpdatesController {
+        override val status: PlatformLiveUpdatesStatus = PlatformLiveUpdatesStatus(
+            supported = true,
+            notificationsEnabled = true,
+            promotedUpdatesSupported = false,
+            promotedUpdatesEnabled = false,
+        )
+
+        override fun requestNotificationPermission() = Unit
+        override fun openLiveUpdateSettings() = Unit
+        override fun refreshStatus() = Unit
+    }
+}
+
 actual fun encodeQrMatrix(content: String, quietZone: Int): QrMatrix? {
     // Minimal deterministic placeholder matrix fallback when CoreImage CGContext bitmap extraction
     // is unavailable; keeps pairing share UI resilient without third-party native dependencies.

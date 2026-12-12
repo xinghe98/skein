@@ -516,6 +516,7 @@ data class SkeinUiState(
     val approvalPolicy: ApprovalPolicyMode = ApprovalPolicyMode.BOUNDARY,
     val starredModels: Set<String> = emptySet(),
     val soundPrefs: NotificationSoundPrefs = NotificationSoundPrefs(),
+    val liveUpdatesEnabled: Boolean = true,
     val commitConflictFiles: List<String> = emptyList(),
     val handoffPreview: ContextHandoffPacket? = null,
     val memoriesByProject: Map<String, List<MemoryRecord>> = emptyMap(),
@@ -742,6 +743,8 @@ interface AppPreferences {
     fun setStarredModels(models: Set<String>) = Unit
     fun getSoundPrefs(): NotificationSoundPrefs = NotificationSoundPrefs()
     fun setSoundPrefs(prefs: NotificationSoundPrefs) = Unit
+    fun isLiveUpdatesEnabled(): Boolean = true
+    fun setLiveUpdatesEnabled(enabled: Boolean) = Unit
 }
 
 class InMemoryAppPreferences(
@@ -758,6 +761,7 @@ class InMemoryAppPreferences(
     private var approvalPolicy: ApprovalPolicyMode = ApprovalPolicyMode.BOUNDARY,
     private var starredModels: Set<String> = emptySet(),
     private var soundPrefs: NotificationSoundPrefs = NotificationSoundPrefs(),
+    private var liveUpdatesEnabled: Boolean = true,
 ) : AppPreferences {
     override fun getThemeId(): SkeinThemeId = theme
     override fun setThemeId(theme: SkeinThemeId) {
@@ -825,6 +829,11 @@ class InMemoryAppPreferences(
     override fun setSoundPrefs(prefs: NotificationSoundPrefs) {
         this.soundPrefs = prefs
     }
+
+    override fun isLiveUpdatesEnabled(): Boolean = liveUpdatesEnabled
+    override fun setLiveUpdatesEnabled(enabled: Boolean) {
+        this.liveUpdatesEnabled = enabled
+    }
 }
 
 typealias SkeinAppStore = SkeinAppViewModel
@@ -861,6 +870,7 @@ class SkeinAppViewModel(
             approvalPolicy = preferences.getApprovalPolicy(),
             starredModels = preferences.getStarredModels(),
             soundPrefs = preferences.getSoundPrefs(),
+            liveUpdatesEnabled = preferences.isLiveUpdatesEnabled(),
         ),
     )
     val uiState: StateFlow<SkeinUiState> = _uiState.asStateFlow()
@@ -891,6 +901,7 @@ class SkeinAppViewModel(
 
     init {
         soundPlayer.setPrefs(preferences.getSoundPrefs())
+        liveActivityBridge.setEnabled(preferences.isLiveUpdatesEnabled())
         attachClient(demoMode = preferences.isDemoMode(), restorePersisted = true)
     }
 
@@ -935,7 +946,7 @@ class SkeinAppViewModel(
         _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.Approvals) }
     }
 
-    fun refreshUsage() {
+    fun refreshUsage(forcePricing: Boolean = false) {
         val client = activeClient ?: return
         val snapshot = _uiState.value
         val hostId = snapshot.usageHostFilter.trim()
@@ -944,6 +955,7 @@ class SkeinAppViewModel(
             harness = snapshot.usageHarnessFilter.trim(),
             projectId = "",
             tzOffsetMinutes = currentTimezoneOffsetMinutes(),
+            refreshPricing = forcePricing,
         )
         val reqSeq = mapLock.withLock {
             usageRequestSeq += 1L
@@ -1524,6 +1536,17 @@ class SkeinAppViewModel(
 
     fun playTestSoundCue(cue: SkeinSoundCue) {
         soundPlayer.play(cue)
+    }
+
+    fun setLiveUpdatesEnabled(enabled: Boolean) {
+        preferences.setLiveUpdatesEnabled(enabled)
+        _uiState.update { it.copy(liveUpdatesEnabled = enabled) }
+        liveActivityBridge.setEnabled(enabled)
+        if (enabled) {
+            forwardLiveActivity(_uiState.value.liveActivitySnapshot)
+        } else {
+            wasLiveActivityActive = false
+        }
     }
 
     fun openQuickPicker() {
@@ -3354,13 +3377,20 @@ class SkeinAppViewModel(
 
     private fun forwardLiveActivity(snapshot: LiveActivitySnapshotDto) {
         val state = _uiState.value
+        if (!state.liveUpdatesEnabled) {
+            if (wasLiveActivityActive) {
+                wasLiveActivityActive = false
+                liveActivityBridge.end()
+            }
+            return
+        }
         val effLocale = resolveEffectiveLocaleTag(state.language.tag)
         if (snapshot.active) {
             wasLiveActivityActive = true
             liveActivityBridge.sync(snapshot, state.theme.id, effLocale)
         } else if (wasLiveActivityActive) {
             wasLiveActivityActive = false
-            liveActivityBridge.end()
+            liveActivityBridge.end(snapshot, state.theme.id, effLocale)
         }
     }
 

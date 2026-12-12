@@ -212,6 +212,10 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 		if wtID := strings.TrimSpace(sess.WorktreeID); wtID != "" {
 			if diff, ok := p.proj.diffs[wtID]; ok {
 				p.proj.diffs[sid] = cloneDiffPayload(diff)
+				add, del := summarizeDiffTotals(diff)
+				sess.Additions = add
+				sess.Deletions = del
+				p.proj.sessions[sid] = sess
 			}
 		}
 		p.proj.syncSessionApprovalState(sid)

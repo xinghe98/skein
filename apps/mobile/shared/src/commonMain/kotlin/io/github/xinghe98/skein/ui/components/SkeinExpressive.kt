@@ -1,10 +1,12 @@
 package io.github.xinghe98.skein.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,6 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -61,18 +64,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
@@ -80,6 +87,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -88,6 +96,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -104,6 +113,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -118,11 +128,17 @@ import kotlin.math.roundToInt
 /** Vertical gap between adjacent inset-grouped rows (0.dp for iOS Cupertino grouped tables). */
 val SkeinSegmentedGap: Dp = 0.dp
 
-/** Interactive row height of the docked bottom tab bar (above system navigation bar insets). */
-val SkeinBottomNavBarHeight: Dp = 54.dp
+/** Height of the floating translucent bottom tab pill. 58.dp leaves a 48.dp hit target inside the 5.dp inset. */
+val SkeinBottomNavBarHeight: Dp = 58.dp
+
+/** Gap between the floating bottom tab pill and the system navigation bar inset. */
+val SkeinFloatingNavBarBottomGap: Dp = 8.dp
+
+/** Vertical space the floating bottom tab pill reserves above system navigation bar insets. */
+val SkeinBottomNavBarFootprint: Dp = SkeinBottomNavBarHeight + SkeinFloatingNavBarBottomGap
 
 /** Extra bottom content padding so lists scroll cleanly past the docked bottom tab bar. */
-val SkeinFloatingChromeBottomPadding: Dp = 78.dp
+val SkeinFloatingChromeBottomPadding: Dp = 80.dp
 
 /**
  * Renders a UI subtree in a desaturated grayscale + muted opacity disabled visual state
@@ -757,13 +773,35 @@ fun SkeinHarnessTile(
 
 /**
  * Compact project identity squircle for session row sublines (18.dp default).
+ * Renders the decoded repository logo PNG when available, falling back to a tinted monogram squircle.
  */
 @Composable
 fun SkeinProjectTile(
     name: String,
     modifier: Modifier = Modifier,
     size: Dp = 18.dp,
+    iconPngBase64: String = "",
+    iconHash: String = "",
 ) {
+    val corner = (size.value * 0.30f).dp
+    val iconBitmap = remember(iconHash, iconPngBase64) {
+        if (iconPngBase64.isNotBlank()) {
+            ProjectIconBitmapCache.getOrDecode(iconHash, iconPngBase64)
+        } else {
+            null
+        }
+    }
+    if (iconBitmap != null) {
+        Image(
+            bitmap = iconBitmap,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(corner)),
+        )
+        return
+    }
     val colors = SkeinTheme.colors
     val palette = SkeinTheme.tokens.identityPalette
     val tone = if (palette.isNotEmpty()) {
@@ -771,7 +809,6 @@ fun SkeinProjectTile(
     } else {
         colors.accent
     }
-    val corner = (size.value * 0.30f).dp
     Box(
         modifier = modifier
             .size(size)
@@ -1091,13 +1128,20 @@ enum class SkeinNavIconKind {
 }
 
 /**
- * Calibrated focused/unfocused chrome & ink tokens shared between the docked phone
- * bottom tab bar (`SkeinFloatingNavBar`) and expanded tablet `NavigationRail`.
+ * Calibrated focused/unfocused chrome & ink tokens shared between the floating phone
+ * bottom tab pill (`SkeinFloatingNavBar`) and expanded tablet `NavigationRail`.
+ *
+ * [barSurface] is translucent; [barWorstCaseSurfaces] are its composites over the large
+ * screen/card fills that scroll underneath, used to keep unfocused ink legible.
  */
 @Immutable
 data class SkeinNavTabStyle(
     val barSurface: Color,
     val barOpaqueSurface: Color,
+    val barWorstCaseSurfaces: List<Color>,
+    val barBorder: Color,
+    val barSheen: Color,
+    val barHalo: Color,
     val activeCapsuleBg: Color,
     val activeCapsuleBorder: Color,
     val pressedUnfocusedBg: Color,
@@ -1114,6 +1158,12 @@ data class SkeinNavTabStyle(
  */
 fun skeinNavTabStyle(colors: SkeinColors): SkeinNavTabStyle {
     val barOpaque = colors.headerBg.copy(alpha = 1f)
+    val barSurface = barOpaque.copy(alpha = if (colors.isDark) 0.80f else 0.84f)
+    val barWorstCaseSurfaces = listOf(
+        colors.background,
+        colors.surface,
+        colors.surfaceInset,
+    ).map { underlay -> barSurface.compositeOver(underlay.copy(alpha = 1f)) }
     val activeCapsuleBg = mixOklab(
         barOpaque,
         colors.text,
@@ -1128,14 +1178,23 @@ fun skeinNavTabStyle(colors: SkeinColors): SkeinNavTabStyle {
     ).copy(alpha = 1f)
     val unfocusedInk = ensureContrastOnSurfaces(
         fg = rawUnfocused,
-        surfaces = listOf(barOpaque),
+        surfaces = listOf(barOpaque) + barWorstCaseSurfaces,
         dark = colors.isDark,
         minRatio = WcagAaMinContrast,
         checkPill = false,
     )
+    val dropScrim = colors.tokens.dropScrim
     return SkeinNavTabStyle(
-        barSurface = barOpaque.copy(alpha = 0.98f),
+        barSurface = barSurface,
         barOpaqueSurface = barOpaque,
+        barWorstCaseSurfaces = barWorstCaseSurfaces,
+        barBorder = colors.text.copy(alpha = if (colors.isDark) 0.12f else 0.08f),
+        barSheen = if (colors.isDark) {
+            colors.text.copy(alpha = 0.05f)
+        } else {
+            colors.surface.copy(alpha = 0.40f)
+        },
+        barHalo = dropScrim.copy(alpha = dropScrim.alpha * if (colors.isDark) 0.60f else 0.50f),
         activeCapsuleBg = activeCapsuleBg,
         activeCapsuleBorder = activeCapsuleBorder,
         pressedUnfocusedBg = pressedUnfocusedBg,
@@ -1521,8 +1580,10 @@ data class SkeinFloatingNavItem(
 )
 
 /**
- * Docked bottom tab bar with a `0.5.dp` top hairline border, spring-gliding tonal active capsule,
- * dual-state Outlined -> Filled knockout glyphs, and WCAG-calibrated focused/unfocused contrast.
+ * Floating translucent bottom tab pill (inset from screen edges and the system navigation bar)
+ * with an elastic two-edge spring capsule that stretches toward the target tab, a spring "pop"
+ * on the newly focused glyph, dual-state Outlined -> Filled knockout glyphs, and WCAG-calibrated
+ * focused/unfocused contrast that holds over the content scrolling underneath.
  */
 @Composable
 fun SkeinFloatingNavBar(
@@ -1538,31 +1599,48 @@ fun SkeinFloatingNavBar(
     val density = LocalDensity.current
 
     val selectedIndex = items.indexOfFirst { it.selected }.coerceIn(0, items.lastIndex)
-    val animatedIndex by animateFloatAsState(
+    val lastSelectedIndex = remember { intArrayOf(selectedIndex) }
+    val movingForward = remember(selectedIndex) {
+        val forward = selectedIndex >= lastSelectedIndex[0]
+        lastSelectedIndex[0] = selectedIndex
+        forward
+    }
+    // The capsule edge facing the travel direction leads on a stiffer spring while the
+    // opposite edge trails, so the capsule stretches toward the target and settles back.
+    val leadSpec = SkeinMotion.navCapsuleLeadSpring<Float>(reducedMotion)
+    val trailSpec = SkeinMotion.navCapsuleTrailSpring<Float>(reducedMotion)
+    val startEdgeIndex by animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
-        animationSpec = SkeinMotion.fastSpatialSpring(reducedMotion),
-        label = "nav-tab-capsule-pos",
+        animationSpec = if (movingForward) trailSpec else leadSpec,
+        label = "nav-tab-capsule-start",
+    )
+    val endEdgeIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = if (movingForward) leadSpec else trailSpec,
+        label = "nav-tab-capsule-end",
     )
     val slotBounds = remember(items.size) { mutableStateMapOf<Int, Rect>() }
-    val capsuleShape = RoundedCornerShape(12.dp)
+    val barShape = RoundedCornerShape(percent = 50)
+    val capsuleShape = RoundedCornerShape(percent = 50)
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(navStyle.barSurface),
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, bottom = SkeinFloatingNavBarBottomGap),
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(0.5.dp)
-                .background(tokens.hairlineBorder),
-        )
         Row(
             modifier = Modifier
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .height(SkeinBottomNavBarHeight)
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+                .skeinFloatingHalo(navStyle.barHalo)
+                .clip(barShape)
+                .background(navStyle.barSurface)
+                .background(Brush.verticalGradient(listOf(navStyle.barSheen, Color.Transparent)))
+                .border(0.5.dp, navStyle.barBorder, barShape)
+                .padding(horizontal = 5.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BoxWithConstraints(
@@ -1570,25 +1648,26 @@ fun SkeinFloatingNavBar(
                     .weight(1f)
                     .fillMaxHeight(),
             ) {
-                val lower = animatedIndex.toInt().coerceIn(0, items.lastIndex)
-                val upper = (lower + 1).coerceAtMost(items.lastIndex)
-                val frac = (animatedIndex - lower).coerceIn(0f, 1f)
-                val rectA = slotBounds[lower]
-                val rectB = slotBounds[upper] ?: rectA
                 val fallbackSlotPx = with(density) { (maxWidth / items.size).toPx() }
-                val capsuleInsetPx = with(density) { 2.dp.toPx() }
-                val capsuleLeftPx: Float
-                val capsuleWidthPx: Float
-                if (rectA != null && rectB != null) {
-                    capsuleLeftPx = rectA.left + (rectB.left - rectA.left) * frac + capsuleInsetPx
-                    capsuleWidthPx = (rectA.width + (rectB.width - rectA.width) * frac - capsuleInsetPx * 2f)
-                        .coerceAtLeast(0f)
-                } else {
-                    capsuleLeftPx = fallbackSlotPx * animatedIndex + capsuleInsetPx
-                    capsuleWidthPx = (fallbackSlotPx - capsuleInsetPx * 2f).coerceAtLeast(0f)
+                val capsuleInsetPx = with(density) { 1.dp.toPx() }
+                fun slotEdgePx(index: Float, leftEdge: Boolean): Float {
+                    val clamped = index.coerceIn(0f, items.lastIndex.toFloat())
+                    val lower = clamped.toInt()
+                    val upper = (lower + 1).coerceAtMost(items.lastIndex)
+                    val frac = clamped - lower
+                    val rectA = slotBounds[lower]
+                    val rectB = slotBounds[upper] ?: rectA
+                    if (rectA == null || rectB == null) {
+                        return fallbackSlotPx * (clamped + if (leftEdge) 0f else 1f)
+                    }
+                    val a = if (leftEdge) rectA.left else rectA.right
+                    val b = if (leftEdge) rectB.left else rectB.right
+                    return a + (b - a) * frac
                 }
+                val capsuleLeftPx = slotEdgePx(startEdgeIndex, leftEdge = true) + capsuleInsetPx
+                val capsuleWidthPx = (slotEdgePx(endEdgeIndex, leftEdge = false) - capsuleInsetPx - capsuleLeftPx)
+                    .coerceAtLeast(0f)
 
-                // Single spring-gliding tonal active capsule behind the focused tab.
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(capsuleLeftPx.roundToInt(), 0) }
@@ -1631,6 +1710,18 @@ fun SkeinFloatingNavBar(
                             animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
                             label = "nav-tab-badge-ring",
                         )
+                        val iconScale = remember { Animatable(1f) }
+                        val popArmed = remember { booleanArrayOf(false) }
+                        LaunchedEffect(item.selected, reducedMotion) {
+                            val armed = popArmed[0]
+                            popArmed[0] = true
+                            if (item.selected && armed && !reducedMotion) {
+                                iconScale.snapTo(SkeinMotion.NavIconPopFromScale)
+                                iconScale.animateTo(1f, SkeinMotion.navIconPopSpring(reducedMotion))
+                            } else {
+                                iconScale.snapTo(1f)
+                            }
+                        }
 
                         Column(
                             modifier = Modifier
@@ -1658,18 +1749,23 @@ fun SkeinFloatingNavBar(
                             verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
+                                val popModifier = Modifier.graphicsLayer {
+                                    scaleX = iconScale.value
+                                    scaleY = iconScale.value
+                                }
                                 if (item.iconKind != null) {
                                     SkeinNavTabGlyph(
                                         kind = item.iconKind,
                                         selected = item.selected,
                                         tint = fg,
+                                        modifier = popModifier,
                                     )
                                 } else {
                                     Icon(
                                         imageVector = if (item.selected) item.selectedIcon else item.icon,
                                         contentDescription = null,
                                         tint = fg,
-                                        modifier = Modifier.size(21.dp),
+                                        modifier = popModifier.size(21.dp),
                                     )
                                 }
                                 if (item.badgeCount > 0) {
@@ -1718,6 +1814,34 @@ fun SkeinFloatingNavBar(
                 Spacer(Modifier.width(8.dp))
                 trailing()
             }
+        }
+    }
+}
+
+/**
+ * Soft drop halo drawn only outside a fully rounded pill. Platform elevation shadows render
+ * beneath the whole outline and would show through a translucent surface as a grey cast.
+ */
+private fun Modifier.skeinFloatingHalo(color: Color): Modifier = drawBehind {
+    if (color.alpha <= 0f || size.minDimension <= 0f) return@drawBehind
+    val radius = size.height / 2f
+    val outline = Path().apply {
+        addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(radius)))
+    }
+    val layers = 6
+    val maxSpreadPx = 12.dp.toPx()
+    val maxDropPx = 4.dp.toPx()
+    val layerColor = color.copy(alpha = color.alpha / layers)
+    clipPath(outline, clipOp = ClipOp.Difference) {
+        for (i in 1..layers) {
+            val f = i / layers.toFloat()
+            val spread = maxSpreadPx * f
+            drawRoundRect(
+                color = layerColor,
+                topLeft = Offset(-spread, -spread + maxDropPx * f),
+                size = Size(size.width + spread * 2f, size.height + spread * 2f),
+                cornerRadius = CornerRadius(radius + spread),
+            )
         }
     }
 }

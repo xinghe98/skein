@@ -178,7 +178,13 @@ object ProtocolConstants {
     const val LIVE_STATUS_IDLE = "idle"
     const val LIVE_STATUS_ERROR = "error"
 
-    // Local usage statistics RPC method, ranges, and cost sources (pkg/protocol/usage.go + methods.go)
+    const val LIVE_PHASE_RUNNING = "running"
+    const val LIVE_PHASE_WAITING_APPROVAL = "waiting_for_approval"
+    const val LIVE_PHASE_WAITING_INPUT = "waiting_for_input"
+    const val LIVE_PHASE_COMPLETED = "completed"
+    const val LIVE_PHASE_FAILED = "failed"
+
+    // Local usage statistics RPC method, ranges, cost sources, and pricing sources (pkg/protocol/usage.go + methods.go)
     const val METHOD_USAGE_SUMMARY = "usage.summary"
 
     const val USAGE_RANGE_TODAY = "today"
@@ -190,6 +196,10 @@ object ProtocolConstants {
     const val USAGE_COST_SOURCE_ESTIMATED = "estimated"
     const val USAGE_COST_SOURCE_MIXED = "mixed"
     const val USAGE_COST_SOURCE_UNKNOWN = "unknown"
+
+    const val USAGE_PRICING_SOURCE_ONLINE = "online"
+    const val USAGE_PRICING_SOURCE_CACHE = "cache"
+    const val USAGE_PRICING_SOURCE_BUILTIN = "builtin"
 
     // Event types (pkg/protocol/events.go)
     const val EVENT_SESSION_CREATED = "session.created"
@@ -360,6 +370,9 @@ data class Project(
     @SerialName("default_branch") val defaultBranch: String = "",
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("updated_at") val updatedAt: String = "",
+    @SerialName("icon_png_base64") val iconPngBase64: String = "",
+    @SerialName("icon_hash") val iconHash: String = "",
+    @SerialName("icon_source") val iconSource: String = "",
 )
 
 @Serializable
@@ -783,7 +796,7 @@ data class ListWorktreeFilesResult(
 data class PeerPolicy(
     val policy: String = ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE,
     val ambient: String = ProtocolConstants.PEER_AMBIENT_DELTA,
-    @SerialName("steer_on_conflict") val steerOnConflict: Boolean = false,
+    @SerialName("steer_on_conflict") val steerOnConflict: Boolean = true,
     @SerialName("max_hop_depth") val maxHopDepth: Int = 4,
     @SerialName("token_cap") val tokenCap: Int = 400,
     @SerialName("wake_cooldown_sec") val wakeCooldownSec: Int = 5,
@@ -1047,6 +1060,17 @@ data class RankedFileCandidateDto(
 )
 
 @Serializable
+data class LiveActivityRowDto(
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("host_name") val hostName: String = "",
+    @SerialName("project_name") val projectName: String = "",
+    val title: String = "",
+    val harness: String = "",
+    val phase: String = ProtocolConstants.LIVE_PHASE_RUNNING,
+    @SerialName("updated_at_unix_ms") val updatedAtUnixMs: Long = 0L,
+)
+
+@Serializable
 data class LiveActivitySnapshotDto(
     val active: Boolean = false,
     @SerialName("session_id") val sessionId: String = "",
@@ -1064,6 +1088,11 @@ data class LiveActivitySnapshotDto(
     @SerialName("top_approval_summary") val topApprovalSummary: String = "",
     @SerialName("running_session_count") val runningSessionCount: Int = 0,
     @SerialName("updated_at_unix_ms") val updatedAtUnixMs: Long = 0L,
+    val rows: List<LiveActivityRowDto> = emptyList(),
+    @SerialName("active_count") val activeCount: Int = 0,
+    @SerialName("attention_count") val attentionCount: Int = 0,
+    @SerialName("failed_count") val failedCount: Int = 0,
+    @SerialName("primary_phase") val primaryPhase: String = "",
 )
 
 @Serializable
@@ -1216,6 +1245,7 @@ data class UsageSummaryParams(
     val harness: String = "",
     @SerialName("project_id") val projectId: String = "",
     @SerialName("tz_offset_minutes") val tzOffsetMinutes: Int = 0,
+    @SerialName("refresh_pricing") val refreshPricing: Boolean = false,
 )
 
 @Serializable
@@ -1252,6 +1282,11 @@ data class UsageModelBreakdown(
     @SerialName("total_tokens") val totalTokens: Long = 0L,
     @SerialName("cost_usd") val costUsd: Double = 0.0,
     @SerialName("cost_source") val costSource: String = "",
+    @SerialName("input_price_per_mtok") val inputPricePerMtok: Double = 0.0,
+    @SerialName("output_price_per_mtok") val outputPricePerMtok: Double = 0.0,
+    @SerialName("cache_read_price_per_mtok") val cacheReadPricePerMtok: Double = 0.0,
+    @SerialName("cache_write_price_per_mtok") val cacheWritePricePerMtok: Double = 0.0,
+    @SerialName("pricing_source") val pricingSource: String = "",
     @SerialName("token_share") val tokenShare: Double = 0.0,
     @SerialName("cost_share") val costShare: Double = 0.0,
     @SerialName("last_used_at") val lastUsedAt: String = "",
@@ -1320,6 +1355,8 @@ data class UsageSummaryResult(
     @SerialName("by_project") val byProject: List<UsageProjectBreakdown> = emptyList(),
     val daily: List<UsageDailyPoint> = emptyList(),
     @SerialName("recent_sessions") val recentSessions: List<UsageRecentSession> = emptyList(),
+    @SerialName("pricing_source") val pricingSource: String = "",
+    @SerialName("pricing_synced_at") val pricingSyncedAt: String? = null,
     @SerialName("generated_at") val generatedAt: String = "",
 )
 

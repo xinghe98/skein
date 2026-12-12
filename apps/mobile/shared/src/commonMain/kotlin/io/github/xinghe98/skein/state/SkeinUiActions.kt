@@ -184,6 +184,7 @@ data class SkeinUiActions(
     val onToggleStarredModel: (String) -> Unit = {},
     val onSetSoundPrefs: (NotificationSoundPrefs) -> Unit = {},
     val onPlayTestSoundCue: (SkeinSoundCue) -> Unit = {},
+    val onSetLiveUpdatesEnabled: (Boolean) -> Unit = {},
 
     // Local Usage Statistics
     val onOpenUsage: () -> Unit = {},
@@ -311,8 +312,9 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onToggleStarredModel = ::toggleStarredModel,
         onSetSoundPrefs = ::setSoundPrefs,
         onPlayTestSoundCue = ::playTestSoundCue,
+        onSetLiveUpdatesEnabled = ::setLiveUpdatesEnabled,
         onOpenUsage = ::openUsage,
-        onRefreshUsage = ::refreshUsage,
+        onRefreshUsage = { refreshUsage(forcePricing = true) },
         onSelectUsageRange = ::selectUsageRange,
         onSelectUsageHarness = ::selectUsageHarness,
         onSelectUsageHost = ::selectUsageHost,

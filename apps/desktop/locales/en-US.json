@@ -1948,7 +1948,7 @@
   "@usageJumpToSessionHint": {
     "description": "Tooltip on clickable recent session rows."
   },
-  "usageFootnote": "Aggregated strictly from local Skein turn logs. Uses harness-reported USD cost first, with bundled offline rate table fallback when unreported.",
+  "usageFootnote": "Aggregated strictly from local Skein turn logs. Uses harness-reported USD cost first; unreported turns are automatically calculated from synced public model input/output pricing with local cache and offline fallback.",
   "@usageFootnote": {
     "description": "Transparency footnote at the bottom of the Usage page."
   },

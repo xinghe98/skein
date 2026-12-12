@@ -133,7 +133,7 @@ import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.SkeinActionPill
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
-import io.github.xinghe98.skein.ui.components.SkeinBottomNavBarHeight
+import io.github.xinghe98.skein.ui.components.SkeinBottomNavBarFootprint
 import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
@@ -1056,7 +1056,7 @@ fun SessionsScreen(
                     } else {
                         Modifier
                             .navigationBarsPadding()
-                            .padding(bottom = SkeinBottomNavBarHeight)
+                            .padding(bottom = SkeinBottomNavBarFootprint)
                     },
                 )
                 .background(colors.headerBg.copy(alpha = 0.96f))
@@ -1203,7 +1203,8 @@ private fun LazyListScope.skeinSessionBucketItems(
         val pendingApprovals = approvalsBySession[session.id].orEmpty()
         val pendingApproval = pendingApprovals.firstOrNull()
             ?: uiState.digests[session.id]?.pendingApproval
-        val projectName = projectMap[session.projectId]?.name.orEmpty()
+        val project = projectMap[session.projectId]
+        val projectName = project?.name.orEmpty()
             .ifBlank { hostNames[session.hostId] ?: session.hostId }
         val branch = resolveSourceBranch(session, uiState)
         val overlapCount = maxOf(
@@ -1249,6 +1250,8 @@ private fun LazyListScope.skeinSessionBucketItems(
                     session = session,
                     digest = uiState.digests[session.id],
                     projectName = projectName,
+                    projectIconPngBase64 = project?.iconPngBase64.orEmpty(),
+                    projectIconHash = project?.iconHash.orEmpty(),
                     branch = branch,
                     overlapCount = overlapCount,
                     pendingApproval = pendingApproval,
@@ -1971,6 +1974,8 @@ private fun SkeinSessionRow(
     session: Session,
     digest: SessionDigest?,
     projectName: String,
+    projectIconPngBase64: String = "",
+    projectIconHash: String = "",
     branch: String,
     overlapCount: Int,
     pendingApproval: ApprovalRequest?,
@@ -2085,6 +2090,8 @@ private fun SkeinSessionRow(
                         SkeinProjectTile(
                             name = displayProjectName,
                             size = 14.dp,
+                            iconPngBase64 = projectIconPngBase64,
+                            iconHash = projectIconHash,
                         )
                         Text(
                             text = displayProjectName,
@@ -2507,6 +2514,8 @@ private fun ProjectSectionHeader(
             SkeinProjectTile(
                 name = displayName,
                 size = 20.dp,
+                iconPngBase64 = project.iconPngBase64,
+                iconHash = project.iconHash,
             )
             Text(
                 text = displayName,

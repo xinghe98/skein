@@ -1853,6 +1853,52 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             ),
         )
 
+        private data class DemoModelPricing(
+            val inputPerMtok: Double,
+            val outputPerMtok: Double,
+            val cacheReadPerMtok: Double,
+            val cacheWritePerMtok: Double,
+        )
+
+        private fun demoModelPricing(model: String): DemoModelPricing = when (model.trim().lowercase()) {
+            "claude-sonnet-4-5" -> DemoModelPricing(
+                inputPerMtok = 3.0,
+                outputPerMtok = 15.0,
+                cacheReadPerMtok = 0.30,
+                cacheWritePerMtok = 3.75,
+            )
+            "claude-opus-4-6" -> DemoModelPricing(
+                inputPerMtok = 5.0,
+                outputPerMtok = 25.0,
+                cacheReadPerMtok = 0.50,
+                cacheWritePerMtok = 6.25,
+            )
+            "gpt-5.3-codex" -> DemoModelPricing(
+                inputPerMtok = 1.75,
+                outputPerMtok = 14.0,
+                cacheReadPerMtok = 0.175,
+                cacheWritePerMtok = 1.75,
+            )
+            "gpt-5-codex" -> DemoModelPricing(
+                inputPerMtok = 1.25,
+                outputPerMtok = 10.0,
+                cacheReadPerMtok = 0.125,
+                cacheWritePerMtok = 1.25,
+            )
+            "gemini-2.5-pro" -> DemoModelPricing(
+                inputPerMtok = 1.25,
+                outputPerMtok = 10.0,
+                cacheReadPerMtok = 0.31,
+                cacheWritePerMtok = 1.25,
+            )
+            else -> DemoModelPricing(
+                inputPerMtok = 2.0,
+                outputPerMtok = 10.0,
+                cacheReadPerMtok = 0.20,
+                cacheWritePerMtok = 2.0,
+            )
+        }
+
         private fun combineCostSources(a: String, b: String): String {
             val na = a.trim().lowercase()
             val nb = b.trim().lowercase()
@@ -1919,6 +1965,8 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     byProject = emptyList(),
                     daily = emptyList(),
                     recentSessions = emptyList(),
+                    pricingSource = ProtocolConstants.USAGE_PRICING_SOURCE_ONLINE,
+                    pricingSyncedAt = toIso,
                     generatedAt = toIso,
                 )
             }
@@ -1979,6 +2027,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     val mTokens = group.sumOf { it.totalTokens }
                     val mCost = group.sumOf { it.costUsd }
                     val minDaysAgo = group.minOf { it.daysAgo }
+                    val rates = demoModelPricing(first.model)
                     UsageModelBreakdown(
                         model = first.model,
                         displayName = first.displayName,
@@ -1995,6 +2044,11 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                         totalTokens = mTokens,
                         costUsd = mCost,
                         costSource = group.fold("") { acc, item -> combineCostSources(acc, item.costSource) },
+                        inputPricePerMtok = rates.inputPerMtok,
+                        outputPricePerMtok = rates.outputPerMtok,
+                        cacheReadPricePerMtok = rates.cacheReadPerMtok,
+                        cacheWritePricePerMtok = rates.cacheWritePerMtok,
+                        pricingSource = ProtocolConstants.USAGE_PRICING_SOURCE_ONLINE,
                         tokenShare = computeShare(mTokens.toDouble(), totalTokens.toDouble()),
                         costShare = computeShare(mCost, totalCost),
                         lastUsedAt = IsoTimeParser.formatEpochMillis(nowMs - minDaysAgo.toLong() * dayMs),
@@ -2118,6 +2172,8 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 byProject = byProject,
                 daily = daily,
                 recentSessions = recentSessions,
+                pricingSource = ProtocolConstants.USAGE_PRICING_SOURCE_ONLINE,
+                pricingSyncedAt = toIso,
                 generatedAt = toIso,
             )
         }

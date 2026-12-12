@@ -429,6 +429,14 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_LANGUAGE_EN("settings_language_en"),
     SETTINGS_LANGUAGE_SECTION("settings_language_section"),
     SETTINGS_LANGUAGE_ZH("settings_language_zh"),
+    SETTINGS_LIVE_UPDATES_ALLOW_NOTIFICATIONS("settings_live_updates_allow_notifications"),
+    SETTINGS_LIVE_UPDATES_DESC("settings_live_updates_desc"),
+    SETTINGS_LIVE_UPDATES_LABEL("settings_live_updates_label"),
+    SETTINGS_LIVE_UPDATES_OPEN_SETTINGS("settings_live_updates_open_settings"),
+    SETTINGS_LIVE_UPDATES_OPEN_SETTINGS_DESC("settings_live_updates_open_settings_desc"),
+    SETTINGS_LIVE_UPDATES_STATUS_NOTIF_OFF("settings_live_updates_status_notif_off"),
+    SETTINGS_LIVE_UPDATES_STATUS_PROMO_OFF("settings_live_updates_status_promo_off"),
+    SETTINGS_LIVE_UPDATES_STATUS_READY("settings_live_updates_status_ready"),
     SETTINGS_PEER_AMBIENT_DESC("settings_peer_ambient_desc"),
     SETTINGS_PEER_AMBIENT_LABEL("settings_peer_ambient_label"),
     SETTINGS_PEER_POLICY_AMBIENT_READ("settings_peer_policy_ambient_read"),
@@ -1114,6 +1122,14 @@ object SkeinStr {
     const val settings_language_en: String = "settings_language_en"
     const val settings_language_section: String = "settings_language_section"
     const val settings_language_zh: String = "settings_language_zh"
+    const val settings_live_updates_allow_notifications: String = "settings_live_updates_allow_notifications"
+    const val settings_live_updates_desc: String = "settings_live_updates_desc"
+    const val settings_live_updates_label: String = "settings_live_updates_label"
+    const val settings_live_updates_open_settings: String = "settings_live_updates_open_settings"
+    const val settings_live_updates_open_settings_desc: String = "settings_live_updates_open_settings_desc"
+    const val settings_live_updates_status_notif_off: String = "settings_live_updates_status_notif_off"
+    const val settings_live_updates_status_promo_off: String = "settings_live_updates_status_promo_off"
+    const val settings_live_updates_status_ready: String = "settings_live_updates_status_ready"
     const val settings_peer_ambient_desc: String = "settings_peer_ambient_desc"
     const val settings_peer_ambient_label: String = "settings_peer_ambient_label"
     const val settings_peer_policy_ambient_read: String = "settings_peer_policy_ambient_read"
@@ -1452,7 +1468,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(673) {
+    private fun buildEnUs(): Map<String, String> = buildMap(681) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1878,6 +1894,14 @@ object SkeinStringCatalog {
         put("settings_language_en", "English (en-US)")
         put("settings_language_section", "Language")
         put("settings_language_zh", "简体中文 (zh-CN)")
+        put("settings_live_updates_allow_notifications", "Allow Notifications")
+        put("settings_live_updates_desc", "Show active working sessions and approval alerts in the status bar capsule and lock screen.")
+        put("settings_live_updates_label", "Agent Live Updates")
+        put("settings_live_updates_open_settings", "Live Update Settings")
+        put("settings_live_updates_open_settings_desc", "Enable Live Updates / Fluid Cloud in system notification settings so working sessions pin to the status bar capsule.")
+        put("settings_live_updates_status_notif_off", "Notifications off")
+        put("settings_live_updates_status_promo_off", "Live updates off")
+        put("settings_live_updates_status_ready", "Active")
         put("settings_peer_ambient_desc", "Share brief updates on sibling branches and overlapping files only when they change.")
         put("settings_peer_ambient_label", "Sibling Context Updates")
         put("settings_peer_policy_ambient_read", "Ambient Read")
@@ -2076,10 +2100,10 @@ object SkeinStringCatalog {
         put("usage_error_prefix", "Could not load usage: %1\$s")
         put("usage_filter_all_harnesses", "All Engines")
         put("usage_filter_all_hosts", "All Hosts")
-        put("usage_footnote", "Calculated strictly from local Skein session logs. Exact cost reported by OMP/OpenCode is used first; other models use built-in offline reference rates.")
+        put("usage_footnote", "Calculated strictly from local Skein session logs. Uses harness-reported cost first; unreported turns are automatically calculated from synced public model input/output pricing with local cache and offline fallback.")
         put("usage_harness_meta", "%1\$d turns · %2\$d sessions")
         put("usage_kpi_cache_rate", "Cache %1\$d%%")
-        put("usage_kpi_cost_estimated_only", "Estimated from local model rates")
+        put("usage_kpi_cost_estimated_only", "Auto-calculated from online model rates")
         put("usage_kpi_cost_label", "Spend")
         put("usage_kpi_cost_reported_est", "Reported %1\$s · Est. %2\$s")
         put("usage_kpi_cost_reported_only", "Reported by local harnesses")
@@ -2128,7 +2152,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(673) {
+    private fun buildZhCn(): Map<String, String> = buildMap(681) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2554,6 +2578,14 @@ object SkeinStringCatalog {
         put("settings_language_en", "English (en-US)")
         put("settings_language_section", "界面语言")
         put("settings_language_zh", "简体中文 (zh-CN)")
+        put("settings_live_updates_allow_notifications", "开启通知权限")
+        put("settings_live_updates_desc", "在状态栏胶囊（流体云 / 灵动岛）与锁屏实时监测运行中的会话与待审批提醒。")
+        put("settings_live_updates_label", "灵动岛 / 流体云实时状态")
+        put("settings_live_updates_open_settings", "流体云 / 实时通知设置")
+        put("settings_live_updates_open_settings_desc", "前往系统通知设置开启「流体云 / 实时通知」权限，使运行中的会话常驻状态栏胶囊。")
+        put("settings_live_updates_status_notif_off", "通知权限未开启")
+        put("settings_live_updates_status_promo_off", "流体云 / 实时通知未开启")
+        put("settings_live_updates_status_ready", "已就绪")
         put("settings_peer_ambient_desc", "仅在兄弟分支或碰撞文件变化时，为当前对话补充精简背景摘要。")
         put("settings_peer_ambient_label", "变更上下文同步")
         put("settings_peer_policy_ambient_read", "无感感知")
@@ -2752,10 +2784,10 @@ object SkeinStringCatalog {
         put("usage_error_prefix", "无法加载用量统计：%1\$s")
         put("usage_filter_all_harnesses", "全部引擎")
         put("usage_filter_all_hosts", "全部主机")
-        put("usage_footnote", "数据完全来自本地 Skein 会话记录，绝不请求外部余额或账单接口。优先使用 OMP/OpenCode 回报的实际花费，其余模型按内置离线费率估算。")
+        put("usage_footnote", "数据完全来自本地 Skein 会话记录，绝不请求外部余额或账单接口。优先使用引擎回报的实际花费，其余模型自动按互联网公开输入/输出单价计算（支持本地缓存与离线兜底）。")
         put("usage_harness_meta", "%1\$d 轮 · %2\$d 个会话")
         put("usage_kpi_cache_rate", "缓存命中 %1\$d%%")
-        put("usage_kpi_cost_estimated_only", "按本地内置费率估算")
+        put("usage_kpi_cost_estimated_only", "按互联网模型单价自动计算")
         put("usage_kpi_cost_label", "花费")
         put("usage_kpi_cost_reported_est", "实报 %1\$s · 估算 %2\$s")
         put("usage_kpi_cost_reported_only", "由本地引擎直接回报")

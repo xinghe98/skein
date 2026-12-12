@@ -1,31 +1,59 @@
 package io.github.xinghe98.skein
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
 import io.github.xinghe98.skein.ui.SkeinAppRoot
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 
 class MainActivity : AppCompatActivity() {
 
     private var wasStopped = false
+    private var notificationPermissionPrompted = false
+
+    private val requestNotificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            (application as SkeinApplication).liveActivityBridge.resyncIfActive()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val viewModel = (application as SkeinApplication).appViewModel
+        notificationPermissionPrompted = savedInstanceState?.getBoolean(
+            STATE_NOTIFICATION_PERMISSION_PROMPTED,
+            false,
+        ) ?: false
+
+        val app = application as SkeinApplication
+        val viewModel = app.appViewModel
         intent?.dataString?.let { viewModel.handleDeepLink(it) }
+
+        maybeRequestNotificationPermission(app.appPreferences.isLiveUpdatesEnabled())
 
         setContent {
             val uiState by viewModel.uiState.collectAsState()
             val palette = skeinColorsFor(uiState.theme)
+
+            LaunchedEffect(uiState.liveUpdatesEnabled) {
+                if (uiState.liveUpdatesEnabled) {
+                    maybeRequestNotificationPermission(true)
+                }
+            }
 
             LaunchedEffect(uiState.theme) {
                 val barStyle = if (palette.isDark) {
@@ -46,16 +74,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_NOTIFICATION_PERMISSION_PROMPTED, notificationPermissionPrompted)
+    }
+
     override fun onStart() {
         super.onStart()
+        val app = application as SkeinApplication
+        app.liveActivityBridge.setAppInForeground(true)
         if (wasStopped) {
             wasStopped = false
-            (application as SkeinApplication).appViewModel.onAppForeground()
+            app.appViewModel.onAppForeground()
         }
     }
 
     override fun onStop() {
         wasStopped = true
+        (application as SkeinApplication).liveActivityBridge.setAppInForeground(false)
         super.onStop()
     }
 
@@ -64,5 +100,26 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         val viewModel = (application as SkeinApplication).appViewModel
         intent.dataString?.let { viewModel.handleDeepLink(it) }
+    }
+
+    private fun maybeRequestNotificationPermission(liveUpdatesEnabled: Boolean) {
+        if (!liveUpdatesEnabled || notificationPermissionPrompted) {
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        notificationPermissionPrompted = true
+        requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    companion object {
+        private const val STATE_NOTIFICATION_PERMISSION_PROMPTED =
+            "skein_notification_permission_prompted"
     }
 }

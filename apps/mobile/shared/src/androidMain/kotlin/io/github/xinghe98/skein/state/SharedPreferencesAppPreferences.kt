@@ -118,6 +118,13 @@ class SharedPreferencesAppPreferences(
             .apply()
     }
 
+    override fun isLiveUpdatesEnabled(): Boolean =
+        prefs.getBoolean(KEY_LIVE_UPDATES_ENABLED, true)
+
+    override fun setLiveUpdatesEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIVE_UPDATES_ENABLED, enabled).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "skein_ui_prefs"
         private const val KEY_THEME = "theme_id"
@@ -135,5 +142,6 @@ class SharedPreferencesAppPreferences(
         private const val KEY_SOUND_ON_DONE = "sound_on_done"
         private const val KEY_SOUND_ON_INPUT = "sound_on_input"
         private const val KEY_SOUND_ON_ATTENTION = "sound_on_attention"
+        private const val KEY_LIVE_UPDATES_ENABLED = "live_updates_enabled"
     }
 }

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import io.github.xinghe98.skein.audio.SkeinSoundPlayer
+import io.github.xinghe98.skein.bridge.AndroidFluidCloudNotifier
 import io.github.xinghe98.skein.bridge.AndroidLiveActivityBridge
 import io.github.xinghe98.skein.security.KeystoreTokenStore
 import io.github.xinghe98.skein.security.TokenStore
@@ -29,7 +30,11 @@ class SkeinApplication : Application() {
         super.onCreate()
         tokenStore = KeystoreTokenStore(this)
         appPreferences = SharedPreferencesAppPreferences(this)
-        liveActivityBridge = AndroidLiveActivityBridge()
+        liveActivityBridge = AndroidLiveActivityBridge(
+            renderer = AndroidFluidCloudNotifier(this),
+        )
+        AndroidLiveActivityBridge.setActiveInstance(liveActivityBridge)
+        liveActivityBridge.setEnabled(appPreferences.isLiveUpdatesEnabled())
         applyAppLocale(appPreferences.getLanguage())
         appViewModel = SkeinAppViewModel(
             tokenStore = tokenStore,

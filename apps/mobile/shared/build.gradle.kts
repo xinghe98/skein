@@ -56,7 +56,7 @@ kotlin {
                 kotlin.srcDir("src/androidGomobileStub/kotlin")
             }
             dependencies {
-                implementation("androidx.core:core-ktx:1.15.0")
+                implementation("androidx.core:core-ktx:1.17.0")
                 implementation("androidx.appcompat:appcompat:1.7.0")
                 implementation("androidx.activity:activity-compose:1.10.1")
                 implementation("androidx.camera:camera-core:1.5.3")
@@ -85,7 +85,7 @@ kotlin {
 
 android {
     namespace = "io.github.xinghe98.skein.shared"
-    compileSdk = 35
+    compileSdk = 36
 
     sourceSets["main"].assets.srcDir(rootProject.file("../../design/fonts/ttf"))
 

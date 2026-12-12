@@ -1403,6 +1403,30 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 			p.notifySubscribers()
 		}
 
+	case protocol.NotifyProjectUpdated:
+		var payload protocol.ProjectUpdatedPayload
+		if err := json.Unmarshal(params, &payload); err != nil {
+			return
+		}
+		if strings.TrimSpace(payload.Project.ID) == "" {
+			return
+		}
+		trimmedHostID := strings.TrimSpace(hostID)
+		if trimmedHostID != "" {
+			payload.Project.HostID = trimmedHostID
+		}
+		updated := false
+		p.mu.Lock()
+		if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+			p.proj.projects[payload.Project.ID] = payload.Project
+			p.proj.projectHosts[payload.Project.ID] = trimmedHostID
+			updated = true
+		}
+		p.mu.Unlock()
+		if updated {
+			p.notifySubscribers()
+		}
+
 	case protocol.NotifyHeartbeat:
 		// Heartbeat observed; transport stream remains healthy.
 	}
@@ -2084,11 +2108,28 @@ func (p *Pool) DiffWorktree(ctx context.Context, hostID, worktreeID string) (pro
 	if diff.WorktreeID == "" {
 		diff.WorktreeID = worktreeID
 	}
+	add, del := summarizeDiffTotals(diff)
+	dirty := diff.Patch != "" || len(diff.Files) > 0
 	p.mu.Lock()
-	p.proj.diffs[worktreeID] = diff
+	p.proj.diffs[worktreeID] = cloneDiffPayload(diff)
 	for sid, sess := range p.proj.sessions {
 		if sess.HostID == hostID && sess.WorktreeID == worktreeID {
-			p.proj.diffs[sid] = diff
+			p.proj.diffs[sid] = cloneDiffPayload(diff)
+			sess.Additions = add
+			sess.Deletions = del
+			p.proj.sessions[sid] = sess
+		}
+	}
+	for projID, list := range p.proj.worktrees {
+		for i := range list {
+			if list[i].ID == worktreeID {
+				list[i].Additions = add
+				list[i].Deletions = del
+				list[i].ChangedFiles = len(diff.Files)
+				list[i].Dirty = dirty
+				p.proj.worktrees[projID] = list
+				break
+			}
 		}
 	}
 	p.mu.Unlock()

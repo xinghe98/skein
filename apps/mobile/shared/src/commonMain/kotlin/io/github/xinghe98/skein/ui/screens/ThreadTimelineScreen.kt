@@ -1667,8 +1667,12 @@ fun ThreadWorkspaceScreen(
         }
     }
 
-    val totalAdditions = sessionDiff?.totalAdditions?.takeIf { it > 0 } ?: session?.additions ?: 0
-    val totalDeletions = sessionDiff?.totalDeletions?.takeIf { it > 0 } ?: session?.deletions ?: 0
+    val totalAdditions = sessionDiff?.let { d ->
+        d.files.sumOf { it.additions.coerceAtLeast(0) }.takeIf { it > 0 } ?: d.totalAdditions.coerceAtLeast(0)
+    } ?: session?.additions ?: 0
+    val totalDeletions = sessionDiff?.let { d ->
+        d.files.sumOf { it.deletions.coerceAtLeast(0) }.takeIf { it > 0 } ?: d.totalDeletions.coerceAtLeast(0)
+    } ?: session?.deletions ?: 0
     val diffFilesCount = sessionDiff?.files?.size ?: 0
     val showCommitButton = session != null && (
         totalAdditions > 0 ||

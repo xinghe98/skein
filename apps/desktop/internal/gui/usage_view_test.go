@@ -153,7 +153,7 @@ func TestUsageViewSampleBilingualFiltersChartAndEmptyState(t *testing.T) {
 	app.openSettings(settingsPageUsage)
 	tt.Frame()
 
-	// Verify en-US KPI cards, chart, breakdowns, and footnote
+	// Verify en-US KPI cards, chart, breakdowns, unit pricing rates, and footnote
 	for _, want := range []string{
 		"Usage",
 		"Spend",
@@ -166,10 +166,21 @@ func TestUsageViewSampleBilingualFiltersChartAndEmptyState(t *testing.T) {
 		"Recent Sessions",
 		"Claude Opus 4.6",
 		"GPT-5.3 Codex",
+		"$5/$25 /1M",
+		"$1.75/$14 /1M",
+		"$3/$15 /1M",
 		"Aggregated strictly from local Skein turn logs",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("en-US Usage view missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if app.usageSummary == nil || app.usageSummary.PricingSource != protocol.UsagePricingSourceOnline {
+		t.Fatalf("expected sample usageSummary.PricingSource=%q, got %+v", protocol.UsagePricingSourceOnline, app.usageSummary)
+	}
+	for _, mb := range app.usageSummary.ByModel {
+		if mb.InputPricePerMTok <= 0 || mb.OutputPricePerMTok <= 0 || mb.PricingSource != protocol.UsagePricingSourceOnline {
+			t.Fatalf("expected populated model pricing on sample breakdown %q, got %+v", mb.Model, mb)
 		}
 	}
 
@@ -236,7 +247,7 @@ func TestUsageViewSampleBilingualFiltersChartAndEmptyState(t *testing.T) {
 	app.setUsageHarnessFilter("")
 	tt.Frame()
 
-	// Switch to zh-CN and verify bilingual Usage copy
+	// Switch to zh-CN and verify bilingual Usage copy & Chinese 万/百万 units
 	app.localeOverride = "zh-CN"
 	app.notifyAll()
 	tt.Frame()
@@ -250,6 +261,8 @@ func TestUsageViewSampleBilingualFiltersChartAndEmptyState(t *testing.T) {
 		"按引擎",
 		"按项目",
 		"最近会话",
+		"万",
+		"$5/$25 /百万",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("zh-CN Usage view missing %q; texts=%v", want, tt.Texts())
@@ -571,13 +584,29 @@ func TestUsageViewLiveDaemonIntegration(t *testing.T) {
 			tt.HasText("Live Droid Usage Thread")
 	}, "live daemon usage summary rendered in Usage page")
 
-	// Verify reported + estimated spend subline and compact token totals rendered
+	// Verify reported + estimated spend subline, compact token totals, and model unit pricing rendered
 	if !tt.HasText("$0.61") {
 		t.Fatalf("expected reported $0.61 ($0.42+$0.19) cost in live Usage view; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("3 turns") {
 		t.Fatalf("expected '3 turns' in live Usage view; texts=%v", tt.Texts())
 	}
+	for _, wantRate := range []string{"$1.75/$14 /1M", "$5/$25 /1M", "$3/$15 /1M"} {
+		if !tt.HasText(wantRate) {
+			t.Fatalf("expected unit pricing %q in live Usage view; texts=%v", wantRate, tt.Texts())
+		}
+	}
+
+	// Clicking Refresh triggers an explicit pricing re-sync reload cleanly
+	seqBeforeRefresh := app.usageReqSeq
+	usageTestClickRole(t, tt, ui.RoleButton, "Refresh")
+	usageTestWaitFor(t, tt, 5*time.Second, func() bool {
+		return app.usageReqSeq > seqBeforeRefresh &&
+			!app.usageLoading &&
+			app.usageSummary != nil &&
+			app.usageSummary.Totals.Turns == 3 &&
+			tt.HasText("$1.75/$14 /1M")
+	}, "live daemon usage refresh reload")
 
 	// Filter live query by Droid harness and verify daemon returns only 1 Droid turn
 	usageTestClickRole(t, tt, ui.RoleRadio, "Droid")

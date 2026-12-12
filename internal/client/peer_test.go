@@ -443,17 +443,17 @@ func TestPoolPeerRPCWrappersHydrationDegradationAndCleanup(t *testing.T) {
 
 	// 3. GetPeerPolicy & SetPeerPolicy (host-level + project-level).
 	gotHostPol, err := pool.GetPeerPolicy(ctx, "host-prpc", "")
-	if err != nil || gotHostPol.Policy != protocol.PeerPolicyAutoCollaborate {
+	if err != nil || gotHostPol.Policy != protocol.PeerPolicyAutoCollaborate || !gotHostPol.SteerOnConflict {
 		t.Fatalf("GetPeerPolicy(host) = %+v err=%v", gotHostPol, err)
 	}
 	askMode := protocol.PeerPolicyAskOnWake
-	steer := true
+	steer := false
 	updatedProjPol, err := pool.SetPeerPolicy(ctx, "host-prpc", protocol.PeerPolicySetParams{
 		ProjectID:       proj.ID,
 		Policy:          &askMode,
 		SteerOnConflict: &steer,
 	})
-	if err != nil || updatedProjPol.Policy != protocol.PeerPolicyAskOnWake || !updatedProjPol.SteerOnConflict {
+	if err != nil || updatedProjPol.Policy != protocol.PeerPolicyAskOnWake || updatedProjPol.SteerOnConflict {
 		t.Fatalf("SetPeerPolicy(proj) = %+v err=%v", updatedProjPol, err)
 	}
 	snap := pool.Snapshot()

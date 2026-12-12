@@ -120,6 +120,12 @@ class IosAppPreferences(
         defaults.setBool(prefs.onAttention, forKey = KEY_SOUND_ON_ATTENTION)
     }
 
+    override fun isLiveUpdatesEnabled(): Boolean = readBool(KEY_LIVE_UPDATES_ENABLED, true)
+
+    override fun setLiveUpdatesEnabled(enabled: Boolean) {
+        defaults.setBool(enabled, forKey = KEY_LIVE_UPDATES_ENABLED)
+    }
+
     companion object {
         private const val KEY_THEME = "skein.ui.theme_id"
         private const val KEY_LANGUAGE = "skein.ui.language_tag"
@@ -136,5 +142,6 @@ class IosAppPreferences(
         private const val KEY_SOUND_ON_DONE = "skein.ui.sound_on_done"
         private const val KEY_SOUND_ON_INPUT = "skein.ui.sound_on_input"
         private const val KEY_SOUND_ON_ATTENTION = "skein.ui.sound_on_attention"
+        private const val KEY_LIVE_UPDATES_ENABLED = "skein.ui.live_updates_enabled"
     }
 }

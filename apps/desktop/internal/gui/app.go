@@ -621,6 +621,7 @@ func New(opts Options) *App {
 		hookSeenOverlaps:           make(map[string]bool),
 		peerPolicyMode:             protocol.PeerPolicyAutoCollaborate,
 		peerAmbientMode:            protocol.PeerAmbientDelta,
+		peerSteerOnConflict:        true,
 		soundConfig:                defaultSound,
 		sound:                      NewSoundPlayer(defaultSound, opts.Headless),
 		approvalMode:               "boundary",

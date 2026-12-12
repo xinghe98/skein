@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Shield
@@ -82,6 +84,7 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.PlatformBuildInfo
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
+import io.github.xinghe98.skein.platform.rememberPlatformLiveUpdatesController
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
@@ -135,6 +138,11 @@ fun SettingsScreen(
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val clipboard = rememberPlatformClipboard()
+    val liveUpdatesController = rememberPlatformLiveUpdatesController { granted ->
+        if (granted && uiState.liveUpdatesEnabled) {
+            actions.onSetLiveUpdatesEnabled(true)
+        }
+    }
     var diagnosticsCopied by remember { mutableStateOf(false) }
 
     LaunchedEffect(diagnosticsCopied) {
@@ -149,6 +157,7 @@ fun SettingsScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     }
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     val hostNames = remember(uiState.hosts) {
         uiState.hosts.associate { it.host.id to it.host.name.ifBlank { it.host.id } }
@@ -179,7 +188,7 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = topInset + 8.dp,
-                bottom = SkeinFloatingChromeBottomPadding,
+                bottom = SkeinFloatingChromeBottomPadding + bottomInset,
             ),
         ) {
             item(key = "settings-header") {
@@ -326,7 +335,7 @@ fun SettingsScreen(
                     ),
                 )
 
-                SkeinSegmentedGroup(count = 8) { idx, shape ->
+                SkeinSegmentedGroup(count = 9) { idx, shape ->
                     when (idx) {
                         // 1A. Language (Sliding Pill Bar)
                         0 -> SkeinSegmentedRow(shape = shape) {
@@ -514,8 +523,151 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 1E. Approval Policy (Sliding Pill Bar)
-                        4 -> SkeinSegmentedRow(shape = shape) {
+                        // 1E. Agent Live Updates / Fluid Cloud
+                        4 -> {
+                            val liveStatus = liveUpdatesController.status
+                            SkeinSegmentedRow(shape = shape) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        SkeinIconTile(
+                                            icon = Icons.Outlined.NotificationsActive,
+                                            tint = colors.activeControlTint,
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = skeinString(SkeinStr.settings_live_updates_label),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = colors.text,
+                                            )
+                                            Text(
+                                                text = skeinString(SkeinStr.settings_live_updates_desc),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textMuted,
+                                            )
+                                        }
+                                        SkeinSwitch(
+                                            checked = uiState.liveUpdatesEnabled,
+                                            onCheckedChange = { checked ->
+                                                actions.onSetLiveUpdatesEnabled(checked)
+                                                if (checked && !liveStatus.notificationsEnabled) {
+                                                    liveUpdatesController.requestNotificationPermission()
+                                                }
+                                            },
+                                        )
+                                    }
+
+                                    AnimatedVisibility(
+                                        visible = uiState.liveUpdatesEnabled &&
+                                            (liveStatus.promotedUpdatesSupported || !liveStatus.notificationsEnabled),
+                                        enter = SkeinMotion.expandEnter(reducedMotion),
+                                        exit = SkeinMotion.collapseExit(reducedMotion),
+                                    ) {
+                                        val statusDotColor = when {
+                                            !liveStatus.notificationsEnabled -> tokens.statusFailed
+                                            liveStatus.promotedUpdatesSupported && !liveStatus.promotedUpdatesEnabled ->
+                                                tokens.statusApproval
+                                            else -> colors.badgeSuccess
+                                        }
+                                        val statusLabel = when {
+                                            !liveStatus.notificationsEnabled ->
+                                                skeinString(SkeinStr.settings_live_updates_status_notif_off)
+                                            liveStatus.promotedUpdatesSupported && !liveStatus.promotedUpdatesEnabled ->
+                                                skeinString(SkeinStr.settings_live_updates_status_promo_off)
+                                            else -> skeinString(SkeinStr.settings_live_updates_status_ready)
+                                        }
+
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(colors.surfaceInset)
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = SkeinTheme.cardBg,
+                                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(6.dp)
+                                                            .clip(CircleShape)
+                                                            .background(statusDotColor),
+                                                    )
+                                                    Text(
+                                                        text = statusLabel,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = colors.text,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+
+                                            if (liveStatus.promotedUpdatesSupported) {
+                                                Text(
+                                                    text = skeinString(SkeinStr.settings_live_updates_open_settings_desc),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.textMuted,
+                                                )
+                                            }
+
+                                            if (!liveStatus.notificationsEnabled || liveStatus.promotedUpdatesSupported) {
+                                                FlowRow(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    if (!liveStatus.notificationsEnabled) {
+                                                        SettingsActionPill(
+                                                            label = skeinString(SkeinStr.settings_live_updates_allow_notifications),
+                                                            containerColor = tokens.primaryBtnBg,
+                                                            contentColor = tokens.primaryBtnText,
+                                                            onClick = { liveUpdatesController.requestNotificationPermission() },
+                                                        )
+                                                    }
+                                                    if (liveStatus.promotedUpdatesSupported) {
+                                                        val emphasizeSettings = liveStatus.notificationsEnabled &&
+                                                            !liveStatus.promotedUpdatesEnabled
+                                                        SettingsActionPill(
+                                                            label = skeinString(SkeinStr.settings_live_updates_open_settings),
+                                                            containerColor = if (emphasizeSettings) {
+                                                                tokens.primaryBtnBg
+                                                            } else {
+                                                                tokens.secondaryBtnBg
+                                                            },
+                                                            contentColor = if (emphasizeSettings) {
+                                                                tokens.primaryBtnText
+                                                            } else {
+                                                                colors.text
+                                                            },
+                                                            onClick = { liveUpdatesController.openLiveUpdateSettings() },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 1F. Approval Policy (Sliding Pill Bar)
+                        5 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.Top,
@@ -551,8 +703,8 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 1F. Peer Collaboration Policy (4-way radio cards with detailed bilingual descriptions)
-                        5 -> {
+                        // 1G. Peer Collaboration Policy (4-way radio cards with detailed bilingual descriptions)
+                        6 -> {
                             val peerControlsEnabled = targetPeerHostId.isNotBlank() && !isPeerPolicyLocked
                             SkeinSegmentedRow(shape = shape) {
                                 Column(
@@ -674,8 +826,8 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 1G. Sibling Context Updates Toggle
-                        6 -> {
+                        // 1H. Sibling Context Updates Toggle
+                        7 -> {
                             val ambientEnabled = targetPeerHostId.isNotBlank() && !isPeerPolicyLocked && !isPeerPolicyOff
                             val ambientChecked = currentPeerPolicy.ambient == ProtocolConstants.PEER_AMBIENT_DELTA
                             SkeinSegmentedRow(
@@ -749,7 +901,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 1H. Conflict Auto-Steer Toggle
+                        // 1I. Conflict Auto-Steer Toggle
                         else -> {
                             val steerConflictEnabled = targetPeerHostId.isNotBlank() && !isPeerPolicyLocked && !isPeerPolicyOff
                             val steerConflictChecked = currentPeerPolicy.steerOnConflict
@@ -1155,6 +1307,8 @@ fun SettingsScreen(
                                         SkeinProjectTile(
                                             name = proj.name.ifBlank { proj.id },
                                             size = 40.dp,
+                                            iconPngBase64 = proj.iconPngBase64,
+                                            iconHash = proj.iconHash,
                                         )
                                         Column(
                                             modifier = Modifier.weight(1f),
@@ -1808,6 +1962,7 @@ private fun buildRedactedDiagnosticsJson(uiState: SkeinUiState): String {
         put("sidebar_sort", JsonPrimitive(uiState.sortOrder.wireValue))
         put("diff_order", JsonPrimitive(uiState.diffOrder.id))
         put("approval_policy", JsonPrimitive(uiState.approvalPolicy.id))
+        put("live_updates_enabled", JsonPrimitive(uiState.liveUpdatesEnabled))
         put("default_harness", JsonPrimitive(uiState.defaultHarness))
         put("default_access_mode", JsonPrimitive(uiState.defaultAccessMode))
         put("demo_mode", JsonPrimitive(uiState.demoMode))

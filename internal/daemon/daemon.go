@@ -28,6 +28,7 @@ import (
 	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/internal/adapter/pty"
 	"github.com/xinghe98/skein/internal/config"
+	"github.com/xinghe98/skein/internal/pricing"
 	"github.com/xinghe98/skein/internal/store"
 	"github.com/xinghe98/skein/internal/transport"
 	"github.com/xinghe98/skein/internal/worktree"
@@ -64,8 +65,10 @@ type Config struct {
 	PTYMgr             *pty.Manager
 	ApprovalPolicy     ApprovalBoundaryPolicy
 	PeerPolicy         *protocol.PeerPolicy
-	DefaultLocale      string
-	SkipCatalogPrewarm bool
+	DefaultLocale       string
+	SkipCatalogPrewarm  bool
+	EnableOnlinePricing bool
+	PricingManager      *pricing.Manager
 }
 
 // Server hosts skeind's orchestration engine across loopback WS, optional TLS 1.3 WSS,
@@ -79,9 +82,11 @@ type Server struct {
 	writeEndpoint      bool
 	skipCatalogPrewarm bool
 
-	store       *store.Store
-	ownsStore   bool
-	hub         *EventHub
+	store          *store.Store
+	ownsStore      bool
+	pricingMgr     *pricing.Manager
+	ownsPricingMgr bool
+	hub            *EventHub
 	approvals   *ApprovalQueue
 	worktreeMgr *worktree.Manager
 	ptyMgr       *pty.Manager
@@ -90,6 +95,7 @@ type Server struct {
 	peerAuth     *PeerAuthManager
 	peerPresence *PeerPresenceTracker
 	peerCoord    *PeerCoordinator
+	projectIcons *projectIconManager
 
 	loopbackListenCfg string
 	wssListenCfg      string
@@ -179,6 +185,16 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		ownsStore = true
 	}
 
+	pricingMgr := cfg.PricingManager
+	ownsPricingMgr := false
+	if pricingMgr == nil && cfg.EnableOnlinePricing {
+		pricingMgr = pricing.NewManager(pricing.Config{HomeDir: homeDir})
+		ownsPricingMgr = true
+	}
+	if pricingMgr != nil {
+		st.SetPricingResolver(pricingMgr)
+	}
+
 	hub := NewEventHub(defaultSubscriberBuffer)
 	approvals := NewApprovalQueue(st, hub)
 	approvals.SetBoundaryPolicy(cfg.ApprovalPolicy)
@@ -238,6 +254,8 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		skipCatalogPrewarm: cfg.SkipCatalogPrewarm,
 		store:              st,
 		ownsStore:          ownsStore,
+		pricingMgr:         pricingMgr,
+		ownsPricingMgr:     ownsPricingMgr,
 		hub:                hub,
 		approvals:          approvals,
 		worktreeMgr:        wtMgr,
@@ -296,7 +314,9 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		srv.closePeerConnsForSession(sessionID)
 		srv.peerCoord.ClearSessionState(sessionID)
 	})
+	srv.projectIcons = newProjectIconManager(st, srv.broadcastProjectUpdated, srv.shutdownCh, &srv.bgWG)
 	orch.SetOnHarnessesUpdated(srv.broadcastHarnessesUpdated)
+	orch.SetOnSessionTurnStarted(srv.projectIcons.ScheduleProbe)
 	return srv, nil
 }
 
@@ -388,6 +408,9 @@ func (s *Server) Start(ctx context.Context) error {
 
 	if !s.skipCatalogPrewarm {
 		s.orch.PrewarmModelCatalogs()
+	}
+	if s.pricingMgr != nil {
+		s.pricingMgr.Prewarm()
 	}
 
 	return nil
@@ -754,6 +777,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		if s.peerAuth != nil {
 			s.peerAuth.RevokeAll()
 		}
+		if s.projectIcons != nil {
+			s.projectIcons.Close()
+		}
+		if s.ownsPricingMgr && s.pricingMgr != nil {
+			s.pricingMgr.Close()
+		}
 
 		s.bgWG.Wait()
 
@@ -986,6 +1015,26 @@ func (s *Server) broadcastHarnessesUpdated(harnesses []protocol.HarnessInfo) {
 	notif, err := protocol.NewNotification(
 		protocol.NotifyHarnessesUpdated,
 		protocol.HarnessesUpdatedPayload{Harnesses: harnesses},
+	)
+	if err != nil {
+		return
+	}
+	raw, err := json.Marshal(notif)
+	if err != nil {
+		return
+	}
+	s.broadcastNotification(raw)
+}
+
+func (s *Server) broadcastProjectUpdated(proj protocol.Project) {
+	select {
+	case <-s.shutdownCh:
+		return
+	default:
+	}
+	notif, err := protocol.NewNotification(
+		protocol.NotifyProjectUpdated,
+		protocol.ProjectUpdatedPayload{Project: proj},
 	)
 	if err != nil {
 		return

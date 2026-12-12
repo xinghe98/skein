@@ -108,6 +108,21 @@ object SkeinMotion {
     fun <T> emphasisSpec(reducedMotion: Boolean): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else tween(durationMillis = RouteEnterMs, easing = EaseOutExpo)
 
+    /** Scale the newly focused bottom tab glyph snaps down to before springing back to 1. */
+    const val NavIconPopFromScale: Float = 0.82f
+
+    /** Leading edge of the bottom tab capsule: reaches the target tab first. */
+    fun <T> navCapsuleLeadSpring(reducedMotion: Boolean): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else spring(dampingRatio = 0.82f, stiffness = 900f)
+
+    /** Trailing edge of the bottom tab capsule: lags behind so the capsule briefly stretches. */
+    fun <T> navCapsuleTrailSpring(reducedMotion: Boolean): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else spring(dampingRatio = 0.86f, stiffness = 360f)
+
+    /** Gently underdamped release for the focused bottom tab glyph pop. */
+    fun <T> navIconPopSpring(reducedMotion: Boolean): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else spring(dampingRatio = 0.55f, stiffness = 520f)
+
     fun intOffsetSpatialSpec(reducedMotion: Boolean): FiniteAnimationSpec<IntOffset> =
         if (reducedMotion) snap() else tween(durationMillis = RouteEnterMs, easing = EaseOutExpo)
 

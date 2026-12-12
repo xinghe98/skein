@@ -179,7 +179,7 @@ func DefaultConfig() AppConfig {
 		Peer: PeerConfig{
 			Policy:          string(protocol.PeerPolicyAutoCollaborate),
 			Ambient:         string(protocol.PeerAmbientDelta),
-			SteerOnConflict: false,
+			SteerOnConflict: true,
 			MaxHopDepth:     protocol.PeerDefaultMaxHopDepth,
 			TokenCap:        protocol.PeerDefaultTokenCap,
 			WakeCooldownSec: protocol.PeerDefaultWakeCooldownSec,
@@ -347,7 +347,7 @@ relay_auto_bind = false
 policy = "auto_collaborate"
 # 无感态势注入 / Ambient workspace peer context: "off" | "delta"
 ambient = "delta"
-steer_on_conflict = false
+steer_on_conflict = true
 max_hop_depth = 4
 token_cap = 400
 wake_cooldown_sec = 5

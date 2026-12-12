@@ -1914,6 +1914,7 @@ func (app *App) renderSettingsProjectsPage(_ ThemeSpec) {
 							s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.45))),
 						).
 						Children(func() {
+							renderProjectBadge(spec, pg.ID, pg.Name, pg.IconHash, pg.IconPNGBase64, 24, 24, 10, 0, 0)
 							ui.Column().Style(s.Grow(1), s.MinWidth(200), s.Gap(3)).Children(func() {
 								ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 									ui.Text(pg.Name).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))

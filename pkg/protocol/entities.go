@@ -44,6 +44,9 @@ type Project struct {
 	Name          string    `json:"name"`
 	RootPath      string    `json:"root_path"`
 	DefaultBranch string    `json:"default_branch"`
+	IconPNGBase64 string    `json:"icon_png_base64,omitempty"`
+	IconHash      string    `json:"icon_hash,omitempty"`
+	IconSource    string    `json:"icon_source,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
@@ -288,7 +291,7 @@ func DefaultPeerPolicy() PeerPolicy {
 	return PeerPolicy{
 		Policy:          PeerPolicyAutoCollaborate,
 		Ambient:         PeerAmbientDelta,
-		SteerOnConflict: false,
+		SteerOnConflict: true,
 		MaxHopDepth:     PeerDefaultMaxHopDepth,
 		TokenCap:        PeerDefaultTokenCap,
 		WakeCooldownSec: PeerDefaultWakeCooldownSec,

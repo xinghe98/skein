@@ -630,7 +630,7 @@ func TestPeerConfigDefaultsValidationAndUnknownKeys(t *testing.T) {
 	defPeer := mgr.Current().Config.Peer
 	if defPeer.Policy != "auto_collaborate" ||
 		defPeer.Ambient != "delta" ||
-		defPeer.SteerOnConflict ||
+		!defPeer.SteerOnConflict ||
 		defPeer.MaxHopDepth != 4 ||
 		defPeer.TokenCap != 400 ||
 		defPeer.WakeCooldownSec != 5 {
@@ -670,7 +670,7 @@ func TestPeerConfigDefaultsValidationAndUnknownKeys(t *testing.T) {
 	validPeerTOML := `[peer]
 policy = "ask_on_wake"
 ambient = "off"
-steer_on_conflict = true
+steer_on_conflict = false
 max_hop_depth = 8
 token_cap = 128
 wake_cooldown_sec = 0
@@ -684,7 +684,7 @@ wake_cooldown_sec = 0
 	}
 	if snapValid.Config.Peer.Policy != "ask_on_wake" ||
 		snapValid.Config.Peer.Ambient != "off" ||
-		!snapValid.Config.Peer.SteerOnConflict ||
+		snapValid.Config.Peer.SteerOnConflict ||
 		snapValid.Config.Peer.MaxHopDepth != 8 ||
 		snapValid.Config.Peer.TokenCap != 128 ||
 		snapValid.Config.Peer.WakeCooldownSec != 0 {

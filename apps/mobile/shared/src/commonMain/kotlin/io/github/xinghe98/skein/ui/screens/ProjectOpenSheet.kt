@@ -358,6 +358,8 @@ fun ProjectOpenSheet(
                                             SkeinProjectTile(
                                                 name = proj.name.ifBlank { proj.id },
                                                 size = 28.dp,
+                                                iconPngBase64 = proj.iconPngBase64,
+                                                iconHash = proj.iconHash,
                                             )
                                             Column(
                                                 modifier = Modifier.weight(1f),

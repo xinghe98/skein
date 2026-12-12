@@ -3,14 +3,18 @@ package daemon_test
 import (
 	"context"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/daemon"
+	"github.com/xinghe98/skein/internal/pricing"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -249,5 +253,143 @@ func TestDaemonUsageRecordingSummaryAndDeleteDurability(t *testing.T) {
 	}
 	if afterDelete.Totals.Turns != 2 || afterDelete.Totals.TotalTokens != 7400 {
 		t.Fatalf("usage history lost after session delete: %+v", afterDelete.Totals)
+	}
+}
+
+func TestDaemonUsageAutoCalculatesCostFromOnlinePricingAndRefresh(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	var tierVersion atomic.Int32
+	tierVersion.Store(1)
+
+	priceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/openrouter" {
+			if tierVersion.Load() == 1 {
+				_, _ = w.Write([]byte(`{
+					"data": [{
+						"id": "acme/nebula-coder-7",
+						"pricing": {
+							"prompt": "0.000004",
+							"completion": "0.000020",
+							"input_cache_read": "0.0000004"
+						}
+					}]
+				}`))
+			} else {
+				_, _ = w.Write([]byte(`{
+					"data": [{
+						"id": "acme/nebula-coder-7",
+						"pricing": {
+							"prompt": "0.000006",
+							"completion": "0.000030",
+							"input_cache_read": "0.0000006"
+						}
+					}]
+				}`))
+			}
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer priceSrv.Close()
+
+	homeDir := filepath.Join(t.TempDir(), "skein-online-pricing-home")
+	repoRoot := initGitRepo(t)
+	pricingMgr := pricing.NewManager(pricing.Config{
+		HomeDir:       homeDir,
+		OpenRouterURL: priceSrv.URL + "/openrouter",
+		HTTPClient:    priceSrv.Client(),
+	})
+	defer pricingMgr.Close()
+
+	agyDrv := &usageMockDriver{
+		kind:         protocol.HarnessAntigravity,
+		defaultModel: "acme/nebula-coder-7-xhigh",
+		nextUsage: protocol.TokenUsage{
+			InputTokens:  100_000,
+			OutputTokens: 25_000,
+			CachedTokens: 50_000,
+		},
+	}
+
+	_, _ = startTestServer(t, daemon.Config{
+		HomeDir:        homeDir,
+		HostID:         "host-pricing-e2e",
+		HostName:       "pricing-box",
+		LoopbackListen: "127.0.0.1:0",
+		WriteEndpoint:  true,
+		Drivers:        []adapter.Driver{agyDrv},
+		PricingManager: pricingMgr,
+	})
+
+	pool := client.NewPool(client.PoolOptions{HomeDir: homeDir})
+	defer pool.Close()
+
+	hs, err := pool.ConnectLocal(ctx, homeDir, false, nil)
+	if err != nil {
+		t.Fatalf("ConnectLocal: %v", err)
+	}
+	proj, err := pool.OpenProject(ctx, hs.Host.ID, repoRoot, "pricing-proj")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	sess, err := pool.CreateSession(ctx, hs.Host.ID, protocol.CreateSessionParams{
+		ProjectID: proj.ID,
+		Title:     "Online Pricing Thread",
+		Harness:   protocol.HarnessAntigravity,
+		Model:     "acme/nebula-coder-7-xhigh",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := pool.StartTurn(ctx, hs.Host.ID, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "calculate online cost",
+	}, ""); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+
+	var sum1 protocol.UsageSummaryResult
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		sum1, err = pool.GetUsageSummary(ctx, hs.Host.ID, protocol.UsageSummaryParams{
+			Range: protocol.UsageRangeToday,
+		})
+		if err == nil && sum1.Totals.Turns >= 1 {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("GetUsageSummary v1: %v", err)
+	}
+	// v1 rates: 100K*$4/M ($0.40) + 50K*$0.4/M ($0.02) + 25K*$20/M ($0.50) = $0.92.
+	if sum1.PricingSource != protocol.UsagePricingSourceOnline || sum1.PricingSyncedAt == nil {
+		t.Fatalf("expected online pricing metadata, got source=%q syncedAt=%v", sum1.PricingSource, sum1.PricingSyncedAt)
+	}
+	if math.Abs(sum1.Totals.EstimatedCostUSD-0.92) > 1e-6 || sum1.Totals.UnpricedTurns != 0 {
+		t.Fatalf("v1 totals = %+v, want EstimatedCostUSD=0.92 UnpricedTurns=0", sum1.Totals)
+	}
+	if len(sum1.ByModel) != 1 || sum1.ByModel[0].InputPricePerMTok != 4.0 || sum1.ByModel[0].OutputPricePerMTok != 20.0 {
+		t.Fatalf("v1 ByModel unit pricing mismatch: %+v", sum1.ByModel)
+	}
+
+	// Upstream internet pricing changes -> RefreshPricing: true immediately recalculates historical cost!
+	tierVersion.Store(2)
+	sum2, err := pool.GetUsageSummary(ctx, hs.Host.ID, protocol.UsageSummaryParams{
+		Range:          protocol.UsageRangeToday,
+		RefreshPricing: true,
+	})
+	if err != nil {
+		t.Fatalf("GetUsageSummary v2 force refresh: %v", err)
+	}
+	// v2 rates: 100K*$6/M ($0.60) + 50K*$0.6/M ($0.03) + 25K*$30/M ($0.75) = $1.38.
+	if math.Abs(sum2.Totals.EstimatedCostUSD-1.38) > 1e-6 {
+		t.Fatalf("v2 EstimatedCostUSD = %.6f, want 1.38 after RefreshPricing", sum2.Totals.EstimatedCostUSD)
+	}
+	if len(sum2.ByModel) != 1 || sum2.ByModel[0].InputPricePerMTok != 6.0 || sum2.ByModel[0].OutputPricePerMTok != 30.0 {
+		t.Fatalf("v2 ByModel unit pricing mismatch: %+v", sum2.ByModel)
 	}
 }

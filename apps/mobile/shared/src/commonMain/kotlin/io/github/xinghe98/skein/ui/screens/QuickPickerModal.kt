@@ -99,6 +99,8 @@ private sealed class PickerEntry {
         override val score: Int,
         val session: Session,
         val projectName: String,
+        val projectIconPngBase64: String = "",
+        val projectIconHash: String = "",
         val branch: String,
     ) : PickerEntry()
 
@@ -110,6 +112,8 @@ private sealed class PickerEntry {
         val projectId: String,
         val hostId: String,
         val projectName: String,
+        val projectIconPngBase64: String = "",
+        val projectIconHash: String = "",
         val modified: Boolean,
     ) : PickerEntry()
 
@@ -168,7 +172,8 @@ fun QuickPickerModal(
 
         val threads = mutableListOf<PickerEntry.ThreadEntry>()
         uiState.sessions.forEach { sess ->
-            val projName = projectMap[sess.projectId]?.name?.ifBlank { noProjectLabel } ?: noProjectLabel
+            val proj = projectMap[sess.projectId]
+            val projName = proj?.name?.ifBlank { noProjectLabel } ?: noProjectLabel
             val branch = sess.sourceContext?.branch?.ifBlank { "" }
                 ?: uiState.worktreeForSession(sess.id)?.branch.orEmpty()
             val haystack = "${sess.title} $projName $branch ${sess.harness} ${sess.model} ${sess.id}"
@@ -179,6 +184,8 @@ fun QuickPickerModal(
                     score = score + 20,
                     session = sess,
                     projectName = projName,
+                    projectIconPngBase64 = proj?.iconPngBase64.orEmpty(),
+                    projectIconHash = proj?.iconHash.orEmpty(),
                     branch = branch,
                 )
             }
@@ -208,6 +215,8 @@ fun QuickPickerModal(
                             projectId = pid,
                             hostId = hostId,
                             projectName = projName,
+                            projectIconPngBase64 = proj?.iconPngBase64.orEmpty(),
+                            projectIconHash = proj?.iconHash.orEmpty(),
                             modified = true,
                         )
                     }
@@ -233,6 +242,8 @@ fun QuickPickerModal(
                         projectId = pid,
                         hostId = hostId,
                         projectName = projName,
+                        projectIconPngBase64 = proj?.iconPngBase64.orEmpty(),
+                        projectIconHash = proj?.iconHash.orEmpty(),
                         modified = dedupKey in modifiedKeys,
                     )
                 }
@@ -575,7 +586,12 @@ private fun PickerThreadRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    SkeinProjectTile(name = entry.projectName, size = 14.dp)
+                    SkeinProjectTile(
+                        name = entry.projectName,
+                        size = 14.dp,
+                        iconPngBase64 = entry.projectIconPngBase64,
+                        iconHash = entry.projectIconHash,
+                    )
                     Text(
                         text = entry.projectName,
                         color = colors.textMuted,
@@ -655,7 +671,12 @@ private fun PickerFileRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    SkeinProjectTile(name = entry.projectName, size = 14.dp)
+                    SkeinProjectTile(
+                        name = entry.projectName,
+                        size = 14.dp,
+                        iconPngBase64 = entry.projectIconPngBase64,
+                        iconHash = entry.projectIconHash,
+                    )
                     Text(
                         text = entry.projectName,
                         color = tokens.mutedFileText,

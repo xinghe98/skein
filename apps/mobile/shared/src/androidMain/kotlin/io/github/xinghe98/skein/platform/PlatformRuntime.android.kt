@@ -1,8 +1,13 @@
 package io.github.xinghe98.skein.platform
 
+import android.Manifest
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -18,6 +23,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -29,6 +35,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -132,6 +143,148 @@ actual fun rememberPlatformReduceMotion(): Boolean {
         }
     }
     return reduced
+}
+
+private fun readAndroidLiveUpdatesStatus(context: Context): PlatformLiveUpdatesStatus {
+    val nm = context.getSystemService(NotificationManager::class.java)
+    val postNotifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
+    val notificationsEnabled = postNotifGranted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+    val promotedSupported = Build.VERSION.SDK_INT >= 36
+    val promotedEnabled = if (promotedSupported && nm != null) {
+        runCatching { nm.canPostPromotedNotifications() }.getOrDefault(false)
+    } else {
+        false
+    }
+    return PlatformLiveUpdatesStatus(
+        supported = true,
+        notificationsEnabled = notificationsEnabled,
+        promotedUpdatesSupported = promotedSupported,
+        promotedUpdatesEnabled = promotedEnabled,
+    )
+}
+
+private fun launchFirstSettingsIntent(context: Context, intents: List<Intent>) {
+    for (intent in intents) {
+        try {
+            context.startActivity(intent)
+            return
+        } catch (_: ActivityNotFoundException) {
+            // Try next fallback settings screen.
+        } catch (_: SecurityException) {
+            // Try next fallback settings screen.
+        }
+    }
+}
+
+private fun openAndroidNotificationSettings(context: Context) {
+    launchFirstSettingsIntent(
+        context = context,
+        intents = listOf(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.fromParts("package", context.packageName, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ),
+    )
+}
+
+private fun openAndroidLiveUpdateSettings(context: Context) {
+    val intents = buildList {
+        if (Build.VERSION.SDK_INT >= 36) {
+            add(
+                Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+        add(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        add(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.fromParts("package", context.packageName, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+    launchFirstSettingsIntent(context = context, intents = intents)
+}
+
+@Composable
+actual fun rememberPlatformLiveUpdatesController(
+    onPermissionResult: (Boolean) -> Unit,
+): PlatformLiveUpdatesController {
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnPermissionResult by rememberUpdatedState(onPermissionResult)
+    var statusState by remember(appContext) {
+        mutableStateOf(readAndroidLiveUpdatesStatus(appContext))
+    }
+
+    val hasRegistry = LocalActivityResultRegistryOwner.current != null
+    val permissionLauncher = if (hasRegistry) {
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            statusState = readAndroidLiveUpdatesStatus(appContext)
+            currentOnPermissionResult(granted)
+        }
+    } else {
+        null
+    }
+
+    DisposableEffect(lifecycleOwner, appContext) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                statusState = readAndroidLiveUpdatesStatus(appContext)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    return remember(appContext, permissionLauncher) {
+        object : PlatformLiveUpdatesController {
+            override val status: PlatformLiveUpdatesStatus
+                get() = statusState
+
+            override fun requestNotificationPermission() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val postNotifGranted = ContextCompat.checkSelfPermission(
+                        appContext,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!postNotifGranted && permissionLauncher != null) {
+                        runCatching {
+                            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }.onFailure {
+                            openAndroidNotificationSettings(appContext)
+                        }
+                    } else {
+                        openAndroidNotificationSettings(appContext)
+                    }
+                } else {
+                    openAndroidNotificationSettings(appContext)
+                }
+            }
+
+            override fun openLiveUpdateSettings() {
+                openAndroidLiveUpdateSettings(appContext)
+            }
+
+            override fun refreshStatus() {
+                statusState = readAndroidLiveUpdatesStatus(appContext)
+            }
+        }
+    }
 }
 
 actual fun encodeQrMatrix(content: String, quietZone: Int): QrMatrix? {

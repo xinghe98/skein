@@ -11,6 +11,7 @@ import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.LiveActivityPayload
+import io.github.xinghe98.skein.protocol.LiveActivityRowDto
 import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.PlanStep
@@ -42,6 +43,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -62,6 +64,7 @@ class LiveActivityStateTest {
         )
 
         val syncCalls = mutableListOf<SyncCall>()
+        val enabledCalls = mutableListOf<Boolean>()
         var endCount: Int = 0
 
         override fun sync(snapshot: LiveActivitySnapshotDto, themeId: String, locale: String) {
@@ -70,6 +73,11 @@ class LiveActivityStateTest {
 
         override fun end() {
             endCount++
+        }
+
+        override fun setEnabled(enabled: Boolean) {
+            enabledCalls += enabled
+            super.setEnabled(enabled)
         }
     }
 
@@ -442,5 +450,247 @@ class LiveActivityStateTest {
                 "boundaryColor must handle \"peer_spawn\"",
                 colorBlock.contains("\"peer_spawn\""),
             )
+        }
+
+    @Test
+    fun `LiveActivitySnapshotDto with multi-row counters and primary_phase round-trips canonical snake_case JSON`() {
+        val dto = LiveActivitySnapshotDto(
+            active = true,
+            sessionId = "sess-appr-1",
+            hostName = "devbox-lab",
+            projectName = "skein",
+            title = "Approve force push",
+            harness = ProtocolConstants.HARNESS_CODEX,
+            status = ProtocolConstants.LIVE_STATUS_WAITING_APPROVAL,
+            pendingApprovalCount = 2,
+            runningSessionCount = 3,
+            updatedAtUnixMs = 1_796_270_123_000L,
+            rows = listOf(
+                LiveActivityRowDto(
+                    sessionId = "sess-appr-1",
+                    hostName = "devbox-lab",
+                    projectName = "skein",
+                    title = "Approve force push",
+                    harness = ProtocolConstants.HARNESS_CODEX,
+                    phase = ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL,
+                    updatedAtUnixMs = 1_796_270_123_000L,
+                ),
+                LiveActivityRowDto(
+                    sessionId = "sess-input-2",
+                    hostName = "devbox-lab",
+                    projectName = "skein",
+                    title = "Pick migration strategy",
+                    harness = ProtocolConstants.HARNESS_OMP,
+                    phase = ProtocolConstants.LIVE_PHASE_WAITING_INPUT,
+                    updatedAtUnixMs = 1_796_270_120_000L,
+                ),
+            ),
+            activeCount = 5,
+            attentionCount = 2,
+            failedCount = 1,
+            primaryPhase = ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL,
+        )
+
+        val encoded = ProtocolJson.encodeToString(LiveActivitySnapshotDto.serializer(), dto)
+        val obj = ProtocolJson.parseToJsonElement(encoded).jsonObject
+        assertEquals(5, obj["active_count"]?.jsonPrimitive?.content?.toInt())
+        assertEquals(2, obj["attention_count"]?.jsonPrimitive?.content?.toInt())
+        assertEquals(1, obj["failed_count"]?.jsonPrimitive?.content?.toInt())
+        assertEquals("waiting_for_approval", obj["primary_phase"]?.jsonPrimitive?.content)
+
+        val rowsJson = obj.getValue("rows").jsonArray
+        assertEquals(2, rowsJson.size)
+        val row0 = rowsJson[0].jsonObject
+        assertEquals("sess-appr-1", row0["session_id"]?.jsonPrimitive?.content)
+        assertEquals("devbox-lab", row0["host_name"]?.jsonPrimitive?.content)
+        assertEquals("skein", row0["project_name"]?.jsonPrimitive?.content)
+        assertEquals("waiting_for_approval", row0["phase"]?.jsonPrimitive?.content)
+        assertEquals(1_796_270_123_000L, row0["updated_at_unix_ms"]?.jsonPrimitive?.content?.toLong())
+        assertEquals("waiting_for_input", rowsJson[1].jsonObject["phase"]?.jsonPrimitive?.content)
+
+        val decoded = ProtocolJson.decodeFromString(LiveActivitySnapshotDto.serializer(), encoded)
+        assertEquals(dto, decoded)
+    }
+
+    @Test
+    fun `LocalPresenterRules projects waiting_for_approval before waiting_for_input excludes archived sessions and caps rows at 5`() {
+        val host = HostState(host = HostInfo(id = "h1", name = "mac-studio", connected = true))
+        val proj = Project(id = "p1", hostId = "h1", name = "skein")
+
+        // Question session has a NEWER updatedAt than command approval, yet approval must rank first
+        val apprSess = Session(
+            id = "sess-appr",
+            hostId = "h1",
+            projectId = "p1",
+            title = "Approve git push",
+            harness = ProtocolConstants.HARNESS_CODEX,
+            status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+            updatedAt = "2026-12-12T10:00:00Z",
+        )
+        val inputSess = Session(
+            id = "sess-input",
+            hostId = "h1",
+            projectId = "p1",
+            title = "Answer architecture question",
+            harness = ProtocolConstants.HARNESS_OMP,
+            status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+            updatedAt = "2026-12-12T11:00:00Z",
+        )
+        val archivedRunning = Session(
+            id = "sess-archived-run",
+            hostId = "h1",
+            projectId = "p1",
+            title = "Archived background job",
+            harness = ProtocolConstants.HARNESS_AGY,
+            status = ProtocolConstants.SESSION_RUNNING,
+            updatedAt = "2026-12-12T12:00:00Z",
+            archived = true,
+        )
+        val archivedApproval = Session(
+            id = "sess-archived-appr",
+            hostId = "h1",
+            projectId = "p1",
+            title = "Archived approval job",
+            harness = ProtocolConstants.HARNESS_CODEX,
+            status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+            updatedAt = "2026-12-12T12:05:00Z",
+            archived = true,
+        )
+        val runningSessions = (1..5).map { idx ->
+            Session(
+                id = "sess-run-$idx",
+                hostId = "h1",
+                projectId = "p1",
+                title = "Worker $idx",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                status = ProtocolConstants.SESSION_RUNNING,
+                updatedAt = "2026-12-12T09:0$idx:00Z",
+            )
+        }
+
+        val snapshot = StateSnapshot(
+            hosts = listOf(host),
+            projects = listOf(proj),
+            sessions = (listOf(apprSess, inputSess, archivedRunning, archivedApproval) + runningSessions)
+                .associateBy { it.id },
+            approvals = mapOf(
+                apprSess.id to listOf(
+                    ApprovalRequest(
+                        approvalId = "a-cmd",
+                        sessionId = apprSess.id,
+                        kind = ProtocolConstants.APPROVAL_COMMAND,
+                        command = "git push --force",
+                        createdAt = "2026-12-12T10:01:00Z",
+                    ),
+                ),
+                inputSess.id to listOf(
+                    ApprovalRequest(
+                        approvalId = "a-q",
+                        sessionId = inputSess.id,
+                        kind = ProtocolConstants.APPROVAL_QUESTION,
+                        title = "Choose target branch",
+                        createdAt = "2026-12-12T11:01:00Z",
+                    ),
+                ),
+                archivedApproval.id to listOf(
+                    ApprovalRequest(
+                        approvalId = "a-arch",
+                        sessionId = archivedApproval.id,
+                        kind = ProtocolConstants.APPROVAL_COMMAND,
+                        command = "rm -rf /tmp/old",
+                        createdAt = "2026-12-12T12:06:00Z",
+                    ),
+                ),
+            ),
+        )
+
+        val live = LocalPresenterRules.computeLiveActivityState(snapshot)
+        assertTrue(live.active)
+        assertEquals(ProtocolConstants.LIVE_STATUS_WAITING_APPROVAL, live.status)
+        assertEquals(ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL, live.primaryPhase)
+        assertEquals("sess-appr", live.sessionId)
+        assertEquals(7, live.activeCount)
+        assertEquals(2, live.attentionCount)
+        assertEquals(5, live.runningSessionCount)
+        assertEquals(2, live.pendingApprovalCount)
+        assertEquals(0, live.failedCount)
+
+        // Capped at 5 rows, ordered: approval -> input -> top 3 most-recent running, zero archived
+        assertEquals(5, live.rows.size)
+        assertEquals("sess-appr", live.rows[0].sessionId)
+        assertEquals(ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL, live.rows[0].phase)
+        assertEquals("sess-input", live.rows[1].sessionId)
+        assertEquals(ProtocolConstants.LIVE_PHASE_WAITING_INPUT, live.rows[1].phase)
+        assertEquals(
+            listOf("sess-run-5", "sess-run-4", "sess-run-3"),
+            live.rows.drop(2).map { it.sessionId },
+        )
+        assertTrue(live.rows.drop(2).all { it.phase == ProtocolConstants.LIVE_PHASE_RUNNING })
+        assertTrue(live.rows.none { it.sessionId.startsWith("sess-archived") })
+    }
+
+    @Test
+    fun `SkeinAppViewModel setLiveUpdatesEnabled ends active Live Activity stops forwarding and re-forwards when re-enabled`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val bridge = RecordingLiveActivityBridge()
+            val prefs = InMemoryAppPreferences(liveUpdatesEnabled = true)
+            val host = HostState(host = HostInfo(id = "h1", name = "workstation", connected = true))
+            val proj = Project(id = "p1", hostId = "h1", name = "skein")
+            val running1 = Session(
+                id = "sess-live-a",
+                hostId = "h1",
+                projectId = "p1",
+                title = "Build Android APK",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                status = ProtocolConstants.SESSION_RUNNING,
+            )
+            val client = StatefulStubClient(
+                StateSnapshot(
+                    hosts = listOf(host),
+                    projects = listOf(proj),
+                    sessions = mapOf(running1.id to running1),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = prefs,
+                liveClientFactory = { client },
+                liveActivityBridge = bridge,
+                scope = this,
+            )
+
+            assertTrue(vm.uiState.value.liveUpdatesEnabled)
+            assertEquals(1, bridge.syncCalls.size)
+            assertEquals("sess-live-a", bridge.syncCalls.last().snapshot.sessionId)
+            assertEquals(0, bridge.endCount)
+
+            // Disabling ends the active Live Activity and persists preference
+            vm.setLiveUpdatesEnabled(false)
+            assertFalse(vm.uiState.value.liveUpdatesEnabled)
+            assertFalse(prefs.isLiveUpdatesEnabled())
+            assertEquals(1, bridge.endCount)
+            assertEquals(listOf(true, false), bridge.enabledCalls)
+
+            // Subsequent active snapshot and theme updates are NOT forwarded while disabled
+            val running2 = running1.copy(id = "sess-live-b", title = "Verify Live Updates")
+            client.setSnapshot(
+                StateSnapshot(
+                    hosts = listOf(host),
+                    projects = listOf(proj),
+                    sessions = mapOf(running2.id to running2),
+                ),
+            )
+            vm.setTheme(SkeinThemeId.DUSK_DARK)
+            assertEquals(1, bridge.syncCalls.size)
+
+            // Re-enabling immediately re-forwards the latest active snapshot and theme
+            vm.setLiveUpdatesEnabled(true)
+            assertTrue(vm.uiState.value.liveUpdatesEnabled)
+            assertTrue(prefs.isLiveUpdatesEnabled())
+            assertEquals(listOf(true, false, true), bridge.enabledCalls)
+            assertEquals(2, bridge.syncCalls.size)
+            assertEquals("sess-live-b", bridge.syncCalls.last().snapshot.sessionId)
+            assertEquals(SkeinThemeId.DUSK_DARK.id, bridge.syncCalls.last().themeId)
+            vm.close()
         }
 }

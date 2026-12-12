@@ -27,7 +27,8 @@
       "internal/client/sidebar_group.go",
       "internal/client/usage.go",
       "pkg/protocol/usage.go",
-      "pkg/protocol/pricing.go"
+      "pkg/protocol/pricing.go",
+      "pkg/protocol/pricing_catalog.go"
     ],
     "generator": "cmd/skein-gen",
     "generated_artifacts": [
@@ -299,10 +300,12 @@
     },
     {
       "id": "local_usage_analytics",
-      "summary": "Local-only Skein usage statistics (models, tokens, cache hit rate, harness-reported & offline-rate estimated USD spend, daily activity chart, harness/project/session breakdowns) with zero external billing API calls; Mobile promotes UsageScreen to top-level bottom tab / tablet rail (MainTab.USAGE) matching Desktop's permanent sidebar footer icon",
+      "summary": "Local-only Skein usage statistics (models, tokens, cache hit rate, harness-reported USD spend & automatic cost calculation from synced public online model pricing with local cache and offline fallback, per-model input/output rate badges, daily activity chart, harness/project/session breakdowns) with zero external billing API calls; Mobile promotes UsageScreen to top-level bottom tab / tablet rail (MainTab.USAGE) matching Desktop's permanent sidebar footer icon",
       "shared_go": [
         "pkg/protocol/usage.go",
         "pkg/protocol/pricing.go",
+        "pkg/protocol/pricing_catalog.go",
+        "internal/pricing/manager.go",
         "internal/store/migrations/007_usage_ledger.sql",
         "internal/store/usage_store.go",
         "internal/client/usage.go",
@@ -322,6 +325,43 @@
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/platform/PlatformTimezone.android.kt",
         "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/platform/PlatformTimezone.ios.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/UsageParityTest.kt"
+      ]
+    },
+    {
+      "id": "project_logo_lazy_auto_detection",
+      "summary": "Lazy non-blocking repository logo auto-detection (triggered when a session turn starts, never on open/list), pure-Go multi-format & SVG-to-64x64 PNG normalization, SQLite mtime caching, project.updated live push, and synced Desktop/Mobile decoded bitmap badges with monogram fallback",
+      "shared_go": [
+        "pkg/protocol/entities.go",
+        "pkg/protocol/methods.go",
+        "internal/store/migrations/008_project_icon.sql",
+        "internal/store/store.go",
+        "internal/store/project_icon_store_test.go",
+        "internal/daemon/project_icon.go",
+        "internal/daemon/project_icon_decode.go",
+        "internal/daemon/project_icon_test.go",
+        "internal/client/pool.go",
+        "internal/client/project_icon_test.go"
+      ],
+      "desktop": [
+        "apps/desktop/internal/gui/project_icon.go",
+        "apps/desktop/internal/gui/project_icon_test.go",
+        "apps/desktop/internal/gui/sidebar.go",
+        "apps/desktop/internal/gui/project_modal.go",
+        "apps/desktop/internal/gui/settings.go",
+        "apps/desktop/internal/gui/usage_view.go"
+      ],
+      "mobile": [
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ProtocolModels.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/platform/PlatformImageDecoder.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/platform/PlatformImageDecoder.android.kt",
+        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/platform/PlatformImageDecoder.ios.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SkeinExpressive.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ProjectOpenSheet.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/QuickPickerModal.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/UsageScreen.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ProjectIconParityTest.kt"
       ]
     }
   ],
@@ -388,6 +428,25 @@
         "apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinAgentActivityAttributes.swift",
         "apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinLiveActivityWidget.swift",
         "apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift"
+      ]
+    },
+    {
+      "id": "android_coloros_fluid_cloud_live_updates",
+      "summary": "Native Android 16 Promoted Ongoing Notifications / ColorOS Fluid Cloud capsule & multi-row live card driven by shared Go LiveActivitySnapshot",
+      "shared_go": [
+        "internal/client/presenter.go",
+        "pkg/mobile/bridge.go"
+      ],
+      "mobile": [
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/LiveActivityBridge.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/AndroidLiveActivityPresentation.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/AndroidLiveActivityBridge.kt",
+        "apps/mobile/shared/src/androidMain/res/values/live_activity_colors.xml",
+        "apps/mobile/shared/src/androidMain/res/values-night/live_activity_colors.xml",
+        "apps/mobile/shared/src/androidMain/res/drawable/ic_stat_skein.xml",
+        "apps/mobile/androidApp/src/main/AndroidManifest.xml",
+        "apps/mobile/androidApp/src/main/kotlin/io/github/xinghe98/skein/SkeinApplication.kt",
+        "apps/mobile/androidApp/src/main/kotlin/io/github/xinghe98/skein/MainActivity.kt"
       ]
     }
   ]

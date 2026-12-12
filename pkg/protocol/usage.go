@@ -23,6 +23,14 @@ const (
 	UsageCostSourceUnknown   = "unknown"
 )
 
+// Canonical model pricing catalog source labels reported on UsageSummaryResult
+// and UsageModelBreakdown.
+const (
+	UsagePricingSourceOnline  = "online"
+	UsagePricingSourceCache   = "cache"
+	UsagePricingSourceBuiltin = "builtin"
+)
+
 // Valid reports whether r is a supported UsageRange.
 func (r UsageRange) Valid() bool {
 	switch r {
@@ -46,13 +54,15 @@ func NormalizeUsageRange(raw UsageRange) (UsageRange, error) {
 }
 
 // UsageSummaryParams filters local Skein usage statistics returned by `usage.summary`.
-// All statistics are computed strictly from skeind's local event/usage store with zero
-// external provider billing or balance API calls.
+// Token and turn records are read strictly from skeind's local usage store with zero
+// external billing or balance API calls; unreported costs are calculated automatically
+// from synced public model pricing catalogs (cached locally, with offline fallback).
 type UsageSummaryParams struct {
 	Range                 UsageRange  `json:"range,omitempty"`
 	Harness               HarnessKind `json:"harness,omitempty"`
 	ProjectID             string      `json:"project_id,omitempty"`
 	TimezoneOffsetMinutes int         `json:"tz_offset_minutes,omitempty"`
+	RefreshPricing        bool        `json:"refresh_pricing,omitempty"`
 }
 
 // UsageTotals holds aggregated token, turn, session, and USD spend metrics.
@@ -87,11 +97,16 @@ type UsageModelBreakdown struct {
 	CachedTokens     int64       `json:"cached_tokens"`
 	CacheWriteTokens int64       `json:"cache_write_tokens"`
 	TotalTokens      int64       `json:"total_tokens"`
-	CostUSD          float64     `json:"cost_usd"`
-	CostSource       string      `json:"cost_source,omitempty"` // "reported" | "estimated" | "mixed" | "unknown"
-	TokenShare       float64     `json:"token_share,omitempty"` // 0..1
-	CostShare        float64     `json:"cost_share,omitempty"`  // 0..1
-	LastUsedAt       time.Time   `json:"last_used_at,omitempty"`
+	CostUSD                float64     `json:"cost_usd"`
+	CostSource             string      `json:"cost_source,omitempty"` // "reported" | "estimated" | "mixed" | "unknown"
+	InputPricePerMTok      float64     `json:"input_price_per_mtok,omitempty"`
+	OutputPricePerMTok     float64     `json:"output_price_per_mtok,omitempty"`
+	CacheReadPricePerMTok  float64     `json:"cache_read_price_per_mtok,omitempty"`
+	CacheWritePricePerMTok float64     `json:"cache_write_price_per_mtok,omitempty"`
+	PricingSource          string      `json:"pricing_source,omitempty"` // "online" | "cache" | "builtin"
+	TokenShare             float64     `json:"token_share,omitempty"`    // 0..1
+	CostShare              float64     `json:"cost_share,omitempty"`     // 0..1
+	LastUsedAt             time.Time   `json:"last_used_at,omitempty"`
 }
 
 // UsageHarnessBreakdown aggregates local Skein usage per harness engine.
@@ -156,8 +171,10 @@ type UsageSummaryResult struct {
 	ByHarness      []UsageHarnessBreakdown `json:"by_harness"`
 	ByProject      []UsageProjectBreakdown `json:"by_project"`
 	Daily          []UsageDailyPoint       `json:"daily"`
-	RecentSessions []UsageRecentSession    `json:"recent_sessions"`
-	GeneratedAt    time.Time               `json:"generated_at"`
+	RecentSessions  []UsageRecentSession    `json:"recent_sessions"`
+	PricingSource   string                  `json:"pricing_source,omitempty"` // "online" | "cache" | "builtin"
+	PricingSyncedAt *time.Time              `json:"pricing_synced_at,omitempty"`
+	GeneratedAt     time.Time               `json:"generated_at"`
 }
 
 // EffectiveTokenComponents splits a TokenUsage into non-overlapping billable components

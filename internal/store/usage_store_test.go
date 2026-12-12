@@ -918,3 +918,106 @@ func TestUsageSummarySupportsDroidHarnessFilterAndBrand(t *testing.T) {
 		t.Fatalf("unexpected Droid ByModel: %+v", res.ByModel)
 	}
 }
+
+func TestUsageDynamicRepricingWithOnlineResolver(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open(:memory:): %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+
+	// 1. Record a brand-new model BEFORE any online pricing resolver is attached -> stored as unknown/unpriced.
+	if err := st.RecordUsage(ctx, store.UsageRecord{
+		EventSeq:     701,
+		SessionID:    "sess-new-model",
+		TurnID:       "t-1",
+		ProjectID:    "proj-1",
+		ProjectName:  "skein",
+		SessionTitle: "New Model Thread",
+		Harness:      protocol.HarnessAntigravity,
+		Model:        "acme/ultra-coder-9-xhigh",
+		InputTokens:  100_000,
+		OutputTokens: 20_000,
+		CachedTokens: 50_000,
+		CreatedAt:    now.Add(-5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("RecordUsage new model: %v", err)
+	}
+
+	// 2. Record a harness-reported turn for the SAME model -> must ALWAYS stay reported and untouched.
+	if err := st.RecordUsage(ctx, store.UsageRecord{
+		EventSeq:     702,
+		SessionID:    "sess-reported",
+		TurnID:       "t-2",
+		ProjectID:    "proj-1",
+		ProjectName:  "skein",
+		SessionTitle: "Reported Thread",
+		Harness:      protocol.HarnessOMP,
+		Model:        "acme/ultra-coder-9",
+		InputTokens:  100_000,
+		OutputTokens: 20_000,
+		CostUSD:      0.99,
+		CostSource:   protocol.UsageCostSourceReported,
+		CreatedAt:    now.Add(-4 * time.Minute),
+	}); err != nil {
+		t.Fatalf("RecordUsage reported: %v", err)
+	}
+
+	before, err := st.QueryUsageSummary(ctx, protocol.UsageSummaryParams{Range: protocol.UsageRangeToday}, now)
+	if err != nil {
+		t.Fatalf("QueryUsageSummary before resolver: %v", err)
+	}
+	if before.Totals.UnpricedTurns != 1 || math.Abs(before.Totals.EstimatedCostUSD) > 1e-6 || math.Abs(before.Totals.ReportedCostUSD-0.99) > 1e-6 {
+		t.Fatalf("before resolver unexpected totals: %+v", before.Totals)
+	}
+
+	// Attach online pricing snapshot for acme/ultra-coder-9 ($2 in, $10 out, $0.2 cache_read).
+	snap := protocol.BuildPricingSnapshot(now, []string{"openrouter"}, []protocol.PricingCatalogEntry{{
+		Provider: "openrouter",
+		ModelID:  "acme/ultra-coder-9",
+		Pricing: protocol.ModelPricing{
+			InputPerMTok:      2.0,
+			OutputPerMTok:     10.0,
+			CacheReadPerMTok:  0.20,
+			CacheWritePerMTok: 2.0,
+		},
+		Priority: 300,
+	}})
+	st.SetPricingResolver(&snap)
+
+	after, err := st.QueryUsageSummary(ctx, protocol.UsageSummaryParams{Range: protocol.UsageRangeToday}, now)
+	if err != nil {
+		t.Fatalf("QueryUsageSummary after resolver: %v", err)
+	}
+	// Historical unpriced turn is automatically priced: 100K*$2/M ($0.20) + 50K*$0.20/M ($0.01) + 20K*$10/M ($0.20) = $0.41.
+	if after.Totals.UnpricedTurns != 0 {
+		t.Fatalf("expected UnpricedTurns=0 after online resolver, got %d", after.Totals.UnpricedTurns)
+	}
+	if math.Abs(after.Totals.EstimatedCostUSD-0.41) > 1e-6 {
+		t.Fatalf("EstimatedCostUSD = %.6f, want 0.41", after.Totals.EstimatedCostUSD)
+	}
+	if math.Abs(after.Totals.ReportedCostUSD-0.99) > 1e-6 {
+		t.Fatalf("ReportedCostUSD = %.6f, want 0.99 (reported cost must never be overwritten)", after.Totals.ReportedCostUSD)
+	}
+	if math.Abs(after.Totals.CostUSD-1.40) > 1e-6 {
+		t.Fatalf("CostUSD = %.6f, want 1.40", after.Totals.CostUSD)
+	}
+	var foundModel bool
+	for _, m := range after.ByModel {
+		if m.Model == "acme/ultra-coder-9-xhigh" {
+			foundModel = true
+			if m.InputPricePerMTok != 2.0 || m.OutputPricePerMTok != 10.0 || m.PricingSource != protocol.UsagePricingSourceOnline {
+				t.Fatalf("unexpected ByModel unit pricing: %+v", m)
+			}
+			if m.CostSource != protocol.UsageCostSourceEstimated || math.Abs(m.CostUSD-0.41) > 1e-6 {
+				t.Fatalf("unexpected ByModel recomputed cost: %+v", m)
+			}
+		}
+	}
+	if !foundModel {
+		t.Fatalf("missing acme/ultra-coder-9-xhigh in ByModel: %+v", after.ByModel)
+	}
+}

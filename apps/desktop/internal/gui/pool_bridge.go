@@ -824,6 +824,8 @@ func (app *App) syncFromPool() {
 			HostCapsule:   capsule,
 			RootPath:      proj.RootPath,
 			DefaultBranch: proj.DefaultBranch,
+			IconPNGBase64: proj.IconPNGBase64,
+			IconHash:      proj.IconHash,
 			Worktrees:     append([]protocol.WorktreeInfo(nil), snap.Worktrees[proj.ID]...),
 			Branches:      append([]protocol.BranchRef(nil), snap.Branches[proj.ID]...),
 		}
@@ -929,11 +931,35 @@ func (app *App) syncFromPool() {
 		}
 
 		var diffPayload protocol.DiffUpdatedPayload
+		hasDiffPayload := false
 		if d, ok := snap.Diffs[sess.ID]; ok {
 			diffPayload = d
+			hasDiffPayload = true
 		} else if sess.WorktreeID != "" {
 			if d, ok := snap.DiffForWorktree(sess.WorktreeID); ok {
 				diffPayload = d
+				hasDiffPayload = true
+			}
+		}
+
+		additions := sess.Additions
+		deletions := sess.Deletions
+		if hasDiffPayload {
+			additions = 0
+			deletions = 0
+			for _, f := range diffPayload.Files {
+				if f.Additions > 0 {
+					additions += f.Additions
+				}
+				if f.Deletions > 0 {
+					deletions += f.Deletions
+				}
+			}
+			if additions == 0 && diffPayload.TotalAdditions > 0 {
+				additions = diffPayload.TotalAdditions
+			}
+			if deletions == 0 && diffPayload.TotalDeletions > 0 {
+				deletions = diffPayload.TotalDeletions
 			}
 		}
 
@@ -1016,6 +1042,8 @@ func (app *App) syncFromPool() {
 			ID:                  sess.ID,
 			ProjectID:           pg.ID,
 			ProjectName:         pg.Name,
+			IconPNGBase64:       pg.IconPNGBase64,
+			IconHash:            pg.IconHash,
 			HostID:              pg.HostID,
 			HostCapsule:         pg.HostCapsule,
 			ParentSessionID:     strings.TrimSpace(sess.ParentSessionID),
@@ -1040,8 +1068,8 @@ func (app *App) syncFromPool() {
 			Capabilities:        sess.Capabilities,
 			SourceContext:       srcCtx,
 			QueuedTurns:         queuedTurns,
-			Additions:           sess.Additions,
-			Deletions:           sess.Deletions,
+			Additions:           additions,
+			Deletions:           deletions,
 			RawPatch:            diffPayload.Patch,
 			PendingApproval:     pendingAppr,
 			LastError:           lastErr,
@@ -1056,12 +1084,6 @@ func (app *App) syncFromPool() {
 			th = prevTh
 		} else {
 			th = &nextTh
-		}
-		if th.Additions == 0 && diffPayload.TotalAdditions > 0 {
-			th.Additions = diffPayload.TotalAdditions
-		}
-		if th.Deletions == 0 && diffPayload.TotalDeletions > 0 {
-			th.Deletions = diffPayload.TotalDeletions
 		}
 		pg.Threads = append(pg.Threads, th)
 	}

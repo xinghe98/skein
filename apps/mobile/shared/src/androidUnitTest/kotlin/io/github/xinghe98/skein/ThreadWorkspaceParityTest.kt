@@ -1,6 +1,7 @@
 package io.github.xinghe98.skein
 
 import io.github.xinghe98.skein.bridge.LocalProtocolRules
+import io.github.xinghe98.skein.bridge.buildDigestsFromSnapshot
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.platform.ATTACHMENT_MAX_BYTES
@@ -12,11 +13,14 @@ import io.github.xinghe98.skein.protocol.ActivityItem
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.DiffFileStat
+import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.PlanStep
+import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.QuestionOption
@@ -24,6 +28,7 @@ import io.github.xinghe98.skein.protocol.QuestionPrompt
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionSourceContext
 import io.github.xinghe98.skein.protocol.SessionTimeline
+import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.ToolCallState
@@ -1763,5 +1768,108 @@ class ThreadWorkspaceParityTest {
             sessions = sessions,
         )
         assertEquals("[OpenCode · feat/beta-pres]", triggerTag)
+    }
+
+    @Test
+    fun `clean live diff clears stale session diff counts in digests and attention buckets`() {
+        val sessCleanBySession = Session(
+            id = "sess-clean-direct",
+            projectId = "proj-1",
+            hostId = "host-1",
+            worktreeId = "wt-direct",
+            title = "Clean Direct",
+            harness = ProtocolConstants.HARNESS_CODEX,
+            status = ProtocolConstants.SESSION_IDLE,
+            additions = 15726,
+            deletions = 3344,
+            updatedAt = "2026-12-12T10:00:00Z",
+        )
+        val sessCleanByWorktree = Session(
+            id = "sess-clean-wt",
+            projectId = "proj-1",
+            hostId = "host-1",
+            worktreeId = "wt-clean",
+            title = "Clean Worktree",
+            harness = ProtocolConstants.HARNESS_CODEX,
+            status = ProtocolConstants.SESSION_IDLE,
+            additions = 4200,
+            deletions = 810,
+            updatedAt = "2026-12-12T09:59:00Z",
+        )
+        val sessLiveFiles = Session(
+            id = "sess-live-files",
+            projectId = "proj-1",
+            hostId = "host-1",
+            worktreeId = "wt-live",
+            title = "Live Files",
+            harness = ProtocolConstants.HARNESS_CODEX,
+            status = ProtocolConstants.SESSION_IDLE,
+            additions = 999,
+            deletions = 111,
+            updatedAt = "2026-12-12T09:58:00Z",
+        )
+        val sessFallback = Session(
+            id = "sess-no-diff",
+            projectId = "proj-1",
+            hostId = "host-1",
+            worktreeId = "",
+            title = "Fallback Only",
+            harness = ProtocolConstants.HARNESS_CODEX,
+            status = ProtocolConstants.SESSION_IDLE,
+            additions = 42,
+            deletions = 5,
+            updatedAt = "2026-12-12T09:57:00Z",
+        )
+
+        val snap = StateSnapshot(
+            projects = listOf(Project(id = "proj-1", hostId = "host-1", name = "skein", defaultBranch = "main")),
+            sessions = linkedMapOf(
+                sessCleanBySession.id to sessCleanBySession,
+                sessCleanByWorktree.id to sessCleanByWorktree,
+                sessLiveFiles.id to sessLiveFiles,
+                sessFallback.id to sessFallback,
+            ),
+            diffs = mapOf(
+                sessCleanBySession.id to DiffUpdatedPayload(
+                    worktreeId = "wt-direct",
+                    files = emptyList(),
+                    totalAdditions = 0,
+                    totalDeletions = 0,
+                ),
+                "wt-clean" to DiffUpdatedPayload(
+                    worktreeId = "wt-clean",
+                    files = emptyList(),
+                    totalAdditions = 0,
+                    totalDeletions = 0,
+                ),
+                "wt-live" to DiffUpdatedPayload(
+                    worktreeId = "wt-live",
+                    files = listOf(DiffFileStat(path = "main.go", status = "M", additions = 7, deletions = 2)),
+                    totalAdditions = 0,
+                    totalDeletions = 0,
+                ),
+            ),
+        )
+
+        val digests = buildDigestsFromSnapshot(snap)
+        assertEquals(0, digests.getValue(sessCleanBySession.id).additions)
+        assertEquals(0, digests.getValue(sessCleanBySession.id).deletions)
+        assertEquals(0, digests.getValue(sessCleanByWorktree.id).additions)
+        assertEquals(0, digests.getValue(sessCleanByWorktree.id).deletions)
+        assertEquals(7, digests.getValue(sessLiveFiles.id).additions)
+        assertEquals(2, digests.getValue(sessLiveFiles.id).deletions)
+        assertEquals(42, digests.getValue(sessFallback.id).additions)
+        assertEquals(5, digests.getValue(sessFallback.id).deletions)
+
+        val buckets = LocalPresenterRules.buildAttentionBuckets(snap)
+        val byId = buckets.ready.associateBy { it.sessionId }
+        assertEquals(0, byId.getValue(sessCleanBySession.id).additions)
+        assertEquals(0, byId.getValue(sessCleanBySession.id).deletions)
+        assertEquals(0, byId.getValue(sessCleanByWorktree.id).additions)
+        assertEquals(0, byId.getValue(sessCleanByWorktree.id).deletions)
+        assertEquals(7, byId.getValue(sessLiveFiles.id).additions)
+        assertEquals(2, byId.getValue(sessLiveFiles.id).deletions)
+        assertEquals(42, byId.getValue(sessFallback.id).additions)
+        assertEquals(5, byId.getValue(sessFallback.id).deletions)
     }
 }

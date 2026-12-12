@@ -11,6 +11,11 @@ import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
 interface LiveActivityBridge {
     fun sync(snapshot: LiveActivitySnapshotDto, themeId: String, locale: String)
     fun end()
+    fun end(terminalSnapshot: LiveActivitySnapshotDto, themeId: String, locale: String) = end()
+    fun setEnabled(enabled: Boolean) {
+        if (!enabled) end()
+    }
+    fun setAppInForeground(inForeground: Boolean) = Unit
 }
 
 object NoOpLiveActivityBridge : LiveActivityBridge {

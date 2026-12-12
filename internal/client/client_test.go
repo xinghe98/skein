@@ -80,6 +80,7 @@ type mockDaemonServer struct {
 	onRefreshModels func(protocol.RefreshHarnessModelsParams) ([]protocol.HarnessInfo, *protocol.RPCError)
 
 	onWorktreeFiles     func(protocol.ListWorktreeFilesParams) (protocol.ListWorktreeFilesResult, *protocol.RPCError)
+	onWorktreeDiff      func(worktreeID string) (protocol.DiffUpdatedPayload, *protocol.RPCError)
 	onSessionCommands   func(protocol.ListSessionCommandsParams) ([]protocol.SlashCommand, *protocol.RPCError)
 	lastWorktreeFiles   protocol.ListWorktreeFilesParams
 	lastSessionCommands protocol.ListSessionCommandsParams
@@ -487,6 +488,13 @@ func (m *mockDaemonServer) dispatch(
 			WorktreeID string `json:"worktree_id"`
 		}
 		_ = json.Unmarshal(params, &p)
+		m.mu.Lock()
+		fn := m.onWorktreeDiff
+		m.mu.Unlock()
+		if fn != nil {
+			res, rpcErr := fn(p.WorktreeID)
+			return res, rpcErr, false
+		}
 		return protocol.DiffUpdatedPayload{
 			WorktreeID:     p.WorktreeID,
 			Patch:          "--- a/main.go\n+++ b/main.go\n@@ -1 +1,2 @@\n package main\n+// ok\n",
@@ -5741,5 +5749,175 @@ func TestSessionParentLineagePreservedAndPeerSpawnProjected(t *testing.T) {
 			pm.Body != "Implement protocol and store contracts" || len(pm.Artifacts) != 2 {
 			t.Fatalf("%s timeline PeerMsgSpawn mismatch: %+v", label, pm)
 		}
+	}
+}
+
+func TestDiffWorktreeAndHydrateClearStaleSessionCounts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	token, _ := transport.GenerateBearerToken()
+	mock := newMockDaemonServer("host-clean", "clean-box", token, nil)
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	mock.projects["proj-clean"] = protocol.Project{
+		ID:            "proj-clean",
+		HostID:        "host-clean",
+		Name:          "skein",
+		RootPath:      "/srv/skein",
+		DefaultBranch: "main",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	mock.worktrees["proj-clean"] = []protocol.WorktreeInfo{
+		{
+			ID:           "wt-clean",
+			ProjectID:    "proj-clean",
+			Name:         "main",
+			Path:         "/srv/skein",
+			Branch:       "main",
+			Additions:    15726,
+			Deletions:    3344,
+			ChangedFiles: 12,
+			IsMain:       true,
+			Dirty:        true,
+			UpdatedAt:    now,
+		},
+	}
+	mock.sessions["sess-clean"] = protocol.Session{
+		ID:         "sess-clean",
+		ProjectID:  "proj-clean",
+		WorktreeID: "wt-clean",
+		HostID:     "host-clean",
+		Title:      "Committed Session",
+		Harness:    protocol.HarnessCodex,
+		Status:     protocol.SessionIdle,
+		Additions:  15726,
+		Deletions:  3344,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+
+	var (
+		diffMu   sync.Mutex
+		nextDiff = protocol.DiffUpdatedPayload{
+			WorktreeID:     "wt-clean",
+			Patch:          "",
+			Files:          nil,
+			TotalAdditions: 0,
+			TotalDeletions: 0,
+		}
+		failDiff bool
+	)
+	mock.onWorktreeDiff = func(worktreeID string) (protocol.DiffUpdatedPayload, *protocol.RPCError) {
+		diffMu.Lock()
+		defer diffMu.Unlock()
+		if failDiff {
+			return protocol.DiffUpdatedPayload{}, protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "transient diff error", nil)
+		}
+		d := nextDiff
+		d.WorktreeID = worktreeID
+		return d, nil
+	}
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-clean",
+		Name:    "clean-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-clean"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// 1. HydrateHostWorkspace with stale daemon session/worktree counts and clean live worktree.diff
+	// must clear stale counts to 0/0 on both session and worktree.
+	if err := pool.HydrateHostWorkspace(ctx, "host-clean"); err != nil {
+		t.Fatalf("HydrateHostWorkspace: %v", err)
+	}
+	snap := pool.Snapshot()
+	sess, ok := snap.Sessions["sess-clean"]
+	if !ok {
+		t.Fatal("expected sess-clean in snapshot")
+	}
+	if sess.Additions != 0 || sess.Deletions != 0 {
+		t.Fatalf("HydrateHostWorkspace left stale session diff counts: got +%d -%d, want +0 -0", sess.Additions, sess.Deletions)
+	}
+	wts := snap.Worktrees["proj-clean"]
+	if len(wts) != 1 || wts[0].Additions != 0 || wts[0].Deletions != 0 || wts[0].ChangedFiles != 0 || wts[0].Dirty {
+		t.Fatalf("HydrateHostWorkspace left stale worktree diff metadata: %+v", wts)
+	}
+
+	// 2. Direct DiffWorktree returning non-empty changes updates session and worktree counts.
+	diffMu.Lock()
+	nextDiff = protocol.DiffUpdatedPayload{
+		WorktreeID: "wt-clean",
+		Patch:      "--- a/main.go\n+++ b/main.go\n@@ -1 +1,2 @@\n+hello\n",
+		Files: []protocol.DiffFileStat{
+			{Path: "main.go", Status: "M", Additions: 14, Deletions: 5},
+		},
+		TotalAdditions: 14,
+		TotalDeletions: 5,
+	}
+	diffMu.Unlock()
+
+	if _, err := pool.DiffWorktree(ctx, "host-clean", "wt-clean"); err != nil {
+		t.Fatalf("DiffWorktree (dirty): %v", err)
+	}
+	snap = pool.Snapshot()
+	sess = snap.Sessions["sess-clean"]
+	if sess.Additions != 14 || sess.Deletions != 5 {
+		t.Fatalf("DiffWorktree (dirty) session counts = +%d -%d, want +14 -5", sess.Additions, sess.Deletions)
+	}
+	wts = snap.Worktrees["proj-clean"]
+	if len(wts) != 1 || wts[0].Additions != 14 || wts[0].Deletions != 5 || wts[0].ChangedFiles != 1 || !wts[0].Dirty {
+		t.Fatalf("DiffWorktree (dirty) worktree metadata = %+v", wts)
+	}
+
+	// 3. Direct DiffWorktree returning clean 0/0 diff clears previously non-zero session and worktree counts.
+	diffMu.Lock()
+	nextDiff = protocol.DiffUpdatedPayload{
+		WorktreeID:     "wt-clean",
+		Patch:          "",
+		Files:          nil,
+		TotalAdditions: 0,
+		TotalDeletions: 0,
+	}
+	diffMu.Unlock()
+
+	if _, err := pool.DiffWorktree(ctx, "host-clean", "wt-clean"); err != nil {
+		t.Fatalf("DiffWorktree (clean): %v", err)
+	}
+	snap = pool.Snapshot()
+	sess = snap.Sessions["sess-clean"]
+	if sess.Additions != 0 || sess.Deletions != 0 {
+		t.Fatalf("DiffWorktree (clean) left stale session counts: +%d -%d, want +0 -0", sess.Additions, sess.Deletions)
+	}
+	wts = snap.Worktrees["proj-clean"]
+	if len(wts) != 1 || wts[0].Additions != 0 || wts[0].Deletions != 0 || wts[0].ChangedFiles != 0 || wts[0].Dirty {
+		t.Fatalf("DiffWorktree (clean) left stale worktree metadata: %+v", wts)
+	}
+
+	// 4. HydrateHostWorkspace Phase 4 reconciliation clears stale session counts from ListSessions
+	// using the projected clean worktree diff even if Phase 3 DiffWorktree fails transiently.
+	diffMu.Lock()
+	failDiff = true
+	diffMu.Unlock()
+
+	if err := pool.HydrateHostWorkspace(ctx, "host-clean"); err != nil {
+		t.Fatalf("HydrateHostWorkspace (phase 4 reconcile): %v", err)
+	}
+	snap = pool.Snapshot()
+	sess = snap.Sessions["sess-clean"]
+	if sess.Additions != 0 || sess.Deletions != 0 {
+		t.Fatalf("HydrateHostWorkspace Phase 4 failed to clear stale session counts: +%d -%d, want +0 -0", sess.Additions, sess.Deletions)
 	}
 }

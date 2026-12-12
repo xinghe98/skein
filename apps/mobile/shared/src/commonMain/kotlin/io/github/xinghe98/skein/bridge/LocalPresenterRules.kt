@@ -5,6 +5,7 @@ import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
 import io.github.xinghe98.skein.protocol.AttentionEntryDto
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
+import io.github.xinghe98.skein.protocol.LiveActivityRowDto
 import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
 import io.github.xinghe98.skein.protocol.MergeValidationResultDto
 import io.github.xinghe98.skein.protocol.PeerMessage
@@ -34,6 +35,7 @@ object LocalPresenterRules {
     const val DEFAULT_RANKED_FILES_LIMIT = 30
     const val DEFAULT_PLAN_MAX_UNWINDOWED = 6
     const val DEFAULT_PLAN_WINDOW_SIZE = 3
+    private const val MAX_LIVE_ACTIVITY_ROWS = 5
 
     private val bareMergeRegex = Regex("""(?i)^\s*merge\s+branch\b""")
 
@@ -563,28 +565,45 @@ object LocalPresenterRules {
         val worktreeMap = snap.worktrees.values.flatten().associateBy { it.id }
         val hostNames = snap.hosts.associate { it.host.id to it.host.name.ifBlank { it.host.id } }
 
-        val sessions = snap.sessions.values
+        val sessionPresent = snap.sessions.values
             .filter { it.id.isNotBlank() }
+            .map { it.id }
+            .toSet()
+
+        val sessions = snap.sessions.values
+            .filter { it.id.isNotBlank() && !it.archived }
             .sortedWith(
                 compareByDescending<Session> { IsoTimeParser.parseEpochMillis(it.updatedAt) ?: 0L }
                     .thenBy { it.id },
             )
-        val sessionPresent = sessions.map { it.id }.toSet()
 
-        val waitingSessions = mutableListOf<Session>()
+        val waitingApprovalSessions = mutableListOf<Session>()
+        val waitingInputSessions = mutableListOf<Session>()
+        val waitingPhaseBySessionId = HashMap<String, String>()
         val runningSessions = mutableListOf<Session>()
         val errorSessions = mutableListOf<Session>()
         val idleSessions = mutableListOf<Session>()
         var totalApprovals = 0
 
         for (sess in sessions) {
-            val sessApprovals = snap.approvals[sess.id].orEmpty().size
-            var effectiveApprovals = max(sess.unreadApprovals, sessApprovals)
+            val sessApprovals = snap.approvals[sess.id].orEmpty()
+                .sortedWith(compareBy<ApprovalRequest> { it.createdAt }.thenBy { it.approvalId })
+            var effectiveApprovals = max(sess.unreadApprovals, sessApprovals.size)
             val needsApproval = sess.status == ProtocolConstants.SESSION_WAITING_APPROVAL || effectiveApprovals > 0
             if (needsApproval) {
                 if (effectiveApprovals == 0) effectiveApprovals = 1
                 totalApprovals += effectiveApprovals
-                waitingSessions += sess
+                val phase = if (sessApprovals.firstOrNull()?.isQuestion == true) {
+                    ProtocolConstants.LIVE_PHASE_WAITING_INPUT
+                } else {
+                    ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL
+                }
+                waitingPhaseBySessionId[sess.id] = phase
+                if (phase == ProtocolConstants.LIVE_PHASE_WAITING_INPUT) {
+                    waitingInputSessions += sess
+                } else {
+                    waitingApprovalSessions += sess
+                }
                 continue
             }
             when (sess.status) {
@@ -593,6 +612,7 @@ object LocalPresenterRules {
                 else -> idleSessions += sess
             }
         }
+        val waitingSessions = waitingApprovalSessions + waitingInputSessions
 
         val orphanApprovals = mutableListOf<ApprovalRequest>()
         snap.approvals.forEach { (sid, list) ->
@@ -603,51 +623,122 @@ object LocalPresenterRules {
         }
         orphanApprovals.sortWith(compareBy<ApprovalRequest> { it.createdAt }.thenBy { it.approvalId })
 
-        val primary: Session?
-        val liveStatus: String
-        val active: Boolean
-        when {
-            waitingSessions.isNotEmpty() -> {
-                primary = waitingSessions.first()
-                liveStatus = ProtocolConstants.LIVE_STATUS_WAITING_APPROVAL
-                active = true
+        val orphanSessionRows = mutableListOf<LiveActivityRowDto>()
+        val seenOrphanSessions = HashSet<String>()
+        for (req in orphanApprovals) {
+            val sidKey = req.sessionId.trim()
+            if (!seenOrphanSessions.add(sidKey)) continue
+            val phase = if (req.isQuestion) {
+                ProtocolConstants.LIVE_PHASE_WAITING_INPUT
+            } else {
+                ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL
             }
-            orphanApprovals.isNotEmpty() -> {
-                val top = orphanApprovals.first()
-                return LiveActivitySnapshotDto(
-                    active = true,
-                    sessionId = top.sessionId,
-                    status = ProtocolConstants.LIVE_STATUS_WAITING_APPROVAL,
-                    pendingApprovalCount = totalApprovals,
-                    runningSessionCount = runningSessions.size,
-                    topApprovalBoundary = LocalProtocolRules.classifyApprovalBoundary(top, ""),
-                    topApprovalSummary = summarizeApprovalRequest(top),
-                    updatedAtUnixMs = IsoTimeParser.parseEpochMillis(top.createdAt) ?: 0L,
-                )
+            orphanSessionRows += LiveActivityRowDto(
+                sessionId = req.sessionId,
+                title = summarizeApprovalRequest(req),
+                phase = phase,
+                updatedAtUnixMs = IsoTimeParser.parseEpochMillis(req.createdAt) ?: 0L,
+            )
+        }
+
+        val attentionCount = waitingSessions.size + orphanSessionRows.size
+        val activeCount = attentionCount + runningSessions.size
+        val active = waitingSessions.isNotEmpty() || orphanApprovals.isNotEmpty() || runningSessions.isNotEmpty()
+        val liveStatus = when {
+            waitingSessions.isNotEmpty() || orphanApprovals.isNotEmpty() -> ProtocolConstants.LIVE_STATUS_WAITING_APPROVAL
+            runningSessions.isNotEmpty() -> ProtocolConstants.LIVE_STATUS_RUNNING
+            errorSessions.isNotEmpty() -> ProtocolConstants.LIVE_STATUS_ERROR
+            else -> ProtocolConstants.LIVE_STATUS_IDLE
+        }
+
+        fun sessionToRow(sess: Session, phase: String): LiveActivityRowDto {
+            var rowMs = IsoTimeParser.parseEpochMillis(sess.updatedAt) ?: 0L
+            if (phase == ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL || phase == ProtocolConstants.LIVE_PHASE_WAITING_INPUT) {
+                val topAppr = snap.approvals[sess.id].orEmpty()
+                    .sortedWith(compareBy<ApprovalRequest> { it.createdAt }.thenBy { it.approvalId })
+                    .firstOrNull()
+                if (topAppr != null) {
+                    val apprMs = IsoTimeParser.parseEpochMillis(topAppr.createdAt) ?: 0L
+                    if (apprMs > rowMs) rowMs = apprMs
+                }
             }
-            runningSessions.isNotEmpty() -> {
-                primary = runningSessions.first()
-                liveStatus = ProtocolConstants.LIVE_STATUS_RUNNING
-                active = true
+            return LiveActivityRowDto(
+                sessionId = sess.id,
+                hostName = hostNames[sess.hostId] ?: sess.hostId,
+                projectName = projectMap[sess.projectId]?.name?.trim().orEmpty(),
+                title = sess.title,
+                harness = sess.harness,
+                phase = phase,
+                updatedAtUnixMs = rowMs,
+            )
+        }
+
+        val rows = buildList {
+            if (active) {
+                for (sess in waitingSessions) {
+                    if (size >= MAX_LIVE_ACTIVITY_ROWS) break
+                    val phase = waitingPhaseBySessionId[sess.id] ?: ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL
+                    add(sessionToRow(sess, phase))
+                }
+                for (orphan in orphanSessionRows) {
+                    if (size >= MAX_LIVE_ACTIVITY_ROWS) break
+                    add(orphan)
+                }
+                for (sess in runningSessions) {
+                    if (size >= MAX_LIVE_ACTIVITY_ROWS) break
+                    add(sessionToRow(sess, ProtocolConstants.LIVE_PHASE_RUNNING))
+                }
+            } else if (errorSessions.isNotEmpty()) {
+                for (sess in errorSessions) {
+                    if (size >= MAX_LIVE_ACTIVITY_ROWS) break
+                    add(sessionToRow(sess, ProtocolConstants.LIVE_PHASE_FAILED))
+                }
+            } else if (idleSessions.isNotEmpty()) {
+                add(sessionToRow(idleSessions.first(), ProtocolConstants.LIVE_PHASE_COMPLETED))
             }
-            errorSessions.isNotEmpty() -> {
-                primary = errorSessions.first()
-                liveStatus = ProtocolConstants.LIVE_STATUS_ERROR
-                active = false
-            }
-            idleSessions.isNotEmpty() -> {
-                primary = idleSessions.first()
-                liveStatus = ProtocolConstants.LIVE_STATUS_IDLE
-                active = false
-            }
-            else -> {
-                return LiveActivitySnapshotDto(
-                    active = false,
-                    status = ProtocolConstants.LIVE_STATUS_IDLE,
-                    pendingApprovalCount = totalApprovals,
-                    runningSessionCount = 0,
-                )
-            }
+        }
+        val failedCount = rows.count { it.phase == ProtocolConstants.LIVE_PHASE_FAILED }
+        val primaryPhase = rows.firstOrNull()?.phase ?: if (liveStatus == ProtocolConstants.LIVE_STATUS_ERROR) {
+            ProtocolConstants.LIVE_PHASE_FAILED
+        } else {
+            ProtocolConstants.LIVE_PHASE_COMPLETED
+        }
+
+        if (waitingSessions.isEmpty() && orphanApprovals.isNotEmpty()) {
+            val top = orphanApprovals.first()
+            return LiveActivitySnapshotDto(
+                active = true,
+                sessionId = top.sessionId,
+                status = ProtocolConstants.LIVE_STATUS_WAITING_APPROVAL,
+                pendingApprovalCount = totalApprovals,
+                runningSessionCount = runningSessions.size,
+                topApprovalBoundary = LocalProtocolRules.classifyApprovalBoundary(top, ""),
+                topApprovalSummary = summarizeApprovalRequest(top),
+                updatedAtUnixMs = IsoTimeParser.parseEpochMillis(top.createdAt) ?: 0L,
+                rows = rows,
+                activeCount = activeCount,
+                attentionCount = attentionCount,
+                failedCount = failedCount,
+                primaryPhase = primaryPhase,
+            )
+        }
+
+        val primary: Session = when {
+            waitingSessions.isNotEmpty() -> waitingSessions.first()
+            runningSessions.isNotEmpty() -> runningSessions.first()
+            errorSessions.isNotEmpty() -> errorSessions.first()
+            idleSessions.isNotEmpty() -> idleSessions.first()
+            else -> return LiveActivitySnapshotDto(
+                active = false,
+                status = ProtocolConstants.LIVE_STATUS_IDLE,
+                pendingApprovalCount = totalApprovals,
+                runningSessionCount = 0,
+                rows = rows,
+                activeCount = activeCount,
+                attentionCount = attentionCount,
+                failedCount = failedCount,
+                primaryPhase = primaryPhase,
+            )
         }
 
         val planSteps = snap.plans[primary.id].orEmpty()
@@ -672,7 +763,7 @@ object LocalPresenterRules {
             active = active,
             sessionId = primary.id,
             hostName = hostNames[primary.hostId] ?: primary.hostId,
-            projectName = projectMap[primary.projectId]?.name.orEmpty(),
+            projectName = projectMap[primary.projectId]?.name?.trim().orEmpty(),
             title = primary.title,
             harness = primary.harness,
             status = liveStatus,
@@ -685,6 +776,11 @@ object LocalPresenterRules {
             topApprovalSummary = topSummary,
             runningSessionCount = runningSessions.size,
             updatedAtUnixMs = latestMs,
+            rows = rows,
+            activeCount = activeCount,
+            attentionCount = attentionCount,
+            failedCount = failedCount,
+            primaryPhase = primaryPhase,
         )
     }
 
@@ -773,9 +869,9 @@ object LocalPresenterRules {
     }
 
     private fun resolveSessionDiffCounts(snap: StateSnapshot, sess: Session): Pair<Int, Int> {
-        if (sess.additions > 0 || sess.deletions > 0) return sess.additions to sess.deletions
-        val diff = snap.diffForWorktree(sess.worktreeId) ?: snap.diffs[sess.id]
-        return if (diff != null) summarizeDiffTotals(diff) else 0 to 0
+        val diff = snap.diffs[sess.id] ?: snap.diffForWorktree(sess.worktreeId)
+        if (diff != null) return summarizeDiffTotals(diff)
+        return sess.additions to sess.deletions
     }
 
     private fun summarizeApprovalRequest(req: ApprovalRequest): String {

@@ -30,8 +30,8 @@ func TestPeerBusMigrationIdempotentRerun(t *testing.T) {
 	}
 
 	versions := readAppliedSchemaVersions(t, ctx, dbPath)
-	if len(versions) != 7 || versions[6] != 7 {
-		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7]", versions)
+	if len(versions) != 8 || versions[7] != 8 {
+		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8]", versions)
 	}
 
 	// Simulate deleting version 5 from schema_migrations so 005_peer_bus.sql re-executes against existing tables/indexes.
@@ -58,8 +58,8 @@ func TestPeerBusMigrationIdempotentRerun(t *testing.T) {
 		t.Fatalf("GetPeerPolicy after idempotent migration = (%+v, %v, %v), want default", gotPolicy, ok, err)
 	}
 	versionsAfter := readAppliedSchemaVersions(t, ctx, dbPath)
-	if len(versionsAfter) != 7 || versionsAfter[6] != 7 {
-		t.Fatalf("schema_migrations versions after rerun = %v, want [1 2 3 4 5 6 7]", versionsAfter)
+	if len(versionsAfter) != 8 || versionsAfter[7] != 8 {
+		t.Fatalf("schema_migrations versions after rerun = %v, want [1 2 3 4 5 6 7 8]", versionsAfter)
 	}
 }
 
@@ -390,6 +390,25 @@ func TestPeerStoreMessagesClaimsAndPoliciesCRUD(t *testing.T) {
 	gotProj2, okProj2, err := st.GetPeerPolicy(ctx, proj.ID)
 	if err != nil || !okProj2 || gotProj2.MaxHopDepth != 2 {
 		t.Fatalf("GetPeerPolicy after update = (%+v, %v, %v)", gotProj2, okProj2, err)
+	}
+
+	// Legacy row omitting steer_on_conflict inherits default true on decode.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw db for legacy policy row: %v", err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `
+		INSERT INTO peer_policies (project_id, policy_json, updated_at_ms)
+		VALUES (?, ?, ?)
+		ON CONFLICT(project_id) DO UPDATE SET policy_json = excluded.policy_json
+	`, "proj_legacy", `{"policy":"ask_on_wake","ambient":"delta","max_hop_depth":4,"token_cap":400,"wake_cooldown_sec":5}`, time.Now().UTC().UnixMilli()); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("insert legacy peer_policies row: %v", err)
+	}
+	_ = rawDB.Close()
+	gotLegacy, okLegacy, err := st.GetPeerPolicy(ctx, "proj_legacy")
+	if err != nil || !okLegacy || gotLegacy.Policy != protocol.PeerPolicyAskOnWake || !gotLegacy.SteerOnConflict {
+		t.Fatalf("GetPeerPolicy(proj_legacy) = (%+v, %v, %v), want SteerOnConflict=true", gotLegacy, okLegacy, err)
 	}
 
 	// Invalid policy rejected before persistence.

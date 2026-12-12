@@ -370,7 +370,7 @@ private fun CompactPhoneShell(
             }
         }
 
-        // Docked iOS Cupertino bottom tab bar
+        // Floating translucent bottom tab pill
         AnimatedVisibility(
             visible = !inDetail,
             modifier = Modifier

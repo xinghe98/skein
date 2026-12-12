@@ -2295,14 +2295,17 @@ class SkeinAppViewModelTest {
     @Test
     fun `default PeerPolicy and SkeinUiState effectivePeerPolicy default to auto_collaborate`() {
         assertEquals(ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE, PeerPolicy().policy)
+        assertTrue(PeerPolicy().steerOnConflict)
         assertEquals(
             ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE,
             SkeinUiState().effectivePeerPolicy("host-1").policy,
         )
+        assertTrue(SkeinUiState().effectivePeerPolicy("host-1").steerOnConflict)
         assertEquals(
             ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE,
             SkeinUiState().effectivePeerPolicy("host-1", "proj-1").policy,
         )
+        assertTrue(SkeinUiState().effectivePeerPolicy("host-1", "proj-1").steerOnConflict)
     }
 
     @Test

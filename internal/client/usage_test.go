@@ -786,6 +786,57 @@ func TestFormatCompactTokens(t *testing.T) {
 		if got := client.FormatCompactTokens(tc.in); got != tc.want {
 			t.Errorf("FormatCompactTokens(%d) = %q, want %q", tc.in, got, tc.want)
 		}
+		if got := client.FormatCompactTokensForLocale(tc.in, "en-US"); got != tc.want {
+			t.Errorf("FormatCompactTokensForLocale(%d, en-US) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestFormatCompactTokensForLocaleChineseWanYi(t *testing.T) {
+	cases := []struct {
+		in   int64
+		want string
+	}{
+		{-500, "0"},
+		{-1, "0"},
+		{0, "0"},
+		{42, "42"},
+		{842, "842"},
+		{999, "999"},
+		{1_200, "1200"},
+		{9_999, "9999"},
+		{10_000, "1万"},
+		{12_500, "1.25万"},
+		{48_500, "4.85万"},
+		{99_900, "9.99万"},
+		{99_950, "10万"},
+		{100_000, "10万"},
+		{125_000, "12.5万"},
+		{999_000, "99.9万"},
+		{999_500, "100万"},
+		{1_000_000, "100万"},
+		{1_250_000, "125万"},
+		{14_200_000, "1420万"},
+		{99_990_000, "9999万"},
+		{99_995_000, "1亿"},
+		{100_000_000, "1亿"},
+		{125_000_000, "1.25亿"},
+		{999_500_000, "10亿"},
+		{1_000_000_000, "10亿"},
+		{1_120_000_000, "11.2亿"},
+		{12_500_000_000, "125亿"},
+		{120_000_000_000, "1200亿"},
+	}
+	for _, tc := range cases {
+		if got := client.FormatCompactTokensForLocale(tc.in, "zh-CN"); got != tc.want {
+			t.Errorf("FormatCompactTokensForLocale(%d, zh-CN) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if got := client.FormatModelRatePerMTokForLocale(3.0, 15.0, "zh-CN"); got != "$3/$15 /百万" {
+		t.Errorf("FormatModelRatePerMTokForLocale(zh-CN) = %q, want $3/$15 /百万", got)
+	}
+	if got := client.FormatModelRatePerMTokForLocale(1.75, 14.0, "en-US"); got != "$1.75/$14 /1M" {
+		t.Errorf("FormatModelRatePerMTokForLocale(en-US) = %q, want $1.75/$14 /1M", got)
 	}
 }
 
@@ -817,5 +868,71 @@ func TestFormatCostUSD(t *testing.T) {
 		if got := client.FormatCostUSD(tc.usd, tc.source); got != tc.want {
 			t.Errorf("FormatCostUSD(%v, %q) = %q, want %q", tc.usd, tc.source, got, tc.want)
 		}
+	}
+}
+
+func TestFormatModelRatePerMTokAndMergePricingMetadata(t *testing.T) {
+	cases := []struct {
+		in   float64
+		out  float64
+		want string
+	}{
+		{0, 0, ""},
+		{-1, 0, ""},
+		{math.NaN(), math.Inf(1), ""},
+		{3.0, 15.0, "$3/$15 /1M"},
+		{1.75, 14.0, "$1.75/$14 /1M"},
+		{0.20, 1.25, "$0.2/$1.25 /1M"},
+		{0.05, 0.40, "$0.05/$0.4 /1M"},
+		{0.003, 0.012, "$0.003/$0.01 /1M"},
+		{0.003, 0.009, "$0.003/$0.009 /1M"},
+	}
+	for _, tc := range cases {
+		if got := client.FormatModelRatePerMTok(tc.in, tc.out); got != tc.want {
+			t.Errorf("FormatModelRatePerMTok(%v, %v) = %q, want %q", tc.in, tc.out, got, tc.want)
+		}
+	}
+
+	t1 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 12, 11, 30, 0, 0, time.UTC)
+	merged := client.MergeUsageSummaries(protocol.UsageRange30D, 0, t2,
+		protocol.UsageSummaryResult{
+			HostID:          "host-a",
+			PricingSource:   protocol.UsagePricingSourceBuiltin,
+			PricingSyncedAt: &t1,
+			ByModel: []protocol.UsageModelBreakdown{{
+				Model:              "gemini-4-neon",
+				Harness:            protocol.HarnessAntigravity,
+				Turns:              2,
+				TotalTokens:        10_000,
+				CostUSD:            0.05,
+				CostSource:         protocol.UsageCostSourceEstimated,
+				InputPricePerMTok:  2.5,
+				OutputPricePerMTok: 12.0,
+				PricingSource:      protocol.UsagePricingSourceBuiltin,
+			}},
+		},
+		protocol.UsageSummaryResult{
+			HostID:          "host-b",
+			PricingSource:   protocol.UsagePricingSourceOnline,
+			PricingSyncedAt: &t2,
+			ByModel: []protocol.UsageModelBreakdown{{
+				Model:              "gemini-4-neon",
+				Harness:            protocol.HarnessAntigravity,
+				Turns:              3,
+				TotalTokens:        20_000,
+				CostUSD:            0.12,
+				CostSource:         protocol.UsageCostSourceEstimated,
+				InputPricePerMTok:  3.0,
+				OutputPricePerMTok: 15.0,
+				PricingSource:      protocol.UsagePricingSourceOnline,
+			}},
+		},
+	)
+	if merged.PricingSource != protocol.UsagePricingSourceOnline || merged.PricingSyncedAt == nil || !merged.PricingSyncedAt.Equal(t2) {
+		t.Fatalf("merged pricing metadata = (%q, %v), want (online, %v)", merged.PricingSource, merged.PricingSyncedAt, t2)
+	}
+	if len(merged.ByModel) != 1 || merged.ByModel[0].InputPricePerMTok != 3.0 || merged.ByModel[0].OutputPricePerMTok != 15.0 || merged.ByModel[0].PricingSource != protocol.UsagePricingSourceOnline {
+		t.Fatalf("merged ByModel pricing metadata unexpected: %+v", merged.ByModel)
 	}
 }

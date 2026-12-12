@@ -55,7 +55,7 @@ const insertUsageRecordSQL = `
 // RecordUsage persists a local usage record via writeDB.
 // Duplicate non-zero EventSeq values are ignored idempotently so turns are never double-counted.
 func (s *Store) RecordUsage(ctx context.Context, rec UsageRecord) error {
-	rec = normalizeUsageRecord(rec)
+	rec = normalizeUsageRecordWithResolver(rec, s.PricingResolver())
 	if rec.SessionID == "" {
 		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
 	}
@@ -77,6 +77,10 @@ func (s *Store) RecordUsage(ctx context.Context, rec UsageRecord) error {
 }
 
 func normalizeUsageRecord(rec UsageRecord) UsageRecord {
+	return normalizeUsageRecordWithResolver(rec, nil)
+}
+
+func normalizeUsageRecordWithResolver(rec UsageRecord, resolver protocol.PricingResolver) UsageRecord {
 	rec.SessionID = strings.TrimSpace(rec.SessionID)
 	rec.TurnID = strings.TrimSpace(rec.TurnID)
 	rec.ProjectID = strings.TrimSpace(rec.ProjectID)
@@ -112,7 +116,7 @@ func normalizeUsageRecord(rec UsageRecord) UsageRecord {
 	normSrc := normalizeUsageCostSource(rec.CostSource)
 	if normSrc == "" {
 		if rec.CostUSD > 0 || rec.TotalTokens > 0 {
-			rec.CostUSD, rec.CostSource = protocol.EstimateUsageCost(rec.Harness, rec.Model, tokUsage)
+			rec.CostUSD, rec.CostSource = protocol.EstimateUsageCostWithResolver(rec.Harness, rec.Model, tokUsage, resolver)
 		} else {
 			rec.CostUSD = 0
 			rec.CostSource = protocol.UsageCostSourceUnknown
@@ -440,6 +444,8 @@ func (s *Store) QueryUsageSummary(ctx context.Context, params protocol.UsageSumm
 		hasEarliestDay   bool
 	)
 
+	resolver := s.PricingResolver()
+
 	allSessions := make(map[string]struct{})
 	modelMap := make(map[modelKey]*modelAcc)
 	harnessMap := make(map[protocol.HarnessKind]*harnessAcc)
@@ -500,6 +506,18 @@ func (s *Store) QueryUsageSummary(ctx context.Context, params protocol.UsageSumm
 		}
 		if totalTokens <= 0 {
 			totalTokens = protocol.EffectiveTotalTokens(harness, tokUsage)
+		}
+
+		// Automatically recalculate non-reported rows using the active online/builtin
+		// pricing resolver so historical unpriced or stale-estimated turns immediately
+		// reflect current public model input/output/cache pricing while strictly
+		// preserving harness-reported exact USD costs.
+		if normSrc != protocol.UsageCostSourceReported &&
+			(totalTokens > 0 || inputTokens > 0 || outputTokens > 0 || reasoningTokens > 0 || cachedTokens > 0 || cacheWriteTokens > 0) {
+			if pricing, _, ok := protocol.LookupModelPricingWithResolver(model, resolver); ok {
+				costUSD = protocol.CalculateTokenCost(harness, pricing, tokUsage)
+				normSrc = protocol.UsageCostSourceEstimated
+			}
 		}
 
 		createdAt := time.UnixMilli(createdMs).UTC()
@@ -690,6 +708,13 @@ func (s *Store) QueryUsageSummary(ctx context.Context, params protocol.UsageSumm
 		if item.CostSource == "" {
 			item.CostSource = protocol.UsageCostSourceUnknown
 		}
+		if pricing, pricingSrc, ok := protocol.LookupModelPricingWithResolver(ma.model, resolver); ok {
+			item.InputPricePerMTok = pricing.InputPerMTok
+			item.OutputPricePerMTok = pricing.OutputPerMTok
+			item.CacheReadPricePerMTok = pricing.CacheReadPerMTok
+			item.CacheWritePricePerMTok = pricing.CacheWritePerMTok
+			item.PricingSource = pricingSrc
+		}
 		if totals.TotalTokens > 0 {
 			item.TokenShare = clampUnitRatio(float64(ma.totalTokens) / float64(totals.TotalTokens))
 		}
@@ -868,6 +893,7 @@ func (s *Store) QueryUsageSummary(ctx context.Context, params protocol.UsageSumm
 		ByProject:      byProject,
 		Daily:          daily,
 		RecentSessions: recentSessions,
+		PricingSource:  protocol.UsagePricingSourceBuiltin,
 		GeneratedAt:    now,
 	}, nil
 }

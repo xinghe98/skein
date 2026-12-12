@@ -1240,10 +1240,8 @@ func (app *App) renderThreadRow(
 			ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
 				projName := strings.TrimSpace(th.ProjectName)
 				if projName != "" {
-					badgeCode := projectBadgeCode(projName)
-					badgeBg, badgeFg := projectBadgeTint(spec, th.ProjectID+"|"+projName)
-					ui.Text(badgeCode).
-						Style(s.FontSize(9), s.FontWeight(s.Bold), s.SingleLine(true), s.NoShrink(true), s.TextColor(badgeFg), s.Background(badgeBg), s.Padding(1, 4), s.Radius(RadiusSM))
+					iconHash, iconB64 := app.resolveThreadProjectIcon(th)
+					renderProjectBadge(spec, th.ProjectID, projName, iconHash, iconB64, 16, 16, 9, 1, 4)
 					ui.Text(projName).
 						Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted), s.Grow(1)).
 						TruncateMiddle()
@@ -1424,10 +1422,8 @@ func (app *App) renderSettledCompactRow(
 		}
 		projName := strings.TrimSpace(th.ProjectName)
 		if projName != "" {
-			code := projectBadgeCode(projName)
-			bg, fg := projectBadgeTint(spec, th.ProjectID+"|"+projName)
-			ui.Text(code).
-				Style(s.FontSize(9), s.FontWeight(s.Bold), s.SingleLine(true), s.NoShrink(true), s.TextColor(fg), s.Background(bg), s.Padding(1, 3), s.Radius(RadiusSM))
+			iconHash, iconB64 := app.resolveThreadProjectIcon(th)
+			renderProjectBadge(spec, th.ProjectID, projName, iconHash, iconB64, 14, 14, 9, 1, 3)
 		}
 		ui.Text(th.Title).
 			Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.Text), s.Grow(1)).
@@ -1591,49 +1587,7 @@ func (app *App) renderProjectGroupByID(projID string) {
 				app.notifySidebar()
 			})
 			hdrRow.Children(func() {
-				ui.Box().Style(
-					s.Width(20),
-					s.Height(16),
-					s.NoShrink(true),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Radius(RadiusSM),
-					s.Dynamic(func() s.Attr {
-						app.sidebarRev.Get()
-						app.shellRev.Get()
-						app.themeRev.Get()
-						name := ""
-						if _, pg := resolveProj(); pg != nil {
-							name = pg.Name
-						}
-						bg, _ := projectBadgeTint(app.currentTheme(), projID+"|"+name)
-						return s.Background(bg)
-					}),
-				).Children(func() {
-					ui.Text(func() string {
-						app.sidebarRev.Get()
-						app.shellRev.Get()
-						if _, pg := resolveProj(); pg != nil {
-							return projectBadgeCode(pg.Name)
-						}
-						return "--"
-					}).Style(
-						s.FontSize(9),
-						s.FontWeight(s.Bold),
-						s.SingleLine(true),
-						s.TextColor(func() s.Color {
-							app.sidebarRev.Get()
-							app.shellRev.Get()
-							app.themeRev.Get()
-							name := ""
-							if _, pg := resolveProj(); pg != nil {
-								name = pg.Name
-							}
-							_, fg := projectBadgeTint(app.currentTheme(), projID+"|"+name)
-							return fg
-						}),
-					)
-				})
+				app.renderReactiveProjectGroupBadge(projID, 20, 16, 9)
 
 				ui.Text(func() string {
 					app.sidebarRev.Get()

@@ -57,6 +57,18 @@ const (
 	LiveStatusError           = "error"
 )
 
+// LiveActivityPhase constants for T3-style multi-row Android Live Updates /
+// ColorOS Fluid Cloud and iOS Dynamic Island cards.
+const (
+	LivePhaseRunning         = "running"
+	LivePhaseWaitingApproval = "waiting_for_approval"
+	LivePhaseWaitingInput    = "waiting_for_input"
+	LivePhaseCompleted       = "completed"
+	LivePhaseFailed          = "failed"
+)
+
+const maxLiveActivityRows = 5
+
 // TimelineRenderItem is the canonical cross-platform display item produced by
 // BuildInterleavedTimeline for desktop and mobile transcript renderers.
 type TimelineRenderItem struct {
@@ -145,6 +157,18 @@ type RankedSessionCandidate struct {
 	Score        int                    `json:"score"`
 }
 
+// LiveActivityRow represents one prioritized session row rendered in T3-style
+// multi-row Android Live Updates / ColorOS Fluid Cloud and iOS Dynamic Island cards.
+type LiveActivityRow struct {
+	SessionID       string               `json:"session_id"`
+	HostName        string               `json:"host_name,omitempty"`
+	ProjectName     string               `json:"project_name,omitempty"`
+	Title           string               `json:"title"`
+	Harness         protocol.HarnessKind `json:"harness,omitempty"`
+	Phase           string               `json:"phase"`
+	UpdatedAtUnixMs int64                `json:"updated_at_unix_ms,omitempty"`
+}
+
 // LiveActivitySnapshot is the unified live-surface projection consumed by iOS
 // ActivityKit (Dynamic Island / Lock Screen) and Android Live Updates.
 type LiveActivitySnapshot struct {
@@ -164,6 +188,11 @@ type LiveActivitySnapshot struct {
 	TopApprovalSummary   string               `json:"top_approval_summary"`
 	RunningSessionCount  int                  `json:"running_session_count"`
 	UpdatedAtUnixMs      int64                `json:"updated_at_unix_ms"`
+	Rows                 []LiveActivityRow    `json:"rows,omitempty"`
+	ActiveCount          int                  `json:"active_count,omitempty"`
+	AttentionCount       int                  `json:"attention_count,omitempty"`
+	FailedCount          int                  `json:"failed_count,omitempty"`
+	PrimaryPhase         string               `json:"primary_phase,omitempty"`
 }
 
 // IsToolCallActive reports whether a tool call or worklog status represents in-flight work.
@@ -1120,7 +1149,9 @@ func WindowPlanSteps(steps []protocol.PlanStep, maxUnwindowed, windowSize int) [
 
 // ComputeLiveActivityState derives the unified Live Activity snapshot for iOS
 // ActivityKit (Dynamic Island) and Android Live Updates from StateSnapshot.
-// Priority: sessions waiting for approval > running sessions (newest UpdatedAt first).
+// Priority: sessions waiting for approval > waiting for input > running sessions
+// (newest UpdatedAt first within each bucket). StateSnapshot.Sessions already
+// contains only active (non-archived) sessions.
 func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 	out := LiveActivitySnapshot{
 		Status: LiveStatusIdle,
@@ -1141,16 +1172,23 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 	}
 	sortSessionsByUpdatedDesc(sessions)
 
+	type waitingSessionItem struct {
+		sess      protocol.Session
+		phase     string
+		approvals []protocol.ApprovalRequest
+	}
 	var (
-		waitingSessions []protocol.Session
-		runningSessions []protocol.Session
-		errorSessions   []protocol.Session
-		idleSessions    []protocol.Session
-		totalApprovals  int
+		waitingApprovalItems []waitingSessionItem
+		waitingInputItems    []waitingSessionItem
+		runningSessions      []protocol.Session
+		errorSessions        []protocol.Session
+		idleSessions         []protocol.Session
+		totalApprovals       int
 	)
 
 	for _, sess := range sessions {
-		sessApprovals := len(snap.Approvals[sess.ID])
+		approvals := sortedSessionApprovals(snap.Approvals[sess.ID])
+		sessApprovals := len(approvals)
 		effectiveApprovals := max(sess.UnreadApprovals, sessApprovals)
 		needsApproval := sess.Status == protocol.SessionWaitingApproval || effectiveApprovals > 0
 		if needsApproval {
@@ -1158,7 +1196,19 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 				effectiveApprovals = 1
 			}
 			totalApprovals += effectiveApprovals
-			waitingSessions = append(waitingSessions, sess)
+			if len(approvals) > 0 && isApprovalQuestion(approvals[0]) {
+				waitingInputItems = append(waitingInputItems, waitingSessionItem{
+					sess:      sess,
+					phase:     LivePhaseWaitingInput,
+					approvals: approvals,
+				})
+			} else {
+				waitingApprovalItems = append(waitingApprovalItems, waitingSessionItem{
+					sess:      sess,
+					phase:     LivePhaseWaitingApproval,
+					approvals: approvals,
+				})
+			}
 			continue
 		}
 		switch sess.Status {
@@ -1171,18 +1221,154 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 		}
 	}
 
+	waitingItems := make([]waitingSessionItem, 0, len(waitingApprovalItems)+len(waitingInputItems))
+	waitingItems = append(waitingItems, waitingApprovalItems...)
+	waitingItems = append(waitingItems, waitingInputItems...)
+
 	// Count any orphan approval requests whose session metadata is not yet projected.
-	var orphanApprovals []protocol.ApprovalRequest
+	type orphanApprovalEntry struct {
+		sid string
+		req protocol.ApprovalRequest
+	}
+	var orphanEntries []orphanApprovalEntry
 	for sid, list := range snap.Approvals {
 		if !sessionPresent[sid] && len(list) > 0 {
 			totalApprovals += len(list)
-			orphanApprovals = append(orphanApprovals, list...)
+			for _, req := range list {
+				entrySID := strings.TrimSpace(req.SessionID)
+				if entrySID == "" {
+					entrySID = strings.TrimSpace(sid)
+				}
+				orphanEntries = append(orphanEntries, orphanApprovalEntry{
+					sid: entrySID,
+					req: req,
+				})
+			}
 		}
 	}
-	sortApprovalsChrono(orphanApprovals)
+	sort.Slice(orphanEntries, func(i, j int) bool {
+		a, b := orphanEntries[i].req, orphanEntries[j].req
+		if a.CreatedAt.Equal(b.CreatedAt) {
+			if a.ApprovalID == b.ApprovalID {
+				return orphanEntries[i].sid < orphanEntries[j].sid
+			}
+			return a.ApprovalID < b.ApprovalID
+		}
+		return a.CreatedAt.Before(b.CreatedAt)
+	})
+
+	var orphanSessionRows []LiveActivityRow
+	seenOrphanSID := make(map[string]bool)
+	for _, entry := range orphanEntries {
+		if seenOrphanSID[entry.sid] {
+			continue
+		}
+		seenOrphanSID[entry.sid] = true
+		phase := LivePhaseWaitingApproval
+		if isApprovalQuestion(entry.req) {
+			phase = LivePhaseWaitingInput
+		}
+		title := summarizeApprovalRequest(entry.req)
+		if title == "" {
+			title = entry.sid
+		}
+		var ts int64
+		if !entry.req.CreatedAt.IsZero() {
+			ts = entry.req.CreatedAt.UTC().UnixMilli()
+		}
+		orphanSessionRows = append(orphanSessionRows, LiveActivityRow{
+			SessionID:       entry.sid,
+			Title:           title,
+			Phase:           phase,
+			UpdatedAtUnixMs: ts,
+		})
+	}
+
+	buildSessionRow := func(sess protocol.Session, phase string, approvals []protocol.ApprovalRequest) LiveActivityRow {
+		projectName := ""
+		if proj, ok := projectMap[sess.ProjectID]; ok {
+			projectName = strings.TrimSpace(proj.Name)
+		}
+		title := strings.TrimSpace(sess.Title)
+		if title == "" {
+			if len(approvals) > 0 {
+				title = summarizeApprovalRequest(approvals[0])
+			}
+			if title == "" {
+				title = sess.ID
+			}
+		}
+		latestTS := sess.UpdatedAt
+		if len(approvals) > 0 && approvals[0].CreatedAt.After(latestTS) {
+			latestTS = approvals[0].CreatedAt
+		}
+		var ts int64
+		if !latestTS.IsZero() {
+			ts = latestTS.UTC().UnixMilli()
+		}
+		return LiveActivityRow{
+			SessionID:       sess.ID,
+			HostName:        resolveHostDisplayName(sess.HostID, hostNames),
+			ProjectName:     projectName,
+			Title:           title,
+			Harness:         sess.Harness,
+			Phase:           phase,
+			UpdatedAtUnixMs: ts,
+		}
+	}
+
+	attentionCount := len(waitingItems) + len(orphanSessionRows)
+	activeCount := attentionCount + len(runningSessions)
+	hasActive := activeCount > 0
+
+	var rows []LiveActivityRow
+	appendRow := func(row LiveActivityRow) {
+		if len(rows) < maxLiveActivityRows {
+			rows = append(rows, row)
+		}
+	}
+	switch {
+	case hasActive:
+		for _, item := range waitingItems {
+			appendRow(buildSessionRow(item.sess, item.phase, item.approvals))
+		}
+		for _, row := range orphanSessionRows {
+			appendRow(row)
+		}
+		for _, sess := range runningSessions {
+			appendRow(buildSessionRow(sess, LivePhaseRunning, nil))
+		}
+	case len(errorSessions) > 0:
+		for _, sess := range errorSessions {
+			appendRow(buildSessionRow(sess, LivePhaseFailed, nil))
+		}
+	case len(idleSessions) > 0:
+		appendRow(buildSessionRow(idleSessions[0], LivePhaseCompleted, nil))
+	}
+
+	failedCount := 0
+	for _, row := range rows {
+		if row.Phase == LivePhaseFailed {
+			failedCount++
+		}
+	}
 
 	out.PendingApprovalCount = totalApprovals
 	out.RunningSessionCount = len(runningSessions)
+	out.Rows = rows
+	out.ActiveCount = activeCount
+	out.AttentionCount = attentionCount
+	out.FailedCount = failedCount
+
+	resolvePrimaryPhase := func(status string) string {
+		if len(rows) > 0 {
+			return rows[0].Phase
+		}
+		if status == LiveStatusError {
+			return LivePhaseFailed
+		}
+		return LivePhaseCompleted
+	}
 
 	var (
 		primary    *protocol.Session
@@ -1190,20 +1376,24 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 		active     = false
 	)
 	switch {
-	case len(waitingSessions) > 0:
-		primary = &waitingSessions[0]
+	case len(waitingItems) > 0:
+		primary = &waitingItems[0].sess
 		liveStatus = LiveStatusWaitingApproval
 		active = true
-	case len(orphanApprovals) > 0:
-		top := orphanApprovals[0]
+	case len(orphanEntries) > 0:
+		top := orphanEntries[0]
 		out.Active = true
-		out.SessionID = top.SessionID
-		out.Status = LiveStatusWaitingApproval
-		out.TopApprovalBoundary = string(protocol.ClassifyApprovalBoundary(top, ""))
-		out.TopApprovalSummary = summarizeApprovalRequest(top)
-		if !top.CreatedAt.IsZero() {
-			out.UpdatedAtUnixMs = top.CreatedAt.UTC().UnixMilli()
+		out.SessionID = top.req.SessionID
+		if out.SessionID == "" {
+			out.SessionID = top.sid
 		}
+		out.Status = LiveStatusWaitingApproval
+		out.TopApprovalBoundary = string(protocol.ClassifyApprovalBoundary(top.req, ""))
+		out.TopApprovalSummary = summarizeApprovalRequest(top.req)
+		if !top.req.CreatedAt.IsZero() {
+			out.UpdatedAtUnixMs = top.req.CreatedAt.UTC().UnixMilli()
+		}
+		out.PrimaryPhase = resolvePrimaryPhase(out.Status)
 		return out
 	case len(runningSessions) > 0:
 		primary = &runningSessions[0]
@@ -1218,6 +1408,7 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 		liveStatus = LiveStatusIdle
 		active = false
 	default:
+		out.PrimaryPhase = resolvePrimaryPhase(out.Status)
 		return out
 	}
 
@@ -1242,7 +1433,12 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 	out.PlanCurrentStep = resolveCurrentPlanStepTitle(planSteps)
 
 	latestTS := primary.UpdatedAt
-	approvals := sortedSessionApprovals(snap.Approvals[primary.ID])
+	var approvals []protocol.ApprovalRequest
+	if len(waitingItems) > 0 {
+		approvals = waitingItems[0].approvals
+	} else {
+		approvals = sortedSessionApprovals(snap.Approvals[primary.ID])
+	}
 	if len(approvals) > 0 {
 		top := approvals[0]
 		wsRoot := resolveSessionWorkspaceRoot(*primary, projectMap, worktreeMap)
@@ -1255,6 +1451,7 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 	if !latestTS.IsZero() {
 		out.UpdatedAtUnixMs = latestTS.UTC().UnixMilli()
 	}
+	out.PrimaryPhase = resolvePrimaryPhase(out.Status)
 	return out
 }
 
@@ -1702,14 +1899,15 @@ func resolveSessionWorkspaceRoot(
 }
 
 func resolveSessionDiffCounts(snap StateSnapshot, sess protocol.Session) (additions, deletions int) {
-	additions = sess.Additions
-	deletions = sess.Deletions
-	if additions == 0 && deletions == 0 {
-		if d, ok := snap.Diffs[sess.ID]; ok {
+	if d, ok := snap.Diffs[sess.ID]; ok {
+		return summarizeDiffTotals(d)
+	}
+	if wtID := strings.TrimSpace(sess.WorktreeID); wtID != "" {
+		if d, ok := snap.DiffForWorktree(wtID); ok {
 			return summarizeDiffTotals(d)
 		}
 	}
-	return additions, deletions
+	return sess.Additions, sess.Deletions
 }
 
 func sortedSessionApprovals(list []protocol.ApprovalRequest) []protocol.ApprovalRequest {
@@ -1734,6 +1932,12 @@ func sortApprovalsChrono(list []protocol.ApprovalRequest) {
 		}
 		return list[i].CreatedAt.Before(list[j].CreatedAt)
 	})
+}
+
+func isApprovalQuestion(req protocol.ApprovalRequest) bool {
+	return req.Kind == protocol.ApprovalQuestion ||
+		req.Boundary == protocol.BoundaryQuestion ||
+		len(req.Questions) > 0
 }
 
 func summarizeApprovalRequest(req protocol.ApprovalRequest) string {

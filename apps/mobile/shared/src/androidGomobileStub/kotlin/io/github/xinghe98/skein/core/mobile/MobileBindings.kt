@@ -166,7 +166,7 @@ class Bridge internal constructor(
     private data class StubPeerPolicy(
         val policy: String = "auto_collaborate",
         val ambient: String = "delta",
-        val steerOnConflict: Boolean = false,
+        val steerOnConflict: Boolean = true,
         val maxHopDepth: Int = 4,
         val tokenCap: Int = 400,
         val wakeCooldownSec: Int = 5,

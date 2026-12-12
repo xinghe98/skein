@@ -763,6 +763,7 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 										}
 									})
 									row.Children(func() {
+										renderProjectBadge(spec, pg.ID, pg.Name, pg.IconHash, pg.IconPNGBase64, 20, 20, 9, 0, 0)
 										ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 											ui.Text(pg.Name).
 												Style(s.FontSize(13), s.FontWeight(s.Bold), s.SingleLine(true), s.TextColor(s.Palette.Text))

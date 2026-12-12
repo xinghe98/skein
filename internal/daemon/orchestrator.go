@@ -185,8 +185,9 @@ type Orchestrator struct {
 	probeMu    sync.RWMutex
 	lastProbed map[protocol.HarnessKind]protocol.HarnessInfo
 
-	onUpdatedMu        sync.RWMutex
-	onHarnessesUpdated func([]protocol.HarnessInfo)
+	onUpdatedMu          sync.RWMutex
+	onHarnessesUpdated   func([]protocol.HarnessInfo)
+	onSessionTurnStarted func(projectID string)
 
 	peerHooksMu            sync.RWMutex
 	sessionEnvBuilder      SessionEnvBuilder
@@ -229,6 +230,7 @@ type OrchestratorConfig struct {
 	BinaryOverrides       map[string]string
 	DefaultLocale         string
 	OnHarnessesUpdated     func([]protocol.HarnessInfo)
+	OnSessionTurnStarted   func(projectID string)
 	SessionEnvBuilder      SessionEnvBuilder
 	PeerAwarenessProvider  PeerAwarenessProvider
 	SessionMentionResolver SessionMentionResolver
@@ -255,6 +257,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		drivers:            make(map[protocol.HarnessKind]adapter.Driver),
 		lastProbed:         make(map[protocol.HarnessKind]protocol.HarnessInfo),
 		onHarnessesUpdated:     cfg.OnHarnessesUpdated,
+		onSessionTurnStarted:   cfg.OnSessionTurnStarted,
 		sessionEnvBuilder:      cfg.SessionEnvBuilder,
 		peerAwareness:          cfg.PeerAwarenessProvider,
 		sessionMentionResolver: cfg.SessionMentionResolver,
@@ -303,6 +306,27 @@ func (o *Orchestrator) SetOnHarnessesUpdated(fn func([]protocol.HarnessInfo)) {
 	o.onUpdatedMu.Lock()
 	o.onHarnessesUpdated = fn
 	o.onUpdatedMu.Unlock()
+}
+
+// SetOnSessionTurnStarted registers a non-blocking callback invoked whenever a turn begins
+// on a session (used for lazy background project logo detection).
+func (o *Orchestrator) SetOnSessionTurnStarted(fn func(projectID string)) {
+	o.onUpdatedMu.Lock()
+	o.onSessionTurnStarted = fn
+	o.onUpdatedMu.Unlock()
+}
+
+func (o *Orchestrator) notifySessionTurnStarted(projectID string) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return
+	}
+	o.onUpdatedMu.RLock()
+	fn := o.onSessionTurnStarted
+	o.onUpdatedMu.RUnlock()
+	if fn != nil {
+		fn(projectID)
+	}
 }
 
 // SetSessionEnvBuilder installs the builder that supplies scoped ExtraEnv for harness subprocesses.
@@ -1812,6 +1836,8 @@ func (o *Orchestrator) startTurnOnLive(
 	ls.activeTurn = ts
 	ls.mu.Unlock()
 	o.liveMu.Unlock()
+
+	o.notifySessionTurnStarted(ls.projectID)
 
 	pendingHandoff := o.loadPendingHandoff(ctx, ls.projectID, sessionID)
 	ambientXML, commitAmbient := o.prepareAmbientPreamble(ctx, sessionID, ls.projectID)
@@ -3788,6 +3814,39 @@ func (o *Orchestrator) NotifyWorktreeMutated(ctx context.Context, worktreeID str
 	}
 }
 
+// ReconcileWorktreeDiff brings persisted non-archived sessions bound to worktreeID
+// back into sync with the live worktree diff without bumping session updated_at_ms.
+func (o *Orchestrator) ReconcileWorktreeDiff(ctx context.Context, worktreeID string, diffPayload protocol.DiffUpdatedPayload) {
+	worktreeID = strings.TrimSpace(worktreeID)
+	if worktreeID == "" || o == nil || o.store == nil {
+		return
+	}
+	diffPayload.WorktreeID = worktreeID
+	sessions, err := o.store.ListSessions(ctx, "", false)
+	if err != nil {
+		return
+	}
+	for _, sess := range sessions {
+		if sess.WorktreeID != worktreeID {
+			continue
+		}
+		if sess.Additions == diffPayload.TotalAdditions && sess.Deletions == diffPayload.TotalDeletions {
+			continue
+		}
+		if ls, ok := o.getLiveSession(sess.ID); ok && ls != nil {
+			ls.mu.Lock()
+			ls.lastDiffPatch = diffPayload.Patch
+			ls.hasDiffBaseline = true
+			ls.mu.Unlock()
+		}
+		if env, appErr := o.store.AppendEventPreservingUpdatedAt(ctx, sess.ID, "", protocol.EventDiffUpdated, diffPayload); appErr == nil {
+			if o.hub != nil {
+				o.hub.Publish(env)
+			}
+		}
+	}
+}
+
 // Close shuts down background workers, dynamic model catalog discovery, and all live SessionHandles.
 func (o *Orchestrator) Close() error {
 	o.bgMu.Lock()
@@ -4416,8 +4475,9 @@ func (o *Orchestrator) triggerBackgroundDiffRefresh(ls *liveSession, turnID stri
 		defer cancel()
 
 		ls.mu.Lock()
-		unchanged := (ls.hasDiffBaseline && ls.lastDiffPatch == diffPayload.Patch) ||
-			(!ls.hasDiffBaseline && diffPayload.Patch == "")
+		hadBaseline := ls.hasDiffBaseline
+		unchanged := (hadBaseline && ls.lastDiffPatch == diffPayload.Patch) ||
+			(!hadBaseline && diffPayload.Patch == "")
 		ls.lastDiffPatch = diffPayload.Patch
 		ls.hasDiffBaseline = true
 		ls.mu.Unlock()
@@ -4431,6 +4491,10 @@ func (o *Orchestrator) triggerBackgroundDiffRefresh(ls *liveSession, turnID stri
 				wt.UpdatedAt = time.Now().UTC()
 				_ = o.store.UpsertWorktree(diffCtx, wt)
 			}
+		}
+
+		if unchanged && !hadBaseline && diffPayload.Patch == "" && o.hasStaleSessionDiffStats(diffCtx, ls) {
+			unchanged = false
 		}
 
 		if unchanged {
@@ -4476,6 +4540,30 @@ func (o *Orchestrator) triggerBackgroundDiffRefresh(ls *liveSession, turnID stri
 			}
 		}
 	})
+}
+
+func (o *Orchestrator) hasStaleSessionDiffStats(ctx context.Context, ls *liveSession) bool {
+	if ls.worktreeID != "" {
+		if sessions, err := o.store.ListSessions(ctx, ls.projectID, false); err == nil {
+			foundSelf := false
+			for _, sess := range sessions {
+				if sess.WorktreeID != ls.worktreeID {
+					continue
+				}
+				if sess.ID == ls.sessionID {
+					foundSelf = true
+				}
+				if sess.Additions != 0 || sess.Deletions != 0 {
+					return true
+				}
+			}
+			if foundSelf {
+				return false
+			}
+		}
+	}
+	sess, err := o.store.GetSession(ctx, ls.sessionID)
+	return err == nil && (sess.Additions != 0 || sess.Deletions != 0)
 }
 
 type sessionEventSink struct {

@@ -897,11 +897,21 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		if err := decodeParams(rawParams, &params, false); err != nil {
 			return nil, err
 		}
+		if s.pricingMgr != nil {
+			syncCtx, syncCancel := context.WithTimeout(ctx, 5*time.Second)
+			_ = s.pricingMgr.EnsureReady(syncCtx, params.RefreshPricing)
+			syncCancel()
+		}
 		res, err := s.store.QueryUsageSummary(ctx, params, time.Now().UTC())
 		if err != nil {
 			return nil, err
 		}
 		res.HostID = s.hostID
+		if s.pricingMgr != nil {
+			src, syncedAt, _ := s.pricingMgr.Metadata()
+			res.PricingSource = src
+			res.PricingSyncedAt = syncedAt
+		}
 		for i := range res.RecentSessions {
 			if strings.TrimSpace(res.RecentSessions[i].HostID) == "" {
 				res.RecentSessions[i].HostID = s.hostID
@@ -1169,12 +1179,16 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 
 	projID := deterministicProjectID(repoRoot)
 	var createdAt time.Time
+	var iconPNGBase64, iconHash, iconSource string
 	existingList, err := s.store.ListProjects(ctx)
 	if err == nil {
 		for _, p := range existingList {
 			if normalizeComparePath(p.RootPath) == normalizeComparePath(repoRoot) {
 				projID = p.ID
 				createdAt = p.CreatedAt
+				iconPNGBase64 = p.IconPNGBase64
+				iconHash = p.IconHash
+				iconSource = p.IconSource
 				break
 			}
 		}
@@ -1195,6 +1209,9 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 		Name:          name,
 		RootPath:      repoRoot,
 		DefaultBranch: defaultBranch,
+		IconPNGBase64: iconPNGBase64,
+		IconHash:      iconHash,
+		IconSource:    iconSource,
 		CreatedAt:     createdAt,
 		UpdatedAt:     now,
 	}
@@ -1288,6 +1305,13 @@ func (s *Server) handleWorktreeList(ctx context.Context, projectID string) ([]pr
 	for _, st := range existingByID {
 		if _, ok := liveIDs[st.ID]; !ok {
 			_ = s.store.DeleteWorktree(ctx, st.ID)
+		}
+	}
+	if s.orch != nil {
+		for _, wt := range liveList {
+			if !wt.Dirty && wt.Additions == 0 && wt.Deletions == 0 {
+				s.orch.ReconcileWorktreeDiff(ctx, wt.ID, protocol.DiffUpdatedPayload{WorktreeID: wt.ID})
+			}
 		}
 	}
 	return s.store.ListWorktrees(ctx, proj.ID)
@@ -1411,6 +1435,20 @@ func (s *Server) handleWorktreeDiff(ctx context.Context, params WorktreeDiffPara
 	}
 	if wtID != "" {
 		diff.WorktreeID = wtID
+		dirty := diff.Patch != "" || len(diff.Files) > 0
+		if wt, getErr := s.store.GetWorktree(ctx, wtID); getErr == nil {
+			if wt.Additions != diff.TotalAdditions || wt.Deletions != diff.TotalDeletions || wt.ChangedFiles != len(diff.Files) || wt.Dirty != dirty {
+				wt.Additions = diff.TotalAdditions
+				wt.Deletions = diff.TotalDeletions
+				wt.ChangedFiles = len(diff.Files)
+				wt.Dirty = dirty
+				wt.UpdatedAt = time.Now().UTC()
+				_ = s.store.UpsertWorktree(ctx, wt)
+			}
+		}
+		if s.orch != nil {
+			s.orch.ReconcileWorktreeDiff(ctx, wtID, diff)
+		}
 	}
 	return diff, nil
 }

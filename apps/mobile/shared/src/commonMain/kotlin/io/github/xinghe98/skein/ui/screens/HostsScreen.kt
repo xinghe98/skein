@@ -15,9 +15,9 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,7 +52,6 @@ import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -120,7 +119,6 @@ import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.formatCountdownMmSs
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
-import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
@@ -130,7 +128,6 @@ import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space4
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
-import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.ui.tooling.preview.Preview
@@ -153,6 +150,7 @@ fun HostsScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     }
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val liveCount = remember(uiState.hosts) {
         uiState.hosts.count { it.isLive || it.host.connected }
     }
@@ -168,7 +166,7 @@ fun HostsScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = topInset + 6.dp,
-                bottom = SkeinFloatingChromeBottomPadding,
+                bottom = SkeinFloatingChromeBottomPadding + bottomInset,
             ),
         ) {
             item(key = "hosts-header") {
@@ -217,6 +215,7 @@ fun HostsScreen(
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     HostPillActionButton(
                                         label = skeinString(SkeinStr.hosts_pair_action),
@@ -912,16 +911,24 @@ private fun HostPillActionButton(
     contentColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    disabledContainerColor: Color = SkeinTheme.colors.surfaceHover,
+    disabledContentColor: Color = SkeinTheme.colors.textMuted,
     icon: ImageVector? = null,
     border: BorderStroke? = null,
     minHeight: Dp = 38.dp,
+    pressedScale: Float = 0.96f,
 ) {
+    val resolvedContainer = if (enabled) containerColor else disabledContainerColor
+    val resolvedContent = if (enabled) contentColor else disabledContentColor
     SkeinCompactSurface(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
-        color = containerColor,
-        contentColor = contentColor,
+        color = resolvedContainer,
+        contentColor = resolvedContent,
+        enabled = enabled,
         border = border,
+        pressedScale = pressedScale,
         modifier = modifier,
     ) {
         Row(
@@ -1023,7 +1030,6 @@ private fun ManualHostDialog(
     var mode by remember { mutableStateOf(ProtocolConstants.TRANSPORT_LOCAL) }
     var address by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
-    val submitInteraction = remember { MutableInteractionSource() }
 
     val modes = listOf(
         ProtocolConstants.TRANSPORT_LOCAL to skeinString(SkeinStr.transport_local),
@@ -1157,36 +1163,31 @@ private fun ManualHostDialog(
                         colors = fieldColors,
                     )
 
+                    val actionHeight = 38.dp
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         HostPillActionButton(
                             label = skeinString(SkeinStr.common_cancel),
                             containerColor = tokens.secondaryBtnBg,
                             contentColor = colors.text,
                             onClick = onDismiss,
-                            minHeight = 36.dp,
+                            minHeight = actionHeight,
+                            pressedScale = 0.97f,
                             modifier = Modifier.weight(1f),
                         )
-                        Button(
+                        HostPillActionButton(
+                            label = skeinString(SkeinStr.hosts_manual_submit),
+                            containerColor = tokens.primaryBtnBg,
+                            contentColor = tokens.primaryBtnText,
                             onClick = { onSubmit(name, mode, address, token) },
                             enabled = address.isNotBlank(),
-                            interactionSource = submitInteraction,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 36.dp)
-                                .skeinPressScale(submitInteraction, pressedScale = 0.97f),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                            colors = skeinPrimaryButtonColors(),
-                        ) {
-                            Text(
-                                text = skeinString(SkeinStr.hosts_manual_submit),
-                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
+                            minHeight = actionHeight,
+                            pressedScale = 0.97f,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -1217,7 +1218,6 @@ private fun PairInviteQrDialog(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val clipboard = rememberPlatformClipboard()
-    val regenInteraction = remember { MutableInteractionSource() }
 
     var selectedWssUrl by remember(bundle.oneTimeCode, bundle.wssUrl) {
         mutableStateOf(bundle.wssUrl)
@@ -1445,9 +1445,11 @@ private fun PairInviteQrDialog(
                         }
                     }
 
+                    val actionHeight = 38.dp
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         HostPillActionButton(
                             label = skeinString(
@@ -1460,36 +1462,21 @@ private fun PairInviteQrDialog(
                                 clipboard.copyText("skein-pairing-bundle", bundleJson)
                                 copiedJson = true
                             },
-                            minHeight = 36.dp,
+                            minHeight = actionHeight,
+                            pressedScale = 0.97f,
                             modifier = Modifier.weight(1f),
                         )
 
-                        Button(
+                        HostPillActionButton(
+                            label = skeinString(SkeinStr.hosts_invite_regenerate),
+                            icon = Icons.Outlined.Refresh,
+                            containerColor = tokens.primaryBtnBg,
+                            contentColor = tokens.primaryBtnText,
                             onClick = onRegenerate,
-                            interactionSource = regenInteraction,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 36.dp)
-                                .skeinPressScale(regenInteraction, pressedScale = 0.97f),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                            colors = skeinPrimaryButtonColors(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(modifier = Modifier.size(6.dp))
-                            Text(
-                                text = skeinString(SkeinStr.hosts_invite_regenerate),
-                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                            minHeight = actionHeight,
+                            pressedScale = 0.97f,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }

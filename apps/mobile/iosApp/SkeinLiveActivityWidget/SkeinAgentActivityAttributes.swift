@@ -3,6 +3,83 @@ import Foundation
 import ActivityKit
 #endif
 
+/// Canonical per-session row schema matching Go's `internal/client.LiveActivityRow`.
+public struct SkeinLiveActivityRowPayload: Codable, Hashable, Sendable {
+    public let sessionId: String
+    public let hostName: String
+    public let projectName: String
+    public let title: String
+    public let harness: String
+    public let phase: String
+    public let updatedAtUnixMs: Int64
+
+    public init(
+        sessionId: String = "",
+        hostName: String = "",
+        projectName: String = "",
+        title: String = "",
+        harness: String = "",
+        phase: String = "completed",
+        updatedAtUnixMs: Int64 = 0
+    ) {
+        self.sessionId = sessionId
+        self.hostName = hostName
+        self.projectName = projectName
+        self.title = title
+        self.harness = harness
+        self.phase = phase
+        self.updatedAtUnixMs = updatedAtUnixMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId = "session_id"
+        case hostName = "host_name"
+        case projectName = "project_name"
+        case title
+        case harness
+        case phase
+        case updatedAtUnixMs = "updated_at_unix_ms"
+    }
+
+    private enum CamelFallbackKeys: String, CodingKey {
+        case sessionId
+        case hostName
+        case projectName
+        case updatedAtUnixMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let snake = try decoder.container(keyedBy: CodingKeys.self)
+        let camel = try decoder.container(keyedBy: CamelFallbackKeys.self)
+
+        self.sessionId = try snake.decodeIfPresent(String.self, forKey: .sessionId)
+            ?? (try camel.decodeIfPresent(String.self, forKey: .sessionId))
+            ?? ""
+        self.hostName = try snake.decodeIfPresent(String.self, forKey: .hostName)
+            ?? (try camel.decodeIfPresent(String.self, forKey: .hostName))
+            ?? ""
+        self.projectName = try snake.decodeIfPresent(String.self, forKey: .projectName)
+            ?? (try camel.decodeIfPresent(String.self, forKey: .projectName))
+            ?? ""
+        self.title = try snake.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.harness = try snake.decodeIfPresent(String.self, forKey: .harness) ?? ""
+        self.phase = try snake.decodeIfPresent(String.self, forKey: .phase) ?? "completed"
+        self.updatedAtUnixMs = try snake.decodeIfPresent(Int64.self, forKey: .updatedAtUnixMs)
+            ?? (try camel.decodeIfPresent(Int64.self, forKey: .updatedAtUnixMs))
+            ?? 0
+    }
+
+    /// Compares all rendered row fields while ignoring pure timestamp ticks.
+    public func isVisuallyEquivalent(to other: SkeinLiveActivityRowPayload) -> Bool {
+        sessionId == other.sessionId &&
+        hostName == other.hostName &&
+        projectName == other.projectName &&
+        title == other.title &&
+        harness == other.harness &&
+        phase == other.phase
+    }
+}
+
 /// Canonical JSON snapshot schema matching Go's `internal/client.LiveActivitySnapshot`.
 public struct SkeinLiveActivitySnapshotPayload: Codable, Hashable, Sendable {
     public let active: Bool
@@ -21,6 +98,11 @@ public struct SkeinLiveActivitySnapshotPayload: Codable, Hashable, Sendable {
     public let topApprovalSummary: String
     public let runningSessionCount: Int
     public let updatedAtUnixMs: Int64
+    public let rows: [SkeinLiveActivityRowPayload]
+    public let activeCount: Int
+    public let attentionCount: Int
+    public let failedCount: Int
+    public let primaryPhase: String
 
     public init(
         active: Bool = false,
@@ -38,7 +120,12 @@ public struct SkeinLiveActivitySnapshotPayload: Codable, Hashable, Sendable {
         topApprovalBoundary: String = "",
         topApprovalSummary: String = "",
         runningSessionCount: Int = 0,
-        updatedAtUnixMs: Int64 = 0
+        updatedAtUnixMs: Int64 = 0,
+        rows: [SkeinLiveActivityRowPayload] = [],
+        activeCount: Int = 0,
+        attentionCount: Int = 0,
+        failedCount: Int = 0,
+        primaryPhase: String = ""
     ) {
         self.active = active
         self.sessionId = sessionId
@@ -56,6 +143,11 @@ public struct SkeinLiveActivitySnapshotPayload: Codable, Hashable, Sendable {
         self.topApprovalSummary = topApprovalSummary
         self.runningSessionCount = runningSessionCount
         self.updatedAtUnixMs = updatedAtUnixMs
+        self.rows = rows
+        self.activeCount = activeCount
+        self.attentionCount = attentionCount
+        self.failedCount = failedCount
+        self.primaryPhase = primaryPhase
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -75,6 +167,11 @@ public struct SkeinLiveActivitySnapshotPayload: Codable, Hashable, Sendable {
         case topApprovalSummary = "top_approval_summary"
         case runningSessionCount = "running_session_count"
         case updatedAtUnixMs = "updated_at_unix_ms"
+        case rows
+        case activeCount = "active_count"
+        case attentionCount = "attention_count"
+        case failedCount = "failed_count"
+        case primaryPhase = "primary_phase"
     }
 
     private enum CamelFallbackKeys: String, CodingKey {
@@ -90,6 +187,10 @@ public struct SkeinLiveActivitySnapshotPayload: Codable, Hashable, Sendable {
         case topApprovalSummary
         case runningSessionCount
         case updatedAtUnixMs
+        case activeCount
+        case attentionCount
+        case failedCount
+        case primaryPhase
     }
 
     public init(from decoder: Decoder) throws {
@@ -136,6 +237,19 @@ public struct SkeinLiveActivitySnapshotPayload: Codable, Hashable, Sendable {
         self.updatedAtUnixMs = try snake.decodeIfPresent(Int64.self, forKey: .updatedAtUnixMs)
             ?? (try camel.decodeIfPresent(Int64.self, forKey: .updatedAtUnixMs))
             ?? 0
+        self.rows = try snake.decodeIfPresent([SkeinLiveActivityRowPayload].self, forKey: .rows) ?? []
+        self.activeCount = try snake.decodeIfPresent(Int.self, forKey: .activeCount)
+            ?? (try camel.decodeIfPresent(Int.self, forKey: .activeCount))
+            ?? 0
+        self.attentionCount = try snake.decodeIfPresent(Int.self, forKey: .attentionCount)
+            ?? (try camel.decodeIfPresent(Int.self, forKey: .attentionCount))
+            ?? 0
+        self.failedCount = try snake.decodeIfPresent(Int.self, forKey: .failedCount)
+            ?? (try camel.decodeIfPresent(Int.self, forKey: .failedCount))
+            ?? 0
+        self.primaryPhase = try snake.decodeIfPresent(String.self, forKey: .primaryPhase)
+            ?? (try camel.decodeIfPresent(String.self, forKey: .primaryPhase))
+            ?? ""
     }
 }
 
@@ -221,6 +335,11 @@ public struct SkeinAgentActivityAttributes: ActivityAttributes, Sendable {
         public let updatedAtUnixMs: Int64
         public let themeId: String
         public let locale: String
+        public let rows: [SkeinLiveActivityRowPayload]
+        public let activeCount: Int
+        public let attentionCount: Int
+        public let failedCount: Int
+        public let primaryPhase: String
 
         public init(
             active: Bool,
@@ -240,7 +359,12 @@ public struct SkeinAgentActivityAttributes: ActivityAttributes, Sendable {
             runningSessionCount: Int,
             updatedAtUnixMs: Int64,
             themeId: String,
-            locale: String
+            locale: String,
+            rows: [SkeinLiveActivityRowPayload] = [],
+            activeCount: Int = 0,
+            attentionCount: Int = 0,
+            failedCount: Int = 0,
+            primaryPhase: String = ""
         ) {
             self.active = active
             self.sessionId = sessionId
@@ -260,6 +384,64 @@ public struct SkeinAgentActivityAttributes: ActivityAttributes, Sendable {
             self.updatedAtUnixMs = updatedAtUnixMs
             self.themeId = themeId
             self.locale = locale
+            self.rows = rows
+            self.activeCount = activeCount
+            self.attentionCount = attentionCount
+            self.failedCount = failedCount
+            self.primaryPhase = primaryPhase
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case active
+            case sessionId
+            case hostName
+            case projectName
+            case title
+            case harness
+            case status
+            case activeTool
+            case planDone
+            case planTotal
+            case planCurrentStep
+            case pendingApprovalCount
+            case topApprovalBoundary
+            case topApprovalSummary
+            case runningSessionCount
+            case updatedAtUnixMs
+            case themeId
+            case locale
+            case rows
+            case activeCount
+            case attentionCount
+            case failedCount
+            case primaryPhase
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? false
+            self.sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+            self.hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? ""
+            self.projectName = try c.decodeIfPresent(String.self, forKey: .projectName) ?? ""
+            self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+            self.harness = try c.decodeIfPresent(String.self, forKey: .harness) ?? ""
+            self.status = try c.decodeIfPresent(String.self, forKey: .status) ?? "idle"
+            self.activeTool = try c.decodeIfPresent(String.self, forKey: .activeTool) ?? ""
+            self.planDone = try c.decodeIfPresent(Int.self, forKey: .planDone) ?? 0
+            self.planTotal = try c.decodeIfPresent(Int.self, forKey: .planTotal) ?? 0
+            self.planCurrentStep = try c.decodeIfPresent(String.self, forKey: .planCurrentStep) ?? ""
+            self.pendingApprovalCount = try c.decodeIfPresent(Int.self, forKey: .pendingApprovalCount) ?? 0
+            self.topApprovalBoundary = try c.decodeIfPresent(String.self, forKey: .topApprovalBoundary) ?? ""
+            self.topApprovalSummary = try c.decodeIfPresent(String.self, forKey: .topApprovalSummary) ?? ""
+            self.runningSessionCount = try c.decodeIfPresent(Int.self, forKey: .runningSessionCount) ?? 0
+            self.updatedAtUnixMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtUnixMs) ?? 0
+            self.themeId = try c.decodeIfPresent(String.self, forKey: .themeId) ?? "dusk_light"
+            self.locale = try c.decodeIfPresent(String.self, forKey: .locale) ?? "en-US"
+            self.rows = try c.decodeIfPresent([SkeinLiveActivityRowPayload].self, forKey: .rows) ?? []
+            self.activeCount = try c.decodeIfPresent(Int.self, forKey: .activeCount) ?? 0
+            self.attentionCount = try c.decodeIfPresent(Int.self, forKey: .attentionCount) ?? 0
+            self.failedCount = try c.decodeIfPresent(Int.self, forKey: .failedCount) ?? 0
+            self.primaryPhase = try c.decodeIfPresent(String.self, forKey: .primaryPhase) ?? ""
         }
 
         public init(payload: SkeinLiveActivityPayload) {
@@ -282,7 +464,12 @@ public struct SkeinAgentActivityAttributes: ActivityAttributes, Sendable {
                 runningSessionCount: s.runningSessionCount,
                 updatedAtUnixMs: s.updatedAtUnixMs,
                 themeId: payload.themeId,
-                locale: payload.locale
+                locale: payload.locale,
+                rows: s.rows,
+                activeCount: s.activeCount,
+                attentionCount: s.attentionCount,
+                failedCount: s.failedCount,
+                primaryPhase: s.primaryPhase
             )
         }
 
@@ -305,7 +492,13 @@ public struct SkeinAgentActivityAttributes: ActivityAttributes, Sendable {
             topApprovalSummary == other.topApprovalSummary &&
             runningSessionCount == other.runningSessionCount &&
             themeId == other.themeId &&
-            locale == other.locale
+            locale == other.locale &&
+            rows.count == other.rows.count &&
+            zip(rows, other.rows).allSatisfy { $0.isVisuallyEquivalent(to: $1) } &&
+            activeCount == other.activeCount &&
+            attentionCount == other.attentionCount &&
+            failedCount == other.failedCount &&
+            primaryPhase == other.primaryPhase
         }
     }
 

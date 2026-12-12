@@ -1875,12 +1875,12 @@ func TestMobileBridgePeerFacadeSnapshotAndEventsJSON(t *testing.T) {
 		t.Fatalf("GetPeerPolicyJSON: %v", err)
 	}
 	var pol protocol.PeerPolicy
-	if err := json.Unmarshal([]byte(polJSON), &pol); err != nil || pol.Policy != protocol.PeerPolicyAutoCollaborate {
+	if err := json.Unmarshal([]byte(polJSON), &pol); err != nil || pol.Policy != protocol.PeerPolicyAutoCollaborate || !pol.SteerOnConflict {
 		t.Fatalf("unexpected GetPeerPolicyJSON: %s (err=%v)", polJSON, err)
 	}
 
 	newMode := protocol.PeerPolicyAskOnWake
-	steer := true
+	steer := false
 	capTokens := 600
 	setParams, _ := json.Marshal(protocol.PeerPolicySetParams{
 		ProjectID:       "proj-mob",
@@ -1901,7 +1901,7 @@ func TestMobileBridgePeerFacadeSnapshotAndEventsJSON(t *testing.T) {
 	}
 	var polAfter protocol.PeerPolicy
 	if err := json.Unmarshal([]byte(polAfterJSON), &polAfter); err != nil ||
-		polAfter.Policy != protocol.PeerPolicyAskOnWake || !polAfter.SteerOnConflict || polAfter.TokenCap != 600 {
+		polAfter.Policy != protocol.PeerPolicyAskOnWake || polAfter.SteerOnConflict || polAfter.TokenCap != 600 {
 		t.Fatalf("unexpected updated GetPeerPolicyJSON: %s (err=%v)", polAfterJSON, err)
 	}
 
@@ -3305,6 +3305,21 @@ func TestMobileBridgePresenterSnapshotProjections(t *testing.T) {
 		live.TopApprovalBoundary != string(protocol.BoundaryDestructiveGit) ||
 		live.TopApprovalSummary != "git push --force origin feat/presenter" {
 		t.Fatalf("unexpected LiveActivitySnapshot approval/running counts: %+v", live)
+	}
+	if live.PrimaryPhase != client.LivePhaseWaitingApproval ||
+		live.AttentionCount != 1 || live.ActiveCount != 2 || live.FailedCount != 0 ||
+		len(live.Rows) != 2 {
+		t.Fatalf("unexpected LiveActivitySnapshot multi-row summary: %+v", live)
+	}
+	if live.Rows[0].SessionID != "sess-p1" || live.Rows[0].Phase != client.LivePhaseWaitingApproval ||
+		live.Rows[0].HostName != "pres-box" || live.Rows[0].ProjectName != "skein" ||
+		live.Rows[0].Title != "Implement Presenter" || live.Rows[0].Harness != protocol.HarnessCodex {
+		t.Fatalf("unexpected LiveActivitySnapshot Rows[0]: %+v", live.Rows[0])
+	}
+	if live.Rows[1].SessionID != "sess-p2" || live.Rows[1].Phase != client.LivePhaseRunning ||
+		live.Rows[1].HostName != "pres-box" || live.Rows[1].ProjectName != "skein" ||
+		live.Rows[1].Title != "Background runner" || live.Rows[1].Harness != protocol.HarnessOMP {
+		t.Fatalf("unexpected LiveActivitySnapshot Rows[1]: %+v", live.Rows[1])
 	}
 }
 

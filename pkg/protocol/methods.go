@@ -84,6 +84,7 @@ const (
 	NotifyPTYExit          = "pty.exit"
 	NotifyHeartbeat        = "daemon.heartbeat"
 	NotifyHarnessesUpdated = "harnesses.updated"
+	NotifyProjectUpdated   = "project.updated"
 )
 
 // SubscribeEventsParams subscribes the connection to canonical events with seq > AfterSeq.
@@ -200,6 +201,12 @@ type RefreshHarnessModelsParams struct {
 // HarnessesUpdatedPayload carries the updated harness descriptors pushed via NotifyHarnessesUpdated.
 type HarnessesUpdatedPayload struct {
 	Harnesses []HarnessInfo `json:"harnesses"`
+}
+
+// ProjectUpdatedPayload carries an updated project record pushed via NotifyProjectUpdated
+// (e.g. when lazy background project logo detection populates or refreshes a project's icon).
+type ProjectUpdatedPayload struct {
+	Project Project `json:"project"`
 }
 
 // MemoryListParams lists user/agent structured memories for a project (excluding internal runtime keys).

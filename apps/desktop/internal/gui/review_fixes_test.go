@@ -1612,3 +1612,93 @@ func TestPlanSaveAcrossSessionSwitchPreservesInFlightLockAndOtherSessionDraft(t 
 		t.Fatalf("second plan.update for sess-plan-b missing local draft step: %+v", gotPlans[1].Steps)
 	}
 }
+
+func TestApplyPoolSnapshotClearsStaleDiffCountsWhenLiveDiffIsClean(t *testing.T) {
+	now := time.Now().UTC()
+	srv := newReviewMockServer()
+	srv.projects = []protocol.Project{
+		{ID: "proj-diff-clean", HostID: srv.hostID, Name: "diffproj", RootPath: "/ws/diffproj", DefaultBranch: "main"},
+	}
+	srv.worktrees["proj-diff-clean"] = []protocol.WorktreeInfo{
+		{ID: "wt-clean", ProjectID: "proj-diff-clean", Name: "clean", Path: "/ws/diffproj-clean", Branch: "feat/clean"},
+		{ID: "wt-live", ProjectID: "proj-diff-clean", Name: "live", Path: "/ws/diffproj-live", Branch: "feat/live"},
+	}
+	srv.diffs["wt-clean"] = protocol.DiffUpdatedPayload{
+		WorktreeID:     "wt-clean",
+		TotalAdditions: 0,
+		TotalDeletions: 0,
+	}
+	srv.diffs["wt-live"] = protocol.DiffUpdatedPayload{
+		WorktreeID: "wt-live",
+		Files: []protocol.DiffFileStat{
+			{Path: "main.go", Status: "M", Additions: 7, Deletions: 2},
+		},
+	}
+	srv.sessions = []protocol.Session{
+		{
+			ID: "sess-stale-clean", ProjectID: "proj-diff-clean", HostID: srv.hostID, WorktreeID: "wt-clean",
+			Title: "Clean Diff Thread", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
+			Additions: 15726, Deletions: 3344,
+			CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: "sess-live-files", ProjectID: "proj-diff-clean", HostID: srv.hostID, WorktreeID: "wt-live",
+			Title: "Live Diff Thread", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
+			Additions: 999, Deletions: 111,
+			CreatedAt: now.Add(-1 * time.Minute), UpdatedAt: now.Add(-1 * time.Minute),
+		},
+		{
+			ID: "sess-no-live-diff", ProjectID: "proj-diff-clean", HostID: srv.hostID, WorktreeID: "",
+			Title: "Fallback Diff Thread", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
+			Additions: 42, Deletions: 5,
+			CreatedAt: now.Add(-2 * time.Minute), UpdatedAt: now.Add(-2 * time.Minute),
+		},
+	}
+
+	pool := connectReviewPool(t, srv)
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("Clean Diff Thread") &&
+			tt.HasText("Live Diff Thread") &&
+			tt.HasText("Fallback Diff Thread")
+	}, "all diff test threads synced")
+
+	// 1. Clean live worktree diff (+0 -0) MUST clear stale session +15726 -3344 counts.
+	if tt.HasText("+15726") || tt.HasText("-3344") {
+		t.Fatalf("stale session diff counts leaked despite clean live diff: texts=%v", tt.Texts())
+	}
+
+	// 2. Non-empty live diff uses summed file additions/deletions (+7 -2) over stale session counts (+999 -111).
+	if !tt.HasText("+7") || !tt.HasText("-2") {
+		t.Fatalf("expected live diff file totals +7 -2 in sidebar, texts=%v", tt.Texts())
+	}
+	if tt.HasText("+999") || tt.HasText("-111") {
+		t.Fatalf("stale session diff counts (+999 -111) leaked over live file diff: texts=%v", tt.Texts())
+	}
+
+	// 3. Session without any live diff entry keeps session fallback counts (+42 -5).
+	if !tt.HasText("+42") || !tt.HasText("-5") {
+		t.Fatalf("expected fallback session diff counts +42 -5 when no live diff exists, texts=%v", tt.Texts())
+	}
+
+	// 4. Pushing a live clean session diff event clears +7 -2 to 0/0 without reverting to stale +999 -111.
+	srv.pushEvent("sess-live-files", "", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+		WorktreeID:     "wt-live",
+		Files:          nil,
+		TotalAdditions: 0,
+		TotalDeletions: 0,
+	})
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return !tt.HasText("+7") && !tt.HasText("-2")
+	}, "live clean diff event cleared previous +7 -2 counts")
+	if tt.HasText("+999") || tt.HasText("-111") {
+		t.Fatalf("clearing live diff reverted to stale session counts (+999 -111): texts=%v", tt.Texts())
+	}
+}

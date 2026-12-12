@@ -464,7 +464,7 @@ func (s *Store) GetPeerPolicy(ctx context.Context, projectID string) (protocol.P
 		return protocol.PeerPolicy{}, false, fmt.Errorf("store: get peer policy %q: %w", projectID, err)
 	}
 
-	var policy protocol.PeerPolicy
+	policy := protocol.DefaultPeerPolicy()
 	if err := json.Unmarshal([]byte(policyJSON), &policy); err != nil {
 		return protocol.PeerPolicy{}, false, fmt.Errorf("store: decode peer policy %q: %w", projectID, err)
 	}

@@ -5775,3 +5775,265 @@ func TestSubscribeEventsWriteFailureClosesStream(t *testing.T) {
 		t.Fatal("expected serveRPCStream to exit after subscribeEvents closed stream")
 	}
 }
+
+func TestWorktreeDiffAndListReconcileStaleSessionDiffAfterCommit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	drv := newMockDriver(protocol.HarnessCodex, false)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers: []adapter.Driver{drv},
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+
+	repo := initGitRepo(t)
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{
+		Path: repo,
+		Name: "reconcile-diff-repo",
+	}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+	if len(openRes.Worktrees) != 1 {
+		t.Fatalf("expected 1 worktree, got %d", len(openRes.Worktrees))
+	}
+	wt := openRes.Worktrees[0]
+
+	var sessDiff protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID:  openRes.ID,
+		WorktreeID: wt.ID,
+		Title:      "Stale Diff Via worktree.diff",
+		Harness:    protocol.HarnessCodex,
+	}, &sessDiff); err != nil {
+		t.Fatalf("session.create sessDiff: %v", err)
+	}
+
+	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{}, nil); err != nil {
+		t.Fatalf("events.subscribe: %v", err)
+	}
+
+	// Seed stale non-zero diff stats on both the session and worktree row while git is clean.
+	if _, err := srv.Store().AppendEvent(ctx, sessDiff.ID, "", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+		WorktreeID:     wt.ID,
+		TotalAdditions: 15726,
+		TotalDeletions: 3344,
+	}); err != nil {
+		t.Fatalf("seed stale session diff: %v", err)
+	}
+	staleWT := wt
+	staleWT.Additions = 15726
+	staleWT.Deletions = 3344
+	staleWT.ChangedFiles = 42
+	staleWT.Dirty = true
+	if err := srv.Store().UpsertWorktree(ctx, staleWT); err != nil {
+		t.Fatalf("seed stale worktree row: %v", err)
+	}
+
+	beforeDiffSess, err := srv.Store().GetSession(ctx, sessDiff.ID)
+	if err != nil {
+		t.Fatalf("GetSession before worktree.diff: %v", err)
+	}
+	if beforeDiffSess.Additions != 15726 || beforeDiffSess.Deletions != 3344 {
+		t.Fatalf("expected stale counts 15726/3344, got +%d -%d", beforeDiffSess.Additions, beforeDiffSess.Deletions)
+	}
+
+	// Ensure wall clock advances past UpdatedAt so preserving updated_at_ms is observable.
+	time.Sleep(15 * time.Millisecond)
+
+	var diffRes protocol.DiffUpdatedPayload
+	if err := cli.Call(ctx, protocol.MethodWorktreeDiff, daemon.WorktreeDiffParams{
+		WorktreeID: wt.ID,
+	}, &diffRes); err != nil {
+		t.Fatalf("worktree.diff: %v", err)
+	}
+	if diffRes.TotalAdditions != 0 || diffRes.TotalDeletions != 0 {
+		t.Fatalf("expected clean diff 0/0, got +%d -%d", diffRes.TotalAdditions, diffRes.TotalDeletions)
+	}
+
+	ev := cli.WaitForEvent(t, 3*time.Second, func(env protocol.EventEnvelope) bool {
+		return env.SessionID == sessDiff.ID && env.Type == protocol.EventDiffUpdated
+	})
+	var evPayload protocol.DiffUpdatedPayload
+	if err := json.Unmarshal(ev.Payload, &evPayload); err != nil {
+		t.Fatalf("unmarshal EventDiffUpdated payload: %v", err)
+	}
+	if evPayload.WorktreeID != wt.ID || evPayload.TotalAdditions != 0 || evPayload.TotalDeletions != 0 {
+		t.Fatalf("expected published EventDiffUpdated{wt=%s, 0, 0}, got %+v", wt.ID, evPayload)
+	}
+
+	afterDiffSess, err := srv.Store().GetSession(ctx, sessDiff.ID)
+	if err != nil {
+		t.Fatalf("GetSession after worktree.diff: %v", err)
+	}
+	if afterDiffSess.Additions != 0 || afterDiffSess.Deletions != 0 {
+		t.Fatalf("expected reconciled session counts 0/0, got +%d -%d", afterDiffSess.Additions, afterDiffSess.Deletions)
+	}
+	if !afterDiffSess.UpdatedAt.Equal(beforeDiffSess.UpdatedAt) {
+		t.Fatalf("expected UpdatedAt preserved (%v), got %v", beforeDiffSess.UpdatedAt, afterDiffSess.UpdatedAt)
+	}
+
+	syncedWT, err := srv.Store().GetWorktree(ctx, wt.ID)
+	if err != nil {
+		t.Fatalf("GetWorktree after worktree.diff: %v", err)
+	}
+	if syncedWT.Additions != 0 || syncedWT.Deletions != 0 || syncedWT.ChangedFiles != 0 || syncedWT.Dirty {
+		t.Fatalf("expected synced clean worktree row, got %+v", syncedWT)
+	}
+
+	// Second worktree.diff when already in sync should not emit another EventDiffUpdated.
+	if err := cli.Call(ctx, protocol.MethodWorktreeDiff, daemon.WorktreeDiffParams{
+		WorktreeID: wt.ID,
+	}, &diffRes); err != nil {
+		t.Fatalf("second worktree.diff: %v", err)
+	}
+	select {
+	case dup := <-cli.eventsCh:
+		if dup.SessionID == sessDiff.ID && dup.Type == protocol.EventDiffUpdated {
+			t.Fatalf("unexpected duplicate EventDiffUpdated on already-synced session: %+v", dup)
+		}
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// Separately verify worktree.list reconciles stale non-zero session counts on clean worktrees.
+	var sessList protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID:  openRes.ID,
+		WorktreeID: wt.ID,
+		Title:      "Stale Diff Via worktree.list",
+		Harness:    protocol.HarnessCodex,
+	}, &sessList); err != nil {
+		t.Fatalf("session.create sessList: %v", err)
+	}
+	if _, err := srv.Store().AppendEvent(ctx, sessList.ID, "", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+		WorktreeID:     wt.ID,
+		TotalAdditions: 15726,
+		TotalDeletions: 3344,
+	}); err != nil {
+		t.Fatalf("seed stale sessList diff: %v", err)
+	}
+
+	beforeListSess, err := srv.Store().GetSession(ctx, sessList.ID)
+	if err != nil {
+		t.Fatalf("GetSession before worktree.list: %v", err)
+	}
+	if beforeListSess.Additions != 15726 || beforeListSess.Deletions != 3344 {
+		t.Fatalf("expected stale sessList counts 15726/3344, got +%d -%d", beforeListSess.Additions, beforeListSess.Deletions)
+	}
+
+	time.Sleep(15 * time.Millisecond)
+
+	var wtList []protocol.WorktreeInfo
+	if err := cli.Call(ctx, protocol.MethodWorktreeList, daemon.ProjectIDParams{
+		ProjectID: openRes.ID,
+	}, &wtList); err != nil {
+		t.Fatalf("worktree.list: %v", err)
+	}
+
+	listEv := cli.WaitForEvent(t, 3*time.Second, func(env protocol.EventEnvelope) bool {
+		return env.SessionID == sessList.ID && env.Type == protocol.EventDiffUpdated
+	})
+	var listEvPayload protocol.DiffUpdatedPayload
+	if err := json.Unmarshal(listEv.Payload, &listEvPayload); err != nil {
+		t.Fatalf("unmarshal worktree.list EventDiffUpdated payload: %v", err)
+	}
+	if listEvPayload.WorktreeID != wt.ID || listEvPayload.TotalAdditions != 0 || listEvPayload.TotalDeletions != 0 {
+		t.Fatalf("expected published EventDiffUpdated{wt=%s, 0, 0}, got %+v", wt.ID, listEvPayload)
+	}
+
+	afterListSess, err := srv.Store().GetSession(ctx, sessList.ID)
+	if err != nil {
+		t.Fatalf("GetSession after worktree.list: %v", err)
+	}
+	if afterListSess.Additions != 0 || afterListSess.Deletions != 0 {
+		t.Fatalf("expected reconciled sessList counts 0/0, got +%d -%d", afterListSess.Additions, afterListSess.Deletions)
+	}
+	if !afterListSess.UpdatedAt.Equal(beforeListSess.UpdatedAt) {
+		t.Fatalf("expected sessList UpdatedAt preserved (%v), got %v", beforeListSess.UpdatedAt, afterListSess.UpdatedAt)
+	}
+}
+
+func TestEmitDiffClearsStaleSessionCountsWithoutBaseline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	drv := newMockDriver(protocol.HarnessCodex, false)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers: []adapter.Driver{drv},
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+
+	repo := initGitRepo(t)
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{
+		Path: repo,
+		Name: "emit-diff-no-baseline-repo",
+	}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+	if len(openRes.Worktrees) != 1 {
+		t.Fatalf("expected 1 worktree, got %d", len(openRes.Worktrees))
+	}
+	wt := openRes.Worktrees[0]
+
+	var sess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID:  openRes.ID,
+		WorktreeID: wt.ID,
+		Title:      "Fresh LiveSession Clean Repo",
+		Harness:    protocol.HarnessCodex,
+	}, &sess); err != nil {
+		t.Fatalf("session.create: %v", err)
+	}
+
+	// Seed stale non-zero diff stats in SQLite before any liveSession exists (hasDiffBaseline == false).
+	if _, err := srv.Store().AppendEvent(ctx, sess.ID, "", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+		WorktreeID:     wt.ID,
+		TotalAdditions: 15726,
+		TotalDeletions: 3344,
+	}); err != nil {
+		t.Fatalf("seed stale diff: %v", err)
+	}
+	seeded, err := srv.Store().GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession seeded: %v", err)
+	}
+	if seeded.Additions != 15726 || seeded.Deletions != 3344 {
+		t.Fatalf("expected seeded counts 15726/3344, got +%d -%d", seeded.Additions, seeded.Deletions)
+	}
+
+	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{
+		SessionIDs: []string{sess.ID},
+	}, nil); err != nil {
+		t.Fatalf("events.subscribe: %v", err)
+	}
+
+	var sendRes protocol.SendTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "check clean repo without diff baseline",
+	}, &sendRes); err != nil {
+		t.Fatalf("turn.send: %v", err)
+	}
+
+	diffEv := cli.WaitForEvent(t, 5*time.Second, func(env protocol.EventEnvelope) bool {
+		return env.SessionID == sess.ID && env.Type == protocol.EventDiffUpdated
+	})
+	var diffPayload protocol.DiffUpdatedPayload
+	if err := json.Unmarshal(diffEv.Payload, &diffPayload); err != nil {
+		t.Fatalf("unmarshal EventDiffUpdated: %v", err)
+	}
+	if diffPayload.WorktreeID != wt.ID || diffPayload.TotalAdditions != 0 || diffPayload.TotalDeletions != 0 {
+		t.Fatalf("expected EventDiffUpdated{wt=%s, 0, 0}, got %+v", wt.ID, diffPayload)
+	}
+
+	updated, err := srv.Store().GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession after turn: %v", err)
+	}
+	if updated.Additions != 0 || updated.Deletions != 0 {
+		t.Fatalf("expected cleared session counts 0/0, got +%d -%d", updated.Additions, updated.Deletions)
+	}
+}

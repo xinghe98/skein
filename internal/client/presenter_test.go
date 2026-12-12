@@ -727,6 +727,255 @@ func TestComputeLiveActivityState(t *testing.T) {
 	}
 }
 
+func TestComputeLiveActivityState_MultiRowPhasesAndCounts(t *testing.T) {
+	base := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+
+	// 1. Empty snapshot -> completed primary phase, zero counts, empty rows.
+	empty := client.ComputeLiveActivityState(client.StateSnapshot{})
+	if empty.PrimaryPhase != client.LivePhaseCompleted || len(empty.Rows) != 0 ||
+		empty.ActiveCount != 0 || empty.AttentionCount != 0 || empty.FailedCount != 0 {
+		t.Fatalf("unexpected empty multi-row fields: %+v", empty)
+	}
+
+	// 2. Question-only waiting session -> PrimaryPhase="waiting_for_input" while Status="waiting_approval".
+	questionSnap := client.StateSnapshot{
+		Hosts:    []client.HostState{{Host: protocol.HostInfo{ID: "h1", Name: "workstation"}}},
+		Projects: []protocol.Project{{ID: "p1", HostID: "h1", Name: "skein"}},
+		Sessions: map[string]protocol.Session{
+			"s-question": {
+				ID: "s-question", HostID: "h1", ProjectID: "p1", Title: "Clarify API contract",
+				Harness: protocol.HarnessCodex, Status: protocol.SessionWaitingApproval,
+				UnreadApprovals: 1, UpdatedAt: base.Add(2 * time.Minute),
+			},
+			"s-running": {
+				ID: "s-running", HostID: "h1", ProjectID: "p1", Title: "Run unit tests",
+				Harness: protocol.HarnessOMP, Status: protocol.SessionRunning,
+				UpdatedAt: base.Add(3 * time.Minute),
+			},
+		},
+		Approvals: map[string][]protocol.ApprovalRequest{
+			"s-question": {
+				{
+					ApprovalID: "ap-q1", SessionID: "s-question", Kind: protocol.ApprovalQuestion,
+					Questions: []protocol.QuestionPrompt{{ID: "q1", Question: "Use SQLite or Postgres?"}},
+					CreatedAt: base.Add(2*time.Minute + 5*time.Second),
+				},
+			},
+		},
+	}
+	qLive := client.ComputeLiveActivityState(questionSnap)
+	if !qLive.Active || qLive.Status != client.LiveStatusWaitingApproval || qLive.PrimaryPhase != client.LivePhaseWaitingInput {
+		t.Fatalf("expected waiting_approval status with waiting_for_input primary phase, got %+v", qLive)
+	}
+	if qLive.AttentionCount != 1 || qLive.ActiveCount != 2 || qLive.FailedCount != 0 || len(qLive.Rows) != 2 {
+		t.Fatalf("unexpected question counts/rows: %+v", qLive)
+	}
+	if qLive.Rows[0].SessionID != "s-question" || qLive.Rows[0].Phase != client.LivePhaseWaitingInput ||
+		qLive.Rows[0].HostName != "workstation" || qLive.Rows[0].ProjectName != "skein" ||
+		qLive.Rows[0].Title != "Clarify API contract" || qLive.Rows[0].Harness != protocol.HarnessCodex ||
+		qLive.Rows[0].UpdatedAtUnixMs != base.Add(2*time.Minute+5*time.Second).UnixMilli() {
+		t.Fatalf("unexpected question row[0]: %+v", qLive.Rows[0])
+	}
+	if qLive.Rows[1].SessionID != "s-running" || qLive.Rows[1].Phase != client.LivePhaseRunning {
+		t.Fatalf("unexpected running row[1]: %+v", qLive.Rows[1])
+	}
+
+	// 3. Multi-row priority (waiting_for_approval > waiting_for_input > orphan > running) + max 5 cap.
+	//    Note: waiting_for_input is NEWER than waiting_for_approval, yet approval still comes first!
+	multiSnap := client.StateSnapshot{
+		Hosts:    []client.HostState{{Host: protocol.HostInfo{ID: "h1", Name: "dev-host"}}},
+		Projects: []protocol.Project{{ID: "p1", HostID: "h1", Name: "skein"}},
+		Sessions: map[string]protocol.Session{
+			"s-appr-old": {
+				ID: "s-appr-old", HostID: "h1", ProjectID: "p1", Title: "Approve deploy",
+				Harness: protocol.HarnessCodex, Status: protocol.SessionWaitingApproval,
+				UnreadApprovals: 1, UpdatedAt: base.Add(1 * time.Minute),
+			},
+			"s-appr-new": {
+				ID: "s-appr-new", HostID: "h1", ProjectID: "p1", Title: "Approve git push",
+				Harness: protocol.HarnessAntigravity, Status: protocol.SessionWaitingApproval,
+				UnreadApprovals: 1, UpdatedAt: base.Add(2 * time.Minute),
+			},
+			"s-input-newest": {
+				ID: "s-input-newest", HostID: "h1", ProjectID: "p1", Title: "Answer design question",
+				Harness: protocol.HarnessOMP, Status: protocol.SessionWaitingApproval,
+				UnreadApprovals: 1, UpdatedAt: base.Add(10 * time.Minute),
+			},
+			"s-run-1": {
+				ID: "s-run-1", HostID: "h1", ProjectID: "p1", Title: "Running newest",
+				Harness: protocol.HarnessOpenCode, Status: protocol.SessionRunning,
+				UpdatedAt: base.Add(9 * time.Minute),
+			},
+			"s-run-2": {
+				ID: "s-run-2", HostID: "h1", ProjectID: "p1", Title: "Running older",
+				Harness: protocol.HarnessDroid, Status: protocol.SessionRunning,
+				UpdatedAt: base.Add(8 * time.Minute),
+			},
+			"s-err-ignored": {
+				ID: "s-err-ignored", HostID: "h1", ProjectID: "p1", Title: "Errored while active",
+				Harness: protocol.HarnessCodex, Status: protocol.SessionError,
+				UpdatedAt: base.Add(11 * time.Minute),
+			},
+			"s-idle-ignored": {
+				ID: "s-idle-ignored", HostID: "h1", ProjectID: "p1", Title: "Idle while active",
+				Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
+				UpdatedAt: base.Add(12 * time.Minute),
+			},
+		},
+		Approvals: map[string][]protocol.ApprovalRequest{
+			"s-appr-old": {
+				{ApprovalID: "ap-a1", SessionID: "s-appr-old", Kind: protocol.ApprovalCommand, Command: "deploy.sh", CreatedAt: base.Add(1 * time.Minute)},
+			},
+			"s-appr-new": {
+				{ApprovalID: "ap-a2", SessionID: "s-appr-new", Kind: protocol.ApprovalCommand, Command: "git push --force", CreatedAt: base.Add(2 * time.Minute)},
+			},
+			"s-input-newest": {
+				{ApprovalID: "ap-q2", SessionID: "s-input-newest", Kind: protocol.ApprovalQuestion, Title: "Pick color palette", CreatedAt: base.Add(10 * time.Minute)},
+			},
+			// Two orphan approvals for the same unprojected session deduplicate into 1 orphan row.
+			"s-orphan-1": {
+				{ApprovalID: "ap-o1", SessionID: "s-orphan-1", Kind: protocol.ApprovalCommand, Command: "npm publish", CreatedAt: base.Add(3 * time.Minute)},
+				{ApprovalID: "ap-o2", SessionID: "s-orphan-1", Kind: protocol.ApprovalQuestion, Title: "Ignored duplicate", CreatedAt: base.Add(4 * time.Minute)},
+			},
+		},
+	}
+	multiLive := client.ComputeLiveActivityState(multiSnap)
+	if !multiLive.Active || multiLive.Status != client.LiveStatusWaitingApproval ||
+		multiLive.PrimaryPhase != client.LivePhaseWaitingApproval || multiLive.SessionID != "s-appr-new" {
+		t.Fatalf("expected s-appr-new primary waiting_for_approval, got %+v", multiLive)
+	}
+	// AttentionCount = 3 waiting sessions + 1 unique orphan session = 4; ActiveCount = 4 + 2 running = 6.
+	if multiLive.AttentionCount != 4 || multiLive.ActiveCount != 6 || multiLive.FailedCount != 0 ||
+		multiLive.PendingApprovalCount != 5 || multiLive.RunningSessionCount != 2 {
+		t.Fatalf("unexpected multi counts: %+v", multiLive)
+	}
+	// Rows capped at 5: [s-appr-new, s-appr-old, s-input-newest, s-orphan-1, s-run-1] (s-run-2 capped out).
+	wantRows := []struct {
+		id    string
+		phase string
+		title string
+	}{
+		{"s-appr-new", client.LivePhaseWaitingApproval, "Approve git push"},
+		{"s-appr-old", client.LivePhaseWaitingApproval, "Approve deploy"},
+		{"s-input-newest", client.LivePhaseWaitingInput, "Answer design question"},
+		{"s-orphan-1", client.LivePhaseWaitingApproval, "npm publish"},
+		{"s-run-1", client.LivePhaseRunning, "Running newest"},
+	}
+	if len(multiLive.Rows) != len(wantRows) {
+		t.Fatalf("expected 5 capped rows, got %d: %+v", len(multiLive.Rows), multiLive.Rows)
+	}
+	for i, w := range wantRows {
+		r := multiLive.Rows[i]
+		if r.SessionID != w.id || r.Phase != w.phase || r.Title != w.title {
+			t.Fatalf("row[%d] = %+v, want {id=%q phase=%q title=%q}", i, r, w.id, w.phase, w.title)
+		}
+	}
+
+	// Verify snake_case JSON wire format for KMP / Swift / ColorOS Fluid Cloud consumers.
+	rawJSON, err := json.Marshal(multiLive)
+	if err != nil {
+		t.Fatalf("json.Marshal(multiLive): %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal(multiLive): %v", err)
+	}
+	if decoded["primary_phase"] != client.LivePhaseWaitingApproval ||
+		int(decoded["active_count"].(float64)) != 6 ||
+		int(decoded["attention_count"].(float64)) != 4 {
+		t.Fatalf("unexpected JSON wire fields: %s", string(rawJSON))
+	}
+
+	// 4. Orphan-only approval (question + command) + running session populates Rows & PrimaryPhase cleanly.
+	orphanSnap := client.StateSnapshot{
+		Sessions: map[string]protocol.Session{
+			"s-bg": {ID: "s-bg", Title: "Background build", Status: protocol.SessionRunning, UpdatedAt: base.Add(5 * time.Minute)},
+		},
+		Approvals: map[string][]protocol.ApprovalRequest{
+			"s-orphan-q": {
+				{
+					ApprovalID: "ap-oq", SessionID: "s-orphan-q", Kind: protocol.ApprovalQuestion,
+					Questions: []protocol.QuestionPrompt{{ID: "q1", Question: "Confirm target env?"}},
+					CreatedAt: base.Add(1 * time.Minute),
+				},
+			},
+			"s-orphan-cmd": {
+				{
+					ApprovalID: "ap-oc", SessionID: "s-orphan-cmd", Kind: protocol.ApprovalCommand,
+					Command:   "rm -rf /tmp/build",
+					CreatedAt: base.Add(2 * time.Minute),
+				},
+			},
+		},
+	}
+	orphanLive := client.ComputeLiveActivityState(orphanSnap)
+	if !orphanLive.Active || orphanLive.Status != client.LiveStatusWaitingApproval ||
+		orphanLive.PrimaryPhase != client.LivePhaseWaitingInput || orphanLive.SessionID != "s-orphan-q" ||
+		orphanLive.AttentionCount != 2 || orphanLive.ActiveCount != 3 || orphanLive.FailedCount != 0 ||
+		len(orphanLive.Rows) != 3 {
+		t.Fatalf("unexpected orphan+running live state: %+v", orphanLive)
+	}
+	if orphanLive.Rows[0].SessionID != "s-orphan-q" || orphanLive.Rows[0].Phase != client.LivePhaseWaitingInput ||
+		orphanLive.Rows[0].Title != "Confirm target env?" ||
+		orphanLive.Rows[1].SessionID != "s-orphan-cmd" || orphanLive.Rows[1].Phase != client.LivePhaseWaitingApproval ||
+		orphanLive.Rows[2].SessionID != "s-bg" || orphanLive.Rows[2].Phase != client.LivePhaseRunning {
+		t.Fatalf("unexpected orphan+running rows: %+v", orphanLive.Rows)
+	}
+
+	// 5. Error-only snapshot (6 errored sessions) -> inactive, capped at 5 failed rows, FailedCount=5.
+	errSessions := make(map[string]protocol.Session, 6)
+	for i := 1; i <= 6; i++ {
+		id := fmt.Sprintf("s-err-%d", i)
+		errSessions[id] = protocol.Session{
+			ID: id, HostID: "h1", ProjectID: "p1", Title: fmt.Sprintf("Failed %d", i),
+			Harness: protocol.HarnessCodex, Status: protocol.SessionError,
+			UpdatedAt: base.Add(time.Duration(i) * time.Minute),
+		}
+	}
+	errLive := client.ComputeLiveActivityState(client.StateSnapshot{
+		Hosts:    []client.HostState{{Host: protocol.HostInfo{ID: "h1", Name: "ci-box"}}},
+		Projects: []protocol.Project{{ID: "p1", HostID: "h1", Name: "skein"}},
+		Sessions: errSessions,
+	})
+	if errLive.Active || errLive.Status != client.LiveStatusError || errLive.PrimaryPhase != client.LivePhaseFailed ||
+		errLive.ActiveCount != 0 || errLive.AttentionCount != 0 || errLive.FailedCount != 5 || len(errLive.Rows) != 5 {
+		t.Fatalf("unexpected error-only live state: %+v", errLive)
+	}
+	if errLive.Rows[0].SessionID != "s-err-6" || errLive.Rows[4].SessionID != "s-err-2" {
+		t.Fatalf("unexpected error row ordering: %+v", errLive.Rows)
+	}
+	for i, r := range errLive.Rows {
+		if r.Phase != client.LivePhaseFailed {
+			t.Fatalf("errLive.Rows[%d].Phase = %q, want failed", i, r.Phase)
+		}
+	}
+
+	// 6. Idle-only snapshot -> inactive, 1 completed row for newest idle session.
+	idleLive := client.ComputeLiveActivityState(client.StateSnapshot{
+		Hosts:    []client.HostState{{Host: protocol.HostInfo{ID: "h1", Name: "macbook"}}},
+		Projects: []protocol.Project{{ID: "p1", HostID: "h1", Name: "skein"}},
+		Sessions: map[string]protocol.Session{
+			"s-idle-old": {
+				ID: "s-idle-old", HostID: "h1", ProjectID: "p1", Title: "Older finished",
+				Harness: protocol.HarnessCodex, Status: protocol.SessionIdle, UpdatedAt: base,
+			},
+			"s-idle-new": {
+				ID: "s-idle-new", HostID: "h1", ProjectID: "p1", Title: "Latest finished",
+				Harness: protocol.HarnessOMP, Status: protocol.SessionIdle, UpdatedAt: base.Add(5 * time.Minute),
+			},
+		},
+	})
+	if idleLive.Active || idleLive.Status != client.LiveStatusIdle || idleLive.PrimaryPhase != client.LivePhaseCompleted ||
+		idleLive.ActiveCount != 0 || idleLive.AttentionCount != 0 || idleLive.FailedCount != 0 || len(idleLive.Rows) != 1 {
+		t.Fatalf("unexpected idle-only live state: %+v", idleLive)
+	}
+	if idleLive.Rows[0].SessionID != "s-idle-new" || idleLive.Rows[0].Phase != client.LivePhaseCompleted ||
+		idleLive.Rows[0].Title != "Latest finished" || idleLive.Rows[0].HostName != "macbook" ||
+		idleLive.Rows[0].ProjectName != "skein" || idleLive.Rows[0].Harness != protocol.HarnessOMP {
+		t.Fatalf("unexpected idle row[0]: %+v", idleLive.Rows[0])
+	}
+}
+
 func TestBuildInterleavedTimeline_PendingThinkingPlaceholderAfterConfirmedSend(t *testing.T) {
 	base := time.Date(2026, 12, 12, 9, 30, 0, 0, time.UTC)
 
@@ -1345,5 +1594,88 @@ Take over tests in presenter_test.go.
 	}
 	if replyItems[2].PeerDirection != client.PeerDirectionBroadcastOut {
 		t.Fatalf("expected broadcast_out on self broadcast, got %+v", replyItems[2])
+	}
+}
+
+func TestResolveSessionDiffCountsPrefersLiveCleanDiff(t *testing.T) {
+	base := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+
+	snap := client.StateSnapshot{
+		Hosts: []client.HostState{
+			{Host: protocol.HostInfo{ID: "h1", Name: "dev-box"}},
+		},
+		Projects: []protocol.Project{
+			{ID: "p1", HostID: "h1", Name: "skein", RootPath: "/srv/skein", DefaultBranch: "main"},
+		},
+		Sessions: map[string]protocol.Session{
+			"s-live-session-clean": {
+				ID: "s-live-session-clean", HostID: "h1", ProjectID: "p1", WorktreeID: "wt-a",
+				Title: "Session clean live diff", Status: protocol.SessionIdle,
+				Additions: 15726, Deletions: 3344,
+				UpdatedAt: base.Add(4 * time.Minute),
+			},
+			"s-live-wt-clean": {
+				ID: "s-live-wt-clean", HostID: "h1", ProjectID: "p1", WorktreeID: "wt-b",
+				Title: "Worktree clean live diff", Status: protocol.SessionIdle,
+				Additions: 420, Deletions: 99,
+				UpdatedAt: base.Add(3 * time.Minute),
+			},
+			"s-live-wt-nonzero": {
+				ID: "s-live-wt-nonzero", HostID: "h1", ProjectID: "p1", WorktreeID: "wt-c",
+				Title: "Worktree non-zero live diff", Status: protocol.SessionIdle,
+				Additions: 15726, Deletions: 3344,
+				UpdatedAt: base.Add(2 * time.Minute),
+			},
+			"s-fallback-no-diff": {
+				ID: "s-fallback-no-diff", HostID: "h1", ProjectID: "p1", WorktreeID: "wt-d",
+				Title: "Fallback without live diff", Status: protocol.SessionIdle,
+				Additions: 42, Deletions: 9,
+				UpdatedAt: base.Add(1 * time.Minute),
+			},
+		},
+		Diffs: map[string]protocol.DiffUpdatedPayload{
+			"s-live-session-clean": {
+				WorktreeID:     "wt-a",
+				TotalAdditions: 0,
+				TotalDeletions: 0,
+			},
+			"wt-b": {
+				WorktreeID:     "wt-b",
+				TotalAdditions: 0,
+				TotalDeletions: 0,
+			},
+			"wt-c": {
+				WorktreeID: "wt-c",
+				Files: []protocol.DiffFileStat{
+					{Path: "internal/client/presenter.go", Additions: 7, Deletions: 2},
+				},
+			},
+		},
+	}
+
+	buckets := client.BuildAttentionBuckets(snap)
+	if len(buckets.Ready) != 4 {
+		t.Fatalf("Ready len = %d, want 4: %+v", len(buckets.Ready), buckets.Ready)
+	}
+
+	byID := make(map[string]client.AttentionEntry, len(buckets.Ready))
+	for _, entry := range buckets.Ready {
+		byID[entry.SessionID] = entry
+	}
+
+	want := map[string][2]int{
+		"s-live-session-clean": {0, 0},
+		"s-live-wt-clean":      {0, 0},
+		"s-live-wt-nonzero":    {7, 2},
+		"s-fallback-no-diff":   {42, 9},
+	}
+	for sid, counts := range want {
+		got, ok := byID[sid]
+		if !ok {
+			t.Fatalf("missing attention entry for %s", sid)
+		}
+		if got.Additions != counts[0] || got.Deletions != counts[1] {
+			t.Fatalf("session %s diff counts = +%d -%d, want +%d -%d", sid, got.Additions, got.Deletions, counts[0], counts[1])
+		}
 	}
 }

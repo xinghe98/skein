@@ -18,6 +18,8 @@ type projectGroup struct {
 	HostCapsule   string
 	RootPath      string
 	DefaultBranch string
+	IconPNGBase64 string
+	IconHash      string
 	Worktrees     []protocol.WorktreeInfo
 	Branches      []protocol.BranchRef
 	Threads       []*threadItem
@@ -27,6 +29,8 @@ type threadItem struct {
 	ID                  string
 	ProjectID           string
 	ProjectName         string
+	IconPNGBase64       string
+	IconHash            string
 	HostID              string
 	HostCapsule         string
 	ParentSessionID     string
