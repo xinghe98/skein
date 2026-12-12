@@ -26,7 +26,7 @@ import (
 // lower glyph atlas texture bandwidth.
 const windowsGrayscaleSurfaceAlpha float32 = 254.0 / 255.0
 
-// platformDefaultUIFont returns the Windows default UI font stack matching Orca.
+// platformDefaultUIFont returns the Windows default UI font stack.
 //
 // Bundled Geist (variable font registered via EnsureBuiltinFontsRegistered,
 // standard CSS wght 100..900) renders Latin, digits, and UI symbols cleanly,

@@ -100,7 +100,7 @@ func (app *App) shellOuterInsets(tb titleBarClearance) edgeInsets {
 
 // paneFocusBorderColor returns a restrained, neutral border color for a
 // workspace pane: quiet HairlineBorder at rest, subtly strengthened toward
-// primary ink when focused (matching Orca's calm monochrome chrome without
+// primary ink when focused (keeping calm monochrome chrome without
 // harsh tinted full-height pane outlines).
 func paneFocusBorderColor(spec ThemeSpec, focused bool) style.Color {
 	base := spec.Tokens.HairlineBorder

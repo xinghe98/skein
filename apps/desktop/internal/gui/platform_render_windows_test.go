@@ -201,7 +201,7 @@ func TestWindowsGeistAndCJKFallbackWeightUniformity(t *testing.T) {
 // TestWindowsFlatChromeUsesPureCanvasBackgroundNotInsetFrame guards against the
 // regression where skein-root painted InsetFrameBg (#EFEFEF) behind a transparent
 // center workspace under Windows integrated titlebars (producing a dingy gray
-// center chat canvas darker than the sidebar), and verifies the Orca-aligned
+// center chat canvas darker than the sidebar), and verifies the neutral
 // 3-step light surface allocation: Sidebar (#F5F5F5) < Right Inspector (#FAFAFA)
 // < Center Chat Canvas (#FEFEFE/#FFFFFF) & Status Bar (#FFFFFF).
 func TestWindowsFlatChromeUsesPureCanvasBackgroundNotInsetFrame(t *testing.T) {
@@ -220,17 +220,17 @@ func TestWindowsFlatChromeUsesPureCanvasBackgroundNotInsetFrame(t *testing.T) {
 	tt.Frame()
 	img := tt.Image()
 
-	// Sidebar body (x=40, y=500) must be Orca light gray SidebarBg (#F5F5F5 = 245).
+	// Sidebar body (x=40, y=500) must be neutral light gray SidebarBg (#F5F5F5 = 245).
 	sidebarPx := img.RGBAAt(40, 500)
 	// Center chat canvas margin (x=700, y=500) must be bright UI.Background (#FEFEFE = 254).
 	centerPx := img.RGBAAt(700, 500)
-	// Right inspector panel header blank area (x=1400, y=20) must be Orca soft #FAFAFA (250).
+	// Right inspector panel header blank area (x=1400, y=20) must be soft neutral #FAFAFA (250).
 	rightPx := img.RGBAAt(1400, 20)
 	// Bottom status bar blank area (x=700, y=848) must be crisp HeaderBg (#FFFFFF = 255).
 	statusPx := img.RGBAAt(700, 848)
 
 	if sidebarPx.R != 245 || sidebarPx.G != 245 || sidebarPx.B != 245 {
-		t.Fatalf("sidebar body = %v, want Orca SidebarBg (245,245,245,255)", sidebarPx)
+		t.Fatalf("sidebar body = %v, want neutral SidebarBg (245,245,245,255)", sidebarPx)
 	}
 	if centerPx.R < 253 || centerPx.G < 253 || centerPx.B < 253 {
 		t.Fatalf("center chat canvas = %v, want near-pure white (>=253), not InsetFrameBg gray", centerPx)
