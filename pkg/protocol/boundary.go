@@ -31,6 +31,9 @@ func ClassifyApprovalBoundary(req ApprovalRequest, workspaceRoot string) Approva
 	if req.Boundary != "" {
 		return req.Boundary
 	}
+	if req.Kind == ApprovalQuestion || len(req.Questions) > 0 {
+		return BoundaryQuestion
+	}
 
 	paths := approvalTargetPaths(req)
 

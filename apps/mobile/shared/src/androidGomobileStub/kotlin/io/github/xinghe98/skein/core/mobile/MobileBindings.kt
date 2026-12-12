@@ -151,6 +151,7 @@ class Bridge internal constructor(
         val sessionId: String,
         val prompt: String,
         val attachments: JsonArray? = null,
+        val interrupt: Boolean = false,
         val createdAt: String = Instant.now().toString(),
     )
 
@@ -1270,6 +1271,89 @@ class Bridge internal constructor(
     }
 
     @Throws(Exception::class)
+    fun sendMessageJSON(hostID: String, paramsJSON: String): String {
+        requireConnectedHost(hostID)
+        val obj = json.parseToJsonElement(paramsJSON).jsonObject
+        val sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val prompt = obj["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val attachments = obj["attachments"] as? JsonArray
+        val delivery = obj["delivery"]?.jsonPrimitive?.contentOrNull?.ifBlank { "auto" } ?: "auto"
+        val clientMsgId = obj["client_msg_id"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+            ?: "cmsg-${UUID.randomUUID()}"
+        val isBusy = sessions[sessionId]?.status.let { it == "running" || it == "waiting_approval" }
+        val canSteer = sessions[sessionId]?.harness != "opencode"
+        if (!isBusy) {
+            return buildJsonObject {
+                put("session_id", JsonPrimitive(sessionId))
+                put("action", JsonPrimitive("started"))
+                put("turn_id", JsonPrimitive("turn-stub-${idCounter.getAndIncrement()}"))
+                put("client_msg_id", JsonPrimitive(clientMsgId))
+            }.toString()
+        }
+        if (delivery == "steer" && canSteer || (delivery == "auto" && canSteer)) {
+            return buildJsonObject {
+                put("session_id", JsonPrimitive(sessionId))
+                put("action", JsonPrimitive("steered"))
+                put("turn_id", JsonPrimitive("turn-stub-${idCounter.getAndIncrement()}"))
+                put("client_msg_id", JsonPrimitive(clientMsgId))
+            }.toString()
+        }
+        val interrupt = delivery == "interrupt" || (delivery == "steer" && !canSteer)
+        val queueId = "q-stub-${idCounter.getAndIncrement()}"
+        val list = queuedTurns.computeIfAbsent(sessionId) { CopyOnWriteArrayList() }
+        val item = StubQueuedTurn(
+            queueId = queueId,
+            sessionId = sessionId,
+            prompt = prompt,
+            attachments = attachments,
+            interrupt = interrupt,
+        )
+        if (interrupt) {
+            list.add(0, item)
+        } else {
+            list.add(item)
+        }
+        notifySnapshotUpdated(true)
+        return buildJsonObject {
+            put("session_id", JsonPrimitive(sessionId))
+            put("action", JsonPrimitive(if (interrupt) "interrupt_queued" else "queued"))
+            put("queue_id", JsonPrimitive(queueId))
+            put("position", JsonPrimitive(if (interrupt) 1 else list.size))
+            put("client_msg_id", JsonPrimitive(clientMsgId))
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun promoteQueuedTurnJSON(hostID: String, sessionID: String, queueID: String, interrupt: Boolean): String {
+        requireConnectedHost(hostID)
+        val list = queuedTurns[sessionID]
+        val existing = list?.firstOrNull { it.queueId == queueID.trim() }
+            ?: throw IllegalStateException("queued turn not found")
+        list.removeIf { it.queueId == existing.queueId }
+        val isBusy = sessions[sessionID]?.status.let { it == "running" || it == "waiting_approval" }
+        val canSteer = sessions[sessionID]?.harness != "opencode"
+        val action = when {
+            !isBusy -> "started"
+            !interrupt && canSteer -> "steered"
+            else -> {
+                list.add(0, existing.copy(interrupt = true))
+                "interrupt_queued"
+            }
+        }
+        notifySnapshotUpdated(true)
+        return buildJsonObject {
+            put("session_id", JsonPrimitive(sessionID))
+            put("action", JsonPrimitive(action))
+            put("queue_id", JsonPrimitive(existing.queueId))
+            if (action == "interrupt_queued") {
+                put("position", JsonPrimitive(1))
+            } else {
+                put("turn_id", JsonPrimitive("turn-stub-${idCounter.getAndIncrement()}"))
+            }
+        }.toString()
+    }
+
+    @Throws(Exception::class)
     fun updatePlanJSON(hostID: String, paramsJSON: String) {
         requireConnectedHost(hostID)
         val obj = json.parseToJsonElement(paramsJSON).jsonObject
@@ -1706,6 +1790,15 @@ class Bridge internal constructor(
     ) = Unit
 
     @Throws(Exception::class)
+    fun respondQuestionJSON(
+        hostID: String,
+        sessionID: String,
+        approvalID: String,
+        answersJSON: String,
+        cancelled: Boolean,
+    ) = Unit
+
+    @Throws(Exception::class)
     fun close() {
         val activePtyIds = ptys.keys.toList()
         ptys.clear()
@@ -1783,6 +1876,9 @@ class Bridge internal constructor(
             put("prompt", JsonPrimitive(entry.prompt))
             if (entry.attachments != null && entry.attachments.isNotEmpty()) {
                 put("attachments", entry.attachments)
+            }
+            if (entry.interrupt) {
+                put("interrupt", JsonPrimitive(true))
             }
             put("created_at", JsonPrimitive(entry.createdAt))
         }

@@ -43,6 +43,7 @@ import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
@@ -1788,35 +1789,56 @@ class SkeinAppViewModel(
         }
     }
 
-    // --- Composer 4 Verbs (Send / Queue / Steer / Stop) & Plan / Annotations / Memories ---
+    // --- Composer 4 Verbs (Send / Queue / Steer / Interrupt / Stop) & Plan / Annotations / Memories ---
 
     fun submitComposerMessage(
         sessionId: String,
         text: String,
         attachments: List<ContextAttachment> = emptyList(),
     ) {
+        submitComposerMessageWithDelivery(
+            sessionId = sessionId,
+            text = text,
+            attachments = attachments,
+            delivery = ProtocolConstants.DELIVERY_AUTO,
+        )
+    }
+
+    fun interruptAndSendMessage(
+        sessionId: String,
+        text: String,
+        attachments: List<ContextAttachment> = emptyList(),
+    ) {
+        submitComposerMessageWithDelivery(
+            sessionId = sessionId,
+            text = text,
+            attachments = attachments,
+            delivery = ProtocolConstants.DELIVERY_INTERRUPT,
+        )
+    }
+
+    private fun submitComposerMessageWithDelivery(
+        sessionId: String,
+        text: String,
+        attachments: List<ContextAttachment> = emptyList(),
+        delivery: String = ProtocolConstants.DELIVERY_AUTO,
+    ) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val state = _uiState.value
+        val session = state.sessions.firstOrNull { it.id == sessionId } ?: return
         val client = activeClient ?: return
+        val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
+        if (hostId.isBlank()) return
 
         vmScope.launch {
-            val isRunning = session.status == ProtocolConstants.SESSION_RUNNING
-            val result: Result<Any> = if (isRunning) {
-                if (session.capabilities.canSteer) {
-                    val activeTurnId = _uiState.value.timelines[sessionId]
-                        ?.messages
-                        ?.lastOrNull { it.turnId.isNotBlank() }
-                        ?.turnId
-                        .orEmpty()
-                    client.steerTurnWithAnnotations(session.hostId, sessionId, activeTurnId, trimmed)
-                } else {
-                    client.queueTurn(session.hostId, sessionId, trimmed, attachments)
-                }
-            } else {
-                client.startTurnWithAttachments(session.hostId, sessionId, trimmed, attachments)
-            }
-            result.onFailure { err ->
+            client.sendMessage(
+                hostId = hostId,
+                sessionId = sessionId,
+                prompt = trimmed,
+                attachments = attachments,
+                delivery = delivery,
+            ).onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
             }
         }
@@ -1829,10 +1851,19 @@ class SkeinAppViewModel(
     ) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val state = _uiState.value
+        val session = state.sessions.firstOrNull { it.id == sessionId } ?: return
         val client = activeClient ?: return
+        val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
+        if (hostId.isBlank()) return
         vmScope.launch {
-            client.queueTurn(session.hostId, sessionId, trimmed, attachments).onFailure { err ->
+            client.sendMessage(
+                hostId = hostId,
+                sessionId = sessionId,
+                prompt = trimmed,
+                attachments = attachments,
+                delivery = ProtocolConstants.DELIVERY_QUEUE,
+            ).onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
             }
         }
@@ -1841,39 +1872,34 @@ class SkeinAppViewModel(
     fun dequeueTurn(sessionId: String, queueId: String) {
         val trimmedQueueId = queueId.trim()
         if (trimmedQueueId.isEmpty()) return
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val state = _uiState.value
+        val session = state.sessions.firstOrNull { it.id == sessionId } ?: return
         val client = activeClient ?: return
+        val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
+        if (hostId.isBlank()) return
         vmScope.launch {
-            client.dequeueTurn(session.hostId, sessionId, trimmedQueueId).onFailure { err ->
+            client.dequeueTurn(hostId, sessionId, trimmedQueueId).onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
             }
         }
     }
 
     fun promoteQueuedTurn(sessionId: String, queueId: String) {
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
-        val queued = _uiState.value.timelines[sessionId]?.queuedTurns?.firstOrNull { it.queueId == queueId }
-            ?: return
+        val state = _uiState.value
+        val session = state.sessions.firstOrNull { it.id == sessionId } ?: return
         val client = activeClient ?: return
+        val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
+        if (hostId.isBlank()) return
+        val isActive = session.status == ProtocolConstants.SESSION_RUNNING ||
+            session.status == ProtocolConstants.SESSION_WAITING_APPROVAL
+        val interrupt = isActive && !session.capabilities.canSteer
         vmScope.launch {
-            val isRunning = session.status == ProtocolConstants.SESSION_RUNNING
-            val dispatchRes = if (isRunning) {
-                if (!session.capabilities.canSteer) {
-                    Result.failure<String>(IllegalStateException(ProtocolConstants.ERR_CAPABILITY_UNSUPPORTED))
-                } else {
-                    val activeTurnId = _uiState.value.timelines[sessionId]
-                        ?.messages
-                        ?.lastOrNull { it.turnId.isNotBlank() }
-                        ?.turnId
-                        .orEmpty()
-                    client.steerTurnWithAnnotations(session.hostId, sessionId, activeTurnId, queued.prompt)
-                }
-            } else {
-                client.startTurnWithAttachments(session.hostId, sessionId, queued.prompt, queued.attachments)
-            }
-            dispatchRes.onSuccess {
-                client.dequeueTurn(session.hostId, sessionId, queueId)
-            }.onFailure { err ->
+            client.promoteQueuedTurn(
+                hostId = hostId,
+                sessionId = sessionId,
+                queueId = queueId,
+                interrupt = interrupt,
+            ).onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
             }
         }
@@ -2216,31 +2242,7 @@ class SkeinAppViewModel(
     }
 
     fun sendOrSteerMessage(sessionId: String, text: String) {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
-        val client = activeClient ?: return
-
-        vmScope.launch {
-            val isRunning = session.status == ProtocolConstants.SESSION_RUNNING
-            val result: Result<Any> = if (isRunning) {
-                if (session.capabilities.canSteer) {
-                    val activeTurnId = _uiState.value.timelines[sessionId]
-                        ?.messages
-                        ?.lastOrNull { it.turnId.isNotBlank() }
-                        ?.turnId
-                        .orEmpty()
-                    client.steerTurn(session.hostId, sessionId, activeTurnId, trimmed)
-                } else {
-                    client.queueTurn(session.hostId, sessionId, trimmed)
-                }
-            } else {
-                client.startTurn(session.hostId, sessionId, trimmed)
-            }
-            result.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
-            }
-        }
+        submitComposerMessage(sessionId, text)
     }
 
     fun cancelActiveTurn(sessionId: String) {
@@ -2295,6 +2297,32 @@ class SkeinAppViewModel(
                 sessionId = approval.sessionId,
                 approvalId = approval.approvalId,
                 decision = decision,
+            ).onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun respondToQuestion(
+        approval: ApprovalRequest,
+        answers: List<QuestionAnswer>,
+        cancelled: Boolean = false,
+    ) {
+        val state = _uiState.value
+        if (state.isHostSyncingForSession(approval.sessionId)) {
+            return
+        }
+        val sessionHostId = state.sessions.firstOrNull { it.id == approval.sessionId }?.hostId
+            ?: state.hosts.firstOrNull()?.host?.id
+            ?: ""
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.respondQuestion(
+                hostId = sessionHostId,
+                sessionId = approval.sessionId,
+                approvalId = approval.approvalId,
+                answers = answers,
+                cancelled = cancelled,
             ).onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
             }

@@ -1209,11 +1209,23 @@ func (app *App) renderThreadLine1StatusOrAge(spec ThemeSpec, th *threadItem) {
 			if cmd == "" {
 				cmd = strings.TrimSpace(th.PendingApproval.FilePath)
 			}
+			if cmd == "" && isQuestionApproval(th.PendingApproval) {
+				if len(th.PendingApproval.Questions) > 0 {
+					cmd = strings.TrimSpace(th.PendingApproval.Questions[0].Question)
+				}
+				if cmd == "" {
+					cmd = strings.TrimSpace(th.PendingApproval.Title)
+				}
+			}
 			if cmd != "" {
 				tip = m.SidebarSubtitleApproval(cmd)
 			}
 		}
-		statusText("⚠ "+m.SidebarBadgeApproval(), tip, spec.Tokens.StatusApproval)
+		if isQuestionApproval(th.PendingApproval) {
+			statusText("? "+m.ApprovalBoundaryQuestion(), tip, spec.Tokens.StatusPlan)
+		} else {
+			statusText("⚠ "+m.SidebarBadgeApproval(), tip, spec.Tokens.StatusApproval)
+		}
 	case th.Status == protocol.SessionError:
 		tip := m.SidebarBadgeError()
 		if th.LastError != nil {

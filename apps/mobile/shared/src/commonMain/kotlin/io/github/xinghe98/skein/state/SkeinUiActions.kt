@@ -10,6 +10,7 @@ import io.github.xinghe98.skein.protocol.ParsedDiffFile
 import io.github.xinghe98.skein.protocol.PeerPolicy
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SidebarGroup
@@ -108,6 +109,7 @@ data class SkeinUiActions(
     // Composer 4 Verbs, Queue, Optimistic, Annotations, Plan, Memories
     val onSendOrSteer: (sessionId: String, text: String) -> Unit = { _, _ -> },
     val onSubmitComposerMessage: (sessionId: String, text: String, attachments: List<ContextAttachment>) -> Unit = { _, _, _ -> },
+    val onInterruptAndSend: (sessionId: String, text: String, attachments: List<ContextAttachment>) -> Unit = { _, _, _ -> },
     val onQueueTurn: (sessionId: String, text: String, attachments: List<ContextAttachment>) -> Unit = { _, _, _ -> },
     val onDequeueTurn: (sessionId: String, queueId: String) -> Unit = { _, _ -> },
     val onPromoteQueuedTurn: (sessionId: String, queueId: String) -> Unit = { _, _ -> },
@@ -159,6 +161,7 @@ data class SkeinUiActions(
 
     // Approvals & Security
     val onRespondApproval: (ApprovalRequest, String) -> Unit = { _, _ -> },
+    val onRespondQuestion: (ApprovalRequest, List<QuestionAnswer>, Boolean) -> Unit = { _, _, _ -> },
     val onSecurityRepin: () -> Unit = {},
     val onSecurityDisconnect: () -> Unit = {},
 
@@ -245,6 +248,7 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onRefreshSessions = ::refreshSessions,
         onSendOrSteer = ::sendOrSteerMessage,
         onSubmitComposerMessage = ::submitComposerMessage,
+        onInterruptAndSend = ::interruptAndSendMessage,
         onQueueTurn = ::queueTurn,
         onDequeueTurn = ::dequeueTurn,
         onPromoteQueuedTurn = ::promoteQueuedTurn,
@@ -271,6 +275,7 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onClearPtyOutput = ::clearPtyOutput,
         onClosePty = ::closePty,
         onRespondApproval = ::respondToApproval,
+        onRespondQuestion = ::respondToQuestion,
         onSecurityRepin = ::securityAlertRepinAndOpenPairing,
         onSecurityDisconnect = ::securityAlertDisconnectAndClose,
         onSelectLanguage = ::setLanguage,

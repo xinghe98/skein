@@ -171,6 +171,12 @@ type App struct {
 	bundleInputHandle ui.Element
 
 	approvalInFlight           bool
+	questionApprovalID         string
+	questionStepIdx            int
+	questionSelected           map[string]map[string]bool
+	questionOtherSig           *ui.Signal[string]
+	questionOtherMap           map[string]string
+	questionInputFocus         bool
 	mergeInFlight              bool
 	sendingNotes               bool
 	openProjDraft              *ui.Signal[string]
@@ -596,6 +602,9 @@ func New(opts Options) *App {
 		imeMode:                    "remember",
 		editorCmd:                  "nvim",
 		editorCmdDraft:             ui.NewSignal("nvim"),
+		questionSelected:           make(map[string]map[string]bool),
+		questionOtherSig:           ui.NewSignal(""),
+		questionOtherMap:           make(map[string]string),
 		defaultEnvMode:             "local",
 		envMode:                    "local",
 		draftAccessMode:            protocol.AccessFullAuto,
@@ -4631,7 +4640,8 @@ func (app *App) promoteQueuedTurn(queueID string) {
 		app.showToastError(app.msgs().TooltipSyncingBlocked())
 		return
 	}
-	if app.isSteerBlocked(th) {
+	interruptPromote := app.isSteerBlocked(th)
+	if interruptPromote && !th.Capabilities.SupportsCancel {
 		app.showToast(app.msgs().QueueTrayAutoSteerHint(), false)
 		return
 	}
@@ -4655,33 +4665,13 @@ func (app *App) promoteQueuedTurn(queueID string) {
 		}
 		hostID := app.resolvePoolHostID(th.HostID)
 		sessID := th.ID
-		prompt := found.Prompt
-		isSteer := app.isThreadRunning(th) && th.Capabilities.CanSteer
 		app.scrollTimelineToLatestOnSend()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
 			ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 			defer cancel()
-			if err := app.pool.DequeueTurn(ctx, hostID, sessID, queueID); err != nil {
-				app.enqueueActionError(err)
-				app.poolDirty.Store(true)
-				app.invalidateUI()
-				return
-			}
-			var err error
-			if isSteer {
-				_, err = app.pool.SteerTurn(ctx, hostID, protocol.SteerTurnParams{
-					SessionID:   sessID,
-					Instruction: prompt,
-				}, "")
-			} else {
-				_, err = app.pool.StartTurn(ctx, hostID, protocol.StartTurnParams{
-					SessionID: sessID,
-					Prompt:    prompt,
-				}, "")
-			}
-			if err != nil {
+			if _, err := app.pool.PromoteQueuedTurn(ctx, hostID, sessID, queueID, interruptPromote); err != nil {
 				app.enqueueActionError(err)
 			}
 			app.poolDirty.Store(true)

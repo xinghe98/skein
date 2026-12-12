@@ -84,9 +84,10 @@ type TurnStartedPayload struct {
 
 // TurnSteeredPayload is carried by EventTurnSteered.
 type TurnSteeredPayload struct {
-	TurnID      string             `json:"turn_id"`
-	Instruction string             `json:"instruction"`
-	Annotations []InlineAnnotation `json:"annotations,omitempty"`
+	TurnID      string              `json:"turn_id"`
+	Instruction string              `json:"instruction"`
+	Attachments []ContextAttachment `json:"attachments,omitempty"`
+	Annotations []InlineAnnotation  `json:"annotations,omitempty"`
 }
 
 // TurnQueuedPayload is carried by EventTurnQueued for per-session FIFO queue mutations.
@@ -97,6 +98,8 @@ type TurnQueuedPayload struct {
 	Attachments []ContextAttachment `json:"attachments,omitempty"`
 	Action      string              `json:"action"` // "queued" | "dequeued" | "promoted" | "dispatched"
 	Position    int                 `json:"position,omitempty"`
+	ClientMsgID string              `json:"client_msg_id,omitempty"`
+	Interrupt   bool                `json:"interrupt,omitempty"`
 }
 
 // TokenUsage reports optional token metrics at turn completion.
@@ -220,6 +223,7 @@ const (
 	ApprovalFileEdit    ApprovalKind = "file_edit"
 	ApprovalNetwork     ApprovalKind = "network"
 	ApprovalExternalMCP ApprovalKind = "mcp"
+	ApprovalQuestion    ApprovalKind = "question"
 )
 
 // ApprovalBoundary categorizes the risk boundary crossed by a tool permission request.
@@ -232,6 +236,7 @@ const (
 	BoundarySecrets          ApprovalBoundary = "secrets"
 	BoundaryDestructiveGit   ApprovalBoundary = "destructive_git"
 	BoundaryCommand          ApprovalBoundary = "command"
+	BoundaryQuestion         ApprovalBoundary = "question"
 )
 
 // ApprovalDecision represents the user's response to an ApprovalRequest.
@@ -241,7 +246,38 @@ const (
 	DecisionApproveOnce    ApprovalDecision = "approve_once"    // [y]
 	DecisionApproveSession ApprovalDecision = "approve_session" // [a]
 	DecisionDeny           ApprovalDecision = "deny"            // [d]
+	DecisionAnswer         ApprovalDecision = "answer"          // interactive question submission
 )
+
+// QuestionOption is a single selectable choice within a structured QuestionPrompt.
+type QuestionOption struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// QuestionPrompt describes one interactive question asked by a harness (ACP elicitation,
+// Codex requestUserInput / MCP elicitation, or OMP interactive dialogs).
+type QuestionPrompt struct {
+	ID           string           `json:"id"`
+	Header       string           `json:"header,omitempty"`
+	Question     string           `json:"question"`
+	MultiSelect  bool             `json:"multi_select,omitempty"`
+	Options      []QuestionOption `json:"options,omitempty"`
+	AllowOther   bool             `json:"allow_other,omitempty"`
+	Skippable    bool             `json:"skippable,omitempty"`
+	Multiline    bool             `json:"multiline,omitempty"`
+	InitialValue string           `json:"initial_value,omitempty"`
+	Placeholder  string           `json:"placeholder,omitempty"`
+	IsSecret     bool             `json:"is_secret,omitempty"`
+}
+
+// QuestionAnswer records the user's selection(s) and/or free-text reply for one QuestionPrompt.
+type QuestionAnswer struct {
+	QuestionID string   `json:"question_id"`
+	OptionIDs  []string `json:"option_ids,omitempty"`
+	Other      string   `json:"other,omitempty"`
+}
 
 // ApprovalRequest is carried by EventApprovalRequested and surfaced in Global Approval Queue.
 type ApprovalRequest struct {
@@ -252,12 +288,15 @@ type ApprovalRequest struct {
 	Kind         ApprovalKind       `json:"kind"`
 	Boundary     ApprovalBoundary   `json:"boundary,omitempty"`
 	AutoApproved bool               `json:"auto_approved,omitempty"`
+	Title        string             `json:"title,omitempty"`
+	Message      string             `json:"message,omitempty"`
 	Command      string             `json:"command,omitempty"`
 	Cwd          string             `json:"cwd,omitempty"`
 	FilePath     string             `json:"file_path,omitempty"`
 	FilePaths    []string           `json:"file_paths,omitempty"`
 	Patch        string             `json:"patch,omitempty"`
 	ReasonCode   string             `json:"reason_code,omitempty"`
+	Questions    []QuestionPrompt   `json:"questions,omitempty"`
 	Options      []ApprovalDecision `json:"options"`
 	CreatedAt    time.Time          `json:"created_at"`
 }
@@ -268,6 +307,7 @@ type ApprovalResolution struct {
 	SessionID  string           `json:"session_id"`
 	Decision   ApprovalDecision `json:"decision"`
 	Note       string           `json:"note,omitempty"`
+	Answers    []QuestionAnswer `json:"answers,omitempty"`
 	ResolvedAt time.Time        `json:"resolved_at"`
 }
 

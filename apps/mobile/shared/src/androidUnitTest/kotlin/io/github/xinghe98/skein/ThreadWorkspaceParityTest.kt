@@ -1,5 +1,6 @@
 package io.github.xinghe98.skein
 
+import io.github.xinghe98.skein.bridge.LocalProtocolRules
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.platform.ATTACHMENT_MAX_BYTES
 import io.github.xinghe98.skein.platform.AttachmentTooLargeException
@@ -8,12 +9,16 @@ import io.github.xinghe98.skein.platform.detectSupportedImageMime
 import io.github.xinghe98.skein.platform.ensureCanonicalImageFileName
 import io.github.xinghe98.skein.protocol.ActivityItem
 import io.github.xinghe98.skein.protocol.ActivitySummary
+import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.QuestionOption
+import io.github.xinghe98.skein.protocol.QuestionPrompt
 import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
@@ -21,7 +26,9 @@ import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.ui.components.AutocompleteKind
+import io.github.xinghe98.skein.ui.components.buildQuestionAnswers
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
+import io.github.xinghe98.skein.ui.components.isQuestionStepAnswered
 import io.github.xinghe98.skein.ui.components.rankFileAutocompleteCandidates
 import io.github.xinghe98.skein.ui.components.resolveQueueTrayPresentation
 import io.github.xinghe98.skein.ui.components.windowedPlanSteps
@@ -284,13 +291,23 @@ class ThreadWorkspaceParityTest {
 
     @Test
     fun `queue tray and composer auto-queue rules hide steer now and use queue verb on running non-steerable sessions`() {
-        // Running + !canSteer: hide Steer now button, show auto-steer hint, unified Queue primary verb
-        val noSteerTray = resolveQueueTrayPresentation(isRunning = true, canSteer = false)
-        assertFalse(noSteerTray.canPromote)
-        assertFalse(noSteerTray.showSteerNowAction)
+        // Running + !canSteer + supportsCancel=true: enables Interrupt & send promote, keeps auto-steer hint & Queue verb
+        val noSteerTray = resolveQueueTrayPresentation(isRunning = true, canSteer = false, supportsCancel = true)
+        assertTrue(noSteerTray.canPromote)
+        assertTrue(noSteerTray.showSteerNowAction)
+        assertTrue(noSteerTray.isInterruptMode)
         assertTrue(noSteerTray.showAutoSteerHint)
-        assertFalse(noSteerTray.steerNowEnabled)
+        assertTrue(noSteerTray.steerNowEnabled)
         assertTrue(noSteerTray.removeEnabled)
+
+        // Running + !canSteer + supportsCancel=false: hides promote button, shows auto-steer hint
+        val noCancelTray = resolveQueueTrayPresentation(isRunning = true, canSteer = false, supportsCancel = false)
+        assertFalse(noCancelTray.canPromote)
+        assertFalse(noCancelTray.showSteerNowAction)
+        assertFalse(noCancelTray.isInterruptMode)
+        assertTrue(noCancelTray.showAutoSteerHint)
+        assertFalse(noCancelTray.steerNowEnabled)
+        assertTrue(noCancelTray.removeEnabled)
 
         val noSteerComposer = resolveComposerActionPresentation(isRunning = true, canSteer = false)
         assertEquals(ComposerPrimaryAction.QUEUE, noSteerComposer.mode)
@@ -345,11 +362,24 @@ class ThreadWorkspaceParityTest {
             isRunning = true,
             canSteer = false,
             isHostSyncing = true,
+            supportsCancel = true,
         )
-        assertFalse(syncingNoSteerTray.showSteerNowAction)
+        assertTrue(syncingNoSteerTray.showSteerNowAction)
+        assertTrue(syncingNoSteerTray.isInterruptMode)
         assertTrue(syncingNoSteerTray.showAutoSteerHint)
         assertFalse(syncingNoSteerTray.steerNowEnabled)
         assertFalse(syncingNoSteerTray.removeEnabled)
+
+        val syncingNoCancelTray = resolveQueueTrayPresentation(
+            isRunning = true,
+            canSteer = false,
+            isHostSyncing = true,
+            supportsCancel = false,
+        )
+        assertFalse(syncingNoCancelTray.showSteerNowAction)
+        assertTrue(syncingNoCancelTray.showAutoSteerHint)
+        assertFalse(syncingNoCancelTray.steerNowEnabled)
+        assertFalse(syncingNoCancelTray.removeEnabled)
 
         val syncingIdleTray = resolveQueueTrayPresentation(
             isRunning = false,
@@ -863,5 +893,63 @@ class ThreadWorkspaceParityTest {
         assertEquals("14s", formatThinkingElapsed(14_200L))
         assertEquals("1m 12s", formatThinkingElapsed(72_000L))
         assertEquals("2m", formatThinkingElapsed(120_000L))
+    }
+
+    @Test
+    fun `structured question classification validation and answer assembly match Go wire contract`() {
+        val rawWire = """
+            {
+              "approval_id": "apr-q-mob-1",
+              "session_id": "sess-1",
+              "kind": "question",
+              "title": "Database setup",
+              "questions": [
+                {
+                  "id": "engine",
+                  "header": "Engine",
+                  "question": "Pick a database",
+                  "allow_other": true,
+                  "options": [
+                    {"id": "sqlite", "label": "SQLite", "description": "Embedded"},
+                    {"id": "postgres", "label": "PostgreSQL", "description": "Server"}
+                  ]
+                },
+                {
+                  "id": "notes",
+                  "header": "Notes",
+                  "question": "Optional notes",
+                  "skippable": true,
+                  "multiline": true,
+                  "initial_value": "prefill"
+                }
+              ]
+            }
+        """.trimIndent()
+        val req = ProtocolJson.decodeFromString<ApprovalRequest>(rawWire)
+        assertTrue(req.isQuestion)
+        assertEquals(ProtocolConstants.BOUNDARY_QUESTION, LocalProtocolRules.classifyApprovalBoundary(req, "/repo"))
+        assertEquals(2, req.questions.size)
+        assertFalse(req.questions[0].skippable)
+        assertTrue(req.questions[1].skippable)
+        assertEquals("prefill", req.questions[1].initialValue)
+
+        // Required question 0 needs selection or other text; skippable question 1 is always ready.
+        assertFalse(isQuestionStepAnswered(req.questions[0], emptySet(), ""))
+        assertTrue(isQuestionStepAnswered(req.questions[0], setOf("postgres"), ""))
+        assertTrue(isQuestionStepAnswered(req.questions[0], emptySet(), "DuckDB"))
+        assertTrue(isQuestionStepAnswered(req.questions[1], emptySet(), ""))
+
+        val answers = buildQuestionAnswers(
+            questions = req.questions,
+            selectedMap = mapOf("engine" to setOf("postgres")),
+            otherMap = mapOf("notes" to "  keep WAL enabled  "),
+        )
+        assertEquals(2, answers.size)
+        assertEquals("engine", answers[0].questionId)
+        assertEquals(listOf("postgres"), answers[0].optionIds)
+        assertEquals("", answers[0].other)
+        assertEquals("notes", answers[1].questionId)
+        assertTrue(answers[1].optionIds.isEmpty())
+        assertEquals("keep WAL enabled", answers[1].other)
     }
 }

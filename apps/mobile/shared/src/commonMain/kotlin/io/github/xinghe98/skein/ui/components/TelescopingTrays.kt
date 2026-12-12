@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
@@ -36,6 +38,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -52,12 +57,16 @@ import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.QuestionAnswer
+import io.github.xinghe98.skein.protocol.QuestionPrompt
 import io.github.xinghe98.skein.protocol.QueuedTurn
 import io.github.xinghe98.skein.protocol.SessionErrorPayload
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
@@ -102,22 +111,54 @@ internal data class QueueTrayPresentation(
     val showAutoSteerHint: Boolean,
     val steerNowEnabled: Boolean,
     val removeEnabled: Boolean,
+    val isInterruptMode: Boolean = false,
 )
 
 internal fun resolveQueueTrayPresentation(
     isRunning: Boolean,
     canSteer: Boolean,
     isHostSyncing: Boolean = false,
+    supportsCancel: Boolean = true,
 ): QueueTrayPresentation {
-    val canPromote = !isRunning || canSteer
+    val canDirectSteerOrStart = !isRunning || canSteer
+    val canInterruptPromote = isRunning && !canSteer && supportsCancel
+    val canPromote = canDirectSteerOrStart || canInterruptPromote
     return QueueTrayPresentation(
         canPromote = canPromote,
         showSteerNowAction = canPromote,
-        showAutoSteerHint = !canPromote,
+        showAutoSteerHint = isRunning && !canSteer,
         steerNowEnabled = canPromote && !isHostSyncing,
         removeEnabled = !isHostSyncing,
+        isInterruptMode = canInterruptPromote,
     )
 }
+
+internal fun isQuestionStepAnswered(
+    question: QuestionPrompt,
+    selectedIds: Set<String>,
+    otherText: String,
+): Boolean {
+    if (question.skippable) return true
+    return selectedIds.isNotEmpty() || otherText.trim().isNotEmpty()
+}
+
+internal fun buildQuestionAnswers(
+    questions: List<QuestionPrompt>,
+    selectedMap: Map<String, Set<String>>,
+    otherMap: Map<String, String>,
+): List<QuestionAnswer> =
+    questions.mapIndexed { idx, q ->
+        val qid = q.id.ifBlank { "q_$idx" }
+        val orderedSelected = q.options
+            .map { it.id }
+            .filter { it in (selectedMap[qid].orEmpty()) }
+        val otherText = otherMap[qid].orEmpty().trim()
+        QuestionAnswer(
+            questionId = qid,
+            optionIds = orderedSelected,
+            other = otherText,
+        )
+    }
 
 @Composable
 fun TelescopingTraysStack(
@@ -138,6 +179,10 @@ fun TelescopingTraysStack(
     onApproveSession: (ApprovalRequest) -> Unit,
     onDenyApproval: (ApprovalRequest) -> Unit,
     modifier: Modifier = Modifier,
+    supportsCancel: Boolean = true,
+    onRespondQuestion: (ApprovalRequest, List<QuestionAnswer>, Boolean) -> Unit = { req, _, cancelled ->
+        if (cancelled) onDenyApproval(req) else onApproveOnce(req)
+    },
 ) {
     val reducedMotion = rememberReducedMotion()
     var lastPlanSteps by remember { mutableStateOf(planSteps) }
@@ -186,6 +231,7 @@ fun TelescopingTraysStack(
                     isRunning = isRunning,
                     canSteer = canSteer,
                     isHostSyncing = isHostSyncing,
+                    supportsCancel = supportsCancel,
                 )
                 QueueTelescopingTray(
                     queuedTurns = if (queuedTurns.isNotEmpty()) queuedTurns else lastQueuedTurns,
@@ -222,19 +268,33 @@ fun TelescopingTraysStack(
             ) {
                 val activeApproval = pendingApproval ?: lastApprovalSnapshot
                 if (activeApproval != null) {
-                    ApprovalTelescopingBanner(
-                        approval = activeApproval,
-                        boundary = approvalBoundary,
-                        isSyncing = isHostSyncing,
-                        syncProgressLabel = syncProgressLabel,
-                        syncProgress = syncProgress,
-                        onApproveOnce = { onApproveOnce(activeApproval) },
-                        onApproveSession = { onApproveSession(activeApproval) },
-                        onDeny = { onDenyApproval(activeApproval) },
-                        modifier = Modifier
-                            .width(step1W)
-                            .padding(bottom = SpaceTight),
-                    )
+                    if (activeApproval.isQuestion) {
+                        StructuredQuestionTrayCard(
+                            approval = activeApproval,
+                            isSyncing = isHostSyncing,
+                            syncProgressLabel = syncProgressLabel,
+                            syncProgress = syncProgress,
+                            onSubmit = { answers -> onRespondQuestion(activeApproval, answers, false) },
+                            onCancel = { onRespondQuestion(activeApproval, emptyList(), true) },
+                            modifier = Modifier
+                                .width(step1W)
+                                .padding(bottom = SpaceTight),
+                        )
+                    } else {
+                        ApprovalTelescopingBanner(
+                            approval = activeApproval,
+                            boundary = approvalBoundary,
+                            isSyncing = isHostSyncing,
+                            syncProgressLabel = syncProgressLabel,
+                            syncProgress = syncProgress,
+                            onApproveOnce = { onApproveOnce(activeApproval) },
+                            onApproveSession = { onApproveSession(activeApproval) },
+                            onDeny = { onDenyApproval(activeApproval) },
+                            modifier = Modifier
+                                .width(step1W)
+                                .padding(bottom = SpaceTight),
+                        )
+                    }
                 }
             }
         }
@@ -481,7 +541,21 @@ private fun QueueTelescopingTray(
                                 style = SkeinTypographyTokens.monoSmall,
                             )
                         }
-                        if (presentation.showSteerNowAction) {
+                        if (turn.interrupt) {
+                            Surface(
+                                shape = CircleShape,
+                                color = lerp(SkeinTheme.chipBg, colors.statusSteer, 0.16f),
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.queue_tray_interrupting_badge),
+                                    color = colors.statusSteer,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        } else if (presentation.showSteerNowAction) {
                             val steerEnabled = presentation.steerNowEnabled && !isHostSyncing
                             SkeinCompactSurface(
                                 onClick = { onPromote(turn.queueId) },
@@ -497,12 +571,16 @@ private fun QueueTelescopingTray(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .defaultMinSize(minHeight = 30.dp)
+                                        .defaultMinSize(minHeight = 32.dp)
                                         .padding(horizontal = 10.dp, vertical = 5.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        text = skeinString(SkeinStr.queue_tray_steer_now),
+                                        text = if (presentation.isInterruptMode) {
+                                            skeinString(SkeinStr.queue_tray_interrupt_now)
+                                        } else {
+                                            skeinString(SkeinStr.queue_tray_steer_now)
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
                                         maxLines = 1,
                                         softWrap = false,
@@ -767,6 +845,472 @@ private fun ApprovalTelescopingBanner(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StructuredQuestionTrayCard(
+    approval: ApprovalRequest,
+    isSyncing: Boolean,
+    syncProgressLabel: String,
+    syncProgress: Float?,
+    onSubmit: (List<QuestionAnswer>) -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val haptics = LocalHapticFeedback.current
+    val questions = approval.questions
+
+    var stepIndex by remember(approval.approvalId) { mutableIntStateOf(0) }
+    val selectedByQuestion = remember(approval.approvalId) {
+        mutableStateMapOf<String, Set<String>>()
+    }
+    val otherByQuestion = remember(approval.approvalId) {
+        mutableStateMapOf<String, String>().apply {
+            questions.forEachIndexed { idx, q ->
+                val qid = q.id.ifBlank { "q_$idx" }
+                if (q.options.isEmpty() && q.initialValue.isNotBlank()) {
+                    this[qid] = q.initialValue
+                }
+            }
+        }
+    }
+
+    val safeStep = if (questions.isEmpty()) 0 else stepIndex.coerceIn(0, questions.lastIndex)
+    val currentQuestion = questions.getOrNull(safeStep)
+    val currentQid = currentQuestion?.id?.ifBlank { "q_$safeStep" }.orEmpty()
+    val currentSelected = selectedByQuestion[currentQid].orEmpty()
+    val currentOther = otherByQuestion[currentQid].orEmpty()
+    val hasNext = questions.isNotEmpty() && safeStep < questions.lastIndex
+    val currentReady = currentQuestion == null || isQuestionStepAnswered(currentQuestion, currentSelected, currentOther)
+    val allReady = questions.withIndex().all { (idx, q) ->
+        val qid = q.id.ifBlank { "q_$idx" }
+        isQuestionStepAnswered(q, selectedByQuestion[qid].orEmpty(), otherByQuestion[qid].orEmpty())
+    }
+    val titleText = approval.title.trim().ifBlank { skeinString(SkeinStr.question_tray_title) }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(22.dp),
+        color = SkeinTheme.composerBg,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isSyncing) colors.borderSubtle.copy(alpha = 0.65f) else tokens.statusPlan.copy(alpha = 0.85f),
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(Space2),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+            ) {
+                RiskBoundaryBadge(boundary = ProtocolConstants.BOUNDARY_QUESTION)
+                Text(
+                    text = titleText,
+                    color = colors.text,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (questions.size > 1) {
+                    Text(
+                        text = skeinString(SkeinStr.question_step_counter, safeStep + 1, questions.size),
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            if (approval.message.isNotBlank() && approval.message.trim() != currentQuestion?.question?.trim()) {
+                Text(
+                    text = approval.message.trim(),
+                    color = colors.textMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (questions.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(Space1),
+                ) {
+                    questions.forEachIndexed { idx, q ->
+                        val qid = q.id.ifBlank { "q_$idx" }
+                        val isCurrent = idx == safeStep
+                        val answered = (selectedByQuestion[qid].orEmpty().isNotEmpty() ||
+                            otherByQuestion[qid].orEmpty().trim().isNotEmpty())
+                        val pillLabel = buildString {
+                            if (answered) append("✓ ")
+                            append(q.header.trim().ifBlank { "${idx + 1}" })
+                        }
+                        SkeinCompactSurface(
+                            onClick = { stepIndex = idx },
+                            shape = CircleShape,
+                            color = if (isCurrent) {
+                                lerp(SkeinTheme.chipBg, tokens.statusPlan, 0.22f)
+                            } else {
+                                SkeinTheme.chipBg
+                            },
+                            contentColor = if (isCurrent) tokens.statusPlan else colors.textMuted,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 30.dp)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = pillLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (currentQuestion != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(SpaceTight),
+                ) {
+                    val hasHeaderBadges = currentQuestion.header.isNotBlank() ||
+                        currentQuestion.multiSelect ||
+                        currentQuestion.skippable
+                    if (hasHeaderBadges) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Space1),
+                        ) {
+                            if (currentQuestion.header.isNotBlank()) {
+                                SkeinPill(
+                                    label = currentQuestion.header.trim(),
+                                    accentColor = tokens.statusPlan,
+                                )
+                            }
+                            if (currentQuestion.multiSelect) {
+                                Text(
+                                    text = skeinString(SkeinStr.question_multi_hint),
+                                    color = colors.textMuted,
+                                    style = SkeinTypographyTokens.monoSmall,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (currentQuestion.skippable) {
+                                Text(
+                                    text = skeinString(SkeinStr.question_optional_badge),
+                                    color = colors.textMuted,
+                                    style = SkeinTypographyTokens.monoSmall,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+
+                    if (currentQuestion.question.isNotBlank()) {
+                        Text(
+                            text = currentQuestion.question.trim(),
+                            color = colors.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+
+                    currentQuestion.options.forEach { opt ->
+                        val isSelected = opt.id in currentSelected
+                        val optionContainer = if (isSelected) {
+                            lerp(colors.surfaceInset, tokens.statusPlan, 0.16f)
+                        } else {
+                            colors.surfaceInset
+                        }
+                        val optionBorder = if (isSelected) {
+                            tokens.statusPlan.copy(alpha = 0.85f)
+                        } else {
+                            tokens.hairlineBorder
+                        }
+                        Surface(
+                            onClick = {
+                                if (isSyncing) return@Surface
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (currentQuestion.multiSelect) {
+                                    val next = currentSelected.toMutableSet()
+                                    if (!next.add(opt.id)) next.remove(opt.id)
+                                    selectedByQuestion[currentQid] = next.toSet()
+                                } else {
+                                    selectedByQuestion[currentQid] = setOf(opt.id)
+                                    otherByQuestion[currentQid] = ""
+                                }
+                            },
+                            enabled = !isSyncing,
+                            shape = RoundedCornerShape(12.dp),
+                            color = optionContainer,
+                            border = BorderStroke(if (isSelected) 1.dp else 0.5.dp, optionBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                val indicator = when {
+                                    currentQuestion.multiSelect && isSelected -> "☑"
+                                    currentQuestion.multiSelect -> "☐"
+                                    isSelected -> "●"
+                                    else -> "○"
+                                }
+                                Text(
+                                    text = indicator,
+                                    color = if (isSelected) tokens.statusPlan else colors.textMuted,
+                                    style = SkeinTypographyTokens.monoMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = opt.label.ifBlank { opt.id },
+                                        color = colors.text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                    if (opt.description.isNotBlank()) {
+                                        Text(
+                                            text = opt.description.trim(),
+                                            color = colors.textMuted,
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val showTextInput = currentQuestion.allowOther || currentQuestion.options.isEmpty()
+                    if (showTextInput) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (currentQuestion.options.isNotEmpty()) {
+                                Text(
+                                    text = skeinString(SkeinStr.question_other_label),
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                            val placeholder = currentQuestion.placeholder.trim().ifBlank {
+                                if (currentQuestion.options.isNotEmpty()) {
+                                    skeinString(SkeinStr.question_other_placeholder)
+                                } else {
+                                    skeinString(SkeinStr.question_answer_placeholder)
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.surfaceInset,
+                                border = BorderStroke(
+                                    width = if (currentOther.isNotBlank()) 1.dp else 0.5.dp,
+                                    color = if (currentOther.isNotBlank()) {
+                                        tokens.statusPlan.copy(alpha = 0.8f)
+                                    } else {
+                                        tokens.hairlineBorder
+                                    },
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = if (currentQuestion.multiline) 84.dp else 44.dp)
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    contentAlignment = if (currentQuestion.multiline) Alignment.TopStart else Alignment.CenterStart,
+                                ) {
+                                    if (currentOther.isEmpty()) {
+                                        Text(
+                                            text = placeholder,
+                                            color = colors.textMuted,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = currentOther,
+                                        onValueChange = { nextText ->
+                                            otherByQuestion[currentQid] = nextText
+                                            if (!currentQuestion.multiSelect && nextText.isNotBlank()) {
+                                                selectedByQuestion[currentQid] = emptySet()
+                                            }
+                                        },
+                                        enabled = !isSyncing,
+                                        singleLine = !currentQuestion.multiline,
+                                        minLines = if (currentQuestion.multiline) 3 else 1,
+                                        maxLines = if (currentQuestion.multiline) 6 else 1,
+                                        visualTransformation = if (currentQuestion.isSecret) {
+                                            PasswordVisualTransformation()
+                                        } else {
+                                            VisualTransformation.None
+                                        },
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+                                        cursorBrush = SolidColor(tokens.statusPlan),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isSyncing) {
+                Column(verticalArrangement = Arrangement.spacedBy(Space1)) {
+                    Text(
+                        text = skeinString(SkeinStr.approvals_syncing_lockout, syncProgressLabel),
+                        color = tokens.statusApproval,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (syncProgress != null) {
+                        LinearProgressIndicator(
+                            progress = { syncProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = tokens.statusApproval,
+                            trackColor = tokens.hairlineBorder,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = tokens.statusApproval,
+                            trackColor = tokens.hairlineBorder,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Space2),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SkeinCompactSurface(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onCancel()
+                    },
+                    enabled = !isSyncing,
+                    shape = CircleShape,
+                    color = SkeinTheme.chipBg,
+                    contentColor = if (isSyncing) colors.textMuted else colors.text,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 44.dp)
+                            .padding(horizontal = 14.dp, vertical = Space2),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.question_action_cancel),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                if (safeStep > 0) {
+                    SkeinCompactSurface(
+                        onClick = { stepIndex = (safeStep - 1).coerceAtLeast(0) },
+                        enabled = !isSyncing,
+                        shape = CircleShape,
+                        color = SkeinTheme.chipBg,
+                        contentColor = if (isSyncing) colors.textMuted else colors.text,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 44.dp)
+                                .padding(horizontal = 14.dp, vertical = Space2),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.question_action_back),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+
+                val primaryInteraction = remember { MutableInteractionSource() }
+                val primaryEnabled = !isSyncing && if (hasNext) currentReady else allReady
+                Button(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (hasNext) {
+                            stepIndex = (safeStep + 1).coerceAtMost(questions.lastIndex)
+                        } else {
+                            onSubmit(buildQuestionAnswers(questions, selectedByQuestion, otherByQuestion))
+                        }
+                    },
+                    enabled = primaryEnabled,
+                    interactionSource = primaryInteraction,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 44.dp)
+                        .skeinPressScale(primaryInteraction, pressedScale = 0.96f),
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
+                    colors = skeinPrimaryButtonColors(
+                        containerColor = tokens.primaryBtnBg,
+                        contentColor = tokens.primaryBtnText,
+                    ),
+                ) {
+                    Text(
+                        text = if (hasNext) {
+                            skeinString(SkeinStr.question_action_next)
+                        } else {
+                            skeinString(SkeinStr.question_action_submit)
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

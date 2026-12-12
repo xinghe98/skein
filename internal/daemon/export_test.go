@@ -17,7 +17,7 @@ func (o *Orchestrator) SessionStateForTest(sessionID string) (live, hasActiveTur
 	}
 	ls.mu.Lock()
 	hasActiveTurn = ls.activeTurn != nil
-	hasPendingSteer = ls.pendingSteer != nil
+	hasPendingSteer = len(ls.pendingSteers) > 0
 	ls.mu.Unlock()
 	return true, hasActiveTurn, hasPendingSteer
 }

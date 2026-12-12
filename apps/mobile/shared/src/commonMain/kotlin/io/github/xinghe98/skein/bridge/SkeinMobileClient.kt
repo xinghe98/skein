@@ -30,7 +30,9 @@ import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.PtyClosedEvent
 import io.github.xinghe98.skein.protocol.PtyOutputEvent
+import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.QueueTurnResult
+import io.github.xinghe98.skein.protocol.SendTurnResult
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
@@ -136,6 +138,21 @@ interface SkeinMobileClient {
         decision: String,
         note: String = "",
     ): Result<Unit>
+
+    suspend fun respondQuestion(
+        hostId: String,
+        sessionId: String,
+        approvalId: String,
+        answers: List<QuestionAnswer>,
+        cancelled: Boolean = false,
+    ): Result<Unit> =
+        respondApproval(
+            hostId = hostId,
+            sessionId = sessionId,
+            approvalId = approvalId,
+            decision = if (cancelled) ProtocolConstants.DECISION_DENY else ProtocolConstants.DECISION_ANSWER,
+            note = "",
+        )
 
     suspend fun openProject(hostId: String, rootPath: String): Result<Project> =
         Result.failure(UnsupportedOperationException("openProject is not implemented"))
@@ -377,6 +394,83 @@ interface SkeinMobileClient {
     suspend fun dequeueTurn(hostId: String, sessionId: String, queueId: String): Result<Unit> =
         Result.failure(UnsupportedOperationException("dequeueTurn is not implemented"))
 
+    suspend fun sendMessage(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        attachments: List<ContextAttachment> = emptyList(),
+        annotations: List<InlineAnnotation> = emptyList(),
+        delivery: String = ProtocolConstants.DELIVERY_AUTO,
+        clientMsgId: String = "",
+    ): Result<SendTurnResult> {
+        val snap = state.value.snapshot
+        val session = snap.sessions[sessionId]
+        val isActive = session?.status == ProtocolConstants.SESSION_RUNNING ||
+            session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
+        val canSteer = session?.capabilities?.canSteer == true
+        return when {
+            delivery == ProtocolConstants.DELIVERY_QUEUE -> {
+                queueTurn(hostId, sessionId, prompt, attachments).map { q ->
+                    SendTurnResult(
+                        sessionId = sessionId,
+                        action = if (q.position == 0) "started" else "queued",
+                        queueId = q.queueId,
+                        position = q.position,
+                        clientMsgId = clientMsgId,
+                    )
+                }
+            }
+            isActive && canSteer && (delivery == ProtocolConstants.DELIVERY_AUTO || delivery == ProtocolConstants.DELIVERY_STEER) -> {
+                val activeTurnId = snap.timelines[sessionId]
+                    ?.messages
+                    ?.lastOrNull { it.turnId.isNotBlank() }
+                    ?.turnId
+                    .orEmpty()
+                steerTurnWithAnnotations(hostId, sessionId, activeTurnId, prompt, annotations, clientMsgId).map { id ->
+                    SendTurnResult(sessionId = sessionId, action = "steered", turnId = activeTurnId, clientMsgId = id)
+                }
+            }
+            isActive -> {
+                queueTurn(hostId, sessionId, prompt, attachments).map { q ->
+                    SendTurnResult(
+                        sessionId = sessionId,
+                        action = if (delivery == ProtocolConstants.DELIVERY_INTERRUPT) "interrupt_queued" else if (q.position == 0) "started" else "queued",
+                        queueId = q.queueId,
+                        position = q.position,
+                        clientMsgId = clientMsgId,
+                    )
+                }
+            }
+            else -> {
+                startTurnWithAttachments(hostId, sessionId, prompt, attachments, clientMsgId).map { id ->
+                    SendTurnResult(sessionId = sessionId, action = "started", clientMsgId = id)
+                }
+            }
+        }
+    }
+
+    suspend fun promoteQueuedTurn(
+        hostId: String,
+        sessionId: String,
+        queueId: String,
+        interrupt: Boolean = false,
+    ): Result<SendTurnResult> {
+        val snap = state.value.snapshot
+        val session = snap.sessions[sessionId]
+        val queued = snap.timelines[sessionId]?.queuedTurns?.firstOrNull { it.queueId == queueId }
+            ?: return Result.failure(IllegalStateException("queued turn not found"))
+        val isActive = session?.status == ProtocolConstants.SESSION_RUNNING ||
+            session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
+        val delivery = if (interrupt) ProtocolConstants.DELIVERY_INTERRUPT else ProtocolConstants.DELIVERY_STEER
+        return if (!isActive || session?.capabilities?.canSteer == true) {
+            sendMessage(hostId, sessionId, queued.prompt, queued.attachments, delivery = delivery).onSuccess {
+                dequeueTurn(hostId, sessionId, queueId)
+            }
+        } else {
+            Result.failure(IllegalStateException(ProtocolConstants.ERR_CAPABILITY_UNSUPPORTED))
+        }
+    }
+
     suspend fun updatePlan(
         hostId: String,
         sessionId: String,
@@ -550,6 +644,7 @@ object LocalProtocolRules {
 
     fun classifyApprovalBoundary(req: ApprovalRequest, workspaceRoot: String): String {
         if (req.boundary.isNotBlank()) return req.boundary
+        if (req.isQuestion) return ProtocolConstants.BOUNDARY_QUESTION
         val cmd = req.command.trim()
         val lowCmd = cmd.lowercase()
         if (destructiveGitRegex.containsMatchIn(lowCmd) || destructiveRmRegex.containsMatchIn(lowCmd)) {

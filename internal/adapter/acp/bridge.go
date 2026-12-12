@@ -721,10 +721,211 @@ func (b *acpClientBridge) WaitForTerminalExit(context.Context, acp.WaitForTermin
 	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalWaitForExit)
 }
 
-func (b *acpClientBridge) CreateElicitation(context.Context, acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+func (b *acpClientBridge) CreateElicitation(ctx context.Context, req acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	s := b.session
+	if s.cfg.Approvals == nil {
+		return acp.CreateElicitationResponse{
+			Decline: &acp.CreateElicitationDecline{Action: "decline"},
+		}, nil
+	}
+
+	s.mu.Lock()
+	var turnID string
+	if s.activeTurn != nil {
+		turnID = s.activeTurn.turnID
+	}
+	sessionID := s.cfg.SessionID
+	s.mu.Unlock()
+
+	approvalID := fmt.Sprintf("acp-elicit-%s-%d", sessionID, s.approvalSeq.Add(1))
+
+	var (
+		parsedForm  *protocol.ParsedElicitationForm
+		approvalReq protocol.ApprovalRequest
+		isURL       bool
+	)
+
+	switch {
+	case req.Form != nil:
+		schemaRaw, err := json.Marshal(req.Form.RequestedSchema)
+		if err != nil {
+			return acp.CreateElicitationResponse{
+				Decline: &acp.CreateElicitationDecline{Action: "decline"},
+			}, nil
+		}
+		parsed, err := protocol.ParseElicitationForm(req.Form.Message, schemaRaw, true)
+		if err != nil || len(parsed.Questions) == 0 {
+			return acp.CreateElicitationResponse{
+				Decline: &acp.CreateElicitationDecline{Action: "decline"},
+			}, nil
+		}
+		parsedForm = parsed
+		toolCallID := ""
+		if req.Form.Session != nil && req.Form.Session.ToolCallId != nil {
+			toolCallID = string(*req.Form.Session.ToolCallId)
+		}
+		title := ""
+		if req.Form.RequestedSchema.Title != nil {
+			title = strings.TrimSpace(*req.Form.RequestedSchema.Title)
+		}
+		approvalReq = protocol.ApprovalRequest{
+			ApprovalID: approvalID,
+			SessionID:  sessionID,
+			TurnID:     turnID,
+			ToolCallID: toolCallID,
+			Kind:       protocol.ApprovalQuestion,
+			Boundary:   protocol.BoundaryQuestion,
+			Title:      title,
+			Message:    strings.TrimSpace(req.Form.Message),
+			Questions:  parsed.Questions,
+			Options:    []protocol.ApprovalDecision{protocol.DecisionAnswer, protocol.DecisionDeny},
+			CreatedAt:  time.Now().UTC(),
+		}
+
+	case req.Url != nil:
+		isURL = true
+		toolCallID := ""
+		if req.Url.Session != nil && req.Url.Session.ToolCallId != nil {
+			toolCallID = string(*req.Url.Session.ToolCallId)
+		}
+		promptText := strings.TrimSpace(req.Url.Message)
+		if u := strings.TrimSpace(req.Url.Url); u != "" {
+			if promptText != "" {
+				promptText += "\n" + u
+			} else {
+				promptText = u
+			}
+		}
+		approvalReq = protocol.ApprovalRequest{
+			ApprovalID: approvalID,
+			SessionID:  sessionID,
+			TurnID:     turnID,
+			ToolCallID: toolCallID,
+			Kind:       protocol.ApprovalQuestion,
+			Boundary:   protocol.BoundaryQuestion,
+			Title:      "External Link",
+			Message:    promptText,
+			Questions: []protocol.QuestionPrompt{
+				{
+					ID:       "url",
+					Question: promptText,
+					Options: []protocol.QuestionOption{
+						{ID: "accept", Label: "Continue"},
+						{ID: "decline", Label: "Decline"},
+					},
+				},
+			},
+			Options:   []protocol.ApprovalDecision{protocol.DecisionAnswer, protocol.DecisionDeny},
+			CreatedAt: time.Now().UTC(),
+		}
+
+	default:
+		return acp.CreateElicitationResponse{
+			Decline: &acp.CreateElicitationDecline{Action: "decline"},
+		}, nil
+	}
+
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		reqCancel()
+		return acp.CreateElicitationResponse{
+			Cancel: &acp.CreateElicitationCancel{Action: "cancel"},
+		}, nil
+	}
+	s.pendingPerms[approvalID] = reqCancel
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		delete(s.pendingPerms, approvalID)
+		s.mu.Unlock()
+		reqCancel()
+	}()
+
+	s.emit(context.Background(), protocol.EventApprovalRequested, turnID, approvalReq)
+
+	res, err := s.cfg.Approvals.RequestApproval(reqCtx, approvalReq)
+	if reqCtx.Err() != nil || err != nil || res.Decision == protocol.DecisionDeny {
+		note := res.Note
+		if err != nil && note == "" {
+			note = err.Error()
+		}
+		s.emit(context.Background(), protocol.EventApprovalResolved, turnID, protocol.ApprovalResolution{
+			ApprovalID: approvalID,
+			SessionID:  sessionID,
+			Decision:   protocol.DecisionDeny,
+			Note:       note,
+			ResolvedAt: time.Now().UTC(),
+		})
+		return acp.CreateElicitationResponse{
+			Cancel: &acp.CreateElicitationCancel{Action: "cancel"},
+		}, nil
+	}
+
+	if res.ApprovalID == "" {
+		res.ApprovalID = approvalID
+	}
+	if res.SessionID == "" {
+		res.SessionID = sessionID
+	}
+	if res.ResolvedAt.IsZero() {
+		res.ResolvedAt = time.Now().UTC()
+	}
+	s.emit(context.Background(), protocol.EventApprovalResolved, turnID, res)
+
+	if isURL {
+		for _, a := range res.Answers {
+			for _, oid := range a.OptionIDs {
+				if oid == "decline" {
+					return acp.CreateElicitationResponse{
+						Decline: &acp.CreateElicitationDecline{Action: "decline"},
+					}, nil
+				}
+			}
+		}
+		return acp.CreateElicitationResponse{
+			Accept: &acp.CreateElicitationAccept{Action: "accept"},
+		}, nil
+	}
+
+	rawContent, buildErr := parsedForm.BuildContent(res.Answers)
+	if buildErr != nil {
+		return acp.CreateElicitationResponse{
+			Cancel: &acp.CreateElicitationCancel{Action: "cancel"},
+		}, nil
+	}
 	return acp.CreateElicitationResponse{
-		Decline: &acp.CreateElicitationDecline{Action: "decline"},
+		Accept: &acp.CreateElicitationAccept{
+			Action:  "accept",
+			Content: toACPElicitationContent(rawContent),
+		},
 	}, nil
+}
+
+func toACPElicitationContent(raw map[string]any) map[string]acp.ElicitationContentValue {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]acp.ElicitationContentValue, len(raw))
+	for k, v := range raw {
+		switch x := v.(type) {
+		case string:
+			out[k] = acp.NewElicitationContentValueString(x)
+		case bool:
+			out[k] = acp.NewElicitationContentValueBoolean(x)
+		case int64:
+			out[k] = acp.NewElicitationContentValueInteger(x)
+		case int:
+			out[k] = acp.NewElicitationContentValueInteger(int64(x))
+		case float64:
+			out[k] = acp.NewElicitationContentValueNumber(x)
+		case []string:
+			out[k] = acp.NewElicitationContentValueStringArray(x...)
+		}
+	}
+	return out
 }
 
 func (b *acpClientBridge) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {

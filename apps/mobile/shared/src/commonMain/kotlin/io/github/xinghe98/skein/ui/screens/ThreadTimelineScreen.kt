@@ -1271,6 +1271,7 @@ fun ThreadWorkspaceScreen(
     }
 
     val isRunning = session?.status == ProtocolConstants.SESSION_RUNNING
+    val isTurnActive = isRunning || session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
     val timelineItems = remember(timeline, session?.harness, sessionDiff, isRunning) {
         if (timeline == null || session == null) emptyList()
         else buildInterleavedTimelineItems(
@@ -1723,7 +1724,8 @@ fun ThreadWorkspaceScreen(
                                     syncProgressLabel = uiState.syncProgressLabelArg,
                                     syncProgress = syncProgress,
                                     canSteer = session.capabilities.canSteer,
-                                    isRunning = isRunning,
+                                    isRunning = isTurnActive,
+                                    supportsCancel = session.capabilities.supportsCancel,
                                     onOpenPlanTab = { activePane = ThreadPane.PLAN },
                                     onPromoteQueuedTurn = { qid ->
                                         autoScrollController.onUserMessageSubmitted()
@@ -1738,6 +1740,9 @@ fun ThreadWorkspaceScreen(
                                     },
                                     onDenyApproval = { req ->
                                         actions.onRespondApproval(req, ProtocolConstants.DECISION_DENY)
+                                    },
+                                    onRespondQuestion = { req, answers, cancelled ->
+                                        actions.onRespondQuestion(req, answers, cancelled)
                                     },
                                 )
 
@@ -1767,7 +1772,7 @@ fun ThreadWorkspaceScreen(
                                     attachmentError = attachmentError,
                                     hostName = hostName,
                                     hostPhase = resolvedHostState?.phase.orEmpty(),
-                                    isRunning = isRunning,
+                                    isRunning = isTurnActive,
                                     canSteer = session.capabilities.canSteer,
                                     supportsCancel = session.capabilities.supportsCancel,
                                     isSubmittingDraft = false,
@@ -1796,12 +1801,20 @@ fun ThreadWorkspaceScreen(
                                             keyboardController?.hide()
                                             val atts = composerAttachments.toList()
                                             autoScrollController.onUserMessageSubmitted()
-                                            if (isRunning && !session.capabilities.canSteer) {
-                                                // Automatic fallback to Queue when harness cannot steer
-                                                actions.onQueueTurn(sid, trimmed, atts)
-                                            } else {
-                                                actions.onSubmitComposerMessage(sid, trimmed, atts)
-                                            }
+                                            actions.onSubmitComposerMessage(sid, trimmed, atts)
+                                            composerText = ""
+                                            composerAttachments.clear()
+                                            attachmentError = null
+                                        }
+                                    },
+                                    onInterruptAndSend = {
+                                        val trimmed = composerText.trim()
+                                        if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
+                                            val atts = composerAttachments.toList()
+                                            autoScrollController.onUserMessageSubmitted()
+                                            actions.onInterruptAndSend(sid, trimmed, atts)
                                             composerText = ""
                                             composerAttachments.clear()
                                             attachmentError = null
@@ -3655,6 +3668,7 @@ private enum class ComposerButtonVisual {
     STOP,
     QUEUE,
     STEER,
+    INTERRUPT,
     SEND,
 }
 
@@ -3696,6 +3710,7 @@ private fun ExplicitFourVerbComposer(
     onOpenAccessSheet: () -> Unit,
     onOpenWhereSheet: () -> Unit,
     onOpenModelSheet: () -> Unit,
+    onInterruptAndSend: () -> Unit = onSendOrSteer,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -3703,21 +3718,27 @@ private fun ExplicitFourVerbComposer(
     val keyboardController = LocalSoftwareKeyboardController.current
     val reducedMotion = rememberReducedMotion()
     var inputFocused by remember { mutableStateOf(false) }
-    var preferQueueWhileRunning by remember(isRunning, canSteer) { mutableStateOf(false) }
+    // When running:
+    // - canSteer == true: default is STEER; toggling switches to QUEUE.
+    // - canSteer == false && supportsCancel: default is QUEUE; toggling switches to INTERRUPT & SEND.
+    var useAlternateDelivery by remember(isRunning, canSteer, supportsCancel) { mutableStateOf(false) }
 
     val hasPayload = text.isNotBlank() || attachments.isNotEmpty()
     val canSubmitText = hasPayload && !isSubmittingDraft
     val presentation = resolveComposerActionPresentation(isRunning = isRunning, canSteer = canSteer)
-    val effectiveQueueMode = isRunning && (!canSteer || preferQueueWhileRunning)
-    val placeholder = if (isRunning && canSteer && preferQueueWhileRunning) {
-        skeinString(SkeinStr.composer_placeholder_queue)
-    } else {
-        skeinString(presentation.placeholderKey)
+    val canToggleDelivery = isRunning && (canSteer || supportsCancel)
+    val effectiveInterruptMode = isRunning && !canSteer && supportsCancel && useAlternateDelivery
+    val effectiveQueueMode = isRunning && ((!canSteer && !effectiveInterruptMode) || (canSteer && useAlternateDelivery))
+    val placeholder = when {
+        effectiveInterruptMode -> skeinString(SkeinStr.composer_placeholder_interrupt_send)
+        isRunning && canSteer && useAlternateDelivery -> skeinString(SkeinStr.composer_placeholder_queue)
+        else -> skeinString(presentation.placeholderKey)
     }
 
     val buttonVisual = when {
         isSubmittingDraft -> ComposerButtonVisual.STARTING
         isRunning && !hasPayload -> ComposerButtonVisual.STOP
+        effectiveInterruptMode -> ComposerButtonVisual.INTERRUPT
         isRunning && effectiveQueueMode -> ComposerButtonVisual.QUEUE
         isRunning -> ComposerButtonVisual.STEER
         else -> ComposerButtonVisual.SEND
@@ -4115,25 +4136,30 @@ private fun ExplicitFourVerbComposer(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (isRunning && !isDraftMode) {
-                            val deliveryLabel = if (effectiveQueueMode) {
-                                skeinString(SkeinStr.composer_action_queue)
-                            } else {
-                                skeinString(SkeinStr.timeline_action_steer)
+                            val deliveryLabel = when {
+                                effectiveInterruptMode -> skeinString(SkeinStr.composer_action_interrupt_send)
+                                effectiveQueueMode -> skeinString(SkeinStr.composer_action_queue)
+                                else -> skeinString(SkeinStr.timeline_action_steer)
                             }
                             val chipHighlight = if (colors.isDark) colors.accent else colors.text
+                            val isActiveInterject = !effectiveQueueMode
                             SkeinContextChip(
                                 label = deliveryLabel,
                                 leadingGlyph = null,
-                                leadingIcon = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                                tint = if (effectiveQueueMode) chipHighlight else colors.statusSteer,
-                                containerColor = if (effectiveQueueMode) {
-                                    tokens.secondaryBtnBg
+                                leadingIcon = if (effectiveQueueMode) {
+                                    Icons.AutoMirrored.Outlined.PlaylistAdd
                                 } else {
+                                    Icons.Outlined.ArrowUpward
+                                },
+                                tint = if (isActiveInterject) colors.statusSteer else chipHighlight,
+                                containerColor = if (isActiveInterject) {
                                     lerp(SkeinTheme.chipBg, colors.statusSteer, 0.14f)
+                                } else {
+                                    tokens.secondaryBtnBg
                                 },
                                 onClick = {
-                                    if (canSteer) {
-                                        preferQueueWhileRunning = !preferQueueWhileRunning
+                                    if (canToggleDelivery) {
+                                        useAlternateDelivery = !useAlternateDelivery
                                     }
                                 },
                             )
@@ -4176,7 +4202,7 @@ private fun ExplicitFourVerbComposer(
                         Spacer(modifier = Modifier.width(10.dp))
                     }
 
-                    // Quiet secondary 26.dp Stop circle while running with non-empty text/attachments
+                    // Quiet secondary Stop circle (26.dp visual inside generous 38.dp touch target) while running with draft
                     AnimatedVisibility(
                         visible = isRunning && hasPayload && supportsCancel && !isSubmittingDraft,
                         enter = if (reducedMotion) fadeIn(snap()) else fadeIn(SkeinMotion.fastEffectsSpec(false)) + scaleIn(SkeinMotion.fastSpatialSpring(false), initialScale = 0.8f),
@@ -4186,10 +4212,7 @@ private fun ExplicitFourVerbComposer(
                         val secStopInteraction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
-                                .size(26.dp)
-                                .skeinPressScale(secStopInteraction, pressedScale = 0.92f)
-                                .clip(CircleShape)
-                                .background(tokens.secondaryBtnBg)
+                                .size(38.dp)
                                 .clickable(
                                     interactionSource = secStopInteraction,
                                     indication = null,
@@ -4201,35 +4224,49 @@ private fun ExplicitFourVerbComposer(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(colors.text),
-                            )
+                                    .size(26.dp)
+                                    .skeinPressScale(secStopInteraction, pressedScale = 0.92f)
+                                    .clip(CircleShape)
+                                    .background(tokens.secondaryBtnBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(colors.text),
+                                )
+                            }
                         }
                     }
 
-                    // Animated Circular 30.dp Monochrome Action Button (Send / Queue / Steer / Interrupt Stop / Starting)
+                    // Animated Circular Action Button (32.dp visual inside 44.dp accessible touch target)
                     val actionInteraction = remember { MutableInteractionSource() }
                     val actionEnabled = when (buttonVisual) {
                         ComposerButtonVisual.STARTING -> false
                         ComposerButtonVisual.STOP -> supportsCancel
-                        ComposerButtonVisual.QUEUE, ComposerButtonVisual.STEER, ComposerButtonVisual.SEND -> canSubmitText
+                        ComposerButtonVisual.QUEUE,
+                        ComposerButtonVisual.STEER,
+                        ComposerButtonVisual.INTERRUPT,
+                        ComposerButtonVisual.SEND,
+                        -> canSubmitText
                     }
                     val actionDescription = when (buttonVisual) {
                         ComposerButtonVisual.STARTING -> skeinString(SkeinStr.draft_starting_session, harnessShortName(harness))
                         ComposerButtonVisual.STOP -> skeinString(SkeinStr.timeline_action_stop)
                         ComposerButtonVisual.QUEUE -> skeinString(SkeinStr.composer_action_queue)
                         ComposerButtonVisual.STEER -> skeinString(SkeinStr.timeline_action_steer)
+                        ComposerButtonVisual.INTERRUPT -> skeinString(SkeinStr.composer_action_interrupt_send)
                         ComposerButtonVisual.SEND -> skeinString(SkeinStr.timeline_action_send)
+                    }
+                    val actionBg = when (buttonVisual) {
+                        ComposerButtonVisual.INTERRUPT -> colors.statusSteer
+                        else -> tokens.primaryBtnBg
                     }
 
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
-                            .skeinPressScale(actionInteraction, pressedScale = 0.92f)
-                            .alpha(if (actionEnabled) 1f else 0.4f)
-                            .clip(CircleShape)
-                            .background(tokens.primaryBtnBg)
+                            .size(44.dp)
                             .clickable(
                                 enabled = actionEnabled,
                                 interactionSource = actionInteraction,
@@ -4242,14 +4279,20 @@ private fun ExplicitFourVerbComposer(
                                         ComposerButtonVisual.QUEUE -> {
                                             focusManager.clearFocus(force = true)
                                             keyboardController?.hide()
-                                            if (canSteer) onQueueTurn() else onSendOrSteer()
-                                            preferQueueWhileRunning = false
+                                            onQueueTurn()
+                                            useAlternateDelivery = false
+                                        }
+                                        ComposerButtonVisual.INTERRUPT -> {
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
+                                            onInterruptAndSend()
+                                            useAlternateDelivery = false
                                         }
                                         ComposerButtonVisual.STEER, ComposerButtonVisual.SEND -> {
                                             focusManager.clearFocus(force = true)
                                             keyboardController?.hide()
                                             onSendOrSteer()
-                                            preferQueueWhileRunning = false
+                                            useAlternateDelivery = false
                                         }
                                     }
                                 },
@@ -4257,52 +4300,65 @@ private fun ExplicitFourVerbComposer(
                             .semantics { contentDescription = actionDescription },
                         contentAlignment = Alignment.Center,
                     ) {
-                        AnimatedContent(
-                            targetState = buttonVisual,
-                            transitionSpec = {
-                                if (reducedMotion) {
-                                    fadeIn(snap()) togetherWith fadeOut(snap())
-                                } else {
-                                    (scaleIn(SkeinMotion.fastSpatialSpring(false), initialScale = 0.78f) +
-                                        fadeIn(SkeinMotion.fastEffectsSpec(false))) togetherWith
-                                        (scaleOut(SkeinMotion.fastEffectsSpec(false), targetScale = 0.78f) +
-                                            fadeOut(SkeinMotion.fastEffectsSpec(false)))
-                                }
-                            },
-                            label = "composer-action-btn",
-                        ) { state ->
-                            when (state) {
-                                ComposerButtonVisual.STARTING -> {
-                                    BraidedThinkingIndicator(
-                                        color = tokens.primaryBtnText,
-                                        mutedColor = tokens.primaryBtnText.copy(alpha = 0.55f),
-                                        strokeWidthDp = glyphStrokeWeight(!colors.isDark),
-                                        modifier = Modifier.size(width = 15.dp, height = 11.dp),
-                                    )
-                                }
-                                ComposerButtonVisual.STOP -> {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(RoundedCornerShape(2.5.dp))
-                                            .background(tokens.primaryBtnText),
-                                    )
-                                }
-                                ComposerButtonVisual.QUEUE -> {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                                        contentDescription = null,
-                                        tint = tokens.primaryBtnText,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                                ComposerButtonVisual.STEER, ComposerButtonVisual.SEND -> {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ArrowUpward,
-                                        contentDescription = null,
-                                        tint = tokens.primaryBtnText,
-                                        modifier = Modifier.size(16.dp),
-                                    )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .skeinPressScale(actionInteraction, pressedScale = 0.92f)
+                                .alpha(if (actionEnabled) 1f else 0.4f)
+                                .clip(CircleShape)
+                                .background(actionBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AnimatedContent(
+                                targetState = buttonVisual,
+                                transitionSpec = {
+                                    if (reducedMotion) {
+                                        fadeIn(snap()) togetherWith fadeOut(snap())
+                                    } else {
+                                        (scaleIn(SkeinMotion.fastSpatialSpring(false), initialScale = 0.78f) +
+                                            fadeIn(SkeinMotion.fastEffectsSpec(false))) togetherWith
+                                            (scaleOut(SkeinMotion.fastEffectsSpec(false), targetScale = 0.78f) +
+                                                fadeOut(SkeinMotion.fastEffectsSpec(false)))
+                                    }
+                                },
+                                label = "composer-action-btn",
+                            ) { state ->
+                                when (state) {
+                                    ComposerButtonVisual.STARTING -> {
+                                        BraidedThinkingIndicator(
+                                            color = tokens.primaryBtnText,
+                                            mutedColor = tokens.primaryBtnText.copy(alpha = 0.55f),
+                                            strokeWidthDp = glyphStrokeWeight(!colors.isDark),
+                                            modifier = Modifier.size(width = 15.dp, height = 11.dp),
+                                        )
+                                    }
+                                    ComposerButtonVisual.STOP -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(RoundedCornerShape(2.5.dp))
+                                                .background(tokens.primaryBtnText),
+                                        )
+                                    }
+                                    ComposerButtonVisual.QUEUE -> {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                                            contentDescription = null,
+                                            tint = tokens.primaryBtnText,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    ComposerButtonVisual.STEER,
+                                    ComposerButtonVisual.INTERRUPT,
+                                    ComposerButtonVisual.SEND,
+                                    -> {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ArrowUpward,
+                                            contentDescription = null,
+                                            tint = tokens.primaryBtnText,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -4448,6 +4504,7 @@ fun ThreadTimelineScreen(
     ).joinToString(" · ")
 
     val isRunning = session?.status == ProtocolConstants.SESSION_RUNNING
+    val isTurnActive = isRunning || session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
     val queuedTurns = timeline?.queuedTurns.orEmpty()
     val items = remember(timeline, session?.harness, isRunning) {
         if (timeline == null) emptyList()
@@ -4638,7 +4695,8 @@ fun ThreadTimelineScreen(
                             syncProgressLabel = syncProgressLabel,
                             syncProgress = syncProgress,
                             canSteer = session?.capabilities?.canSteer == true,
-                            isRunning = isRunning,
+                            isRunning = isTurnActive,
+                            supportsCancel = session?.capabilities?.supportsCancel == true,
                             onOpenPlanTab = {},
                             onPromoteQueuedTurn = onPromoteQueuedTurn,
                             onDequeueTurn = onDequeueTurn,
@@ -4655,7 +4713,7 @@ fun ThreadTimelineScreen(
                             attachmentError = null,
                             hostName = hostLabel,
                             hostPhase = ProtocolConstants.PHASE_LIVE,
-                            isRunning = isRunning,
+                            isRunning = isTurnActive,
                             canSteer = session.capabilities.canSteer,
                             supportsCancel = session.capabilities.supportsCancel,
                             isSubmittingDraft = false,
@@ -4677,7 +4735,7 @@ fun ThreadTimelineScreen(
                                     focusManager.clearFocus(force = true)
                                     keyboardController?.hide()
                                     autoScrollController.onUserMessageSubmitted()
-                                    if (isRunning && !session.capabilities.canSteer) {
+                                    if (isTurnActive && !session.capabilities.canSteer) {
                                         onQueueTurn(toSend)
                                     } else {
                                         onSendOrSteer(toSend)

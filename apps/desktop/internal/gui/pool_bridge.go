@@ -2342,7 +2342,6 @@ func (app *App) runPoolSubmitPrompt(th *threadItem, text string, attachments []p
 	if hostID == "" {
 		hostID = app.activeHostID()
 	}
-	isSteer := app.isThreadRunning(th) && th.Capabilities.CanSteer
 	sessionID := th.ID
 	attsCopy := append([]protocol.ContextAttachment(nil), attachments...)
 	app.scrollTimelineToLatestOnSend()
@@ -2352,19 +2351,12 @@ func (app *App) runPoolSubmitPrompt(th *threadItem, text string, attachments []p
 		defer app.bgWG.Done()
 		ctx, cancel := context.WithTimeout(app.bgCtx, 25*time.Second)
 		defer cancel()
-		var err error
-		if isSteer {
-			_, err = app.pool.SteerTurn(ctx, hostID, protocol.SteerTurnParams{
-				SessionID:   sessionID,
-				Instruction: text,
-			}, "")
-		} else {
-			_, err = app.pool.StartTurn(ctx, hostID, protocol.StartTurnParams{
-				SessionID:   sessionID,
-				Prompt:      text,
-				Attachments: attsCopy,
-			}, "")
-		}
+		_, err := app.pool.SendMessage(ctx, hostID, protocol.SendTurnParams{
+			SessionID:   sessionID,
+			Prompt:      text,
+			Attachments: attsCopy,
+			Delivery:    protocol.SendDeliveryAuto,
+		}, "")
 		if err != nil {
 			app.enqueueActionError(err)
 		}

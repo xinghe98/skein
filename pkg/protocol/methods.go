@@ -55,6 +55,8 @@ const (
 	MethodTurnSteer             = "turn.steer"
 	MethodTurnQueue             = "turn.queue"
 	MethodTurnDequeue           = "turn.dequeue"
+	MethodTurnSend              = "turn.send"
+	MethodTurnPromote           = "turn.promote"
 	MethodTurnCancel            = "turn.cancel"
 	MethodTurnSubmitAnnotations = "turn.submit_annotations"
 
@@ -196,10 +198,60 @@ type StartTurnParams struct {
 
 // SteerTurnParams injects mid-turn guidance into an active turn (requires Capabilities.CanSteer).
 type SteerTurnParams struct {
-	SessionID   string             `json:"session_id"`
-	TurnID      string             `json:"turn_id,omitempty"`
-	Instruction string             `json:"instruction"`
-	Annotations []InlineAnnotation `json:"annotations,omitempty"`
+	SessionID   string              `json:"session_id"`
+	TurnID      string              `json:"turn_id,omitempty"`
+	Instruction string              `json:"instruction"`
+	Attachments []ContextAttachment `json:"attachments,omitempty"`
+	Annotations []InlineAnnotation  `json:"annotations,omitempty"`
+}
+
+// SendDeliveryMode controls how `turn.send` delivers a user message when the session
+// already has an active or dispatching turn.
+type SendDeliveryMode string
+
+const (
+	// SendDeliveryAuto starts immediately when idle; when running, steers if supported
+	// (falling back cleanly to queue/start on race) or queues when non-steerable.
+	SendDeliveryAuto SendDeliveryMode = "auto"
+	// SendDeliverySteer starts immediately when idle; when running, steers if supported
+	// and falls back to interrupt-and-send (cancel active turn + dispatch immediately next)
+	// when the harness cannot inject mid-turn.
+	SendDeliverySteer SendDeliveryMode = "steer"
+	// SendDeliveryQueue starts immediately when idle; when running, appends to the FIFO queue.
+	SendDeliveryQueue SendDeliveryMode = "queue"
+	// SendDeliveryInterrupt starts immediately when idle; when running, cancels the active turn
+	// and dispatches this message immediately next once the cancelled turn settles.
+	SendDeliveryInterrupt SendDeliveryMode = "interrupt"
+)
+
+// SendTurnParams is the unified atomic turn-delivery RPC payload (`turn.send`).
+// The daemon resolves the session's live turn state under lock so clients never
+// fail due to stale running/idle races.
+type SendTurnParams struct {
+	SessionID   string              `json:"session_id"`
+	Prompt      string              `json:"prompt"`
+	Attachments []ContextAttachment `json:"attachments,omitempty"`
+	Annotations []InlineAnnotation  `json:"annotations,omitempty"`
+	Delivery    SendDeliveryMode    `json:"delivery,omitempty"`
+	ClientMsgID string              `json:"client_msg_id,omitempty"`
+}
+
+// SendTurnResult describes how `turn.send` or `turn.promote` delivered the message.
+type SendTurnResult struct {
+	SessionID   string `json:"session_id"`
+	Action      string `json:"action"` // "started" | "steered" | "queued" | "interrupt_queued"
+	TurnID      string `json:"turn_id,omitempty"`
+	QueueID     string `json:"queue_id,omitempty"`
+	Position    int    `json:"position,omitempty"`
+	ClientMsgID string `json:"client_msg_id,omitempty"`
+}
+
+// PromoteQueuedTurnParams atomically promotes a queued follow-up turn to run now
+// via mid-turn steer, immediate start (if idle), or interrupt-and-send.
+type PromoteQueuedTurnParams struct {
+	SessionID string `json:"session_id"`
+	QueueID   string `json:"queue_id"`
+	Interrupt bool   `json:"interrupt,omitempty"`
 }
 
 // QueueTurnParams enqueues a follow-up prompt to execute automatically after the current turn completes.
@@ -243,6 +295,7 @@ type RespondApprovalParams struct {
 	SessionID  string           `json:"session_id"`
 	Decision   ApprovalDecision `json:"decision"`
 	Note       string           `json:"note,omitempty"`
+	Answers    []QuestionAnswer `json:"answers,omitempty"`
 }
 
 // PTYOpenParams opens an escape-hatch PTY session (shell, OAuth login, or external TUI tool).

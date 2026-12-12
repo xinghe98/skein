@@ -1354,6 +1354,22 @@ func sortApprovalsChrono(list []protocol.ApprovalRequest) {
 }
 
 func summarizeApprovalRequest(req protocol.ApprovalRequest) string {
+	if req.Kind == protocol.ApprovalQuestion || len(req.Questions) > 0 {
+		for _, q := range req.Questions {
+			if s := strings.TrimSpace(q.Question); s != "" {
+				return s
+			}
+			if s := strings.TrimSpace(q.Header); s != "" {
+				return s
+			}
+		}
+		if s := strings.TrimSpace(req.Title); s != "" {
+			return s
+		}
+		if s := strings.TrimSpace(req.Message); s != "" {
+			return s
+		}
+	}
 	if s := strings.TrimSpace(req.Command); s != "" {
 		return s
 	}

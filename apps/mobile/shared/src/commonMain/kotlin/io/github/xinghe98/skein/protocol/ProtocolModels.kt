@@ -43,6 +43,12 @@ object ProtocolConstants {
     const val SESSION_ERROR = "error"
     const val SESSION_STOPPED = "stopped"
 
+    // Unified turn.send delivery modes (pkg/protocol/methods.go)
+    const val DELIVERY_AUTO = "auto"
+    const val DELIVERY_STEER = "steer"
+    const val DELIVERY_QUEUE = "queue"
+    const val DELIVERY_INTERRUPT = "interrupt"
+
     // Access modes (pkg/protocol/entities.go)
     const val ACCESS_ASK = "ask"
     const val ACCESS_AUTO_EDIT = "auto_edit"
@@ -60,12 +66,14 @@ object ProtocolConstants {
     const val DECISION_APPROVE_ONCE = "approve_once"
     const val DECISION_APPROVE_SESSION = "approve_session"
     const val DECISION_DENY = "deny"
+    const val DECISION_ANSWER = "answer"
 
     // Approval kinds
     const val APPROVAL_COMMAND = "command"
     const val APPROVAL_FILE_EDIT = "file_edit"
     const val APPROVAL_NETWORK = "network"
     const val APPROVAL_MCP = "mcp"
+    const val APPROVAL_QUESTION = "question"
 
     // Approval risk boundaries (pkg/protocol/events.go + pkg/protocol/boundary.go)
     const val BOUNDARY_WORKSPACE_WRITE = "workspace_write"
@@ -75,6 +83,7 @@ object ProtocolConstants {
     const val BOUNDARY_DESTRUCTIVE_GIT = "destructive_git"
     const val BOUNDARY_COMMAND = "command"
     const val BOUNDARY_PEER_WAKE = "peer_wake"
+    const val BOUNDARY_QUESTION = "question"
 
     // Peer collaboration policy & ambient modes (pkg/protocol/entities.go)
     const val PEER_POLICY_OFF = "off"
@@ -605,23 +614,58 @@ data class OptimisticMessage(
 )
 
 @Serializable
+data class QuestionOption(
+    val id: String = "",
+    val label: String = "",
+    val description: String = "",
+)
+
+@Serializable
+data class QuestionPrompt(
+    val id: String = "",
+    val header: String = "",
+    val question: String = "",
+    val options: List<QuestionOption> = emptyList(),
+    @SerialName("multi_select") val multiSelect: Boolean = false,
+    @SerialName("allow_other") val allowOther: Boolean = false,
+    val skippable: Boolean = false,
+    val multiline: Boolean = false,
+    @SerialName("initial_value") val initialValue: String = "",
+    val placeholder: String = "",
+    @SerialName("is_secret") val isSecret: Boolean = false,
+)
+
+@Serializable
+data class QuestionAnswer(
+    @SerialName("question_id") val questionId: String = "",
+    @SerialName("option_ids") val optionIds: List<String> = emptyList(),
+    val other: String = "",
+)
+
+@Serializable
 data class ApprovalRequest(
     @SerialName("approval_id") val approvalId: String = "",
     @SerialName("session_id") val sessionId: String = "",
     @SerialName("turn_id") val turnId: String = "",
     @SerialName("tool_call_id") val toolCallId: String = "",
     val kind: String = ProtocolConstants.APPROVAL_COMMAND,
+    val title: String = "",
+    val message: String = "",
     val command: String = "",
     val cwd: String = "",
     @SerialName("file_path") val filePath: String = "",
     val patch: String = "",
     @SerialName("reason_code") val reasonCode: String = "",
     val options: List<String> = emptyList(),
+    val questions: List<QuestionPrompt> = emptyList(),
     @SerialName("created_at") val createdAt: String = "",
     val boundary: String = "",
     @SerialName("auto_approved") val autoApproved: Boolean = false,
     @SerialName("file_paths") val filePaths: List<String> = emptyList(),
-)
+) {
+    val isQuestion: Boolean
+        get() = kind == ProtocolConstants.APPROVAL_QUESTION || questions.isNotEmpty()
+}
 
 @Serializable
 data class ApprovalResolution(
@@ -629,6 +673,7 @@ data class ApprovalResolution(
     @SerialName("session_id") val sessionId: String = "",
     val decision: String = "",
     val note: String = "",
+    val answers: List<QuestionAnswer> = emptyList(),
     @SerialName("resolved_at") val resolvedAt: String = "",
 )
 
@@ -679,6 +724,7 @@ data class QueuedTurn(
     @SerialName("session_id") val sessionId: String = "",
     val prompt: String = "",
     val attachments: List<ContextAttachment> = emptyList(),
+    val interrupt: Boolean = false,
     @SerialName("created_at") val createdAt: String = "",
 )
 
@@ -687,6 +733,16 @@ data class QueueTurnResult(
     @SerialName("queue_id") val queueId: String = "",
     @SerialName("session_id") val sessionId: String = "",
     val position: Int = 0,
+)
+
+@Serializable
+data class SendTurnResult(
+    @SerialName("session_id") val sessionId: String = "",
+    val action: String = "",
+    @SerialName("turn_id") val turnId: String = "",
+    @SerialName("queue_id") val queueId: String = "",
+    val position: Int = 0,
+    @SerialName("client_msg_id") val clientMsgId: String = "",
 )
 
 @Serializable

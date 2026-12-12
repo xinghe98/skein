@@ -198,18 +198,21 @@
     },
     {
       "id": "global_approvals_7_risk_boundaries",
-      "summary": "Cross-host approval queue with 7 semantic risk boundaries, syncing_seq lockout, Approve Once / Session / Deny",
+      "summary": "Cross-host approval queue & interactive user questions (8 semantic risk boundaries including Input Required), syncing_seq lockout, Approve Once / Session / Deny / Answer",
       "shared_go": [
         "pkg/protocol/boundary.go",
+        "pkg/protocol/elicitation.go",
         "internal/client/presenter.go",
         "pkg/mobile/bridge.go"
       ],
       "desktop": [
         "apps/desktop/internal/gui/overlays.go",
+        "apps/desktop/internal/gui/question_card.go",
         "apps/desktop/internal/gui/app.go"
       ],
       "mobile": [
-        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ApprovalsScreen.kt"
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ApprovalsScreen.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TelescopingTrays.kt"
       ]
     },
     {

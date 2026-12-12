@@ -353,6 +353,8 @@
   "queueTrayTitle": "排队消息 ({count})",
   "queueTrayAutoSteerHint": "本轮结束后自动引导",
   "queueTraySteerNow": "立即引导",
+  "queueTrayInterruptNow": "打断发送",
+  "queueTrayInterruptingBadge": "即将打断发送…",
   "queueTrayRemove": "移除",
   "planTraySummary": "计划 · {done}/{total}",
   "planTrayAllDone": "计划 · {total}/{total} · 全部完成",
@@ -818,5 +820,17 @@
   "settingsKeymapResetAllToast": "已清空 keymap.toml 中的全部自定义快捷键。",
   "settingsKeymapBrokenTOMLHint": "当前 keymap.toml 存在语法错误，请先修复后再保存快捷键修改。",
   "settingsKeymapErrEmptySeq": "请先录制或输入按键序列。",
-  "settingsKeymapAllActionsSummary": "{total, plural, other {共 # 个动作}} · {bound} 已绑定 · {unbound} 未绑定"
+  "settingsKeymapAllActionsSummary": "{total, plural, other {共 # 个动作}} · {bound} 已绑定 · {unbound} 未绑定",
+  "approvalBoundaryQuestion": "需要回答",
+  "questionTrayTitle": "智能体提问",
+  "questionStepCounter": "第 {current} / {total} 题",
+  "questionOtherLabel": "其他",
+  "questionOtherPlaceholder": "输入自定义回答…",
+  "questionAnswerPlaceholder": "请输入你的回答…",
+  "questionActionBack": "上一题",
+  "questionActionNext": "下一题",
+  "questionActionSubmit": "提交回答",
+  "questionActionCancel": "取消",
+  "questionMultiHint": "可多选",
+  "questionOptionalBadge": "选填"
 }

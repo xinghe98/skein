@@ -4274,6 +4274,30 @@ func (msgs Messages) QueueTraySteerNow() string {
 	return Catalog.Format(msgs.locale, "queueTraySteerNow", nil)
 }
 
+// QueueTrayInterruptNow says "Interrupt & send"
+// in the language the app shows.
+func QueueTrayInterruptNow() string {
+	return i18n.Say(func(l string) string { return In(l).QueueTrayInterruptNow() })
+}
+
+// QueueTrayInterruptNow says "Interrupt & send"
+// in the language of msgs.
+func (msgs Messages) QueueTrayInterruptNow() string {
+	return Catalog.Format(msgs.locale, "queueTrayInterruptNow", nil)
+}
+
+// QueueTrayInterruptingBadge says "Interrupting…"
+// in the language the app shows.
+func QueueTrayInterruptingBadge() string {
+	return i18n.Say(func(l string) string { return In(l).QueueTrayInterruptingBadge() })
+}
+
+// QueueTrayInterruptingBadge says "Interrupting…"
+// in the language of msgs.
+func (msgs Messages) QueueTrayInterruptingBadge() string {
+	return Catalog.Format(msgs.locale, "queueTrayInterruptingBadge", nil)
+}
+
 // QueueTrayRemove says "Remove"
 // in the language the app shows.
 func QueueTrayRemove() string {
@@ -9864,4 +9888,124 @@ func SettingsKeymapAllActionsSummary(total int, bound int, unbound int) string {
 // in the language of msgs.
 func (msgs Messages) SettingsKeymapAllActionsSummary(total int, bound int, unbound int) string {
 	return Catalog.Format(msgs.locale, "settingsKeymapAllActionsSummary", map[string]any{"total": total, "bound": bound, "unbound": unbound})
+}
+
+// ApprovalBoundaryQuestion says "Input Required" in the language the app shows.
+func ApprovalBoundaryQuestion() string {
+	return i18n.Say(func(l string) string { return In(l).ApprovalBoundaryQuestion() })
+}
+
+// ApprovalBoundaryQuestion says "Input Required" in the language of msgs.
+func (msgs Messages) ApprovalBoundaryQuestion() string {
+	return Catalog.Format(msgs.locale, "approvalBoundaryQuestion", nil)
+}
+
+// QuestionTrayTitle says "Question from Agent" in the language the app shows.
+func QuestionTrayTitle() string {
+	return i18n.Say(func(l string) string { return In(l).QuestionTrayTitle() })
+}
+
+// QuestionTrayTitle says "Question from Agent" in the language of msgs.
+func (msgs Messages) QuestionTrayTitle() string {
+	return Catalog.Format(msgs.locale, "questionTrayTitle", nil)
+}
+
+// QuestionStepCounter says "Question {current} of {total}" in the language the app shows.
+func QuestionStepCounter(current int, total int) string {
+	return i18n.Say(func(l string) string { return In(l).QuestionStepCounter(current, total) })
+}
+
+// QuestionStepCounter says "Question {current} of {total}" in the language of msgs.
+func (msgs Messages) QuestionStepCounter(current int, total int) string {
+	return Catalog.Format(msgs.locale, "questionStepCounter", map[string]any{"current": current, "total": total})
+}
+
+// QuestionOtherLabel says "Other" in the language the app shows.
+func QuestionOtherLabel() string {
+	return i18n.Say(func(l string) string { return In(l).QuestionOtherLabel() })
+}
+
+// QuestionOtherLabel says "Other" in the language of msgs.
+func (msgs Messages) QuestionOtherLabel() string {
+	return Catalog.Format(msgs.locale, "questionOtherLabel", nil)
+}
+
+// QuestionOtherPlaceholder says "Type a custom answer…" in the language the app shows.
+func QuestionOtherPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).QuestionOtherPlaceholder() })
+}
+
+// QuestionOtherPlaceholder says "Type a custom answer…" in the language of msgs.
+func (msgs Messages) QuestionOtherPlaceholder() string {
+	return Catalog.Format(msgs.locale, "questionOtherPlaceholder", nil)
+}
+
+// QuestionAnswerPlaceholder says "Type your answer…" in the language the app shows.
+func QuestionAnswerPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).QuestionAnswerPlaceholder() })
+}
+
+// QuestionAnswerPlaceholder says "Type your answer…" in the language of msgs.
+func (msgs Messages) QuestionAnswerPlaceholder() string {
+	return Catalog.Format(msgs.locale, "questionAnswerPlaceholder", nil)
+}
+
+// QuestionActionBack says "Back" in the language the app shows.
+func QuestionActionBack() string {
+	return i18n.Say(func(l string) string { return In(l).QuestionActionBack() })
+}
+
+// QuestionActionBack says "Back" in the language of msgs.
+func (msgs Messages) QuestionActionBack() string {
+	return Catalog.Format(msgs.locale, "questionActionBack", nil)
+}
+
+// QuestionActionNext says "Next" in the language the app shows.
+func QuestionActionNext() string {
+	return i18n.Say(func(l string) string { return In(l).QuestionActionNext() })
+}
+
+// QuestionActionNext says "Next" in the language of msgs.
+func (msgs Messages) QuestionActionNext() string {
+	return Catalog.Format(msgs.locale, "questionActionNext", nil)
+}
+
+// QuestionActionSubmit says "Submit" in the language the app shows.
+func QuestionActionSubmit() string {
+	return i18n.Say(func(l string) string { return In(l).QuestionActionSubmit() })
+}
+
+// QuestionActionSubmit says "Submit" in the language of msgs.
+func (msgs Messages) QuestionActionSubmit() string {
+	return Catalog.Format(msgs.locale, "questionActionSubmit", nil)
+}
+
+// QuestionActionCancel says "Cancel" in the language the app shows.
+func QuestionActionCancel() string {
+	return i18n.Say(func(l string) string { return In(l).QuestionActionCancel() })
+}
+
+// QuestionActionCancel says "Cancel" in the language of msgs.
+func (msgs Messages) QuestionActionCancel() string {
+	return Catalog.Format(msgs.locale, "questionActionCancel", nil)
+}
+
+// QuestionMultiHint says "Select one or more" in the language the app shows.
+func QuestionMultiHint() string {
+	return i18n.Say(func(l string) string { return In(l).QuestionMultiHint() })
+}
+
+// QuestionMultiHint says "Select one or more" in the language of msgs.
+func (msgs Messages) QuestionMultiHint() string {
+	return Catalog.Format(msgs.locale, "questionMultiHint", nil)
+}
+
+// QuestionOptionalBadge says "Optional" in the language the app shows.
+func QuestionOptionalBadge() string {
+	return i18n.Say(func(l string) string { return In(l).QuestionOptionalBadge() })
+}
+
+// QuestionOptionalBadge says "Optional" in the language of msgs.
+func (msgs Messages) QuestionOptionalBadge() string {
+	return Catalog.Format(msgs.locale, "questionOptionalBadge", nil)
 }

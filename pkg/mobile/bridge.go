@@ -971,6 +971,35 @@ func (b *Bridge) DequeueTurn(hostID, sessionID, queueID string) error {
 	return b.pool.DequeueTurn(ctx, hostID, sessionID, queueID)
 }
 
+// SendMessageJSON unmarshals protocol.SendTurnParams JSON, atomically delivers the message
+// via `turn.send` (start/steer/queue/interrupt_queued with optimistic reconciliation), and
+// returns protocol.SendTurnResult JSON.
+func (b *Bridge) SendMessageJSON(hostID, paramsJSON string) (string, error) {
+	var params protocol.SendTurnParams
+	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
+		return "", err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	res, err := b.pool.SendMessage(ctx, hostID, params, params.ClientMsgID)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(res)
+}
+
+// PromoteQueuedTurnJSON atomically promotes a queued turn (via steer, immediate start, or
+// interrupt-and-send) and returns protocol.SendTurnResult JSON.
+func (b *Bridge) PromoteQueuedTurnJSON(hostID, sessionID, queueID string, interrupt bool) (string, error) {
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	res, err := b.pool.PromoteQueuedTurn(ctx, hostID, sessionID, queueID, interrupt)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(res)
+}
+
 // UpdatePlanJSON unmarshals a protocol.UpdatePlanParams JSON payload and persists
 // human-edited plan steps on hostID.
 func (b *Bridge) UpdatePlanJSON(hostID, paramsJSON string) error {
@@ -1325,6 +1354,20 @@ func (b *Bridge) RespondApproval(hostID, sessionID, approvalID, decision, note s
 		Decision:   dec,
 		Note:       note,
 	})
+}
+
+// RespondQuestionJSON submits structured answers JSON (`[]protocol.QuestionAnswer`)
+// or cancellation to a pending interactive question prompt on hostID.
+func (b *Bridge) RespondQuestionJSON(hostID, sessionID, approvalID, answersJSON string, cancelled bool) error {
+	var answers []protocol.QuestionAnswer
+	if !cancelled && strings.TrimSpace(answersJSON) != "" {
+		if err := json.Unmarshal([]byte(answersJSON), &answers); err != nil {
+			return err
+		}
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.RespondQuestion(ctx, hostID, sessionID, approvalID, answers, cancelled)
 }
 
 // Close shuts down active host connections, PTY streams, and the snapshot coalescer held by Bridge.

@@ -124,7 +124,7 @@ func (d *Driver) Probe(ctx context.Context) (protocol.HarnessInfo, error) {
 		Kind:         d.profile.kind,
 		DisplayName:  d.profile.displayName,
 		Available:    false,
-		Capabilities: baselineCapabilities(),
+		Capabilities: baselineCapabilitiesFor(d.profile.kind),
 	}
 	if err := ctx.Err(); err != nil {
 		return info, err
@@ -733,8 +733,12 @@ func (d *Driver) spawnSubprocessTransport(cfg adapter.SessionConfig, cwd string,
 }
 
 func baselineCapabilities() protocol.Capabilities {
+	return baselineCapabilitiesFor("")
+}
+
+func baselineCapabilitiesFor(kind protocol.HarnessKind) protocol.Capabilities {
 	return protocol.Capabilities{
-		CanSteer:            false,
+		CanSteer:            kind == protocol.HarnessAntigravity,
 		CanResume:           true,
 		SupportsThinking:    true,
 		SupportsApprovals:   true,

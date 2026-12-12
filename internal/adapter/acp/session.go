@@ -41,6 +41,11 @@ type turnState struct {
 	done            chan struct{}
 	cancelRequested bool
 
+	// Populated for promoted prompt-steered continuations (Antigravity `promptSteers`).
+	steerSettledCh chan struct{}
+	steerResp      acp.PromptResponse
+	steerErr       error
+
 	// Streaming message & reasoning segment accumulators (protected by sessionHandle.mu).
 	thoughtSeq       int
 	activeThoughtID  string
@@ -71,9 +76,11 @@ type sessionHandle struct {
 	unexpectedDisconnectEmitted bool
 	suppressReplay              bool
 
-	acpSessionID acp.SessionId
-	agentCaps    acp.AgentCapabilities
-	caps         protocol.Capabilities
+	acpSessionID    acp.SessionId
+	agentCaps       acp.AgentCapabilities
+	sessionSteering bool
+	promptSteers    bool
+	caps            protocol.Capabilities
 
 	title             string
 	model             string
@@ -102,6 +109,7 @@ type sessionHandle struct {
 	hasPrevUsage bool
 
 	activeTurn   *turnState
+	steeringTurn *turnState
 	pendingPerms map[string]context.CancelFunc
 	tools        map[string]*trackedToolCall
 	diffs        *diffTracker
@@ -139,7 +147,8 @@ func startACPSession(
 		accessMode:      accessMode,
 		model:           strings.TrimSpace(cfg.Model),
 		reasoningEffort: strings.TrimSpace(cfg.ReasoningEffort),
-		caps:            baselineCapabilities(),
+		promptSteers:    profile.kind == protocol.HarnessAntigravity,
+		caps:            baselineCapabilitiesFor(profile.kind),
 		pendingPerms:    make(map[string]context.CancelFunc),
 		tools:           make(map[string]*trackedToolCall),
 		diffs:           newDiffTracker(cwd),
@@ -192,6 +201,8 @@ func startACPSession(
 
 	s.mu.Lock()
 	s.agentCaps = initResp.AgentCapabilities
+	s.sessionSteering = acpMetaSupportsSteering(initResp.Meta)
+	s.caps.CanSteer = s.sessionSteering || s.promptSteers
 	s.mu.Unlock()
 
 	if err := s.setupOrResumeSession(handshakeCtx); err != nil {
@@ -415,7 +426,7 @@ func (s *sessionHandle) applyConfigStateLocked(
 	}
 
 	s.caps = protocol.Capabilities{
-		CanSteer:            false,
+		CanSteer:            s.sessionSteering || s.promptSteers,
 		CanResume:           s.agentCaps.LoadSession || s.agentCaps.SessionCapabilities.Resume != nil,
 		SupportsThinking:    true,
 		SupportsApprovals:   true,
@@ -578,58 +589,82 @@ func (s *sessionHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) 
 }
 
 func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
+	doneCh := ts.done
 	defer func() {
 		ts.promptCancel()
-		close(ts.done)
+		close(doneCh)
 	}()
 
 	s.mu.Lock()
 	sid := s.acpSessionID
 	s.mu.Unlock()
 
-	resp, promptErr := s.conn.Prompt(ts.promptCtx, acp.PromptRequest{
+	cur := ts
+	resp, promptErr := s.conn.Prompt(cur.promptCtx, acp.PromptRequest{
 		SessionId: sid,
 		Prompt:    blocks,
 	})
 
-	// Flush any open thought/assistant message segments and compute per-turn Usage delta.
-	var pendingEvents []queuedEmit
-	var usageDelta *protocol.TokenUsage
-	var wasCancelled bool
+	for {
+		// Flush any open thought/assistant message segments and compute per-turn Usage delta.
+		var pendingEvents []queuedEmit
+		var usageDelta *protocol.TokenUsage
+		var wasCancelled bool
+		var promoted *turnState
 
-	s.mu.Lock()
-	pendingEvents = append(pendingEvents, s.flushActiveThoughtLocked(ts)...)
-	pendingEvents = append(pendingEvents, s.flushActiveMessageLocked(ts)...)
-	wasCancelled = ts.cancelRequested
-	if resp.Usage != nil {
-		u := s.computeTurnUsageDeltaLocked(*resp.Usage)
-		usageDelta = &u
-	}
-	for id, cancel := range s.pendingPerms {
-		cancel()
-		delete(s.pendingPerms, id)
-	}
-	if s.activeTurn == ts {
-		s.activeTurn = nil
-	}
-	s.mu.Unlock()
+		s.mu.Lock()
+		pendingEvents = append(pendingEvents, s.flushActiveThoughtLocked(cur)...)
+		pendingEvents = append(pendingEvents, s.flushActiveMessageLocked(cur)...)
+		wasCancelled = cur.cancelRequested
+		if resp.Usage != nil {
+			u := s.computeTurnUsageDeltaLocked(*resp.Usage)
+			usageDelta = &u
+		}
+		if s.steeringTurn != nil && !s.closed {
+			promoted = s.steeringTurn
+			s.steeringTurn = nil
+			promoted.done = doneCh
+			s.activeTurn = promoted
+			cur.promptCancel()
+		} else {
+			for id, cancel := range s.pendingPerms {
+				cancel()
+				delete(s.pendingPerms, id)
+			}
+			if s.activeTurn == cur {
+				s.activeTurn = nil
+			}
+		}
+		s.mu.Unlock()
 
-	for _, ev := range pendingEvents {
-		s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)
-	}
+		for _, ev := range pendingEvents {
+			s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)
+		}
 
-	stopReason := mapStopReason(resp.StopReason, promptErr, wasCancelled)
-	if promptErr != nil && stopReason == "error" {
-		s.emitPromptError(ts.turnID, promptErr)
-	}
+		if promoted != nil {
+			cur = promoted
+			<-cur.steerSettledCh
+			s.mu.Lock()
+			resp = cur.steerResp
+			promptErr = cur.steerErr
+			s.mu.Unlock()
+			continue
+		}
 
-	durationMs := max(int64(0), time.Since(ts.startedAt).Milliseconds())
-	s.emit(context.Background(), protocol.EventTurnCompleted, ts.turnID, protocol.TurnCompletedPayload{
-		TurnID:     ts.turnID,
-		StopReason: stopReason,
-		DurationMs: durationMs,
-		Usage:      usageDelta,
-	})
+		stopReason := mapStopReason(resp.StopReason, promptErr, wasCancelled)
+		if promptErr != nil && stopReason == "error" {
+			s.emitPromptError(cur.turnID, promptErr)
+		}
+
+		durationMs := max(int64(0), time.Since(ts.startedAt).Milliseconds())
+		s.emit(context.Background(), protocol.EventTurnCompleted, cur.turnID, protocol.TurnCompletedPayload{
+			TurnID:     cur.turnID,
+			StopReason: stopReason,
+			DurationMs: durationMs,
+			Usage:      usageDelta,
+		})
+		return
+	}
 }
 
 func (s *sessionHandle) computeTurnUsageDeltaLocked(curr acp.Usage) protocol.TokenUsage {
@@ -678,14 +713,179 @@ func (s *sessionHandle) computeTurnUsageDeltaLocked(curr acp.Usage) protocol.Tok
 	}
 }
 
-// SteerTurn implements adapter.SessionHandle. ACP v1 does not support mid-turn steering.
-func (s *sessionHandle) SteerTurn(context.Context, adapter.SteerRequest) error {
-	return protocol.NewRPCError(
-		protocol.CodeCapabilityUnsupported,
-		protocol.ErrCapabilityUnsupported,
-		"ACP harness does not support mid-turn steering",
-		map[string]any{"harness": string(s.profile.kind)},
-	)
+// SteerTurn implements adapter.SessionHandle.
+// Supports both ACP `_session/steering` extension (when advertised in initialize `_meta.steering.supported`)
+// and Antigravity concurrent `session/prompt` steering (`promptSteers`).
+func (s *sessionHandle) SteerTurn(ctx context.Context, req adapter.SteerRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrHarnessUnavailable,
+			"ACP session is closed",
+			map[string]any{"session_id": s.cfg.SessionID},
+		)
+	}
+	if !s.sessionSteering && !s.promptSteers {
+		s.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeCapabilityUnsupported,
+			protocol.ErrCapabilityUnsupported,
+			"ACP harness does not support mid-turn steering",
+			map[string]any{"harness": string(s.profile.kind)},
+		)
+	}
+	active := s.activeTurn
+	if active == nil {
+		s.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"cannot steer: no active ACP turn",
+			map[string]any{"session_id": s.cfg.SessionID},
+		)
+	}
+	turnID := strings.TrimSpace(req.TurnID)
+	if turnID == "" {
+		turnID = active.turnID
+	}
+	sid := s.acpSessionID
+	promptCaps := s.agentCaps.PromptCapabilities
+	useExt := s.sessionSteering
+	usePromptSteer := s.promptSteers
+	if !useExt && usePromptSteer && (s.steeringTurn != nil || active.cancelRequested) {
+		s.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"ACP session already has a pending steer",
+			map[string]any{"session_id": s.cfg.SessionID, "turn_id": turnID},
+		)
+	}
+	s.mu.Unlock()
+
+	blocks := buildPromptBlocks(s.cwd, promptCaps, adapter.TurnRequest{
+		TurnID:      turnID,
+		Prompt:      formatACPSteerInstruction(req.Instruction, req.Annotations),
+		Attachments: req.Attachments,
+	})
+
+	if useExt {
+		raw, err := s.conn.CallExtension(ctx, "_session/steering", map[string]any{
+			"sessionId": sid,
+			"prompt":    blocks,
+		})
+		if err != nil {
+			return protocol.NewRPCError(
+				protocol.CodeConflict,
+				protocol.ErrSessionBusy,
+				"ACP _session/steering failed: "+err.Error(),
+				map[string]any{"session_id": s.cfg.SessionID, "turn_id": turnID},
+			)
+		}
+		var res struct {
+			Outcome string `json:"outcome"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil || res.Outcome != "injected" {
+			return protocol.NewRPCError(
+				protocol.CodeConflict,
+				protocol.ErrSessionBusy,
+				fmt.Sprintf("ACP _session/steering outcome %q", res.Outcome),
+				map[string]any{"session_id": s.cfg.SessionID, "turn_id": turnID, "outcome": res.Outcome},
+			)
+		}
+		s.emit(ctx, protocol.EventTurnSteered, turnID, protocol.TurnSteeredPayload{
+			TurnID:      turnID,
+			Instruction: req.Instruction,
+			Attachments: req.Attachments,
+			Annotations: req.Annotations,
+		})
+		return nil
+	}
+
+	// Antigravity concurrent session/prompt steering.
+	steerCtx, steerCancel := context.WithCancel(s.sessionCtx)
+	steerTS := &turnState{
+		turnID:         turnID,
+		startedAt:      time.Now(),
+		promptCtx:      steerCtx,
+		promptCancel:   steerCancel,
+		steerSettledCh: make(chan struct{}),
+	}
+	s.mu.Lock()
+	if s.closed || s.activeTurn == nil || s.steeringTurn != nil || s.activeTurn.cancelRequested {
+		s.mu.Unlock()
+		steerCancel()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"cannot steer: ACP turn state changed",
+			map[string]any{"session_id": s.cfg.SessionID, "turn_id": turnID},
+		)
+	}
+	s.steeringTurn = steerTS
+	s.mu.Unlock()
+
+	s.emit(ctx, protocol.EventTurnSteered, turnID, protocol.TurnSteeredPayload{
+		TurnID:      turnID,
+		Instruction: req.Instruction,
+		Attachments: req.Attachments,
+		Annotations: req.Annotations,
+	})
+
+	go func() {
+		resp, err := s.conn.Prompt(steerTS.promptCtx, acp.PromptRequest{
+			SessionId: sid,
+			Prompt:    blocks,
+		})
+		s.mu.Lock()
+		steerTS.steerResp = resp
+		steerTS.steerErr = err
+		close(steerTS.steerSettledCh)
+		s.mu.Unlock()
+	}()
+
+	return nil
+}
+
+func acpMetaSupportsSteering(meta any) bool {
+	m, ok := meta.(map[string]any)
+	if !ok || m == nil {
+		return false
+	}
+	steering, ok := m["steering"].(map[string]any)
+	if !ok || steering == nil {
+		return false
+	}
+	supported, _ := steering["supported"].(bool)
+	return supported
+}
+
+func formatACPSteerInstruction(instruction string, annotations []protocol.InlineAnnotation) string {
+	if len(annotations) == 0 {
+		return instruction
+	}
+	var notes []string
+	for _, ann := range annotations {
+		side := ann.Side
+		if side == "" {
+			side = "new"
+		}
+		notes = append(notes, fmt.Sprintf(
+			"<diff_review_note file=%q side=%q line=\"%d\">%s</diff_review_note>",
+			ann.FilePath, side, ann.Line, ann.Comment,
+		))
+	}
+	joined := strings.Join(notes, "\n")
+	if strings.TrimSpace(instruction) == "" {
+		return joined
+	}
+	return joined + "\n\n" + instruction
 }
 
 // CancelTurn implements adapter.SessionHandle.
@@ -703,6 +903,11 @@ func (s *sessionHandle) CancelTurn(ctx context.Context, turnID string) error {
 		return nil
 	}
 	ts.cancelRequested = true
+	var steerCancel context.CancelFunc
+	if s.steeringTurn != nil {
+		s.steeringTurn.cancelRequested = true
+		steerCancel = s.steeringTurn.promptCancel
+	}
 	sid := s.acpSessionID
 	cancels := make([]context.CancelFunc, 0, len(s.pendingPerms))
 	for id, fn := range s.pendingPerms {
@@ -727,6 +932,9 @@ func (s *sessionHandle) CancelTurn(ctx context.Context, turnID string) error {
 		return cancelErr
 	case <-ctx.Done():
 		promptCancel()
+		if steerCancel != nil {
+			steerCancel()
+		}
 		return ctx.Err()
 	}
 }
@@ -1032,10 +1240,14 @@ func (s *sessionHandle) Close() error {
 			cancels = append(cancels, fn)
 			delete(s.pendingPerms, id)
 		}
-		var active *turnState
+		var active, steering *turnState
 		if s.activeTurn != nil {
 			s.activeTurn.cancelRequested = true
 			active = s.activeTurn
+		}
+		if s.steeringTurn != nil {
+			s.steeringTurn.cancelRequested = true
+			steering = s.steeringTurn
 		}
 		canCloseSess := s.agentCaps.SessionCapabilities.Close != nil && s.acpSessionID != ""
 		sid := s.acpSessionID
@@ -1046,6 +1258,9 @@ func (s *sessionHandle) Close() error {
 		}
 		if active != nil {
 			active.promptCancel()
+		}
+		if steering != nil {
+			steering.promptCancel()
 		}
 		if canCloseSess {
 			closeSessCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)

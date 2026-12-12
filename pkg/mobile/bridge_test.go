@@ -3430,3 +3430,122 @@ func TestMobileBridgeSessionActivitySummaryJSON(t *testing.T) {
 		t.Fatalf("unmarshal GroupedSessionsJSON: %v (raw=%s)", err, groupedJSON)
 	}
 }
+
+func TestMobileBridgeSendMessageAndPromoteQueuedTurn(t *testing.T) {
+	relaySrv, relayID := newMockRelayServer(t)
+	relayURL := relaySrv.URL()
+
+	var mu sync.Mutex
+	var lastSend protocol.SendTurnParams
+	var lastPromote protocol.PromoteQueuedTurnParams
+
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        "host-sm-mob",
+					HostName:      "mob-box",
+					DaemonVersion: "0.1.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    0,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsReplay:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{CurrentSeq: 0})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodTurnSend:
+				var p protocol.SendTurnParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastSend = p
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.SendTurnResult{
+					SessionID:   p.SessionID,
+					Action:      "interrupt_queued",
+					QueueID:     "q-mob-int-1",
+					Position:    1,
+					ClientMsgID: p.ClientMsgID,
+				})
+			case protocol.MethodTurnPromote:
+				var p protocol.PromoteQueuedTurnParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastPromote = p
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.SendTurnResult{
+					SessionID: p.SessionID,
+					Action:    "interrupt_queued",
+					QueueID:   p.QueueID,
+					Position:  1,
+				})
+			default:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+
+	startMockRelayHost(t, relaySrv, relayID, serveHostStream)
+
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+
+	host := protocol.HostInfo{
+		ID:                  "host-sm-mob",
+		Name:                "mob-box",
+		Mode:                protocol.TransportRelay,
+		Address:             relayURL,
+		RelayURL:            relayURL,
+		RelayRouteID:        relayID.RouteID,
+		HostPublicKeyX25519: relayID.PublicKeyX25519,
+	}
+	hostBytes, _ := json.Marshal(host)
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok-sm"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost(host.ID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	sendResJSON, err := bridge.SendMessageJSON(host.ID, `{"session_id":"sess-1","prompt":"Stop and fix tests","delivery":"interrupt","client_msg_id":"cmsg-mob-1"}`)
+	if err != nil {
+		t.Fatalf("SendMessageJSON: %v", err)
+	}
+	var sendRes protocol.SendTurnResult
+	if err := json.Unmarshal([]byte(sendResJSON), &sendRes); err != nil {
+		t.Fatalf("unmarshal SendMessageJSON: %v", err)
+	}
+	mu.Lock()
+	gotSend := lastSend
+	mu.Unlock()
+	if sendRes.Action != "interrupt_queued" || sendRes.QueueID != "q-mob-int-1" || gotSend.Delivery != protocol.SendDeliveryInterrupt {
+		t.Fatalf("unexpected SendMessageJSON result=%+v req=%+v", sendRes, gotSend)
+	}
+
+	promoResJSON, err := bridge.PromoteQueuedTurnJSON(host.ID, "sess-1", "q-mob-int-1", true)
+	if err != nil {
+		t.Fatalf("PromoteQueuedTurnJSON: %v", err)
+	}
+	var promoRes protocol.SendTurnResult
+	if err := json.Unmarshal([]byte(promoResJSON), &promoRes); err != nil {
+		t.Fatalf("unmarshal PromoteQueuedTurnJSON: %v", err)
+	}
+	mu.Lock()
+	gotPromote := lastPromote
+	mu.Unlock()
+	if promoRes.Action != "interrupt_queued" || !gotPromote.Interrupt || gotPromote.QueueID != "q-mob-int-1" {
+		t.Fatalf("unexpected PromoteQueuedTurnJSON result=%+v req=%+v", promoRes, gotPromote)
+	}
+}

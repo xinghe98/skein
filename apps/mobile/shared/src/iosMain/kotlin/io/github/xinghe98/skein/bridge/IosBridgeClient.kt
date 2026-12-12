@@ -34,7 +34,9 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.PtyClosedEvent
 import io.github.xinghe98.skein.protocol.PtyOutputEvent
+import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.QueueTurnResult
+import io.github.xinghe98.skein.protocol.SendTurnResult
 import io.github.xinghe98.skein.protocol.RPCError
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
 import io.github.xinghe98.skein.protocol.Session
@@ -519,6 +521,28 @@ class IosBridgeClient(
             }
         }
 
+    override suspend fun respondQuestion(
+        hostId: String,
+        sessionId: String,
+        approvalId: String,
+        answers: List<QuestionAnswer>,
+        cancelled: Boolean,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val answersJson = if (cancelled) "[]" else ProtocolJson.encodeToString(answers)
+                invokeUnit(
+                    "RespondQuestionJSON",
+                    arg(hostId),
+                    arg(sessionId),
+                    arg(approvalId),
+                    arg(answersJson),
+                    arg(cancelled),
+                )
+                refreshSnapshotInternal()
+            }
+        }
+
     override suspend fun openProject(hostId: String, rootPath: String): Result<Project> =
         withContext(ioDispatcher) {
             runCatching {
@@ -927,6 +951,49 @@ class IosBridgeClient(
             runCatching {
                 invokeUnit("DequeueTurn", arg(hostId), arg(sessionId), arg(queueId))
                 refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun sendMessage(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        attachments: List<ContextAttachment>,
+        annotations: List<InlineAnnotation>,
+        delivery: String,
+        clientMsgId: String,
+    ): Result<SendTurnResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = buildJsonObject {
+                    put("session_id", JsonPrimitive(sessionId))
+                    put("prompt", JsonPrimitive(prompt))
+                    if (attachments.isNotEmpty()) put("attachments", ProtocolJson.encodeToJsonElement(attachments))
+                    if (annotations.isNotEmpty()) put("annotations", ProtocolJson.encodeToJsonElement(annotations))
+                    if (delivery.isNotBlank()) put("delivery", JsonPrimitive(delivery))
+                    if (clientMsgId.isNotBlank()) put("client_msg_id", JsonPrimitive(clientMsgId))
+                }.toString()
+                val res = ProtocolJson.decodeFromString<SendTurnResult>(
+                    invokeString("SendMessageJSON", arg(hostId), arg(params)),
+                )
+                refreshSnapshotInternal()
+                res
+            }
+        }
+
+    override suspend fun promoteQueuedTurn(
+        hostId: String,
+        sessionId: String,
+        queueId: String,
+        interrupt: Boolean,
+    ): Result<SendTurnResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val res = ProtocolJson.decodeFromString<SendTurnResult>(
+                    invokeString("PromoteQueuedTurnJSON", arg(hostId), arg(sessionId), arg(queueId), arg(interrupt)),
+                )
+                refreshSnapshotInternal()
+                res
             }
         }
 

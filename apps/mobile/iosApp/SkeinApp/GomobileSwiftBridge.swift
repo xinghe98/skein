@@ -288,6 +288,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "PendingOneTimeCode",
         "PendingPairingExpiresAtUnixMs",
         "PreviewSessionHandoffJSON",
+        "PromoteQueuedTurnJSON",
         "QueueTurnJSON",
         "RankWorktreeFilesJSON",
         "RefreshHarnessModelsJSON",
@@ -300,10 +301,12 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "RenameSessionJSON",
         "ResizePTY",
         "RespondApproval",
+        "RespondQuestionJSON",
         "RetryOptimistic",
         "RevertHunk",
         "RevokePairedClient",
         "SchemaVersion",
+        "SendMessageJSON",
         "SessionActivitySummaryJSON",
         "SetLocale",
         "SetPTYListener",
@@ -769,6 +772,16 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     )
                 )
 
+            case "PromoteQueuedTurnJSON":
+                return encodeResult(
+                    try bridge.promoteQueuedTurnJSON(
+                        stringArg(args, 0),
+                        sessionID: stringArg(args, 1),
+                        queueID: stringArg(args, 2),
+                        interrupt: boolArg(args, 3)
+                    )
+                )
+
             case "QueueTurnJSON":
                 return encodeResult(
                     try bridge.queueTurnJSON(
@@ -853,6 +866,16 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
                 return encodeVoid()
 
+            case "RespondQuestionJSON":
+                try bridge.respondQuestionJSON(
+                    stringArg(args, 0),
+                    sessionID: stringArg(args, 1),
+                    approvalID: stringArg(args, 2),
+                    answersJSON: stringArg(args, 3),
+                    cancelled: boolArg(args, 4)
+                )
+                return encodeVoid()
+
             case "RetryOptimistic":
                 try bridge.retryOptimistic(stringArg(args, 0))
                 return encodeVoid()
@@ -874,6 +897,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "SchemaVersion":
                 return encodeResult(bridge.schemaVersion())
+
+            case "SendMessageJSON":
+                return encodeResult(
+                    try bridge.sendMessageJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
+                    )
+                )
 
             case "SessionActivitySummaryJSON":
                 return encodeResult(try bridge.sessionActivitySummaryJSON(stringArg(args, 0)))

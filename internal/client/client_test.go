@@ -89,6 +89,7 @@ type mockDaemonServer struct {
 	onPeerMessages  func(protocol.PeerMessagesParams) (protocol.PeerMessagesResult, *protocol.RPCError)
 	onPeerPolicyGet func(protocol.PeerPolicyGetParams) (any, *protocol.RPCError)
 	onPeerPolicySet func(protocol.PeerPolicySetParams) (any, *protocol.RPCError)
+	onTurnStart     func(json.RawMessage) (any, *protocol.RPCError, bool)
 }
 
 func newMockDaemonServer(hostID, hostName, token string, pairing *transport.PairingManager) *mockDaemonServer {
@@ -817,6 +818,11 @@ func (m *mockDaemonServer) dispatch(
 		return map[string]any{"ok": true}, nil, false
 
 	case protocol.MethodTurnStart:
+		if m.onTurnStart != nil {
+			if res, rpcErr, handled := m.onTurnStart(params); handled {
+				return res, rpcErr, false
+			}
+		}
 		if m.dropTurnStarts.Load() {
 			// Simulate abrupt TCP disconnect before server persists the turn!
 			return nil, nil, true
@@ -4906,4 +4912,69 @@ func TestPoolHydrateSessionTimelineBackfillsSkippedHistoryIdempotently(t *testin
 	}
 
 	assertTimeline1(append(wantAfterHydrate, "Prompt while disconnected", "Reply while disconnected"))
+}
+
+func TestPoolSendMessageOptimisticReconciliationAndLegacyFallback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Mock server that does NOT implement MethodTurnSend (falls back via default / MethodNotFound)
+	// and rejects MethodTurnStart with ErrSessionBusy to verify automatic fallback to MethodTurnQueue!
+	mock := newMockDaemonServer("host-sm", "sm-host", "tok", nil)
+	now := time.Now().UTC()
+	mock.sessions["sess-sm"] = protocol.Session{
+		ID:        "sess-sm",
+		ProjectID: "proj-sm",
+		HostID:    "host-sm",
+		Title:     "SendMessage Fallback",
+		Harness:   protocol.HarnessOpenCode,
+		Status:    protocol.SessionIdle,
+		Capabilities: protocol.Capabilities{
+			CanSteer:       false,
+			SupportsCancel: true,
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	mock.onTurnStart = func(_ json.RawMessage) (any, *protocol.RPCError, bool) {
+		return nil, protocol.NewRPCError(protocol.CodeConflict, protocol.ErrSessionBusy, "already running", nil), true
+	}
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer func() { _ = pool.Close() }()
+
+	if err := pool.RegisterHost(client.HostRegistration{
+		Host: protocol.HostInfo{
+			ID:      "host-sm",
+			Name:    "sm-host",
+			Mode:    protocol.TransportLocal,
+			Address: wsAddr,
+		},
+		Token: "tok",
+	}); err != nil {
+		t.Fatalf("RegisterHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-sm"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	res, err := pool.SendMessage(ctx, "host-sm", protocol.SendTurnParams{
+		SessionID: "sess-sm",
+		Prompt:    "Interject despite stale idle status",
+		Delivery:  protocol.SendDeliveryAuto,
+	}, "cmsg-fallback-1")
+	if err != nil {
+		t.Fatalf("SendMessage fallback failed: %v", err)
+	}
+	if res.Action != "queued" || res.QueueID == "" {
+		t.Fatalf("unexpected fallback SendMessage result=%+v", res)
+	}
+
+	snap := pool.Snapshot()
+	tl := snap.Timelines["sess-sm"]
+	if tl == nil || len(tl.Optimistic) != 0 {
+		t.Fatalf("expected optimistic message reconciled/cleared after queued fallback, got %+v", tl)
+	}
 }

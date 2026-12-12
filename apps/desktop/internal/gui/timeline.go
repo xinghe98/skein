@@ -1418,9 +1418,19 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 							app.sidebarRev.Get()
 							app.shellRev.Get()
 							cur := app.activeThread()
-							return cur != nil && cur.PendingApproval != nil
+							return cur != nil && cur.PendingApproval != nil && !isQuestionApproval(cur.PendingApproval)
 						}, func() {
 							app.renderApprovalBanner(app.currentTheme(), app.activeThread(), nil, ControlTrayWidth(composerMaxW, 1))
+						})
+
+						ui.Show(func() bool {
+							app.timelineRev.Get()
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							cur := app.activeThread()
+							return cur != nil && isQuestionApproval(cur.PendingApproval)
+						}, func() {
+							app.renderStructuredQuestionCard(app.currentTheme(), app.activeThread(), ControlTrayWidth(composerMaxW, 1))
 						})
 
 						app.renderFloatingComposer(app.currentTheme(), nil)
@@ -2877,20 +2887,37 @@ func (app *App) renderQueueTray(_ ThemeSpec, _ *threadItem, maxW float32) {
 											Style(style.FontSize(12), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.Text), style.Grow(1)).
 											TruncateMiddle()
 
-										ui.Show(func() bool { return !steerBlockedFn() }, func() {
-											ui.Button(func() string {
+										if q.Interrupt {
+											ui.Text(func() string {
 												app.themeRev.Get()
-												return app.msgs().QueueTraySteerNow()
-											}).Key("btn-queue-steer-" + q.QueueID).
-												KeepFocus().
-												Disabled(syncingFn).
-												Style(style.Padding(SpaceHair+1, Space2)).
-												OnClick(func() {
-													if !app.isActiveHostSyncing() {
-														app.promoteQueuedTurn(q.QueueID)
+												return app.msgs().QueueTrayInterruptingBadge()
+											}).Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+										} else {
+											canPromoteFn := func() bool {
+												if !steerBlockedFn() {
+													return true
+												}
+												cur := app.activeThread()
+												return cur != nil && cur.Capabilities.SupportsCancel
+											}
+											ui.Show(canPromoteFn, func() {
+												ui.Button(func() string {
+													app.themeRev.Get()
+													if steerBlockedFn() {
+														return app.msgs().QueueTrayInterruptNow()
 													}
-												})
-										})
+													return app.msgs().QueueTraySteerNow()
+												}).Key("btn-queue-steer-" + q.QueueID).
+													KeepFocus().
+													Disabled(syncingFn).
+													Style(style.Padding(SpaceHair+1, Space2)).
+													OnClick(func() {
+														if !app.isActiveHostSyncing() {
+															app.promoteQueuedTurn(q.QueueID)
+														}
+													})
+											})
+										}
 										ui.Button(func() string {
 											app.themeRev.Get()
 											return app.msgs().QueueTrayRemove()
@@ -2974,6 +3001,8 @@ func (app *App) approvalBoundaryBadge(spec ThemeSpec, boundary protocol.Approval
 		return m.ApprovalBoundarySecrets(), spec.Tokens.StatusFailed
 	case protocol.BoundaryDestructiveGit:
 		return m.ApprovalBoundaryDestructive(), spec.Tokens.StatusFailed
+	case protocol.BoundaryQuestion:
+		return m.ApprovalBoundaryQuestion(), spec.Tokens.StatusPlan
 	default:
 		return m.ApprovalBoundaryCommand(), spec.Tokens.StatusApproval
 	}

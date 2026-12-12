@@ -874,6 +874,25 @@ class SkeinAppViewModelTest {
             vm.dequeueTurn("sess-eval-export", queued.first().queueId)
             assertNull(vm.uiState.value.bannerMessage)
             assertTrue(vm.uiState.value.timelines["sess-eval-export"]?.queuedTurns.orEmpty().isEmpty())
+
+            // Interrupt & send on non-steerable running session queues at head with interrupt=true
+            vm.interruptAndSendMessage("sess-eval-export", "Stop and check logs instead")
+            assertNull(vm.uiState.value.bannerMessage)
+            val interrupted = vm.uiState.value.timelines["sess-eval-export"]?.queuedTurns.orEmpty()
+            assertEquals(1, interrupted.size)
+            assertEquals("Stop and check logs instead", interrupted.first().prompt)
+            assertTrue(interrupted.first().interrupt)
+
+            // Promoting a normal queued item on a non-steerable running session marks it interrupt=true at head
+            vm.queueTurn("sess-eval-export", "Second queued note")
+            val secondId = vm.uiState.value.timelines["sess-eval-export"]?.queuedTurns?.last()?.queueId
+            assertNotNull(secondId)
+            vm.promoteQueuedTurn("sess-eval-export", secondId!!)
+            assertNull(vm.uiState.value.bannerMessage)
+            val promotedHead = vm.uiState.value.timelines["sess-eval-export"]?.queuedTurns?.firstOrNull()
+            assertNotNull(promotedHead)
+            assertEquals(secondId, promotedHead!!.queueId)
+            assertTrue(promotedHead.interrupt)
             vm.close()
         }
 

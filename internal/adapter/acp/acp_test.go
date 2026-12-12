@@ -3051,3 +3051,105 @@ func TestACPBuildPromptBlocksUploadedImages(t *testing.T) {
 		t.Fatalf("block[2] prompt text mismatch: %+v", blocks[2])
 	}
 }
+
+func TestACPAntigravityPromptSteersMidTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	worktree := t.TempDir()
+	turn1Entered := make(chan struct{})
+	turn1Release := make(chan struct{})
+	steerReceived := make(chan string, 1)
+
+	agent := newMockACPAgent()
+	var promptCalls atomic.Int32
+	agent.promptHandler = func(pCtx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+		n := promptCalls.Add(1)
+		if n == 1 {
+			_ = a.conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("Working on turn 1..."),
+			})
+			close(turn1Entered)
+			<-turn1Release
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+		var text string
+		for _, b := range params.Prompt {
+			if b.Text != nil {
+				text += b.Text.Text
+			}
+		}
+		steerReceived <- text
+		_ = a.conn.SessionUpdate(pCtx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentMessageText("Applied steer: " + text),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+
+	sink := newRecordingSink()
+	d := NewAntigravityDriver("").(*Driver)
+	d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+		return newPipeTransport(agent), nil
+	}
+
+	handle, err := d.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-agy-steer",
+		WorktreePath: worktree,
+		Sink:         sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+
+	if !handle.Capabilities().CanSteer {
+		t.Fatalf("expected Antigravity ACP CanSteer=true (promptSteers), got %+v", handle.Capabilities())
+	}
+
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-agy-1", Prompt: "Initial task"}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	<-turn1Entered
+
+	if err := handle.SteerTurn(ctx, adapter.SteerRequest{
+		TurnID:      "turn-agy-1",
+		Instruction: "Switch focus to tests",
+	}); err != nil {
+		t.Fatalf("SteerTurn: %v", err)
+	}
+
+	select {
+	case got := <-steerReceived:
+		if got != "Switch focus to tests" {
+			t.Fatalf("unexpected steered prompt text: %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for concurrent session/prompt steer")
+	}
+
+	close(turn1Release)
+
+	evs := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		hasSteered, hasCompleted := false, false
+		for _, ev := range evs {
+			if ev.typ == protocol.EventTurnSteered {
+				hasSteered = true
+			}
+			if ev.typ == protocol.EventTurnCompleted {
+				hasCompleted = true
+			}
+		}
+		return hasSteered && hasCompleted
+	})
+	completedCount := 0
+	for _, ev := range evs {
+		if ev.typ == protocol.EventTurnCompleted {
+			completedCount++
+		}
+	}
+	if completedCount != 1 {
+		t.Fatalf("expected single EventTurnCompleted after steered continuation settles, got %d", completedCount)
+	}
+}

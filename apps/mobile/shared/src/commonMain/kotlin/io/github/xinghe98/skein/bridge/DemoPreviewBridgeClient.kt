@@ -37,7 +37,9 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.PtyClosedEvent
 import io.github.xinghe98.skein.protocol.PtyOutputEvent
+import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.QueueTurnResult
+import io.github.xinghe98.skein.protocol.SendTurnResult
 import io.github.xinghe98.skein.protocol.QueuedTurn
 import io.github.xinghe98.skein.protocol.RPCError
 import io.github.xinghe98.skein.protocol.RelayEndpoint
@@ -451,6 +453,21 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
         }
     }
+
+    override suspend fun respondQuestion(
+        hostId: String,
+        sessionId: String,
+        approvalId: String,
+        answers: List<QuestionAnswer>,
+        cancelled: Boolean,
+    ): Result<Unit> =
+        respondApproval(
+            hostId = hostId,
+            sessionId = sessionId,
+            approvalId = approvalId,
+            decision = if (cancelled) ProtocolConstants.DECISION_DENY else ProtocolConstants.DECISION_ANSWER,
+            note = "",
+        )
 
     override suspend fun openProject(hostId: String, rootPath: String): Result<Project> = runCatching {
         val trimmed = rootPath.trim()
@@ -1122,6 +1139,130 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
             }
         }
+
+    override suspend fun sendMessage(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        attachments: List<ContextAttachment>,
+        annotations: List<InlineAnnotation>,
+        delivery: String,
+        clientMsgId: String,
+    ): Result<SendTurnResult> = runCatching {
+        val trimmed = prompt.trim()
+        require(trimmed.isNotEmpty() || attachments.isNotEmpty() || annotations.isNotEmpty()) {
+            "ERR_INVALID_PARAMS: prompt or attachments must not be empty"
+        }
+        val curSnap = _state.value.snapshot
+        val session = curSnap.sessions[sessionId]
+        val isActive = session?.status == ProtocolConstants.SESSION_RUNNING ||
+            session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
+        val canSteer = session?.capabilities?.canSteer == true
+        val effectiveDelivery = delivery.ifBlank { ProtocolConstants.DELIVERY_AUTO }
+
+        when {
+            !isActive -> {
+                val id = startTurnWithAttachments(hostId, sessionId, trimmed, attachments, clientMsgId).getOrThrow()
+                SendTurnResult(sessionId = sessionId, action = "started", clientMsgId = id)
+            }
+            effectiveDelivery == ProtocolConstants.DELIVERY_QUEUE -> {
+                val q = queueTurn(hostId, sessionId, trimmed, attachments).getOrThrow()
+                SendTurnResult(
+                    sessionId = sessionId,
+                    action = if (q.position == 0) "started" else "queued",
+                    queueId = q.queueId,
+                    position = q.position,
+                    clientMsgId = clientMsgId,
+                )
+            }
+            canSteer && (effectiveDelivery == ProtocolConstants.DELIVERY_AUTO || effectiveDelivery == ProtocolConstants.DELIVERY_STEER) -> {
+                val activeTurnId = curSnap.timelines[sessionId]
+                    ?.messages
+                    ?.lastOrNull { it.turnId.isNotBlank() }
+                    ?.turnId
+                    .orEmpty()
+                val id = steerTurnWithAnnotations(hostId, sessionId, activeTurnId, trimmed, annotations, clientMsgId).getOrThrow()
+                SendTurnResult(sessionId = sessionId, action = "steered", turnId = activeTurnId, clientMsgId = id)
+            }
+            effectiveDelivery == ProtocolConstants.DELIVERY_INTERRUPT ||
+                (effectiveDelivery == ProtocolConstants.DELIVERY_STEER && !canSteer) -> {
+                val queueId = "q-demo-${randomUuidString().take(8)}"
+                _state.update { cur ->
+                    val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
+                    val item = QueuedTurn(
+                        queueId = queueId,
+                        sessionId = sessionId,
+                        prompt = trimmed,
+                        attachments = attachments,
+                        interrupt = true,
+                        createdAt = currentIsoTimestamp(),
+                    )
+                    val nextSnap = cur.snapshot.copy(
+                        timelines = cur.snapshot.timelines + (sessionId to tl.copy(queuedTurns = listOf(item) + tl.queuedTurns)),
+                    )
+                    cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+                }
+                SendTurnResult(
+                    sessionId = sessionId,
+                    action = "interrupt_queued",
+                    queueId = queueId,
+                    position = 1,
+                    clientMsgId = clientMsgId,
+                )
+            }
+            else -> {
+                val q = queueTurn(hostId, sessionId, trimmed, attachments).getOrThrow()
+                SendTurnResult(
+                    sessionId = sessionId,
+                    action = if (q.position == 0) "started" else "queued",
+                    queueId = q.queueId,
+                    position = q.position,
+                    clientMsgId = clientMsgId,
+                )
+            }
+        }
+    }
+
+    override suspend fun promoteQueuedTurn(
+        hostId: String,
+        sessionId: String,
+        queueId: String,
+        interrupt: Boolean,
+    ): Result<SendTurnResult> = runCatching {
+        val curSnap = _state.value.snapshot
+        val session = curSnap.sessions[sessionId]
+        val queued = curSnap.timelines[sessionId]?.queuedTurns?.firstOrNull { it.queueId == queueId }
+            ?: error("queued turn not found")
+        val isActive = session?.status == ProtocolConstants.SESSION_RUNNING ||
+            session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
+        val canSteer = session?.capabilities?.canSteer == true
+
+        if (!isActive) {
+            dequeueTurn(hostId, sessionId, queueId).getOrThrow()
+            val id = startTurnWithAttachments(hostId, sessionId, queued.prompt, queued.attachments).getOrThrow()
+            return@runCatching SendTurnResult(sessionId = sessionId, action = "started", queueId = queueId, clientMsgId = id)
+        }
+        if (!interrupt && canSteer) {
+            dequeueTurn(hostId, sessionId, queueId).getOrThrow()
+            val activeTurnId = curSnap.timelines[sessionId]
+                ?.messages
+                ?.lastOrNull { it.turnId.isNotBlank() }
+                ?.turnId
+                .orEmpty()
+            val id = steerTurnWithAnnotations(hostId, sessionId, activeTurnId, queued.prompt).getOrThrow()
+            return@runCatching SendTurnResult(sessionId = sessionId, action = "steered", turnId = activeTurnId, queueId = queueId, clientMsgId = id)
+        }
+        _state.update { cur ->
+            val tl = cur.snapshot.timelines[sessionId] ?: return@update cur
+            val rest = tl.queuedTurns.filterNot { it.queueId == queueId }
+            val nextQueued = listOf(queued.copy(interrupt = true)) + rest
+            val nextSnap = cur.snapshot.copy(
+                timelines = cur.snapshot.timelines + (sessionId to tl.copy(queuedTurns = nextQueued)),
+            )
+            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        }
+        SendTurnResult(sessionId = sessionId, action = "interrupt_queued", queueId = queueId, position = 1)
+    }
 
     override suspend fun updatePlan(
         hostId: String,

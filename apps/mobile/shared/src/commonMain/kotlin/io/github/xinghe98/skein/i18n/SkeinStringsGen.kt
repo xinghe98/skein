@@ -21,6 +21,7 @@ enum class SkeinStringKey(val id: String) {
     APPROVAL_BOUNDARY_NETWORK("approval_boundary_network"),
     APPROVAL_BOUNDARY_OUTSIDE_WORKSPACE("approval_boundary_outside_workspace"),
     APPROVAL_BOUNDARY_PEER_WAKE("approval_boundary_peer_wake"),
+    APPROVAL_BOUNDARY_QUESTION("approval_boundary_question"),
     APPROVAL_BOUNDARY_SECRETS("approval_boundary_secrets"),
     APPROVAL_BOUNDARY_WORKSPACE_WRITE("approval_boundary_workspace_write"),
     APPROVALS_APPROVE_ONCE("approvals_approve_once"),
@@ -77,6 +78,7 @@ enum class SkeinStringKey(val id: String) {
     COMMON_SEARCH("common_search"),
     COMMON_SEND("common_send"),
     COMMON_SENDING("common_sending"),
+    COMPOSER_ACTION_INTERRUPT_SEND("composer_action_interrupt_send"),
     COMPOSER_ACTION_QUEUE("composer_action_queue"),
     COMPOSER_ATTACH_FILE("composer_attach_file"),
     COMPOSER_ATTACH_FILE_HINT("composer_attach_file_hint"),
@@ -84,6 +86,7 @@ enum class SkeinStringKey(val id: String) {
     COMPOSER_ATTACHMENT_READ_FAILED("composer_attachment_read_failed"),
     COMPOSER_ATTACHMENT_TOO_LARGE("composer_attachment_too_large"),
     COMPOSER_PLACEHOLDER_AUTO_STEER("composer_placeholder_auto_steer"),
+    COMPOSER_PLACEHOLDER_INTERRUPT_SEND("composer_placeholder_interrupt_send"),
     COMPOSER_PLACEHOLDER_QUEUE("composer_placeholder_queue"),
     COMPOSER_SLASH_COMMANDS("composer_slash_commands"),
     COMPOSER_SLASH_COMMANDS_HINT("composer_slash_commands_hint"),
@@ -318,7 +321,20 @@ enum class SkeinStringKey(val id: String) {
     PTY_KEY_TAB("pty_key_tab"),
     PTY_KEY_UP("pty_key_up"),
     PTY_TITLE("pty_title"),
+    QUESTION_ACTION_BACK("question_action_back"),
+    QUESTION_ACTION_CANCEL("question_action_cancel"),
+    QUESTION_ACTION_NEXT("question_action_next"),
+    QUESTION_ACTION_SUBMIT("question_action_submit"),
+    QUESTION_ANSWER_PLACEHOLDER("question_answer_placeholder"),
+    QUESTION_MULTI_HINT("question_multi_hint"),
+    QUESTION_OPTIONAL_BADGE("question_optional_badge"),
+    QUESTION_OTHER_LABEL("question_other_label"),
+    QUESTION_OTHER_PLACEHOLDER("question_other_placeholder"),
+    QUESTION_STEP_COUNTER("question_step_counter"),
+    QUESTION_TRAY_TITLE("question_tray_title"),
     QUEUE_TRAY_AUTO_STEER_HINT("queue_tray_auto_steer_hint"),
+    QUEUE_TRAY_INTERRUPT_NOW("queue_tray_interrupt_now"),
+    QUEUE_TRAY_INTERRUPTING_BADGE("queue_tray_interrupting_badge"),
     QUEUE_TRAY_REMOVE("queue_tray_remove"),
     QUEUE_TRAY_STEER_NOW("queue_tray_steer_now"),
     QUEUE_TRAY_TITLE("queue_tray_title"),
@@ -602,6 +618,7 @@ object SkeinStr {
     const val approval_boundary_network: String = "approval_boundary_network"
     const val approval_boundary_outside_workspace: String = "approval_boundary_outside_workspace"
     const val approval_boundary_peer_wake: String = "approval_boundary_peer_wake"
+    const val approval_boundary_question: String = "approval_boundary_question"
     const val approval_boundary_secrets: String = "approval_boundary_secrets"
     const val approval_boundary_workspace_write: String = "approval_boundary_workspace_write"
     const val approvals_approve_once: String = "approvals_approve_once"
@@ -658,6 +675,7 @@ object SkeinStr {
     const val common_search: String = "common_search"
     const val common_send: String = "common_send"
     const val common_sending: String = "common_sending"
+    const val composer_action_interrupt_send: String = "composer_action_interrupt_send"
     const val composer_action_queue: String = "composer_action_queue"
     const val composer_attach_file: String = "composer_attach_file"
     const val composer_attach_file_hint: String = "composer_attach_file_hint"
@@ -665,6 +683,7 @@ object SkeinStr {
     const val composer_attachment_read_failed: String = "composer_attachment_read_failed"
     const val composer_attachment_too_large: String = "composer_attachment_too_large"
     const val composer_placeholder_auto_steer: String = "composer_placeholder_auto_steer"
+    const val composer_placeholder_interrupt_send: String = "composer_placeholder_interrupt_send"
     const val composer_placeholder_queue: String = "composer_placeholder_queue"
     const val composer_slash_commands: String = "composer_slash_commands"
     const val composer_slash_commands_hint: String = "composer_slash_commands_hint"
@@ -899,7 +918,20 @@ object SkeinStr {
     const val pty_key_tab: String = "pty_key_tab"
     const val pty_key_up: String = "pty_key_up"
     const val pty_title: String = "pty_title"
+    const val question_action_back: String = "question_action_back"
+    const val question_action_cancel: String = "question_action_cancel"
+    const val question_action_next: String = "question_action_next"
+    const val question_action_submit: String = "question_action_submit"
+    const val question_answer_placeholder: String = "question_answer_placeholder"
+    const val question_multi_hint: String = "question_multi_hint"
+    const val question_optional_badge: String = "question_optional_badge"
+    const val question_other_label: String = "question_other_label"
+    const val question_other_placeholder: String = "question_other_placeholder"
+    const val question_step_counter: String = "question_step_counter"
+    const val question_tray_title: String = "question_tray_title"
     const val queue_tray_auto_steer_hint: String = "queue_tray_auto_steer_hint"
+    const val queue_tray_interrupt_now: String = "queue_tray_interrupt_now"
+    const val queue_tray_interrupting_badge: String = "queue_tray_interrupting_badge"
     const val queue_tray_remove: String = "queue_tray_remove"
     const val queue_tray_steer_now: String = "queue_tray_steer_now"
     const val queue_tray_title: String = "queue_tray_title"
@@ -1244,7 +1276,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(569) {
+    private fun buildEnUs(): Map<String, String> = buildMap(585) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1262,6 +1294,7 @@ object SkeinStringCatalog {
         put("approval_boundary_network", "Network Access")
         put("approval_boundary_outside_workspace", "Outside Workspace")
         put("approval_boundary_peer_wake", "Peer Wake")
+        put("approval_boundary_question", "Input Required")
         put("approval_boundary_secrets", "Sensitive Credentials")
         put("approval_boundary_workspace_write", "Workspace Write")
         put("approvals_approve_once", "Approve")
@@ -1318,6 +1351,7 @@ object SkeinStringCatalog {
         put("common_search", "Search")
         put("common_send", "Send")
         put("common_sending", "Sending…")
+        put("composer_action_interrupt_send", "Interrupt & send")
         put("composer_action_queue", "Queue")
         put("composer_attach_file", "Attach @file")
         put("composer_attach_file_hint", "Reference a file in this workspace")
@@ -1325,6 +1359,7 @@ object SkeinStringCatalog {
         put("composer_attachment_read_failed", "Could not read the selected file.")
         put("composer_attachment_too_large", "File exceeds the %1\$d MB attachment limit.")
         put("composer_placeholder_auto_steer", "Send message (auto-steers after this turn)…")
+        put("composer_placeholder_interrupt_send", "Interrupt active turn and send now…")
         put("composer_placeholder_queue", "Queue follow-up prompt after this turn…")
         put("composer_slash_commands", "Slash commands")
         put("composer_slash_commands_hint", "Insert a session slash command")
@@ -1559,7 +1594,20 @@ object SkeinStringCatalog {
         put("pty_key_tab", "Tab")
         put("pty_key_up", "↑")
         put("pty_title", "Remote PTY")
+        put("question_action_back", "Back")
+        put("question_action_cancel", "Cancel")
+        put("question_action_next", "Next")
+        put("question_action_submit", "Submit")
+        put("question_answer_placeholder", "Type your answer…")
+        put("question_multi_hint", "Select one or more")
+        put("question_optional_badge", "Optional")
+        put("question_other_label", "Other")
+        put("question_other_placeholder", "Type a custom answer…")
+        put("question_step_counter", "Question %1\$d of %2\$d")
+        put("question_tray_title", "Question from Agent")
         put("queue_tray_auto_steer_hint", "Auto-steers after this turn")
+        put("queue_tray_interrupt_now", "Interrupt & send")
+        put("queue_tray_interrupting_badge", "Interrupting…")
         put("queue_tray_remove", "Remove")
         put("queue_tray_steer_now", "Steer now")
         put("queue_tray_title", "Queued (%1\$d)")
@@ -1816,7 +1864,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(569) {
+    private fun buildZhCn(): Map<String, String> = buildMap(585) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -1834,6 +1882,7 @@ object SkeinStringCatalog {
         put("approval_boundary_network", "外网访问")
         put("approval_boundary_outside_workspace", "越出工作区")
         put("approval_boundary_peer_wake", "同伴唤醒")
+        put("approval_boundary_question", "需要回答")
         put("approval_boundary_secrets", "敏感凭证")
         put("approval_boundary_workspace_write", "工作区写入")
         put("approvals_approve_once", "允许")
@@ -1890,6 +1939,7 @@ object SkeinStringCatalog {
         put("common_search", "搜索")
         put("common_send", "发送")
         put("common_sending", "发送中…")
+        put("composer_action_interrupt_send", "打断发送")
         put("composer_action_queue", "排队")
         put("composer_attach_file", "引用 @文件")
         put("composer_attach_file_hint", "引用当前工作区文件")
@@ -1897,6 +1947,7 @@ object SkeinStringCatalog {
         put("composer_attachment_read_failed", "无法读取所选文件。")
         put("composer_attachment_too_large", "文件超过 %1\$d MB 附件大小限制。")
         put("composer_placeholder_auto_steer", "直接发送，本轮结束后自动引导…")
+        put("composer_placeholder_interrupt_send", "打断当前轮次并立即发送…")
         put("composer_placeholder_queue", "排队，本轮结束后自动发送…")
         put("composer_slash_commands", "斜杠命令")
         put("composer_slash_commands_hint", "插入会话斜杠命令")
@@ -2131,7 +2182,20 @@ object SkeinStringCatalog {
         put("pty_key_tab", "Tab")
         put("pty_key_up", "↑")
         put("pty_title", "远端 PTY 终端")
+        put("question_action_back", "上一题")
+        put("question_action_cancel", "取消")
+        put("question_action_next", "下一题")
+        put("question_action_submit", "提交回答")
+        put("question_answer_placeholder", "请输入你的回答…")
+        put("question_multi_hint", "可多选")
+        put("question_optional_badge", "选填")
+        put("question_other_label", "其他")
+        put("question_other_placeholder", "输入自定义回答…")
+        put("question_step_counter", "第 %1\$d / %2\$d 题")
+        put("question_tray_title", "智能体提问")
         put("queue_tray_auto_steer_hint", "本轮结束后自动引导")
+        put("queue_tray_interrupt_now", "打断发送")
+        put("queue_tray_interrupting_badge", "即将打断发送…")
         put("queue_tray_remove", "移除")
         put("queue_tray_steer_now", "立即引导")
         put("queue_tray_title", "排队消息 (%1\$d)")

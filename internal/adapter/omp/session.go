@@ -38,6 +38,7 @@ type pendingApproval struct {
 	turnID            string
 	method            string
 	options           []string
+	isQuestion        bool
 	cancel            context.CancelFunc
 	cancelledByServer atomic.Bool
 	resolveOnce       sync.Once
@@ -461,7 +462,7 @@ func (h *sessionHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) 
 	return nil
 }
 
-// SteerTurn injects mid-turn guidance and formatted diff review annotations via `{"type":"steer"}`.
+// SteerTurn injects mid-turn guidance, attachments, and formatted diff review annotations via `{"type":"steer"}`.
 func (h *sessionHandle) SteerTurn(ctx context.Context, req adapter.SteerRequest) error {
 	h.mu.Lock()
 	if h.closed || h.activeProc == nil {
@@ -473,15 +474,25 @@ func (h *sessionHandle) SteerTurn(ctx context.Context, req adapter.SteerRequest)
 			nil,
 		)
 	}
+	if h.activeTurn == nil {
+		h.mu.Unlock()
+		return protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"cannot steer: no active omp turn",
+			nil,
+		)
+	}
 	p := h.activeProc
 	turnID := strings.TrimSpace(req.TurnID)
-	if turnID == "" && h.activeTurn != nil {
+	if turnID == "" {
 		turnID = h.activeTurn.turnID
 	}
 	h.mu.Unlock()
 
 	steerID := h.nextID("steer")
-	msg := formatSteerMessage(req.Instruction, req.Annotations)
+	baseMsg := formatSteerMessage(req.Instruction, req.Annotations)
+	msg, images := formatPromptAndAttachments(h.cfg.WorktreePath, baseMsg, req.Attachments)
 
 	var emittedOnce sync.Once
 	emitSteered := func() {
@@ -489,6 +500,7 @@ func (h *sessionHandle) SteerTurn(ctx context.Context, req adapter.SteerRequest)
 			h.emit(ctx, protocol.EventTurnSteered, turnID, protocol.TurnSteeredPayload{
 				TurnID:      turnID,
 				Instruction: req.Instruction,
+				Attachments: req.Attachments,
 				Annotations: req.Annotations,
 			})
 		})
@@ -498,6 +510,7 @@ func (h *sessionHandle) SteerTurn(ctx context.Context, req adapter.SteerRequest)
 		ID:      steerID,
 		Type:    "steer",
 		Message: msg,
+		Images:  images,
 	}, func(_ rpcResponseFrame) {
 		emitSteered()
 	}); err != nil {
@@ -1710,17 +1723,97 @@ func (h *sessionHandle) onExtensionUIRequest(p *ompProc, f extensionUIRequestFra
 		// Fire-and-forget informational UI frames; no response sent.
 		return
 
-	case "input", "editor", "ask", "form":
-		// Immediately cancel interactive form/input dialogs so headless turns never hang.
-		cancelled := true
-		_ = p.writeFrame(extensionUIResponseFrame{
-			Type:      "extension_ui_response",
-			ID:        f.ID,
-			Cancelled: &cancelled,
-		})
+	case "form":
+		// Headless unstructured `form` without options/message cancels immediately so turns never hang.
+		if len(bytes.TrimSpace(f.Questions)) == 0 && len(f.Options) == 0 && strings.TrimSpace(f.Message) == "" {
+			cancelled := true
+			_ = p.writeFrame(extensionUIResponseFrame{
+				Type:      "extension_ui_response",
+				ID:        f.ID,
+				Cancelled: &cancelled,
+			})
+			return
+		}
+		fallthrough
+
+	case "input", "editor", "ask":
+		if h.cfg.Approvals == nil {
+			cancelled := true
+			_ = p.writeFrame(extensionUIResponseFrame{
+				Type:      "extension_ui_response",
+				ID:        f.ID,
+				Cancelled: &cancelled,
+			})
+			return
+		}
+		_, turnID := h.currentTurnAndEnsureStarted()
+		questionReq := buildOMPQuestionPrompt(f, h.cfg.SessionID, turnID)
+		reqCtx, cancel := context.WithCancel(context.Background())
+		pa := &pendingApproval{
+			approvalID: f.ID,
+			turnID:     turnID,
+			method:     f.Method,
+			options:    append([]string(nil), f.Options...),
+			isQuestion: true,
+			cancel:     cancel,
+		}
+		h.mu.Lock()
+		if h.closed || p.closing.Load() {
+			h.mu.Unlock()
+			cancel()
+			return
+		}
+		h.pendingApprovals[f.ID] = pa
+		h.status = protocol.SessionWaitingApproval
+		h.mu.Unlock()
+
+		p.approvalWG.Add(1)
+		go func() {
+			defer p.approvalWG.Done()
+			h.runApprovalDialog(reqCtx, p, pa, questionReq)
+		}()
 
 	case "select", "confirm":
 		ts, turnID := h.currentTurnAndEnsureStarted()
+
+		// Non-approval `select` dialogs are interactive user questions.
+		if f.Method == "select" && !isOMPApprovalSelectPrompt(f) {
+			if h.cfg.Approvals == nil {
+				cancelled := true
+				_ = p.writeFrame(extensionUIResponseFrame{
+					Type:      "extension_ui_response",
+					ID:        f.ID,
+					Cancelled: &cancelled,
+				})
+				return
+			}
+			questionReq := buildOMPQuestionPrompt(f, h.cfg.SessionID, turnID)
+			reqCtx, cancel := context.WithCancel(context.Background())
+			pa := &pendingApproval{
+				approvalID: f.ID,
+				turnID:     turnID,
+				method:     f.Method,
+				options:    append([]string(nil), f.Options...),
+				isQuestion: true,
+				cancel:     cancel,
+			}
+			h.mu.Lock()
+			if h.closed || p.closing.Load() {
+				h.mu.Unlock()
+				cancel()
+				return
+			}
+			h.pendingApprovals[f.ID] = pa
+			h.status = protocol.SessionWaitingApproval
+			h.mu.Unlock()
+
+			p.approvalWG.Add(1)
+			go func() {
+				defer p.approvalWG.Done()
+				h.runApprovalDialog(reqCtx, p, pa, questionReq)
+			}()
+			return
+		}
 
 		h.mu.Lock()
 		mode := h.accessMode
@@ -1861,7 +1954,11 @@ func (h *sessionHandle) runApprovalDialog(
 	}
 
 	decision := res.Decision
-	if decision != protocol.DecisionApproveOnce &&
+	if pa.isQuestion {
+		if decision != protocol.DecisionAnswer && decision != protocol.DecisionDeny {
+			decision = protocol.DecisionDeny
+		}
+	} else if decision != protocol.DecisionApproveOnce &&
 		decision != protocol.DecisionApproveSession &&
 		decision != protocol.DecisionDeny {
 		decision = protocol.DecisionDeny
@@ -1880,11 +1977,20 @@ func (h *sessionHandle) runApprovalDialog(
 			SessionID:  h.cfg.SessionID,
 			Decision:   decision,
 			Note:       res.Note,
+			Answers:    res.Answers,
 			ResolvedAt: resolvedAt,
 		})
 	})
 
-	uiResp := buildApprovalUIResponse(pa.approvalID, pa.method, pa.options, decision)
+	var uiResp extensionUIResponseFrame
+	if pa.isQuestion {
+		uiResp = buildOMPQuestionUIResponse(pa.approvalID, pa.method, pa.options, protocol.ApprovalResolution{
+			Decision: decision,
+			Answers:  res.Answers,
+		})
+	} else {
+		uiResp = buildApprovalUIResponse(pa.approvalID, pa.method, pa.options, decision)
+	}
 	_ = p.writeFrame(uiResp)
 }
 

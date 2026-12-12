@@ -106,15 +106,26 @@ func (q *ApprovalQueue) RequestApproval(ctx context.Context, req protocol.Approv
 	if req.CreatedAt.IsZero() {
 		req.CreatedAt = time.Now().UTC()
 	}
-	if len(req.Options) == 0 {
-		req.Options = []protocol.ApprovalDecision{
-			protocol.DecisionApproveOnce,
-			protocol.DecisionApproveSession,
-			protocol.DecisionDeny,
+	if req.Kind == "" {
+		if len(req.Questions) > 0 {
+			req.Kind = protocol.ApprovalQuestion
+		} else {
+			req.Kind = protocol.ApprovalCommand
 		}
 	}
-	if req.Kind == "" {
-		req.Kind = protocol.ApprovalCommand
+	if len(req.Options) == 0 {
+		if req.Kind == protocol.ApprovalQuestion {
+			req.Options = []protocol.ApprovalDecision{
+				protocol.DecisionAnswer,
+				protocol.DecisionDeny,
+			}
+		} else {
+			req.Options = []protocol.ApprovalDecision{
+				protocol.DecisionApproveOnce,
+				protocol.DecisionApproveSession,
+				protocol.DecisionDeny,
+			}
+		}
 	}
 
 	q.mu.Lock()
@@ -142,7 +153,8 @@ func (q *ApprovalQueue) RequestApproval(ctx context.Context, req protocol.Approv
 	// (and strictly for this single request via DecisionApproveOnce). Outside-workspace writes,
 	// multi-path edits touching any out-of-workspace/secret target, network requests, secrets,
 	// destructive git/rm operations, and general commands always escalate to manual approval.
-	autoApprove := strings.TrimSpace(workspaceRoot) != "" &&
+	autoApprove := req.Kind != protocol.ApprovalQuestion &&
+		strings.TrimSpace(workspaceRoot) != "" &&
 		req.Boundary == protocol.BoundaryWorkspaceWrite &&
 		(policy.AutoApproveWorkspaceWrites ||
 			accessMode == protocol.AccessAutoEdit ||
@@ -315,11 +327,23 @@ func (q *ApprovalQueue) Resolve(ctx context.Context, params protocol.RespondAppr
 	turnID := entry.turnID
 	q.mu.Unlock()
 
+	var clonedAnswers []protocol.QuestionAnswer
+	if len(params.Answers) > 0 {
+		clonedAnswers = make([]protocol.QuestionAnswer, len(params.Answers))
+		for i, a := range params.Answers {
+			cp := a
+			if len(a.OptionIDs) > 0 {
+				cp.OptionIDs = append([]string(nil), a.OptionIDs...)
+			}
+			clonedAnswers[i] = cp
+		}
+	}
 	res := protocol.ApprovalResolution{
 		ApprovalID: approvalID,
 		SessionID:  sessionID,
 		Decision:   params.Decision,
 		Note:       params.Note,
+		Answers:    clonedAnswers,
 		ResolvedAt: time.Now().UTC(),
 	}
 
@@ -376,6 +400,16 @@ func (q *ApprovalQueue) ListPending(sessionID string) []protocol.ApprovalRequest
 		}
 		if len(entry.req.Options) > 0 {
 			cp.Options = append([]protocol.ApprovalDecision(nil), entry.req.Options...)
+		}
+		if len(entry.req.Questions) > 0 {
+			cp.Questions = make([]protocol.QuestionPrompt, len(entry.req.Questions))
+			for i, q := range entry.req.Questions {
+				qcp := q
+				if len(q.Options) > 0 {
+					qcp.Options = append([]protocol.QuestionOption(nil), q.Options...)
+				}
+				cp.Questions[i] = qcp
+			}
 		}
 		out = append(out, cp)
 	}
@@ -507,7 +541,7 @@ func (q *ApprovalQueue) emitFallbackDeny(entry *approvalEntry, approvalID, sessi
 
 func isValidApprovalDecision(d protocol.ApprovalDecision) bool {
 	switch d {
-	case protocol.DecisionApproveOnce, protocol.DecisionApproveSession, protocol.DecisionDeny:
+	case protocol.DecisionApproveOnce, protocol.DecisionApproveSession, protocol.DecisionDeny, protocol.DecisionAnswer:
 		return true
 	default:
 		return false

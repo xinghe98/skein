@@ -730,6 +730,8 @@
   },
   "queueTrayAutoSteerHint": "Auto-steers after this turn",
   "queueTraySteerNow": "Steer now",
+  "queueTrayInterruptNow": "Interrupt & send",
+  "queueTrayInterruptingBadge": "Interrupting…",
   "queueTrayRemove": "Remove",
   "planTraySummary": "Plan · {done}/{total}",
   "@planTraySummary": {
@@ -1638,5 +1640,23 @@
       "bound": { "type": "int" },
       "unbound": { "type": "int" }
     }
-  }
+  },
+  "approvalBoundaryQuestion": "Input Required",
+  "questionTrayTitle": "Question from Agent",
+  "questionStepCounter": "Question {current} of {total}",
+  "@questionStepCounter": {
+    "placeholders": {
+      "current": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "questionOtherLabel": "Other",
+  "questionOtherPlaceholder": "Type a custom answer…",
+  "questionAnswerPlaceholder": "Type your answer…",
+  "questionActionBack": "Back",
+  "questionActionNext": "Next",
+  "questionActionSubmit": "Submit",
+  "questionActionCancel": "Cancel",
+  "questionMultiHint": "Select one or more",
+  "questionOptionalBadge": "Optional"
 }

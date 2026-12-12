@@ -1480,6 +1480,39 @@
       "throws": true
     },
     {
+      "go_name": "PromoteQueuedTurnJSON",
+      "kotlin_name": "promoteQueuedTurnJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "queueID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "interrupt",
+          "go_type": "bool",
+          "kotlin_type": "Boolean"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
       "go_name": "QueueTurnJSON",
       "kotlin_name": "queueTurnJSON",
       "source_file": "pkg/mobile/bridge.go",
@@ -1780,6 +1813,43 @@
       "throws": true
     },
     {
+      "go_name": "RespondQuestionJSON",
+      "kotlin_name": "respondQuestionJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "approvalID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "answersJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "cancelled",
+          "go_type": "bool",
+          "kotlin_type": "Boolean"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
       "go_name": "RetryOptimistic",
       "kotlin_name": "retryOptimistic",
       "source_file": "pkg/mobile/bridge.go",
@@ -1855,6 +1925,29 @@
       ],
       "kotlin_return": "String",
       "throws": false
+    },
+    {
+      "go_name": "SendMessageJSON",
+      "kotlin_name": "sendMessageJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
     },
     {
       "go_name": "SessionActivitySummaryJSON",

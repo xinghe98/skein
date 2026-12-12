@@ -934,6 +934,20 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return map[string]bool{"ok": true}, nil
 
+	case protocol.MethodTurnSend:
+		var params protocol.SendTurnParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.SendTurn(ctx, params, params.ClientMsgID)
+
+	case protocol.MethodTurnPromote:
+		var params protocol.PromoteQueuedTurnParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.orch.PromoteQueuedTurn(ctx, params)
+
 	case protocol.MethodPlanUpdate:
 		var params protocol.UpdatePlanParams
 		if err := decodeParams(rawParams, &params, true); err != nil {

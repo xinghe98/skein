@@ -348,6 +348,8 @@ fun RiskBoundaryBadge(
             SkeinStr.approval_boundary_network to tokens.statusApproval
         ProtocolConstants.BOUNDARY_PEER_WAKE ->
             SkeinStr.approval_boundary_peer_wake to tokens.statusApproval
+        ProtocolConstants.BOUNDARY_QUESTION ->
+            SkeinStr.approval_boundary_question to tokens.statusPlan
         else ->
             SkeinStr.approval_boundary_command to tokens.statusApproval
     }

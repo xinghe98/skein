@@ -2811,6 +2811,302 @@ func (p *Pool) SteerTurn(
 	return msgID, nil
 }
 
+// SendMessage atomically delivers a user prompt via `turn.send` with optimistic tracking and
+// automatic reconciliation across started/steered/queued/interrupt_queued outcomes.
+// When connected to an older daemon without `turn.send`, it transparently falls back to
+// legacy `turn.start` / `turn.steer` / `turn.queue` with conflict recovery.
+func (p *Pool) SendMessage(
+	ctx context.Context,
+	hostID string,
+	params protocol.SendTurnParams,
+	clientMsgID string,
+) (protocol.SendTurnResult, error) {
+	sessionID := strings.TrimSpace(params.SessionID)
+	if sessionID == "" {
+		return protocol.SendTurnResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id must not be empty", nil)
+	}
+	msgID := strings.TrimSpace(clientMsgID)
+	if msgID == "" {
+		msgID = strings.TrimSpace(params.ClientMsgID)
+	}
+	if msgID == "" {
+		msgID = generateClientMsgID()
+	}
+
+	paramsCopy := params
+	paramsCopy.SessionID = sessionID
+	paramsCopy.ClientMsgID = msgID
+	paramsCopy.Attachments = slices.Clone(params.Attachments)
+	paramsCopy.Annotations = slices.Clone(params.Annotations)
+	if paramsCopy.Delivery == "" {
+		paramsCopy.Delivery = protocol.SendDeliveryAuto
+	}
+
+	p.mu.Lock()
+	e, ok := p.hosts[hostID]
+	if !ok {
+		p.mu.Unlock()
+		return protocol.SendTurnResult{}, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "unknown host", map[string]any{"host_id": hostID})
+	}
+	conn := e.conn
+	epoch := e.liveEpoch
+	sess, hasSess := p.proj.sessions[sessionID]
+	tl := p.proj.timelines[sessionID]
+	isRunning := isSessionActiveForSend(sess, hasSess, tl)
+	optKind := OptimisticKindTurnStart
+	if isRunning && hasSess && sess.Capabilities.CanSteer &&
+		(paramsCopy.Delivery == protocol.SendDeliveryAuto || paramsCopy.Delivery == protocol.SendDeliverySteer) {
+		optKind = OptimisticKindTurnSteer
+	}
+	p.proj.putOptimistic(&optimisticRecord{
+		hostID:    hostID,
+		liveEpoch: epoch,
+		msg: OptimisticMessage{
+			ClientMsgID:    msgID,
+			SessionID:      sessionID,
+			Kind:           optKind,
+			Text:           paramsCopy.Prompt,
+			Attachments:    slices.Clone(paramsCopy.Attachments),
+			Annotations:    slices.Clone(paramsCopy.Annotations),
+			CreatedAt:      time.Now().UTC(),
+			DeliveryFailed: false,
+		},
+		sendParams: &paramsCopy,
+	})
+	p.mu.Unlock()
+	p.notifySubscribers()
+
+	if conn == nil {
+		p.mu.Lock()
+		changed := p.proj.setOptimisticFailed(msgID, true)
+		p.mu.Unlock()
+		if changed {
+			p.notifySubscribers()
+		}
+		return protocol.SendTurnResult{SessionID: sessionID, ClientMsgID: msgID}, protocol.NewRPCError(protocol.CodeRelayError, protocol.ErrRelayUnreachable, "host is disconnected", map[string]any{"host_id": hostID})
+	}
+
+	var res protocol.SendTurnResult
+	err := conn.Call(ctx, protocol.MethodTurnSend, paramsCopy, &res)
+	if err != nil {
+		var rpcErr *protocol.RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == protocol.CodeMethodNotFound {
+			return p.sendMessageLegacyFallback(ctx, conn, hostID, paramsCopy, msgID)
+		}
+		p.mu.Lock()
+		changed := p.proj.setOptimisticFailed(msgID, true)
+		p.mu.Unlock()
+		if changed {
+			p.notifySubscribers()
+		}
+		return protocol.SendTurnResult{SessionID: sessionID, ClientMsgID: msgID}, err
+	}
+	if strings.TrimSpace(res.Action) == "" {
+		return p.sendMessageLegacyFallback(ctx, conn, hostID, paramsCopy, msgID)
+	}
+
+	if res.ClientMsgID == "" {
+		res.ClientMsgID = msgID
+	}
+	if res.SessionID == "" {
+		res.SessionID = sessionID
+	}
+	if res.Action == "queued" || res.Action == "interrupt_queued" {
+		p.mu.Lock()
+		removed := p.proj.removeOptimistic(sessionID, msgID)
+		p.mu.Unlock()
+		if removed {
+			p.notifySubscribers()
+		}
+	}
+	return res, nil
+}
+
+func isSessionActiveForSend(sess protocol.Session, hasSess bool, tl *SessionTimeline) bool {
+	if hasSess && (sess.Status == protocol.SessionRunning || sess.Status == protocol.SessionWaitingApproval) {
+		return true
+	}
+	if tl != nil && len(tl.Messages) > 0 && tl.Messages[len(tl.Messages)-1].Streaming {
+		return true
+	}
+	return false
+}
+
+func (p *Pool) sendMessageLegacyFallback(
+	ctx context.Context,
+	conn *RPCConn,
+	hostID string,
+	params protocol.SendTurnParams,
+	msgID string,
+) (protocol.SendTurnResult, error) {
+	sessionID := params.SessionID
+	p.mu.RLock()
+	sess, hasSess := p.proj.sessions[sessionID]
+	tl := p.proj.timelines[sessionID]
+	isRunning := isSessionActiveForSend(sess, hasSess, tl)
+	canSteer := hasSess && sess.Capabilities.CanSteer
+	p.mu.RUnlock()
+
+	markFailed := func(err error) (protocol.SendTurnResult, error) {
+		p.mu.Lock()
+		changed := p.proj.setOptimisticFailed(msgID, true)
+		p.mu.Unlock()
+		if changed {
+			p.notifySubscribers()
+		}
+		return protocol.SendTurnResult{SessionID: sessionID, ClientMsgID: msgID}, err
+	}
+
+	clearOptimistic := func() {
+		p.mu.Lock()
+		removed := p.proj.removeOptimistic(sessionID, msgID)
+		p.mu.Unlock()
+		if removed {
+			p.notifySubscribers()
+		}
+	}
+
+	doQueue := func() (protocol.SendTurnResult, error) {
+		var qRes protocol.QueueTurnResult
+		if err := conn.Call(ctx, protocol.MethodTurnQueue, protocol.QueueTurnParams{
+			SessionID:   sessionID,
+			Prompt:      params.Prompt,
+			Attachments: params.Attachments,
+		}, &qRes); err != nil {
+			return markFailed(err)
+		}
+		clearOptimistic()
+		action := "queued"
+		if qRes.Position == 0 {
+			action = "started"
+		}
+		return protocol.SendTurnResult{
+			SessionID:   sessionID,
+			Action:      action,
+			QueueID:     qRes.QueueID,
+			Position:    qRes.Position,
+			ClientMsgID: msgID,
+		}, nil
+	}
+
+	doStart := func() (protocol.SendTurnResult, error) {
+		err := conn.Call(ctx, protocol.MethodTurnStart, wireStartTurnParams{
+			StartTurnParams: protocol.StartTurnParams{
+				SessionID:   sessionID,
+				Prompt:      params.Prompt,
+				Attachments: params.Attachments,
+			},
+			ClientMsgID: msgID,
+		}, nil)
+		if err == nil {
+			return protocol.SendTurnResult{SessionID: sessionID, Action: "started", ClientMsgID: msgID}, nil
+		}
+		var rpcErr *protocol.RPCError
+		if errors.As(err, &rpcErr) && (rpcErr.ErrorCode == protocol.ErrSessionBusy || rpcErr.Code == protocol.CodeConflict) {
+			if canSteer && (params.Delivery == protocol.SendDeliveryAuto || params.Delivery == protocol.SendDeliverySteer) {
+				if steerErr := conn.Call(ctx, protocol.MethodTurnSteer, wireSteerTurnParams{
+					SteerTurnParams: protocol.SteerTurnParams{
+						SessionID:   sessionID,
+						Instruction: params.Prompt,
+						Attachments: params.Attachments,
+						Annotations: params.Annotations,
+					},
+					ClientMsgID: msgID,
+				}, nil); steerErr == nil {
+					return protocol.SendTurnResult{SessionID: sessionID, Action: "steered", ClientMsgID: msgID}, nil
+				}
+			}
+			return doQueue()
+		}
+		return markFailed(err)
+	}
+
+	if params.Delivery == protocol.SendDeliveryQueue {
+		return doQueue()
+	}
+	if !isRunning {
+		return doStart()
+	}
+	if canSteer && (params.Delivery == protocol.SendDeliveryAuto || params.Delivery == protocol.SendDeliverySteer) {
+		err := conn.Call(ctx, protocol.MethodTurnSteer, wireSteerTurnParams{
+			SteerTurnParams: protocol.SteerTurnParams{
+				SessionID:   sessionID,
+				Instruction: params.Prompt,
+				Attachments: params.Attachments,
+				Annotations: params.Annotations,
+			},
+			ClientMsgID: msgID,
+		}, nil)
+		if err == nil {
+			return protocol.SendTurnResult{SessionID: sessionID, Action: "steered", ClientMsgID: msgID}, nil
+		}
+		var rpcErr *protocol.RPCError
+		if errors.As(err, &rpcErr) && (rpcErr.Code == protocol.CodeConflict || rpcErr.ErrorCode == protocol.ErrSessionBusy || rpcErr.ErrorCode == protocol.ErrCapabilityUnsupported) {
+			return doStart()
+		}
+		return markFailed(err)
+	}
+	return doQueue()
+}
+
+// PromoteQueuedTurn atomically promotes a queued follow-up turn via `turn.promote`,
+// falling back cleanly on older daemons.
+func (p *Pool) PromoteQueuedTurn(
+	ctx context.Context,
+	hostID, sessionID, queueID string,
+	interrupt bool,
+) (protocol.SendTurnResult, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.SendTurnResult{}, err
+	}
+	var res protocol.SendTurnResult
+	err = conn.Call(ctx, protocol.MethodTurnPromote, protocol.PromoteQueuedTurnParams{
+		SessionID: sessionID,
+		QueueID:   queueID,
+		Interrupt: interrupt,
+	}, &res)
+	if err == nil && strings.TrimSpace(res.Action) != "" {
+		return res, nil
+	}
+	if err != nil {
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeMethodNotFound {
+			return protocol.SendTurnResult{}, err
+		}
+	}
+
+	// Legacy fallback for older daemons without `turn.promote`.
+	var queued *QueuedTurn
+	p.mu.RLock()
+	if tl, ok := p.proj.timelines[sessionID]; ok {
+		for i := range tl.QueuedTurns {
+			if tl.QueuedTurns[i].QueueID == queueID {
+				cp := tl.QueuedTurns[i]
+				queued = &cp
+				break
+			}
+		}
+	}
+	p.mu.RUnlock()
+	if queued == nil {
+		return protocol.SendTurnResult{}, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "queued turn not found", nil)
+	}
+	if err := p.DequeueTurn(ctx, hostID, sessionID, queueID); err != nil {
+		return protocol.SendTurnResult{}, err
+	}
+	delivery := protocol.SendDeliverySteer
+	if interrupt {
+		delivery = protocol.SendDeliveryInterrupt
+	}
+	return p.SendMessage(ctx, hostID, protocol.SendTurnParams{
+		SessionID:   sessionID,
+		Prompt:      queued.Prompt,
+		Attachments: queued.Attachments,
+		Delivery:    delivery,
+	}, "")
+}
+
 // RetryOptimistic re-sends an unconfirmed or failed OptimisticMessage using its
 // original `client_msg_id` (`[! 未送达 · 点击重发]` — P1-6).
 func (p *Pool) RetryOptimistic(ctx context.Context, clientMsgID string) error {
@@ -2820,6 +3116,7 @@ func (p *Pool) RetryOptimistic(ctx context.Context, clientMsgID string) error {
 	var hostID string
 	var startCopy *protocol.StartTurnParams
 	var steerCopy *protocol.SteerTurnParams
+	var sendCopy *protocol.SendTurnParams
 	if ok && rec != nil {
 		hostID = rec.hostID
 		if rec.startParams != nil {
@@ -2830,11 +3127,19 @@ func (p *Pool) RetryOptimistic(ctx context.Context, clientMsgID string) error {
 			cp := *rec.steerParams
 			steerCopy = &cp
 		}
+		if rec.sendParams != nil {
+			cp := *rec.sendParams
+			sendCopy = &cp
+		}
 	}
 	p.mu.RUnlock()
 
 	if !ok {
 		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "optimistic message not found", map[string]any{"client_msg_id": id})
+	}
+	if sendCopy != nil {
+		_, err := p.SendMessage(ctx, hostID, *sendCopy, id)
+		return err
 	}
 	if startCopy != nil {
 		_, err := p.StartTurn(ctx, hostID, *startCopy, id)
@@ -2997,6 +3302,27 @@ func (p *Pool) RespondApproval(ctx context.Context, hostID string, params protoc
 	p.mu.Unlock()
 	p.notifySubscribers()
 	return nil
+}
+
+// RespondQuestion submits structured user answers (or cancellation) to a pending
+// interactive question approval on hostID.
+func (p *Pool) RespondQuestion(
+	ctx context.Context,
+	hostID, sessionID, approvalID string,
+	answers []protocol.QuestionAnswer,
+	cancelled bool,
+) error {
+	decision := protocol.DecisionAnswer
+	if cancelled {
+		decision = protocol.DecisionDeny
+		answers = nil
+	}
+	return p.RespondApproval(ctx, hostID, protocol.RespondApprovalParams{
+		ApprovalID: approvalID,
+		SessionID:  sessionID,
+		Decision:   decision,
+		Answers:    answers,
+	})
 }
 
 // CreatePairInvite requests a new 5-minute PairingBundle (`SKN-XXXX-XXXX` + QR payload) from hostID.

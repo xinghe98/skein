@@ -47,9 +47,10 @@ type promptCmd struct {
 }
 
 type steerCmd struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Message string `json:"message"`
+	ID      string     `json:"id"`
+	Type    string     `json:"type"`
+	Message string     `json:"message"`
+	Images  []ompImage `json:"images,omitempty"`
 }
 
 type setModelCmd struct {
@@ -477,14 +478,188 @@ type noticeFrame struct {
 }
 
 type extensionUIRequestFrame struct {
-	Type     string   `json:"type"`
-	ID       string   `json:"id"`
-	Method   string   `json:"method"`
-	Title    string   `json:"title,omitempty"`
-	Message  string   `json:"message,omitempty"`
-	Value    string   `json:"value,omitempty"`
-	Options  []string `json:"options,omitempty"`
-	TargetID string   `json:"targetId,omitempty"`
+	Type        string          `json:"type"`
+	ID          string          `json:"id"`
+	Method      string          `json:"method"`
+	Title       string          `json:"title,omitempty"`
+	Message     string          `json:"message,omitempty"`
+	Value       string          `json:"value,omitempty"`
+	Placeholder string          `json:"placeholder,omitempty"`
+	Prefill     string          `json:"prefill,omitempty"`
+	Options     []string        `json:"options,omitempty"`
+	Questions   json.RawMessage `json:"questions,omitempty"`
+	TargetID    string          `json:"targetId,omitempty"`
+}
+
+func isOMPApprovalSelectPrompt(f extensionUIRequestFrame) bool {
+	combined := strings.ToLower(strings.TrimSpace(f.Title + "\n" + f.Message))
+	if strings.Contains(combined, "allow tool:") ||
+		strings.Contains(combined, "permission") ||
+		strings.Contains(combined, "approve") {
+		return true
+	}
+	for _, opt := range f.Options {
+		low := strings.ToLower(strings.TrimSpace(opt))
+		if low == "approve" || low == "allow" || low == "allow once" || low == "deny" || low == "reject" ||
+			strings.HasPrefix(low, "approve ") || strings.HasPrefix(low, "allow ") {
+			return true
+		}
+	}
+	return false
+}
+
+func buildOMPQuestionPrompt(f extensionUIRequestFrame, sessionID, turnID string) protocol.ApprovalRequest {
+	promptText := strings.TrimSpace(f.Title)
+	if msg := strings.TrimSpace(f.Message); msg != "" {
+		if promptText != "" && promptText != msg {
+			promptText += "\n\n" + msg
+		} else {
+			promptText = msg
+		}
+	}
+	if promptText == "" {
+		promptText = f.Method
+	}
+
+	var questions []protocol.QuestionPrompt
+	if len(bytes.TrimSpace(f.Questions)) > 0 {
+		var rawQs []struct {
+			ID          string `json:"id"`
+			Header      string `json:"header"`
+			Question    string `json:"question"`
+			MultiSelect bool   `json:"multiSelect"`
+			AllowOther  bool   `json:"allowOther"`
+			Multiline   bool   `json:"multiline"`
+			IsSecret    bool   `json:"isSecret"`
+			Placeholder string `json:"placeholder"`
+			Prefill     string `json:"prefill"`
+			Options     []struct {
+				ID          string `json:"id"`
+				Label       string `json:"label"`
+				Description string `json:"description"`
+			} `json:"options"`
+		}
+		if err := json.Unmarshal(f.Questions, &rawQs); err == nil && len(rawQs) > 0 {
+			questions = make([]protocol.QuestionPrompt, 0, len(rawQs))
+			for qi, rq := range rawQs {
+				qid := strings.TrimSpace(rq.ID)
+				if qid == "" {
+					qid = fmt.Sprintf("q%d", qi+1)
+				}
+				opts := make([]protocol.QuestionOption, 0, len(rq.Options))
+				for oi, ro := range rq.Options {
+					oid := strings.TrimSpace(ro.ID)
+					if oid == "" {
+						oid = fmt.Sprintf("option-%d", oi)
+					}
+					lbl := strings.TrimSpace(ro.Label)
+					if lbl == "" {
+						lbl = oid
+					}
+					opts = append(opts, protocol.QuestionOption{
+						ID:          oid,
+						Label:       lbl,
+						Description: strings.TrimSpace(ro.Description),
+					})
+				}
+				questions = append(questions, protocol.QuestionPrompt{
+					ID:           qid,
+					Header:       strings.TrimSpace(rq.Header),
+					Question:     strings.TrimSpace(rq.Question),
+					MultiSelect:  rq.MultiSelect,
+					Options:      opts,
+					AllowOther:   rq.AllowOther || len(opts) == 0,
+					Multiline:    rq.Multiline,
+					InitialValue: rq.Prefill,
+					Placeholder:  strings.TrimSpace(rq.Placeholder),
+					IsSecret:     rq.IsSecret,
+				})
+			}
+		}
+	}
+
+	if len(questions) == 0 {
+		q := protocol.QuestionPrompt{
+			ID:           f.ID,
+			Header:       strings.TrimSpace(f.Title),
+			Question:     promptText,
+			Placeholder:  strings.TrimSpace(f.Placeholder),
+			InitialValue: f.Prefill,
+			Multiline:    f.Method == "editor",
+			AllowOther:   f.Method != "select",
+		}
+		if f.Method == "select" {
+			opts := make([]protocol.QuestionOption, 0, len(f.Options))
+			for i, opt := range f.Options {
+				label := opt
+				if label == "" {
+					label = "Empty value"
+				}
+				opts = append(opts, protocol.QuestionOption{
+					ID:    fmt.Sprintf("option-%d", i),
+					Label: label,
+				})
+			}
+			q.Options = opts
+		}
+		questions = []protocol.QuestionPrompt{q}
+	}
+
+	return protocol.ApprovalRequest{
+		ApprovalID: f.ID,
+		SessionID:  sessionID,
+		TurnID:     turnID,
+		Kind:       protocol.ApprovalQuestion,
+		Boundary:   protocol.BoundaryQuestion,
+		Title:      strings.TrimSpace(f.Title),
+		Message:    strings.TrimSpace(f.Message),
+		Questions:  questions,
+		Options:    []protocol.ApprovalDecision{protocol.DecisionAnswer, protocol.DecisionDeny},
+		CreatedAt:  time.Now().UTC(),
+	}
+}
+
+func buildOMPQuestionUIResponse(id, method string, rawOptions []string, res protocol.ApprovalResolution) extensionUIResponseFrame {
+	if res.Decision == protocol.DecisionDeny || len(res.Answers) == 0 {
+		cancelled := true
+		return extensionUIResponseFrame{
+			Type:      "extension_ui_response",
+			ID:        id,
+			Cancelled: &cancelled,
+		}
+	}
+	ans := res.Answers[0]
+	if method == "select" {
+		if len(ans.OptionIDs) > 0 {
+			var idx int
+			if _, err := fmt.Sscanf(ans.OptionIDs[0], "option-%d", &idx); err == nil && idx >= 0 && idx < len(rawOptions) {
+				v := rawOptions[idx]
+				return extensionUIResponseFrame{
+					Type:  "extension_ui_response",
+					ID:    id,
+					Value: &v,
+				}
+			}
+			v := ans.OptionIDs[0]
+			return extensionUIResponseFrame{
+				Type:  "extension_ui_response",
+				ID:    id,
+				Value: &v,
+			}
+		}
+		cancelled := true
+		return extensionUIResponseFrame{
+			Type:      "extension_ui_response",
+			ID:        id,
+			Cancelled: &cancelled,
+		}
+	}
+	v := ans.Other
+	return extensionUIResponseFrame{
+		Type:  "extension_ui_response",
+		ID:    id,
+		Value: &v,
+	}
 }
 
 type activeToolCall struct {

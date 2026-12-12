@@ -74,6 +74,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinStatusBannerPill
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
+import io.github.xinghe98.skein.ui.components.StructuredQuestionTrayCard
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
@@ -231,16 +232,28 @@ fun ApprovalsScreen(
                                 borderColor = tokens.hairlineBorder,
                             ),
                     ) {
-                        ApprovalQueueRow(
-                            approval = req,
-                            boundary = boundary,
-                            sessionTitle = sessionTitle,
-                            shape = shape,
-                            showBottomDivider = index < uiState.approvals.lastIndex,
-                            lockedForSync = uiState.isAnyHostSyncing,
-                            onOpenThread = { actions.onOpenThread(req.sessionId) },
-                            onRespond = { decision -> actions.onRespondApproval(req, decision) },
-                        )
+                        if (req.isQuestion) {
+                            StructuredQuestionTrayCard(
+                                approval = req,
+                                isSyncing = uiState.isAnyHostSyncing,
+                                syncProgressLabel = uiState.syncProgressLabelArg,
+                                syncProgress = syncProgress,
+                                onSubmit = { answers -> actions.onRespondQuestion(req, answers, false) },
+                                onCancel = { actions.onRespondQuestion(req, emptyList(), true) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            ApprovalQueueRow(
+                                approval = req,
+                                boundary = boundary,
+                                sessionTitle = sessionTitle,
+                                shape = shape,
+                                showBottomDivider = index < uiState.approvals.lastIndex,
+                                lockedForSync = uiState.isAnyHostSyncing,
+                                onOpenThread = { actions.onOpenThread(req.sessionId) },
+                                onRespond = { decision -> actions.onRespondApproval(req, decision) },
+                            )
+                        }
                     }
                 }
             }

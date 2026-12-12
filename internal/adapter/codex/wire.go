@@ -522,19 +522,36 @@ type errorNotificationParams struct {
 
 // --- Server->Client Bidirectional Approval Schemas ---
 
+type codexUserInputOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+type codexUserInputQuestion struct {
+	ID       string                 `json:"id"`
+	Header   string                 `json:"header,omitempty"`
+	Question string                 `json:"question"`
+	IsOther  bool                   `json:"isOther,omitempty"`
+	IsSecret bool                   `json:"isSecret,omitempty"`
+	Options  []codexUserInputOption `json:"options,omitempty"`
+}
+
 type approvalRequestParams struct {
-	ApprovalID             string          `json:"approvalId,omitempty"`
-	ThreadID               string          `json:"threadId,omitempty"`
-	TurnID                 string          `json:"turnId,omitempty"`
-	ItemID                 string          `json:"itemId,omitempty"`
-	Command                string          `json:"command,omitempty"`
-	Cwd                    string          `json:"cwd,omitempty"`
-	Reason                 string          `json:"reason,omitempty"`
-	GrantRoot              string          `json:"grantRoot,omitempty"`
-	NetworkApprovalContext json.RawMessage `json:"networkApprovalContext,omitempty"`
-	Permissions            json.RawMessage `json:"permissions,omitempty"`
-	ServerName             string          `json:"serverName,omitempty"`
-	Message                string          `json:"message,omitempty"`
+	ApprovalID             string                   `json:"approvalId,omitempty"`
+	ThreadID               string                   `json:"threadId,omitempty"`
+	TurnID                 string                   `json:"turnId,omitempty"`
+	ItemID                 string                   `json:"itemId,omitempty"`
+	Command                string                   `json:"command,omitempty"`
+	Cwd                    string                   `json:"cwd,omitempty"`
+	Reason                 string                   `json:"reason,omitempty"`
+	GrantRoot              string                   `json:"grantRoot,omitempty"`
+	NetworkApprovalContext json.RawMessage          `json:"networkApprovalContext,omitempty"`
+	Permissions            json.RawMessage          `json:"permissions,omitempty"`
+	ServerName             string                   `json:"serverName,omitempty"`
+	Message                string                   `json:"message,omitempty"`
+	Mode                   string                   `json:"mode,omitempty"`
+	RequestedSchema        json.RawMessage          `json:"requestedSchema,omitempty"`
+	Questions              []codexUserInputQuestion `json:"questions,omitempty"`
 }
 
 type decisionApprovalResponse struct {
@@ -549,6 +566,52 @@ type permissionsApprovalResponse struct {
 type elicitationResponse struct {
 	Action  string         `json:"action"`
 	Content map[string]any `json:"content"`
+}
+
+type codexUserInputAnswerEntry struct {
+	Answers []string `json:"answers"`
+}
+
+type codexUserInputResponse struct {
+	Answers map[string]codexUserInputAnswerEntry `json:"answers"`
+}
+
+func buildCodexUserInputWireResult(questions []protocol.QuestionPrompt, answers []protocol.QuestionAnswer, cancelled bool) any {
+	res := codexUserInputResponse{
+		Answers: make(map[string]codexUserInputAnswerEntry, len(questions)),
+	}
+	if cancelled {
+		return res
+	}
+	byID := make(map[string]protocol.QuestionAnswer, len(answers))
+	for _, a := range answers {
+		byID[strings.TrimSpace(a.QuestionID)] = a
+	}
+	for _, q := range questions {
+		ans, ok := byID[q.ID]
+		if !ok {
+			continue
+		}
+		optByID := make(map[string]string, len(q.Options))
+		for _, o := range q.Options {
+			optByID[o.ID] = o.Label
+		}
+		var vals []string
+		for _, oid := range ans.OptionIDs {
+			if label, found := optByID[oid]; found {
+				vals = append(vals, label)
+			} else if strings.TrimSpace(oid) != "" {
+				vals = append(vals, oid)
+			}
+		}
+		if trimmed := strings.TrimSpace(ans.Other); trimmed != "" {
+			vals = append(vals, trimmed)
+		}
+		if len(vals) > 0 {
+			res.Answers[q.ID] = codexUserInputAnswerEntry{Answers: vals}
+		}
+	}
+	return res
 }
 
 func buildApprovalWireResult(method string, rawPermissions json.RawMessage, decision protocol.ApprovalDecision, cancelled bool) any {
@@ -771,6 +834,16 @@ func formatContextAttachmentXML(att protocol.ContextAttachment) string {
 
 // buildSteerInputs formats InlineAnnotations (`<diff_review_note ...>`) and mid-turn instructions.
 func buildSteerInputs(instruction string, annotations []protocol.InlineAnnotation) []codexUserInput {
+	return buildSteerInputsWithAttachments("", instruction, annotations, nil, nil)
+}
+
+func buildSteerInputsWithAttachments(
+	worktreePath string,
+	instruction string,
+	annotations []protocol.InlineAnnotation,
+	attachments []protocol.ContextAttachment,
+	materialize func(adapter.ImageAttachmentData) (string, error),
+) []codexUserInput {
 	var parts []string
 	for _, ann := range annotations {
 		side := ann.Side
@@ -793,10 +866,13 @@ func buildSteerInputs(instruction string, annotations []protocol.InlineAnnotatio
 		}
 	}
 	text.WriteString(instruction)
-	return []codexUserInput{{
-		Type: "text",
-		Text: text.String(),
-	}}
+	if len(attachments) == 0 {
+		return []codexUserInput{{
+			Type: "text",
+			Text: text.String(),
+		}}
+	}
+	return buildTurnInputsWithImageMaterializer(worktreePath, text.String(), attachments, materialize)
 }
 
 // ParseUnifiedDiff parses a turn-level unified git diff into per-file DiffFileStats and line totals.

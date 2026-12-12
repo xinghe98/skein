@@ -5418,3 +5418,170 @@ func TestDaemonWSSWildcardAdvertiseAndPublicURLOverride(t *testing.T) {
 		t.Fatalf("unexpected PairingBundle metadata: %+v", bundle)
 	}
 }
+
+func TestOrchestratorTurnSendAtomicConcurrentSteerAndInterruptPromote(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// Part A: Steerable session — two rapid concurrent steers via turn.send must NEVER
+	// overwrite each other or abort the active turn, and delivery="steer" on idle starts cleanly.
+	steerableDrv := &controlledDriver{kind: protocol.HarnessCodex, canSteer: true, blocking: true}
+	noSteerDrv := &controlledDriver{kind: protocol.HarnessOpenCode, canSteer: false, blocking: true}
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{steerableDrv, noSteerDrv},
+		SkipCatalogPrewarm: true,
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repoDir := initGitRepo(t)
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repoDir}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var steerSess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Steerable Atomic Send",
+		Harness:   protocol.HarnessCodex,
+	}, &steerSess); err != nil {
+		t.Fatalf("session.create steerSess: %v", err)
+	}
+
+	// 1. Sending with delivery="steer" while IDLE starts cleanly instead of failing with conflict.
+	var idleRes protocol.SendTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+		SessionID:   steerSess.ID,
+		Prompt:      "turn-1",
+		Delivery:    protocol.SendDeliverySteer,
+		ClientMsgID: "cmsg-idle-1",
+	}, &idleRes); err != nil {
+		t.Fatalf("turn.send idle steer: %v", err)
+	}
+	if idleRes.Action != "started" || idleRes.TurnID == "" || idleRes.ClientMsgID != "cmsg-idle-1" {
+		t.Fatalf("unexpected idle turn.send result: %+v", idleRes)
+	}
+	hSteer := steerableDrv.HandleForSession(steerSess.ID)
+	if hSteer == nil {
+		t.Fatal("expected controlledHandle for steerSess")
+	}
+	<-hSteer.turnStartedCh
+
+	// 2. Two rapid concurrent steers must BOTH succeed and keep the active turn alive!
+	errCh := make(chan error, 2)
+	resCh := make(chan protocol.SendTurnResult, 2)
+	for _, msg := range []string{"interject-1", "interject-2"} {
+		msg := msg
+		go func() {
+			var r protocol.SendTurnResult
+			err := cli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+				SessionID:   steerSess.ID,
+				Prompt:      msg,
+				Delivery:    protocol.SendDeliverySteer,
+				ClientMsgID: "cmsg-" + msg,
+			}, &r)
+			errCh <- err
+			resCh <- r
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("concurrent turn.send steer[%d] failed: %v", i, err)
+		}
+		r := <-resCh
+		if r.Action != "steered" {
+			t.Fatalf("expected action=steered for concurrent steer[%d], got %+v", i, r)
+		}
+	}
+	if !srv.Orchestrator().IsSessionRunning(steerSess.ID) {
+		t.Fatal("expected active turn to remain running after concurrent steers")
+	}
+	hSteer.releaseCh <- "end_turn"
+
+	// Part B: Non-steerable session — delivery="interrupt" & turn.promote(interrupt=true)
+	// cancel the active turn and automatically dispatch the interrupting prompt on stop_reason="cancelled"!
+	var noSteerSess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Interrupt-And-Send Session",
+		Harness:   protocol.HarnessOpenCode,
+	}, &noSteerSess); err != nil {
+		t.Fatalf("session.create noSteerSess: %v", err)
+	}
+
+	var startRes protocol.SendTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+		SessionID: noSteerSess.ID,
+		Prompt:    "long-running-turn",
+		Delivery:  protocol.SendDeliveryAuto,
+	}, &startRes); err != nil {
+		t.Fatalf("turn.send start noSteerSess: %v", err)
+	}
+	hNoSteer := noSteerDrv.HandleForSession(noSteerSess.ID)
+	if hNoSteer == nil {
+		t.Fatal("expected controlledHandle for noSteerSess")
+	}
+	if p := <-hNoSteer.turnStartedCh; p != "long-running-turn" {
+		t.Fatalf("unexpected initial prompt: %q", p)
+	}
+
+	// Queue a normal follow-up first, then send an interrupt-and-send message!
+	var normQ protocol.SendTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+		SessionID: noSteerSess.ID,
+		Prompt:    "normal-followup",
+		Delivery:  protocol.SendDeliveryAuto,
+	}, &normQ); err != nil {
+		t.Fatalf("turn.send normal queue: %v", err)
+	}
+	if normQ.Action != "queued" || normQ.Position != 1 {
+		t.Fatalf("expected queued pos=1, got %+v", normQ)
+	}
+
+	var intrRes protocol.SendTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+		SessionID:   noSteerSess.ID,
+		Prompt:      "urgent-interrupt-prompt",
+		Delivery:    protocol.SendDeliveryInterrupt,
+		ClientMsgID: "cmsg-urgent",
+	}, &intrRes); err != nil {
+		t.Fatalf("turn.send interrupt: %v", err)
+	}
+	if intrRes.Action != "interrupt_queued" || intrRes.Position != 1 {
+		t.Fatalf("expected interrupt_queued pos=1, got %+v", intrRes)
+	}
+
+	// Release active turn as "cancelled" — urgent-interrupt-prompt MUST auto-dispatch ahead of normal-followup!
+	hNoSteer.releaseCh <- "cancelled"
+	select {
+	case p := <-hNoSteer.turnStartedCh:
+		if p != "urgent-interrupt-prompt" {
+			t.Fatalf("expected urgent-interrupt-prompt auto-dispatched after cancel, got %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for interrupt-and-send prompt dispatch after cancelled turn")
+	}
+
+	// Now promote normal-followup with interrupt=true while urgent-interrupt-prompt is running!
+	var promoRes protocol.SendTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnPromote, protocol.PromoteQueuedTurnParams{
+		SessionID: noSteerSess.ID,
+		QueueID:   normQ.QueueID,
+		Interrupt: true,
+	}, &promoRes); err != nil {
+		t.Fatalf("turn.promote interrupt: %v", err)
+	}
+	if promoRes.Action != "interrupt_queued" || promoRes.Position != 1 {
+		t.Fatalf("expected interrupt_queued from turn.promote, got %+v", promoRes)
+	}
+	hNoSteer.releaseCh <- "cancelled"
+	select {
+	case p := <-hNoSteer.turnStartedCh:
+		if p != "normal-followup" {
+			t.Fatalf("expected promoted normal-followup auto-dispatched after cancel, got %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for promoted interrupt prompt dispatch")
+	}
+	hNoSteer.releaseCh <- "end_turn"
+}

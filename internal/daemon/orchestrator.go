@@ -100,6 +100,7 @@ type turnState struct {
 type steerState struct {
 	turnID             string
 	instruction        string
+	attachments        []protocol.ContextAttachment
 	annotations        []protocol.InlineAnnotation
 	clientMsgID        string
 	logMu              sync.Mutex
@@ -107,11 +108,13 @@ type steerState struct {
 }
 
 type queuedTurn struct {
-	queueID     string
-	prompt      string
-	attachments []protocol.ContextAttachment
-	hopDepth    int
-	createdAt   time.Time
+	queueID           string
+	prompt            string
+	attachments       []protocol.ContextAttachment
+	clientMsgID       string
+	interruptDispatch bool
+	hopDepth          int
+	createdAt         time.Time
 }
 
 type liveSession struct {
@@ -124,7 +127,7 @@ type liveSession struct {
 
 	mu               sync.Mutex
 	activeTurn       *turnState
-	pendingSteer     *steerState
+	pendingSteers    []*steerState
 	queuedTurns      []queuedTurn
 	dispatchingCount int
 	abortedTurns     map[string]struct{}
@@ -133,6 +136,28 @@ type liveSession struct {
 	hasDiffBaseline  bool
 
 	diffMu sync.Mutex
+}
+
+func (ls *liveSession) hasPendingSteerLocked(st *steerState) bool {
+	return slices.Contains(ls.pendingSteers, st)
+}
+
+func (ls *liveSession) removePendingSteerLocked(st *steerState) {
+	if idx := slices.Index(ls.pendingSteers, st); idx >= 0 {
+		ls.pendingSteers = slices.Delete(ls.pendingSteers, idx, idx+1)
+	}
+}
+
+func (ls *liveSession) matchPendingSteerLocked(turnID string) *steerState {
+	for _, st := range ls.pendingSteers {
+		if st == nil || st.turnSteeredEmitted {
+			continue
+		}
+		if turnID == "" || st.turnID == "" || st.turnID == turnID {
+			return st
+		}
+	}
+	return nil
 }
 
 // Orchestrator manages registered harness drivers, dynamic model catalogs, live SessionHandles,
@@ -1782,6 +1807,518 @@ func (o *Orchestrator) QueuePeerTurn(ctx context.Context, params protocol.QueueT
 	}, nil
 }
 
+// SendTurn atomically resolves the session's live turn state and delivers the user's message
+// according to params.Delivery ("auto" | "steer" | "queue" | "interrupt"), eliminating client-side
+// running/idle TOCTOU races and falling back cleanly when a turn ends or starts mid-flight.
+func (o *Orchestrator) SendTurn(
+	ctx context.Context,
+	params protocol.SendTurnParams,
+	clientMsgID string,
+) (protocol.SendTurnResult, error) {
+	sessionID := strings.TrimSpace(params.SessionID)
+	if sessionID == "" {
+		return protocol.SendTurnResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
+	}
+	if strings.TrimSpace(params.Prompt) == "" && len(params.Attachments) == 0 && len(params.Annotations) == 0 {
+		return protocol.SendTurnResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "prompt, attachments, or annotations must not be empty", nil)
+	}
+
+	msgID := strings.TrimSpace(clientMsgID)
+	if msgID == "" {
+		msgID = strings.TrimSpace(params.ClientMsgID)
+	}
+	delivery := params.Delivery
+	switch delivery {
+	case "", protocol.SendDeliveryAuto:
+		delivery = protocol.SendDeliveryAuto
+	case protocol.SendDeliverySteer, protocol.SendDeliveryQueue, protocol.SendDeliveryInterrupt:
+	default:
+		return protocol.SendTurnResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("unsupported delivery mode %q", delivery),
+			map[string]any{"delivery": string(delivery)},
+		)
+	}
+
+	o.liveMu.RLock()
+	if op := o.busyOps[sessionID]; op != "" {
+		o.liveMu.RUnlock()
+		return protocol.SendTurnResult{}, protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			fmt.Sprintf("session is busy (%s in progress)", op),
+			map[string]any{"session_id": sessionID, "operation": op},
+		)
+	}
+	o.liveMu.RUnlock()
+
+	ls, sess, err := o.ensureLiveSession(ctx, sessionID)
+	if err != nil {
+		return protocol.SendTurnResult{}, err
+	}
+	caps := sess.Capabilities
+	if ls.handle != nil {
+		caps = ls.handle.Capabilities()
+	}
+
+	// Prepare start/queue payload (formatting any inline annotations into prompt + attachments).
+	fullPrompt := params.Prompt
+	fullAttachments := slices.Clone(params.Attachments)
+	if len(params.Annotations) > 0 {
+		fullPrompt = formatAnnotationsPrompt(params.Prompt, params.Annotations)
+		for _, ann := range params.Annotations {
+			fullAttachments = append(fullAttachments, protocol.ContextAttachment{
+				Kind:      "diff_annotation",
+				Path:      ann.FilePath,
+				StartLine: ann.Line,
+				EndLine:   ann.Line,
+				Content:   ann.Comment,
+			})
+		}
+	}
+
+	enqueueAndMaybeInterrupt := func(front bool, interrupt bool) (protocol.SendTurnResult, bool, error) {
+		queueID, idErr := randomPrefixedID("q_")
+		if idErr != nil {
+			return protocol.SendTurnResult{}, false, idErr
+		}
+		item := queuedTurn{
+			queueID:           queueID,
+			prompt:            fullPrompt,
+			attachments:       slices.Clone(fullAttachments),
+			clientMsgID:       msgID,
+			interruptDispatch: interrupt,
+			createdAt:         time.Now().UTC(),
+		}
+
+		ls.mu.Lock()
+		isBusy := ls.activeTurn != nil || ls.dispatchingCount > 0 || len(ls.queuedTurns) > 0
+		if !isBusy {
+			ls.mu.Unlock()
+			return protocol.SendTurnResult{}, true, nil // retry as immediate start!
+		}
+		if front {
+			ls.queuedTurns = append([]queuedTurn{item}, ls.queuedTurns...)
+		} else {
+			ls.queuedTurns = append(ls.queuedTurns, item)
+		}
+		pos := len(ls.queuedTurns)
+		if front {
+			pos = 1
+		}
+		ls.mu.Unlock()
+
+		env, appErr := o.store.AppendEvent(ctx, sessionID, "", protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+			QueueID:     queueID,
+			SessionID:   sessionID,
+			Prompt:      item.prompt,
+			Attachments: slices.Clone(item.attachments),
+			Action:      "queued",
+			Position:    pos,
+			ClientMsgID: msgID,
+			Interrupt:   interrupt,
+		})
+		if appErr != nil {
+			ls.mu.Lock()
+			if idx := slices.IndexFunc(ls.queuedTurns, func(q queuedTurn) bool { return q.queueID == queueID }); idx >= 0 {
+				ls.queuedTurns = slices.Delete(ls.queuedTurns, idx, idx+1)
+			}
+			ls.mu.Unlock()
+			return protocol.SendTurnResult{}, false, appErr
+		}
+		o.hub.Publish(env)
+
+		action := "queued"
+		if interrupt {
+			action = "interrupt_queued"
+			o.triggerInterruptForQueuedItem(ls, queueID)
+		}
+		return protocol.SendTurnResult{
+			SessionID:   sessionID,
+			Action:      action,
+			QueueID:     queueID,
+			Position:    pos,
+			ClientMsgID: msgID,
+		}, false, nil
+	}
+
+	for attempt := 0; attempt < 3; attempt++ {
+		ls.mu.Lock()
+		isBusy := ls.activeTurn != nil || ls.dispatchingCount > 0 || len(ls.queuedTurns) > 0
+		hasActiveTurn := ls.activeTurn != nil
+		activeTurnID := ""
+		if ls.activeTurn != nil {
+			activeTurnID = ls.activeTurn.turnID
+		}
+		ls.mu.Unlock()
+
+		if !isBusy {
+			turnID, startErr := o.startTurnOnLive(ctx, ls, protocol.StartTurnParams{
+				SessionID:   sessionID,
+				Prompt:      fullPrompt,
+				Attachments: fullAttachments,
+			}, msgID, 0, nil)
+			if startErr == nil {
+				return protocol.SendTurnResult{
+					SessionID:   sessionID,
+					Action:      "started",
+					TurnID:      turnID,
+					ClientMsgID: msgID,
+				}, nil
+			}
+			if isTurnStateConflictErr(startErr) {
+				continue
+			}
+			return protocol.SendTurnResult{}, startErr
+		}
+
+		switch delivery {
+		case protocol.SendDeliveryQueue:
+			res, becameIdle, qErr := enqueueAndMaybeInterrupt(false, false)
+			if becameIdle {
+				continue
+			}
+			return res, qErr
+
+		case protocol.SendDeliveryInterrupt:
+			if caps.SupportsCancel {
+				res, becameIdle, qErr := enqueueAndMaybeInterrupt(true, true)
+				if becameIdle {
+					continue
+				}
+				return res, qErr
+			}
+			res, becameIdle, qErr := enqueueAndMaybeInterrupt(false, false)
+			if becameIdle {
+				continue
+			}
+			return res, qErr
+
+		case protocol.SendDeliverySteer, protocol.SendDeliveryAuto:
+			if caps.CanSteer && hasActiveTurn {
+				steerTurnID, steerErr := o.steerTurnWithHop(ctx, protocol.SteerTurnParams{
+					SessionID:   sessionID,
+					TurnID:      activeTurnID,
+					Instruction: params.Prompt,
+					Attachments: params.Attachments,
+					Annotations: params.Annotations,
+				}, msgID, 0)
+				if steerErr == nil {
+					return protocol.SendTurnResult{
+						SessionID:   sessionID,
+						Action:      "steered",
+						TurnID:      steerTurnID,
+						ClientMsgID: msgID,
+					}, nil
+				}
+				if !isSteerRecoverableErr(steerErr) {
+					return protocol.SendTurnResult{}, steerErr
+				}
+				// Re-check live state: if turn ended during steer attempt, start immediately;
+				// otherwise fall back to interrupt-and-send (explicit steer) or queue (auto).
+				ls.mu.Lock()
+				stillBusy := ls.activeTurn != nil || ls.dispatchingCount > 0 || len(ls.queuedTurns) > 0
+				ls.mu.Unlock()
+				if !stillBusy {
+					continue
+				}
+				if delivery == protocol.SendDeliverySteer && caps.SupportsCancel {
+					res, becameIdle, qErr := enqueueAndMaybeInterrupt(true, true)
+					if becameIdle {
+						continue
+					}
+					return res, qErr
+				}
+				res, becameIdle, qErr := enqueueAndMaybeInterrupt(false, false)
+				if becameIdle {
+					continue
+				}
+				return res, qErr
+			}
+
+			if delivery == protocol.SendDeliverySteer && caps.SupportsCancel {
+				res, becameIdle, qErr := enqueueAndMaybeInterrupt(true, true)
+				if becameIdle {
+					continue
+				}
+				return res, qErr
+			}
+			res, becameIdle, qErr := enqueueAndMaybeInterrupt(false, false)
+			if becameIdle {
+				continue
+			}
+			return res, qErr
+		}
+	}
+
+	// Final fallback: enqueue cleanly so a valid send never fails due to repeated state flips.
+	res, _, err := enqueueAndMaybeInterrupt(false, false)
+	return res, err
+}
+
+// PromoteQueuedTurn atomically promotes a queued turn by queueID: starting it immediately if idle,
+// steering the active turn if supported (and !params.Interrupt), or interrupting the active turn
+// and dispatching it immediately next so queued prompts are never lost or duplicated.
+func (o *Orchestrator) PromoteQueuedTurn(
+	ctx context.Context,
+	params protocol.PromoteQueuedTurnParams,
+) (protocol.SendTurnResult, error) {
+	sessionID := strings.TrimSpace(params.SessionID)
+	queueID := strings.TrimSpace(params.QueueID)
+	if sessionID == "" || queueID == "" {
+		return protocol.SendTurnResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id and queue_id are required", nil)
+	}
+
+	sess, err := o.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return protocol.SendTurnResult{}, err
+	}
+	ls, ok := o.getLiveSession(sessionID)
+	if !ok {
+		return protocol.SendTurnResult{}, protocol.NewRPCError(
+			protocol.CodeNotFound,
+			protocol.ErrInvalidParams,
+			"queued turn not found",
+			map[string]any{"session_id": sessionID, "queue_id": queueID},
+		)
+	}
+	caps := sess.Capabilities
+	if ls.handle != nil {
+		caps = ls.handle.Capabilities()
+	}
+
+	ls.mu.Lock()
+	idx := slices.IndexFunc(ls.queuedTurns, func(q queuedTurn) bool {
+		return q.queueID == queueID
+	})
+	if idx < 0 {
+		ls.mu.Unlock()
+		return protocol.SendTurnResult{}, protocol.NewRPCError(
+			protocol.CodeNotFound,
+			protocol.ErrInvalidParams,
+			"queued turn not found",
+			map[string]any{"session_id": sessionID, "queue_id": queueID},
+		)
+	}
+	item := ls.queuedTurns[idx]
+	ls.queuedTurns = slices.Delete(ls.queuedTurns, idx, idx+1)
+	isRunning := ls.activeTurn != nil || ls.dispatchingCount > 0
+	hasActiveTurn := ls.activeTurn != nil
+	activeTurnID := ""
+	if ls.activeTurn != nil {
+		activeTurnID = ls.activeTurn.turnID
+	}
+	ls.mu.Unlock()
+
+	restoreToQueue := func(front bool, interrupt bool) error {
+		item.interruptDispatch = interrupt
+		ls.mu.Lock()
+		if front {
+			ls.queuedTurns = append([]queuedTurn{item}, ls.queuedTurns...)
+		} else {
+			if idx > len(ls.queuedTurns) {
+				idx = len(ls.queuedTurns)
+			}
+			ls.queuedTurns = slices.Insert(ls.queuedTurns, idx, item)
+		}
+		pos := idx + 1
+		if front {
+			pos = 1
+		}
+		ls.mu.Unlock()
+
+		env, appErr := o.store.AppendEvent(ctx, sessionID, "", protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+			QueueID:     item.queueID,
+			SessionID:   sessionID,
+			Prompt:      item.prompt,
+			Attachments: slices.Clone(item.attachments),
+			Action:      "queued",
+			Position:    pos,
+			Interrupt:   interrupt,
+		})
+		if appErr == nil {
+			o.hub.Publish(env)
+		}
+		return appErr
+	}
+
+	emitPromoted := func() {
+		if env, appErr := o.store.AppendEvent(ctx, sessionID, "", protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+			QueueID:     item.queueID,
+			SessionID:   sessionID,
+			Prompt:      item.prompt,
+			Attachments: slices.Clone(item.attachments),
+			Action:      "promoted",
+			Position:    0,
+		}); appErr == nil {
+			o.hub.Publish(env)
+		}
+	}
+
+	// Case 1: Session is idle -> start immediately.
+	if !isRunning {
+		turnID, startErr := o.startTurnOnLive(ctx, ls, protocol.StartTurnParams{
+			SessionID:   sessionID,
+			Prompt:      item.prompt,
+			Attachments: item.attachments,
+		}, "", item.hopDepth, nil)
+		if startErr == nil {
+			emitPromoted()
+			return protocol.SendTurnResult{
+				SessionID: sessionID,
+				Action:    "started",
+				TurnID:    turnID,
+				QueueID:   item.queueID,
+			}, nil
+		}
+		if !isTurnStateConflictErr(startErr) {
+			_ = restoreToQueue(false, false)
+			return protocol.SendTurnResult{}, startErr
+		}
+		// Turn became busy right as we promoted; fall through to running handling.
+		ls.mu.Lock()
+		hasActiveTurn = ls.activeTurn != nil
+		if ls.activeTurn != nil {
+			activeTurnID = ls.activeTurn.turnID
+		}
+		ls.mu.Unlock()
+	}
+
+	// Case 2: Running + CanSteer + !Interrupt -> try mid-turn steer first.
+	if !params.Interrupt && caps.CanSteer && hasActiveTurn {
+		steerTurnID, steerErr := o.steerTurnWithHop(ctx, protocol.SteerTurnParams{
+			SessionID:   sessionID,
+			TurnID:      activeTurnID,
+			Instruction: item.prompt,
+			Attachments: item.attachments,
+		}, "", item.hopDepth)
+		if steerErr == nil {
+			emitPromoted()
+			return protocol.SendTurnResult{
+				SessionID: sessionID,
+				Action:    "steered",
+				TurnID:    steerTurnID,
+				QueueID:   item.queueID,
+			}, nil
+		}
+		if isSteerRecoverableErr(steerErr) {
+			ls.mu.Lock()
+			stillRunning := ls.activeTurn != nil || ls.dispatchingCount > 0
+			ls.mu.Unlock()
+			if !stillRunning {
+				turnID, startErr := o.startTurnOnLive(ctx, ls, protocol.StartTurnParams{
+					SessionID:   sessionID,
+					Prompt:      item.prompt,
+					Attachments: item.attachments,
+				}, "", item.hopDepth, nil)
+				if startErr == nil {
+					emitPromoted()
+					return protocol.SendTurnResult{
+						SessionID: sessionID,
+						Action:    "started",
+						TurnID:    turnID,
+						QueueID:   item.queueID,
+					}, nil
+				}
+			}
+			if !caps.SupportsCancel {
+				_ = restoreToQueue(false, false)
+				return protocol.SendTurnResult{}, steerErr
+			}
+		} else {
+			_ = restoreToQueue(false, false)
+			return protocol.SendTurnResult{}, steerErr
+		}
+	}
+
+	// Case 3: Running + (!CanSteer || params.Interrupt || steer fell back) -> interrupt & dispatch next.
+	if !caps.SupportsCancel {
+		_ = restoreToQueue(false, false)
+		return protocol.SendTurnResult{}, protocol.NewRPCError(
+			protocol.CodeCapabilityUnsupported,
+			protocol.ErrCapabilityUnsupported,
+			"session harness does not support mid-turn steering or cancellation",
+			map[string]any{"session_id": sessionID, "harness": string(sess.Harness)},
+		)
+	}
+
+	if err := restoreToQueue(true, true); err != nil {
+		return protocol.SendTurnResult{}, err
+	}
+	o.triggerInterruptForQueuedItem(ls, item.queueID)
+	return protocol.SendTurnResult{
+		SessionID: sessionID,
+		Action:    "interrupt_queued",
+		QueueID:   item.queueID,
+		Position:  1,
+	}, nil
+}
+
+// triggerInterruptForQueuedItem cancels the active turn asynchronously and dispatches
+// the queued interrupt item immediately if the active turn had already settled.
+func (o *Orchestrator) triggerInterruptForQueuedItem(ls *liveSession, queueID string) {
+	if ls == nil {
+		return
+	}
+	o.goBg(func() {
+		if o.bgCtx.Err() != nil {
+			return
+		}
+		if o.approvals != nil {
+			o.approvals.CancelSessionApprovals(ls.sessionID)
+		}
+
+		ls.mu.Lock()
+		activeTurnID := ""
+		if ls.activeTurn != nil {
+			activeTurnID = ls.activeTurn.turnID
+		}
+		hasActive := ls.activeTurn != nil || ls.dispatchingCount > 0
+		ls.mu.Unlock()
+
+		if hasActive && ls.handle != nil {
+			cancelCtx, cancel := context.WithTimeout(o.bgCtx, 4*time.Second)
+			_ = ls.handle.CancelTurn(cancelCtx, activeTurnID)
+			cancel()
+		}
+
+		// If the turn already completed before CancelTurn took effect (or completed without
+		// triggering dispatch), immediately pop and dispatch this queued item.
+		var immediate *queuedTurn
+		ls.mu.Lock()
+		if ls.activeTurn == nil && ls.dispatchingCount == 0 && len(ls.queuedTurns) > 0 && ls.queuedTurns[0].queueID == queueID {
+			item := ls.queuedTurns[0]
+			ls.queuedTurns = ls.queuedTurns[1:]
+			ls.dispatchingCount++
+			immediate = &item
+		}
+		ls.mu.Unlock()
+		if immediate != nil {
+			o.triggerQueuedTurnDispatch(ls, *immediate)
+		}
+	})
+}
+
+func isTurnStateConflictErr(err error) bool {
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	return rpcErr.ErrorCode == protocol.ErrSessionBusy || rpcErr.Code == protocol.CodeConflict
+}
+
+func isSteerRecoverableErr(err error) bool {
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	return rpcErr.Code == protocol.CodeConflict ||
+		rpcErr.ErrorCode == protocol.ErrSessionBusy ||
+		rpcErr.ErrorCode == protocol.ErrCapabilityUnsupported ||
+		rpcErr.Code == protocol.CodeCapabilityUnsupported
+}
+
 // DequeueTurn removes a pending queued follow-up prompt before it is dispatched.
 func (o *Orchestrator) DequeueTurn(ctx context.Context, sessionID, queueID string) error {
 	sessionID = strings.TrimSpace(sessionID)
@@ -1962,15 +2499,20 @@ func (o *Orchestrator) steerTurnWithHop(ctx context.Context, params protocol.Ste
 	if sessionID == "" {
 		return "", protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
 	}
-	if strings.TrimSpace(params.Instruction) == "" && len(params.Annotations) == 0 {
-		return "", protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "instruction or annotations must not be empty", nil)
+	if strings.TrimSpace(params.Instruction) == "" && len(params.Attachments) == 0 && len(params.Annotations) == 0 {
+		return "", protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "instruction, attachments, or annotations must not be empty", nil)
 	}
 
 	sess, err := o.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return "", err
 	}
-	if !sess.Capabilities.CanSteer {
+	ls, ok := o.getLiveSession(sessionID)
+	canSteer := sess.Capabilities.CanSteer
+	if ok && ls != nil && ls.handle != nil {
+		canSteer = ls.handle.Capabilities().CanSteer
+	}
+	if !canSteer {
 		return "", protocol.NewRPCError(
 			protocol.CodeCapabilityUnsupported,
 			protocol.ErrCapabilityUnsupported,
@@ -1979,7 +2521,6 @@ func (o *Orchestrator) steerTurnWithHop(ctx context.Context, params protocol.Ste
 		)
 	}
 
-	ls, ok := o.getLiveSession(sessionID)
 	if !ok {
 		return "", protocol.NewRPCError(
 			protocol.CodeConflict,
@@ -2010,30 +2551,28 @@ func (o *Orchestrator) steerTurnWithHop(ctx context.Context, params protocol.Ste
 	st := &steerState{
 		turnID:      turnID,
 		instruction: params.Instruction,
-		annotations: params.Annotations,
+		attachments: slices.Clone(params.Attachments),
+		annotations: slices.Clone(params.Annotations),
 		clientMsgID: strings.TrimSpace(clientMsgID),
 	}
-	ls.pendingSteer = st
+	ls.pendingSteers = append(ls.pendingSteers, st)
 	ls.mu.Unlock()
 
 	if err := ls.handle.SteerTurn(ctx, adapter.SteerRequest{
 		TurnID:      turnID,
 		Instruction: params.Instruction,
-		Annotations: params.Annotations,
+		Attachments: slices.Clone(params.Attachments),
+		Annotations: slices.Clone(params.Annotations),
 	}); err != nil {
 		ls.mu.Lock()
-		if ls.pendingSteer == st {
-			ls.pendingSteer = nil
-		}
+		ls.removePendingSteerLocked(st)
 		ls.mu.Unlock()
 		return "", toRPCError(err)
 	}
 
 	if err := o.ensureTurnSteeredLogged(ctx, ls, st); err != nil {
 		ls.mu.Lock()
-		if ls.pendingSteer == st {
-			ls.pendingSteer = nil
-		}
+		ls.removePendingSteerLocked(st)
 		ls.mu.Unlock()
 		o.abortUnloggedTurn(ls, active, turnID)
 		return "", err
@@ -2087,8 +2626,14 @@ func (o *Orchestrator) abortUnloggedTurn(ls *liveSession, ts *turnState, fallbac
 	if ls.activeTurn != nil && ((ts != nil && ls.activeTurn == ts) || (turnID != "" && ls.activeTurn.turnID == turnID)) {
 		ls.activeTurn = nil
 	}
-	if ls.pendingSteer != nil && (turnID == "" || ls.pendingSteer.turnID == turnID) {
-		ls.pendingSteer = nil
+	if len(ls.pendingSteers) > 0 {
+		if turnID == "" {
+			ls.pendingSteers = nil
+		} else {
+			ls.pendingSteers = slices.DeleteFunc(ls.pendingSteers, func(st *steerState) bool {
+				return st == nil || st.turnID == "" || st.turnID == turnID
+			})
+		}
 	}
 	ls.mu.Unlock()
 }
@@ -3419,7 +3964,7 @@ func (o *Orchestrator) logTurnSteered(
 		ls.mu.Unlock()
 		return nil
 	}
-	if ls.pendingSteer != st {
+	if !ls.hasPendingSteerLocked(st) {
 		ls.mu.Unlock()
 		return protocol.NewRPCError(
 			protocol.CodeConflict,
@@ -3436,7 +3981,8 @@ func (o *Orchestrator) logTurnSteered(
 		payload = protocol.TurnSteeredPayload{
 			TurnID:      st.turnID,
 			Instruction: st.instruction,
-			Annotations: st.annotations,
+			Attachments: slices.Clone(st.attachments),
+			Annotations: slices.Clone(st.annotations),
 		}
 	}
 	clientMsgID := st.clientMsgID
@@ -3453,9 +3999,7 @@ func (o *Orchestrator) logTurnSteered(
 
 	ls.mu.Lock()
 	st.turnSteeredEmitted = true
-	if ls.pendingSteer == st {
-		ls.pendingSteer = nil
-	}
+	ls.removePendingSteerLocked(st)
 	ls.mu.Unlock()
 
 	o.hub.Publish(env)
@@ -3601,10 +4145,7 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 
 	case protocol.EventTurnSteered:
 		s.ls.mu.Lock()
-		st := s.ls.pendingSteer
-		if st != nil && turnID != "" && st.turnID != turnID {
-			st = nil
-		}
+		st := s.ls.matchPendingSteerLocked(turnID)
 		hasActiveTurn := s.ls.activeTurn != nil
 		s.ls.mu.Unlock()
 		if st != nil {
@@ -3710,7 +4251,7 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 		if s.ls.activeTurn != nil && (turnID == "" || s.ls.activeTurn.turnID == turnID) {
 			s.ls.activeTurn = nil
 		}
-		if stopReason != "cancelled" && len(s.ls.queuedTurns) > 0 {
+		if len(s.ls.queuedTurns) > 0 && (stopReason != "cancelled" || s.ls.queuedTurns[0].interruptDispatch) {
 			item := s.ls.queuedTurns[0]
 			s.ls.queuedTurns = s.ls.queuedTurns[1:]
 			s.ls.dispatchingCount++

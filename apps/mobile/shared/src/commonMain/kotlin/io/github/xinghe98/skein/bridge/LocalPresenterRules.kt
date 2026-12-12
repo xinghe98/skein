@@ -779,6 +779,12 @@ object LocalPresenterRules {
     }
 
     private fun summarizeApprovalRequest(req: ApprovalRequest): String {
+        if (req.isQuestion) {
+            req.questions.firstOrNull { it.question.isNotBlank() }?.question?.trim()?.let { return it }
+            req.questions.firstOrNull { it.header.isNotBlank() }?.header?.trim()?.let { return it }
+            req.title.trim().takeIf { it.isNotEmpty() }?.let { return it }
+            req.message.trim().takeIf { it.isNotEmpty() }?.let { return it }
+        }
         req.command.trim().takeIf { it.isNotEmpty() }?.let { return it }
         req.filePath.trim().takeIf { it.isNotEmpty() }?.let { return it }
         req.filePaths.firstOrNull { it.isNotBlank() }?.trim()?.let { return it }

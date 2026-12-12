@@ -118,6 +118,7 @@ type QueuedTurn struct {
 	SessionID   string                       `json:"session_id"`
 	Prompt      string                       `json:"prompt"`
 	Attachments []protocol.ContextAttachment `json:"attachments,omitempty"`
+	Interrupt   bool                         `json:"interrupt,omitempty"`
 	CreatedAt   time.Time                    `json:"created_at"`
 }
 
@@ -290,6 +291,7 @@ type optimisticRecord struct {
 	msg         OptimisticMessage
 	startParams *protocol.StartTurnParams
 	steerParams *protocol.SteerTurnParams
+	sendParams  *protocol.SendTurnParams
 }
 
 type projectionStore struct {
@@ -729,6 +731,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				TurnID:      turnID,
 				Role:        protocol.RoleUser,
 				Content:     p.Instruction,
+				Attachments: slices.Clone(p.Attachments),
 				Annotations: slices.Clone(p.Annotations),
 				Steered:     true,
 				ClientMsgID: p.ClientMsgID,
@@ -746,6 +749,9 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		if targetSid == "" {
 			targetSid = sid
 		}
+		if p.ClientMsgID != "" {
+			ps.removeOptimistic(targetSid, p.ClientMsgID)
+		}
 		if targetSid == "" || strings.TrimSpace(p.QueueID) == "" {
 			return
 		}
@@ -757,12 +763,18 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				SessionID:   targetSid,
 				Prompt:      p.Prompt,
 				Attachments: slices.Clone(p.Attachments),
+				Interrupt:   p.Interrupt,
 				CreatedAt:   ev.Timestamp,
 			}
 			idx := slices.IndexFunc(tl.QueuedTurns, func(q QueuedTurn) bool {
 				return q.QueueID == p.QueueID
 			})
-			if idx >= 0 {
+			if p.Interrupt && p.Position == 1 && len(tl.QueuedTurns) > 0 {
+				if idx >= 0 {
+					tl.QueuedTurns = slices.Delete(tl.QueuedTurns, idx, idx+1)
+				}
+				tl.QueuedTurns = append([]QueuedTurn{item}, tl.QueuedTurns...)
+			} else if idx >= 0 {
 				tl.QueuedTurns[idx] = item
 			} else {
 				tl.QueuedTurns = append(tl.QueuedTurns, item)
@@ -1980,7 +1992,16 @@ func cloneDiffPayload(d protocol.DiffUpdatedPayload) protocol.DiffUpdatedPayload
 
 func cloneApprovalRequest(a protocol.ApprovalRequest) protocol.ApprovalRequest {
 	cp := a
+	cp.FilePaths = slices.Clone(a.FilePaths)
 	cp.Options = slices.Clone(a.Options)
+	if len(a.Questions) > 0 {
+		cp.Questions = make([]protocol.QuestionPrompt, len(a.Questions))
+		for i, q := range a.Questions {
+			qcp := q
+			qcp.Options = slices.Clone(q.Options)
+			cp.Questions[i] = qcp
+		}
+	}
 	return cp
 }
 

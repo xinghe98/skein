@@ -49,10 +49,11 @@ type TurnRequest struct {
 	Attachments []protocol.ContextAttachment
 }
 
-// SteerRequest injects mid-turn instructions or Diff review annotations.
+// SteerRequest injects mid-turn instructions, context attachments, or Diff review annotations.
 type SteerRequest struct {
 	TurnID      string
 	Instruction string
+	Attachments []protocol.ContextAttachment
 	Annotations []protocol.InlineAnnotation
 }
 

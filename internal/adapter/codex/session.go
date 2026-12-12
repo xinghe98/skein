@@ -35,6 +35,8 @@ type pendingApproval struct {
 	turnID      string
 	method      string
 	permissions json.RawMessage
+	form        *protocol.ParsedElicitationForm
+	questions   []protocol.QuestionPrompt
 	cancelCtx   context.CancelFunc
 	respondOnce sync.Once
 }
@@ -99,6 +101,7 @@ type Session struct {
 	resolvedApprovals map[string]struct{}
 
 	pendingTurnStart  *turnStartMeta
+	turnReadyCh       chan struct{}
 	activeSkeinTurnID string
 	activeCodexTurnID string
 	activeTurnStart   time.Time
@@ -420,6 +423,10 @@ func (s *Session) StartTurn(ctx context.Context, req adapter.TurnRequest) error 
 		startedAt: now,
 	}
 	s.pendingTurnStart = meta
+	if s.turnReadyCh != nil {
+		close(s.turnReadyCh)
+	}
+	s.turnReadyCh = make(chan struct{})
 	s.activeSkeinTurnID = skeinTurnID
 	s.activeCodexTurnID = ""
 	s.activeTurnStart = now
@@ -449,6 +456,10 @@ func (s *Session) StartTurn(ctx context.Context, req adapter.TurnRequest) error 
 		if s.pendingTurnStart == meta {
 			s.pendingTurnStart = nil
 			s.activeSkeinTurnID = ""
+			if s.turnReadyCh != nil {
+				close(s.turnReadyCh)
+				s.turnReadyCh = nil
+			}
 		}
 		s.mu.Unlock()
 		return err
@@ -468,6 +479,10 @@ func (s *Session) claimAndEmitTurnStarted(codexTurnID string) {
 			s.activeSkeinTurnID = codexTurnID
 		}
 		s.turnIDMap[codexTurnID] = s.activeSkeinTurnID
+		if s.turnReadyCh != nil {
+			close(s.turnReadyCh)
+			s.turnReadyCh = nil
+		}
 	}
 	if s.pendingTurnStart != nil && !s.pendingTurnStart.emitted {
 		s.pendingTurnStart.emitted = true
@@ -486,17 +501,40 @@ func (s *Session) claimAndEmitTurnStarted(codexTurnID string) {
 	}
 }
 
-// SteerTurn injects mid-turn instructions and/or diff review annotations via `turn/steer`
-// using the active Codex `expectedTurnId`, emitting `EventTurnSteered`.
+// SteerTurn injects mid-turn instructions, attachments, and/or diff review annotations via
+// `turn/steer` using the active Codex `expectedTurnId`, waiting briefly if a turn start is
+// still awaiting its upstream turn ID so early steers never fail due to startup races.
 func (s *Session) SteerTurn(ctx context.Context, req adapter.SteerRequest) error {
 	s.mu.Lock()
 	threadID := s.threadID
+	worktreePath := s.worktreePath
 	expectedTurnID := s.activeCodexTurnID
+	readyCh := s.turnReadyCh
+	pending := s.pendingTurnStart != nil
 	skeinTurnID := strings.TrimSpace(req.TurnID)
 	if skeinTurnID == "" {
 		skeinTurnID = s.activeSkeinTurnID
 	}
 	s.mu.Unlock()
+
+	if expectedTurnID == "" && pending && readyCh != nil {
+		waitTimer := time.NewTimer(2 * time.Second)
+		select {
+		case <-readyCh:
+		case <-waitTimer.C:
+		case <-ctx.Done():
+			waitTimer.Stop()
+			return ctx.Err()
+		}
+		waitTimer.Stop()
+
+		s.mu.Lock()
+		expectedTurnID = s.activeCodexTurnID
+		if skeinTurnID == "" {
+			skeinTurnID = s.activeSkeinTurnID
+		}
+		s.mu.Unlock()
+	}
 
 	if expectedTurnID == "" {
 		return protocol.NewRPCError(
@@ -507,15 +545,24 @@ func (s *Session) SteerTurn(ctx context.Context, req adapter.SteerRequest) error
 		)
 	}
 
+	inputs := buildSteerInputsWithAttachments(
+		worktreePath,
+		req.Instruction,
+		req.Annotations,
+		req.Attachments,
+		s.materializeUploadedImage,
+	)
+
 	params := turnSteerParams{
 		ThreadID:       threadID,
 		ExpectedTurnID: expectedTurnID,
-		Input:          buildSteerInputs(req.Instruction, req.Annotations),
+		Input:          inputs,
 	}
 
 	payload := protocol.TurnSteeredPayload{
 		TurnID:      skeinTurnID,
 		Instruction: req.Instruction,
+		Attachments: req.Attachments,
 		Annotations: req.Annotations,
 	}
 
@@ -1511,6 +1558,10 @@ func (s *Session) handleTurnCompleted(p turnLifecycleParams) {
 	if s.activeCodexTurnID == p.Turn.ID || p.Turn.ID == "" {
 		s.activeCodexTurnID = ""
 		s.activeSkeinTurnID = ""
+		if s.turnReadyCh != nil {
+			close(s.turnReadyCh)
+			s.turnReadyCh = nil
+		}
 	}
 	if !s.closing.Load() {
 		if stopReason == "error" {
@@ -1572,6 +1623,7 @@ func (s *Session) handleServerRequest(env codexEnvelope) {
 	case "item/commandExecution/requestApproval",
 		"item/fileChange/requestApproval",
 		"item/permissions/requestApproval",
+		"item/tool/requestUserInput",
 		"mcpServer/elicitation/request":
 	default:
 		_ = s.writeFrame(codexClientErrorResponse{
@@ -1593,20 +1645,23 @@ func (s *Session) handleServerRequest(env codexEnvelope) {
 	}
 	turnID := s.resolveSkeinTurnID(params.TurnID)
 
-	req := s.buildApprovalRequest(env.Method, approvalID, turnID, params)
+	req, parsedForm := s.buildApprovalRequest(env.Method, approvalID, turnID, params)
 
 	// Check active AccessMode policy before blocking on ApprovalGate.
+	// Interactive questions (ApprovalQuestion) are NEVER auto-approved.
 	s.mu.Lock()
 	mode := s.accessMode
 	worktreePath := s.worktreePath
 	s.mu.Unlock()
 
-	if autoDecision, autoNote, autoOK := evaluateAutoApprovalPolicy(mode, env.Method, worktreePath, req.FilePath, params); autoOK {
-		s.emit(s.bgCtx, protocol.EventApprovalRequested, turnID, req)
-		result := buildApprovalWireResult(env.Method, params.Permissions, autoDecision, false)
-		_ = s.writeFrame(codexClientResultResponse{ID: env.ID, Result: result})
-		s.markAndEmitApprovalResolved(approvalID, turnID, autoDecision, autoNote)
-		return
+	if req.Kind != protocol.ApprovalQuestion {
+		if autoDecision, autoNote, autoOK := evaluateAutoApprovalPolicy(mode, env.Method, worktreePath, req.FilePath, params); autoOK {
+			s.emit(s.bgCtx, protocol.EventApprovalRequested, turnID, req)
+			result := buildApprovalWireResult(env.Method, params.Permissions, autoDecision, false)
+			_ = s.writeFrame(codexClientResultResponse{ID: env.ID, Result: result})
+			s.markAndEmitApprovalResolved(approvalID, turnID, autoDecision, autoNote, nil)
+			return
+		}
 	}
 
 	idKey := normalizeIDKey(env.ID)
@@ -1617,6 +1672,8 @@ func (s *Session) handleServerRequest(env codexEnvelope) {
 		turnID:      turnID,
 		method:      env.Method,
 		permissions: params.Permissions,
+		form:        parsedForm,
+		questions:   req.Questions,
 		cancelCtx:   cancelApproval,
 	}
 
@@ -1634,7 +1691,7 @@ func (s *Session) handleServerRequest(env codexEnvelope) {
 	if s.approvals == nil {
 		s.removePendingApproval(idKey)
 		cancelApproval()
-		s.resolvePendingApproval(pa, protocol.DecisionDeny, "approval gate unavailable", false)
+		s.resolvePendingApproval(pa, protocol.DecisionDeny, "approval gate unavailable", nil, false)
 		return
 	}
 
@@ -1644,17 +1701,17 @@ func (s *Session) handleServerRequest(env codexEnvelope) {
 	cancelApproval()
 
 	if cancelled {
-		s.resolvePendingApproval(pa, protocol.DecisionDeny, "cancelled", true)
+		s.resolvePendingApproval(pa, protocol.DecisionDeny, "cancelled", nil, true)
 		return
 	}
 
 	decision := res.Decision
 	switch decision {
-	case protocol.DecisionApproveOnce, protocol.DecisionApproveSession, protocol.DecisionDeny:
+	case protocol.DecisionApproveOnce, protocol.DecisionApproveSession, protocol.DecisionDeny, protocol.DecisionAnswer:
 	default:
 		decision = protocol.DecisionDeny
 	}
-	s.resolvePendingApproval(pa, decision, res.Note, false)
+	s.resolvePendingApproval(pa, decision, res.Note, res.Answers, false)
 }
 
 func (s *Session) buildApprovalRequest(
@@ -1662,7 +1719,7 @@ func (s *Session) buildApprovalRequest(
 	approvalID string,
 	turnID string,
 	params approvalRequestParams,
-) protocol.ApprovalRequest {
+) (protocol.ApprovalRequest, *protocol.ParsedElicitationForm) {
 	req := protocol.ApprovalRequest{
 		ApprovalID: approvalID,
 		SessionID:  s.sessionID,
@@ -1683,6 +1740,7 @@ func (s *Session) buildApprovalRequest(
 	cached := s.activeItems[params.ItemID]
 	s.mu.Unlock()
 
+	var parsedForm *protocol.ParsedElicitationForm
 	switch method {
 	case "item/commandExecution/requestApproval":
 		if hasNonNullID(params.NetworkApprovalContext) {
@@ -1726,28 +1784,88 @@ func (s *Session) buildApprovalRequest(
 			req.Kind = protocol.ApprovalCommand
 		}
 
+	case "item/tool/requestUserInput":
+		req.Kind = protocol.ApprovalQuestion
+		req.Boundary = protocol.BoundaryQuestion
+		req.Message = strings.TrimSpace(params.Message)
+		req.Options = []protocol.ApprovalDecision{protocol.DecisionAnswer, protocol.DecisionDeny}
+		questions := make([]protocol.QuestionPrompt, 0, len(params.Questions))
+		for qi, q := range params.Questions {
+			qid := strings.TrimSpace(q.ID)
+			if qid == "" {
+				qid = fmt.Sprintf("q%d", qi+1)
+			}
+			opts := make([]protocol.QuestionOption, 0, len(q.Options))
+			for oi, o := range q.Options {
+				opts = append(opts, protocol.QuestionOption{
+					ID:          fmt.Sprintf("o%d", oi+1),
+					Label:       o.Label,
+					Description: o.Description,
+				})
+			}
+			questions = append(questions, protocol.QuestionPrompt{
+				ID:         qid,
+				Header:     strings.TrimSpace(q.Header),
+				Question:   strings.TrimSpace(q.Question),
+				Options:    opts,
+				AllowOther: q.IsOther || len(opts) == 0,
+				IsSecret:   q.IsSecret,
+			})
+		}
+		req.Questions = questions
+		if len(questions) > 0 && req.Title == "" {
+			req.Title = firstNonEmpty(questions[0].Header, questions[0].Question)
+		}
+
 	case "mcpServer/elicitation/request":
+		if strings.EqualFold(strings.TrimSpace(params.Mode), "form") && len(bytes.TrimSpace(params.RequestedSchema)) > 0 {
+			if parsed, err := protocol.ParseElicitationForm(params.Message, params.RequestedSchema, false); err == nil && len(parsed.Questions) > 0 {
+				parsedForm = parsed
+				req.Kind = protocol.ApprovalQuestion
+				req.Boundary = protocol.BoundaryQuestion
+				req.Title = strings.TrimSpace(params.ServerName)
+				req.Message = strings.TrimSpace(params.Message)
+				req.Questions = parsed.Questions
+				req.Options = []protocol.ApprovalDecision{protocol.DecisionAnswer, protocol.DecisionDeny}
+				break
+			}
+		}
 		req.Kind = protocol.ApprovalExternalMCP
 		if req.Command == "" {
 			req.Command = params.ServerName
 		}
 	}
-	return req
+	return req, parsedForm
 }
 
 func (s *Session) resolvePendingApproval(
 	pa *pendingApproval,
 	decision protocol.ApprovalDecision,
 	note string,
+	answers []protocol.QuestionAnswer,
 	cancelled bool,
 ) {
 	pa.respondOnce.Do(func() {
-		result := buildApprovalWireResult(pa.method, pa.permissions, decision, cancelled)
+		var result any
+		switch {
+		case pa.method == "item/tool/requestUserInput":
+			result = buildCodexUserInputWireResult(pa.questions, answers, cancelled || decision == protocol.DecisionDeny)
+		case pa.form != nil:
+			if cancelled || decision == protocol.DecisionDeny {
+				result = elicitationResponse{Action: "cancel", Content: nil}
+			} else if content, err := pa.form.BuildContent(answers); err == nil {
+				result = elicitationResponse{Action: "accept", Content: content}
+			} else {
+				result = elicitationResponse{Action: "cancel", Content: nil}
+			}
+		default:
+			result = buildApprovalWireResult(pa.method, pa.permissions, decision, cancelled)
+		}
 		_ = s.writeFrame(codexClientResultResponse{
 			ID:     pa.rawID,
 			Result: result,
 		})
-		s.markAndEmitApprovalResolved(pa.approvalID, pa.turnID, decision, note)
+		s.markAndEmitApprovalResolved(pa.approvalID, pa.turnID, decision, note, answers)
 	})
 }
 
@@ -1764,7 +1882,7 @@ func (s *Session) cancelPendingApprovals() {
 		if pa.cancelCtx != nil {
 			pa.cancelCtx()
 		}
-		s.resolvePendingApproval(pa, protocol.DecisionDeny, "cancelled", true)
+		s.resolvePendingApproval(pa, protocol.DecisionDeny, "cancelled", nil, true)
 	}
 }
 
@@ -1779,6 +1897,7 @@ func (s *Session) markAndEmitApprovalResolved(
 	turnID string,
 	decision protocol.ApprovalDecision,
 	note string,
+	answers []protocol.QuestionAnswer,
 ) {
 	s.mu.Lock()
 	if _, already := s.resolvedApprovals[approvalID]; already {
@@ -1793,6 +1912,7 @@ func (s *Session) markAndEmitApprovalResolved(
 		SessionID:  s.sessionID,
 		Decision:   decision,
 		Note:       note,
+		Answers:    answers,
 		ResolvedAt: time.Now().UTC(),
 	})
 }
