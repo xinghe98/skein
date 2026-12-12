@@ -30,8 +30,10 @@ import io.github.xinghe98.skein.ui.screens.ComposerPrimaryAction
 import io.github.xinghe98.skein.ui.screens.MERGE_STRATEGY_REBASE_FF
 import io.github.xinghe98.skein.ui.screens.MERGE_STRATEGY_SQUASH
 import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
+import io.github.xinghe98.skein.bridge.LocalPresenterRules
 import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
 import io.github.xinghe98.skein.ui.screens.computeTimelineAutoScrollSignature
+import io.github.xinghe98.skein.ui.screens.formatThinkingElapsed
 import io.github.xinghe98.skein.ui.screens.defaultSquashCommitMessage
 import io.github.xinghe98.skein.ui.screens.resolveComposerActionPresentation
 import io.github.xinghe98.skein.ui.screens.resolveDraftSubmittingOptimisticMessage
@@ -453,6 +455,7 @@ class ThreadWorkspaceParityTest {
         assertNotEquals(baseSig, optimisticSig)
 
         // Server confirms turn.started -> optimistic bubble transitions 1:1 into confirmed UserTurnItem
+        // and immediately appends a synthetic streaming thinking placeholder while session is running.
         val confirmedMessages = baseMessages + TimelineMessage(
             id = "u2",
             seq = 3,
@@ -474,8 +477,12 @@ class ThreadWorkspaceParityTest {
             queuedCount = 0,
             isRunning = true,
         )
-        assertEquals(3, confirmedSig.itemCount)
+        assertEquals(4, confirmedSig.itemCount)
         assertEquals(2, confirmedSig.userAndOptimisticCount)
+        val pendingThinking = confirmedItems.last() as TimelineDisplayItem.AssistantTurnBlock
+        assertTrue(pendingThinking.isSyntheticPlaceholder)
+        assertTrue(pendingThinking.isStreaming)
+        assertEquals("asst-pending-sess-scroll-turn-2", pendingThinking.key)
     }
 
     @Test
@@ -759,5 +766,102 @@ class ThreadWorkspaceParityTest {
         val err = res.exceptionOrNull()
         assertTrue(err is AttachmentTooLargeException)
         assertEquals(10, (err as AttachmentTooLargeException).maxMb)
+    }
+
+    @Test
+    fun `confirmed user turn immediately projects synthetic thinking placeholder with stable key and desktop elapsed format`() {
+        val baseMessages = listOf(
+            TimelineMessage(id = "u1", seq = 1, turnId = "t1", role = ProtocolConstants.ROLE_USER, content = "Hello"),
+            TimelineMessage(id = "a1", seq = 2, turnId = "t1", role = ProtocolConstants.ROLE_ASSISTANT, content = "Hi"),
+        )
+
+        // 1. In-flight optimistic send shows sending bubble ONLY (no premature thinking block)
+        val sendingTimeline = SessionTimeline(
+            sessionId = "sess-live",
+            messages = baseMessages,
+            optimistic = listOf(
+                OptimisticMessage(
+                    clientMsgId = "cmsg-2",
+                    sessionId = "sess-live",
+                    kind = ProtocolConstants.OPTIMISTIC_TURN_START,
+                    text = "Refactor module",
+                ),
+            ),
+        )
+        val sendingItems = buildInterleavedTimelineItems(
+            timeline = sendingTimeline,
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+            isSessionRunning = true,
+        )
+        assertEquals(3, sendingItems.size)
+        assertTrue(sendingItems.last() is TimelineDisplayItem.OptimisticTurnItem)
+
+        // 2. Host confirms send (turn.started) -> immediately renders streaming thinking placeholder
+        val confirmedTimeline = SessionTimeline(
+            sessionId = "sess-live",
+            messages = baseMessages + TimelineMessage(
+                id = "u2",
+                seq = 3,
+                turnId = "t2",
+                role = ProtocolConstants.ROLE_USER,
+                harness = ProtocolConstants.HARNESS_OMP,
+                content = "Refactor module",
+                timestamp = "2026-12-12T09:30:00Z",
+            ),
+        )
+        val confirmedItems = buildInterleavedTimelineItems(
+            timeline = confirmedTimeline,
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+            isSessionRunning = true,
+        )
+        assertEquals(4, confirmedItems.size)
+        val placeholder = confirmedItems.last() as TimelineDisplayItem.AssistantTurnBlock
+        assertTrue(placeholder.isSyntheticPlaceholder)
+        assertTrue(placeholder.isStreaming)
+        assertNull(placeholder.message)
+        assertEquals("asst-pending-sess-live-t2", placeholder.key)
+        assertEquals(ProtocolConstants.HARNESS_OMP, placeholder.harness)
+        assertTrue(placeholder.thinkingStartedAtMs > 0L)
+
+        // 3. When first thought.delta arrives for t2, Compose item key stays identical (zero jump)
+        val withThoughtItems = buildInterleavedTimelineItems(
+            timeline = confirmedTimeline.copy(
+                thoughts = listOf(
+                    ThoughtBlock(
+                        thoughtId = "th-2",
+                        seq = 4,
+                        turnId = "t2",
+                        content = "Inspecting files...",
+                        completed = false,
+                        timestamp = "2026-12-12T09:30:02Z",
+                    ),
+                ),
+            ),
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+            isSessionRunning = true,
+        )
+        assertEquals(4, withThoughtItems.size)
+        val thoughtBlock = withThoughtItems.last() as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals(placeholder.key, thoughtBlock.key)
+        assertEquals(1, thoughtBlock.thoughts.size)
+
+        // 4. LocalPresenterRules matches Go presenter 1:1
+        val presenterItems = LocalPresenterRules.buildInterleavedTimeline(
+            timeline = confirmedTimeline,
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+            diff = null,
+            isSessionRunning = true,
+        )
+        assertEquals(4, presenterItems.size)
+        assertEquals(ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN, presenterItems.last().kind)
+        assertTrue(presenterItems.last().isSyntheticPlaceholder)
+        assertTrue(presenterItems.last().isStreaming)
+
+        // 5. Elapsed formatter matches desktop formatThinkingElapsed
+        assertEquals("0.1s", formatThinkingElapsed(50L))
+        assertEquals("2.4s", formatThinkingElapsed(2_400L))
+        assertEquals("14s", formatThinkingElapsed(14_200L))
+        assertEquals("1m 12s", formatThinkingElapsed(72_000L))
+        assertEquals("2m", formatThinkingElapsed(120_000L))
     }
 }

@@ -361,6 +361,27 @@ object LocalPresenterRules {
                 optimistic = opt,
             )
         }
+        // When a confirmed non-steered user turn is at tail and the session is running with no
+        // assistant/thought/tool chunk yet, project an immediate streaming thinking placeholder.
+        if (isSessionRunning && timeline.lastError == null && merged.isNotEmpty()) {
+            val last = merged.last()
+            val lastMsg = last.message
+            if (last.kind == ProtocolConstants.TIMELINE_KIND_USER && lastMsg != null && !lastMsg.steered) {
+                val turnId = lastMsg.turnId.trim()
+                val turnDone = turnId.isNotEmpty() && timeline.turns[turnId]?.completed == true
+                if (!turnDone) {
+                    val keySeed = turnId.ifBlank { last.key }
+                    merged += TimelineRenderItemDto(
+                        key = "asst-pending-${timeline.sessionId}-$keySeed",
+                        kind = ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN,
+                        turnId = turnId,
+                        harness = lastMsg.harness.ifBlank { sessionHarness },
+                        isStreaming = true,
+                        isSyntheticPlaceholder = true,
+                    )
+                }
+            }
+        }
         timeline.lastError?.let { err ->
             merged += TimelineRenderItemDto(
                 key = "session-error-${err.error.errorCode.ifBlank { "err" }}",

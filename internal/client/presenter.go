@@ -506,6 +506,29 @@ func BuildInterleavedTimeline(
 			Optimistic: &optCopy,
 		})
 	}
+	// When the remote host has confirmed a user turn (no pending optimistic bubble at tail)
+	// and the session is running before any thought/tool/reply chunk arrives, project an
+	// immediate synthetic streaming thinking placeholder matching desktop pool_bridge.go.
+	if isSessionRunning && tl.LastError == nil && len(merged) > 0 {
+		last := merged[len(merged)-1]
+		if last.Kind == TimelineKindUser && last.Message != nil && !last.Message.Steered {
+			turnID := strings.TrimSpace(last.Message.TurnID)
+			if turnID == "" || !isTurnCompleted(turnID) {
+				keySeed := turnID
+				if keySeed == "" {
+					keySeed = last.Key
+				}
+				merged = append(merged, TimelineRenderItem{
+					Key:                    fmt.Sprintf("asst-pending-%s-%s", tl.SessionID, keySeed),
+					Kind:                   TimelineKindAssistantTurn,
+					TurnID:                 turnID,
+					Harness:                resolveHarness(last.Message.Harness, sessionHarness),
+					IsStreaming:            true,
+					IsSyntheticPlaceholder: true,
+				})
+			}
+		}
+	}
 	if tl.LastError != nil {
 		errCopy := cloneSessionError(tl.LastError)
 		merged = append(merged, TimelineRenderItem{

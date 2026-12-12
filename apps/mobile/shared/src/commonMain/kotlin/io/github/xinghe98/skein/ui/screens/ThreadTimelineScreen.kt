@@ -136,6 +136,7 @@ import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.IsoTimeParser
+import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.platform.rememberPlatformAttachmentPicker
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.protocol.ActivitySummary
@@ -232,6 +233,7 @@ internal sealed class TimelineDisplayItem {
         val activitySummary: ActivitySummary = ActivitySummary(),
         val isStreaming: Boolean,
         val isSyntheticPlaceholder: Boolean,
+        val thinkingStartedAtMs: Long = 0L,
         val showDiffSummary: Boolean,
         val diffFilesCount: Int,
         val diffAdditions: Int,
@@ -280,6 +282,24 @@ private data class IndexedTimelineEntry(
 private fun parseTimelineTimestampMs(raw: String): Long {
     if (raw.isBlank()) return 0L
     return IsoTimeParser.parseEpochMillis(raw) ?: 0L
+}
+
+/**
+ * Formats thinking elapsed duration with desktop parity (`timeline_thinking.go:formatThinkingElapsed`):
+ * `< 10s` -> one decimal (`2.4s`), `10s..59s` -> whole seconds (`14s`), `>= 60s` -> `1m 12s` / `2m`.
+ */
+internal fun formatThinkingElapsed(elapsedMs: Long): String {
+    val clampedMs = elapsedMs.coerceAtLeast(100L)
+    if (clampedMs < 10_000L) {
+        return "${IsoTimeParser.formatOneDecimal(clampedMs / 1000.0)}s"
+    }
+    val totalSec = (clampedMs + 500L) / 1000L
+    if (totalSec < 60L) {
+        return "${totalSec}s"
+    }
+    val mins = totalSec / 60L
+    val remSec = totalSec % 60L
+    return if (remSec == 0L) "${mins}m" else "${mins}m ${remSec}s"
 }
 
 private fun peerBeforeNormal(pSeq: Long, pTsMs: Long, nSeq: Long, nTsMs: Long): Boolean {
@@ -422,6 +442,7 @@ internal fun buildInterleavedTimelineItems(
             regularWorkLogs = turnRegularLogs,
             isStreaming = streaming,
             isSyntheticPlaceholder = true,
+            thinkingStartedAtMs = tsMs,
             showDiffSummary = false,
             diffFilesCount = 0,
             diffAdditions = 0,
@@ -505,6 +526,9 @@ internal fun buildInterleavedTimelineItems(
                     turnTools.any { isToolCallActive(it.status) } ||
                     turnWorkLogs.any { isToolCallActive(it.status) }
 
+                val thoughtStartMs = turnThoughts
+                    .mapNotNull { parseTimelineTimestampMs(it.timestamp).takeIf { ts -> ts > 0L } }
+                    .minOrNull() ?: msgTsMs
                 val block = TimelineDisplayItem.AssistantTurnBlock(
                     key = "a-$stableMsgKey-${msg.seq}",
                     turnId = turnId,
@@ -516,6 +540,7 @@ internal fun buildInterleavedTimelineItems(
                     regularWorkLogs = turnRegularLogs,
                     isStreaming = streaming,
                     isSyntheticPlaceholder = false,
+                    thinkingStartedAtMs = thoughtStartMs,
                     showDiffSummary = false,
                     diffFilesCount = 0,
                     diffAdditions = 0,
@@ -742,6 +767,38 @@ internal fun buildInterleavedTimelineItems(
     timeline.optimistic.forEachIndexed { idx, opt ->
         val key = "opt-${opt.clientMsgId.ifBlank { idx.toString() }}"
         merged.add(TimelineDisplayItem.OptimisticTurnItem(key = key, optimistic = opt))
+    }
+    // When the remote host has confirmed a non-steered user turn (optimistic sending bubble has
+    // cleared) and the session is actively running before any thought/tool/reply chunk arrives,
+    // immediately project a synthetic streaming thinking placeholder matching desktop pool_bridge.go.
+    if (isSessionRunning && timeline.lastError == null && merged.isNotEmpty()) {
+        val lastTail = merged.last()
+        if (lastTail is TimelineDisplayItem.UserTurnItem && !lastTail.message.steered) {
+            val turnId = lastTail.message.turnId.trim()
+            val turnDone = turnId.isNotEmpty() && timeline.turns[turnId]?.completed == true
+            if (!turnDone) {
+                val keySeed = turnId.ifBlank { lastTail.key }
+                merged.add(
+                    TimelineDisplayItem.AssistantTurnBlock(
+                        key = "asst-pending-${timeline.sessionId}-$keySeed",
+                        turnId = turnId,
+                        harness = lastTail.message.harness.ifBlank { sessionHarness },
+                        message = null,
+                        thoughts = emptyList(),
+                        toolCalls = emptyList(),
+                        pinnedSubagents = emptyList(),
+                        regularWorkLogs = emptyList(),
+                        isStreaming = true,
+                        isSyntheticPlaceholder = true,
+                        thinkingStartedAtMs = parseTimelineTimestampMs(lastTail.message.timestamp),
+                        showDiffSummary = false,
+                        diffFilesCount = 0,
+                        diffAdditions = 0,
+                        diffDeletions = 0,
+                    ),
+                )
+            }
+        }
     }
     timeline.lastError?.let { err ->
         merged.add(TimelineDisplayItem.SessionErrorItem(key = "session-error-${timeline.sessionId}", payload = err))
@@ -2952,14 +3009,46 @@ private fun AssistantTurnCard(
     }
 
     val anyThoughtStreaming = block.thoughts.any { !it.completed }
-    val showBraidedLoader = anyThoughtStreaming ||
+    val isAwaitingFirstContent = block.isStreaming &&
+        (block.message == null || block.message.content.isBlank()) &&
+        !block.activitySummary.hasActivity &&
+        block.toolCalls.isEmpty()
+    val isThinkingActive = anyThoughtStreaming || isAwaitingFirstContent
+    val showBraidedLoader = isThinkingActive ||
         (block.isSyntheticPlaceholder && block.isStreaming && block.message == null)
+    val hasExpandableThought = block.thoughts.any { it.content.isNotBlank() }
+
+    val fallbackStartMs = remember(block.key) { currentEpochMillis() }
+    val effectiveThinkingStartMs = block.thinkingStartedAtMs.takeIf { it > 0L } ?: fallbackStartMs
+    var liveElapsedMs by remember(block.key, effectiveThinkingStartMs) {
+        mutableStateOf((currentEpochMillis() - effectiveThinkingStartMs).coerceAtLeast(0L))
+    }
+    LaunchedEffect(isThinkingActive, effectiveThinkingStartMs, reducedMotion) {
+        if (!isThinkingActive) return@LaunchedEffect
+        while (true) {
+            val elapsed = (currentEpochMillis() - effectiveThinkingStartMs).coerceAtLeast(0L)
+            liveElapsedMs = elapsed
+            val tickMs = when {
+                reducedMotion -> 1000L
+                elapsed < 10_000L -> 200L
+                else -> 1000L
+            }
+            delay(tickMs)
+        }
+    }
 
     val totalThoughtMs = block.thoughts.sumOf { it.durationMs.coerceAtLeast(0L) }
     val thoughtLabel = when {
-        anyThoughtStreaming -> skeinString(SkeinStr.timeline_thought_running)
+        isThinkingActive -> {
+            val baseRunning = skeinString(SkeinStr.timeline_thought_running)
+            if (liveElapsedMs >= 100L) {
+                "${baseRunning.trimEnd('…', '.')} ${formatThinkingElapsed(liveElapsedMs)}"
+            } else {
+                baseRunning
+            }
+        }
         block.thoughts.isNotEmpty() -> {
-            val sec = "${IsoTimeParser.formatOneDecimal((totalThoughtMs / 1000.0).coerceAtLeast(0.1))}s"
+            val sec = formatThinkingElapsed(totalThoughtMs.coerceAtLeast(100L))
             skeinString(SkeinStr.timeline_thought_title, sec)
         }
         else -> ""
@@ -3013,16 +3102,40 @@ private fun AssistantTurnCard(
             )
 
             if (thoughtLabel.isNotEmpty()) {
-                SkeinCompactSurface(
-                    onClick = onToggleThought,
-                    shape = CircleShape,
-                    color = SkeinTheme.chipBg,
-                    contentColor = colors.textMuted,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                if (hasExpandableThought) {
+                    SkeinCompactSurface(
+                        onClick = onToggleThought,
+                        shape = CircleShape,
+                        color = SkeinTheme.chipBg,
+                        contentColor = colors.textMuted,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = thoughtLabel,
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .rotate(thoughtChevronDeg),
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = SkeinTheme.chipBg,
+                        contentColor = colors.textMuted,
                     ) {
                         Text(
                             text = thoughtLabel,
@@ -3030,14 +3143,7 @@ private fun AssistantTurnCard(
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(
-                            imageVector = Icons.Outlined.ExpandMore,
-                            contentDescription = null,
-                            tint = colors.textMuted,
-                            modifier = Modifier
-                                .size(15.dp)
-                                .rotate(thoughtChevronDeg),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                         )
                     }
                 }
@@ -3045,12 +3151,12 @@ private fun AssistantTurnCard(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            if (block.isStreaming) {
+            if (block.isStreaming && !isAwaitingFirstContent) {
                 SkeinPill(
                     label = skeinString(SkeinStr.timeline_streaming_badge),
                     accentColor = tokens.statusWorking,
                 )
-            } else if (block.message != null && block.message.content.isNotBlank()) {
+            } else if (!block.isStreaming && block.message != null && block.message.content.isNotBlank()) {
                 IconButton(
                     onClick = {
                         val content = block.message.content

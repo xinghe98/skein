@@ -726,3 +726,58 @@ func TestComputeLiveActivityState(t *testing.T) {
 		t.Fatalf("unexpected top approval metadata: boundary=%q summary=%q", waitLive.TopApprovalBoundary, waitLive.TopApprovalSummary)
 	}
 }
+
+func TestBuildInterleavedTimeline_PendingThinkingPlaceholderAfterConfirmedSend(t *testing.T) {
+	base := time.Date(2026, 12, 12, 9, 30, 0, 0, time.UTC)
+
+	// 1. While optimistic send is still in flight (not yet confirmed by remote host),
+	// keep optimistic bubble at tail with NO premature thinking placeholder.
+	optTL := &client.SessionTimeline{
+		SessionID: "sess-think",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Content: "First", Timestamp: base},
+			{ID: "a1", Seq: 2, TurnID: "t1", Role: protocol.RoleAssistant, Content: "Reply", Timestamp: base.Add(time.Second)},
+		},
+		Optimistic: []client.OptimisticMessage{
+			{ClientMsgID: "cmsg-2", SessionID: "sess-think", Kind: client.OptimisticKindTurnStart, Text: "Second"},
+		},
+	}
+	optItems := client.BuildInterleavedTimeline(optTL, protocol.HarnessCodex, nil, true)
+	if len(optItems) != 3 || optItems[2].Kind != client.TimelineKindOptimistic {
+		t.Fatalf("expected 3 items ending with optimistic sending bubble, got %+v", optItems)
+	}
+
+	// 2. Once host confirms turn.started (optimistic cleared, user turn confirmed, session running),
+	// project immediate synthetic streaming thinking placeholder even before any thought/reply arrives.
+	confirmedTL := &client.SessionTimeline{
+		SessionID: "sess-think",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Content: "First", Timestamp: base},
+			{ID: "a1", Seq: 2, TurnID: "t1", Role: protocol.RoleAssistant, Content: "Reply", Timestamp: base.Add(time.Second)},
+			{ID: "u2", Seq: 3, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessOMP, Content: "Second", Timestamp: base.Add(2 * time.Second)},
+		},
+	}
+	confirmedItems := client.BuildInterleavedTimeline(confirmedTL, protocol.HarnessCodex, nil, true)
+	if len(confirmedItems) != 4 {
+		t.Fatalf("expected 4 items [u1, a1, u2, thinking-placeholder], got %d: %+v", len(confirmedItems), confirmedItems)
+	}
+	ph := confirmedItems[3]
+	if ph.Kind != client.TimelineKindAssistantTurn || !ph.IsSyntheticPlaceholder || !ph.IsStreaming {
+		t.Fatalf("expected synthetic streaming assistant placeholder at tail, got %+v", ph)
+	}
+	if ph.Key != "asst-pending-sess-think-t2" || ph.TurnID != "t2" || ph.Harness != protocol.HarnessOMP {
+		t.Fatalf("unexpected placeholder identity: key=%q turn=%q harness=%q", ph.Key, ph.TurnID, ph.Harness)
+	}
+
+	// 3. When session is idle (not running) or turn is completed, do NOT append a placeholder.
+	idleItems := client.BuildInterleavedTimeline(confirmedTL, protocol.HarnessCodex, nil, false)
+	if len(idleItems) != 3 {
+		t.Fatalf("expected 3 items when idle, got %d", len(idleItems))
+	}
+	doneTL := *confirmedTL
+	doneTL.Turns = map[string]client.TurnSummary{"t2": {TurnID: "t2", Completed: true}}
+	doneItems := client.BuildInterleavedTimeline(&doneTL, protocol.HarnessCodex, nil, true)
+	if len(doneItems) != 3 {
+		t.Fatalf("expected 3 items when turn is already marked completed, got %d", len(doneItems))
+	}
+}
