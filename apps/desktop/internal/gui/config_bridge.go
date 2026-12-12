@@ -292,6 +292,7 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	} else {
 		app.peerAmbientMode = protocol.PeerAmbientDelta
 	}
+	app.peerSteerOnConflict = cfg.Peer.SteerOnConflict
 
 	switch cfg.Language {
 	case "zh-CN", "en-US":

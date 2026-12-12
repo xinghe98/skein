@@ -197,6 +197,9 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"PeerCardKindClaim/NeutralCardBg", u.TextMuted, tok.CardBg},
 			{"PeerCardJumpCTA/CardPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), tok.CardBg)},
 			{"PeerCardJumpDisabled/TrayBg", u.TextMuted, tok.TrayBg},
+			{"PeerCardReplyQuote/TrayBg", u.TextMuted, tok.TrayBg},
+			{"PeerTurnRespondingTo/Background", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), u.Background)},
+			{"PeerTurnRespondingTo/Surface", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), u.Surface)},
 			{"SidebarOverlapPill/StatusApproval", tok.StatusApproval, tok.TrayBg},
 			{"SidebarChildLineage/TrayBg", tok.StatusPlan, tok.TrayBg},
 			{"ThreadParentPill/HeaderActive", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), spec.HeaderBg)},
@@ -205,6 +208,23 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"ApprovalBadge/CardBg/PeerWake", peerWakeCol, tok.CardBg},
 			{"ApprovalBanner/Text/PeerSpawn", u.Text, gui.BlendOver(peerSpawnCol.Alpha(0.12), u.Background)},
 			{"ApprovalBadge/CardBg/PeerSpawn", peerSpawnCol, tok.CardBg},
+			// Selvedge & Shuttle peer slip rest-state & docket contrast pairs (WCAG 2.1 AA >= 4.5:1)
+			{"PeerSlipKindQuestion/BackgroundPill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), u.Background)},
+			{"PeerSlipKindQuestion/SurfacePill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), u.Surface)},
+			{"PeerSlipKindAnswer/BackgroundPill", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), u.Background)},
+			{"PeerSlipKindAnswer/SurfacePill", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), u.Surface)},
+			{"PeerSlipKindAlert/BackgroundPill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), u.Background)},
+			{"PeerSlipKindAlert/SurfacePill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), u.Surface)},
+			{"PeerSlipKindInfo/BackgroundPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), u.Background)},
+			{"PeerSlipKindInfo/SurfacePill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), u.Surface)},
+			{"PeerDocketBranchPill/TrayBg", u.TextMuted, tok.TrayBg},
+			{"PeerDocketFooterMeta/CardBg", u.TextMuted, tok.CardBg},
+			// Skein Markdown contrast pairs (WCAG 2.1 AA >= 4.5:1)
+			{"MarkdownInlineCode/Text", u.Text, gui.BlendOver(u.Text.Alpha(0.09), u.Background)},
+			{"MarkdownCodeBlockHeader/Muted", u.TextMuted, tok.TrayBg},
+			{"MarkdownBlockquote/Text", u.Text, u.Background},
+			{"MarkdownBlockquote/EditorialText", u.Text.Alpha(0.88), u.Background},
+			{"MarkdownLink/Background", u.Accent, u.Background},
 		}
 
 		for idx, chk := range checks {
@@ -234,6 +254,47 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"EnvModeWorktree/Border", u.Accent.Alpha(0.75), u.Background},
 			{"SharedWorktreeWarning/Border", spec.BadgeWarning.Alpha(0.75), u.Background},
 			{"ModalErrorCard/Border", spec.BadgeDeletion.Alpha(0.75), spec.ComposerBg},
+			// Selvedge & Shuttle non-text glyphs (WCAG 2.1 SC 1.4.11 >= 3.0:1)
+			{"PeerSnag/Background", tok.StatusApproval.Alpha(0.90), u.Background},
+			{"PeerSnag/Surface", tok.StatusApproval.Alpha(0.90), u.Surface},
+		}
+		for _, kh := range []struct {
+			name string
+			col  style.Color
+		}{
+			{"Question", tok.StatusWorking},
+			{"Answer", tok.StatusDone},
+			{"Alert", tok.StatusApproval},
+			{"Info", tok.StatusPlan},
+			{"Claim", u.TextMuted},
+		} {
+			nonTextChecks = append(nonTextChecks,
+				struct {
+					name string
+					fg   style.Color
+					bg   style.Color
+				}{"PeerKnot/" + kh.name + "/Background", kh.col, u.Background},
+				struct {
+					name string
+					fg   style.Color
+					bg   style.Color
+				}{"PeerKnot/" + kh.name + "/Surface", kh.col, u.Surface},
+				struct {
+					name string
+					fg   style.Color
+					bg   style.Color
+				}{"PeerRing/" + kh.name + "/Background", kh.col.Alpha(0.85), u.Background},
+				struct {
+					name string
+					fg   style.Color
+					bg   style.Color
+				}{"PeerRelayStitch/" + kh.name + "/Background", gui.PeerRelayStitchColor(spec, kh.col), u.Background},
+				struct {
+					name string
+					fg   style.Color
+					bg   style.Color
+				}{"PeerBridgeShuttle/" + kh.name + "/CardBg", kh.col, tok.CardBg},
+			)
 		}
 
 		for _, chk := range nonTextChecks {
@@ -353,10 +414,47 @@ text = "#eceff4"
 		{"ToolCallCard/StatusWorking", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), u.Surface)},
 		{"ToolCallCard/StatusDone", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), u.Surface)},
 		{"ToolCallCard/StatusFailed", tok.StatusFailed, gui.BlendOver(tok.StatusFailed.Alpha(0.14), u.Surface)},
+		{"PeerSlipKindQuestion/BackgroundPill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), u.Background)},
+		{"PeerSlipKindQuestion/SurfacePill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), u.Surface)},
+		{"PeerSlipKindAnswer/BackgroundPill", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), u.Background)},
+		{"PeerSlipKindAnswer/SurfacePill", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), u.Surface)},
+		{"PeerSlipKindAlert/BackgroundPill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), u.Background)},
+		{"PeerSlipKindAlert/SurfacePill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), u.Surface)},
+		{"PeerSlipKindInfo/BackgroundPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), u.Background)},
+		{"PeerSlipKindInfo/SurfacePill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), u.Surface)},
 	} {
 		if r := gui.ContrastRatio(chk.fg, chk.bg); r < 4.5 {
 			t.Errorf("custom theme %s failed WCAG AA: %.2f:1 < 4.5:1", chk.name, r)
 		}
+	}
+	for _, kh := range []struct {
+		name string
+		col  style.Color
+	}{
+		{"Question", tok.StatusWorking},
+		{"Answer", tok.StatusDone},
+		{"Alert", tok.StatusApproval},
+		{"Info", tok.StatusPlan},
+		{"Claim", u.TextMuted},
+	} {
+		for _, chk := range []struct {
+			name string
+			fg   style.Color
+			bg   style.Color
+		}{
+			{"PeerKnot/" + kh.name + "/Background", kh.col, u.Background},
+			{"PeerKnot/" + kh.name + "/Surface", kh.col, u.Surface},
+			{"PeerRing/" + kh.name + "/Background", kh.col.Alpha(0.85), u.Background},
+			{"PeerRelayStitch/" + kh.name + "/Background", gui.PeerRelayStitchColor(spec, kh.col), u.Background},
+			{"PeerBridgeShuttle/" + kh.name + "/CardBg", kh.col, tok.CardBg},
+		} {
+			if r := gui.ContrastRatio(chk.fg, chk.bg); r < 3.0 {
+				t.Errorf("custom theme %s failed SC 1.4.11: %.2f:1 < 3.0:1", chk.name, r)
+			}
+		}
+	}
+	if r := gui.ContrastRatio(tok.StatusApproval.Alpha(0.90), u.Background); r < 3.0 {
+		t.Errorf("custom theme PeerSnag/Background failed SC 1.4.11: %.2f:1 < 3.0:1", r)
 	}
 }
 
@@ -442,16 +540,58 @@ search_highlight_bg = "#eab3083d"
 			{"PeerCardKindAlert/TrayPill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), tok.TrayBg)},
 			{"PeerCardKindSpawn/TrayPill", spawnFg, gui.BlendOver(spawnBg, tok.TrayBg)},
 			{"PeerCardKindClaim/NeutralCardBg", s.UI.TextMuted, tok.CardBg},
+			{"PeerCardReplyQuote/TrayBg", s.UI.TextMuted, tok.TrayBg},
+			{"PeerTurnRespondingTo/Background", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), s.UI.Background)},
+			{"PeerTurnRespondingTo/Surface", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), s.UI.Surface)},
 			{"SidebarOverlapPill/StatusApproval", tok.StatusApproval, tok.TrayBg},
 			{"SidebarChildLineage/TrayBg", tok.StatusPlan, tok.TrayBg},
 			{"ThreadParentPill/HeaderActive", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), s.HeaderBg)},
 			{"ApprovalBadge/CardBg/PeerWake", peerWakeCol, tok.CardBg},
 			{"ApprovalBadge/CardBg/PeerSpawn", peerSpawnCol, tok.CardBg},
+			{"PeerSlipKindQuestion/BackgroundPill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), s.UI.Background)},
+			{"PeerSlipKindQuestion/SurfacePill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), s.UI.Surface)},
+			{"PeerSlipKindAnswer/BackgroundPill", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), s.UI.Background)},
+			{"PeerSlipKindAnswer/SurfacePill", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), s.UI.Surface)},
+			{"PeerSlipKindAlert/BackgroundPill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), s.UI.Background)},
+			{"PeerSlipKindAlert/SurfacePill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), s.UI.Surface)},
+			{"PeerSlipKindInfo/BackgroundPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), s.UI.Background)},
+			{"PeerSlipKindInfo/SurfacePill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), s.UI.Surface)},
+			{"PeerDocketBranchPill/TrayBg", s.UI.TextMuted, tok.TrayBg},
+			{"PeerDocketFooterMeta/CardBg", s.UI.TextMuted, tok.CardBg},
 		}
 		for _, chk := range peerChecks {
 			if ratio := gui.ContrastRatio(chk.fg, chk.bg); ratio < 4.5 {
 				t.Errorf("custom theme %q %s failed WCAG AA: %.2f:1 < 4.5:1", s.Name, chk.name, ratio)
 			}
+		}
+		for _, kh := range []struct {
+			name string
+			col  style.Color
+		}{
+			{"Question", tok.StatusWorking},
+			{"Answer", tok.StatusDone},
+			{"Alert", tok.StatusApproval},
+			{"Info", tok.StatusPlan},
+			{"Claim", s.UI.TextMuted},
+		} {
+			for _, chk := range []struct {
+				name string
+				fg   style.Color
+				bg   style.Color
+			}{
+				{"PeerKnot/" + kh.name + "/Background", kh.col, s.UI.Background},
+				{"PeerKnot/" + kh.name + "/Surface", kh.col, s.UI.Surface},
+				{"PeerRing/" + kh.name + "/Background", kh.col.Alpha(0.85), s.UI.Background},
+				{"PeerRelayStitch/" + kh.name + "/Background", gui.PeerRelayStitchColor(s, kh.col), s.UI.Background},
+				{"PeerBridgeShuttle/" + kh.name + "/CardBg", kh.col, tok.CardBg},
+			} {
+				if ratio := gui.ContrastRatio(chk.fg, chk.bg); ratio < 3.0 {
+					t.Errorf("custom theme %q %s failed SC 1.4.11: %.2f:1 < 3.0:1", s.Name, chk.name, ratio)
+				}
+			}
+		}
+		if ratio := gui.ContrastRatio(tok.StatusApproval.Alpha(0.90), s.UI.Background); ratio < 3.0 {
+			t.Errorf("custom theme %q PeerSnag/Background failed SC 1.4.11: %.2f:1 < 3.0:1", s.Name, ratio)
 		}
 	}
 }

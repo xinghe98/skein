@@ -78,6 +78,12 @@ type TimelineRenderItem struct {
 	DiffAdditions          int                           `json:"diff_additions,omitempty"`
 	DiffDeletions          int                           `json:"diff_deletions,omitempty"`
 	PeerMessage            *protocol.PeerMessage         `json:"peer_message,omitempty"`
+	PeerTrigger            *PeerTurnTrigger              `json:"peer_trigger,omitempty"`
+	PeerDirection          PeerDirection                 `json:"peer_direction,omitempty"`
+	PeerWokeTurn           bool                          `json:"peer_woke_turn,omitempty"`
+	PeerSteeredTurn        bool                          `json:"peer_steered_turn,omitempty"`
+	PeerReplySender        string                        `json:"peer_reply_sender,omitempty"`
+	PeerReplyPreview       string                        `json:"peer_reply_preview,omitempty"`
 	Optimistic             *OptimisticMessage            `json:"optimistic,omitempty"`
 	SessionError           *protocol.SessionErrorPayload `json:"session_error,omitempty"`
 }
@@ -241,7 +247,30 @@ func BuildInterleavedTimeline(
 	lastUserIdx := -1
 	lastUserTurnID := ""
 	var lastUserHarness protocol.HarnessKind
+	var lastUserSeq uint64
+	var lastUserTS time.Time
 	pendingUserTurnID := ""
+
+	type pendingPeerWakeState struct {
+		turnID  string
+		keySeed string
+		harness protocol.HarnessKind
+		trigger *PeerTurnTrigger
+	}
+	var pendingPeerWake *pendingPeerWakeState
+
+	knownPeerByID := make(map[string]protocol.PeerMessage, len(tl.PeerMessages))
+	for _, pm := range tl.PeerMessages {
+		if id := strings.TrimSpace(pm.ID); id != "" {
+			knownPeerByID[id] = pm
+		}
+	}
+	peerTriggerByTurn := make(map[string]*PeerTurnTrigger)
+	wokePeerIDs := make(map[string]bool)
+	steeredPeerIDs := make(map[string]bool)
+	triggerSeqByPeerID := make(map[string]uint64)
+	triggerTSByPeerID := make(map[string]time.Time)
+	var syntheticPeerEntries []indexedTimelineEntry
 
 	isTurnCompleted := func(turnID string) bool {
 		if turnID == "" || len(tl.Turns) == 0 {
@@ -290,6 +319,10 @@ func BuildInterleavedTimeline(
 			CompletedToolCalls:     completedTools,
 			IsStreaming:            streaming,
 			IsSyntheticPlaceholder: true,
+			PeerTrigger:            clonePeerTurnTrigger(peerTriggerByTurn[strings.TrimSpace(turnID)]),
+		}
+		if pendingPeerWake != nil && (pendingPeerWake.turnID == "" || pendingPeerWake.turnID == strings.TrimSpace(turnID)) {
+			pendingPeerWake = nil
 		}
 		lastAssistantIdx = len(normalEntries)
 		normalEntries = append(normalEntries, indexedTimelineEntry{item: block, seq: seq, ts: ts})
@@ -307,10 +340,94 @@ func BuildInterleavedTimeline(
 			if strings.TrimSpace(pendingUserTurnID) != "" && pendingUserTurnID != msg.TurnID {
 				emitSyntheticAssistantForTurn(pendingUserTurnID)
 			}
+			if trigger, isPeer := ParsePeerTurnPrompt(msg.Content, msg.Steered); isPeer {
+				peerID := strings.TrimSpace(trigger.MessageID)
+				if peerID != "" {
+					if knownPM, exists := knownPeerByID[peerID]; exists {
+						enrichTriggerFromPeerMessage(trigger, knownPM)
+						if msg.Steered {
+							steeredPeerIDs[peerID] = true
+						} else if !trigger.OverlapNotice {
+							wokePeerIDs[peerID] = true
+						}
+						if msg.Seq > 0 && triggerSeqByPeerID[peerID] == 0 {
+							triggerSeqByPeerID[peerID] = msg.Seq
+						}
+						if !msg.Timestamp.IsZero() && triggerTSByPeerID[peerID].IsZero() {
+							triggerTSByPeerID[peerID] = msg.Timestamp
+						}
+					} else {
+						synthPM := SynthesizePeerMessageFromTrigger(tl.SessionID, msg, trigger)
+						synthKey := "peer-" + synthPM.ID
+						if strings.TrimSpace(msg.ID) == "" && strings.TrimSpace(trigger.MessageID) == "" {
+							synthKey = fmt.Sprintf("peer-%s-%d", synthPM.ID, idx)
+						}
+						syntheticPeerEntries = append(syntheticPeerEntries, indexedTimelineEntry{
+							item: TimelineRenderItem{
+								Key:             synthKey,
+								Kind:            TimelineKindPeer,
+								PeerMessage:     &synthPM,
+								PeerDirection:   ResolvePeerDirection(tl.SessionID, synthPM),
+								PeerWokeTurn:    !msg.Steered && !trigger.OverlapNotice,
+								PeerSteeredTurn: msg.Steered,
+							},
+							seq: msg.Seq,
+							ts:  msg.Timestamp,
+						})
+					}
+				} else {
+					synthPM := SynthesizePeerMessageFromTrigger(tl.SessionID, msg, trigger)
+					synthKey := "peer-" + synthPM.ID
+					if strings.TrimSpace(msg.ID) == "" {
+						synthKey = fmt.Sprintf("peer-%s-%d", synthPM.ID, idx)
+					}
+					syntheticPeerEntries = append(syntheticPeerEntries, indexedTimelineEntry{
+						item: TimelineRenderItem{
+							Key:             synthKey,
+							Kind:            TimelineKindPeer,
+							PeerMessage:     &synthPM,
+							PeerDirection:   ResolvePeerDirection(tl.SessionID, synthPM),
+							PeerWokeTurn:    !msg.Steered && !trigger.OverlapNotice,
+							PeerSteeredTurn: msg.Steered,
+						},
+						seq: msg.Seq,
+						ts:  msg.Timestamp,
+					})
+				}
+
+				if tid := strings.TrimSpace(msg.TurnID); tid != "" {
+					if !trigger.OverlapNotice || peerTriggerByTurn[tid] == nil {
+						peerTriggerByTurn[tid] = clonePeerTurnTrigger(trigger)
+					}
+				}
+				if !msg.Steered {
+					pendingUserTurnID = msg.TurnID
+					lastUserTurnID = msg.TurnID
+					lastUserHarness = msg.Harness
+					lastUserSeq = msg.Seq
+					lastUserTS = msg.Timestamp
+					lastUserIdx = len(normalEntries)
+					keySeed := strings.TrimSpace(msg.TurnID)
+					if keySeed == "" {
+						keySeed = stableMsgKey
+					}
+					pendingPeerWake = &pendingPeerWakeState{
+						turnID:  strings.TrimSpace(msg.TurnID),
+						keySeed: keySeed,
+						harness: msg.Harness,
+						trigger: clonePeerTurnTrigger(trigger),
+					}
+				}
+				continue
+			}
+
 			if !msg.Steered {
 				pendingUserTurnID = msg.TurnID
 				lastUserTurnID = msg.TurnID
 				lastUserHarness = msg.Harness
+				lastUserSeq = msg.Seq
+				lastUserTS = msg.Timestamp
+				pendingPeerWake = nil
 			}
 			lastUserIdx = len(normalEntries)
 			normalEntries = append(normalEntries, indexedTimelineEntry{
@@ -352,6 +469,9 @@ func BuildInterleavedTimeline(
 			if strings.TrimSpace(turnID) != "" && turnID == pendingUserTurnID {
 				pendingUserTurnID = ""
 			}
+			if pendingPeerWake != nil && (pendingPeerWake.turnID == "" || strings.TrimSpace(turnID) == "" || pendingPeerWake.turnID == strings.TrimSpace(turnID)) {
+				pendingPeerWake = nil
+			}
 			activeTools, completedTools := splitToolCallsByActivity(turnTools)
 			resolvedHarness := resolveHarness(msg.Harness, harnessByTurn[turnID], sessionHarness)
 			streaming := msg.Streaming || hasUncompletedThought(turnThoughts) || len(activeTools) > 0
@@ -368,6 +488,7 @@ func BuildInterleavedTimeline(
 				CompletedToolCalls:     completedTools,
 				IsStreaming:            streaming,
 				IsSyntheticPlaceholder: false,
+				PeerTrigger:            clonePeerTurnTrigger(peerTriggerByTurn[strings.TrimSpace(turnID)]),
 			}
 			lastAssistantIdx = len(normalEntries)
 			normalEntries = append(normalEntries, indexedTimelineEntry{
@@ -418,7 +539,9 @@ func BuildInterleavedTimeline(
 			CompletedToolCalls:     completedTools,
 			IsStreaming:            streaming,
 			IsSyntheticPlaceholder: true,
+			PeerTrigger:            clonePeerTurnTrigger(peerTriggerByTurn[strings.TrimSpace(lastUserTurnID)]),
 		}
+		pendingPeerWake = nil
 		lastAssistantIdx = len(normalEntries)
 		normalEntries = append(normalEntries, indexedTimelineEntry{item: block, seq: seq, ts: ts})
 	}
@@ -442,9 +565,11 @@ func BuildInterleavedTimeline(
 				RegularWorkLogs:        regularWorkLogs,
 				IsStreaming:            isSessionRunning || hasActiveWorkLog,
 				IsSyntheticPlaceholder: true,
+				PeerTrigger:            clonePeerTurnTrigger(peerTriggerByTurn[strings.TrimSpace(lastUserTurnID)]),
 			}
+			pendingPeerWake = nil
 			lastAssistantIdx = len(normalEntries)
-			normalEntries = append(normalEntries, indexedTimelineEntry{item: synthBlock})
+			normalEntries = append(normalEntries, indexedTimelineEntry{item: synthBlock, seq: lastUserSeq, ts: lastUserTS})
 		} else {
 			existing := &normalEntries[lastAssistantIdx].item
 			existing.PinnedSubagents = pinnedSubagents
@@ -467,23 +592,59 @@ func BuildInterleavedTimeline(
 
 	// Interleave PeerMessage entries chronologically / by delivered_seq via two-pointer merge.
 	orderedPeers := orderPeerMessagesForPresenter(tl.PeerMessages)
+	allPeersForReply := make([]protocol.PeerMessage, 0, len(orderedPeers)+len(syntheticPeerEntries))
+	allPeersForReply = append(allPeersForReply, orderedPeers...)
+	for _, entry := range syntheticPeerEntries {
+		if entry.item.PeerMessage != nil {
+			allPeersForReply = append(allPeersForReply, *entry.item.PeerMessage)
+		}
+	}
+
 	peerEntries := make([]indexedTimelineEntry, 0, len(orderedPeers))
 	for idx, pm := range orderedPeers {
 		pmCopy := clonePeerMessage(pm)
-		peerID := strings.TrimSpace(pm.ID)
-		if peerID == "" {
-			peerID = fmt.Sprintf("%s-%d-%d", tl.SessionID, pm.DeliveredSeq, idx)
+		rawPeerID := strings.TrimSpace(pm.ID)
+		peerKeyID := rawPeerID
+		if peerKeyID == "" {
+			peerKeyID = fmt.Sprintf("%s-%d-%d", tl.SessionID, pm.DeliveredSeq, idx)
+		}
+		item := TimelineRenderItem{
+			Key:             "peer-" + peerKeyID,
+			Kind:            TimelineKindPeer,
+			PeerMessage:     &pmCopy,
+			PeerDirection:   ResolvePeerDirection(tl.SessionID, pmCopy),
+			PeerWokeTurn:    rawPeerID != "" && wokePeerIDs[rawPeerID],
+			PeerSteeredTurn: rawPeerID != "" && steeredPeerIDs[rawPeerID],
+		}
+		if replyCtx, ok := ResolvePeerReplyContext(pmCopy, allPeersForReply, nil, nil); ok {
+			item.PeerReplySender = replyCtx.SenderTag
+			item.PeerReplyPreview = replyCtx.Preview
+		}
+		entrySeq := pm.DeliveredSeq
+		if entrySeq == 0 && rawPeerID != "" {
+			entrySeq = triggerSeqByPeerID[rawPeerID]
+		}
+		entryTS := pm.CreatedAt
+		if entryTS.IsZero() && rawPeerID != "" {
+			entryTS = triggerTSByPeerID[rawPeerID]
 		}
 		peerEntries = append(peerEntries, indexedTimelineEntry{
-			item: TimelineRenderItem{
-				Key:         "peer-" + peerID,
-				Kind:        TimelineKindPeer,
-				PeerMessage: &pmCopy,
-			},
-			seq: pm.DeliveredSeq,
-			ts:  pm.CreatedAt,
+			item: item,
+			seq:  entrySeq,
+			ts:   entryTS,
 		})
 	}
+	for i := range syntheticPeerEntries {
+		if syntheticPeerEntries[i].item.PeerMessage != nil {
+			if replyCtx, ok := ResolvePeerReplyContext(*syntheticPeerEntries[i].item.PeerMessage, allPeersForReply, nil, nil); ok {
+				syntheticPeerEntries[i].item.PeerReplySender = replyCtx.SenderTag
+				syntheticPeerEntries[i].item.PeerReplyPreview = replyCtx.Preview
+			}
+		}
+	}
+	orderIndexedTimelineEntries(peerEntries)
+	orderIndexedTimelineEntries(syntheticPeerEntries)
+	peerEntries = mergeOrderedTimelineEntries(peerEntries, syntheticPeerEntries)
 
 	merged := make([]TimelineRenderItem, 0, len(normalEntries)+len(peerEntries)+len(tl.Optimistic)+1)
 	ni, pi := 0, 0
@@ -520,10 +681,10 @@ func BuildInterleavedTimeline(
 			Optimistic: &optCopy,
 		})
 	}
-	// When the remote host has confirmed a user turn (no pending optimistic bubble at tail)
-	// and the session is running before any thought/tool/reply chunk arrives, project an
-	// immediate synthetic streaming thinking placeholder matching desktop pool_bridge.go.
-	if isSessionRunning && tl.LastError == nil && len(merged) > 0 {
+	// When the remote host has confirmed a user or peer-woken turn (no pending optimistic
+	// bubble at tail) and the session is running before any thought/tool/reply chunk arrives,
+	// project an immediate synthetic streaming thinking placeholder matching desktop pool_bridge.go.
+	if isSessionRunning && tl.LastError == nil && len(tl.Optimistic) == 0 && len(merged) > 0 {
 		last := merged[len(merged)-1]
 		if last.Kind == TimelineKindUser && last.Message != nil && !last.Message.Steered {
 			turnID := strings.TrimSpace(last.Message.TurnID)
@@ -541,6 +702,16 @@ func BuildInterleavedTimeline(
 					IsSyntheticPlaceholder: true,
 				})
 			}
+		} else if pendingPeerWake != nil && (pendingPeerWake.turnID == "" || !isTurnCompleted(pendingPeerWake.turnID)) {
+			merged = append(merged, TimelineRenderItem{
+				Key:                    fmt.Sprintf("asst-pending-%s-%s", tl.SessionID, pendingPeerWake.keySeed),
+				Kind:                   TimelineKindAssistantTurn,
+				TurnID:                 pendingPeerWake.turnID,
+				Harness:                resolveHarness(pendingPeerWake.harness, sessionHarness),
+				IsStreaming:            true,
+				IsSyntheticPlaceholder: true,
+				PeerTrigger:            clonePeerTurnTrigger(pendingPeerWake.trigger),
+			})
 		}
 	}
 	if tl.LastError != nil {
@@ -1195,6 +1366,61 @@ func peerBeforeNormal(pSeq uint64, pTs time.Time, nSeq uint64, nTs time.Time) bo
 		return pSeq < nSeq
 	}
 	return false
+}
+
+func orderIndexedTimelineEntries(entries []indexedTimelineEntry) {
+	if len(entries) <= 1 {
+		return
+	}
+	allSeq := true
+	allTS := true
+	for _, e := range entries {
+		if e.seq == 0 {
+			allSeq = false
+		}
+		if e.ts.IsZero() {
+			allTS = false
+		}
+	}
+	switch {
+	case allTS:
+		sort.SliceStable(entries, func(i, j int) bool {
+			if !entries[i].ts.Equal(entries[j].ts) {
+				return entries[i].ts.Before(entries[j].ts)
+			}
+			if entries[i].seq > 0 && entries[j].seq > 0 && entries[i].seq != entries[j].seq {
+				return entries[i].seq < entries[j].seq
+			}
+			return false
+		})
+	case allSeq:
+		sort.SliceStable(entries, func(i, j int) bool {
+			return entries[i].seq < entries[j].seq
+		})
+	}
+}
+
+func mergeOrderedTimelineEntries(a, b []indexedTimelineEntry) []indexedTimelineEntry {
+	if len(b) == 0 {
+		return a
+	}
+	if len(a) == 0 {
+		return b
+	}
+	out := make([]indexedTimelineEntry, 0, len(a)+len(b))
+	ai, bi := 0, 0
+	for ai < len(a) && bi < len(b) {
+		if peerBeforeNormal(b[bi].seq, b[bi].ts, a[ai].seq, a[ai].ts) {
+			out = append(out, b[bi])
+			bi++
+		} else {
+			out = append(out, a[ai])
+			ai++
+		}
+	}
+	out = append(out, a[ai:]...)
+	out = append(out, b[bi:]...)
+	return out
 }
 
 func splitToolCallsByActivity(all []ToolCallState) (active []ToolCallState, completed []ToolCallState) {

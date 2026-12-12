@@ -311,10 +311,11 @@ type App struct {
 	hookLastPeerMsgSeq   map[string]uint64
 	hookSeenOverlaps     map[string]bool
 
-	peerPolicyMode     protocol.PeerPolicyMode
-	peerAmbientMode    protocol.PeerAmbientMode
-	peerPolicyInFlight bool
-	peerPolicySeq      uint64
+	peerPolicyMode      protocol.PeerPolicyMode
+	peerAmbientMode     protocol.PeerAmbientMode
+	peerSteerOnConflict bool
+	peerPolicyInFlight  bool
+	peerPolicySeq       uint64
 
 	soundConfig                SoundConfig
 	sound                      *SoundPlayer
@@ -687,8 +688,8 @@ func New(opts Options) *App {
 			Theme:  &markdown.Theme{},
 		},
 	}
-	app.configureMarkdownOptions()
 	app.themeIdx = defaultBuiltinThemeIndex(app.themes)
+	app.configureMarkdownOptions()
 	if opts.Window != nil {
 		app.win.Store(opts.Window)
 	}
@@ -727,6 +728,7 @@ func New(opts Options) *App {
 	// Always run ReloadConfigs on boot so embedded ported plugins (plugins/flash,
 	// plugins/which-key) and Layer-3 app defaults load cleanly even in headless mode.
 	app.ReloadConfigs()
+	app.syncMarkdownThemes()
 
 	if app.pool != nil {
 		app.poolUnsub = app.pool.Subscribe(func() {
@@ -791,6 +793,7 @@ func (app *App) BindWindow(win *mygo.Window) {
 	app.win.Store(win)
 	if win != nil {
 		spec := app.currentTheme()
+		app.syncMarkdownThemes()
 		if spec.Dark {
 			mygo.Theme.SetSource(mygo.ThemeDark)
 		} else {
@@ -3697,6 +3700,7 @@ func (app *App) registerActions() {
 	reg.Register(vim.ActionCycleTheme, "Cycle built-in and custom themes", func(map[string]string) error {
 		nextIdx := (app.themeIdx + 1) % len(app.themes)
 		app.setThemePreference(app.themes[nextIdx].Name)
+		app.syncMarkdownThemes()
 		return nil
 	})
 
@@ -3856,13 +3860,15 @@ func (app *App) registerActions() {
 	reg.Register(actionPeerSetPolicy, "Update peer collaboration policy", func(args map[string]string) error {
 		hasPolicy := args != nil && strings.TrimSpace(args["policy"]) != ""
 		hasAmbient := args != nil && strings.TrimSpace(args["ambient"]) != ""
-		if !hasPolicy && !hasAmbient {
+		hasSteer := args != nil && strings.TrimSpace(args["steer_on_conflict"]) != ""
+		if !hasPolicy && !hasAmbient && !hasSteer {
 			app.openSettings(settingsPageGeneral)
 			ensureString(&app.settingsQuery).Set("peer")
 			return nil
 		}
 		policy := app.PeerPolicyMode()
 		ambient := app.PeerAmbientMode()
+		steerOnConflict := app.PeerSteerOnConflict()
 		if hasPolicy {
 			if candidate := protocol.PeerPolicyMode(strings.TrimSpace(args["policy"])); candidate.Valid() {
 				policy = candidate
@@ -3873,7 +3879,12 @@ func (app *App) registerActions() {
 				ambient = candidate
 			}
 		}
-		app.SetPeerPolicy(policy, ambient)
+		if hasSteer {
+			if parsed, err := strconv.ParseBool(strings.TrimSpace(args["steer_on_conflict"])); err == nil {
+				steerOnConflict = parsed
+			}
+		}
+		app.SetPeerPolicyWithSteer(policy, ambient, steerOnConflict)
 		return nil
 	})
 
@@ -5180,7 +5191,9 @@ func (app *App) View() {
 	// Follow theme changes reactively without rebuilding the shell tree.
 	ui.Effect(func() {
 		app.themeRev.Get()
-		c.SetTheme(app.currentTheme().UI)
+		spec := app.currentTheme()
+		c.SetTheme(spec.UI)
+		app.syncMarkdownThemes()
 	})
 
 	// Drain any pre-mount pool/async state and apply standard-mode initial

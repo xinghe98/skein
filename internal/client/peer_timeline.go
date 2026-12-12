@@ -1,0 +1,747 @@
+package client
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+const (
+	peerMessageOpenPrefix = "<skein_peer_message"
+	peerMessageCloseTag   = "</skein_peer_message>"
+	peerOverlapPrefix     = "[skein peer overlap]"
+
+	defaultPeerSummaryMaxChars = 96
+	defaultPeerReplyPreviewMax = 72
+)
+
+// PeerDirection describes the directional relationship between a PeerMessage and
+// the currently viewed session timeline.
+type PeerDirection string
+
+const (
+	PeerDirectionIncoming     PeerDirection = "incoming"
+	PeerDirectionOutgoing     PeerDirection = "outgoing"
+	PeerDirectionBroadcastIn  PeerDirection = "broadcast_in"
+	PeerDirectionBroadcastOut PeerDirection = "broadcast_out"
+)
+
+// PeerTurnTrigger captures structured provenance parsed from a peer-woken or
+// peer-steered turn prompt (<skein_peer_message ...> or [skein peer overlap]).
+type PeerTurnTrigger struct {
+	MessageID     string                   `json:"message_id,omitempty"`
+	FromSessionID string                   `json:"from_session_id,omitempty"`
+	FromTitle     string                   `json:"from_title,omitempty"`
+	FromHarness   protocol.HarnessKind     `json:"from_harness,omitempty"`
+	FromBranch    string                   `json:"from_branch,omitempty"`
+	Kind          protocol.PeerMessageKind `json:"kind,omitempty"`
+	ReplyToID     string                   `json:"reply_to_id,omitempty"`
+	Body          string                   `json:"body,omitempty"`
+	Artifacts     []string                 `json:"artifacts,omitempty"`
+	HopDepth      int                      `json:"hop_depth,omitempty"`
+	Steered       bool                     `json:"steered,omitempty"`
+	OverlapNotice bool                     `json:"overlap_notice,omitempty"`
+}
+
+// PeerCounterpart identifies the opposite party to display for a PeerMessage
+// relative to the current session (recipient for outgoing, sender otherwise).
+type PeerCounterpart struct {
+	Direction PeerDirection        `json:"direction"`
+	SessionID string               `json:"session_id,omitempty"`
+	Title     string               `json:"title,omitempty"`
+	Harness   protocol.HarnessKind `json:"harness,omitempty"`
+	Branch    string               `json:"branch,omitempty"`
+}
+
+// PeerReplyContext carries compact parent-message metadata for rendering a
+// reply-to reference header on a peer card.
+type PeerReplyContext struct {
+	MessageID       string `json:"message_id,omitempty"`
+	SenderSessionID string `json:"sender_session_id,omitempty"`
+	SenderTag       string `json:"sender_tag,omitempty"`
+	Preview         string `json:"preview,omitempty"`
+}
+
+var xmlEntityReplacer = strings.NewReplacer(
+	"&quot;", `"`,
+	"&apos;", "'",
+	"&lt;", "<",
+	"&gt;", ">",
+	"&amp;", "&",
+)
+
+// ParsePeerTurnPrompt parses a peer-injected turn prompt or mid-turn steer
+// instruction. It recognizes both `<skein_peer_message ...>...</skein_peer_message>`
+// XML envelopes and `[skein peer overlap] <detail>` conflict-steer notices,
+// returning (nil, false) for normal human prompts.
+func ParsePeerTurnPrompt(content string, steered bool) (*PeerTurnTrigger, bool) {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return nil, false
+	}
+
+	if strings.HasPrefix(trimmed, peerOverlapPrefix) {
+		rest := trimmed[len(peerOverlapPrefix):]
+		if rest == "" || isASCIISpace(rest[0]) {
+			return &PeerTurnTrigger{
+				Kind:          protocol.PeerMsgAlert,
+				Body:          strings.TrimSpace(rest),
+				Steered:       steered,
+				OverlapNotice: true,
+			}, true
+		}
+	}
+
+	if !strings.HasPrefix(trimmed, peerMessageOpenPrefix) {
+		return nil, false
+	}
+	attrs, innerStart, selfClosing, ok := parsePeerMessageOpenTag(trimmed)
+	if !ok {
+		return nil, false
+	}
+
+	var inner string
+	if selfClosing {
+		if innerStart != len(trimmed) {
+			return nil, false
+		}
+	} else {
+		if !strings.HasSuffix(trimmed, peerMessageCloseTag) {
+			return nil, false
+		}
+		closeStart := len(trimmed) - len(peerMessageCloseTag)
+		if closeStart < innerStart {
+			return nil, false
+		}
+		inner = trimmed[innerStart:closeStart]
+	}
+
+	// Strip optional <reply_hint>...</reply_hint> and extract optional <artifacts>...</artifacts>.
+	body := inner
+	if _, rest, found := cutLastTagBlock(body, "reply_hint"); found {
+		body = rest
+	}
+	var artifacts []string
+	if rawArtifacts, rest, found := cutLastTagBlock(body, "artifacts"); found {
+		body = rest
+		artifacts = parsePeerArtifactsList(rawArtifacts)
+	}
+	body = strings.TrimSpace(body)
+
+	kind := protocol.PeerMessageKind(strings.TrimSpace(attrs["kind"]))
+	if !kind.Valid() {
+		kind = protocol.PeerMsgInfo
+	}
+
+	hopDepth := 0
+	if rawDepth := strings.TrimSpace(attrs["hop_depth"]); rawDepth != "" {
+		if parsed, err := strconv.Atoi(rawDepth); err == nil && parsed > 0 {
+			hopDepth = parsed
+		}
+	}
+
+	return &PeerTurnTrigger{
+		MessageID:     strings.TrimSpace(attrs["id"]),
+		FromSessionID: strings.TrimSpace(attrs["from"]),
+		FromTitle:     strings.TrimSpace(attrs["from_title"]),
+		FromHarness:   protocol.HarnessKind(strings.TrimSpace(attrs["from_harness"])),
+		FromBranch:    strings.TrimSpace(attrs["from_branch"]),
+		Kind:          kind,
+		ReplyToID:     strings.TrimSpace(attrs["reply_to"]),
+		Body:          body,
+		Artifacts:     artifacts,
+		HopDepth:      hopDepth,
+		Steered:       steered,
+		OverlapNotice: false,
+	}, true
+}
+
+// ResolvePeerDirection classifies a PeerMessage as incoming, outgoing,
+// broadcast_in, or broadcast_out relative to currentSessionID.
+func ResolvePeerDirection(currentSessionID string, msg protocol.PeerMessage) PeerDirection {
+	cur := strings.TrimSpace(currentSessionID)
+	from := strings.TrimSpace(msg.FromSessionID)
+	to := strings.TrimSpace(msg.ToSessionID)
+
+	if to == "" {
+		if cur != "" && from == cur {
+			return PeerDirectionBroadcastOut
+		}
+		return PeerDirectionBroadcastIn
+	}
+	if cur != "" && from == cur && to != cur {
+		return PeerDirectionOutgoing
+	}
+	return PeerDirectionIncoming
+}
+
+// ResolvePeerCounterpart resolves the counterpart session identity (recipient for
+// outgoing messages, sender otherwise), enriching missing harness/branch/title
+// metadata from live presences and projected sessions.
+func ResolvePeerCounterpart(
+	currentSessionID string,
+	msg protocol.PeerMessage,
+	presences map[string]protocol.PeerPresence,
+	sessions map[string]protocol.Session,
+) PeerCounterpart {
+	dir := ResolvePeerDirection(currentSessionID, msg)
+	if dir == PeerDirectionOutgoing {
+		sid, title, harness, branch := enrichPeerParticipant(
+			msg.ToSessionID,
+			msg.ToTitle,
+			"",
+			"",
+			presences,
+			sessions,
+		)
+		return PeerCounterpart{
+			Direction: dir,
+			SessionID: sid,
+			Title:     title,
+			Harness:   harness,
+			Branch:    branch,
+		}
+	}
+
+	sid, title, harness, branch := enrichPeerParticipant(
+		msg.FromSessionID,
+		msg.FromTitle,
+		msg.FromHarness,
+		msg.FromBranch,
+		presences,
+		sessions,
+	)
+	return PeerCounterpart{
+		Direction: dir,
+		SessionID: sid,
+		Title:     title,
+		Harness:   harness,
+		Branch:    branch,
+	}
+}
+
+// SummarizePeerBody produces a single-line summary from the first non-blank line
+// of body, collapsing inline whitespace and truncating rune-safely with `…` at
+// maxChars (defaulting to 96 when maxChars <= 0).
+func SummarizePeerBody(body string, maxChars int) string {
+	if maxChars <= 0 {
+		maxChars = defaultPeerSummaryMaxChars
+	}
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return ""
+	}
+
+	compact := ""
+	for _, line := range strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n") {
+		if idx := strings.IndexByte(line, '\r'); idx >= 0 {
+			line = line[:idx]
+		}
+		if candidate := collapseInlineSpaces(line); candidate != "" {
+			compact = candidate
+			break
+		}
+	}
+	if compact == "" {
+		compact = collapseInlineSpaces(trimmed)
+	}
+	if compact == "" {
+		return ""
+	}
+
+	runes := []rune(compact)
+	if len(runes) <= maxChars {
+		return compact
+	}
+	if maxChars == 1 {
+		return "…"
+	}
+	return strings.TrimSpace(string(runes[:maxChars-1])) + "…"
+}
+
+// ResolvePeerReplyContext looks up msg.ReplyToID inside allPeerMsgs and returns
+// a compact sender tag (`[harness · branch]` or fallback title/id) plus a
+// single-line body preview.
+func ResolvePeerReplyContext(
+	msg protocol.PeerMessage,
+	allPeerMsgs []protocol.PeerMessage,
+	presences map[string]protocol.PeerPresence,
+	sessions map[string]protocol.Session,
+) (PeerReplyContext, bool) {
+	replyToID := strings.TrimSpace(msg.ReplyToID)
+	if replyToID == "" || len(allPeerMsgs) == 0 {
+		return PeerReplyContext{}, false
+	}
+
+	var (
+		parent protocol.PeerMessage
+		found  bool
+	)
+	for _, candidate := range allPeerMsgs {
+		if strings.TrimSpace(candidate.ID) == replyToID {
+			parent = candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		return PeerReplyContext{}, false
+	}
+
+	sid, title, harness, branch := enrichPeerParticipant(
+		parent.FromSessionID,
+		parent.FromTitle,
+		parent.FromHarness,
+		parent.FromBranch,
+		presences,
+		sessions,
+	)
+
+	return PeerReplyContext{
+		MessageID:       replyToID,
+		SenderSessionID: sid,
+		SenderTag:       formatCompactPeerSenderTag(harness, branch, title, sid),
+		Preview:         SummarizePeerBody(parent.Body, defaultPeerReplyPreviewMax),
+	}, true
+}
+
+// SynthesizePeerMessageFromTrigger constructs a clean protocol.PeerMessage when a
+// `<skein_peer_message>` or `[skein peer overlap]` turn event exists on the
+// timeline without a matching EventPeerMessage entry.
+func SynthesizePeerMessageFromTrigger(
+	sessionID string,
+	msg TimelineMessage,
+	trigger *PeerTurnTrigger,
+) protocol.PeerMessage {
+	sid := strings.TrimSpace(sessionID)
+	msgID := strings.TrimSpace(msg.ID)
+
+	if trigger == nil {
+		id := msgID
+		if id == "" {
+			id = fmt.Sprintf("peer-turn-%s-%d", sid, msg.Seq)
+		}
+		return protocol.PeerMessage{
+			ID:           id,
+			ToSessionID:  sid,
+			Kind:         protocol.PeerMsgInfo,
+			Body:         strings.TrimSpace(msg.Content),
+			DeliveredSeq: msg.Seq,
+			CreatedAt:    msg.Timestamp,
+		}
+	}
+
+	id := strings.TrimSpace(trigger.MessageID)
+	if id == "" {
+		prefix := "peer-turn"
+		if trigger.OverlapNotice {
+			prefix = "overlap"
+		}
+		if msgID != "" {
+			id = fmt.Sprintf("%s-%s", prefix, msgID)
+		} else {
+			id = fmt.Sprintf("%s-%s-%d", prefix, sid, msg.Seq)
+		}
+	}
+
+	kind := trigger.Kind
+	if !kind.Valid() {
+		if trigger.OverlapNotice {
+			kind = protocol.PeerMsgAlert
+		} else {
+			kind = protocol.PeerMsgInfo
+		}
+	}
+
+	return protocol.PeerMessage{
+		ID:            id,
+		FromSessionID: strings.TrimSpace(trigger.FromSessionID),
+		FromTitle:     strings.TrimSpace(trigger.FromTitle),
+		FromHarness:   protocol.HarnessKind(strings.TrimSpace(string(trigger.FromHarness))),
+		FromBranch:    strings.TrimSpace(trigger.FromBranch),
+		ToSessionID:   sid,
+		Kind:          kind,
+		ReplyToID:     strings.TrimSpace(trigger.ReplyToID),
+		Body:          trigger.Body,
+		Artifacts:     slices.Clone(trigger.Artifacts),
+		HopDepth:      trigger.HopDepth,
+		DeliveredSeq:  msg.Seq,
+		CreatedAt:     msg.Timestamp,
+	}
+}
+
+// --- Internal helpers ---
+
+func clonePeerTurnTrigger(t *PeerTurnTrigger) *PeerTurnTrigger {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	cp.Artifacts = slices.Clone(t.Artifacts)
+	return &cp
+}
+
+func enrichTriggerFromPeerMessage(trigger *PeerTurnTrigger, pm protocol.PeerMessage) {
+	if trigger == nil {
+		return
+	}
+	if trigger.FromSessionID == "" {
+		trigger.FromSessionID = strings.TrimSpace(pm.FromSessionID)
+	}
+	if trigger.FromTitle == "" {
+		trigger.FromTitle = strings.TrimSpace(pm.FromTitle)
+	}
+	if trigger.FromHarness == "" {
+		trigger.FromHarness = protocol.HarnessKind(strings.TrimSpace(string(pm.FromHarness)))
+	}
+	if trigger.FromBranch == "" {
+		trigger.FromBranch = strings.TrimSpace(pm.FromBranch)
+	}
+	if !trigger.Kind.Valid() && pm.Kind.Valid() {
+		trigger.Kind = pm.Kind
+	}
+	if trigger.ReplyToID == "" {
+		trigger.ReplyToID = strings.TrimSpace(pm.ReplyToID)
+	}
+	if trigger.Body == "" {
+		trigger.Body = strings.TrimSpace(pm.Body)
+	}
+	if len(trigger.Artifacts) == 0 && len(pm.Artifacts) > 0 {
+		trigger.Artifacts = slices.Clone(pm.Artifacts)
+	}
+	if trigger.HopDepth == 0 && pm.HopDepth > 0 {
+		trigger.HopDepth = pm.HopDepth
+	}
+}
+
+func enrichPeerParticipant(
+	rawSessionID string,
+	rawTitle string,
+	rawHarness protocol.HarnessKind,
+	rawBranch string,
+	presences map[string]protocol.PeerPresence,
+	sessions map[string]protocol.Session,
+) (sid, title string, harness protocol.HarnessKind, branch string) {
+	sid = strings.TrimSpace(rawSessionID)
+	title = strings.TrimSpace(rawTitle)
+	harness = protocol.HarnessKind(strings.TrimSpace(string(rawHarness)))
+	branch = strings.TrimSpace(rawBranch)
+
+	if sid == "" {
+		return sid, title, harness, branch
+	}
+	if pres, ok := presences[sid]; ok {
+		if harness == "" {
+			harness = protocol.HarnessKind(strings.TrimSpace(string(pres.Harness)))
+		}
+		if branch == "" {
+			branch = strings.TrimSpace(pres.Branch)
+		}
+		if title == "" {
+			title = strings.TrimSpace(pres.Title)
+		}
+	}
+	if sess, ok := sessions[sid]; ok {
+		if harness == "" {
+			harness = protocol.HarnessKind(strings.TrimSpace(string(sess.Harness)))
+		}
+		if branch == "" && sess.SourceContext != nil {
+			branch = strings.TrimSpace(sess.SourceContext.Branch)
+		}
+		if title == "" {
+			title = strings.TrimSpace(sess.Title)
+		}
+	}
+	return sid, title, harness, branch
+}
+
+func formatCompactPeerSenderTag(
+	harness protocol.HarnessKind,
+	branch string,
+	title string,
+	sessionID string,
+) string {
+	h := strings.TrimSpace(string(harness))
+	b := strings.TrimSpace(branch)
+	t := strings.TrimSpace(title)
+	id := strings.TrimSpace(sessionID)
+	switch {
+	case h != "" && b != "":
+		return fmt.Sprintf("[%s · %s]", h, b)
+	case h != "":
+		return fmt.Sprintf("[%s]", h)
+	case b != "":
+		return fmt.Sprintf("[%s]", b)
+	case t != "":
+		return fmt.Sprintf("[%s]", t)
+	case id != "":
+		return fmt.Sprintf("[%s]", id)
+	default:
+		return ""
+	}
+}
+
+func collapseInlineSpaces(s string) string {
+	fields := strings.FieldsFunc(s, unicode.IsSpace)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.Join(fields, " ")
+}
+
+func isASCIISpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+func parsePeerMessageOpenTag(s string) (attrs map[string]string, innerStart int, selfClosing bool, ok bool) {
+	i := len(peerMessageOpenPrefix)
+	if i >= len(s) {
+		return nil, 0, false, false
+	}
+	// Tag name must terminate with whitespace, '>', or '/>'.
+	if !isASCIISpace(s[i]) && s[i] != '>' && !(s[i] == '/' && i+1 < len(s) && s[i+1] == '>') {
+		return nil, 0, false, false
+	}
+
+	attrs = make(map[string]string)
+	for i < len(s) {
+		for i < len(s) && isASCIISpace(s[i]) {
+			i++
+		}
+		if i >= len(s) {
+			return nil, 0, false, false
+		}
+		if s[i] == '>' {
+			return attrs, i + 1, false, true
+		}
+		if s[i] == '/' && i+1 < len(s) && s[i+1] == '>' {
+			return attrs, i + 2, true, true
+		}
+
+		keyStart := i
+		for i < len(s) && !isASCIISpace(s[i]) && s[i] != '=' && s[i] != '>' && s[i] != '/' {
+			i++
+		}
+		key := strings.ToLower(strings.TrimSpace(s[keyStart:i]))
+		if key == "" {
+			return nil, 0, false, false
+		}
+
+		for i < len(s) && isASCIISpace(s[i]) {
+			i++
+		}
+		if i >= len(s) || s[i] != '=' {
+			return nil, 0, false, false
+		}
+		i++ // skip '='
+		for i < len(s) && isASCIISpace(s[i]) {
+			i++
+		}
+		if i >= len(s) {
+			return nil, 0, false, false
+		}
+
+		var val string
+		if s[i] == '"' || s[i] == '\'' {
+			quote := s[i]
+			valStart := i
+			i++
+			closed := false
+			for i < len(s) {
+				if s[i] == '\\' && i+1 < len(s) {
+					i += 2
+					continue
+				}
+				if s[i] == quote {
+					closed = true
+					i++
+					break
+				}
+				i++
+			}
+			if !closed {
+				return nil, 0, false, false
+			}
+			val = decodePeerAttrValue(s[valStart:i], quote)
+		} else {
+			valStart := i
+			for i < len(s) && !isASCIISpace(s[i]) && s[i] != '>' {
+				i++
+			}
+			val = unescapeXMLAttr(s[valStart:i])
+		}
+		attrs[key] = val
+	}
+	return nil, 0, false, false
+}
+
+func decodePeerAttrValue(rawQuoted string, quote byte) string {
+	if len(rawQuoted) < 2 {
+		return ""
+	}
+	inner := rawQuoted[1 : len(rawQuoted)-1]
+	if quote == '"' && strings.ContainsRune(inner, '\\') {
+		if unquoted, err := strconv.Unquote(rawQuoted); err == nil {
+			return unescapeXMLAttr(unquoted)
+		}
+		return unescapeXMLAttr(unescapeFallbackQuoted(inner, quote))
+	}
+	if strings.ContainsRune(inner, '\\') {
+		return unescapeXMLAttr(unescapeFallbackQuoted(inner, quote))
+	}
+	return unescapeXMLAttr(inner)
+}
+
+func unescapeFallbackQuoted(s string, quote byte) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			next := s[i+1]
+			switch next {
+			case quote, '\\':
+				b.WriteByte(next)
+				i++
+				continue
+			case 'n':
+				b.WriteByte('\n')
+				i++
+				continue
+			case 't':
+				b.WriteByte('\t')
+				i++
+				continue
+			case 'r':
+				b.WriteByte('\r')
+				i++
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func unescapeXMLAttr(s string) string {
+	if !strings.ContainsRune(s, '&') {
+		return s
+	}
+	return xmlEntityReplacer.Replace(s)
+}
+
+func cutLastTagBlock(s, tag string) (inner, rest string, found bool) {
+	closeTag := "</" + tag + ">"
+	closeIdx := strings.LastIndex(s, closeTag)
+	if closeIdx < 0 {
+		return "", s, false
+	}
+	openTag := "<" + tag + ">"
+	openIdx := strings.LastIndex(s[:closeIdx], openTag)
+	if openIdx < 0 {
+		return "", s, false
+	}
+
+	inner = s[openIdx+len(openTag) : closeIdx]
+	before := s[:openIdx]
+	after := s[closeIdx+len(closeTag):]
+
+	// Remove a single surrounding line break when the tag occupied its own line.
+	switch {
+	case strings.HasSuffix(before, "\r\n") && (after == "" || strings.HasPrefix(after, "\n") || strings.HasPrefix(after, "\r\n")):
+		before = before[:len(before)-2]
+	case strings.HasSuffix(before, "\n") && (after == "" || strings.HasPrefix(after, "\n") || strings.HasPrefix(after, "\r\n")):
+		before = before[:len(before)-1]
+	case before == "" && strings.HasPrefix(after, "\r\n"):
+		after = after[2:]
+	case before == "" && strings.HasPrefix(after, "\n"):
+		after = after[1:]
+	}
+
+	return inner, before + after, true
+}
+
+func parsePeerArtifactsList(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// PeerSelvedgeMark is the gutter glyph a peer card hangs on the Shuttle Column.
+type PeerSelvedgeMark string
+
+const (
+	PeerMarkArrive  PeerSelvedgeMark = "arrive"
+	PeerMarkDepart  PeerSelvedgeMark = "depart"
+	PeerMarkSpanIn  PeerSelvedgeMark = "span_in"
+	PeerMarkSpanOut PeerSelvedgeMark = "span_out"
+	PeerMarkSnag    PeerSelvedgeMark = "snag"
+)
+
+// ResolvePeerSelvedgeMark maps direction, message kind, and steered flag to the
+// canonical Shuttle Column gutter glyph; steered alerts render as a thread snag.
+func ResolvePeerSelvedgeMark(dir PeerDirection, kind protocol.PeerMessageKind, steered bool) PeerSelvedgeMark {
+	if kind == protocol.PeerMsgAlert && steered {
+		return PeerMarkSnag
+	}
+	switch dir {
+	case PeerDirectionOutgoing:
+		return PeerMarkDepart
+	case PeerDirectionBroadcastIn:
+		return PeerMarkSpanIn
+	case PeerDirectionBroadcastOut:
+		return PeerMarkSpanOut
+	default:
+		return PeerMarkArrive
+	}
+}
+
+// PeerCoupling reports whether a peer card is stitched to the assistant turn directly below it.
+type PeerCoupling struct {
+	Coupled bool `json:"coupled"`
+	Live    bool `json:"live"`
+}
+
+// ResolvePeerCoupling couples only woke peer cards whose immediate successor is an assistant
+// turn triggered by the same non-overlap peer message; Live mirrors !nextDone.
+func ResolvePeerCoupling(peerMsgID string, woke, nextIsAssistant bool, nextTrigger *PeerTurnTrigger, nextDone bool) PeerCoupling {
+	if !woke || !nextIsAssistant || nextTrigger == nil || nextTrigger.OverlapNotice {
+		return PeerCoupling{}
+	}
+	cardID := strings.TrimSpace(peerMsgID)
+	trigID := strings.TrimSpace(nextTrigger.MessageID)
+	if cardID != "" && trigID != "" && cardID != trigID {
+		return PeerCoupling{}
+	}
+	return PeerCoupling{
+		Coupled: true,
+		Live:    !nextDone,
+	}
+}
+
+// PeerHopKnots returns the number of extra relay beads to draw along an arriving thread
+// (0 when hopDepth < 2, capped at 2 for hopDepth >= 3).
+func PeerHopKnots(hopDepth int) int {
+	if hopDepth < 2 {
+		return 0
+	}
+	knots := hopDepth - 1
+	if knots > 2 {
+		return 2
+	}
+	return knots
+}

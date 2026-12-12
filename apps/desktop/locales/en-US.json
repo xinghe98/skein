@@ -1388,6 +1388,35 @@
       "sender": { "type": "String" }
     }
   },
+  "peerCardBroadcast": "All peers",
+  "peerCardWokeBadge": "woke",
+  "peerCardSteeredBadge": "steered",
+  "peerCardReplyContext": "Replying to {sender}: {preview}",
+  "@peerCardReplyContext": {
+    "placeholders": {
+      "sender": { "type": "String" },
+      "preview": { "type": "String" }
+    }
+  },
+  "peerTurnRespondingTo": "Replying to {sender}",
+  "@peerTurnRespondingTo": {
+    "placeholders": {
+      "sender": { "type": "String" }
+    }
+  },
+  "peerCardRouteLabel": "From {from} to {to}",
+  "@peerCardRouteLabel": {
+    "placeholders": {
+      "from": { "type": "String" },
+      "to": { "type": "String" }
+    }
+  },
+  "peerCardHopDepth": "hop {n}",
+  "@peerCardHopDepth": {
+    "placeholders": {
+      "n": { "type": "int" }
+    }
+  },
   "settingsSecPeerCollaboration": "Peer Collaboration",
   "settingsSecPeerCollaborationHint": "Control how sibling sessions in the same project observe overlaps and collaborate.",
   "settingsRowPeerPolicy": "Collaboration Policy",
@@ -1402,6 +1431,8 @@
   "settingsPeerPolicyAutoCollaborateDesc": "Autonomous peer handshakes. Sibling sessions automatically notify, wake, and coordinate on shared files.",
   "settingsRowPeerAmbient": "Sibling Context Updates",
   "settingsRowPeerAmbientDesc": "Share brief updates on sibling branches and overlapping files only when they change.",
+  "settingsRowPeerSteerOnConflict": "Conflict Auto-Steer",
+  "settingsRowPeerSteerOnConflictDesc": "Automatically nudge running sessions mid-turn when another sibling touches the same file.",
   "actionDescPeerSetPolicy": "Update peer collaboration policy",
   "actionDescPeerJumpToThread": "Jump to sibling peer thread",
   "timelineActivityRanCommands": "{count, plural, one {Ran # command} other {Ran # commands}}",

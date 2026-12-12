@@ -48,6 +48,7 @@ type peerCredential struct {
 type PeerAuthManager struct {
 	homeDir      string
 	addrProvider func() (addr string, wsURL string)
+	exePathFn    func() (string, error)
 
 	mu                sync.RWMutex
 	bySession         map[string]*peerCredential
@@ -71,6 +72,7 @@ func NewPeerAuthManager(homeDir string, addrProvider func() (addr string, wsURL 
 	return &PeerAuthManager{
 		homeDir:      strings.TrimSpace(homeDir),
 		addrProvider: addrProvider,
+		exePathFn:    os.Executable,
 		bySession:    make(map[string]*peerCredential),
 	}
 }
@@ -148,7 +150,10 @@ func (m *PeerAuthManager) IssueForSession(sessionID, projectID string) (peerCred
 }
 
 // BuildSessionEnv issues (or reuses) the session's scoped peer token, writes its 0600
-// credential file, and returns the 5 canonical SKEIN_* environment variables for the harness.
+// credential file, and returns the canonical SKEIN_* environment variables for the harness.
+// When running from an actual `skeind` / `skeind.exe` executable, it also injects SKEIN_BIN
+// and prepends the executable directory to PATH so harness tool shells can invoke `skeind peer`
+// even when `skeind` is not on the global PATH.
 func (m *PeerAuthManager) BuildSessionEnv(sessionID, projectID string) map[string]string {
 	if m == nil {
 		return nil
@@ -166,6 +171,10 @@ func (m *PeerAuthManager) BuildSessionEnv(sessionID, projectID string) map[strin
 	}
 	if skeindBin := m.resolveSkeindBin(); skeindBin != "" {
 		env["SKEIND_BIN"] = skeindBin
+		env["SKEIN_BIN"] = skeindBin
+		if dir := filepath.Dir(skeindBin); dir != "" && dir != "." {
+			env["PATH"] = prependPathDir(os.Getenv("PATH"), dir)
+		}
 	}
 	return env
 }
@@ -181,7 +190,7 @@ func (m *PeerAuthManager) resolveSkeindBin() string {
 		}
 		return clean
 	}
-	exe, err := os.Executable()
+	exe, err := m.resolveExePath()
 	if err != nil || strings.TrimSpace(exe) == "" {
 		return ""
 	}
@@ -189,14 +198,73 @@ func (m *PeerAuthManager) resolveSkeindBin() string {
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil && strings.TrimSpace(resolved) != "" {
 		exe = filepath.Clean(resolved)
 	}
-	base := strings.ToLower(filepath.Base(exe))
-	if strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe") {
-		return ""
-	}
-	if base == "skeind" || base == "skeind.exe" || strings.HasPrefix(base, "skeind-") || strings.HasPrefix(base, "skeind_") {
+	if isSkeindBinaryPath(exe) {
 		return exe
 	}
 	return ""
+}
+
+func (m *PeerAuthManager) setExePathFn(fn func() (string, error)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if fn == nil {
+		m.exePathFn = os.Executable
+	} else {
+		m.exePathFn = fn
+	}
+	m.mu.Unlock()
+}
+
+func (m *PeerAuthManager) resolveExePath() (string, error) {
+	m.mu.RLock()
+	fn := m.exePathFn
+	m.mu.RUnlock()
+	if fn == nil {
+		fn = os.Executable
+	}
+	return fn()
+}
+
+func isSkeindBinaryPath(exePath string) bool {
+	if exePath == "" {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(exePath))
+	if strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe") {
+		return false
+	}
+	return base == "skeind" || base == "skeind.exe" || strings.HasPrefix(base, "skeind-") || strings.HasPrefix(base, "skeind_")
+}
+
+func prependPathDir(currentPath, dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return currentPath
+	}
+	cleanDir := filepath.Clean(dir)
+	if cleanDir == "" || cleanDir == "." {
+		return currentPath
+	}
+	if strings.TrimSpace(currentPath) == "" {
+		return cleanDir
+	}
+	for _, entry := range filepath.SplitList(currentPath) {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		cleanEntry := filepath.Clean(entry)
+		if runtime.GOOS == "windows" {
+			if strings.EqualFold(cleanEntry, cleanDir) {
+				return currentPath
+			}
+		} else if cleanEntry == cleanDir {
+			return currentPath
+		}
+	}
+	return cleanDir + string(os.PathListSeparator) + currentPath
 }
 
 // VerifyPeerToken compares tok against all active session-scoped peer tokens in constant time

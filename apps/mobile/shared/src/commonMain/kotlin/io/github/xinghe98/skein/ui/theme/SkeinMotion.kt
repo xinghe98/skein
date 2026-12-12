@@ -88,6 +88,7 @@ object SkeinMotion {
     const val ThinkingStaticPhase: Float = (PI / 6.0).toFloat()
     const val ThinkingFpsCap: Int = 30
     const val ThinkingFrameIntervalMs: Long = 1000L / ThinkingFpsCap
+    const val PeerRelayStitchPeriodSec: Float = 1.4f
 
     fun effectiveDuration(ms: Int, reducedMotion: Boolean): Int =
         io.github.xinghe98.skein.ui.theme.effectiveDuration(ms, reducedMotion)

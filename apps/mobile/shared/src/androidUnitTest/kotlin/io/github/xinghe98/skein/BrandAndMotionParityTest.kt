@@ -21,11 +21,13 @@ import io.github.xinghe98.skein.ui.components.parseBrandPathNodes
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
 import io.github.xinghe98.skein.ui.theme.ActivityLoaderKind
+import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.classifyActivityLoaderKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class BrandAndMotionParityTest {
 
@@ -235,6 +237,49 @@ class BrandAndMotionParityTest {
             assertTrue("Expected non-blank en-US copy for $key", en.isNotBlank())
             assertTrue("Expected non-blank zh-CN copy for $key", zh.isNotBlank())
             assertNotEquals("Expected localized zh-CN copy distinct from en-US for $key", en, zh)
+        }
+    }
+
+    @Test
+    fun `peer timeline provenance and conflict auto-steer strings exist in both en-US and zh-CN catalogs`() {
+        val keys = listOf(
+            SkeinStr.peer_card_broadcast,
+            SkeinStr.peer_card_woke_badge,
+            SkeinStr.peer_card_steered_badge,
+            SkeinStr.peer_card_reply_context,
+            SkeinStr.peer_card_route_label,
+            SkeinStr.peer_card_hop_depth,
+            SkeinStr.peer_card_expand_label,
+            SkeinStr.peer_card_collapse_label,
+            SkeinStr.peer_turn_responding_to,
+            SkeinStr.settings_peer_steer_conflict_label,
+            SkeinStr.settings_peer_steer_conflict_desc,
+        )
+        keys.forEach { key ->
+            val en = SkeinStringCatalog.resolve("en-US", key)
+            val zh = SkeinStringCatalog.resolve("zh-CN", key)
+            assertTrue("Expected non-blank en-US copy for $key", en.isNotBlank())
+            assertTrue("Expected non-blank zh-CN copy for $key", zh.isNotBlank())
+            assertNotEquals("Expected localized zh-CN copy distinct from en-US for $key", en, zh)
+        }
+    }
+
+    @Test
+    fun `peer relay stitch motion period stays at 1_4s and matches desktop glyph painter when present`() {
+        assertEquals(1.4f, SkeinMotion.PeerRelayStitchPeriodSec, 1e-5f)
+        val desktopGlyphs = generateSequence(File(".").absoluteFile) { it.parentFile }
+            .map { File(it, "apps/desktop/internal/gui/timeline_peer_glyphs.go") }
+            .firstOrNull { it.exists() }
+        if (desktopGlyphs != null) {
+            val match = Regex("""peerRelayStitchPeriodSec\s*=\s*([0-9]+(?:\.[0-9]+)?)""")
+                .find(desktopGlyphs.readText(Charsets.UTF_8))
+            assertTrue("Expected peerRelayStitchPeriodSec constant in timeline_peer_glyphs.go", match != null)
+            assertEquals(
+                "Desktop and mobile peer relay stitch period must match",
+                match!!.groupValues[1].toFloat(),
+                SkeinMotion.PeerRelayStitchPeriodSec,
+                1e-5f,
+            )
         }
     }
 }

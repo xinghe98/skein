@@ -5,6 +5,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.ui.components.MarkdownAlertKind
@@ -123,8 +124,15 @@ class MarkdownRendererTest {
         val ann0 = buildInlineMarkdownAnnotated(item0.text, darkColors, context, clicked0::add)
         assertEquals("[Mobile] 细节交互与无障碍小瑕疵", ann0.text)
         assertFalse(ann0.text.contains("`"))
-        assertTrue(ann0.spanStyles.any { it.item.fontWeight == FontWeight.SemiBold })
-        assertTrue(ann0.spanStyles.any { it.item.fontFamily == FontFamily.Monospace && it.item.color == darkColors.text })
+        assertTrue(ann0.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
+        assertTrue(
+            ann0.spanStyles.any {
+                it.item.fontFamily == FontFamily.Monospace &&
+                    it.item.color == darkColors.text &&
+                    it.item.background == darkColors.text.copy(alpha = 0.09f) &&
+                    it.item.fontSize == 12.5.sp
+            },
+        )
         assertTrue("Inline `[Mobile]` should not become a clickable file link", clicked0.isEmpty())
 
         // 2. Indented bullet 1: file:///...#L1618 renders as ThreadTimelineScreen.kt:1618 with zero file:///
@@ -418,5 +426,114 @@ class MarkdownRendererTest {
         assertTrue(preview.contains("Updated ThreadTimelineScreen.kt and Kotlin."))
         assertTrue(preview.contains("Legacy parser replaced with badge"))
         assertTrue(preview.contains("Col A Col B foo bar"))
+    }
+
+    @Test
+    fun `parses fenced code block titles across attribute and colon syntaxes`() {
+        val md = """
+            ```go title="router.go"
+            package router
+            ```
+
+            ```ts title='src/app.ts'
+            export const ok = true
+            ```
+
+            ```ts:src/app.ts
+            export const colon = true
+            ```
+
+            ```toml filename="Cargo.toml"
+            name = "skein"
+            ```
+
+            ```filename="Cargo.toml"
+            version = "0.1.0"
+            ```
+
+            ```go file="internal/daemon/peer.go"
+            func dial() {}
+            ```
+
+            ```diff:apps/mobile/MarkdownRenderer.kt
+            - old
+            + new
+            ```
+
+            ```kotlin
+            val plain = 1
+            ```
+
+            ```
+            unlabeled
+            ```
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(md)
+        assertEquals(9, blocks.size)
+
+        val b0 = blocks[0] as MarkdownBlock.CodeBlock
+        assertEquals("go", b0.language)
+        assertEquals("router.go", b0.title)
+        assertEquals(listOf("package router"), b0.lines)
+
+        val b1 = blocks[1] as MarkdownBlock.CodeBlock
+        assertEquals("ts", b1.language)
+        assertEquals("src/app.ts", b1.title)
+
+        val b2 = blocks[2] as MarkdownBlock.CodeBlock
+        assertEquals("ts", b2.language)
+        assertEquals("src/app.ts", b2.title)
+
+        val b3 = blocks[3] as MarkdownBlock.CodeBlock
+        assertEquals("toml", b3.language)
+        assertEquals("Cargo.toml", b3.title)
+
+        val b4 = blocks[4] as MarkdownBlock.CodeBlock
+        assertEquals("", b4.language)
+        assertEquals("Cargo.toml", b4.title)
+
+        val b5 = blocks[5] as MarkdownBlock.CodeBlock
+        assertEquals("go", b5.language)
+        assertEquals("internal/daemon/peer.go", b5.title)
+
+        val b6 = blocks[6] as MarkdownBlock.CodeBlock
+        assertEquals("diff", b6.language)
+        assertEquals("apps/mobile/MarkdownRenderer.kt", b6.title)
+        assertEquals(listOf("- old", "+ new"), b6.lines)
+
+        val b7 = blocks[7] as MarkdownBlock.CodeBlock
+        assertEquals("kotlin", b7.language)
+        assertEquals("", b7.title)
+
+        val b8 = blocks[8] as MarkdownBlock.CodeBlock
+        assertEquals("", b8.language)
+        assertEquals("", b8.title)
+        assertEquals(listOf("unlabeled"), b8.lines)
+
+        val preview = stripMarkdownForPreview("```go title=\"router.go\"\npackage router\n```")
+        assertEquals("package router", preview)
+    }
+
+    @Test
+    fun `styles bold and compact inline code with balanced Skein Markdown tokens`() {
+        val boldAnn = buildInlineMarkdownAnnotated("**strong** and ***both***", lightColors)
+        assertTrue(boldAnn.spanStyles.any { it.item.fontWeight == FontWeight.Bold && it.item.fontStyle == null })
+        assertTrue(boldAnn.spanStyles.any { it.item.fontWeight == FontWeight.Bold && it.item.fontStyle == FontStyle.Italic })
+
+        val compactAnn = buildInlineMarkdownAnnotated(
+            input = "Use `skein` here",
+            colors = lightColors,
+            baseTextColor = lightColors.textMuted,
+            inlineCodeFontSize = 11.sp,
+        )
+        assertTrue(
+            compactAnn.spanStyles.any {
+                it.item.fontFamily == FontFamily.Monospace &&
+                    it.item.fontSize == 11.sp &&
+                    it.item.color == lightColors.textMuted &&
+                    it.item.background == lightColors.textMuted.copy(alpha = 0.09f)
+            },
+        )
     }
 }

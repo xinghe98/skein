@@ -1172,9 +1172,9 @@ func (t *PeerPresenceTracker) prepareAmbientPreamble(ctx context.Context, sessio
 		newDeliveredIDs   []string
 	)
 	if len(siblings) > 0 || len(allOverlaps) > 0 || len(freshUnread) > 0 {
-		fingerprint = computePeerAwarenessFingerprint(siblings, allOverlaps, unreadMsgs)
+		fingerprint = computePeerAwarenessFingerprint(policy.Policy, siblings, allOverlaps, unreadMsgs)
 		if fingerprint != prevCursor {
-			peersXML = renderAmbientPeersXML(projectID, sessionID, siblings, allOverlaps, freshUnread, effectiveCap)
+			peersXML = renderAmbientPeersXML(projectID, sessionID, policy.Policy, siblings, allOverlaps, freshUnread, effectiveCap)
 			if peersXML != "" {
 				updatePeersCursor = true
 				newDeliveredIDs = make([]string, 0, len(freshUnread))
@@ -1421,11 +1421,13 @@ func (t *PeerPresenceTracker) recomputeProjectOverlapsLocked(projectID string) (
 }
 
 func computePeerAwarenessFingerprint(
+	policyMode protocol.PeerPolicyMode,
 	siblings []protocol.PeerPresence,
 	overlaps []protocol.FileOverlap,
 	unread []protocol.PeerMessage,
 ) string {
 	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "POL|%s\n", policyMode)
 	for _, p := range siblings {
 		_, _ = fmt.Fprintf(h, "P|%s|%s|%s|%s|%s|%s|%s|%s|%s\n",
 			p.SessionID, p.Title, p.Harness, p.Branch, p.Status, p.ActiveTool,
@@ -1443,24 +1445,50 @@ func computePeerAwarenessFingerprint(
 func renderAmbientPeersXML(
 	projectID string,
 	selfSessionID string,
+	policyMode protocol.PeerPolicyMode,
 	siblings []protocol.PeerPresence,
 	overlaps []protocol.FileOverlap,
 	unread []protocol.PeerMessage,
 	tokenCap int,
 ) string {
+	if len(siblings) == 0 && len(overlaps) == 0 && len(unread) == 0 {
+		return ""
+	}
 	maxBytes := tokenCap * 4
 	if maxBytes < 128 {
 		maxBytes = 128
 	}
 
-	openTag := fmt.Sprintf("<skein_workspace_peers project=%q mode=\"delta\">\n", sanitizeXMLAttr(projectID))
+	var openTag string
+	if policyMode != "" {
+		openTag = fmt.Sprintf("<skein_workspace_peers project=%q mode=\"delta\" policy=%q>\n",
+			sanitizeXMLAttr(projectID), sanitizeXMLAttr(string(policyMode)))
+	} else {
+		openTag = fmt.Sprintf("<skein_workspace_peers project=%q mode=\"delta\">\n",
+			sanitizeXMLAttr(projectID))
+	}
 	closeTag := "</skein_workspace_peers>"
 	if len(openTag)+len(closeTag) >= maxBytes {
 		return ""
 	}
 
+	var hint string
+	switch policyMode {
+	case protocol.PeerPolicyAskOnWake, protocol.PeerPolicyAutoCollaborate:
+		hint = "Coordinate with siblings via `skeind peer read <id>`, `skeind peer diff <id>`, `skeind peer send <id> \"<msg>\" --wake`, or `skeind peer ask <id> \"<msg>\"`."
+	default:
+		hint = "Read-only awareness (ambient_read): inspect siblings via `skeind peer read <id>` or `skeind peer diff <id>`, or leave a silent note via `skeind peer send <id> \"<msg>\"` (wake disabled)."
+	}
+	hintBlock := "<collaboration_hint>" + hint + "</collaboration_hint>\n"
+
+	innerBudget := maxBytes - len(openTag) - len(closeTag)
+	reservedHint := 0
+	if innerBudget > len(hintBlock)+96 {
+		reservedHint = len(hintBlock)
+	}
+
 	var body strings.Builder
-	remaining := maxBytes - len(openTag) - len(closeTag)
+	remaining := innerBudget - reservedHint
 
 	// Prioritize overlaps involving selfSessionID first, then remaining project overlaps.
 	orderedOverlaps := make([]protocol.FileOverlap, 0, len(overlaps))
@@ -1592,6 +1620,9 @@ func renderAmbientPeersXML(
 
 	if body.Len() == 0 {
 		return ""
+	}
+	if len(hintBlock) <= innerBudget-body.Len() {
+		body.WriteString(hintBlock)
 	}
 
 	out := openTag + body.String() + closeTag

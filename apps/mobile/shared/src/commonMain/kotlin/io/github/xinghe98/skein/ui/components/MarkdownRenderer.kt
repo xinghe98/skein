@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.WrapText
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
@@ -40,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -47,6 +51,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -63,7 +69,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.ui.theme.SkeinColors
@@ -95,7 +103,11 @@ sealed class MarkdownBlock {
         val checked: Boolean? = null,
     ) : MarkdownBlock()
 
-    data class CodeBlock(val language: String, val lines: List<String>) : MarkdownBlock()
+    data class CodeBlock(
+        val language: String,
+        val lines: List<String>,
+        val title: String = "",
+    ) : MarkdownBlock()
     data class Blockquote(
         val alertKind: MarkdownAlertKind? = null,
         val blocks: List<MarkdownBlock>,
@@ -280,7 +292,11 @@ object MarkdownParser {
                     codeLines += lines[idx]
                     idx++
                 }
-                blocks += MarkdownBlock.CodeBlock(language = fence.language, lines = codeLines)
+                blocks += MarkdownBlock.CodeBlock(
+                    language = fence.language,
+                    lines = codeLines,
+                    title = fence.title,
+                )
                 if (idx < lines.size) idx++
                 continue
             }
@@ -426,7 +442,12 @@ object MarkdownParser {
         return blocks
     }
 
-    private data class FenceHeader(val char: Char, val length: Int, val language: String)
+    private data class FenceHeader(
+        val char: Char,
+        val length: Int,
+        val language: String,
+        val title: String,
+    )
     private data class ListItemStart(val marker: String, val rawText: String, val checked: Boolean?)
 
     private fun parseOpeningFence(trimmed: String): FenceHeader? {
@@ -439,7 +460,39 @@ object MarkdownParser {
         val info = trimmed.substring(len)
         // CommonMark: backtick fence info strings cannot contain backticks (avoids ```inline```)
         if (ch == '`' && info.contains('`')) return null
-        return FenceHeader(char = ch, length = len, language = info.trim())
+        val (language, title) = parseFenceInfo(info)
+        return FenceHeader(char = ch, length = len, language = language, title = title)
+    }
+
+    private fun parseFenceInfo(rawInfo: String): Pair<String, String> {
+        val trimmed = rawInfo.trim()
+        if (trimmed.isEmpty()) return "" to ""
+
+        var title = ""
+        val attrMatch = FENCE_TITLE_ATTR_REGEX.find(trimmed)
+        if (attrMatch != null) {
+            title = (
+                attrMatch.groupValues[1].ifEmpty {
+                    attrMatch.groupValues[2].ifEmpty { attrMatch.groupValues[3] }
+                }
+                ).trim()
+        }
+
+        val firstToken = trimmed.substringBefore(' ').substringBefore('\t').trim()
+        if (firstToken.isEmpty() || firstToken.contains('=') || firstToken.startsWith('{')) {
+            return "" to title
+        }
+
+        val colonIdx = firstToken.indexOf(':')
+        if (colonIdx > 0) {
+            val langPart = firstToken.substring(0, colonIdx).trim()
+            val pathPart = firstToken.substring(colonIdx + 1).trim()
+            if (langPart.isNotEmpty()) {
+                return langPart to title.ifEmpty { pathPart }
+            }
+        }
+
+        return firstToken to title
     }
 
     private fun isClosingFence(trimmed: String, fenceChar: Char, minLength: Int): Boolean {
@@ -525,6 +578,10 @@ object MarkdownParser {
     private val ALERT_HEADER_REGEX = Regex("^\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\\s*(.*)$", RegexOption.IGNORE_CASE)
     private val NUMBERED_ITEM_REGEX = Regex("^(\\d+)\\.\\s+(.*)$")
     private val TASK_ITEM_PREFIX_REGEX = Regex("^\\[([ xX])](?:\\s+(.*))?$")
+    private val FENCE_TITLE_ATTR_REGEX = Regex(
+        """(?:^|\s)(?:title|filename|file)\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))""",
+        RegexOption.IGNORE_CASE,
+    )
 }
 
 private fun isHorizontalRuleLine(trimmed: String): Boolean {
@@ -646,8 +703,12 @@ private fun MarkdownBlockList(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val baseTextColor = if (compactMuted) colors.textMuted else colors.text
-    val bodyStyle = if (compactMuted) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
-    val inlineCodeSize = if (compactMuted) 11.5.sp else 13.sp
+    val bodyStyle = if (compactMuted) {
+        MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 18.5.sp)
+    } else {
+        MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.5.sp)
+    }
+    val inlineCodeSize = if (compactMuted) 11.sp else 12.5.sp
 
     Column(modifier = modifier) {
         blocks.forEachIndexed { index, block ->
@@ -657,7 +718,7 @@ private fun MarkdownBlockList(
                     prev is MarkdownBlock.BulletItem && block is MarkdownBlock.BulletItem ->
                         if (compactMuted) 3.dp else 4.dp
                     block is MarkdownBlock.Heading ->
-                        if (compactMuted) 8.dp else 14.dp
+                        if (compactMuted) 10.dp else 16.dp
                     prev is MarkdownBlock.Heading ->
                         if (compactMuted) 4.dp else 6.dp
                     prev is MarkdownBlock.CodeBlock || block is MarkdownBlock.CodeBlock ||
@@ -675,47 +736,67 @@ private fun MarkdownBlockList(
                     val headingColor = if (compactMuted || block.level >= 6) colors.textMuted else colors.text
                     val style = if (compactMuted) {
                         when (block.level) {
-                            1, 2 -> MaterialTheme.typography.titleSmall
-                            else -> MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                            1, 2 -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            else -> MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     } else {
                         when (block.level) {
-                            1 -> MaterialTheme.typography.titleLarge
-                            2 -> MaterialTheme.typography.titleMedium
+                            1 -> MaterialTheme.typography.titleLarge.copy(
+                                fontSize = 19.sp,
+                                lineHeight = 25.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.25).sp,
+                            )
+                            2 -> MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 17.sp,
+                                lineHeight = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.15).sp,
+                            )
                             3 -> MaterialTheme.typography.titleSmall.copy(
-                                fontSize = 14.5.sp,
+                                fontSize = 15.5.sp,
                                 lineHeight = 20.sp,
                                 fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.05).sp,
                             )
-                            4 -> MaterialTheme.typography.titleSmall
-                            else -> MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                            else -> MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.sp,
+                            )
                         }
                     }
-                    val annotated = remember(block.text, colors, linkContext, headingColor, inlineCodeSize, onLinkClick) {
+                    val headingInlineCodeSize = if (compactMuted) {
+                        11.sp
+                    } else {
+                        when (block.level) {
+                            1 -> 16.sp
+                            2 -> 14.5.sp
+                            3 -> 13.sp
+                            else -> 12.5.sp
+                        }
+                    }
+                    val annotated = remember(block.text, colors, linkContext, headingColor, headingInlineCodeSize, onLinkClick) {
                         buildInlineMarkdownAnnotated(
                             input = block.text,
                             colors = colors,
                             linkContext = linkContext,
                             onLinkClick = onLinkClick,
                             baseTextColor = headingColor,
-                            inlineCodeFontSize = inlineCodeSize,
+                            inlineCodeFontSize = headingInlineCodeSize,
                         )
                     }
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        SelectionContainer {
-                            Text(
-                                text = annotated,
-                                color = headingColor,
-                                style = style,
-                            )
-                        }
-                        if (block.level == 2 && !compactMuted) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = tokens.hairlineBorder,
-                            )
-                        }
+                    SelectionContainer(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = annotated,
+                            color = headingColor,
+                            style = style,
+                        )
                     }
                 }
 
@@ -769,7 +850,7 @@ private fun MarkdownBlockList(
                                 contentDescription = null,
                                 tint = if (block.checked) colors.badgeSuccess else colors.textMuted,
                                 modifier = Modifier
-                                    .padding(top = 2.dp)
+                                    .padding(top = if (compactMuted) 2.dp else 3.dp)
                                     .size(if (compactMuted) 14.dp else 16.dp),
                             )
                         } else {
@@ -782,21 +863,15 @@ private fun MarkdownBlockList(
                             } else {
                                 block.marker
                             }
-                            val markerColor = when {
-                                compactMuted -> colors.textMuted
-                                block.marker != "•" -> colors.accent
-                                block.indentLevel == 0 -> colors.accent
-                                else -> colors.textMuted
-                            }
                             Text(
                                 text = displayMarker,
-                                color = markerColor,
+                                color = colors.textMuted,
                                 style = if (block.marker != "•") {
                                     bodyStyle.copy(fontFeatureSettings = "tnum")
                                 } else {
                                     bodyStyle
                                 },
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = if (block.marker != "•") FontWeight.Medium else FontWeight.Normal,
                             )
                         }
                         SelectionContainer(modifier = Modifier.weight(1f)) {
@@ -825,10 +900,10 @@ private fun MarkdownBlockList(
                 is MarkdownBlock.HorizontalRule -> {
                     HorizontalDivider(
                         thickness = 0.5.dp,
-                        color = tokens.hairlineBorder,
+                        color = if (colors.isDark) colors.textMuted.copy(alpha = 0.28f) else tokens.hairlineBorder,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 8.dp),
                     )
                 }
 
@@ -911,12 +986,12 @@ private fun MarkdownBlockquoteBlock(
             }
         }
     } else {
-        val railColor = colors.text.copy(alpha = if (colors.isDark) 0.20f else 0.18f)
+        val railColor = (if (compactMuted) colors.textMuted else colors.text).copy(alpha = 0.32f)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .drawBehind {
-                    val barW = 2.5.dp.toPx()
+                    val barW = 2.dp.toPx()
                     drawRoundRect(
                         color = railColor,
                         topLeft = Offset(0f, 0f),
@@ -931,7 +1006,7 @@ private fun MarkdownBlockquoteBlock(
                 modifier = Modifier.fillMaxWidth(),
                 linkContext = linkContext,
                 onLinkClick = onLinkClick,
-                compactMuted = true,
+                compactMuted = compactMuted,
             )
         }
     }
@@ -959,93 +1034,84 @@ private fun MarkdownTableBlock(
     onLinkClick: (MarkdownLinkTarget) -> Unit,
     compactMuted: Boolean,
 ) {
+    if (block.headers.isEmpty()) return
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val baseTextColor = if (compactMuted) colors.textMuted else colors.text
-    val cellStyle = if (compactMuted) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
-    val headerStyle = if (compactMuted) {
-        MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+    val cellStyle = if (compactMuted) {
+        MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp)
     } else {
-        MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+        MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 19.sp)
     }
-    val inlineCodeSize = if (compactMuted) 11.sp else 12.5.sp
+    val headerStyle = if (compactMuted) {
+        MaterialTheme.typography.bodySmall.copy(
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    } else {
+        MaterialTheme.typography.bodyMedium.copy(
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+    val inlineCodeSize = if (compactMuted) 10.5.sp else 11.5.sp
+    val lastCol = block.headers.lastIndex
 
-    val colWidths = remember(block) {
+    val naturalColWidths = remember(block) {
         block.headers.indices.map { col ->
             val headerLen = estimateCellDisplayUnits(block.headers[col])
             val maxRowLen = block.rows.maxOfOrNull { row ->
                 estimateCellDisplayUnits(row.getOrElse(col) { "" })
             } ?: 0
             val units = maxOf(headerLen, maxRowLen)
-            (units * 8 + 26).coerceIn(84, 240).dp
+            (units * 8 + 24).coerceIn(76, 240).dp
         }
     }
+    val naturalTotalWidth = remember(naturalColWidths) {
+        naturalColWidths.fold(0.dp) { acc, w -> acc + w }
+    }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = SkeinTheme.cardBg,
-        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-    ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val availableWidth = if (constraints.hasBoundedWidth && maxWidth > 0.dp) maxWidth else naturalTotalWidth
+        val tableWidth = maxOf(naturalTotalWidth, availableWidth)
+        val colWidths = remember(naturalColWidths, naturalTotalWidth, tableWidth) {
+            if (naturalTotalWidth <= 0.dp || tableWidth <= naturalTotalWidth) {
+                naturalColWidths
+            } else {
+                val scale = tableWidth.value / naturalTotalWidth.value
+                var usedDp = 0f
+                naturalColWidths.mapIndexed { idx, w ->
+                    if (idx == naturalColWidths.lastIndex) {
+                        (tableWidth.value - usedDp).coerceAtLeast(w.value).dp
+                    } else {
+                        val scaled = w.value * scale
+                        usedDp += scaled
+                        scaled.dp
+                    }
+                }
+            }
+        }
+        val resolvedTableWidth = remember(colWidths) {
+            colWidths.fold(0.dp) { acc, w -> acc + w }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
         ) {
-            // Header row
-            Row(
-                modifier = Modifier.background(colors.surfaceHover.copy(alpha = 0.72f)),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                block.headers.forEachIndexed { col, headerText ->
-                    val align = block.alignments.getOrElse(col) { TableColumnAlign.START }.toTextAlign()
-                    val annotated = remember(headerText, colors, linkContext, baseTextColor, inlineCodeSize, onLinkClick) {
-                        buildInlineMarkdownAnnotated(
-                            input = headerText,
-                            colors = colors,
-                            linkContext = linkContext,
-                            onLinkClick = onLinkClick,
-                            baseTextColor = baseTextColor,
-                            inlineCodeFontSize = inlineCodeSize,
-                        )
-                    }
-                    SelectionContainer(
-                        modifier = Modifier
-                            .width(colWidths[col])
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            text = annotated,
-                            color = baseTextColor,
-                            style = headerStyle,
-                            textAlign = align,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-
-            if (block.rows.isNotEmpty()) {
-                HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
-            }
-
-            // Body rows
-            block.rows.forEachIndexed { rowIdx, row ->
-                val rowBg = if (rowIdx % 2 == 1) {
-                    colors.surfaceHover.copy(alpha = 0.28f)
-                } else {
-                    Color.Transparent
-                }
-                Row(
-                    modifier = Modifier.background(rowBg),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    block.headers.indices.forEach { col ->
-                        val cellText = row.getOrElse(col) { "" }
+            Column(modifier = Modifier.width(resolvedTableWidth)) {
+                // Header row (transparent, flush outer edges, crisp hairline rule below)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    block.headers.forEachIndexed { col, headerText ->
                         val align = block.alignments.getOrElse(col) { TableColumnAlign.START }.toTextAlign()
-                        val annotated = remember(cellText, colors, linkContext, baseTextColor, inlineCodeSize, onLinkClick) {
+                        val startPad = if (col == 0) 0.dp else 12.dp
+                        val endPad = if (col == lastCol) 0.dp else 12.dp
+                        val annotated = remember(headerText, colors, linkContext, baseTextColor, inlineCodeSize, onLinkClick) {
                             buildInlineMarkdownAnnotated(
-                                input = cellText,
+                                input = headerText,
                                 colors = colors,
                                 linkContext = linkContext,
                                 onLinkClick = onLinkClick,
@@ -1056,20 +1122,65 @@ private fun MarkdownTableBlock(
                         SelectionContainer(
                             modifier = Modifier
                                 .width(colWidths[col])
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                .padding(start = startPad, end = endPad, top = 8.dp, bottom = 8.dp),
                         ) {
                             Text(
                                 text = annotated,
                                 color = baseTextColor,
-                                style = cellStyle,
+                                style = headerStyle,
                                 textAlign = align,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
                 }
-                if (rowIdx < block.rows.lastIndex) {
-                    HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = tokens.hairlineBorder,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                // Body rows (transparent, top-aligned, subtle horizontal rules only)
+                block.rows.forEachIndexed { rowIdx, row ->
+                    Row(verticalAlignment = Alignment.Top) {
+                        block.headers.indices.forEach { col ->
+                            val cellText = row.getOrElse(col) { "" }
+                            val align = block.alignments.getOrElse(col) { TableColumnAlign.START }.toTextAlign()
+                            val startPad = if (col == 0) 0.dp else 12.dp
+                            val endPad = if (col == lastCol) 0.dp else 12.dp
+                            val annotated = remember(cellText, colors, linkContext, baseTextColor, inlineCodeSize, onLinkClick) {
+                                buildInlineMarkdownAnnotated(
+                                    input = cellText,
+                                    colors = colors,
+                                    linkContext = linkContext,
+                                    onLinkClick = onLinkClick,
+                                    baseTextColor = baseTextColor,
+                                    inlineCodeFontSize = inlineCodeSize,
+                                )
+                            }
+                            SelectionContainer(
+                                modifier = Modifier
+                                    .width(colWidths[col])
+                                    .padding(start = startPad, end = endPad, top = 8.dp, bottom = 8.dp),
+                            ) {
+                                Text(
+                                    text = annotated,
+                                    color = baseTextColor,
+                                    style = cellStyle,
+                                    textAlign = align,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                    if (rowIdx < block.rows.lastIndex) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = tokens.hairlineBorder.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         }
@@ -1095,75 +1206,112 @@ private fun estimateCellDisplayUnits(raw: String): Int {
 private fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val locale = LocalSkeinLocale.current
     val clipboard = rememberPlatformClipboard()
     var copied by remember(block) { mutableStateOf(false) }
+    var softWrap by remember(block) { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
     LaunchedEffect(copied) {
         if (copied) {
             delay(1500L)
             copied = false
         }
     }
+
+    val headerLabel = block.title.ifBlank { block.language }
+    val wrapContentDesc = if (SkeinStringCatalog.isChineseLocale(locale)) "自动换行" else "Toggle line wrap"
+    val copyContentDesc = skeinString(if (copied) SkeinStr.common_copied else SkeinStr.common_copy)
+    val frameBorderColor = if (colors.isDark) tokens.hairlineBorder.copy(alpha = 0.45f) else tokens.hairlineBorder
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
         color = colors.surfaceInset,
-        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+        border = BorderStroke(0.5.dp, frameBorderColor),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            // Seamless flush header inside the same recessed surface
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.surfaceHover)
-                    .padding(start = 10.dp, end = 4.dp),
+                    .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = block.language.ifBlank { "code" },
-                    color = colors.textMuted,
-                    style = SkeinTypographyTokens.monoSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Row(
+                if (headerLabel.isNotEmpty()) {
+                    Text(
+                        text = headerLabel,
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+
+                Box(
                     modifier = Modifier
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .semantics { selected = softWrap }
+                        .clickable(role = Role.Button) { softWrap = !softWrap },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (softWrap) {
+                                    colors.text.copy(alpha = if (colors.isDark) 0.10f else 0.07f)
+                                } else {
+                                    Color.Transparent
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.WrapText,
+                            contentDescription = wrapContentDesc,
+                            tint = if (softWrap) colors.text else colors.textMuted,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(role = Role.Button) {
                             val codeText = block.lines.joinToString("\n")
                             clipboard.copyText("code", codeText)
                             copied = true
-                        }
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                        contentDescription = skeinString(
-                            if (copied) SkeinStr.common_copied else SkeinStr.common_copy,
-                        ),
-                        tint = if (copied) colors.badgeSuccess else colors.accent,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = skeinString(
-                            if (copied) SkeinStr.common_copied else SkeinStr.common_copy,
-                        ),
-                        color = if (copied) colors.badgeSuccess else colors.accent,
-                        style = SkeinTypographyTokens.monoSmall,
-                        maxLines = 1,
-                        softWrap = false,
+                        contentDescription = copyContentDesc,
+                        tint = if (copied) colors.badgeSuccess else colors.textMuted,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
             }
+
             SelectionContainer {
-                Column(
-                    modifier = Modifier
+                val bodyModifier = if (softWrap) {
+                    Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(vertical = 8.dp),
-                ) {
+                        .padding(top = 4.dp, bottom = 10.dp)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(scrollState)
+                        .padding(top = 4.dp, bottom = 10.dp)
+                }
+                Column(modifier = bodyModifier) {
                     val isDiff = block.language.equals("diff", ignoreCase = true)
                     block.lines.forEach { codeLine ->
                         val isAdd = isDiff && codeLine.startsWith("+") && !codeLine.startsWith("+++")
@@ -1185,9 +1333,10 @@ private fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
                             text = codeLine.ifEmpty { " " },
                             color = lineColor,
                             style = SkeinTypographyTokens.monoMedium,
-                            modifier = Modifier
+                            softWrap = softWrap,
+                            modifier = (if (softWrap) Modifier.fillMaxWidth() else Modifier)
                                 .background(lineBg)
-                                .padding(horizontal = 10.dp),
+                                .padding(horizontal = 12.dp),
                         )
                     }
                 }
@@ -1220,7 +1369,7 @@ internal fun buildInlineMarkdownAnnotated(
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     baseTextColor: Color = colors.text,
-    inlineCodeFontSize: TextUnit = 13.sp,
+    inlineCodeFontSize: TextUnit = 12.5.sp,
 ): AnnotatedString = buildAnnotatedString {
     val env = InlineStyleEnv(
         colors = colors,
@@ -1320,9 +1469,9 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 } else {
                     val codeColor = if (insideLink) env.colors.accent else env.baseTextColor
                     val codeBg = if (insideLink) {
-                        env.colors.accent.copy(alpha = if (env.colors.isDark) 0.14f else 0.08f)
+                        env.colors.accent.copy(alpha = if (env.colors.isDark) 0.14f else 0.09f)
                     } else {
-                        env.colors.text.copy(alpha = if (env.colors.isDark) 0.11f else 0.07f)
+                        env.baseTextColor.copy(alpha = 0.09f)
                     }
                     withStyle(
                         SpanStyle(
@@ -1466,7 +1615,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
         if (input.startsWith("***", i) && i + 3 < input.length && !input[i + 3].isWhitespace()) {
             val close = findClosingDelimiter(input, start = i + 3, delimiter = "***")
             if (close > i + 3) {
-                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic)) {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
                     appendInlineMarkdown(input.substring(i + 3, close), env, insideLink, depth + 1)
                 }
                 i = close + 3
@@ -1485,7 +1634,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 requireWordBoundaryAfter = true,
             )
             if (close > i + 3) {
-                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic)) {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
                     appendInlineMarkdown(input.substring(i + 3, close), env, insideLink, depth + 1)
                 }
                 i = close + 3
@@ -1497,7 +1646,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
         if (input.startsWith("**", i) && i + 2 < input.length && !input[i + 2].isWhitespace()) {
             val close = findClosingDelimiter(input, start = i + 2, delimiter = "**")
             if (close > i + 2) {
-                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
                     appendInlineMarkdown(input.substring(i + 2, close), env, insideLink, depth + 1)
                 }
                 i = close + 2
@@ -1516,7 +1665,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 requireWordBoundaryAfter = true,
             )
             if (close > i + 2) {
-                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
                     appendInlineMarkdown(input.substring(i + 2, close), env, insideLink, depth + 1)
                 }
                 i = close + 2

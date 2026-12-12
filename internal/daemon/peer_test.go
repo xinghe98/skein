@@ -1792,8 +1792,8 @@ func TestPeerSessionMentionHydrationSanitizationAndIsolation(t *testing.T) {
 		"<skein_mentioned_session",
 		`policy="auto_collaborate"`,
 		"internal/auth/refresh.go",
-		"skeind peer send " + sessB.ID,
-		"skeind peer ask " + sessB.ID,
+		`skeind peer send --to ` + sessB.ID + ` "<msg>" --wake`,
+		`skeind peer ask --to ` + sessB.ID + ` "<msg>"`,
 	} {
 		if !strings.Contains(hydratedSteer, want) {
 			t.Fatalf("hydrated SteerTurn XML missing %q:\n%s", want, hydratedSteer)
@@ -2270,7 +2270,7 @@ func TestPeerSpawnHappyPathWorktreeAndAtomicRollback(t *testing.T) {
 	if len(childReqs) != 1 {
 		t.Fatalf("expected 1 turn request on spawned child, got %d", len(childReqs))
 	}
-	wantHint := fmt.Sprintf(`<reply_hint>Reply to %s using: skeind peer send %s "<answer>" --wake --kind answer</reply_hint>`, parentSess.ID, parentSess.ID)
+	wantHint := fmt.Sprintf(`<reply_hint>To reply to the sender, run: skeind peer send %s "<your reply>" --wake --kind answer --reply-to %s</reply_hint>`, parentSess.ID, spawnRes.Message.ID)
 	for _, want := range []string{
 		"<skein_peer_message",
 		`kind="spawn"`,
@@ -2867,10 +2867,326 @@ func TestPeerSoloToolsHintFirstTurnAndDelta(t *testing.T) {
 		t.Fatalf("create readOnlySess: %v", err)
 	}
 	roXML := srv.PeerPresence().BuildAmbientPreamble(ctx, readOnlySess.ID, proj.ID, 400)
-	if !strings.Contains(roXML, `<skein_peer_tools policy="ambient_read">`) ||
-		!strings.Contains(roXML, "skeind peer harnesses") ||
-		strings.Contains(roXML, "skeind peer spawn") ||
-		strings.Contains(roXML, "skeind peer send") {
-		t.Fatalf("unexpected ambient_read tools hint XML:\n%s", roXML)
+	toolsEnd := strings.Index(roXML, "</skein_peer_tools>")
+	if toolsEnd < 0 {
+		t.Fatalf("missing </skein_peer_tools> in ambient_read preamble:\n%s", roXML)
+	}
+	roToolsBlock := roXML[:toolsEnd+len("</skein_peer_tools>")]
+	if !strings.Contains(roToolsBlock, `<skein_peer_tools policy="ambient_read">`) ||
+		!strings.Contains(roToolsBlock, "skeind peer harnesses") ||
+		strings.Contains(roToolsBlock, "skeind peer spawn") ||
+		strings.Contains(roToolsBlock, "skeind peer send") {
+		t.Fatalf("unexpected ambient_read tools hint XML:\n%s", roToolsBlock)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// 12. SKEIN_BIN + PATH Prepending, Policy-Aware Ambient Hints & Cursor Refresh,
+//     and Two-Way <skein_peer_message> Branch Provenance + <reply_hint>
+// -----------------------------------------------------------------------------
+
+func TestPeerAuthBuildSessionEnvSkeindBinAndPath(t *testing.T) {
+	homeDir := t.TempDir()
+	mgr := daemon.NewPeerAuthManager(homeDir, func() (string, string) {
+		return "http://127.0.0.1:18971", "ws://127.0.0.1:18971/ws"
+	})
+
+	// 1. Default go test executable (not skeind / skeind.exe) MUST NOT pollute SKEIN_BIN or PATH.
+	t.Run("non_skeind_default_test_binary_no_pollution", func(t *testing.T) {
+		env := mgr.BuildSessionEnv("sess-test-bin", "proj-1")
+		if env == nil {
+			t.Fatal("expected non-nil session env")
+		}
+		if _, ok := env["SKEIN_BIN"]; ok {
+			t.Fatalf("expected no SKEIN_BIN for go test binary, got %q", env["SKEIN_BIN"])
+		}
+		if _, ok := env["PATH"]; ok {
+			t.Fatalf("expected no PATH override for go test binary, got %q", env["PATH"])
+		}
+	})
+
+	// 2. Explicit non-skeind binary path MUST NOT set SKEIN_BIN or PATH.
+	t.Run("non_skeind_custom_binary_no_pollution", func(t *testing.T) {
+		mgr.SetExePathFnForTest(func() (string, error) {
+			return filepath.Join(t.TempDir(), "daemon.test.exe"), nil
+		})
+		t.Cleanup(func() { mgr.SetExePathFnForTest(nil) })
+
+		env := mgr.BuildSessionEnv("sess-other-bin", "proj-1")
+		if _, ok := env["SKEIN_BIN"]; ok {
+			t.Fatalf("expected no SKEIN_BIN for non-skeind binary, got %q", env["SKEIN_BIN"])
+		}
+		if _, ok := env["PATH"]; ok {
+			t.Fatalf("expected no PATH override for non-skeind binary, got %q", env["PATH"])
+		}
+	})
+
+	// 3. Running as skeind or skeind.exe sets SKEIN_BIN and prepends executable dir to PATH.
+	for _, binName := range []string{"skeind", "skeind.exe", "SKEIND.EXE"} {
+		t.Run("prepends_path_for_"+binName, func(t *testing.T) {
+			binDir := filepath.Join(t.TempDir(), "skein-bin")
+			exePath := filepath.Join(binDir, binName)
+			existingDir := filepath.Join(t.TempDir(), "existing-tools")
+			t.Setenv("PATH", existingDir)
+
+			mgr.SetExePathFnForTest(func() (string, error) { return exePath, nil })
+			t.Cleanup(func() { mgr.SetExePathFnForTest(nil) })
+
+			env := mgr.BuildSessionEnv("sess-bin-"+strings.ToLower(binName), "proj-1")
+			if env["SKEIN_BIN"] != exePath {
+				t.Fatalf("SKEIN_BIN = %q, want %q", env["SKEIN_BIN"], exePath)
+			}
+			if env["SKEIND_BIN"] != exePath {
+				t.Fatalf("SKEIND_BIN = %q, want %q", env["SKEIND_BIN"], exePath)
+			}
+			wantPath := filepath.Clean(binDir) + string(os.PathListSeparator) + existingDir
+			if env["PATH"] != wantPath {
+				t.Fatalf("PATH = %q, want %q", env["PATH"], wantPath)
+			}
+		})
+	}
+
+	// 4. Does not duplicate binDir if already present in PATH (including trailing slash / Windows case-insensitivity).
+	t.Run("no_duplicate_path_entry", func(t *testing.T) {
+		binDir := filepath.Join(t.TempDir(), "SkeinBin")
+		exePath := filepath.Join(binDir, "skeind.exe")
+		otherDir := filepath.Join(t.TempDir(), "other")
+		entryInPath := binDir + string(filepath.Separator)
+		if runtime.GOOS == "windows" {
+			entryInPath = strings.ToLower(binDir) + string(filepath.Separator)
+		}
+		origPath := otherDir + string(os.PathListSeparator) + entryInPath
+		t.Setenv("PATH", origPath)
+
+		mgr.SetExePathFnForTest(func() (string, error) { return exePath, nil })
+		t.Cleanup(func() { mgr.SetExePathFnForTest(nil) })
+
+		env := mgr.BuildSessionEnv("sess-dedup", "proj-1")
+		if env["SKEIN_BIN"] != exePath {
+			t.Fatalf("SKEIN_BIN = %q, want %q", env["SKEIN_BIN"], exePath)
+		}
+		if env["PATH"] != origPath {
+			t.Fatalf("expected PATH unchanged when dir already present: got %q, want %q", env["PATH"], origPath)
+		}
+	})
+
+	// 5. Handles empty PATH cleanly without trailing separator.
+	t.Run("empty_path", func(t *testing.T) {
+		binDir := filepath.Join(t.TempDir(), "solo-bin")
+		exePath := filepath.Join(binDir, "skeind")
+		t.Setenv("PATH", "")
+
+		mgr.SetExePathFnForTest(func() (string, error) { return exePath, nil })
+		t.Cleanup(func() { mgr.SetExePathFnForTest(nil) })
+
+		env := mgr.BuildSessionEnv("sess-empty-path", "proj-1")
+		if env["PATH"] != filepath.Clean(binDir) {
+			t.Fatalf("PATH = %q, want %q", env["PATH"], filepath.Clean(binDir))
+		}
+	})
+}
+
+func TestPeerAmbientPolicyHintCursorInvalidationAndBudget(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		SkipCatalogPrewarm: true,
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "ambient-policy"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID,
+		Policy:    ptrMode(protocol.PeerPolicyAmbientRead),
+		Ambient:   ptrAmbient(protocol.PeerAmbientDelta),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy_set ambient_read: %v", err)
+	}
+
+	var sessA protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Solo-A", Harness: protocol.HarnessCodex,
+	}, &sessA); err != nil {
+		t.Fatalf("create sessA: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	// Solo session Turn 1 emits one-shot <skein_peer_tools> (no <skein_workspace_peers>),
+	// and subsequent solo calls emit "" (zero token waste).
+	firstSolo := srv.PeerPresence().BuildAmbientPreamble(ctx, sessA.ID, proj.ID, 400)
+	if !strings.Contains(firstSolo, `<skein_peer_tools policy="ambient_read">`) || strings.Contains(firstSolo, "<skein_workspace_peers") {
+		t.Fatalf("expected one-shot tools hint without workspace peers for solo session, got %q", firstSolo)
+	}
+	if xml := srv.PeerPresence().BuildAmbientPreamble(ctx, sessA.ID, proj.ID, 400); xml != "" {
+		t.Fatalf("expected empty ambient XML for subsequent solo call, got %q", xml)
+	}
+
+	// Create sibling session -> ambient_read emits policy="ambient_read" and read-only collaboration_hint.
+	var sessB protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Sibling-B", Harness: protocol.HarnessCodex,
+	}, &sessB); err != nil {
+		t.Fatalf("create sessB: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	xmlRead := srv.PeerPresence().BuildAmbientPreamble(ctx, sessA.ID, proj.ID, 400)
+	for _, want := range []string{
+		fmt.Sprintf(`<skein_workspace_peers project=%q mode="delta" policy="ambient_read">`, proj.ID),
+		sessB.ID,
+		`<collaboration_hint>Read-only awareness (ambient_read): inspect siblings via ` + "`skeind peer read <id>`" + ` or ` + "`skeind peer diff <id>`" + `, or leave a silent note via ` + "`skeind peer send <id> \"<msg>\"`" + ` (wake disabled).</collaboration_hint>`,
+		"</skein_workspace_peers>",
+	} {
+		if !strings.Contains(xmlRead, want) {
+			t.Fatalf("ambient_read XML missing %q:\n%s", want, xmlRead)
+		}
+	}
+	if len(xmlRead) > 400*4 {
+		t.Fatalf("ambient_read XML exceeded maxBytes: len=%d", len(xmlRead))
+	}
+
+	// No state or policy change -> cursor holds and returns "".
+	if repeat := srv.PeerPresence().BuildAmbientPreamble(ctx, sessA.ID, proj.ID, 400); repeat != "" {
+		t.Fatalf("expected empty delta when unchanged, got %q", repeat)
+	}
+
+	// Switch policy ambient_read -> ask_on_wake with NO sibling changes -> cursor MUST invalidate!
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID,
+		Policy:    ptrMode(protocol.PeerPolicyAskOnWake),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy_set ask_on_wake: %v", err)
+	}
+
+	xmlAsk := srv.PeerPresence().BuildAmbientPreamble(ctx, sessA.ID, proj.ID, 400)
+	wantWakeHint := `<collaboration_hint>Coordinate with siblings via ` + "`skeind peer read <id>`" + `, ` + "`skeind peer diff <id>`" + `, ` + "`skeind peer send <id> \"<msg>\" --wake`" + `, or ` + "`skeind peer ask <id> \"<msg>\"`" + `.</collaboration_hint>`
+	for _, want := range []string{
+		fmt.Sprintf(`<skein_workspace_peers project=%q mode="delta" policy="ask_on_wake">`, proj.ID),
+		wantWakeHint,
+	} {
+		if !strings.Contains(xmlAsk, want) {
+			t.Fatalf("ask_on_wake XML missing %q:\n%s", want, xmlAsk)
+		}
+	}
+
+	// Switch policy ask_on_wake -> auto_collaborate -> cursor invalidates again!
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID,
+		Policy:    ptrMode(protocol.PeerPolicyAutoCollaborate),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy_set auto_collaborate: %v", err)
+	}
+
+	xmlAuto := srv.PeerPresence().BuildAmbientPreamble(ctx, sessA.ID, proj.ID, 128)
+	if len(xmlAuto) == 0 || len(xmlAuto) > 128*4 {
+		t.Fatalf("auto_collaborate XML length out of tight budget [1..512]: len=%d\n%s", len(xmlAuto), xmlAuto)
+	}
+	if !strings.Contains(xmlAuto, `policy="auto_collaborate"`) || !strings.Contains(xmlAuto, wantWakeHint) {
+		t.Fatalf("auto_collaborate XML missing policy or hint:\n%s", xmlAuto)
+	}
+}
+
+func TestPeerWakeMessageBranchProvenanceAndReplyHint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		SkipCatalogPrewarm: true,
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "reply-hint-proj"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	wtDir := filepath.Join(t.TempDir(), "wt-sender")
+	var wt protocol.WorktreeInfo
+	if err := adminCli.Call(ctx, protocol.MethodWorktreeCreate, daemon.WorktreeCreateParams{
+		ProjectID: proj.ID,
+		Name:      "sender-wt",
+		Branch:    "feat/sender-branch",
+		Path:      wtDir,
+	}, &wt); err != nil {
+		t.Fatalf("worktree.create: %v", err)
+	}
+
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID:       proj.ID,
+		Policy:          ptrMode(protocol.PeerPolicyAutoCollaborate),
+		WakeCooldownSec: ptrInt(0),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy_set: %v", err)
+	}
+
+	var sessA, sessB protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID:  proj.ID,
+		WorktreeID: wt.ID,
+		Title:      "Sender Alpha",
+		Harness:    protocol.HarnessCodex,
+	}, &sessA); err != nil {
+		t.Fatalf("create sessA: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID,
+		Title:     "Receiver Beta",
+		Harness:   protocol.HarnessCodex,
+	}, &sessB); err != nil {
+		t.Fatalf("create sessB: %v", err)
+	}
+
+	hA := drv.HandleForSession(sessA.ID)
+	hB := drv.HandleForSession(sessB.ID)
+	peerA := dialLocalRPC(t, ctx, srv, hA.extraEnv["SKEIN_PEER_TOKEN"])
+
+	var sendRes protocol.PeerSendResult
+	if err := peerA.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
+		ToSessionID: sessB.ID,
+		Kind:        protocol.PeerMsgQuestion,
+		Body:        "Should endpoint return 201 or 200?",
+		Artifacts:   []string{"internal/api/handler.go"},
+		Wake:        true,
+	}, &sendRes); err != nil {
+		t.Fatalf("peer.send wake: %v", err)
+	}
+	if !sendRes.Woke {
+		t.Fatalf("expected Woke=true, got %+v", sendRes)
+	}
+	waitForCondition(t, 4*time.Second, "sessB receives woken turn", func() bool {
+		return len(hB.TurnRequests()) == 1
+	})
+
+	gotPrompt := hB.TurnRequests()[0].Prompt
+	wantPrompt := fmt.Sprintf(
+		"<skein_peer_message id=%q from=%q from_title=%q from_harness=%q from_branch=%q kind=%q hop_depth=\"1\">\n"+
+			"Should endpoint return 201 or 200?\n"+
+			"<artifacts>internal/api/handler.go</artifacts>\n"+
+			"<reply_hint>To reply to the sender, run: skeind peer send %s \"<your reply>\" --wake --kind answer --reply-to %s</reply_hint>\n"+
+			"</skein_peer_message>",
+		sendRes.Message.ID,
+		sessA.ID,
+		"Sender Alpha",
+		string(protocol.HarnessCodex),
+		"feat/sender-branch",
+		string(protocol.PeerMsgQuestion),
+		sessA.ID,
+		sendRes.Message.ID,
+	)
+	if gotPrompt != wantPrompt {
+		t.Fatalf("woken peer prompt schema mismatch:\n got:\n%s\n\nwant:\n%s", gotPrompt, wantPrompt)
 	}
 }

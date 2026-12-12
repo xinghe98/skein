@@ -59,3 +59,8 @@ func SetDaemonHeartbeatIntervalForTest(d time.Duration) func() {
 func (s *Server) ServeRPCStreamForTest(ctx context.Context, stream transport.Stream) {
 	s.serveRPCStream(ctx, stream, authPrincipal{role: authRoleAdmin})
 }
+
+// SetExePathFnForTest overrides the executable lookup used by PeerAuthManager.BuildSessionEnv.
+func (m *PeerAuthManager) SetExePathFnForTest(fn func() (string, error)) {
+	m.setExePathFn(fn)
+}

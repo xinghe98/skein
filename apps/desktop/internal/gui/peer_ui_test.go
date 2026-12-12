@@ -347,6 +347,9 @@ func (m *peerMockDaemon) serve(s *pipeJSONStream) {
 			if p.Ambient != nil && p.Ambient.Valid() {
 				m.policy.Ambient = *p.Ambient
 			}
+			if p.SteerOnConflict != nil {
+				m.policy.SteerOnConflict = *p.SteerOnConflict
+			}
 			updated := m.policy
 			m.mu.Unlock()
 			writeOK(protocol.PeerPolicySetResult{
@@ -1527,7 +1530,8 @@ func TestPeerSpawnCardBadgeAndBidirectionalJump(t *testing.T) {
 	tt := ui.NewTester(app.View, 1380, 860)
 	app.SyncFromPool()
 
-	// 1. On parent thread (sess-alpha): PeerMsgSpawn card renders "Spawned" and Jump navigates parent -> child.
+	// 1. On parent thread (sess-alpha): outgoing PeerMsgSpawn card renders "Spawned" with recipient tag [omp · feat/beta],
+	//    and Jump navigates parent -> child.
 	if !app.JumpToThread("host-local", "sess-alpha") {
 		t.Fatal("expected JumpToThread(sess-alpha) to succeed")
 	}
@@ -1535,7 +1539,7 @@ func TestPeerSpawnCardBadgeAndBidirectionalJump(t *testing.T) {
 	if !tt.HasText("Spawned") {
 		t.Fatalf("expected PeerMsgSpawn badge 'Spawned' on parent thread; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Expand peer message from [codex · feat/alpha]"); err != nil {
+	if err := tt.Click("Expand peer message from [omp · feat/beta]"); err != nil {
 		t.Fatalf("expand spawn PeerCard on parent: %v", err)
 	}
 	tt.Frame()
@@ -1689,4 +1693,560 @@ func TestSessionLineageHeaderPillAndSidebarIndicator(t *testing.T) {
 	if app.Vim().ActiveTarget() != "sess-orphan" {
 		t.Fatalf("expected clicking disabled deleted-parent pill to remain on sess-orphan, got %q", app.Vim().ActiveTarget())
 	}
+}
+
+func TestPeerWokenTurnSuppressesXMLMarksWokeAndShowsAssistantProvenance(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	baseTS := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+
+	wakePrompt := `<skein_peer_message id="pmsg-wake-1" from="sess-alpha" from_title="Alpha Router Refactor" from_harness="codex" from_branch="feat/alpha" kind="question">Can you expose the router helper?</skein_peer_message>`
+	wakePayload, _ := json.Marshal(protocol.TurnStartedPayload{
+		TurnID: "turn-wake-1",
+		Prompt: wakePrompt,
+	})
+	asstPayload, _ := json.Marshal(protocol.MessageCompletedPayload{
+		MessageID: "asst-wake-1",
+		Role:      protocol.RoleAssistant,
+		Content:   "Yes, exposing the router helper in this branch.",
+	})
+	mock.timelines["sess-beta"] = []protocol.EventEnvelope{
+		{
+			Seq:       1,
+			SessionID: "sess-beta",
+			TurnID:    "turn-wake-1",
+			Type:      protocol.EventTurnStarted,
+			Timestamp: baseTS,
+			Payload:   wakePayload,
+		},
+		{
+			Seq:       2,
+			SessionID: "sess-beta",
+			TurnID:    "turn-wake-1",
+			Type:      protocol.EventMessageCompleted,
+			Timestamp: baseTS.Add(3 * time.Second),
+			Payload:   asstPayload,
+		},
+	}
+	mock.peerMessages = []protocol.PeerMessage{
+		{
+			ID:            "pmsg-wake-1",
+			ProjectID:     "proj-peer",
+			FromSessionID: "sess-alpha",
+			FromTitle:     "Alpha Router Refactor",
+			FromHarness:   protocol.HarnessCodex,
+			FromBranch:    "feat/alpha",
+			ToSessionID:   "sess-beta",
+			ToTitle:       "Beta Handler Tests",
+			Kind:          protocol.PeerMsgQuestion,
+			Body:          "Can you expose the router helper?",
+			DeliveredSeq:  1,
+			CreatedAt:     baseTS,
+		},
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	app.SyncFromPool()
+	if !app.JumpToThread("host-local", "sess-beta") {
+		t.Fatal("expected JumpToThread(sess-beta) to succeed")
+	}
+	tt.Frame()
+
+	// 1. Raw XML wrapper must NOT render as a duplicate human user bubble.
+	if tt.HasText("<skein_peer_message") {
+		t.Fatalf("expected raw XML peer prompt to be suppressed; texts=%v", tt.Texts())
+	}
+
+	// 2. PeerCard displays woke cue, and assistant reply header displays peer provenance pill.
+	for _, want := range []string{
+		"[codex · feat/alpha]",
+		"question",
+		"· woke",
+		"Can you expose the router helper?",
+		"↩ Replying to [codex · feat/alpha]",
+		"Yes, exposing the router helper in this branch.",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected peer-woken timeline to show %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// 3. Switch to zh-CN and verify localized woke badge and assistant provenance pill.
+	if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+		t.Fatalf("toggle locale to zh-CN: %v", err)
+	}
+	tt.Frame()
+	for _, wantZH := range []string{
+		"· 已唤醒",
+		"↩ 回应 [codex · feat/alpha]",
+	} {
+		if !tt.HasText(wantZH) {
+			t.Fatalf("expected zh-CN peer-woken timeline to show %q; texts=%v", wantZH, tt.Texts())
+		}
+	}
+}
+
+func TestPeerOutgoingDirectionRecipientTagAndReplyQuotePreview(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	baseTS := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+
+	mock.peerMessages = []protocol.PeerMessage{
+		{
+			ID:            "pmsg-out-1",
+			ProjectID:     "proj-peer",
+			FromSessionID: "sess-alpha",
+			FromTitle:     "Alpha Router Refactor",
+			FromHarness:   protocol.HarnessCodex,
+			FromBranch:    "feat/alpha",
+			ToSessionID:   "sess-beta",
+			ToTitle:       "Beta Handler Tests",
+			Kind:          protocol.PeerMsgQuestion,
+			Body:          "Should we preserve the v1 route handler?",
+			DeliveredSeq:  1,
+			CreatedAt:     baseTS,
+		},
+		{
+			ID:            "pmsg-reply-2",
+			ProjectID:     "proj-peer",
+			FromSessionID: "sess-beta",
+			FromTitle:     "Beta Handler Tests",
+			FromHarness:   protocol.HarnessOMP,
+			FromBranch:    "feat/beta",
+			ToSessionID:   "sess-alpha",
+			ToTitle:       "Alpha Router Refactor",
+			Kind:          protocol.PeerMsgAnswer,
+			ReplyToID:     "pmsg-out-1",
+			Body:          "Confirmed compatibility plan\nYes, **preserve** the v1 route handler for compatibility.",
+			DeliveredSeq:  2,
+			CreatedAt:     baseTS.Add(3 * time.Second),
+		},
+		{
+			ID:            "pmsg-bcast-3",
+			ProjectID:     "proj-peer",
+			FromSessionID: "sess-alpha",
+			FromTitle:     "Alpha Router Refactor",
+			FromHarness:   protocol.HarnessCodex,
+			FromBranch:    "feat/alpha",
+			ToSessionID:   "",
+			Kind:          protocol.PeerMsgInfo,
+			Body:          "Broadcast update to sibling threads",
+			DeliveredSeq:  3,
+			CreatedAt:     baseTS.Add(6 * time.Second),
+		},
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	app.SyncFromPool()
+	if !app.JumpToThread("host-local", "sess-alpha") {
+		t.Fatal("expected JumpToThread(sess-alpha) to succeed")
+	}
+	tt.Frame()
+
+	// 1. Outgoing peer message in sender's timeline shows → and recipient tag [omp · feat/beta],
+	//    and outgoing broadcast shows ⇄ and [All peers].
+	texts := tt.Texts()
+	joined := strings.Join(texts, "\n")
+	if !strings.Contains(joined, "→") || !tt.HasText("[omp · feat/beta]") {
+		t.Fatalf("expected outgoing PeerCard to display direction '→' and recipient '[omp · feat/beta]'; texts=%v", texts)
+	}
+	if !strings.Contains(joined, "⇄") || !tt.HasText("[All peers]") {
+		t.Fatalf("expected outgoing broadcast PeerCard to display direction '⇄' and '[All peers]'; texts=%v", texts)
+	}
+	if !tt.HasText("↩") {
+		t.Fatalf("expected reply PeerCard header to show '↩' cue; texts=%v", texts)
+	}
+
+	// 2. Navigate to the reply PeerCard (index 1: middle of the 3 peer cards) and expand it via Vim fold toggle.
+	if err := app.Vim().Registry().Execute(vim.ActionNavTop, nil); err != nil {
+		t.Fatalf("nav top: %v", err)
+	}
+	if err := app.Vim().Registry().Execute(vim.ActionTimelineMsgNext, nil); err != nil {
+		t.Fatalf("nav next to reply card: %v", err)
+	}
+	tt.Frame()
+	if err := app.Vim().Registry().Execute(vim.ActionTimelineToggleFold, nil); err != nil {
+		t.Fatalf("expand reply card: %v", err)
+	}
+	tt.Frame()
+
+	for _, want := range []string{
+		"↩ Replying to [codex · feat/alpha]: Should we preserve the v1 route handler?",
+		"Yes, preserve the v1 route handler for compatibility.",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected expanded reply PeerCard to show %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if tt.HasText("**preserve**") {
+		t.Fatalf("expected expanded PeerCard body to render Markdown instead of raw '**preserve**'; texts=%v", tt.Texts())
+	}
+
+	// 3. Switch to zh-CN and verify localized reply quote preview and broadcast label.
+	if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+		t.Fatalf("toggle locale to zh-CN: %v", err)
+	}
+	tt.Frame()
+	wantReplyZH := "↩ 回复 [codex · feat/alpha]：Should we preserve the v1 route handler?"
+	if !tt.HasText(wantReplyZH) {
+		t.Fatalf("expected zh-CN reply quote preview %q; texts=%v", wantReplyZH, tt.Texts())
+	}
+	if !tt.HasText("[全部同伴]") {
+		t.Fatalf("expected zh-CN outgoing broadcast tag '[全部同伴]'; texts=%v", tt.Texts())
+	}
+}
+
+func TestPeerOverlapSteerRendersAsAlertPeerCardNotUserBubble(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	baseTS := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+
+	userPayload, _ := json.Marshal(protocol.TurnStartedPayload{
+		TurnID: "turn-1",
+		Prompt: "Refactor router middleware",
+	})
+	steerPayload, _ := json.Marshal(protocol.TurnSteeredPayload{
+		TurnID:      "turn-1",
+		Instruction: "[skein peer overlap] sess-alpha (feat/alpha) also modified internal/daemon/router.go",
+	})
+	mock.timelines["sess-beta"] = []protocol.EventEnvelope{
+		{
+			Seq:       1,
+			SessionID: "sess-beta",
+			TurnID:    "turn-1",
+			Type:      protocol.EventTurnStarted,
+			Timestamp: baseTS,
+			Payload:   userPayload,
+		},
+		{
+			Seq:       2,
+			SessionID: "sess-beta",
+			TurnID:    "turn-1",
+			Type:      protocol.EventTurnSteered,
+			Timestamp: baseTS.Add(2 * time.Second),
+			Payload:   steerPayload,
+		},
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	app.SyncFromPool()
+	if !app.JumpToThread("host-local", "sess-beta") {
+		t.Fatal("expected JumpToThread(sess-beta) to succeed")
+	}
+	tt.Frame()
+
+	// Must NOT render raw [skein peer overlap] prefix or human steer user badge.
+	if tt.HasText("[skein peer overlap]") || tt.HasText("↳ Steer") {
+		t.Fatalf("expected overlap steer to render as PeerCard, not human user bubble; texts=%v", tt.Texts())
+	}
+	for _, want := range []string{
+		"alert",
+		"· steered",
+		"sess-alpha (feat/alpha) also modified internal/daemon/router.go",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected overlap alert PeerCard to show %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// Verify zh-CN alert + steered labels.
+	if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+		t.Fatalf("toggle locale to zh-CN: %v", err)
+	}
+	tt.Frame()
+	for _, wantZH := range []string{"告警", "· 已插话"} {
+		if !tt.HasText(wantZH) {
+			t.Fatalf("expected zh-CN overlap alert PeerCard to show %q; texts=%v", wantZH, tt.Texts())
+		}
+	}
+}
+
+func TestPeerSettingsConflictAutoSteerLiveAndPersisted(t *testing.T) {
+	homeDir := t.TempDir()
+	cfgMgr, _, err := config.NewManager(homeDir)
+	if err != nil {
+		t.Fatalf("config.NewManager: %v", err)
+	}
+
+	mock := newPeerMockDaemon("host-local")
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+		ConfigMgr:     cfgMgr,
+		HomeDir:       homeDir,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 960)
+	app.SyncFromPool()
+	tt.Frame()
+
+	// Open Settings filtered to peer.
+	if err := app.Vim().Registry().Execute("peer.set_policy", nil); err != nil {
+		t.Fatalf("open peer settings: %v", err)
+	}
+	tt.Frame()
+
+	if !tt.HasText("Conflict Auto-Steer") {
+		t.Fatalf("expected Conflict Auto-Steer row in peer settings; texts=%v", tt.Texts())
+	}
+	if app.PeerSteerOnConflict() {
+		t.Fatal("expected PeerSteerOnConflict default false")
+	}
+
+	// 1. Toggle Conflict Auto-Steer ON -> sends steer_on_conflict: true RPC & persists to config.toml.
+	steerSwitch := requireAccess(t, tt, ui.RoleSwitch, "Conflict Auto-Steer")
+	tt.ClickAt(ui.Point{X: steerSwitch.Bounds.X + steerSwitch.Bounds.W/2, Y: steerSwitch.Bounds.Y + steerSwitch.Bounds.H/2})
+	waitForCondition(t, tt, 2*time.Second, func() bool {
+		if mock.policySetCalls.Load() < 1 {
+			return false
+		}
+		b, rErr := os.ReadFile(filepath.Join(homeDir, config.ConfigFileName))
+		return rErr == nil && strings.Contains(string(b), "steer_on_conflict = true")
+	}, "peer.policy_set RPC and config.toml persistence for Conflict Auto-Steer")
+
+	if !app.PeerSteerOnConflict() {
+		t.Fatal("expected app.PeerSteerOnConflict() == true after toggling ON")
+	}
+	mock.mu.Lock()
+	gotSteerParam := mock.lastPolicySet.SteerOnConflict
+	gotPolicySteer := mock.policy.SteerOnConflict
+	mock.mu.Unlock()
+	if gotSteerParam == nil || !*gotSteerParam || !gotPolicySteer {
+		t.Fatalf("expected mock daemon to receive steer_on_conflict=true; param=%v policy=%v", gotSteerParam, gotPolicySteer)
+	}
+
+	snap, diags, reloadErr := cfgMgr.Reload()
+	if reloadErr != nil || len(diags) > 0 {
+		t.Fatalf("expected clean config.toml reload, err=%v diags=%+v", reloadErr, diags)
+	}
+	if !snap.Config.Peer.SteerOnConflict {
+		t.Fatalf("expected reloaded Peer.SteerOnConflict == true; got %+v", snap.Config.Peer)
+	}
+
+	// 2. Verify RPC failure rolls back PeerSteerOnConflict cleanly.
+	mock.failPolicySet.Store(true)
+	callsBeforeFail := mock.policySetCalls.Load()
+	steerSwitch = requireAccess(t, tt, ui.RoleSwitch, "Conflict Auto-Steer")
+	tt.ClickAt(ui.Point{X: steerSwitch.Bounds.X + steerSwitch.Bounds.W/2, Y: steerSwitch.Bounds.Y + steerSwitch.Bounds.H/2})
+	waitForCondition(t, tt, 2*time.Second, func() bool {
+		return mock.policySetCalls.Load() > callsBeforeFail && app.PeerSteerOnConflict()
+	}, "RPC failure rollback of Conflict Auto-Steer to true")
+	mock.failPolicySet.Store(false)
+
+	// 3. Switch policy to Off -> Conflict Auto-Steer switch becomes disabled and ignores clicks.
+	callsBeforeOff := mock.policySetCalls.Load()
+	if err := tt.Click("Off"); err != nil {
+		t.Fatalf("click Off: %v", err)
+	}
+	waitForCondition(t, tt, 2*time.Second, func() bool {
+		return mock.policySetCalls.Load() > callsBeforeOff && app.PeerPolicyMode() == protocol.PeerPolicyOff
+	}, "policy=off applied")
+	callsWhileOff := mock.policySetCalls.Load()
+	steerSwitch = requireAccess(t, tt, ui.RoleSwitch, "Conflict Auto-Steer")
+	tt.ClickAt(ui.Point{X: steerSwitch.Bounds.X + steerSwitch.Bounds.W/2, Y: steerSwitch.Bounds.Y + steerSwitch.Bounds.H/2})
+	tt.Frame()
+	time.Sleep(40 * time.Millisecond)
+	tt.Frame()
+	if mock.policySetCalls.Load() != callsWhileOff || !app.PeerSteerOnConflict() {
+		t.Fatalf("expected disabled Conflict Auto-Steer switch under Off policy to ignore clicks; calls=%d->%d steer=%v",
+			callsWhileOff, mock.policySetCalls.Load(), app.PeerSteerOnConflict())
+	}
+
+	// 4. Verify zh-CN localization.
+	if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+		t.Fatalf("toggle locale to zh-CN: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("文件冲突自动插话") {
+		t.Fatalf("expected zh-CN Conflict Auto-Steer label; texts=%v", tt.Texts())
+	}
+}
+
+func TestPeerSelvedgeHopRouteAndCoupling(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	baseTS := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+
+	// Mark sess-beta as running so the peer-woken turn starts live (!Done).
+	for i := range mock.sessions {
+		if mock.sessions[i].ID == "sess-beta" {
+			mock.sessions[i].Status = protocol.SessionRunning
+		}
+	}
+
+	wakePrompt := `<skein_peer_message id="pmsg-wake-1" from="sess-alpha" from_title="Alpha Router Refactor" from_harness="codex" from_branch="feat/alpha" kind="question" hop_depth="3">Can you expose the router helper?</skein_peer_message>`
+	wakePayload, _ := json.Marshal(protocol.TurnStartedPayload{
+		TurnID: "turn-wake-1",
+		Prompt: wakePrompt,
+	})
+	mock.timelines["sess-beta"] = []protocol.EventEnvelope{
+		{
+			Seq:       1,
+			SessionID: "sess-beta",
+			TurnID:    "turn-wake-1",
+			Type:      protocol.EventTurnStarted,
+			Timestamp: baseTS,
+			Payload:   wakePayload,
+		},
+	}
+	mock.peerMessages = []protocol.PeerMessage{
+		{
+			ID:            "pmsg-wake-1",
+			ProjectID:     "proj-peer",
+			FromSessionID: "sess-alpha",
+			FromTitle:     "Alpha Router Refactor",
+			FromHarness:   protocol.HarnessCodex,
+			FromBranch:    "feat/alpha",
+			ToSessionID:   "sess-beta",
+			ToTitle:       "Beta Handler Tests",
+			Kind:          protocol.PeerMsgQuestion,
+			Body:          "Can you expose the router helper?",
+			HopDepth:      3,
+			DeliveredSeq:  1,
+			CreatedAt:     baseTS,
+		},
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	app.SyncFromPool()
+	if !app.JumpToThread("host-local", "sess-beta") {
+		t.Fatal("expected JumpToThread(sess-beta) to succeed")
+	}
+	tt.Frame()
+
+	// 1. Live coupling while assistant turn is in-flight (!Done).
+	liveCoupling := app.PeerCardCouplingForTest("sess-beta", "pmsg-wake-1")
+	if !liveCoupling.Coupled || !liveCoupling.Live {
+		t.Fatalf("expected live coupling {Coupled:true, Live:true}, got %+v", liveCoupling)
+	}
+
+	// All existing woke texts + new separate hop cue present while collapsed.
+	for _, want := range []string{
+		"[codex · feat/alpha]",
+		"question",
+		"· woke",
+		"· hop 3",
+		"Can you expose the router helper?",
+		"↩ Replying to [codex · feat/alpha]",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected collapsed Selvedge woke card to show %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// 2. Expand docket: verify hop footer, branch pills, and accessible route label.
+	if err := tt.Click("Expand peer message from [codex · feat/alpha]"); err != nil {
+		t.Fatalf("click expand toggle: %v", err)
+	}
+	tt.Frame()
+
+	wantRouteEN := "From Alpha Router Refactor to Beta Handler Tests"
+	requireAccess(t, tt, ui.RoleGroup, wantRouteEN)
+	for _, want := range []string{
+		"hop 3",
+		"feat/alpha",
+		"feat/beta",
+		wantRouteEN,
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected expanded Selvedge docket to show %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// 3. Toggle locale to zh-CN and verify localized hop cue, footer meta, route label, and existing woke strings.
+	if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+		t.Fatalf("toggle locale to zh-CN: %v", err)
+	}
+	tt.Frame()
+	wantRouteZH := "从 Alpha Router Refactor 发往 Beta Handler Tests"
+	requireAccess(t, tt, ui.RoleGroup, wantRouteZH)
+	for _, wantZH := range []string{
+		"· 第 3 跳",
+		"第 3 跳",
+		"· 已唤醒",
+		"↩ 回应 [codex · feat/alpha]",
+		wantRouteZH,
+	} {
+		if !tt.HasText(wantZH) {
+			t.Fatalf("expected zh-CN Selvedge docket to show %q; texts=%v", wantZH, tt.Texts())
+		}
+	}
+
+	// 4. Complete the assistant turn -> coupling settles to {Coupled:true, Live:false}.
+	asstPayload, _ := json.Marshal(protocol.MessageCompletedPayload{
+		MessageID: "asst-wake-1",
+		Role:      protocol.RoleAssistant,
+		Content:   "Yes, exposing the router helper in this branch.",
+	})
+	mock.PushEvent(protocol.EventEnvelope{
+		Seq:       2,
+		SessionID: "sess-beta",
+		TurnID:    "turn-wake-1",
+		Type:      protocol.EventMessageCompleted,
+		Timestamp: baseTS.Add(3 * time.Second),
+		Payload:   asstPayload,
+	})
+	donePayload, _ := json.Marshal(protocol.TurnCompletedPayload{
+		TurnID:     "turn-wake-1",
+		StopReason: "end_turn",
+	})
+	mock.PushEvent(protocol.EventEnvelope{
+		Seq:       3,
+		SessionID: "sess-beta",
+		TurnID:    "turn-wake-1",
+		Type:      protocol.EventTurnCompleted,
+		Timestamp: baseTS.Add(4 * time.Second),
+		Payload:   donePayload,
+	})
+
+	waitForCondition(t, tt, 2*time.Second, func() bool {
+		c := app.PeerCardCouplingForTest("sess-beta", "pmsg-wake-1")
+		return c.Coupled && !c.Live && tt.HasText("Yes, exposing the router helper in this branch.")
+	}, "coupled peer card to settle after MessageCompleted")
 }

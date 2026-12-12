@@ -766,6 +766,11 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 			msg.FromBranch = p.Branch
 		}
 	}
+	if msg.FromBranch == "" && hasFromSess && strings.TrimSpace(fromSess.WorktreeID) != "" {
+		if wt, wtErr := c.store.GetWorktree(ctx, fromSess.WorktreeID); wtErr == nil {
+			msg.FromBranch = strings.TrimSpace(wt.Branch)
+		}
+	}
 	if hasTargetSess {
 		msg.ToTitle = targetSess.Title
 	}
@@ -2212,15 +2217,20 @@ func (c *PeerCoordinator) snapshotSessionPresence(ctx context.Context, sessionID
 
 func formatPeerMessagePrompt(msg protocol.PeerMessage) string {
 	var b strings.Builder
+	safeID := sanitizeXMLAttr(msg.ID)
+	safeFrom := sanitizeXMLAttr(msg.FromSessionID)
 	attrs := []string{
-		fmt.Sprintf("id=%q", sanitizeXMLAttr(msg.ID)),
-		fmt.Sprintf("from=%q", sanitizeXMLAttr(msg.FromSessionID)),
+		fmt.Sprintf("id=%q", safeID),
+		fmt.Sprintf("from=%q", safeFrom),
 	}
 	if t := sanitizeXMLAttr(msg.FromTitle); t != "" {
 		attrs = append(attrs, fmt.Sprintf("from_title=%q", t))
 	}
 	if msg.FromHarness != "" {
 		attrs = append(attrs, fmt.Sprintf("from_harness=%q", string(msg.FromHarness)))
+	}
+	if br := sanitizeXMLAttr(msg.FromBranch); br != "" {
+		attrs = append(attrs, fmt.Sprintf("from_branch=%q", br))
 	}
 	attrs = append(attrs, fmt.Sprintf("kind=%q", string(msg.Kind)))
 	if msg.ReplyToID != "" {
@@ -2238,8 +2248,11 @@ func formatPeerMessagePrompt(msg protocol.PeerMessage) string {
 		b.WriteString(sanitizeHandoffText(strings.Join(msg.Artifacts, ", ")))
 		b.WriteString("</artifacts>")
 	}
-	if fromID := sanitizeXMLAttr(msg.FromSessionID); fromID != "" {
-		fmt.Fprintf(&b, "\n<reply_hint>Reply to %s using: skeind peer send %s \"<answer>\" --wake --kind answer</reply_hint>", fromID, fromID)
+	if strings.TrimSpace(msg.FromSessionID) != "" && strings.TrimSpace(msg.ID) != "" && safeFrom != "" && safeID != "" {
+		_, _ = fmt.Fprintf(&b,
+			"\n<reply_hint>To reply to the sender, run: skeind peer send %s \"<your reply>\" --wake --kind answer --reply-to %s</reply_hint>",
+			safeFrom, safeID,
+		)
 	}
 	b.WriteString("\n</skein_peer_message>")
 	return b.String()

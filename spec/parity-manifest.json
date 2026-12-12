@@ -137,6 +137,7 @@
       "summary": "Multi-turn interleaved timeline, per-turn harness badge, compact aggregated activity summary with 250ms dwell and expandable details, synthetic placeholder, subagent pinning, Peer overlap/messages (including session-initiated peer.spawn / peer.harnesses, PeerMsgSpawn cards, and parent_session_id lineage navigation), memories, handoff",
       "shared_go": [
         "internal/client/presenter.go",
+        "internal/client/peer_timeline.go",
         "internal/client/activity_summary.go",
         "internal/client/pool.go",
         "pkg/mobile/bridge.go"
@@ -146,7 +147,11 @@
         "apps/desktop/internal/gui/timeline_activity.go",
         "apps/desktop/internal/gui/timeline_loaders.go",
         "apps/desktop/internal/gui/timeline_thinking.go",
+        "apps/desktop/internal/gui/timeline_peer_glyphs.go",
+        "apps/desktop/internal/gui/timeline_peer_glyphs_test.go",
         "apps/desktop/internal/gui/timeline_diff_summary.go",
+        "apps/desktop/internal/gui/markdown_theme.go",
+        "apps/desktop/internal/gui/markdown_theme_test.go",
         "apps/desktop/internal/gui/markdown_links.go",
         "apps/desktop/internal/gui/markdown_links_test.go",
         "apps/desktop/internal/gui/overlays.go"
@@ -158,9 +163,11 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/MarkdownRenderer.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/PeerCard.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/PeerSelvedge.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionModals.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ActivitySummaryTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/MarkdownRendererTest.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/PeerSelvedgeParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ThreadWorkspaceParityTest.kt"
       ]
     },
@@ -192,7 +199,8 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/BrandIcons.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TelescopingTrays.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ComposerSheets.kt",
-        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt"
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ModelPickerParityTest.kt"
       ]
     },
     {

@@ -386,9 +386,12 @@ func buildHeadlessEnvFrom(goos string, pathListSep rune, baseEnviron []string, d
 		put(k, v)
 	}
 	skeindBin := strings.TrimSpace(extra["SKEIND_BIN"])
+	if skeindBin == "" {
+		skeindBin = strings.TrimSpace(extra["SKEIN_BIN"])
+	}
 	if skeindBin == "" && goos == "windows" {
 		for k, v := range extra {
-			if strings.EqualFold(k, "SKEIND_BIN") {
+			if strings.EqualFold(k, "SKEIND_BIN") || strings.EqualFold(k, "SKEIN_BIN") {
 				if trimmed := strings.TrimSpace(v); trimmed != "" {
 					skeindBin = trimmed
 					break

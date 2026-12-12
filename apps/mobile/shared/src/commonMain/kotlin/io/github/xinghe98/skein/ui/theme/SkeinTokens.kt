@@ -126,6 +126,12 @@ object SkeinTokens {
     fun deriveOpticalTextMuted(primary: Color, surface: Color, dark: Boolean): Color =
         io.github.xinghe98.skein.ui.theme.deriveOpticalTextMuted(primary, surface, dark)
 
+    fun ensureContrast(fg: Color, bg: Color, minRatio: Double): Color =
+        io.github.xinghe98.skein.ui.theme.ensureContrast(fg, bg, minRatio)
+
+    fun peerRelayStitchColor(kindFg: Color, colors: SkeinColors): Color =
+        io.github.xinghe98.skein.ui.theme.peerRelayStitchColor(kindFg, colors)
+
     fun ensureContrastOnSurfaces(
         fg: Color,
         surfaces: List<Color>,
@@ -360,6 +366,45 @@ internal fun deriveOpticalTextMutedForSurfaces(
     val cand = deriveOpticalTextMuted(primary, worst, dark)
     return ensureContrastOnSurfaces(cand, opaque, dark, WcagAaMinContrast, checkPill = false)
 }
+
+/**
+ * Ensures [fg] meets at least [minRatio] WCAG contrast against [bg] (matching desktop `EnsureContrast`).
+ * If already sufficient, returns [fg] unchanged; otherwise steps alpha up to 1.0 in 1/255 increments,
+ * and if opaque still falls short, mixes in Oklab toward [contrastInk] in 1/255 steps.
+ */
+fun ensureContrast(fg: Color, bg: Color, minRatio: Double): Color {
+    if (minRatio <= 1.0 || contrastRatio(fg, bg) >= minRatio) {
+        return fg
+    }
+    val f = fg.convert(ColorSpaces.Srgb)
+    val startStep = ceil(f.alpha.coerceIn(0f, 1f) * 255.0).toInt().coerceIn(1, 255)
+    for (step in startStep..255) {
+        val cand = f.copy(alpha = step / 255f)
+        if (contrastRatio(cand, bg) >= minRatio) {
+            return cand
+        }
+    }
+    val opaqueFg = f.copy(alpha = 1f)
+    val target = contrastInk(bg)
+    for (step in 1..255) {
+        val cand = mixOklab(opaqueFg, target, step / 255f).copy(alpha = 1f)
+        if (contrastRatio(cand, bg) >= minRatio) {
+            return cand
+        }
+    }
+    return target
+}
+
+/**
+ * Computes the WCAG 2.1 SC 1.4.11 (>= 3.0:1) live relay stitch color for a peer card kind hue
+ * over the timeline background (`colors.background`), mirroring desktop `PeerRelayStitchColor`.
+ */
+fun peerRelayStitchColor(kindFg: Color, colors: SkeinColors): Color =
+    ensureContrast(
+        fg = mixOklab(kindFg, colors.textMuted, 0.35f).copy(alpha = 0.70f),
+        bg = colors.background,
+        minRatio = WcagNonTextMinContrast,
+    )
 
 fun ensureContrastOnSurfaces(
     fg: Color,

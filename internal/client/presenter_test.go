@@ -338,7 +338,7 @@ func TestBuildAttentionBuckets_PriorityTriageAndSettledOverflow(t *testing.T) {
 		"s-appr-secret": {
 			ID: "s-appr-secret", HostID: "h1", ProjectID: "p1", WorktreeID: "wt1",
 			Title: "Read env", Harness: protocol.HarnessAntigravity,
-			Status: protocol.SessionRunning, // Even if running, pending approval promotes to NeedsYou!
+			Status:    protocol.SessionRunning, // Even if running, pending approval promotes to NeedsYou!
 			UpdatedAt: base.Add(20 * time.Minute),
 		},
 		"s-err": {
@@ -1047,5 +1047,303 @@ func TestPresenterPeerSpawnTimelineAndAttentionBoundary(t *testing.T) {
 	live := client.ComputeLiveActivityState(snap)
 	if !live.Active || live.Status != client.LiveStatusWaitingApproval || live.TopApprovalBoundary != string(protocol.BoundaryPeerSpawn) {
 		t.Fatalf("expected LiveActivity TopApprovalBoundary=%q, got %+v", protocol.BoundaryPeerSpawn, live)
+	}
+}
+
+func TestBuildInterleavedTimeline_PeerWokenTurnSuppressionProvenanceAndPlaceholders(t *testing.T) {
+	base := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	wakePrompt := `<skein_peer_message id="pmsg_1" from="sess_a" from_title="Alpha Router" from_harness="codex" kind="question" hop_depth="1">
+Are you modifying router.go?
+<artifacts>internal/daemon/router.go</artifacts>
+<reply_hint>To reply to the sender, run: skeind peer send sess_a "<your reply>" --kind answer --reply-to pmsg_1</reply_hint>
+</skein_peer_message>`
+
+	peerMsg := protocol.PeerMessage{
+		ID:            "pmsg_1",
+		ProjectID:     "proj-1",
+		FromSessionID: "sess_a",
+		FromTitle:     "Alpha Router",
+		FromHarness:   protocol.HarnessCodex,
+		FromBranch:    "feat/alpha", // Enriches legacy XML lacking from_branch!
+		ToSessionID:   "sess_b",
+		ToTitle:       "Beta Worker",
+		Kind:          protocol.PeerMsgQuestion,
+		Body:          "Are you modifying router.go?",
+		Artifacts:     []string{"internal/daemon/router.go"},
+		HopDepth:      1,
+		DeliveredSeq:  3,
+		CreatedAt:     base.Add(3 * time.Second),
+	}
+
+	// 1. Peer-woken turn WITH assistant reply: suppresses raw XML user bubble, marks PeerWokeTurn,
+	//    and propagates enriched PeerTrigger to AssistantTurnBlock.
+	tlCompleted := &client.SessionTimeline{
+		SessionID: "sess_b",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Harness: protocol.HarnessOpenCode, Content: "Human start", Timestamp: base},
+			{ID: "a1", Seq: 2, TurnID: "t1", Role: protocol.RoleAssistant, Harness: protocol.HarnessOpenCode, Content: "Human reply", Timestamp: base.Add(time.Second)},
+			{ID: "u2", Seq: 4, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessOpenCode, Content: wakePrompt, Timestamp: base.Add(4 * time.Second)},
+			{ID: "a2", Seq: 5, TurnID: "t2", Role: protocol.RoleAssistant, Harness: protocol.HarnessOpenCode, Content: "Yes, touching lines 40-80.", Timestamp: base.Add(5 * time.Second)},
+		},
+		PeerMessages: []protocol.PeerMessage{peerMsg},
+	}
+
+	items := client.BuildInterleavedTimeline(tlCompleted, protocol.HarnessOpenCode, nil, false)
+	wantKinds := []client.TimelineRenderKind{
+		client.TimelineKindUser,
+		client.TimelineKindAssistantTurn,
+		client.TimelineKindPeer,
+		client.TimelineKindAssistantTurn,
+	}
+	if len(items) != len(wantKinds) {
+		t.Fatalf("got %d items, want %d: %+v", len(items), len(wantKinds), items)
+	}
+	for i, wk := range wantKinds {
+		if items[i].Kind != wk {
+			t.Fatalf("items[%d].Kind = %q, want %q", i, items[i].Kind, wk)
+		}
+	}
+	if items[1].PeerTrigger != nil {
+		t.Fatalf("human turn 1 assistant should NOT carry PeerTrigger: %+v", items[1].PeerTrigger)
+	}
+	peerItem := items[2]
+	if peerItem.Key != "peer-pmsg_1" || peerItem.PeerDirection != client.PeerDirectionIncoming || !peerItem.PeerWokeTurn || peerItem.PeerSteeredTurn {
+		t.Fatalf("unexpected peer item metadata: %+v", peerItem)
+	}
+	asst2 := items[3]
+	if asst2.TurnID != "t2" || asst2.PeerTrigger == nil {
+		t.Fatalf("expected PeerTrigger on peer-woken assistant turn 2, got %+v", asst2)
+	}
+	if asst2.PeerTrigger.MessageID != "pmsg_1" ||
+		asst2.PeerTrigger.FromSessionID != "sess_a" ||
+		asst2.PeerTrigger.FromHarness != protocol.HarnessCodex ||
+		asst2.PeerTrigger.FromBranch != "feat/alpha" ||
+		asst2.PeerTrigger.Kind != protocol.PeerMsgQuestion ||
+		asst2.PeerTrigger.Body != "Are you modifying router.go?" {
+		t.Fatalf("unexpected enriched PeerTrigger on asst2: %+v", asst2.PeerTrigger)
+	}
+
+	// 2. Peer-woken turn BEFORE assistant delta arrives (thoughts/tools streaming):
+	//    synthetic placeholder carries PeerTrigger and does NOT back-attach to Turn 1.
+	tlStreamingTools := &client.SessionTimeline{
+		SessionID: "sess_b",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Harness: protocol.HarnessOpenCode, Content: "Human start", Timestamp: base},
+			{ID: "a1", Seq: 2, TurnID: "t1", Role: protocol.RoleAssistant, Harness: protocol.HarnessOpenCode, Content: "Human reply", Timestamp: base.Add(time.Second)},
+			{ID: "u2", Seq: 4, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessAntigravity, Content: wakePrompt, Timestamp: base.Add(4 * time.Second)},
+		},
+		Thoughts: []client.ThoughtBlock{
+			{ThoughtID: "th2", Seq: 5, TurnID: "t2", Content: "Inspecting router.go...", Completed: false, Timestamp: base.Add(5 * time.Second)},
+		},
+		ToolCalls: []client.ToolCallState{
+			{ToolCallID: "tc2", Seq: 6, TurnID: "t2", Name: "read_file", Kind: "read", Status: "running", Timestamp: base.Add(6 * time.Second)},
+		},
+		PeerMessages: []protocol.PeerMessage{peerMsg},
+	}
+	streamItems := client.BuildInterleavedTimeline(tlStreamingTools, protocol.HarnessOpenCode, nil, true)
+	if len(streamItems) != 4 {
+		t.Fatalf("expected [u1, a1, peer, synth-a2], got %d: %+v", len(streamItems), streamItems)
+	}
+	synthTools := streamItems[3]
+	if synthTools.Kind != client.TimelineKindAssistantTurn || !synthTools.IsSyntheticPlaceholder || !synthTools.IsStreaming ||
+		synthTools.TurnID != "t2" || synthTools.Harness != protocol.HarnessAntigravity ||
+		synthTools.PeerTrigger == nil || synthTools.PeerTrigger.MessageID != "pmsg_1" {
+		t.Fatalf("unexpected synthetic placeholder for peer-woken turn with tools: %+v", synthTools)
+	}
+
+	// 3. Peer-woken turn immediately after turn.started (running, before any thought/tool/delta):
+	//    emits immediate tail synthetic thinking placeholder carrying PeerTrigger.
+	tlImmediate := &client.SessionTimeline{
+		SessionID: "sess_b",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Content: "Human start", Timestamp: base},
+			{ID: "a1", Seq: 2, TurnID: "t1", Role: protocol.RoleAssistant, Content: "Human reply", Timestamp: base.Add(time.Second)},
+			{ID: "u2", Seq: 4, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessOMP, Content: wakePrompt, Timestamp: base.Add(4 * time.Second)},
+		},
+		PeerMessages: []protocol.PeerMessage{peerMsg},
+	}
+	immItems := client.BuildInterleavedTimeline(tlImmediate, protocol.HarnessOpenCode, nil, true)
+	if len(immItems) != 4 {
+		t.Fatalf("expected [u1, a1, peer, immediate-synth-a2], got %d: %+v", len(immItems), immItems)
+	}
+	immSynth := immItems[3]
+	if immSynth.Kind != client.TimelineKindAssistantTurn || !immSynth.IsSyntheticPlaceholder || !immSynth.IsStreaming ||
+		immSynth.TurnID != "t2" || immSynth.Harness != protocol.HarnessOMP ||
+		immSynth.PeerTrigger == nil || immSynth.PeerTrigger.MessageID != "pmsg_1" {
+		t.Fatalf("unexpected immediate synthetic thinking placeholder for peer-woken turn: %+v", immSynth)
+	}
+
+	// 4. Peer-woken turn with WorkLog only (no thought/tool/delta):
+	//    WorkLog synthesizes a Turn 2 placeholder with PeerTrigger and never back-attaches onto Turn 1.
+	tlWorkLog := &client.SessionTimeline{
+		SessionID: "sess_b",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Content: "Human start", Timestamp: base},
+			{ID: "a1", Seq: 2, TurnID: "t1", Role: protocol.RoleAssistant, Content: "Human reply", Timestamp: base.Add(time.Second)},
+			{ID: "u2", Seq: 4, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessOMP, Content: wakePrompt, Timestamp: base.Add(4 * time.Second)},
+		},
+		WorkLog: []protocol.WorkLogPayload{
+			{EntryID: "wl-1", Kind: "subagent", Title: "Peer investigator", Status: "running"},
+		},
+		PeerMessages: []protocol.PeerMessage{peerMsg},
+	}
+	wlItems := client.BuildInterleavedTimeline(tlWorkLog, protocol.HarnessOpenCode, nil, true)
+	if len(wlItems) != 4 {
+		t.Fatalf("expected [u1, a1, peer, synth-wl-a2], got %d: %+v", len(wlItems), wlItems)
+	}
+	if len(wlItems[1].PinnedSubagents) != 0 {
+		t.Fatalf("Turn 1 assistant must NOT absorb Turn 2 peer-woken WorkLog: %+v", wlItems[1])
+	}
+	if wlItems[2].Kind != client.TimelineKindPeer || wlItems[3].Kind != client.TimelineKindAssistantTurn ||
+		!wlItems[3].IsSyntheticPlaceholder || wlItems[3].PeerTrigger == nil || wlItems[3].PeerTrigger.MessageID != "pmsg_1" {
+		t.Fatalf("unexpected worklog peer-woken projection: %+v", wlItems)
+	}
+}
+
+func TestBuildInterleavedTimeline_PeerSteerOverlapOrphanAndReplyThreading(t *testing.T) {
+	base := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+
+	// 1. Peer-steered turn + [skein peer overlap] steer on a running turn:
+	//    neither emits TimelineKindUser; matching peer gets PeerSteeredTurn; overlap becomes alert peer card.
+	steerXML := `<skein_peer_message id="pmsg_steer" from="sess_a" from_title="Alpha" from_harness="codex" from_branch="feat/alpha" kind="alert">
+Hold off on editing entities.go!
+</skein_peer_message>`
+	overlapNotice := `[skein peer overlap] internal/daemon/router.go is also touched or claimed by sess_c(Gamma); coordinate before overwriting.`
+
+	tlSteer := &client.SessionTimeline{
+		SessionID: "sess_b",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Content: "Refactor router", Timestamp: base},
+			{ID: "st1", Seq: 3, TurnID: "t1", Role: protocol.RoleUser, Steered: true, Content: steerXML, Timestamp: base.Add(3 * time.Second)},
+			{ID: "st2", Seq: 4, TurnID: "t1", Role: protocol.RoleUser, Steered: true, Content: overlapNotice, Timestamp: base.Add(4 * time.Second)},
+			{ID: "a1", Seq: 5, TurnID: "t1", Role: protocol.RoleAssistant, Content: "Coordinated with Alpha and Gamma.", Timestamp: base.Add(5 * time.Second)},
+		},
+		PeerMessages: []protocol.PeerMessage{
+			{
+				ID:            "pmsg_steer",
+				FromSessionID: "sess_a",
+				FromTitle:     "Alpha",
+				FromHarness:   protocol.HarnessCodex,
+				FromBranch:    "feat/alpha",
+				ToSessionID:   "sess_b",
+				Kind:          protocol.PeerMsgAlert,
+				Body:          "Hold off on editing entities.go!",
+				DeliveredSeq:  2,
+				CreatedAt:     base.Add(2 * time.Second),
+			},
+		},
+	}
+
+	steerItems := client.BuildInterleavedTimeline(tlSteer, protocol.HarnessCodex, nil, false)
+	// Expected: [u1(seq 1), peer-pmsg_steer(seq 2), peer-overlap-st2(seq 4), a1(seq 5)]
+	if len(steerItems) != 4 {
+		t.Fatalf("expected 4 items with raw steer XML & overlap notice suppressed, got %d: %+v", len(steerItems), steerItems)
+	}
+	if steerItems[0].Kind != client.TimelineKindUser ||
+		steerItems[1].Kind != client.TimelineKindPeer ||
+		steerItems[2].Kind != client.TimelineKindPeer ||
+		steerItems[3].Kind != client.TimelineKindAssistantTurn {
+		t.Fatalf("unexpected kinds for steered timeline: %+v", steerItems)
+	}
+	if steerItems[1].Key != "peer-pmsg_steer" || !steerItems[1].PeerSteeredTurn || steerItems[1].PeerWokeTurn {
+		t.Fatalf("expected PeerSteeredTurn=true on matched peer steer card: %+v", steerItems[1])
+	}
+	overlapCard := steerItems[2]
+	if !overlapCard.PeerSteeredTurn || overlapCard.PeerWokeTurn ||
+		overlapCard.PeerDirection != client.PeerDirectionIncoming ||
+		overlapCard.PeerMessage == nil || overlapCard.PeerMessage.Kind != protocol.PeerMsgAlert ||
+		overlapCard.PeerMessage.Body != "internal/daemon/router.go is also touched or claimed by sess_c(Gamma); coordinate before overwriting." {
+		t.Fatalf("unexpected synthesized overlap peer alert card: %+v", overlapCard)
+	}
+	// Non-overlap peer steer trigger must NOT be overwritten by subsequent overlap notice on same turn.
+	if steerItems[3].PeerTrigger == nil || steerItems[3].PeerTrigger.MessageID != "pmsg_steer" || steerItems[3].PeerTrigger.OverlapNotice {
+		t.Fatalf("expected non-overlap PeerTrigger preserved on assistant turn, got %+v", steerItems[3].PeerTrigger)
+	}
+
+	// 2. Orphan <skein_peer_message> without EventPeerMessage in tl.PeerMessages:
+	//    synthesizes clean TimelineKindPeer card instead of raw user bubble.
+	orphanXML := `<skein_peer_message id="pmsg_orphan" from="sess_a" from_title="Alpha" from_harness="codex" from_branch="feat/alpha" kind="handoff">
+Take over tests in presenter_test.go.
+<artifacts>internal/client/presenter_test.go</artifacts>
+<reply_hint>To reply: skeind peer send sess_a "<your reply>" --kind answer --reply-to pmsg_orphan</reply_hint>
+</skein_peer_message>`
+	tlOrphan := &client.SessionTimeline{
+		SessionID: "sess_b",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Content: orphanXML, Timestamp: base},
+			{ID: "a1", Seq: 2, TurnID: "t1", Role: protocol.RoleAssistant, Content: "On it!", Timestamp: base.Add(time.Second)},
+		},
+	}
+	orphanItems := client.BuildInterleavedTimeline(tlOrphan, protocol.HarnessOpenCode, nil, false)
+	if len(orphanItems) != 2 || orphanItems[0].Kind != client.TimelineKindPeer || orphanItems[1].Kind != client.TimelineKindAssistantTurn {
+		t.Fatalf("expected [synthesized-peer, assistant], got %+v", orphanItems)
+	}
+	if orphanItems[0].Key != "peer-pmsg_orphan" || !orphanItems[0].PeerWokeTurn || orphanItems[0].PeerSteeredTurn ||
+		orphanItems[0].PeerDirection != client.PeerDirectionIncoming ||
+		orphanItems[0].PeerMessage == nil || orphanItems[0].PeerMessage.Body != "Take over tests in presenter_test.go." ||
+		len(orphanItems[0].PeerMessage.Artifacts) != 1 || orphanItems[0].PeerMessage.Artifacts[0] != "internal/client/presenter_test.go" {
+		t.Fatalf("unexpected orphan synthesized peer card: %+v", orphanItems[0])
+	}
+	if orphanItems[1].PeerTrigger == nil || orphanItems[1].PeerTrigger.MessageID != "pmsg_orphan" {
+		t.Fatalf("expected PeerTrigger on assistant turn woken by orphan peer prompt: %+v", orphanItems[1])
+	}
+
+	// 3. Reply-to threading & directionality (incoming question -> outgoing answer -> broadcast).
+	tlReply := &client.SessionTimeline{
+		SessionID: "sess_b",
+		PeerMessages: []protocol.PeerMessage{
+			{
+				ID:            "pm-q1",
+				FromSessionID: "sess_a",
+				FromTitle:     "Alpha Router",
+				FromHarness:   protocol.HarnessCodex,
+				FromBranch:    "feat/alpha",
+				ToSessionID:   "sess_b",
+				Kind:          protocol.PeerMsgQuestion,
+				Body:          "Are you modifying router.go?\nNeed to know before merge.",
+				DeliveredSeq:  1,
+				CreatedAt:     base,
+			},
+			{
+				ID:            "pm-a1",
+				FromSessionID: "sess_b",
+				FromTitle:     "Beta Worker",
+				FromHarness:   protocol.HarnessOpenCode,
+				FromBranch:    "feat/beta",
+				ToSessionID:   "sess_a",
+				ToTitle:       "Alpha Router",
+				Kind:          protocol.PeerMsgAnswer,
+				ReplyToID:     "pm-q1",
+				Body:          "Finished router.go edits; safe to merge.",
+				DeliveredSeq:  2,
+				CreatedAt:     base.Add(time.Second),
+			},
+			{
+				ID:            "pm-bc",
+				FromSessionID: "sess_b",
+				FromTitle:     "Beta Worker",
+				FromHarness:   protocol.HarnessOpenCode,
+				ToSessionID:   "",
+				Kind:          protocol.PeerMsgInfo,
+				Body:          "All checks green.",
+				DeliveredSeq:  3,
+				CreatedAt:     base.Add(2 * time.Second),
+			},
+		},
+	}
+	replyItems := client.BuildInterleavedTimeline(tlReply, protocol.HarnessOpenCode, nil, false)
+	if len(replyItems) != 3 {
+		t.Fatalf("expected 3 peer items, got %d", len(replyItems))
+	}
+	if replyItems[0].PeerDirection != client.PeerDirectionIncoming || replyItems[0].PeerReplySender != "" {
+		t.Fatalf("unexpected question peer item: %+v", replyItems[0])
+	}
+	if replyItems[1].PeerDirection != client.PeerDirectionOutgoing ||
+		replyItems[1].PeerReplySender != "[codex · feat/alpha]" ||
+		replyItems[1].PeerReplyPreview != "Are you modifying router.go?" {
+		t.Fatalf("unexpected threaded answer peer item: %+v", replyItems[1])
+	}
+	if replyItems[2].PeerDirection != client.PeerDirectionBroadcastOut {
+		t.Fatalf("expected broadcast_out on self broadcast, got %+v", replyItems[2])
 	}
 }

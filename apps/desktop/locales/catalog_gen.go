@@ -8594,6 +8594,90 @@ func (msgs Messages) PeerCardCollapseLabel(sender string) string {
 	return Catalog.Format(msgs.locale, "peerCardCollapseLabel", map[string]any{"sender": sender})
 }
 
+// PeerCardBroadcast says "All peers"
+// in the language the app shows.
+func PeerCardBroadcast() string {
+	return i18n.Say(func(l string) string { return In(l).PeerCardBroadcast() })
+}
+
+// PeerCardBroadcast says "All peers"
+// in the language of msgs.
+func (msgs Messages) PeerCardBroadcast() string {
+	return Catalog.Format(msgs.locale, "peerCardBroadcast", nil)
+}
+
+// PeerCardWokeBadge says "woke"
+// in the language the app shows.
+func PeerCardWokeBadge() string {
+	return i18n.Say(func(l string) string { return In(l).PeerCardWokeBadge() })
+}
+
+// PeerCardWokeBadge says "woke"
+// in the language of msgs.
+func (msgs Messages) PeerCardWokeBadge() string {
+	return Catalog.Format(msgs.locale, "peerCardWokeBadge", nil)
+}
+
+// PeerCardSteeredBadge says "steered"
+// in the language the app shows.
+func PeerCardSteeredBadge() string {
+	return i18n.Say(func(l string) string { return In(l).PeerCardSteeredBadge() })
+}
+
+// PeerCardSteeredBadge says "steered"
+// in the language of msgs.
+func (msgs Messages) PeerCardSteeredBadge() string {
+	return Catalog.Format(msgs.locale, "peerCardSteeredBadge", nil)
+}
+
+// PeerCardReplyContext says "Replying to {sender}: {preview}"
+// in the language the app shows.
+func PeerCardReplyContext(sender string, preview string) string {
+	return i18n.Say(func(l string) string { return In(l).PeerCardReplyContext(sender, preview) })
+}
+
+// PeerCardReplyContext says "Replying to {sender}: {preview}"
+// in the language of msgs.
+func (msgs Messages) PeerCardReplyContext(sender string, preview string) string {
+	return Catalog.Format(msgs.locale, "peerCardReplyContext", map[string]any{"sender": sender, "preview": preview})
+}
+
+// PeerTurnRespondingTo says "Replying to {sender}"
+// in the language the app shows.
+func PeerTurnRespondingTo(sender string) string {
+	return i18n.Say(func(l string) string { return In(l).PeerTurnRespondingTo(sender) })
+}
+
+// PeerTurnRespondingTo says "Replying to {sender}"
+// in the language of msgs.
+func (msgs Messages) PeerTurnRespondingTo(sender string) string {
+	return Catalog.Format(msgs.locale, "peerTurnRespondingTo", map[string]any{"sender": sender})
+}
+
+// PeerCardRouteLabel says "From {from} to {to}"
+// in the language the app shows.
+func PeerCardRouteLabel(from string, to string) string {
+	return i18n.Say(func(l string) string { return In(l).PeerCardRouteLabel(from, to) })
+}
+
+// PeerCardRouteLabel says "From {from} to {to}"
+// in the language of msgs.
+func (msgs Messages) PeerCardRouteLabel(from string, to string) string {
+	return Catalog.Format(msgs.locale, "peerCardRouteLabel", map[string]any{"from": from, "to": to})
+}
+
+// PeerCardHopDepth says "hop {n}"
+// in the language the app shows.
+func PeerCardHopDepth(n int) string {
+	return i18n.Say(func(l string) string { return In(l).PeerCardHopDepth(n) })
+}
+
+// PeerCardHopDepth says "hop {n}"
+// in the language of msgs.
+func (msgs Messages) PeerCardHopDepth(n int) string {
+	return Catalog.Format(msgs.locale, "peerCardHopDepth", map[string]any{"n": n})
+}
+
 // SettingsSecPeerCollaboration says "Peer Collaboration"
 // in the language the app shows.
 func SettingsSecPeerCollaboration() string {
@@ -8760,6 +8844,30 @@ func SettingsRowPeerAmbientDesc() string {
 // in the language of msgs.
 func (msgs Messages) SettingsRowPeerAmbientDesc() string {
 	return Catalog.Format(msgs.locale, "settingsRowPeerAmbientDesc", nil)
+}
+
+// SettingsRowPeerSteerOnConflict says "Conflict Auto-Steer"
+// in the language the app shows.
+func SettingsRowPeerSteerOnConflict() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRowPeerSteerOnConflict() })
+}
+
+// SettingsRowPeerSteerOnConflict says "Conflict Auto-Steer"
+// in the language of msgs.
+func (msgs Messages) SettingsRowPeerSteerOnConflict() string {
+	return Catalog.Format(msgs.locale, "settingsRowPeerSteerOnConflict", nil)
+}
+
+// SettingsRowPeerSteerOnConflictDesc says "Automatically nudge running sessions mid-turn when another sibling touches the same file."
+// in the language the app shows.
+func SettingsRowPeerSteerOnConflictDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRowPeerSteerOnConflictDesc() })
+}
+
+// SettingsRowPeerSteerOnConflictDesc says "Automatically nudge running sessions mid-turn when another sibling touches the same file."
+// in the language of msgs.
+func (msgs Messages) SettingsRowPeerSteerOnConflictDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowPeerSteerOnConflictDesc", nil)
 }
 
 // ActionDescPeerSetPolicy says "Update peer collaboration policy"
@@ -11207,8 +11315,8 @@ func (msgs Messages) PeerCardKindSpawn() string {
 // ThreadParentBadge says "From {parent}"
 // in the language the app shows.
 //
-// Compact parent lineage pill shown in the chat header and sidebar tooltip for
-// a spawned child thread.
+// Compact parent lineage pill shown in the chat header and sidebar tooltip
+// for a spawned child thread.
 func ThreadParentBadge(parent string) string {
 	return i18n.Say(func(l string) string { return In(l).ThreadParentBadge(parent) })
 }
@@ -11216,8 +11324,8 @@ func ThreadParentBadge(parent string) string {
 // ThreadParentBadge says "From {parent}"
 // in the language of msgs.
 //
-// Compact parent lineage pill shown in the chat header and sidebar tooltip for
-// a spawned child thread.
+// Compact parent lineage pill shown in the chat header and sidebar tooltip
+// for a spawned child thread.
 func (msgs Messages) ThreadParentBadge(parent string) string {
 	return Catalog.Format(msgs.locale, "threadParentBadge", map[string]any{"parent": parent})
 }
@@ -11243,7 +11351,8 @@ func (msgs Messages) ThreadParentTooltip(parent string) string {
 // SidebarChildBadge says "Child"
 // in the language the app shows.
 //
-// Compact label for a spawned child thread lineage indicator in the sidebar.
+// Compact label for a spawned child thread lineage indicator in the
+// sidebar.
 func SidebarChildBadge() string {
 	return i18n.Say(func(l string) string { return In(l).SidebarChildBadge() })
 }
@@ -11251,7 +11360,8 @@ func SidebarChildBadge() string {
 // SidebarChildBadge says "Child"
 // in the language of msgs.
 //
-// Compact label for a spawned child thread lineage indicator in the sidebar.
+// Compact label for a spawned child thread lineage indicator in the
+// sidebar.
 func (msgs Messages) SidebarChildBadge() string {
 	return Catalog.Format(msgs.locale, "sidebarChildBadge", nil)
 }

@@ -288,6 +288,12 @@ func runDiff(
 	return res, jsonOut, func(w io.Writer) { formatPeerDiff(w, res) }, nil
 }
 
+const (
+	sendUsage = "usage: skeind peer send [<session-id> | --to <session-id>] \"<msg>\" [--wake] [--steer] [--kind info|question|answer|alert|handoff|claim] [--reply-to <id>] [--artifact <path>]... [--json]"
+	askUsage  = "usage: skeind peer ask [<session-id> | --to <session-id>] \"<msg>\" [--timeout 60s] [--artifact <path>]... [--json]"
+	waitUsage = "usage: skeind peer wait [<session-id> | --to <session-id>] [--until idle|reply|waiting_approval|turn_completed|any] [--reply-to <id>] [--timeout 60s] [--json]"
+)
+
 func runSend(
 	ctx context.Context,
 	args []string,
@@ -295,19 +301,19 @@ func runSend(
 	dialFn func(context.Context, Credentials) (*Client, error),
 ) (any, bool, func(io.Writer), error) {
 	var (
-		jsonOut     bool
-		wake        bool
-		steer       bool
-		toSessionID string
-		kindStr     string
-		replyTo     string
-		artifacts   stringSliceFlag
+		jsonOut   bool
+		wake      bool
+		steer     bool
+		toSession string
+		kindStr   string
+		replyTo   string
+		artifacts stringSliceFlag
 	)
 	fs := newFlagSet("send")
 	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
 	fs.BoolVar(&wake, "wake", false, "wake target peer session")
 	fs.BoolVar(&steer, "steer", false, "steer active target turn if supported")
-	fs.StringVar(&toSessionID, "to", "", "target session ID (alternative to positional <session-id>)")
+	fs.StringVar(&toSession, "to", "", "target peer session ID (alternative to positional <session-id>)")
 	fs.StringVar(&kindStr, "kind", string(protocol.PeerMsgInfo), "message kind: info|question|answer|alert|handoff|claim")
 	fs.StringVar(&replyTo, "reply-to", "", "message ID being replied to")
 	fs.Var(&artifacts, "artifact", "attach artifact path (repeatable)")
@@ -316,9 +322,9 @@ func runSend(
 	if err != nil {
 		return nil, jsonOut, nil, wrapFlagErr(err)
 	}
-	targetSessionID, body, ok := resolveTargetAndBody(toSessionID, isFlagSet(fs, "to"), pos)
-	if !ok {
-		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer send (<session-id> | --to <session-id>) \"<msg>\" [--wake] [--steer] [--kind info|question|answer|alert|handoff|claim] [--reply-to <id>] [--artifact <path>]... [--json]"}
+	targetSessionID, body, err := resolveTargetAndMessage(toSession, flagVisited(fs, "to"), pos, sendUsage)
+	if err != nil {
+		return nil, jsonOut, nil, err
 	}
 
 	kind := protocol.PeerMessageKind(strings.TrimSpace(kindStr))
@@ -403,14 +409,14 @@ func runAsk(
 	dialFn func(context.Context, Credentials) (*Client, error),
 ) (any, bool, func(io.Writer), error) {
 	var (
-		jsonOut     bool
-		toSessionID string
-		timeoutStr  string
-		artifacts   stringSliceFlag
+		jsonOut    bool
+		toSession  string
+		timeoutStr string
+		artifacts  stringSliceFlag
 	)
 	fs := newFlagSet("ask")
 	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
-	fs.StringVar(&toSessionID, "to", "", "target session ID (alternative to positional <session-id>)")
+	fs.StringVar(&toSession, "to", "", "target peer session ID (alternative to positional <session-id>)")
 	fs.StringVar(&timeoutStr, "timeout", "60s", "wait timeout duration (e.g. 60s, 2m)")
 	fs.Var(&artifacts, "artifact", "attach artifact path (repeatable)")
 
@@ -418,9 +424,9 @@ func runAsk(
 	if err != nil {
 		return nil, jsonOut, nil, wrapFlagErr(err)
 	}
-	targetSessionID, body, ok := resolveTargetAndBody(toSessionID, isFlagSet(fs, "to"), pos)
-	if !ok {
-		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer ask (<session-id> | --to <session-id>) \"<msg>\" [--timeout 60s] [--json]"}
+	targetSessionID, body, err := resolveTargetAndMessage(toSession, flagVisited(fs, "to"), pos, askUsage)
+	if err != nil {
+		return nil, jsonOut, nil, err
 	}
 	timeout, err := parsePositiveDuration("--timeout", timeoutStr)
 	if err != nil {
@@ -453,12 +459,14 @@ func runWait(
 ) (any, bool, func(io.Writer), error) {
 	var (
 		jsonOut    bool
+		toSession  string
 		until      string
 		replyTo    string
 		timeoutStr string
 	)
 	fs := newFlagSet("wait")
 	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.StringVar(&toSession, "to", "", "target peer session ID (alias for positional <session-id>)")
 	fs.StringVar(&until, "until", "", "condition: idle|reply|waiting_approval|turn_completed|any")
 	fs.StringVar(&replyTo, "reply-to", "", "wait for reply to this message ID")
 	fs.StringVar(&timeoutStr, "timeout", "60s", "wait timeout duration (e.g. 60s, 2m)")
@@ -468,16 +476,41 @@ func runWait(
 		return nil, jsonOut, nil, wrapFlagErr(err)
 	}
 	if len(pos) > 1 {
-		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer wait <session-id> [--until idle|reply|waiting_approval] [--reply-to <id>] [--timeout 60s] [--json]"}
+		return nil, jsonOut, nil, &usageError{msg: waitUsage}
+	}
+
+	toSet := flagVisited(fs, "to")
+	toSession = strings.TrimSpace(toSession)
+	if toSet && toSession == "" {
+		return nil, jsonOut, nil, &usageError{msg: "--to must not be empty"}
+	}
+
+	posSession := ""
+	if len(pos) == 1 {
+		posSession = strings.TrimSpace(pos[0])
+		if posSession == "" {
+			return nil, jsonOut, nil, &usageError{msg: waitUsage}
+		}
 	}
 
 	targetSessionID := ""
-	if len(pos) == 1 {
-		targetSessionID = strings.TrimSpace(pos[0])
+	switch {
+	case toSession != "" && posSession != "":
+		if toSession != posSession {
+			return nil, jsonOut, nil, &usageError{
+				msg: fmt.Sprintf("conflicting target session IDs: --to %q does not match positional %q", toSession, posSession),
+			}
+		}
+		targetSessionID = toSession
+	case toSession != "":
+		targetSessionID = toSession
+	default:
+		targetSessionID = posSession
 	}
+
 	replyTo = strings.TrimSpace(replyTo)
 	if targetSessionID == "" && replyTo == "" {
-		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer wait <session-id> [--until idle|reply|waiting_approval] [--reply-to <id>] [--timeout 60s] [--json]"}
+		return nil, jsonOut, nil, &usageError{msg: waitUsage}
 	}
 
 	until = strings.ToLower(strings.TrimSpace(until))
@@ -764,34 +797,45 @@ func runSpawn(
 
 // --- Flag & Error Helpers ---
 
+func flagVisited(fs *flag.FlagSet, name string) bool {
+	visited := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			visited = true
+		}
+	})
+	return visited
+}
+
+func resolveTargetAndMessage(toFlag string, toSet bool, pos []string, usage string) (string, string, error) {
+	if toSet {
+		target := strings.TrimSpace(toFlag)
+		if target == "" {
+			return "", "", &usageError{msg: "--to must not be empty"}
+		}
+		if len(pos) == 1 {
+			if strings.TrimSpace(pos[0]) == "" {
+				return "", "", &usageError{msg: usage}
+			}
+			return target, pos[0], nil
+		}
+		if len(pos) == 2 {
+			return "", "", &usageError{
+				msg: "cannot combine --to with positional <session-id>: pass either '<session-id> \"<msg>\"' or '--to <session-id> \"<msg>\"'",
+			}
+		}
+		return "", "", &usageError{msg: usage}
+	}
+	if len(pos) != 2 || strings.TrimSpace(pos[0]) == "" || strings.TrimSpace(pos[1]) == "" {
+		return "", "", &usageError{msg: usage}
+	}
+	return strings.TrimSpace(pos[0]), pos[1], nil
+}
+
 func newFlagSet(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet("skeind peer "+name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	return fs
-}
-
-func isFlagSet(fs *flag.FlagSet, name string) bool {
-	found := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == name {
-			found = true
-		}
-	})
-	return found
-}
-
-func resolveTargetAndBody(toFlag string, toSet bool, pos []string) (string, string, bool) {
-	if toSet {
-		target := strings.TrimSpace(toFlag)
-		if target == "" || len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
-			return "", "", false
-		}
-		return target, pos[0], true
-	}
-	if len(pos) != 2 || strings.TrimSpace(pos[0]) == "" || strings.TrimSpace(pos[1]) == "" {
-		return "", "", false
-	}
-	return strings.TrimSpace(pos[0]), pos[1], true
 }
 
 func isPeerAgentHarness(h protocol.HarnessKind) bool {
@@ -931,10 +975,10 @@ Subcommands:
   list                                  List sibling sessions, overlaps, and claims
   read <session-id>                     Read a token-budgeted digest of a peer session
   diff <session-id>                     Read a peer session's working-tree unified diff
-  send <session-id> "<msg>"             Send a peer message (or --to <session-id>, --wake/--steer)
+  send [--to] <session-id> "<msg>"      Send a peer message (optionally --wake/--steer)
   messages                              Read peer mailbox messages
-  ask <session-id> "<msg>"              Send a question with --wake and wait for a reply (or --to)
-  wait <session-id>                     Wait for a peer state transition or reply
+  ask [--to] <session-id> "<msg>"       Send a question with --wake and wait for a reply
+  wait [--to] <session-id>              Wait for a peer state transition or reply
   claim <path...>                       Declare or release advisory file/glob claims
   harnesses                             List available harnesses, models, and effort tiers
   spawn --harness <kind> [flags]        Spawn a managed child session in the current project
@@ -951,13 +995,13 @@ func writeSubcommandUsage(w io.Writer, subcmd string) {
 	case "diff":
 		_, _ = fmt.Fprintln(w, "Usage: skeind peer diff <session-id> [--max-bytes N] [--json]")
 	case "send":
-		_, _ = fmt.Fprintln(w, "Usage: skeind peer send (<session-id> | --to <session-id>) \"<msg>\" [--wake] [--steer] [--kind info|question|answer|alert|handoff|claim] [--reply-to <id>] [--artifact <path>]... [--json]")
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer send [<session-id> | --to <session-id>] \"<msg>\" [--wake] [--steer] [--kind info|question|answer|alert|handoff|claim] [--reply-to <id>] [--artifact <path>]... [--json]")
 	case "messages":
 		_, _ = fmt.Fprintln(w, "Usage: skeind peer messages [--unread] [--mark-read] [--limit N] [--json]")
 	case "ask":
-		_, _ = fmt.Fprintln(w, "Usage: skeind peer ask (<session-id> | --to <session-id>) \"<msg>\" [--timeout 60s] [--artifact <path>]... [--json]")
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer ask [<session-id> | --to <session-id>] \"<msg>\" [--timeout 60s] [--artifact <path>]... [--json]")
 	case "wait":
-		_, _ = fmt.Fprintln(w, "Usage: skeind peer wait <session-id> [--until idle|reply|waiting_approval|turn_completed|any] [--reply-to <id>] [--timeout 60s] [--json]")
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer wait [<session-id> | --to <session-id>] [--until idle|reply|waiting_approval|turn_completed|any] [--reply-to <id>] [--timeout 60s] [--json]")
 	case "claim":
 		_, _ = fmt.Fprintln(w, "Usage: skeind peer claim <path...> [--note \"...\"] [--release] [--json]")
 	case "harnesses":

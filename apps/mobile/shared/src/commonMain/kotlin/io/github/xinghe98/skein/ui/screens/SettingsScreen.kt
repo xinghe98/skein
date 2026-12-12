@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -325,7 +326,7 @@ fun SettingsScreen(
                     ),
                 )
 
-                SkeinSegmentedGroup(count = 7) { idx, shape ->
+                SkeinSegmentedGroup(count = 8) { idx, shape ->
                     when (idx) {
                         // 1A. Language (Sliding Pill Bar)
                         0 -> SkeinSegmentedRow(shape = shape) {
@@ -674,7 +675,7 @@ fun SettingsScreen(
                         }
 
                         // 1G. Sibling Context Updates Toggle
-                        else -> {
+                        6 -> {
                             val ambientEnabled = targetPeerHostId.isNotBlank() && !isPeerPolicyLocked && !isPeerPolicyOff
                             val ambientChecked = currentPeerPolicy.ambient == ProtocolConstants.PEER_AMBIENT_DELTA
                             SkeinSegmentedRow(
@@ -740,6 +741,71 @@ fun SettingsScreen(
                                                     targetPeerHostId,
                                                     "",
                                                     currentPeerPolicy.copy(ambient = nextAmbient),
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        // 1H. Conflict Auto-Steer Toggle
+                        else -> {
+                            val steerConflictEnabled = targetPeerHostId.isNotBlank() && !isPeerPolicyLocked && !isPeerPolicyOff
+                            val steerConflictChecked = currentPeerPolicy.steerOnConflict
+                            SkeinSegmentedRow(
+                                shape = shape,
+                                onClick = if (steerConflictEnabled) {
+                                    {
+                                        actions.onUpdatePeerPolicy(
+                                            targetPeerHostId,
+                                            "",
+                                            currentPeerPolicy.copy(steerOnConflict = !steerConflictChecked),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .skeinDisabledGrayscale(
+                                            disabled = isPeerPolicyLocked,
+                                            consumePointerEvents = false,
+                                        )
+                                        .alpha(if (steerConflictEnabled || isPeerPolicyLocked) 1f else 0.5f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    SkeinIconTile(
+                                        icon = Icons.Outlined.WarningAmber,
+                                        tint = colors.statusSteer,
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = skeinString(SkeinStr.settings_peer_steer_conflict_label),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.text,
+                                        )
+                                        Text(
+                                            text = skeinString(SkeinStr.settings_peer_steer_conflict_desc),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textMuted,
+                                        )
+                                    }
+                                    SkeinSwitch(
+                                        checked = steerConflictChecked,
+                                        enabled = steerConflictEnabled,
+                                        onCheckedChange = { enabled ->
+                                            if (steerConflictEnabled) {
+                                                actions.onUpdatePeerPolicy(
+                                                    targetPeerHostId,
+                                                    "",
+                                                    currentPeerPolicy.copy(steerOnConflict = enabled),
                                                 )
                                             }
                                         },

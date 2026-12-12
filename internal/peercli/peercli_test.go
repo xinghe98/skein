@@ -756,18 +756,24 @@ func TestPeerCLIUsageValidationAndHelp(t *testing.T) {
 
 	// Subcommand help
 	for _, tc := range []struct {
-		sub  string
-		want string
+		subcmd string
+		wants  []string
 	}{
-		{"send", "skeind peer send"},
-		{"ask", "skeind peer ask"},
-		{"harnesses", "skeind peer harnesses"},
-		{"spawn", "skeind peer spawn"},
+		{"send", []string{"skeind peer send", "--to"}},
+		{"ask", []string{"skeind peer ask", "--to"}},
+		{"wait", []string{"skeind peer wait", "--to"}},
+		{"harnesses", []string{"skeind peer harnesses"}},
+		{"spawn", []string{"skeind peer spawn"}},
 	} {
 		stdout.Reset()
 		stderr.Reset()
-		if code := Run(context.Background(), []string{tc.sub, "--help"}, RunOptions{Stdout: &stdout, Stderr: &stderr}); code != 0 || !strings.Contains(stdout.String(), tc.want) {
-			t.Fatalf("expected %s help exit 0 containing %q, got code=%d out=%q", tc.sub, tc.want, code, stdout.String())
+		if code := Run(context.Background(), []string{tc.subcmd, "--help"}, RunOptions{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+			t.Fatalf("expected %s help exit 0, got code=%d stderr=%q", tc.subcmd, code, stderr.String())
+		}
+		for _, want := range tc.wants {
+			if !strings.Contains(stdout.String(), want) {
+				t.Fatalf("expected %s help to contain %q, got %q", tc.subcmd, want, stdout.String())
+			}
 		}
 	}
 
@@ -777,16 +783,34 @@ func TestPeerCLIUsageValidationAndHelp(t *testing.T) {
 		{"read", "sess-1", "--full", "--delta"},
 		{"diff"},
 		{"send", "sess-1"},
+		{"send", "", "hi"},
+		{"send", "sess-1", "   "},
 		{"send", "--to", "sess-1"},
 		{"send", "--to", "", "hi"},
+		{"send", "--to", "   ", "hi"},
+		{"send", "--to", "sess-1", "   "},
 		{"send", "--to", "sess-1", "sess-2", "hi"},
+		{"send", "--to", "sess-1", "sess-1", "hi"},
 		{"send", "sess-1", "hi", "--kind", "bogus"},
 		{"send", "sess-1", "hi", "--kind", "spawn"},
+		{"ask", "sess-1"},
+		{"ask", "", "hi"},
+		{"ask", "sess-1", "   "},
+		{"ask", "--to", "sess-1"},
+		{"ask", "--to", "", "hi"},
+		{"ask", "--to", "sess-1", "   "},
+		{"ask", "--to", "sess-1", "sess-2", "hi"},
+		{"ask", "--to", "sess-1", "sess-1", "hi"},
 		{"ask", "sess-1", "hi", "--timeout", "0s"},
 		{"ask", "--to", "sess-1"},
 		{"ask", "--to", "", "hi"},
 		{"ask", "--to", "sess-1", "sess-2", "hi"},
 		{"wait"},
+		{"wait", "   "},
+		{"wait", "--to", ""},
+		{"wait", "--to", "", "--reply-to", "msg-1"},
+		{"wait", "--to", "sess-1", "sess-2"},
+		{"wait", "sess-1", "sess-2"},
 		{"wait", "sess-1", "--until", "bogus"},
 		{"claim"},
 		{"harnesses", "extra-pos"},
@@ -1296,8 +1320,10 @@ func TestPeerCLISendAndAskToFlagCompatibility(t *testing.T) {
 				Kind:          p.Kind,
 				ReplyToID:     p.ReplyToID,
 				Body:          p.Body,
+				Artifacts:     p.Artifacts,
 			},
-			Woke: p.Wake,
+			Woke:    p.Wake,
+			Steered: p.Steer,
 		}, nil
 	})
 	srv.on(protocol.MethodPeerWait, func(raw json.RawMessage) (any, *protocol.RPCError) {
@@ -1411,5 +1437,228 @@ func TestPeerCLISendAndAskToFlagCompatibility(t *testing.T) {
 	}
 	if len(waitParams) != 2 || waitParams[0].TargetSessionID != "sess-b" || waitParams[1].TargetSessionID != "sess-c" {
 		t.Fatalf("unexpected wait params sequence: %+v", waitParams)
+	}
+}
+
+func TestPeerCLIToFlagCompatibilityForSendAskAndWait(t *testing.T) {
+	srv := newMockPeerServer(t, "skp_to_flag_test")
+	env := envLookup(map[string]string{
+		EnvAddr:      srv.httpAddr(),
+		EnvToken:     "skp_to_flag_test",
+		EnvSessionID: "sess-caller",
+		EnvProjectID: "proj-1",
+	})
+
+	var (
+		mu       sync.Mutex
+		lastSend protocol.PeerSendParams
+		lastWait protocol.PeerWaitParams
+	)
+	srv.on(protocol.MethodPeerSend, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		var p protocol.PeerSendParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		lastSend = p
+		mu.Unlock()
+		return protocol.PeerSendResult{
+			Message: protocol.PeerMessage{
+				ID:            "msg-to-1",
+				ProjectID:     p.ProjectID,
+				FromSessionID: p.FromSessionID,
+				ToSessionID:   p.ToSessionID,
+				Kind:          p.Kind,
+				ReplyToID:     p.ReplyToID,
+				Body:          p.Body,
+				Artifacts:     p.Artifacts,
+			},
+			Woke:    p.Wake,
+			Steered: p.Steer,
+		}, nil
+	})
+	srv.on(protocol.MethodPeerWait, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		var p protocol.PeerWaitParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		lastWait = p
+		mu.Unlock()
+		if p.Until == "reply" && p.ReplyToID == "msg-to-1" {
+			return protocol.PeerWaitResult{
+				Matched: true,
+				Reason:  "reply",
+				Reply: &protocol.PeerMessage{
+					ID:            "msg-to-2",
+					FromSessionID: p.TargetSessionID,
+					Kind:          protocol.PeerMsgAnswer,
+					ReplyToID:     p.ReplyToID,
+					Body:          "ack via --to",
+				},
+			}, nil
+		}
+		return protocol.PeerWaitResult{
+			Matched: true,
+			Reason:  p.Until,
+			Presence: &protocol.PeerPresence{
+				SessionID: p.TargetSessionID,
+				Status:    protocol.SessionIdle,
+			},
+		}, nil
+	})
+
+	run := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Run(context.Background(), args, RunOptions{
+			Stdout:    &out,
+			Stderr:    &errBuf,
+			LookupEnv: env,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// send --to <id> "<msg>" and variations (=, interspersed, -- dashed body)
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		wantTo   string
+		wantBody string
+		wantWake bool
+	}{
+		{
+			name:     "send_to_flag_before_body",
+			args:     []string{"send", "--to", "sess-b", "hello via flag", "--wake", "--json"},
+			wantTo:   "sess-b",
+			wantBody: "hello via flag",
+			wantWake: true,
+		},
+		{
+			name:     "send_to_equals_flag",
+			args:     []string{"send", "--to=sess-c", "hello equals", "--json"},
+			wantTo:   "sess-c",
+			wantBody: "hello equals",
+			wantWake: false,
+		},
+		{
+			name:     "send_to_flag_after_body",
+			args:     []string{"send", "interspersed body", "--to", "sess-d", "--wake", "--json"},
+			wantTo:   "sess-d",
+			wantBody: "interspersed body",
+			wantWake: true,
+		},
+		{
+			name:     "send_to_flag_with_dashed_body",
+			args:     []string{"send", "--to", "sess-e", "--wake", "--json", "--", "-starts-with-dash"},
+			wantTo:   "sess-e",
+			wantBody: "-starts-with-dash",
+			wantWake: true,
+		},
+		{
+			name:     "send_positional_form",
+			args:     []string{"send", "sess-pos", "positional body", "--json"},
+			wantTo:   "sess-pos",
+			wantBody: "positional body",
+			wantWake: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := run(tc.args...)
+			if code != 0 || errOut != "" {
+				t.Fatalf("%s failed: code=%d stderr=%q out=%q", tc.name, code, errOut, out)
+			}
+			mu.Lock()
+			got := lastSend
+			mu.Unlock()
+			if got.ToSessionID != tc.wantTo || got.Body != tc.wantBody || got.Wake != tc.wantWake {
+				t.Fatalf("%s send params = %+v, want to=%q body=%q wake=%v", tc.name, got, tc.wantTo, tc.wantBody, tc.wantWake)
+			}
+		})
+	}
+
+	// ask --to <id> "<msg>" and positional form
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		wantTo   string
+		wantBody string
+	}{
+		{
+			name:     "ask_to_flag",
+			args:     []string{"ask", "--to", "sess-b", "which port?", "--timeout", "10s", "--json"},
+			wantTo:   "sess-b",
+			wantBody: "which port?",
+		},
+		{
+			name:     "ask_to_equals_interspersed",
+			args:     []string{"ask", "status?", "--to=sess-c", "--json"},
+			wantTo:   "sess-c",
+			wantBody: "status?",
+		},
+		{
+			name:     "ask_positional",
+			args:     []string{"ask", "sess-pos", "ready?", "--json"},
+			wantTo:   "sess-pos",
+			wantBody: "ready?",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := run(tc.args...)
+			if code != 0 || errOut != "" {
+				t.Fatalf("%s failed: code=%d stderr=%q", tc.name, code, errOut)
+			}
+			var askRes AskResult
+			if err := json.Unmarshal([]byte(out), &askRes); err != nil {
+				t.Fatalf("%s unmarshal failed: %v (out=%q)", tc.name, err, out)
+			}
+			if askRes.Sent.Message.ToSessionID != tc.wantTo || askRes.Sent.Message.Body != tc.wantBody ||
+				askRes.Wait.Reply == nil || askRes.Wait.Reply.Body != "ack via --to" {
+				t.Fatalf("%s unexpected ask result: %+v", tc.name, askRes)
+			}
+		})
+	}
+
+	// wait --to <id>, positional <id>, matching --to + positional, and --reply-to only
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		wantTarget  string
+		wantUntil   string
+		wantReplyTo string
+	}{
+		{
+			name:       "wait_to_flag",
+			args:       []string{"wait", "--to", "sess-b", "--until", "idle", "--timeout", "5s", "--json"},
+			wantTarget: "sess-b",
+			wantUntil:  "idle",
+		},
+		{
+			name:       "wait_matching_to_and_positional",
+			args:       []string{"wait", "--to", "sess-b", "sess-b", "--until", "turn_completed", "--json"},
+			wantTarget: "sess-b",
+			wantUntil:  "turn_completed",
+		},
+		{
+			name:       "wait_positional_only",
+			args:       []string{"wait", "sess-pos", "--until", "waiting_approval", "--json"},
+			wantTarget: "sess-pos",
+			wantUntil:  "waiting_approval",
+		},
+		{
+			name:        "wait_reply_to_without_target",
+			args:        []string{"wait", "--reply-to", "msg-to-1", "--json"},
+			wantTarget:  "",
+			wantUntil:   "reply",
+			wantReplyTo: "msg-to-1",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := run(tc.args...)
+			if code != 0 || errOut != "" {
+				t.Fatalf("%s failed: code=%d stderr=%q out=%q", tc.name, code, errOut, out)
+			}
+			mu.Lock()
+			got := lastWait
+			mu.Unlock()
+			if got.TargetSessionID != tc.wantTarget || got.Until != tc.wantUntil || got.ReplyToID != tc.wantReplyTo {
+				t.Fatalf("%s wait params = %+v, want target=%q until=%q replyTo=%q", tc.name, got, tc.wantTarget, tc.wantUntil, tc.wantReplyTo)
+			}
+		})
 	}
 }

@@ -319,9 +319,39 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 		return app.formatThoughtHeaderLabel(c.Now(), curMsg)
 	}
 
-	ui.Row().Key(fmt.Sprintf("asst-meta-%d", msgID)).
-		Style(s.Height(assistantMetaRowH), s.Align(s.Center), s.Gap(Space1)).
-		Children(func() {
+	metaRow := ui.Row().Key(fmt.Sprintf("asst-meta-%d", msgID)).
+		Style(s.Height(assistantMetaRowH), s.Align(s.Center), s.Gap(Space1))
+
+	coupledAbove := false
+	landingBeadCol := s.Transparent
+	ui.Effect(func() {
+		app.timelineRev.Get()
+		app.themeRev.Get()
+		curTh, curMsg := resolve()
+		idx := resolveMessageIndex(curTh, curMsg, msgIdxFn())
+		coupling := peerCouplingFor(curTh, idx-1)
+		coupledAbove = coupling.Coupled
+		if coupledAbove && curTh != nil && idx-1 >= 0 && idx-1 < len(curTh.Messages) && curTh.Messages[idx-1] != nil && curTh.Messages[idx-1].PeerCard != nil {
+			spec := app.currentTheme()
+			_, kindFg, _, _ := app.peerKindBadge(spec, curTh.Messages[idx-1].PeerCard.Kind)
+			landingBeadCol = PeerRelayStitchColor(spec, kindFg)
+		} else {
+			landingBeadCol = s.Transparent
+		}
+		metaRow.Repaint()
+	})
+	metaRow.Draw(func(p *ui.Painter, r ui.Rect) {
+		if !coupledAbove || landingBeadCol.A == 0 || r.W < peerShuttleCX+2 || r.H < 4 {
+			return
+		}
+		p.Fill(
+			ui.Rect{X: r.X + peerShuttleCX - 1.1, Y: r.Y + 0.4, W: 2.2, H: 2.2},
+			resolvePainterColor(p, landingBeadCol),
+			1.1,
+		)
+	})
+
+	metaRow.Children(func() {
 			// 1. Shared 14px slot: live loader while thinking/running tools/streaming, colored harness brand logo otherwise.
 			type metaSlotKey struct {
 				mode         int // 0=brand, 1=thinking, 2=activity, 3=streaming
@@ -509,6 +539,63 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 					}).Style(s.FontSize(12), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
 				})
 			})
+
+			// 4. Peer-triggered reply provenance pill (when turn was initiated by a peer message).
+			type peerTriggerPillKey struct {
+				show      bool
+				harness   protocol.HarnessKind
+				branch    string
+				title     string
+				sessionID string
+				themeRev  uint64
+			}
+			ui.DynamicOn(func() peerTriggerPillKey {
+				app.timelineRev.Get()
+				tRev := app.themeRev.Get()
+				_, curMsg := resolve()
+				if curMsg == nil || curMsg.PeerTrigger == nil || curMsg.PeerTrigger.OverlapNotice {
+					return peerTriggerPillKey{themeRev: tRev}
+				}
+				trig := curMsg.PeerTrigger
+				return peerTriggerPillKey{
+					show:      true,
+					harness:   trig.FromHarness,
+					branch:    strings.TrimSpace(trig.FromBranch),
+					title:     strings.TrimSpace(trig.FromTitle),
+					sessionID: strings.TrimSpace(trig.FromSessionID),
+					themeRev:  tRev,
+				}
+			}, func(k peerTriggerPillKey) {
+				if !k.show {
+					return
+				}
+				spec := app.currentTheme()
+				m := app.msgs()
+				sourceTag := formatPeerParticipantTag(k.harness, k.branch, k.title, k.sessionID, m.PeerSenderFallback())
+				pillText := "↩ " + m.PeerTurnRespondingTo(sourceTag)
+				tip := k.title
+				if tip == "" {
+					tip = sourceTag
+				}
+				col := spec.Tokens.StatusPlan
+				ui.Text(pillText).
+					Key(fmt.Sprintf("asst-peer-trigger-%d", msgID)).
+					Style(
+						s.FontSize(10),
+						s.FontWeight(s.Bold),
+						s.SingleLine(true),
+						s.NoShrink(true),
+						s.MaxWidth(260),
+						s.Padding(1, SpaceTight),
+						s.Radius(RadiusSM),
+						s.TextColor(col),
+						s.Background(col.Alpha(0.14)),
+						s.BorderWidth(1),
+						s.BorderColor(col.Alpha(0.35)),
+					).
+					TruncateMiddle().
+					Tooltip(tip)
+			})
 		})
 
 	type thoughtBodyKey struct {
@@ -601,22 +688,72 @@ func syncThoughtMarkdownTheme(dst *markdown.Theme, t *ui.Theme, spec ThemeSpec) 
 	if dst == nil || t == nil {
 		return
 	}
+	transparent := spec.Transparent
+	if !transparent.IsSet() {
+		transparent = s.Transparent
+	}
+	trayBg := spec.Tokens.TrayBg
+	if !trayBg.IsSet() {
+		trayBg = t.SurfaceHover
+	}
+	hairline := spec.Tokens.HairlineBorder
+	if !hairline.IsSet() {
+		hairline = t.Border
+	}
+	ruleColor := hairline
+	if spec.Dark {
+		ruleColor = t.TextMuted.Alpha(0.30)
+	}
+
 	dst.FontSize = 12
-	dst.LineHeight = 1.45
+	dst.Font = t.Font
+	dst.CodeFont = ""
+	dst.LineHeight = 1.5
+	dst.CodeLineHeight = 1.45
 	dst.Text = t.TextMuted
 	dst.Muted = t.TextMuted
 	dst.Strong = t.Text
+	dst.StrongWeight = s.Semibold
 	dst.Link = t.Accent
 	dst.LinkWeight = s.Medium
 	dst.Code = t.TextMuted
-	dst.CodeBackground = spec.Tokens.TrayBg
-	dst.CodeBlockBackground = spec.Tokens.TrayBg
-	dst.CodeBlockBorder = spec.Tokens.HairlineBorder
-	dst.QuoteBar = t.Border
+	dst.CodeBackground = t.Text.Alpha(0.08)
+	dst.CodeSize = 0.86
+	dst.InlineCodeSize = 0.86
+	dst.CodeBlockBackground = trayBg
+	dst.CodeBlockBorder = markdownCodeBlockBorderColor(spec)
+	dst.CodeBlockRadius = RadiusLG
+	dst.CodeBlockPadding = 0.75
+	dst.CodeColors = nil
+	dst.Headings = [6]markdown.HeadingStyle{
+		{Size: 1.20, Weight: s.Semibold, Color: t.TextMuted, Top: 1.05, Bottom: 0.36, Rule: false},
+		{Size: 1.12, Weight: s.Semibold, Color: t.TextMuted, Top: 0.98, Bottom: 0.34, Rule: false},
+		{Size: 1.05, Weight: s.Semibold, Color: t.TextMuted, Top: 0.92, Bottom: 0.32, Rule: false},
+		{Size: 1.00, Weight: s.Semibold, Color: t.TextMuted, Top: 0.85, Bottom: 0.30, Rule: false},
+		{Size: 1.00, Weight: s.Semibold, Color: t.TextMuted, Top: 0.85, Bottom: 0.30, Rule: false},
+		{Size: 1.00, Weight: s.Semibold, Color: t.TextMuted, Top: 0.85, Bottom: 0.30, Rule: false},
+	}
+	dst.QuoteBar = t.TextMuted.Alpha(0.35)
+	dst.QuoteBarWidth = 2
 	dst.QuoteText = t.TextMuted
-	dst.Rule = spec.Tokens.HairlineBorder
+	dst.Alerts = [5]markdown.Color{
+		spec.Tokens.StatusPlan,
+		spec.BadgeSuccess,
+		t.Accent,
+		spec.BadgeWarning,
+		spec.BadgeDeletion,
+	}
+	dst.Rule = ruleColor
 	dst.BlockSpacing = 0.55
-	dst.ItemSpacing = 0.2
+	dst.ItemSpacing = 0.22
+	dst.ListIndent = 1.35
+	dst.TableBorder = hairline
+	dst.TableHeader = transparent
+	dst.TableStripe = transparent
+	dst.TableCellPadding = [2]float32{0.65, 0.35}
+	dst.TableMaxColumn = 24
+	dst.Mark = spec.BadgeWarning.Alpha(0.24)
+	dst.Checkbox = t.Accent
 }
 
 // thinkingLoaderPhase returns the loader phase: time-driven only while the

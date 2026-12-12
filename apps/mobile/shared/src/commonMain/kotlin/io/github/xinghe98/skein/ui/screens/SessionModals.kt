@@ -86,6 +86,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
+import io.github.xinghe98.skein.ui.components.resolvePeerReplyContext
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
@@ -763,6 +764,14 @@ fun PeerPresenceSheet(
                         )
                     }
                     items(peerMessages, key = { "pm-sheet-${it.id}-${it.deliveredSeq}" }) { pm ->
+                        val fallbackPeer = skeinString(SkeinStr.peer_sender_fallback)
+                        val replyCtx = resolvePeerReplyContext(
+                            message = pm,
+                            allPeerMessages = peerMessages,
+                            fallbackLabel = fallbackPeer,
+                            presences = peerPresences,
+                            sessions = sessions,
+                        )
                         Box(modifier = Modifier.padding(bottom = 6.dp)) {
                             PeerCard(
                                 message = pm,
@@ -773,6 +782,8 @@ fun PeerPresenceSheet(
                                     onJumpToSession(targetSid)
                                     onDismiss()
                                 },
+                                replyToSender = replyCtx?.senderTag.orEmpty(),
+                                replyToPreview = replyCtx?.preview.orEmpty(),
                             )
                         }
                     }

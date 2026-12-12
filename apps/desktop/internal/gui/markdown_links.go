@@ -644,9 +644,10 @@ func ResolveInlineCodeFileLink(code, worktreeRoot, projectRoot string, diffPaths
 	}
 }
 
-// configureMarkdownOptions wires link styling, click handling, inline-code file
-// linking, context menus, and clean hover previews for both primary chat
-// responses (app.mdOpts) and expanded reasoning blocks (app.thoughtMdOpts).
+// configureMarkdownOptions wires Skein Markdown theme tokens, unified code
+// block framing, link styling, click handling, inline-code file linking,
+// context menus, and clean hover previews for both primary chat responses
+// (app.mdOpts) and expanded reasoning blocks (app.thoughtMdOpts).
 func (app *App) configureMarkdownOptions() {
 	if app == nil {
 		return
@@ -667,20 +668,25 @@ func (app *App) configureMarkdownOptions() {
 	}
 	app.thoughtMdOpts.Theme.LinkWeight = s.Medium
 
+	app.syncMarkdownThemes()
+
 	onLink := func(dest string) { app.handleMarkdownLink(dest) }
 	codeLink := func(code string) (string, bool) { return app.resolveMarkdownCodeLink(code) }
 	linkMenu := func(m *ui.Menu, dest string) { app.buildMarkdownLinkMenu(m, dest) }
 	preview := func(dest string) func(tip ui.Element) { return app.buildMarkdownLinkPreview(dest) }
+	codeBlock := func(b *markdown.CodeBlockView) { app.renderUnifiedCodeBlock(b) }
 
 	app.mdOpts.OnLink = onLink
 	app.mdOpts.CodeLink = codeLink
 	app.mdOpts.LinkMenu = linkMenu
 	app.mdOpts.Preview = preview
+	app.mdOpts.CodeBlock = codeBlock
 
 	app.thoughtMdOpts.OnLink = onLink
 	app.thoughtMdOpts.CodeLink = codeLink
 	app.thoughtMdOpts.LinkMenu = linkMenu
 	app.thoughtMdOpts.Preview = preview
+	app.thoughtMdOpts.CodeBlock = codeBlock
 }
 
 func (app *App) markdownLinkContext() (worktreeRoot, projectRoot string, diffPaths, worktreePaths []string) {

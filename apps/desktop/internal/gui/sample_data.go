@@ -104,20 +104,33 @@ func (pg *projectGroup) ProjectMonogram() string {
 }
 
 type timelinePeerCard struct {
-	MessageID     string
-	ProjectID     string
-	FromSessionID string
-	FromTitle     string
-	FromHarness   protocol.HarnessKind
-	FromBranch    string
-	ToSessionID   string
-	ToTitle       string
-	Kind          protocol.PeerMessageKind
-	Body          string
-	Summary       string
-	Artifacts     []string
-	DeliveredSeq  uint64
-	CreatedAt     time.Time
+	MessageID            string
+	ProjectID            string
+	Direction            client.PeerDirection
+	CounterpartSessionID string
+	CounterpartTitle     string
+	CounterpartHarness   protocol.HarnessKind
+	CounterpartBranch    string
+	FromSessionID        string
+	FromTitle            string
+	FromHarness          protocol.HarnessKind
+	FromBranch           string
+	ToSessionID          string
+	ToTitle              string
+	ToHarness            protocol.HarnessKind
+	ToBranch             string
+	Kind                 protocol.PeerMessageKind
+	ReplyToID            string
+	ReplyToSender        string
+	ReplyToPreview       string
+	Body                 string
+	Summary              string
+	Artifacts            []string
+	HopDepth             int
+	WokeTurn             bool
+	SteeredTurn          bool
+	DeliveredSeq         uint64
+	CreatedAt            time.Time
 }
 
 type timelineMessage struct {
@@ -138,6 +151,7 @@ type timelineMessage struct {
 	ToolCalls        []client.ToolCallState
 	Activity         client.ActivitySummary
 	PeerCard         *timelinePeerCard
+	PeerTrigger      *client.PeerTurnTrigger
 	Content          string
 	Done             bool
 	ShowFilesChip    bool

@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -186,6 +187,7 @@ import io.github.xinghe98.skein.ui.components.MarkdownText
 import io.github.xinghe98.skein.ui.components.ModelEffortHarnessSheet
 import io.github.xinghe98.skein.ui.components.ParsedFileLink
 import io.github.xinghe98.skein.ui.components.PeerCard
+import io.github.xinghe98.skein.ui.components.PeerTurnTrigger
 import io.github.xinghe98.skein.ui.components.SKEIN_PILL_TINT_ALPHA
 import io.github.xinghe98.skein.ui.components.SessionErrorTrayCard
 import io.github.xinghe98.skein.ui.components.SkeinBackButton
@@ -202,15 +204,23 @@ import io.github.xinghe98.skein.ui.components.TelescopingTraysStack
 import io.github.xinghe98.skein.ui.components.WhereWorktreeSheet
 import io.github.xinghe98.skein.ui.components.buildSearchHighlightedText
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
+import io.github.xinghe98.skein.ui.components.drawPeerLandingBead
+import io.github.xinghe98.skein.ui.components.enrichTriggerFromPeerMessage
 import io.github.xinghe98.skein.ui.components.extractSearchSnippet
+import io.github.xinghe98.skein.ui.components.formatPeerTriggerTag
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.localizedEffortLabel
+import io.github.xinghe98.skein.ui.components.parsePeerTurnPrompt
+import io.github.xinghe98.skein.ui.components.peerKindTint
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
+import io.github.xinghe98.skein.ui.components.resolvePeerCoupling
+import io.github.xinghe98.skein.ui.components.resolvePeerReplyContext
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
+import io.github.xinghe98.skein.ui.components.synthesizePeerMessageFromTrigger
 import io.github.xinghe98.skein.ui.screens.review.DiffReviewPane
 import io.github.xinghe98.skein.ui.screens.review.EditablePlanPane
 import io.github.xinghe98.skein.ui.screens.review.FilesTreePane
@@ -224,6 +234,7 @@ import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.glyphStrokeWeight
+import io.github.xinghe98.skein.ui.theme.peerRelayStitchColor
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.CoroutineScope
@@ -260,6 +271,7 @@ internal sealed class TimelineDisplayItem {
         val diffFilesCount: Int,
         val diffAdditions: Int,
         val diffDeletions: Int,
+        val peerTrigger: PeerTurnTrigger? = null,
     ) : TimelineDisplayItem() {
         val activeToolCalls: List<ToolCallState>
             get() = toolCalls.filter { isToolCallActive(it.status) }
@@ -276,6 +288,10 @@ internal sealed class TimelineDisplayItem {
     data class PeerMessageItem(
         override val key: String,
         val peerMessage: PeerMessage,
+        val wokeTurn: Boolean = false,
+        val steeredTurn: Boolean = false,
+        val replyToSender: String = "",
+        val replyToPreview: String = "",
     ) : TimelineDisplayItem()
 
     data class OptimisticTurnItem(
@@ -334,19 +350,64 @@ private fun peerBeforeNormal(pSeq: Long, pTsMs: Long, nSeq: Long, nTsMs: Long): 
     return false
 }
 
+private fun orderIndexedTimelineEntries(entries: List<IndexedTimelineEntry>): List<IndexedTimelineEntry> {
+    if (entries.size <= 1) return entries
+    val allSeq = entries.all { it.seq > 0L }
+    val allTs = entries.all { it.tsMs > 0L }
+    return when {
+        allTs -> entries.withIndex()
+            .sortedWith(
+                compareBy<IndexedValue<IndexedTimelineEntry>> { it.value.tsMs }
+                    .thenBy { if (it.value.seq > 0L) it.value.seq else Long.MAX_VALUE }
+                    .thenBy { it.index },
+            )
+            .map { it.value }
+        allSeq -> entries.withIndex()
+            .sortedWith(compareBy<IndexedValue<IndexedTimelineEntry>> { it.value.seq }.thenBy { it.index })
+            .map { it.value }
+        else -> entries
+    }
+}
+
+private fun mergeOrderedTimelineEntries(
+    a: List<IndexedTimelineEntry>,
+    b: List<IndexedTimelineEntry>,
+): List<IndexedTimelineEntry> {
+    if (b.isEmpty()) return a
+    if (a.isEmpty()) return b
+    val out = ArrayList<IndexedTimelineEntry>(a.size + b.size)
+    var ai = 0
+    var bi = 0
+    while (ai < a.size && bi < b.size) {
+        if (peerBeforeNormal(b[bi].seq, b[bi].tsMs, a[ai].seq, a[ai].tsMs)) {
+            out.add(b[bi++])
+        } else {
+            out.add(a[ai++])
+        }
+    }
+    while (ai < a.size) out.add(a[ai++])
+    while (bi < b.size) out.add(b[bi++])
+    return out
+}
+
 /**
  * Pure, deterministic multi-turn interleaved timeline projection enforcing all 4 desktop invariants:
  * 1. Multi-turn interleaving by `turnId` & `seq` (`User` -> `AssistantTurnBlock` per turn).
  * 2. Turn 2+ synthetic streaming placeholder when thoughts/toolCalls/workLog arrive after a user turn
  *    before the assistant's first `message.delta`, never attaching back onto a prior turn.
  * 3. Subagent (`kind == "subagent"`) worklogs and active tool calls stay surfaced even when tools fold.
- * 4. `PeerMessage` entries interleave chronologically / by `deliveredSeq` via two-pointer merge.
+ * 4. `PeerMessage` entries interleave chronologically / by `deliveredSeq` via two-pointer merge,
+ *    suppressing duplicate raw `<skein_peer_message>` / `[skein peer overlap]` user bubbles and
+ *    attaching peer trigger provenance onto peer-woken assistant turns.
  */
 internal fun buildInterleavedTimelineItems(
     timeline: SessionTimeline,
     sessionHarness: String,
     diff: DiffUpdatedPayload? = null,
     isSessionRunning: Boolean = false,
+    peerPresences: Map<String, PeerPresence> = emptyMap(),
+    sessions: List<Session> = emptyList(),
+    peerFallbackLabel: String = "",
 ): List<TimelineDisplayItem> {
     val orderedMessages = if (timeline.messages.isNotEmpty() && timeline.messages.all { it.seq > 0L }) {
         timeline.messages.withIndex()
@@ -409,6 +470,29 @@ internal fun buildInterleavedTimelineItems(
         }
     }
 
+    data class PendingPeerWakeState(
+        val turnId: String,
+        val keySeed: String,
+        val harness: String,
+        val timestampMs: Long,
+        val trigger: PeerTurnTrigger,
+    )
+
+    val knownPeerById = LinkedHashMap<String, PeerMessage>(timeline.peerMessages.size)
+    timeline.peerMessages.forEach { pm ->
+        val id = pm.id.trim()
+        if (id.isNotEmpty()) {
+            knownPeerById[id] = pm
+        }
+    }
+    val peerTriggerByTurn = mutableMapOf<String, PeerTurnTrigger>()
+    val wokePeerIds = mutableSetOf<String>()
+    val steeredPeerIds = mutableSetOf<String>()
+    val triggerSeqByPeerId = mutableMapOf<String, Long>()
+    val triggerTsByPeerId = mutableMapOf<String, Long>()
+    val syntheticPeerEntries = mutableListOf<IndexedTimelineEntry>()
+    var pendingPeerWake: PendingPeerWakeState? = null
+
     val usedThoughtTurns = mutableSetOf<String>()
     val usedToolTurns = mutableSetOf<String>()
     val usedWorkLogTurns = mutableSetOf<String>()
@@ -417,6 +501,8 @@ internal fun buildInterleavedTimelineItems(
     var lastUserIdx = -1
     var lastUserTurnId = ""
     var lastUserHarness = ""
+    var lastUserSeq = 0L
+    var lastUserTsMs = 0L
     var pendingUserTurnId = ""
 
     fun emitSyntheticAssistantForTurn(turnId: String) {
@@ -453,6 +539,7 @@ internal fun buildInterleavedTimelineItems(
             turnTools.firstOrNull()?.timestamp?.let(::parseTimelineTimestampMs)?.takeIf { it > 0L },
         ).minOrNull() ?: 0L
 
+        val trimmedTurnId = turnId.trim()
         val block = TimelineDisplayItem.AssistantTurnBlock(
             key = "asst-pending-${timeline.sessionId}-$turnId",
             turnId = turnId,
@@ -469,7 +556,11 @@ internal fun buildInterleavedTimelineItems(
             diffFilesCount = 0,
             diffAdditions = 0,
             diffDeletions = 0,
+            peerTrigger = peerTriggerByTurn[trimmedTurnId],
         )
+        if (pendingPeerWake != null && (pendingPeerWake!!.turnId.isEmpty() || pendingPeerWake!!.turnId == trimmedTurnId)) {
+            pendingPeerWake = null
+        }
         lastAssistantIdx = normalEntries.size
         normalEntries.add(IndexedTimelineEntry(block, seq, tsMs))
     }
@@ -484,10 +575,80 @@ internal fun buildInterleavedTimelineItems(
                 if (pendingUserTurnId.isNotBlank() && pendingUserTurnId != msg.turnId) {
                     emitSyntheticAssistantForTurn(pendingUserTurnId)
                 }
+                val parsedTrigger = parsePeerTurnPrompt(msg.content, msg.steered)
+                if (parsedTrigger != null) {
+                    val peerId = parsedTrigger.messageId.trim()
+                    val knownPeer = if (peerId.isNotEmpty()) knownPeerById[peerId] else null
+                    val effectiveTrigger = if (knownPeer != null) {
+                        enrichTriggerFromPeerMessage(parsedTrigger, knownPeer)
+                    } else {
+                        parsedTrigger
+                    }
+
+                    if (knownPeer != null) {
+                        if (msg.steered) {
+                            steeredPeerIds += peerId
+                        } else if (!effectiveTrigger.overlapNotice) {
+                            wokePeerIds += peerId
+                        }
+                        if (msg.seq > 0L && peerId !in triggerSeqByPeerId) {
+                            triggerSeqByPeerId[peerId] = msg.seq
+                        }
+                        if (msgTsMs > 0L && peerId !in triggerTsByPeerId) {
+                            triggerTsByPeerId[peerId] = msgTsMs
+                        }
+                    } else {
+                        val synthPm = synthesizePeerMessageFromTrigger(timeline.sessionId, msg, effectiveTrigger)
+                        val synthKey = if (msg.id.isBlank() && effectiveTrigger.messageId.isBlank()) {
+                            "peer-${synthPm.id}-$idx"
+                        } else {
+                            "peer-${synthPm.id}"
+                        }
+                        syntheticPeerEntries.add(
+                            IndexedTimelineEntry(
+                                item = TimelineDisplayItem.PeerMessageItem(
+                                    key = synthKey,
+                                    peerMessage = synthPm,
+                                    wokeTurn = !msg.steered && !effectiveTrigger.overlapNotice,
+                                    steeredTurn = msg.steered,
+                                ),
+                                seq = msg.seq,
+                                tsMs = msgTsMs,
+                            ),
+                        )
+                    }
+
+                    val tid = msg.turnId.trim()
+                    if (tid.isNotEmpty()) {
+                        if (!effectiveTrigger.overlapNotice || tid !in peerTriggerByTurn) {
+                            peerTriggerByTurn[tid] = effectiveTrigger
+                        }
+                    }
+                    if (!msg.steered) {
+                        pendingUserTurnId = msg.turnId
+                        lastUserTurnId = msg.turnId
+                        lastUserHarness = msg.harness
+                        lastUserSeq = msg.seq
+                        lastUserTsMs = msgTsMs
+                        lastUserIdx = normalEntries.size
+                        pendingPeerWake = PendingPeerWakeState(
+                            turnId = tid,
+                            keySeed = tid.ifEmpty { stableMsgKey },
+                            harness = msg.harness,
+                            timestampMs = msgTsMs,
+                            trigger = effectiveTrigger,
+                        )
+                    }
+                    return@forEachIndexed
+                }
+
                 if (!msg.steered) {
                     pendingUserTurnId = msg.turnId
                     lastUserTurnId = msg.turnId
                     lastUserHarness = msg.harness
+                    lastUserSeq = msg.seq
+                    lastUserTsMs = msgTsMs
+                    pendingPeerWake = null
                 }
                 lastUserIdx = normalEntries.size
                 normalEntries.add(
@@ -517,6 +678,7 @@ internal fun buildInterleavedTimelineItems(
 
             else -> {
                 val turnId = msg.turnId
+                val trimmedTurnId = turnId.trim()
                 val turnThoughts = if (turnId.isNotBlank() && turnId !in usedThoughtTurns) {
                     usedThoughtTurns += turnId
                     thoughtsByTurn[turnId].orEmpty()
@@ -539,6 +701,11 @@ internal fun buildInterleavedTimelineItems(
                 val turnRegularLogs = turnWorkLogs.filterNot { it.kind.equals("subagent", ignoreCase = true) }
                 if (turnId.isNotBlank() && turnId == pendingUserTurnId) {
                     pendingUserTurnId = ""
+                }
+                if (pendingPeerWake != null &&
+                    (pendingPeerWake!!.turnId.isEmpty() || trimmedTurnId.isEmpty() || pendingPeerWake!!.turnId == trimmedTurnId)
+                ) {
+                    pendingPeerWake = null
                 }
                 val resolvedHarness = msg.harness.ifBlank {
                     harnessByTurn[turnId].orEmpty()
@@ -567,6 +734,7 @@ internal fun buildInterleavedTimelineItems(
                     diffFilesCount = 0,
                     diffAdditions = 0,
                     diffDeletions = 0,
+                    peerTrigger = peerTriggerByTurn[trimmedTurnId],
                 )
                 lastAssistantIdx = normalEntries.size
                 normalEntries.add(IndexedTimelineEntry(block, msg.seq, msgTsMs))
@@ -615,7 +783,9 @@ internal fun buildInterleavedTimelineItems(
             diffFilesCount = 0,
             diffAdditions = 0,
             diffDeletions = 0,
+            peerTrigger = peerTriggerByTurn[lastUserTurnId.trim()],
         )
+        pendingPeerWake = null
         lastAssistantIdx = normalEntries.size
         normalEntries.add(IndexedTimelineEntry(block, seq, tsMs))
     }
@@ -643,9 +813,11 @@ internal fun buildInterleavedTimelineItems(
                 diffFilesCount = 0,
                 diffAdditions = 0,
                 diffDeletions = 0,
+                peerTrigger = peerTriggerByTurn[lastUserTurnId.trim()],
             )
+            pendingPeerWake = null
             lastAssistantIdx = normalEntries.size
-            normalEntries.add(IndexedTimelineEntry(synthBlock, 0L, 0L))
+            normalEntries.add(IndexedTimelineEntry(synthBlock, lastUserSeq, lastUserTsMs))
         } else {
             val existingEntry = normalEntries[lastAssistantIdx]
             val existingBlock = existingEntry.item as TimelineDisplayItem.AssistantTurnBlock
@@ -687,9 +859,11 @@ internal fun buildInterleavedTimelineItems(
                 diffFilesCount = 0,
                 diffAdditions = 0,
                 diffDeletions = 0,
+                peerTrigger = peerTriggerByTurn[lastUserTurnId.trim()],
             )
+            pendingPeerWake = null
             lastAssistantIdx = normalEntries.size
-            normalEntries.add(IndexedTimelineEntry(synthBlock, 0L, 0L))
+            normalEntries.add(IndexedTimelineEntry(synthBlock, lastUserSeq, lastUserTsMs))
         } else {
             val existingEntry = normalEntries[lastAssistantIdx]
             val existingBlock = existingEntry.item as TimelineDisplayItem.AssistantTurnBlock
@@ -753,14 +927,64 @@ internal fun buildInterleavedTimelineItems(
         else -> timeline.peerMessages
     }
 
-    val peerEntries = orderedPeers.mapIndexed { idx, pm ->
-        val peerKey = "peer-${pm.id.ifBlank { "${timeline.sessionId}-${pm.deliveredSeq}-$idx" }}"
+    val allPeersForReply = ArrayList<PeerMessage>(orderedPeers.size + syntheticPeerEntries.size).apply {
+        addAll(orderedPeers)
+        syntheticPeerEntries.forEach { entry ->
+            (entry.item as? TimelineDisplayItem.PeerMessageItem)?.let { add(it.peerMessage) }
+        }
+    }
+
+    val realPeerEntries = orderedPeers.mapIndexed { idx, pm ->
+        val rawPeerId = pm.id.trim()
+        val peerKey = "peer-${rawPeerId.ifBlank { "${timeline.sessionId}-${pm.deliveredSeq}-$idx" }}"
+        val replyCtx = resolvePeerReplyContext(
+            message = pm,
+            allPeerMessages = allPeersForReply,
+            fallbackLabel = peerFallbackLabel,
+            presences = peerPresences,
+            sessions = sessions,
+        )
+        val entrySeq = pm.deliveredSeq.takeIf { it > 0L } ?: triggerSeqByPeerId[rawPeerId] ?: 0L
+        val entryTsMs = parseTimelineTimestampMs(pm.createdAt).takeIf { it > 0L } ?: triggerTsByPeerId[rawPeerId] ?: 0L
         IndexedTimelineEntry(
-            item = TimelineDisplayItem.PeerMessageItem(key = peerKey, peerMessage = pm),
-            seq = pm.deliveredSeq,
-            tsMs = parseTimelineTimestampMs(pm.createdAt),
+            item = TimelineDisplayItem.PeerMessageItem(
+                key = peerKey,
+                peerMessage = pm,
+                wokeTurn = rawPeerId.isNotEmpty() && rawPeerId in wokePeerIds,
+                steeredTurn = rawPeerId.isNotEmpty() && rawPeerId in steeredPeerIds,
+                replyToSender = replyCtx?.senderTag.orEmpty(),
+                replyToPreview = replyCtx?.preview.orEmpty(),
+            ),
+            seq = entrySeq,
+            tsMs = entryTsMs,
         )
     }
+
+    val enrichedSyntheticPeerEntries = syntheticPeerEntries.map { entry ->
+        val peerItem = entry.item as TimelineDisplayItem.PeerMessageItem
+        val replyCtx = resolvePeerReplyContext(
+            message = peerItem.peerMessage,
+            allPeerMessages = allPeersForReply,
+            fallbackLabel = peerFallbackLabel,
+            presences = peerPresences,
+            sessions = sessions,
+        )
+        if (replyCtx != null) {
+            entry.copy(
+                item = peerItem.copy(
+                    replyToSender = replyCtx.senderTag,
+                    replyToPreview = replyCtx.preview,
+                ),
+            )
+        } else {
+            entry
+        }
+    }
+
+    val peerEntries = mergeOrderedTimelineEntries(
+        orderIndexedTimelineEntries(realPeerEntries),
+        orderIndexedTimelineEntries(enrichedSyntheticPeerEntries),
+    )
 
     val merged = ArrayList<TimelineDisplayItem>(
         normalEntries.size + peerEntries.size + timeline.optimistic.size + 1,
@@ -790,10 +1014,10 @@ internal fun buildInterleavedTimelineItems(
         val key = "opt-${opt.clientMsgId.ifBlank { idx.toString() }}"
         merged.add(TimelineDisplayItem.OptimisticTurnItem(key = key, optimistic = opt))
     }
-    // When the remote host has confirmed a non-steered user turn (optimistic sending bubble has
-    // cleared) and the session is actively running before any thought/tool/reply chunk arrives,
-    // immediately project a synthetic streaming thinking placeholder matching desktop pool_bridge.go.
-    if (isSessionRunning && timeline.lastError == null && merged.isNotEmpty()) {
+    // When the remote host has confirmed a non-steered user or peer-woken turn (optimistic sending
+    // bubble has cleared) and the session is actively running before any thought/tool/reply chunk
+    // arrives, immediately project a synthetic streaming thinking placeholder matching desktop pool_bridge.go.
+    if (isSessionRunning && timeline.lastError == null && timeline.optimistic.isEmpty() && merged.isNotEmpty()) {
         val lastTail = merged.last()
         if (lastTail is TimelineDisplayItem.UserTurnItem && !lastTail.message.steered) {
             val turnId = lastTail.message.turnId.trim()
@@ -817,6 +1041,31 @@ internal fun buildInterleavedTimelineItems(
                         diffFilesCount = 0,
                         diffAdditions = 0,
                         diffDeletions = 0,
+                    ),
+                )
+            }
+        } else if (pendingPeerWake != null) {
+            val wake = pendingPeerWake!!
+            val turnDone = wake.turnId.isNotEmpty() && timeline.turns[wake.turnId]?.completed == true
+            if (!turnDone) {
+                merged.add(
+                    TimelineDisplayItem.AssistantTurnBlock(
+                        key = "asst-pending-${timeline.sessionId}-${wake.keySeed}",
+                        turnId = wake.turnId,
+                        harness = wake.harness.ifBlank { sessionHarness },
+                        message = null,
+                        thoughts = emptyList(),
+                        toolCalls = emptyList(),
+                        pinnedSubagents = emptyList(),
+                        regularWorkLogs = emptyList(),
+                        isStreaming = true,
+                        isSyntheticPlaceholder = true,
+                        thinkingStartedAtMs = wake.timestampMs,
+                        showDiffSummary = false,
+                        diffFilesCount = 0,
+                        diffAdditions = 0,
+                        diffDeletions = 0,
+                        peerTrigger = wake.trigger,
                     ),
                 )
             }
@@ -1340,13 +1589,25 @@ fun ThreadWorkspaceScreen(
 
     val isRunning = session?.status == ProtocolConstants.SESSION_RUNNING
     val isTurnActive = isRunning || session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
-    val timelineItems = remember(timeline, session?.harness, sessionDiff, isRunning) {
+    val peerFallbackLabel = skeinString(SkeinStr.peer_sender_fallback)
+    val timelineItems = remember(
+        timeline,
+        session?.harness,
+        sessionDiff,
+        isRunning,
+        uiState.peerPresences,
+        uiState.sessions,
+        peerFallbackLabel,
+    ) {
         if (timeline == null || session == null) emptyList()
         else buildInterleavedTimelineItems(
             timeline = timeline,
             sessionHarness = session.harness,
             diff = sessionDiff,
             isSessionRunning = isRunning,
+            peerPresences = uiState.peerPresences,
+            sessions = uiState.sessions,
+            peerFallbackLabel = peerFallbackLabel,
         )
     }
 
@@ -1648,7 +1909,7 @@ fun ThreadWorkspaceScreen(
                                     }
                                 }
 
-                                items(renderableTimelineItems, key = { it.key }) { item ->
+                                itemsIndexed(renderableTimelineItems, key = { _, it -> it.key }) { idx, item ->
                                     when (item) {
                                         is TimelineDisplayItem.UserTurnItem -> {
                                             UserTurnBubbleCard(
@@ -1664,6 +1925,14 @@ fun ThreadWorkspaceScreen(
                                             val turnItemExpandedMap = item.activitySummary.items.associate { actItem ->
                                                 actItem.id to (expandedActivityItems["$thoughtKey|${actItem.id}"] ?: false)
                                             }
+                                            val prevPeer = renderableTimelineItems.getOrNull(idx - 1) as? TimelineDisplayItem.PeerMessageItem
+                                            val coupledAbove = prevPeer != null && resolvePeerCoupling(
+                                                peerMsgId = prevPeer.peerMessage.id,
+                                                woke = prevPeer.wokeTurn,
+                                                nextIsAssistant = true,
+                                                nextTrigger = item.peerTrigger,
+                                                nextDone = !item.isStreaming,
+                                            ).coupled
                                             AssistantTurnCard(
                                                 block = item,
                                                 thoughtExpanded = thoughtExpanded,
@@ -1672,6 +1941,10 @@ fun ThreadWorkspaceScreen(
                                                 searchQuery = searchQuery,
                                                 linkContext = markdownLinkContext,
                                                 onLinkClick = onMarkdownLinkClick,
+                                                peerPresences = uiState.peerPresences,
+                                                sessions = uiState.sessions,
+                                                coupledAbove = coupledAbove,
+                                                coupledAboveKind = if (coupledAbove) prevPeer?.peerMessage?.kind.orEmpty() else "",
                                                 onToggleThought = { expandedThoughts[thoughtKey] = !thoughtExpanded },
                                                 onToggleTools = { expandedTools[thoughtKey] = !toolsExpanded },
                                                 onToggleActivityItem = { itemId ->
@@ -1695,6 +1968,14 @@ fun ThreadWorkspaceScreen(
                                         }
 
                                         is TimelineDisplayItem.PeerMessageItem -> {
+                                            val nextAssistant = renderableTimelineItems.getOrNull(idx + 1) as? TimelineDisplayItem.AssistantTurnBlock
+                                            val coupling = resolvePeerCoupling(
+                                                peerMsgId = item.peerMessage.id,
+                                                woke = item.wokeTurn,
+                                                nextIsAssistant = nextAssistant != null,
+                                                nextTrigger = nextAssistant?.peerTrigger,
+                                                nextDone = !(nextAssistant?.isStreaming ?: false),
+                                            )
                                             PeerCard(
                                                 message = item.peerMessage,
                                                 currentSessionId = sid,
@@ -1702,6 +1983,14 @@ fun ThreadWorkspaceScreen(
                                                 peerPresences = uiState.peerPresences,
                                                 onJumpToSession = { targetSid -> actions.onOpenThread(targetSid) },
                                                 searchQuery = searchQuery,
+                                                wokeTurn = item.wokeTurn,
+                                                steeredTurn = item.steeredTurn,
+                                                replyToSender = item.replyToSender,
+                                                replyToPreview = item.replyToPreview,
+                                                linkContext = markdownLinkContext,
+                                                onLinkClick = onMarkdownLinkClick,
+                                                coupledBelow = coupling.coupled,
+                                                coupledLive = coupling.live,
                                             )
                                         }
 
@@ -3293,6 +3582,10 @@ private fun AssistantTurnCard(
     searchQuery: String,
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    peerPresences: Map<String, PeerPresence> = emptyMap(),
+    sessions: List<Session> = emptyList(),
+    coupledAbove: Boolean = false,
+    coupledAboveKind: String = "",
     onToggleThought: () -> Unit,
     onToggleTools: () -> Unit,
     onToggleActivityItem: (String) -> Unit,
@@ -3362,61 +3655,121 @@ private fun AssistantTurnCard(
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "thought-chevron",
     )
+    val peerFallback = skeinString(SkeinStr.peer_sender_fallback)
+    val peerTriggerLabel = block.peerTrigger
+        ?.takeIf { !it.overlapNotice }
+        ?.let { trigger ->
+            val tag = formatPeerTriggerTag(
+                trigger = trigger,
+                fallbackLabel = peerFallback,
+                presences = peerPresences,
+                sessions = sessions,
+            )
+            "↩ " + skeinString(SkeinStr.peer_turn_responding_to, tag)
+        }
+
+    val landingBeadColor = if (coupledAbove) {
+        val effectiveKind = coupledAboveKind.ifBlank { block.peerTrigger?.kind.orEmpty() }
+        peerRelayStitchColor(peerKindTint(effectiveKind, colors, tokens), colors)
+    } else {
+        null
+    }
 
     // Open editorial flow directly on colors.background (zero outer bordered box)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 1. Crisp compact per-turn harness monogram eyebrow + thinking toggle
+        // 1. Crisp compact per-turn harness monogram eyebrow + thinking toggle + optional peer provenance
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 28.dp),
+                .defaultMinSize(minHeight = 28.dp)
+                .then(
+                    if (landingBeadColor != null) {
+                        Modifier.drawBehind { drawPeerLandingBead(landingBeadColor) }
+                    } else {
+                        Modifier
+                    },
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(SkeinTheme.chipBg),
-                contentAlignment = Alignment.Center,
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                if (showBraidedLoader) {
-                    BraidedThinkingIndicator(
-                        color = if (colors.isDark) colors.accent else colors.text,
-                        modifier = Modifier.size(width = 16.dp, height = 12.dp),
-                    )
-                } else {
-                    BrandLogo(
-                        brand = resolveHarnessBrand(block.harness),
-                        size = 14.dp,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(SkeinTheme.chipBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (showBraidedLoader) {
+                            BraidedThinkingIndicator(
+                                color = if (colors.isDark) colors.accent else colors.text,
+                                modifier = Modifier.size(width = 16.dp, height = 12.dp),
+                            )
+                        } else {
+                            BrandLogo(
+                                brand = resolveHarnessBrand(block.harness),
+                                size = 14.dp,
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = harnessShortName(block.harness),
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
-            }
 
-            Text(
-                text = harnessShortName(block.harness),
-                color = colors.textMuted,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-            )
-
-            if (thoughtLabel.isNotEmpty()) {
-                if (hasExpandableThought) {
-                    SkeinCompactSurface(
-                        onClick = onToggleThought,
-                        shape = CircleShape,
-                        color = SkeinTheme.chipBg,
-                        contentColor = colors.textMuted,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                if (thoughtLabel.isNotEmpty()) {
+                    if (hasExpandableThought) {
+                        SkeinCompactSurface(
+                            onClick = onToggleThought,
+                            shape = CircleShape,
+                            color = SkeinTheme.chipBg,
+                            contentColor = colors.textMuted,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = thoughtLabel,
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.ExpandMore,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .rotate(thoughtChevronDeg),
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = SkeinTheme.chipBg,
+                            contentColor = colors.textMuted,
                         ) {
                             Text(
                                 text = thoughtLabel,
@@ -3424,36 +3777,19 @@ private fun AssistantTurnCard(
                                 style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                            )
-                            Icon(
-                                imageVector = Icons.Outlined.ExpandMore,
-                                contentDescription = null,
-                                tint = colors.textMuted,
-                                modifier = Modifier
-                                    .size(15.dp)
-                                    .rotate(thoughtChevronDeg),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                             )
                         }
                     }
-                } else {
-                    Surface(
-                        shape = CircleShape,
-                        color = SkeinTheme.chipBg,
-                        contentColor = colors.textMuted,
-                    ) {
-                        Text(
-                            text = thoughtLabel,
-                            color = colors.textMuted,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                        )
-                    }
+                }
+
+                if (peerTriggerLabel != null) {
+                    SkeinPill(
+                        label = peerTriggerLabel,
+                        accentColor = tokens.statusPlan,
+                    )
                 }
             }
-
-            Spacer(modifier = Modifier.weight(1f))
 
             if (block.isStreaming && !isAwaitingFirstContent) {
                 SkeinPill(
@@ -5100,7 +5436,10 @@ private fun timelineItemMatchesQuery(item: TimelineDisplayItem, query: String): 
         is TimelineDisplayItem.PeerMessageItem -> {
             item.peerMessage.body.contains(query, ignoreCase = true) ||
                 item.peerMessage.fromTitle.contains(query, ignoreCase = true) ||
+                item.peerMessage.toTitle.contains(query, ignoreCase = true) ||
                 item.peerMessage.fromBranch.contains(query, ignoreCase = true) ||
+                item.replyToSender.contains(query, ignoreCase = true) ||
+                item.replyToPreview.contains(query, ignoreCase = true) ||
                 item.peerMessage.artifacts.any { it.contains(query, ignoreCase = true) }
         }
         is TimelineDisplayItem.OptimisticTurnItem -> item.optimistic.text.contains(query, ignoreCase = true)
@@ -5174,12 +5513,15 @@ fun ThreadTimelineScreen(
     val isRunning = session?.status == ProtocolConstants.SESSION_RUNNING
     val isTurnActive = isRunning || session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
     val queuedTurns = timeline?.queuedTurns.orEmpty()
-    val items = remember(timeline, session?.harness, isRunning) {
+    val legacyPeerFallback = skeinString(SkeinStr.peer_sender_fallback)
+    val items = remember(timeline, session, isRunning, legacyPeerFallback) {
         if (timeline == null) emptyList()
         else buildInterleavedTimelineItems(
             timeline = timeline,
             sessionHarness = session?.harness.orEmpty(),
             isSessionRunning = isRunning,
+            sessions = listOfNotNull(session),
+            peerFallbackLabel = legacyPeerFallback,
         )
     }
     val autoScrollController = rememberTimelineAutoScrollController(
@@ -5275,7 +5617,7 @@ fun ThreadTimelineScreen(
                     }
                 }
 
-                items(items, key = { it.key }) { item ->
+                itemsIndexed(items, key = { _, it -> it.key }) { idx, item ->
                     when (item) {
                         is TimelineDisplayItem.UserTurnItem -> {
                             UserTurnBubbleCard(message = item.message, searchQuery = "")
@@ -5286,6 +5628,14 @@ fun ThreadTimelineScreen(
                             val turnItemExpandedMap = item.activitySummary.items.associate { actItem ->
                                 actItem.id to (expandedActivityItems["${item.key}|${actItem.id}"] ?: false)
                             }
+                            val prevPeer = items.getOrNull(idx - 1) as? TimelineDisplayItem.PeerMessageItem
+                            val coupledAbove = prevPeer != null && resolvePeerCoupling(
+                                peerMsgId = prevPeer.peerMessage.id,
+                                woke = prevPeer.wokeTurn,
+                                nextIsAssistant = true,
+                                nextTrigger = item.peerTrigger,
+                                nextDone = !item.isStreaming,
+                            ).coupled
                             AssistantTurnCard(
                                 block = item,
                                 thoughtExpanded = tExp,
@@ -5293,6 +5643,9 @@ fun ThreadTimelineScreen(
                                 expandedActivityItemIds = turnItemExpandedMap,
                                 searchQuery = "",
                                 onLinkClick = onLegacyMarkdownLinkClick,
+                                sessions = listOfNotNull(session),
+                                coupledAbove = coupledAbove,
+                                coupledAboveKind = if (coupledAbove) prevPeer?.peerMessage?.kind.orEmpty() else "",
                                 onToggleThought = { expandedThoughts[item.key] = !tExp },
                                 onToggleTools = { expandedTools[item.key] = !toolExp },
                                 onToggleActivityItem = { itemId ->
@@ -5311,12 +5664,27 @@ fun ThreadTimelineScreen(
                             onLinkClick = onLegacyMarkdownLinkClick,
                         )
                         is TimelineDisplayItem.PeerMessageItem -> {
+                            val nextAssistant = items.getOrNull(idx + 1) as? TimelineDisplayItem.AssistantTurnBlock
+                            val coupling = resolvePeerCoupling(
+                                peerMsgId = item.peerMessage.id,
+                                woke = item.wokeTurn,
+                                nextIsAssistant = nextAssistant != null,
+                                nextTrigger = nextAssistant?.peerTrigger,
+                                nextDone = !(nextAssistant?.isStreaming ?: false),
+                            )
                             PeerCard(
                                 message = item.peerMessage,
                                 currentSessionId = session?.id.orEmpty(),
                                 sessions = listOfNotNull(session),
                                 peerPresences = emptyMap(),
                                 onJumpToSession = {},
+                                wokeTurn = item.wokeTurn,
+                                steeredTurn = item.steeredTurn,
+                                replyToSender = item.replyToSender,
+                                replyToPreview = item.replyToPreview,
+                                onLinkClick = onLegacyMarkdownLinkClick,
+                                coupledBelow = coupling.coupled,
+                                coupledLive = coupling.live,
                             )
                         }
                         is TimelineDisplayItem.OptimisticTurnItem -> {

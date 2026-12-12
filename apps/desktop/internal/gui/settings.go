@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -710,6 +711,12 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Render:   app.renderSettingRowPeerAmbient,
 		},
 		{
+			ID:       "peer-steer-on-conflict",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecPeerCollaboration() + " " + m.SettingsRowPeerSteerOnConflict() + " " + m.SettingsRowPeerSteerOnConflictDesc() + " peer conflict auto steer nudge overlap 文件 冲突 自动 插话 提醒",
+			Render:   app.renderSettingRowPeerSteerOnConflict,
+		},
+		{
 			ID:       "theme",
 			Page:     m.SettingsPageAppearance(),
 			Keywords: m.SettingsPageAppearance() + " " + m.SettingsSecTheme() + " theme dark light skein dusk everforest gruvbox color 主题 外观",
@@ -979,6 +986,8 @@ func (app *App) renderSettingsGeneralPage(spec ThemeSpec) {
 			app.renderSettingRowPeerPolicy(spec)
 			renderSettingsRule()
 			app.renderSettingRowPeerAmbient(spec)
+			renderSettingsRule()
+			app.renderSettingRowPeerSteerOnConflict(spec)
 		})
 	})
 }
@@ -1134,6 +1143,36 @@ func (app *App) renderSettingRowPeerAmbient(_ ThemeSpec) {
 					next = string(protocol.PeerAmbientDelta)
 				}
 				_ = reg.Execute(actionPeerSetPolicy, map[string]string{"ambient": next})
+				app.notifySettings()
+			})
+	})
+}
+
+func (app *App) renderSettingRowPeerSteerOnConflict(_ ThemeSpec) {
+	m := app.msgs()
+	reg := app.vim.Registry()
+	steerDisabled := func() bool {
+		app.settingsRev.Get()
+		app.shellRev.Get()
+		app.overlayRev.Get()
+		return app.PeerPolicyMode() == protocol.PeerPolicyOff || app.isSettingsPeerPolicyLocked()
+	}
+	sig := boundSwitchSignal(app.PeerSteerOnConflict(), func() bool {
+		app.settingsRev.Get()
+		app.shellRev.Get()
+		return app.PeerSteerOnConflict()
+	})
+	renderSettingsRow("peer-steer-on-conflict", m.SettingsRowPeerSteerOnConflict(), m.SettingsRowPeerSteerOnConflictDesc(), func() {
+		ui.Switch(sig, "").Key("switch-settings-peer-steer-on-conflict").
+			Label(m.SettingsRowPeerSteerOnConflict()).
+			Disabled(steerDisabled).
+			OnChange(func() {
+				if app.PeerPolicyMode() == protocol.PeerPolicyOff || app.isSettingsPeerPolicyLocked() {
+					return
+				}
+				_ = reg.Execute(actionPeerSetPolicy, map[string]string{
+					"steer_on_conflict": strconv.FormatBool(sig.Peek()),
+				})
 				app.notifySettings()
 			})
 	})

@@ -1,0 +1,541 @@
+package io.github.xinghe98.skein.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.ui.theme.SkeinColors
+import io.github.xinghe98.skein.ui.theme.SkeinSurfaceTokens
+
+/**
+ * Selvedge & Shuttle (布边与梭) — Layer 1 peer glyph/coupling mirrors and
+ * Compose Multiplatform vector painters for the Shuttle Column gutter,
+ * basting capsule border, stitched quote ribbon, route bridge, file glyph,
+ * and assistant landing bead.
+ */
+
+enum class PeerSelvedgeMark {
+    ARRIVE,
+    DEPART,
+    SPAN_IN,
+    SPAN_OUT,
+    SNAG,
+}
+
+data class PeerCoupling(
+    val coupled: Boolean = false,
+    val live: Boolean = false,
+)
+
+/**
+ * Maps direction, peer message kind, and steered state to the canonical
+ * Shuttle Column gutter glyph, mirroring Go `client.ResolvePeerSelvedgeMark`.
+ */
+internal fun resolvePeerSelvedgeMark(
+    dir: PeerDirection,
+    kind: String,
+    steered: Boolean,
+): PeerSelvedgeMark {
+    if (kind.trim().lowercase() == ProtocolConstants.PEER_MSG_ALERT && steered) {
+        return PeerSelvedgeMark.SNAG
+    }
+    return when (dir) {
+        PeerDirection.OUTGOING -> PeerSelvedgeMark.DEPART
+        PeerDirection.BROADCAST_IN -> PeerSelvedgeMark.SPAN_IN
+        PeerDirection.BROADCAST_OUT -> PeerSelvedgeMark.SPAN_OUT
+        PeerDirection.INCOMING -> PeerSelvedgeMark.ARRIVE
+    }
+}
+
+/**
+ * Couples only woke peer cards whose immediate successor is an assistant turn
+ * triggered by the same non-overlap peer message; `live` mirrors `!nextDone`.
+ * Mirrors Go `client.ResolvePeerCoupling`.
+ */
+internal fun resolvePeerCoupling(
+    peerMsgId: String,
+    woke: Boolean,
+    nextIsAssistant: Boolean,
+    nextTrigger: PeerTurnTrigger?,
+    nextDone: Boolean,
+): PeerCoupling {
+    if (!woke || !nextIsAssistant || nextTrigger == null || nextTrigger.overlapNotice) {
+        return PeerCoupling()
+    }
+    val cardId = peerMsgId.trim()
+    val trigId = nextTrigger.messageId.trim()
+    if (cardId.isNotEmpty() && trigId.isNotEmpty() && cardId != trigId) {
+        return PeerCoupling()
+    }
+    return PeerCoupling(
+        coupled = true,
+        live = !nextDone,
+    )
+}
+
+/**
+ * Returns the number of extra relay hop beads drawn along an arriving curve
+ * (0 when `hopDepth < 2`, capped at 2 for `hopDepth >= 3`).
+ * Mirrors Go `client.PeerHopKnots`.
+ */
+internal fun peerHopKnots(hopDepth: Int): Int {
+    if (hopDepth < 2) return 0
+    return (hopDepth - 1).coerceAtMost(2)
+}
+
+/**
+ * Resolves the semantic kind tint token shared across peer knots, pills,
+ * shuttles, and coupled relay stitches.
+ */
+internal fun peerKindTint(
+    kind: String,
+    colors: SkeinColors,
+    tokens: SkeinSurfaceTokens,
+): Color = when (kind.trim().lowercase()) {
+    ProtocolConstants.PEER_MSG_QUESTION -> tokens.statusWorking
+    ProtocolConstants.PEER_MSG_ANSWER -> tokens.statusDone
+    ProtocolConstants.PEER_MSG_ALERT -> tokens.statusApproval
+    ProtocolConstants.PEER_MSG_HANDOFF, ProtocolConstants.PEER_MSG_SPAWN -> tokens.statusPlan
+    ProtocolConstants.PEER_MSG_CLAIM -> colors.textMuted
+    else -> tokens.statusPlan
+}
+
+/**
+ * Extracts a validated `HH:MM` clock string from an RFC3339 / ISO timestamp,
+ * returning an empty string when absent or malformed.
+ */
+internal fun formatPeerClockTime(createdAt: String): String {
+    val trimmed = createdAt.trim()
+    if (trimmed.isEmpty()) return ""
+    val sepIdx = trimmed.indexOf('T').takeIf { it >= 0 } ?: trimmed.indexOf(' ')
+    val candidate = when {
+        sepIdx >= 0 && trimmed.length >= sepIdx + 6 -> trimmed.substring(sepIdx + 1, sepIdx + 6)
+        sepIdx < 0 && trimmed.length >= 5 -> trimmed.substring(0, 5)
+        else -> ""
+    }
+    if (candidate.length == 5 &&
+        candidate[0].isDigit() &&
+        candidate[1].isDigit() &&
+        candidate[2] == ':' &&
+        candidate[3].isDigit() &&
+        candidate[4].isDigit()
+    ) {
+        val hh = candidate.substring(0, 2).toIntOrNull() ?: return ""
+        val mm = candidate.substring(3, 5).toIntOrNull() ?: return ""
+        if (hh in 0..23 && mm in 0..59) {
+            return candidate
+        }
+    }
+    return ""
+}
+
+data class PeerSelvedgeSpec(
+    val mark: PeerSelvedgeMark,
+    val knot: Color,
+    val ring: Color,
+    val thread: Color,
+    val live: Color,
+    val snag: Color,
+    val expanded: Boolean,
+    val coupled: Boolean,
+    val relayLive: Boolean,
+    val hopKnots: Int,
+    val strokeDp: Float,
+)
+
+/**
+ * Paints the 28.dp Shuttle Column gutter behind a [PeerCard] outer column.
+ * Reads [relayPhase] and [haloAlpha] strictly during draw so live relay motion
+ * never triggers recomposition.
+ */
+internal fun DrawScope.drawPeerSelvedge(
+    spec: PeerSelvedgeSpec,
+    relayPhase: Float,
+    haloAlpha: Float,
+) {
+    val edge = 28.dp.toPx()
+    if (size.width < edge - 1.dp.toPx() || size.height < 8.dp.toPx()) return
+
+    val cx = 11.dp.toPx()
+    val headerH = 48.dp.toPx()
+    val bottom = size.height
+    val cy = 24.dp.toPx().coerceAtMost(bottom * 0.5f)
+    val kr = 3.dp.toPx()
+    val rr = 3.5.dp.toPx()
+    val ringStroke = 1.4.dp.toPx()
+    val lo = 5.dp.toPx()
+    val sw = spec.strokeDp.dp.toPx()
+
+    // 0. Breathing halo behind the knot only while the coupled assistant turn is live.
+    if (spec.relayLive && haloAlpha > 0f) {
+        drawCircle(
+            color = spec.knot.copy(alpha = haloAlpha.coerceIn(0f, 1f)),
+            radius = kr + 2.dp.toPx(),
+            center = Offset(cx, cy),
+        )
+    }
+
+    // 1. Lane below the knot: running stitch when coupled, or solid thread + 6dp tie-off when expanded.
+    val belowTop = cy + kr + 1.dp.toPx()
+    when {
+        spec.coupled -> {
+            if (bottom > belowTop) {
+                val dashOn = 3.dp.toPx()
+                val dashOff = 3.5.dp.toPx()
+                val cycle = dashOn + dashOff
+                drawLine(
+                    color = spec.live,
+                    start = Offset(cx, belowTop),
+                    end = Offset(cx, bottom),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round,
+                    pathEffect = PathEffect.dashPathEffect(
+                        intervals = floatArrayOf(dashOn, dashOff),
+                        phase = -relayPhase * cycle,
+                    ),
+                )
+            }
+        }
+        spec.expanded -> {
+            val tieY = (bottom - 5.dp.toPx()).coerceAtLeast(belowTop)
+            if (tieY > belowTop) {
+                drawLine(
+                    color = spec.thread,
+                    start = Offset(cx, belowTop),
+                    end = Offset(cx, tieY),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round,
+                )
+            }
+            val tickHalf = 3.dp.toPx()
+            drawLine(
+                color = spec.thread,
+                start = Offset(cx - tickHalf, tieY),
+                end = Offset(cx + tickHalf, tieY),
+                strokeWidth = sw,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+
+    // 2. Horizontal weft tying the mark to the capsule's left edge.
+    val weftStart = when (spec.mark) {
+        PeerSelvedgeMark.DEPART, PeerSelvedgeMark.SPAN_OUT -> cx + rr + 0.5.dp.toPx()
+        else -> cx + kr + 0.5.dp.toPx()
+    }
+    drawLine(
+        color = spec.thread,
+        start = Offset(weftStart, cy),
+        end = Offset(edge, cy),
+        strokeWidth = 1.dp.toPx(),
+        cap = StrokeCap.Round,
+    )
+
+    // 3. Directional selvedge mark (painted last so knots and rings sit cleanly on top).
+    when (spec.mark) {
+        PeerSelvedgeMark.ARRIVE -> {
+            val startY = 0.5.dp.toPx()
+            val arrivePath = Path().apply {
+                moveTo(cx - lo, startY)
+                quadraticTo(cx - lo, cy, cx - kr, cy)
+            }
+            drawPath(
+                path = arrivePath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(spec.thread.copy(alpha = 0f), spec.thread),
+                    startY = 0f,
+                    endY = cy.coerceAtLeast(1f),
+                ),
+                style = Stroke(width = sw, cap = StrokeCap.Round),
+            )
+            // Relay hop beads along the arriving curve (u = 0.38f, 0.66f; d = 2.6.dp; knot @0.75).
+            val hopCount = spec.hopKnots.coerceIn(0, 2)
+            if (hopCount > 0) {
+                val us = floatArrayOf(0.38f, 0.66f)
+                val beadRadius = 1.3.dp.toPx()
+                val beadColor = spec.knot.copy(alpha = 0.75f)
+                for (i in 0 until hopCount) {
+                    val u = us[i]
+                    val omt = 1f - u
+                    val bx = omt * omt * (cx - lo) + 2f * omt * u * (cx - lo) + u * u * (cx - kr)
+                    val by = omt * omt * startY + 2f * omt * u * cy + u * u * cy
+                    drawCircle(
+                        color = beadColor,
+                        radius = beadRadius,
+                        center = Offset(bx, by),
+                    )
+                }
+            }
+            drawCircle(
+                color = spec.knot,
+                radius = kr,
+                center = Offset(cx, cy),
+            )
+        }
+
+        PeerSelvedgeMark.DEPART -> {
+            val departEndY = (headerH - 0.5.dp.toPx()).coerceAtMost(bottom).coerceAtLeast(cy + 1f)
+            val departPath = Path().apply {
+                moveTo(cx - rr, cy)
+                quadraticTo(cx - lo, cy, cx - lo, departEndY)
+            }
+            drawPath(
+                path = departPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(spec.thread, spec.thread.copy(alpha = 0f)),
+                    startY = cy,
+                    endY = departEndY,
+                ),
+                style = Stroke(width = sw, cap = StrokeCap.Round),
+            )
+            drawCircle(
+                color = spec.ring,
+                radius = rr - ringStroke * 0.5f,
+                center = Offset(cx, cy),
+                style = Stroke(width = ringStroke),
+            )
+        }
+
+        PeerSelvedgeMark.SPAN_IN, PeerSelvedgeMark.SPAN_OUT -> {
+            val warpEndY = headerH.coerceAtMost(bottom)
+            drawLine(
+                color = spec.thread,
+                start = Offset(cx, 0f),
+                end = Offset(cx, warpEndY),
+                strokeWidth = sw,
+                cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(
+                    intervals = floatArrayOf(2.5.dp.toPx(), 3.dp.toPx()),
+                    phase = 0f,
+                ),
+            )
+            if (spec.mark == PeerSelvedgeMark.SPAN_IN) {
+                drawCircle(
+                    color = spec.knot,
+                    radius = kr,
+                    center = Offset(cx, cy),
+                )
+            } else {
+                drawCircle(
+                    color = spec.ring,
+                    radius = rr - ringStroke * 0.5f,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = ringStroke),
+                )
+            }
+        }
+
+        PeerSelvedgeMark.SNAG -> {
+            val armX = 5.dp.toPx()
+            val armY = 6.dp.toPx()
+            val snagStroke = sw * 1.15f
+            drawLine(
+                color = spec.snag,
+                start = Offset(cx - armX, cy - armY),
+                end = Offset(cx + armX, cy + armY),
+                strokeWidth = snagStroke,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = spec.snag,
+                start = Offset(cx + armX, cy - armY),
+                end = Offset(cx - armX, cy + armY),
+                strokeWidth = snagStroke,
+                cap = StrokeCap.Round,
+            )
+            drawCircle(
+                color = spec.snag,
+                radius = 2.2.dp.toPx(),
+                center = Offset(cx, cy),
+            )
+        }
+    }
+}
+
+/**
+ * Draws the dashed basting-stitch pill outline (`[3.5, 3]dp`, `1.dp` width)
+ * around a resting collapsed peer capsule.
+ */
+internal fun Modifier.peerBastingBorder(color: Color): Modifier = this.drawBehind {
+    val inset = 0.5.dp.toPx()
+    val w = (size.width - 2f * inset).coerceAtLeast(0f)
+    val h = (size.height - 2f * inset).coerceAtLeast(0f)
+    if (w <= 0f || h <= 0f) return@drawBehind
+    val corner = h * 0.5f
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(inset, inset),
+        size = Size(w, h),
+        cornerRadius = CornerRadius(corner, corner),
+        style = Stroke(
+            width = 1.dp.toPx(),
+            cap = StrokeCap.Round,
+            pathEffect = PathEffect.dashPathEffect(
+                intervals = floatArrayOf(3.5.dp.toPx(), 3.dp.toPx()),
+                phase = 0f,
+            ),
+        ),
+    )
+}
+
+/**
+ * Draws the left inner dashed running stitch (`[2.5, 2.5]dp`, `1.5.dp` width)
+ * on the expanded peer reply quote ribbon.
+ */
+internal fun Modifier.peerQuoteStitchBorder(color: Color): Modifier = this.drawBehind {
+    val padY = 4.dp.toPx()
+    if (size.height <= padY * 2f) return@drawBehind
+    val x = 6.dp.toPx()
+    drawLine(
+        color = color,
+        start = Offset(x, padY),
+        end = Offset(x, size.height - padY),
+        strokeWidth = 1.5.dp.toPx(),
+        cap = StrokeCap.Round,
+        pathEffect = PathEffect.dashPathEffect(
+            intervals = floatArrayOf(2.5.dp.toPx(), 2.5.dp.toPx()),
+            phase = 0f,
+        ),
+    )
+}
+
+/**
+ * 40×14.dp decorative route bridge painted between sender and recipient in the
+ * expanded dispatch docket: muted line, lens-shaped kind shuttle, and either a
+ * directional chevron or a 3-ray broadcast fan. Hidden from accessibility tree.
+ */
+@Composable
+internal fun PeerRouteBridge(
+    lineColor: Color,
+    shuttleColor: Color,
+    broadcast: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier
+            .size(width = 40.dp, height = 14.dp)
+            .clearAndSetSemantics {},
+    ) {
+        if (size.width <= 4f || size.height <= 4f) return@Canvas
+        val strokePx = 1.dp.toPx()
+        val y = size.height * 0.5f
+        val startX = 1.dp.toPx()
+        val endX = size.width - 1.dp.toPx()
+        val fanOriginX = endX - 8.dp.toPx()
+        val lineEndX = if (broadcast) fanOriginX else endX - 3.5.dp.toPx()
+
+        drawLine(
+            color = lineColor,
+            start = Offset(startX, y),
+            end = Offset(lineEndX.coerceAtLeast(startX), y),
+            strokeWidth = strokePx,
+            cap = StrokeCap.Round,
+        )
+
+        val cx = size.width * 0.45f
+        val halfW = 6.dp.toPx()
+        val halfH = 3.5.dp.toPx()
+        val lens = Path().apply {
+            moveTo(cx - halfW, y)
+            quadraticTo(cx, y - halfH, cx + halfW, y)
+            quadraticTo(cx, y + halfH, cx - halfW, y)
+            close()
+        }
+        drawPath(path = lens, color = shuttleColor)
+
+        if (broadcast) {
+            val fanSpread = 4.5.dp.toPx()
+            drawLine(lineColor, Offset(fanOriginX, y), Offset(endX, y - fanSpread), strokePx, StrokeCap.Round)
+            drawLine(lineColor, Offset(fanOriginX, y), Offset(endX, y), strokePx, StrokeCap.Round)
+            drawLine(lineColor, Offset(fanOriginX, y), Offset(endX, y + fanSpread), strokePx, StrokeCap.Round)
+        } else {
+            val chev = Path().apply {
+                moveTo(endX - 4.5.dp.toPx(), y - 3.dp.toPx())
+                lineTo(endX - 0.5.dp.toPx(), y)
+                lineTo(endX - 4.5.dp.toPx(), y + 3.dp.toPx())
+            }
+            drawPath(
+                path = chev,
+                color = lineColor,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+    }
+}
+
+/**
+ * 9×11.dp folded-corner file glyph painted inside expanded peer artifact chips.
+ * Hidden from accessibility tree.
+ */
+@Composable
+internal fun PeerFileGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier
+            .size(width = 9.dp, height = 11.dp)
+            .clearAndSetSemantics {},
+    ) {
+        if (size.width <= 2f || size.height <= 2f) return@Canvas
+        val strokePx = 1.dp.toPx()
+        val pad = strokePx * 0.5f
+        val left = pad
+        val top = pad
+        val right = size.width - pad
+        val bottom = size.height - pad
+        val fold = 3.dp.toPx().coerceAtMost((right - left) * 0.45f)
+
+        val outline = Path().apply {
+            moveTo(left, top)
+            lineTo(right - fold, top)
+            lineTo(right, top + fold)
+            lineTo(right, bottom)
+            lineTo(left, bottom)
+            close()
+        }
+        drawPath(
+            path = outline,
+            color = color,
+            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        val crease = Path().apply {
+            moveTo(right - fold, top)
+            lineTo(right - fold, top + fold)
+            lineTo(right, top + fold)
+        }
+        drawPath(
+            path = crease,
+            color = color,
+            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+/**
+ * Paints the 2.6.dp landing bead centered at `(11.dp, 1.3.dp)` on the assistant
+ * turn eyebrow row when coupled to a peer wake card directly above.
+ */
+internal fun DrawScope.drawPeerLandingBead(color: Color) {
+    if (size.width < 14.dp.toPx() || size.height < 4.dp.toPx()) return
+    drawCircle(
+        color = color,
+        radius = 1.3.dp.toPx(),
+        center = Offset(11.dp.toPx(), 1.3.dp.toPx()),
+    )
+}

@@ -47,6 +47,7 @@ import io.github.xinghe98.skein.ui.theme.evenInset
 import io.github.xinghe98.skein.ui.theme.glyphStrokeWeight
 import io.github.xinghe98.skein.ui.theme.mixOklab
 import io.github.xinghe98.skein.ui.theme.nestedRadius
+import io.github.xinghe98.skein.ui.theme.peerRelayStitchColor
 import io.github.xinghe98.skein.ui.theme.relativeLuminance
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 import kotlinx.serialization.json.Json
@@ -266,6 +267,100 @@ class SkeinThemeWcagTest {
             blendOver(tok.statusFailed.copy(alpha = 0.12f), colors.background),
             4.5,
         )
+
+        // Selvedge & Shuttle peer slip & dispatch docket WCAG 2.1 AA (>= 4.5:1) text gates
+        assertContrastAtLeast(
+            "$name PeerSlipKindQuestion/BackgroundPill",
+            tok.statusWorking,
+            blendOver(tok.statusWorking.copy(alpha = 0.14f), colors.background),
+            4.5,
+        )
+        assertContrastAtLeast(
+            "$name PeerSlipKindQuestion/SurfacePill",
+            tok.statusWorking,
+            blendOver(tok.statusWorking.copy(alpha = 0.14f), colors.surface),
+            4.5,
+        )
+        assertContrastAtLeast(
+            "$name PeerSlipKindAnswer/BackgroundPill",
+            tok.statusDone,
+            blendOver(tok.statusDone.copy(alpha = 0.14f), colors.background),
+            4.5,
+        )
+        assertContrastAtLeast(
+            "$name PeerSlipKindAnswer/SurfacePill",
+            tok.statusDone,
+            blendOver(tok.statusDone.copy(alpha = 0.14f), colors.surface),
+            4.5,
+        )
+        assertContrastAtLeast(
+            "$name PeerSlipKindAlert/BackgroundPill",
+            tok.statusApproval,
+            blendOver(tok.statusApproval.copy(alpha = 0.14f), colors.background),
+            4.5,
+        )
+        assertContrastAtLeast(
+            "$name PeerSlipKindAlert/SurfacePill",
+            tok.statusApproval,
+            blendOver(tok.statusApproval.copy(alpha = 0.14f), colors.surface),
+            4.5,
+        )
+        assertContrastAtLeast(
+            "$name PeerSlipKindInfo/BackgroundPill",
+            tok.statusPlan,
+            blendOver(tok.statusPlan.copy(alpha = 0.14f), colors.background),
+            4.5,
+        )
+        assertContrastAtLeast(
+            "$name PeerSlipKindInfo/SurfacePill",
+            tok.statusPlan,
+            blendOver(tok.statusPlan.copy(alpha = 0.14f), colors.surface),
+            4.5,
+        )
+        assertContrastAtLeast("$name PeerDocketBranchPill/TrayBg", colors.textMuted, tok.trayBg, 4.5)
+        assertContrastAtLeast("$name PeerDocketFooterMeta/CardBg", colors.textMuted, tok.cardBg, 4.5)
+        assertContrastAtLeast(
+            "$name PeerDocketJumpCta/CardBgPill",
+            tok.statusPlan,
+            blendOver(tok.statusPlan.copy(alpha = 0.14f), tok.cardBg),
+            4.5,
+        )
+
+        // Selvedge & Shuttle non-text WCAG 2.1 SC 1.4.11 (>= 3.0:1) glyph gates
+        val peerKindHues = listOf(
+            "Question" to tok.statusWorking,
+            "Answer" to tok.statusDone,
+            "Alert" to tok.statusApproval,
+            "Info" to tok.statusPlan,
+            "Claim" to colors.textMuted,
+        )
+        peerKindHues.forEach { (kindName, kindFg) ->
+            assertContrastAtLeast("$name PeerKnot/$kindName/Background", kindFg, colors.background, 3.0)
+            assertContrastAtLeast("$name PeerKnot/$kindName/Surface", kindFg, colors.surface, 3.0)
+            assertContrastAtLeast("$name PeerRing/$kindName/Background", kindFg.copy(alpha = 0.85f), colors.background, 3.0)
+            assertContrastAtLeast(
+                "$name PeerRelayStitch/$kindName/Background",
+                peerRelayStitchColor(kindFg, colors),
+                colors.background,
+                3.0,
+            )
+            assertContrastAtLeast(
+                "$name PeerRelayStitch/$kindName/Surface",
+                peerRelayStitchColor(kindFg, colors),
+                colors.surface,
+                3.0,
+            )
+            assertContrastAtLeast("$name PeerBridgeShuttle/$kindName/CardBg", kindFg, tok.cardBg, 3.0)
+            assertContrastAtLeast(
+                "$name PeerKnotOverHalo/$kindName/Background",
+                kindFg,
+                blendOver(kindFg.copy(alpha = 0.26f), colors.background),
+                3.0,
+            )
+        }
+        assertContrastAtLeast("$name PeerSnag/Background", tok.statusApproval.copy(alpha = 0.90f), colors.background, 3.0)
+        assertContrastAtLeast("$name PeerSnag/Surface", tok.statusApproval.copy(alpha = 0.90f), colors.surface, 3.0)
+        assertContrastAtLeast("$name PeerFileGlyph/TrayBg", colors.textMuted, tok.trayBg, 3.0)
 
         val effortTokens = listOf(
             "effortLow" to tok.effortLow,

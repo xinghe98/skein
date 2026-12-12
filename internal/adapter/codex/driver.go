@@ -70,6 +70,7 @@ var codexPeerShellEnvKeys = []string{
 	"SKEIN_SESSION_ID",
 	"SKEIN_PROJECT_ID",
 	"SKEIND_BIN",
+	"SKEIN_BIN",
 }
 
 // AppServerArgs returns the exact CLI arguments for zero-telemetry stdio Codex app-server mode.

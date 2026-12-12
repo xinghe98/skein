@@ -2227,29 +2227,109 @@ func peerCardJumpTarget(th *threadItem, pc *timelinePeerCard) (hostID, sessionID
 	return hostID, targetSID
 }
 
-func (app *App) formatPeerSenderTag(pc *timelinePeerCard) string {
-	if pc == nil {
-		return "[" + app.msgs().PeerSenderFallback() + "]"
-	}
-	harness := strings.TrimSpace(string(pc.FromHarness))
-	branch := strings.TrimSpace(pc.FromBranch)
+func formatPeerParticipantTag(harness protocol.HarnessKind, branch, title, sessionID, fallback string) string {
+	h := strings.TrimSpace(string(harness))
+	b := strings.TrimSpace(branch)
 	switch {
-	case harness != "" && branch != "":
-		return fmt.Sprintf("[%s · %s]", harness, branch)
-	case harness != "":
-		return fmt.Sprintf("[%s]", harness)
-	case branch != "":
-		return fmt.Sprintf("[%s]", branch)
-	case strings.TrimSpace(pc.FromTitle) != "":
-		return fmt.Sprintf("[%s]", strings.TrimSpace(pc.FromTitle))
-	case strings.TrimSpace(pc.FromSessionID) != "":
-		return fmt.Sprintf("[%s]", strings.TrimSpace(pc.FromSessionID))
+	case h != "" && b != "":
+		return fmt.Sprintf("[%s · %s]", h, b)
+	case h != "":
+		return fmt.Sprintf("[%s]", h)
+	case b != "":
+		return fmt.Sprintf("[%s]", b)
+	case strings.TrimSpace(title) != "":
+		return fmt.Sprintf("[%s]", strings.TrimSpace(title))
+	case strings.TrimSpace(sessionID) != "":
+		return fmt.Sprintf("[%s]", strings.TrimSpace(sessionID))
 	default:
-		return "[" + app.msgs().PeerSenderFallback() + "]"
+		return "[" + fallback + "]"
+	}
+}
+
+func peerCardHeaderHarness(pc *timelinePeerCard) protocol.HarnessKind {
+	if pc == nil {
+		return ""
+	}
+	switch pc.Direction {
+	case client.PeerDirectionBroadcastOut:
+		return ""
+	case client.PeerDirectionOutgoing:
+		if pc.ToHarness != "" {
+			return pc.ToHarness
+		}
+		return pc.CounterpartHarness
+	default:
+		if pc.FromHarness != "" {
+			return pc.FromHarness
+		}
+		return pc.CounterpartHarness
+	}
+}
+
+func peerCardDirectionGlyph(dir client.PeerDirection) string {
+	switch dir {
+	case client.PeerDirectionOutgoing:
+		return "→"
+	case client.PeerDirectionBroadcastIn, client.PeerDirectionBroadcastOut:
+		return "⇄"
+	default:
+		return "←"
+	}
+}
+
+func peerCardIsOutgoing(dir client.PeerDirection) bool {
+	return dir == client.PeerDirectionOutgoing || dir == client.PeerDirectionBroadcastOut
+}
+
+func (app *App) formatPeerSenderTag(pc *timelinePeerCard) string {
+	fallback := app.msgs().PeerSenderFallback()
+	if pc == nil {
+		return "[" + fallback + "]"
+	}
+	switch pc.Direction {
+	case client.PeerDirectionBroadcastOut:
+		return "[" + app.msgs().PeerCardBroadcast() + "]"
+	case client.PeerDirectionOutgoing:
+		toH := pc.ToHarness
+		if toH == "" {
+			toH = pc.CounterpartHarness
+		}
+		toB := strings.TrimSpace(pc.ToBranch)
+		if toB == "" {
+			toB = strings.TrimSpace(pc.CounterpartBranch)
+		}
+		toT := strings.TrimSpace(pc.ToTitle)
+		if toT == "" {
+			toT = strings.TrimSpace(pc.CounterpartTitle)
+		}
+		toSID := strings.TrimSpace(pc.ToSessionID)
+		if toSID == "" {
+			toSID = strings.TrimSpace(pc.CounterpartSessionID)
+		}
+		return formatPeerParticipantTag(toH, toB, toT, toSID, fallback)
+	default:
+		fromH := pc.FromHarness
+		if fromH == "" {
+			fromH = pc.CounterpartHarness
+		}
+		fromB := strings.TrimSpace(pc.FromBranch)
+		if fromB == "" {
+			fromB = strings.TrimSpace(pc.CounterpartBranch)
+		}
+		fromT := strings.TrimSpace(pc.FromTitle)
+		if fromT == "" {
+			fromT = strings.TrimSpace(pc.CounterpartTitle)
+		}
+		fromSID := strings.TrimSpace(pc.FromSessionID)
+		if fromSID == "" {
+			fromSID = strings.TrimSpace(pc.CounterpartSessionID)
+		}
+		return formatPeerParticipantTag(fromH, fromB, fromT, fromSID, fallback)
 	}
 }
 
 func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, msgIdxFn func() int, isVisualFn func() bool) {
+	c := ui.Current()
 	reg := app.vim.Registry()
 	resolvePeer := func() (*threadItem, *timelineMessage, *timelinePeerCard) {
 		curTh, curMsg := app.resolveTimelineMessage(threadID, msgID, msgIdxFn)
@@ -2265,100 +2345,165 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 		return app.isPeerCardExpanded(curMsg) || isVisualFn()
 	}
 
-	ui.Column().Key(fmt.Sprintf("peer-card-%d", msgID)).
-		Style(style.Width(style.Fill), style.Gap(Space1)).
+	ui.Row().Key(fmt.Sprintf("peer-card-%d", msgID)).
+		Style(style.Width(style.Fill), style.Align(style.Stretch)).
 		Children(func() {
-			headerRow := ui.Row().Key(fmt.Sprintf("peer-card-toggle-%d", msgID)).
-				Role(ui.RoleButton).
-				Expanded(showBodyFn).
-				Label(func() string {
-					app.timelineRev.Get()
-					app.themeRev.Get()
-					_, curMsg, pc := resolvePeer()
-					senderTag := app.formatPeerSenderTag(pc)
-					if app.isPeerCardExpanded(curMsg) {
-						return app.msgs().PeerCardCollapseLabel(senderTag)
-					}
-					return app.msgs().PeerCardExpandLabel(senderTag)
-				}).
-				Focusable().
-				KeepFocus().
-				TabStop(false).
-				Style(
-					style.Width(style.Fill),
-					style.Gap(Space2),
-					style.Align(style.Center),
-					style.Padding(Space1+1, SpaceSnug),
-					style.Radius(NestedRadius(RadiusCard, Space2)),
-					style.Cursor(style.CursorPointer),
-					transitionInteractiveColors().attr(),
-					style.Dynamic(func() style.Attr {
-						app.themeRev.Get()
-						spec := app.currentTheme()
-						return style.Of(
-							style.Background(spec.Tokens.TrayBg),
-							style.BorderWidth(1),
-							style.BorderColor(spec.Tokens.HairlineBorder),
-							style.Hover(
-								style.Background(style.Palette.SurfaceHover),
-								style.BorderWidth(1),
-								style.BorderColor(style.Palette.Accent.Alpha(0.45)),
-							),
-						)
-					}),
-				)
+			// Shuttle Column gutter: aligns the selvedge knot/ring/snag, weft string,
+			// expanded tie-off thread, and coupled running stitch with the assistant mark axis.
+			gutter := ui.Box().Key(fmt.Sprintf("peer-card-accent-%d", msgID)).
+				AccessHidden(true).
+				Style(style.Width(peerGutterW), style.NoShrink(true))
 
-			headerRow.OnClick(func() {
-				app.focusedMsgIdx = ui.Untrack(msgIdxFn)
-				_, curMsg, _ := resolvePeer()
-				if curMsg == nil {
-					return
-				}
-				if app.peerCardExpanded == nil {
-					app.peerCardExpanded = make(map[string]bool)
-				}
-				fk := curMsg.peerFoldKey()
-				app.peerCardExpanded[fk] = !app.peerCardExpanded[fk]
-				app.notifyTimeline()
+			var gutterState peerSelvedgeState
+			gutterAnimate := false
+			gutterReduceMotion := false
+			ui.Effect(func() {
+				app.timelineRev.Get()
+				app.themeRev.Get()
+				app.sidebarRev.Get()
+				opened := showBodyFn()
+				curTh, curMsg, pc := resolvePeer()
+				idx := msgIdxFn()
+				gutterState = app.peerSelvedgeStateFor(curTh, curMsg, pc, idx, opened)
+				gutterAnimate = app.shouldAnimateThinkingIn(c)
+				gutterReduceMotion = c.Preferences().ReduceMotion
+				gutter.Repaint()
 			})
-			headerRow.Children(func() {
-				ui.Text(func() string {
-					if showBodyFn() {
-						return "▾"
-					}
-					return "▸"
-				}).Style(style.FontSize(11), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+			gutter.Draw(func(p *ui.Painter, r ui.Rect) {
+				slow := !gutterState.startedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(gutterState.startedAt) > thinkingLoaderSlowAfter
+				drawPeerSelvedge(p, r, gutterState, gutterAnimate, gutterReduceMotion, slow)
+			})
 
-				senderTagFn := func() string {
-					app.timelineRev.Get()
-					app.themeRev.Get()
-					_, _, pc := resolvePeer()
-					return app.formatPeerSenderTag(pc)
-				}
-				ui.Text(senderTagFn).
-					Style(style.FontSize(11), style.FontWeight(style.Bold), style.SingleLine(true), style.MaxWidth(240), style.NoShrink(true), style.TextColor(style.Palette.Text)).
-					TruncateMiddle().
-					Tooltip(senderTagFn)
+			ui.Column().Key(fmt.Sprintf("peer-card-stack-%d", msgID)).
+				Style(style.Grow(1), style.MinWidth(0), style.Gap(Space1)).
+				Children(func() {
+					headerRow := ui.Row().Key(fmt.Sprintf("peer-card-toggle-%d", msgID)).
+						Role(ui.RoleButton).
+						Expanded(showBodyFn).
+						Label(func() string {
+							app.timelineRev.Get()
+							app.themeRev.Get()
+							_, curMsg, pc := resolvePeer()
+							senderTag := app.formatPeerSenderTag(pc)
+							if app.isPeerCardExpanded(curMsg) {
+								return app.msgs().PeerCardCollapseLabel(senderTag)
+							}
+							return app.msgs().PeerCardExpandLabel(senderTag)
+						}).
+						Focusable().
+						KeepFocus().
+						TabStop(false).
+						Style(
+							style.Width(style.Fill),
+							style.MinHeight(peerHeaderH),
+							style.Gap(SpaceTight),
+							style.Align(style.Center),
+							style.Padding(Space1+1, SpaceSnug),
+							style.Radius(RadiusPill),
+							style.Cursor(style.CursorPointer),
+							transitionInteractiveColors().attr(),
+							style.Dynamic(func() style.Attr {
+								app.themeRev.Get()
+								opened := showBodyFn()
+								spec := app.currentTheme()
+								hoverAttr := style.Hover(
+									style.Background(style.Palette.SurfaceHover),
+									style.BorderWidth(1),
+									style.BorderColor(style.Palette.Accent.Alpha(0.45)),
+								)
+								if opened {
+									return style.Of(
+										style.Background(spec.Tokens.TrayBg),
+										style.BorderWidth(1),
+										style.BorderColor(spec.Tokens.HairlineBorder),
+										hoverAttr,
+									)
+								}
+								return style.Of(
+									style.Background(spec.Transparent),
+									style.BorderWidth(0),
+									hoverAttr,
+								)
+							}),
+						)
 
-				ui.Text(func() string {
-					app.timelineRev.Get()
-					app.themeRev.Get()
-					_, _, pc := resolvePeer()
-					var kind protocol.PeerMessageKind
-					if pc != nil {
-						kind = pc.Kind
-					}
-					lbl, _, _, _ := app.peerKindBadge(app.currentTheme(), kind)
-					return lbl
-				}).Key(fmt.Sprintf("peer-card-kind-%d", msgID)).
-					Style(
-						style.FontSize(10),
-						style.FontWeight(style.Bold),
-						style.SingleLine(true),
-						style.NoShrink(true),
-						style.Padding(1, SpaceTight),
-						style.Radius(RadiusSM),
-						style.Dynamic(func() style.Attr {
+					headerOpened := false
+					bastingCol := style.Transparent
+					ui.Effect(func() {
+						app.themeRev.Get()
+						headerOpened = showBodyFn()
+						spec := app.currentTheme()
+						if spec.UI != nil {
+							bastingCol = spec.UI.TextMuted.Alpha(0.50)
+						} else {
+							bastingCol = style.Palette.TextMuted.Alpha(0.50)
+						}
+						headerRow.Repaint()
+					})
+					headerRow.Draw(func(p *ui.Painter, r ui.Rect) {
+						if headerOpened || p.Hovered() || r.W < 8 || r.H < 8 {
+							return
+						}
+						p.StrokePath(peerCapsulePath(r, 0.5).Dash(0, 3, 2.5), 1, resolvePainterColor(p, bastingCol))
+					})
+
+					headerRow.OnClick(func() {
+						app.focusedMsgIdx = ui.Untrack(msgIdxFn)
+						_, curMsg, _ := resolvePeer()
+						if curMsg == nil {
+							return
+						}
+						if app.peerCardExpanded == nil {
+							app.peerCardExpanded = make(map[string]bool)
+						}
+						fk := curMsg.peerFoldKey()
+						app.peerCardExpanded[fk] = !app.peerCardExpanded[fk]
+						app.notifyTimeline()
+					})
+					headerRow.Children(func() {
+						// 1. Compact direction glyph (← incoming, → outgoing, ⇄ broadcast).
+						ui.Text(func() string {
+							app.timelineRev.Get()
+							_, _, pc := resolvePeer()
+							if pc == nil {
+								return "←"
+							}
+							return peerCardDirectionGlyph(pc.Direction)
+						}).Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+
+						// 2. 14px counterpart/sender harness brand logo when known.
+						type peerLogoKey struct {
+							harness  protocol.HarnessKind
+							themeRev uint64
+						}
+						ui.DynamicOn(func() peerLogoKey {
+							app.timelineRev.Get()
+							_, _, pc := resolvePeer()
+							return peerLogoKey{
+								harness:  peerCardHeaderHarness(pc),
+								themeRev: app.themeRev.Get(),
+							}
+						}, func(k peerLogoKey) {
+							if k.harness == "" {
+								return
+							}
+							renderBrandLogo(protocol.ResolveHarnessBrand(k.harness), 14).AccessHidden(true)
+						})
+
+						// 3. Counterpart tag.
+						senderTagFn := func() string {
+							app.timelineRev.Get()
+							app.themeRev.Get()
+							_, _, pc := resolvePeer()
+							return app.formatPeerSenderTag(pc)
+						}
+						ui.Text(senderTagFn).
+							Style(style.FontSize(11), style.FontWeight(style.Bold), style.SingleLine(true), style.MaxWidth(240), style.NoShrink(true), style.TextColor(style.Palette.Text)).
+							TruncateMiddle().
+							Tooltip(senderTagFn)
+
+						// 4. Semantic kind pill.
+						ui.Text(func() string {
 							app.timelineRev.Get()
 							app.themeRev.Get()
 							_, _, pc := resolvePeer()
@@ -2366,265 +2511,302 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 							if pc != nil {
 								kind = pc.Kind
 							}
-							_, kindFg, kindBg, kindBorder := app.peerKindBadge(app.currentTheme(), kind)
-							return style.Of(
-								style.TextColor(kindFg),
-								style.Background(kindBg),
-								style.BorderWidth(1),
-								style.BorderColor(kindBorder),
+							lbl, _, _, _ := app.peerKindBadge(app.currentTheme(), kind)
+							return lbl
+						}).Key(fmt.Sprintf("peer-card-kind-%d", msgID)).
+							Style(
+								style.FontSize(10),
+								style.FontWeight(style.Bold),
+								style.SingleLine(true),
+								style.NoShrink(true),
+								style.Padding(1, SpaceTight),
+								style.Radius(RadiusSM),
+								style.Dynamic(func() style.Attr {
+									app.timelineRev.Get()
+									app.themeRev.Get()
+									_, _, pc := resolvePeer()
+									var kind protocol.PeerMessageKind
+									if pc != nil {
+										kind = pc.Kind
+									}
+									_, kindFg, kindBg, kindBorder := app.peerKindBadge(app.currentTheme(), kind)
+									return style.Of(
+										style.TextColor(kindFg),
+										style.Background(kindBg),
+										style.BorderWidth(1),
+										style.BorderColor(kindBorder),
+									)
+								}),
 							)
-						}),
-					)
-				summaryFn := func() string {
-					app.timelineRev.Get()
-					_, _, pc := resolvePeer()
-					if pc == nil {
-						return ""
-					}
-					if pc.Summary != "" {
-						return pc.Summary
-					}
-					return summarizePeerBody(pc.Body)
-				}
-				ui.Show(func() bool { return summaryFn() != "" }, func() {
-					ui.Text(summaryFn).
-						Style(style.FontSize(12), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted), style.Grow(1)).
-						TruncateMiddle()
-				})
-			})
 
-			ui.Dynamic(func() {
-				app.timelineRev.Get()
-				app.overlayRev.Get()
-				app.themeRev.Get()
-				if showBodyFn() {
-					return
-				}
-				if q := app.activeTimelineSearchQuery(); q != "" {
-					if _, curMsg, _ := resolvePeer(); curMsg != nil {
-						app.renderAssistantSearchSnippetPill(app.currentTheme(), curMsg, q)
-					}
-				}
-			})
-
-			ui.Show(showBodyFn, func() {
-				ui.Column().Key(fmt.Sprintf("peer-card-body-%d", msgID)).
-					Style(
-						style.Width(style.Fill),
-						style.Padding(Space2, Space3),
-						style.Gap(Space2),
-						style.Radius(NestedRadius(RadiusCard, Space2)),
-						transitionDisclosureBody().attr(),
-						style.Dynamic(func() style.Attr {
-							app.themeRev.Get()
-							visual := isVisualFn()
-							spec := app.currentTheme()
-							bodyBorder := spec.Tokens.HairlineBorder
-							if visual {
-								bodyBorder = spec.StatusVisual
-							}
-							return style.Of(
-								style.Background(spec.Tokens.CardBg),
-								style.BorderWidth(1),
-								style.BorderColor(bodyBorder),
-							)
-						}),
-					).
-					Children(func() {
-						metaLineFn := func() string {
+						// 5. Subtle reply / woke / steered / hop status cues.
+						ui.Show(func() bool {
 							app.timelineRev.Get()
 							_, _, pc := resolvePeer()
-							if pc == nil || pc.FromTitle == "" {
+							return pc != nil && strings.TrimSpace(pc.ReplyToID) != ""
+						}, func() {
+							ui.Text("↩").
+								Style(style.FontSize(10), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+						})
+						statusCueFn := func() string {
+							app.timelineRev.Get()
+							app.themeRev.Get()
+							_, _, pc := resolvePeer()
+							if pc == nil {
 								return ""
 							}
-							if pc.ToTitle != "" {
-								return pc.FromTitle + " → " + pc.ToTitle
+							if pc.WokeTurn {
+								return "· " + app.msgs().PeerCardWokeBadge()
 							}
-							return pc.FromTitle
+							if pc.SteeredTurn {
+								return "· " + app.msgs().PeerCardSteeredBadge()
+							}
+							return ""
 						}
-						ui.Show(func() bool { return metaLineFn() != "" }, func() {
-							ui.Text(metaLineFn).
-								Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
-								TruncateMiddle()
+						ui.Show(func() bool { return statusCueFn() != "" }, func() {
+							ui.Text(statusCueFn).
+								Style(style.FontSize(10), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+						})
+						hopDepthFn := func() int {
+							app.timelineRev.Get()
+							_, _, pc := resolvePeer()
+							if pc == nil {
+								return 0
+							}
+							return pc.HopDepth
+						}
+						ui.Show(func() bool { return hopDepthFn() >= 2 }, func() {
+							ui.Text(func() string {
+								app.themeRev.Get()
+								n := hopDepthFn()
+								if n < 2 {
+									return ""
+								}
+								return "· " + app.msgs().PeerCardHopDepth(n)
+							}).Style(
+								style.FontSize(10),
+								style.FontFeatures("tnum"),
+								style.SingleLine(true),
+								style.NoShrink(true),
+								style.TextColor(style.Palette.TextMuted),
+							)
 						})
 
-						type peerBodyKey struct {
-							isVisual      bool
-							flashQuery    string
-							searchQuery   string
-							highlightBody string
-							themeRev      uint64
-						}
-						ui.DynamicOn(func() peerBodyKey {
+						// 6. Single-line summary.
+						summaryFn := func() string {
 							app.timelineRev.Get()
-							app.overlayRev.Get()
-							app.vimRev.Get()
-							fq := ""
-							if app.isFlashActive() && app.flashRuntime != nil {
-								fq = app.flashRuntime.Query()
+							_, _, pc := resolvePeer()
+							if pc == nil {
+								return ""
 							}
-							sq := app.activeTimelineSearchQuery()
-							hb := ""
-							if fq != "" || sq != "" {
-								if _, _, pc := resolvePeer(); pc != nil {
-									hb = pc.Body
-								}
+							if pc.Summary != "" {
+								return pc.Summary
 							}
-							return peerBodyKey{
-								isVisual:      isVisualFn(),
-								flashQuery:    fq,
-								searchQuery:   sq,
-								highlightBody: hb,
-								themeRev:      app.themeRev.Get(),
+							return client.SummarizePeerBody(pc.Body, 96)
+						}
+						ui.Show(func() bool { return summaryFn() != "" }, func() {
+							ui.Text(summaryFn).
+								Style(style.FontSize(12), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted), style.Grow(1)).
+								TruncateMiddle()
+						}, func() {
+							ui.Spacer()
+						})
+
+						// 7. Trailing disclosure chevron.
+						ui.Text(func() string {
+							if showBodyFn() {
+								return "▾"
 							}
-						}, func(k peerBodyKey) {
-							spec := app.currentTheme()
-							if k.isVisual {
-								app.renderTimelineVisualCardBody(spec, threadID, msgID, msgIdxFn)
-								return
+							return "▸"
+						}).Style(style.FontSize(11), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+					})
+
+					ui.Dynamic(func() {
+						app.timelineRev.Get()
+						app.overlayRev.Get()
+						app.themeRev.Get()
+						if showBodyFn() {
+							return
+						}
+						if q := app.activeTimelineSearchQuery(); q != "" {
+							if _, curMsg, _ := resolvePeer(); curMsg != nil {
+								app.renderAssistantSearchSnippetPill(app.currentTheme(), curMsg, q)
 							}
-							if k.flashQuery != "" {
-								if _, _, pc := resolvePeer(); pc != nil && strings.TrimSpace(pc.Body) != "" {
-									idx := ui.Untrack(msgIdxFn)
-									if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), pc.Body, style.Palette.Text) {
-										return
+						}
+					})
+
+					ui.Show(showBodyFn, func() {
+						ui.Column().Key(fmt.Sprintf("peer-card-body-%d", msgID)).
+							Style(
+								style.Width(style.Fill),
+								style.Padding(Space2, Space3),
+								style.Gap(Space2),
+								style.Radius(NestedRadius(RadiusCard, Space2)),
+								transitionDisclosureBody().attr(),
+								style.Dynamic(func() style.Attr {
+									app.themeRev.Get()
+									visual := isVisualFn()
+									spec := app.currentTheme()
+									bodyBorder := spec.Tokens.HairlineBorder
+									if visual {
+										bodyBorder = spec.StatusVisual
 									}
+									return style.Of(
+										style.Background(spec.Tokens.CardBg),
+										style.BorderWidth(1),
+										style.BorderColor(bodyBorder),
+									)
+								}),
+							).
+							Children(func() {
+								// 1. Route bridge row: [FromLogo] FromTitle [FromBranch] ──◆──› [ToLogo] ToTitle [ToBranch] (or All peers).
+								type peerRouteKey struct {
+									fromLabel   string
+									fromHarness protocol.HarnessKind
+									fromBranch  string
+									toLabel     string
+									toHarness   protocol.HarnessKind
+									toBranch    string
+									isBroadcast bool
+									kind        protocol.PeerMessageKind
+									dir         client.PeerDirection
+									themeRev    uint64
 								}
-							}
-							if k.searchQuery != "" {
-								if _, _, pc := resolvePeer(); pc != nil && strings.TrimSpace(pc.Body) != "" {
-									if renderSearchHighlightedRich(spec, pc.Body, k.searchQuery, style.Palette.Text) {
-										return
-									}
-								}
-							}
-							ui.Show(func() bool {
-								app.timelineRev.Get()
-								_, _, pc := resolvePeer()
-								return pc != nil && strings.TrimSpace(pc.Body) != ""
-							}, func() {
-								ui.Text(func() string {
+								ui.DynamicOn(func() peerRouteKey {
 									app.timelineRev.Get()
+									tRev := app.themeRev.Get()
 									_, _, pc := resolvePeer()
 									if pc == nil {
+										return peerRouteKey{themeRev: tRev}
+									}
+									fromLbl := strings.TrimSpace(pc.FromTitle)
+									if fromLbl == "" {
+										fromLbl = strings.TrimSpace(pc.FromSessionID)
+									}
+									if fromLbl == "" {
+										return peerRouteKey{themeRev: tRev}
+									}
+									isBroadcast := pc.Direction == client.PeerDirectionBroadcastIn ||
+										pc.Direction == client.PeerDirectionBroadcastOut ||
+										strings.TrimSpace(pc.ToSessionID) == ""
+									toLbl := strings.TrimSpace(pc.ToTitle)
+									toBranch := strings.TrimSpace(pc.ToBranch)
+									if isBroadcast {
+										toLbl = app.msgs().PeerCardBroadcast()
+										toBranch = ""
+									} else if toLbl == "" {
+										toLbl = strings.TrimSpace(pc.ToSessionID)
+									}
+									return peerRouteKey{
+										fromLabel:   fromLbl,
+										fromHarness: pc.FromHarness,
+										fromBranch:  strings.TrimSpace(pc.FromBranch),
+										toLabel:     toLbl,
+										toHarness:   pc.ToHarness,
+										toBranch:    toBranch,
+										isBroadcast: isBroadcast,
+										kind:        pc.Kind,
+										dir:         pc.Direction,
+										themeRev:    tRev,
+									}
+								}, func(k peerRouteKey) {
+									if k.fromLabel == "" {
+										return
+									}
+									spec := app.currentTheme()
+									routeRow := ui.Row().Key(fmt.Sprintf("peer-route-%d", msgID)).
+										Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(Space1), style.Wrap(true))
+									if k.toLabel != "" {
+										routeRow = routeRow.Role(ui.RoleGroup).Label(app.msgs().PeerCardRouteLabel(k.fromLabel, k.toLabel))
+									}
+									routeRow.Children(func() {
+										if k.fromHarness != "" {
+											renderBrandLogo(protocol.ResolveHarnessBrand(k.fromHarness), 12).AccessHidden(true)
+										}
+										ui.Text(k.fromLabel).
+											Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
+											TruncateMiddle()
+										if k.fromBranch != "" {
+											ui.Text(k.fromBranch).
+												Style(
+													style.Font("monospace"),
+													style.FontSize(10),
+													style.SingleLine(true),
+													style.NoShrink(true),
+													style.Padding(1, Space1),
+													style.Radius(RadiusSM),
+													style.TextColor(style.Palette.TextMuted),
+													style.Background(spec.Tokens.TrayBg),
+													style.BorderWidth(1),
+													style.BorderColor(spec.Tokens.HairlineBorder),
+												)
+										}
+										if k.toLabel != "" {
+											_, kindFg, _, _ := app.peerKindBadge(spec, k.kind)
+											muted := kindFg
+											if spec.UI != nil && spec.UI.TextMuted.IsSet() {
+												muted = spec.UI.TextMuted
+											}
+											lineAlpha := float32(0.55)
+											if peerCardIsOutgoing(k.dir) {
+												lineAlpha = 0.40
+											}
+											bridgeLine := kindFg.MixOklab(muted, 0.35).Alpha(lineAlpha)
+											shuttleCol := kindFg
+											isBcast := k.isBroadcast
+											ui.Box().Key(fmt.Sprintf("peer-route-bridge-%d", msgID)).
+												AccessHidden(true).
+												Style(style.Width(36), style.Height(12), style.NoShrink(true)).
+												Draw(func(p *ui.Painter, r ui.Rect) {
+													drawPeerRouteBridge(p, r, bridgeLine, shuttleCol, isBcast)
+												})
+											if !k.isBroadcast && k.toHarness != "" {
+												renderBrandLogo(protocol.ResolveHarnessBrand(k.toHarness), 12).AccessHidden(true)
+											}
+											ui.Text(k.toLabel).
+												Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
+												TruncateMiddle()
+											if !k.isBroadcast && k.toBranch != "" {
+												ui.Text(k.toBranch).
+													Style(
+														style.Font("monospace"),
+														style.FontSize(10),
+														style.SingleLine(true),
+														style.NoShrink(true),
+														style.Padding(1, Space1),
+														style.Radius(RadiusSM),
+														style.TextColor(style.Palette.TextMuted),
+														style.Background(spec.Tokens.TrayBg),
+														style.BorderWidth(1),
+														style.BorderColor(spec.Tokens.HairlineBorder),
+													)
+											}
+										}
+									})
+								})
+
+								// 2. Stitched reply-to quote ribbon when parent context exists.
+								replyQuoteFn := func() string {
+									app.timelineRev.Get()
+									app.themeRev.Get()
+									_, _, pc := resolvePeer()
+									if pc == nil || strings.TrimSpace(pc.ReplyToPreview) == "" {
 										return ""
 									}
-									return pc.Body
-								}).Selectable().
-									Style(style.FontSize(12), style.TextColor(style.Palette.Text))
-							})
-						})
-
-						ui.DynamicOn(func() string {
-							app.timelineRev.Get()
-							_, _, pc := resolvePeer()
-							if pc == nil || len(pc.Artifacts) == 0 {
-								return ""
-							}
-							return strings.Join(pc.Artifacts, "\x00")
-						}, func(artKey string) {
-							if artKey == "" {
-								return
-							}
-							artifacts := strings.Split(artKey, "\x00")
-							ui.Column().Style(style.Width(style.Fill), style.Gap(Space1)).Children(func() {
-								ui.Text(func() string {
-									app.themeRev.Get()
-									return app.msgs().PeerCardArtifactsLabel()
-								}).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
-								ui.Row().Style(style.Width(style.Fill), style.Gap(SpaceTight), style.Wrap(true)).Children(func() {
-									artSurface := style.Dynamic(func() style.Attr {
-										app.themeRev.Get()
-										spec := app.currentTheme()
-										return style.Of(
-											style.Background(spec.Tokens.TrayBg),
-											style.BorderWidth(1),
-											style.BorderColor(spec.Tokens.HairlineBorder),
-										)
-									})
-									for ai, art := range artifacts {
-										ui.Text(art).
-											Key(fmt.Sprintf("peer-artifact-%d-%d", msgID, ai)).
-											Style(
-												style.FontSize(11),
-												style.SingleLine(true),
-												style.MinWidth(0),
-												style.MaxWidth(260),
-												style.TextColor(style.Palette.TextMuted),
-												style.Padding(1, SpaceTight),
-												style.Radius(RadiusSM),
-												artSurface,
-											).TruncateMiddle().
-											Tooltip(art)
+									m := app.msgs()
+									sender := strings.TrimSpace(pc.ReplyToSender)
+									if sender == "" {
+										sender = "[" + m.PeerSenderFallback() + "]"
 									}
-								})
-							})
-						})
-
-						type peerJumpKey struct {
-							hostID string
-							sid    string
-						}
-						ui.DynamicOn(func() peerJumpKey {
-							app.timelineRev.Get()
-							app.sidebarRev.Get()
-							curTh, _, pc := resolvePeer()
-							hid, sid := peerCardJumpTarget(curTh, pc)
-							return peerJumpKey{hostID: hid, sid: sid}
-						}, func(jk peerJumpKey) {
-							if jk.sid == "" {
-								return
-							}
-							targetHostID, targetSID := jk.hostID, jk.sid
-							ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center)).Children(func() {
-								ui.Show(func() bool {
-									app.sidebarRev.Get()
-									return app.hasThread(targetHostID, targetSID)
-								}, func() {
-									ui.Button(func() string {
-										app.themeRev.Get()
-										return app.msgs().PeerCardJumpToThread() + " ↗"
-									}).Key(fmt.Sprintf("btn-peer-jump-%d", msgID)).
-										KeepFocus().
+									return "↩ " + m.PeerCardReplyContext(sender, pc.ReplyToPreview)
+								}
+								ui.Show(func() bool { return replyQuoteFn() != "" }, func() {
+									quoteRow := ui.Row().Key(fmt.Sprintf("peer-reply-quote-%d", msgID)).
 										Style(
-											style.Padding(Space1, Space2),
-											style.Radius(RadiusSM),
-											style.Dynamic(func() style.Attr {
-												app.themeRev.Get()
-												ctaCol := app.currentTheme().Tokens.StatusPlan
-												return style.Of(
-													style.TextColor(ctaCol),
-													style.Background(ctaCol.Alpha(0.14)),
-													style.BorderWidth(1),
-													style.BorderColor(ctaCol.Alpha(0.35)),
-												)
-											}),
-										).
-										OnClick(func() {
-											_ = reg.Execute(actionPeerJumpToThread, map[string]string{
-												"host_id":    targetHostID,
-												"session_id": targetSID,
-											})
-										})
-								}, func() {
-									ui.Button(func() string {
-										app.themeRev.Get()
-										return app.msgs().PeerCardJumpToThread()
-									}).Key(fmt.Sprintf("btn-peer-jump-%d", msgID)).
-										Disabled(true).
-										KeepFocus().
-										Label(func() string {
-											app.themeRev.Get()
-											m := app.msgs()
-											return m.PeerCardJumpToThread() + " · " + m.PeerCardJumpTargetClosed()
-										}).
-										Tooltip(func() string {
-											app.themeRev.Get()
-											return app.msgs().PeerCardJumpTargetClosed()
-										}).
-										Style(
-											style.TextColor(style.Palette.TextMuted),
-											style.Padding(Space1, Space2),
+											style.Width(style.Fill),
+											style.MinWidth(0),
+											style.Align(style.Center),
+											style.Padding(Space1, Space2, Space1, Space3),
 											style.Radius(RadiusSM),
 											style.Dynamic(func() style.Attr {
 												app.themeRev.Get()
@@ -2636,11 +2818,283 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 												)
 											}),
 										)
+									quoteStitchCol := style.Transparent
+									ui.Effect(func() {
+										app.themeRev.Get()
+										spec := app.currentTheme()
+										if spec.UI != nil {
+											quoteStitchCol = spec.UI.TextMuted.Alpha(0.55)
+										} else {
+											quoteStitchCol = style.Palette.TextMuted.Alpha(0.55)
+										}
+										quoteRow.Repaint()
+									})
+									quoteRow.Draw(func(p *ui.Painter, r ui.Rect) {
+										drawPeerQuoteStitch(p, r, quoteStitchCol)
+									})
+									quoteRow.Children(func() {
+										ui.Text(replyQuoteFn).
+											Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.Grow(1), style.TextColor(style.Palette.TextMuted)).
+											TruncateMiddle().
+											Tooltip(replyQuoteFn)
+									})
+								})
+
+								// 3. Markdown body (preserving Visual / Flash / Search highlight branches).
+								type peerBodyKey struct {
+									isVisual      bool
+									flashQuery    string
+									searchQuery   string
+									highlightBody string
+									themeRev      uint64
+								}
+								ui.DynamicOn(func() peerBodyKey {
+									app.timelineRev.Get()
+									app.overlayRev.Get()
+									app.vimRev.Get()
+									fq := ""
+									if app.isFlashActive() && app.flashRuntime != nil {
+										fq = app.flashRuntime.Query()
+									}
+									sq := app.activeTimelineSearchQuery()
+									hb := ""
+									if fq != "" || sq != "" {
+										if _, _, pc := resolvePeer(); pc != nil {
+											hb = pc.Body
+										}
+									}
+									return peerBodyKey{
+										isVisual:      isVisualFn(),
+										flashQuery:    fq,
+										searchQuery:   sq,
+										highlightBody: hb,
+										themeRev:      app.themeRev.Get(),
+									}
+								}, func(k peerBodyKey) {
+									spec := app.currentTheme()
+									if k.isVisual {
+										app.renderTimelineVisualCardBody(spec, threadID, msgID, msgIdxFn)
+										return
+									}
+									if k.flashQuery != "" {
+										if _, _, pc := resolvePeer(); pc != nil && strings.TrimSpace(pc.Body) != "" {
+											idx := ui.Untrack(msgIdxFn)
+											if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), pc.Body, style.Palette.Text) {
+												return
+											}
+										}
+									}
+									if k.searchQuery != "" {
+										if _, _, pc := resolvePeer(); pc != nil && strings.TrimSpace(pc.Body) != "" {
+											if renderSearchHighlightedRich(spec, pc.Body, k.searchQuery, style.Palette.Text) {
+												return
+											}
+										}
+									}
+									ui.Show(func() bool {
+										app.timelineRev.Get()
+										_, _, pc := resolvePeer()
+										return pc != nil && strings.TrimSpace(pc.Body) != ""
+									}, func() {
+										markdown.Stream(
+											func() string {
+												app.timelineRev.Get()
+												_, _, pc := resolvePeer()
+												if pc == nil {
+													return ""
+												}
+												return pc.Body
+											},
+											func() bool { return true },
+											&app.mdOpts,
+										)
+									})
+								})
+
+								// 4. Artifacts row with painted file glyph.
+								ui.DynamicOn(func() string {
+									app.timelineRev.Get()
+									_, _, pc := resolvePeer()
+									if pc == nil || len(pc.Artifacts) == 0 {
+										return ""
+									}
+									return strings.Join(pc.Artifacts, "\x00")
+								}, func(artKey string) {
+									if artKey == "" {
+										return
+									}
+									artifacts := strings.Split(artKey, "\x00")
+									ui.Column().Style(style.Width(style.Fill), style.Gap(Space1)).Children(func() {
+										ui.Text(func() string {
+											app.themeRev.Get()
+											return app.msgs().PeerCardArtifactsLabel()
+										}).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
+										ui.Row().Style(style.Width(style.Fill), style.Gap(SpaceTight), style.Wrap(true)).Children(func() {
+											artSurface := style.Dynamic(func() style.Attr {
+												app.themeRev.Get()
+												spec := app.currentTheme()
+												return style.Of(
+													style.Background(spec.Tokens.TrayBg),
+													style.BorderWidth(1),
+													style.BorderColor(spec.Tokens.HairlineBorder),
+												)
+											})
+											for ai, art := range artifacts {
+												artPath := art
+												ui.Row().Key(fmt.Sprintf("peer-artifact-%d-%d", msgID, ai)).
+													Style(
+														style.Align(style.Center),
+														style.Gap(Space1),
+														style.MinWidth(0),
+														style.MaxWidth(260),
+														style.Padding(1, SpaceTight),
+														style.Radius(RadiusSM),
+														artSurface,
+													).
+													Children(func() {
+														ui.Box().AccessHidden(true).
+															Style(style.Width(8), style.Height(10), style.NoShrink(true)).
+															Draw(func(p *ui.Painter, r ui.Rect) {
+																drawPeerFileGlyph(p, r, style.Palette.TextMuted)
+															})
+														ui.Text(artPath).
+															Style(
+																style.FontSize(11),
+																style.SingleLine(true),
+																style.MinWidth(0),
+																style.TextColor(style.Palette.TextMuted),
+															).
+															TruncateMiddle().
+															Tooltip(artPath)
+													})
+											}
+										})
+									})
+								})
+
+								// 5. Footer: quiet meta (hop N · HH:MM) + Jump to thread CTA.
+								footerMetaFn := func() string {
+									app.timelineRev.Get()
+									app.themeRev.Get()
+									_, _, pc := resolvePeer()
+									if pc == nil {
+										return ""
+									}
+									var parts []string
+									if pc.HopDepth >= 2 {
+										parts = append(parts, app.msgs().PeerCardHopDepth(pc.HopDepth))
+									}
+									if !pc.CreatedAt.IsZero() {
+										parts = append(parts, pc.CreatedAt.Local().Format("15:04"))
+									}
+									return strings.Join(parts, " · ")
+								}
+								hasFooterFn := func() bool {
+									app.timelineRev.Get()
+									app.sidebarRev.Get()
+									curTh, _, pc := resolvePeer()
+									if pc == nil {
+										return false
+									}
+									if pc.HopDepth >= 2 || !pc.CreatedAt.IsZero() {
+										return true
+									}
+									_, sid := peerCardJumpTarget(curTh, pc)
+									return sid != ""
+								}
+								ui.Show(hasFooterFn, func() {
+									ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(Space2)).Children(func() {
+										ui.Text(footerMetaFn).
+											Style(
+												style.FontSize(10),
+												style.FontFeatures("tnum"),
+												style.SingleLine(true),
+												style.MinWidth(0),
+												style.Grow(1),
+												style.TextColor(style.Palette.TextMuted),
+											)
+
+										type peerJumpKey struct {
+											hostID string
+											sid    string
+										}
+										ui.DynamicOn(func() peerJumpKey {
+											app.timelineRev.Get()
+											app.sidebarRev.Get()
+											curTh, _, pc := resolvePeer()
+											hid, sid := peerCardJumpTarget(curTh, pc)
+											return peerJumpKey{hostID: hid, sid: sid}
+										}, func(jk peerJumpKey) {
+											if jk.sid == "" {
+												return
+											}
+											targetHostID, targetSID := jk.hostID, jk.sid
+											ui.Show(func() bool {
+												app.sidebarRev.Get()
+												return app.hasThread(targetHostID, targetSID)
+											}, func() {
+												ui.Button(func() string {
+													app.themeRev.Get()
+													return app.msgs().PeerCardJumpToThread() + " ↗"
+												}).Key(fmt.Sprintf("btn-peer-jump-%d", msgID)).
+													KeepFocus().
+													Style(
+														style.Padding(Space1, Space2),
+														style.Radius(RadiusSM),
+														style.Dynamic(func() style.Attr {
+															app.themeRev.Get()
+															ctaCol := app.currentTheme().Tokens.StatusPlan
+															return style.Of(
+																style.TextColor(ctaCol),
+																style.Background(ctaCol.Alpha(0.14)),
+																style.BorderWidth(1),
+																style.BorderColor(ctaCol.Alpha(0.35)),
+															)
+														}),
+													).
+													OnClick(func() {
+														_ = reg.Execute(actionPeerJumpToThread, map[string]string{
+															"host_id":    targetHostID,
+															"session_id": targetSID,
+														})
+													})
+											}, func() {
+												ui.Button(func() string {
+													app.themeRev.Get()
+													return app.msgs().PeerCardJumpToThread()
+												}).Key(fmt.Sprintf("btn-peer-jump-%d", msgID)).
+													Disabled(true).
+													KeepFocus().
+													Label(func() string {
+														app.themeRev.Get()
+														m := app.msgs()
+														return m.PeerCardJumpToThread() + " · " + m.PeerCardJumpTargetClosed()
+													}).
+													Tooltip(func() string {
+														app.themeRev.Get()
+														return app.msgs().PeerCardJumpTargetClosed()
+													}).
+													Style(
+														style.TextColor(style.Palette.TextMuted),
+														style.Padding(Space1, Space2),
+														style.Radius(RadiusSM),
+														style.Dynamic(func() style.Attr {
+															app.themeRev.Get()
+															spec := app.currentTheme()
+															return style.Of(
+																style.Background(spec.Tokens.TrayBg),
+																style.BorderWidth(1),
+																style.BorderColor(spec.Tokens.HairlineBorder),
+															)
+														}),
+													)
+											})
+										})
+									})
 								})
 							})
-						})
 					})
-			})
+				})
 		})
 }
 

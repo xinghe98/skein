@@ -222,6 +222,44 @@ func DeriveOpticalTextMuted(primary, surface s.Color, dark bool) s.Color {
 	return target
 }
 
+// EnsureContrast guarantees fg achieves at least min WCAG contrast against bg.
+// When fg already meets min it is returned unchanged; otherwise alpha is stepped
+// upward from fg.A to 255 in 1/255 increments, and if opaque fg still falls short,
+// it is hardened toward ContrastInk(bg) in Oklab in 1/255 steps.
+func EnsureContrast(fg, bg s.Color, min float64) s.Color {
+	if math.IsNaN(min) || min <= 1.0 {
+		return fg
+	}
+	bgSRGB := bg.SRGB()
+	bgOpaque := s.RGB(bgSRGB.R, bgSRGB.G, bgSRGB.B)
+	if ContrastRatio(fg, bgOpaque) >= min {
+		return fg
+	}
+
+	fgSRGB := fg.SRGB()
+	base := s.RGB(fgSRGB.R, fgSRGB.G, fgSRGB.B)
+	startStep := int(fgSRGB.A)
+	if startStep < 1 {
+		startStep = 1
+	}
+	for step := startStep; step <= 255; step++ {
+		cand := base.Alpha(float32(step) / 255.0)
+		if ContrastRatio(cand, bgOpaque) >= min {
+			return cand
+		}
+	}
+
+	target := ContrastInk(bgOpaque)
+	for step := 1; step <= 255; step++ {
+		t := float32(step) / 255.0
+		cand := base.MixOklab(target, t).SRGB()
+		if ContrastRatio(cand, bgOpaque) >= min {
+			return cand
+		}
+	}
+	return target
+}
+
 // QRForegroundColor returns the ISO/IEC 18004 high-contrast dark module ink.
 func QRForegroundColor() s.Color {
 	return s.Hex("#111318")

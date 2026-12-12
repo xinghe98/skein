@@ -273,7 +273,15 @@ enum class SkeinStringKey(val id: String) {
     PAIRING_TORCH_OFF("pairing_torch_off"),
     PAIRING_TORCH_ON("pairing_torch_on"),
     PEER_ARTIFACTS_LABEL("peer_artifacts_label"),
+    PEER_CARD_BROADCAST("peer_card_broadcast"),
+    PEER_CARD_COLLAPSE_LABEL("peer_card_collapse_label"),
+    PEER_CARD_EXPAND_LABEL("peer_card_expand_label"),
+    PEER_CARD_HOP_DEPTH("peer_card_hop_depth"),
+    PEER_CARD_REPLY_CONTEXT("peer_card_reply_context"),
+    PEER_CARD_ROUTE_LABEL("peer_card_route_label"),
+    PEER_CARD_STEERED_BADGE("peer_card_steered_badge"),
     PEER_CARD_TITLE("peer_card_title"),
+    PEER_CARD_WOKE_BADGE("peer_card_woke_badge"),
     PEER_JUMP_TARGET_CLOSED("peer_jump_target_closed"),
     PEER_JUMP_TO_THREAD("peer_jump_to_thread"),
     PEER_KIND_ALERT("peer_kind_alert"),
@@ -286,6 +294,7 @@ enum class SkeinStringKey(val id: String) {
     PEER_OVERLAP_WARNING("peer_overlap_warning"),
     PEER_PRESENCE_SECTION("peer_presence_section"),
     PEER_SENDER_FALLBACK("peer_sender_fallback"),
+    PEER_TURN_RESPONDING_TO("peer_turn_responding_to"),
     PHASE_CONNECTING_LOCAL("phase_connecting_local"),
     PHASE_CONNECTING_SSH("phase_connecting_ssh"),
     PHASE_CONNECTING_WSS("phase_connecting_wss"),
@@ -433,6 +442,8 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_PEER_POLICY_OFF_DESC("settings_peer_policy_off_desc"),
     SETTINGS_PEER_SECTION("settings_peer_section"),
     SETTINGS_PEER_SECTION_HINT("settings_peer_section_hint"),
+    SETTINGS_PEER_STEER_CONFLICT_DESC("settings_peer_steer_conflict_desc"),
+    SETTINGS_PEER_STEER_CONFLICT_LABEL("settings_peer_steer_conflict_label"),
     SETTINGS_PROJECTS_ADD_BTN("settings_projects_add_btn"),
     SETTINGS_PROJECTS_EMPTY("settings_projects_empty"),
     SETTINGS_PROTOCOL_LABEL("settings_protocol_label"),
@@ -947,7 +958,15 @@ object SkeinStr {
     const val pairing_torch_off: String = "pairing_torch_off"
     const val pairing_torch_on: String = "pairing_torch_on"
     const val peer_artifacts_label: String = "peer_artifacts_label"
+    const val peer_card_broadcast: String = "peer_card_broadcast"
+    const val peer_card_collapse_label: String = "peer_card_collapse_label"
+    const val peer_card_expand_label: String = "peer_card_expand_label"
+    const val peer_card_hop_depth: String = "peer_card_hop_depth"
+    const val peer_card_reply_context: String = "peer_card_reply_context"
+    const val peer_card_route_label: String = "peer_card_route_label"
+    const val peer_card_steered_badge: String = "peer_card_steered_badge"
     const val peer_card_title: String = "peer_card_title"
+    const val peer_card_woke_badge: String = "peer_card_woke_badge"
     const val peer_jump_target_closed: String = "peer_jump_target_closed"
     const val peer_jump_to_thread: String = "peer_jump_to_thread"
     const val peer_kind_alert: String = "peer_kind_alert"
@@ -960,6 +979,7 @@ object SkeinStr {
     const val peer_overlap_warning: String = "peer_overlap_warning"
     const val peer_presence_section: String = "peer_presence_section"
     const val peer_sender_fallback: String = "peer_sender_fallback"
+    const val peer_turn_responding_to: String = "peer_turn_responding_to"
     const val phase_connecting_local: String = "phase_connecting_local"
     const val phase_connecting_ssh: String = "phase_connecting_ssh"
     const val phase_connecting_wss: String = "phase_connecting_wss"
@@ -1107,6 +1127,8 @@ object SkeinStr {
     const val settings_peer_policy_off_desc: String = "settings_peer_policy_off_desc"
     const val settings_peer_section: String = "settings_peer_section"
     const val settings_peer_section_hint: String = "settings_peer_section_hint"
+    const val settings_peer_steer_conflict_desc: String = "settings_peer_steer_conflict_desc"
+    const val settings_peer_steer_conflict_label: String = "settings_peer_steer_conflict_label"
     const val settings_projects_add_btn: String = "settings_projects_add_btn"
     const val settings_projects_empty: String = "settings_projects_empty"
     const val settings_protocol_label: String = "settings_protocol_label"
@@ -1430,7 +1452,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(662) {
+    private fun buildEnUs(): Map<String, String> = buildMap(673) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1700,7 +1722,15 @@ object SkeinStringCatalog {
         put("pairing_torch_off", "Torch Off")
         put("pairing_torch_on", "Torch On")
         put("peer_artifacts_label", "Artifacts")
+        put("peer_card_broadcast", "All peers")
+        put("peer_card_collapse_label", "Collapse peer message from %1\$s")
+        put("peer_card_expand_label", "Expand peer message from %1\$s")
+        put("peer_card_hop_depth", "hop %1\$s")
+        put("peer_card_reply_context", "Replying to %1\$s: %2\$s")
+        put("peer_card_route_label", "From %1\$s to %2\$s")
+        put("peer_card_steered_badge", "steered")
         put("peer_card_title", "Peer Message")
+        put("peer_card_woke_badge", "woke")
         put("peer_jump_target_closed", "Sibling thread is no longer open.")
         put("peer_jump_to_thread", "Jump to thread")
         put("peer_kind_alert", "alert")
@@ -1713,6 +1743,7 @@ object SkeinStringCatalog {
         put("peer_overlap_warning", "File overlap: %1\$s")
         put("peer_presence_section", "Active Sibling Peers")
         put("peer_sender_fallback", "Peer")
+        put("peer_turn_responding_to", "Replying to %1\$s")
         put("phase_connecting_local", "Connecting Local")
         put("phase_connecting_ssh", "Connecting SSH")
         put("phase_connecting_wss", "Connecting WSS")
@@ -1860,6 +1891,8 @@ object SkeinStringCatalog {
         put("settings_peer_policy_off_desc", "Completely isolated. Sibling sessions do not share file-overlap alerts, context updates, or peer messages.")
         put("settings_peer_section", "Peer Collaboration")
         put("settings_peer_section_hint", "Control how sibling sessions in the same project observe overlaps and collaborate.")
+        put("settings_peer_steer_conflict_desc", "Automatically nudge running sessions mid-turn when another sibling touches the same file.")
+        put("settings_peer_steer_conflict_label", "Conflict Auto-Steer")
         put("settings_projects_add_btn", "Open Project")
         put("settings_projects_empty", "No projects opened on connected hosts yet.")
         put("settings_protocol_label", "Protocol Schema")
@@ -2095,7 +2128,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(662) {
+    private fun buildZhCn(): Map<String, String> = buildMap(673) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2365,7 +2398,15 @@ object SkeinStringCatalog {
         put("pairing_torch_off", "关闭补光灯")
         put("pairing_torch_on", "打开补光灯")
         put("peer_artifacts_label", "相关产物")
+        put("peer_card_broadcast", "全部同伴")
+        put("peer_card_collapse_label", "收起来自 %1\$s 的同伴消息")
+        put("peer_card_expand_label", "展开来自 %1\$s 的同伴消息")
+        put("peer_card_hop_depth", "第 %1\$s 跳")
+        put("peer_card_reply_context", "回复 %1\$s：%2\$s")
+        put("peer_card_route_label", "从 %1\$s 发往 %2\$s")
+        put("peer_card_steered_badge", "已插话")
         put("peer_card_title", "同伴消息")
+        put("peer_card_woke_badge", "已唤醒")
         put("peer_jump_target_closed", "目标同伴会话已关闭。")
         put("peer_jump_to_thread", "跳转到对话")
         put("peer_kind_alert", "告警")
@@ -2378,6 +2419,7 @@ object SkeinStringCatalog {
         put("peer_overlap_warning", "文件碰撞：%1\$s")
         put("peer_presence_section", "活跃兄弟会话")
         put("peer_sender_fallback", "同伴")
+        put("peer_turn_responding_to", "回应 %1\$s")
         put("phase_connecting_local", "本机连接中")
         put("phase_connecting_ssh", "SSH 连接中")
         put("phase_connecting_wss", "直连 WSS 中")
@@ -2525,6 +2567,8 @@ object SkeinStringCatalog {
         put("settings_peer_policy_off_desc", "完全隔离。同项目其他会话之间不共享文件修改提醒、上下文增量，也不互发协同消息。")
         put("settings_peer_section", "多会话协同")
         put("settings_peer_section_hint", "控制同项目多个并行会话如何感知文件碰撞与彼此协作。")
+        put("settings_peer_steer_conflict_desc", "当同项目其他会话修改了相同文件时，自动向运行中的对话插入一次精简冲突提醒。")
+        put("settings_peer_steer_conflict_label", "文件冲突自动插话")
         put("settings_projects_add_btn", "打开项目")
         put("settings_projects_empty", "已连接主机上暂无已打开的项目。")
         put("settings_protocol_label", "协议版本")

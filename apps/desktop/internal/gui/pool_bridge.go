@@ -474,9 +474,11 @@ func (app *App) drainPendingAsyncStateCore() bool {
 			if ppr.appliedAmbient.Valid() {
 				app.peerAmbientMode = ppr.appliedAmbient
 			}
+			app.peerSteerOnConflict = ppr.appliedSteerOnConflict
 			app.persistConfigUpdates([]configFieldUpdate{
 				{Section: "peer", Key: "policy", Value: strconv.Quote(string(app.PeerPolicyMode()))},
 				{Section: "peer", Key: "ambient", Value: strconv.Quote(string(app.PeerAmbientMode()))},
+				{Section: "peer", Key: "steer_on_conflict", Value: strconv.FormatBool(app.PeerSteerOnConflict())},
 			})
 		} else {
 			if ppr.prevPolicy.Valid() {
@@ -485,6 +487,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 			if ppr.prevAmbient.Valid() {
 				app.peerAmbientMode = ppr.prevAmbient
 			}
+			app.peerSteerOnConflict = ppr.prevSteerOnConflict
 		}
 	}
 	if remoteErr != "" {
@@ -1208,6 +1211,7 @@ func (app *App) syncPeerPolicyFromSnapshot(snap client.StateSnapshot) {
 	if pol.Ambient.Valid() {
 		app.peerAmbientMode = pol.Ambient
 	}
+	app.peerSteerOnConflict = pol.SteerOnConflict
 }
 
 func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
@@ -1480,25 +1484,84 @@ func peerBeforeNormal(pSeq uint64, pTS time.Time, nSeq uint64, nTS time.Time) bo
 	return false
 }
 
-func summarizePeerBody(body string) string {
-	trimmed := strings.TrimSpace(body)
-	if trimmed == "" {
-		return ""
+func clonePeerTrigger(t *client.PeerTurnTrigger) *client.PeerTurnTrigger {
+	if t == nil {
+		return nil
 	}
-	firstLine := trimmed
-	if idx := strings.IndexAny(trimmed, "\r\n"); idx >= 0 {
-		firstLine = trimmed[:idx]
+	cp := *t
+	if len(t.Artifacts) > 0 {
+		cp.Artifacts = append([]string(nil), t.Artifacts...)
 	}
-	compact := collapseInlineWhitespace(firstLine)
-	if compact == "" {
-		compact = collapseInlineWhitespace(trimmed)
+	return &cp
+}
+
+func enrichPeerTurnTriggerFromMessage(trigger *client.PeerTurnTrigger, pm protocol.PeerMessage) {
+	if trigger == nil {
+		return
 	}
-	runes := []rune(compact)
-	const maxRunes = 96
-	if len(runes) > maxRunes {
-		return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+	if trigger.FromSessionID == "" {
+		trigger.FromSessionID = strings.TrimSpace(pm.FromSessionID)
 	}
-	return compact
+	if trigger.FromTitle == "" {
+		trigger.FromTitle = strings.TrimSpace(pm.FromTitle)
+	}
+	if trigger.FromHarness == "" {
+		trigger.FromHarness = protocol.HarnessKind(strings.TrimSpace(string(pm.FromHarness)))
+	}
+	if trigger.FromBranch == "" {
+		trigger.FromBranch = strings.TrimSpace(pm.FromBranch)
+	}
+	if !trigger.Kind.Valid() && pm.Kind.Valid() {
+		trigger.Kind = pm.Kind
+	}
+	if trigger.ReplyToID == "" {
+		trigger.ReplyToID = strings.TrimSpace(pm.ReplyToID)
+	}
+	if trigger.Body == "" {
+		trigger.Body = strings.TrimSpace(pm.Body)
+	}
+	if len(trigger.Artifacts) == 0 && len(pm.Artifacts) > 0 {
+		trigger.Artifacts = append([]string(nil), pm.Artifacts...)
+	}
+	if trigger.HopDepth == 0 && pm.HopDepth > 0 {
+		trigger.HopDepth = pm.HopDepth
+	}
+}
+
+func enrichPeerTurnTriggerFromState(
+	trigger *client.PeerTurnTrigger,
+	presences map[string]protocol.PeerPresence,
+	sessions map[string]protocol.Session,
+) {
+	if trigger == nil {
+		return
+	}
+	fromSID := strings.TrimSpace(trigger.FromSessionID)
+	if fromSID == "" {
+		return
+	}
+	if pres, ok := presences[fromSID]; ok {
+		if trigger.FromHarness == "" {
+			trigger.FromHarness = protocol.HarnessKind(strings.TrimSpace(string(pres.Harness)))
+		}
+		if trigger.FromBranch == "" {
+			trigger.FromBranch = strings.TrimSpace(pres.Branch)
+		}
+		if trigger.FromTitle == "" {
+			trigger.FromTitle = strings.TrimSpace(pres.Title)
+		}
+	}
+	if fromSess, ok := sessions[fromSID]; ok {
+		if trigger.FromHarness == "" {
+			trigger.FromHarness = protocol.HarnessKind(strings.TrimSpace(string(fromSess.Harness)))
+		}
+		if trigger.FromBranch == "" && fromSess.SourceContext != nil {
+			trigger.FromBranch = strings.TrimSpace(fromSess.SourceContext.Branch)
+		}
+		if trigger.FromTitle == "" {
+			trigger.FromTitle = strings.TrimSpace(fromSess.Title)
+		}
+	}
 }
 
 type aggregatedThought struct {
@@ -1651,9 +1714,22 @@ func (app *App) buildTimelineFromSnapshotWithState(
 		}
 	}
 
+	peerMsgByID := make(map[string]protocol.PeerMessage, len(tl.PeerMessages))
+	allPeerMsgs := make([]protocol.PeerMessage, 0, len(tl.PeerMessages))
+	for _, pm := range tl.PeerMessages {
+		allPeerMsgs = append(allPeerMsgs, pm)
+		if id := strings.TrimSpace(pm.ID); id != "" {
+			peerMsgByID[id] = pm
+		}
+	}
+	peerTriggerByTurn := make(map[string]*client.PeerTurnTrigger)
+	wokePeerIDs := make(map[string]bool)
+	steeredPeerIDs := make(map[string]bool)
+
 	usedThoughtTurns := make(map[string]bool)
 	usedToolTurns := make(map[string]bool)
 	usedWorkLogTurns := make(map[string]bool)
+	assistantTurnSeen := make(map[string]bool)
 	harnessByTurn := make(map[string]protocol.HarnessKind)
 	var lastAssistant *timelineMessage
 	lastUserTurnID := ""
@@ -1662,6 +1738,57 @@ func (app *App) buildTimelineFromSnapshotWithState(
 	for _, m := range tl.Messages {
 		if m.TurnID != "" && m.Harness != "" {
 			harnessByTurn[m.TurnID] = m.Harness
+		}
+		if m.Role == protocol.RoleUser {
+			if trigger, ok := client.ParsePeerTurnPrompt(m.Content, m.Steered); ok && trigger != nil {
+				trigID := strings.TrimSpace(trigger.MessageID)
+				if trigID != "" {
+					if pm, exists := peerMsgByID[trigID]; exists {
+						enrichPeerTurnTriggerFromMessage(trigger, pm)
+					}
+				}
+				enrichPeerTurnTriggerFromState(trigger, snap.PeerPresences, snap.Sessions)
+				if m.TurnID != "" {
+					prev, exists := peerTriggerByTurn[m.TurnID]
+					if !exists || prev == nil || (prev.OverlapNotice && !trigger.OverlapNotice) {
+						peerTriggerByTurn[m.TurnID] = clonePeerTrigger(trigger)
+					}
+				}
+				if !m.Steered {
+					lastUserTurnID = m.TurnID
+					lastUserTimestamp = m.Timestamp
+					lastUserHarness = m.Harness
+				}
+				if trigID != "" {
+					if _, exists := peerMsgByID[trigID]; exists {
+						if m.Steered {
+							steeredPeerIDs[trigID] = true
+						} else {
+							wokePeerIDs[trigID] = true
+						}
+						continue
+					}
+				}
+				synth := client.SynthesizePeerMessageFromTrigger(sess.ID, m, trigger)
+				if strings.TrimSpace(synth.ProjectID) == "" {
+					synth.ProjectID = sess.ProjectID
+				}
+				synthID := strings.TrimSpace(synth.ID)
+				if synthID != "" {
+					if _, dup := peerMsgByID[synthID]; !dup {
+						peerMsgByID[synthID] = synth
+						allPeerMsgs = append(allPeerMsgs, synth)
+					}
+					if m.Steered {
+						steeredPeerIDs[synthID] = true
+					} else {
+						wokePeerIDs[synthID] = true
+					}
+				} else {
+					allPeerMsgs = append(allPeerMsgs, synth)
+				}
+				continue
+			}
 		}
 		key := m.ID
 		if key == "" {
@@ -1718,6 +1845,12 @@ func (app *App) buildTimelineFromSnapshotWithState(
 		}
 		if m.Role == protocol.RoleAssistant {
 			tm.Harness = resolveTimelineHarness(m.Harness, sess.Harness)
+			if m.TurnID != "" {
+				assistantTurnSeen[m.TurnID] = true
+				if trig := peerTriggerByTurn[m.TurnID]; trig != nil {
+					tm.PeerTrigger = clonePeerTrigger(trig)
+				}
+			}
 			if m.TurnID != "" && !usedThoughtTurns[m.TurnID] {
 				if agg, ok := thoughtByTurn[m.TurnID]; ok && agg.hasAny {
 					usedThoughtTurns[m.TurnID] = true
@@ -1790,6 +1923,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			}
 		}
 		key := pendingTurnMsgKey(sess.ID, turnID)
+		assistantTurnSeen[turnID] = true
 		pendingCard := &timelineMessage{
 			ID:             stableIntID(key),
 			MsgKey:         key,
@@ -1798,6 +1932,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			ThoughtOpen:    app.thoughtExpanded[key],
 			ToolCalls:      append([]client.ToolCallState(nil), tcs...),
 			WorkLogEntries: append([]protocol.WorkLogPayload(nil), wls...),
+			PeerTrigger:    clonePeerTrigger(peerTriggerByTurn[turnID]),
 		}
 		if agg != nil && agg.hasAny {
 			applyAggregatedThought(pendingCard, agg)
@@ -1843,6 +1978,9 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			Harness:     sess.Harness,
 			ThoughtOpen: app.thoughtExpanded[key],
 			ToolCalls:   append([]client.ToolCallState(nil), unkeyedTools...),
+		}
+		if lastUserTurnID != "" && !assistantTurnSeen[lastUserTurnID] {
+			pendingCard.PeerTrigger = clonePeerTrigger(peerTriggerByTurn[lastUserTurnID])
 		}
 		if unkeyedThought.hasAny {
 			applyAggregatedThought(pendingCard, &unkeyedThought)
@@ -1910,46 +2048,72 @@ func (app *App) buildTimelineFromSnapshotWithState(
 		}
 	}
 
-	// Build collapsible peer collaboration cards from tl.PeerMessages and interleave
-	// chronologically / by sequence with normal timeline messages.
+	// Build collapsible peer collaboration cards from tl.PeerMessages plus any
+	// synthesized trigger notices, then interleave chronologically / by sequence
+	// with normal timeline messages.
 	var peerEntries []timelineBuildEntry
-	for idx, pm := range tl.PeerMessages {
+	for idx, pm := range allPeerMsgs {
 		fromHarness := pm.FromHarness
 		fromBranch := strings.TrimSpace(pm.FromBranch)
 		fromTitle := strings.TrimSpace(pm.FromTitle)
-		if pres, ok := snap.PeerPresences[pm.FromSessionID]; ok {
-			if fromHarness == "" {
-				fromHarness = pres.Harness
+		if fromSID := strings.TrimSpace(pm.FromSessionID); fromSID != "" {
+			if pres, ok := snap.PeerPresences[fromSID]; ok {
+				if fromHarness == "" {
+					fromHarness = pres.Harness
+				}
+				if fromBranch == "" {
+					fromBranch = strings.TrimSpace(pres.Branch)
+				}
+				if fromTitle == "" {
+					fromTitle = strings.TrimSpace(pres.Title)
+				}
 			}
-			if fromBranch == "" {
-				fromBranch = strings.TrimSpace(pres.Branch)
-			}
-			if fromTitle == "" {
-				fromTitle = strings.TrimSpace(pres.Title)
-			}
-		}
-		if fromSess, ok := snap.Sessions[pm.FromSessionID]; ok {
-			if fromHarness == "" {
-				fromHarness = fromSess.Harness
-			}
-			if fromBranch == "" && fromSess.SourceContext != nil {
-				fromBranch = strings.TrimSpace(fromSess.SourceContext.Branch)
-			}
-			if fromTitle == "" {
-				fromTitle = strings.TrimSpace(fromSess.Title)
+			if fromSess, ok := snap.Sessions[fromSID]; ok {
+				if fromHarness == "" {
+					fromHarness = fromSess.Harness
+				}
+				if fromBranch == "" && fromSess.SourceContext != nil {
+					fromBranch = strings.TrimSpace(fromSess.SourceContext.Branch)
+				}
+				if fromTitle == "" {
+					fromTitle = strings.TrimSpace(fromSess.Title)
+				}
 			}
 		}
 
+		var toHarness protocol.HarnessKind
+		toBranch := ""
 		toTitle := strings.TrimSpace(pm.ToTitle)
-		if toTitle == "" && strings.TrimSpace(pm.ToSessionID) != "" {
-			if pres, ok := snap.PeerPresences[pm.ToSessionID]; ok && strings.TrimSpace(pres.Title) != "" {
-				toTitle = strings.TrimSpace(pres.Title)
-			} else if toSess, ok := snap.Sessions[pm.ToSessionID]; ok && strings.TrimSpace(toSess.Title) != "" {
-				toTitle = strings.TrimSpace(toSess.Title)
+		if toSID := strings.TrimSpace(pm.ToSessionID); toSID != "" {
+			if pres, ok := snap.PeerPresences[toSID]; ok {
+				if toHarness == "" {
+					toHarness = pres.Harness
+				}
+				if toBranch == "" {
+					toBranch = strings.TrimSpace(pres.Branch)
+				}
+				if toTitle == "" {
+					toTitle = strings.TrimSpace(pres.Title)
+				}
+			}
+			if toSess, ok := snap.Sessions[toSID]; ok {
+				if toHarness == "" {
+					toHarness = toSess.Harness
+				}
+				if toBranch == "" && toSess.SourceContext != nil {
+					toBranch = strings.TrimSpace(toSess.SourceContext.Branch)
+				}
+				if toTitle == "" {
+					toTitle = strings.TrimSpace(toSess.Title)
+				}
 			}
 		}
 
-		key := "peer-" + strings.TrimSpace(pm.ID)
+		cp := client.ResolvePeerCounterpart(sess.ID, pm, snap.PeerPresences, snap.Sessions)
+		replyCtx, hasReply := client.ResolvePeerReplyContext(pm, allPeerMsgs, snap.PeerPresences, snap.Sessions)
+
+		pmID := strings.TrimSpace(pm.ID)
+		key := "peer-" + pmID
 		if key == "peer-" {
 			key = fmt.Sprintf("peer-%s-%d-%d", sess.ID, pm.DeliveredSeq, idx)
 		}
@@ -1958,20 +2122,35 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			kind = protocol.PeerMsgInfo
 		}
 		card := &timelinePeerCard{
-			MessageID:     pm.ID,
-			ProjectID:     pm.ProjectID,
-			FromSessionID: pm.FromSessionID,
-			FromTitle:     fromTitle,
-			FromHarness:   fromHarness,
-			FromBranch:    fromBranch,
-			ToSessionID:   pm.ToSessionID,
-			ToTitle:       toTitle,
-			Kind:          kind,
-			Body:          pm.Body,
-			Summary:       summarizePeerBody(pm.Body),
-			Artifacts:     append([]string(nil), pm.Artifacts...),
-			DeliveredSeq:  pm.DeliveredSeq,
-			CreatedAt:     pm.CreatedAt,
+			MessageID:            pm.ID,
+			ProjectID:            pm.ProjectID,
+			Direction:            cp.Direction,
+			CounterpartSessionID: cp.SessionID,
+			CounterpartTitle:     cp.Title,
+			CounterpartHarness:   cp.Harness,
+			CounterpartBranch:    cp.Branch,
+			FromSessionID:        pm.FromSessionID,
+			FromTitle:            fromTitle,
+			FromHarness:          fromHarness,
+			FromBranch:           fromBranch,
+			ToSessionID:          pm.ToSessionID,
+			ToTitle:              toTitle,
+			ToHarness:            toHarness,
+			ToBranch:             toBranch,
+			Kind:                 kind,
+			ReplyToID:            strings.TrimSpace(pm.ReplyToID),
+			Body:                 pm.Body,
+			Summary:              client.SummarizePeerBody(pm.Body, 96),
+			Artifacts:            append([]string(nil), pm.Artifacts...),
+			HopDepth:             pm.HopDepth,
+			WokeTurn:             pmID != "" && wokePeerIDs[pmID],
+			SteeredTurn:          pmID != "" && steeredPeerIDs[pmID],
+			DeliveredSeq:         pm.DeliveredSeq,
+			CreatedAt:            pm.CreatedAt,
+		}
+		if hasReply {
+			card.ReplyToSender = replyCtx.SenderTag
+			card.ReplyToPreview = replyCtx.Preview
 		}
 		peerEntries = append(peerEntries, timelineBuildEntry{
 			msg: &timelineMessage{
@@ -1984,6 +2163,11 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			},
 			seq: pm.DeliveredSeq,
 			ts:  pm.CreatedAt,
+		})
+	}
+	if len(peerEntries) > 1 {
+		sort.SliceStable(peerEntries, func(i, j int) bool {
+			return peerBeforeNormal(peerEntries[i].seq, peerEntries[i].ts, peerEntries[j].seq, peerEntries[j].ts)
 		})
 	}
 
@@ -2029,10 +2213,12 @@ func (app *App) buildTimelineFromSnapshotWithState(
 	}
 
 	// When a turn has started and the harness has not emitted its first thought or answer chunk yet,
-	// project an immediate live "Thinking…" placeholder below the latest user prompt.
+	// project an immediate live "Thinking…" placeholder below the latest user prompt or peer-woken card.
 	if sess.Status == protocol.SessionRunning && len(out) > 0 {
 		lastMsg := out[len(out)-1]
-		if lastMsg.Role == protocol.RoleUser && !lastMsg.DeliveryFailed && !lastMsg.Steered {
+		needPending := (lastMsg.Role == protocol.RoleUser && !lastMsg.DeliveryFailed && !lastMsg.Steered) ||
+			(lastMsg.PeerCard != nil && lastMsg.PeerCard.WokeTurn && lastUserTurnID != "" && !assistantTurnSeen[lastUserTurnID])
+		if needPending {
 			key := fmt.Sprintf("turn-pending-%s-%s", sess.ID, lastMsg.MsgKey)
 			if lastUserTurnID != "" {
 				key = pendingTurnMsgKey(sess.ID, lastUserTurnID)
@@ -2040,6 +2226,10 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			startedAt := lastUserTimestamp
 			if startedAt.IsZero() {
 				startedAt = sess.UpdatedAt
+			}
+			var peerTrig *client.PeerTurnTrigger
+			if lastUserTurnID != "" {
+				peerTrig = clonePeerTrigger(peerTriggerByTurn[lastUserTurnID])
 			}
 			out = append(out, &timelineMessage{
 				ID:               stableIntID(key),
@@ -2049,6 +2239,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 				ThoughtOpen:      app.thoughtExpanded[key],
 				ThoughtStreaming: true,
 				ThoughtStartedAt: startedAt,
+				PeerTrigger:      peerTrig,
 				Done:             false,
 			})
 		}
@@ -2706,21 +2897,41 @@ func (app *App) PeerAmbientMode() protocol.PeerAmbientMode {
 	return app.peerAmbientMode
 }
 
+// PeerSteerOnConflict reports whether mid-turn conflict auto-steer is enabled.
+func (app *App) PeerSteerOnConflict() bool {
+	return app.peerSteerOnConflict
+}
+
 type pendingPeerPolicyResult struct {
-	gen            uint64
-	succeeded      bool
-	appliedPolicy  protocol.PeerPolicyMode
-	appliedAmbient protocol.PeerAmbientMode
-	prevPolicy     protocol.PeerPolicyMode
-	prevAmbient    protocol.PeerAmbientMode
+	gen                    uint64
+	succeeded              bool
+	appliedPolicy          protocol.PeerPolicyMode
+	appliedAmbient         protocol.PeerAmbientMode
+	appliedSteerOnConflict bool
+	prevPolicy             protocol.PeerPolicyMode
+	prevAmbient            protocol.PeerAmbientMode
+	prevSteerOnConflict    bool
 }
 
 // SetPeerPolicy applies peer collaboration policy and ambient injection mode to the
 // active live host via client.Pool.SetPeerPolicy and persists local config.toml defaults
-// once the live host confirms (or immediately when offline).
+// once the live host confirms (or immediately when offline), preserving the current
+// conflict auto-steer setting.
 func (app *App) SetPeerPolicy(policy protocol.PeerPolicyMode, ambient protocol.PeerAmbientMode) {
+	app.SetPeerPolicyWithSteer(policy, ambient, app.PeerSteerOnConflict())
+}
+
+// SetPeerPolicyWithSteer applies peer collaboration policy, ambient injection mode, and
+// conflict auto-steer preference to the active live host via client.Pool.SetPeerPolicy
+// and persists local config.toml defaults once confirmed (or immediately when offline).
+func (app *App) SetPeerPolicyWithSteer(
+	policy protocol.PeerPolicyMode,
+	ambient protocol.PeerAmbientMode,
+	steerOnConflict bool,
+) {
 	prevPolicy := app.PeerPolicyMode()
 	prevAmbient := app.PeerAmbientMode()
+	prevSteer := app.PeerSteerOnConflict()
 
 	nextPolicy := prevPolicy
 	if policy.Valid() {
@@ -2732,6 +2943,7 @@ func (app *App) SetPeerPolicy(policy protocol.PeerPolicyMode, ambient protocol.P
 	}
 	app.peerPolicyMode = nextPolicy
 	app.peerAmbientMode = nextAmbient
+	app.peerSteerOnConflict = steerOnConflict
 	app.notifySettings()
 
 	hostID := ""
@@ -2751,6 +2963,7 @@ func (app *App) SetPeerPolicy(policy protocol.PeerPolicyMode, ambient protocol.P
 		app.persistConfigUpdates([]configFieldUpdate{
 			{Section: "peer", Key: "policy", Value: strconv.Quote(string(nextPolicy))},
 			{Section: "peer", Key: "ambient", Value: strconv.Quote(string(nextAmbient))},
+			{Section: "peer", Key: "steer_on_conflict", Value: strconv.FormatBool(steerOnConflict)},
 		})
 		return
 	}
@@ -2759,6 +2972,7 @@ func (app *App) SetPeerPolicy(policy protocol.PeerPolicyMode, ambient protocol.P
 	gen := app.peerPolicySeq
 	pVal := nextPolicy
 	aVal := nextAmbient
+	sVal := steerOnConflict
 	app.peerPolicyInFlight = true
 	app.bgWG.Add(1)
 	go func() {
@@ -2766,16 +2980,19 @@ func (app *App) SetPeerPolicy(policy protocol.PeerPolicyMode, ambient protocol.P
 		ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 		defer cancel()
 		res, err := app.pool.SetPeerPolicy(ctx, hostID, protocol.PeerPolicySetParams{
-			Policy:  &pVal,
-			Ambient: &aVal,
+			Policy:          &pVal,
+			Ambient:         &aVal,
+			SteerOnConflict: &sVal,
 		})
 		outcome := pendingPeerPolicyResult{
-			gen:            gen,
-			succeeded:      err == nil,
-			appliedPolicy:  pVal,
-			appliedAmbient: aVal,
-			prevPolicy:     prevPolicy,
-			prevAmbient:    prevAmbient,
+			gen:                    gen,
+			succeeded:              err == nil,
+			appliedPolicy:          pVal,
+			appliedAmbient:         aVal,
+			appliedSteerOnConflict: sVal,
+			prevPolicy:             prevPolicy,
+			prevAmbient:            prevAmbient,
+			prevSteerOnConflict:    prevSteer,
 		}
 		if err == nil {
 			if res.Policy.Valid() {
@@ -2784,6 +3001,7 @@ func (app *App) SetPeerPolicy(policy protocol.PeerPolicyMode, ambient protocol.P
 			if res.Ambient.Valid() {
 				outcome.appliedAmbient = res.Ambient
 			}
+			outcome.appliedSteerOnConflict = res.SteerOnConflict
 		} else {
 			app.enqueueActionError(err)
 		}

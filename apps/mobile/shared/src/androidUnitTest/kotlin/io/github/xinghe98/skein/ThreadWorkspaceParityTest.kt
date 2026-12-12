@@ -31,14 +31,22 @@ import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.ui.components.AutocompleteKind
+import io.github.xinghe98.skein.ui.components.PeerDirection
+import io.github.xinghe98.skein.ui.components.PeerTurnTrigger
 import io.github.xinghe98.skein.ui.components.buildQuestionAnswers
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
+import io.github.xinghe98.skein.ui.components.formatPeerTriggerTag
 import io.github.xinghe98.skein.ui.components.isQuestionStepAnswered
+import io.github.xinghe98.skein.ui.components.parsePeerTurnPrompt
 import io.github.xinghe98.skein.ui.components.rankFileAutocompleteCandidates
 import io.github.xinghe98.skein.ui.components.rankSessionAutocompleteCandidates
+import io.github.xinghe98.skein.ui.components.resolvePeerCounterpart
+import io.github.xinghe98.skein.ui.components.resolvePeerDirection
 import io.github.xinghe98.skein.ui.components.resolvePeerKindLabelKey
+import io.github.xinghe98.skein.ui.components.resolvePeerReplyContext
 import io.github.xinghe98.skein.ui.components.resolveQueueTrayPresentation
 import io.github.xinghe98.skein.ui.components.resolveRiskBoundaryStringKey
+import io.github.xinghe98.skein.ui.components.synthesizePeerMessageFromTrigger
 import io.github.xinghe98.skein.ui.components.windowedPlanSteps
 import io.github.xinghe98.skein.ui.screens.CommitValidationError
 import io.github.xinghe98.skein.ui.screens.ComposerPrimaryAction
@@ -1404,5 +1412,356 @@ class ThreadWorkspaceParityTest {
         assertEquals("派生自 父会话", SkeinStringCatalog.resolve("zh-CN", SkeinStr.thread_parent_badge, "父会话"))
         assertEquals("Jump to parent thread", SkeinStringCatalog.resolve("en-US", SkeinStr.thread_parent_jump_cd))
         assertEquals("跳转到父会话", SkeinStringCatalog.resolve("zh-CN", SkeinStr.thread_parent_jump_cd))
+    }
+
+    @Test
+    fun `parsePeerTurnPrompt parses peer XML envelopes overlap steers and rejects normal user prompts`() {
+        val fullXml = """
+            <skein_peer_message id="pmsg_1" from="sess_a" from_title="Alpha \"Router\" &amp; Co" from_harness="codex" from_branch="feat/alpha&quot;1" kind="question" reply_to="pmsg_0" hop_depth="2">
+            Are you modifying router.go?
+
+            Please keep RPC error codes stable.
+            <artifacts>internal/daemon/router.go, pkg/protocol/entities.go</artifacts>
+            <reply_hint>To reply: skeind peer send sess_a "<your reply>" --kind answer --reply-to pmsg_1</reply_hint>
+            </skein_peer_message>
+        """.trimIndent()
+
+        val parsed = parsePeerTurnPrompt(fullXml, steered = false)
+        assertTrue(parsed != null)
+        assertEquals("pmsg_1", parsed!!.messageId)
+        assertEquals("sess_a", parsed.fromSessionId)
+        assertEquals("Alpha \"Router\" & Co", parsed.fromTitle)
+        assertEquals(ProtocolConstants.HARNESS_CODEX, parsed.fromHarness)
+        assertEquals("feat/alpha\"1", parsed.fromBranch)
+        assertEquals(ProtocolConstants.PEER_MSG_QUESTION, parsed.kind)
+        assertEquals("pmsg_0", parsed.replyToId)
+        assertEquals(2, parsed.hopDepth)
+        assertFalse(parsed.steered)
+        assertFalse(parsed.overlapNotice)
+        assertEquals(
+            "Are you modifying router.go?\n\nPlease keep RPC error codes stable.",
+            parsed.body,
+        )
+        assertEquals(
+            listOf("internal/daemon/router.go", "pkg/protocol/entities.go"),
+            parsed.artifacts,
+        )
+
+        // Conflict-steer overlap notice
+        val overlap = "  [skein peer overlap] internal/daemon/router.go is also touched by sess_b(Beta).  "
+        val parsedOverlap = parsePeerTurnPrompt(overlap, steered = true)
+        assertTrue(parsedOverlap != null)
+        assertTrue(parsedOverlap!!.overlapNotice)
+        assertTrue(parsedOverlap.steered)
+        assertEquals(ProtocolConstants.PEER_MSG_ALERT, parsedOverlap.kind)
+        assertEquals("", parsedOverlap.messageId)
+        assertEquals("internal/daemon/router.go is also touched by sess_b(Beta).", parsedOverlap.body)
+
+        // Normal user prompts & malformed XML return null
+        val nonPeerInputs = listOf(
+            "",
+            "   ",
+            "Please fix the failing tests in internal/client",
+            "Why does <skein_peer_message> appear in transcripts?",
+            """<skein_peer_message id="unclosed" from="sess_a">missing closing tag""",
+            """<skein_peer_message id="bad-quote from="sess_a">body</skein_peer_message>""",
+            """<skein_peer_message_extra id="1">body</skein_peer_message>""",
+            """[skein peer overlap_extra] not an overlap notice""",
+        )
+        nonPeerInputs.forEach { prompt ->
+            assertNull("Expected null for non-peer prompt: $prompt", parsePeerTurnPrompt(prompt))
+        }
+    }
+
+    @Test
+    fun `peer-woken timeline suppresses raw XML user bubble marks wokeTurn and propagates peerTrigger to real and synthetic assistant turns`() {
+        val wakePrompt = """
+            <skein_peer_message id="pmsg_1" from="sess_a" from_title="Alpha Router" from_harness="codex" kind="question" hop_depth="1">
+            Are you modifying router.go?
+            <artifacts>internal/daemon/router.go</artifacts>
+            <reply_hint>To reply: skeind peer send sess_a "<your reply>" --kind answer --reply-to pmsg_1</reply_hint>
+            </skein_peer_message>
+        """.trimIndent()
+
+        val peerMsg = PeerMessage(
+            id = "pmsg_1",
+            projectId = "proj-1",
+            fromSessionId = "sess_a",
+            fromTitle = "Alpha Router",
+            fromHarness = ProtocolConstants.HARNESS_CODEX,
+            fromBranch = "feat/alpha",
+            toSessionId = "sess_b",
+            toTitle = "Beta Worker",
+            kind = ProtocolConstants.PEER_MSG_QUESTION,
+            body = "Are you modifying router.go?",
+            artifacts = listOf("internal/daemon/router.go"),
+            hopDepth = 1,
+            deliveredSeq = 3,
+            createdAt = "2026-12-12T14:00:03Z",
+        )
+
+        // 1. Completed peer-woken turn: no duplicate UserTurnItem, PeerMessageItem.wokeTurn=true,
+        //    and AssistantTurnBlock carries enriched PeerTrigger (including fromBranch from PeerMessage).
+        val completedTimeline = SessionTimeline(
+            sessionId = "sess_b",
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 1, turnId = "t1", role = ProtocolConstants.ROLE_USER, content = "Human start", timestamp = "2026-12-12T14:00:00Z"),
+                TimelineMessage(id = "a1", seq = 2, turnId = "t1", role = ProtocolConstants.ROLE_ASSISTANT, harness = ProtocolConstants.HARNESS_OPENCODE, content = "Human reply", timestamp = "2026-12-12T14:00:01Z"),
+                TimelineMessage(id = "u2", seq = 4, turnId = "t2", role = ProtocolConstants.ROLE_USER, harness = ProtocolConstants.HARNESS_OPENCODE, content = wakePrompt, timestamp = "2026-12-12T14:00:04Z"),
+                TimelineMessage(id = "a2", seq = 5, turnId = "t2", role = ProtocolConstants.ROLE_ASSISTANT, harness = ProtocolConstants.HARNESS_OPENCODE, content = "Yes, editing lines 40-80.", timestamp = "2026-12-12T14:00:05Z"),
+            ),
+            peerMessages = listOf(peerMsg),
+        )
+        val completedItems = buildInterleavedTimelineItems(
+            timeline = completedTimeline,
+            sessionHarness = ProtocolConstants.HARNESS_OPENCODE,
+            isSessionRunning = false,
+        )
+        assertEquals(4, completedItems.size)
+        assertTrue(completedItems[0] is TimelineDisplayItem.UserTurnItem)
+        assertTrue(completedItems[1] is TimelineDisplayItem.AssistantTurnBlock)
+        assertNull((completedItems[1] as TimelineDisplayItem.AssistantTurnBlock).peerTrigger)
+
+        val peerItem = completedItems[2] as TimelineDisplayItem.PeerMessageItem
+        assertEquals("peer-pmsg_1", peerItem.key)
+        assertTrue(peerItem.wokeTurn)
+        assertFalse(peerItem.steeredTurn)
+
+        val wokenAsst = completedItems[3] as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals("t2", wokenAsst.turnId)
+        assertTrue(wokenAsst.peerTrigger != null)
+        assertEquals("pmsg_1", wokenAsst.peerTrigger!!.messageId)
+        assertEquals("sess_a", wokenAsst.peerTrigger!!.fromSessionId)
+        assertEquals(ProtocolConstants.HARNESS_CODEX, wokenAsst.peerTrigger!!.fromHarness)
+        assertEquals("feat/alpha", wokenAsst.peerTrigger!!.fromBranch)
+
+        // 2. Peer-woken turn BEFORE assistant delta arrives (thoughts/tools streaming):
+        //    synthesizes streaming placeholder with peerTrigger attached.
+        val streamingToolsTimeline = SessionTimeline(
+            sessionId = "sess_b",
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 1, turnId = "t1", role = ProtocolConstants.ROLE_USER, content = "Human start", timestamp = "2026-12-12T14:00:00Z"),
+                TimelineMessage(id = "a1", seq = 2, turnId = "t1", role = ProtocolConstants.ROLE_ASSISTANT, harness = ProtocolConstants.HARNESS_OPENCODE, content = "Human reply", timestamp = "2026-12-12T14:00:01Z"),
+                TimelineMessage(id = "u2", seq = 4, turnId = "t2", role = ProtocolConstants.ROLE_USER, harness = ProtocolConstants.HARNESS_AGY, content = wakePrompt, timestamp = "2026-12-12T14:00:04Z"),
+            ),
+            thoughts = listOf(
+                ThoughtBlock(thoughtId = "th-2", seq = 5, turnId = "t2", content = "Inspecting router.go...", completed = false, timestamp = "2026-12-12T14:00:05Z"),
+            ),
+            peerMessages = listOf(peerMsg),
+        )
+        val streamingToolsItems = buildInterleavedTimelineItems(
+            timeline = streamingToolsTimeline,
+            sessionHarness = ProtocolConstants.HARNESS_OPENCODE,
+            isSessionRunning = true,
+        )
+        assertEquals(4, streamingToolsItems.size)
+        val synthTools = streamingToolsItems[3] as TimelineDisplayItem.AssistantTurnBlock
+        assertTrue(synthTools.isSyntheticPlaceholder)
+        assertTrue(synthTools.isStreaming)
+        assertEquals("t2", synthTools.turnId)
+        assertEquals(ProtocolConstants.HARNESS_AGY, synthTools.harness)
+        assertEquals("pmsg_1", synthTools.peerTrigger?.messageId)
+
+        // 3. Peer-woken turn immediately after turn.started (running, before any thought/tool/delta):
+        //    emits immediate synthetic thinking placeholder carrying peerTrigger.
+        val immediateTimeline = SessionTimeline(
+            sessionId = "sess_b",
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 1, turnId = "t1", role = ProtocolConstants.ROLE_USER, content = "Human start", timestamp = "2026-12-12T14:00:00Z"),
+                TimelineMessage(id = "a1", seq = 2, turnId = "t1", role = ProtocolConstants.ROLE_ASSISTANT, content = "Human reply", timestamp = "2026-12-12T14:00:01Z"),
+                TimelineMessage(id = "u2", seq = 4, turnId = "t2", role = ProtocolConstants.ROLE_USER, harness = ProtocolConstants.HARNESS_OMP, content = wakePrompt, timestamp = "2026-12-12T14:00:04Z"),
+            ),
+            peerMessages = listOf(peerMsg),
+        )
+        val immediateItems = buildInterleavedTimelineItems(
+            timeline = immediateTimeline,
+            sessionHarness = ProtocolConstants.HARNESS_OPENCODE,
+            isSessionRunning = true,
+        )
+        assertEquals(4, immediateItems.size)
+        val immediatePlaceholder = immediateItems[3] as TimelineDisplayItem.AssistantTurnBlock
+        assertTrue(immediatePlaceholder.isSyntheticPlaceholder)
+        assertTrue(immediatePlaceholder.isStreaming)
+        assertEquals("t2", immediatePlaceholder.turnId)
+        assertEquals(ProtocolConstants.HARNESS_OMP, immediatePlaceholder.harness)
+        assertEquals("pmsg_1", immediatePlaceholder.peerTrigger?.messageId)
+        assertEquals("feat/alpha", immediatePlaceholder.peerTrigger?.fromBranch)
+    }
+
+    @Test
+    fun `peer overlap steer converts into alert PeerMessageItem without UserTurnItem and preserves non-overlap trigger`() {
+        val steerXml = """
+            <skein_peer_message id="pmsg_steer" from="sess_a" from_title="Alpha" from_harness="codex" from_branch="feat/alpha" kind="alert">
+            Hold off on editing entities.go!
+            </skein_peer_message>
+        """.trimIndent()
+        val overlapNotice = "[skein peer overlap] internal/daemon/router.go is also touched by sess_c(Gamma); coordinate before overwriting."
+
+        val timeline = SessionTimeline(
+            sessionId = "sess_b",
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 1, turnId = "t1", role = ProtocolConstants.ROLE_USER, content = "Refactor router", timestamp = "2026-12-12T15:00:00Z"),
+                TimelineMessage(id = "st1", seq = 3, turnId = "t1", role = ProtocolConstants.ROLE_USER, steered = true, content = steerXml, timestamp = "2026-12-12T15:00:03Z"),
+                TimelineMessage(id = "st2", seq = 4, turnId = "t1", role = ProtocolConstants.ROLE_USER, steered = true, content = overlapNotice, timestamp = "2026-12-12T15:00:04Z"),
+                TimelineMessage(id = "a1", seq = 5, turnId = "t1", role = ProtocolConstants.ROLE_ASSISTANT, content = "Coordinated cleanly.", timestamp = "2026-12-12T15:00:05Z"),
+            ),
+            peerMessages = listOf(
+                PeerMessage(
+                    id = "pmsg_steer",
+                    fromSessionId = "sess_a",
+                    fromTitle = "Alpha",
+                    fromHarness = ProtocolConstants.HARNESS_CODEX,
+                    fromBranch = "feat/alpha",
+                    toSessionId = "sess_b",
+                    kind = ProtocolConstants.PEER_MSG_ALERT,
+                    body = "Hold off on editing entities.go!",
+                    deliveredSeq = 2,
+                    createdAt = "2026-12-12T15:00:02Z",
+                ),
+            ),
+        )
+
+        val items = buildInterleavedTimelineItems(
+            timeline = timeline,
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+            isSessionRunning = false,
+        )
+        assertEquals(4, items.size)
+        assertTrue(items[0] is TimelineDisplayItem.UserTurnItem)
+        val matchedSteer = items[1] as TimelineDisplayItem.PeerMessageItem
+        assertEquals("peer-pmsg_steer", matchedSteer.key)
+        assertTrue(matchedSteer.steeredTurn)
+        assertFalse(matchedSteer.wokeTurn)
+
+        val overlapItem = items[2] as TimelineDisplayItem.PeerMessageItem
+        assertEquals("peer-overlap-st2", overlapItem.key)
+        assertTrue(overlapItem.steeredTurn)
+        assertFalse(overlapItem.wokeTurn)
+        assertEquals(ProtocolConstants.PEER_MSG_ALERT, overlapItem.peerMessage.kind)
+        assertEquals(
+            "internal/daemon/router.go is also touched by sess_c(Gamma); coordinate before overwriting.",
+            overlapItem.peerMessage.body,
+        )
+
+        val asst = items[3] as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals("pmsg_steer", asst.peerTrigger?.messageId)
+        assertEquals(false, asst.peerTrigger?.overlapNotice)
+
+        // Verify synthesizePeerMessageFromTrigger helper directly
+        val synthOverlap = synthesizePeerMessageFromTrigger(
+            sessionId = "sess_b",
+            msg = TimelineMessage(id = "st9", seq = 9, role = ProtocolConstants.ROLE_USER, steered = true, timestamp = "2026-12-12T15:00:09Z"),
+            trigger = PeerTurnTrigger(kind = ProtocolConstants.PEER_MSG_ALERT, body = "router.go overlap", steered = true, overlapNotice = true),
+        )
+        assertEquals("overlap-st9", synthOverlap.id)
+        assertEquals("sess_b", synthOverlap.toSessionId)
+        assertEquals(ProtocolConstants.PEER_MSG_ALERT, synthOverlap.kind)
+        assertEquals(9L, synthOverlap.deliveredSeq)
+    }
+
+    @Test
+    fun `peer direction counterpart reply context and trigger tag match desktop parity`() {
+        val presences = mapOf(
+            "sess_b" to PeerPresence(
+                sessionId = "sess_b",
+                title = "Beta Presence",
+                harness = ProtocolConstants.HARNESS_OPENCODE,
+                branch = "feat/beta-pres",
+            ),
+            "sess_c" to PeerPresence(
+                sessionId = "sess_c",
+                harness = ProtocolConstants.HARNESS_AGY,
+            ),
+        )
+        val sessions = listOf(
+            Session(
+                id = "sess_b",
+                title = "Beta Session",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                sourceContext = SessionSourceContext(branch = "feat/beta-sess"),
+            ),
+            Session(
+                id = "sess_c",
+                title = "Gamma Session",
+                harness = ProtocolConstants.HARNESS_OMP,
+                sourceContext = SessionSourceContext(branch = "feat/gamma-ctx"),
+            ),
+        )
+
+        // 1. Incoming
+        val incoming = PeerMessage(
+            id = "pm-in",
+            fromSessionId = "sess_c",
+            toSessionId = "sess_a",
+            kind = ProtocolConstants.PEER_MSG_QUESTION,
+            body = "Are you editing router.go right now?\nSecond line ignored.",
+        )
+        assertEquals(PeerDirection.INCOMING, resolvePeerDirection("sess_a", incoming))
+        val cpIn = resolvePeerCounterpart("sess_a", incoming, presences, sessions)
+        assertEquals(PeerDirection.INCOMING, cpIn.direction)
+        assertEquals("sess_c", cpIn.sessionId)
+        assertEquals("Gamma Session", cpIn.title)
+        assertEquals(ProtocolConstants.HARNESS_AGY, cpIn.harness)
+        assertEquals("feat/gamma-ctx", cpIn.branch)
+
+        // 2. Outgoing resolves recipient and enriches from presence/session
+        val outgoing = PeerMessage(
+            id = "pm-out",
+            fromSessionId = "sess_a",
+            fromTitle = "Alpha",
+            fromHarness = ProtocolConstants.HARNESS_CODEX,
+            fromBranch = "feat/alpha",
+            toSessionId = "sess_b",
+            toTitle = "Beta Explicit",
+            kind = ProtocolConstants.PEER_MSG_ANSWER,
+            replyToId = "pm-in",
+            body = "Finished editing router.go.",
+        )
+        assertEquals(PeerDirection.OUTGOING, resolvePeerDirection("sess_a", outgoing))
+        val cpOut = resolvePeerCounterpart("sess_a", outgoing, presences, sessions)
+        assertEquals(PeerDirection.OUTGOING, cpOut.direction)
+        assertEquals("sess_b", cpOut.sessionId)
+        assertEquals("Beta Explicit", cpOut.title)
+        assertEquals(ProtocolConstants.HARNESS_OPENCODE, cpOut.harness)
+        assertEquals("feat/beta-pres", cpOut.branch)
+
+        // 3. Broadcast in vs broadcast out
+        val broadcast = PeerMessage(
+            id = "pm-bc",
+            fromSessionId = "sess_a",
+            fromTitle = "Alpha",
+            fromHarness = ProtocolConstants.HARNESS_CODEX,
+            fromBranch = "feat/alpha",
+            toSessionId = "",
+            kind = ProtocolConstants.PEER_MSG_INFO,
+            body = "Schema frozen.",
+        )
+        assertEquals(PeerDirection.BROADCAST_IN, resolvePeerDirection("sess_b", broadcast))
+        assertEquals(PeerDirection.BROADCAST_OUT, resolvePeerDirection("sess_a", broadcast))
+        assertEquals(PeerDirection.BROADCAST_IN, resolvePeerDirection("", broadcast))
+
+        // 4. Reply-to context resolution with presence/session enrichment & 72-char preview
+        val replyCtx = resolvePeerReplyContext(
+            message = outgoing,
+            allPeerMessages = listOf(incoming, outgoing),
+            fallbackLabel = "Peer",
+            presences = presences,
+            sessions = sessions,
+        )
+        assertTrue(replyCtx != null)
+        assertEquals("pm-in", replyCtx!!.messageId)
+        assertEquals("sess_c", replyCtx.senderSessionId)
+        assertEquals("[Antigravity · feat/gamma-ctx]", replyCtx.senderTag)
+        assertEquals("Are you editing router.go right now?", replyCtx.preview)
+        assertNull(resolvePeerReplyContext(incoming, listOf(incoming, outgoing), "Peer", presences, sessions))
+
+        // 5. Trigger tag formatting for AssistantTurnCard provenance pill
+        val triggerTag = formatPeerTriggerTag(
+            trigger = PeerTurnTrigger(fromSessionId = "sess_b"),
+            fallbackLabel = "Peer",
+            presences = presences,
+            sessions = sessions,
+        )
+        assertEquals("[OpenCode · feat/beta-pres]", triggerTag)
     }
 }

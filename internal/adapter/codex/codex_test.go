@@ -2569,12 +2569,14 @@ func TestAppServerArgsForEnv(t *testing.T) {
 
 	credPath := `C:\Users\skein\run\peer_sess-1.json`
 	skeindBin := `C:\Users\skein\bin\skeind.exe`
+	skeinBin := `C:\Users\skein\bin\skeind.exe`
 	args := codex.AppServerArgsForEnv(map[string]string{
 		"SKEIN_PEER_CRED_FILE": credPath,
 		"SKEIN_PEER_ADDR":      "127.0.0.1:41234",
 		"SKEIN_SESSION_ID":     "sess-1",
 		"SKEIN_PROJECT_ID":     "proj-1",
 		"SKEIND_BIN":           skeindBin,
+		"SKEIN_BIN":            skeinBin,
 		"SKEIN_PEER_TOKEN":     "skp_super_secret_must_never_appear_on_argv",
 		"OTHER_RANDOM_ENV":     "ignored",
 	})
@@ -2584,6 +2586,7 @@ func TestAppServerArgsForEnv(t *testing.T) {
 		"-c", "shell_environment_policy.set.SKEIN_SESSION_ID="+strconv.Quote("sess-1"),
 		"-c", "shell_environment_policy.set.SKEIN_PROJECT_ID="+strconv.Quote("proj-1"),
 		"-c", "shell_environment_policy.set.SKEIND_BIN="+strconv.Quote(skeindBin),
+		"-c", "shell_environment_policy.set.SKEIN_BIN="+strconv.Quote(skeinBin),
 	)
 	if !slices.Equal(args, want) {
 		t.Fatalf("AppServerArgsForEnv mismatch:\n got: %v\nwant: %v", args, want)
@@ -2596,6 +2599,17 @@ func TestAppServerArgsForEnv(t *testing.T) {
 			t.Fatalf("PATH should be inherited from BuildHeadlessEnv rather than overridden on CLI argv: %v", args)
 		}
 	}
+
+	// Omitting SKEIN_BIN must not emit an empty shell_environment_policy.set.SKEIN_BIN flag.
+	argsWithoutBin := codex.AppServerArgsForEnv(map[string]string{
+		"SKEIN_SESSION_ID": "sess-2",
+		"SKEIN_PEER_TOKEN": "skp_must_stay_hidden",
+	})
+	for _, a := range argsWithoutBin {
+		if strings.Contains(a, "SKEIN_BIN") || strings.Contains(a, "SKEIN_PEER_TOKEN") || strings.Contains(a, "skp_must_stay_hidden") {
+			t.Fatalf("unexpected arg in AppServerArgsForEnv without SKEIN_BIN: %v", argsWithoutBin)
+		}
+	}
 }
 
 func TestCodexPeerAwarenessAttachmentAndExtraEnv(t *testing.T) {
@@ -2606,6 +2620,7 @@ func TestCodexPeerAwarenessAttachmentAndExtraEnv(t *testing.T) {
 	credPath := filepath.Join(workDir, "peer.json")
 	skeindBinDir := t.TempDir()
 	skeindBin := filepath.Join(skeindBinDir, "skeind")
+	skeinBin := skeindBin
 	sink := newRecordingSink()
 
 	drv := codex.NewDriver(testExecutable(t))
@@ -2617,11 +2632,13 @@ func TestCodexPeerAwarenessAttachmentAndExtraEnv(t *testing.T) {
 			"MOCK_CODEX_SCENARIO":  "verify_peer_awareness_and_env",
 			"MOCK_EXPECT_CRED":     credPath,
 			"MOCK_EXPECT_SKEIND":   skeindBin,
+			"MOCK_EXPECT_BIN":      skeinBin,
 			"SKEIN_PEER_CRED_FILE": credPath,
 			"SKEIN_PEER_ADDR":      "127.0.0.1:45555",
 			"SKEIN_SESSION_ID":     "sess-codex-peer",
 			"SKEIN_PROJECT_ID":     "proj-codex-peer",
 			"SKEIND_BIN":           skeindBin,
+			"SKEIN_BIN":            skeinBin,
 			"SKEIN_PEER_TOKEN":     "skp_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		},
 		Sink: sink,
@@ -2664,6 +2681,7 @@ func runScenarioVerifyPeerAwarenessAndEnv(
 ) int {
 	wantCred := os.Getenv("MOCK_EXPECT_CRED")
 	wantSkeind := os.Getenv("MOCK_EXPECT_SKEIND")
+	wantBin := os.Getenv("MOCK_EXPECT_BIN")
 	if got := os.Getenv("SKEIN_PEER_CRED_FILE"); got != wantCred {
 		_, _ = fmt.Fprintf(os.Stderr, "codex SKEIN_PEER_CRED_FILE mismatch: got %q, want %q\n", got, wantCred)
 		return 2
@@ -2674,6 +2692,10 @@ func runScenarioVerifyPeerAwarenessAndEnv(
 	}
 	if got := os.Getenv("SKEIND_BIN"); got != wantSkeind {
 		_, _ = fmt.Fprintf(os.Stderr, "codex SKEIND_BIN mismatch: got %q, want %q\n", got, wantSkeind)
+		return 2
+	}
+	if got := os.Getenv("SKEIN_BIN"); got != wantBin {
+		_, _ = fmt.Fprintf(os.Stderr, "codex SKEIN_BIN mismatch: got %q, want %q\n", got, wantBin)
 		return 2
 	}
 	if wantSkeind != "" {
@@ -2690,6 +2712,7 @@ func runScenarioVerifyPeerAwarenessAndEnv(
 		"shell_environment_policy.set.SKEIN_SESSION_ID=" + strconv.Quote("sess-codex-peer"),
 		"shell_environment_policy.set.SKEIN_PROJECT_ID=" + strconv.Quote("proj-codex-peer"),
 		"shell_environment_policy.set.SKEIND_BIN=" + strconv.Quote(wantSkeind),
+		"shell_environment_policy.set.SKEIN_BIN=" + strconv.Quote(wantBin),
 	}
 	for _, wantArg := range wantConfigArgs {
 		if !slices.Contains(args, wantArg) {
