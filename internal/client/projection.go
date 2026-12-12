@@ -1146,10 +1146,12 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		}
 		ps.removeApprovalByID(targetSid, res.ApprovalID)
 		if targetSid != "" {
+			isCancelledFallback := res.Decision == protocol.DecisionDeny &&
+				(res.Note == "cancelled" || res.Note == "context_cancelled" || res.Note == "daemon_shutdown")
 			ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
 				remaining := len(ps.approvals[targetSid])
 				s.UnreadApprovals = remaining
-				if remaining == 0 && s.Status == protocol.SessionWaitingApproval {
+				if remaining == 0 && s.Status == protocol.SessionWaitingApproval && !isCancelledFallback {
 					s.Status = protocol.SessionRunning
 				}
 			})

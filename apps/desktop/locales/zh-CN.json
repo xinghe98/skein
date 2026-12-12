@@ -846,5 +846,9 @@
   "actionDescSessionSleep": "休眠当前会话进程",
   "actionDescSessionToggleUnread": "切换会话未读标记",
   "actionDescSessionToggleMute": "切换会话通知静音",
-  "actionDescSessionDelete": "删除当前会话"
+  "actionDescSessionDelete": "删除当前会话",
+  "sessionDeleteConfirmTitle": "确认删除会话？",
+  "sessionDeleteConfirmBody": "将永久删除「{title}」及其本地会话记录，此操作无法撤销。",
+  "sessionDeleteConfirmCancel": "取消",
+  "sessionDeleteConfirmAction": "确认删除"
 }

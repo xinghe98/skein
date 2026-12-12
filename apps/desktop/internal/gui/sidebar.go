@@ -1377,10 +1377,11 @@ func (app *App) renderSettledCompactRow(
 	})
 	app.attachThreadContextMenu(row, th)
 	row.Children(func() {
+		m := app.msgs()
 		app.renderSidebarShortcutBadge(spec, th.ID, shortcutSlot, isSelected)
 		if th.Unread {
 			ui.Box().Key("settled-unread-dot-"+th.ID).
-				Tooltip(app.msgs().SidebarBadgeUnread()).
+				Tooltip(m.SidebarBadgeUnread()).
 				Style(s.Width(6), s.Height(6), s.Radius(RadiusPill), s.NoShrink(true), s.Background(s.Palette.Accent))
 		}
 		projName := strings.TrimSpace(th.ProjectName)
@@ -1394,7 +1395,22 @@ func (app *App) renderSettledCompactRow(
 			Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.Text), s.Grow(1)).
 			TruncateMiddle()
 
-		if strings.TrimSpace(th.Age) != "" {
+		if th.Muted {
+			ui.Icon(iconBellOff).
+				Key("settled-muted-icon-"+th.ID).
+				Role(ui.RoleImage).
+				Label(m.SidebarBadgeMuted()).
+				Tooltip(m.SidebarBadgeMuted()).
+				Style(s.Width(10), s.Height(10), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+		}
+		if th.Status == protocol.SessionStopped {
+			ui.Text("☾").
+				Key("settled-sleeping-badge-"+th.ID).
+				Role(ui.RoleStatus).
+				Label(m.SidebarBadgeSleeping()).
+				Tooltip(m.SidebarBadgeSleeping()).
+				Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+		} else if strings.TrimSpace(th.Age) != "" {
 			ui.Text(th.Age).
 				Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 		}
@@ -1452,7 +1468,7 @@ func (app *App) attachThreadContextMenu(row ui.Element, th *threadItem) {
 			Danger().
 			Shortcut(ui.Cmd|ui.Shift, ui.KeyBackspace).
 			OnClick(func() {
-				app.deleteThread(target)
+				app.requestDeleteThread(target)
 			})
 		if ic := menuIconFor(iconTrash2); ic != nil {
 			delItem.Icon(ic)

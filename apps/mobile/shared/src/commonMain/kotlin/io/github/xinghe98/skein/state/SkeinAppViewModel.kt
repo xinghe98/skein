@@ -96,6 +96,18 @@ enum class SessionFilter {
     IDLE,
 }
 
+internal fun matchesSessionFilter(session: Session, filter: SessionFilter): Boolean = when (filter) {
+    SessionFilter.ALL -> true
+    SessionFilter.NEEDS_APPROVAL ->
+        session.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
+            session.unreadApprovals > 0 ||
+            session.status == ProtocolConstants.SESSION_ERROR
+    SessionFilter.RUNNING -> session.status == ProtocolConstants.SESSION_RUNNING
+    SessionFilter.IDLE ->
+        session.status == ProtocolConstants.SESSION_IDLE ||
+            session.status == ProtocolConstants.SESSION_STOPPED
+}
+
 enum class SkeinThemeId(val id: String) {
     SKEIN_DARK("skein_dark"),
     EVERFOREST("everforest"),
@@ -294,15 +306,7 @@ data class SkeinUiState(
         get() = if (showArchivedSessions) sessions else sessions.filterNot { it.archived }
 
     val filteredSessions: List<Session>
-        get() = visibleSessions.filter { s ->
-            when (sessionFilter) {
-                SessionFilter.ALL -> true
-                SessionFilter.NEEDS_APPROVAL ->
-                    s.status == ProtocolConstants.SESSION_WAITING_APPROVAL || s.unreadApprovals > 0
-                SessionFilter.RUNNING -> s.status == ProtocolConstants.SESSION_RUNNING
-                SessionFilter.IDLE -> s.status == ProtocolConstants.SESSION_IDLE
-            }
-        }
+        get() = visibleSessions.filter { s -> matchesSessionFilter(s, sessionFilter) }
 
     val needsYouSessions: List<Session>
         get() = visibleSessions.filter { s ->
@@ -645,8 +649,12 @@ class SkeinAppViewModel(
                         )
                     }
                     val state = _uiState.value
+                    val sess = state.sessions.firstOrNull { it.id == sid }
+                    if (sess != null && sess.unread) {
+                        setSessionUnread(sid, false)
+                    }
                     val candidateHostId = hostId.ifEmpty {
-                        state.sessions.firstOrNull { it.id == sid }?.hostId.orEmpty()
+                        sess?.hostId.orEmpty()
                     }
                     val hostState = state.resolveHostState(candidateHostId)
                     if (hostState != null && hostState.host.id.isNotBlank()) {

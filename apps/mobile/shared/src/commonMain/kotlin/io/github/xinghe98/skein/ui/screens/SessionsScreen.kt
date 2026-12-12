@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -111,6 +112,7 @@ import io.github.xinghe98.skein.state.SessionFilter
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.state.matchesSessionFilter
 import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.SkeinActionPill
@@ -135,6 +137,7 @@ import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
+import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
@@ -142,6 +145,26 @@ import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
 private val SearchActionBarHeight = 44.dp
+
+internal class DeleteSessionConfirmState {
+    var pendingSession by mutableStateOf<Session?>(null)
+        private set
+
+    fun request(session: Session) {
+        pendingSession = session
+    }
+
+    fun cancel() {
+        pendingSession = null
+    }
+
+    fun confirm(onDelete: (String) -> Unit): Boolean {
+        val target = pendingSession ?: return false
+        pendingSession = null
+        onDelete(target.id)
+        return true
+    }
+}
 
 @Composable
 fun SessionsScreen(
@@ -156,6 +179,7 @@ fun SessionsScreen(
     var workingExpanded by rememberSaveable { mutableStateOf(true) }
     var readyExpanded by rememberSaveable { mutableStateOf(true) }
     var renamingSession by remember { mutableStateOf<Session?>(null) }
+    val deleteConfirmState = remember { DeleteSessionConfirmState() }
 
     val hostNames = remember(uiState.hosts) {
         uiState.hosts.associate { it.host.id to it.host.name.ifBlank { it.host.id } }
@@ -190,15 +214,8 @@ fun SessionsScreen(
         allUnarchived.count { s -> s.status == ProtocolConstants.SESSION_RUNNING }
     }
 
-    fun matchesFilter(session: Session): Boolean = when (uiState.sessionFilter) {
-        SessionFilter.ALL -> true
-        SessionFilter.NEEDS_APPROVAL ->
-            session.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
-                session.unreadApprovals > 0 ||
-                session.status == ProtocolConstants.SESSION_ERROR
-        SessionFilter.RUNNING -> session.status == ProtocolConstants.SESSION_RUNNING
-        SessionFilter.IDLE -> session.status == ProtocolConstants.SESSION_IDLE
-    }
+    fun matchesFilter(session: Session): Boolean =
+        matchesSessionFilter(session, uiState.sessionFilter)
 
     val rawGroups = remember(
         uiState.sessions,
@@ -431,6 +448,7 @@ fun SessionsScreen(
                                 showProjectBadge = true,
                                 enableSwipeArchive = true,
                                 onRequestRename = { renamingSession = it },
+                                onRequestDelete = { deleteConfirmState.request(it) },
                             )
                         }
 
@@ -463,6 +481,7 @@ fun SessionsScreen(
                                     showProjectBadge = true,
                                     enableSwipeArchive = true,
                                     onRequestRename = { renamingSession = it },
+                                    onRequestDelete = { deleteConfirmState.request(it) },
                                 )
                             }
                         }
@@ -496,6 +515,7 @@ fun SessionsScreen(
                                     showProjectBadge = true,
                                     enableSwipeArchive = true,
                                     onRequestRename = { renamingSession = it },
+                                    onRequestDelete = { deleteConfirmState.request(it) },
                                 )
                             }
                         }
@@ -537,6 +557,7 @@ fun SessionsScreen(
                                     showProjectBadge = true,
                                     enableSwipeArchive = false,
                                     onRequestRename = { renamingSession = it },
+                                    onRequestDelete = { deleteConfirmState.request(it) },
                                 )
                             }
                         }
@@ -672,6 +693,7 @@ fun SessionsScreen(
                                         showProjectBadge = registeredProject == null,
                                         enableSwipeArchive = true,
                                         onRequestRename = { renamingSession = it },
+                                        onRequestDelete = { deleteConfirmState.request(it) },
                                     )
                                 }
                             }
@@ -796,6 +818,7 @@ fun SessionsScreen(
                                     showProjectBadge = true,
                                     enableSwipeArchive = true,
                                     onRequestRename = { renamingSession = it },
+                                    onRequestDelete = { deleteConfirmState.request(it) },
                                 )
                             }
                         }
@@ -839,6 +862,7 @@ fun SessionsScreen(
                             showProjectBadge = true,
                             enableSwipeArchive = true,
                             onRequestRename = { renamingSession = it },
+                            onRequestDelete = { deleteConfirmState.request(it) },
                         )
                     }
                 }
@@ -970,6 +994,15 @@ fun SessionsScreen(
             },
         )
     }
+
+    // Delete Session Confirmation Dialog (triggered from long-press context menu)
+    deleteConfirmState.pendingSession?.let { target ->
+        DeleteSessionConfirmDialog(
+            sessionTitle = target.title.ifBlank { target.id },
+            onDismiss = { deleteConfirmState.cancel() },
+            onConfirm = { deleteConfirmState.confirm(actions.onDeleteSession) },
+        )
+    }
 }
 
 private fun LazyListScope.skeinSessionBucketItems(
@@ -986,6 +1019,7 @@ private fun LazyListScope.skeinSessionBucketItems(
     showProjectBadge: Boolean,
     enableSwipeArchive: Boolean,
     onRequestRename: (Session) -> Unit,
+    onRequestDelete: (Session) -> Unit,
 ) {
     itemsIndexed(sessions, key = { _, s -> "$keyPrefix:${s.id}" }) { index, session ->
         val shape = skeinSegmentShape(index, sessions.size, outer = 12.dp, inner = 0.dp)
@@ -1035,7 +1069,7 @@ private fun LazyListScope.skeinSessionBucketItems(
                         onSleep = { actions.onSleepSession(session.id) },
                         onToggleUnread = { actions.onSetSessionUnread(session.id, !session.unread) },
                         onToggleMute = { actions.onSetSessionMuted(session.id, !session.muted) },
-                        onDelete = { actions.onDeleteSession(session.id) },
+                        onDelete = { onRequestDelete(session) },
                     )
                 }
             } else {
@@ -1057,7 +1091,7 @@ private fun LazyListScope.skeinSessionBucketItems(
                     onSleep = { actions.onSleepSession(session.id) },
                     onToggleUnread = { actions.onSetSessionUnread(session.id, !session.unread) },
                     onToggleMute = { actions.onSetSessionMuted(session.id, !session.muted) },
-                    onDelete = { actions.onDeleteSession(session.id) },
+                    onDelete = { onRequestDelete(session) },
                 )
             }
         }
@@ -2170,6 +2204,69 @@ private fun RenameSessionDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
+                Text(
+                    text = skeinString(SkeinStr.common_cancel),
+                    color = colors.textMuted,
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun DeleteSessionConfirmDialog(
+    sessionTitle: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SkeinTheme.sheetBg,
+        shape = RoundedCornerShape(16.dp),
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.DeleteOutline,
+                contentDescription = null,
+                tint = tokens.statusFailed,
+            )
+        },
+        title = {
+            Text(
+                text = skeinString(SkeinStr.session_delete_confirm_title),
+                color = colors.text,
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
+        text = {
+            Text(
+                text = skeinString(SkeinStr.session_delete_confirm_body, sessionTitle),
+                color = colors.textMuted,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = tokens.statusFailed,
+                    contentColor = SkeinTokens.contrastInk(tokens.statusFailed),
+                ),
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+            ) {
+                Text(
+                    text = skeinString(SkeinStr.session_delete_confirm_action),
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+            ) {
                 Text(
                     text = skeinString(SkeinStr.common_cancel),
                     color = colors.textMuted,

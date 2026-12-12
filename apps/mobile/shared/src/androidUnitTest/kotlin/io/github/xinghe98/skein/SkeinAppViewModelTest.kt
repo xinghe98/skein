@@ -40,8 +40,11 @@ import io.github.xinghe98.skein.security.StoredHostRecord
 import io.github.xinghe98.skein.state.DetailRoute
 import io.github.xinghe98.skein.state.InMemoryAppPreferences
 import io.github.xinghe98.skein.state.MainTab
+import io.github.xinghe98.skein.state.SessionFilter
 import io.github.xinghe98.skein.state.SkeinAppViewModel
+import io.github.xinghe98.skein.state.matchesSessionFilter
 import io.github.xinghe98.skein.state.toUiActions
+import io.github.xinghe98.skein.ui.screens.DeleteSessionConfirmState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -91,6 +94,8 @@ class SkeinAppViewModelTest {
         val respondedApprovals = mutableListOf<Pair<String, String>>()
         val accessModeChanges = mutableListOf<Pair<String, String>>()
         val archivedSessions = mutableListOf<Pair<String, Boolean>>()
+        val sessionStateUpdates = mutableListOf<Triple<String, Boolean?, Boolean?>>()
+        val deletedSessions = mutableListOf<String>()
         val mergeCalls = mutableListOf<String>()
         val refreshModelsCalls = mutableListOf<Triple<String, String, Boolean>>()
 
@@ -284,6 +289,42 @@ class SkeinAppViewModelTest {
 
         override suspend fun archiveSession(hostId: String, sessionId: String, archived: Boolean): Result<Unit> {
             archivedSessions += sessionId to archived
+            return Result.success(Unit)
+        }
+
+        override suspend fun setSessionState(
+            hostId: String,
+            sessionId: String,
+            unread: Boolean?,
+            muted: Boolean?,
+        ): Result<Session> {
+            sessionStateUpdates += Triple(sessionId, unread, muted)
+            var updated: Session? = null
+            _state.update { cur ->
+                val existing = cur.snapshot.sessions[sessionId] ?: return@update cur
+                val next = existing.copy(
+                    unread = unread ?: existing.unread,
+                    muted = muted ?: existing.muted,
+                )
+                updated = next
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        sessions = cur.snapshot.sessions + (sessionId to next),
+                    ),
+                )
+            }
+            return Result.success(updated ?: Session(id = sessionId, hostId = hostId))
+        }
+
+        override suspend fun deleteSession(hostId: String, sessionId: String): Result<Unit> {
+            deletedSessions += sessionId
+            _state.update { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        sessions = cur.snapshot.sessions - sessionId,
+                    ),
+                )
+            }
             return Result.success(Unit)
         }
 
@@ -1744,6 +1785,135 @@ class SkeinAppViewModelTest {
             vm.deleteSession(target.id)
             assertTrue(vm.uiState.value.sessions.none { it.id == target.id })
             assertNull(vm.uiState.value.detailRoute)
+
+            vm.close()
+        }
+
+    @Test
+    fun `delete session confirmation dialog cancels safely and deletes only on confirm`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val sessKeep = Session(
+                id = "sess-confirm-keep",
+                hostId = "host-1",
+                title = "Keep Until Confirmed",
+                status = ProtocolConstants.SESSION_IDLE,
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(snapshot = StateSnapshot(sessions = mapOf(sessKeep.id to sessKeep))),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+            val confirmState = DeleteSessionConfirmState()
+
+            // 1. Requesting deletion opens confirmation without invoking deleteSession.
+            confirmState.request(sessKeep)
+            assertEquals(sessKeep, confirmState.pendingSession)
+            assertTrue(client.deletedSessions.isEmpty())
+            assertTrue(vm.uiState.value.sessions.any { it.id == sessKeep.id })
+
+            // 2. Canceling closes confirmation without deleting.
+            confirmState.cancel()
+            assertNull(confirmState.pendingSession)
+            assertTrue(client.deletedSessions.isEmpty())
+            assertTrue(vm.uiState.value.sessions.any { it.id == sessKeep.id })
+
+            // 3. Confirming after empty state is a safe no-op.
+            assertFalse(confirmState.confirm(vm::deleteSession))
+            assertTrue(client.deletedSessions.isEmpty())
+
+            // 4. Requesting again and confirming invokes deleteSession once and clears pending state.
+            confirmState.request(sessKeep)
+            assertTrue(confirmState.confirm(vm::deleteSession))
+            assertNull(confirmState.pendingSession)
+            assertEquals(listOf(sessKeep.id), client.deletedSessions)
+            assertTrue(vm.uiState.value.sessions.none { it.id == sessKeep.id })
+
+            // 5. Verify bilingual confirmation strings include the target session title.
+            val enTitle = SkeinStringCatalog.resolve("en-US", SkeinStr.session_delete_confirm_title)
+            val enBody = SkeinStringCatalog.resolve("en-US", SkeinStr.session_delete_confirm_body, listOf(sessKeep.title))
+            val zhTitle = SkeinStringCatalog.resolve("zh-CN", SkeinStr.session_delete_confirm_title)
+            val zhBody = SkeinStringCatalog.resolve("zh-CN", SkeinStr.session_delete_confirm_body, listOf(sessKeep.title))
+            assertTrue(enTitle.isNotBlank() && enBody.contains(sessKeep.title))
+            assertTrue(zhTitle.isNotBlank() && zhBody.contains(sessKeep.title))
+
+            vm.close()
+        }
+
+    @Test
+    fun `idle session filter includes stopped sleeping sessions and handleDeepLink auto-clears unread`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val idleSess = Session(
+                id = "sess-idle-1",
+                hostId = "host-1",
+                title = "Idle Session",
+                status = ProtocolConstants.SESSION_IDLE,
+            )
+            val stoppedSess = Session(
+                id = "sess-stopped-1",
+                hostId = "host-1",
+                title = "Sleeping Session",
+                status = ProtocolConstants.SESSION_STOPPED,
+                unread = true,
+            )
+            val runningSess = Session(
+                id = "sess-running-1",
+                hostId = "host-1",
+                title = "Running Session",
+                status = ProtocolConstants.SESSION_RUNNING,
+            )
+            val approvalSess = Session(
+                id = "sess-approval-1",
+                hostId = "host-1",
+                title = "Approval Session",
+                status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+                unreadApprovals = 1,
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(
+                            HostState(
+                                host = HostInfo(id = "host-1", name = "dev", connected = true),
+                                phase = ProtocolConstants.PHASE_LIVE,
+                            ),
+                        ),
+                        sessions = linkedMapOf(
+                            idleSess.id to idleSess,
+                            stoppedSess.id to stoppedSess,
+                            runningSess.id to runningSess,
+                            approvalSess.id to approvalSess,
+                        ),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            // 1. IDLE filter matches BOTH SESSION_IDLE and SESSION_STOPPED (and excludes RUNNING / WAITING_APPROVAL).
+            assertTrue(matchesSessionFilter(idleSess, SessionFilter.IDLE))
+            assertTrue(matchesSessionFilter(stoppedSess, SessionFilter.IDLE))
+            assertFalse(matchesSessionFilter(runningSess, SessionFilter.IDLE))
+            assertFalse(matchesSessionFilter(approvalSess, SessionFilter.IDLE))
+
+            vm.setSessionFilter(SessionFilter.IDLE)
+            val filteredIds = vm.uiState.value.filteredSessions.map { it.id }.toSet()
+            assertEquals(setOf(idleSess.id, stoppedSess.id), filteredIds)
+
+            // 2. Deep link into an unread session navigates to its timeline and automatically clears unread.
+            assertTrue(vm.uiState.value.sessions.first { it.id == stoppedSess.id }.unread)
+            vm.handleDeepLink("skein://session/${stoppedSess.id}?host=host-1")
+            assertEquals(MainTab.SESSIONS, vm.uiState.value.currentTab)
+            assertEquals(DetailRoute.ThreadTimeline(stoppedSess.id), vm.uiState.value.detailRoute)
+            assertEquals(listOf(Triple(stoppedSess.id, false, null)), client.sessionStateUpdates)
+            assertFalse(vm.uiState.value.sessions.first { it.id == stoppedSess.id }.unread)
 
             vm.close()
         }

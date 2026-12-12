@@ -424,22 +424,49 @@ func (q *ApprovalQueue) ListPending(sessionID string) []protocol.ApprovalRequest
 	return out
 }
 
-// CancelSessionApprovals cancels all pending approval requests for sessionID.
+// CancelSessionApprovals cancels all pending approval requests for sessionID,
+// synchronously persisting fallback DecisionDeny events before waking waiting
+// harness goroutines so subsequent session transitions (such as SleepSession)
+// observe deterministic ordering without late async status clobbering.
 func (q *ApprovalQueue) CancelSessionApprovals(sessionID string) {
+	if q == nil {
+		return
+	}
+	type cancelledItem struct {
+		entry      *approvalEntry
+		approvalID string
+		sessionID  string
+		turnID     string
+		needEmit   bool
+		cancelCh   chan struct{}
+	}
+
 	q.mu.Lock()
-	var toCancel []chan struct{}
-	for _, entry := range q.entries {
+	var items []cancelledItem
+	for approvalID, entry := range q.entries {
 		if entry.req.SessionID == sessionID && !entry.resolved && !entry.expired {
-			toCancel = append(toCancel, entry.cancelCh)
+			entry.expired = true
+			entry.expireReason = "cancelled"
+			items = append(items, cancelledItem{
+				entry:      entry,
+				approvalID: approvalID,
+				sessionID:  entry.req.SessionID,
+				turnID:     entry.turnID,
+				needEmit:   !entry.resolving && entry.reqLogged && !entry.resLogged,
+				cancelCh:   entry.cancelCh,
+			})
 		}
 	}
 	q.mu.Unlock()
 
-	for _, ch := range toCancel {
+	for _, item := range items {
+		if item.needEmit {
+			q.emitFallbackDeny(item.entry, item.approvalID, item.sessionID, item.turnID, "cancelled")
+		}
 		select {
-		case <-ch:
+		case <-item.cancelCh:
 		default:
-			close(ch)
+			close(item.cancelCh)
 		}
 	}
 }

@@ -1223,9 +1223,9 @@ func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
 			prevRunning := app.hookSessionRunning[sess.ID]
 			if !prevRunning && nowRunning {
 				_ = app.vim.EmitHook(vim.HookTurnStarted, meta)
-			} else if prevRunning && !nowRunning && sess.Status != protocol.SessionWaitingApproval {
+			} else if prevRunning && sess.Status == protocol.SessionIdle {
 				_ = app.vim.EmitHook(vim.HookTurnCompleted, meta)
-				if sess.Status != protocol.SessionError && !sess.Muted {
+				if !sess.Muted {
 					app.sound.Play(SoundCueDone)
 				}
 			}

@@ -1679,5 +1679,14 @@
   "actionDescSessionSleep": "Put active session to sleep",
   "actionDescSessionToggleUnread": "Toggle session unread mark",
   "actionDescSessionToggleMute": "Toggle session notification mute",
-  "actionDescSessionDelete": "Delete active session"
+  "actionDescSessionDelete": "Delete active session",
+  "sessionDeleteConfirmTitle": "Delete session?",
+  "sessionDeleteConfirmBody": "Permanently delete \"{title}\" and its local history? This cannot be undone.",
+  "@sessionDeleteConfirmBody": {
+    "placeholders": {
+      "title": { "type": "String" }
+    }
+  },
+  "sessionDeleteConfirmCancel": "Cancel",
+  "sessionDeleteConfirmAction": "Delete"
 }

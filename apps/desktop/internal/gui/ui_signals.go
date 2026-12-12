@@ -16,6 +16,7 @@ func (app *App) initSignals() {
 	app.pickerOpen = ui.NewSignal(false)
 	app.remoteModalOpen = ui.NewSignal(false)
 	app.projectModalOpen = ui.NewSignal(false)
+	app.deleteConfirmOpen = ui.NewSignal(false)
 	app.accessPopoverOpen = ui.NewSignal(false)
 	app.wherePopoverOpen = ui.NewSignal(false)
 	app.modelPickerOpen = ui.NewSignal(false)

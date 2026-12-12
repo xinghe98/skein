@@ -10201,3 +10201,51 @@ func ActionDescSessionDelete() string {
 func (msgs Messages) ActionDescSessionDelete() string {
 	return Catalog.Format(msgs.locale, "actionDescSessionDelete", nil)
 }
+
+// SessionDeleteConfirmTitle says "Delete session?"
+// in the language the app shows.
+func SessionDeleteConfirmTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SessionDeleteConfirmTitle() })
+}
+
+// SessionDeleteConfirmTitle says "Delete session?"
+// in the language of msgs.
+func (msgs Messages) SessionDeleteConfirmTitle() string {
+	return Catalog.Format(msgs.locale, "sessionDeleteConfirmTitle", nil)
+}
+
+// SessionDeleteConfirmBody says "Permanently delete \"{title}\" and its local history? This cannot be undone."
+// in the language the app shows.
+func SessionDeleteConfirmBody(title string) string {
+	return i18n.Say(func(l string) string { return In(l).SessionDeleteConfirmBody(title) })
+}
+
+// SessionDeleteConfirmBody says "Permanently delete \"{title}\" and its local history? This cannot be undone."
+// in the language of msgs.
+func (msgs Messages) SessionDeleteConfirmBody(title string) string {
+	return Catalog.Format(msgs.locale, "sessionDeleteConfirmBody", map[string]any{"title": title})
+}
+
+// SessionDeleteConfirmCancel says "Cancel"
+// in the language the app shows.
+func SessionDeleteConfirmCancel() string {
+	return i18n.Say(func(l string) string { return In(l).SessionDeleteConfirmCancel() })
+}
+
+// SessionDeleteConfirmCancel says "Cancel"
+// in the language of msgs.
+func (msgs Messages) SessionDeleteConfirmCancel() string {
+	return Catalog.Format(msgs.locale, "sessionDeleteConfirmCancel", nil)
+}
+
+// SessionDeleteConfirmAction says "Delete"
+// in the language the app shows.
+func SessionDeleteConfirmAction() string {
+	return i18n.Say(func(l string) string { return In(l).SessionDeleteConfirmAction() })
+}
+
+// SessionDeleteConfirmAction says "Delete"
+// in the language of msgs.
+func (msgs Messages) SessionDeleteConfirmAction() string {
+	return Catalog.Format(msgs.locale, "sessionDeleteConfirmAction", nil)
+}

@@ -188,6 +188,9 @@ type App struct {
 	openProjFocusPending       bool
 	projectModalOpen           *ui.Signal[bool]
 	projectModalDismissedEmpty bool
+	deleteConfirmOpen          *ui.Signal[bool]
+	deleteConfirmTargetID      string
+	deleteConfirmTargetTitle   string
 	browseDirInFlight          bool
 	bootConnecting             bool
 	directoryPicker            DirectoryPickerFunc
@@ -1224,6 +1227,9 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	app.remoteModalOpen.Set(false)
 	app.projectModalOpen.Set(false)
 	app.openProjModalErr = ""
+	app.deleteConfirmOpen.Set(false)
+	app.deleteConfirmTargetID = ""
+	app.deleteConfirmTargetTitle = ""
 	app.sidebarGroupMenuOpen.Set(false)
 	if app.timelineSearchOpen {
 		app.timelineSearchOpen = false
@@ -1616,6 +1622,11 @@ func (app *App) EffectiveLocale() string { return app.effectiveLocale() }
 // IsProjectModalOpen reports whether the strict Open Project modal is open.
 func (app *App) IsProjectModalOpen() bool {
 	return app.projectModalOpen.Peek()
+}
+
+// IsDeleteConfirmOpen reports whether the Delete Session confirmation modal is open.
+func (app *App) IsDeleteConfirmOpen() bool {
+	return ensureBool(&app.deleteConfirmOpen).Peek()
 }
 
 // IsHarnessSwitcherOpen reports whether the unified Model & Harness Picker popover is open.
@@ -2272,6 +2283,9 @@ func (app *App) sessionSlotShortcutHint(slot int) (string, bool) {
 }
 
 func (app *App) selectThreadByShortcutSlot(slot int) bool {
+	if app.isStrictModalOpen() {
+		return false
+	}
 	if slot < 1 || slot > maxSidebarShortcutSlots {
 		return false
 	}
@@ -3502,7 +3516,7 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(vim.ActionSessionDelete, "Delete active session", func(map[string]string) error {
-		app.deleteThread(app.activeThread())
+		app.requestDeleteThread(app.activeThread())
 		return nil
 	})
 
@@ -5036,7 +5050,9 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 	if app.headless || app.window() == nil {
 		reply.Content = src
 		reply.Done = true
-		app.sound.Play(SoundCueDone)
+		if !th.Muted {
+			app.sound.Play(SoundCueDone)
+		}
 		app.drainNextQueuedTurn(th)
 		app.notifySidebar()
 		app.notifyTimeline()
@@ -5089,8 +5105,13 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 				return
 			}
 			reply.Done = true
+			if th.Status == protocol.SessionStopped {
+				return
+			}
 			th.Status = protocol.SessionIdle
-			app.sound.Play(SoundCueDone)
+			if !th.Muted {
+				app.sound.Play(SoundCueDone)
+			}
 			app.drainNextQueuedTurn(th)
 			app.notifySidebar()
 			app.notifyTimeline()
@@ -5180,7 +5201,7 @@ func (app *App) View() {
 
 	strictModalFn := func() bool {
 		app.overlayRev.Get()
-		return app.projectModalOpen.Get() || app.securityAlert != nil
+		return app.projectModalOpen.Get() || app.deleteConfirmOpen.Get() || app.securityAlert != nil
 	}
 
 	root.Children(func() {
@@ -5203,6 +5224,7 @@ func (app *App) View() {
 			app.overlayRev.Get()
 			sRev := app.settingsRev.Get()
 			blocked := app.projectModalOpen.Get() ||
+				app.deleteConfirmOpen.Get() ||
 				app.securityAlert != nil ||
 				app.pickerOpen.Get() ||
 				app.remoteModalOpen.Get() ||
@@ -5278,6 +5300,7 @@ func (app *App) View() {
 	app.renderPickerModal(spec)
 	app.renderRemoteHostsModal(spec)
 	app.renderOpenProjectModal(spec)
+	app.renderDeleteSessionConfirmModal(spec)
 	app.renderKeymapRecorderModal(spec)
 	app.renderActionToast(spec)
 	app.renderSecurityBlockingModal(spec)
@@ -5622,10 +5645,23 @@ func (app *App) bindWindowShortcuts() {
 		})
 	}
 
+	modeMatches := func(eb vim.EffectiveBinding) bool {
+		if eb.Mode == lookupMode {
+			return true
+		}
+		// In Standard mode (non-Vim), ActionSessionDelete is intentionally excluded from
+		// ModeInsert so Vim Insert editing never mis-triggers it; expose its ModeNormal
+		// binding in Standard mode where the confirmation dialog guards against accidents.
+		if !app.vimEnabled && lookupMode == vim.ModeInsert && eb.Mode == vim.ModeNormal && eb.ActionID == vim.ActionSessionDelete {
+			return true
+		}
+		return false
+	}
+
 	// Prefer context-specific bindings before global fallbacks.
 	for _, passGlobal := range []bool{false, true} {
 		for _, eb := range effective {
-			if eb.Mode != lookupMode || !contextMatches(eb.Context) {
+			if !modeMatches(eb) || !contextMatches(eb.Context) {
 				continue
 			}
 			if (eb.Context == vim.CtxGlobal) != passGlobal {
@@ -5710,6 +5746,22 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 			if !app.openProjInFlight && !app.browseDirInFlight {
 				app.closeOpenProjectModal(true)
 			}
+			return true
+		}
+		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab {
+			return false
+		}
+		if ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText {
+			return true
+		}
+		return false
+	}
+
+	// Delete Session Confirmation Modal gate: <Esc> cancels without deleting, Tab cycles buttons,
+	// and unhandled keys never leak to workspace Vim.
+	if app.deleteConfirmOpen.Peek() {
+		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			app.cancelDeleteThread()
 			return true
 		}
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab {

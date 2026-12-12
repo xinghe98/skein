@@ -351,6 +351,9 @@ enum class SkeinStringKey(val id: String) {
     SESSION_ACTION_MUTE("session_action_mute"),
     SESSION_ACTION_SLEEP("session_action_sleep"),
     SESSION_ACTION_UNMUTE("session_action_unmute"),
+    SESSION_DELETE_CONFIRM_ACTION("session_delete_confirm_action"),
+    SESSION_DELETE_CONFIRM_BODY("session_delete_confirm_body"),
+    SESSION_DELETE_CONFIRM_TITLE("session_delete_confirm_title"),
     SESSIONS_ACTIVE_TOOL("sessions_active_tool"),
     SESSIONS_EMPTY("sessions_empty"),
     SESSIONS_FILTER_ALL("sessions_filter_all"),
@@ -957,6 +960,9 @@ object SkeinStr {
     const val session_action_mute: String = "session_action_mute"
     const val session_action_sleep: String = "session_action_sleep"
     const val session_action_unmute: String = "session_action_unmute"
+    const val session_delete_confirm_action: String = "session_delete_confirm_action"
+    const val session_delete_confirm_body: String = "session_delete_confirm_body"
+    const val session_delete_confirm_title: String = "session_delete_confirm_title"
     const val sessions_active_tool: String = "sessions_active_tool"
     const val sessions_empty: String = "sessions_empty"
     const val sessions_filter_all: String = "sessions_filter_all"
@@ -1294,7 +1300,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(594) {
+    private fun buildEnUs(): Map<String, String> = buildMap(597) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1642,6 +1648,9 @@ object SkeinStringCatalog {
         put("session_action_mute", "Mute Notifications")
         put("session_action_sleep", "Sleep")
         put("session_action_unmute", "Unmute Notifications")
+        put("session_delete_confirm_action", "Delete")
+        put("session_delete_confirm_body", "Permanently delete \"%1\$s\" and its local history? This cannot be undone.")
+        put("session_delete_confirm_title", "Delete session?")
         put("sessions_active_tool", "Tool: %1\$s")
         put("sessions_empty", "No sessions match this filter.")
         put("sessions_filter_all", "All")
@@ -1891,7 +1900,7 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(594) {
+    private fun buildZhCn(): Map<String, String> = buildMap(597) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2239,6 +2248,9 @@ object SkeinStringCatalog {
         put("session_action_mute", "静音通知")
         put("session_action_sleep", "休眠")
         put("session_action_unmute", "取消静音")
+        put("session_delete_confirm_action", "确认删除")
+        put("session_delete_confirm_body", "将永久删除「%1\$s」及其本地会话记录，此操作无法撤销。")
+        put("session_delete_confirm_title", "确认删除会话？")
         put("sessions_active_tool", "工具: %1\$s")
         put("sessions_empty", "当前筛选条件下暂无会话。")
         put("sessions_filter_all", "全部")

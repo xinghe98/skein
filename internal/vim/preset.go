@@ -180,7 +180,6 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-p>", ActionID: ActionPickerOpen, Description: "Open picker"},
 		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-p>", ActionID: ActionPickerOpen, Description: "Open picker"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-S-Backspace>", ActionID: ActionSessionDelete, Description: "Delete active session"},
-		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<Cmd-S-Backspace>", ActionID: ActionSessionDelete, Description: "Delete active session"},
 
 		// Quick session switching by visible sidebar slot (Ctrl+1..9 on Windows/Linux, Cmd+1..9 on macOS)
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Cmd-1>", ActionID: ActionSessionSelect1, Description: "Switch to session #1"},

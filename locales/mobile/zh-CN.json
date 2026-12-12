@@ -590,6 +590,9 @@
   "session_action_mute": "静音通知",
   "session_action_unmute": "取消静音",
   "session_action_delete": "删除",
+  "session_delete_confirm_title": "确认删除会话？",
+  "session_delete_confirm_body": "将永久删除「%1$s」及其本地会话记录，此操作无法撤销。",
+  "session_delete_confirm_action": "确认删除",
   "sidebar_badge_sleeping": "已休眠",
   "sidebar_badge_unread": "未读",
   "sidebar_badge_muted": "已静音"

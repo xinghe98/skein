@@ -2914,7 +2914,8 @@ func (o *Orchestrator) SleepSession(ctx context.Context, sessionID string) (prot
 	return sess, nil
 }
 
-// SetSessionState persists per-session unread/muted flags and broadcasts EventSessionUpdated.
+// SetSessionState persists per-session unread/muted flags and broadcasts EventSessionUpdated
+// without bumping updated_at_ms so sidebar Updated sorting remains stable across restarts.
 func (o *Orchestrator) SetSessionState(ctx context.Context, params protocol.SetSessionStateParams) (protocol.Session, error) {
 	sessionID := strings.TrimSpace(params.SessionID)
 	if sessionID == "" {
@@ -2924,7 +2925,7 @@ func (o *Orchestrator) SetSessionState(ctx context.Context, params protocol.SetS
 	if err != nil {
 		return protocol.Session{}, err
 	}
-	if env, err := o.store.AppendEvent(ctx, sess.ID, "", protocol.EventSessionUpdated, sess); err == nil {
+	if env, err := o.store.AppendEventPreservingUpdatedAt(ctx, sess.ID, "", protocol.EventSessionUpdated, sess); err == nil {
 		sess.LastSeq = env.Seq
 		o.hub.Publish(env)
 	}
@@ -3426,7 +3427,9 @@ func (o *Orchestrator) PreviewHandoff(ctx context.Context, params protocol.Hando
 // CloseSession terminates a live SessionHandle (if running) and cancels pending approvals.
 func (o *Orchestrator) CloseSession(sessionID string) error {
 	o.clearSessionCommands(sessionID)
-	o.approvals.CancelSessionApprovals(sessionID)
+	if o.approvals != nil {
+		o.approvals.CancelSessionApprovals(sessionID)
+	}
 
 	o.liveMu.Lock()
 	ls, ok := o.live[sessionID]

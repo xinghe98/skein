@@ -993,6 +993,17 @@ func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev editor.
 				return true
 			}
 		}
+		if ev.Key == ui.KeyBackspace && shift && hasPrimaryMod && !altMod {
+			for _, eb := range app.vim.EffectiveBindings() {
+				if eb.ActionID == vim.ActionSessionDelete && eb.Sequence == "<Cmd-S-Backspace>" {
+					ctrl.syncFromEditorInInsert()
+					if err := app.vim.Registry().Execute(eb.ActionID, eb.Args); err != nil {
+						app.showToastError(err.Error())
+					}
+					return true
+				}
+			}
+		}
 		if ev.Key == ui.KeyEscape && ev.Mods == 0 {
 			if app.hasComposerNonModalPopoverOpen() {
 				return app.handleComposerNonModalPopoverEscape()

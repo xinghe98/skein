@@ -2582,3 +2582,43 @@ func TestSessionSelectSlotBindingsAndCtrlCmdFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionDeleteShortcutExcludedFromInsertMode(t *testing.T) {
+	t0 := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	for _, preset := range []vim.Preset{vim.PresetQwertyHJKL, vim.PresetColemakNEUI} {
+		t.Run(string(preset), func(t *testing.T) {
+			reg := vim.NewActionRegistry()
+			deleteCount := 0
+			reg.Register(vim.ActionSessionDelete, "Delete active session", func(map[string]string) error {
+				deleteCount++
+				return nil
+			})
+			eng := vim.NewEngine(reg)
+			eng.SetPreset(preset)
+
+			// 1. In NORMAL mode, <Cmd-S-Backspace> triggers ActionSessionDelete.
+			eng.SetMode(vim.ModeNormal)
+			eng.SetContext(vim.CtxGlobal)
+			if !eng.HasActiveBinding("<Cmd-S-Backspace>") {
+				t.Fatalf("[%s] expected <Cmd-S-Backspace> active in ModeNormal", preset)
+			}
+			if act, handled := eng.Dispatch(t0, "<Cmd-S-Backspace>"); !handled || act != vim.ActionSessionDelete || deleteCount != 1 {
+				t.Fatalf("[%s] NORMAL <Cmd-S-Backspace> = (%q, %v, count=%d), want (%q, true, 1)",
+					preset, act, handled, deleteCount, vim.ActionSessionDelete)
+			}
+
+			// 2. In INSERT mode (global & composer), <Cmd-S-Backspace> must NOT be bound.
+			eng.SetMode(vim.ModeInsert)
+			for _, ctx := range []vim.Context{vim.CtxGlobal, vim.CtxComposer} {
+				eng.SetContext(ctx)
+				if eng.HasActiveBinding("<Cmd-S-Backspace>") {
+					t.Fatalf("[%s] <Cmd-S-Backspace> must NOT be bound in ModeInsert/%s", preset, ctx)
+				}
+				if act, handled := eng.Dispatch(t0.Add(time.Second), "<Cmd-S-Backspace>"); handled || act != "" || deleteCount != 1 {
+					t.Fatalf("[%s] INSERT/%s <Cmd-S-Backspace> = (%q, %v, count=%d), want (\"\", false, 1)",
+						preset, ctx, act, handled, deleteCount)
+				}
+			}
+		})
+	}
+}

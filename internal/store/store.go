@@ -965,6 +965,17 @@ func (s *Store) GetSessionDigest(ctx context.Context, sessionID string) (protoco
 // the canonical event (preserving any `client_msg_id` field verbatim in `payload_json`),
 // and updates the projected digest columns on `sessions` inside a single write transaction.
 func (s *Store) AppendEvent(ctx context.Context, sessionID, turnID string, typ protocol.EventType, payload any) (protocol.EventEnvelope, error) {
+	return s.appendEvent(ctx, sessionID, turnID, typ, payload, false)
+}
+
+// AppendEventPreservingUpdatedAt behaves like AppendEvent, except it keeps the session's
+// existing `updated_at_ms` untouched so non-activity preference updates (such as toggling
+// unread/muted flags) sync across clients without altering Updated-order sorting.
+func (s *Store) AppendEventPreservingUpdatedAt(ctx context.Context, sessionID, turnID string, typ protocol.EventType, payload any) (protocol.EventEnvelope, error) {
+	return s.appendEvent(ctx, sessionID, turnID, typ, payload, true)
+}
+
+func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ protocol.EventType, payload any, preserveUpdatedAt bool) (protocol.EventEnvelope, error) {
 	var env protocol.EventEnvelope
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(string(typ)) == "" {
 		return env, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id and event type are required", nil)
@@ -990,15 +1001,16 @@ func (s *Store) AppendEvent(ctx context.Context, sessionID, turnID string, typ p
 		summary             string
 		activeTool          string
 		pendingApprovalJSON string
+		curUpdatedMs        int64
 	)
 
 	err = tx.QueryRowContext(ctx, `
 		SELECT session_seq, status, unread_approvals, additions, deletions,
-		       summary, active_tool, pending_approval_json
+		       summary, active_tool, pending_approval_json, updated_at_ms
 		FROM sessions WHERE id = ?
 	`, sessionID).Scan(
 		&curSessionSeq, &status, &unreadApprovals, &additions, &deletions,
-		&summary, &activeTool, &pendingApprovalJSON,
+		&summary, &activeTool, &pendingApprovalJSON, &curUpdatedMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return env, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "session not found", map[string]any{"session_id": sessionID})
@@ -1009,6 +1021,10 @@ func (s *Store) AppendEvent(ctx context.Context, sessionID, turnID string, typ p
 
 	nextSessionSeq := curSessionSeq + 1
 	nowMs := time.Now().UTC().UnixMilli()
+	updatedMs := nowMs
+	if preserveUpdatedAt && curUpdatedMs > 0 {
+		updatedMs = curUpdatedMs
+	}
 
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO session_events (session_id, session_seq, turn_id, event_type, payload_json, created_at_ms)
@@ -1025,6 +1041,15 @@ func (s *Store) AppendEvent(ctx context.Context, sessionID, turnID string, typ p
 
 	// Apply event projection onto session digest columns without mutating payloadJSON.
 	switch typ {
+	case protocol.EventSessionUpdated:
+		var updated protocol.Session
+		if json.Unmarshal(payloadJSON, &updated) == nil && updated.Status == protocol.SessionStopped {
+			status = string(protocol.SessionStopped)
+			activeTool = ""
+			unreadApprovals = 0
+			pendingApprovalJSON = ""
+		}
+
 	case protocol.EventTurnStarted:
 		status = string(protocol.SessionRunning)
 
@@ -1061,7 +1086,13 @@ func (s *Store) AppendEvent(ctx context.Context, sessionID, turnID string, typ p
 			unreadApprovals--
 		}
 		pendingApprovalJSON = ""
-		status = string(protocol.SessionRunning)
+		var resolved protocol.ApprovalResolution
+		_ = json.Unmarshal(payloadJSON, &resolved)
+		isCancelledFallback := resolved.Decision == protocol.DecisionDeny &&
+			(resolved.Note == "cancelled" || resolved.Note == "context_cancelled" || resolved.Note == "daemon_shutdown")
+		if status != string(protocol.SessionStopped) && !isCancelledFallback && unreadApprovals == 0 {
+			status = string(protocol.SessionRunning)
+		}
 
 	case protocol.EventMessageCompleted:
 		var msg protocol.MessageCompletedPayload
@@ -1090,7 +1121,7 @@ func (s *Store) AppendEvent(ctx context.Context, sessionID, turnID string, typ p
 			updated_at_ms         = ?
 		WHERE id = ?
 	`, status, seq, nextSessionSeq, unreadApprovals, additions, deletions,
-		summary, activeTool, pendingApprovalJSON, nowMs, sessionID); err != nil {
+		summary, activeTool, pendingApprovalJSON, updatedMs, sessionID); err != nil {
 		return env, fmt.Errorf("store: update session digest %q: %w", sessionID, err)
 	}
 

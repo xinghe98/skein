@@ -521,6 +521,7 @@ func (app *App) renderWhichKeyOverlay(_ ThemeSpec) {
 		anyModal := ensureBool(&app.pickerOpen).Get() ||
 			ensureBool(&app.remoteModalOpen).Get() ||
 			ensureBool(&app.projectModalOpen).Get() ||
+			ensureBool(&app.deleteConfirmOpen).Get() ||
 			ensureBool(&app.accessPopoverOpen).Get() ||
 			ensureBool(&app.wherePopoverOpen).Get() ||
 			ensureBool(&app.modelPickerOpen).Get() ||
@@ -2254,6 +2255,216 @@ func (app *App) renderSecurityBlockingModal(_ ThemeSpec) {
 									})
 							})
 						})
+				})
+		})
+	})
+}
+
+// -----------------------------------------------------------------------------
+// Delete Session Confirmation Modal
+// -----------------------------------------------------------------------------
+
+func (app *App) requestDeleteThread(th *threadItem) {
+	if th == nil || app.securityAlert != nil {
+		return
+	}
+	app.capturePrevOverlayContext()
+	app.dismissAllTransientOverlays(true)
+	title := strings.TrimSpace(th.Title)
+	if title == "" {
+		title = th.ID
+	}
+	app.deleteConfirmTargetID = th.ID
+	app.deleteConfirmTargetTitle = title
+	ensureBool(&app.deleteConfirmOpen).Set(true)
+	app.vim.SetMode(vim.ModeOverlay)
+	app.vim.SetContext(vim.CtxOverlay)
+	app.notifyOverlay()
+	app.notifyVim()
+	app.notifyShell()
+}
+
+func (app *App) cancelDeleteThread() {
+	if !ensureBool(&app.deleteConfirmOpen).Peek() {
+		return
+	}
+	ensureBool(&app.deleteConfirmOpen).Set(false)
+	app.deleteConfirmTargetID = ""
+	app.deleteConfirmTargetTitle = ""
+	app.returnToNormalFocus(app.restoredOverlayContext())
+	app.notifyOverlay()
+	app.notifyShell()
+}
+
+func (app *App) confirmDeleteThread() {
+	if !ensureBool(&app.deleteConfirmOpen).Peek() {
+		return
+	}
+	targetID := app.deleteConfirmTargetID
+	ensureBool(&app.deleteConfirmOpen).Set(false)
+	app.deleteConfirmTargetID = ""
+	app.deleteConfirmTargetTitle = ""
+
+	var target *threadItem
+	for _, pg := range app.projects {
+		if pg == nil {
+			continue
+		}
+		for _, item := range pg.Threads {
+			if item != nil && item.ID == targetID {
+				target = item
+				break
+			}
+		}
+		if target != nil {
+			break
+		}
+	}
+	if target != nil {
+		app.deleteThread(target)
+	}
+	app.returnToNormalFocus(app.restoredOverlayContext())
+	app.notifyOverlay()
+	app.notifyShell()
+}
+
+func (app *App) renderDeleteSessionConfirmModal(_ ThemeSpec) {
+	open := ensureBool(&app.deleteConfirmOpen)
+	onSignalFall(open, func() {
+		app.deleteConfirmTargetID = ""
+		app.deleteConfirmTargetTitle = ""
+		if app.vim.Mode() == vim.ModeOverlay && !app.flashActive && app.securityAlert == nil && !app.projectModalOpen.Peek() {
+			app.returnToNormalFocus(app.restoredOverlayContext())
+		}
+		app.notifyOverlay()
+		app.notifyShell()
+	})
+
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		backdrop.Key("delete-session-modal-scrim").
+			Style(
+				style.Padding(Space5),
+				transitionModalBackdrop().attr(),
+				style.Background(func() style.Color {
+					app.themeRev.Get()
+					return app.currentTheme().Tokens.BackdropScrim
+				}),
+			).
+			OnClick(func() {
+				app.cancelDeleteThread()
+			})
+		backdrop.OverlayShortcut(0, ui.KeyEscape, func() {
+			app.cancelDeleteThread()
+		})
+
+		panel.Key("delete-session-modal-panel").
+			Role(ui.RoleAlertDialog).
+			Label(func() string {
+				app.shellRev.Get()
+				return app.msgs().SessionDeleteConfirmTitle()
+			}).
+			Style(
+				style.Width(440),
+				style.MaxWidth(style.Percent(92)),
+				style.Padding(20),
+				style.Gap(Space4),
+				style.BorderWidth(1),
+				style.Radius(RadiusCard),
+				style.Dynamic(func() style.Attr {
+					app.themeRev.Get()
+					spec := app.currentTheme()
+					return style.Of(
+						style.Background(spec.ComposerBg),
+						style.BorderColor(spec.Tokens.HairlineBorder),
+						style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 36, Spread: 0, Color: spec.Tokens.ModalShadow}),
+					)
+				}),
+			).
+			OnClick(func() {})
+		animateModalPanelEnter(panel)
+
+		// Header row: danger icon + title
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(Space2)).Children(func() {
+			ui.Box().Style(
+				style.Width(30),
+				style.Height(30),
+				style.Radius(RadiusMD),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.NoShrink(true),
+				style.Background(func() style.Color {
+					app.themeRev.Get()
+					return app.currentTheme().Tokens.StatusFailed.Alpha(0.14)
+				}),
+			).Children(func() {
+				ui.Icon(iconTrash2).Style(
+					style.Width(16),
+					style.Height(16),
+					style.TextColor(func() style.Color {
+						app.themeRev.Get()
+						return app.currentTheme().Tokens.StatusFailed
+					}),
+				)
+			})
+			ui.Text(func() string {
+				app.shellRev.Get()
+				return app.msgs().SessionDeleteConfirmTitle()
+			}).Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(style.Palette.Text), style.Grow(1), style.MinWidth(0))
+		})
+
+		// Body displaying target session title
+		ui.Text(func() string {
+			app.overlayRev.Get()
+			app.shellRev.Get()
+			title := strings.TrimSpace(app.deleteConfirmTargetTitle)
+			if title == "" {
+				title = app.deleteConfirmTargetID
+			}
+			return app.msgs().SessionDeleteConfirmBody(title)
+		}).Key("delete-session-modal-body").
+			Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted))
+
+		// Action buttons: Cancel + Danger Confirm
+		ui.Row().Style(style.Width(style.Fill), style.Gap(Space2), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+			ui.Button(func() string {
+				app.shellRev.Get()
+				return app.msgs().SessionDeleteConfirmCancel()
+			}).Key("btn-delete-session-cancel").
+				Style(
+					style.Padding(6, 14),
+					style.Radius(RadiusMD),
+					transitionInteractiveColors().attr(),
+				).
+				OnClick(func() {
+					app.cancelDeleteThread()
+				})
+
+			ui.Button(func() string {
+				app.shellRev.Get()
+				return app.msgs().SessionDeleteConfirmAction()
+			}).Key("btn-delete-session-confirm").
+				Style(
+					style.Padding(6, 14),
+					style.Radius(RadiusMD),
+					style.FontWeight(style.Bold),
+					style.BorderWidth(1),
+					transitionInteractiveColors().attr(),
+					style.Dynamic(func() style.Attr {
+						app.themeRev.Get()
+						spec := app.currentTheme()
+						dangerBg := spec.Tokens.StatusFailed
+						dangerInk := ContrastInk(dangerBg)
+						return style.Of(
+							style.Background(dangerBg),
+							style.BorderColor(dangerBg),
+							style.TextColor(dangerInk),
+							style.Hover(style.Background(dangerBg.Alpha(0.88)), style.BorderColor(dangerBg.Alpha(0.88))),
+							style.Pressed(style.Background(dangerBg.Alpha(0.80)), style.BorderColor(dangerBg.Alpha(0.80))),
+						)
+					}),
+				).
+				OnClick(func() {
+					app.confirmDeleteThread()
 				})
 		})
 	})

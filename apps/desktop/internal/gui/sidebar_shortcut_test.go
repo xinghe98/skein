@@ -183,7 +183,7 @@ func TestSidebarCtrl1To9SwitchesSessionsAndRendersBadges(t *testing.T) {
 		t.Fatalf("Standard mode slot 4: ActiveThreadID() = %q, want %q", got, alphaIDs[3])
 	}
 
-	// 6. Modal guard: while Quick Picker is open, Ctrl+1 must not switch session behind it.
+	// 6. Modal guard: while Quick Picker or Delete Confirmation modal is open, Ctrl+1..9 must not switch session behind it.
 	if err := app.Vim().Registry().Execute(vim.ActionPickerOpen, nil); err != nil {
 		t.Fatalf("open picker: %v", err)
 	}
@@ -195,6 +195,38 @@ func TestSidebarCtrl1To9SwitchesSessionsAndRendersBadges(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
+
+	// Delete Confirmation modal guard (both Standard mode & Vim mode + direct ActionRegistry call).
+	if err := app.Vim().Registry().Execute(vim.ActionSessionDelete, nil); err != nil {
+		t.Fatalf("open delete confirmation modal: %v", err)
+	}
+	tt.Frame()
+	if !app.IsDeleteConfirmOpen() {
+		t.Fatal("expected Delete Session confirmation modal open before testing Ctrl+1..9 modal guard")
+	}
+	tt.Key(ui.Cmd, ui.Key1)
+	tt.Frame()
+	if got := app.ActiveThreadID(); got != alphaIDs[3] {
+		t.Fatalf("Ctrl+1 while delete confirmation open switched ActiveThreadID to %q, want unchanged %q", got, alphaIDs[3])
+	}
+	if err := app.Vim().Registry().Execute(vim.ActionSessionSelect2, nil); err != nil {
+		t.Fatalf("execute ActionSessionSelect2 while delete confirm open: %v", err)
+	}
+	tt.Frame()
+	if got := app.ActiveThreadID(); got != alphaIDs[3] {
+		t.Fatalf("direct ActionSessionSelect2 while delete confirmation open switched ActiveThreadID to %q, want unchanged %q", got, alphaIDs[3])
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.IsDeleteConfirmOpen() {
+		t.Fatal("expected Escape to dismiss Delete Session confirmation modal")
+	}
+	// After dismissing delete confirmation modal, Ctrl+1 works again.
+	tt.Key(ui.Cmd, ui.Key1)
+	tt.Frame()
+	if got := app.ActiveThreadID(); got != alphaIDs[0] {
+		t.Fatalf("Ctrl+1 after dismissing delete confirmation = %q, want %q", got, alphaIDs[0])
+	}
 
 	// 7. Attention view ordering: main threads (idle/attention) appear above Working drawer threads.
 	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewAttention, nil); err != nil {

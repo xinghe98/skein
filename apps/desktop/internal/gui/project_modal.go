@@ -61,7 +61,7 @@ func (app *App) defaultDirectoryPicker(ctx context.Context, opts DirectoryDialog
 }
 
 func (app *App) isStrictModalOpen() bool {
-	return app.securityAlert != nil || ensureBool(&app.projectModalOpen).Peek()
+	return app.securityAlert != nil || ensureBool(&app.projectModalOpen).Peek() || ensureBool(&app.deleteConfirmOpen).Peek()
 }
 
 func (app *App) openProjectModal(auto bool) {

@@ -601,6 +601,30 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := zh.SettingsKeymapAllActionsSummary(42, 30, 12); got != "共 42 个动作 · 30 已绑定 · 12 未绑定" {
 		t.Fatalf("zh-CN SettingsKeymapAllActionsSummary(42,30,12) = %q", got)
 	}
+	if got := en.SessionDeleteConfirmTitle(); got != "Delete session?" {
+		t.Fatalf("en-US SessionDeleteConfirmTitle = %q", got)
+	}
+	if got := zh.SessionDeleteConfirmTitle(); got != "确认删除会话？" {
+		t.Fatalf("zh-CN SessionDeleteConfirmTitle = %q", got)
+	}
+	if got := en.SessionDeleteConfirmBody("Fix context menu"); !strings.Contains(got, "Fix context menu") {
+		t.Fatalf("en-US SessionDeleteConfirmBody = %q", got)
+	}
+	if got := zh.SessionDeleteConfirmBody("修复右键菜单"); !strings.Contains(got, "修复右键菜单") {
+		t.Fatalf("zh-CN SessionDeleteConfirmBody = %q", got)
+	}
+	if got := en.SessionDeleteConfirmCancel(); got != "Cancel" {
+		t.Fatalf("en-US SessionDeleteConfirmCancel = %q", got)
+	}
+	if got := zh.SessionDeleteConfirmCancel(); got != "取消" {
+		t.Fatalf("zh-CN SessionDeleteConfirmCancel = %q", got)
+	}
+	if got := en.SessionDeleteConfirmAction(); got != "Delete" {
+		t.Fatalf("en-US SessionDeleteConfirmAction = %q", got)
+	}
+	if got := zh.SessionDeleteConfirmAction(); got != "确认删除" {
+		t.Fatalf("zh-CN SessionDeleteConfirmAction = %q", got)
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

@@ -590,6 +590,9 @@
   "session_action_mute": "Mute Notifications",
   "session_action_unmute": "Unmute Notifications",
   "session_action_delete": "Delete",
+  "session_delete_confirm_title": "Delete session?",
+  "session_delete_confirm_body": "Permanently delete \"%1$s\" and its local history? This cannot be undone.",
+  "session_delete_confirm_action": "Delete",
   "sidebar_badge_sleeping": "Sleeping",
   "sidebar_badge_unread": "Unread",
   "sidebar_badge_muted": "Muted"

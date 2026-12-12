@@ -1047,3 +1047,231 @@ func TestStoreMemoryHelpers(t *testing.T) {
 		t.Fatalf("expected memory deleted, got ok=%v err=%v", ok, err)
 	}
 }
+
+func TestUpdateSessionPrefsAndPreservingEventKeepUpdatedAtAndOrder(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "prefs-order.db")
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	tOlder := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	tNewer := tOlder.Add(10 * time.Minute)
+
+	proj := protocol.Project{
+		ID:            "proj_prefs",
+		HostID:        "local",
+		Name:          "skein",
+		RootPath:      "/workspace/skein",
+		DefaultBranch: "main",
+		CreatedAt:     tOlder,
+		UpdatedAt:     tNewer,
+	}
+	if err := st.UpsertProject(ctx, proj); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+
+	sessOld := protocol.Session{
+		ID:         "sess_old",
+		ProjectID:  proj.ID,
+		HostID:     "local",
+		Title:      "Older Thread",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessFullAuto,
+		Status:     protocol.SessionIdle,
+		CreatedAt:  tOlder,
+		UpdatedAt:  tOlder,
+	}
+	sessNew := protocol.Session{
+		ID:         "sess_new",
+		ProjectID:  proj.ID,
+		HostID:     "local",
+		Title:      "Newer Thread",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessFullAuto,
+		Status:     protocol.SessionIdle,
+		CreatedAt:  tNewer,
+		UpdatedAt:  tNewer,
+	}
+	if err := st.CreateSession(ctx, sessOld); err != nil {
+		t.Fatalf("CreateSession old: %v", err)
+	}
+	if err := st.CreateSession(ctx, sessNew); err != nil {
+		t.Fatalf("CreateSession new: %v", err)
+	}
+
+	tVal := true
+	updated, err := st.UpdateSessionPrefs(ctx, sessOld.ID, &tVal, &tVal)
+	if err != nil {
+		t.Fatalf("UpdateSessionPrefs: %v", err)
+	}
+	if !updated.UpdatedAt.Equal(tOlder) {
+		t.Fatalf("UpdateSessionPrefs bumped UpdatedAt: got %v, want %v", updated.UpdatedAt, tOlder)
+	}
+	env, err := st.AppendEventPreservingUpdatedAt(ctx, sessOld.ID, "", protocol.EventSessionUpdated, updated)
+	if err != nil {
+		t.Fatalf("AppendEventPreservingUpdatedAt: %v", err)
+	}
+	if env.Seq == 0 {
+		t.Fatal("expected monotonic seq allocated for EventSessionUpdated")
+	}
+
+	assertOrder := func(label string, s *store.Store) {
+		t.Helper()
+		list, err := s.ListSessions(ctx, proj.ID, false)
+		if err != nil {
+			t.Fatalf("%s: ListSessions: %v", label, err)
+		}
+		if len(list) != 2 {
+			t.Fatalf("%s: expected 2 sessions, got %d", label, len(list))
+		}
+		if list[0].ID != sessNew.ID || list[1].ID != sessOld.ID {
+			t.Fatalf("%s: order mutated after prefs update: got [%s, %s], want [%s, %s]",
+				label, list[0].ID, list[1].ID, sessNew.ID, sessOld.ID)
+		}
+		if !list[1].UpdatedAt.Equal(tOlder) {
+			t.Fatalf("%s: sess_old UpdatedAt = %v, want %v", label, list[1].UpdatedAt, tOlder)
+		}
+		if !list[1].Unread || !list[1].Muted {
+			t.Fatalf("%s: expected sess_old unread=true muted=true, got %+v", label, list[1])
+		}
+	}
+
+	assertOrder("before reopen", st)
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+	assertOrder("after reopen", reopened)
+
+	// Confirm regular activity events still advance updated_at_ms normally.
+	if _, err := reopened.AppendEvent(ctx, sessOld.ID, "turn-active", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "turn-active",
+		Prompt: "Resume work",
+	}); err != nil {
+		t.Fatalf("AppendEvent EventTurnStarted: %v", err)
+	}
+	afterTurn, err := reopened.GetSession(ctx, sessOld.ID)
+	if err != nil {
+		t.Fatalf("GetSession after turn: %v", err)
+	}
+	if !afterTurn.UpdatedAt.After(tNewer) {
+		t.Fatalf("expected EventTurnStarted to advance UpdatedAt past %v, got %v", tNewer, afterTurn.UpdatedAt)
+	}
+}
+
+func TestApprovalResolvedDoesNotReviveStoppedOrCancelledSession(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if err := st.UpsertProject(ctx, protocol.Project{
+		ID:        "proj_appr",
+		HostID:    "local",
+		Name:      "skein",
+		RootPath:  "/workspace/skein",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+
+	createSess := func(id string, status protocol.SessionStatus) protocol.Session {
+		t.Helper()
+		sess := protocol.Session{
+			ID:         id,
+			ProjectID:  "proj_appr",
+			HostID:     "local",
+			Title:      id,
+			Harness:    protocol.HarnessCodex,
+			AccessMode: protocol.AccessAsk,
+			Status:     status,
+			CreatedAt:  now,
+			UpdatedAt:  now,
+		}
+		if err := st.CreateSession(ctx, sess); err != nil {
+			t.Fatalf("CreateSession(%s): %v", id, err)
+		}
+		return sess
+	}
+
+	// 1. Stopped session must NEVER flip back to running on late EventApprovalResolved.
+	stoppedSess := createSess("sess_stopped", protocol.SessionWaitingApproval)
+	if _, err := st.AppendEvent(ctx, stoppedSess.ID, "t1", protocol.EventApprovalRequested, protocol.ApprovalRequest{
+		ApprovalID: "apr_stop_1",
+		SessionID:  stoppedSess.ID,
+		TurnID:     "t1",
+		Kind:       protocol.ApprovalCommand,
+		Command:    "rm -rf /tmp/demo",
+	}); err != nil {
+		t.Fatalf("AppendEvent requested: %v", err)
+	}
+	stoppedSess.Status = protocol.SessionStopped
+	stoppedSess.UnreadApprovals = 0
+	if err := st.UpdateSession(ctx, stoppedSess); err != nil {
+		t.Fatalf("UpdateSession stopped: %v", err)
+	}
+	if _, err := st.AppendEvent(ctx, stoppedSess.ID, "t1", protocol.EventApprovalResolved, protocol.ApprovalResolution{
+		ApprovalID: "apr_stop_1",
+		SessionID:  stoppedSess.ID,
+		Decision:   protocol.DecisionDeny,
+		Note:       "cancelled",
+		ResolvedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("AppendEvent late cancelled resolved: %v", err)
+	}
+	gotStopped, err := st.GetSession(ctx, stoppedSess.ID)
+	if err != nil {
+		t.Fatalf("GetSession stopped: %v", err)
+	}
+	if gotStopped.Status != protocol.SessionStopped {
+		t.Fatalf("expected stopped session to remain stopped after late EventApprovalResolved, got %q", gotStopped.Status)
+	}
+
+	// 2. Normal user approval & normal user deny still restore waiting_approval -> running.
+	for _, tc := range []struct {
+		id       string
+		decision protocol.ApprovalDecision
+		note     string
+	}{
+		{id: "sess_user_approve", decision: protocol.DecisionApproveOnce, note: ""},
+		{id: "sess_user_deny", decision: protocol.DecisionDeny, note: "user declined"},
+	} {
+		s := createSess(tc.id, protocol.SessionRunning)
+		if _, err := st.AppendEvent(ctx, s.ID, "t2", protocol.EventApprovalRequested, protocol.ApprovalRequest{
+			ApprovalID: "apr_" + tc.id,
+			SessionID:  s.ID,
+			TurnID:     "t2",
+			Kind:       protocol.ApprovalCommand,
+			Command:    "go test ./...",
+		}); err != nil {
+			t.Fatalf("%s: AppendEvent requested: %v", tc.id, err)
+		}
+		if _, err := st.AppendEvent(ctx, s.ID, "t2", protocol.EventApprovalResolved, protocol.ApprovalResolution{
+			ApprovalID: "apr_" + tc.id,
+			SessionID:  s.ID,
+			Decision:   tc.decision,
+			Note:       tc.note,
+			ResolvedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("%s: AppendEvent resolved: %v", tc.id, err)
+		}
+		got, err := st.GetSession(ctx, s.ID)
+		if err != nil {
+			t.Fatalf("%s: GetSession: %v", tc.id, err)
+		}
+		if got.Status != protocol.SessionRunning {
+			t.Fatalf("%s: expected status=running after normal %q resolution, got %q", tc.id, tc.decision, got.Status)
+		}
+	}
+}
