@@ -26,9 +26,16 @@ import (
 
 const (
 	healthzProbeTimeout = 1 * time.Second
-	daemonSpawnTimeout  = 5 * time.Second
+	daemonSpawnTimeout  = 10 * time.Second
 	daemonPollInterval  = 50 * time.Millisecond
 )
+
+var loopbackHealthzHTTPClient = &http.Client{
+	Timeout: healthzProbeTimeout,
+	Transport: &http.Transport{
+		Proxy: nil,
+	},
+}
 
 // ProbeLocalDaemon reads <homeDir>/daemon.json and verifies http://<ListenAddr>/healthz
 // responds with 2xx within 1 second without spawning a background process.
@@ -57,8 +64,7 @@ func ProbeLocalDaemon(ctx context.Context, homeDir string) (protocol.DaemonEndpo
 		return zero, fmt.Errorf("client: build healthz request: %w", err)
 	}
 
-	httpClient := &http.Client{Timeout: healthzProbeTimeout}
-	resp, err := httpClient.Do(req)
+	resp, err := loopbackHealthzHTTPClient.Do(req)
 	if err != nil {
 		return zero, fmt.Errorf("client: probe %s: %w", healthURL, err)
 	}
@@ -106,9 +112,11 @@ func ensureLocalDaemonWithPolicy(ctx context.Context, homeDir string, autoSpawn 
 	if err := cmd.Start(); err != nil {
 		return zero, fmt.Errorf("client: auto-spawn skeind (%s): %w", bin, err)
 	}
-	// Reap child process asynchronously so no zombie accumulates while client runs.
+	// Reap child process asynchronously so no zombie accumulates while client runs,
+	// and surface premature exit immediately instead of waiting for the full spawn timeout.
+	exitCh := make(chan error, 1)
 	go func() {
-		_ = cmd.Wait()
+		exitCh <- cmd.Wait()
 	}()
 
 	waitCtx, cancel := context.WithTimeout(ctx, daemonSpawnTimeout)
@@ -126,6 +134,15 @@ func ensureLocalDaemonWithPolicy(ctx context.Context, homeDir string, autoSpawn 
 		}
 
 		select {
+		case exitErr := <-exitCh:
+			// A duplicate-instance guard in skeind may exit 0 if another instance won the race.
+			if ep, probeErr := ProbeLocalDaemon(waitCtx, resolvedHome); probeErr == nil {
+				return ep, nil
+			}
+			if exitErr != nil {
+				return zero, fmt.Errorf("client: spawned skeind (%s) exited prematurely: %w", bin, exitErr)
+			}
+			return zero, fmt.Errorf("client: spawned skeind (%s) exited before becoming healthy: %w", bin, lastErr)
 		case <-waitCtx.Done():
 			if ctx.Err() != nil {
 				return zero, fmt.Errorf("client: wait for spawned skeind cancelled: %w", ctx.Err())
@@ -186,9 +203,13 @@ func resolveDaemonSpawnCommand(homeDir string, spawnCmd []string) (string, []str
 	}
 
 	if exePath, err := os.Executable(); err == nil && exePath != "" {
-		sibling := filepath.Join(filepath.Dir(exePath), binName)
-		if info, statErr := os.Stat(sibling); statErr == nil && !info.IsDir() {
-			return sibling, []string{"-home", homeDir}, nil
+		if found := locateBundledDaemonBinary(exePath, binName); found != "" {
+			return found, []string{"-home", homeDir}, nil
+		}
+		if resolvedExe, symErr := filepath.EvalSymlinks(exePath); symErr == nil && resolvedExe != "" && resolvedExe != exePath {
+			if found := locateBundledDaemonBinary(resolvedExe, binName); found != "" {
+				return found, []string{"-home", homeDir}, nil
+			}
 		}
 	}
 
@@ -197,6 +218,25 @@ func resolveDaemonSpawnCommand(homeDir string, spawnCmd []string) (string, []str
 		return "", nil, fmt.Errorf("client: locate %s next to executable or in PATH: %w", binName, err)
 	}
 	return lookedUp, []string{"-home", homeDir}, nil
+}
+
+func locateBundledDaemonBinary(exePath, binName string) string {
+	exeDir := filepath.Dir(exePath)
+	candidates := []string{
+		filepath.Join(exeDir, binName),
+	}
+	// macOS .app bundles place bundled executables inside Contents/Resources
+	// while the main binary lives in Contents/MacOS.
+	if runtime.GOOS == "darwin" {
+		candidates = append(candidates, filepath.Join(exeDir, "..", "Resources", binName))
+	}
+	for _, candidate := range candidates {
+		clean := filepath.Clean(candidate)
+		if info, statErr := os.Stat(clean); statErr == nil && !info.IsDir() {
+			return clean
+		}
+	}
+	return ""
 }
 
 func containsHomeFlag(args []string) bool {

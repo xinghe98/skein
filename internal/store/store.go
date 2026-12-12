@@ -1230,6 +1230,7 @@ func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsPa
 		Events:     events,
 		CurrentSeq: curSeq,
 		HasMore:    hasMore,
+		Compacted:  true,
 	}, nil
 }
 

@@ -520,10 +520,49 @@ func (app *App) drainPendingAsyncState() {
 	app.notifySettings()
 }
 
+func (app *App) localConnectErrorText() string {
+	if app == nil {
+		return ""
+	}
+	app.poolMu.Lock()
+	errStr := app.localConnectErr
+	app.poolMu.Unlock()
+	return errStr
+}
+
+func (app *App) isLocalConnecting() bool {
+	if app == nil {
+		return false
+	}
+	app.poolMu.Lock()
+	connecting := app.localConnectInFlight || app.bootConnecting
+	app.poolMu.Unlock()
+	return connecting
+}
+
+func (app *App) retryLocalConnect() {
+	if app == nil || app.pool == nil {
+		return
+	}
+	app.startLocalAutoConnect()
+}
+
 func (app *App) startLocalAutoConnect() {
 	if app.pool == nil {
 		return
 	}
+	app.poolMu.Lock()
+	if app.localConnectInFlight {
+		app.poolMu.Unlock()
+		return
+	}
+	app.localConnectInFlight = true
+	app.bootConnecting = true
+	app.localConnectErr = ""
+	app.poolMu.Unlock()
+	app.poolDirty.Store(true)
+	app.invalidateUI()
+
 	app.bgWG.Add(1)
 	go func() {
 		defer app.bgWG.Done()
@@ -533,6 +572,7 @@ func (app *App) startLocalAutoConnect() {
 		hs, err := app.pool.ConnectLocal(ctx, app.homeDir, true, nil)
 		if err != nil {
 			app.poolMu.Lock()
+			app.localConnectInFlight = false
 			app.localConnectErr = err.Error()
 			app.bootConnecting = false
 			app.poolMu.Unlock()
@@ -546,6 +586,7 @@ func (app *App) startLocalAutoConnect() {
 		app.poolMu.Unlock()
 		app.refreshHostWorkspace(app.bgCtx, hs.Host.ID)
 		app.poolMu.Lock()
+		app.localConnectInFlight = false
 		app.bootConnecting = false
 		app.poolMu.Unlock()
 		app.poolDirty.Store(true)

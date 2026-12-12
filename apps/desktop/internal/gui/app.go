@@ -97,6 +97,7 @@ type App struct {
 	poolDirty            atomic.Bool
 	poolEverSynced       bool
 	usingLivePool        bool
+	localConnectInFlight bool
 	localConnectErr      string
 	hosts                []client.HostState
 	hostMap              map[string]client.HostState

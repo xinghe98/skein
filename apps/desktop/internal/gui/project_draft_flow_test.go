@@ -1887,3 +1887,34 @@ func TestDraftSendAndOptimisticUserBubbleNormalChatLayout(t *testing.T) {
 		assertRectClose(t, "delivered-vs-failed", deliveredBounds, failedBounds, 2)
 	})
 }
+
+func TestLocalAutoConnectFailureShowsDiagnosticAndReconnectAction(t *testing.T) {
+	homeDir := t.TempDir()
+	missingBin := filepath.Join(homeDir, "definitely-missing-skeind.exe")
+
+	pool := client.NewPool(client.PoolOptions{
+		HomeDir:        homeDir,
+		AutoSpawnLocal: true,
+		LocalSpawnCmd:  []string{missingBin},
+	})
+	defer pool.Close()
+
+	app := gui.New(gui.Options{
+		Headless:         true,
+		InitialLocale:    "en-US",
+		Pool:             pool,
+		HomeDir:          homeDir,
+		AutoConnectLocal: true,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1280, 820)
+
+	waitForCondition(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Local host is not connected.") && tt.HasText("definitely-missing-skeind.exe")
+	}, "open project modal surfaces local daemon error diagnostic")
+
+	if _, ok := tt.AccessByRole(ui.RoleButton, "↻ Reconnect"); !ok {
+		t.Fatalf("expected reconnect action button inside open project modal when local daemon fails to connect")
+	}
+}

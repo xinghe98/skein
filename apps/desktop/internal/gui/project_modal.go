@@ -659,8 +659,34 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 						ui.Text(app.msgs().ProjectRemoteHostBrowseHint()).
 							Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 					} else if localDisconnected {
-						ui.Text(app.msgs().ProjectLocalHostDisconnectedHint()).
-							Style(s.FontSize(11), s.TextColor(app.currentTheme().BadgeWarning))
+						spec := app.currentTheme()
+						m := app.msgs()
+						errDetail := app.localConnectErrorText()
+						connecting := app.isLocalConnecting()
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+								ui.Text(m.ProjectLocalHostDisconnectedHint()).
+									Style(s.Grow(1), s.FontSize(11), s.TextColor(spec.BadgeWarning))
+								ui.Button(m.RemoteReconnectAction()).
+									Key("btn-project-modal-reconnect-local").
+									Disabled(connecting).
+									Style(
+										s.FontSize(11),
+										s.TextColor(spec.BadgeWarning),
+										s.Background(spec.BadgeWarning.Alpha(0.14)),
+										s.Padding(SpaceHair, SpaceTight),
+										s.Radius(RadiusPill),
+									).
+									OnClick(func() {
+										app.retryLocalConnect()
+									})
+							})
+							if errDetail != "" {
+								ui.Text(errDetail).
+									Key("project-local-connect-err").
+									Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+							}
+						})
 					}
 				})
 			})

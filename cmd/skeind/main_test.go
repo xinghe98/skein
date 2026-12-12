@@ -189,3 +189,55 @@ func TestSkeindRunWritesEndpointAndServesHealthz(t *testing.T) {
 		t.Fatalf("expected daemon.json to be removed on shutdown, stat err=%v", statErr)
 	}
 }
+
+func TestSkeindReusesExistingHealthyDaemonAndPreservesEndpoint(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "skein-home")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- run(ctx, runOptions{
+			HomeDir:    home,
+			ListenAddr: "127.0.0.1:0",
+		})
+	}()
+
+	var ep protocol.DaemonEndpointFile
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var readErr error
+		ep, readErr = config.ReadDaemonEndpoint(home)
+		if readErr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for primary daemon endpoint: %v", readErr)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// A second skeind run targeting the same homeDir must detect the healthy daemon
+	// and exit cleanly without overwriting or deleting daemon.json.
+	secondCtx, secondCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer secondCancel()
+	if err := run(secondCtx, runOptions{
+		HomeDir:    home,
+		ListenAddr: "127.0.0.1:0",
+	}); err != nil {
+		t.Fatalf("second run returned unexpected error: %v", err)
+	}
+
+	epAfter, err := config.ReadDaemonEndpoint(home)
+	if err != nil {
+		t.Fatalf("primary daemon.json should remain intact: %v", err)
+	}
+	if epAfter.ListenAddr != ep.ListenAddr || epAfter.Token != ep.Token {
+		t.Fatalf("primary daemon.json was modified: got %+v, want %+v", epAfter, ep)
+	}
+
+	cancel()
+	if runErr := <-errCh; runErr != nil {
+		t.Fatalf("primary run shutdown error: %v", runErr)
+	}
+}

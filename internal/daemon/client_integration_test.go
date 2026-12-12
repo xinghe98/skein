@@ -237,3 +237,114 @@ func TestDaemonAndClientPoolEndToEndIntegration(t *testing.T) {
 	}
 	_ = srv
 }
+
+func TestDaemonDeleteSessionSequenceGapAllowsFreshClientConnectLocal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	homeDir := filepath.Join(t.TempDir(), "skein-home")
+	repoRoot := initGitRepo(t)
+	drv := newMockDriver(protocol.HarnessCodex, true)
+
+	srv, _ := startTestServer(t, daemon.Config{
+		HomeDir:        homeDir,
+		HostID:         "host-gap-e2e",
+		HostName:       "dev-gap-station",
+		LoopbackListen: "127.0.0.1:0",
+		WriteEndpoint:  true,
+		Drivers:        []adapter.Driver{drv},
+	})
+
+	seedPool := client.NewPool(client.PoolOptions{HomeDir: homeDir})
+	defer seedPool.Close()
+
+	hs, err := seedPool.ConnectLocal(ctx, homeDir, false, nil)
+	if err != nil {
+		t.Fatalf("seed ConnectLocal: %v", err)
+	}
+
+	proj, err := seedPool.OpenProject(ctx, hs.Host.ID, repoRoot, "gap-repo")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+
+	// Create 3 sessions so deleting #1 creates a head seq gap and deleting #3 creates a tail seq gap.
+	s1, err := seedPool.CreateSession(ctx, hs.Host.ID, protocol.CreateSessionParams{
+		ProjectID:  proj.ID,
+		Title:      "First session (will be deleted)",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessFullAuto,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession s1: %v", err)
+	}
+	s2, err := seedPool.CreateSession(ctx, hs.Host.ID, protocol.CreateSessionParams{
+		ProjectID:  proj.ID,
+		Title:      "Surviving middle session",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessFullAuto,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession s2: %v", err)
+	}
+	s3, err := seedPool.CreateSession(ctx, hs.Host.ID, protocol.CreateSessionParams{
+		ProjectID:  proj.ID,
+		Title:      "Last session (will be deleted)",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessFullAuto,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession s3: %v", err)
+	}
+
+	// Delete s1 and s3 to cascade-delete their session_events and leave head + tail seq gaps.
+	if err := seedPool.DeleteSession(ctx, hs.Host.ID, s1.ID); err != nil {
+		t.Fatalf("DeleteSession s1: %v", err)
+	}
+	if err := seedPool.DeleteSession(ctx, hs.Host.ID, s3.ID); err != nil {
+		t.Fatalf("DeleteSession s3: %v", err)
+	}
+
+	replayCheck, err := srv.Store().ReplayEvents(ctx, protocol.ReplayEventsParams{AfterSeq: 0, Limit: 500})
+	if err != nil {
+		t.Fatalf("Store.ReplayEvents: %v", err)
+	}
+	if !replayCheck.Compacted {
+		t.Fatalf("expected Store.ReplayEvents to report Compacted=true")
+	}
+	if len(replayCheck.Events) == 0 || replayCheck.Events[0].Seq <= 1 {
+		t.Fatalf("expected deleted first session to create head seq gap (>1), got %+v", replayCheck.Events)
+	}
+
+	// Now simulate a freshly launched desktop client connecting with localLastSeq=0.
+	freshPool := client.NewPool(client.PoolOptions{HomeDir: homeDir})
+	defer freshPool.Close()
+
+	freshHS, err := freshPool.ConnectLocal(ctx, homeDir, false, nil)
+	if err != nil {
+		t.Fatalf("fresh ConnectLocal failed across deleted-session seq gap: %v", err)
+	}
+	if freshHS.Phase != client.PhaseLive || !freshHS.Host.Connected {
+		t.Fatalf("expected fresh client PhaseLive, got %+v", freshHS)
+	}
+	if freshHS.SyncLocalSeq < replayCheck.CurrentSeq {
+		t.Fatalf("expected fresh SyncLocalSeq >= %d (crossed tail gap), got %d", replayCheck.CurrentSeq, freshHS.SyncLocalSeq)
+	}
+	if err := freshPool.HydrateHostWorkspace(ctx, freshHS.Host.ID); err != nil {
+		t.Fatalf("HydrateHostWorkspace: %v", err)
+	}
+	snap := freshPool.Snapshot()
+	if snap.Sessions[s2.ID].Title != "Surviving middle session" {
+		t.Fatalf("expected surviving session %q in fresh snapshot, got %+v", s2.ID, snap.Sessions)
+	}
+
+	// Opening another local project must succeed immediately on the live local host.
+	repoRoot2 := initGitRepo(t)
+	proj2, err := freshPool.OpenProject(ctx, freshHS.Host.ID, repoRoot2, "second-local-repo")
+	if err != nil {
+		t.Fatalf("OpenProject on fresh connected client failed: %v", err)
+	}
+	if proj2.ID == "" {
+		t.Fatal("expected non-empty opened project ID")
+	}
+}

@@ -100,6 +100,10 @@ type ReplayEventsResult struct {
 	Events     []EventEnvelope `json:"events"`
 	CurrentSeq uint64          `json:"current_seq"`
 	HasMore    bool            `json:"has_more"`
+	// Compacted reports that this replay page was served directly from the daemon's
+	// authoritative event store where cascading deletes (e.g. session/project removal)
+	// may leave permanent historical sequence gaps rather than transient drops.
+	Compacted bool `json:"compacted,omitempty"`
 }
 
 // CreateSessionParams creates a new session bound to a project/worktree and harness.

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -107,6 +108,15 @@ func run(ctx context.Context, opts runOptions) error {
 	snap := mgr.Current()
 	cfg := snap.Config
 
+	if existing, ok := probeHealthyExistingDaemon(ctx, snap.HomeDir); ok {
+		slog.Info("skeind already running for home; reusing existing daemon",
+			"home", snap.HomeDir,
+			"pid", existing.PID,
+			"addr", existing.ListenAddr,
+		)
+		return nil
+	}
+
 	listenAddr := strings.TrimSpace(opts.ListenAddr)
 	if listenAddr == "" {
 		listenAddr = strings.TrimSpace(cfg.Daemon.LoopbackListen)
@@ -190,4 +200,35 @@ func hostnameOrFallback() string {
 		return "localhost"
 	}
 	return strings.TrimSpace(h)
+}
+
+func probeHealthyExistingDaemon(ctx context.Context, homeDir string) (protocol.DaemonEndpointFile, bool) {
+	ep, err := config.ReadDaemonEndpoint(homeDir)
+	if err != nil {
+		return protocol.DaemonEndpointFile{}, false
+	}
+	addr := strings.TrimSpace(ep.ListenAddr)
+	if addr == "" {
+		return protocol.DaemonEndpointFile{}, false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, "http://"+addr+"/healthz", nil)
+	if err != nil {
+		return protocol.DaemonEndpointFile{}, false
+	}
+	client := &http.Client{
+		Timeout:   1 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return protocol.DaemonEndpointFile{}, false
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return protocol.DaemonEndpointFile{}, false
+	}
+	return ep, true
 }

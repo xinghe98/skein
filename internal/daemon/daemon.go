@@ -717,7 +717,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.wssStartMu.Unlock()
 
 		if s.writeEndpoint {
-			_ = os.Remove(filepath.Join(s.homeDir, config.DaemonEndpointFileName))
+			s.removeOwnedEndpointFile()
 		}
 		if s.relayCancel != nil {
 			s.relayCancel()
@@ -762,6 +762,23 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		shutdownErr = errors.Join(errs...)
 	})
 	return shutdownErr
+}
+
+// removeOwnedEndpointFile deletes <homeDir>/daemon.json only when it still points
+// to this daemon instance, preventing a shutting-down instance from deleting a
+// newer daemon's endpoint file.
+func (s *Server) removeOwnedEndpointFile() {
+	ep, err := config.ReadDaemonEndpoint(s.homeDir)
+	if err != nil {
+		return
+	}
+	if ep.PID != os.Getpid() {
+		return
+	}
+	if ownAddr := s.LoopbackAddr(); ownAddr != "" && strings.TrimSpace(ep.ListenAddr) != "" && strings.TrimSpace(ep.ListenAddr) != ownAddr {
+		return
+	}
+	_ = os.Remove(filepath.Join(s.homeDir, config.DaemonEndpointFileName))
 }
 
 func (s *Server) buildHTTPMux(mode protocol.TransportMode) *http.ServeMux {

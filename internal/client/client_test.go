@@ -1158,6 +1158,22 @@ func TestEnsureLocalDaemonAutoSpawnAndProbe(t *testing.T) {
 	}
 }
 
+func TestEnsureLocalDaemonFailsFastOnPrematureExit(t *testing.T) {
+	homeDir := t.TempDir()
+	start := time.Now()
+	_, err := client.EnsureLocalDaemon(context.Background(), homeDir, []string{
+		os.Args[0],
+		"-test.run=^TestNonExistentHelperThatExitsImmediately$",
+	})
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected EnsureLocalDaemon to fail when spawned helper exits without writing daemon.json")
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("expected fast failure on premature exit, took %s (err=%v)", elapsed, err)
+	}
+}
+
 func TestMultiPageReplaySyncingGateAndLiveProjection(t *testing.T) {
 	token, err := transport.GenerateBearerToken()
 	if err != nil {
@@ -2594,6 +2610,112 @@ func TestPoolReplayGapStopsAndBackfillsWithoutSkipping(t *testing.T) {
 		tl := pool.Snapshot().Timelines["sess-base"]
 		if tl == nil || len(tl.Messages) != 1 || tl.Messages[0].Content != "[2][3]" {
 			t.Fatalf("expected backfilled baseline timeline [2][3], got %+v", tl)
+		}
+	})
+
+	t.Run("compacted_replay_crosses_head_middle_and_tail_deleted_session_gaps", func(t *testing.T) {
+		token, err := transport.GenerateBearerToken()
+		if err != nil {
+			t.Fatalf("GenerateBearerToken: %v", err)
+		}
+		mock := newMockDaemonServer("host-compacted", "compacted", token, nil)
+
+		// Simulate SQLite store after cascading deletes removed seqs 1..840 (head),
+		// 842..850 (middle), and 853..860 (tail), leaving only seq 841, 851, 852 while CurrentSeq=860.
+		ev841, _ := protocol.NewEventEnvelope(841, 1, "sess-live", "t-1", time.Now().UTC(), protocol.EventSessionCreated, protocol.Session{
+			ID:     "sess-live",
+			HostID: "host-compacted",
+			Title:  "Surviving session",
+			Status: protocol.SessionIdle,
+		})
+		ev851, _ := protocol.NewEventEnvelope(851, 2, "sess-live", "t-1", time.Now().UTC(), protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: "m-1",
+			Role:      protocol.RoleAssistant,
+			Delta:     "hello ",
+		})
+		ev852, _ := protocol.NewEventEnvelope(852, 3, "sess-live", "t-1", time.Now().UTC(), protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: "m-1",
+			Role:      protocol.RoleAssistant,
+			Delta:     "world",
+		})
+		mock.mu.Lock()
+		mock.nextSeq = 860
+		mock.mu.Unlock()
+		mock.customReplay = func(p protocol.ReplayEventsParams) (protocol.ReplayEventsResult, *protocol.RPCError, bool) {
+			if p.AfterSeq < 841 {
+				return protocol.ReplayEventsResult{
+					Events:     []protocol.EventEnvelope{*ev841},
+					CurrentSeq: 860,
+					HasMore:    true,
+					Compacted:  true,
+				}, nil, false
+			}
+			if p.AfterSeq < 852 {
+				return protocol.ReplayEventsResult{
+					Events:     []protocol.EventEnvelope{*ev851, *ev852},
+					CurrentSeq: 860,
+					HasMore:    false,
+					Compacted:  true,
+				}, nil, false
+			}
+			return protocol.ReplayEventsResult{
+				Events:     nil,
+				CurrentSeq: 860,
+				HasMore:    false,
+				Compacted:  true,
+			}, nil, false
+		}
+
+		srv := startMockHTTPServer(t, mock)
+		wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+		pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+		defer pool.Close()
+
+		if err := pool.AddHost(protocol.HostInfo{
+			ID:      "host-compacted",
+			Name:    "compacted",
+			Mode:    protocol.TransportLocal,
+			Address: wsAddr,
+		}, token); err != nil {
+			t.Fatalf("AddHost: %v", err)
+		}
+		if err := pool.ConnectHost(context.Background(), "host-compacted"); err != nil {
+			t.Fatalf("ConnectHost across compacted gaps failed: %v", err)
+		}
+
+		st, ok := pool.HostState("host-compacted")
+		if !ok || st.Phase != client.PhaseLive || st.SyncLocalSeq != 860 {
+			t.Fatalf("expected PhaseLive with SyncLocalSeq=860, got ok=%v st=%+v", ok, st)
+		}
+		tl := pool.Snapshot().Timelines["sess-live"]
+		if tl == nil || len(tl.Messages) != 1 || tl.Messages[0].Content != "hello world" {
+			t.Fatalf("expected full surviving timeline 'hello world', got %+v", tl)
+		}
+
+		// Live push across a compacted gap (seq 861 deleted, seq 862 pushed live) must also recover cleanly.
+		ev862, _ := protocol.NewEventEnvelope(862, 4, "sess-live", "t-1", time.Now().UTC(), protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: "m-1",
+			Role:      protocol.RoleAssistant,
+			Delta:     "!",
+		})
+		mock.customReplay = func(p protocol.ReplayEventsParams) (protocol.ReplayEventsResult, *protocol.RPCError, bool) {
+			return protocol.ReplayEventsResult{
+				Events:     []protocol.EventEnvelope{*ev862},
+				CurrentSeq: 862,
+				HasMore:    false,
+				Compacted:  true,
+			}, nil, false
+		}
+		mock.broadcastEvent(*ev862)
+
+		waitForCondition(t, 2*time.Second, func() bool {
+			cur, exists := pool.HostState("host-compacted")
+			return exists && cur.Phase == client.PhaseLive && cur.SyncLocalSeq == 862
+		})
+		tl2 := pool.Snapshot().Timelines["sess-live"]
+		if tl2 == nil || len(tl2.Messages) != 1 || tl2.Messages[0].Content != "hello world!" {
+			t.Fatalf("expected live backfill across compacted gap to yield 'hello world!', got %+v", tl2)
 		}
 	})
 }

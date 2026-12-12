@@ -101,6 +101,7 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 				if statusPill, pillCol, clickable := app.hostBannerBadge(spec, hs); statusPill != "" {
 					if clickable && app.pool != nil {
 						hid := hs.Host.ID
+						isLocal := isLocalHostState(hs)
 						ui.Button(statusPill).Key("btn-header-reconnect").
 							KeepFocus().
 							Style(
@@ -110,6 +111,10 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 								style.Radius(pillRadius),
 							).
 							OnClick(func() {
+								if isLocal {
+									app.retryLocalConnect()
+									return
+								}
 								app.bgWG.Add(1)
 								go func() {
 									defer app.bgWG.Done()
@@ -139,19 +144,22 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 							)
 					}
 				}
-			} else if app.pool != nil && !app.usingLivePool && app.localConnectErr != "" {
-				col := spec.Tokens.StatusApproval
-				ui.Text(m.RemoteOfflineFallback()).
+			} else if app.pool != nil && !app.hasLivePoolHost("host-local") && app.localConnectErrorText() != "" {
+				col := spec.BadgeDeletion
+				ui.Button(m.HostPhaseDisconnected()+" · "+m.RemoteReconnectAction()).
 					Key("header-offline-pill").
-					Role(ui.RoleStatus).
+					KeepFocus().
+					Disabled(app.isLocalConnecting()).
 					Style(
 						style.FontSize(11),
-						style.SingleLine(true),
 						style.TextColor(col),
 						style.Background(col.Alpha(0.14)),
 						style.Padding(SpaceHair, SpaceTight),
 						style.Radius(pillRadius),
-					)
+					).
+					OnClick(func() {
+						app.retryLocalConnect()
+					})
 			}
 		})
 	}

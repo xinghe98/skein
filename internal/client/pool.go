@@ -676,7 +676,15 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			if targetSeq > e.state.SyncTargetSeq {
 				e.state.SyncTargetSeq = targetSeq
 			}
-			delivered, _, gapDetected = p.applyContiguousLocked(hostID, e, page.Events)
+			if page.Compacted {
+				delivered = p.applyAuthoritativeReplayLocked(hostID, e, page.Events)
+				if !page.HasMore && page.CurrentSeq > e.localLastSeq {
+					e.localLastSeq = page.CurrentSeq
+					e.state.SyncLocalSeq = page.CurrentSeq
+				}
+			} else {
+				delivered, _, gapDetected = p.applyContiguousLocked(hostID, e, page.Events)
+			}
 			localLastSeq = e.localLastSeq
 			if localLastSeq > targetSeq {
 				targetSeq = localLastSeq
@@ -840,6 +848,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 
 		var pageDelivered []protocol.EventEnvelope
 		var pageState HostState
+		var pageAdvanced bool
 		p.mu.Lock()
 		e, ok = p.hosts[hostID]
 		if !ok || e.conn != rpcConn {
@@ -853,7 +862,17 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		if targetSeq > e.state.SyncTargetSeq {
 			e.state.SyncTargetSeq = targetSeq
 		}
-		pageDelivered, _, _ = p.applyContiguousLocked(hostID, e, page.Events)
+		prevLocalSeq := e.localLastSeq
+		if page.Compacted {
+			pageDelivered = p.applyAuthoritativeReplayLocked(hostID, e, page.Events)
+			if !page.HasMore && page.CurrentSeq > e.localLastSeq {
+				e.localLastSeq = page.CurrentSeq
+				e.state.SyncLocalSeq = page.CurrentSeq
+			}
+		} else {
+			pageDelivered, _, _ = p.applyContiguousLocked(hostID, e, page.Events)
+		}
+		pageAdvanced = len(pageDelivered) > 0 || e.localLastSeq > prevLocalSeq
 		localLastSeq = e.localLastSeq
 		if localLastSeq > targetSeq {
 			targetSeq = localLastSeq
@@ -872,7 +891,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		}
 		p.emitPhaseAndSubscribers(pageState)
 
-		if len(prefix) > 0 || len(pageDelivered) > 0 {
+		if len(prefix) > 0 || pageAdvanced {
 			catchupGapRetries = 0
 			continue
 		}
@@ -1321,6 +1340,39 @@ func (p *Pool) applyContiguousLocked(
 	return delivered, remainder, gapDetected
 }
 
+// applyAuthoritativeReplayLocked applies an ordered page returned by a compacted
+// authoritative store replay, safely crossing permanent sequence gaps left behind
+// by cascading session/project deletes while preserving strict monotonic ordering.
+func (p *Pool) applyAuthoritativeReplayLocked(
+	hostID string,
+	e *hostEntry,
+	events []protocol.EventEnvelope,
+) []protocol.EventEnvelope {
+	if len(events) == 0 {
+		return nil
+	}
+	sorted := sortEventsBySeq(events)
+	delivered := make([]protocol.EventEnvelope, 0, len(sorted))
+	for _, ev := range sorted {
+		if ev.Seq == 0 {
+			p.proj.applyEvent(hostID, ev)
+			delivered = append(delivered, ev)
+			continue
+		}
+		if ev.Seq <= e.localLastSeq {
+			continue
+		}
+		p.proj.applyEvent(hostID, ev)
+		e.localLastSeq = ev.Seq
+		e.state.SyncLocalSeq = ev.Seq
+		if ev.Seq > e.state.SyncTargetSeq {
+			e.state.SyncTargetSeq = ev.Seq
+		}
+		delivered = append(delivered, ev)
+	}
+	return delivered
+}
+
 func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 	defer p.backfillWG.Done()
 
@@ -1412,6 +1464,7 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 			queueDelivered []protocol.EventEnvelope
 			pageGap        bool
 			queueGap       bool
+			pageAdvanced   bool
 			postState      HostState
 			done           bool
 		)
@@ -1424,7 +1477,17 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 		if page.CurrentSeq > e.state.SyncTargetSeq {
 			e.state.SyncTargetSeq = page.CurrentSeq
 		}
-		pageDelivered, _, pageGap = p.applyContiguousLocked(hostID, e, page.Events)
+		prevLocalSeq := e.localLastSeq
+		if page.Compacted {
+			pageDelivered = p.applyAuthoritativeReplayLocked(hostID, e, page.Events)
+			if !page.HasMore && page.CurrentSeq > e.localLastSeq {
+				e.localLastSeq = page.CurrentSeq
+				e.state.SyncLocalSeq = page.CurrentSeq
+			}
+		} else {
+			pageDelivered, _, pageGap = p.applyContiguousLocked(hostID, e, page.Events)
+		}
+		pageAdvanced = len(pageDelivered) > 0 || e.localLastSeq > prevLocalSeq
 		queueDelivered, e.catchupQueue, queueGap = p.applyContiguousLocked(hostID, e, e.catchupQueue)
 		done = len(e.catchupQueue) == 0 && !pageGap && !queueGap && !page.HasMore
 		if done && len(pageDelivered) == 0 && len(queueDelivered) == 0 {
@@ -1455,7 +1518,7 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 				p.opts.OnEvent(hostID, ev)
 			}
 		}
-		if len(pageDelivered) > 0 || len(queueDelivered) > 0 {
+		if len(pageDelivered) > 0 || len(queueDelivered) > 0 || pageAdvanced {
 			p.emitPhaseAndSubscribers(postState)
 			gapRetries = 0
 			continue
