@@ -747,14 +747,28 @@ func TestPeerCLIUsageValidationAndHelp(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 
 	// Root help
-	if code := Run(context.Background(), []string{}, RunOptions{Stdout: &stdout, Stderr: &stderr}); code != 0 || !strings.Contains(stdout.String(), "Usage: skeind peer") {
-		t.Fatalf("expected help exit 0, got code=%d out=%q", code, stdout.String())
+	if code := Run(context.Background(), []string{}, RunOptions{Stdout: &stdout, Stderr: &stderr}); code != 0 ||
+		!strings.Contains(stdout.String(), "Usage: skeind peer") ||
+		!strings.Contains(stdout.String(), "harnesses") ||
+		!strings.Contains(stdout.String(), "spawn") {
+		t.Fatalf("expected help exit 0 with harnesses & spawn, got code=%d out=%q", code, stdout.String())
 	}
 
 	// Subcommand help
-	stdout.Reset()
-	if code := Run(context.Background(), []string{"send", "--help"}, RunOptions{Stdout: &stdout, Stderr: &stderr}); code != 0 || !strings.Contains(stdout.String(), "skeind peer send") {
-		t.Fatalf("expected send help exit 0, got code=%d out=%q", code, stdout.String())
+	for _, tc := range []struct {
+		sub  string
+		want string
+	}{
+		{"send", "skeind peer send"},
+		{"ask", "skeind peer ask"},
+		{"harnesses", "skeind peer harnesses"},
+		{"spawn", "skeind peer spawn"},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := Run(context.Background(), []string{tc.sub, "--help"}, RunOptions{Stdout: &stdout, Stderr: &stderr}); code != 0 || !strings.Contains(stdout.String(), tc.want) {
+			t.Fatalf("expected %s help exit 0 containing %q, got code=%d out=%q", tc.sub, tc.want, code, stdout.String())
+		}
 	}
 
 	badInvocations := [][]string{
@@ -763,11 +777,33 @@ func TestPeerCLIUsageValidationAndHelp(t *testing.T) {
 		{"read", "sess-1", "--full", "--delta"},
 		{"diff"},
 		{"send", "sess-1"},
+		{"send", "--to", "sess-1"},
+		{"send", "--to", "", "hi"},
+		{"send", "--to", "sess-1", "sess-2", "hi"},
 		{"send", "sess-1", "hi", "--kind", "bogus"},
+		{"send", "sess-1", "hi", "--kind", "spawn"},
 		{"ask", "sess-1", "hi", "--timeout", "0s"},
+		{"ask", "--to", "sess-1"},
+		{"ask", "--to", "", "hi"},
+		{"ask", "--to", "sess-1", "sess-2", "hi"},
 		{"wait"},
 		{"wait", "sess-1", "--until", "bogus"},
 		{"claim"},
+		{"harnesses", "extra-pos"},
+		{"harnesses", "--harness", "bogus"},
+		{"harnesses", "--harness", "pty"},
+		{"spawn"},
+		{"spawn", "--harness", "bogus"},
+		{"spawn", "--harness", "pty"},
+		{"spawn", "--harness", "codex", "--effort", "low", "--reasoning-effort", "high"},
+		{"spawn", "--harness", "codex", "--prompt", "first", "second"},
+		{"spawn", "--harness", "codex", "first", "second"},
+		{"spawn", "--harness", "codex", "--worktree", "--worktree-id", "wt-1"},
+		{"spawn", "--harness", "codex", "--worktree-id", "wt-1", "--branch", "feat/x"},
+		{"spawn", "--harness", "codex", "--worktree-id", "wt-1", "--base", "main"},
+		{"spawn", "--harness", "codex", "--access-mode", "bogus"},
+		{"spawn", "--harness", "codex", "--wait", "--until", "bogus"},
+		{"spawn", "--harness", "codex", "--timeout", "0s"},
 	}
 	for _, args := range badInvocations {
 		stdout.Reset()
@@ -798,5 +834,582 @@ func TestPeerCLIUsageValidationAndHelp(t *testing.T) {
 		if !errors.As(err, &rErr) || rErr.Code != protocol.CodePolicyViolation {
 			t.Fatalf("expected CodePolicyViolation from Dial, got %v", err)
 		}
+	}
+}
+
+func TestPeerCLIHarnessesJSONAndText(t *testing.T) {
+	srv := newMockPeerServer(t, "skp_harnesses_tok")
+	env := envLookup(map[string]string{
+		EnvAddr:      srv.httpAddr(),
+		EnvToken:     "skp_harnesses_tok",
+		EnvSessionID: "sess-caller",
+		EnvProjectID: "proj-h1",
+	})
+
+	var gotParams []protocol.PeerHarnessesParams
+	var mu sync.Mutex
+	srv.on(protocol.MethodPeerHarnesses, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		var p protocol.PeerHarnessesParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		gotParams = append(gotParams, p)
+		mu.Unlock()
+
+		all := []protocol.HarnessInfo{
+			{
+				Kind:          protocol.HarnessCodex,
+				DisplayName:   "Codex",
+				Available:     true,
+				CatalogStatus: "ready",
+				Models: []protocol.ModelInfo{
+					{
+						ID:              "gpt-5.4",
+						DisplayName:     "GPT-5.4",
+						ReasoningEffort: "high",
+						Efforts:         []string{"low", "medium", "high", "xhigh"},
+					},
+				},
+			},
+			{
+				Kind:          protocol.HarnessOMP,
+				DisplayName:   "OMP",
+				Available:     true,
+				CatalogStatus: "ready",
+				Models: []protocol.ModelInfo{
+					{
+						ID:              "claude-sonnet-4-6",
+						ReasoningEffort: "medium",
+						Efforts:         []string{"low", "medium", "high"},
+						Default:         true,
+					},
+					{
+						ID:              "claude-opus-4-6",
+						ReasoningEffort: "high",
+						Efforts:         []string{"medium", "high", "max"},
+					},
+				},
+			},
+			{
+				Kind:          protocol.HarnessAntigravity,
+				DisplayName:   "Antigravity",
+				Available:     false,
+				CatalogStatus: "auth_required",
+				CatalogError:  "login required",
+			},
+		}
+		if p.Harness != "" {
+			var filtered []protocol.HarnessInfo
+			for _, h := range all {
+				if h.Kind == p.Harness {
+					filtered = append(filtered, h)
+				}
+			}
+			return protocol.PeerHarnessesResult{Harnesses: filtered}, nil
+		}
+		return protocol.PeerHarnessesResult{Harnesses: all}, nil
+	})
+
+	run := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Run(context.Background(), args, RunOptions{
+			Stdout:    &out,
+			Stderr:    &errBuf,
+			LookupEnv: env,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// 1. Default text output
+	code, out, errOut := run("harnesses")
+	if code != 0 || errOut != "" {
+		t.Fatalf("harnesses text failed: code=%d stderr=%q", code, errOut)
+	}
+	for _, want := range []string{
+		"codex (available, ready): gpt-5.4 [efforts: low,medium,high,xhigh default=high]",
+		"omp (available, ready):",
+		"claude-sonnet-4-6 (default) [efforts: low,medium,high default=medium]",
+		"claude-opus-4-6 [efforts: medium,high,max default=high]",
+		`agy (unavailable, auth_required): (no models) error="login required"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("harnesses text missing %q in:\n%s", want, out)
+		}
+	}
+
+	// 2. Filtered JSON output with --harness, --refresh, --project
+	code, out, errOut = run("harnesses", "--harness", "codex", "--refresh", "--project", "proj-override", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("harnesses --json failed: code=%d stderr=%q", code, errOut)
+	}
+	var res protocol.PeerHarnessesResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil || len(res.Harnesses) != 1 || res.Harnesses[0].Kind != protocol.HarnessCodex {
+		t.Fatalf("unexpected harnesses --json output: err=%v res=%+v", err, res)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotParams) != 2 {
+		t.Fatalf("expected 2 peer.harnesses calls, got %d", len(gotParams))
+	}
+	if gotParams[0].ProjectID != "proj-h1" || gotParams[0].Harness != "" || gotParams[0].Refresh {
+		t.Fatalf("unexpected first peer.harnesses params: %+v", gotParams[0])
+	}
+	if gotParams[1].ProjectID != "proj-override" || gotParams[1].Harness != protocol.HarnessCodex || !gotParams[1].Refresh {
+		t.Fatalf("unexpected second peer.harnesses params: %+v", gotParams[1])
+	}
+}
+
+func TestPeerCLISpawnAndWait(t *testing.T) {
+	srv := newMockPeerServer(t, "skp_spawn_tok")
+	srv.emitNoise = true
+	env := envLookup(map[string]string{
+		EnvAddr:      srv.httpAddr(),
+		EnvToken:     "skp_spawn_tok",
+		EnvSessionID: "sess-parent",
+		EnvProjectID: "proj-spawn",
+	})
+
+	var (
+		mu          sync.Mutex
+		spawnParams []protocol.PeerSpawnParams
+		waitParams  []protocol.PeerWaitParams
+		waitMode    string
+	)
+
+	srv.on(protocol.MethodPeerSpawn, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		var p protocol.PeerSpawnParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		spawnParams = append(spawnParams, p)
+		idx := len(spawnParams)
+		mu.Unlock()
+
+		wtID := p.WorktreeID
+		if wtID == "" && p.CreateWorktree {
+			wtID = "wt-new"
+		}
+		branch := p.WorktreeBranch
+		if branch == "" && p.CreateWorktree {
+			branch = "skein/auto"
+		}
+		var msg *protocol.PeerMessage
+		if p.Prompt != "" {
+			msg = &protocol.PeerMessage{
+				ID:            "msg-spawn-1",
+				ProjectID:     p.ProjectID,
+				FromSessionID: p.FromSessionID,
+				ToSessionID:   "sess-child-" + string(rune('0'+idx)),
+				Kind:          protocol.PeerMsgSpawn,
+				Body:          p.Prompt,
+				Artifacts:     p.Artifacts,
+				HopDepth:      1,
+			}
+		}
+		sessID := "sess-child-" + string(rune('0'+idx))
+		return protocol.PeerSpawnResult{
+			Session: protocol.Session{
+				ID:              sessID,
+				ProjectID:       p.ProjectID,
+				WorktreeID:      wtID,
+				ParentSessionID: p.FromSessionID,
+				Title:           p.Title,
+				Harness:         p.Harness,
+				Model:           p.Model,
+				ReasoningEffort: p.ReasoningEffort,
+				AccessMode:      p.AccessMode,
+				Status:          protocol.SessionRunning,
+				SourceContext:   &protocol.SessionSourceContext{Branch: branch},
+			},
+			Message:      msg,
+			Dispatched:   p.Prompt != "",
+			HopDepth:     1,
+			DeliveredSeq: 77,
+		}, nil
+	})
+
+	srv.on(protocol.MethodPeerWait, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		var p protocol.PeerWaitParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		waitParams = append(waitParams, p)
+		mode := waitMode
+		mu.Unlock()
+
+		switch mode {
+		case "reply":
+			return protocol.PeerWaitResult{
+				Matched: true,
+				Reason:  "reply",
+				Reply: &protocol.PeerMessage{
+					ID:            "msg-reply-1",
+					FromSessionID: p.TargetSessionID,
+					ToSessionID:   p.CallerSessionID,
+					Kind:          protocol.PeerMsgAnswer,
+					Body:          "All tests pass.",
+				},
+			}, nil
+		case "timeout":
+			return protocol.PeerWaitResult{
+				Matched:  false,
+				TimedOut: true,
+				Reason:   "timeout",
+				Presence: &protocol.PeerPresence{
+					SessionID: p.TargetSessionID,
+					Status:    protocol.SessionRunning,
+					LastSeq:   91,
+				},
+			}, nil
+		default:
+			return protocol.PeerWaitResult{
+				Matched: true,
+				Reason:  p.Until,
+				Presence: &protocol.PeerPresence{
+					SessionID: p.TargetSessionID,
+					Status:    protocol.SessionIdle,
+					LastSeq:   88,
+				},
+			}, nil
+		}
+	})
+
+	run := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Run(context.Background(), args, RunOptions{
+			Stdout:    &out,
+			Stderr:    &errBuf,
+			LookupEnv: env,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// 1. Full spawn flags with --json
+	code, out, errOut := run(
+		"spawn",
+		"--harness", "codex",
+		"--model", "gpt-5.4",
+		"--effort", "high",
+		"--title", "Write unit tests",
+		"--prompt", "add comprehensive tests",
+		"--worktree",
+		"--branch", "feat/peer-tests",
+		"--base", "main",
+		"--access-mode", "auto_edit",
+		"--artifact", "internal/peercli/cli.go",
+		"--artifact", "internal/peercli/client.go",
+		"--timeout", "45s",
+		"--json",
+	)
+	if code != 0 || errOut != "" {
+		t.Fatalf("spawn --json failed: code=%d stderr=%q", code, errOut)
+	}
+	var spawnRes protocol.PeerSpawnResult
+	if err := json.Unmarshal([]byte(out), &spawnRes); err != nil {
+		t.Fatalf("unmarshal spawn --json failed: %v out=%q", err, out)
+	}
+	if spawnRes.Session.ID != "sess-child-1" || spawnRes.Session.Harness != protocol.HarnessCodex ||
+		spawnRes.Session.Model != "gpt-5.4" || spawnRes.Session.ReasoningEffort != "high" ||
+		!spawnRes.Dispatched || spawnRes.HopDepth != 1 || spawnRes.DeliveredSeq != 77 {
+		t.Fatalf("unexpected spawn result: %+v", spawnRes)
+	}
+
+	// 2. Positional prompt + --reasoning-effort alias + --branch implying CreateWorktree + text output
+	code, out, errOut = run(
+		"spawn",
+		"--harness", "omp",
+		"--model", "claude-sonnet-4-6",
+		"--reasoning-effort", "medium",
+		"--branch", "feat/audit",
+		"audit API handlers",
+	)
+	if code != 0 || errOut != "" {
+		t.Fatalf("spawn text failed: code=%d stderr=%q", code, errOut)
+	}
+	if !strings.Contains(out, "spawned sess-child-2 harness=omp model=claude-sonnet-4-6 effort=medium worktree=wt-new dispatched=true hop=1") {
+		t.Fatalf("unexpected spawn text output: %q", out)
+	}
+
+	// 3. Spawn with --worktree-id
+	code, out, errOut = run("spawn", "--harness", "opencode", "--worktree-id", "wt-existing", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("spawn --worktree-id failed: code=%d stderr=%q", code, errOut)
+	}
+
+	// 4. Spawn with --wait (default --until idle) in --json
+	mu.Lock()
+	waitMode = "idle"
+	mu.Unlock()
+	code, out, errOut = run("spawn", "--harness", "codex", "--model", "gpt-5.4", "--effort", "high", "build feature", "--wait", "--timeout", "30s", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("spawn --wait --json failed: code=%d stderr=%q", code, errOut)
+	}
+	var rawMap map[string]any
+	if err := json.Unmarshal([]byte(out), &rawMap); err != nil {
+		t.Fatalf("unmarshal spawn --wait raw map failed: %v", err)
+	}
+	for _, key := range []string{"session", "message", "dispatched", "hop_depth", "delivered_seq", "wait"} {
+		if _, ok := rawMap[key]; !ok {
+			t.Fatalf("expected key %q in spawn --wait JSON, got %q", key, out)
+		}
+	}
+	var swRes SpawnAndWaitResult
+	if err := json.Unmarshal([]byte(out), &swRes); err != nil || swRes.Wait == nil || !swRes.Wait.Matched || swRes.Wait.Reason != "idle" {
+		t.Fatalf("unexpected spawn --wait result: err=%v res=%+v", err, swRes)
+	}
+
+	// 5. Spawn with --wait --until reply in text output
+	mu.Lock()
+	waitMode = "reply"
+	mu.Unlock()
+	code, out, errOut = run("spawn", "--harness", "codex", "--prompt", "check status", "--wait", "--until", "reply")
+	if code != 0 || errOut != "" {
+		t.Fatalf("spawn --wait --until reply text failed: code=%d stderr=%q", code, errOut)
+	}
+	if !strings.Contains(out, "spawned sess-child-5") || !strings.Contains(out, "matched reply msg-reply-1 from sess-child-5: All tests pass.") {
+		t.Fatalf("unexpected spawn --wait reply text output: %q", out)
+	}
+
+	// 6. Spawn with --wait timed out in text output
+	mu.Lock()
+	waitMode = "timeout"
+	mu.Unlock()
+	code, out, errOut = run("spawn", "--harness", "codex", "--prompt", "slow task", "--wait", "--timeout", "5s")
+	if code != 0 || errOut != "" {
+		t.Fatalf("spawn --wait timeout failed: code=%d stderr=%q", code, errOut)
+	}
+	if !strings.Contains(out, "spawned sess-child-6") || !strings.Contains(out, "timed out (reason=timeout)") {
+		t.Fatalf("unexpected spawn --wait timeout text output: %q", out)
+	}
+
+	// Inspect recorded RPC params.
+	mu.Lock()
+	gotSpawns := append([]protocol.PeerSpawnParams(nil), spawnParams...)
+	gotWaits := append([]protocol.PeerWaitParams(nil), waitParams...)
+	mu.Unlock()
+
+	if len(gotSpawns) != 6 {
+		t.Fatalf("expected 6 peer.spawn calls, got %d", len(gotSpawns))
+	}
+	p0 := gotSpawns[0]
+	if p0.ProjectID != "proj-spawn" || p0.FromSessionID != "sess-parent" ||
+		p0.Harness != protocol.HarnessCodex || p0.Model != "gpt-5.4" || p0.ReasoningEffort != "high" ||
+		p0.Title != "Write unit tests" || p0.Prompt != "add comprehensive tests" ||
+		!p0.CreateWorktree || p0.WorktreeBranch != "feat/peer-tests" || p0.BaseBranch != "main" ||
+		p0.AccessMode != protocol.AccessAutoEdit || len(p0.Artifacts) != 2 {
+		t.Fatalf("unexpected first peer.spawn params: %+v", p0)
+	}
+	p1 := gotSpawns[1]
+	if p1.ReasoningEffort != "medium" || p1.Prompt != "audit API handlers" || !p1.CreateWorktree || p1.WorktreeBranch != "feat/audit" {
+		t.Fatalf("unexpected second peer.spawn params: %+v", p1)
+	}
+	p2 := gotSpawns[2]
+	if p2.WorktreeID != "wt-existing" || p2.CreateWorktree {
+		t.Fatalf("unexpected third peer.spawn params: %+v", p2)
+	}
+	if len(gotWaits) != 3 {
+		t.Fatalf("expected 3 peer.wait calls, got %d", len(gotWaits))
+	}
+	if gotWaits[0].TargetSessionID != "sess-child-4" || gotWaits[0].Until != "idle" || gotWaits[0].TimeoutMS != 30000 {
+		t.Fatalf("unexpected first wait params: %+v", gotWaits[0])
+	}
+	if gotWaits[1].TargetSessionID != "sess-child-5" || gotWaits[1].Until != "reply" || gotWaits[1].TimeoutMS != 120000 {
+		t.Fatalf("unexpected second wait params: %+v", gotWaits[1])
+	}
+	if gotWaits[2].TargetSessionID != "sess-child-6" || gotWaits[2].TimeoutMS != 5000 {
+		t.Fatalf("unexpected third wait params: %+v", gotWaits[2])
+	}
+
+	// 7. When peer.spawn fails with an RPC error, --wait must NOT invoke peer.wait.
+	srv.on(protocol.MethodPeerSpawn, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		return nil, protocol.NewPeerHopLimitError(4, 5)
+	})
+	code, out, errOut = run("spawn", "--harness", "codex", "--wait", "--json")
+	if code != 1 || out != "" {
+		t.Fatalf("expected exit code 1 on spawn error, got code=%d out=%q stderr=%q", code, out, errOut)
+	}
+	var rpcErr protocol.RPCError
+	if err := json.Unmarshal([]byte(errOut), &rpcErr); err != nil || rpcErr.ErrorCode != protocol.ErrPeerHopLimitExceeded {
+		t.Fatalf("expected ERR_PEER_HOP_LIMIT_EXCEEDED, err=%v raw=%q", err, errOut)
+	}
+	mu.Lock()
+	afterWaitCount := len(waitParams)
+	mu.Unlock()
+	if afterWaitCount != 3 {
+		t.Fatalf("expected peer.wait not to be called after peer.spawn failure, got %d wait calls", afterWaitCount)
+	}
+}
+
+func TestPeerClientSpawnTimeoutEnforcement(t *testing.T) {
+	srv := newMockPeerServer(t, "skp_timeout_tok")
+	srv.on(protocol.MethodPeerSpawn, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		time.Sleep(300 * time.Millisecond)
+		return protocol.PeerSpawnResult{
+			Session: protocol.Session{ID: "sess-late", Harness: protocol.HarnessCodex},
+		}, nil
+	})
+
+	client, err := Dial(context.Background(), Credentials{
+		Addr:      srv.httpAddr(),
+		Token:     "skp_timeout_tok",
+		SessionID: "sess-parent",
+		ProjectID: "proj-1",
+	})
+	if err != nil {
+		t.Fatalf("Dial failed: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	// Explicit spawn timeout tighter than parent context deadline must enforce spawn timeout.
+	parentCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err = client.Spawn(parentCtx, protocol.PeerSpawnParams{Harness: protocol.HarnessCodex}, 60*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded from Spawn timeout, got %v", err)
+	}
+}
+
+func TestPeerCLISendAndAskToFlagCompatibility(t *testing.T) {
+	srv := newMockPeerServer(t, "skp_to_flag_tok")
+	env := envLookup(map[string]string{
+		EnvAddr:      srv.httpAddr(),
+		EnvToken:     "skp_to_flag_tok",
+		EnvSessionID: "sess-caller",
+		EnvProjectID: "proj-to",
+	})
+
+	var (
+		mu         sync.Mutex
+		sentParams []protocol.PeerSendParams
+		waitParams []protocol.PeerWaitParams
+	)
+	srv.on(protocol.MethodPeerSend, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		var p protocol.PeerSendParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		sentParams = append(sentParams, p)
+		mu.Unlock()
+		return protocol.PeerSendResult{
+			Message: protocol.PeerMessage{
+				ID:            "msg-to-1",
+				ProjectID:     p.ProjectID,
+				FromSessionID: p.FromSessionID,
+				ToSessionID:   p.ToSessionID,
+				Kind:          p.Kind,
+				ReplyToID:     p.ReplyToID,
+				Body:          p.Body,
+			},
+			Woke: p.Wake,
+		}, nil
+	})
+	srv.on(protocol.MethodPeerWait, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		var p protocol.PeerWaitParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		waitParams = append(waitParams, p)
+		mu.Unlock()
+		return protocol.PeerWaitResult{
+			Matched: true,
+			Reason:  "reply",
+			Reply: &protocol.PeerMessage{
+				ID:            "msg-to-reply",
+				FromSessionID: p.TargetSessionID,
+				ReplyToID:     p.ReplyToID,
+				Kind:          protocol.PeerMsgAnswer,
+				Body:          "Confirmed via --to.",
+			},
+		}, nil
+	})
+	srv.on(protocol.MethodPeerMessages, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		return protocol.PeerMessagesResult{
+			Messages: []protocol.PeerMessage{
+				{
+					ID:            "msg-spawn-0",
+					FromSessionID: "sess-parent",
+					ToSessionID:   "sess-caller",
+					Kind:          protocol.PeerMsgSpawn,
+					Body:          "Bootstrap task",
+				},
+			},
+			UnreadCount: 1,
+		}, nil
+	})
+
+	run := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Run(context.Background(), args, RunOptions{
+			Stdout:    &out,
+			Stderr:    &errBuf,
+			LookupEnv: env,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// send --to <id> "<msg>"
+	code, out, errOut := run("send", "--to", "sess-b", "hello via flag", "--wake", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("send --to failed: code=%d stderr=%q", code, errOut)
+	}
+	var sendRes protocol.PeerSendResult
+	if err := json.Unmarshal([]byte(out), &sendRes); err != nil || sendRes.Message.ToSessionID != "sess-b" || sendRes.Message.Body != "hello via flag" || !sendRes.Woke {
+		t.Fatalf("unexpected send --to result: err=%v res=%+v", err, sendRes)
+	}
+
+	// send "<msg>" --to <id> (interspersed)
+	code, _, errOut = run("send", "interspersed msg", "--to", "sess-c", "--kind", "answer", "--reply-to", "msg-0", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("send interspersed --to failed: code=%d stderr=%q", code, errOut)
+	}
+
+	// send --to=<id> -- "-dashed"
+	code, _, errOut = run("send", "--to=sess-d", "--", "-dashed msg")
+	if code != 0 || errOut != "" {
+		t.Fatalf("send --to= with -- failed: code=%d stderr=%q", code, errOut)
+	}
+
+	// send <id> "<msg>" (legacy positional syntax)
+	code, _, errOut = run("send", "sess-e", "positional msg", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("send positional failed: code=%d stderr=%q", code, errOut)
+	}
+
+	// ask --to <id> "<msg>"
+	code, out, errOut = run("ask", "--to", "sess-b", "status?", "--timeout", "10s", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("ask --to --json failed: code=%d stderr=%q", code, errOut)
+	}
+	var askRes AskResult
+	if err := json.Unmarshal([]byte(out), &askRes); err != nil ||
+		askRes.Sent.Message.ToSessionID != "sess-b" ||
+		askRes.Wait.Reply == nil ||
+		askRes.Wait.Reply.Body != "Confirmed via --to." {
+		t.Fatalf("unexpected ask --to result: err=%v res=%+v", err, askRes)
+	}
+
+	// ask "<msg>" --to <id> (interspersed, text mode)
+	code, out, errOut = run("ask", "status again?", "--to", "sess-c")
+	if code != 0 || errOut != "" || !strings.Contains(out, "Confirmed via --to.") {
+		t.Fatalf("ask interspersed --to text failed: code=%d out=%q stderr=%q", code, out, errOut)
+	}
+
+	// messages text renders PeerMsgSpawn nicely
+	code, out, errOut = run("messages")
+	if code != 0 || errOut != "" || !strings.Contains(out, "[spawn/unread]") || !strings.Contains(out, "Bootstrap task") {
+		t.Fatalf("messages spawn rendering failed: code=%d out=%q stderr=%q", code, out, errOut)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sentParams) != 6 {
+		t.Fatalf("expected 6 peer.send calls, got %d", len(sentParams))
+	}
+	if sentParams[0].ToSessionID != "sess-b" || sentParams[0].Body != "hello via flag" ||
+		sentParams[1].ToSessionID != "sess-c" || sentParams[1].Body != "interspersed msg" ||
+		sentParams[2].ToSessionID != "sess-d" || sentParams[2].Body != "-dashed msg" ||
+		sentParams[3].ToSessionID != "sess-e" || sentParams[3].Body != "positional msg" ||
+		sentParams[4].ToSessionID != "sess-b" || sentParams[4].Kind != protocol.PeerMsgQuestion ||
+		sentParams[5].ToSessionID != "sess-c" || sentParams[5].Body != "status again?" {
+		t.Fatalf("unexpected sent params sequence: %+v", sentParams)
+	}
+	if len(waitParams) != 2 || waitParams[0].TargetSessionID != "sess-b" || waitParams[1].TargetSessionID != "sess-c" {
+		t.Fatalf("unexpected wait params sequence: %+v", waitParams)
 	}
 }

@@ -350,6 +350,121 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 							})
 						})
 
+						type parentPillState struct {
+							parentID     string
+							parentHostID string
+							parentLabel  string
+							exists       bool
+						}
+						ui.DynamicOn(func() parentPillState {
+							app.sidebarRev.Get()
+							app.timelineRev.Get()
+							app.shellRev.Get()
+							cur := app.activeThread()
+							if cur == nil || strings.TrimSpace(cur.ParentSessionID) == "" || isTightCenter() {
+								return parentPillState{}
+							}
+							_, label, exists := app.resolveParentThread(cur)
+							return parentPillState{
+								parentID:     strings.TrimSpace(cur.ParentSessionID),
+								parentHostID: cur.HostID,
+								parentLabel:  label,
+								exists:       exists,
+							}
+						}, func(ps parentPillState) {
+							if ps.parentID == "" {
+								return
+							}
+							btn := ui.ButtonBase().Key("btn-thread-parent-"+ps.parentID).
+								Role(ui.RoleButton).
+								KeepFocus().
+								Disabled(!ps.exists).
+								DimDisabled(false).
+								Label(func() string {
+									app.themeRev.Get()
+									m := app.msgs()
+									if ps.exists {
+										return m.ThreadParentTooltip(ps.parentLabel)
+									}
+									return m.ThreadParentBadge(ps.parentLabel) + " · " + m.PeerCardJumpTargetClosed()
+								}).
+								Tooltip(func() string {
+									app.themeRev.Get()
+									m := app.msgs()
+									if ps.exists {
+										return m.ThreadParentTooltip(ps.parentLabel)
+									}
+									return m.PeerCardJumpTargetClosed()
+								}).
+								Style(
+									style.NoShrink(true),
+									style.MaxWidth(190),
+									style.Align(style.Center),
+									style.Gap(Space1),
+									style.Padding(SpaceHair, SpaceTight),
+									style.Radius(pillRadius),
+									transitionInteractiveColors().attr(),
+									style.Dynamic(func() style.Attr {
+										app.themeRev.Get()
+										spec := app.currentTheme()
+										if !ps.exists {
+											return style.Of(
+												style.Background(spec.Tokens.TrayBg),
+												style.BorderWidth(1),
+												style.BorderColor(spec.Tokens.HairlineBorder),
+											)
+										}
+										col := spec.Tokens.StatusPlan
+										return style.Of(
+											style.Cursor(style.CursorPointer),
+											style.Background(col.Alpha(0.14)),
+											style.BorderWidth(1),
+											style.BorderColor(col.Alpha(0.35)),
+											style.Hover(
+												style.BorderColor(col.Alpha(0.65)),
+											),
+										)
+									}),
+								)
+							btn.Children(func() {
+								inkFn := func() style.Color {
+									app.themeRev.Get()
+									spec := app.currentTheme()
+									if !ps.exists {
+										return spec.UI.TextMuted
+									}
+									return spec.Tokens.StatusPlan
+								}
+								ui.Text("↳").Style(
+									style.FontSize(11),
+									style.FontWeight(600),
+									style.SingleLine(true),
+									style.NoShrink(true),
+									style.TextColor(inkFn),
+								)
+								ui.Text(func() string {
+									app.themeRev.Get()
+									return app.msgs().ThreadParentBadge(ps.parentLabel)
+								}).Style(
+									style.FontSize(11),
+									style.FontWeight(500),
+									style.SingleLine(true),
+									style.MinWidth(0),
+									style.TextColor(inkFn),
+								).TruncateMiddle()
+							})
+							if ps.exists {
+								targetHostID := ps.parentHostID
+								targetSID := ps.parentID
+								btn.OnClick(func() {
+									_ = reg.Execute(actionPeerJumpToThread, map[string]string{
+										"host_id":    targetHostID,
+										"session_id": targetSID,
+									})
+								})
+							}
+						})
+
 						ui.Show(func() bool { return !isNarrowCenter() }, func() {
 							ui.Text(func() string {
 								app.sidebarRev.Get()
@@ -2050,26 +2165,48 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 	})
 }
 
-func (app *App) peerKindBadge(spec ThemeSpec, kind protocol.PeerMessageKind) (label string, fg, bg, border style.Color) {
-	m := app.msgs()
+// PeerKindBadgeStyle returns the WCAG AA semantic foreground, background, and border
+// colors for a peer timeline card kind badge.
+func PeerKindBadgeStyle(spec ThemeSpec, kind protocol.PeerMessageKind) (fg, bg, border style.Color) {
 	switch kind {
 	case protocol.PeerMsgQuestion:
 		col := spec.Tokens.StatusWorking
-		return m.PeerKindQuestion(), col, col.Alpha(0.14), col.Alpha(0.35)
+		return col, col.Alpha(0.14), col.Alpha(0.35)
 	case protocol.PeerMsgAnswer:
 		col := spec.Tokens.StatusDone
-		return m.PeerKindAnswer(), col, col.Alpha(0.14), col.Alpha(0.35)
+		return col, col.Alpha(0.14), col.Alpha(0.35)
 	case protocol.PeerMsgAlert:
 		col := spec.Tokens.StatusApproval
-		return m.PeerKindAlert(), col, col.Alpha(0.14), col.Alpha(0.35)
-	case protocol.PeerMsgHandoff:
+		return col, col.Alpha(0.14), col.Alpha(0.35)
+	case protocol.PeerMsgHandoff, protocol.PeerMsgSpawn:
 		col := spec.Tokens.StatusPlan
-		return m.PeerKindHandoff(), col, col.Alpha(0.14), col.Alpha(0.35)
+		return col, col.Alpha(0.14), col.Alpha(0.35)
 	case protocol.PeerMsgClaim:
-		return m.PeerKindClaim(), spec.UI.TextMuted, spec.Tokens.CardBg, spec.Tokens.HairlineBorder
+		return spec.UI.TextMuted, spec.Tokens.CardBg, spec.Tokens.HairlineBorder
 	default:
 		col := spec.Tokens.StatusPlan
-		return m.PeerKindInfo(), col, col.Alpha(0.14), col.Alpha(0.35)
+		return col, col.Alpha(0.14), col.Alpha(0.35)
+	}
+}
+
+func (app *App) peerKindBadge(spec ThemeSpec, kind protocol.PeerMessageKind) (label string, fg, bg, border style.Color) {
+	m := app.msgs()
+	fg, bg, border = PeerKindBadgeStyle(spec, kind)
+	switch kind {
+	case protocol.PeerMsgQuestion:
+		return m.PeerKindQuestion(), fg, bg, border
+	case protocol.PeerMsgAnswer:
+		return m.PeerKindAnswer(), fg, bg, border
+	case protocol.PeerMsgAlert:
+		return m.PeerKindAlert(), fg, bg, border
+	case protocol.PeerMsgHandoff:
+		return m.PeerKindHandoff(), fg, bg, border
+	case protocol.PeerMsgClaim:
+		return m.PeerKindClaim(), fg, bg, border
+	case protocol.PeerMsgSpawn:
+		return m.PeerCardKindSpawn(), fg, bg, border
+	default:
+		return m.PeerKindInfo(), fg, bg, border
 	}
 }
 
@@ -2999,24 +3136,57 @@ func (app *App) renderSessionErrorCard(_ ThemeSpec, th *threadItem, maxW float32
 		})
 }
 
-func (app *App) approvalBoundaryBadge(spec ThemeSpec, boundary protocol.ApprovalBoundary) (string, style.Color) {
-	m := app.msgs()
+// ApprovalBoundaryColor returns the WCAG AA semantic accent color for boundary.
+func ApprovalBoundaryColor(spec ThemeSpec, boundary protocol.ApprovalBoundary) style.Color {
 	switch boundary {
 	case protocol.BoundaryWorkspaceWrite:
-		return m.ApprovalBoundaryWorkspace(), spec.Tokens.StatusWorking
-	case protocol.BoundaryOutsideWorkspace:
-		return m.ApprovalBoundaryOutside(), spec.Tokens.StatusApproval
-	case protocol.BoundaryNetwork:
-		return m.ApprovalBoundaryNetwork(), spec.Tokens.StatusApproval
-	case protocol.BoundarySecrets:
-		return m.ApprovalBoundarySecrets(), spec.Tokens.StatusFailed
-	case protocol.BoundaryDestructiveGit:
-		return m.ApprovalBoundaryDestructive(), spec.Tokens.StatusFailed
+		return spec.Tokens.StatusWorking
+	case protocol.BoundaryOutsideWorkspace, protocol.BoundaryNetwork, protocol.BoundaryPeerWake, protocol.BoundaryPeerSpawn:
+		return spec.Tokens.StatusApproval
+	case protocol.BoundarySecrets, protocol.BoundaryDestructiveGit:
+		return spec.Tokens.StatusFailed
 	case protocol.BoundaryQuestion:
-		return m.ApprovalBoundaryQuestion(), spec.Tokens.StatusPlan
+		return spec.Tokens.StatusPlan
 	default:
-		return m.ApprovalBoundaryCommand(), spec.Tokens.StatusApproval
+		return spec.Tokens.StatusApproval
 	}
+}
+
+func (app *App) approvalBoundaryBadge(spec ThemeSpec, boundary protocol.ApprovalBoundary) (string, style.Color) {
+	m := app.msgs()
+	col := ApprovalBoundaryColor(spec, boundary)
+	switch boundary {
+	case protocol.BoundaryWorkspaceWrite:
+		return m.ApprovalBoundaryWorkspace(), col
+	case protocol.BoundaryOutsideWorkspace:
+		return m.ApprovalBoundaryOutside(), col
+	case protocol.BoundaryNetwork:
+		return m.ApprovalBoundaryNetwork(), col
+	case protocol.BoundarySecrets:
+		return m.ApprovalBoundarySecrets(), col
+	case protocol.BoundaryDestructiveGit:
+		return m.ApprovalBoundaryDestructive(), col
+	case protocol.BoundaryQuestion:
+		return m.ApprovalBoundaryQuestion(), col
+	case protocol.BoundaryPeerWake:
+		return m.ApprovalBoundaryPeerWake(), col
+	case protocol.BoundaryPeerSpawn:
+		return m.ApprovalBoundaryPeerSpawn(), col
+	default:
+		return m.ApprovalBoundaryCommand(), col
+	}
+}
+
+func approvalRequestSummary(req *protocol.ApprovalRequest) string {
+	if req == nil {
+		return ""
+	}
+	for _, candidate := range []string{req.Command, req.FilePath, req.Title, req.ReasonCode, string(req.Kind)} {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func (app *App) renderApprovalBanner(_ ThemeSpec, _ *threadItem, _ *protocol.ApprovalRequest, maxW float32) {
@@ -3137,14 +3307,14 @@ func (app *App) renderApprovalBanner(_ ThemeSpec, _ *threadItem, _ *protocol.App
 						if req == nil {
 							return ""
 						}
-						return "⚠ " + app.msgs().ApprovalBannerTitle(req.Command)
+						return "⚠ " + app.msgs().ApprovalBannerTitle(approvalRequestSummary(req))
 					}).Style(style.FontSize(12), style.FontWeight(style.Bold), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.Text), style.Grow(1)).
 						TruncateMiddle().
 						Tooltip(func() string {
 							app.timelineRev.Get()
 							app.sidebarRev.Get()
 							if _, req := currentReq(); req != nil {
-								return req.Command
+								return approvalRequestSummary(req)
 							}
 							return ""
 						})

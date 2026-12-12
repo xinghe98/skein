@@ -382,6 +382,61 @@ func (app *App) closeModelPicker() {
 	app.notifyVim()
 }
 
+// finishModelPickerSelection settles the model picker popover after a model or
+// harness selection completes. If the newly active model exposes multiple
+// thinking/reasoning effort tiers, the popover stays open and collapses from
+// Stage 2 back to Stage 1 so the user can adjust effort immediately without
+// reopening or losing overlay mode. Otherwise the popover closes cleanly.
+func (app *App) finishModelPickerSelection(targetHarness protocol.HarnessKind, modelID string) {
+	if !ensureBool(&app.modelPickerOpen).Peek() {
+		return
+	}
+	curTh := app.activeThread()
+	hostID := app.effectiveComposerHostID()
+	if curTh != nil && curTh.HostID != "" {
+		hostID = curTh.HostID
+	}
+	if targetHarness == "" {
+		if curTh != nil && curTh.Harness != "" {
+			targetHarness = curTh.Harness
+		} else {
+			targetHarness = app.effectiveComposerHarness()
+		}
+	}
+	_, activeMod := app.resolveActiveModelInfo(curTh)
+	mod := activeMod
+	if trimmedID := strings.TrimSpace(modelID); trimmedID != "" && targetHarness != "" {
+		for _, hi := range app.harnessCatalogForHost(hostID) {
+			if hi.Kind != targetHarness {
+				continue
+			}
+			for _, candidate := range hi.Models {
+				if candidate.ID == trimmedID || strings.EqualFold(candidate.DisplayName, trimmedID) {
+					mod = candidate
+					break
+				}
+			}
+			break
+		}
+	}
+	if len(mod.Efforts) > 1 {
+		app.modelPickerExpanded = false
+		if targetHarness != "" {
+			app.modelPickerTab = string(targetHarness)
+		}
+		ensureString(&app.modelPickerQuery).Set("")
+		app.modelPickerSearchWasFocused = false
+		app.harnessSwitcherErr = ""
+		app.vim.SetMode(vim.ModeOverlay)
+		app.vim.SetContext(vim.CtxOverlay)
+		app.notifyOverlay()
+		app.notifyComposer()
+		app.notifyVim()
+		return
+	}
+	app.closeModelPicker()
+}
+
 func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, modelID, effort string) {
 	if app.harnessSwitchInFlight || app.sessionCreateInFlight || !isStructuredHarness(targetHarness) {
 		return
@@ -441,7 +496,7 @@ func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, mode
 				}
 			}
 		}
-		app.closeModelPicker()
+		app.finishModelPickerSelection(targetHarness, app.draftModel)
 		app.notifyComposer()
 		app.notifyOverlay()
 		app.notifyTimeline()
@@ -466,7 +521,7 @@ func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, mode
 	}
 
 	if modelID == th.ModelLabel && (effort == "" || strings.EqualFold(effort, th.ReasoningEffort)) {
-		app.closeModelPicker()
+		app.finishModelPickerSelection(targetHarness, modelID)
 		return
 	}
 
@@ -543,7 +598,7 @@ func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, mode
 	if effort != "" {
 		th.ReasoningEffort = effort
 	}
-	app.closeModelPicker()
+	app.finishModelPickerSelection(targetHarness, modelID)
 	app.notifyComposer()
 	app.notifySidebar()
 	app.notifyTimeline()
@@ -578,6 +633,7 @@ func (app *App) setActiveThreadEffort(th *threadItem, effort string) {
 		}
 		app.draftEffort = effort
 		app.setDefaultEffortPreference(effort)
+		app.notifyComposer()
 		app.notifyOverlay()
 		return
 	}

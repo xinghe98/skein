@@ -686,3 +686,123 @@ func TestPeerDaemonToClientPoolAndMobileBridgeEndToEnd(t *testing.T) {
 		return len(snap.PeerPresences) == 0 && len(snap.PeerOverlaps) == 0
 	})
 }
+
+func TestPeerSpawnLiveProjectionEndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	homeDir := filepath.Join(t.TempDir(), "skein-spawn-e2e")
+	repoRoot := initGitRepo(t)
+	drvCodex := newPeerTestDriver(protocol.HarnessCodex, true)
+	drvCodex.SetBinaryPath("/host/bin/codex")
+	drvCodex.SetModels([]protocol.ModelInfo{
+		{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", Efforts: []string{"low", "medium", "high"}, Default: true},
+	})
+	drvOMP := newPeerTestDriver(protocol.HarnessOMP, true)
+	drvOMP.SetBinaryPath("/host/bin/omp")
+	drvOMP.SetModels([]protocol.ModelInfo{
+		{ID: "claude-sonnet-4", DisplayName: "Claude Sonnet 4", Efforts: []string{"medium", "high"}, Default: true},
+	})
+
+	autoPol := protocol.DefaultPeerPolicy()
+	autoPol.Policy = protocol.PeerPolicyAutoCollaborate
+	autoPol.WakeCooldownSec = 0
+
+	_, _ = startTestServer(t, daemon.Config{
+		HomeDir:            homeDir,
+		HostID:             "host-spawn-e2e",
+		HostName:           "spawn-e2e-box",
+		LoopbackListen:     "127.0.0.1:0",
+		WriteEndpoint:      true,
+		Drivers:            []adapter.Driver{drvCodex, drvOMP},
+		PeerPolicy:         &autoPol,
+		SkipCatalogPrewarm: true,
+	})
+
+	pool := client.NewPool(client.PoolOptions{HomeDir: homeDir, DisableAutoReconnect: true})
+	defer pool.Close()
+
+	hs, err := pool.ConnectLocal(ctx, homeDir, false, nil)
+	if err != nil {
+		t.Fatalf("ConnectLocal: %v", err)
+	}
+	proj, err := pool.OpenProject(ctx, hs.Host.ID, repoRoot, "spawn-e2e-repo")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	parent, err := pool.CreateSession(ctx, hs.Host.ID, protocol.CreateSessionParams{
+		ProjectID:  proj.ID,
+		Title:      "Orchestrator Parent",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessFullAuto,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession(parent): %v", err)
+	}
+
+	hParent := drvCodex.HandleForSession(parent.ID)
+	creds, err := peercli.DiscoverCredentials(func(k string) (string, bool) {
+		v, ok := hParent.extraEnv[k]
+		return v, ok
+	})
+	if err != nil {
+		t.Fatalf("DiscoverCredentials(parent): %v", err)
+	}
+	pClient, err := peercli.Dial(ctx, creds)
+	if err != nil {
+		t.Fatalf("peercli.Dial(parent): %v", err)
+	}
+	defer pClient.Close()
+
+	// 1. Discover harnesses via peer.harnesses (BinaryPath scrubbed).
+	var harnessesRes protocol.PeerHarnessesResult
+	if err := pClient.Call(ctx, protocol.MethodPeerHarnesses, protocol.PeerHarnessesParams{}, &harnessesRes); err != nil {
+		t.Fatalf("peer.harnesses: %v", err)
+	}
+	if len(harnessesRes.Harnesses) != 2 {
+		t.Fatalf("expected 2 harnesses, got %+v", harnessesRes.Harnesses)
+	}
+	for _, h := range harnessesRes.Harnesses {
+		if h.BinaryPath != "" {
+			t.Fatalf("expected BinaryPath scrubbed in peer.harnesses, got %+v", h)
+		}
+	}
+
+	// 2. Spawn managed child on omp via peer.spawn and verify live projection on client.Pool!
+	var spawnRes protocol.PeerSpawnResult
+	if err := pClient.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness:         protocol.HarnessOMP,
+		Model:           "claude-sonnet-4",
+		ReasoningEffort: "high",
+		Title:           "OMP Reviewer",
+		Prompt:          "Review the diff and report back",
+	}, &spawnRes); err != nil {
+		t.Fatalf("peer.spawn: %v", err)
+	}
+	child := spawnRes.Session
+	if child.ParentSessionID != parent.ID || !spawnRes.Dispatched || spawnRes.Message == nil || spawnRes.Message.Kind != protocol.PeerMsgSpawn {
+		t.Fatalf("unexpected peer.spawn result: %+v", spawnRes)
+	}
+
+	waitUntil(t, 5*time.Second, "client.Pool projects child ParentSessionID and PeerMsgSpawn on both parent & child timelines", func() bool {
+		snap := pool.Snapshot()
+		projChild, ok := snap.Sessions[child.ID]
+		if !ok || projChild.ParentSessionID != parent.ID {
+			return false
+		}
+		tlParent := snap.Timelines[parent.ID]
+		tlChild := snap.Timelines[child.ID]
+		if tlParent == nil || tlChild == nil {
+			return false
+		}
+		hasSpawn := func(tl *client.SessionTimeline) bool {
+			for _, m := range tl.PeerMessages {
+				if m.ID == spawnRes.Message.ID && m.Kind == protocol.PeerMsgSpawn {
+					return true
+				}
+			}
+			return false
+		}
+		return hasSpawn(tlParent) && hasSpawn(tlChild)
+	})
+}

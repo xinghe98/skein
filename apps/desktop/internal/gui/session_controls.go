@@ -399,7 +399,7 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 		}
 		app.setDefaultModelPreference(target, app.draftModel, app.draftEffort)
 		if ensureBool(&app.modelPickerOpen).Peek() {
-			app.closeModelPicker()
+			app.finishModelPickerSelection(target, app.draftModel)
 		} else if app.vim.Mode() == vim.ModeOverlay {
 			app.returnFocusFromComposerPopover()
 		}
@@ -410,7 +410,11 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 	}
 	if th.Harness == target && (modelID == "" || modelID == th.ModelLabel) && (effort == "" || strings.EqualFold(effort, th.ReasoningEffort)) {
 		if ensureBool(&app.modelPickerOpen).Peek() {
-			app.closeModelPicker()
+			resolvedID := modelID
+			if resolvedID == "" {
+				resolvedID = th.ModelLabel
+			}
+			app.finishModelPickerSelection(target, resolvedID)
 		} else if app.vim.Mode() == vim.ModeOverlay {
 			app.returnFocusFromComposerPopover()
 		}
@@ -494,7 +498,7 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 		app.setDefaultModelPreference(target, th.ModelLabel, th.ReasoningEffort)
 	}
 	if ensureBool(&app.modelPickerOpen).Peek() {
-		app.closeModelPicker()
+		app.finishModelPickerSelection(target, th.ModelLabel)
 	} else if app.vim.Mode() == vim.ModeOverlay {
 		app.returnFocusFromComposerPopover()
 	}

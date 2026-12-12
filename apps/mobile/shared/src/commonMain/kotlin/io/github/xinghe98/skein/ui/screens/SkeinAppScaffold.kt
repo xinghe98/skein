@@ -95,16 +95,16 @@ private val ExpandedLayoutBreakpoint = 840.dp
 private sealed interface CompactRoute {
     data object MainTabs : CompactRoute
     data object QrPairing : CompactRoute
-    data object Usage : CompactRoute
+    data object Approvals : CompactRoute
     data class Thread(val sessionId: String?) : CompactRoute
 }
 
 private enum class ExpandedRoute {
     PAIRING,
-    USAGE,
+    APPROVALS,
     SESSIONS,
     HOSTS,
-    APPROVALS,
+    USAGE,
     SETTINGS,
 }
 
@@ -272,7 +272,7 @@ private fun CompactPhoneShell(
 
     val currentRoute: CompactRoute = when (val detail = uiState.detailRoute) {
         is DetailRoute.QrPairing -> CompactRoute.QrPairing
-        is DetailRoute.Usage -> CompactRoute.Usage
+        is DetailRoute.Approvals -> CompactRoute.Approvals
         is DetailRoute.ThreadTimeline -> CompactRoute.Thread(detail.sessionId)
         null -> if (uiState.draftSession != null) CompactRoute.Thread(null) else CompactRoute.MainTabs
     }
@@ -327,8 +327,8 @@ private fun CompactPhoneShell(
                     )
                 }
 
-                CompactRoute.Usage -> {
-                    UsageScreen(
+                CompactRoute.Approvals -> {
+                    ApprovalsScreen(
                         uiState = uiState,
                         actions = actions,
                         onBack = onCloseWorkspace,
@@ -362,7 +362,7 @@ private fun CompactPhoneShell(
                         when (tab) {
                             MainTab.HOSTS -> HostsScreen(uiState = uiState, actions = actions)
                             MainTab.SESSIONS -> SessionsScreen(uiState = uiState, actions = actions)
-                            MainTab.APPROVALS -> ApprovalsScreen(uiState = uiState, actions = actions)
+                            MainTab.USAGE -> UsageScreen(uiState = uiState, actions = actions)
                             MainTab.SETTINGS -> SettingsScreen(uiState = uiState, actions = actions)
                         }
                     }
@@ -391,6 +391,7 @@ private fun CompactPhoneShell(
                         label = skeinString(SkeinStr.nav_sessions),
                         icon = Icons.Outlined.Forum,
                         selected = uiState.currentTab == MainTab.SESSIONS,
+                        badgeCount = uiState.approvals.size,
                         onClick = { actions.onSelectTab(MainTab.SESSIONS) },
                         iconKind = SkeinNavIconKind.SESSIONS,
                     ),
@@ -402,12 +403,11 @@ private fun CompactPhoneShell(
                         iconKind = SkeinNavIconKind.HOSTS,
                     ),
                     SkeinFloatingNavItem(
-                        label = skeinString(SkeinStr.nav_approvals),
-                        icon = Icons.Outlined.CheckCircle,
-                        selected = uiState.currentTab == MainTab.APPROVALS,
-                        badgeCount = uiState.approvals.size,
-                        onClick = { actions.onSelectTab(MainTab.APPROVALS) },
-                        iconKind = SkeinNavIconKind.APPROVALS,
+                        label = skeinString(SkeinStr.nav_usage),
+                        icon = Icons.Outlined.BarChart,
+                        selected = uiState.currentTab == MainTab.USAGE,
+                        onClick = { actions.onSelectTab(MainTab.USAGE) },
+                        iconKind = SkeinNavIconKind.USAGE,
                     ),
                     SkeinFloatingNavItem(
                         label = skeinString(SkeinStr.nav_settings),
@@ -452,17 +452,17 @@ private fun ExpandedSkeinShell(
     }
     val canShowReviewPane = uiState.currentTab == MainTab.SESSIONS &&
         uiState.detailRoute !is DetailRoute.QrPairing &&
-        uiState.detailRoute !is DetailRoute.Usage &&
+        uiState.detailRoute !is DetailRoute.Approvals &&
         !isDraftMode &&
         activeSessionId != null
 
     val expandedRoute = when {
         uiState.detailRoute is DetailRoute.QrPairing -> ExpandedRoute.PAIRING
-        uiState.detailRoute is DetailRoute.Usage -> ExpandedRoute.USAGE
+        uiState.detailRoute is DetailRoute.Approvals -> ExpandedRoute.APPROVALS
         else -> when (uiState.currentTab) {
             MainTab.HOSTS -> ExpandedRoute.HOSTS
             MainTab.SESSIONS -> ExpandedRoute.SESSIONS
-            MainTab.APPROVALS -> ExpandedRoute.APPROVALS
+            MainTab.USAGE -> ExpandedRoute.USAGE
             MainTab.SETTINGS -> ExpandedRoute.SETTINGS
         }
     }
@@ -500,11 +500,24 @@ private fun ExpandedSkeinShell(
                 selected = sessionsSelected,
                 onClick = { actions.onSelectTab(MainTab.SESSIONS) },
                 icon = {
-                    SkeinNavTabGlyph(
-                        kind = SkeinNavIconKind.SESSIONS,
-                        selected = sessionsSelected,
-                        tint = if (sessionsSelected) railFocusedInk else railUnfocusedInk,
-                    )
+                    BadgedBox(
+                        badge = {
+                            if (uiState.approvals.isNotEmpty()) {
+                                Badge(
+                                    containerColor = tokens.statusApproval,
+                                    contentColor = colors.accentText,
+                                ) {
+                                    Text("${uiState.approvals.size}")
+                                }
+                            }
+                        },
+                    ) {
+                        SkeinNavTabGlyph(
+                            kind = SkeinNavIconKind.SESSIONS,
+                            selected = sessionsSelected,
+                            tint = if (sessionsSelected) railFocusedInk else railUnfocusedInk,
+                        )
+                    }
                 },
                 label = {
                     Text(
@@ -537,35 +550,22 @@ private fun ExpandedSkeinShell(
                 },
                 colors = railColors,
             )
-            val approvalsSelected = uiState.currentTab == MainTab.APPROVALS
+            val usageSelected = uiState.currentTab == MainTab.USAGE
             NavigationRailItem(
-                selected = approvalsSelected,
-                onClick = { actions.onSelectTab(MainTab.APPROVALS) },
+                selected = usageSelected,
+                onClick = { actions.onSelectTab(MainTab.USAGE) },
                 icon = {
-                    BadgedBox(
-                        badge = {
-                            if (uiState.approvals.isNotEmpty()) {
-                                Badge(
-                                    containerColor = tokens.statusApproval,
-                                    contentColor = colors.accentText,
-                                ) {
-                                    Text("${uiState.approvals.size}")
-                                }
-                            }
-                        },
-                    ) {
-                        SkeinNavTabGlyph(
-                            kind = SkeinNavIconKind.APPROVALS,
-                            selected = approvalsSelected,
-                            tint = if (approvalsSelected) railFocusedInk else railUnfocusedInk,
-                        )
-                    }
+                    SkeinNavTabGlyph(
+                        kind = SkeinNavIconKind.USAGE,
+                        selected = usageSelected,
+                        tint = if (usageSelected) railFocusedInk else railUnfocusedInk,
+                    )
                 },
                 label = {
                     Text(
-                        text = skeinString(SkeinStr.nav_approvals),
+                        text = skeinString(SkeinStr.nav_usage),
                         fontSize = 11.sp,
-                        fontWeight = if (approvalsSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = if (usageSelected) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
                     )
                 },
@@ -610,15 +610,16 @@ private fun ExpandedSkeinShell(
                     iconSize = 16.dp,
                 )
 
-                val usageActive = uiState.detailRoute is DetailRoute.Usage
+                val approvalsActive = uiState.detailRoute is DetailRoute.Approvals
                 SkeinTonalCircleButton(
-                    icon = Icons.Outlined.BarChart,
-                    contentDescription = skeinString(SkeinStr.usage_action_open_cd),
-                    onClick = actions.onOpenUsage,
+                    icon = Icons.Outlined.CheckCircle,
+                    contentDescription = skeinString(SkeinStr.approvals_action_open_cd),
+                    onClick = actions.onOpenApprovals,
+                    badgeCount = uiState.approvals.size,
                     size = 34.dp,
                     iconSize = 16.dp,
-                    containerColor = if (usageActive) tokens.primaryBtnBg else tokens.secondaryBtnBg,
-                    contentColor = if (usageActive) tokens.primaryBtnText else colors.textMuted,
+                    containerColor = if (approvalsActive) tokens.primaryBtnBg else tokens.secondaryBtnBg,
+                    contentColor = if (approvalsActive) tokens.primaryBtnText else colors.textMuted,
                 )
 
                 if (canShowReviewPane) {
@@ -660,9 +661,9 @@ private fun ExpandedSkeinShell(
                 .padding(framePad),
             transitionSpec = {
                 when {
-                    targetState == ExpandedRoute.PAIRING || targetState == ExpandedRoute.USAGE ->
+                    targetState == ExpandedRoute.PAIRING || targetState == ExpandedRoute.APPROVALS ->
                         SkeinMotion.screenPushTransition(forward = true, reducedMotion = reducedMotion)
-                    initialState == ExpandedRoute.PAIRING || initialState == ExpandedRoute.USAGE ->
+                    initialState == ExpandedRoute.PAIRING || initialState == ExpandedRoute.APPROVALS ->
                         SkeinMotion.screenPushTransition(forward = false, reducedMotion = reducedMotion)
                     else ->
                         SkeinMotion.tabSwitchTransition(
@@ -693,14 +694,14 @@ private fun ExpandedSkeinShell(
                         }
                     }
 
-                    ExpandedRoute.USAGE -> {
+                    ExpandedRoute.APPROVALS -> {
                         SkeinPaneFrame(
                             insetCards = inset,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight(),
                         ) {
-                            UsageScreen(
+                            ApprovalsScreen(
                                 uiState = uiState,
                                 actions = actions,
                                 onBack = onCloseWorkspace,
@@ -823,14 +824,14 @@ private fun ExpandedSkeinShell(
                         }
                     }
 
-                    ExpandedRoute.APPROVALS -> {
+                    ExpandedRoute.USAGE -> {
                         SkeinPaneFrame(
                             insetCards = inset,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight(),
                         ) {
-                            ApprovalsScreen(uiState = uiState, actions = actions)
+                            UsageScreen(uiState = uiState, actions = actions)
                         }
                     }
 

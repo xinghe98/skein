@@ -1875,7 +1875,7 @@ func TestMobileBridgePeerFacadeSnapshotAndEventsJSON(t *testing.T) {
 		t.Fatalf("GetPeerPolicyJSON: %v", err)
 	}
 	var pol protocol.PeerPolicy
-	if err := json.Unmarshal([]byte(polJSON), &pol); err != nil || pol.Policy != protocol.PeerPolicyAmbientRead {
+	if err := json.Unmarshal([]byte(polJSON), &pol); err != nil || pol.Policy != protocol.PeerPolicyAutoCollaborate {
 		t.Fatalf("unexpected GetPeerPolicyJSON: %s (err=%v)", polJSON, err)
 	}
 

@@ -177,7 +177,7 @@ func DefaultConfig() AppConfig {
 			AutoApproveWorkspaceWrites: true,
 		},
 		Peer: PeerConfig{
-			Policy:          string(protocol.PeerPolicyAmbientRead),
+			Policy:          string(protocol.PeerPolicyAutoCollaborate),
 			Ambient:         string(protocol.PeerAmbientDelta),
 			SteerOnConflict: false,
 			MaxHopDepth:     protocol.PeerDefaultMaxHopDepth,
@@ -344,7 +344,7 @@ relay_auto_bind = false
 
 [peer]
 # 多会话协作策略 / Peer collaboration policy: "off" | "ambient_read" | "ask_on_wake" | "auto_collaborate"
-policy = "ambient_read"
+policy = "auto_collaborate"
 # 无感态势注入 / Ambient workspace peer context: "off" | "delta"
 ambient = "delta"
 steer_on_conflict = false

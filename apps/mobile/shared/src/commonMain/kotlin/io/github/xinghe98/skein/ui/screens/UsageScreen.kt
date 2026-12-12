@@ -10,17 +10,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,6 +37,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,18 +66,19 @@ import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.SkeinActionPill
-import io.github.xinghe98.skein.ui.components.SkeinBackButton
 import io.github.xinghe98.skein.ui.components.SkeinBrandId
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
+import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinProjectTile
+import io.github.xinghe98.skein.ui.components.SkeinScreenHeader
 import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
+import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
-import io.github.xinghe98.skein.ui.components.SkeinTopBar
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
@@ -207,7 +214,6 @@ private val UsageHarnessOptions = listOf(
 fun UsageScreen(
     uiState: SkeinUiState,
     actions: SkeinUiActions,
-    onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
@@ -220,57 +226,56 @@ fun UsageScreen(
         .indexOfFirst { it.first == uiState.usageRange }
         .let { if (it >= 0) it else 2 }
 
-    Column(
+    val listState = rememberLazyListState()
+    val scrolled by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+    }
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.surfaceInset)
-            .navigationBarsPadding(),
+            .background(colors.surfaceInset),
     ) {
-        SkeinTopBar(
-            title = skeinString(SkeinStr.usage_title),
-            navigationIcon = {
-                SkeinBackButton(
-                    onClick = onBack,
-                    contentDescription = skeinString(SkeinStr.nav_back),
-                )
-            },
-            actions = {
-                SkeinTonalCircleButton(
-                    icon = Icons.Outlined.Refresh,
-                    contentDescription = skeinString(SkeinStr.usage_action_refresh),
-                    onClick = actions.onRefreshUsage,
-                    enabled = !uiState.usageLoading && !uiState.isUsageRefreshLocked,
-                    size = 32.dp,
-                    iconSize = 16.dp,
-                )
-            },
-        )
-
-        if (uiState.usageLoading && summary != null) {
-            LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
-                color = colors.activeControlTint,
-                trackColor = tokens.sliderTrackBg,
-            )
-        }
-
         LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                top = topInset + 8.dp,
+                bottom = SkeinFloatingChromeBottomPadding + bottomInset,
+            ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Subtitle
-            item(key = "usage-subtitle") {
-                Text(
-                    text = skeinString(SkeinStr.usage_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted,
-                    modifier = Modifier.padding(horizontal = 20.dp),
+            item(key = "usage-header") {
+                SkeinScreenHeader(
+                    title = skeinString(SkeinStr.usage_title),
+                    subtitle = skeinString(SkeinStr.usage_subtitle),
+                    actions = {
+                        SkeinTonalCircleButton(
+                            icon = Icons.Outlined.Refresh,
+                            contentDescription = skeinString(SkeinStr.usage_action_refresh),
+                            onClick = actions.onRefreshUsage,
+                            enabled = !uiState.usageLoading && !uiState.isUsageRefreshLocked,
+                            size = 32.dp,
+                            iconSize = 16.dp,
+                        )
+                    },
                 )
+            }
+
+            if (uiState.usageLoading && summary != null) {
+                item(key = "usage-refresh-progress") {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .height(2.dp)
+                            .clip(CircleShape),
+                        color = colors.activeControlTint,
+                        trackColor = tokens.sliderTrackBg,
+                    )
+                }
             }
 
             // Time range selector
@@ -548,6 +553,8 @@ fun UsageScreen(
                 )
             }
         }
+
+        SkeinStatusBarScrim(scrolled = scrolled, color = colors.surfaceInset)
     }
 }
 

@@ -618,7 +618,7 @@ func New(opts Options) *App {
 		hookSeenPeerMsgs:           make(map[string]bool),
 		hookLastPeerMsgSeq:         make(map[string]uint64),
 		hookSeenOverlaps:           make(map[string]bool),
-		peerPolicyMode:             protocol.PeerPolicyAmbientRead,
+		peerPolicyMode:             protocol.PeerPolicyAutoCollaborate,
 		peerAmbientMode:            protocol.PeerAmbientDelta,
 		soundConfig:                defaultSound,
 		sound:                      NewSoundPlayer(defaultSound, opts.Headless),
@@ -3041,7 +3041,7 @@ func (app *App) registerActions() {
 		return nil
 	})
 
-	reg.Register(vim.ActionModeTerminal, "Focus Ghostty PTY drawer", func(map[string]string) error {
+	reg.Register(vim.ActionModeTerminal, "Focus PTY terminal drawer", func(map[string]string) error {
 		app.toggleTerminal(true)
 		return nil
 	})
@@ -3233,7 +3233,7 @@ func (app *App) registerActions() {
 		return nil
 	})
 
-	reg.Register(vim.ActionToggleTerminal, "Toggle bottom Ghostty PTY drawer", func(map[string]string) error {
+	reg.Register(vim.ActionToggleTerminal, "Toggle bottom PTY drawer", func(map[string]string) error {
 		app.toggleTerminal(!app.terminalOpen)
 		return nil
 	})

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -849,4 +850,267 @@ func TestListBranchesFallbackDefaultResolution(t *testing.T) {
 			t.Fatalf("expected detached fallback IsDefault=true on trunk, got %+v", branchesDetached)
 		}
 	})
+}
+
+func TestValidateBranchNameAndBaseRef(t *testing.T) {
+	validBranches := []string{
+		"main",
+		"feat/worktree-safety",
+		"fix/issue_123-v1.2.3",
+		"user@org/sub/branch",
+		"feat/中文分支",
+	}
+	for _, b := range validBranches {
+		if err := ValidateBranchName(b); err != nil {
+			t.Errorf("ValidateBranchName(%q) unexpected error: %v", b, err)
+		}
+	}
+
+	invalidBranches := []string{
+		"",
+		"   ",
+		"@",
+		"-foo",
+		"-B",
+		"--orphan",
+		"/leading-slash",
+		"trailing-slash/",
+		"feat//double",
+		"feat..bar",
+		"..",
+		"feat@{0}",
+		"feat space",
+		"feat\ttab",
+		"feat\nline",
+		"feat\x00nul",
+		"feat\x7fdel",
+		"feat~1",
+		"feat^2",
+		"feat:colon",
+		"feat?q",
+		"feat*star",
+		"feat[0]",
+		`feat\backslash`,
+		"trailing-dot.",
+		"feat.lock",
+		"feat/bar.lock",
+		"feat.lock/bar",
+		".hidden",
+		"feat/.hidden",
+	}
+	for _, b := range invalidBranches {
+		err := ValidateBranchName(b)
+		assertRPCError(t, err, protocol.ErrInvalidParams)
+	}
+
+	validBaseRefs := []string{
+		"HEAD",
+		"main",
+		"origin/main",
+		"refs/heads/main",
+		"v1.2.3",
+		"HEAD~1",
+		"HEAD^",
+		"0123456789abcdef",
+	}
+	for _, ref := range validBaseRefs {
+		if err := ValidateBaseRef(ref); err != nil {
+			t.Errorf("ValidateBaseRef(%q) unexpected error: %v", ref, err)
+		}
+	}
+
+	invalidBaseRefs := []string{
+		"",
+		"   ",
+		"-n",
+		"--orphan",
+		"--track",
+		"main foo",
+		"main\tfoo",
+		"main\n",
+		"main\x00",
+		"main\x7f",
+		"main..dev",
+		"HEAD@{1}",
+		`origin\main`,
+		"main?",
+		"main*",
+		"main[0]",
+	}
+	for _, ref := range invalidBaseRefs {
+		err := ValidateBaseRef(ref)
+		assertRPCError(t, err, protocol.ErrInvalidParams)
+	}
+}
+
+func TestCreateRejectsOptionInjectionBeforeGit(t *testing.T) {
+	ctx := context.Background()
+	// Use a bogus GitBinary to prove validation rejects option injection BEFORE invoking git.
+	mgr := NewManager(filepath.Join(t.TempDir(), "nonexistent-git-binary"))
+	nonGitDir := t.TempDir()
+	wtDir := filepath.Join(t.TempDir(), "wt-inj")
+
+	cases := []CreateOptions{
+		{RepoRoot: nonGitDir, WorktreeDir: wtDir, Branch: "-foo"},
+		{RepoRoot: nonGitDir, WorktreeDir: wtDir, Branch: "--orphan"},
+		{RepoRoot: nonGitDir, WorktreeDir: wtDir, Branch: "-B"},
+		{RepoRoot: nonGitDir, WorktreeDir: wtDir, Branch: "feat/good", BaseRef: "-n"},
+		{RepoRoot: nonGitDir, WorktreeDir: wtDir, Branch: "feat/good", BaseRef: "--orphan"},
+		{RepoRoot: nonGitDir, WorktreeDir: wtDir, Branch: "feat/good", BaseRef: "main..HEAD"},
+		{RepoRoot: nonGitDir, WorktreeDir: wtDir, Branch: "feat/good", BaseRef: "HEAD@{0}"},
+		{RepoRoot: nonGitDir, WorktreeDir: wtDir, Branch: "feat/good", BaseRef: "main -f"},
+	}
+	for _, opts := range cases {
+		_, err := mgr.Create(ctx, opts)
+		assertRPCError(t, err, protocol.ErrInvalidParams)
+	}
+}
+
+func TestBranchExistsAndRequireNewBranch(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager("")
+	repo := initTestRepo(t)
+	runTestGit(t, repo, "branch", "feat/preexisting")
+
+	// BranchExists unit checks.
+	exists, err := mgr.BranchExists(ctx, repo, "feat/preexisting")
+	if err != nil || !exists {
+		t.Fatalf("BranchExists(feat/preexisting) = (%v, %v), want (true, nil)", exists, err)
+	}
+	exists, err = mgr.BranchExists(ctx, repo, "feat/brand-new")
+	if err != nil || exists {
+		t.Fatalf("BranchExists(feat/brand-new) = (%v, %v), want (false, nil)", exists, err)
+	}
+	if _, err := mgr.BranchExists(ctx, repo, "-foo"); err == nil {
+		t.Fatal("expected BranchExists to reject invalid branch name")
+	} else {
+		assertRPCError(t, err, protocol.ErrInvalidParams)
+	}
+	if _, err := mgr.BranchExists(ctx, t.TempDir(), "main"); err == nil {
+		t.Fatal("expected BranchExists on non-git dir to fail")
+	} else {
+		assertRPCError(t, err, protocol.ErrProjectNotFound)
+	}
+
+	// RequireNewBranch: true must reject pre-existing branch with ErrBranchAlreadyExists.
+	rejectDir := filepath.Join(t.TempDir(), "wt-should-not-exist")
+	_, err = mgr.Create(ctx, CreateOptions{
+		RepoRoot:         repo,
+		WorktreeDir:      rejectDir,
+		Branch:           "feat/preexisting",
+		RequireNewBranch: true,
+	})
+	if !errors.Is(err, ErrBranchAlreadyExists) {
+		t.Fatalf("expected errors.Is(err, ErrBranchAlreadyExists), got %v", err)
+	}
+	assertRPCError(t, err, protocol.ErrWorktreeConflict)
+	if _, statErr := os.Stat(rejectDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("worktree directory must not be created when RequireNewBranch rejects: statErr=%v", statErr)
+	}
+
+	// RequireNewBranch: true succeeds when branch is genuinely new.
+	newDir := filepath.Join(t.TempDir(), "wt-brand-new")
+	createdNew, err := mgr.Create(ctx, CreateOptions{
+		RepoRoot:         repo,
+		WorktreeDir:      newDir,
+		Branch:           "feat/brand-new",
+		RequireNewBranch: true,
+	})
+	if err != nil {
+		t.Fatalf("Create(RequireNewBranch=true, new branch) failed: %v", err)
+	}
+	if createdNew.Branch != "feat/brand-new" {
+		t.Fatalf("createdNew.Branch = %q, want feat/brand-new", createdNew.Branch)
+	}
+
+	// Default RequireNewBranch: false remains backward-compatible and checks out pre-existing branch.
+	existingDir := filepath.Join(t.TempDir(), "wt-preexisting")
+	createdExisting, err := mgr.Create(ctx, CreateOptions{
+		RepoRoot:    repo,
+		WorktreeDir: existingDir,
+		Branch:      "feat/preexisting",
+	})
+	if err != nil {
+		t.Fatalf("Create(RequireNewBranch=false, existing branch) failed: %v", err)
+	}
+	if createdExisting.Branch != "feat/preexisting" {
+		t.Fatalf("createdExisting.Branch = %q, want feat/preexisting", createdExisting.Branch)
+	}
+}
+
+func TestClampWorktreeLeafAndLongBranchCreate(t *testing.T) {
+	// Short & exact-length leaves remain untouched.
+	if got := ClampWorktreeLeaf("wt-short"); got != "wt-short" {
+		t.Fatalf("ClampWorktreeLeaf(short) = %q, want wt-short", got)
+	}
+	exact64 := strings.Repeat("a", MaxWorktreeLeafLen)
+	if got := ClampWorktreeLeaf(exact64); got != exact64 {
+		t.Fatalf("ClampWorktreeLeaf(64) changed length %d -> %d", len(exact64), len(got))
+	}
+
+	// Long leaves sharing a long prefix clamp to <= 64 bytes deterministically and without collisions.
+	sharedPrefix := "skein-feat-" + strings.Repeat("very-long-segment-", 5)
+	longA := sharedPrefix + "alpha"
+	longB := sharedPrefix + "beta"
+	clampedA1 := ClampWorktreeLeaf(longA)
+	clampedA2 := ClampWorktreeLeaf(longA)
+	clampedB := ClampWorktreeLeaf(longB)
+	if len(clampedA1) > MaxWorktreeLeafLen || len(clampedB) > MaxWorktreeLeafLen {
+		t.Fatalf("clamped leaves exceed %d bytes: len(A)=%d len(B)=%d", MaxWorktreeLeafLen, len(clampedA1), len(clampedB))
+	}
+	if clampedA1 != clampedA2 {
+		t.Fatalf("ClampWorktreeLeaf not deterministic: %q != %q", clampedA1, clampedA2)
+	}
+	if clampedA1 == clampedB {
+		t.Fatalf("distinct long leaves collided after clamping: %q", clampedA1)
+	}
+
+	// Multi-byte UTF-8 leaf stays valid UTF-8 and <= MaxWorktreeLeafLen bytes.
+	utf8Long := "wt-" + strings.Repeat("中文分支名", 10)
+	clampedUTF8 := ClampWorktreeLeaf(utf8Long)
+	if len(clampedUTF8) > MaxWorktreeLeafLen || !utf8.ValidString(clampedUTF8) {
+		t.Fatalf("invalid UTF-8 clamped leaf: len=%d valid=%v val=%q", len(clampedUTF8), utf8.ValidString(clampedUTF8), clampedUTF8)
+	}
+
+	// End-to-end Manager.Create clamps an oversized worktree directory leaf to protect Windows MAX_PATH.
+	ctx := context.Background()
+	mgr := NewManager("")
+	repo := initTestRepo(t)
+
+	parentDir := t.TempDir()
+	longBranch := "feat/long-worktree-branch-name-segment-one-segment-two-segment-three-end"
+	longLeaf := "project-" + strings.ReplaceAll(longBranch, "/", "-")
+	if len(longLeaf) <= MaxWorktreeLeafLen {
+		t.Fatalf("expected test leaf > %d bytes, got %d", MaxWorktreeLeafLen, len(longLeaf))
+	}
+
+	created, err := mgr.Create(ctx, CreateOptions{
+		RepoRoot:         repo,
+		WorktreeDir:      filepath.Join(parentDir, longLeaf),
+		Branch:           longBranch,
+		RequireNewBranch: true,
+	})
+	if err != nil {
+		var rpcErr *protocol.RPCError
+		if errors.As(err, &rpcErr) {
+			t.Fatalf("Create with long branch/leaf failed: %v (args=%+v)", err, rpcErr.Args)
+		}
+		t.Fatalf("Create with long branch/leaf failed: %v", err)
+	}
+	gotLeaf := filepath.Base(created.Path)
+	if len(gotLeaf) > MaxWorktreeLeafLen {
+		t.Fatalf("created worktree leaf exceeds %d chars: len=%d leaf=%q", MaxWorktreeLeafLen, len(gotLeaf), gotLeaf)
+	}
+	if gotLeaf != ClampWorktreeLeaf(longLeaf) {
+		t.Fatalf("created leaf = %q, want %q", gotLeaf, ClampWorktreeLeaf(longLeaf))
+	}
+	if !samePath(filepath.Dir(created.Path), parentDir) {
+		t.Fatalf("created parent = %q, want %q", filepath.Dir(created.Path), parentDir)
+	}
+	if created.Branch != longBranch {
+		t.Fatalf("created.Branch = %q, want %q", created.Branch, longBranch)
+	}
+	if err := mgr.Remove(ctx, repo, created.Path, true); err != nil {
+		t.Fatalf("Remove clamped worktree failed: %v", err)
+	}
 }

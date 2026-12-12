@@ -42,9 +42,9 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -401,7 +401,7 @@ fun SessionsScreen(
             .background(containerBg),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Host Connection Status Card + Usage Statistics shortcut
+            // Host Connection Status Card + Approvals Queue shortcut
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -429,9 +429,10 @@ fun SessionsScreen(
                     modifier = Modifier.weight(1f),
                 )
                 SkeinTonalCircleButton(
-                    icon = Icons.Outlined.BarChart,
-                    contentDescription = skeinString(SkeinStr.usage_action_open_cd),
-                    onClick = actions.onOpenUsage,
+                    icon = Icons.Outlined.CheckCircle,
+                    contentDescription = skeinString(SkeinStr.approvals_action_open_cd),
+                    onClick = actions.onOpenApprovals,
+                    badgeCount = uiState.approvals.size,
                     size = 32.dp,
                     iconSize = 16.dp,
                 )
@@ -2142,12 +2143,24 @@ private fun SkeinSessionRow(
                     }
                 }
 
-                // Bottom metadata line: 12.dp branch icon + branch + optional overlap/diff stats + right-aligned 13.dp harness logo
+                // Bottom metadata line: optional lineage prefix + 12.dp branch icon + branch + optional overlap/diff stats + right-aligned 13.dp harness logo
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
+                    if (session.parentSessionId.isNotBlank()) {
+                        Text(
+                            text = "↳",
+                            style = SkeinTypographyTokens.monoSmall.copy(
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
+                            ),
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                     Icon(
                         imageVector = Icons.Outlined.AccountTree,
                         contentDescription = null,

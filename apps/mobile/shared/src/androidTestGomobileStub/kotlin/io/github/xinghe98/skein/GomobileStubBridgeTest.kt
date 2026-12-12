@@ -590,6 +590,9 @@ class GomobileStubBridgeTest {
             ).getOrThrow()
             assertEquals(1, client.state.value.snapshot.plans[sess.id]?.size)
 
+            val defaultPolicy = client.getPeerPolicy(manualHost.id, proj.id).getOrThrow()
+            assertEquals(ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE, defaultPolicy.policy)
+
             val newPolicy = PeerPolicy(
                 policy = ProtocolConstants.PEER_POLICY_ASK_ON_WAKE,
                 ambient = ProtocolConstants.PEER_AMBIENT_DELTA,

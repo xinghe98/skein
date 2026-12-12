@@ -628,7 +628,7 @@ func TestPeerConfigDefaultsValidationAndUnknownKeys(t *testing.T) {
 		t.Fatalf("NewManager default: err=%v diags=%+v", err, diags)
 	}
 	defPeer := mgr.Current().Config.Peer
-	if defPeer.Policy != "ambient_read" ||
+	if defPeer.Policy != "auto_collaborate" ||
 		defPeer.Ambient != "delta" ||
 		defPeer.SteerOnConflict ||
 		defPeer.MaxHopDepth != 4 ||
@@ -638,6 +638,18 @@ func TestPeerConfigDefaultsValidationAndUnknownKeys(t *testing.T) {
 	}
 	if defPeer.ToProtocol() != protocol.DefaultPeerPolicy() {
 		t.Fatalf("PeerConfig.ToProtocol() = %+v, want %+v", defPeer.ToProtocol(), protocol.DefaultPeerPolicy())
+	}
+
+	// 1b. Starter DefaultConfigTOML() parses cleanly with Peer.Policy == "auto_collaborate".
+	if err := os.WriteFile(cfgPath, []byte(config.DefaultConfigTOML()), 0o600); err != nil {
+		t.Fatalf("write DefaultConfigTOML: %v", err)
+	}
+	snapTpl, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload DefaultConfigTOML failed: err=%v diags=%+v", err, diags)
+	}
+	if snapTpl.Config.Peer.Policy != "auto_collaborate" || snapTpl.Config.Peer != defPeer {
+		t.Fatalf("DefaultConfigTOML PeerConfig = %+v, want %+v", snapTpl.Config.Peer, defPeer)
 	}
 
 	// 2. Empty [peer] section is allowed via isAllowedKnownContainerKey and preserves defaults.

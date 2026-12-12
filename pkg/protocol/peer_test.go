@@ -12,7 +12,7 @@ import (
 
 func TestPeerPolicyModesValidationAndDefaults(t *testing.T) {
 	def := protocol.DefaultPeerPolicy()
-	if def.Policy != protocol.PeerPolicyAmbientRead ||
+	if def.Policy != protocol.PeerPolicyAutoCollaborate ||
 		def.Ambient != protocol.PeerAmbientDelta ||
 		def.SteerOnConflict ||
 		def.MaxHopDepth != 4 ||
@@ -54,6 +54,7 @@ func TestPeerPolicyModesValidationAndDefaults(t *testing.T) {
 		protocol.PeerMsgAlert,
 		protocol.PeerMsgHandoff,
 		protocol.PeerMsgClaim,
+		protocol.PeerMsgSpawn,
 	} {
 		if !k.Valid() {
 			t.Fatalf("expected PeerMessageKind %q to be valid", k)
@@ -119,6 +120,8 @@ func TestPeerProtocolMethodsAndDTOsRoundTrip(t *testing.T) {
 		"messages":   protocol.MethodPeerMessages,
 		"wait":       protocol.MethodPeerWait,
 		"claim":      protocol.MethodPeerClaim,
+		"harnesses":  protocol.MethodPeerHarnesses,
+		"spawn":      protocol.MethodPeerSpawn,
 		"policy_get": protocol.MethodPeerPolicyGet,
 		"policy_set": protocol.MethodPeerPolicySet,
 	}
@@ -598,6 +601,183 @@ func TestPeerErrorCodesAndHelpers(t *testing.T) {
 	if protocol.IsPeerError(nil) || protocol.IsErrorCode(nil, protocol.ErrPeerDisabled) {
 		t.Fatal("expected nil error checks to return false")
 	}
+}
+
+func TestPeerSpawnProtocolContractsAndBoundary(t *testing.T) {
+	if protocol.PeerMsgSpawn != "spawn" || !protocol.PeerMsgSpawn.Valid() {
+		t.Fatalf("PeerMsgSpawn = %q valid=%v, want \"spawn\" valid=true", protocol.PeerMsgSpawn, protocol.PeerMsgSpawn.Valid())
+	}
+
+	if protocol.BoundaryPeerSpawn != "peer_spawn" {
+		t.Fatalf("BoundaryPeerSpawn = %q, want peer_spawn", protocol.BoundaryPeerSpawn)
+	}
+	spawnReq := protocol.ApprovalRequest{
+		Kind:     protocol.ApprovalCommand,
+		Boundary: protocol.BoundaryPeerSpawn,
+		Command:  "peer spawn codex",
+	}
+	if got := protocol.ClassifyApprovalBoundary(spawnReq, "/workspace/skein"); got != protocol.BoundaryPeerSpawn {
+		t.Fatalf("ClassifyApprovalBoundary(BoundaryPeerSpawn) = %q, want %q", got, protocol.BoundaryPeerSpawn)
+	}
+	for _, mode := range []protocol.AccessMode{
+		protocol.AccessAsk,
+		protocol.AccessAutoEdit,
+		protocol.AccessFullAuto,
+		protocol.AccessPlan,
+	} {
+		for _, autoWS := range []bool{false, true} {
+			if protocol.ShouldAutoApproveBoundary(protocol.BoundaryPeerSpawn, "/workspace/skein", autoWS, mode) {
+				t.Fatalf("BoundaryPeerSpawn MUST never auto-approve (mode=%q autoWS=%v)", mode, autoWS)
+			}
+		}
+	}
+
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+
+	// Session.ParentSessionID omitempty + populated JSON round-trip.
+	rootSess := protocol.Session{
+		ID:        "sess_root",
+		ProjectID: "proj_1",
+		HostID:    "local",
+		Title:     "Root",
+		Harness:   protocol.HarnessCodex,
+		Status:    protocol.SessionIdle,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	rawRoot, err := json.Marshal(rootSess)
+	if err != nil {
+		t.Fatalf("marshal root Session: %v", err)
+	}
+	if strings.Contains(string(rawRoot), "parent_session_id") {
+		t.Fatalf("expected parent_session_id omitted when empty, got %s", string(rawRoot))
+	}
+	childSess := rootSess
+	childSess.ID = "sess_child"
+	childSess.ParentSessionID = "sess_root"
+	childSess.Title = "Child worker"
+	roundTrip(t, childSess, func(got protocol.Session) {
+		if got.ID != "sess_child" || got.ParentSessionID != "sess_root" {
+			t.Fatalf("Session ParentSessionID roundtrip mismatch: %+v", got)
+		}
+	})
+
+	// CreateSessionParams.ParentSessionID omitempty + populated JSON round-trip.
+	plainCreate := protocol.CreateSessionParams{
+		ProjectID: "proj_1",
+		Harness:   protocol.HarnessCodex,
+	}
+	rawCreate, err := json.Marshal(plainCreate)
+	if err != nil {
+		t.Fatalf("marshal plain CreateSessionParams: %v", err)
+	}
+	if strings.Contains(string(rawCreate), "parent_session_id") {
+		t.Fatalf("expected CreateSessionParams.parent_session_id omitted when empty, got %s", string(rawCreate))
+	}
+	roundTrip(t, protocol.CreateSessionParams{
+		ProjectID:       "proj_1",
+		WorktreeID:      "wt_1",
+		ParentSessionID: "sess_root",
+		Harness:         protocol.HarnessCodex,
+		Model:           "gpt-5.3-codex",
+		ReasoningEffort: "high",
+		AccessMode:      protocol.AccessAutoEdit,
+	}, func(got protocol.CreateSessionParams) {
+		if got.ParentSessionID != "sess_root" || got.Harness != protocol.HarnessCodex || got.ReasoningEffort != "high" {
+			t.Fatalf("CreateSessionParams roundtrip mismatch: %+v", got)
+		}
+	})
+
+	// PeerHarnessesParams / PeerHarnessesResult round-trip.
+	roundTrip(t, protocol.PeerHarnessesParams{
+		ProjectID: "proj_1",
+		Harness:   protocol.HarnessCodex,
+		Refresh:   true,
+	}, func(got protocol.PeerHarnessesParams) {
+		if got.ProjectID != "proj_1" || got.Harness != protocol.HarnessCodex || !got.Refresh {
+			t.Fatalf("PeerHarnessesParams mismatch: %+v", got)
+		}
+	})
+	roundTrip(t, protocol.PeerHarnessesResult{
+		Harnesses: []protocol.HarnessInfo{
+			{
+				Kind:        protocol.HarnessCodex,
+				DisplayName: "Codex",
+				Available:   true,
+				Models: []protocol.ModelInfo{
+					{ID: "gpt-5.3-codex", DisplayName: "GPT-5.3 Codex", Efforts: []string{"low", "medium", "high"}},
+				},
+			},
+		},
+	}, func(got protocol.PeerHarnessesResult) {
+		if len(got.Harnesses) != 1 || got.Harnesses[0].Kind != protocol.HarnessCodex || got.Harnesses[0].BinaryPath != "" || len(got.Harnesses[0].Models) != 1 || len(got.Harnesses[0].Models[0].Efforts) != 3 {
+			t.Fatalf("PeerHarnessesResult mismatch: %+v", got)
+		}
+	})
+
+	// PeerSpawnParams / PeerSpawnResult round-trip (both with and without Message/DeliveredSeq).
+	roundTrip(t, protocol.PeerSpawnParams{
+		ProjectID:       "proj_1",
+		FromSessionID:   "sess_root",
+		Harness:         protocol.HarnessAntigravity,
+		Model:           "gemini-3-pro",
+		ReasoningEffort: "high",
+		Title:           "Audit protocol",
+		Locale:          "zh-CN",
+		Prompt:          "Verify boundary policies",
+		Artifacts:       []string{"pkg/protocol/boundary.go"},
+		WorktreeID:      "wt_1",
+		CreateWorktree:  true,
+		WorktreeBranch:  "feat/peer-spawn-audit",
+		BaseBranch:      "main",
+		AccessMode:      protocol.AccessAsk,
+	}, func(got protocol.PeerSpawnParams) {
+		if got.FromSessionID != "sess_root" || got.Harness != protocol.HarnessAntigravity ||
+			got.Model != "gemini-3-pro" || got.ReasoningEffort != "high" ||
+			got.Locale != "zh-CN" || !got.CreateWorktree || got.WorktreeBranch != "feat/peer-spawn-audit" ||
+			got.BaseBranch != "main" || got.AccessMode != protocol.AccessAsk ||
+			len(got.Artifacts) != 1 || got.Artifacts[0] != "pkg/protocol/boundary.go" {
+			t.Fatalf("PeerSpawnParams mismatch: %+v", got)
+		}
+	})
+
+	minimalSpawnRes := protocol.PeerSpawnResult{
+		Session:    childSess,
+		Dispatched: false,
+		HopDepth:   1,
+	}
+	rawMinimalSpawn, err := json.Marshal(minimalSpawnRes)
+	if err != nil {
+		t.Fatalf("marshal minimal PeerSpawnResult: %v", err)
+	}
+	if strings.Contains(string(rawMinimalSpawn), `"message"`) || strings.Contains(string(rawMinimalSpawn), `"delivered_seq"`) {
+		t.Fatalf("expected message and delivered_seq omitted when empty, got %s", string(rawMinimalSpawn))
+	}
+
+	spawnMsg := protocol.PeerMessage{
+		ID:            "pmsg_spawn_1",
+		ProjectID:     "proj_1",
+		FromSessionID: "sess_root",
+		ToSessionID:   "sess_child",
+		Kind:          protocol.PeerMsgSpawn,
+		Body:          "Verify boundary policies",
+		Artifacts:     []string{"pkg/protocol/boundary.go"},
+		HopDepth:      2,
+		DeliveredSeq:  99,
+		CreatedAt:     now,
+	}
+	roundTrip(t, protocol.PeerSpawnResult{
+		Session:      childSess,
+		Message:      &spawnMsg,
+		Dispatched:   true,
+		HopDepth:     2,
+		DeliveredSeq: 99,
+	}, func(got protocol.PeerSpawnResult) {
+		if got.Session.ParentSessionID != "sess_root" || !got.Dispatched || got.HopDepth != 2 || got.DeliveredSeq != 99 ||
+			got.Message == nil || got.Message.ID != "pmsg_spawn_1" || got.Message.Kind != protocol.PeerMsgSpawn {
+			t.Fatalf("PeerSpawnResult mismatch: %+v", got)
+		}
+	})
 }
 
 func roundTrip[T any](t *testing.T, in T, check func(T)) {

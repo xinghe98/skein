@@ -33,7 +33,6 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AccountTree
-import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -189,7 +188,6 @@ fun SettingsScreen(
             // Compact iOS Settings summary card
             item(key = "settings-hero") {
                 val activeThemeLabel = themeDisplayName(uiState.theme)
-                val transportLabel = skeinString(PlatformBuildInfo.transportLabelKey)
                 val hostRatio = "$liveHostCount/${uiState.hosts.size}"
                 val dotColor by animateColorAsState(
                     targetValue = when {
@@ -272,56 +270,11 @@ fun SettingsScreen(
                                 }
                             }
                             Text(
-                                text = "$transportLabel · $activeThemeLabel",
+                                text = "v${PlatformBuildInfo.versionName} · $activeThemeLabel",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // =========================================================================
-            // Local Usage & Spend Shortcut Row
-            // =========================================================================
-            item(key = "settings-usage-group") {
-                Spacer(Modifier.height(6.dp))
-                SkeinSegmentedGroup(count = 1) { _, shape ->
-                    SkeinSegmentedRow(
-                        shape = shape,
-                        onClick = actions.onOpenUsage,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            SkeinIconTile(
-                                icon = Icons.Outlined.BarChart,
-                                tint = colors.activeControlTint,
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = skeinString(SkeinStr.usage_settings_row_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.text,
-                                )
-                                Text(
-                                    text = skeinString(SkeinStr.usage_settings_row_subtitle),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textMuted,
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
@@ -1400,11 +1353,6 @@ fun SettingsScreen(
                                         value = uiState.schemaVersion,
                                         valueColor = colors.text,
                                     )
-                                    SettingsKeyValueRow(
-                                        label = skeinString(SkeinStr.settings_transport_label),
-                                        value = skeinString(PlatformBuildInfo.transportLabelKey),
-                                        valueColor = if (PlatformBuildInfo.hasNativeGoCore) tokens.statusDone else colors.textMuted,
-                                    )
                                 }
                             }
                         }
@@ -1787,10 +1735,6 @@ private fun buildRedactedDiagnosticsJson(uiState: SkeinUiState): String {
     val obj = buildJsonObject {
         put("app_version", JsonPrimitive(PlatformBuildInfo.versionName))
         put("schema_version", JsonPrimitive(uiState.schemaVersion))
-        put(
-            "core_transport",
-            JsonPrimitive(if (PlatformBuildInfo.hasNativeGoCore) "gomobile_native" else "kmp_stub"),
-        )
         put("theme", JsonPrimitive(uiState.theme.id))
         put("language", JsonPrimitive(uiState.language.tag))
         put("inset_cards", JsonPrimitive(uiState.insetCards))

@@ -708,8 +708,17 @@ func TestInPlaceHarnessSwitchWorktreeMoveAndEnvModeToggle(t *testing.T) {
 		t.Fatalf("click Claude Sonnet 4.5 model in ModelPicker: %v", err)
 	}
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return app.ActiveThreadHarness() == protocol.HarnessOpenCode && !app.IsModelPickerOpen()
-	}, "in-place harness+model switch to opencode")
+		return app.ActiveThreadHarness() == protocol.HarnessOpenCode &&
+			app.IsModelPickerOpen() &&
+			!app.IsModelPickerExpanded()
+	}, "in-place harness+model switch to opencode collapsing to Stage 1")
+	if !tt.HasText("REASONING") {
+		t.Fatalf("expected Stage 1 effort slider open after cross-harness multi-effort switch; texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	if app.IsModelPickerOpen() {
+		t.Fatal("expected single Esc from Stage 1 to close ModelPicker")
+	}
 
 	srv.mu.Lock()
 	if len(srv.harnessCalls) != 1 || srv.harnessCalls[0].Harness != protocol.HarnessOpenCode || srv.harnessCalls[0].Model != "anthropic/claude-sonnet-4-5" {
@@ -724,6 +733,9 @@ func TestInPlaceHarnessSwitchWorktreeMoveAndEnvModeToggle(t *testing.T) {
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return app.ActiveThreadHarness() == protocol.HarnessCodex
 	}, "direct session.switch_harness to codex")
+	if app.IsModelPickerOpen() {
+		t.Fatal("direct session.switch_harness must NOT open a closed ModelPicker")
+	}
 
 	// 3. Toggle default env mode local -> worktree via session.toggle_env_mode action.
 	if app.EnvMode() != "local" {

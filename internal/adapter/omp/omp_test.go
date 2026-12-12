@@ -346,6 +346,16 @@ func runHelperOMPSubprocess(args []string) int {
 			})
 
 		case "set_model":
+			if failMsg := strings.TrimSpace(os.Getenv("SKEIN_TEST_OMP_SET_MODEL_FAIL")); failMsg != "" {
+				writeOut(map[string]any{
+					"id":      env.ID,
+					"type":    "response",
+					"command": "set_model",
+					"success": false,
+					"error":   failMsg,
+				})
+				continue
+			}
 			writeOut(map[string]any{
 				"id":      env.ID,
 				"type":    "response",
@@ -2881,4 +2891,290 @@ func TestOMPUsageCacheWriteCostAccumulationAndActiveModel(t *testing.T) {
 	if done2.Harness != protocol.HarnessOMP || done2.Model != "anthropic/claude-opus-4-6" {
 		t.Fatalf("Turn 2 Harness/Model = (%q, %q), want (%q, %q)", done2.Harness, done2.Model, protocol.HarnessOMP, "anthropic/claude-opus-4-6")
 	}
+}
+
+func TestOMPInitialModelAndReasoningEffortHandshake(t *testing.T) {
+	t.Setenv(envHelperMode, "1")
+
+	t.Run("explicit_model_and_effort_ordered", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		logPath := filepath.Join(t.TempDir(), "omp-init-model-effort.jsonl")
+		sink := newRecordingSink()
+		drv := NewDriver(helperExecutablePath(t))
+		handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:       "sess-init-model-1",
+			WorktreePath:    t.TempDir(),
+			Model:           "anthropic/claude-opus-4-6",
+			ReasoningEffort: "high",
+			AccessMode:      protocol.AccessAsk,
+			ExtraEnv:        map[string]string{envHelperLog: logPath},
+			Sink:            sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		amp := handle.(adapter.ActiveModelProvider)
+		if got := amp.ActiveModel(); got != "anthropic/claude-opus-4-6" {
+			t.Fatalf("ActiveModel() = %q, want %q", got, "anthropic/claude-opus-4-6")
+		}
+
+		// Run a turn without per-message model override to prove h.model persists into TurnCompleted.
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{
+			TurnID: "turn-init-model-1",
+			Prompt: "[SCENARIO:SIMPLE]",
+		}); err != nil {
+			t.Fatalf("StartTurn failed: %v", err)
+		}
+		doneEv := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+		if done := doneEv.Payload.(protocol.TurnCompletedPayload); done.Model != "anthropic/claude-opus-4-6" {
+			t.Fatalf("TurnCompleted.Model = %q, want %q", done.Model, "anthropic/claude-opus-4-6")
+		}
+
+		if err := handle.Close(); err != nil {
+			t.Fatalf("Close failed: %v", err)
+		}
+
+		recs := readHelperRecords(t, logPath)
+		if len(recs) != 1 || !recs[0].CleanEOF {
+			t.Fatalf("expected 1 clean subprocess record, got %+v", recs)
+		}
+
+		setModelIdx := -1
+		setEffortIdx := -1
+		for idx, raw := range recs[0].Commands {
+			var head struct {
+				Type     string `json:"type"`
+				Provider string `json:"provider"`
+				ModelID  string `json:"modelId"`
+				Level    string `json:"level"`
+			}
+			if json.Unmarshal(raw, &head) != nil {
+				continue
+			}
+			switch head.Type {
+			case "set_model":
+				if head.Provider != "anthropic" || head.ModelID != "claude-opus-4-6" {
+					t.Fatalf("unexpected set_model payload: %+v", head)
+				}
+				setModelIdx = idx
+			case "set_thinking_level":
+				if head.Level != "high" {
+					t.Fatalf("unexpected set_thinking_level payload: %+v", head)
+				}
+				setEffortIdx = idx
+			}
+		}
+		if setModelIdx < 0 {
+			t.Fatalf("expected set_model RPC during handshake; commands=%d", len(recs[0].Commands))
+		}
+		if setEffortIdx < 0 {
+			t.Fatalf("expected set_thinking_level RPC during handshake; commands=%d", len(recs[0].Commands))
+		}
+		if setModelIdx >= setEffortIdx {
+			t.Fatalf("expected set_model (idx=%d) strictly before set_thinking_level (idx=%d)", setModelIdx, setEffortIdx)
+		}
+	})
+
+	t.Run("model_switch_reapplies_effort_matching_previous_default", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		logPath := filepath.Join(t.TempDir(), "omp-init-model-same-effort.jsonl")
+		drv := NewDriver(helperExecutablePath(t))
+		handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:       "sess-init-model-2",
+			WorktreePath:    t.TempDir(),
+			Model:           "anthropic/claude-opus-4-6",
+			ReasoningEffort: "medium", // matches initial openai/gpt-5 default thinkingLevel
+			AccessMode:      protocol.AccessAsk,
+			ExtraEnv:        map[string]string{envHelperLog: logPath},
+		})
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		if err := handle.Close(); err != nil {
+			t.Fatalf("Close failed: %v", err)
+		}
+
+		recs := readHelperRecords(t, logPath)
+		if len(recs) != 1 {
+			t.Fatalf("expected 1 subprocess record, got %d", len(recs))
+		}
+		setModelIdx, setEffortIdx := -1, -1
+		for idx, raw := range recs[0].Commands {
+			var head struct {
+				Type  string `json:"type"`
+				Level string `json:"level"`
+			}
+			if json.Unmarshal(raw, &head) != nil {
+				continue
+			}
+			if head.Type == "set_model" {
+				setModelIdx = idx
+			}
+			if head.Type == "set_thinking_level" && head.Level == "medium" {
+				setEffortIdx = idx
+			}
+		}
+		if setModelIdx < 0 || setEffortIdx < 0 || setModelIdx >= setEffortIdx {
+			t.Fatalf("expected set_model before set_thinking_level(medium), got setModelIdx=%d setEffortIdx=%d", setModelIdx, setEffortIdx)
+		}
+	})
+
+	t.Run("unprefixed_model_resolved_against_discovered_models", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		logPath := filepath.Join(t.TempDir(), "omp-init-unprefixed.jsonl")
+		drv := NewDriver(helperExecutablePath(t))
+		handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:       "sess-init-model-3",
+			WorktreePath:    t.TempDir(),
+			Model:           "claude-opus-4-6",
+			ReasoningEffort: "low",
+			AccessMode:      protocol.AccessAsk,
+			ExtraEnv:        map[string]string{envHelperLog: logPath},
+		})
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		if got := handle.(adapter.ActiveModelProvider).ActiveModel(); got != "anthropic/claude-opus-4-6" {
+			t.Fatalf("ActiveModel() = %q, want %q", got, "anthropic/claude-opus-4-6")
+		}
+		if err := handle.Close(); err != nil {
+			t.Fatalf("Close failed: %v", err)
+		}
+
+		recs := readHelperRecords(t, logPath)
+		if len(recs) != 1 {
+			t.Fatalf("expected 1 subprocess record, got %d", len(recs))
+		}
+		setModelIdx, setEffortIdx := -1, -1
+		for idx, raw := range recs[0].Commands {
+			var head struct {
+				Type     string `json:"type"`
+				Provider string `json:"provider"`
+				ModelID  string `json:"modelId"`
+				Level    string `json:"level"`
+			}
+			if json.Unmarshal(raw, &head) != nil {
+				continue
+			}
+			if head.Type == "set_model" && head.Provider == "anthropic" && head.ModelID == "claude-opus-4-6" {
+				setModelIdx = idx
+			}
+			if head.Type == "set_thinking_level" && head.Level == "low" {
+				setEffortIdx = idx
+			}
+		}
+		if setModelIdx < 0 || setEffortIdx < 0 || setModelIdx >= setEffortIdx {
+			t.Fatalf("expected resolved set_model(anthropic/claude-opus-4-6) before set_thinking_level(low), got setModelIdx=%d setEffortIdx=%d", setModelIdx, setEffortIdx)
+		}
+	})
+
+	t.Run("matching_state_model_skips_redundant_set_model", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		for _, reqModel := range []string{"openai/gpt-5", "OPENAI/GPT-5", "gpt-5"} {
+			logPath := filepath.Join(t.TempDir(), "omp-init-match.jsonl")
+			drv := NewDriver(helperExecutablePath(t))
+			handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+				SessionID:    "sess-init-match-" + reqModel,
+				WorktreePath: t.TempDir(),
+				Model:        reqModel,
+				AccessMode:   protocol.AccessAsk,
+				ExtraEnv:     map[string]string{envHelperLog: logPath},
+			})
+			if err != nil {
+				t.Fatalf("StartSession(%q) failed: %v", reqModel, err)
+			}
+			if got := handle.(adapter.ActiveModelProvider).ActiveModel(); got != "openai/gpt-5" {
+				t.Fatalf("ActiveModel(%q) = %q, want %q", reqModel, got, "openai/gpt-5")
+			}
+			if err := handle.Close(); err != nil {
+				t.Fatalf("Close(%q) failed: %v", reqModel, err)
+			}
+
+			recs := readHelperRecords(t, logPath)
+			if len(recs) != 1 {
+				t.Fatalf("expected 1 subprocess record for %q, got %d", reqModel, len(recs))
+			}
+			for _, raw := range recs[0].Commands {
+				var head struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal(raw, &head) == nil && head.Type == "set_model" {
+					t.Fatalf("did not expect redundant set_model when requested model %q already matches state", reqModel)
+				}
+			}
+		}
+	})
+
+	t.Run("set_model_rpc_failure_aborts_handshake_cleanly", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		logPath := filepath.Join(t.TempDir(), "omp-init-model-fail.jsonl")
+		drv := NewDriver(helperExecutablePath(t))
+		_, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:       "sess-init-model-fail",
+			WorktreePath:    t.TempDir(),
+			Model:           "anthropic/claude-opus-4-6",
+			ReasoningEffort: "high",
+			AccessMode:      protocol.AccessAsk,
+			ExtraEnv: map[string]string{
+				envHelperLog:                  logPath,
+				"SKEIN_TEST_OMP_SET_MODEL_FAIL": "model anthropic/claude-opus-4-6 not available",
+			},
+		})
+		if err == nil {
+			t.Fatal("expected StartSession to fail when set_model RPC returns an error")
+		}
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) {
+			t.Fatalf("expected *protocol.RPCError, got %T: %v", err, err)
+		}
+		if !strings.Contains(rpcErr.Message, "set_model") || !strings.Contains(rpcErr.Message, "not available") {
+			t.Fatalf("expected descriptive set_model failure message, got %q", rpcErr.Message)
+		}
+
+		recs := readHelperRecords(t, logPath)
+		if len(recs) != 1 || !recs[0].CleanEOF {
+			t.Fatalf("expected failed handshake to cleanly shut down subprocess, got %+v", recs)
+		}
+		for _, raw := range recs[0].Commands {
+			var head struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(raw, &head) == nil && head.Type == "set_thinking_level" {
+				t.Fatal("set_thinking_level must not be sent after set_model fails")
+			}
+		}
+	})
+
+	t.Run("unresolvable_unprefixed_model_fails_handshake", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		logPath := filepath.Join(t.TempDir(), "omp-init-model-invalid.jsonl")
+		drv := NewDriver(helperExecutablePath(t))
+		_, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-init-model-invalid",
+			WorktreePath: t.TempDir(),
+			Model:        "nonexistent-model-without-provider",
+			AccessMode:   protocol.AccessAsk,
+			ExtraEnv:     map[string]string{envHelperLog: logPath},
+		})
+		assertRPCError(t, err, protocol.CodeInvalidParams, protocol.ErrInvalidParams)
+
+		recs := readHelperRecords(t, logPath)
+		if len(recs) != 1 || !recs[0].CleanEOF {
+			t.Fatalf("expected clean subprocess shutdown on invalid initial model, got %+v", recs)
+		}
+	})
 }

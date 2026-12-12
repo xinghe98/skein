@@ -2,6 +2,7 @@ package io.github.xinghe98.skein
 
 import io.github.xinghe98.skein.bridge.LocalProtocolRules
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.platform.ATTACHMENT_MAX_BYTES
 import io.github.xinghe98.skein.platform.AttachmentTooLargeException
 import io.github.xinghe98.skein.platform.buildUploadedContextAttachment
@@ -35,21 +36,28 @@ import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
 import io.github.xinghe98.skein.ui.components.isQuestionStepAnswered
 import io.github.xinghe98.skein.ui.components.rankFileAutocompleteCandidates
 import io.github.xinghe98.skein.ui.components.rankSessionAutocompleteCandidates
+import io.github.xinghe98.skein.ui.components.resolvePeerKindLabelKey
 import io.github.xinghe98.skein.ui.components.resolveQueueTrayPresentation
+import io.github.xinghe98.skein.ui.components.resolveRiskBoundaryStringKey
 import io.github.xinghe98.skein.ui.components.windowedPlanSteps
 import io.github.xinghe98.skein.ui.screens.CommitValidationError
 import io.github.xinghe98.skein.ui.screens.ComposerPrimaryAction
 import io.github.xinghe98.skein.ui.screens.MERGE_STRATEGY_REBASE_FF
 import io.github.xinghe98.skein.ui.screens.MERGE_STRATEGY_SQUASH
+import io.github.xinghe98.skein.ui.screens.ParentLineageInfo
 import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
 import io.github.xinghe98.skein.bridge.LocalPresenterRules
 import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
 import io.github.xinghe98.skein.ui.screens.computeTimelineAutoScrollSignature
 import io.github.xinghe98.skein.ui.screens.formatThinkingElapsed
 import io.github.xinghe98.skein.ui.screens.defaultSquashCommitMessage
+import io.github.xinghe98.skein.ui.screens.resolveApprovalReasonStringKey
 import io.github.xinghe98.skein.ui.screens.resolveComposerActionPresentation
 import io.github.xinghe98.skein.ui.screens.resolveDraftSubmittingOptimisticMessage
+import io.github.xinghe98.skein.ui.screens.resolveParentLineage
 import io.github.xinghe98.skein.ui.screens.validateLinearMergeMessage
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -1217,5 +1225,184 @@ class ThreadWorkspaceParityTest {
 
         assertEquals("feat/wt2", ranked[1].branch)
         assertEquals("feat/snapshot", ranked[2].branch)
+    }
+
+    @Test
+    fun `Session JSON round-trip preserves parent_session_id when present and defaults to empty when omitted`() {
+        val rawWithParent = """
+            {
+              "id": "sess-child-01",
+              "project_id": "proj-1",
+              "host_id": "host-1",
+              "title": "Child Worker",
+              "harness": "codex",
+              "parent_session_id": "sess-parent-01"
+            }
+        """.trimIndent()
+        val decodedWithParent = ProtocolJson.decodeFromString<Session>(rawWithParent)
+        assertEquals("sess-child-01", decodedWithParent.id)
+        assertEquals("sess-parent-01", decodedWithParent.parentSessionId)
+
+        val reEncoded = ProtocolJson.encodeToString(Session.serializer(), decodedWithParent)
+        val reEncodedObj = ProtocolJson.parseToJsonElement(reEncoded).jsonObject
+        assertEquals("sess-parent-01", reEncodedObj["parent_session_id"]?.jsonPrimitive?.content)
+        assertEquals(decodedWithParent, ProtocolJson.decodeFromString<Session>(reEncoded))
+
+        val rawWithoutParent = """
+            {
+              "id": "sess-root-01",
+              "project_id": "proj-1",
+              "host_id": "host-1",
+              "title": "Root Thread"
+            }
+        """.trimIndent()
+        val decodedWithoutParent = ProtocolJson.decodeFromString<Session>(rawWithoutParent)
+        assertEquals("sess-root-01", decodedWithoutParent.id)
+        assertEquals("", decodedWithoutParent.parentSessionId)
+    }
+
+    @Test
+    fun `resolveParentLineage handles root live titled blank-title and deleted parent fallbacks`() {
+        val titledParent = Session(
+            id = "sess-parent-titled",
+            title = "  Auth Refactor  ",
+        )
+        val blankShortParent = Session(
+            id = "par-short-1",
+            title = "   ",
+        )
+        val blankLongParent = Session(
+            id = "sess-parent-very-long-id",
+            title = "",
+        )
+        val sessions = listOf(titledParent, blankShortParent, blankLongParent)
+
+        // Null session & root sessions return null
+        assertNull(resolveParentLineage(session = null, sessions = sessions))
+        assertNull(resolveParentLineage(session = Session(id = "sess-root", parentSessionId = ""), sessions = sessions))
+        assertNull(resolveParentLineage(session = Session(id = "sess-ws", parentSessionId = "   "), sessions = sessions))
+
+        // Live parent with title -> canJump = true, trimmed title
+        val liveTitled = resolveParentLineage(
+            session = Session(id = "sess-c1", parentSessionId = "  sess-parent-titled  "),
+            sessions = sessions,
+        )
+        assertEquals(
+            ParentLineageInfo(
+                parentSessionId = "sess-parent-titled",
+                displayTitle = "Auth Refactor",
+                canJump = true,
+            ),
+            liveTitled,
+        )
+
+        // Live parent with blank title falls back to parent ID (short kept verbatim, long truncated to 12 + ellipsis)
+        val liveBlankShort = resolveParentLineage(
+            session = Session(id = "sess-c2", parentSessionId = "par-short-1"),
+            sessions = sessions,
+        )
+        assertEquals(
+            ParentLineageInfo(
+                parentSessionId = "par-short-1",
+                displayTitle = "par-short-1",
+                canJump = true,
+            ),
+            liveBlankShort,
+        )
+
+        val liveBlankLong = resolveParentLineage(
+            session = Session(id = "sess-c3", parentSessionId = "sess-parent-very-long-id"),
+            sessions = sessions,
+        )
+        assertEquals(
+            ParentLineageInfo(
+                parentSessionId = "sess-parent-very-long-id",
+                displayTitle = "sess-parent-…",
+                canJump = true,
+            ),
+            liveBlankLong,
+        )
+
+        // Deleted parent -> canJump = false with short-ID fallback
+        val deletedLong = resolveParentLineage(
+            session = Session(id = "sess-c4", parentSessionId = "sess-deleted-parent-999"),
+            sessions = sessions,
+        )
+        assertEquals(
+            ParentLineageInfo(
+                parentSessionId = "sess-deleted-parent-999",
+                displayTitle = "sess-deleted…",
+                canJump = false,
+            ),
+            deletedLong,
+        )
+
+        val deletedShort = resolveParentLineage(
+            session = Session(id = "sess-c5", parentSessionId = "gone-42"),
+            sessions = sessions,
+        )
+        assertEquals(
+            ParentLineageInfo(
+                parentSessionId = "gone-42",
+                displayTitle = "gone-42",
+                canJump = false,
+            ),
+            deletedShort,
+        )
+    }
+
+    @Test
+    fun `peer spawn kind boundary reason codes and parent lineage badge resolve accurately in EN and ZH`() {
+        // Peer kind "spawn"
+        assertEquals(SkeinStr.peer_kind_spawn, resolvePeerKindLabelKey(ProtocolConstants.PEER_MSG_SPAWN))
+        assertEquals(SkeinStr.peer_kind_spawn, resolvePeerKindLabelKey("  SPAWN  "))
+        assertEquals("Spawned", SkeinStringCatalog.resolve("en-US", SkeinStr.peer_kind_spawn))
+        assertEquals("已拉起", SkeinStringCatalog.resolve("zh-CN", SkeinStr.peer_kind_spawn))
+
+        // Risk boundary "peer_spawn"
+        assertEquals(
+            SkeinStr.approval_boundary_peer_spawn,
+            resolveRiskBoundaryStringKey(ProtocolConstants.BOUNDARY_PEER_SPAWN),
+        )
+        assertEquals(
+            SkeinStr.approval_boundary_peer_spawn,
+            resolveRiskBoundaryStringKey("  PEER_SPAWN  "),
+        )
+        assertEquals("Peer Spawn", SkeinStringCatalog.resolve("en-US", SkeinStr.approval_boundary_peer_spawn))
+        assertEquals("拉起子会话", SkeinStringCatalog.resolve("zh-CN", SkeinStr.approval_boundary_peer_spawn))
+        assertEquals(
+            ProtocolConstants.BOUNDARY_PEER_SPAWN,
+            LocalProtocolRules.classifyApprovalBoundary(
+                ApprovalRequest(
+                    approvalId = "apr-spawn-1",
+                    sessionId = "sess-parent",
+                    boundary = ProtocolConstants.BOUNDARY_PEER_SPAWN,
+                    reasonCode = "peer_spawn",
+                ),
+                "/repo",
+            ),
+        )
+
+        // Approval reason codes for peer_wake & peer_spawn (+ legacy/uppercase variants and unknown -> null)
+        assertEquals(SkeinStr.approval_reason_peer_wake, resolveApprovalReasonStringKey("peer_wake"))
+        assertEquals(SkeinStr.approval_reason_peer_wake, resolveApprovalReasonStringKey("PEER_WAKE_APPROVAL"))
+        assertEquals(SkeinStr.approval_reason_peer_wake, resolveApprovalReasonStringKey("  peer_wake_approval  "))
+        assertEquals("Sibling session wake request", SkeinStringCatalog.resolve("en-US", SkeinStr.approval_reason_peer_wake))
+        assertEquals("同伴会话唤醒请求", SkeinStringCatalog.resolve("zh-CN", SkeinStr.approval_reason_peer_wake))
+
+        assertEquals(SkeinStr.approval_reason_peer_spawn, resolveApprovalReasonStringKey("peer_spawn"))
+        assertEquals(SkeinStr.approval_reason_peer_spawn, resolveApprovalReasonStringKey("PEER_SPAWN_APPROVAL"))
+        assertEquals(SkeinStr.approval_reason_peer_spawn, resolveApprovalReasonStringKey("  peer_spawn_approval  "))
+        assertEquals("Sibling session spawn request", SkeinStringCatalog.resolve("en-US", SkeinStr.approval_reason_peer_spawn))
+        assertEquals("拉起子会话请求", SkeinStringCatalog.resolve("zh-CN", SkeinStr.approval_reason_peer_spawn))
+
+        assertNull(resolveApprovalReasonStringKey(""))
+        assertNull(resolveApprovalReasonStringKey("unknown_reason_code"))
+
+        // Parent lineage badge placeholder formatting & accessibility content description in EN/ZH
+        assertEquals("From Parent", SkeinStringCatalog.resolve("en-US", SkeinStr.thread_parent_badge, "Parent"))
+        assertEquals("派生自 父会话", SkeinStringCatalog.resolve("zh-CN", SkeinStr.thread_parent_badge, "父会话"))
+        assertEquals("Jump to parent thread", SkeinStringCatalog.resolve("en-US", SkeinStr.thread_parent_jump_cd))
+        assertEquals("跳转到父会话", SkeinStringCatalog.resolve("zh-CN", SkeinStr.thread_parent_jump_cd))
     }
 }

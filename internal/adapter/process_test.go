@@ -142,3 +142,179 @@ func TestBuildHeadlessEnvSkipsEmptyAndMalformedKeys(t *testing.T) {
 		t.Fatalf("expected SKEIN_PEER_CRED_FILE propagated, got %q", found["SKEIN_PEER_CRED_FILE"])
 	}
 }
+
+func TestPrependPathDir(t *testing.T) {
+	t.Run("windows_prepend_and_case_insensitive_dedup", func(t *testing.T) {
+		got := prependPathDirOS("windows", ';', `C:\Windows\System32;C:\Tools`, `C:\Program Files\Skein`)
+		want := `C:\Program Files\Skein;C:\Windows\System32;C:\Tools`
+		if got != want {
+			t.Fatalf("prependPathDirOS(windows) = %q, want %q", got, want)
+		}
+
+		// Deduplicate case-insensitively and across trailing slash / quotes while promoting to front.
+		gotDedup := prependPathDirOS("windows", ';', `C:\Windows\System32;"c:\program files\skein\";C:\Tools`, `C:\Program Files\Skein`)
+		if gotDedup != want {
+			t.Fatalf("prependPathDirOS(windows dedup) = %q, want %q", gotDedup, want)
+		}
+
+		// Idempotent when already first.
+		if again := prependPathDirOS("windows", ';', want, `C:\Program Files\Skein`); again != want {
+			t.Fatalf("prependPathDirOS(windows idempotent) = %q, want %q", again, want)
+		}
+	})
+
+	t.Run("posix_prepend_and_dedup", func(t *testing.T) {
+		got := prependPathDirOS("linux", ':', "/usr/bin:/bin", "/opt/skein/bin")
+		want := "/opt/skein/bin:/usr/bin:/bin"
+		if got != want {
+			t.Fatalf("prependPathDirOS(linux) = %q, want %q", got, want)
+		}
+
+		gotDedup := prependPathDirOS("linux", ':', "/usr/bin:/opt/skein/bin/:/bin", "/opt/skein/bin")
+		if gotDedup != want {
+			t.Fatalf("prependPathDirOS(linux dedup) = %q, want %q", gotDedup, want)
+		}
+
+		// Case-sensitive on Linux: /Opt/skein/bin is distinct from /opt/skein/bin.
+		gotCase := prependPathDirOS("linux", ':', "/Opt/skein/bin:/usr/bin", "/opt/skein/bin")
+		if gotCase != "/opt/skein/bin:/Opt/skein/bin:/usr/bin" {
+			t.Fatalf("prependPathDirOS(linux case-sensitive) = %q", gotCase)
+		}
+	})
+
+	t.Run("empty_and_dot_dirs_noop", func(t *testing.T) {
+		if got := PrependPathDir("foo", ""); got != "foo" {
+			t.Fatalf("PrependPathDir empty dir = %q, want foo", got)
+		}
+		if got := PrependPathDir("foo", "."); got != "foo" {
+			t.Fatalf("PrependPathDir dot dir = %q, want foo", got)
+		}
+		binDir := t.TempDir()
+		if got := PrependPathDir("", binDir); got != filepath.Clean(binDir) {
+			t.Fatalf("PrependPathDir empty currentPath = %q, want %q", got, filepath.Clean(binDir))
+		}
+	})
+}
+
+func TestBuildHeadlessEnvSkeindBinPathPropagation(t *testing.T) {
+	t.Run("windows_preserves_Path_casing_and_deduplicates", func(t *testing.T) {
+		binDir := `C:\Users\skein\bin`
+		binPath := binDir + `\skeind.exe`
+		env := buildHeadlessEnvFrom(
+			"windows",
+			';',
+			[]string{`Path=C:\Windows\System32;c:\users\skein\bin\;C:\Tools`},
+			nil,
+			map[string]string{"SKEIND_BIN": binPath},
+		)
+
+		pathEntries := 0
+		var pathKey, pathVal, skeindVal string
+		for _, entry := range env {
+			k, v, ok := strings.Cut(entry, "=")
+			if !ok {
+				continue
+			}
+			if strings.EqualFold(k, "PATH") {
+				pathEntries++
+				pathKey = k
+				pathVal = v
+			}
+			if strings.EqualFold(k, "SKEIND_BIN") {
+				skeindVal = v
+			}
+		}
+		if skeindVal != binPath {
+			t.Fatalf("SKEIND_BIN = %q, want %q", skeindVal, binPath)
+		}
+		if pathEntries != 1 {
+			t.Fatalf("expected exactly 1 Path/PATH entry on Windows, got %d in %v", pathEntries, env)
+		}
+		if pathKey != "Path" {
+			t.Fatalf("expected original Windows key casing 'Path', got %q", pathKey)
+		}
+		wantPath := `C:\Users\skein\bin;C:\Windows\System32;C:\Tools`
+		if pathVal != wantPath {
+			t.Fatalf("Path = %q, want %q", pathVal, wantPath)
+		}
+	})
+
+	t.Run("posix_prepends_dir_to_PATH", func(t *testing.T) {
+		env := buildHeadlessEnvFrom(
+			"linux",
+			':',
+			[]string{"PATH=/usr/local/bin:/usr/bin"},
+			nil,
+			map[string]string{"SKEIND_BIN": "/opt/skein/bin/skeind"},
+		)
+		found := map[string]string{}
+		for _, entry := range env {
+			if k, v, ok := strings.Cut(entry, "="); ok {
+				found[k] = v
+			}
+		}
+		if found["SKEIND_BIN"] != "/opt/skein/bin/skeind" {
+			t.Fatalf("SKEIND_BIN = %q, want /opt/skein/bin/skeind", found["SKEIND_BIN"])
+		}
+		if found["PATH"] != "/opt/skein/bin:/usr/local/bin:/usr/bin" {
+			t.Fatalf("PATH = %q, want /opt/skein/bin:/usr/local/bin:/usr/bin", found["PATH"])
+		}
+	})
+
+	t.Run("bare_binary_name_keeps_SKEIND_BIN_without_dot_in_PATH", func(t *testing.T) {
+		env := buildHeadlessEnvFrom(
+			"linux",
+			':',
+			[]string{"PATH=/usr/bin"},
+			nil,
+			map[string]string{"SKEIND_BIN": "skeind"},
+		)
+		found := map[string]string{}
+		for _, entry := range env {
+			if k, v, ok := strings.Cut(entry, "="); ok {
+				found[k] = v
+			}
+		}
+		if found["SKEIND_BIN"] != "skeind" {
+			t.Fatalf("SKEIND_BIN = %q, want skeind", found["SKEIND_BIN"])
+		}
+		if found["PATH"] != "/usr/bin" {
+			t.Fatalf("bare SKEIND_BIN must not prepend '.' to PATH; got %q", found["PATH"])
+		}
+	})
+
+	t.Run("live_BuildHeadlessEnv_host_os", func(t *testing.T) {
+		binDir := t.TempDir()
+		binPath := filepath.Join(binDir, "skeind")
+		if runtime.GOOS == "windows" {
+			binPath += ".exe"
+		}
+		env := BuildHeadlessEnv(nil, map[string]string{"SKEIND_BIN": binPath})
+
+		var pathVal, skeindVal string
+		pathCount := 0
+		for _, entry := range env {
+			k, v, ok := strings.Cut(entry, "=")
+			if !ok {
+				continue
+			}
+			if (runtime.GOOS == "windows" && strings.EqualFold(k, "PATH")) || k == "PATH" {
+				pathCount++
+				pathVal = v
+			}
+			if k == "SKEIND_BIN" {
+				skeindVal = v
+			}
+		}
+		if skeindVal != binPath {
+			t.Fatalf("SKEIND_BIN = %q, want %q", skeindVal, binPath)
+		}
+		if pathCount != 1 {
+			t.Fatalf("expected 1 PATH entry, got %d", pathCount)
+		}
+		parts := filepath.SplitList(pathVal)
+		if len(parts) == 0 || filepath.Clean(parts[0]) != filepath.Clean(binDir) {
+			t.Fatalf("expected first PATH entry to be %q, got %v", binDir, parts)
+		}
+	})
+}

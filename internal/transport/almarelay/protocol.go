@@ -141,7 +141,7 @@ func ValidateRouteToken(token string) error {
 		return protocol.NewRPCError(
 			protocol.CodeInvalidParams,
 			protocol.ErrInvalidParams,
-			"invalid alma-relay route token: length must be between 16 and 128",
+			"invalid relay route token: length must be between 16 and 128",
 			map[string]any{"field": "route_token"},
 		)
 	}
@@ -156,7 +156,7 @@ func ValidateRouteToken(token string) error {
 		return protocol.NewRPCError(
 			protocol.CodeInvalidParams,
 			protocol.ErrInvalidParams,
-			"invalid alma-relay route token: contains disallowed characters",
+			"invalid relay route token: contains disallowed characters",
 			map[string]any{"field": "route_token"},
 		)
 	}
@@ -193,7 +193,7 @@ func NormalizeBaseWSURL(rawURL string) (*url.URL, error) {
 		return nil, protocol.NewRPCError(
 			protocol.CodeInvalidParams,
 			protocol.ErrInvalidParams,
-			"alma-relay URL must not be empty",
+			"relay URL must not be empty",
 			map[string]any{"field": "relay_url"},
 		)
 	}
@@ -202,7 +202,7 @@ func NormalizeBaseWSURL(rawURL string) (*url.URL, error) {
 		return nil, protocol.NewRPCError(
 			protocol.CodeInvalidParams,
 			protocol.ErrInvalidParams,
-			fmt.Sprintf("invalid alma-relay URL: %v", err),
+			fmt.Sprintf("invalid relay URL: %v", err),
 			map[string]any{"field": "relay_url"},
 		)
 	}
@@ -215,7 +215,7 @@ func NormalizeBaseWSURL(rawURL string) (*url.URL, error) {
 		return nil, protocol.NewRPCError(
 			protocol.CodeInvalidParams,
 			protocol.ErrInvalidParams,
-			fmt.Sprintf("unsupported alma-relay URL scheme %q", u.Scheme),
+			fmt.Sprintf("unsupported relay URL scheme %q", u.Scheme),
 			map[string]any{"field": "relay_url", "scheme": u.Scheme},
 		)
 	}
@@ -223,7 +223,7 @@ func NormalizeBaseWSURL(rawURL string) (*url.URL, error) {
 		return nil, protocol.NewRPCError(
 			protocol.CodeInvalidParams,
 			protocol.ErrInvalidParams,
-			"alma-relay URL must include a host",
+			"relay URL must include a host",
 			map[string]any{"field": "relay_url"},
 		)
 	}
@@ -287,7 +287,7 @@ func normalizeTunnelPath(tunnelPath string) string {
 // [kind: u8][idLen: u8][id UTF-8 bytes][payload...].
 func EncodeBinary(kind byte, id string, payload []byte) ([]byte, error) {
 	if len(id) > 255 {
-		return nil, fmt.Errorf("almarelay: binary frame id length %d exceeds 255", len(id))
+		return nil, fmt.Errorf("relay: binary frame id length %d exceeds 255", len(id))
 	}
 	out := make([]byte, 2+len(id)+len(payload))
 	out[0] = kind

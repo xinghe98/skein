@@ -324,8 +324,21 @@ fun formatFingerprintGrouped(raw: String): String {
     return if (prefix.isNotEmpty()) "$prefix $grouped" else grouped
 }
 
+internal fun resolveRiskBoundaryStringKey(boundary: String): String =
+    when (boundary.trim().lowercase()) {
+        ProtocolConstants.BOUNDARY_WORKSPACE_WRITE -> SkeinStr.approval_boundary_workspace_write
+        ProtocolConstants.BOUNDARY_SECRETS -> SkeinStr.approval_boundary_secrets
+        ProtocolConstants.BOUNDARY_DESTRUCTIVE_GIT -> SkeinStr.approval_boundary_destructive_git
+        ProtocolConstants.BOUNDARY_OUTSIDE_WORKSPACE -> SkeinStr.approval_boundary_outside_workspace
+        ProtocolConstants.BOUNDARY_NETWORK -> SkeinStr.approval_boundary_network
+        ProtocolConstants.BOUNDARY_PEER_WAKE -> SkeinStr.approval_boundary_peer_wake
+        ProtocolConstants.BOUNDARY_PEER_SPAWN -> SkeinStr.approval_boundary_peer_spawn
+        ProtocolConstants.BOUNDARY_QUESTION -> SkeinStr.approval_boundary_question
+        else -> SkeinStr.approval_boundary_command
+    }
+
 /**
- * Semantic approval risk-boundary badge covering all 7 protocol boundaries with
+ * Semantic approval risk-boundary badge covering all protocol risk boundaries with
  * WCAG-verified token colors matching desktop `apps/desktop/internal/gui`.
  */
 @Composable
@@ -335,23 +348,14 @@ fun RiskBoundaryBadge(
 ) {
     val tokens = SkeinTheme.tokens
     val normalized = boundary.trim().lowercase()
-    val (labelRes, accentColor) = when (normalized) {
-        ProtocolConstants.BOUNDARY_WORKSPACE_WRITE ->
-            SkeinStr.approval_boundary_workspace_write to tokens.statusWorking
-        ProtocolConstants.BOUNDARY_SECRETS ->
-            SkeinStr.approval_boundary_secrets to tokens.statusFailed
-        ProtocolConstants.BOUNDARY_DESTRUCTIVE_GIT ->
-            SkeinStr.approval_boundary_destructive_git to tokens.statusFailed
-        ProtocolConstants.BOUNDARY_OUTSIDE_WORKSPACE ->
-            SkeinStr.approval_boundary_outside_workspace to tokens.statusApproval
-        ProtocolConstants.BOUNDARY_NETWORK ->
-            SkeinStr.approval_boundary_network to tokens.statusApproval
-        ProtocolConstants.BOUNDARY_PEER_WAKE ->
-            SkeinStr.approval_boundary_peer_wake to tokens.statusApproval
-        ProtocolConstants.BOUNDARY_QUESTION ->
-            SkeinStr.approval_boundary_question to tokens.statusPlan
-        else ->
-            SkeinStr.approval_boundary_command to tokens.statusApproval
+    val labelRes = resolveRiskBoundaryStringKey(normalized)
+    val accentColor = when (normalized) {
+        ProtocolConstants.BOUNDARY_WORKSPACE_WRITE -> tokens.statusWorking
+        ProtocolConstants.BOUNDARY_SECRETS,
+        ProtocolConstants.BOUNDARY_DESTRUCTIVE_GIT,
+        -> tokens.statusFailed
+        ProtocolConstants.BOUNDARY_QUESTION -> tokens.statusPlan
+        else -> tokens.statusApproval
     }
     SkeinPill(
         label = skeinString(labelRes),

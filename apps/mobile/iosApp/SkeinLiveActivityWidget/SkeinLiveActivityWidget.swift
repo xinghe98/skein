@@ -43,6 +43,8 @@ private struct LiveActivityCopy: Sendable {
             return isChinese ? "外网访问" : "Network Access"
         case "peer_wake":
             return isChinese ? "同伴唤醒" : "Peer Wake"
+        case "peer_spawn":
+            return isChinese ? "拉起子会话" : "Peer Spawn"
         case "workspace_write":
             return isChinese ? "工作区写入" : "Workspace Write"
         case "command":
@@ -145,7 +147,7 @@ private enum LiveActivityStyle {
         switch boundary {
         case "destructive_git", "secrets", "outside_workspace":
             return palette.badgeDeletion
-        case "network", "command", "peer_wake":
+        case "network", "command", "peer_wake", "peer_spawn":
             return palette.badgeWarning
         case "workspace_write":
             return palette.statusInfo

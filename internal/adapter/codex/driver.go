@@ -61,11 +61,15 @@ func StaticCapabilities() protocol.Capabilities {
 // propagated to Codex's tool shell via `-c shell_environment_policy.set.<KEY>=<value>`.
 // SKEIN_PEER_TOKEN is intentionally excluded so secrets never appear on CLI argv;
 // `skeind peer` loads the scoped token from the 0600 SKEIN_PEER_CRED_FILE.
+// PATH is intentionally NOT overwritten via shell_environment_policy.set so Codex
+// inherits the subprocess PATH (already prepended with filepath.Dir(SKEIND_BIN) by
+// adapter.BuildHeadlessEnv) while SKEIND_BIN is explicitly set for restricted policies.
 var codexPeerShellEnvKeys = []string{
 	"SKEIN_PEER_CRED_FILE",
 	"SKEIN_PEER_ADDR",
 	"SKEIN_SESSION_ID",
 	"SKEIN_PROJECT_ID",
+	"SKEIND_BIN",
 }
 
 // AppServerArgs returns the exact CLI arguments for zero-telemetry stdio Codex app-server mode.
@@ -74,8 +78,9 @@ func AppServerArgs() []string {
 }
 
 // AppServerArgsForEnv returns AppServerArgs plus `-c shell_environment_policy.set.<KEY>=<quoted>`
-// entries for non-secret peer metadata present in extraEnv so Codex tool shells receive them
-// regardless of default shell_environment_policy filtering.
+// entries for non-secret peer metadata (including SKEIND_BIN) present in extraEnv so Codex tool
+// shells receive them overlaid on top of the inherited default environment (including PATH from
+// adapter.BuildHeadlessEnv) regardless of shell_environment_policy filtering.
 func AppServerArgsForEnv(extraEnv map[string]string) []string {
 	args := AppServerArgs()
 	if len(extraEnv) == 0 {

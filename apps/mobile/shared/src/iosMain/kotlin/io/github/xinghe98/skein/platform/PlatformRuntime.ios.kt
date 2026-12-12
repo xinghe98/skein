@@ -97,12 +97,6 @@ actual object PlatformBuildInfo {
     actual val versionName: String = "0.1.0"
     actual val hasNativeGoCore: Boolean
         get() = IosRuntimeBridgeHolder.delegate?.isLinked == true
-    actual val transportLabelKey: String
-        get() = if (hasNativeGoCore) {
-            SkeinStr.settings_transport_kmp_xcframework_value
-        } else {
-            SkeinStr.settings_transport_kmp_stub_value
-        }
 }
 
 @Composable

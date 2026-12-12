@@ -15,12 +15,13 @@ import (
 )
 
 const (
-	peerClientName       = "skein-peer-cli"
-	peerClientVersion    = "0.1.0"
-	defaultDialTimeout   = 10 * time.Second
-	defaultRPCTimeout    = 30 * time.Second
-	defaultWaitTimeout   = 60 * time.Second
-	waitContextHeadroom  = 5 * time.Second
+	peerClientName      = "skein-peer-cli"
+	peerClientVersion   = "0.1.0"
+	defaultDialTimeout  = 10 * time.Second
+	defaultRPCTimeout   = 30 * time.Second
+	defaultWaitTimeout  = 60 * time.Second
+	defaultSpawnTimeout = 120 * time.Second
+	waitContextHeadroom = 5 * time.Second
 )
 
 // Client is a short-lived loopback WebSocket JSON-RPC 2.0 client for `skeind peer`.
@@ -45,6 +46,12 @@ type AskParams struct {
 type AskResult struct {
 	Sent protocol.PeerSendResult `json:"sent"`
 	Wait protocol.PeerWaitResult `json:"wait"`
+}
+
+// SpawnAndWaitResult combines a `peer.spawn` result with the follow-up `peer.wait` outcome.
+type SpawnAndWaitResult struct {
+	protocol.PeerSpawnResult
+	Wait *protocol.PeerWaitResult `json:"wait,omitempty"`
 }
 
 type inboundFrame struct {
@@ -286,6 +293,78 @@ func (c *Client) Claim(ctx context.Context, params protocol.PeerClaimParams) (pr
 	return res, err
 }
 
+// Harnesses invokes `peer.harnesses`.
+func (c *Client) Harnesses(ctx context.Context, params protocol.PeerHarnessesParams) (protocol.PeerHarnessesResult, error) {
+	if params.ProjectID == "" {
+		params.ProjectID = c.creds.ProjectID
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, defaultRPCTimeout)
+	defer cancel()
+	var res protocol.PeerHarnessesResult
+	err := c.Call(callCtx, protocol.MethodPeerHarnesses, params, &res)
+	return res, err
+}
+
+// Spawn invokes `peer.spawn` using timeout (defaulting to defaultSpawnTimeout when <= 0)
+// and preserving any earlier deadline already set on ctx.
+func (c *Client) Spawn(ctx context.Context, params protocol.PeerSpawnParams, timeout time.Duration) (protocol.PeerSpawnResult, error) {
+	if params.ProjectID == "" {
+		params.ProjectID = c.creds.ProjectID
+	}
+	if params.FromSessionID == "" {
+		params.FromSessionID = c.creds.SessionID
+	}
+	if timeout <= 0 {
+		timeout = defaultSpawnTimeout
+	}
+	callCtx, cancel := withMaxTimeout(ctx, timeout)
+	defer cancel()
+	var res protocol.PeerSpawnResult
+	err := c.Call(callCtx, protocol.MethodPeerSpawn, params, &res)
+	return res, err
+}
+
+// SpawnAndWait spawns a managed child session and then blocks on `peer.wait` for the
+// spawned session until the requested condition (defaulting to "idle") completes.
+func (c *Client) SpawnAndWait(
+	ctx context.Context,
+	params protocol.PeerSpawnParams,
+	spawnTimeout time.Duration,
+	waitTimeout time.Duration,
+	until string,
+) (SpawnAndWaitResult, error) {
+	spawnRes, err := c.Spawn(ctx, params, spawnTimeout)
+	if err != nil {
+		return SpawnAndWaitResult{}, err
+	}
+
+	if waitTimeout <= 0 {
+		waitTimeout = defaultWaitTimeout
+	}
+	until = strings.TrimSpace(until)
+	if until == "" {
+		until = "idle"
+	}
+	callerID := strings.TrimSpace(params.FromSessionID)
+	if callerID == "" {
+		callerID = c.creds.SessionID
+	}
+
+	waitRes, err := c.Wait(ctx, protocol.PeerWaitParams{
+		CallerSessionID: callerID,
+		TargetSessionID: spawnRes.Session.ID,
+		Until:           until,
+		TimeoutMS:       int(waitTimeout.Milliseconds()),
+	})
+	if err != nil {
+		return SpawnAndWaitResult{PeerSpawnResult: spawnRes}, err
+	}
+	return SpawnAndWaitResult{
+		PeerSpawnResult: spawnRes,
+		Wait:            &waitRes,
+	}, nil
+}
+
 // Ask sends a PeerMsgQuestion with Wake=true and then blocks on `peer.wait`
 // for a correlated reply (`ReplyToID: sendRes.Message.ID`, `Until: "reply"`).
 func (c *Client) Ask(ctx context.Context, params AskParams) (AskResult, error) {
@@ -328,6 +407,13 @@ func withDefaultTimeout(ctx context.Context, d time.Duration) (context.Context, 
 	}
 	if _, hasDeadline := ctx.Deadline(); hasDeadline {
 		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+func withMaxTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	return context.WithTimeout(ctx, d)
 }

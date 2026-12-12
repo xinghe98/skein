@@ -1129,6 +1129,18 @@ internal fun resolveEffectiveEffortLevel(
     return model.efforts[model.efforts.size / 2]
 }
 
+internal enum class ModelSelectionOutcome {
+    COLLAPSE_TO_STAGE_1,
+    DISMISS_SHEET,
+}
+
+internal fun resolveModelSelectionOutcome(effortsCount: Int): ModelSelectionOutcome =
+    if (effortsCount > 1) {
+        ModelSelectionOutcome.COLLAPSE_TO_STAGE_1
+    } else {
+        ModelSelectionOutcome.DISMISS_SHEET
+    }
+
 internal fun effortLevelColor(level: String, tokens: SkeinSurfaceTokens): Color =
     when (level.trim().lowercase()) {
         "none", "off", "minimal", "low" -> tokens.effortLow
@@ -1181,6 +1193,12 @@ fun ModelEffortHarnessSheet(
     hostId: String = "",
     hostName: String = "",
     isHostConnected: Boolean = true,
+    isDraftMode: Boolean = false,
+    isSwitchingModel: Boolean = false,
+    switchError: UiMessageSpec? = null,
+    switchCompletedSeq: Long = 0L,
+    switchLastEffortsCount: Int = 0,
+    onDismissSwitchError: () -> Unit = {},
     isRefreshingForHarness: (harness: String) -> Boolean = { false },
     refreshError: UiMessageSpec? = null,
     onDismissRefreshError: () -> Unit = {},
@@ -1219,14 +1237,67 @@ fun ModelEffortHarnessSheet(
     val resolvedActiveEffort = resolveEffectiveEffortLevel(currentEffort, activeModel)
 
     // Stage 1 (compact) when active model has >1 effort tier; Stage 2 (full catalog) otherwise.
-    // Key strictly on normalizedHarness (NOT activeModel.id) so refreshing models never collapses Stage 2.
-    var expandedCatalog by remember(normalizedHarness) {
-        mutableStateOf(activeEfforts.size <= 1)
-    }
-    var selectedTab by remember(normalizedHarness) { mutableStateOf(normalizedHarness) }
-    var lastHarnessTab by remember(normalizedHarness) { mutableStateOf(normalizedHarness) }
+    // Initialize once per sheet open so same-harness model switches never stay stuck in Stage 2
+    // and live catalog refreshes never unexpectedly collapse Stage 2.
+    var expandedCatalog by remember { mutableStateOf(activeEfforts.size <= 1) }
+    var selectedTab by remember { mutableStateOf(normalizedHarness) }
+    var lastHarnessTab by remember { mutableStateOf(normalizedHarness) }
     var searchQuery by remember { mutableStateOf("") }
+    var lastHandledSwitchSeq by remember { mutableStateOf(switchCompletedSeq) }
+    var pendingModelSelection by remember { mutableStateOf(false) }
     val autoRefreshedKeys = remember(hostId) { mutableSetOf<String>() }
+
+    val collapseToStage1: (String) -> Unit = { targetHarness ->
+        expandedCatalog = false
+        selectedTab = targetHarness
+        lastHarnessTab = targetHarness
+        searchQuery = ""
+    }
+
+    val handleSelectModel: (targetHarness: String, model: ModelInfo, available: Boolean) -> Unit =
+        { targetHarness, model, available ->
+            val isAlreadyActive = targetHarness == normalizedHarness &&
+                (model.id == currentModelId || (currentModelId.isBlank() && model.id == activeModel.id))
+            if (!isSwitchingModel && (isAlreadyActive || available)) {
+                onDismissSwitchError()
+                when {
+                    isDraftMode -> {
+                        val nextEffort = resolveEffectiveEffortLevel(currentEffort, model)
+                        onSelectModel(targetHarness, model.id, nextEffort)
+                        when (resolveModelSelectionOutcome(model.efforts.size)) {
+                            ModelSelectionOutcome.COLLAPSE_TO_STAGE_1 -> collapseToStage1(targetHarness)
+                            ModelSelectionOutcome.DISMISS_SHEET -> onDismiss()
+                        }
+                    }
+                    isAlreadyActive -> {
+                        when (resolveModelSelectionOutcome(model.efforts.size)) {
+                            ModelSelectionOutcome.COLLAPSE_TO_STAGE_1 -> collapseToStage1(targetHarness)
+                            ModelSelectionOutcome.DISMISS_SHEET -> onDismiss()
+                        }
+                    }
+                    else -> {
+                        val nextEffort = resolveEffectiveEffortLevel(currentEffort, model)
+                        pendingModelSelection = true
+                        onSelectModel(targetHarness, model.id, nextEffort)
+                    }
+                }
+            }
+        }
+
+    LaunchedEffect(switchCompletedSeq, isSwitchingModel, switchError) {
+        if (switchCompletedSeq > lastHandledSwitchSeq) {
+            lastHandledSwitchSeq = switchCompletedSeq
+            if (pendingModelSelection) {
+                pendingModelSelection = false
+                when (resolveModelSelectionOutcome(switchLastEffortsCount)) {
+                    ModelSelectionOutcome.COLLAPSE_TO_STAGE_1 -> collapseToStage1(normalizedHarness)
+                    ModelSelectionOutcome.DISMISS_SHEET -> onDismiss()
+                }
+            }
+        } else if (!isSwitchingModel && switchError != null) {
+            pendingModelSelection = false
+        }
+    }
 
     val activeTargetHarness = if (selectedTab == TAB_STARRED) "" else selectedTab
     val isHeaderRefreshing = isRefreshingForHarness(activeTargetHarness) ||
@@ -1323,10 +1394,13 @@ fun ModelEffortHarnessSheet(
                             icon = Icons.Outlined.Refresh,
                             contentDescription = skeinString(SkeinStr.model_refresh_btn),
                             onClick = {
-                                val targetHarness = if (selectedTab == TAB_STARRED) "" else selectedTab
-                                autoRefreshedKeys.remove("$hostId:$targetHarness")
-                                onRefreshModels(targetHarness, true)
+                                if (!isSwitchingModel) {
+                                    val targetHarness = if (selectedTab == TAB_STARRED) "" else selectedTab
+                                    autoRefreshedKeys.remove("$hostId:$targetHarness")
+                                    onRefreshModels(targetHarness, true)
+                                }
                             },
+                            enabled = !isSwitchingModel,
                             size = 28.dp,
                             iconSize = 15.dp,
                         )
@@ -1341,45 +1415,49 @@ fun ModelEffortHarnessSheet(
                 )
             }
 
-            // Inline error banner rendered INSIDE the ModalBottomSheet window so RPC/network failures
-            // are immediately visible instead of hidden behind the sheet scrim.
-            AnimatedVisibility(visible = refreshError != null) {
-                val errText = refreshError?.resolve().orEmpty()
-                if (errText.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = tokens.statusFailed.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, tokens.statusFailed.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth(),
+            // Inline switching status indicator rendered INSIDE the ModalBottomSheet window.
+            AnimatedVisibility(visible = isSwitchingModel) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.activeControlTint.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, colors.activeControlTint.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = errText,
-                                color = tokens.statusFailed,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            SkeinTonalCircleButton(
-                                icon = Icons.Outlined.Close,
-                                contentDescription = skeinString(SkeinStr.common_close),
-                                onClick = onDismissRefreshError,
-                                size = 26.dp,
-                                iconSize = 14.dp,
-                                containerColor = tokens.statusFailed.copy(alpha = 0.16f),
-                                contentColor = tokens.statusFailed,
-                            )
-                        }
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.activeControlTint,
+                        )
+                        Text(
+                            text = skeinString(SkeinStr.model_switching_status),
+                            color = colors.activeControlTint,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
+
+            // Inline error banners rendered INSIDE the ModalBottomSheet window so RPC/network
+            // failures are immediately visible instead of hidden behind the sheet scrim.
+            ModelSheetInlineErrorBanner(
+                error = switchError,
+                onDismiss = onDismissSwitchError,
+            )
+            ModelSheetInlineErrorBanner(
+                error = if (switchError == null) refreshError else null,
+                onDismiss = onDismissRefreshError,
+            )
 
             if (!expandedCatalog) {
                 // Stage 1: Compact active model card + 74dp Effort Slider
@@ -1387,9 +1465,11 @@ fun ModelEffortHarnessSheet(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .alpha(if (isSwitchingModel) 0.6f else 1f)
                         .skeinPressScale(compactInteraction, pressedScale = 0.992f)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable(
+                            enabled = !isSwitchingModel,
                             interactionSource = compactInteraction,
                             indication = null,
                             role = Role.Button,
@@ -1455,7 +1535,11 @@ fun ModelEffortHarnessSheet(
                 EffortSliderSection(
                     efforts = activeEfforts,
                     selectedEffort = resolvedActiveEffort,
-                    onSelectEffort = onSelectEffort,
+                    enabled = !isSwitchingModel,
+                    onSelectEffort = { effort ->
+                        pendingModelSelection = false
+                        onSelectEffort(effort)
+                    },
                 )
             } else {
                 // Stage 2: Full Catalog with Icon-Only Brand SkeinSlidingPillBar Provider Switcher
@@ -1469,9 +1553,11 @@ fun ModelEffortHarnessSheet(
                     labels = harnessLabels,
                     selectedIndex = currentHarnessIdx,
                     onSelect = { idx ->
-                        val picked = catalog[idx].kind
-                        lastHarnessTab = picked
-                        selectedTab = picked
+                        if (!isSwitchingModel) {
+                            val picked = catalog[idx].kind
+                            lastHarnessTab = picked
+                            selectedTab = picked
+                        }
                     },
                     leadingIcons = catalog.map { hi ->
                         val isTabSelected = selectedTab == hi.kind
@@ -1487,7 +1573,9 @@ fun ModelEffortHarnessSheet(
                     iconOnly = true,
                     inUseIndex = inUseHarnessIdx,
                     height = 28.dp,
-                    modifier = Modifier.alpha(if (selectedTab == TAB_STARRED) 0.55f else 1f),
+                    modifier = Modifier.alpha(
+                        if (isSwitchingModel || selectedTab == TAB_STARRED) 0.55f else 1f,
+                    ),
                 )
 
                 // Search Bar + Starred toggle pill
@@ -1505,9 +1593,12 @@ fun ModelEffortHarnessSheet(
                     SkeinActionPill(
                         label = skeinString(SkeinStr.model_tab_starred),
                         selected = selectedTab == TAB_STARRED,
+                        enabled = !isSwitchingModel,
                         icon = if (selectedTab == TAB_STARRED) Icons.Filled.Star else Icons.Outlined.StarBorder,
                         onClick = {
-                            selectedTab = if (selectedTab == TAB_STARRED) lastHarnessTab else TAB_STARRED
+                            if (!isSwitchingModel) {
+                                selectedTab = if (selectedTab == TAB_STARRED) lastHarnessTab else TAB_STARRED
+                            }
                         },
                     )
                 }
@@ -1571,7 +1662,8 @@ fun ModelEffortHarnessSheet(
                                         key = { _, it -> "star-${it.harnessKind}-${it.model.id}" },
                                     ) { _, entry ->
                                         val isInUse = entry.harnessKind == normalizedHarness &&
-                                            entry.model.id == activeModel.id
+                                            (entry.model.id == currentModelId || (currentModelId.isBlank() && entry.model.id == activeModel.id))
+                                        val rowEnabled = !isSwitchingModel && (isInUse || entry.available)
                                         val starKey = "${entry.harnessKind}:${entry.model.id}"
                                         ModelCatalogRow(
                                             harnessKind = entry.harnessKind,
@@ -1579,11 +1671,11 @@ fun ModelEffortHarnessSheet(
                                             showHarnessBadge = true,
                                             isInUse = isInUse,
                                             isStarred = true,
+                                            enabled = rowEnabled,
+                                            starEnabled = !isSwitchingModel,
                                             onToggleStar = { onToggleStarredModel(starKey) },
                                             onSelect = {
-                                                val nextEffort = resolveEffectiveEffortLevel(currentEffort, entry.model)
-                                                onSelectModel(entry.harnessKind, entry.model.id, nextEffort)
-                                                onDismiss()
+                                                handleSelectModel(entry.harnessKind, entry.model, entry.available)
                                             },
                                         )
                                     }
@@ -1628,6 +1720,7 @@ fun ModelEffortHarnessSheet(
                                             message = skeinString(SkeinStr.model_auth_required),
                                             detail = viewingHarness.catalogError,
                                             accentColor = tokens.statusApproval,
+                                            enabled = !isSwitchingModel,
                                             onRefresh = { onRefreshModels(viewingHarness.kind, true) },
                                         )
                                     }
@@ -1636,6 +1729,7 @@ fun ModelEffortHarnessSheet(
                                             message = skeinString(SkeinStr.model_load_error),
                                             detail = viewingHarness.catalogError,
                                             accentColor = tokens.statusFailed,
+                                            enabled = !isSwitchingModel,
                                             onRefresh = { onRefreshModels(viewingHarness.kind, true) },
                                         )
                                     }
@@ -1647,6 +1741,7 @@ fun ModelEffortHarnessSheet(
                                             ),
                                             detail = viewingHarness.catalogError,
                                             accentColor = colors.textMuted,
+                                            enabled = !isSwitchingModel,
                                             onRefresh = { onRefreshModels(viewingHarness.kind, true) },
                                         )
                                     }
@@ -1655,6 +1750,7 @@ fun ModelEffortHarnessSheet(
                                             message = skeinString(SkeinStr.model_no_models),
                                             detail = viewingHarness.catalogError,
                                             accentColor = colors.textMuted,
+                                            enabled = !isSwitchingModel,
                                             onRefresh = { onRefreshModels(viewingHarness.kind, true) },
                                         )
                                     }
@@ -1714,18 +1810,19 @@ fun ModelEffortHarnessSheet(
                                                     val starKey = "${viewingHarness.kind}:${model.id}"
                                                     val isStarred = starKey in starredModels || model.id in starredModels
                                                     val isInUse = viewingHarness.kind == normalizedHarness &&
-                                                        model.id == activeModel.id
+                                                        (model.id == currentModelId || (currentModelId.isBlank() && model.id == activeModel.id))
+                                                    val rowEnabled = !isSwitchingModel && (isInUse || viewingHarness.available)
                                                     ModelCatalogRow(
                                                         harnessKind = viewingHarness.kind,
                                                         model = model,
                                                         showHarnessBadge = false,
                                                         isInUse = isInUse,
                                                         isStarred = isStarred,
+                                                        enabled = rowEnabled,
+                                                        starEnabled = !isSwitchingModel,
                                                         onToggleStar = { onToggleStarredModel(starKey) },
                                                         onSelect = {
-                                                            val nextEffort = resolveEffectiveEffortLevel(currentEffort, model)
-                                                            onSelectModel(viewingHarness.kind, model.id, nextEffort)
-                                                            onDismiss()
+                                                            handleSelectModel(viewingHarness.kind, model, viewingHarness.available)
                                                         },
                                                     )
                                                 }
@@ -1745,7 +1842,11 @@ fun ModelEffortHarnessSheet(
                     EffortSliderSection(
                         efforts = activeEfforts,
                         selectedEffort = resolvedActiveEffort,
-                        onSelectEffort = onSelectEffort,
+                        enabled = !isSwitchingModel,
+                        onSelectEffort = { effort ->
+                            pendingModelSelection = false
+                            onSelectEffort(effort)
+                        },
                     )
                 } else {
                     Box(
@@ -1783,6 +1884,51 @@ fun ModelEffortHarnessSheet(
     }
 }
 
+@Composable
+private fun ModelSheetInlineErrorBanner(
+    error: UiMessageSpec?,
+    onDismiss: () -> Unit,
+) {
+    val tokens = SkeinTheme.tokens
+    AnimatedVisibility(visible = error != null) {
+        val errText = error?.resolve().orEmpty()
+        if (errText.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = tokens.statusFailed.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, tokens.statusFailed.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = errText,
+                        color = tokens.statusFailed,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SkeinTonalCircleButton(
+                        icon = Icons.Outlined.Close,
+                        contentDescription = skeinString(SkeinStr.common_close),
+                        onClick = onDismiss,
+                        size = 26.dp,
+                        iconSize = 14.dp,
+                        containerColor = tokens.statusFailed.copy(alpha = 0.16f),
+                        contentColor = tokens.statusFailed,
+                    )
+                }
+            }
+        }
+    }
+}
+
 /**
  * iOS catalog ModelRow (`RoundedCornerShape(10.dp)`, subtle selection plate,
  * `skeinPressScale(0.994f)`, and animated check alpha).
@@ -1794,6 +1940,8 @@ private fun ModelCatalogRow(
     showHarnessBadge: Boolean,
     isInUse: Boolean,
     isStarred: Boolean,
+    enabled: Boolean = true,
+    starEnabled: Boolean = true,
     onToggleStar: () -> Unit,
     onSelect: () -> Unit,
 ) {
@@ -1805,7 +1953,7 @@ private fun ModelCatalogRow(
     val plate by animateColorAsState(
         targetValue = when {
             isInUse -> tokens.insetSidebarSelectedBg
-            pressed -> tokens.insetSidebarHoverBg
+            pressed && enabled -> tokens.insetSidebarHoverBg
             else -> Color.Transparent
         },
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
@@ -1819,6 +1967,7 @@ private fun ModelCatalogRow(
 
     Surface(
         onClick = onSelect,
+        enabled = enabled,
         interactionSource = interaction,
         shape = RoundedCornerShape(10.dp),
         color = plate,
@@ -1840,6 +1989,7 @@ private fun ModelCatalogRow(
         ) {
             IconButton(
                 onClick = onToggleStar,
+                enabled = starEnabled,
                 modifier = Modifier.size(40.dp),
             ) {
                 Icon(
@@ -1859,6 +2009,7 @@ private fun ModelCatalogRow(
                     harness = harnessKind,
                 ),
                 size = 16.dp,
+                alpha = if (enabled) 1f else 0.45f,
             )
             Spacer(modifier = Modifier.width(Space1))
             Column(
@@ -1867,7 +2018,7 @@ private fun ModelCatalogRow(
             ) {
                 Text(
                     text = model.displayName.ifBlank { model.id },
-                    color = colors.text,
+                    color = if (enabled) colors.text else colors.textMuted,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = if (isInUse) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
@@ -1906,6 +2057,7 @@ private fun CatalogStatusPlaceholder(
     message: String,
     detail: String,
     accentColor: Color,
+    enabled: Boolean = true,
     onRefresh: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
@@ -1935,9 +2087,11 @@ private fun CatalogStatusPlaceholder(
         Spacer(modifier = Modifier.height(Space2))
         Surface(
             onClick = onRefresh,
+            enabled = enabled,
             interactionSource = refreshInteraction,
             modifier = Modifier
                 .defaultMinSize(minHeight = 38.dp)
+                .alpha(if (enabled) 1f else 0.55f)
                 .skeinPressScale(refreshInteraction, pressedScale = 0.97f),
             shape = RoundedCornerShape(9.dp),
             color = SkeinTheme.tokens.secondaryBtnBg,
@@ -1961,6 +2115,7 @@ private fun EffortSliderSection(
     efforts: List<String>,
     selectedEffort: String,
     onSelectEffort: (String) -> Unit,
+    enabled: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1971,7 +2126,8 @@ private fun EffortSliderSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(EFFORT_SECTION_HEIGHT),
+            .height(EFFORT_SECTION_HEIGHT)
+            .alpha(if (enabled) 1f else 0.55f),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
@@ -2030,7 +2186,10 @@ private fun EffortSliderSection(
                             .weight(1f)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(7.dp))
-                            .clickable(role = Role.RadioButton) {
+                            .clickable(
+                                enabled = enabled,
+                                role = Role.RadioButton,
+                            ) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelectEffort(level)
                             },

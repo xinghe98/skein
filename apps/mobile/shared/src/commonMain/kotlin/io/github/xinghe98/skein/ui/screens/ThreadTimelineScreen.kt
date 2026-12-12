@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -44,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CallMade
 import androidx.compose.material.icons.automirrored.outlined.CompareArrows
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Add
@@ -184,6 +186,7 @@ import io.github.xinghe98.skein.ui.components.MarkdownText
 import io.github.xinghe98.skein.ui.components.ModelEffortHarnessSheet
 import io.github.xinghe98.skein.ui.components.ParsedFileLink
 import io.github.xinghe98.skein.ui.components.PeerCard
+import io.github.xinghe98.skein.ui.components.SKEIN_PILL_TINT_ALPHA
 import io.github.xinghe98.skein.ui.components.SessionErrorTrayCard
 import io.github.xinghe98.skein.ui.components.SkeinBackButton
 import io.github.xinghe98.skein.ui.components.SkeinBottomGradientScrim
@@ -1415,6 +1418,9 @@ fun ThreadWorkspaceScreen(
         )
 
     val lockWorkspaceForConnecting = uiState.isAppConnecting && showBackButton
+    val parentLineage = remember(session?.parentSessionId, uiState.sessions) {
+        resolveParentLineage(session = session, sessions = uiState.sessions)
+    }
 
     Column(
         modifier = modifier
@@ -1424,6 +1430,7 @@ fun ThreadWorkspaceScreen(
         // Scroll-reactive header (Back button remains active while connecting so user can return to tabs)
         ThreadDualLayerHeader(
             session = session,
+            parentLineage = parentLineage,
             projectName = projectName,
             hostName = hostName,
             hostPhase = resolvedHostState?.phase.orEmpty(),
@@ -1445,6 +1452,10 @@ fun ThreadWorkspaceScreen(
             onBack = {
                 focusManager.clearFocus(force = true)
                 onBack()
+            },
+            onOpenParentThread = { parentId ->
+                focusManager.clearFocus(force = true)
+                actions.onOpenThread(parentId)
             },
             onStartRename = {
                 if (session != null) {
@@ -1945,6 +1956,7 @@ fun ThreadWorkspaceScreen(
                                     onOpenModelSheet = {
                                         focusManager.clearFocus()
                                         actions.onClearModelRefreshError()
+                                        actions.onDismissModelSwitchError()
                                         activeSheet = ActiveComposerSheet.MODEL_EFFORT
                                     },
                                 )
@@ -2082,6 +2094,7 @@ fun ThreadWorkspaceScreen(
                 onOpenModelSheet = {
                     focusManager.clearFocus()
                     actions.onClearModelRefreshError()
+                    actions.onDismissModelSwitchError()
                     activeSheet = ActiveComposerSheet.MODEL_EFFORT
                 },
                 modifier = Modifier
@@ -2277,11 +2290,18 @@ fun ThreadWorkspaceScreen(
                 },
                 onDismiss = {
                     actions.onClearModelRefreshError()
+                    actions.onDismissModelSwitchError()
                     activeSheet = ActiveComposerSheet.NONE
                 },
                 hostId = resolvedHostId,
                 hostName = hostName,
                 isHostConnected = isHostConnected,
+                isDraftMode = isDraftMode,
+                isSwitchingModel = uiState.modelSwitchInFlight,
+                switchError = uiState.modelSwitchError,
+                switchCompletedSeq = uiState.modelSwitchCompletedSeq,
+                switchLastEffortsCount = uiState.modelSwitchLastEffortsCount,
+                onDismissSwitchError = actions.onDismissModelSwitchError,
                 isRefreshingForHarness = { h -> uiState.isRefreshingModels(resolvedHostId, h) },
                 refreshError = uiState.modelRefreshError,
                 onDismissRefreshError = actions.onClearModelRefreshError,
@@ -2428,9 +2448,34 @@ fun ThreadWorkspaceScreen(
 // Header, Search Strip & 4-Segment Bar
 // -----------------------------------------------------------------------------
 
+internal data class ParentLineageInfo(
+    val parentSessionId: String,
+    val displayTitle: String,
+    val canJump: Boolean,
+)
+
+internal fun resolveParentLineage(
+    session: Session?,
+    sessions: List<Session>,
+): ParentLineageInfo? {
+    val parentId = session?.parentSessionId?.trim().orEmpty()
+    if (parentId.isEmpty()) return null
+    val parentSession = sessions.firstOrNull { it.id == parentId }
+    val displayTitle = parentSession?.title?.trim().orEmpty()
+        .ifEmpty {
+            if (parentId.length > 12) "${parentId.take(12)}…" else parentId
+        }
+    return ParentLineageInfo(
+        parentSessionId = parentId,
+        displayTitle = displayTitle,
+        canJump = parentSession != null,
+    )
+}
+
 @Composable
 private fun ThreadDualLayerHeader(
     session: Session?,
+    parentLineage: ParentLineageInfo? = null,
     projectName: String,
     hostName: String,
     hostPhase: String,
@@ -2450,6 +2495,7 @@ private fun ThreadDualLayerHeader(
     overflowExpanded: Boolean,
     disableHeaderContent: Boolean = false,
     onBack: () -> Unit,
+    onOpenParentThread: (String) -> Unit = {},
     onStartRename: () -> Unit,
     onRenameDraftChange: (String) -> Unit,
     onCommitRename: () -> Unit,
@@ -2783,8 +2829,8 @@ private fun ThreadDualLayerHeader(
                 }
             }
 
-            // Conditional alert pills ONLY when branch drift or peer overlap is active
-            if (hasBranchDrift || overlapCount > 0) {
+            // Conditional metadata/alert pills when parent lineage, branch drift, or peer overlap is active
+            if (parentLineage != null || hasBranchDrift || overlapCount > 0) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2793,6 +2839,79 @@ private fun ThreadDualLayerHeader(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                 ) {
+                    if (parentLineage != null) {
+                        val badgeLabel = skeinString(SkeinStr.thread_parent_badge, parentLineage.displayTitle)
+                        val jumpCd = skeinString(SkeinStr.thread_parent_jump_cd)
+                        val lineageEnabled = parentLineage.canJump && !disableHeaderContent
+                        val pillFill = if (parentLineage.canJump) {
+                            lerp(colors.surfaceInset, tokens.statusPlan, SKEIN_PILL_TINT_ALPHA)
+                        } else {
+                            colors.surfaceInset
+                        }
+                        val pillContentColor = if (parentLineage.canJump) {
+                            tokens.statusPlan
+                        } else {
+                            colors.textMuted
+                        }
+                        SkeinCompactSurface(
+                            onClick = {
+                                if (lineageEnabled) {
+                                    onOpenParentThread(parentLineage.parentSessionId)
+                                }
+                            },
+                            enabled = lineageEnabled,
+                            shape = CircleShape,
+                            color = pillFill,
+                            contentColor = pillContentColor,
+                            border = BorderStroke(
+                                0.5.dp,
+                                if (parentLineage.canJump) {
+                                    tokens.statusPlan.copy(alpha = 0.35f)
+                                } else {
+                                    tokens.hairlineBorder
+                                },
+                            ),
+                            modifier = Modifier.semantics {
+                                if (parentLineage.canJump) {
+                                    contentDescription = "$jumpCd: ${parentLineage.displayTitle}"
+                                }
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 32.dp)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "↳",
+                                    color = pillContentColor,
+                                    style = SkeinTypographyTokens.monoSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Text(
+                                    text = badgeLabel,
+                                    color = pillContentColor,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 220.dp),
+                                )
+                                if (parentLineage.canJump) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.CallMade,
+                                        contentDescription = null,
+                                        tint = pillContentColor,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (hasBranchDrift) {
                         SkeinPill(
                             label = "⎇ $sourceSnapshotBranch → $liveBranch",

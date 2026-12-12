@@ -1,5 +1,8 @@
 package io.github.xinghe98.skein
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,6 +39,22 @@ class DesignLintTest {
         "no telemetry",
         "零遥测",
         "无遥测",
+    )
+
+    private val forbiddenCoreLibraryTerms = listOf(
+        "MyGo",
+        "Direct3D",
+        "D3D11",
+        "Ghostty",
+        "Lualine",
+        "folke/",
+        "alma-relay",
+        "KMP",
+        "Go Mobile",
+        "XCFramework",
+        "gomobile",
+        "ZXing",
+        "AVFoundation",
     )
 
     private fun locateRepoPath(relativePath: String): File {
@@ -124,6 +143,27 @@ class DesignLintTest {
         return violations
     }
 
+    private fun auditLocaleJsonCoreLibraryTerms(fileLabel: String, jsonText: String): List<LintViolation> {
+        val violations = mutableListOf<LintViolation>()
+        val root = Json.parseToJsonElement(jsonText).jsonObject
+        var entryIndex = 0
+        root.forEach { (key, elem) ->
+            entryIndex += 1
+            val value = elem.jsonPrimitive.content
+            val lower = value.lowercase()
+            forbiddenCoreLibraryTerms.forEach { term ->
+                if (lower.contains(term.lowercase())) {
+                    violations += LintViolation(
+                        file = fileLabel,
+                        line = entryIndex,
+                        detail = "forbidden internal library/framework term '$term' in locale key '$key': \"$value\"",
+                    )
+                }
+            }
+        }
+        return violations
+    }
+
     @Test
     fun `production KMP Kotlin sources contain zero raw color literals outside design token files`() {
         val roots = listOf(
@@ -160,6 +200,22 @@ class DesignLintTest {
         }
         assertTrue(
             "Found forbidden telemetry marketing phrases:\n${violations.joinToString("\n")}",
+            violations.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `mobile locale catalogs contain zero core library or framework implementation terms`() {
+        val localeFiles = listOf(
+            locateRepoPath("locales/mobile/en-US.json"),
+            locateRepoPath("locales/mobile/zh-CN.json"),
+        )
+
+        val violations = localeFiles.flatMap { file ->
+            auditLocaleJsonCoreLibraryTerms(file.name, file.readText(Charsets.UTF_8))
+        }
+        assertTrue(
+            "Found forbidden core library/framework terms in mobile user-facing copy:\n${violations.joinToString("\n")}",
             violations.isEmpty(),
         )
     }
@@ -272,5 +328,20 @@ class DesignLintTest {
         """.trimIndent()
         val telemetryViolations = auditTelemetryText("SkeinStringsGen.kt", badStrings)
         assertEquals("Expected all 6 forbidden telemetry terms caught, got: $telemetryViolations", 6, telemetryViolations.size)
+
+        val badLocaleJson = """
+            {
+              "k1": "Built with MyGo and Direct3D / D3D11",
+              "k2": "Styled after Ghostty, Lualine, and folke/ snacks",
+              "k3": "Relays via alma-relay over KMP Go Mobile XCFramework gomobile",
+              "k4": "Scans with ZXing and AVFoundation"
+            }
+        """.trimIndent()
+        val libViolations = auditLocaleJsonCoreLibraryTerms("en-US.json", badLocaleJson)
+        assertEquals(
+            "Expected all 13 forbidden core library terms caught, got: $libViolations",
+            forbiddenCoreLibraryTerms.size,
+            libViolations.size,
+        )
     }
 }

@@ -677,6 +677,80 @@ func (o *Orchestrator) buildCurrentHarnessesSnapshot() []protocol.HarnessInfo {
 	return out
 }
 
+func (o *Orchestrator) hasUnprobedDrivers(filter protocol.HarnessKind) bool {
+	ordered := o.orderedDrivers()
+	if len(ordered) == 0 {
+		return false
+	}
+	o.probeMu.RLock()
+	defer o.probeMu.RUnlock()
+	for _, drv := range ordered {
+		kind := drv.Kind()
+		if kind == protocol.HarnessPTY {
+			continue
+		}
+		if filter != "" && kind != filter {
+			continue
+		}
+		if _, ok := o.lastProbed[kind]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// ListHarnessesForPeer returns structured harness descriptors (excluding PTY) with host
+// BinaryPath scrubbed for least-privilege peer callers. When refresh is true, dynamic
+// model catalogs are refreshed via RefreshHarnessModels; otherwise cached snapshots are
+// used (falling back to ProbeAll if drivers have not yet been probed).
+func (o *Orchestrator) ListHarnessesForPeer(
+	ctx context.Context,
+	filter protocol.HarnessKind,
+	refresh bool,
+) ([]protocol.HarnessInfo, error) {
+	filter = protocol.HarnessKind(strings.TrimSpace(string(filter)))
+	if filter != "" && (!filter.Valid() || filter == protocol.HarnessPTY) {
+		return nil, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("unsupported structured harness %q", filter),
+			map[string]any{"harness": string(filter)},
+		)
+	}
+
+	var (
+		list []protocol.HarnessInfo
+		err  error
+	)
+	if refresh {
+		list, err = o.RefreshHarnessModels(ctx, filter, true)
+		if err != nil {
+			return nil, err
+		}
+	} else if o.hasUnprobedDrivers(filter) {
+		list = o.ProbeAll(ctx)
+	} else {
+		list = o.buildCurrentHarnessesSnapshot()
+		if len(list) == 0 {
+			list = o.ProbeAll(ctx)
+		}
+	}
+
+	out := make([]protocol.HarnessInfo, 0, len(list))
+	for _, info := range list {
+		if info.Kind == protocol.HarnessPTY {
+			continue
+		}
+		if filter != "" && info.Kind != filter {
+			continue
+		}
+		cp := cloneHarnessInfo(info)
+		cp.BinaryPath = ""
+		out = append(out, cp)
+	}
+	return out, nil
+}
+
 func (o *Orchestrator) emitHarnessesUpdated(harnesses []protocol.HarnessInfo) {
 	o.onUpdatedMu.RLock()
 	fn := o.onHarnessesUpdated
@@ -1154,9 +1228,23 @@ func generateAutoWorktreeBranch() (string, error) {
 	return "skein/" + hex.EncodeToString(b[:]), nil
 }
 
-func (o *Orchestrator) createAutoWorktree(ctx context.Context, proj protocol.Project, branch, baseBranch string) (protocol.WorktreeInfo, error) {
+func validateAccessMode(mode protocol.AccessMode) error {
+	switch mode {
+	case "", protocol.AccessAsk, protocol.AccessAutoEdit, protocol.AccessFullAuto, protocol.AccessPlan:
+		return nil
+	default:
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("invalid access_mode %q", mode),
+			map[string]any{"access_mode": string(mode)},
+		)
+	}
+}
+
+func (o *Orchestrator) createAutoWorktree(ctx context.Context, proj protocol.Project, branch, baseBranch string, requireNewBranch bool) (protocol.WorktreeInfo, bool, error) {
 	if o.worktreeMgr == nil {
-		return protocol.WorktreeInfo{}, protocol.NewRPCError(
+		return protocol.WorktreeInfo{}, false, protocol.NewRPCError(
 			protocol.CodeCapabilityUnsupported,
 			protocol.ErrCapabilityUnsupported,
 			"worktree manager is unavailable",
@@ -1169,9 +1257,15 @@ func (o *Orchestrator) createAutoWorktree(ctx context.Context, proj protocol.Pro
 		var err error
 		branch, err = generateAutoWorktreeBranch()
 		if err != nil {
-			return protocol.WorktreeInfo{}, err
+			return protocol.WorktreeInfo{}, false, err
 		}
 	}
+
+	branchExistedBefore, err := o.worktreeMgr.BranchExists(ctx, proj.RootPath, branch)
+	if err != nil {
+		return protocol.WorktreeInfo{}, false, toRPCError(err)
+	}
+	branchCreated := !branchExistedBefore
 
 	baseDir := filepath.Join(filepath.Dir(proj.RootPath), ".skein-worktrees")
 	leaf := sanitizeWorktreeDirName(proj.Name + "-" + branch)
@@ -1179,7 +1273,7 @@ func (o *Orchestrator) createAutoWorktree(ctx context.Context, proj protocol.Pro
 	if _, statErr := os.Stat(wtDir); statErr == nil {
 		suffix, err := randomPrefixedID("")
 		if err != nil {
-			return protocol.WorktreeInfo{}, err
+			return protocol.WorktreeInfo{}, false, err
 		}
 		wtDir = filepath.Join(baseDir, leaf+"-"+suffix[:6])
 	}
@@ -1190,35 +1284,65 @@ func (o *Orchestrator) createAutoWorktree(ctx context.Context, proj protocol.Pro
 	}
 
 	wt, err := o.worktreeMgr.Create(ctx, worktree.CreateOptions{
-		RepoRoot:    proj.RootPath,
-		WorktreeDir: wtDir,
-		Branch:      branch,
-		BaseRef:     baseRef,
+		RepoRoot:         proj.RootPath,
+		WorktreeDir:      wtDir,
+		Branch:           branch,
+		BaseRef:          baseRef,
+		RequireNewBranch: requireNewBranch,
 	})
 	if err != nil {
-		return protocol.WorktreeInfo{}, toRPCError(err)
+		return protocol.WorktreeInfo{}, false, toRPCError(err)
 	}
 	wt.ProjectID = proj.ID
 	if err := o.store.UpsertWorktree(ctx, wt); err != nil {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = o.worktreeMgr.Remove(cleanCtx, proj.RootPath, wt.Path, true)
+		_ = o.worktreeMgr.Remove(cleanCtx, proj.RootPath, wt.Path, branchCreated)
 		cancel()
-		return protocol.WorktreeInfo{}, err
+		return protocol.WorktreeInfo{}, false, err
 	}
-	return wt, nil
+	return wt, branchCreated, nil
 }
 
-func (o *Orchestrator) rollbackAutoWorktree(repoRoot string, wt *protocol.WorktreeInfo) {
+func (o *Orchestrator) rollbackAutoWorktree(repoRoot string, wt *protocol.WorktreeInfo, deleteBranch bool) {
 	if wt == nil {
 		return
 	}
 	cleanCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if o.worktreeMgr != nil && strings.TrimSpace(repoRoot) != "" && strings.TrimSpace(wt.Path) != "" {
-		_ = o.worktreeMgr.Remove(cleanCtx, repoRoot, wt.Path, true)
+		_ = o.worktreeMgr.Remove(cleanCtx, repoRoot, wt.Path, deleteBranch)
 	}
 	if o.store != nil && strings.TrimSpace(wt.ID) != "" {
 		_ = o.store.DeleteWorktree(cleanCtx, wt.ID)
+	}
+}
+
+// RollbackSpawnedSession cleanly terminates and deletes a newly created child session
+// and rolls back its auto-created worktree (only deleting the Git branch when branchCreated
+// is true) if post-create prompt dispatch fails atomically.
+func (o *Orchestrator) RollbackSpawnedSession(
+	ctx context.Context,
+	sessionID string,
+	autoRepoRoot string,
+	autoWT *protocol.WorktreeInfo,
+	branchCreated bool,
+) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID != "" {
+		_ = o.CloseSession(sessionID)
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = o.store.DeleteSession(cleanCtx, sessionID)
+		cancel()
+		if o.hub != nil {
+			if env, err := protocol.NewEventEnvelope(0, 0, sessionID, "", time.Now().UTC(), protocol.EventSessionDeleted, protocol.SessionDeletedPayload{
+				SessionID: sessionID,
+			}); err == nil && env != nil {
+				o.hub.Publish(*env)
+			}
+		}
+	}
+	if autoWT != nil {
+		o.rollbackAutoWorktree(autoRepoRoot, autoWT, branchCreated)
 	}
 }
 
@@ -1226,13 +1350,29 @@ func (o *Orchestrator) rollbackAutoWorktree(repoRoot string, wt *protocol.Worktr
 // initial state + ResumeToken, and emits EventSessionCreated. When params.CreateWorktree
 // is true and params.WorktreeID is empty, a fresh isolated Git worktree is created first.
 func (o *Orchestrator) CreateSession(ctx context.Context, params protocol.CreateSessionParams) (protocol.Session, error) {
+	sess, _, _, _, err := o.CreateSessionWithOptions(ctx, params, false)
+	return sess, err
+}
+
+// CreateSessionWithOptions behaves like CreateSession while optionally requiring a brand-new
+// Git branch when params.CreateWorktree is true. It returns the created session together with
+// any auto-created worktree metadata and whether a new branch was created so callers can roll
+// back atomically on post-create dispatch failures.
+func (o *Orchestrator) CreateSessionWithOptions(
+	ctx context.Context,
+	params protocol.CreateSessionParams,
+	requireNewBranch bool,
+) (protocol.Session, *protocol.WorktreeInfo, string, bool, error) {
 	if params.CreateWorktree && strings.TrimSpace(params.WorktreeID) != "" {
-		return protocol.Session{}, protocol.NewRPCError(
+		return protocol.Session{}, nil, "", false, protocol.NewRPCError(
 			protocol.CodeInvalidParams,
 			protocol.ErrInvalidParams,
 			"worktree_id and create_worktree are mutually exclusive",
 			nil,
 		)
+	}
+	if err := validateAccessMode(params.AccessMode); err != nil {
+		return protocol.Session{}, nil, "", false, err
 	}
 	spec := sessionLaunchSpec{
 		params: params,
@@ -1240,10 +1380,11 @@ func (o *Orchestrator) CreateSession(ctx context.Context, params protocol.Create
 	var (
 		createdAutoWT *protocol.WorktreeInfo
 		autoRepoRoot  string
+		branchCreated bool
 	)
 	if params.CreateWorktree {
 		if strings.TrimSpace(params.ProjectID) == "" {
-			return protocol.Session{}, protocol.NewRPCError(
+			return protocol.Session{}, nil, "", false, protocol.NewRPCError(
 				protocol.CodeInvalidParams,
 				protocol.ErrInvalidParams,
 				"project_id is required",
@@ -1251,7 +1392,7 @@ func (o *Orchestrator) CreateSession(ctx context.Context, params protocol.Create
 			)
 		}
 		if !params.Harness.Valid() || params.Harness == protocol.HarnessPTY {
-			return protocol.Session{}, protocol.NewRPCError(
+			return protocol.Session{}, nil, "", false, protocol.NewRPCError(
 				protocol.CodeInvalidParams,
 				protocol.ErrInvalidParams,
 				fmt.Sprintf("unsupported structured session harness %q", params.Harness),
@@ -1260,7 +1401,7 @@ func (o *Orchestrator) CreateSession(ctx context.Context, params protocol.Create
 		}
 		drv, ok := o.lookupDriver(params.Harness)
 		if !ok {
-			return protocol.Session{}, protocol.NewRPCError(
+			return protocol.Session{}, nil, "", false, protocol.NewRPCError(
 				protocol.CodeHarnessUnavailable,
 				protocol.ErrHarnessUnavailable,
 				fmt.Sprintf("no driver registered for harness %q", params.Harness),
@@ -1269,14 +1410,15 @@ func (o *Orchestrator) CreateSession(ctx context.Context, params protocol.Create
 		}
 		proj, err := o.store.GetProject(ctx, params.ProjectID)
 		if err != nil {
-			return protocol.Session{}, err
+			return protocol.Session{}, nil, "", false, err
 		}
-		wt, err := o.createAutoWorktree(ctx, proj, params.WorktreeBranch, params.BaseBranch)
+		wt, createdBranch, err := o.createAutoWorktree(ctx, proj, params.WorktreeBranch, params.BaseBranch, requireNewBranch)
 		if err != nil {
-			return protocol.Session{}, err
+			return protocol.Session{}, nil, "", false, err
 		}
 		createdAutoWT = &wt
 		autoRepoRoot = proj.RootPath
+		branchCreated = createdBranch
 		params.WorktreeID = wt.ID
 		spec.params = params
 		spec.proj = &proj
@@ -1287,10 +1429,13 @@ func (o *Orchestrator) CreateSession(ctx context.Context, params protocol.Create
 		spec.drv = drv
 	}
 	sess, err := o.createSession(ctx, spec)
-	if err != nil && createdAutoWT != nil {
-		o.rollbackAutoWorktree(autoRepoRoot, createdAutoWT)
+	if err != nil {
+		if createdAutoWT != nil {
+			o.rollbackAutoWorktree(autoRepoRoot, createdAutoWT, branchCreated)
+		}
+		return protocol.Session{}, nil, "", false, err
 	}
-	return sess, err
+	return sess, createdAutoWT, autoRepoRoot, branchCreated, nil
 }
 
 func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec) (protocol.Session, error) {
@@ -1364,6 +1509,9 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 	if err != nil {
 		return protocol.Session{}, err
 	}
+	if err := validateAccessMode(params.AccessMode); err != nil {
+		return protocol.Session{}, err
+	}
 	accessMode := params.AccessMode
 	if accessMode == "" {
 		accessMode = protocol.AccessFullAuto
@@ -1396,6 +1544,7 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 		ProjectID:       proj.ID,
 		WorktreeID:      wtID,
 		HostID:          o.hostID,
+		ParentSessionID: strings.TrimSpace(params.ParentSessionID),
 		Title:           title,
 		Harness:         params.Harness,
 		Model:           strings.TrimSpace(params.Model),
@@ -3329,22 +3478,24 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 	}
 
 	var (
-		targetWT      string
-		targetWtPath  string
-		targetWTInfo  protocol.WorktreeInfo
-		createdAutoWT *protocol.WorktreeInfo
+		targetWT          string
+		targetWtPath      string
+		targetWTInfo      protocol.WorktreeInfo
+		createdAutoWT     *protocol.WorktreeInfo
+		autoBranchCreated bool
 	)
 	defer func() {
 		if retErr != nil && createdAutoWT != nil {
-			o.rollbackAutoWorktree(proj.RootPath, createdAutoWT)
+			o.rollbackAutoWorktree(proj.RootPath, createdAutoWT, autoBranchCreated)
 		}
 	}()
 	if params.CreateWorktree {
-		wt, wtErr := o.createAutoWorktree(ctx, proj, params.Branch, params.BaseBranch)
+		wt, createdBranch, wtErr := o.createAutoWorktree(ctx, proj, params.Branch, params.BaseBranch, false)
 		if wtErr != nil {
 			return protocol.Session{}, wtErr
 		}
 		createdAutoWT = &wt
+		autoBranchCreated = createdBranch
 		targetWTInfo = wt
 		targetWT = wt.ID
 		targetWtPath = wt.Path
@@ -3915,6 +4066,16 @@ func (o *Orchestrator) resolveSessionWorktreeInfo(ctx context.Context, proj prot
 		wt, err := o.store.GetWorktree(ctx, trimmed)
 		if err != nil {
 			return "", "", nil, err
+		}
+		if strings.TrimSpace(wt.ProjectID) != strings.TrimSpace(proj.ID) {
+			return "", "", nil, protocol.NewPeerScopeDeniedError(
+				"worktree belongs to a different project",
+				map[string]any{
+					"worktree_id":         wt.ID,
+					"worktree_project_id": wt.ProjectID,
+					"project_id":          proj.ID,
+				},
+			)
 		}
 		return wt.ID, wt.Path, &wt, nil
 	}

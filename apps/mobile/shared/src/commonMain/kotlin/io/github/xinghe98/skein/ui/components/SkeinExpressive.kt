@@ -1086,7 +1086,7 @@ fun SkeinSearchPillBar(
 enum class SkeinNavIconKind {
     SESSIONS,
     HOSTS,
-    APPROVALS,
+    USAGE,
     SETTINGS,
 }
 
@@ -1341,45 +1341,40 @@ fun SkeinNavTabGlyph(
                 }
             }
 
-            SkeinNavIconKind.APPROVALS -> {
-                val center = Offset(w * 0.5f, h * 0.5f)
-                val check = Path().apply {
-                    moveTo(w * 0.33f, h * 0.51f)
-                    lineTo(w * 0.45f, h * 0.63f)
-                    lineTo(w * 0.68f, h * 0.38f)
-                }
+            SkeinNavIconKind.USAGE -> {
+                val barW = w * 0.19f
+                val baseY = h * 0.85f
+                val corner = CornerRadius(w * 0.065f, w * 0.065f)
+                val bars = listOf(
+                    w * 0.14f to h * 0.48f,
+                    w * 0.405f to h * 0.16f,
+                    w * 0.67f to h * 0.34f,
+                )
                 if (fillAlpha > 0.01f) {
                     val fillTint = tint.copy(alpha = tint.alpha * fillAlpha)
-                    drawCircle(
-                        color = fillTint,
-                        radius = w * 0.405f,
-                        center = center,
-                        style = Fill,
-                    )
-                    drawPath(
-                        path = check,
-                        color = fillTint,
-                        style = Stroke(
-                            width = 1.85.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                        ),
-                        blendMode = BlendMode.DstOut,
-                    )
+                    val expand = 0.35.dp.toPx()
+                    val fillCorner = CornerRadius(w * 0.075f, w * 0.075f)
+                    bars.forEach { (x, topY) ->
+                        drawRoundRect(
+                            color = fillTint,
+                            topLeft = Offset(x - expand, topY - expand),
+                            size = Size(barW + expand * 2f, (baseY - topY) + expand * 2f),
+                            cornerRadius = fillCorner,
+                            style = Fill,
+                        )
+                    }
                 }
                 if (outlineAlpha > 0.01f) {
                     val lineTint = tint.copy(alpha = tint.alpha * outlineAlpha)
-                    drawCircle(
-                        color = lineTint,
-                        radius = w * 0.37f,
-                        center = center,
-                        style = outlineStroke,
-                    )
-                    drawPath(
-                        path = check,
-                        color = lineTint,
-                        style = outlineStroke,
-                    )
+                    bars.forEach { (x, topY) ->
+                        drawRoundRect(
+                            color = lineTint,
+                            topLeft = Offset(x, topY),
+                            size = Size(barW, baseY - topY),
+                            cornerRadius = corner,
+                            style = outlineStroke,
+                        )
+                    }
                 }
             }
 

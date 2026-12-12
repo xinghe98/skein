@@ -760,7 +760,7 @@ func (app *App) resetAllKeybindings() bool {
 }
 
 // -----------------------------------------------------------------------------
-// Ported & Lua Plugins Section (Settings -> Shortcuts & Input)
+// Plugins & Extensions Section (Settings -> Shortcuts & Input)
 // -----------------------------------------------------------------------------
 
 func (app *App) renderSettingBlockPlugins(_ ThemeSpec) {
@@ -823,9 +823,7 @@ func (app *App) renderSettingBlockPlugins(_ ThemeSpec) {
 				}
 
 				metaParts := make([]string, 0, 2)
-				if st.Source != "" {
-					metaParts = append(metaParts, m.SettingsPluginSourceLabel(st.Source))
-				} else if st.ScriptPath != "" {
+				if (!st.Builtin || st.Overridden) && st.ScriptPath != "" {
 					metaParts = append(metaParts, m.SettingsPluginUserPathLabel(st.ScriptPath))
 				}
 				if len(st.ProvidesActions) > 0 {
@@ -842,8 +840,6 @@ func (app *App) renderSettingBlockPlugins(_ ThemeSpec) {
 						ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(3)).Children(func() {
 							ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
 								ui.Text(displayName).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(style.Palette.Text))
-								ui.Text("plugins/"+st.ID).
-									Style(style.FontSize(10), style.SingleLine(true), style.TextColor(style.Palette.TextMuted), style.Background(spec.SidebarBg), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Padding(1, 6), style.Radius(RadiusSM))
 								ui.Text(statusLabel).
 									Style(style.FontSize(10), style.FontWeight(style.Bold), style.SingleLine(true), style.TextColor(statusCol), style.Background(statusCol.Alpha(0.14)), style.Padding(1, 7), style.Radius(RadiusPill))
 							})

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -228,8 +229,128 @@ func isRegularExecutable(path string) bool {
 	return true
 }
 
+// PrependPathDir prepends dir to currentPath using os.PathListSeparator while
+// deduplicating any existing matching entry (case-insensitively on Windows).
+// Empty or "." directory values return currentPath unchanged.
+func PrependPathDir(currentPath, dir string) string {
+	return prependPathDirOS(runtime.GOOS, os.PathListSeparator, currentPath, dir)
+}
+
+func prependPathDirOS(goos string, sep rune, currentPath, dir string) string {
+	cleanDir := cleanPathDirOS(goos, dir)
+	if cleanDir == "" {
+		return currentPath
+	}
+	normTarget := normalizePathEntryForCompareOS(goos, cleanDir)
+	sepStr := string(sep)
+
+	out := []string{cleanDir}
+	for _, rawPart := range strings.Split(currentPath, sepStr) {
+		if strings.TrimSpace(rawPart) == "" {
+			continue
+		}
+		if normalizePathEntryForCompareOS(goos, rawPart) == normTarget {
+			continue
+		}
+		out = append(out, rawPart)
+	}
+	return strings.Join(out, sepStr)
+}
+
+func cleanPathDirOS(goos, dir string) string {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return ""
+	}
+	if goos == runtime.GOOS {
+		cleaned := filepath.Clean(trimmed)
+		if cleaned == "" || cleaned == "." {
+			return ""
+		}
+		return cleaned
+	}
+	if goos == "windows" {
+		s := strings.ReplaceAll(trimmed, "/", `\`)
+		unc := strings.HasPrefix(s, `\\`)
+		for strings.Contains(s, `\\`) {
+			s = strings.ReplaceAll(s, `\\`, `\`)
+		}
+		if unc {
+			s = `\` + s
+		}
+		if len(s) > 3 || (len(s) > 1 && s[1] != ':') {
+			s = strings.TrimRight(s, `\`)
+		}
+		if s == "" || s == "." {
+			return ""
+		}
+		return s
+	}
+	cleaned := path.Clean(trimmed)
+	if cleaned == "" || cleaned == "." {
+		return ""
+	}
+	return cleaned
+}
+
+func extractBinDirOS(goos, binPath string) string {
+	trimmed := strings.TrimSpace(binPath)
+	if trimmed == "" {
+		return ""
+	}
+	if goos == runtime.GOOS {
+		dir := filepath.Clean(filepath.Dir(trimmed))
+		if dir == "" || dir == "." {
+			return ""
+		}
+		return dir
+	}
+	if goos == "windows" {
+		s := strings.ReplaceAll(trimmed, "/", `\`)
+		idx := strings.LastIndexByte(s, '\\')
+		if idx < 0 {
+			return ""
+		}
+		dir := s[:idx]
+		if len(dir) == 2 && dir[1] == ':' {
+			dir += `\`
+		}
+		return cleanPathDirOS(goos, dir)
+	}
+	dir := path.Clean(path.Dir(trimmed))
+	if dir == "" || dir == "." {
+		return ""
+	}
+	return dir
+}
+
+func normalizePathEntryForCompareOS(goos, entry string) string {
+	s := strings.TrimSpace(entry)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if s == "" {
+		return ""
+	}
+	cleaned := cleanPathDirOS(goos, s)
+	if cleaned == "" {
+		cleaned = s
+	}
+	if goos == "windows" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
 // BuildHeadlessEnv merges os.Environ() with deterministic headless defaults and extra overrides.
+// When extra contains a non-empty SKEIND_BIN path with a clean directory component, SKEIND_BIN is
+// preserved in the environment and its directory is prepended to PATH (preserving Windows Path casing
+// and avoiding duplicates).
 func BuildHeadlessEnv(defaults, extra map[string]string) []string {
+	return buildHeadlessEnvFrom(runtime.GOOS, os.PathListSeparator, os.Environ(), defaults, extra)
+}
+
+func buildHeadlessEnvFrom(goos string, pathListSep rune, baseEnviron []string, defaults, extra map[string]string) []string {
 	merged := make(map[string]string, 64)
 	var keys []string
 	put := func(k, v string) {
@@ -237,7 +358,7 @@ func BuildHeadlessEnv(defaults, extra map[string]string) []string {
 			return
 		}
 		normKey := k
-		if runtime.GOOS == "windows" {
+		if goos == "windows" {
 			normKey = strings.ToUpper(k)
 		}
 		if _, exists := merged[normKey]; !exists {
@@ -245,7 +366,7 @@ func BuildHeadlessEnv(defaults, extra map[string]string) []string {
 		}
 		merged[normKey] = k + "=" + v
 	}
-	for _, entry := range os.Environ() {
+	for _, entry := range baseEnviron {
 		if k, v, ok := strings.Cut(entry, "="); ok && k != "" {
 			put(k, v)
 		}
@@ -263,6 +384,28 @@ func BuildHeadlessEnv(defaults, extra map[string]string) []string {
 			continue
 		}
 		put(k, v)
+	}
+	skeindBin := strings.TrimSpace(extra["SKEIND_BIN"])
+	if skeindBin == "" && goos == "windows" {
+		for k, v := range extra {
+			if strings.EqualFold(k, "SKEIND_BIN") {
+				if trimmed := strings.TrimSpace(v); trimmed != "" {
+					skeindBin = trimmed
+					break
+				}
+			}
+		}
+	}
+	if skeindDir := extractBinDirOS(goos, skeindBin); skeindDir != "" {
+		pathKey := "PATH"
+		currentPath := ""
+		if existing, ok := merged["PATH"]; ok {
+			if origKey, origVal, cutOK := strings.Cut(existing, "="); cutOK {
+				pathKey = origKey
+				currentPath = origVal
+			}
+		}
+		put(pathKey, prependPathDirOS(goos, pathListSep, currentPath, skeindDir))
 	}
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {

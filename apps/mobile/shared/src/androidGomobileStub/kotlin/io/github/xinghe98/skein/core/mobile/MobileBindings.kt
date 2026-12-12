@@ -164,7 +164,7 @@ class Bridge internal constructor(
     )
 
     private data class StubPeerPolicy(
-        val policy: String = "ambient_read",
+        val policy: String = "auto_collaborate",
         val ambient: String = "delta",
         val steerOnConflict: Boolean = false,
         val maxHopDepth: Int = 4,
@@ -1022,7 +1022,7 @@ class Bridge internal constructor(
 
     @Throws(Exception::class)
     fun getSessionDigestJSON(hostID: String, sessionID: String): String =
-        throw IllegalStateException("mobile: session not available in gomobile stub")
+        throw IllegalStateException("mobile: session not available in preview mode")
 
     fun isSyncing(hostID: String): Boolean = false
 
@@ -1250,7 +1250,7 @@ class Bridge internal constructor(
         val msgId = clientMsgID.ifBlank { "cmsg-${UUID.randomUUID()}" }
         val host = hosts[hostID]
         if (host == null || !host.connected) {
-            throw IllegalStateException("mobile: host disconnected (gomobile stub)")
+            throw IllegalStateException("mobile: host disconnected (preview mode)")
         }
         if (sessionID.isNotBlank() && prompt.isNotBlank()) {
             val seq = idCounter.getAndIncrement().toLong()
@@ -1284,7 +1284,7 @@ class Bridge internal constructor(
         val msgId = clientMsgID.ifBlank { "cmsg-${UUID.randomUUID()}" }
         val host = hosts[hostID]
         if (host == null || !host.connected) {
-            throw IllegalStateException("mobile: host disconnected (gomobile stub)")
+            throw IllegalStateException("mobile: host disconnected (preview mode)")
         }
         return msgId
     }
@@ -1458,7 +1458,7 @@ class Bridge internal constructor(
 
     @Throws(Exception::class)
     fun retryOptimistic(clientMsgID: String) {
-        throw IllegalStateException("mobile: gomobile AAR required for live transport retry")
+        throw IllegalStateException("mobile: live transport unavailable for retry")
     }
 
     fun dismissOptimistic(clientMsgID: String): Boolean = false
@@ -1906,7 +1906,7 @@ class Bridge internal constructor(
     private fun requireConnectedHost(hostID: String): StubHost {
         val host = hosts[hostID]
         if (host == null || !host.connected) {
-            throw IllegalStateException("mobile: host disconnected (gomobile stub)")
+            throw IllegalStateException("mobile: host disconnected (preview mode)")
         }
         return host
     }

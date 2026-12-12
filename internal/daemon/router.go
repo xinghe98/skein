@@ -277,6 +277,8 @@ func isPeerAllowedMethod(method string) bool {
 		protocol.MethodPeerMessages,
 		protocol.MethodPeerWait,
 		protocol.MethodPeerClaim,
+		protocol.MethodPeerHarnesses,
+		protocol.MethodPeerSpawn,
 		protocol.MethodPeerPolicyGet:
 		return true
 	default:
@@ -969,6 +971,20 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 			return nil, err
 		}
 		return s.peerCoord.UpdatePeerClaim(ctx, principal.peerCaller(), params)
+
+	case protocol.MethodPeerHarnesses:
+		var params protocol.PeerHarnessesParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return s.peerCoord.ListPeerHarnesses(ctx, principal.peerCaller(), params)
+
+	case protocol.MethodPeerSpawn:
+		var params protocol.PeerSpawnParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.peerCoord.SpawnPeerSession(ctx, principal.peerCaller(), params)
 
 	case protocol.MethodPeerPolicyGet:
 		var params protocol.PeerPolicyGetParams

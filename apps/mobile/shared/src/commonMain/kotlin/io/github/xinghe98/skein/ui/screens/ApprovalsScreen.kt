@@ -13,16 +13,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -40,8 +38,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,15 +61,14 @@ import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.RiskBoundaryBadge
+import io.github.xinghe98.skein.ui.components.SkeinBackButton
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
-import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.SkeinPill
-import io.github.xinghe98.skein.ui.components.SkeinScreenHeader
 import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinStatusBannerPill
-import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
+import io.github.xinghe98.skein.ui.components.SkeinTopBar
 import io.github.xinghe98.skein.ui.components.StructuredQuestionTrayCard
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
@@ -90,6 +85,7 @@ import org.jetbrains.compose.ui.tooling.preview.Preview
 fun ApprovalsScreen(
     uiState: SkeinUiState,
     actions: SkeinUiActions,
+    onBack: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
@@ -104,45 +100,48 @@ fun ApprovalsScreen(
     }
 
     val listState = rememberLazyListState()
-    val scrolled by remember(listState) {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
-    }
-    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val isAppConnecting = uiState.isAppConnecting
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.surfaceInset),
+            .background(colors.surfaceInset)
+            .navigationBarsPadding(),
     ) {
+        SkeinTopBar(
+            title = skeinString(SkeinStr.nav_approvals),
+            subtitle = if (uiState.approvals.isNotEmpty()) {
+                skeinString(SkeinStr.sidebar_needs_you_count, uiState.approvals.size)
+            } else {
+                null
+            },
+            navigationIcon = {
+                SkeinBackButton(
+                    onClick = onBack,
+                    contentDescription = skeinString(SkeinStr.nav_back),
+                )
+            },
+            actions = {
+                SkeinPill(
+                    label = "${uiState.approvals.size}",
+                    accentColor = if (uiState.approvals.isNotEmpty()) tokens.statusApproval else tokens.statusDone,
+                    monospace = true,
+                )
+            },
+        )
+
         LazyColumn(
             state = listState,
             userScrollEnabled = !isAppConnecting,
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .skeinDisabledGrayscale(disabled = isAppConnecting),
             contentPadding = PaddingValues(
-                top = topInset + 8.dp,
-                bottom = SkeinFloatingChromeBottomPadding,
+                top = 8.dp,
+                bottom = 32.dp,
             ),
         ) {
-            item(key = "approvals-header") {
-                SkeinScreenHeader(
-                    title = skeinString(SkeinStr.approvals_title),
-                    subtitle = if (uiState.approvals.isNotEmpty()) {
-                        skeinString(SkeinStr.sidebar_needs_you_count, uiState.approvals.size)
-                    } else {
-                        null
-                    },
-                    actions = {
-                        SkeinPill(
-                            label = "${uiState.approvals.size}",
-                            accentColor = if (uiState.approvals.isNotEmpty()) tokens.statusApproval else tokens.statusDone,
-                            monospace = true,
-                        )
-                    },
-                )
-            }
 
             item(key = "approvals-sync-lockout") {
                 AnimatedVisibility(
@@ -258,10 +257,16 @@ fun ApprovalsScreen(
                 }
             }
         }
-
-        SkeinStatusBarScrim(scrolled = scrolled, color = colors.surfaceInset)
     }
 }
+
+internal fun resolveApprovalReasonStringKey(reasonCode: String): String? =
+    when (reasonCode.trim().lowercase()) {
+        "exec_outside_sandbox" -> SkeinStr.approvals_reason_exec_outside_sandbox
+        "peer_wake", "peer_wake_approval" -> SkeinStr.approval_reason_peer_wake
+        "peer_spawn", "peer_spawn_approval" -> SkeinStr.approval_reason_peer_spawn
+        else -> null
+    }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -285,10 +290,9 @@ private fun ApprovalQueueRow(
         ProtocolConstants.APPROVAL_MCP -> skeinString(SkeinStr.approvals_kind_mcp)
         else -> skeinString(SkeinStr.approvals_kind_command)
     }
-    val reasonDisplay = when (approval.reasonCode.uppercase()) {
-        "EXEC_OUTSIDE_SANDBOX" -> skeinString(SkeinStr.approvals_reason_exec_outside_sandbox)
-        else -> approval.reasonCode
-    }
+    val reasonDisplay = resolveApprovalReasonStringKey(approval.reasonCode)
+        ?.let { skeinString(it) }
+        ?: approval.reasonCode
 
     SkeinSegmentedRow(
         shape = shape,

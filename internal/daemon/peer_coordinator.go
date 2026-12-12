@@ -11,16 +11,19 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/internal/store"
 	"github.com/xinghe98/skein/internal/worktree"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 const (
-	defaultPeerDiffMaxBytes = 64 * 1024
-	hardPeerDiffMaxBytes    = 256 * 1024
-	defaultPeerWaitTimeout  = 30 * time.Second
-	maxPeerWaitTimeout      = 5 * time.Minute
+	defaultPeerDiffMaxBytes     = 64 * 1024
+	hardPeerDiffMaxBytes        = 256 * 1024
+	defaultPeerWaitTimeout      = 30 * time.Second
+	maxPeerWaitTimeout          = 5 * time.Minute
+	maxSpawnedChildrenPerParent = 8
+	maxActiveSpawnedPerProject  = 16
 )
 
 // PeerCaller carries the authenticated caller identity into PeerCoordinator methods.
@@ -48,6 +51,11 @@ type peerWakePair struct {
 	toSessionID   string
 }
 
+type peerSpawnGrantKey struct {
+	fromSessionID string
+	targetHarness protocol.HarnessKind
+}
+
 // PeerCoordinator implements all peer.* RPC business logic, project-scope isolation,
 // policy enforcement, hop-depth circuit breaking, wake cooldown rate limiting,
 // caller-anchored ask_on_wake approvals, and zero-polling reactive peer.wait.
@@ -60,10 +68,12 @@ type PeerCoordinator struct {
 	presence      *PeerPresenceTracker
 	defaultPolicy protocol.PeerPolicy
 
-	mu         sync.Mutex
-	lastWake   map[peerWakePair]time.Time
-	wakeGrants map[peerWakePair]bool
-	nowFn      func() time.Time
+	mu          sync.Mutex
+	lastWake    map[peerWakePair]time.Time
+	wakeGrants  map[peerWakePair]bool
+	lastSpawn   map[string]time.Time
+	spawnGrants map[peerSpawnGrantKey]bool
+	nowFn       func() time.Time
 }
 
 // NewPeerCoordinator constructs a PeerCoordinator.
@@ -82,6 +92,8 @@ func NewPeerCoordinator(cfg PeerCoordinatorConfig) *PeerCoordinator {
 		defaultPolicy: defPol,
 		lastWake:      make(map[peerWakePair]time.Time),
 		wakeGrants:    make(map[peerWakePair]bool),
+		lastSpawn:     make(map[string]time.Time),
+		spawnGrants:   make(map[peerSpawnGrantKey]bool),
 		nowFn:         func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -114,6 +126,12 @@ func (c *PeerCoordinator) ClearSessionState(sessionID string) {
 	for pair := range c.lastWake {
 		if pair.fromSessionID == sessionID || pair.toSessionID == sessionID {
 			delete(c.lastWake, pair)
+		}
+	}
+	delete(c.lastSpawn, sessionID)
+	for key := range c.spawnGrants {
+		if key.fromSessionID == sessionID {
+			delete(c.spawnGrants, key)
 		}
 	}
 	c.mu.Unlock()
@@ -1272,6 +1290,730 @@ func (c *PeerCoordinator) UpdatePeerClaim(ctx context.Context, caller PeerCaller
 	}, nil
 }
 
+// ListPeerHarnesses returns the structured harness catalog (models & effort tiers,
+// with host BinaryPath scrubbed) visible to the caller within its project scope.
+func (c *PeerCoordinator) ListPeerHarnesses(
+	ctx context.Context,
+	caller PeerCaller,
+	params protocol.PeerHarnessesParams,
+) (protocol.PeerHarnessesResult, error) {
+	var projectID string
+	if !caller.IsAdmin {
+		projectID = strings.TrimSpace(caller.ProjectID)
+		if reqProj := strings.TrimSpace(params.ProjectID); reqProj != "" && reqProj != projectID {
+			return protocol.PeerHarnessesResult{}, protocol.NewPeerScopeDeniedError(
+				"peer cannot query harnesses for another project",
+				map[string]any{"caller_project_id": projectID, "project_id": reqProj},
+			)
+		}
+	} else {
+		projectID = strings.TrimSpace(params.ProjectID)
+	}
+
+	policy, _, err := c.EffectivePolicy(ctx, projectID)
+	if err != nil {
+		return protocol.PeerHarnessesResult{}, err
+	}
+	if policy.Policy == protocol.PeerPolicyOff {
+		return protocol.PeerHarnessesResult{}, protocol.NewPeerDisabledError(
+			"peer collaboration is disabled by policy",
+			map[string]any{"project_id": projectID},
+		)
+	}
+
+	filter := protocol.HarnessKind(strings.TrimSpace(string(params.Harness)))
+	if filter != "" && (!filter.Valid() || filter == protocol.HarnessPTY) {
+		return protocol.PeerHarnessesResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("unsupported structured harness %q", params.Harness),
+			map[string]any{"harness": string(params.Harness)},
+		)
+	}
+
+	if c.orch == nil {
+		return protocol.PeerHarnessesResult{Harnesses: []protocol.HarnessInfo{}}, nil
+	}
+	harnesses, err := c.orch.ListHarnessesForPeer(ctx, filter, params.Refresh)
+	if err != nil {
+		return protocol.PeerHarnessesResult{}, err
+	}
+	return protocol.PeerHarnessesResult{Harnesses: harnesses}, nil
+}
+
+// SpawnPeerSession spawns a managed child session within the caller's project enforcing
+// policy, worktree isolation, monotonic access-mode clamping, catalog model/effort validation,
+// lineage/hop-depth and fan-out caps, TOCTOU-safe cooldown, caller-anchored ask_on_wake
+// approval, and atomic rollback if initial prompt dispatch fails.
+func (c *PeerCoordinator) SpawnPeerSession(
+	ctx context.Context,
+	caller PeerCaller,
+	params protocol.PeerSpawnParams,
+) (protocol.PeerSpawnResult, error) {
+	// 1. Identity & project binding.
+	var (
+		fromSessionID string
+		projectID     string
+		callerSess    *protocol.Session
+	)
+	if !caller.IsAdmin {
+		fromSessionID = strings.TrimSpace(caller.SessionID)
+		projectID = strings.TrimSpace(caller.ProjectID)
+		if reqProj := strings.TrimSpace(params.ProjectID); reqProj != "" && reqProj != projectID {
+			return protocol.PeerSpawnResult{}, protocol.NewPeerScopeDeniedError(
+				"cannot spawn peer session outside caller project",
+				map[string]any{"caller_project_id": projectID, "project_id": reqProj},
+			)
+		}
+		if fromSessionID == "" || projectID == "" {
+			return protocol.PeerSpawnResult{}, protocol.NewPeerScopeDeniedError(
+				"peer caller session and project scope are required",
+				nil,
+			)
+		}
+		s, err := c.store.GetSession(ctx, fromSessionID)
+		if err != nil {
+			return protocol.PeerSpawnResult{}, err
+		}
+		if strings.TrimSpace(s.ProjectID) != projectID {
+			return protocol.PeerSpawnResult{}, protocol.NewPeerScopeDeniedError(
+				"caller session does not belong to caller project",
+				map[string]any{"from_session_id": fromSessionID, "project_id": projectID},
+			)
+		}
+		callerSess = &s
+	} else {
+		fromSessionID = strings.TrimSpace(params.FromSessionID)
+		projectID = strings.TrimSpace(params.ProjectID)
+		if fromSessionID != "" {
+			s, err := c.store.GetSession(ctx, fromSessionID)
+			if err != nil {
+				return protocol.PeerSpawnResult{}, err
+			}
+			if projectID == "" {
+				projectID = s.ProjectID
+			} else if strings.TrimSpace(s.ProjectID) != projectID {
+				return protocol.PeerSpawnResult{}, protocol.NewPeerScopeDeniedError(
+					"from_session_id does not belong to project_id",
+					map[string]any{"from_session_id": fromSessionID, "project_id": projectID},
+				)
+			}
+			callerSess = &s
+		}
+		if projectID == "" {
+			return protocol.PeerSpawnResult{}, protocol.NewRPCError(
+				protocol.CodeInvalidParams,
+				protocol.ErrInvalidParams,
+				"project_id or from_session_id is required",
+				nil,
+			)
+		}
+	}
+
+	// 2. Policy check (spawning is an active action; requires ask_on_wake or auto_collaborate).
+	policy, _, err := c.EffectivePolicy(ctx, projectID)
+	if err != nil {
+		return protocol.PeerSpawnResult{}, err
+	}
+	if policy.Policy == protocol.PeerPolicyOff || policy.Policy == protocol.PeerPolicyAmbientRead {
+		return protocol.PeerSpawnResult{}, protocol.NewPeerDisabledError(
+			fmt.Sprintf("peer spawn is disabled under %s policy", policy.Policy),
+			map[string]any{"project_id": projectID, "policy": string(policy.Policy)},
+		)
+	}
+
+	// 3. Harness validation.
+	harness := protocol.HarnessKind(strings.TrimSpace(string(params.Harness)))
+	if !harness.Valid() || harness == protocol.HarnessPTY {
+		return protocol.PeerSpawnResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("unsupported structured session harness %q", params.Harness),
+			map[string]any{"harness": string(params.Harness)},
+		)
+	}
+
+	// 4. Worktree validation & default inheritance from caller.
+	targetWorktreeID := strings.TrimSpace(params.WorktreeID)
+	worktreeBranch := strings.TrimSpace(params.WorktreeBranch)
+	baseBranch := strings.TrimSpace(params.BaseBranch)
+	if targetWorktreeID != "" && params.CreateWorktree {
+		return protocol.PeerSpawnResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"worktree_id and create_worktree are mutually exclusive",
+			nil,
+		)
+	}
+	if targetWorktreeID != "" {
+		wt, wtErr := c.store.GetWorktree(ctx, targetWorktreeID)
+		if wtErr != nil {
+			return protocol.PeerSpawnResult{}, wtErr
+		}
+		if strings.TrimSpace(wt.ProjectID) != projectID {
+			return protocol.PeerSpawnResult{}, protocol.NewPeerScopeDeniedError(
+				"cannot spawn session into worktree of another project",
+				map[string]any{
+					"caller_project_id":   projectID,
+					"worktree_project_id": wt.ProjectID,
+					"worktree_id":         wt.ID,
+				},
+			)
+		}
+	} else if params.CreateWorktree {
+		if worktreeBranch != "" {
+			if err := worktree.ValidateBranchName(worktreeBranch); err != nil {
+				return protocol.PeerSpawnResult{}, err
+			}
+		}
+		if baseBranch != "" {
+			if err := worktree.ValidateBaseRef(baseBranch); err != nil {
+				return protocol.PeerSpawnResult{}, err
+			}
+		}
+	} else if callerSess != nil && strings.TrimSpace(callerSess.WorktreeID) != "" {
+		targetWorktreeID = strings.TrimSpace(callerSess.WorktreeID)
+	}
+
+	// 5. Monotonic AccessMode validation & privilege clamp.
+	targetMode := protocol.AccessMode(strings.TrimSpace(string(params.AccessMode)))
+	if targetMode == "" {
+		if callerSess != nil && callerSess.AccessMode != "" {
+			targetMode = callerSess.AccessMode
+		} else {
+			targetMode = protocol.AccessFullAuto
+		}
+	}
+	targetRank, validTargetMode := accessModeRank(targetMode)
+	if !validTargetMode {
+		return protocol.PeerSpawnResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("invalid access_mode %q", params.AccessMode),
+			map[string]any{"access_mode": string(params.AccessMode)},
+		)
+	}
+	if !caller.IsAdmin && callerSess != nil {
+		callerMode := callerSess.AccessMode
+		if callerMode == "" {
+			callerMode = protocol.AccessFullAuto
+		}
+		callerRank, ok := accessModeRank(callerMode)
+		if !ok {
+			callerRank = 1
+		}
+		if targetRank > callerRank {
+			return protocol.PeerSpawnResult{}, protocol.NewPeerScopeDeniedError(
+				fmt.Sprintf("cannot spawn child with higher access_mode %q than caller %q", targetMode, callerMode),
+				map[string]any{
+					"caller_access_mode": string(callerMode),
+					"target_access_mode": string(targetMode),
+				},
+			)
+		}
+	}
+
+	// 6. ReasoningEffort & Model validation against current harness catalog.
+	requestedModel := strings.TrimSpace(params.Model)
+	requestedEffort := strings.TrimSpace(params.ReasoningEffort)
+	if requestedEffort != "" {
+		normalized := adapter.NormalizeEffortLevel(requestedEffort)
+		if normalized == "" {
+			return protocol.PeerSpawnResult{}, protocol.NewRPCError(
+				protocol.CodeInvalidParams,
+				protocol.ErrInvalidParams,
+				fmt.Sprintf("invalid reasoning_effort %q (supported canonical levels: none, off, minimal, low, medium, high, xhigh, max, ultra)", params.ReasoningEffort),
+				map[string]any{"reasoning_effort": params.ReasoningEffort},
+			)
+		}
+		requestedEffort = normalized
+	}
+
+	if c.orch == nil {
+		return protocol.PeerSpawnResult{}, protocol.NewRPCError(
+			protocol.CodeHarnessUnavailable,
+			protocol.ErrHarnessUnavailable,
+			"orchestrator is unavailable",
+			nil,
+		)
+	}
+	harnesses, hErr := c.orch.ListHarnessesForPeer(ctx, harness, false)
+	if hErr != nil {
+		return protocol.PeerSpawnResult{}, hErr
+	}
+	if len(harnesses) == 0 {
+		return protocol.PeerSpawnResult{}, protocol.NewRPCError(
+			protocol.CodeHarnessUnavailable,
+			protocol.ErrHarnessUnavailable,
+			fmt.Sprintf("no driver registered for harness %q", harness),
+			map[string]any{"harness": string(harness)},
+		)
+	}
+	hi := harnesses[0]
+	if !hi.Available {
+		return protocol.PeerSpawnResult{}, protocol.NewRPCError(
+			protocol.CodeHarnessUnavailable,
+			protocol.ErrHarnessUnavailable,
+			fmt.Sprintf("harness %q is not available on this host", harness),
+			map[string]any{"harness": string(harness)},
+		)
+	}
+
+	resolvedModel := requestedModel
+	if hi.CatalogStatus == CatalogStatusReady && len(hi.Models) > 0 {
+		var matchedModel *protocol.ModelInfo
+		if resolvedModel != "" {
+			for i := range hi.Models {
+				if hi.Models[i].ID == resolvedModel {
+					matchedModel = &hi.Models[i]
+					break
+				}
+			}
+			if matchedModel == nil {
+				for i := range hi.Models {
+					if strings.EqualFold(hi.Models[i].ID, resolvedModel) ||
+						strings.EqualFold(strings.TrimSpace(hi.Models[i].DisplayName), resolvedModel) {
+						matchedModel = &hi.Models[i]
+						resolvedModel = hi.Models[i].ID
+						break
+					}
+				}
+			}
+			if matchedModel == nil {
+				preview := make([]string, 0, min(8, len(hi.Models)))
+				for i := 0; i < len(hi.Models) && i < 8; i++ {
+					preview = append(preview, hi.Models[i].ID)
+				}
+				suffix := ""
+				if len(hi.Models) > len(preview) {
+					suffix = fmt.Sprintf(" (+%d more)", len(hi.Models)-len(preview))
+				}
+				return protocol.PeerSpawnResult{}, protocol.NewRPCError(
+					protocol.CodeInvalidParams,
+					protocol.ErrInvalidParams,
+					fmt.Sprintf("unknown model %q for harness %q (available: %s%s)", params.Model, harness, strings.Join(preview, ", "), suffix),
+					map[string]any{
+						"harness":          string(harness),
+						"model":            params.Model,
+						"available_models": preview,
+					},
+				)
+			}
+		} else {
+			for i := range hi.Models {
+				if hi.Models[i].Default {
+					matchedModel = &hi.Models[i]
+					break
+				}
+			}
+			if matchedModel == nil {
+				matchedModel = &hi.Models[0]
+			}
+		}
+
+		if requestedEffort != "" && matchedModel != nil && len(matchedModel.Efforts) > 0 {
+			supported := false
+			for _, eff := range matchedModel.Efforts {
+				if adapter.NormalizeEffortLevel(eff) == requestedEffort || strings.EqualFold(strings.TrimSpace(eff), requestedEffort) {
+					supported = true
+					break
+				}
+			}
+			if !supported {
+				return protocol.PeerSpawnResult{}, protocol.NewRPCError(
+					protocol.CodeInvalidParams,
+					protocol.ErrInvalidParams,
+					fmt.Sprintf("reasoning_effort %q is not supported by model %q on harness %q (supported: %s)",
+						requestedEffort, matchedModel.ID, harness, strings.Join(matchedModel.Efforts, ", ")),
+					map[string]any{
+						"harness":           string(harness),
+						"model":             matchedModel.ID,
+						"reasoning_effort":  requestedEffort,
+						"supported_efforts": slices.Clone(matchedModel.Efforts),
+					},
+				)
+			}
+		}
+	}
+
+	// 7. Depth, fork-bomb fan-out, and per-caller cooldown guardrails.
+	lineageDepth := 0
+	if fromSessionID != "" {
+		lineageDepth = c.computeLineageDepth(ctx, fromSessionID, policy.MaxHopDepth+2)
+	}
+	callerHop := 0
+	if fromSessionID != "" {
+		callerHop = c.orch.ActiveTurnHopDepth(fromSessionID)
+	}
+	nextHop := max(callerHop, lineageDepth) + 1
+	if nextHop > policy.MaxHopDepth {
+		return protocol.PeerSpawnResult{}, protocol.NewPeerHopLimitError(policy.MaxHopDepth, nextHop)
+	}
+
+	activeSessions, listErr := c.store.ListSessions(ctx, projectID, false)
+	if listErr != nil {
+		return protocol.PeerSpawnResult{}, listErr
+	}
+	parentChildren := 0
+	projectSpawned := 0
+	for _, s := range activeSessions {
+		if pid := strings.TrimSpace(s.ParentSessionID); pid != "" {
+			projectSpawned++
+			if fromSessionID != "" && pid == fromSessionID {
+				parentChildren++
+			}
+		}
+	}
+	if fromSessionID != "" && parentChildren >= maxSpawnedChildrenPerParent {
+		return protocol.PeerSpawnResult{}, protocol.NewPeerRateLimitedError(
+			max(1, policy.WakeCooldownSec),
+			map[string]any{
+				"reason":          "max_children_per_parent",
+				"from_session_id": fromSessionID,
+				"active_children": parentChildren,
+				"limit":           maxSpawnedChildrenPerParent,
+			},
+		)
+	}
+	if projectSpawned >= maxActiveSpawnedPerProject {
+		return protocol.PeerSpawnResult{}, protocol.NewPeerRateLimitedError(
+			max(1, policy.WakeCooldownSec),
+			map[string]any{
+				"reason":         "max_spawned_per_project",
+				"project_id":     projectID,
+				"active_spawned": projectSpawned,
+				"limit":          maxActiveSpawnedPerProject,
+			},
+		)
+	}
+
+	// Atomic per-caller spawn cooldown reservation with rollback on failure/denial.
+	var (
+		spawnReserved  bool
+		spawnCommitted bool
+		prevSpawn      time.Time
+		hadPrevSpawn   bool
+		reservedAt     time.Time
+	)
+	if fromSessionID != "" && policy.WakeCooldownSec > 0 {
+		cooldown := time.Duration(policy.WakeCooldownSec) * time.Second
+		now := c.now()
+		c.mu.Lock()
+		last, hasLast := c.lastSpawn[fromSessionID]
+		if hasLast {
+			if elapsed := now.Sub(last); elapsed < cooldown {
+				c.mu.Unlock()
+				retryAfter := int(math.Ceil((cooldown - elapsed).Seconds()))
+				if retryAfter < 1 {
+					retryAfter = 1
+				}
+				return protocol.PeerSpawnResult{}, protocol.NewPeerRateLimitedError(retryAfter, map[string]any{
+					"action":          "peer_spawn",
+					"from_session_id": fromSessionID,
+				})
+			}
+		}
+		prevSpawn = last
+		hadPrevSpawn = hasLast
+		reservedAt = now
+		c.lastSpawn[fromSessionID] = reservedAt
+		spawnReserved = true
+		c.mu.Unlock()
+	}
+	defer func() {
+		if !spawnReserved || spawnCommitted {
+			return
+		}
+		c.mu.Lock()
+		if cur, ok := c.lastSpawn[fromSessionID]; ok && cur.Equal(reservedAt) {
+			if hadPrevSpawn {
+				c.lastSpawn[fromSessionID] = prevSpawn
+			} else {
+				delete(c.lastSpawn, fromSessionID)
+			}
+		}
+		c.mu.Unlock()
+	}()
+
+	// 8. Caller-anchored ask_on_wake approval gated on BoundaryPeerSpawn.
+	if policy.Policy == protocol.PeerPolicyAskOnWake && fromSessionID != "" {
+		grantKey := peerSpawnGrantKey{
+			fromSessionID: fromSessionID,
+			targetHarness: harness,
+		}
+		c.mu.Lock()
+		granted := c.spawnGrants[grantKey]
+		c.mu.Unlock()
+
+		if !granted {
+			if c.approvals == nil {
+				return protocol.PeerSpawnResult{}, protocol.NewPeerDisabledError(
+					"approval queue unavailable for ask_on_wake policy",
+					map[string]any{"from_session_id": fromSessionID, "harness": string(harness)},
+				)
+			}
+			callerTurnID := c.orch.ActiveTurnID(fromSessionID)
+			cmdDesc := formatPeerSpawnApprovalCommand(harness, resolvedModel, requestedEffort, params.CreateWorktree, worktreeBranch, params.Prompt)
+			aprRes, aprErr := c.approvals.RequestApproval(ctx, protocol.ApprovalRequest{
+				SessionID:  fromSessionID, // MUST anchor on caller session!
+				TurnID:     callerTurnID,
+				Kind:       protocol.ApprovalCommand,
+				Boundary:   protocol.BoundaryPeerSpawn,
+				Command:    cmdDesc,
+				ReasonCode: "peer_spawn",
+				Options: []protocol.ApprovalDecision{
+					protocol.DecisionApproveOnce,
+					protocol.DecisionApproveSession,
+					protocol.DecisionDeny,
+				},
+			})
+			if aprErr != nil {
+				return protocol.PeerSpawnResult{}, aprErr
+			}
+			switch aprRes.Decision {
+			case protocol.DecisionApproveSession:
+				c.mu.Lock()
+				c.spawnGrants[grantKey] = true
+				c.mu.Unlock()
+			case protocol.DecisionApproveOnce:
+			default:
+				return protocol.PeerSpawnResult{}, protocol.NewPeerDisabledError(
+					"peer spawn denied by user",
+					map[string]any{
+						"approval_id":     aprRes.ApprovalID,
+						"from_session_id": fromSessionID,
+						"harness":         string(harness),
+					},
+				)
+			}
+		}
+	}
+
+	// 9. Atomic create + optional initial prompt dispatch + PeerMsgSpawn audit/fanout.
+	trimmedPrompt := strings.TrimSpace(params.Prompt)
+	childTitle := strings.TrimSpace(params.Title)
+	if childTitle == "" && trimmedPrompt != "" {
+		if derived := protocol.DeriveSessionAutoTitle(trimmedPrompt, nil, strings.TrimSpace(params.Locale)); derived != "" {
+			childTitle = derived
+		}
+	}
+
+	child, autoWT, autoRepoRoot, branchCreated, err := c.orch.CreateSessionWithOptions(ctx, protocol.CreateSessionParams{
+		ProjectID:       projectID,
+		ParentSessionID: fromSessionID,
+		WorktreeID:      targetWorktreeID,
+		CreateWorktree:  params.CreateWorktree,
+		WorktreeBranch:  worktreeBranch,
+		BaseBranch:      baseBranch,
+		Title:           childTitle,
+		Locale:          strings.TrimSpace(params.Locale),
+		Harness:         harness,
+		Model:           resolvedModel,
+		ReasoningEffort: requestedEffort,
+		AccessMode:      targetMode,
+	}, params.CreateWorktree)
+	if err != nil {
+		return protocol.PeerSpawnResult{}, err
+	}
+
+	rollbackChild := func() {
+		c.orch.RollbackSpawnedSession(ctx, child.ID, autoRepoRoot, autoWT, branchCreated)
+		if c.presence != nil {
+			c.presence.NotifySessionRemoved(child.ID)
+		}
+	}
+
+	spawnBody := trimmedPrompt
+	if spawnBody == "" {
+		spawnBody = fmt.Sprintf("Spawned %s session %s", child.Harness, child.ID)
+		if child.Model != "" {
+			spawnBody += " (" + child.Model + ")"
+		}
+	}
+
+	msgID, idErr := randomPrefixedID("pmsg_")
+	if idErr != nil {
+		rollbackChild()
+		return protocol.PeerSpawnResult{}, idErr
+	}
+
+	now := c.now()
+	spawnMsg := protocol.PeerMessage{
+		ID:            msgID,
+		ProjectID:     projectID,
+		FromSessionID: fromSessionID,
+		ToSessionID:   child.ID,
+		ToTitle:       child.Title,
+		Kind:          protocol.PeerMsgSpawn,
+		Body:          spawnBody,
+		Artifacts:     slices.Clone(params.Artifacts),
+		HopDepth:      nextHop,
+		ReadAt:        &now,
+		CreatedAt:     now,
+	}
+	if callerSess != nil {
+		spawnMsg.FromTitle = callerSess.Title
+		spawnMsg.FromHarness = callerSess.Harness
+		if callerSess.SourceContext != nil {
+			spawnMsg.FromBranch = strings.TrimSpace(callerSess.SourceContext.Branch)
+		}
+	}
+	if spawnMsg.FromBranch == "" && fromSessionID != "" && c.presence != nil {
+		if p, ok := c.presence.GetSessionPresence(fromSessionID); ok {
+			spawnMsg.FromBranch = p.Branch
+		}
+	}
+
+	dispatched := false
+	if trimmedPrompt != "" {
+		childPrompt := trimmedPrompt
+		if fromSessionID != "" {
+			childPrompt = formatPeerMessagePrompt(spawnMsg)
+		}
+		if _, startErr := c.orch.StartPeerTurn(ctx, protocol.StartTurnParams{
+			SessionID: child.ID,
+			Prompt:    childPrompt,
+		}, nextHop); startErr != nil {
+			rollbackChild()
+			return protocol.PeerSpawnResult{}, startErr
+		}
+		dispatched = true
+	}
+
+	var (
+		persistedPtr *protocol.PeerMessage
+		deliveredSeq uint64
+	)
+	if fromSessionID != "" {
+		persisted, insErr := c.store.InsertPeerMessage(ctx, spawnMsg)
+		if insErr != nil {
+			rollbackChild()
+			return protocol.PeerSpawnResult{}, insErr
+		}
+		persisted.FromTitle = spawnMsg.FromTitle
+		persisted.FromHarness = spawnMsg.FromHarness
+		persisted.FromBranch = spawnMsg.FromBranch
+		persisted.ToTitle = spawnMsg.ToTitle
+
+		if c.hub != nil {
+			if env, evErr := c.store.AppendEvent(ctx, child.ID, "", protocol.EventPeerMessage, protocol.PeerMessagePayload{
+				Message: persisted,
+			}); evErr == nil {
+				persisted.DeliveredSeq = env.Seq
+				deliveredSeq = env.Seq
+				c.hub.Publish(env)
+			}
+		}
+		persistedPtr = &persisted
+	}
+
+	spawnCommitted = true
+	if fromSessionID != "" && policy.WakeCooldownSec > 0 {
+		ts := c.now()
+		c.mu.Lock()
+		c.lastSpawn[fromSessionID] = ts
+		c.mu.Unlock()
+	}
+	if fresh, gErr := c.store.GetSession(ctx, child.ID); gErr == nil {
+		child = fresh
+	}
+	if c.presence != nil {
+		c.presence.Sync(ctx)
+	}
+
+	return protocol.PeerSpawnResult{
+		Session:      child,
+		Message:      persistedPtr,
+		Dispatched:   dispatched,
+		HopDepth:     nextHop,
+		DeliveredSeq: deliveredSeq,
+	}, nil
+}
+
+func accessModeRank(mode protocol.AccessMode) (int, bool) {
+	switch mode {
+	case protocol.AccessPlan:
+		return 1, true
+	case protocol.AccessAsk:
+		return 2, true
+	case protocol.AccessAutoEdit:
+		return 3, true
+	case protocol.AccessFullAuto:
+		return 4, true
+	default:
+		return 0, false
+	}
+}
+
+func (c *PeerCoordinator) computeLineageDepth(ctx context.Context, sessionID string, maxWalk int) int {
+	if c.store == nil || strings.TrimSpace(sessionID) == "" {
+		return 0
+	}
+	if maxWalk <= 0 {
+		maxWalk = protocol.PeerMaxMaxHopDepth + 2
+	}
+	visited := make(map[string]struct{}, 8)
+	curID := strings.TrimSpace(sessionID)
+	depth := 0
+	for curID != "" && depth < maxWalk {
+		if _, seen := visited[curID]; seen {
+			break
+		}
+		visited[curID] = struct{}{}
+		sess, err := c.store.GetSession(ctx, curID)
+		if err != nil {
+			break
+		}
+		parentID := strings.TrimSpace(sess.ParentSessionID)
+		if parentID == "" {
+			break
+		}
+		depth++
+		curID = parentID
+	}
+	return depth
+}
+
+func formatPeerSpawnApprovalCommand(
+	harness protocol.HarnessKind,
+	model string,
+	effort string,
+	createWorktree bool,
+	worktreeBranch string,
+	prompt string,
+) string {
+	var b strings.Builder
+	b.WriteString("peer.spawn ")
+	b.WriteString(string(harness))
+	if model != "" || effort != "" {
+		b.WriteString(" (")
+		if model != "" {
+			b.WriteString(model)
+		}
+		if model != "" && effort != "" {
+			b.WriteString(" · ")
+		}
+		if effort != "" {
+			b.WriteString(effort)
+		}
+		b.WriteByte(')')
+	}
+	if createWorktree {
+		if worktreeBranch != "" {
+			fmt.Fprintf(&b, " [new worktree: %s]", worktreeBranch)
+		} else {
+			b.WriteString(" [new worktree]")
+		}
+	} else {
+		b.WriteString(" [shared worktree]")
+	}
+	if preview := compactHandoffText(prompt, 120); preview != "" {
+		b.WriteString(": ")
+		b.WriteString(preview)
+	}
+	return b.String()
+}
+
 // GetPeerPolicy returns the effective peer policy for params.ProjectID (or host default).
 func (c *PeerCoordinator) GetPeerPolicy(ctx context.Context, caller PeerCaller, params protocol.PeerPolicyGetParams) (protocol.PeerPolicyGetResult, error) {
 	projectID := strings.TrimSpace(params.ProjectID)
@@ -1495,6 +2237,9 @@ func formatPeerMessagePrompt(msg protocol.PeerMessage) string {
 		b.WriteString("\n<artifacts>")
 		b.WriteString(sanitizeHandoffText(strings.Join(msg.Artifacts, ", ")))
 		b.WriteString("</artifacts>")
+	}
+	if fromID := sanitizeXMLAttr(msg.FromSessionID); fromID != "" {
+		fmt.Fprintf(&b, "\n<reply_hint>Reply to %s using: skeind peer send %s \"<answer>\" --wake --kind answer</reply_hint>", fromID, fromID)
 	}
 	b.WriteString("\n</skein_peer_message>")
 	return b.String()

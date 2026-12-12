@@ -159,10 +159,26 @@ try {
     }
 
     # =========================================================================
-    # Gate 4: Bilingual i18n Parity & Zero Telemetry Marketing Copy
+    # Gate 4: Bilingual i18n Parity, Zero Telemetry & Core Stack Copy Guard
     # =========================================================================
-    Write-Host "==> [Gate 4/6] Checking desktop & mobile bilingual catalogs and telemetry marketing copy ban..." -ForegroundColor Cyan
+    Write-Host "==> [Gate 4/6] Checking desktop & mobile bilingual catalogs, telemetry marketing copy ban, and core library/framework copy guard..." -ForegroundColor Cyan
     $forbiddenTerms = @("zero telemetry", "zero-telemetry", "0 telemetry", "no telemetry", "零遥测", "无遥测")
+    $forbiddenCoreStackPatterns = @(
+        "mygo",
+        "direct3d",
+        "d3d11",
+        "ghostty",
+        "lualine",
+        "folke/",
+        "alma-relay",
+        "\bkmp\b",
+        "go mobile",
+        "xcframework",
+        "gomobile",
+        "zxing",
+        "avfoundation"
+    )
+    $coreStackRegexOptions = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::ECMAScript
     $catalogPairs = @(
         @{ Name = "desktop"; En = "apps\desktop\locales\en-US.json"; Zh = "apps\desktop\locales\zh-CN.json" },
         @{ Name = "mobile";  En = "locales\mobile\en-US.json";       Zh = "locales\mobile\zh-CN.json" }
@@ -203,9 +219,26 @@ try {
                 $i18nOk = $false
             }
         }
+        $localeCatalogs = @(
+            @{ File = $pair.En; Obj = $enObj },
+            @{ File = $pair.Zh; Obj = $zhObj }
+        )
+        foreach ($catalog in $localeCatalogs) {
+            foreach ($prop in $catalog.Obj.PSObject.Properties) {
+                if ($prop.Name.StartsWith("@") -or ($prop.Value -isnot [string])) {
+                    continue
+                }
+                foreach ($pattern in $forbiddenCoreStackPatterns) {
+                    if ([regex]::IsMatch($prop.Value, $pattern, $coreStackRegexOptions)) {
+                        Add-Failure "$($catalog.File) key '$($prop.Name)' contains forbidden core library/framework copy matching '$pattern'"
+                        $i18nOk = $false
+                    }
+                }
+            }
+        }
     }
     if ($i18nOk) {
-        Pass-Gate "Desktop and mobile en-US/zh-CN catalogs are 1:1 key-aligned with zero forbidden telemetry marketing copy."
+        Pass-Gate "Desktop and mobile en-US/zh-CN catalogs are 1:1 key-aligned with zero forbidden telemetry marketing copy and zero core framework/library copy."
     }
 
     # =========================================================================

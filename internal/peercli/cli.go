@@ -102,8 +102,12 @@ func Run(ctx context.Context, args []string, opts RunOptions) int {
 		result, jsonOut, format, err = runWait(ctx, subArgs, lookupEnv, dialFn)
 	case "claim":
 		result, jsonOut, format, err = runClaim(ctx, subArgs, lookupEnv, dialFn)
+	case "harnesses":
+		result, jsonOut, format, err = runHarnesses(ctx, subArgs, lookupEnv, dialFn)
+	case "spawn":
+		result, jsonOut, format, err = runSpawn(ctx, subArgs, lookupEnv, dialFn)
 	default:
-		err = &usageError{msg: fmt.Sprintf("unknown peer subcommand %q (expected list|read|diff|send|messages|ask|wait|claim)", subcmd)}
+		err = &usageError{msg: fmt.Sprintf("unknown peer subcommand %q (expected list|read|diff|send|messages|ask|wait|claim|harnesses|spawn)", subcmd)}
 	}
 
 	if err != nil {
@@ -291,17 +295,19 @@ func runSend(
 	dialFn func(context.Context, Credentials) (*Client, error),
 ) (any, bool, func(io.Writer), error) {
 	var (
-		jsonOut   bool
-		wake      bool
-		steer     bool
-		kindStr   string
-		replyTo   string
-		artifacts stringSliceFlag
+		jsonOut     bool
+		wake        bool
+		steer       bool
+		toSessionID string
+		kindStr     string
+		replyTo     string
+		artifacts   stringSliceFlag
 	)
 	fs := newFlagSet("send")
 	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
 	fs.BoolVar(&wake, "wake", false, "wake target peer session")
 	fs.BoolVar(&steer, "steer", false, "steer active target turn if supported")
+	fs.StringVar(&toSessionID, "to", "", "target session ID (alternative to positional <session-id>)")
 	fs.StringVar(&kindStr, "kind", string(protocol.PeerMsgInfo), "message kind: info|question|answer|alert|handoff|claim")
 	fs.StringVar(&replyTo, "reply-to", "", "message ID being replied to")
 	fs.Var(&artifacts, "artifact", "attach artifact path (repeatable)")
@@ -310,15 +316,16 @@ func runSend(
 	if err != nil {
 		return nil, jsonOut, nil, wrapFlagErr(err)
 	}
-	if len(pos) != 2 || strings.TrimSpace(pos[0]) == "" || strings.TrimSpace(pos[1]) == "" {
-		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer send <session-id> \"<msg>\" [--wake] [--steer] [--kind info|question|answer|alert|handoff|claim] [--reply-to <id>] [--artifact <path>]... [--json]"}
+	targetSessionID, body, ok := resolveTargetAndBody(toSessionID, isFlagSet(fs, "to"), pos)
+	if !ok {
+		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer send (<session-id> | --to <session-id>) \"<msg>\" [--wake] [--steer] [--kind info|question|answer|alert|handoff|claim] [--reply-to <id>] [--artifact <path>]... [--json]"}
 	}
 
 	kind := protocol.PeerMessageKind(strings.TrimSpace(kindStr))
 	if kind == "" {
 		kind = protocol.PeerMsgInfo
 	}
-	if !kind.Valid() {
+	if !kind.Valid() || kind == protocol.PeerMsgSpawn {
 		return nil, jsonOut, nil, &usageError{msg: fmt.Sprintf("invalid --kind %q (expected info|question|answer|alert|handoff|claim)", kindStr)}
 	}
 
@@ -329,9 +336,9 @@ func runSend(
 	defer func() { _ = client.Close() }()
 
 	res, err := client.Send(ctx, protocol.PeerSendParams{
-		ToSessionID: strings.TrimSpace(pos[0]),
+		ToSessionID: targetSessionID,
 		Kind:        kind,
-		Body:        pos[1],
+		Body:        body,
 		ReplyToID:   strings.TrimSpace(replyTo),
 		Artifacts:   []string(artifacts),
 		Wake:        wake,
@@ -396,12 +403,14 @@ func runAsk(
 	dialFn func(context.Context, Credentials) (*Client, error),
 ) (any, bool, func(io.Writer), error) {
 	var (
-		jsonOut    bool
-		timeoutStr string
-		artifacts  stringSliceFlag
+		jsonOut     bool
+		toSessionID string
+		timeoutStr  string
+		artifacts   stringSliceFlag
 	)
 	fs := newFlagSet("ask")
 	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.StringVar(&toSessionID, "to", "", "target session ID (alternative to positional <session-id>)")
 	fs.StringVar(&timeoutStr, "timeout", "60s", "wait timeout duration (e.g. 60s, 2m)")
 	fs.Var(&artifacts, "artifact", "attach artifact path (repeatable)")
 
@@ -409,8 +418,9 @@ func runAsk(
 	if err != nil {
 		return nil, jsonOut, nil, wrapFlagErr(err)
 	}
-	if len(pos) != 2 || strings.TrimSpace(pos[0]) == "" || strings.TrimSpace(pos[1]) == "" {
-		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer ask <session-id> \"<msg>\" [--timeout 60s] [--json]"}
+	targetSessionID, body, ok := resolveTargetAndBody(toSessionID, isFlagSet(fs, "to"), pos)
+	if !ok {
+		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer ask (<session-id> | --to <session-id>) \"<msg>\" [--timeout 60s] [--json]"}
 	}
 	timeout, err := parsePositiveDuration("--timeout", timeoutStr)
 	if err != nil {
@@ -424,8 +434,8 @@ func runAsk(
 	defer func() { _ = client.Close() }()
 
 	res, err := client.Ask(ctx, AskParams{
-		TargetSessionID: strings.TrimSpace(pos[0]),
-		Body:            pos[1],
+		TargetSessionID: targetSessionID,
+		Body:            body,
 		Artifacts:       []string(artifacts),
 		Timeout:         timeout,
 	})
@@ -470,7 +480,7 @@ func runWait(
 		return nil, jsonOut, nil, &usageError{msg: "usage: skeind peer wait <session-id> [--until idle|reply|waiting_approval] [--reply-to <id>] [--timeout 60s] [--json]"}
 	}
 
-	until = strings.TrimSpace(until)
+	until = strings.ToLower(strings.TrimSpace(until))
 	if until == "" {
 		if replyTo != "" {
 			until = "reply"
@@ -478,9 +488,7 @@ func runWait(
 			until = "idle"
 		}
 	}
-	switch until {
-	case "idle", "reply", "waiting_approval", "turn_completed", "any":
-	default:
+	if !isValidWaitUntil(until) {
 		return nil, jsonOut, nil, &usageError{msg: fmt.Sprintf("invalid --until %q (expected idle|reply|waiting_approval|turn_completed|any)", until)}
 	}
 
@@ -554,12 +562,263 @@ func runClaim(
 	return res, jsonOut, func(w io.Writer) { formatPeerClaim(w, res, release) }, nil
 }
 
+func runHarnesses(
+	ctx context.Context,
+	args []string,
+	lookupEnv func(string) (string, bool),
+	dialFn func(context.Context, Credentials) (*Client, error),
+) (any, bool, func(io.Writer), error) {
+	var (
+		jsonOut    bool
+		harnessStr string
+		refresh    bool
+		projectID  string
+	)
+	fs := newFlagSet("harnesses")
+	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.StringVar(&harnessStr, "harness", "", "filter to harness: codex|omp|opencode|agy|droid")
+	fs.BoolVar(&refresh, "refresh", false, "force live model catalog refresh")
+	fs.StringVar(&projectID, "project", "", "override target project ID")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return nil, jsonOut, nil, wrapFlagErr(err)
+	}
+	if len(pos) > 0 {
+		return nil, jsonOut, nil, &usageError{msg: "harnesses does not accept positional arguments"}
+	}
+
+	var harness protocol.HarnessKind
+	if trimmed := strings.ToLower(strings.TrimSpace(harnessStr)); trimmed != "" {
+		harness = protocol.HarnessKind(trimmed)
+		if !isPeerAgentHarness(harness) {
+			return nil, jsonOut, nil, &usageError{msg: fmt.Sprintf("invalid --harness %q (expected codex|omp|opencode|agy|droid)", harnessStr)}
+		}
+	}
+
+	client, err := connectClient(ctx, lookupEnv, dialFn)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	res, err := client.Harnesses(ctx, protocol.PeerHarnessesParams{
+		ProjectID: strings.TrimSpace(projectID),
+		Harness:   harness,
+		Refresh:   refresh,
+	})
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	return res, jsonOut, func(w io.Writer) { formatPeerHarnesses(w, res) }, nil
+}
+
+func runSpawn(
+	ctx context.Context,
+	args []string,
+	lookupEnv func(string) (string, bool),
+	dialFn func(context.Context, Credentials) (*Client, error),
+) (any, bool, func(io.Writer), error) {
+	var (
+		jsonOut         bool
+		harnessStr      string
+		model           string
+		effort          string
+		reasoningEffort string
+		prompt          string
+		title           string
+		createWorktree  bool
+		worktreeID      string
+		branch          string
+		baseBranch      string
+		accessModeStr   string
+		artifacts       stringSliceFlag
+		waitAfter       bool
+		until           string
+		timeoutStr      string
+	)
+	fs := newFlagSet("spawn")
+	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.StringVar(&harnessStr, "harness", "", "target harness (required): codex|omp|opencode|agy|droid")
+	fs.StringVar(&model, "model", "", "model ID to bind to the spawned session")
+	fs.StringVar(&effort, "effort", "", "reasoning effort tier (e.g. low|medium|high|xhigh)")
+	fs.StringVar(&reasoningEffort, "reasoning-effort", "", "alias for --effort")
+	fs.StringVar(&prompt, "prompt", "", "initial task prompt for the spawned session")
+	fs.StringVar(&title, "title", "", "optional session title")
+	fs.BoolVar(&createWorktree, "worktree", false, "create an isolated Git worktree for the spawned session")
+	fs.StringVar(&worktreeID, "worktree-id", "", "bind the spawned session to an existing worktree ID")
+	fs.StringVar(&branch, "branch", "", "branch name for a newly created worktree (implies --worktree)")
+	fs.StringVar(&baseBranch, "base", "", "base ref for a newly created worktree (implies --worktree)")
+	fs.StringVar(&accessModeStr, "access-mode", "", "access mode: plan|ask|auto_edit|full_auto")
+	fs.Var(&artifacts, "artifact", "attach artifact path (repeatable)")
+	fs.BoolVar(&waitAfter, "wait", false, "wait for the spawned child session to reach --until")
+	fs.StringVar(&until, "until", "", "wait condition when --wait is set: idle|reply|waiting_approval|turn_completed|any (default idle)")
+	fs.StringVar(&timeoutStr, "timeout", "120s", "timeout duration for spawn RPC (and wait when --wait is set)")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return nil, jsonOut, nil, wrapFlagErr(err)
+	}
+	if len(pos) > 1 {
+		return nil, jsonOut, nil, &usageError{msg: "spawn accepts at most one positional prompt argument"}
+	}
+
+	harness := protocol.HarnessKind(strings.ToLower(strings.TrimSpace(harnessStr)))
+	if harness == "" {
+		return nil, jsonOut, nil, &usageError{msg: "--harness is required (expected codex|omp|opencode|agy|droid)"}
+	}
+	if !isPeerAgentHarness(harness) {
+		return nil, jsonOut, nil, &usageError{msg: fmt.Sprintf("invalid --harness %q (expected codex|omp|opencode|agy|droid)", harnessStr)}
+	}
+
+	effort = strings.TrimSpace(effort)
+	reasoningEffort = strings.TrimSpace(reasoningEffort)
+	if effort != "" && reasoningEffort != "" && effort != reasoningEffort {
+		return nil, jsonOut, nil, &usageError{msg: "--effort and --reasoning-effort cannot both be set to different values"}
+	}
+	if effort == "" {
+		effort = reasoningEffort
+	}
+
+	if len(pos) == 1 {
+		if strings.TrimSpace(prompt) != "" && strings.TrimSpace(pos[0]) != "" {
+			return nil, jsonOut, nil, &usageError{msg: "cannot specify both --prompt and a positional prompt argument"}
+		}
+		if strings.TrimSpace(prompt) == "" {
+			prompt = pos[0]
+		}
+	}
+	if strings.TrimSpace(prompt) == "" {
+		prompt = ""
+	}
+
+	worktreeID = strings.TrimSpace(worktreeID)
+	branch = strings.TrimSpace(branch)
+	baseBranch = strings.TrimSpace(baseBranch)
+	if createWorktree && worktreeID != "" {
+		return nil, jsonOut, nil, &usageError{msg: "--worktree and --worktree-id are mutually exclusive"}
+	}
+	if worktreeID != "" && (branch != "" || baseBranch != "") {
+		return nil, jsonOut, nil, &usageError{msg: "--branch and --base cannot be combined with --worktree-id"}
+	}
+	if branch != "" || baseBranch != "" {
+		createWorktree = true
+	}
+
+	var accessMode protocol.AccessMode
+	if trimmedMode := strings.ToLower(strings.TrimSpace(accessModeStr)); trimmedMode != "" {
+		accessMode = protocol.AccessMode(trimmedMode)
+		if !isValidAccessMode(accessMode) {
+			return nil, jsonOut, nil, &usageError{msg: fmt.Sprintf("invalid --access-mode %q (expected plan|ask|auto_edit|full_auto)", accessModeStr)}
+		}
+	}
+
+	until = strings.ToLower(strings.TrimSpace(until))
+	if until != "" {
+		if !isValidWaitUntil(until) {
+			return nil, jsonOut, nil, &usageError{msg: fmt.Sprintf("invalid --until %q (expected idle|reply|waiting_approval|turn_completed|any)", until)}
+		}
+	} else if waitAfter {
+		until = "idle"
+	}
+
+	timeout, err := parsePositiveDuration("--timeout", timeoutStr)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+
+	client, err := connectClient(ctx, lookupEnv, dialFn)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	params := protocol.PeerSpawnParams{
+		Harness:         harness,
+		Model:           strings.TrimSpace(model),
+		ReasoningEffort: effort,
+		Title:           strings.TrimSpace(title),
+		Prompt:          prompt,
+		Artifacts:       []string(artifacts),
+		WorktreeID:      worktreeID,
+		CreateWorktree:  createWorktree,
+		WorktreeBranch:  branch,
+		BaseBranch:      baseBranch,
+		AccessMode:      accessMode,
+	}
+
+	if waitAfter {
+		res, err := client.SpawnAndWait(ctx, params, timeout, timeout, until)
+		if err != nil {
+			return nil, jsonOut, nil, err
+		}
+		return res, jsonOut, func(w io.Writer) { formatPeerSpawnAndWait(w, res) }, nil
+	}
+
+	res, err := client.Spawn(ctx, params, timeout)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	return res, jsonOut, func(w io.Writer) { formatPeerSpawn(w, res) }, nil
+}
+
 // --- Flag & Error Helpers ---
 
 func newFlagSet(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet("skeind peer "+name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	return fs
+}
+
+func isFlagSet(fs *flag.FlagSet, name string) bool {
+	found := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			found = true
+		}
+	})
+	return found
+}
+
+func resolveTargetAndBody(toFlag string, toSet bool, pos []string) (string, string, bool) {
+	if toSet {
+		target := strings.TrimSpace(toFlag)
+		if target == "" || len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+			return "", "", false
+		}
+		return target, pos[0], true
+	}
+	if len(pos) != 2 || strings.TrimSpace(pos[0]) == "" || strings.TrimSpace(pos[1]) == "" {
+		return "", "", false
+	}
+	return strings.TrimSpace(pos[0]), pos[1], true
+}
+
+func isPeerAgentHarness(h protocol.HarnessKind) bool {
+	switch h {
+	case protocol.HarnessCodex, protocol.HarnessOMP, protocol.HarnessOpenCode, protocol.HarnessAntigravity, protocol.HarnessDroid:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidAccessMode(m protocol.AccessMode) bool {
+	switch m {
+	case protocol.AccessPlan, protocol.AccessAsk, protocol.AccessAutoEdit, protocol.AccessFullAuto:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidWaitUntil(until string) bool {
+	switch until {
+	case "idle", "reply", "waiting_approval", "turn_completed", "any":
+		return true
+	default:
+		return false
+	}
 }
 
 func parseInterspersedFlags(fs *flag.FlagSet, args []string) ([]string, error) {
@@ -672,11 +931,13 @@ Subcommands:
   list                                  List sibling sessions, overlaps, and claims
   read <session-id>                     Read a token-budgeted digest of a peer session
   diff <session-id>                     Read a peer session's working-tree unified diff
-  send <session-id> "<msg>"             Send a peer message (optionally --wake/--steer)
+  send <session-id> "<msg>"             Send a peer message (or --to <session-id>, --wake/--steer)
   messages                              Read peer mailbox messages
-  ask <session-id> "<msg>"              Send a question with --wake and wait for a reply
+  ask <session-id> "<msg>"              Send a question with --wake and wait for a reply (or --to)
   wait <session-id>                     Wait for a peer state transition or reply
   claim <path...>                       Declare or release advisory file/glob claims
+  harnesses                             List available harnesses, models, and effort tiers
+  spawn --harness <kind> [flags]        Spawn a managed child session in the current project
 
 Use --json on any subcommand for machine-readable output.`)
 }
@@ -690,15 +951,19 @@ func writeSubcommandUsage(w io.Writer, subcmd string) {
 	case "diff":
 		_, _ = fmt.Fprintln(w, "Usage: skeind peer diff <session-id> [--max-bytes N] [--json]")
 	case "send":
-		_, _ = fmt.Fprintln(w, "Usage: skeind peer send <session-id> \"<msg>\" [--wake] [--steer] [--kind info|question|answer|alert|handoff|claim] [--reply-to <id>] [--artifact <path>]... [--json]")
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer send (<session-id> | --to <session-id>) \"<msg>\" [--wake] [--steer] [--kind info|question|answer|alert|handoff|claim] [--reply-to <id>] [--artifact <path>]... [--json]")
 	case "messages":
 		_, _ = fmt.Fprintln(w, "Usage: skeind peer messages [--unread] [--mark-read] [--limit N] [--json]")
 	case "ask":
-		_, _ = fmt.Fprintln(w, "Usage: skeind peer ask <session-id> \"<msg>\" [--timeout 60s] [--artifact <path>]... [--json]")
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer ask (<session-id> | --to <session-id>) \"<msg>\" [--timeout 60s] [--artifact <path>]... [--json]")
 	case "wait":
-		_, _ = fmt.Fprintln(w, "Usage: skeind peer wait <session-id> [--until idle|reply|waiting_approval] [--reply-to <id>] [--timeout 60s] [--json]")
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer wait <session-id> [--until idle|reply|waiting_approval|turn_completed|any] [--reply-to <id>] [--timeout 60s] [--json]")
 	case "claim":
 		_, _ = fmt.Fprintln(w, "Usage: skeind peer claim <path...> [--note \"...\"] [--release] [--json]")
+	case "harnesses":
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer harnesses [--harness codex|omp|opencode|agy|droid] [--refresh] [--project <id>] [--json]")
+	case "spawn":
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer spawn --harness <kind> [--model <id>] [--effort <level>] [--prompt \"<text>\" | \"<text>\"] [--title <text>] [--worktree [--branch <name>] [--base <ref>] | --worktree-id <id>] [--access-mode plan|ask|auto_edit|full_auto] [--artifact <path>]... [--wait [--until idle|reply|waiting_approval|turn_completed|any]] [--timeout 120s] [--json]")
 	default:
 		writeRootUsage(w)
 	}
@@ -847,7 +1112,12 @@ func formatPeerWait(w io.Writer, res protocol.PeerWaitResult) {
 		return
 	}
 	if res.TimedOut {
-		_, _ = fmt.Fprintf(w, "timed out (reason=%s)\n", fallbackDash(res.Reason))
+		line := fmt.Sprintf("timed out (reason=%s)", fallbackDash(res.Reason))
+		if res.Presence != nil {
+			line += fmt.Sprintf(" session=%s status=%s seq=%d",
+				res.Presence.SessionID, res.Presence.Status, res.Presence.LastSeq)
+		}
+		_, _ = fmt.Fprintln(w, line)
 		return
 	}
 	line := fmt.Sprintf("wait matched=%v reason=%s", res.Matched, fallbackDash(res.Reason))
@@ -874,6 +1144,92 @@ func formatPeerClaim(w io.Writer, res protocol.PeerClaimResult, released bool) {
 	for _, o := range res.Overlaps {
 		_, _ = fmt.Fprintf(w, "! overlap %s sessions=[%s] same_worktree=%v\n",
 			o.FilePath, strings.Join(o.SessionIDs, ","), o.SameWorktree)
+	}
+}
+
+func formatPeerHarnesses(w io.Writer, res protocol.PeerHarnessesResult) {
+	if len(res.Harnesses) == 0 {
+		_, _ = fmt.Fprintln(w, "harnesses (0)")
+		return
+	}
+	for _, h := range res.Harnesses {
+		avail := "unavailable"
+		if h.Available {
+			avail = "available"
+		}
+		meta := avail
+		if status := strings.TrimSpace(h.CatalogStatus); status != "" {
+			meta += ", " + status
+		}
+		errSuffix := ""
+		if catErr := strings.TrimSpace(h.CatalogError); catErr != "" {
+			errSuffix = fmt.Sprintf(" error=%q", catErr)
+		}
+		if len(h.Models) == 0 {
+			_, _ = fmt.Fprintf(w, "%s (%s): (no models)%s\n", fallbackDash(string(h.Kind)), meta, errSuffix)
+			continue
+		}
+		if len(h.Models) == 1 {
+			_, _ = fmt.Fprintf(w, "%s (%s): %s%s\n", fallbackDash(string(h.Kind)), meta, formatModelInfo(h.Models[0]), errSuffix)
+			continue
+		}
+		_, _ = fmt.Fprintf(w, "%s (%s):%s\n", fallbackDash(string(h.Kind)), meta, errSuffix)
+		for _, m := range h.Models {
+			_, _ = fmt.Fprintf(w, "  - %s\n", formatModelInfo(m))
+		}
+	}
+}
+
+func formatModelInfo(m protocol.ModelInfo) string {
+	var b strings.Builder
+	b.WriteString(fallbackDash(m.ID))
+	if m.Default {
+		b.WriteString(" (default)")
+	}
+	efforts := make([]string, 0, len(m.Efforts))
+	for _, e := range m.Efforts {
+		if trimmed := strings.TrimSpace(e); trimmed != "" {
+			efforts = append(efforts, trimmed)
+		}
+	}
+	defEffort := strings.TrimSpace(m.ReasoningEffort)
+	switch {
+	case len(efforts) > 0 && defEffort != "":
+		fmt.Fprintf(&b, " [efforts: %s default=%s]", strings.Join(efforts, ","), defEffort)
+	case len(efforts) > 0:
+		fmt.Fprintf(&b, " [efforts: %s]", strings.Join(efforts, ","))
+	case defEffort != "":
+		fmt.Fprintf(&b, " [default=%s]", defEffort)
+	}
+	return b.String()
+}
+
+func formatPeerSpawn(w io.Writer, res protocol.PeerSpawnResult) {
+	line := fmt.Sprintf("spawned %s harness=%s model=%s effort=%s worktree=%s dispatched=%v hop=%d",
+		fallbackDash(res.Session.ID),
+		fallbackDash(string(res.Session.Harness)),
+		fallbackDash(res.Session.Model),
+		fallbackDash(res.Session.ReasoningEffort),
+		fallbackDash(res.Session.WorktreeID),
+		res.Dispatched,
+		res.HopDepth,
+	)
+	if res.Session.Title != "" {
+		line += fmt.Sprintf(" title=%q", res.Session.Title)
+	}
+	if res.Session.SourceContext != nil && strings.TrimSpace(res.Session.SourceContext.Branch) != "" {
+		line += fmt.Sprintf(" branch=%s", strings.TrimSpace(res.Session.SourceContext.Branch))
+	}
+	if res.Message != nil && res.Message.ID != "" {
+		line += fmt.Sprintf(" msg=%s", res.Message.ID)
+	}
+	_, _ = fmt.Fprintln(w, line)
+}
+
+func formatPeerSpawnAndWait(w io.Writer, res SpawnAndWaitResult) {
+	formatPeerSpawn(w, res.PeerSpawnResult)
+	if res.Wait != nil {
+		formatPeerWait(w, *res.Wait)
 	}
 }
 

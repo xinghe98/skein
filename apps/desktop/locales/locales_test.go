@@ -423,18 +423,36 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 		}
 	}
 
-	// Verify which-key / shortcuts actions, ported & Lua plugins section, and VS Code-style Keyboard Shortcuts editor strings.
+	// Verify which-key / shortcuts actions, plugins & extensions section, and VS Code-style Keyboard Shortcuts editor strings.
 	if got := en.ActionDescWhichKeyShow(); got != "Show which-key popup" || zh.ActionDescWhichKeyShow() != "显示 Which-Key 键位提示" {
 		t.Fatalf("ActionDescWhichKeyShow unexpected: en=%q zh=%q", en.ActionDescWhichKeyShow(), zh.ActionDescWhichKeyShow())
 	}
 	if got := en.ActionDescShortcutsOpen(); got != "Open Keyboard Shortcuts" || zh.ActionDescShortcutsOpen() != "打开快捷键设置" {
 		t.Fatalf("ActionDescShortcutsOpen unexpected: en=%q zh=%q", en.ActionDescShortcutsOpen(), zh.ActionDescShortcutsOpen())
 	}
-	if got := en.SettingsSecPlugins(); got != "Ported & Lua Plugins" || zh.SettingsSecPlugins() != "移植插件与扩展" {
+	if got := en.SettingsSecPlugins(); got != "Plugins & Extensions" || zh.SettingsSecPlugins() != "插件与扩展" {
 		t.Fatalf("SettingsSecPlugins unexpected: en=%q zh=%q", en.SettingsSecPlugins(), zh.SettingsSecPlugins())
 	}
-	if got := en.SettingsSecPluginsDesc(); !strings.Contains(got, "~/.skein/plugins/") || !strings.Contains(zh.SettingsSecPluginsDesc(), "~/.skein/plugins/") {
+	if got := en.SettingsSecPluginsDesc(); !strings.Contains(got, "~/.skein/plugins/") || strings.Contains(strings.ToLower(got), "ported") || !strings.Contains(zh.SettingsSecPluginsDesc(), "~/.skein/plugins/") || strings.Contains(zh.SettingsSecPluginsDesc(), "移植") {
 		t.Fatalf("SettingsSecPluginsDesc unexpected: en=%q zh=%q", en.SettingsSecPluginsDesc(), zh.SettingsSecPluginsDesc())
+	}
+	if got := en.TerminalTitle(); got != "Terminal Drawer" || zh.TerminalTitle() != "PTY 终端抽屉" {
+		t.Fatalf("TerminalTitle unexpected: en=%q zh=%q", en.TerminalTitle(), zh.TerminalTitle())
+	}
+	if got := en.ActionDescModeTerminal(); got != "Focus PTY terminal drawer" || zh.ActionDescModeTerminal() != "聚焦 PTY 终端抽屉" {
+		t.Fatalf("ActionDescModeTerminal unexpected: en=%q zh=%q", en.ActionDescModeTerminal(), zh.ActionDescModeTerminal())
+	}
+	if got := en.SettingsStatusbarLualine(); got != "Multi-segment" || zh.SettingsStatusbarLualine() != "多段" {
+		t.Fatalf("SettingsStatusbarLualine unexpected: en=%q zh=%q", en.SettingsStatusbarLualine(), zh.SettingsStatusbarLualine())
+	}
+	if got := en.SettingsRowStatusbarDesc(); strings.Contains(strings.ToLower(got), "lualine") || strings.Contains(strings.ToLower(zh.SettingsRowStatusbarDesc()), "lualine") {
+		t.Fatalf("SettingsRowStatusbarDesc unexpected: en=%q zh=%q", en.SettingsRowStatusbarDesc(), zh.SettingsRowStatusbarDesc())
+	}
+	if got := en.SettingsSecAboutRuntime(); got != "Version & Protocol" || zh.SettingsSecAboutRuntime() != "版本与协议" {
+		t.Fatalf("SettingsSecAboutRuntime unexpected: en=%q zh=%q", en.SettingsSecAboutRuntime(), zh.SettingsSecAboutRuntime())
+	}
+	if got := en.SettingsPageAboutDesc(); strings.Contains(strings.ToLower(got), "runtime") || strings.Contains(zh.SettingsPageAboutDesc(), "运行环境") {
+		t.Fatalf("SettingsPageAboutDesc unexpected: en=%q zh=%q", en.SettingsPageAboutDesc(), zh.SettingsPageAboutDesc())
 	}
 	if got := en.SettingsPluginStatusBuiltin(); got != "Built-in" || zh.SettingsPluginStatusBuiltin() != "内置已启用" {
 		t.Fatalf("SettingsPluginStatusBuiltin unexpected: en=%q zh=%q", en.SettingsPluginStatusBuiltin(), zh.SettingsPluginStatusBuiltin())
@@ -453,12 +471,6 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	}
 	if got := en.SettingsPluginOpenScriptBtn(); got != "Open Script" || zh.SettingsPluginOpenScriptBtn() != "打开脚本" {
 		t.Fatalf("SettingsPluginOpenScriptBtn unexpected: en=%q zh=%q", en.SettingsPluginOpenScriptBtn(), zh.SettingsPluginOpenScriptBtn())
-	}
-	if got := en.SettingsPluginSourceLabel("which-key.nvim"); got != "Ported from which-key.nvim" {
-		t.Fatalf("en-US SettingsPluginSourceLabel = %q", got)
-	}
-	if got := zh.SettingsPluginSourceLabel("which-key.nvim"); got != "移植自 which-key.nvim" {
-		t.Fatalf("zh-CN SettingsPluginSourceLabel = %q", got)
 	}
 	if got := en.SettingsPluginUserPathLabel("~/.skein/plugins/custom.lua"); got != "Loaded from ~/.skein/plugins/custom.lua" {
 		t.Fatalf("en-US SettingsPluginUserPathLabel = %q", got)
@@ -706,6 +718,26 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	}
 	if got := zh.AutocompleteSessionFilesCount(3); got != "3 个文件" {
 		t.Fatalf("zh-CN AutocompleteSessionFilesCount(3) = %q", got)
+	}
+
+	// Verify peer wake/spawn approval boundaries, spawn card kind, and parent lineage strings.
+	if got := en.ApprovalBoundaryPeerWake(); got != "Peer Wake" || zh.ApprovalBoundaryPeerWake() != "同伴唤醒" {
+		t.Fatalf("ApprovalBoundaryPeerWake unexpected: en=%q zh=%q", en.ApprovalBoundaryPeerWake(), zh.ApprovalBoundaryPeerWake())
+	}
+	if got := en.ApprovalBoundaryPeerSpawn(); got != "Peer Spawn" || zh.ApprovalBoundaryPeerSpawn() != "拉起子会话" {
+		t.Fatalf("ApprovalBoundaryPeerSpawn unexpected: en=%q zh=%q", en.ApprovalBoundaryPeerSpawn(), zh.ApprovalBoundaryPeerSpawn())
+	}
+	if got := en.PeerCardKindSpawn(); got != "Spawned" || zh.PeerCardKindSpawn() != "已拉起" {
+		t.Fatalf("PeerCardKindSpawn unexpected: en=%q zh=%q", en.PeerCardKindSpawn(), zh.PeerCardKindSpawn())
+	}
+	if got := en.ThreadParentBadge("Alpha"); got != "From Alpha" || zh.ThreadParentBadge("Alpha") != "派生自 Alpha" {
+		t.Fatalf("ThreadParentBadge unexpected: en=%q zh=%q", en.ThreadParentBadge("Alpha"), zh.ThreadParentBadge("Alpha"))
+	}
+	if got := en.ThreadParentTooltip("Alpha"); got != "Jump to parent thread: Alpha" || zh.ThreadParentTooltip("Alpha") != "跳转到父会话：Alpha" {
+		t.Fatalf("ThreadParentTooltip unexpected: en=%q zh=%q", en.ThreadParentTooltip("Alpha"), zh.ThreadParentTooltip("Alpha"))
+	}
+	if got := en.SidebarChildBadge(); got != "Child" || zh.SidebarChildBadge() != "子会话" {
+		t.Fatalf("SidebarChildBadge unexpected: en=%q zh=%q", en.SidebarChildBadge(), zh.SidebarChildBadge())
 	}
 }
 

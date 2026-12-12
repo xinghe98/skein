@@ -1695,3 +1695,195 @@ func TestSnapshotEventCompactionOnAppendAndReopen(t *testing.T) {
 		t.Fatalf("second reopen replay len=%d err=%v, want %d", len(replayed2.Events), err, len(wantAfterOpen))
 	}
 }
+
+func TestSessionParentSessionIDPersistence(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "session-lineage.db")
+
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open store: %v", err)
+	}
+
+	proj := protocol.Project{
+		ID:            "proj_lineage",
+		HostID:        "local",
+		Name:          "skein",
+		RootPath:      "/workspace/skein",
+		DefaultBranch: "main",
+	}
+	if err := st.UpsertProject(ctx, proj); err != nil {
+		_ = st.Close()
+		t.Fatalf("UpsertProject: %v", err)
+	}
+
+	wt := protocol.WorktreeInfo{
+		ID:        "wt_lineage",
+		ProjectID: proj.ID,
+		Name:      "main",
+		Path:      "/workspace/skein",
+		Branch:    "main",
+		IsMain:    true,
+	}
+	if err := st.UpsertWorktree(ctx, wt); err != nil {
+		_ = st.Close()
+		t.Fatalf("UpsertWorktree: %v", err)
+	}
+
+	parent := protocol.Session{
+		ID:         "sess_parent",
+		ProjectID:  proj.ID,
+		WorktreeID: wt.ID,
+		HostID:     "local",
+		Title:      "Parent Coordinator",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessFullAuto,
+		Status:     protocol.SessionRunning,
+	}
+	child := protocol.Session{
+		ID:              "sess_child",
+		ProjectID:       proj.ID,
+		WorktreeID:      wt.ID,
+		HostID:          "local",
+		ParentSessionID: parent.ID,
+		Title:           "Spawned Worker",
+		Harness:         protocol.HarnessAntigravity,
+		Model:           "gemini-3-pro",
+		AccessMode:      protocol.AccessAutoEdit,
+		Status:          protocol.SessionIdle,
+	}
+	laterAdopted := protocol.Session{
+		ID:         "sess_adopt",
+		ProjectID:  proj.ID,
+		WorktreeID: wt.ID,
+		HostID:     "local",
+		Title:      "Initially Unparented",
+		Harness:    protocol.HarnessOpenCode,
+		Status:     protocol.SessionIdle,
+	}
+
+	for _, s := range []protocol.Session{parent, child, laterAdopted} {
+		if err := st.CreateSession(ctx, s); err != nil {
+			_ = st.Close()
+			t.Fatalf("CreateSession(%s): %v", s.ID, err)
+		}
+	}
+
+	// 1. GetSession returns exact ParentSessionID values.
+	gotParent, err := st.GetSession(ctx, parent.ID)
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("GetSession parent: %v", err)
+	}
+	if gotParent.ParentSessionID != "" {
+		_ = st.Close()
+		t.Fatalf("parent.ParentSessionID = %q, want empty", gotParent.ParentSessionID)
+	}
+	gotChild, err := st.GetSession(ctx, child.ID)
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("GetSession child: %v", err)
+	}
+	if gotChild.ParentSessionID != parent.ID {
+		_ = st.Close()
+		t.Fatalf("child.ParentSessionID = %q, want %q", gotChild.ParentSessionID, parent.ID)
+	}
+
+	// 2. ListSessions populates ParentSessionID for all returned rows.
+	listed, err := st.ListSessions(ctx, proj.ID, false)
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("ListSessions: %v", err)
+	}
+	byID := make(map[string]protocol.Session, len(listed))
+	for _, s := range listed {
+		byID[s.ID] = s
+	}
+	if byID[parent.ID].ParentSessionID != "" || byID[child.ID].ParentSessionID != parent.ID {
+		_ = st.Close()
+		t.Fatalf("ListSessions ParentSessionID mismatch: parent=%q child=%q",
+			byID[parent.ID].ParentSessionID, byID[child.ID].ParentSessionID)
+	}
+
+	// 3. UpdateSession preserves non-empty ParentSessionID when updated with matching value OR empty value.
+	gotChild.Title = "Spawned Worker (Updated)"
+	gotChild.Status = protocol.SessionRunning
+	if err := st.UpdateSession(ctx, gotChild); err != nil {
+		_ = st.Close()
+		t.Fatalf("UpdateSession child (with ParentSessionID): %v", err)
+	}
+	afterFullUpdate, err := st.GetSession(ctx, child.ID)
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("GetSession child after full update: %v", err)
+	}
+	if afterFullUpdate.Title != "Spawned Worker (Updated)" || afterFullUpdate.ParentSessionID != parent.ID {
+		_ = st.Close()
+		t.Fatalf("after full UpdateSession: title=%q parent=%q", afterFullUpdate.Title, afterFullUpdate.ParentSessionID)
+	}
+
+	partialChild := afterFullUpdate
+	partialChild.ParentSessionID = ""
+	partialChild.Title = "Spawned Worker (Partial Update)"
+	if err := st.UpdateSession(ctx, partialChild); err != nil {
+		_ = st.Close()
+		t.Fatalf("UpdateSession child (empty ParentSessionID): %v", err)
+	}
+	afterPartialUpdate, err := st.GetSession(ctx, child.ID)
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("GetSession child after partial update: %v", err)
+	}
+	if afterPartialUpdate.Title != "Spawned Worker (Partial Update)" || afterPartialUpdate.ParentSessionID != parent.ID {
+		_ = st.Close()
+		t.Fatalf("partial UpdateSession must preserve non-empty ParentSessionID: got title=%q parent=%q",
+			afterPartialUpdate.Title, afterPartialUpdate.ParentSessionID)
+	}
+
+	// 4. UpdateSession also persists a newly assigned non-empty ParentSessionID.
+	gotAdopt, err := st.GetSession(ctx, laterAdopted.ID)
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("GetSession adopt: %v", err)
+	}
+	gotAdopt.ParentSessionID = parent.ID
+	if err := st.UpdateSession(ctx, gotAdopt); err != nil {
+		_ = st.Close()
+		t.Fatalf("UpdateSession adopt: %v", err)
+	}
+
+	// 5. Reopen from disk to confirm durable persistence across both GetSession and ListSessions.
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close store: %v", err)
+	}
+	reopened, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	reChild, err := reopened.GetSession(ctx, child.ID)
+	if err != nil || reChild.ParentSessionID != parent.ID {
+		t.Fatalf("reopened GetSession child: sess=%+v err=%v", reChild, err)
+	}
+	reAdopt, err := reopened.GetSession(ctx, laterAdopted.ID)
+	if err != nil || reAdopt.ParentSessionID != parent.ID {
+		t.Fatalf("reopened GetSession adopt: sess=%+v err=%v", reAdopt, err)
+	}
+	reListed, err := reopened.ListSessions(ctx, proj.ID, false)
+	if err != nil {
+		t.Fatalf("reopened ListSessions: %v", err)
+	}
+	foundChild := false
+	for _, s := range reListed {
+		if s.ID == child.ID {
+			foundChild = true
+			if s.ParentSessionID != parent.ID {
+				t.Fatalf("reopened ListSessions child ParentSessionID = %q, want %q", s.ParentSessionID, parent.ID)
+			}
+		}
+	}
+	if !foundChild {
+		t.Fatalf("reopened ListSessions missing %s", child.ID)
+	}
+}

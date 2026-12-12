@@ -710,13 +710,13 @@ func (msgs Messages) DiffAnnotationRemove() string {
 	return Catalog.Format(msgs.locale, "diffAnnotationRemove", nil)
 }
 
-// TerminalTitle says "Ghostty PTY Drawer"
+// TerminalTitle says "Terminal Drawer"
 // in the language the app shows.
 func TerminalTitle() string {
 	return i18n.Say(func(l string) string { return In(l).TerminalTitle() })
 }
 
-// TerminalTitle says "Ghostty PTY Drawer"
+// TerminalTitle says "Terminal Drawer"
 // in the language of msgs.
 func (msgs Messages) TerminalTitle() string {
 	return Catalog.Format(msgs.locale, "terminalTitle", nil)
@@ -2186,13 +2186,13 @@ func (msgs Messages) ActionDescModeInsert() string {
 	return Catalog.Format(msgs.locale, "actionDescModeInsert", nil)
 }
 
-// ActionDescModeTerminal says "Focus Ghostty PTY drawer"
+// ActionDescModeTerminal says "Focus PTY terminal drawer"
 // in the language the app shows.
 func ActionDescModeTerminal() string {
 	return i18n.Say(func(l string) string { return In(l).ActionDescModeTerminal() })
 }
 
-// ActionDescModeTerminal says "Focus Ghostty PTY drawer"
+// ActionDescModeTerminal says "Focus PTY terminal drawer"
 // in the language of msgs.
 func (msgs Messages) ActionDescModeTerminal() string {
 	return Catalog.Format(msgs.locale, "actionDescModeTerminal", nil)
@@ -3110,13 +3110,13 @@ func (msgs Messages) SettingsPageAbout() string {
 	return Catalog.Format(msgs.locale, "settingsPageAbout", nil)
 }
 
-// SettingsPageAboutDesc says "Application version, protocol schema, and local runtime environment."
+// SettingsPageAboutDesc says "Application version, protocol schema, and local configuration."
 // in the language the app shows.
 func SettingsPageAboutDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsPageAboutDesc() })
 }
 
-// SettingsPageAboutDesc says "Application version, protocol schema, and local runtime environment."
+// SettingsPageAboutDesc says "Application version, protocol schema, and local configuration."
 // in the language of msgs.
 func (msgs Messages) SettingsPageAboutDesc() string {
 	return Catalog.Format(msgs.locale, "settingsPageAboutDesc", nil)
@@ -3410,13 +3410,13 @@ func (msgs Messages) SettingsRowStatusbar() string {
 	return Catalog.Format(msgs.locale, "settingsRowStatusbar", nil)
 }
 
-// SettingsRowStatusbarDesc says "Switch between compact Minimal, multi-segment Lualine, or Hidden."
+// SettingsRowStatusbarDesc says "Switch between compact Minimal, Multi-segment, or Hidden."
 // in the language the app shows.
 func SettingsRowStatusbarDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsRowStatusbarDesc() })
 }
 
-// SettingsRowStatusbarDesc says "Switch between compact Minimal, multi-segment Lualine, or Hidden."
+// SettingsRowStatusbarDesc says "Switch between compact Minimal, Multi-segment, or Hidden."
 // in the language of msgs.
 func (msgs Messages) SettingsRowStatusbarDesc() string {
 	return Catalog.Format(msgs.locale, "settingsRowStatusbarDesc", nil)
@@ -3434,13 +3434,13 @@ func (msgs Messages) SettingsStatusbarMinimal() string {
 	return Catalog.Format(msgs.locale, "settingsStatusbarMinimal", nil)
 }
 
-// SettingsStatusbarLualine says "Lualine"
+// SettingsStatusbarLualine says "Multi-segment"
 // in the language the app shows.
 func SettingsStatusbarLualine() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsStatusbarLualine() })
 }
 
-// SettingsStatusbarLualine says "Lualine"
+// SettingsStatusbarLualine says "Multi-segment"
 // in the language of msgs.
 func (msgs Messages) SettingsStatusbarLualine() string {
 	return Catalog.Format(msgs.locale, "settingsStatusbarLualine", nil)
@@ -3890,13 +3890,13 @@ func (msgs Messages) SettingsSecPairedDevices() string {
 	return Catalog.Format(msgs.locale, "settingsSecPairedDevices", nil)
 }
 
-// SettingsSecAboutRuntime says "Version & Runtime"
+// SettingsSecAboutRuntime says "Version & Protocol"
 // in the language the app shows.
 func SettingsSecAboutRuntime() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsSecAboutRuntime() })
 }
 
-// SettingsSecAboutRuntime says "Version & Runtime"
+// SettingsSecAboutRuntime says "Version & Protocol"
 // in the language of msgs.
 func (msgs Messages) SettingsSecAboutRuntime() string {
 	return Catalog.Format(msgs.locale, "settingsSecAboutRuntime", nil)
@@ -3936,18 +3936,6 @@ func SettingsAboutProtocol() string {
 // in the language of msgs.
 func (msgs Messages) SettingsAboutProtocol() string {
 	return Catalog.Format(msgs.locale, "settingsAboutProtocol", nil)
-}
-
-// SettingsAboutRuntime says "Runtime & Platform"
-// in the language the app shows.
-func SettingsAboutRuntime() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsAboutRuntime() })
-}
-
-// SettingsAboutRuntime says "Runtime & Platform"
-// in the language of msgs.
-func (msgs Messages) SettingsAboutRuntime() string {
-	return Catalog.Format(msgs.locale, "settingsAboutRuntime", nil)
 }
 
 // SettingsAboutConfigDir says "Config Directory"
@@ -9350,25 +9338,25 @@ func (msgs Messages) ActionDescShortcutsOpen() string {
 	return Catalog.Format(msgs.locale, "actionDescShortcutsOpen", nil)
 }
 
-// SettingsSecPlugins says "Ported & Lua Plugins"
+// SettingsSecPlugins says "Plugins & Extensions"
 // in the language the app shows.
 func SettingsSecPlugins() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsSecPlugins() })
 }
 
-// SettingsSecPlugins says "Ported & Lua Plugins"
+// SettingsSecPlugins says "Plugins & Extensions"
 // in the language of msgs.
 func (msgs Messages) SettingsSecPlugins() string {
 	return Catalog.Format(msgs.locale, "settingsSecPlugins", nil)
 }
 
-// SettingsSecPluginsDesc says "Built-in ported plugins live in plugins/ and can be toggled or overridden under ~/.skein/plugins/."
+// SettingsSecPluginsDesc says "Enable or disable built-in extensions or override them with user scripts under ~/.skein/plugins/."
 // in the language the app shows.
 func SettingsSecPluginsDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsSecPluginsDesc() })
 }
 
-// SettingsSecPluginsDesc says "Built-in ported plugins live in plugins/ and can be toggled or overridden under ~/.skein/plugins/."
+// SettingsSecPluginsDesc says "Enable or disable built-in extensions or override them with user scripts under ~/.skein/plugins/."
 // in the language of msgs.
 func (msgs Messages) SettingsSecPluginsDesc() string {
 	return Catalog.Format(msgs.locale, "settingsSecPluginsDesc", nil)
@@ -9444,18 +9432,6 @@ func SettingsPluginOpenScriptBtn() string {
 // in the language of msgs.
 func (msgs Messages) SettingsPluginOpenScriptBtn() string {
 	return Catalog.Format(msgs.locale, "settingsPluginOpenScriptBtn", nil)
-}
-
-// SettingsPluginSourceLabel says "Ported from {source}"
-// in the language the app shows.
-func SettingsPluginSourceLabel(source string) string {
-	return i18n.Say(func(l string) string { return In(l).SettingsPluginSourceLabel(source) })
-}
-
-// SettingsPluginSourceLabel says "Ported from {source}"
-// in the language of msgs.
-func (msgs Messages) SettingsPluginSourceLabel(source string) string {
-	return Catalog.Format(msgs.locale, "settingsPluginSourceLabel", map[string]any{"source": source})
 }
 
 // SettingsPluginUserPathLabel says "Loaded from {path}"
@@ -11178,4 +11154,104 @@ func MarkdownLinkOpenEditorFailed(path string, err string) string {
 // link fails.
 func (msgs Messages) MarkdownLinkOpenEditorFailed(path string, err string) string {
 	return Catalog.Format(msgs.locale, "markdownLinkOpenEditorFailed", map[string]any{"path": path, "err": err})
+}
+
+// ApprovalBoundaryPeerWake says "Peer Wake"
+// in the language the app shows.
+//
+// Risk boundary badge label for cross-session peer wake approvals.
+func ApprovalBoundaryPeerWake() string {
+	return i18n.Say(func(l string) string { return In(l).ApprovalBoundaryPeerWake() })
+}
+
+// ApprovalBoundaryPeerWake says "Peer Wake"
+// in the language of msgs.
+//
+// Risk boundary badge label for cross-session peer wake approvals.
+func (msgs Messages) ApprovalBoundaryPeerWake() string {
+	return Catalog.Format(msgs.locale, "approvalBoundaryPeerWake", nil)
+}
+
+// ApprovalBoundaryPeerSpawn says "Peer Spawn"
+// in the language the app shows.
+//
+// Risk boundary badge label for cross-session peer spawn approvals.
+func ApprovalBoundaryPeerSpawn() string {
+	return i18n.Say(func(l string) string { return In(l).ApprovalBoundaryPeerSpawn() })
+}
+
+// ApprovalBoundaryPeerSpawn says "Peer Spawn"
+// in the language of msgs.
+//
+// Risk boundary badge label for cross-session peer spawn approvals.
+func (msgs Messages) ApprovalBoundaryPeerSpawn() string {
+	return Catalog.Format(msgs.locale, "approvalBoundaryPeerSpawn", nil)
+}
+
+// PeerCardKindSpawn says "Spawned"
+// in the language the app shows.
+//
+// Peer timeline card kind badge for spawned child sessions.
+func PeerCardKindSpawn() string {
+	return i18n.Say(func(l string) string { return In(l).PeerCardKindSpawn() })
+}
+
+// PeerCardKindSpawn says "Spawned"
+// in the language of msgs.
+//
+// Peer timeline card kind badge for spawned child sessions.
+func (msgs Messages) PeerCardKindSpawn() string {
+	return Catalog.Format(msgs.locale, "peerCardKindSpawn", nil)
+}
+
+// ThreadParentBadge says "From {parent}"
+// in the language the app shows.
+//
+// Compact parent lineage pill shown in the chat header and sidebar tooltip for
+// a spawned child thread.
+func ThreadParentBadge(parent string) string {
+	return i18n.Say(func(l string) string { return In(l).ThreadParentBadge(parent) })
+}
+
+// ThreadParentBadge says "From {parent}"
+// in the language of msgs.
+//
+// Compact parent lineage pill shown in the chat header and sidebar tooltip for
+// a spawned child thread.
+func (msgs Messages) ThreadParentBadge(parent string) string {
+	return Catalog.Format(msgs.locale, "threadParentBadge", map[string]any{"parent": parent})
+}
+
+// ThreadParentTooltip says "Jump to parent thread: {parent}"
+// in the language the app shows.
+//
+// Tooltip and accessible label for the clickable parent lineage pill in the
+// chat header.
+func ThreadParentTooltip(parent string) string {
+	return i18n.Say(func(l string) string { return In(l).ThreadParentTooltip(parent) })
+}
+
+// ThreadParentTooltip says "Jump to parent thread: {parent}"
+// in the language of msgs.
+//
+// Tooltip and accessible label for the clickable parent lineage pill in the
+// chat header.
+func (msgs Messages) ThreadParentTooltip(parent string) string {
+	return Catalog.Format(msgs.locale, "threadParentTooltip", map[string]any{"parent": parent})
+}
+
+// SidebarChildBadge says "Child"
+// in the language the app shows.
+//
+// Compact label for a spawned child thread lineage indicator in the sidebar.
+func SidebarChildBadge() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarChildBadge() })
+}
+
+// SidebarChildBadge says "Child"
+// in the language of msgs.
+//
+// Compact label for a spawned child thread lineage indicator in the sidebar.
+func (msgs Messages) SidebarChildBadge() string {
+	return Catalog.Format(msgs.locale, "sidebarChildBadge", nil)
 }

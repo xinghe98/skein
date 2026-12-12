@@ -49,8 +49,21 @@ type PeerAuthManager struct {
 	homeDir      string
 	addrProvider func() (addr string, wsURL string)
 
-	mu        sync.RWMutex
-	bySession map[string]*peerCredential
+	mu                sync.RWMutex
+	bySession         map[string]*peerCredential
+	skeindBinOverride string
+}
+
+// SetSkeindBin overrides the SKEIND_BIN binary path injected into session environments
+// (primarily for deterministic testing or custom daemon launchers). Pass "" to restore
+// automatic os.Executable() detection.
+func (m *PeerAuthManager) SetSkeindBin(path string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.skeindBinOverride = strings.TrimSpace(path)
+	m.mu.Unlock()
 }
 
 // NewPeerAuthManager creates a scoped peer credential manager rooted at homeDir.
@@ -151,7 +164,39 @@ func (m *PeerAuthManager) BuildSessionEnv(sessionID, projectID string) map[strin
 		"SKEIN_PROJECT_ID":     cred.ProjectID,
 		"SKEIN_PEER_TOKEN":     cred.Token,
 	}
+	if skeindBin := m.resolveSkeindBin(); skeindBin != "" {
+		env["SKEIND_BIN"] = skeindBin
+	}
 	return env
+}
+
+func (m *PeerAuthManager) resolveSkeindBin() string {
+	m.mu.RLock()
+	override := m.skeindBinOverride
+	m.mu.RUnlock()
+	if override != "" {
+		clean := filepath.Clean(override)
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil && strings.TrimSpace(resolved) != "" {
+			return filepath.Clean(resolved)
+		}
+		return clean
+	}
+	exe, err := os.Executable()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return ""
+	}
+	exe = filepath.Clean(exe)
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil && strings.TrimSpace(resolved) != "" {
+		exe = filepath.Clean(resolved)
+	}
+	base := strings.ToLower(filepath.Base(exe))
+	if strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe") {
+		return ""
+	}
+	if base == "skeind" || base == "skeind.exe" || strings.HasPrefix(base, "skeind-") || strings.HasPrefix(base, "skeind_") {
+		return exe
+	}
+	return ""
 }
 
 // VerifyPeerToken compares tok against all active session-scoped peer tokens in constant time

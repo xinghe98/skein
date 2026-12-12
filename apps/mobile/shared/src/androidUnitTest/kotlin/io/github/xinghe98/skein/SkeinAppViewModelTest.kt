@@ -21,6 +21,7 @@ import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.ModelInfo
 import io.github.xinghe98.skein.protocol.PairingBundle
+import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PeerPolicy
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
@@ -35,6 +36,9 @@ import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.protocol.UsageSummaryParams
+import io.github.xinghe98.skein.protocol.UsageSummaryResult
+import io.github.xinghe98.skein.protocol.UsageTotals
 import io.github.xinghe98.skein.security.InMemoryTokenStore
 import io.github.xinghe98.skein.security.StoredHostRecord
 import io.github.xinghe98.skein.state.AppLanguage
@@ -45,6 +49,7 @@ import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SessionFilter
 import io.github.xinghe98.skein.state.SkeinAppViewModel
 import io.github.xinghe98.skein.state.SkeinThemeId
+import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.state.matchesSessionFilter
 import io.github.xinghe98.skein.state.toUiActions
 import io.github.xinghe98.skein.ui.screens.DeleteSessionConfirmState
@@ -101,12 +106,18 @@ class SkeinAppViewModelTest {
         val deletedSessions = mutableListOf<String>()
         val mergeCalls = mutableListOf<String>()
         val refreshModelsCalls = mutableListOf<Triple<String, String, Boolean>>()
+        val usageSummaryCalls = mutableListOf<Pair<String, UsageSummaryParams>>()
+        val setSessionModelCalls = mutableListOf<Triple<String, String, String>>()
+        val setSessionHarnessCalls = mutableListOf<List<String>>()
 
         var failCreateSession: Throwable? = null
         var failStartTurn: Throwable? = null
         var mergeResultOverride: Result<String>? = null
         var setPeerPolicyHandler: (suspend (String, String, PeerPolicy) -> Result<Unit>)? = null
         var refreshHarnessModelsHandler: (suspend (String, String, Boolean) -> Result<List<HarnessInfo>>)? = null
+        var getUsageSummaryHandler: (suspend (String, UsageSummaryParams) -> Result<UsageSummaryResult>)? = null
+        var setSessionModelHandler: (suspend (String, String, String, String) -> Result<Unit>)? = null
+        var setSessionHarnessHandler: (suspend (String, String, String, String, String) -> Result<Session>)? = null
         var restoreHostsHandler: (suspend (List<StoredHostRecord>) -> Unit)? = null
         var connectHostHandler: (suspend (String) -> Result<Unit>)? = null
         var createSessionHandler: (suspend (String, String, String) -> Result<Session>)? = null
@@ -171,6 +182,45 @@ class SkeinAppViewModelTest {
             refreshModelsCalls += Triple(hostId, harness, force)
             refreshHarnessModelsHandler?.let { return it(hostId, harness, force) }
             return Result.success(emptyList())
+        }
+
+        override suspend fun getUsageSummary(
+            hostId: String,
+            params: UsageSummaryParams,
+        ): Result<UsageSummaryResult> {
+            usageSummaryCalls += hostId to params
+            getUsageSummaryHandler?.let { return it(hostId, params) }
+            return Result.success(UsageSummaryResult(hostId = hostId, range = params.range))
+        }
+
+        override suspend fun setSessionModelWithEffort(
+            hostId: String,
+            sessionId: String,
+            model: String,
+            reasoningEffort: String,
+        ): Result<Unit> {
+            setSessionModelCalls += Triple(sessionId, model, reasoningEffort)
+            setSessionModelHandler?.let { return it(hostId, sessionId, model, reasoningEffort) }
+            return Result.success(Unit)
+        }
+
+        override suspend fun setSessionHarnessWithEffort(
+            hostId: String,
+            sessionId: String,
+            harness: String,
+            model: String,
+            reasoningEffort: String,
+        ): Result<Session> {
+            setSessionHarnessCalls += listOf(sessionId, harness, model, reasoningEffort)
+            setSessionHarnessHandler?.let { return it(hostId, sessionId, harness, model, reasoningEffort) }
+            val existing = _state.value.snapshot.sessions[sessionId]
+            return Result.success(
+                (existing ?: Session(id = sessionId, hostId = hostId)).copy(
+                    harness = harness,
+                    model = model,
+                    reasoningEffort = reasoningEffort,
+                ),
+            )
         }
 
         override suspend fun fetchSessionDigest(hostId: String, sessionId: String) =
@@ -1519,7 +1569,7 @@ class SkeinAppViewModelTest {
     fun `first launch defaults to SESSIONS tab and displays connecting phase for persisted hosts without flashing disconnected`() =
         runTest(UnconfinedTestDispatcher()) {
             assertEquals(
-                listOf(MainTab.SESSIONS, MainTab.HOSTS, MainTab.APPROVALS, MainTab.SETTINGS),
+                listOf(MainTab.SESSIONS, MainTab.HOSTS, MainTab.USAGE, MainTab.SETTINGS),
                 MainTab.entries,
             )
 
@@ -1676,8 +1726,8 @@ class SkeinAppViewModelTest {
             vm.selectTab(MainTab.HOSTS)
             assertEquals(MainTab.HOSTS, vm.uiState.value.currentTab)
             assertTrue(vm.uiState.value.isAppConnecting)
-            vm.selectTab(MainTab.APPROVALS)
-            assertEquals(MainTab.APPROVALS, vm.uiState.value.currentTab)
+            vm.selectTab(MainTab.USAGE)
+            assertEquals(MainTab.USAGE, vm.uiState.value.currentTab)
             assertTrue(vm.uiState.value.isAppConnecting)
             vm.selectTab(MainTab.SETTINGS)
             assertEquals(MainTab.SETTINGS, vm.uiState.value.currentTab)
@@ -2191,6 +2241,319 @@ class SkeinAppViewModelTest {
                 SkeinStr.err_harness_unavailable,
                 (vm.uiState.value.bannerMessage as? UiMessageSpec.StringKeySpec)?.key,
             )
+
+            vm.close()
+        }
+
+    @Test
+    fun `selectTab USAGE triggers refresh and openUsage openApprovals closeDetail route cleanly`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val client = FakeMobileClient().apply {
+                getUsageSummaryHandler = { hostId, params ->
+                    Result.success(
+                        UsageSummaryResult(
+                            hostId = hostId,
+                            range = params.range,
+                            totals = UsageTotals(turns = 7L, totalTokens = 14_000L),
+                        ),
+                    )
+                }
+            }
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+
+            // 1. selectTab(MainTab.USAGE) triggers usage refresh and clears detailRoute
+            assertTrue(client.usageSummaryCalls.isEmpty())
+            vm.selectTab(MainTab.USAGE)
+            assertEquals(MainTab.USAGE, vm.uiState.value.currentTab)
+            assertNull(vm.uiState.value.detailRoute)
+            assertEquals(1, client.usageSummaryCalls.size)
+            assertEquals(7L, vm.uiState.value.usageSummary?.totals?.turns)
+
+            // 2. openApprovals sets DetailRoute.Approvals and closeDetail clears it
+            actions.onOpenApprovals()
+            assertEquals(DetailRoute.Approvals, vm.uiState.value.detailRoute)
+            actions.onCloseDetail()
+            assertNull(vm.uiState.value.detailRoute)
+
+            // 3. openUsage switches to MainTab.USAGE with detailRoute == null and refreshes usage
+            actions.onSelectTab(MainTab.SESSIONS)
+            assertEquals(MainTab.SESSIONS, vm.uiState.value.currentTab)
+            actions.onOpenUsage()
+            assertEquals(MainTab.USAGE, vm.uiState.value.currentTab)
+            assertNull(vm.uiState.value.detailRoute)
+            assertEquals(2, client.usageSummaryCalls.size)
+
+            vm.close()
+        }
+
+    @Test
+    fun `default PeerPolicy and SkeinUiState effectivePeerPolicy default to auto_collaborate`() {
+        assertEquals(ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE, PeerPolicy().policy)
+        assertEquals(
+            ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE,
+            SkeinUiState().effectivePeerPolicy("host-1").policy,
+        )
+        assertEquals(
+            ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE,
+            SkeinUiState().effectivePeerPolicy("host-1", "proj-1").policy,
+        )
+    }
+
+    @Test
+    fun `setSessionModel and setSessionHarness optimistically update session track efforts count guard concurrency and report inline errors`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val codexHarness = HarnessInfo(
+                kind = ProtocolConstants.HARNESS_CODEX,
+                displayName = "Codex",
+                available = true,
+                models = listOf(
+                    ModelInfo(
+                        id = "gpt-5.4",
+                        displayName = "GPT-5.4",
+                        default = true,
+                        efforts = listOf("low", "medium", "high", "max"),
+                    ),
+                    ModelInfo(
+                        id = "gpt-4o-mini",
+                        displayName = "GPT-4o Mini",
+                        efforts = emptyList(),
+                    ),
+                ),
+            )
+            val ompHarness = HarnessInfo(
+                kind = ProtocolConstants.HARNESS_OMP,
+                displayName = "Oh-My-Pi",
+                available = true,
+                models = listOf(
+                    ModelInfo(
+                        id = "claude-opus-4-6",
+                        displayName = "Claude Opus 4.6",
+                        default = true,
+                        efforts = listOf("low", "medium", "high", "max"),
+                    ),
+                    ModelInfo(
+                        id = "claude-fast",
+                        displayName = "Claude Fast",
+                        efforts = emptyList(),
+                    ),
+                ),
+            )
+            val host = HostState(
+                host = HostInfo(id = "host-1", name = "dev-box", connected = true),
+                phase = ProtocolConstants.PHASE_LIVE,
+                harnesses = listOf(codexHarness, ompHarness),
+            )
+            val session = Session(
+                id = "sess-model-1",
+                hostId = "host-1",
+                projectId = "proj-1",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                model = "gpt-4o-mini",
+                reasoningEffort = "",
+                status = ProtocolConstants.SESSION_IDLE,
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(host),
+                        sessions = mapOf(session.id to session),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            // 1. In-flight setSessionModel blocks concurrent switches, then optimistically updates session + increments seq + reports >1 efforts count
+            val modelGate = CompletableDeferred<Result<Unit>>()
+            client.setSessionModelHandler = { _, _, _, _ -> modelGate.await() }
+
+            vm.setSessionModel(session.id, "gpt-5.4", "high")
+            assertTrue(vm.uiState.value.modelSwitchInFlight)
+            assertNull(vm.uiState.value.modelSwitchError)
+            assertEquals(0L, vm.uiState.value.modelSwitchCompletedSeq)
+
+            // Concurrent switch attempts are ignored while in-flight
+            vm.setSessionModel(session.id, "gpt-4o-mini", "")
+            vm.setSessionHarness(session.id, ProtocolConstants.HARNESS_OMP, "claude-opus-4-6", "max")
+            assertEquals(1, client.setSessionModelCalls.size)
+            assertTrue(client.setSessionHarnessCalls.isEmpty())
+
+            modelGate.complete(Result.success(Unit))
+            assertFalse(vm.uiState.value.modelSwitchInFlight)
+            assertNull(vm.uiState.value.modelSwitchError)
+            assertEquals(1L, vm.uiState.value.modelSwitchCompletedSeq)
+            assertEquals(4, vm.uiState.value.modelSwitchLastEffortsCount)
+            val afterModel1 = vm.uiState.value.sessions.first { it.id == session.id }
+            assertEquals(ProtocolConstants.HARNESS_CODEX, afterModel1.harness)
+            assertEquals("gpt-5.4", afterModel1.model)
+            assertEquals("high", afterModel1.reasoningEffort)
+
+            // 2. Switching from multi-effort model to zero-effort model accurately reports efforts count = 0
+            client.setSessionModelHandler = { _, _, _, _ -> Result.success(Unit) }
+            vm.setSessionModel(session.id, "gpt-4o-mini", "")
+            assertFalse(vm.uiState.value.modelSwitchInFlight)
+            assertEquals(2L, vm.uiState.value.modelSwitchCompletedSeq)
+            assertEquals(0, vm.uiState.value.modelSwitchLastEffortsCount)
+            val afterModel2 = vm.uiState.value.sessions.first { it.id == session.id }
+            assertEquals("gpt-4o-mini", afterModel2.model)
+            assertEquals("", afterModel2.reasoningEffort)
+
+            // 3. setSessionHarness optimistically updates harness, model, and effort, increments seq, and tracks multi-effort count
+            val harnessGate = CompletableDeferred<Result<Session>>()
+            client.setSessionHarnessHandler = { _, _, _, _, _ -> harnessGate.await() }
+            vm.setSessionHarness(session.id, ProtocolConstants.HARNESS_OMP, "claude-opus-4-6", "max")
+            assertTrue(vm.uiState.value.modelSwitchInFlight)
+
+            harnessGate.complete(
+                Result.success(
+                    afterModel2.copy(
+                        harness = ProtocolConstants.HARNESS_OMP,
+                        model = "claude-opus-4-6",
+                        reasoningEffort = "max",
+                    ),
+                ),
+            )
+            assertFalse(vm.uiState.value.modelSwitchInFlight)
+            assertNull(vm.uiState.value.modelSwitchError)
+            assertEquals(3L, vm.uiState.value.modelSwitchCompletedSeq)
+            assertEquals(4, vm.uiState.value.modelSwitchLastEffortsCount)
+            val afterHarness = vm.uiState.value.sessions.first { it.id == session.id }
+            assertEquals(ProtocolConstants.HARNESS_OMP, afterHarness.harness)
+            assertEquals("claude-opus-4-6", afterHarness.model)
+            assertEquals("max", afterHarness.reasoningEffort)
+
+            // 4. Failure reports inline modelSwitchError (not bannerMessage) without incrementing completedSeq
+            client.setSessionModelHandler = { _, _, _, _ ->
+                Result.failure(IllegalStateException(ProtocolConstants.ERR_HARNESS_UNAVAILABLE))
+            }
+            vm.setSessionModel(session.id, "claude-fast", "")
+            assertFalse(vm.uiState.value.modelSwitchInFlight)
+            assertEquals(3L, vm.uiState.value.modelSwitchCompletedSeq)
+            assertNull(vm.uiState.value.bannerMessage)
+            assertEquals(
+                SkeinStr.err_harness_unavailable,
+                (vm.uiState.value.modelSwitchError as? UiMessageSpec.StringKeySpec)?.key,
+            )
+
+            vm.dismissModelSwitchError()
+            assertNull(vm.uiState.value.modelSwitchError)
+
+            // 5. Harness switch failure also reports modelSwitchError without incrementing completedSeq
+            client.setSessionHarnessHandler = { _, _, _, _, _ ->
+                Result.failure(IllegalStateException(ProtocolConstants.ERR_SESSION_BUSY))
+            }
+            vm.setSessionHarness(session.id, ProtocolConstants.HARNESS_CODEX, "gpt-5.4", "medium")
+            assertFalse(vm.uiState.value.modelSwitchInFlight)
+            assertEquals(3L, vm.uiState.value.modelSwitchCompletedSeq)
+            assertNull(vm.uiState.value.bannerMessage)
+            assertEquals(
+                SkeinStr.err_session_busy,
+                (vm.uiState.value.modelSwitchError as? UiMessageSpec.StringKeySpec)?.key,
+            )
+
+            vm.close()
+        }
+
+    @Test
+    fun `state snapshot preserves child parentSessionId and peer spawn audit messages across parent and child timelines`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = HostState(
+                host = HostInfo(id = "host-1", name = "dev-box", connected = true),
+                phase = ProtocolConstants.PHASE_LIVE,
+            )
+            val parentSession = Session(
+                id = "sess-parent-1",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Coordinator",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                status = ProtocolConstants.SESSION_RUNNING,
+                updatedAt = "2026-12-12T12:00:00Z",
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(host),
+                        sessions = linkedMapOf(parentSession.id to parentSession),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            // Simulate EventSessionCreated for spawned child + peer.message (kind = spawn) on both timelines
+            val childSession = Session(
+                id = "sess-child-1",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Worker Child",
+                harness = ProtocolConstants.HARNESS_OMP,
+                status = ProtocolConstants.SESSION_RUNNING,
+                parentSessionId = parentSession.id,
+                updatedAt = "2026-12-12T12:01:00Z",
+            )
+            val spawnMsgParent = PeerMessage(
+                id = "pm-spawn-parent",
+                projectId = "proj-1",
+                fromSessionId = parentSession.id,
+                fromTitle = parentSession.title,
+                toSessionId = childSession.id,
+                toTitle = childSession.title,
+                kind = ProtocolConstants.PEER_MSG_SPAWN,
+                body = "Spawned child session for mobile unit tests",
+                deliveredSeq = 10L,
+                createdAt = "2026-12-12T12:01:00Z",
+            )
+            val spawnMsgChild = spawnMsgParent.copy(id = "pm-spawn-child", deliveredSeq = 1L)
+
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        sessions = cur.snapshot.sessions + (childSession.id to childSession),
+                        timelines = mapOf(
+                            parentSession.id to SessionTimeline(
+                                sessionId = parentSession.id,
+                                peerMessages = listOf(spawnMsgParent),
+                            ),
+                            childSession.id to SessionTimeline(
+                                sessionId = childSession.id,
+                                peerMessages = listOf(spawnMsgChild),
+                            ),
+                        ),
+                    ),
+                )
+            }
+
+            val childInState = vm.uiState.value.sessions.firstOrNull { it.id == childSession.id }
+            assertNotNull(childInState)
+            assertEquals(parentSession.id, childInState!!.parentSessionId)
+
+            val parentPeerMsgs = vm.uiState.value.timelines[parentSession.id]?.peerMessages.orEmpty()
+            val childPeerMsgs = vm.uiState.value.timelines[childSession.id]?.peerMessages.orEmpty()
+            assertEquals(1, parentPeerMsgs.size)
+            assertEquals(ProtocolConstants.PEER_MSG_SPAWN, parentPeerMsgs.single().kind)
+            assertEquals(1, childPeerMsgs.size)
+            assertEquals(ProtocolConstants.PEER_MSG_SPAWN, childPeerMsgs.single().kind)
+
+            // Navigating from child thread to parent thread routes cleanly to parent DetailRoute
+            vm.openThread(childSession.id)
+            assertEquals(DetailRoute.ThreadTimeline(childSession.id), vm.uiState.value.detailRoute)
+            vm.openThread(childInState.parentSessionId)
+            assertEquals(DetailRoute.ThreadTimeline(parentSession.id), vm.uiState.value.detailRoute)
 
             vm.close()
         }

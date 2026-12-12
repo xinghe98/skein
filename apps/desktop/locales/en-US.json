@@ -153,7 +153,7 @@
   },
   "diffAnnotationSend": "Send to Agent",
   "diffAnnotationRemove": "Dismiss",
-  "terminalTitle": "Ghostty PTY Drawer",
+  "terminalTitle": "Terminal Drawer",
   "terminalSpawnShell": "Start Local Shell",
   "terminalHint": "Press <Esc><Esc> or <C-\\><C-n> or click outside to return to NORMAL mode",
   "terminalReasonOnDemand": "on-demand",
@@ -454,7 +454,7 @@
   "toastDismissLabel": "Dismiss notification",
   "actionDescModeNormal": "Return to NORMAL modal state",
   "actionDescModeInsert": "Enter INSERT mode in composer",
-  "actionDescModeTerminal": "Focus Ghostty PTY drawer",
+  "actionDescModeTerminal": "Focus PTY terminal drawer",
   "actionDescPaneLeft": "Focus left pane",
   "actionDescPaneDown": "Focus bottom drawer",
   "actionDescPaneUp": "Focus chat timeline",
@@ -558,7 +558,7 @@
   "settingsPageHosts": "Hosts & Pairing",
   "settingsPageHostsDesc": "Connect to remote daemons, pin host keys, and pair mobile clients via QR code.",
   "settingsPageAbout": "About",
-  "settingsPageAboutDesc": "Application version, protocol schema, and local runtime environment.",
+  "settingsPageAboutDesc": "Application version, protocol schema, and local configuration.",
   "settingsSecLanguage": "Language & Region",
   "settingsSecLanguageHint": "Changes apply immediately and are persisted to config.toml.",
   "settingsRowLanguage": "Display Language",
@@ -583,9 +583,9 @@
   "settingsRescanThemesBtn": "Rescan",
   "settingsSecChrome": "Window Chrome",
   "settingsRowStatusbar": "Status Bar Style",
-  "settingsRowStatusbarDesc": "Switch between compact Minimal, multi-segment Lualine, or Hidden.",
+  "settingsRowStatusbarDesc": "Switch between compact Minimal, Multi-segment, or Hidden.",
   "settingsStatusbarMinimal": "Minimal",
-  "settingsStatusbarLualine": "Lualine",
+  "settingsStatusbarLualine": "Multi-segment",
   "settingsStatusbarHidden": "Hidden",
   "settingsRowTabline": "Numbered Tabline",
   "settingsRowTablineDesc": "Display numbered session tabs along the top of the workspace.",
@@ -633,11 +633,10 @@
   "settingsSecHostPin": "Add or Update Host Pin",
   "settingsSecPairing": "Mobile & Remote Pairing",
   "settingsSecPairedDevices": "Paired Devices",
-  "settingsSecAboutRuntime": "Version & Runtime",
+  "settingsSecAboutRuntime": "Version & Protocol",
   "settingsAboutApp": "skein Desktop",
   "settingsAboutCopyInfo": "Copy Info",
   "settingsAboutProtocol": "Protocol Schema",
-  "settingsAboutRuntime": "Runtime & Platform",
   "settingsAboutConfigDir": "Config Directory",
   "settingsAboutCopyPath": "Copy Path",
   "settingsAboutHarnesses": "Detected Harnesses",
@@ -1528,20 +1527,14 @@
   "actionDescSidebarCycleView": "Cycle sidebar grouping mode",
   "actionDescWhichKeyShow": "Show which-key popup",
   "actionDescShortcutsOpen": "Open Keyboard Shortcuts",
-  "settingsSecPlugins": "Ported & Lua Plugins",
-  "settingsSecPluginsDesc": "Built-in ported plugins live in plugins/ and can be toggled or overridden under ~/.skein/plugins/.",
+  "settingsSecPlugins": "Plugins & Extensions",
+  "settingsSecPluginsDesc": "Enable or disable built-in extensions or override them with user scripts under ~/.skein/plugins/.",
   "settingsPluginStatusBuiltin": "Built-in",
   "settingsPluginStatusDisabled": "Disabled",
   "settingsPluginStatusOverridden": "Overridden",
   "settingsPluginStatusUser": "User Plugin",
   "settingsPluginCustomizeBtn": "Customize",
   "settingsPluginOpenScriptBtn": "Open Script",
-  "settingsPluginSourceLabel": "Ported from {source}",
-  "@settingsPluginSourceLabel": {
-    "placeholders": {
-      "source": { "type": "String" }
-    }
-  },
   "settingsPluginUserPathLabel": "Loaded from {path}",
   "@settingsPluginUserPathLabel": {
     "placeholders": {
@@ -1965,5 +1958,35 @@
       "path": { "type": "String" },
       "err": { "type": "String" }
     }
+  },
+  "approvalBoundaryPeerWake": "Peer Wake",
+  "@approvalBoundaryPeerWake": {
+    "description": "Risk boundary badge label for cross-session peer wake approvals."
+  },
+  "approvalBoundaryPeerSpawn": "Peer Spawn",
+  "@approvalBoundaryPeerSpawn": {
+    "description": "Risk boundary badge label for cross-session peer spawn approvals."
+  },
+  "peerCardKindSpawn": "Spawned",
+  "@peerCardKindSpawn": {
+    "description": "Peer timeline card kind badge for spawned child sessions."
+  },
+  "threadParentBadge": "From {parent}",
+  "@threadParentBadge": {
+    "description": "Compact parent lineage pill shown in the chat header and sidebar tooltip for a spawned child thread.",
+    "placeholders": {
+      "parent": { "type": "String" }
+    }
+  },
+  "threadParentTooltip": "Jump to parent thread: {parent}",
+  "@threadParentTooltip": {
+    "description": "Tooltip and accessible label for the clickable parent lineage pill in the chat header.",
+    "placeholders": {
+      "parent": { "type": "String" }
+    }
+  },
+  "sidebarChildBadge": "Child",
+  "@sidebarChildBadge": {
+    "description": "Compact label for a spawned child thread lineage indicator in the sidebar."
   }
 }

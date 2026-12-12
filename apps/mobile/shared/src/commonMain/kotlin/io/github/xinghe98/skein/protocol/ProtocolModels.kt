@@ -84,6 +84,7 @@ object ProtocolConstants {
     const val BOUNDARY_DESTRUCTIVE_GIT = "destructive_git"
     const val BOUNDARY_COMMAND = "command"
     const val BOUNDARY_PEER_WAKE = "peer_wake"
+    const val BOUNDARY_PEER_SPAWN = "peer_spawn"
     const val BOUNDARY_QUESTION = "question"
 
     // Peer collaboration policy & ambient modes (pkg/protocol/entities.go)
@@ -101,6 +102,7 @@ object ProtocolConstants {
     const val PEER_MSG_ALERT = "alert"
     const val PEER_MSG_HANDOFF = "handoff"
     const val PEER_MSG_CLAIM = "claim"
+    const val PEER_MSG_SPAWN = "spawn"
 
     // Diff ordering, importance & patch line kinds (pkg/protocol/diff_order.go + patch.go)
     const val DIFF_ORDER_SMART = "smart"
@@ -418,6 +420,7 @@ data class Session(
     @SerialName("reasoning_effort") val reasoningEffort: String = "",
     val archived: Boolean = false,
     @SerialName("source_context") val sourceContext: SessionSourceContext? = null,
+    @SerialName("parent_session_id") val parentSessionId: String = "",
 )
 
 @Serializable
@@ -778,7 +781,7 @@ data class ListWorktreeFilesResult(
 
 @Serializable
 data class PeerPolicy(
-    val policy: String = ProtocolConstants.PEER_POLICY_AMBIENT_READ,
+    val policy: String = ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE,
     val ambient: String = ProtocolConstants.PEER_AMBIENT_DELTA,
     @SerialName("steer_on_conflict") val steerOnConflict: Boolean = false,
     @SerialName("max_hop_depth") val maxHopDepth: Int = 4,

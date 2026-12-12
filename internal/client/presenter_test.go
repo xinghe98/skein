@@ -982,3 +982,70 @@ func TestRankProjectSessions_QueryScoringTiers(t *testing.T) {
 		t.Fatalf("expected running session to beat newer idle session on equal query score, got %+v", tieRes)
 	}
 }
+
+func TestPresenterPeerSpawnTimelineAndAttentionBoundary(t *testing.T) {
+	base := time.Date(2026, 12, 12, 14, 15, 0, 0, time.UTC)
+
+	tl := &client.SessionTimeline{
+		SessionID: "s-parent",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Content: "Delegate audit", Timestamp: base},
+			{ID: "a1", Seq: 4, TurnID: "t1", Role: protocol.RoleAssistant, Content: "Spawned child session", Timestamp: base.Add(4 * time.Second)},
+		},
+		PeerMessages: []protocol.PeerMessage{
+			{
+				ID:            "pm-spawn-1",
+				ProjectID:     "p1",
+				FromSessionID: "s-parent",
+				ToSessionID:   "s-child",
+				Kind:          protocol.PeerMsgSpawn,
+				Body:          "Review boundary rules",
+				DeliveredSeq:  2,
+				CreatedAt:     base.Add(2 * time.Second),
+			},
+		},
+	}
+	items := client.BuildInterleavedTimeline(tl, protocol.HarnessCodex, nil, false)
+	if len(items) != 3 || items[1].Kind != client.TimelineKindPeer ||
+		items[1].PeerMessage == nil || items[1].PeerMessage.Kind != protocol.PeerMsgSpawn {
+		t.Fatalf("expected interleaved PeerMsgSpawn item at index 1, got %+v", items)
+	}
+
+	snap := client.StateSnapshot{
+		Hosts:    []client.HostState{{Host: protocol.HostInfo{ID: "h1", Name: "dev-box"}}},
+		Projects: []protocol.Project{{ID: "p1", HostID: "h1", Name: "skein"}},
+		Sessions: map[string]protocol.Session{
+			"s-parent": {
+				ID:              "s-parent",
+				HostID:          "h1",
+				ProjectID:       "p1",
+				Title:           "Parent Coordinator",
+				Harness:         protocol.HarnessCodex,
+				Status:          protocol.SessionWaitingApproval,
+				UnreadApprovals: 1,
+				UpdatedAt:       base,
+			},
+		},
+		Approvals: map[string][]protocol.ApprovalRequest{
+			"s-parent": {
+				{
+					ApprovalID: "ap-spawn-1",
+					SessionID:  "s-parent",
+					Kind:       protocol.ApprovalCommand,
+					Boundary:   protocol.BoundaryPeerSpawn,
+					Command:    "peer.spawn codex",
+					CreatedAt:  base,
+				},
+			},
+		},
+	}
+
+	buckets := client.BuildAttentionBuckets(snap)
+	if len(buckets.NeedsYou) != 1 || buckets.NeedsYou[0].RiskBoundary != string(protocol.BoundaryPeerSpawn) {
+		t.Fatalf("expected NeedsYou RiskBoundary=%q, got %+v", protocol.BoundaryPeerSpawn, buckets.NeedsYou)
+	}
+	live := client.ComputeLiveActivityState(snap)
+	if !live.Active || live.Status != client.LiveStatusWaitingApproval || live.TopApprovalBoundary != string(protocol.BoundaryPeerSpawn) {
+		t.Fatalf("expected LiveActivity TopApprovalBoundary=%q, got %+v", protocol.BoundaryPeerSpawn, live)
+	}
+}

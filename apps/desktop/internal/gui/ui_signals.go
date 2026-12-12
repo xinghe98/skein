@@ -190,11 +190,17 @@ func (app *App) drainAllAsyncAndSync() {
 		return
 	}
 	app.flushExpiredPTYPrefix(app.clockNow())
-	app.drainPendingAsyncState()
+	harnessSucceeded := app.drainPendingAsyncStateCore()
 	app.drainPendingUsageResult()
 	app.syncPendingRemoteAsyncResults()
 	app.applyPendingPoolMergeResult()
+	if harnessSucceeded && app.pool != nil {
+		app.poolDirty.Store(true)
+	}
 	app.syncFromPoolIfNeeded()
+	if harnessSucceeded {
+		app.settleAsyncModelPickerSuccess()
+	}
 	app.ensureStandardComposerFocusReady()
 }
 

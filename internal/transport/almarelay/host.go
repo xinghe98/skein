@@ -300,7 +300,7 @@ func (h *hostListener) SendPush(ctx context.Context, notifications []relaybridge
 			return nil, false, protocol.NewRPCError(
 				protocol.CodeRelayError,
 				protocol.ErrRelayUnreachable,
-				fmt.Sprintf("alma-relay host is not connected: %v", pushCtx.Err()),
+				fmt.Sprintf("relay host is not connected: %v", pushCtx.Err()),
 				map[string]any{"relay_url": h.cfg.RelayURL},
 			)
 		}
@@ -320,7 +320,7 @@ func (h *hostListener) SendPush(ctx context.Context, notifications []relaybridge
 		return nil, false, protocol.NewRPCError(
 			protocol.CodeRelayError,
 			protocol.ErrRelayUnreachable,
-			fmt.Sprintf("alma-relay push send failed: %v", writeErr),
+			fmt.Sprintf("relay push send failed: %v", writeErr),
 			map[string]any{"relay_url": h.cfg.RelayURL},
 		)
 	}
@@ -623,7 +623,7 @@ Registered:
 	pushErr := error(protocol.NewRPCError(
 		protocol.CodeRelayError,
 		protocol.ErrRelayUnreachable,
-		"alma-relay host connection closed before push reply",
+		"relay host connection closed before push reply",
 		map[string]any{"relay_url": h.cfg.RelayURL},
 	))
 	if term != nil {
@@ -672,7 +672,7 @@ func (h *hostListener) classifyTerminalClose(err error, serverMsg string) error 
 	case CloseInvalidRegistrationKey:
 		msg := serverMsg
 		if msg == "" {
-			msg = "invalid alma-relay registration key (close 4003)"
+			msg = "invalid relay registration key (close 4003)"
 		}
 		return protocol.NewRPCError(
 			protocol.CodeUnauthorized,
@@ -683,7 +683,7 @@ func (h *hostListener) classifyTerminalClose(err error, serverMsg string) error 
 	case CloseInvalidRelayToken:
 		msg := serverMsg
 		if msg == "" {
-			msg = "invalid alma-relay auth token (close 4401)"
+			msg = "invalid relay auth token (close 4401)"
 		}
 		return protocol.NewRPCError(
 			protocol.CodeUnauthorized,
@@ -694,7 +694,7 @@ func (h *hostListener) classifyTerminalClose(err error, serverMsg string) error 
 	case CloseInvalidTokenHash:
 		msg := serverMsg
 		if msg == "" {
-			msg = "invalid alma-relay token hash (close 4002)"
+			msg = "invalid relay token hash (close 4002)"
 		}
 		return protocol.NewRPCError(
 			protocol.CodeInvalidParams,
@@ -705,7 +705,7 @@ func (h *hostListener) classifyTerminalClose(err error, serverMsg string) error 
 	case CloseSuperseded:
 		msg := serverMsg
 		if msg == "" {
-			msg = "alma-relay host superseded by newer agent connection (close 4000)"
+			msg = "relay host superseded by newer agent connection (close 4000)"
 		}
 		return protocol.NewRPCError(
 			protocol.CodeRelayError,

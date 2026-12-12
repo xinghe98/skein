@@ -49,6 +49,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LiveActivityStateTest {
@@ -339,14 +340,107 @@ class LiveActivityStateTest {
             assertEquals(DetailRoute.ThreadTimeline("sess-ssh-pinning"), vm.uiState.value.detailRoute)
 
             vm.handleDeepLink("skein://approvals")
-            assertEquals(MainTab.APPROVALS, vm.uiState.value.currentTab)
-            assertNull(vm.uiState.value.detailRoute)
+            assertEquals(DetailRoute.Approvals, vm.uiState.value.detailRoute)
 
             // Unrelated or blank URLs leave current navigation state untouched
             vm.handleDeepLink("https://example.com/unrelated")
             vm.handleDeepLink("   ")
-            assertEquals(MainTab.APPROVALS, vm.uiState.value.currentTab)
-            assertNull(vm.uiState.value.detailRoute)
+            assertEquals(DetailRoute.Approvals, vm.uiState.value.detailRoute)
             vm.close()
+        }
+
+    @Test
+    fun `peer_spawn boundary projects through LiveActivityState round-trips payload and is handled in Swift widget`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = HostState(host = HostInfo(id = "h1", name = "studio-mac", connected = true))
+            val proj = Project(id = "p1", hostId = "h1", name = "skein")
+            val parentSess = Session(
+                id = "sess-parent-spawn",
+                hostId = "h1",
+                projectId = "p1",
+                title = "Orchestrator",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+                updatedAt = "2026-12-12T12:00:00Z",
+            )
+            val spawnAppr = ApprovalRequest(
+                approvalId = "apr-peer-spawn-1",
+                sessionId = parentSess.id,
+                boundary = ProtocolConstants.BOUNDARY_PEER_SPAWN,
+                reasonCode = "peer_spawn",
+                command = "Spawn child worker: Audit mobile tests",
+                createdAt = "2026-12-12T12:00:05Z",
+            )
+            val snapshot = StateSnapshot(
+                hosts = listOf(host),
+                projects = listOf(proj),
+                sessions = mapOf(parentSess.id to parentSess),
+                approvals = mapOf(parentSess.id to listOf(spawnAppr)),
+            )
+
+            // 1) LocalPresenterRules preserves BOUNDARY_PEER_SPAWN on LiveActivitySnapshotDto
+            val live = LocalPresenterRules.computeLiveActivityState(snapshot)
+            assertTrue(live.active)
+            assertEquals(ProtocolConstants.LIVE_STATUS_WAITING_APPROVAL, live.status)
+            assertEquals(parentSess.id, live.sessionId)
+            assertEquals(1, live.pendingApprovalCount)
+            assertEquals(ProtocolConstants.BOUNDARY_PEER_SPAWN, live.topApprovalBoundary)
+            assertEquals("Spawn child worker: Audit mobile tests", live.topApprovalSummary)
+
+            // 2) LiveActivityPayload JSON round-trip preserves "peer_spawn" wire value
+            val payload = LiveActivityPayload(
+                snapshot = live,
+                themeId = SkeinThemeId.SKEIN_DARK.id,
+                locale = "en-US",
+            )
+            val encoded = ProtocolJson.encodeToString(LiveActivityPayload.serializer(), payload)
+            val snapObj = ProtocolJson.parseToJsonElement(encoded).jsonObject.getValue("snapshot").jsonObject
+            assertEquals("peer_spawn", snapObj["top_approval_boundary"]?.jsonPrimitive?.content)
+            assertEquals(payload, ProtocolJson.decodeFromString(LiveActivityPayload.serializer(), encoded))
+
+            // 3) SkeinAppViewModel forwards peer_spawn boundary to LiveActivityBridge
+            val bridge = RecordingLiveActivityBridge()
+            val client = StatefulStubClient(snapshot)
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                liveActivityBridge = bridge,
+                scope = this,
+            )
+            assertEquals(1, bridge.syncCalls.size)
+            assertEquals(ProtocolConstants.BOUNDARY_PEER_SPAWN, bridge.syncCalls.last().snapshot.topApprovalBoundary)
+            vm.close()
+
+            // 4) iOS SwiftUI ActivityKit widget explicitly maps "peer_spawn" in boundaryLabel and boundaryColor
+            val swiftWidgetFile = generateSequence(File(".").absoluteFile) { it.parentFile }
+                .map { File(it, "apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinLiveActivityWidget.swift") }
+                .firstOrNull { it.exists() }
+                ?: error("Could not locate SkeinLiveActivityWidget.swift from ${File(".").absolutePath}")
+            val swiftSource = swiftWidgetFile.readText(Charsets.UTF_8)
+
+            val labelStart = swiftSource.indexOf("func boundaryLabel(for boundary: String)")
+            assertTrue("Missing boundaryLabel in SkeinLiveActivityWidget.swift", labelStart >= 0)
+            val labelEnd = swiftSource.indexOf("default:", startIndex = labelStart)
+            assertTrue("Unterminated boundaryLabel switch", labelEnd > labelStart)
+            val labelBlock = swiftSource.substring(labelStart, labelEnd)
+            assertTrue(
+                "boundaryLabel must handle \"peer_spawn\"",
+                labelBlock.contains("case \"peer_spawn\":"),
+            )
+            assertTrue(
+                "boundaryLabel must localize \"peer_spawn\" for EN and ZH",
+                labelBlock.contains("\"Peer Spawn\"") && labelBlock.contains("\"拉起子会话\""),
+            )
+
+            val colorStart = swiftSource.indexOf("static func boundaryColor(for boundary: String")
+            assertTrue("Missing boundaryColor in SkeinLiveActivityWidget.swift", colorStart >= 0)
+            val colorEnd = swiftSource.indexOf("default:", startIndex = colorStart)
+            assertTrue("Unterminated boundaryColor switch", colorEnd > colorStart)
+            val colorBlock = swiftSource.substring(colorStart, colorEnd)
+            assertTrue(
+                "boundaryColor must handle \"peer_spawn\"",
+                colorBlock.contains("\"peer_spawn\""),
+            )
         }
 }

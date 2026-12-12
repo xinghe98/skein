@@ -344,6 +344,60 @@ func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.Acc
 		initialPlan = flattenTodoPhases(state.TodoPhases)
 	}
 
+	h.mu.Lock()
+	desiredModel := strings.TrimSpace(h.model)
+	desiredEffort := strings.TrimSpace(h.reasoningEffort)
+	h.mu.Unlock()
+
+	appliedModel := ""
+	if state.Model != nil {
+		appliedModel = strings.TrimSpace(state.Model.CanonicalID())
+	}
+	modelSwitched := false
+
+	// Pass 1 (Model): Apply explicit initial cfg.Model before reasoning effort so
+	// per-model thinking support matches the newly applied model.
+	if desiredModel != "" && !ompModelMatchesState(desiredModel, state.Model) {
+		provider, modelID, parseErr := resolveOMPModelPair(desiredModel, parsedModels)
+		if parseErr != nil {
+			closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_ = p.gracefulClose(closeCtx)
+			cancel()
+			return wrapInitialModelError(desiredModel, parseErr)
+		}
+		cmdID := h.nextID("model")
+		if _, setErr := p.callRPC(hsCtx, cmdID, setModelCmd{
+			ID:       cmdID,
+			Type:     "set_model",
+			Provider: provider,
+			ModelID:  modelID,
+		}, nil); setErr != nil {
+			closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_ = p.gracefulClose(closeCtx)
+			cancel()
+			return wrapInitialModelError(desiredModel, setErr)
+		}
+		appliedModel = provider + "/" + modelID
+		state.Model = &ompModelRef{Provider: provider, ID: modelID}
+		modelSwitched = true
+	} else if desiredModel != "" && appliedModel == "" {
+		appliedModel = desiredModel
+	}
+
+	// Pass 2 (ReasoningEffort): Apply desired effort after set_model so per-model
+	// thinking capabilities reflect the active model.
+	if desiredEffort != "" && (modelSwitched || !strings.EqualFold(desiredEffort, strings.TrimSpace(state.ThinkingLevel))) {
+		cmdID := h.nextID("effort")
+		if _, err := p.callRPC(hsCtx, cmdID, setThinkingLevelCmd{
+			ID:    cmdID,
+			Type:  "set_thinking_level",
+			Level: desiredEffort,
+		}, nil); err != nil && !isOMPUnsupportedError(err) {
+			// Preserve best-effort behavior during initial handshake without tearing down session.
+			_ = err
+		}
+	}
+
 	var onModelsChanged func([]protocol.ModelInfo)
 	var modelsSnap []protocol.ModelInfo
 
@@ -353,12 +407,9 @@ func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.Acc
 	if newToken != "" {
 		h.resumeToken = newToken
 	}
-	if state.Model != nil {
-		if cid := state.Model.CanonicalID(); cid != "" {
-			h.model = cid
-		}
+	if appliedModel != "" {
+		h.model = appliedModel
 	}
-	desiredEffort := h.reasoningEffort
 	if desiredEffort == "" {
 		h.reasoningEffort = strings.TrimSpace(state.ThinkingLevel)
 	}
@@ -371,18 +422,6 @@ func (h *sessionHandle) spawnAndHandshake(ctx context.Context, mode protocol.Acc
 
 	if onModelsChanged != nil && len(modelsSnap) > 0 {
 		onModelsChanged(modelsSnap)
-	}
-
-	if desiredEffort != "" && !strings.EqualFold(desiredEffort, strings.TrimSpace(state.ThinkingLevel)) {
-		cmdID := h.nextID("effort")
-		if _, err := p.callRPC(hsCtx, cmdID, setThinkingLevelCmd{
-			ID:    cmdID,
-			Type:  "set_thinking_level",
-			Level: desiredEffort,
-		}, nil); err != nil && !isOMPUnsupportedError(err) {
-			// Preserve best-effort behavior during initial handshake without tearing down session.
-			_ = err
-		}
 	}
 
 	if len(initialPlan) > 0 {
@@ -577,24 +616,20 @@ func (h *sessionHandle) CancelTurn(ctx context.Context, turnID string) error {
 	return err
 }
 
-// SetModel splits `<provider>/<modelId>` on the first `/` and sends `{"type":"set_model"}`.
+// SetModel resolves `<provider>/<modelId>` (or a discovered unprefixed model ID)
+// and sends `{"type":"set_model"}`.
 func (h *sessionHandle) SetModel(ctx context.Context, modelID string) error {
-	trimmed := strings.TrimSpace(modelID)
-	provider, id, ok := strings.Cut(trimmed, "/")
-	provider = strings.TrimSpace(provider)
-	id = strings.TrimSpace(id)
-	if !ok || provider == "" || id == "" {
-		return protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			"omp model ID must have format <provider>/<modelId>",
-			map[string]any{"model": modelID},
-		)
-	}
-
 	h.mu.Lock()
-	if h.closed || h.activeProc == nil {
-		h.mu.Unlock()
+	closed := h.closed || h.activeProc == nil
+	p := h.activeProc
+	models := h.discoveredModels
+	h.mu.Unlock()
+
+	provider, id, err := resolveOMPModelPair(modelID, models)
+	if err != nil {
+		return err
+	}
+	if closed {
 		return protocol.NewRPCError(
 			protocol.CodeInvalidRequest,
 			protocol.ErrSessionNotFound,
@@ -602,8 +637,6 @@ func (h *sessionHandle) SetModel(ctx context.Context, modelID string) error {
 			nil,
 		)
 	}
-	p := h.activeProc
-	h.mu.Unlock()
 
 	cmdID := h.nextID("model")
 	if _, err := p.callRPC(ctx, cmdID, setModelCmd{
@@ -622,6 +655,98 @@ func (h *sessionHandle) SetModel(ctx context.Context, modelID string) error {
 
 	h.emit(ctx, protocol.EventSessionUpdated, "", h.sessionSnapshot())
 	return nil
+}
+
+func ompModelMatchesState(desired string, stateModel *ompModelRef) bool {
+	trimmed := strings.TrimSpace(desired)
+	if trimmed == "" || stateModel == nil {
+		return false
+	}
+	if cid := strings.TrimSpace(stateModel.CanonicalID()); cid != "" && strings.EqualFold(trimmed, cid) {
+		return true
+	}
+	rawID := strings.TrimSpace(stateModel.ID)
+	if rawID != "" && strings.EqualFold(trimmed, rawID) {
+		return true
+	}
+	prov := strings.TrimSpace(stateModel.Provider)
+	if prov != "" && len(rawID) > len(prov)+1 && strings.EqualFold(rawID[:len(prov)], prov) && rawID[len(prov)] == '/' {
+		if strings.EqualFold(trimmed, strings.TrimSpace(rawID[len(prov)+1:])) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveOMPModelPair(modelID string, models []protocol.ModelInfo) (provider, id string, err error) {
+	trimmed := strings.TrimSpace(modelID)
+	if trimmed == "" {
+		return "", "", protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			"omp model ID must have format <provider>/<modelId>",
+			map[string]any{"model": modelID},
+		)
+	}
+	if prov, mid, ok := strings.Cut(trimmed, "/"); ok {
+		prov = strings.TrimSpace(prov)
+		mid = strings.TrimSpace(mid)
+		if prov == "" || mid == "" {
+			return "", "", protocol.NewRPCError(
+				protocol.CodeInvalidParams,
+				protocol.ErrInvalidParams,
+				"omp model ID must have format <provider>/<modelId>",
+				map[string]any{"model": modelID},
+			)
+		}
+		return prov, mid, nil
+	}
+	var ciProv, ciID string
+	for _, m := range models {
+		candProv, candID, ok := strings.Cut(strings.TrimSpace(m.ID), "/")
+		candProv = strings.TrimSpace(candProv)
+		candID = strings.TrimSpace(candID)
+		if !ok || candProv == "" || candID == "" {
+			continue
+		}
+		if candID == trimmed {
+			return candProv, candID, nil
+		}
+		if ciProv == "" && strings.EqualFold(candID, trimmed) {
+			ciProv, ciID = candProv, candID
+		}
+	}
+	if ciProv != "" {
+		return ciProv, ciID, nil
+	}
+	return "", "", protocol.NewRPCError(
+		protocol.CodeInvalidParams,
+		protocol.ErrInvalidParams,
+		"omp model ID must have format <provider>/<modelId>",
+		map[string]any{"model": modelID},
+	)
+}
+
+func wrapInitialModelError(desiredModel string, err error) error {
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		args := map[string]any{"model": desiredModel}
+		for k, v := range rpcErr.Args {
+			args[k] = v
+		}
+		return protocol.NewRPCError(
+			rpcErr.Code,
+			rpcErr.ErrorCode,
+			fmt.Sprintf("omp initial set_model %q failed: %s", desiredModel, rpcErr.Message),
+			args,
+		)
+	}
+	return protocol.NewRPCError(
+		protocol.CodeInternalError,
+		protocol.ErrInternal,
+		fmt.Sprintf("omp initial set_model %q failed: %v", desiredModel, err),
+		map[string]any{"model": desiredModel},
+	)
 }
 
 // SetReasoningEffort updates the session's thinking/reasoning level, sending

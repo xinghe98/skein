@@ -285,7 +285,7 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	if pol := protocol.PeerPolicyMode(strings.TrimSpace(cfg.Peer.Policy)); pol.Valid() {
 		app.peerPolicyMode = pol
 	} else {
-		app.peerPolicyMode = protocol.PeerPolicyAmbientRead
+		app.peerPolicyMode = protocol.PeerPolicyAutoCollaborate
 	}
 	if amb := protocol.PeerAmbientMode(strings.TrimSpace(cfg.Peer.Ambient)); amb.Valid() {
 		app.peerAmbientMode = amb

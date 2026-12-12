@@ -21,8 +21,8 @@ import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.UsageTotals
 import io.github.xinghe98.skein.security.InMemoryTokenStore
 import io.github.xinghe98.skein.security.StoredHostRecord
-import io.github.xinghe98.skein.state.DetailRoute
 import io.github.xinghe98.skein.state.InMemoryAppPreferences
+import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SkeinAppViewModel
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.state.toUiActions
@@ -388,9 +388,10 @@ class UsageParityTest {
             )
             val actions = vm.toUiActions()
 
-            // openUsage sets route and loads demo summary
+            // openUsage selects MainTab.USAGE with no detailRoute and loads demo summary
             actions.onOpenUsage()
-            assertEquals(DetailRoute.Usage, vm.uiState.value.detailRoute)
+            assertEquals(MainTab.USAGE, vm.uiState.value.currentTab)
+            assertNull(vm.uiState.value.detailRoute)
             assertFalse(vm.uiState.value.usageLoading)
             assertNull(vm.uiState.value.usageError)
             val initial30d = vm.uiState.value.usageSummary
@@ -418,11 +419,13 @@ class UsageParityTest {
             actions.onSelectUsageChartMetric("tokens")
             assertEquals("tokens", vm.uiState.value.usageChartMetric)
 
-            // Close and reopen via deep link
-            actions.onCloseDetail()
+            // Switch away and reopen via deep link
+            actions.onSelectTab(MainTab.SESSIONS)
+            assertEquals(MainTab.SESSIONS, vm.uiState.value.currentTab)
             assertNull(vm.uiState.value.detailRoute)
             vm.handleDeepLink("skein://usage")
-            assertEquals(DetailRoute.Usage, vm.uiState.value.detailRoute)
+            assertEquals(MainTab.USAGE, vm.uiState.value.currentTab)
+            assertNull(vm.uiState.value.detailRoute)
 
             vm.close()
 

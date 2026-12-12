@@ -199,6 +199,31 @@ func (app *App) enqueueActionErrorWith(m locales.Messages, err error) {
 }
 
 func (app *App) drainPendingAsyncState() {
+	if app.drainPendingAsyncStateCore() {
+		app.settleAsyncModelPickerSuccess()
+	}
+}
+
+func (app *App) settleAsyncModelPickerSuccess() {
+	app.harnessSwitchInFlight = false
+	app.harnessSwitcherErr = ""
+	if !ensureBool(&app.modelPickerOpen).Peek() {
+		return
+	}
+	th := app.activeThread()
+	var targetHarness protocol.HarnessKind
+	var modelID string
+	if th != nil {
+		targetHarness = th.Harness
+		modelID = th.ModelLabel
+	} else {
+		targetHarness = app.effectiveComposerHarness()
+		modelID = app.draftModel
+	}
+	app.finishModelPickerSelection(targetHarness, modelID)
+}
+
+func (app *App) drainPendingAsyncStateCore() bool {
 	app.poolMu.Lock()
 	activeTID := app.pendingActiveThreadID
 	app.pendingActiveThreadID = ""
@@ -401,17 +426,11 @@ func (app *App) drainPendingAsyncState() {
 		app.harnessSwitchInFlight = false
 	}
 	if harnessSucceeded {
+		app.harnessSwitchInFlight = false
 		app.harnessSwitcherErr = ""
-		if app.modelPickerOpen.Peek() {
-			app.modelPickerOpen.Set(false)
-			app.modelPickerExpanded = false
-			app.modelPickerQuery.Set("")
-			app.modelPickerSearchWasFocused = false
-			app.returnFocusFromComposerPopover()
-		}
 	}
 	if harnessErr != "" {
-		if app.modelPickerOpen.Peek() {
+		if ensureBool(&app.modelPickerOpen).Peek() {
 			app.harnessSwitcherErr = harnessErr
 		} else {
 			app.showToastError(harnessErr)
@@ -522,6 +541,7 @@ func (app *App) drainPendingAsyncState() {
 	app.notifyWorkspace()
 	app.notifyOverlay()
 	app.notifySettings()
+	return harnessSucceeded
 }
 
 func (app *App) localConnectErrorText() string {
@@ -995,6 +1015,7 @@ func (app *App) syncFromPool() {
 			ProjectName:         pg.Name,
 			HostID:              pg.HostID,
 			HostCapsule:         pg.HostCapsule,
+			ParentSessionID:     strings.TrimSpace(sess.ParentSessionID),
 			WorktreeID:          sess.WorktreeID,
 			WorktreeName:        wtName,
 			WorktreePath:        wtPath,
@@ -1919,6 +1940,15 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			}
 		}
 
+		toTitle := strings.TrimSpace(pm.ToTitle)
+		if toTitle == "" && strings.TrimSpace(pm.ToSessionID) != "" {
+			if pres, ok := snap.PeerPresences[pm.ToSessionID]; ok && strings.TrimSpace(pres.Title) != "" {
+				toTitle = strings.TrimSpace(pres.Title)
+			} else if toSess, ok := snap.Sessions[pm.ToSessionID]; ok && strings.TrimSpace(toSess.Title) != "" {
+				toTitle = strings.TrimSpace(toSess.Title)
+			}
+		}
+
 		key := "peer-" + strings.TrimSpace(pm.ID)
 		if key == "peer-" {
 			key = fmt.Sprintf("peer-%s-%d-%d", sess.ID, pm.DeliveredSeq, idx)
@@ -1935,7 +1965,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			FromHarness:   fromHarness,
 			FromBranch:    fromBranch,
 			ToSessionID:   pm.ToSessionID,
-			ToTitle:       strings.TrimSpace(pm.ToTitle),
+			ToTitle:       toTitle,
 			Kind:          kind,
 			Body:          pm.Body,
 			Summary:       summarizePeerBody(pm.Body),
@@ -2663,7 +2693,7 @@ func (app *App) LocalizeRPCError(err error) string {
 // PeerPolicyMode returns the active peer collaboration policy mode.
 func (app *App) PeerPolicyMode() protocol.PeerPolicyMode {
 	if !app.peerPolicyMode.Valid() {
-		return protocol.PeerPolicyAmbientRead
+		return protocol.PeerPolicyAutoCollaborate
 	}
 	return app.peerPolicyMode
 }
@@ -2765,20 +2795,58 @@ func (app *App) SetPeerPolicy(policy protocol.PeerPolicyMode, ambient protocol.P
 	}()
 }
 
-// hasThread reports whether a thread with the given sessionID currently exists in the sidebar model.
-func (app *App) hasThread(_, sessionID string) bool {
+// findThread looks up a thread by sessionID across all project groups, preferring
+// a match on hostID when non-empty.
+func (app *App) findThread(hostID, sessionID string) *threadItem {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
-		return false
+		return nil
 	}
+	wantHost := strings.TrimSpace(hostID)
+	if wantHost != "" {
+		wantHost = app.resolvePoolHostID(wantHost)
+	}
+	var fallback *threadItem
 	for _, pg := range app.projects {
 		for _, th := range pg.Threads {
-			if th.ID == sid {
-				return true
+			if th.ID != sid {
+				continue
+			}
+			if wantHost != "" && app.resolvePoolHostID(th.HostID) == wantHost {
+				return th
+			}
+			if fallback == nil {
+				fallback = th
 			}
 		}
 	}
-	return false
+	return fallback
+}
+
+// resolveParentThread resolves the parent thread for th if th.ParentSessionID is set.
+// When the parent thread is no longer present, label falls back cleanly to a short session ID
+// and exists is false.
+func (app *App) resolveParentThread(th *threadItem) (parent *threadItem, label string, exists bool) {
+	if th == nil {
+		return nil, "", false
+	}
+	parentID := strings.TrimSpace(th.ParentSessionID)
+	if parentID == "" {
+		return nil, "", false
+	}
+	if p := app.findThread(th.HostID, parentID); p != nil {
+		title := strings.TrimSpace(p.Title)
+		if title == "" {
+			title = shortSessionMentionID(parentID)
+		}
+		return p, title, true
+	}
+	return nil, shortSessionMentionID(parentID), false
+}
+
+// hasThread reports whether a thread with the given sessionID currently exists in the sidebar model.
+func (app *App) hasThread(hostID, sessionID string) bool {
+	return app.findThread(hostID, sessionID) != nil
 }
 
 // JumpToThread selects and focuses the sibling session identified by (hostID, sessionID).

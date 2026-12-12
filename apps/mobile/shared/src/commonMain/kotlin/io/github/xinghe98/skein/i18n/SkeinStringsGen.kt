@@ -20,10 +20,14 @@ enum class SkeinStringKey(val id: String) {
     APPROVAL_BOUNDARY_DESTRUCTIVE_GIT("approval_boundary_destructive_git"),
     APPROVAL_BOUNDARY_NETWORK("approval_boundary_network"),
     APPROVAL_BOUNDARY_OUTSIDE_WORKSPACE("approval_boundary_outside_workspace"),
+    APPROVAL_BOUNDARY_PEER_SPAWN("approval_boundary_peer_spawn"),
     APPROVAL_BOUNDARY_PEER_WAKE("approval_boundary_peer_wake"),
     APPROVAL_BOUNDARY_QUESTION("approval_boundary_question"),
     APPROVAL_BOUNDARY_SECRETS("approval_boundary_secrets"),
     APPROVAL_BOUNDARY_WORKSPACE_WRITE("approval_boundary_workspace_write"),
+    APPROVAL_REASON_PEER_SPAWN("approval_reason_peer_spawn"),
+    APPROVAL_REASON_PEER_WAKE("approval_reason_peer_wake"),
+    APPROVALS_ACTION_OPEN_CD("approvals_action_open_cd"),
     APPROVALS_APPROVE_ONCE("approvals_approve_once"),
     APPROVALS_APPROVE_SESSION("approvals_approve_session"),
     APPROVALS_CWD_LABEL("approvals_cwd_label"),
@@ -232,6 +236,7 @@ enum class SkeinStringKey(val id: String) {
     MODEL_SEARCH_PLACEHOLDER("model_search_placeholder"),
     MODEL_SHEET_TITLE("model_sheet_title"),
     MODEL_STAR_CD("model_star_cd"),
+    MODEL_SWITCHING_STATUS("model_switching_status"),
     MODEL_TAB_STARRED("model_tab_starred"),
     MODEL_UNSTAR_CD("model_unstar_cd"),
     NAV_APPROVALS("nav_approvals"),
@@ -239,6 +244,7 @@ enum class SkeinStringKey(val id: String) {
     NAV_HOSTS("nav_hosts"),
     NAV_SESSIONS("nav_sessions"),
     NAV_SETTINGS("nav_settings"),
+    NAV_USAGE("nav_usage"),
     PAIRING_CAMERA_BODY("pairing_camera_body"),
     PAIRING_CAMERA_GRANT("pairing_camera_grant"),
     PAIRING_CAMERA_TITLE("pairing_camera_title"),
@@ -276,6 +282,7 @@ enum class SkeinStringKey(val id: String) {
     PEER_KIND_HANDOFF("peer_kind_handoff"),
     PEER_KIND_INFO("peer_kind_info"),
     PEER_KIND_QUESTION("peer_kind_question"),
+    PEER_KIND_SPAWN("peer_kind_spawn"),
     PEER_OVERLAP_WARNING("peer_overlap_warning"),
     PEER_PRESENCE_SECTION("peer_presence_section"),
     PEER_SENDER_FALLBACK("peer_sender_fallback"),
@@ -312,7 +319,6 @@ enum class SkeinStringKey(val id: String) {
     PLAN_UNSENT_BADGE("plan_unsent_badge"),
     PLATFORM_CAMERA_IOS_DENIED("platform_camera_ios_denied"),
     PLATFORM_CAMERA_IOS_HINT("platform_camera_ios_hint"),
-    PLATFORM_IOS_BRIDGE_UNLINKED("platform_ios_bridge_unlinked"),
     PROJECT_EMPTY_LANDING_BODY("project_empty_landing_body"),
     PROJECT_EMPTY_LANDING_TITLE("project_empty_landing_title"),
     PROJECT_ERR_EMPTY_PATH("project_err_empty_path"),
@@ -397,8 +403,6 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_APPROVAL_POLICY_BOUNDARY("settings_approval_policy_boundary"),
     SETTINGS_APPROVAL_POLICY_DESC("settings_approval_policy_desc"),
     SETTINGS_APPROVAL_POLICY_LABEL("settings_approval_policy_label"),
-    SETTINGS_BRIDGE_MODE_AAR("settings_bridge_mode_aar"),
-    SETTINGS_BRIDGE_MODE_STUB("settings_bridge_mode_stub"),
     SETTINGS_DEFAULT_ACCESS_LABEL("settings_default_access_label"),
     SETTINGS_DEFAULT_HARNESS_LABEL("settings_default_harness_label"),
     SETTINGS_DEMO_CLEAR_SYNC("settings_demo_clear_sync"),
@@ -457,12 +461,6 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_THEME_SKEIN_DARK("settings_theme_skein_dark"),
     SETTINGS_THEME_SKEIN_LIGHT("settings_theme_skein_light"),
     SETTINGS_TITLE("settings_title"),
-    SETTINGS_TRANSPORT_AAR_VALUE("settings_transport_aar_value"),
-    SETTINGS_TRANSPORT_KMP_AAR_VALUE("settings_transport_kmp_aar_value"),
-    SETTINGS_TRANSPORT_KMP_STUB_VALUE("settings_transport_kmp_stub_value"),
-    SETTINGS_TRANSPORT_KMP_XCFRAMEWORK_VALUE("settings_transport_kmp_xcframework_value"),
-    SETTINGS_TRANSPORT_LABEL("settings_transport_label"),
-    SETTINGS_TRANSPORT_STUB_VALUE("settings_transport_stub_value"),
     SIDEBAR_ALL_CLEAR("sidebar_all_clear"),
     SIDEBAR_ARCHIVED_BADGE("sidebar_archived_badge"),
     SIDEBAR_BADGE_APPROVAL("sidebar_badge_approval"),
@@ -528,6 +526,8 @@ enum class SkeinStringKey(val id: String) {
     THREAD_COPIED_CODE("thread_copied_code"),
     THREAD_COPIED_MESSAGE("thread_copied_message"),
     THREAD_FILES_CHANGED_CHIP("thread_files_changed_chip"),
+    THREAD_PARENT_BADGE("thread_parent_badge"),
+    THREAD_PARENT_JUMP_CD("thread_parent_jump_cd"),
     THREAD_RENAME_PLACEHOLDER("thread_rename_placeholder"),
     THREAD_RENAME_SAVE("thread_rename_save"),
     THREAD_RENAME_TITLE("thread_rename_title"),
@@ -694,10 +694,14 @@ object SkeinStr {
     const val approval_boundary_destructive_git: String = "approval_boundary_destructive_git"
     const val approval_boundary_network: String = "approval_boundary_network"
     const val approval_boundary_outside_workspace: String = "approval_boundary_outside_workspace"
+    const val approval_boundary_peer_spawn: String = "approval_boundary_peer_spawn"
     const val approval_boundary_peer_wake: String = "approval_boundary_peer_wake"
     const val approval_boundary_question: String = "approval_boundary_question"
     const val approval_boundary_secrets: String = "approval_boundary_secrets"
     const val approval_boundary_workspace_write: String = "approval_boundary_workspace_write"
+    const val approval_reason_peer_spawn: String = "approval_reason_peer_spawn"
+    const val approval_reason_peer_wake: String = "approval_reason_peer_wake"
+    const val approvals_action_open_cd: String = "approvals_action_open_cd"
     const val approvals_approve_once: String = "approvals_approve_once"
     const val approvals_approve_session: String = "approvals_approve_session"
     const val approvals_cwd_label: String = "approvals_cwd_label"
@@ -906,6 +910,7 @@ object SkeinStr {
     const val model_search_placeholder: String = "model_search_placeholder"
     const val model_sheet_title: String = "model_sheet_title"
     const val model_star_cd: String = "model_star_cd"
+    const val model_switching_status: String = "model_switching_status"
     const val model_tab_starred: String = "model_tab_starred"
     const val model_unstar_cd: String = "model_unstar_cd"
     const val nav_approvals: String = "nav_approvals"
@@ -913,6 +918,7 @@ object SkeinStr {
     const val nav_hosts: String = "nav_hosts"
     const val nav_sessions: String = "nav_sessions"
     const val nav_settings: String = "nav_settings"
+    const val nav_usage: String = "nav_usage"
     const val pairing_camera_body: String = "pairing_camera_body"
     const val pairing_camera_grant: String = "pairing_camera_grant"
     const val pairing_camera_title: String = "pairing_camera_title"
@@ -950,6 +956,7 @@ object SkeinStr {
     const val peer_kind_handoff: String = "peer_kind_handoff"
     const val peer_kind_info: String = "peer_kind_info"
     const val peer_kind_question: String = "peer_kind_question"
+    const val peer_kind_spawn: String = "peer_kind_spawn"
     const val peer_overlap_warning: String = "peer_overlap_warning"
     const val peer_presence_section: String = "peer_presence_section"
     const val peer_sender_fallback: String = "peer_sender_fallback"
@@ -986,7 +993,6 @@ object SkeinStr {
     const val plan_unsent_badge: String = "plan_unsent_badge"
     const val platform_camera_ios_denied: String = "platform_camera_ios_denied"
     const val platform_camera_ios_hint: String = "platform_camera_ios_hint"
-    const val platform_ios_bridge_unlinked: String = "platform_ios_bridge_unlinked"
     const val project_empty_landing_body: String = "project_empty_landing_body"
     const val project_empty_landing_title: String = "project_empty_landing_title"
     const val project_err_empty_path: String = "project_err_empty_path"
@@ -1071,8 +1077,6 @@ object SkeinStr {
     const val settings_approval_policy_boundary: String = "settings_approval_policy_boundary"
     const val settings_approval_policy_desc: String = "settings_approval_policy_desc"
     const val settings_approval_policy_label: String = "settings_approval_policy_label"
-    const val settings_bridge_mode_aar: String = "settings_bridge_mode_aar"
-    const val settings_bridge_mode_stub: String = "settings_bridge_mode_stub"
     const val settings_default_access_label: String = "settings_default_access_label"
     const val settings_default_harness_label: String = "settings_default_harness_label"
     const val settings_demo_clear_sync: String = "settings_demo_clear_sync"
@@ -1131,12 +1135,6 @@ object SkeinStr {
     const val settings_theme_skein_dark: String = "settings_theme_skein_dark"
     const val settings_theme_skein_light: String = "settings_theme_skein_light"
     const val settings_title: String = "settings_title"
-    const val settings_transport_aar_value: String = "settings_transport_aar_value"
-    const val settings_transport_kmp_aar_value: String = "settings_transport_kmp_aar_value"
-    const val settings_transport_kmp_stub_value: String = "settings_transport_kmp_stub_value"
-    const val settings_transport_kmp_xcframework_value: String = "settings_transport_kmp_xcframework_value"
-    const val settings_transport_label: String = "settings_transport_label"
-    const val settings_transport_stub_value: String = "settings_transport_stub_value"
     const val sidebar_all_clear: String = "sidebar_all_clear"
     const val sidebar_archived_badge: String = "sidebar_archived_badge"
     const val sidebar_badge_approval: String = "sidebar_badge_approval"
@@ -1202,6 +1200,8 @@ object SkeinStr {
     const val thread_copied_code: String = "thread_copied_code"
     const val thread_copied_message: String = "thread_copied_message"
     const val thread_files_changed_chip: String = "thread_files_changed_chip"
+    const val thread_parent_badge: String = "thread_parent_badge"
+    const val thread_parent_jump_cd: String = "thread_parent_jump_cd"
     const val thread_rename_placeholder: String = "thread_rename_placeholder"
     const val thread_rename_save: String = "thread_rename_save"
     const val thread_rename_title: String = "thread_rename_title"
@@ -1447,10 +1447,14 @@ object SkeinStringCatalog {
         put("approval_boundary_destructive_git", "Destructive Git/FS")
         put("approval_boundary_network", "Network Access")
         put("approval_boundary_outside_workspace", "Outside Workspace")
+        put("approval_boundary_peer_spawn", "Peer Spawn")
         put("approval_boundary_peer_wake", "Peer Wake")
         put("approval_boundary_question", "Input Required")
         put("approval_boundary_secrets", "Sensitive Credentials")
         put("approval_boundary_workspace_write", "Workspace Write")
+        put("approval_reason_peer_spawn", "Sibling session spawn request")
+        put("approval_reason_peer_wake", "Sibling session wake request")
+        put("approvals_action_open_cd", "Open approvals queue")
         put("approvals_approve_once", "Approve")
         put("approvals_approve_session", "Always")
         put("approvals_cwd_label", "cwd: %1\$s")
@@ -1659,6 +1663,7 @@ object SkeinStringCatalog {
         put("model_search_placeholder", "Search models…")
         put("model_sheet_title", "Model & Harness")
         put("model_star_cd", "Star model")
+        put("model_switching_status", "Switching model…")
         put("model_tab_starred", "Starred")
         put("model_unstar_cd", "Unstar model")
         put("nav_approvals", "Approvals")
@@ -1666,7 +1671,8 @@ object SkeinStringCatalog {
         put("nav_hosts", "Hosts")
         put("nav_sessions", "Sessions")
         put("nav_settings", "Settings")
-        put("pairing_camera_body", "Grant camera access to scan a PairingBundle QR code offline using ZXing. No frames leave your device.")
+        put("nav_usage", "Usage")
+        put("pairing_camera_body", "Grant camera access to scan a PairingBundle QR code offline on your device. No frames leave your device.")
         put("pairing_camera_grant", "Allow Camera")
         put("pairing_camera_title", "Camera Permission Needed")
         put("pairing_camera_unavailable_body", "Could not initialize a rear camera on this device. Switch to Paste JSON to pair manually.")
@@ -1703,6 +1709,7 @@ object SkeinStringCatalog {
         put("peer_kind_handoff", "handoff")
         put("peer_kind_info", "info")
         put("peer_kind_question", "question")
+        put("peer_kind_spawn", "Spawned")
         put("peer_overlap_warning", "File overlap: %1\$s")
         put("peer_presence_section", "Active Sibling Peers")
         put("peer_sender_fallback", "Peer")
@@ -1738,8 +1745,7 @@ object SkeinStringCatalog {
         put("plan_tray_summary", "Plan · %1\$d/%2\$d")
         put("plan_unsent_badge", "Unsent")
         put("platform_camera_ios_denied", "Camera access is denied. Enable Camera in iOS Settings or switch to Paste JSON.")
-        put("platform_camera_ios_hint", "Point the camera at a PairingBundle QR code. Scanning stays completely on-device via AVFoundation.")
-        put("platform_ios_bridge_unlinked", "Go XCFramework is not linked; running in preview stub mode.")
+        put("platform_camera_ios_hint", "Point the camera at a PairingBundle QR code. Scanning stays completely on-device.")
         put("project_empty_landing_body", "Open a Git repository on a connected host to start a multi-agent thread.")
         put("project_empty_landing_title", "No project open")
         put("project_err_empty_path", "Please enter a repository path.")
@@ -1824,8 +1830,6 @@ object SkeinStringCatalog {
         put("settings_approval_policy_boundary", "By Boundary")
         put("settings_approval_policy_desc", "Boundary mode auto-approves workspace edits in Auto-Edit sessions while escalating network, secrets, and external paths.")
         put("settings_approval_policy_label", "Approval Policy")
-        put("settings_bridge_mode_aar", "Core Transport: Go Mobile AAR")
-        put("settings_bridge_mode_stub", "Core Transport: Kotlin Stub (AAR optional)")
         put("settings_default_access_label", "Default Access Mode")
         put("settings_default_harness_label", "Default Harness")
         put("settings_demo_clear_sync", "Finish Sync Catch-up")
@@ -1834,7 +1838,7 @@ object SkeinStringCatalog {
         put("settings_demo_toggle", "Enable Interactive Demo Data")
         put("settings_demo_trigger_security", "Preview Security Alert")
         put("settings_demo_trigger_sync", "Preview Sync Lockout")
-        put("settings_diagnostics_section", "Runtime & Protocol")
+        put("settings_diagnostics_section", "Version & Protocol")
         put("settings_diff_order_desc", "Smart order surfaces core logic ahead of tests and generated files.")
         put("settings_diff_order_label", "Default Diff Ordering")
         put("settings_inset_cards_desc", "Frame primary surfaces as concentric inset cards.")
@@ -1884,12 +1888,6 @@ object SkeinStringCatalog {
         put("settings_theme_skein_dark", "Skein Dark")
         put("settings_theme_skein_light", "Skein Light")
         put("settings_title", "Settings")
-        put("settings_transport_aar_value", "Go Mobile AAR")
-        put("settings_transport_kmp_aar_value", "KMP + Go Mobile AAR")
-        put("settings_transport_kmp_stub_value", "KMP Multiplatform Stub")
-        put("settings_transport_kmp_xcframework_value", "KMP + Go XCFramework")
-        put("settings_transport_label", "Core Transport")
-        put("settings_transport_stub_value", "Kotlin Stub (AAR optional)")
         put("sidebar_all_clear", "All clear")
         put("sidebar_archived_badge", "Archived")
         put("sidebar_badge_approval", "Approval")
@@ -1955,6 +1953,8 @@ object SkeinStringCatalog {
         put("thread_copied_code", "Copied code block")
         put("thread_copied_message", "Copied message")
         put("thread_files_changed_chip", "%1\$d files changed +%2\$d -%3\$d")
+        put("thread_parent_badge", "From %1\$s")
+        put("thread_parent_jump_cd", "Jump to parent thread")
         put("thread_rename_placeholder", "Enter thread title…")
         put("thread_rename_save", "Save Title")
         put("thread_rename_title", "Rename Thread")
@@ -2112,10 +2112,14 @@ object SkeinStringCatalog {
         put("approval_boundary_destructive_git", "高危 Git/文件操作")
         put("approval_boundary_network", "外网访问")
         put("approval_boundary_outside_workspace", "越出工作区")
+        put("approval_boundary_peer_spawn", "拉起子会话")
         put("approval_boundary_peer_wake", "同伴唤醒")
         put("approval_boundary_question", "需要回答")
         put("approval_boundary_secrets", "敏感凭证")
         put("approval_boundary_workspace_write", "工作区写入")
+        put("approval_reason_peer_spawn", "拉起子会话请求")
+        put("approval_reason_peer_wake", "同伴会话唤醒请求")
+        put("approvals_action_open_cd", "打开待审批队列")
         put("approvals_approve_once", "允许")
         put("approvals_approve_session", "本会话允许")
         put("approvals_cwd_label", "工作目录: %1\$s")
@@ -2324,6 +2328,7 @@ object SkeinStringCatalog {
         put("model_search_placeholder", "搜索模型…")
         put("model_sheet_title", "模型与 Harness 引擎")
         put("model_star_cd", "加星标")
+        put("model_switching_status", "正在切换模型…")
         put("model_tab_starred", "已加星标")
         put("model_unstar_cd", "移除星标")
         put("nav_approvals", "审批")
@@ -2331,7 +2336,8 @@ object SkeinStringCatalog {
         put("nav_hosts", "主机")
         put("nav_sessions", "会话")
         put("nav_settings", "设置")
-        put("pairing_camera_body", "授予相机权限以使用本地离线 ZXing 扫描 PairingBundle 二维码，图像帧绝不离开设备。")
+        put("nav_usage", "统计")
+        put("pairing_camera_body", "授予相机权限以在本地离线扫描配对二维码，图像帧绝不离开设备。")
         put("pairing_camera_grant", "授予相机权限")
         put("pairing_camera_title", "需要相机权限")
         put("pairing_camera_unavailable_body", "当前设备无法启动后置相机，请切换至粘贴 JSON 手动配对。")
@@ -2368,6 +2374,7 @@ object SkeinStringCatalog {
         put("peer_kind_handoff", "交接")
         put("peer_kind_info", "消息")
         put("peer_kind_question", "提问")
+        put("peer_kind_spawn", "已拉起")
         put("peer_overlap_warning", "文件碰撞：%1\$s")
         put("peer_presence_section", "活跃兄弟会话")
         put("peer_sender_fallback", "同伴")
@@ -2403,8 +2410,7 @@ object SkeinStringCatalog {
         put("plan_tray_summary", "计划 · %1\$d/%2\$d")
         put("plan_unsent_badge", "未发送")
         put("platform_camera_ios_denied", "相机权限已被拒绝。请在 iOS 设置中开启相机权限，或切换至粘贴 JSON 配对。")
-        put("platform_camera_ios_hint", "将相机对准 PairingBundle 二维码，扫码过程通过 AVFoundation 完全在设备本地完成。")
-        put("platform_ios_bridge_unlinked", "尚未链接 Go XCFramework，当前以预览占位模式运行。")
+        put("platform_camera_ios_hint", "将相机对准配对二维码，扫码过程完全在设备本地完成。")
         put("project_empty_landing_body", "在已连接主机上打开一个 Git 仓库，即可开始多 Agent 编排会话。")
         put("project_empty_landing_title", "尚未打开项目")
         put("project_err_empty_path", "请输入仓库路径。")
@@ -2489,8 +2495,6 @@ object SkeinStringCatalog {
         put("settings_approval_policy_boundary", "按边界")
         put("settings_approval_policy_desc", "边界模式在自动编辑会话中静默放行工作区内修改，对外网、敏感凭证与越界路径统一送入待审队列。")
         put("settings_approval_policy_label", "审批策略")
-        put("settings_bridge_mode_aar", "底层核心: Go Mobile AAR")
-        put("settings_bridge_mode_stub", "底层核心: Kotlin 占位桩 (可随时放入 AAR)")
         put("settings_default_access_label", "默认访问权限")
         put("settings_default_harness_label", "默认 Harness 引擎")
         put("settings_demo_clear_sync", "完成事件追帧")
@@ -2499,7 +2503,7 @@ object SkeinStringCatalog {
         put("settings_demo_toggle", "启用交互式演示数据")
         put("settings_demo_trigger_security", "预览安全阻断弹窗")
         put("settings_demo_trigger_sync", "预览同步锁定状态")
-        put("settings_diagnostics_section", "运行环境与协议")
+        put("settings_diagnostics_section", "版本与协议")
         put("settings_diff_order_desc", "智能排序将核心逻辑文件置顶，并弱化测试与生成文件。")
         put("settings_diff_order_label", "默认差异排序")
         put("settings_inset_cards_desc", "将主要工作区面板呈现为同心圆角内嵌卡片。")
@@ -2549,12 +2553,6 @@ object SkeinStringCatalog {
         put("settings_theme_skein_dark", "Skein Dark")
         put("settings_theme_skein_light", "Skein Light")
         put("settings_title", "设置")
-        put("settings_transport_aar_value", "Go Mobile AAR")
-        put("settings_transport_kmp_aar_value", "KMP + Go Mobile AAR")
-        put("settings_transport_kmp_stub_value", "KMP 跨端占位桩")
-        put("settings_transport_kmp_xcframework_value", "KMP + Go XCFramework")
-        put("settings_transport_label", "底层核心")
-        put("settings_transport_stub_value", "Kotlin 占位桩 (可随时放入 AAR)")
         put("sidebar_all_clear", "暂无阻塞")
         put("sidebar_archived_badge", "已归档")
         put("sidebar_badge_approval", "审批")
@@ -2620,6 +2618,8 @@ object SkeinStringCatalog {
         put("thread_copied_code", "已复制代码块")
         put("thread_copied_message", "已复制整条消息")
         put("thread_files_changed_chip", "%1\$d 个文件变更 +%2\$d -%3\$d")
+        put("thread_parent_badge", "派生自 %1\$s")
+        put("thread_parent_jump_cd", "跳转到父会话")
         put("thread_rename_placeholder", "输入新会话标题…")
         put("thread_rename_save", "保存标题")
         put("thread_rename_title", "重命名会话")

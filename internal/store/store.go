@@ -762,13 +762,13 @@ func (s *Store) CreateSession(ctx context.Context, sess protocol.Session) error 
 
 	_, err = s.writeDB.ExecContext(ctx, `
 		INSERT INTO sessions (
-			id, project_id, worktree_id, host_id,
+			id, project_id, worktree_id, host_id, parent_session_id,
 			title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 			source_context_json,
 			last_seq, unread_approvals, unread, muted, additions, deletions,
 			created_at_ms, updated_at_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, sess.ID, sess.ProjectID, sess.WorktreeID, sess.HostID,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, sess.ID, sess.ProjectID, sess.WorktreeID, sess.HostID, strings.TrimSpace(sess.ParentSessionID),
 		sess.Title, string(sess.Harness), sess.Model, sess.ReasoningEffort, string(accessMode), string(status), string(capsBytes),
 		sourceCtxJSON,
 		sess.LastSeq, sess.UnreadApprovals, boolToInt(sess.Unread), boolToInt(sess.Muted), sess.Additions, sess.Deletions,
@@ -793,9 +793,11 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 	if !sess.UpdatedAt.IsZero() {
 		updatedMs = sess.UpdatedAt.UTC().UnixMilli()
 	}
+	parentSessionID := strings.TrimSpace(sess.ParentSessionID)
 	res, err := s.writeDB.ExecContext(ctx, `
 		UPDATE sessions SET
 			worktree_id         = ?,
+			parent_session_id   = CASE WHEN ? != '' THEN ? ELSE parent_session_id END,
 			title               = ?,
 			harness             = ?,
 			model               = ?,
@@ -811,7 +813,7 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 			deletions           = ?,
 			updated_at_ms       = ?
 		WHERE id = ?
-	`, sess.WorktreeID, sess.Title, string(sess.Harness), sess.Model, sess.ReasoningEffort,
+	`, sess.WorktreeID, parentSessionID, parentSessionID, sess.Title, string(sess.Harness), sess.Model, sess.ReasoningEffort,
 		string(sess.AccessMode), string(sess.Status), string(capsBytes),
 		sourceCtxJSON,
 		sess.UnreadApprovals, boolToInt(sess.Unread), boolToInt(sess.Muted), sess.Additions, sess.Deletions, updatedMs, sess.ID)
@@ -901,14 +903,14 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Sess
 	var createdMs, updatedMs int64
 
 	err := s.readDB.QueryRowContext(ctx, `
-		SELECT id, project_id, worktree_id, host_id,
+		SELECT id, project_id, worktree_id, host_id, parent_session_id,
 		       title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
 		       last_seq, unread_approvals, unread, muted, additions, deletions,
 		       created_at_ms, updated_at_ms
 		FROM sessions WHERE id = ?
 	`, sessionID).Scan(
-		&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID,
+		&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
 		&sess.Title, &harness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 		&sourceCtxJSON,
 		&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &sess.Additions, &sess.Deletions,
@@ -940,7 +942,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 	var query strings.Builder
 	var args []any
 	query.WriteString(`
-		SELECT id, project_id, worktree_id, host_id,
+		SELECT id, project_id, worktree_id, host_id, parent_session_id,
 		       title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
 		       last_seq, unread_approvals, unread, muted, additions, deletions,
@@ -970,7 +972,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 		var unreadInt, mutedInt int
 		var createdMs, updatedMs int64
 		if err := rows.Scan(
-			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID,
+			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
 			&sess.Title, &harness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 			&sourceCtxJSON,
 			&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &sess.Additions, &sess.Deletions,

@@ -83,14 +83,14 @@ import kotlinx.serialization.json.jsonPrimitive
 enum class MainTab {
     SESSIONS,
     HOSTS,
-    APPROVALS,
+    USAGE,
     SETTINGS,
 }
 
 sealed class DetailRoute {
     data class ThreadTimeline(val sessionId: String) : DetailRoute()
     data object QrPairing : DetailRoute()
-    data object Usage : DetailRoute()
+    data object Approvals : DetailRoute()
 }
 
 enum class SessionFilter {
@@ -522,6 +522,10 @@ data class SkeinUiState(
     val liveActivitySnapshot: LiveActivitySnapshotDto = LiveActivitySnapshotDto(),
     val refreshingModelKeys: Set<String> = emptySet(),
     val modelRefreshError: UiMessageSpec? = null,
+    val modelSwitchInFlight: Boolean = false,
+    val modelSwitchError: UiMessageSpec? = null,
+    val modelSwitchCompletedSeq: Long = 0L,
+    val modelSwitchLastEffortsCount: Int = 0,
     val usageSummary: UsageSummaryResult? = null,
     val usageRange: String = ProtocolConstants.USAGE_RANGE_30D,
     val usageHarnessFilter: String = "",
@@ -892,6 +896,9 @@ class SkeinAppViewModel(
 
     fun selectTab(tab: MainTab) {
         _uiState.update { it.copy(currentTab = tab, detailRoute = null, draftSession = null) }
+        if (tab == MainTab.USAGE) {
+            refreshUsage()
+        }
     }
 
     fun openThread(sessionId: String) {
@@ -921,8 +928,11 @@ class SkeinAppViewModel(
     }
 
     fun openUsage() {
-        _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.Usage) }
-        refreshUsage()
+        selectTab(MainTab.USAGE)
+    }
+
+    fun openApprovals() {
+        _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.Approvals) }
     }
 
     fun refreshUsage() {
@@ -997,7 +1007,8 @@ class SkeinAppViewModel(
      * Parses cross-platform `skein://` deep links emitted by iOS Dynamic Island,
      * Lock Screen Live Activities, and Android Live Updates notifications:
      * - `skein://session/<sessionId>?host=<hostId>` -> navigates to that thread
-     * - `skein://approvals` -> opens the global Approvals tab
+     * - `skein://approvals` -> opens the global Approvals queue
+     * - `skein://usage` -> opens the Usage statistics tab
      * - `skein://hosts` / `skein://sessions` / `skein://settings` / `skein://pairing`
      */
     fun handleDeepLink(url: String) {
@@ -1044,7 +1055,7 @@ class SkeinAppViewModel(
                     selectTab(MainTab.SESSIONS)
                 }
             }
-            "approvals", "approval" -> selectTab(MainTab.APPROVALS)
+            "approvals", "approval" -> openApprovals()
             "hosts", "host" -> selectTab(MainTab.HOSTS)
             "settings" -> selectTab(MainTab.SETTINGS)
             "pair", "pairing" -> openPairing()
@@ -1081,6 +1092,8 @@ class SkeinAppViewModel(
                 bannerMessage = null,
                 detailRoute = null,
                 draftSession = null,
+                modelSwitchInFlight = false,
+                modelSwitchError = null,
                 usageSummary = null,
                 usageHostFilter = "",
                 usageLoading = false,
@@ -1088,6 +1101,9 @@ class SkeinAppViewModel(
             )
         }
         attachClient(demoMode = enabled, restorePersisted = !enabled)
+        if (_uiState.value.currentTab == MainTab.USAGE) {
+            refreshUsage()
+        }
     }
 
     fun dismissBanner() {
@@ -2041,38 +2057,159 @@ class SkeinAppViewModel(
         }
     }
 
+    fun dismissModelSwitchError() {
+        _uiState.update { it.copy(modelSwitchError = null) }
+    }
+
+    private fun resolveModelEffortsCount(
+        state: SkeinUiState,
+        hostId: String,
+        harness: String,
+        modelId: String,
+    ): Int {
+        val hostState = state.resolveHostState(hostId) ?: return 0
+        val normalizedHarness = harness.trim().lowercase()
+        val harnessInfo = hostState.harnesses.firstOrNull {
+            it.kind.equals(normalizedHarness, ignoreCase = true)
+        } ?: return 0
+        val trimmedModel = modelId.trim()
+        val matched = if (trimmedModel.isNotEmpty()) {
+            harnessInfo.models.firstOrNull {
+                it.id == trimmedModel || it.displayName.equals(trimmedModel, ignoreCase = true)
+            }
+        } else {
+            null
+        } ?: harnessInfo.models.firstOrNull { it.default }
+            ?: harnessInfo.models.firstOrNull()
+        return matched?.efforts?.size ?: 0
+    }
+
     fun setSessionHarness(
         sessionId: String,
         harness: String,
         model: String = "",
         reasoningEffort: String = "",
     ) {
+        if (_uiState.value.modelSwitchInFlight) return
         val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         val client = activeClient ?: return
+        _uiState.update { it.copy(modelSwitchInFlight = true, modelSwitchError = null) }
         vmScope.launch {
-            client.setSessionHarnessWithEffort(
-                hostId = session.hostId,
-                sessionId = sessionId,
-                harness = harness,
-                model = model,
-                reasoningEffort = reasoningEffort,
-            ).onSuccess {
-                _uiState.update { it.copy(handoffPreview = null) }
-                refreshSessionCommands(sessionId)
-            }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            try {
+                client.setSessionHarnessWithEffort(
+                    hostId = session.hostId,
+                    sessionId = sessionId,
+                    harness = harness,
+                    model = model,
+                    reasoningEffort = reasoningEffort,
+                ).onSuccess { updatedSession ->
+                    if (activeClient !== client) return@onSuccess
+                    _uiState.update { cur ->
+                        val resolvedHarness = updatedSession.harness.ifBlank { harness.trim() }
+                        val resolvedModel = updatedSession.model.ifBlank { model.trim() }
+                        val resolvedEffort = updatedSession.reasoningEffort.ifBlank { reasoningEffort.trim() }
+                        val effortsCount = resolveModelEffortsCount(
+                            state = cur,
+                            hostId = session.hostId,
+                            harness = resolvedHarness,
+                            modelId = resolvedModel,
+                        )
+                        val updatedSessions = cur.sessions.map { existing ->
+                            if (existing.id == sessionId) {
+                                existing.copy(
+                                    harness = resolvedHarness.ifBlank { existing.harness },
+                                    model = resolvedModel.ifBlank { existing.model },
+                                    reasoningEffort = resolvedEffort,
+                                    capabilities = if (updatedSession.id.isNotBlank()) {
+                                        updatedSession.capabilities
+                                    } else {
+                                        existing.capabilities
+                                    },
+                                )
+                            } else {
+                                existing
+                            }
+                        }
+                        cur.copy(
+                            sessions = updatedSessions,
+                            handoffPreview = null,
+                            modelSwitchInFlight = false,
+                            modelSwitchError = null,
+                            modelSwitchCompletedSeq = cur.modelSwitchCompletedSeq + 1L,
+                            modelSwitchLastEffortsCount = effortsCount,
+                        )
+                    }
+                    refreshSessionCommands(sessionId)
+                }.onFailure { err ->
+                    if (activeClient !== client) return@onFailure
+                    _uiState.update {
+                        it.copy(
+                            modelSwitchInFlight = false,
+                            modelSwitchError = SkeinErrorLocalizer.fromThrowable(err),
+                        )
+                    }
+                }
+            } finally {
+                if (activeClient === client && _uiState.value.modelSwitchInFlight) {
+                    _uiState.update { it.copy(modelSwitchInFlight = false) }
+                }
             }
         }
     }
 
     fun setSessionModel(sessionId: String, model: String, reasoningEffort: String = "") {
+        if (_uiState.value.modelSwitchInFlight) return
         val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         val client = activeClient ?: return
+        _uiState.update { it.copy(modelSwitchInFlight = true, modelSwitchError = null) }
         vmScope.launch {
-            client.setSessionModelWithEffort(session.hostId, sessionId, model, reasoningEffort)
-                .onFailure { err ->
-                    _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            try {
+                client.setSessionModelWithEffort(session.hostId, sessionId, model, reasoningEffort)
+                    .onSuccess {
+                        if (activeClient !== client) return@onSuccess
+                        _uiState.update { cur ->
+                            val curSession = cur.sessions.firstOrNull { it.id == sessionId } ?: session
+                            val resolvedModel = model.trim().ifBlank { curSession.model }
+                            val resolvedEffort = reasoningEffort.trim()
+                            val effortsCount = resolveModelEffortsCount(
+                                state = cur,
+                                hostId = curSession.hostId,
+                                harness = curSession.harness,
+                                modelId = resolvedModel,
+                            )
+                            val updatedSessions = cur.sessions.map { existing ->
+                                if (existing.id == sessionId) {
+                                    existing.copy(
+                                        model = resolvedModel,
+                                        reasoningEffort = resolvedEffort,
+                                    )
+                                } else {
+                                    existing
+                                }
+                            }
+                            cur.copy(
+                                sessions = updatedSessions,
+                                modelSwitchInFlight = false,
+                                modelSwitchError = null,
+                                modelSwitchCompletedSeq = cur.modelSwitchCompletedSeq + 1L,
+                                modelSwitchLastEffortsCount = effortsCount,
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        if (activeClient !== client) return@onFailure
+                        _uiState.update {
+                            it.copy(
+                                modelSwitchInFlight = false,
+                                modelSwitchError = SkeinErrorLocalizer.fromThrowable(err),
+                            )
+                        }
+                    }
+            } finally {
+                if (activeClient === client && _uiState.value.modelSwitchInFlight) {
+                    _uiState.update { it.copy(modelSwitchInFlight = false) }
                 }
+            }
         }
     }
 
@@ -3207,6 +3344,9 @@ class SkeinAppViewModel(
                 if (openHostId in newlyLiveHostIds) {
                     hydrateHost(openHostId)
                 }
+            }
+            if (postState.currentTab == MainTab.USAGE) {
+                refreshUsage()
             }
         }
         forwardLiveActivity(liveSnap)

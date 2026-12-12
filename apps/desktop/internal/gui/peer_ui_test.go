@@ -728,7 +728,7 @@ func TestPeerSettingsPolicyAndDeltaToggleLiveAndPersisted(t *testing.T) {
 			t.Fatalf("expected Peer Collaboration settings row text %q; texts=%v", want, tt.Texts())
 		}
 	}
-	if app.PeerPolicyMode() != protocol.PeerPolicyAmbientRead || app.PeerAmbientMode() != protocol.PeerAmbientDelta {
+	if app.PeerPolicyMode() != protocol.PeerPolicyAutoCollaborate || app.PeerAmbientMode() != protocol.PeerAmbientDelta {
 		t.Fatalf("unexpected default peer policy state: policy=%s ambient=%s", app.PeerPolicyMode(), app.PeerAmbientMode())
 	}
 
@@ -1373,5 +1373,320 @@ func TestPeerSettingsPolicyDetailedSubtitlesZhCN(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Fatalf("expected zh-CN Peer Collaboration settings subtitle %q; texts=%v", want, tt.Texts())
 		}
+	}
+}
+
+func TestPeerApprovalBoundaryWakeAndSpawnBadges(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	baseTS := time.Now().UTC().Add(-1 * time.Minute).Truncate(time.Millisecond)
+
+	wakePayload, _ := json.Marshal(protocol.ApprovalRequest{
+		ApprovalID: "appr-wake-1",
+		SessionID:  "sess-alpha",
+		Kind:       protocol.ApprovalCommand,
+		Boundary:   protocol.BoundaryPeerWake,
+		Command:    "", // verify fallback to ReasonCode when Command is empty
+		ReasonCode: "peer_wake",
+		Options: []protocol.ApprovalDecision{
+			protocol.DecisionApproveOnce,
+			protocol.DecisionApproveSession,
+			protocol.DecisionDeny,
+		},
+		CreatedAt: baseTS,
+	})
+	spawnPayload, _ := json.Marshal(protocol.ApprovalRequest{
+		ApprovalID: "appr-spawn-1",
+		SessionID:  "sess-beta",
+		Kind:       protocol.ApprovalCommand,
+		Boundary:   protocol.BoundaryPeerSpawn,
+		Command:    "peer.spawn Beta Worker",
+		ReasonCode: "peer_spawn",
+		Options: []protocol.ApprovalDecision{
+			protocol.DecisionApproveOnce,
+			protocol.DecisionApproveSession,
+			protocol.DecisionDeny,
+		},
+		CreatedAt: baseTS.Add(time.Second),
+	})
+	mock.timelines["sess-alpha"] = []protocol.EventEnvelope{
+		{
+			Seq:       1,
+			SessionID: "sess-alpha",
+			Type:      protocol.EventApprovalRequested,
+			Timestamp: baseTS,
+			Payload:   wakePayload,
+		},
+	}
+	mock.timelines["sess-beta"] = []protocol.EventEnvelope{
+		{
+			Seq:       2,
+			SessionID: "sess-beta",
+			Type:      protocol.EventApprovalRequested,
+			Timestamp: baseTS.Add(time.Second),
+			Payload:   spawnPayload,
+		},
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	app.SyncFromPool()
+
+	// 1. BoundaryPeerWake on sess-alpha renders "Peer Wake" (not "Command") and falls back to ReasonCode.
+	if !app.JumpToThread("host-local", "sess-alpha") {
+		t.Fatal("expected JumpToThread(sess-alpha) to succeed")
+	}
+	tt.Frame()
+	if !tt.HasText("Peer Wake") {
+		t.Fatalf("expected BoundaryPeerWake badge 'Peer Wake'; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Command") {
+		t.Fatalf("expected BoundaryPeerWake NOT to fall back to generic 'Command' badge; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("⚠ Approval needed: peer_wake") {
+		t.Fatalf("expected empty-Command approval banner to fall back to ReasonCode 'peer_wake'; texts=%v", tt.Texts())
+	}
+
+	// Switch to zh-CN and verify localized "同伴唤醒".
+	if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+		t.Fatalf("toggle locale to zh-CN: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("同伴唤醒") {
+		t.Fatalf("expected zh-CN BoundaryPeerWake badge '同伴唤醒'; texts=%v", tt.Texts())
+	}
+
+	// 2. BoundaryPeerSpawn on sess-beta renders "拉起子会话" (zh-CN) and "Peer Spawn" (en-US), not "Command".
+	if !app.JumpToThread("host-local", "sess-beta") {
+		t.Fatal("expected JumpToThread(sess-beta) to succeed")
+	}
+	tt.Frame()
+	if !tt.HasText("拉起子会话") {
+		t.Fatalf("expected zh-CN BoundaryPeerSpawn badge '拉起子会话'; texts=%v", tt.Texts())
+	}
+	if tt.HasText("命令执行") {
+		t.Fatalf("expected zh-CN BoundaryPeerSpawn NOT to fall back to generic '命令执行' badge; texts=%v", tt.Texts())
+	}
+
+	if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+		t.Fatalf("toggle locale back to en-US: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Peer Spawn") {
+		t.Fatalf("expected en-US BoundaryPeerSpawn badge 'Peer Spawn'; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Command") {
+		t.Fatalf("expected en-US BoundaryPeerSpawn NOT to fall back to generic 'Command' badge; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("⚠ Approval needed: peer.spawn Beta Worker") {
+		t.Fatalf("expected BoundaryPeerSpawn approval banner title; texts=%v", tt.Texts())
+	}
+}
+
+func TestPeerSpawnCardBadgeAndBidirectionalJump(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	baseTS := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+	mock.sessions[1].ParentSessionID = "sess-alpha"
+	mock.peerMessages = []protocol.PeerMessage{
+		{
+			ID:            "pmsg-spawn-1",
+			ProjectID:     "proj-peer",
+			FromSessionID: "sess-alpha",
+			FromTitle:     "Alpha Router Refactor",
+			FromHarness:   protocol.HarnessCodex,
+			FromBranch:    "feat/alpha",
+			ToSessionID:   "sess-beta",
+			ToTitle:       "Beta Handler Tests",
+			Kind:          protocol.PeerMsgSpawn,
+			Body:          "Spawned child worker for handler tests.\nFull spawn task details on second line.",
+			DeliveredSeq:  1,
+			CreatedAt:     baseTS,
+		},
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	app.SyncFromPool()
+
+	// 1. On parent thread (sess-alpha): PeerMsgSpawn card renders "Spawned" and Jump navigates parent -> child.
+	if !app.JumpToThread("host-local", "sess-alpha") {
+		t.Fatal("expected JumpToThread(sess-alpha) to succeed")
+	}
+	tt.Frame()
+	if !tt.HasText("Spawned") {
+		t.Fatalf("expected PeerMsgSpawn badge 'Spawned' on parent thread; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Expand peer message from [codex · feat/alpha]"); err != nil {
+		t.Fatalf("expand spawn PeerCard on parent: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Jump to thread ↗"); err != nil {
+		t.Fatalf("click Jump to thread on parent spawn card: %v", err)
+	}
+	tt.Frame()
+	if app.Vim().ActiveTarget() != "sess-beta" {
+		t.Fatalf("expected parent -> child jump to reach sess-beta, got %q", app.Vim().ActiveTarget())
+	}
+
+	// 2. On child thread (sess-beta): verify zh-CN "已拉起" badge and Jump navigates child -> parent.
+	if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+		t.Fatalf("toggle locale to zh-CN: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("已拉起") {
+		t.Fatalf("expected zh-CN PeerMsgSpawn badge '已拉起' on child thread; texts=%v", tt.Texts())
+	}
+	// Note: peerFoldKey is keyed by MsgKey which is shared for the same peer message ID,
+	// so expand if collapsed before clicking Jump.
+	if !tt.HasText("跳转到对话 ↗") {
+		if err := tt.Click("展开来自 [codex · feat/alpha] 的同伴消息"); err != nil {
+			t.Fatalf("expand spawn PeerCard on child: %v", err)
+		}
+		tt.Frame()
+	}
+	if err := tt.Click("跳转到对话 ↗"); err != nil {
+		t.Fatalf("click Jump to thread on child spawn card: %v", err)
+	}
+	tt.Frame()
+	if app.Vim().ActiveTarget() != "sess-alpha" {
+		t.Fatalf("expected child -> parent jump to reach sess-alpha, got %q", app.Vim().ActiveTarget())
+	}
+}
+
+func TestSessionLineageHeaderPillAndSidebarIndicator(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	mock.sessions[1].ParentSessionID = "sess-alpha"
+	mock.sessions = append(mock.sessions, protocol.Session{
+		ID:              "sess-orphan",
+		ProjectID:       "proj-peer",
+		WorktreeID:      "wt-main",
+		HostID:          "host-local",
+		ParentSessionID: "sess-deleted-991122",
+		Title:           "Orphan Spawned Worker",
+		Harness:         protocol.HarnessCodex,
+		Model:           "gpt-5.3-codex",
+		AccessMode:      protocol.AccessAsk,
+		Status:          protocol.SessionIdle,
+		CreatedAt:       now.Add(-90 * time.Second),
+		UpdatedAt:       now.Add(-15 * time.Second),
+	})
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	app.SyncFromPool()
+
+	// 1. Root thread (sess-alpha) shows NO header parent pill; sidebar shows child lineage indicator
+	//    only for the two child sessions (sess-beta and sess-orphan), never for root sessions.
+	if !app.JumpToThread("host-local", "sess-alpha") {
+		t.Fatal("expected JumpToThread(sess-alpha) to succeed")
+	}
+	tt.Frame()
+	if !tt.HasText("Child · From Alpha Router Refactor") {
+		t.Fatalf("expected sidebar child lineage badge for sess-beta; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Child · From 991122") {
+		t.Fatalf("expected sidebar child lineage badge with short ID fallback for sess-orphan; texts=%v", tt.Texts())
+	}
+	childGlyphCount := 0
+	for _, txt := range tt.Texts() {
+		if txt == "↳" {
+			childGlyphCount++
+		}
+	}
+	if childGlyphCount != 2 {
+		t.Fatalf("expected exactly 2 sidebar '↳' lineage glyphs (zero noise on root threads), got %d; texts=%v", childGlyphCount, tt.Texts())
+	}
+
+	// Verify Projects sidebar view also renders child lineage indicators with zero noise on root threads.
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewProjects, nil); err != nil {
+		t.Fatalf("switch to Projects view: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Child · From Alpha Router Refactor") || !tt.HasText("Child · From 991122") {
+		t.Fatalf("expected Projects sidebar child lineage badges; texts=%v", tt.Texts())
+	}
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewAttention, nil); err != nil {
+		t.Fatalf("switch back to Attention view: %v", err)
+	}
+	tt.Frame()
+
+	// 2. Switch to child thread (sess-beta): chat header shows clickable parent pill -> clicking jumps to sess-alpha!
+	if !app.JumpToThread("host-local", "sess-beta") {
+		t.Fatal("expected JumpToThread(sess-beta) to succeed")
+	}
+	tt.Frame()
+	if !tt.HasText("From Alpha Router Refactor") {
+		t.Fatalf("expected chat header parent pill 'From Alpha Router Refactor'; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Jump to parent thread: Alpha Router Refactor") {
+		t.Fatalf("expected chat header parent pill label/tooltip; texts=%v", tt.Texts())
+	}
+
+	// Verify zh-CN header pill & sidebar indicator localization before clicking.
+	if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+		t.Fatalf("toggle locale to zh-CN: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("派生自 Alpha Router Refactor") || !tt.HasText("子会话 · 派生自 Alpha Router Refactor") {
+		t.Fatalf("expected zh-CN lineage header pill and sidebar badge; texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("跳转到父会话：Alpha Router Refactor"); err != nil {
+		t.Fatalf("click chat header parent lineage pill: %v", err)
+	}
+	tt.Frame()
+	if app.Vim().ActiveTarget() != "sess-alpha" {
+		t.Fatalf("expected clicking parent lineage pill to jump to sess-alpha, got %q", app.Vim().ActiveTarget())
+	}
+
+	// 3. Switch to orphan child thread (sess-orphan with deleted parent): graceful short ID fallback & disabled jump.
+	if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+		t.Fatalf("toggle locale back to en-US: %v", err)
+	}
+	if !app.JumpToThread("host-local", "sess-orphan") {
+		t.Fatal("expected JumpToThread(sess-orphan) to succeed")
+	}
+	tt.Frame()
+	if !tt.HasText("From 991122") {
+		t.Fatalf("expected orphan chat header parent pill to fall back to short ID 'From 991122'; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("From 991122 · Sibling thread is no longer open.") {
+		t.Fatalf("expected disabled parent pill accessible label for deleted parent; texts=%v", tt.Texts())
+	}
+	// Clicking disabled pill must not navigate away from sess-orphan.
+	_ = tt.Click("From 991122 · Sibling thread is no longer open.")
+	tt.Frame()
+	if app.Vim().ActiveTarget() != "sess-orphan" {
+		t.Fatalf("expected clicking disabled deleted-parent pill to remain on sess-orphan, got %q", app.Vim().ActiveTarget())
 	}
 }

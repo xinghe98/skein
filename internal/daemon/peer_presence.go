@@ -82,6 +82,7 @@ type PeerPresenceTracker struct {
 	unreadCountBySess  map[string]int                        // sessionID -> unread peer message count
 	cursors            map[string]string                     // sessionID -> last ambient fingerprint
 	deliveredUnreadIDs map[string]map[string]struct{}        // sessionID -> set(messageID) already injected
+	toolsHintInjected  map[string]bool                       // sessionID -> whether <skein_peer_tools> was injected once
 
 	sub       *Subscription
 	subCancel func()
@@ -115,6 +116,7 @@ func NewPeerPresenceTracker(ctx context.Context, cfg PeerPresenceConfig) *PeerPr
 		unreadCountBySess:  make(map[string]int),
 		cursors:            make(map[string]string),
 		deliveredUnreadIDs: make(map[string]map[string]struct{}),
+		toolsHintInjected:  make(map[string]bool),
 		syncCh:             make(chan chan struct{}, 32),
 		rehydrateCh:        make(chan struct{}, 1),
 		emitCh:             make(chan peerEmitJob, peerEmitQueueSize),
@@ -473,6 +475,7 @@ func (t *PeerPresenceTracker) rehydrateAll(ctx context.Context, emitChanges bool
 			delete(t.unreadCountBySess, sid)
 			delete(t.cursors, sid)
 			delete(t.deliveredUnreadIDs, sid)
+			delete(t.toolsHintInjected, sid)
 		}
 	}
 	t.mu.Unlock()
@@ -911,6 +914,7 @@ func (t *PeerPresenceTracker) NotifySessionRemoved(sessionID string) {
 	if !ok {
 		delete(t.cursors, sessionID)
 		delete(t.deliveredUnreadIDs, sessionID)
+		delete(t.toolsHintInjected, sessionID)
 		delete(t.unreadCountBySess, sessionID)
 		delete(t.overlapCountBySess, sessionID)
 		t.mu.Unlock()
@@ -920,6 +924,7 @@ func (t *PeerPresenceTracker) NotifySessionRemoved(sessionID string) {
 	delete(t.sessions, sessionID)
 	delete(t.cursors, sessionID)
 	delete(t.deliveredUnreadIDs, sessionID)
+	delete(t.toolsHintInjected, sessionID)
 	delete(t.unreadCountBySess, sessionID)
 	delete(t.overlapCountBySess, sessionID)
 	if projSet := t.projectSessions[projID]; projSet != nil {
@@ -1126,6 +1131,7 @@ func (t *PeerPresenceTracker) prepareAmbientPreamble(ctx context.Context, sessio
 	allPeers := t.buildProjectPeersLocked(projectID)
 	allOverlaps := cloneFileOverlaps(t.overlapsByProject[projectID])
 	prevCursor := t.cursors[sessionID]
+	toolsInjected := t.toolsHintInjected[sessionID]
 	prevDelivered := t.deliveredUnreadIDs[sessionID]
 	deliveredCopy := make(map[string]struct{}, len(prevDelivered))
 	for id := range prevDelivered {
@@ -1150,40 +1156,94 @@ func (t *PeerPresenceTracker) prepareAmbientPreamble(ctx context.Context, sessio
 		}
 	}
 
-	// Zero token waste for solo sessions with no peers, no overlaps, and no unread messages.
-	if len(siblings) == 0 && len(allOverlaps) == 0 && len(freshUnread) == 0 {
+	var toolsXML string
+	wantToolsHint := !toolsInjected
+	if wantToolsHint {
+		toolsXML = renderPeerToolsXML(policy.Policy)
+		if toolsXML == "" {
+			wantToolsHint = false
+		}
+	}
+
+	var (
+		peersXML          string
+		fingerprint       string
+		updatePeersCursor bool
+		newDeliveredIDs   []string
+	)
+	if len(siblings) > 0 || len(allOverlaps) > 0 || len(freshUnread) > 0 {
+		fingerprint = computePeerAwarenessFingerprint(siblings, allOverlaps, unreadMsgs)
+		if fingerprint != prevCursor {
+			peersXML = renderAmbientPeersXML(projectID, sessionID, siblings, allOverlaps, freshUnread, effectiveCap)
+			if peersXML != "" {
+				updatePeersCursor = true
+				newDeliveredIDs = make([]string, 0, len(freshUnread))
+				for _, m := range freshUnread {
+					newDeliveredIDs = append(newDeliveredIDs, m.ID)
+				}
+			}
+		}
+	}
+
+	if toolsXML == "" && peersXML == "" {
 		return "", nil
 	}
 
-	fingerprint := computePeerAwarenessFingerprint(siblings, allOverlaps, unreadMsgs)
-	if fingerprint == prevCursor {
-		return "", nil
-	}
-
-	xml := renderAmbientPeersXML(projectID, sessionID, siblings, allOverlaps, freshUnread, effectiveCap)
-	if xml == "" {
-		return "", nil
-	}
-
-	newDeliveredIDs := make([]string, 0, len(freshUnread))
-	for _, m := range freshUnread {
-		newDeliveredIDs = append(newDeliveredIDs, m.ID)
+	var combined string
+	switch {
+	case toolsXML != "" && peersXML != "":
+		combined = toolsXML + "\n" + peersXML
+	case toolsXML != "":
+		combined = toolsXML
+	default:
+		combined = peersXML
 	}
 
 	commit := func() {
 		t.mu.Lock()
-		t.cursors[sessionID] = fingerprint
-		if len(newDeliveredIDs) > 0 {
-			if t.deliveredUnreadIDs[sessionID] == nil {
-				t.deliveredUnreadIDs[sessionID] = make(map[string]struct{}, len(newDeliveredIDs))
-			}
-			for _, id := range newDeliveredIDs {
-				t.deliveredUnreadIDs[sessionID][id] = struct{}{}
+		if wantToolsHint {
+			t.toolsHintInjected[sessionID] = true
+		}
+		if updatePeersCursor {
+			t.cursors[sessionID] = fingerprint
+			if len(newDeliveredIDs) > 0 {
+				if t.deliveredUnreadIDs[sessionID] == nil {
+					t.deliveredUnreadIDs[sessionID] = make(map[string]struct{}, len(newDeliveredIDs))
+				}
+				for _, id := range newDeliveredIDs {
+					t.deliveredUnreadIDs[sessionID][id] = struct{}{}
+				}
 			}
 		}
 		t.mu.Unlock()
 	}
-	return xml, commit
+	return combined, commit
+}
+
+func renderPeerToolsXML(mode protocol.PeerPolicyMode) string {
+	switch mode {
+	case protocol.PeerPolicyAskOnWake, protocol.PeerPolicyAutoCollaborate:
+		return fmt.Sprintf(
+			"<skein_peer_tools policy=%q>\n"+
+				"Workspace peer CLI (`skeind peer`, auth pre-configured via SKEIN_* env):\n"+
+				"- Discover harnesses/models/efforts: `skeind peer harnesses [--refresh] [--json]`\n"+
+				"- Spawn managed child session: `skeind peer spawn --harness <kind> [--model <id>] [--effort <level>] [--prompt \"<task>\"] [--worktree] [--wait]`\n"+
+				"- Inspect & coordinate peers: `skeind peer list`, `skeind peer read <id>`, `skeind peer diff <id>`, `skeind peer send <id> \"<msg>\" [--wake]`, `skeind peer ask <id> \"<msg>\"`, `skeind peer wait <id>`\n"+
+				"</skein_peer_tools>",
+			sanitizeXMLAttr(string(mode)),
+		)
+	case protocol.PeerPolicyAmbientRead:
+		return fmt.Sprintf(
+			"<skein_peer_tools policy=%q>\n"+
+				"Workspace peer CLI (read-only under ambient_read; auth pre-configured via SKEIN_* env):\n"+
+				"- Discover harnesses/models/efforts: `skeind peer harnesses [--refresh] [--json]`\n"+
+				"- Inspect peers: `skeind peer list`, `skeind peer read <id>`, `skeind peer diff <id>`\n"+
+				"</skein_peer_tools>",
+			sanitizeXMLAttr(string(mode)),
+		)
+	default:
+		return ""
+	}
 }
 
 func (t *PeerPresenceTracker) resolvePolicy(ctx context.Context, projectID string) protocol.PeerPolicy {

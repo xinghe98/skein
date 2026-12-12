@@ -188,8 +188,10 @@ fun PeerCard(
         .ifEmpty { fromSession?.title?.trim().orEmpty() }
         .ifEmpty { message.fromSessionId.ifBlank { fallbackPeer } }
 
+    val toPresence = peerPresences[message.toSessionId]
     val toSession = sessions.firstOrNull { it.id == message.toSessionId }
     val toTitle = message.toTitle.trim()
+        .ifEmpty { toPresence?.title?.trim().orEmpty() }
         .ifEmpty { toSession?.title?.trim().orEmpty() }
         .ifEmpty { message.toSessionId.ifBlank { fallbackPeer } }
 
@@ -467,16 +469,30 @@ private fun rememberSearchPool(
     }
 }
 
+internal fun resolvePeerKindLabelKey(kind: String): String =
+    when (kind.trim().lowercase()) {
+        ProtocolConstants.PEER_MSG_QUESTION -> SkeinStr.peer_kind_question
+        ProtocolConstants.PEER_MSG_ANSWER -> SkeinStr.peer_kind_answer
+        ProtocolConstants.PEER_MSG_ALERT -> SkeinStr.peer_kind_alert
+        ProtocolConstants.PEER_MSG_HANDOFF -> SkeinStr.peer_kind_handoff
+        ProtocolConstants.PEER_MSG_CLAIM -> SkeinStr.peer_kind_claim
+        ProtocolConstants.PEER_MSG_SPAWN -> SkeinStr.peer_kind_spawn
+        else -> SkeinStr.peer_kind_info
+    }
+
 @Composable
 private fun peerKindStyle(kind: String): Pair<String, Color> {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    return when (kind.trim().lowercase()) {
-        ProtocolConstants.PEER_MSG_QUESTION -> skeinString(SkeinStr.peer_kind_question) to tokens.statusWorking
-        ProtocolConstants.PEER_MSG_ANSWER -> skeinString(SkeinStr.peer_kind_answer) to tokens.statusDone
-        ProtocolConstants.PEER_MSG_ALERT -> skeinString(SkeinStr.peer_kind_alert) to tokens.statusApproval
-        ProtocolConstants.PEER_MSG_HANDOFF -> skeinString(SkeinStr.peer_kind_handoff) to tokens.statusPlan
-        ProtocolConstants.PEER_MSG_CLAIM -> skeinString(SkeinStr.peer_kind_claim) to colors.textMuted
-        else -> skeinString(SkeinStr.peer_kind_info) to tokens.statusPlan
+    val normalized = kind.trim().lowercase()
+    val tint = when (normalized) {
+        ProtocolConstants.PEER_MSG_QUESTION -> tokens.statusWorking
+        ProtocolConstants.PEER_MSG_ANSWER -> tokens.statusDone
+        ProtocolConstants.PEER_MSG_ALERT -> tokens.statusApproval
+        ProtocolConstants.PEER_MSG_HANDOFF -> tokens.statusPlan
+        ProtocolConstants.PEER_MSG_SPAWN -> tokens.statusPlan
+        ProtocolConstants.PEER_MSG_CLAIM -> colors.textMuted
+        else -> tokens.statusPlan
     }
+    return skeinString(resolvePeerKindLabelKey(normalized)) to tint
 }

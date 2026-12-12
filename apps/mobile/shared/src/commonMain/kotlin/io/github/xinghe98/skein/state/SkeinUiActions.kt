@@ -24,6 +24,7 @@ data class SkeinUiActions(
     val onSelectTab: (MainTab) -> Unit = {},
     val onOpenThread: (String) -> Unit = {},
     val onOpenPairing: () -> Unit = {},
+    val onOpenApprovals: () -> Unit = {},
     val onCloseDetail: () -> Unit = {},
     val onSelectSessionFilter: (SessionFilter) -> Unit = {},
     val onSetGroupMode: (SessionGroupMode) -> Unit = {},
@@ -109,6 +110,7 @@ data class SkeinUiActions(
     val onRefreshSessionCommands: (sessionId: String) -> Unit = {},
     val onRefreshHarnessModels: (hostId: String, harness: String, force: Boolean) -> Unit = { _, _, _ -> },
     val onClearModelRefreshError: () -> Unit = {},
+    val onDismissModelSwitchError: () -> Unit = {},
     val onRefreshSessions: (hostId: String, projectId: String, includeArchived: Boolean) -> Unit = { _, _, _ -> },
 
     // Composer 4 Verbs, Queue, Optimistic, Annotations, Plan, Memories
@@ -200,6 +202,7 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onSelectTab = ::selectTab,
         onOpenThread = ::openThread,
         onOpenPairing = ::openPairing,
+        onOpenApprovals = ::openApprovals,
         onCloseDetail = ::closeDetail,
         onSelectSessionFilter = ::setSessionFilter,
         onSetGroupMode = ::setGroupMode,
@@ -263,6 +266,7 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onRefreshSessionCommands = ::refreshSessionCommands,
         onRefreshHarnessModels = ::refreshHarnessModels,
         onClearModelRefreshError = ::clearModelRefreshError,
+        onDismissModelSwitchError = ::dismissModelSwitchError,
         onRefreshSessions = ::refreshSessions,
         onSendOrSteer = ::sendOrSteerMessage,
         onSubmitComposerMessage = ::submitComposerMessage,

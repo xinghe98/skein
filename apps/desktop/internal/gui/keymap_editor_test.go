@@ -596,10 +596,15 @@ func TestPortedPluginsDisablePersistCustomizeAndUserOverride(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1280, 1900)
 
-	// Open Settings -> Shortcuts & Input so Ported & Lua Plugins section is visible in viewport.
+	// Open Settings -> Shortcuts & Input so Plugins & Extensions section is visible in viewport.
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyK)
-	if !tt.HasText("Ported & Lua Plugins") || !tt.HasText("Flash Jump") || !tt.HasText("Which-Key") {
-		t.Fatalf("expected Ported & Lua Plugins section with Flash Jump & Which-Key; texts=%v", tt.Texts())
+	if !tt.HasText("Plugins & Extensions") || !tt.HasText("Flash Jump") || !tt.HasText("Which-Key") {
+		t.Fatalf("expected Plugins & Extensions section with Flash Jump & Which-Key; texts=%v", tt.Texts())
+	}
+	for _, forbid := range []string{"folke/", "Ported from", "plugins/flash", "plugins/which-key"} {
+		if kmTestHasTextContaining(tt, forbid) {
+			t.Fatalf("Plugins & Extensions UI must not render %q; texts=%v", forbid, tt.Texts())
+		}
 	}
 
 	// 2. Toggle Flash OFF via UI Switch -> persists disabled = ["flash"], disables Flash runtime & 's'.
@@ -695,7 +700,7 @@ func TestPortedPluginsDisablePersistCustomizeAndUserOverride(t *testing.T) {
 	}
 
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyK)
-	kmTestClickButtonNearText(t, tt, "plugins/flash", "Customize")
+	kmTestClickButtonNearText(t, tt, "Flash Jump", "Customize")
 
 	wantOverridePath, err := filepath.Abs(filepath.Join(homeDir, "plugins", "flash", "init.lua"))
 	if err != nil {
@@ -789,7 +794,7 @@ func TestKeymapEditorBilingualZhCN(t *testing.T) {
 	for _, want := range []string{
 		"快捷键与输入",
 		"当前生效键位速查表",
-		"移植插件与扩展",
+		"插件与扩展",
 		"全部 (",
 		"已绑定 (",
 		"未绑定 (",
@@ -801,6 +806,11 @@ func TestKeymapEditorBilingualZhCN(t *testing.T) {
 	} {
 		if !kmTestHasTextContaining(tt, want) {
 			t.Fatalf("zh-CN Shortcuts & Input page missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	for _, forbid := range []string{"folke/", "移植自", "plugins/flash", "plugins/which-key"} {
+		if kmTestHasTextContaining(tt, forbid) {
+			t.Fatalf("zh-CN Plugins & Extensions UI must not render %q; texts=%v", forbid, tt.Texts())
 		}
 	}
 

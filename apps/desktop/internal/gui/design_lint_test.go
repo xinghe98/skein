@@ -1,6 +1,7 @@
 package gui_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -8,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -436,5 +438,94 @@ func bad() {
 	}
 	if len(suppressed) != 0 {
 		t.Fatalf("expected 0 violations with allowlist, got %+v", suppressed)
+	}
+}
+
+func TestDesktopLocalesNoCoreLibraryMentionsAndKeyParity(t *testing.T) {
+	readLocaleMessages := func(relPath string) map[string]string {
+		t.Helper()
+		raw, err := os.ReadFile(relPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", relPath, err)
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("unmarshal %s: %v", relPath, err)
+		}
+		out := make(map[string]string, len(doc))
+		for k, v := range doc {
+			if strings.HasPrefix(k, "@") {
+				continue
+			}
+			var msg string
+			if err := json.Unmarshal(v, &msg); err != nil {
+				t.Fatalf("%s key %q is not a string message: %v", relPath, k, err)
+			}
+			out[k] = msg
+		}
+		return out
+	}
+
+	enPath := filepath.Join("..", "..", "locales", "en-US.json")
+	zhPath := filepath.Join("..", "..", "locales", "zh-CN.json")
+	enKeys := readLocaleMessages(enPath)
+	zhKeys := readLocaleMessages(zhPath)
+
+	for k, v := range enKeys {
+		if strings.TrimSpace(v) == "" {
+			t.Errorf("%s key %q has empty message", enPath, k)
+		}
+		if _, ok := zhKeys[k]; !ok {
+			t.Errorf("%s is missing key %q present in %s", zhPath, k, enPath)
+		}
+	}
+	var extraZh []string
+	for k, v := range zhKeys {
+		if strings.TrimSpace(v) == "" {
+			t.Errorf("%s key %q has empty message", zhPath, k)
+		}
+		if _, ok := enKeys[k]; !ok {
+			extraZh = append(extraZh, k)
+		}
+	}
+	if len(extraZh) > 0 {
+		sort.Strings(extraZh)
+		t.Errorf("%s contains extra keys not in %s: %v", zhPath, enPath, extraZh)
+	}
+
+	forbiddenCoreLibs := []string{
+		"MyGo",
+		"Direct3D",
+		"Ghostty",
+		"Lualine",
+		"folke/",
+		"alma-relay",
+		"KMP",
+		"Go Mobile",
+		"XCFramework",
+		"gomobile",
+		"ZXing",
+		"AVFoundation",
+	}
+	forbiddenTelemetry := regexp.MustCompile(`(?i)(telemetry|0tel|零遥测|无遥测)`)
+
+	for _, catalog := range []struct {
+		name string
+		msgs map[string]string
+	}{
+		{name: "en-US.json", msgs: enKeys},
+		{name: "zh-CN.json", msgs: zhKeys},
+	} {
+		for k, v := range catalog.msgs {
+			lower := strings.ToLower(v)
+			for _, term := range forbiddenCoreLibs {
+				if strings.Contains(lower, strings.ToLower(term)) {
+					t.Errorf("%s key %q mentions forbidden underlying library/framework %q: %q", catalog.name, k, term, v)
+				}
+			}
+			if forbiddenTelemetry.MatchString(v) {
+				t.Errorf("%s key %q contains forbidden telemetry marketing copy: %q", catalog.name, k, v)
+			}
+		}
 	}
 }

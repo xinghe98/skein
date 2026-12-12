@@ -89,7 +89,7 @@
     },
     {
       "id": "bilingual_i18n_and_errors",
-      "summary": "en-US and zh-CN catalogs, structured error code localization, zero telemetry marketing copy",
+      "summary": "en-US and zh-CN catalogs, structured error code localization, zero telemetry marketing copy, and core library/framework copy guard",
       "shared_go": [
         "pkg/protocol/errors.go",
         "locales/mobile/en-US.json",
@@ -134,7 +134,7 @@
     },
     {
       "id": "thread_timeline_peer_and_subagents",
-      "summary": "Multi-turn interleaved timeline, per-turn harness badge, compact aggregated activity summary with 250ms dwell and expandable details, synthetic placeholder, subagent pinning, Peer overlap/messages, memories, handoff",
+      "summary": "Multi-turn interleaved timeline, per-turn harness badge, compact aggregated activity summary with 250ms dwell and expandable details, synthetic placeholder, subagent pinning, Peer overlap/messages (including session-initiated peer.spawn / peer.harnesses, PeerMsgSpawn cards, and parent_session_id lineage navigation), memories, handoff",
       "shared_go": [
         "internal/client/presenter.go",
         "internal/client/activity_summary.go",
@@ -218,7 +218,7 @@
     },
     {
       "id": "global_approvals_7_risk_boundaries",
-      "summary": "Cross-host approval queue & interactive user questions (8 semantic risk boundaries including Input Required), syncing_seq lockout, Approve Once / Session / Deny / Answer",
+      "summary": "Cross-host approval queue & interactive user questions (9 semantic risk boundaries including Peer Spawn and Input Required, plus localized peer_wake / peer_spawn reasons), syncing_seq lockout, Approve Once / Session / Deny / Answer; Mobile routes global approvals via pushed DetailRoute.Approvals (with Sessions tab badge, top header / tablet rail quick button, and skein://approvals Live Activity deep link) alongside inline thread trays and iOS Dynamic Island boundary badges",
       "shared_go": [
         "pkg/protocol/boundary.go",
         "pkg/protocol/elicitation.go",
@@ -231,6 +231,7 @@
         "apps/desktop/internal/gui/app.go"
       ],
       "mobile": [
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ApprovalsScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TelescopingTrays.kt"
       ]
@@ -273,7 +274,7 @@
     },
     {
       "id": "settings_and_diagnostics",
-      "summary": "6-section Settings (General / Appearance / Projects / Hosts & Security / Usage / About & Diagnostics), host-scoped reconnect lockout, Peer policy, sound cues, theme switching, sanitized diagnostics",
+      "summary": "6-section Settings (General / Appearance / Projects / Hosts & Security / Usage / About & Diagnostics), host-scoped reconnect lockout, Peer collaboration (defaulting to auto_collaborate), sound cues, theme switching, and sanitized About & Diagnostics omitting underlying core library/framework names",
       "shared_go": [
         "pkg/mobile/bridge.go"
       ],
@@ -290,7 +291,7 @@
     },
     {
       "id": "local_usage_analytics",
-      "summary": "Local-only Skein usage statistics (models, tokens, cache hit rate, harness-reported & offline-rate estimated USD spend, daily activity chart, harness/project/session breakdowns) with zero external billing API calls",
+      "summary": "Local-only Skein usage statistics (models, tokens, cache hit rate, harness-reported & offline-rate estimated USD spend, daily activity chart, harness/project/session breakdowns) with zero external billing API calls; Mobile promotes UsageScreen to top-level bottom tab / tablet rail (MainTab.USAGE) matching Desktop's permanent sidebar footer icon",
       "shared_go": [
         "pkg/protocol/usage.go",
         "pkg/protocol/pricing.go",
@@ -307,6 +308,7 @@
         "apps/desktop/internal/gui/settings.go"
       ],
       "mobile": [
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/UsageScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/platform/PlatformTimezone.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/platform/PlatformTimezone.android.kt",

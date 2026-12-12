@@ -1728,8 +1728,8 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 hostId = "host-devbox",
                 projectId = "proj-skein",
                 projectName = "skein",
-                sessionId = "sess-demo-kmp-parity",
-                sessionTitle = "KMP design tokens & WCAG contrast gates",
+                sessionId = "sess-demo-design-parity",
+                sessionTitle = "Design tokens & WCAG contrast gates",
                 harness = ProtocolConstants.HARNESS_CODEX,
                 model = "gpt-5.3-codex",
                 displayName = "GPT-5.3 Codex",
@@ -2373,9 +2373,9 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     "pkg/protocol/entities.go",
                 ),
                 wtRelay.id to listOf(
-                    "internal/transport/almarelay/protocol.go",
+                    "internal/transport/relay/protocol.go",
                     "internal/transport/tls.go",
-                    "internal/transport/almarelay/almarelay_test.go",
+                    "internal/transport/relay/relay_test.go",
                 ),
                 wtEval.id to listOf(
                     "eval/export.py",
@@ -2907,7 +2907,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     worktreePath = wtRelay.path,
                     status = sessIdle.status,
                     currentIntent = "Benchmark ChaCha20-Poly1305 AEAD relay frame throughput",
-                    touchedFiles = listOf("internal/transport/tls.go", "internal/transport/almarelay/protocol.go"),
+                    touchedFiles = listOf("internal/transport/tls.go", "internal/transport/relay/protocol.go"),
                     lastSeq = 88L,
                     updatedAt = "2026-12-03T03:10:00Z",
                 ),
@@ -2915,11 +2915,11 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
 
             val peerPolicies = mapOf(
                 "host-devbox" to PeerPolicy(
-                    policy = ProtocolConstants.PEER_POLICY_ASK_ON_WAKE,
+                    policy = ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE,
                     ambient = ProtocolConstants.PEER_AMBIENT_DELTA,
                 ),
                 "host-lab-gpu-01" to PeerPolicy(
-                    policy = ProtocolConstants.PEER_POLICY_AMBIENT_READ,
+                    policy = ProtocolConstants.PEER_POLICY_AUTO_COLLABORATE,
                     ambient = ProtocolConstants.PEER_AMBIENT_DELTA,
                 ),
             )

@@ -29,6 +29,7 @@ type threadItem struct {
 	ProjectName         string
 	HostID              string
 	HostCapsule         string
+	ParentSessionID     string
 	WorktreeID          string
 	WorktreeName        string
 	WorktreePath        string

@@ -345,7 +345,7 @@ func renderMentionedSessionXML(in mentionedSessionRenderInput) string {
 	switch in.Policy {
 	case protocol.PeerPolicyAskOnWake, protocol.PeerPolicyAutoCollaborate:
 		hint = fmt.Sprintf(
-			"Coordinate with this sibling session using `skeind peer read %s`, `skeind peer diff %s`, `skeind peer send --to %s ...`, or `skeind peer ask --to %s ...`.",
+			"Coordinate with this sibling session using `skeind peer read %s`, `skeind peer diff %s`, `skeind peer send %s ...`, or `skeind peer ask %s ...`.",
 			in.SessionID, in.SessionID, in.SessionID, in.SessionID,
 		)
 	default:

@@ -73,11 +73,6 @@ actual fun platformIoDispatcher(): CoroutineDispatcher = Dispatchers.IO
 actual object PlatformBuildInfo {
     actual val versionName: String = BuildConfig.APP_VERSION_NAME
     actual val hasNativeGoCore: Boolean = BuildConfig.HAS_GOMOBILE_AAR
-    actual val transportLabelKey: String = if (BuildConfig.HAS_GOMOBILE_AAR) {
-        SkeinStr.settings_transport_kmp_aar_value
-    } else {
-        SkeinStr.settings_transport_kmp_stub_value
-    }
 }
 
 @Composable

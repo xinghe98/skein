@@ -17,8 +17,10 @@ import (
 
 	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/internal/daemon"
+	"github.com/xinghe98/skein/internal/store"
 	"github.com/xinghe98/skein/internal/transport"
 	"github.com/xinghe98/skein/internal/transport/almarelay/relaytest"
+	"github.com/xinghe98/skein/internal/worktree"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -31,8 +33,14 @@ type peerTestDriver struct {
 	kind     protocol.HarnessKind
 	canSteer bool
 
-	mu      sync.Mutex
-	handles []*peerTestHandle
+	mu                   sync.Mutex
+	unavailable          bool
+	binaryPath           string
+	models               []protocol.ModelInfo
+	holdNewTurns         bool
+	failNextStartSession error
+	failNextStartTurn    error
+	handles              []*peerTestHandle
 }
 
 func newPeerTestDriver(kind protocol.HarnessKind, canSteer bool) *peerTestDriver {
@@ -44,12 +52,56 @@ func newPeerTestDriver(kind protocol.HarnessKind, canSteer bool) *peerTestDriver
 
 func (d *peerTestDriver) Kind() protocol.HarnessKind { return d.kind }
 
+func (d *peerTestDriver) SetAvailable(avail bool) {
+	d.mu.Lock()
+	d.unavailable = !avail
+	d.mu.Unlock()
+}
+
+func (d *peerTestDriver) SetBinaryPath(p string) {
+	d.mu.Lock()
+	d.binaryPath = p
+	d.mu.Unlock()
+}
+
+func (d *peerTestDriver) SetModels(models []protocol.ModelInfo) {
+	d.mu.Lock()
+	d.models = adapter.CloneModelInfos(models)
+	d.mu.Unlock()
+}
+
+func (d *peerTestDriver) SetHoldNewTurns(hold bool) {
+	d.mu.Lock()
+	d.holdNewTurns = hold
+	d.mu.Unlock()
+}
+
+func (d *peerTestDriver) SetFailNextStartSession(err error) {
+	d.mu.Lock()
+	d.failNextStartSession = err
+	d.mu.Unlock()
+}
+
+func (d *peerTestDriver) SetFailNextStartTurn(err error) {
+	d.mu.Lock()
+	d.failNextStartTurn = err
+	d.mu.Unlock()
+}
+
 func (d *peerTestDriver) Probe(context.Context) (protocol.HarnessInfo, error) {
-	return protocol.HarnessInfo{
+	d.mu.Lock()
+	avail := !d.unavailable
+	binPath := d.binaryPath
+	models := adapter.CloneModelInfos(d.models)
+	d.mu.Unlock()
+
+	info := protocol.HarnessInfo{
 		Kind:        d.kind,
 		DisplayName: "PeerMock " + string(d.kind),
-		Available:   true,
+		Available:   avail,
 		Version:     "peer-mock-1.0",
+		BinaryPath:  binPath,
+		Models:      models,
 		Capabilities: protocol.Capabilities{
 			CanSteer:            d.canSteer,
 			CanResume:           true,
@@ -58,10 +110,25 @@ func (d *peerTestDriver) Probe(context.Context) (protocol.HarnessInfo, error) {
 			SupportsModelSwitch: true,
 			SupportsCancel:      true,
 		},
-	}, nil
+	}
+	if len(models) > 0 && avail {
+		info.CatalogStatus = daemon.CatalogStatusReady
+	}
+	return info, nil
 }
 
 func (d *peerTestDriver) StartSession(_ context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	d.mu.Lock()
+	failSess := d.failNextStartSession
+	d.failNextStartSession = nil
+	failTurn := d.failNextStartTurn
+	d.failNextStartTurn = nil
+	holdNew := d.holdNewTurns
+	d.mu.Unlock()
+	if failSess != nil {
+		return nil, failSess
+	}
+
 	sessCtx, cancel := context.WithCancel(context.Background())
 	envCopy := make(map[string]string, len(cfg.ExtraEnv))
 	for k, v := range cfg.ExtraEnv {
@@ -72,6 +139,8 @@ func (d *peerTestDriver) StartSession(_ context.Context, cfg adapter.SessionConf
 		cfg:             cfg,
 		extraEnv:        envCopy,
 		canSteer:        d.canSteer,
+		holdTurns:       holdNew,
+		failNextTurnErr: failTurn,
 		echoTurnStarted: true,
 		turnGates:       make(map[string]chan struct{}),
 		sessCtx:         sessCtx,
@@ -102,6 +171,7 @@ type peerTestHandle struct {
 
 	mu              sync.Mutex
 	holdTurns       bool
+	failNextTurnErr error
 	echoTurnStarted bool
 	echoTurnSteered bool
 	turnReqs        []adapter.TurnRequest
@@ -177,6 +247,12 @@ func (h *peerTestHandle) SteerRequests() []adapter.SteerRequest {
 
 func (h *peerTestHandle) StartTurn(_ context.Context, req adapter.TurnRequest) error {
 	h.mu.Lock()
+	if h.failNextTurnErr != nil {
+		err := h.failNextTurnErr
+		h.failNextTurnErr = nil
+		h.mu.Unlock()
+		return err
+	}
 	reqCopy := adapter.TurnRequest{
 		TurnID:      req.TurnID,
 		Prompt:      req.Prompt,
@@ -889,7 +965,23 @@ func TestPeerSendGuardrailsHopDepthCooldownAndAskOnWake(t *testing.T) {
 	peerB := dialLocalRPC(t, ctx, srv, hB.extraEnv["SKEIN_PEER_TOKEN"])
 	peerC := dialLocalRPC(t, ctx, srv, hC.extraEnv["SKEIN_PEER_TOKEN"])
 
-	// 3a. Default policy is ambient_read: silent send allowed, wake rejected with ErrPeerDisabled.
+	// 3a. Default policy is auto_collaborate; switching explicitly to ambient_read allows
+	// silent send while rejecting wake with ErrPeerDisabled.
+	var defPolRes protocol.PeerPolicyGetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicyGet, protocol.PeerPolicyGetParams{
+		ProjectID: proj.ID,
+	}, &defPolRes); err != nil {
+		t.Fatalf("peer.policy_get default: %v", err)
+	}
+	if defPolRes.Policy.Policy != protocol.PeerPolicyAutoCollaborate {
+		t.Fatalf("expected default peer policy auto_collaborate, got %+v", defPolRes.Policy)
+	}
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID, Policy: ptrMode(protocol.PeerPolicyAmbientRead),
+	}, &polRes); err != nil {
+		t.Fatalf("set policy=ambient_read: %v", err)
+	}
 	var silentRes protocol.PeerSendResult
 	if err := peerA.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
 		ToSessionID: sessB.ID, Body: "silent note", Wake: false,
@@ -903,7 +995,6 @@ func TestPeerSendGuardrailsHopDepthCooldownAndAskOnWake(t *testing.T) {
 	}
 
 	// 3b. Policy "off": even silent send is rejected with ErrPeerDisabled.
-	var polRes protocol.PeerPolicySetResult
 	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
 		ProjectID: proj.ID, Policy: ptrMode(protocol.PeerPolicyOff),
 	}, &polRes); err != nil {
@@ -1553,9 +1644,25 @@ func TestPeerSessionMentionHydrationSanitizationAndIsolation(t *testing.T) {
 	}
 	srv.PeerPresence().Sync(ctx)
 
-	// 1. StartTurn with @session attachment under default ambient_read policy:
-	//    Harness receives rich hydrated <skein_mentioned_session> XML, while SQLite
-	//    EventTurnStarted keeps the clean original attachment (zero XML pollution!).
+	// 1. Default policy is auto_collaborate; explicitly switch to ambient_read to test read-only
+	//    hydration on StartTurn: Harness receives rich hydrated <skein_mentioned_session> XML,
+	//    while SQLite EventTurnStarted keeps the clean original attachment (zero XML pollution!).
+	var defPolRes protocol.PeerPolicyGetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicyGet, protocol.PeerPolicyGetParams{
+		ProjectID: proj1.ID,
+	}, &defPolRes); err != nil {
+		t.Fatalf("peer.policy_get default: %v", err)
+	}
+	if defPolRes.Policy.Policy != protocol.PeerPolicyAutoCollaborate {
+		t.Fatalf("expected default peer policy auto_collaborate, got %+v", defPolRes.Policy)
+	}
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj1.ID,
+		Policy:    ptrMode(protocol.PeerPolicyAmbientRead),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy_set ambient_read: %v", err)
+	}
 	var t1 daemon.StartTurnRPCResult
 	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
 		StartTurnParams: protocol.StartTurnParams{
@@ -1636,7 +1743,6 @@ func TestPeerSessionMentionHydrationSanitizationAndIsolation(t *testing.T) {
 	// 2. SteerTurn with @session attachment under auto_collaborate policy (with adapter echoing
 	//    req.Attachments): Harness receives hydrated XML with send/ask hint, while EventTurnSteered
 	//    in SQLite preserves the clean original attachment!
-	var polRes protocol.PeerPolicySetResult
 	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
 		ProjectID: proj1.ID,
 		Policy:    ptrMode(protocol.PeerPolicyAutoCollaborate),
@@ -1686,8 +1792,8 @@ func TestPeerSessionMentionHydrationSanitizationAndIsolation(t *testing.T) {
 		"<skein_mentioned_session",
 		`policy="auto_collaborate"`,
 		"internal/auth/refresh.go",
-		"skeind peer send --to " + sessB.ID,
-		"skeind peer ask --to " + sessB.ID,
+		"skeind peer send " + sessB.ID,
+		"skeind peer ask " + sessB.ID,
 	} {
 		if !strings.Contains(hydratedSteer, want) {
 			t.Fatalf("hydrated SteerTurn XML missing %q:\n%s", want, hydratedSteer)
@@ -1859,5 +1965,912 @@ func TestPeerSessionMentionHydrationSanitizationAndIsolation(t *testing.T) {
 	}
 	if hydratedCount != 2 {
 		t.Fatalf("expected 2 hydrated session attachments, got %d", hydratedCount)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// 7. SKEIND_BIN Injection in PeerAuthManager.BuildSessionEnv
+// -----------------------------------------------------------------------------
+
+func TestPeerAuthSkeindBinInjection(t *testing.T) {
+	homeDir := t.TempDir()
+	mgr := daemon.NewPeerAuthManager(homeDir, func() (string, string) {
+		return "http://127.0.0.1:41234", "ws://127.0.0.1:41234/ws"
+	})
+
+	// Under `go test`, os.Executable() is a *.test binary and must NOT be injected as SKEIND_BIN.
+	envDefault := mgr.BuildSessionEnv("sess_bin_1", "proj_1")
+	if envDefault == nil {
+		t.Fatal("expected non-nil session env")
+	}
+	if got := envDefault["SKEIND_BIN"]; got != "" {
+		t.Fatalf("expected SKEIND_BIN unset for test binary, got %q", got)
+	}
+
+	// Explicit override injects SKEIND_BIN deterministically.
+	customBin := filepath.Join(t.TempDir(), "skeind")
+	mgr.SetSkeindBin(customBin)
+	envOverride := mgr.BuildSessionEnv("sess_bin_1", "proj_1")
+	if got := envOverride["SKEIND_BIN"]; got != filepath.Clean(customBin) {
+		t.Fatalf("SKEIND_BIN = %q, want %q", got, filepath.Clean(customBin))
+	}
+
+	// Clearing override restores automatic detection.
+	mgr.SetSkeindBin("")
+	envReset := mgr.BuildSessionEnv("sess_bin_1", "proj_1")
+	if got := envReset["SKEIND_BIN"]; got != "" {
+		t.Fatalf("expected SKEIND_BIN cleared after reset, got %q", got)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// 8. peer.harnesses Discovery, BinaryPath Scrubbing & Policy/Scope Guardrails
+// -----------------------------------------------------------------------------
+
+func TestPeerHarnessesDiscoveryScrubAndSecurity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drvCodex := newPeerTestDriver(protocol.HarnessCodex, true)
+	drvCodex.SetBinaryPath("/opt/secret/bin/codex")
+	drvCodex.SetModels([]protocol.ModelInfo{
+		{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", Efforts: []string{"low", "medium", "high"}, Default: true},
+		{ID: "gpt-5-mini", DisplayName: "GPT-5 Mini", Efforts: []string{"low", "medium"}},
+	})
+	drvOMP := newPeerTestDriver(protocol.HarnessOMP, true)
+	drvOMP.SetBinaryPath("/opt/secret/bin/omp")
+	drvOMP.SetModels([]protocol.ModelInfo{
+		{ID: "claude-sonnet-4", DisplayName: "Claude Sonnet 4", Efforts: []string{"medium", "high", "max"}, Default: true},
+	})
+	drvDroid := newPeerTestDriver(protocol.HarnessDroid, false)
+	drvDroid.SetBinaryPath("/opt/secret/bin/droid")
+	drvDroid.SetAvailable(false)
+	drvPTY := newPeerTestDriver(protocol.HarnessPTY, false)
+	drvPTY.SetBinaryPath("/bin/sh")
+
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drvCodex, drvOMP, drvDroid, drvPTY},
+		SkipCatalogPrewarm: true,
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+
+	repo1 := initGitRepo(t)
+	repo2 := initGitRepo(t)
+	var proj1, proj2 daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo1, Name: "harnesses-1"}, &proj1); err != nil {
+		t.Fatalf("project.open 1: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo2, Name: "harnesses-2"}, &proj2); err != nil {
+		t.Fatalf("project.open 2: %v", err)
+	}
+
+	var sessA protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj1.ID, Title: "Caller", Harness: protocol.HarnessCodex,
+	}, &sessA); err != nil {
+		t.Fatalf("create sessA: %v", err)
+	}
+	hA := drvCodex.HandleForSession(sessA.ID)
+	peerCli := dialLocalRPC(t, ctx, srv, hA.extraEnv["SKEIN_PEER_TOKEN"])
+
+	// 1. Peer lists all structured harnesses -> excludes PTY, scrubs BinaryPath, returns models & efforts.
+	var res protocol.PeerHarnessesResult
+	if err := peerCli.Call(ctx, protocol.MethodPeerHarnesses, protocol.PeerHarnessesParams{}, &res); err != nil {
+		t.Fatalf("peer.harnesses: %v", err)
+	}
+	if len(res.Harnesses) != 3 {
+		t.Fatalf("expected 3 structured harnesses (codex, omp, droid; no pty), got %d: %+v", len(res.Harnesses), res.Harnesses)
+	}
+	seen := make(map[protocol.HarnessKind]protocol.HarnessInfo, len(res.Harnesses))
+	for _, hi := range res.Harnesses {
+		if hi.Kind == protocol.HarnessPTY {
+			t.Fatalf("peer.harnesses must never expose PTY: %+v", hi)
+		}
+		if hi.BinaryPath != "" {
+			t.Fatalf("peer.harnesses must scrub BinaryPath, got %q on %s", hi.BinaryPath, hi.Kind)
+		}
+		seen[hi.Kind] = hi
+	}
+	if !seen[protocol.HarnessCodex].Available || len(seen[protocol.HarnessCodex].Models) != 2 {
+		t.Fatalf("unexpected codex harness info: %+v", seen[protocol.HarnessCodex])
+	}
+	if seen[protocol.HarnessDroid].Available {
+		t.Fatalf("expected droid Available=false, got %+v", seen[protocol.HarnessDroid])
+	}
+
+	// Verify admin auth.handshake still retains real BinaryPath (scrubbing happened on clones only).
+	var hsInfo protocol.AuthHandshakeResponse
+	if err := adminCli.Call(ctx, protocol.MethodAuthHandshake, nil, &hsInfo); err != nil {
+		t.Fatalf("auth.handshake: %v", err)
+	}
+	foundCodexBin := false
+	for _, hi := range hsInfo.Harnesses {
+		if hi.Kind == protocol.HarnessCodex && hi.BinaryPath == "/opt/secret/bin/codex" {
+			foundCodexBin = true
+		}
+	}
+	if !foundCodexBin {
+		t.Fatalf("expected admin auth.handshake to preserve BinaryPath, got %+v", hsInfo.Harnesses)
+	}
+
+	// 2. Filter by harness + refresh=true keeps BinaryPath scrubbed.
+	var filtered protocol.PeerHarnessesResult
+	if err := peerCli.Call(ctx, protocol.MethodPeerHarnesses, protocol.PeerHarnessesParams{
+		Harness: protocol.HarnessOMP,
+		Refresh: true,
+	}, &filtered); err != nil {
+		t.Fatalf("peer.harnesses(omp, refresh): %v", err)
+	}
+	if len(filtered.Harnesses) != 1 || filtered.Harnesses[0].Kind != protocol.HarnessOMP || filtered.Harnesses[0].BinaryPath != "" {
+		t.Fatalf("unexpected filtered peer.harnesses result: %+v", filtered)
+	}
+
+	// 3. Invalid filter (pty / unknown) returns CodeInvalidParams.
+	for _, bad := range []protocol.HarnessKind{protocol.HarnessPTY, "bogus"} {
+		err := peerCli.Call(ctx, protocol.MethodPeerHarnesses, protocol.PeerHarnessesParams{Harness: bad}, &filtered)
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeInvalidParams {
+			t.Fatalf("expected CodeInvalidParams for harness=%q, got %v", bad, err)
+		}
+	}
+
+	// 4. Cross-project scope denied.
+	if err := peerCli.Call(ctx, protocol.MethodPeerHarnesses, protocol.PeerHarnessesParams{ProjectID: proj2.ID}, &filtered); !protocol.IsErrorCode(err, protocol.ErrPeerScopeDenied) {
+		t.Fatalf("expected ErrPeerScopeDenied on cross-project peer.harnesses, got %v", err)
+	}
+
+	// 5. Policy off rejects peer.harnesses with ErrPeerDisabled.
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj1.ID, Policy: ptrMode(protocol.PeerPolicyOff),
+	}, &polRes); err != nil {
+		t.Fatalf("set policy=off: %v", err)
+	}
+	if err := peerCli.Call(ctx, protocol.MethodPeerHarnesses, protocol.PeerHarnessesParams{}, &filtered); !protocol.IsErrorCode(err, protocol.ErrPeerDisabled) {
+		t.Fatalf("expected ErrPeerDisabled under policy=off, got %v", err)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// 9. peer.spawn Happy Path, Worktree Inheritance/Creation, Atomic Rollback &
+//    Orchestrator Hardening
+// -----------------------------------------------------------------------------
+
+func TestPeerSpawnHappyPathWorktreeAndAtomicRollback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	drvCodex := newPeerTestDriver(protocol.HarnessCodex, true)
+	drvCodex.SetModels([]protocol.ModelInfo{
+		{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", Efforts: []string{"low", "medium", "high"}, Default: true},
+	})
+	drvOMP := newPeerTestDriver(protocol.HarnessOMP, true)
+	drvOMP.SetModels([]protocol.ModelInfo{
+		{ID: "claude-sonnet-4", DisplayName: "Claude Sonnet 4", Efforts: []string{"medium", "high", "max"}, Default: true},
+	})
+
+	autoPol := protocol.DefaultPeerPolicy()
+	autoPol.Policy = protocol.PeerPolicyAutoCollaborate
+	autoPol.WakeCooldownSec = 0
+
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drvCodex, drvOMP},
+		PeerPolicy:         &autoPol,
+		SkipCatalogPrewarm: true,
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+
+	repo1 := initGitRepo(t)
+	repo2 := initGitRepo(t)
+	var proj1, proj2 daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo1, Name: "spawn-main"}, &proj1); err != nil {
+		t.Fatalf("project.open 1: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo2, Name: "spawn-other"}, &proj2); err != nil {
+		t.Fatalf("project.open 2: %v", err)
+	}
+
+	// Create a secondary worktree in proj1 and bind parent session A to it to verify default worktree inheritance.
+	wtADir := filepath.Join(t.TempDir(), "wt-parent-a")
+	var wtA protocol.WorktreeInfo
+	if err := adminCli.Call(ctx, protocol.MethodWorktreeCreate, daemon.WorktreeCreateParams{
+		ProjectID: proj1.ID,
+		Branch:    "feat/parent-a",
+		Path:      wtADir,
+	}, &wtA); err != nil {
+		t.Fatalf("worktree.create wtA: %v", err)
+	}
+
+	// Orchestrator hardening: session.create MUST reject cross-project worktree_id & unknown access_mode.
+	var wtOtherList []protocol.WorktreeInfo
+	if err := adminCli.Call(ctx, protocol.MethodWorktreeList, daemon.ProjectIDParams{ProjectID: proj2.ID}, &wtOtherList); err != nil || len(wtOtherList) == 0 {
+		t.Fatalf("worktree.list proj2: %v len=%d", err, len(wtOtherList))
+	}
+	var badSess protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj1.ID, WorktreeID: wtOtherList[0].ID, Harness: protocol.HarnessCodex,
+	}, &badSess); !protocol.IsErrorCode(err, protocol.ErrPeerScopeDenied) {
+		t.Fatalf("expected ErrPeerScopeDenied on cross-project worktree_id in session.create, got %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj1.ID, Harness: protocol.HarnessCodex, AccessMode: protocol.AccessMode("super_admin"),
+	}, &badSess); err == nil {
+		t.Fatal("expected invalid access_mode in session.create to fail")
+	} else {
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeInvalidParams {
+			t.Fatalf("expected CodeInvalidParams for invalid access_mode, got %v", err)
+		}
+	}
+
+	var parentSess protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID:  proj1.ID,
+		WorktreeID: wtA.ID,
+		Title:      "Parent Alpha",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessAutoEdit,
+	}, &parentSess); err != nil {
+		t.Fatalf("create parentSess: %v", err)
+	}
+	hParent := drvCodex.HandleForSession(parentSess.ID)
+	peerParent := dialLocalRPC(t, ctx, srv, hParent.extraEnv["SKEIN_PEER_TOKEN"])
+
+	// 1. Happy path spawn: explicit harness/model/effort/prompt, inherits caller worktree by default,
+	//    allows monotonic downgrade (auto_edit -> plan), sets ParentSessionID, dispatches at hop=1,
+	//    emits PeerMsgSpawn, and includes <reply_hint> in child's Turn 1 prompt!
+	drvOMP.SetHoldNewTurns(true)
+	var spawnRes protocol.PeerSpawnResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		FromSessionID:   "sess_spoofed_ignored",
+		Harness:         protocol.HarnessOMP,
+		Model:           "Claude Sonnet 4", // display name -> resolves to canonical ID "claude-sonnet-4"
+		ReasoningEffort: "HIGH",            // normalizes to "high"
+		Prompt:          "Audit internal/auth.go for token leaks",
+		Artifacts:       []string{"internal/auth.go"},
+		AccessMode:      protocol.AccessPlan,
+	}, &spawnRes); err != nil {
+		t.Fatalf("peer.spawn happy path: %v", err)
+	}
+	drvOMP.SetHoldNewTurns(false)
+
+	child := spawnRes.Session
+	if child.ID == "" || child.ParentSessionID != parentSess.ID {
+		t.Fatalf("expected child ParentSessionID=%q, got %+v", parentSess.ID, child)
+	}
+	if child.WorktreeID != wtA.ID {
+		t.Fatalf("expected child to inherit caller worktree %q, got %q", wtA.ID, child.WorktreeID)
+	}
+	if child.Harness != protocol.HarnessOMP || child.Model != "claude-sonnet-4" || child.ReasoningEffort != "high" || child.AccessMode != protocol.AccessPlan {
+		t.Fatalf("unexpected child config: %+v", child)
+	}
+	if !spawnRes.Dispatched || spawnRes.HopDepth != 1 || spawnRes.DeliveredSeq == 0 {
+		t.Fatalf("unexpected spawn dispatch metadata: %+v", spawnRes)
+	}
+	if spawnRes.Message == nil || spawnRes.Message.Kind != protocol.PeerMsgSpawn ||
+		spawnRes.Message.FromSessionID != parentSess.ID || spawnRes.Message.ToSessionID != child.ID {
+		t.Fatalf("unexpected PeerMsgSpawn message: %+v", spawnRes.Message)
+	}
+	if gotHop := srv.Orchestrator().ActiveTurnHopDepth(child.ID); gotHop != 1 {
+		t.Fatalf("expected child active turn hopDepth=1, got %d", gotHop)
+	}
+
+	// Verify ParentSessionID persisted in SQLite.
+	persistedChild, err := srv.Store().GetSession(ctx, child.ID)
+	if err != nil || persistedChild.ParentSessionID != parentSess.ID {
+		t.Fatalf("persisted child mismatch: sess=%+v err=%v", persistedChild, err)
+	}
+
+	// Verify child handle received <skein_peer_message kind="spawn"> with <reply_hint> & <artifacts>.
+	hChild := drvOMP.HandleForSession(child.ID)
+	if hChild == nil {
+		t.Fatal("expected live handle for spawned child")
+	}
+	childReqs := hChild.TurnRequests()
+	if len(childReqs) != 1 {
+		t.Fatalf("expected 1 turn request on spawned child, got %d", len(childReqs))
+	}
+	wantHint := fmt.Sprintf(`<reply_hint>Reply to %s using: skeind peer send %s "<answer>" --wake --kind answer</reply_hint>`, parentSess.ID, parentSess.ID)
+	for _, want := range []string{
+		"<skein_peer_message",
+		`kind="spawn"`,
+		fmt.Sprintf("from=%q", parentSess.ID),
+		"Audit internal/auth.go for token leaks",
+		"<artifacts>internal/auth.go</artifacts>",
+		wantHint,
+	} {
+		if !strings.Contains(childReqs[0].Prompt, want) {
+			t.Fatalf("child initial prompt missing %q:\n%s", want, childReqs[0].Prompt)
+		}
+	}
+	hChild.ReleaseAllTurns()
+	waitForCondition(t, 4*time.Second, "spawned child finishes Turn 1", func() bool {
+		return !srv.Orchestrator().IsSessionRunning(child.ID)
+	})
+
+	// Verify peer.list immediately sees spawned child.
+	var listRes protocol.PeerListResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerList, protocol.PeerListParams{}, &listRes); err != nil {
+		t.Fatalf("peer.list after spawn: %v", err)
+	}
+	foundChildInList := false
+	for _, p := range listRes.Peers {
+		if p.SessionID == child.ID {
+			foundChildInList = true
+		}
+	}
+	if !foundChildInList {
+		t.Fatalf("expected peer.list to include spawned child %q, got %+v", child.ID, listRes.Peers)
+	}
+
+	// 2. Spawn with CreateWorktree: true creates an isolated worktree and rejects pre-existing branch with CodeConflict.
+	var isoRes protocol.PeerSpawnResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness:        protocol.HarnessOMP,
+		CreateWorktree: true,
+		WorktreeBranch: "feat/peer-iso-1",
+		Title:          "Isolated Worker",
+	}, &isoRes); err != nil {
+		t.Fatalf("peer.spawn create_worktree: %v", err)
+	}
+	if isoRes.Dispatched || isoRes.Session.WorktreeID == "" || isoRes.Session.WorktreeID == wtA.ID {
+		t.Fatalf("expected idle child in fresh isolated worktree, got %+v", isoRes)
+	}
+	isoWT, err := srv.Store().GetWorktree(ctx, isoRes.Session.WorktreeID)
+	if err != nil || isoWT.Branch != "feat/peer-iso-1" {
+		t.Fatalf("unexpected isolated worktree: %+v err=%v", isoWT, err)
+	}
+	if _, statErr := os.Stat(isoWT.Path); statErr != nil {
+		t.Fatalf("expected isolated worktree path %q to exist: %v", isoWT.Path, statErr)
+	}
+
+	// Spawning again with the same branch MUST fail with CodeConflict without deleting the existing branch.
+	var dupRes protocol.PeerSpawnResult
+	dupErr := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness:        protocol.HarnessOMP,
+		CreateWorktree: true,
+		WorktreeBranch: "feat/peer-iso-1",
+	}, &dupRes)
+	var dupRPCErr *protocol.RPCError
+	if !errors.As(dupErr, &dupRPCErr) || dupRPCErr.Code != protocol.CodeConflict {
+		t.Fatalf("expected CodeConflict for pre-existing branch in peer.spawn, got %v", dupErr)
+	}
+
+	// Invalid branch / base ref fail with CodeInvalidParams.
+	for _, badParams := range []protocol.PeerSpawnParams{
+		{Harness: protocol.HarnessOMP, CreateWorktree: true, WorktreeBranch: "--bad-branch"},
+		{Harness: protocol.HarnessOMP, CreateWorktree: true, WorktreeBranch: "feat/good-name", BaseBranch: "--bad-base"},
+		{Harness: protocol.HarnessOMP, WorktreeID: wtA.ID, CreateWorktree: true},
+	} {
+		err := peerParent.Call(ctx, protocol.MethodPeerSpawn, badParams, &dupRes)
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeInvalidParams {
+			t.Fatalf("expected CodeInvalidParams for %+v, got %v", badParams, err)
+		}
+	}
+
+	// 3. Atomic rollback on StartPeerTurn failure: cleans up child session, auto-worktree dir/DB row,
+	//    newly created branch, and leaks zero orphan PeerMessages!
+	sessionsBefore, err := srv.Store().ListSessions(ctx, proj1.ID, true)
+	if err != nil {
+		t.Fatalf("ListSessions before rollback test: %v", err)
+	}
+	wtsBefore, err := srv.Store().ListWorktrees(ctx, proj1.ID)
+	if err != nil {
+		t.Fatalf("ListWorktrees before rollback test: %v", err)
+	}
+	msgsBefore, err := srv.Store().ListPeerMessages(ctx, store.PeerMessageFilter{ProjectID: proj1.ID})
+	if err != nil {
+		t.Fatalf("ListPeerMessages before rollback test: %v", err)
+	}
+
+	drvOMP.SetFailNextStartTurn(errors.New("simulated initial prompt dispatch crash"))
+	var failSpawnRes protocol.PeerSpawnResult
+	failErr := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness:        protocol.HarnessOMP,
+		CreateWorktree: true,
+		WorktreeBranch: "feat/rollback-clean-branch",
+		Prompt:         "this dispatch will fail atomically",
+	}, &failSpawnRes)
+	if failErr == nil || !strings.Contains(failErr.Error(), "simulated initial prompt dispatch crash") {
+		t.Fatalf("expected StartPeerTurn failure propagated, got %v", failErr)
+	}
+
+	sessionsAfter, _ := srv.Store().ListSessions(ctx, proj1.ID, true)
+	wtsAfter, _ := srv.Store().ListWorktrees(ctx, proj1.ID)
+	msgsAfter, _ := srv.Store().ListPeerMessages(ctx, store.PeerMessageFilter{ProjectID: proj1.ID})
+	if len(sessionsAfter) != len(sessionsBefore) {
+		t.Fatalf("atomic rollback leaked session: before=%d after=%d", len(sessionsBefore), len(sessionsAfter))
+	}
+	if len(wtsAfter) != len(wtsBefore) {
+		t.Fatalf("atomic rollback leaked worktree row: before=%d after=%d", len(wtsBefore), len(wtsAfter))
+	}
+	if len(msgsAfter) != len(msgsBefore) {
+		t.Fatalf("atomic rollback leaked peer message: before=%d after=%d", len(msgsBefore), len(msgsAfter))
+	}
+	wtMgr := worktree.NewManager("")
+	existsRollbackBranch, err := wtMgr.BranchExists(ctx, repo1, "feat/rollback-clean-branch")
+	if err != nil || existsRollbackBranch {
+		t.Fatalf("expected newly created rollback branch deleted, exists=%v err=%v", existsRollbackBranch, err)
+	}
+
+	// 4. Safe rollbackAutoWorktree MUST NEVER delete a pre-existing user branch when CreateSession fails!
+	runGitCmd(t, repo1, "branch", "feat/preexisting-user-branch")
+	drvOMP.SetFailNextStartSession(errors.New("simulated driver start failure"))
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID:      proj1.ID,
+		Harness:        protocol.HarnessOMP,
+		CreateWorktree: true,
+		WorktreeBranch: "feat/preexisting-user-branch",
+	}, &badSess); err == nil {
+		t.Fatal("expected session.create with failing driver to return error")
+	}
+	stillExists, err := wtMgr.BranchExists(ctx, repo1, "feat/preexisting-user-branch")
+	if err != nil || !stillExists {
+		t.Fatalf("pre-existing user branch MUST be preserved on rollback! exists=%v err=%v", stillExists, err)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// 10. peer.spawn Security Guardrails (Policies, ask_on_wake BoundaryPeerSpawn,
+//     AccessMode Clamp, Catalog Validation, Lineage/Hop Breaker, Cooldown & Caps)
+// -----------------------------------------------------------------------------
+
+func TestPeerSpawnSecurityGuardrails(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	drvCodex := newPeerTestDriver(protocol.HarnessCodex, true)
+	drvCodex.SetModels([]protocol.ModelInfo{
+		{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", Efforts: []string{"low", "medium", "high"}, Default: true},
+	})
+	drvOMP := newPeerTestDriver(protocol.HarnessOMP, true)
+	drvOMP.SetModels([]protocol.ModelInfo{
+		{ID: "claude-sonnet-4", DisplayName: "Claude Sonnet 4", Efforts: []string{"medium", "high"}, Default: true},
+	})
+	drvDroid := newPeerTestDriver(protocol.HarnessDroid, false)
+	drvDroid.SetAvailable(false)
+
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drvCodex, drvOMP, drvDroid},
+		SkipCatalogPrewarm: true,
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+
+	repo1 := initGitRepo(t)
+	repo2 := initGitRepo(t)
+	var proj1, proj2 daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo1, Name: "spawn-sec-1"}, &proj1); err != nil {
+		t.Fatalf("project.open 1: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo2, Name: "spawn-sec-2"}, &proj2); err != nil {
+		t.Fatalf("project.open 2: %v", err)
+	}
+
+	var wtOther []protocol.WorktreeInfo
+	if err := adminCli.Call(ctx, protocol.MethodWorktreeList, daemon.ProjectIDParams{ProjectID: proj2.ID}, &wtOther); err != nil || len(wtOther) == 0 {
+		t.Fatalf("worktree.list proj2: %v", err)
+	}
+
+	var sessFull, sessPlan protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj1.ID, Title: "FullAuto Caller", Harness: protocol.HarnessCodex, AccessMode: protocol.AccessFullAuto,
+	}, &sessFull); err != nil {
+		t.Fatalf("create sessFull: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj1.ID, Title: "Plan Caller", Harness: protocol.HarnessCodex, AccessMode: protocol.AccessPlan,
+	}, &sessPlan); err != nil {
+		t.Fatalf("create sessPlan: %v", err)
+	}
+
+	peerFull := dialLocalRPC(t, ctx, srv, drvCodex.HandleForSession(sessFull.ID).extraEnv["SKEIN_PEER_TOKEN"])
+	peerPlan := dialLocalRPC(t, ctx, srv, drvCodex.HandleForSession(sessPlan.ID).extraEnv["SKEIN_PEER_TOKEN"])
+
+	// 1. session.create remains strictly blocked (CodeUnauthorized) for peer tokens.
+	var dummy any
+	if err := peerFull.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj1.ID, Harness: protocol.HarnessCodex,
+	}, &dummy); err == nil {
+		t.Fatal("expected session.create blocked for peer")
+	} else {
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeUnauthorized {
+			t.Fatalf("expected CodeUnauthorized for peer session.create, got %v", err)
+		}
+	}
+
+	// 2. Policy off & ambient_read reject peer.spawn with ErrPeerDisabled.
+	var polRes protocol.PeerPolicySetResult
+	for _, blockedMode := range []protocol.PeerPolicyMode{protocol.PeerPolicyOff, protocol.PeerPolicyAmbientRead} {
+		if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+			ProjectID: proj1.ID, Policy: ptrMode(blockedMode),
+		}, &polRes); err != nil {
+			t.Fatalf("set policy=%s: %v", blockedMode, err)
+		}
+		var r protocol.PeerSpawnResult
+		if err := peerFull.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+			Harness: protocol.HarnessCodex,
+		}, &r); !protocol.IsErrorCode(err, protocol.ErrPeerDisabled) {
+			t.Fatalf("expected ErrPeerDisabled for peer.spawn under %s, got %v", blockedMode, err)
+		}
+	}
+
+	// 3. ask_on_wake: anchors BoundaryPeerSpawn approval on caller (NEVER auto-approves even under AccessFullAuto),
+	//    DecisionDeny rolls back cooldown, DecisionApproveSession caches ONLY per (caller, harness).
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID:       proj1.ID,
+		Policy:          ptrMode(protocol.PeerPolicyAskOnWake),
+		WakeCooldownSec: ptrInt(30),
+	}, &polRes); err != nil {
+		t.Fatalf("set policy=ask_on_wake cooldown=30: %v", err)
+	}
+
+	denyErrCh := make(chan error, 1)
+	go func() {
+		var r protocol.PeerSpawnResult
+		denyErrCh <- peerFull.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+			Harness: protocol.HarnessCodex,
+			Model:   "gpt-5-codex",
+			Prompt:  "spawn to deny",
+		}, &r)
+	}()
+
+	var pending []protocol.ApprovalRequest
+	waitForCondition(t, 4*time.Second, "pending BoundaryPeerSpawn approval on caller", func() bool {
+		if err := adminCli.Call(ctx, protocol.MethodApprovalList, daemon.ApprovalListParams{SessionID: sessFull.ID}, &pending); err != nil {
+			return false
+		}
+		return len(pending) == 1
+	})
+	if pending[0].SessionID != sessFull.ID || pending[0].Boundary != protocol.BoundaryPeerSpawn || pending[0].ReasonCode != "peer_spawn" {
+		t.Fatalf("unexpected spawn approval request: %+v", pending[0])
+	}
+	var resApr protocol.ApprovalResolution
+	if err := adminCli.Call(ctx, protocol.MethodApprovalRespond, protocol.RespondApprovalParams{
+		ApprovalID: pending[0].ApprovalID,
+		SessionID:  sessFull.ID,
+		Decision:   protocol.DecisionDeny,
+	}, &resApr); err != nil {
+		t.Fatalf("approval.respond deny: %v", err)
+	}
+	if err := <-denyErrCh; !protocol.IsErrorCode(err, protocol.ErrPeerDisabled) {
+		t.Fatalf("expected ErrPeerDisabled on denied spawn, got %v", err)
+	}
+
+	// Immediately retry (proves denied approval rolled back the 30s cooldown reservation!) and ApproveSession for codex.
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID:       proj1.ID,
+		Policy:          ptrMode(protocol.PeerPolicyAskOnWake),
+		WakeCooldownSec: ptrInt(0),
+	}, &polRes); err != nil {
+		t.Fatalf("set cooldown=0 for session grant test: %v", err)
+	}
+
+	aprResCh := make(chan protocol.PeerSpawnResult, 1)
+	aprErrCh := make(chan error, 1)
+	go func() {
+		var r protocol.PeerSpawnResult
+		err := peerFull.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+			Harness: protocol.HarnessCodex,
+		}, &r)
+		aprResCh <- r
+		aprErrCh <- err
+	}()
+	waitForCondition(t, 4*time.Second, "second pending BoundaryPeerSpawn approval", func() bool {
+		if err := adminCli.Call(ctx, protocol.MethodApprovalList, daemon.ApprovalListParams{SessionID: sessFull.ID}, &pending); err != nil {
+			return false
+		}
+		return len(pending) == 1
+	})
+	if err := adminCli.Call(ctx, protocol.MethodApprovalRespond, protocol.RespondApprovalParams{
+		ApprovalID: pending[0].ApprovalID,
+		SessionID:  sessFull.ID,
+		Decision:   protocol.DecisionApproveSession,
+	}, &resApr); err != nil {
+		t.Fatalf("approval.respond approve_session: %v", err)
+	}
+	if err := <-aprErrCh; err != nil {
+		t.Fatalf("approved spawn failed: %v", err)
+	}
+	_ = <-aprResCh
+
+	// Second codex spawn uses cached (sessFull, codex) grant -> succeeds immediately without approval!
+	var cachedSpawn protocol.PeerSpawnResult
+	if err := peerFull.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness: protocol.HarnessCodex,
+	}, &cachedSpawn); err != nil {
+		t.Fatalf("cached codex spawn failed: %v", err)
+	}
+
+	// Spawning a DIFFERENT harness (omp) MUST STILL prompt for BoundaryPeerSpawn approval!
+	ompErrCh := make(chan error, 1)
+	go func() {
+		var r protocol.PeerSpawnResult
+		ompErrCh <- peerFull.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+			Harness: protocol.HarnessOMP,
+		}, &r)
+	}()
+	waitForCondition(t, 4*time.Second, "BoundaryPeerSpawn approval required for different harness omp", func() bool {
+		if err := adminCli.Call(ctx, protocol.MethodApprovalList, daemon.ApprovalListParams{SessionID: sessFull.ID}, &pending); err != nil {
+			return false
+		}
+		return len(pending) == 1
+	})
+	if pending[0].Boundary != protocol.BoundaryPeerSpawn || !strings.Contains(pending[0].Command, "peer.spawn omp") {
+		t.Fatalf("expected BoundaryPeerSpawn for omp, got %+v", pending[0])
+	}
+	if err := adminCli.Call(ctx, protocol.MethodApprovalRespond, protocol.RespondApprovalParams{
+		ApprovalID: pending[0].ApprovalID,
+		SessionID:  sessFull.ID,
+		Decision:   protocol.DecisionApproveOnce,
+	}, &resApr); err != nil {
+		t.Fatalf("approval.respond approve_once omp: %v", err)
+	}
+	if err := <-ompErrCh; err != nil {
+		t.Fatalf("approved omp spawn failed: %v", err)
+	}
+
+	// Switch to auto_collaborate with cooldown=0 to test remaining guardrails cleanly.
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID:       proj1.ID,
+		Policy:          ptrMode(protocol.PeerPolicyAutoCollaborate),
+		MaxHopDepth:     ptrInt(2),
+		WakeCooldownSec: ptrInt(0),
+	}, &polRes); err != nil {
+		t.Fatalf("set auto_collaborate max_hop_depth=2: %v", err)
+	}
+
+	// 4. AccessMode monotonic privilege clamp: plan caller CANNOT escalate to ask / auto_edit / full_auto.
+	for _, higher := range []protocol.AccessMode{protocol.AccessAsk, protocol.AccessAutoEdit, protocol.AccessFullAuto} {
+		var r protocol.PeerSpawnResult
+		if err := peerPlan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+			Harness:    protocol.HarnessCodex,
+			AccessMode: higher,
+		}, &r); !protocol.IsErrorCode(err, protocol.ErrPeerScopeDenied) {
+			t.Fatalf("expected ErrPeerScopeDenied when plan caller requests access_mode=%s, got %v", higher, err)
+		}
+	}
+	// Plan caller omitting AccessMode inherits AccessPlan safely.
+	var planChildRes protocol.PeerSpawnResult
+	if err := peerPlan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness: protocol.HarnessCodex,
+	}, &planChildRes); err != nil {
+		t.Fatalf("plan caller default access_mode spawn failed: %v", err)
+	}
+	if planChildRes.Session.AccessMode != protocol.AccessPlan {
+		t.Fatalf("expected inherited AccessPlan, got %q", planChildRes.Session.AccessMode)
+	}
+
+	// 5. Cross-project project_id & worktree_id rejected with ErrPeerScopeDenied.
+	var scopeRes protocol.PeerSpawnResult
+	if err := peerPlan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		ProjectID: proj2.ID,
+		Harness:   protocol.HarnessCodex,
+	}, &scopeRes); !protocol.IsErrorCode(err, protocol.ErrPeerScopeDenied) {
+		t.Fatalf("expected ErrPeerScopeDenied on cross-project project_id, got %v", err)
+	}
+	if err := peerPlan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		WorktreeID: wtOther[0].ID,
+		Harness:    protocol.HarnessCodex,
+	}, &scopeRes); !protocol.IsErrorCode(err, protocol.ErrPeerScopeDenied) {
+		t.Fatalf("expected ErrPeerScopeDenied on cross-project worktree_id, got %v", err)
+	}
+
+	// 6. Catalog validation: unavailable harness, unknown model, unsupported effort, invalid effort, invalid harness.
+	{
+		var r protocol.PeerSpawnResult
+		err := peerPlan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+			Harness: protocol.HarnessDroid,
+		}, &r)
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeHarnessUnavailable {
+			t.Fatalf("expected CodeHarnessUnavailable for unavailable droid, got %v", err)
+		}
+
+		for _, tc := range []struct {
+			name   string
+			params protocol.PeerSpawnParams
+		}{
+			{"pty_harness", protocol.PeerSpawnParams{Harness: protocol.HarnessPTY}},
+			{"unknown_model", protocol.PeerSpawnParams{Harness: protocol.HarnessCodex, Model: "gpt-999-missing"}},
+			{"unsupported_effort", protocol.PeerSpawnParams{Harness: protocol.HarnessCodex, Model: "gpt-5-codex", ReasoningEffort: "ultra"}},
+			{"unsupported_effort_default_model", protocol.PeerSpawnParams{Harness: protocol.HarnessCodex, ReasoningEffort: "max"}},
+			{"invalid_effort", protocol.PeerSpawnParams{Harness: protocol.HarnessCodex, ReasoningEffort: "ludicrous"}},
+			{"invalid_access_mode", protocol.PeerSpawnParams{Harness: protocol.HarnessCodex, AccessMode: protocol.AccessMode("root")}},
+		} {
+			err := peerPlan.Call(ctx, protocol.MethodPeerSpawn, tc.params, &r)
+			var rpcErr *protocol.RPCError
+			if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeInvalidParams {
+				t.Fatalf("%s: expected CodeInvalidParams, got %v", tc.name, err)
+			}
+		}
+	}
+
+	// 7. Lineage depth circuit breaker (max_hop_depth = 2):
+	//    planChildRes is depth 1 -> can spawn grandchild (depth 2) -> grandchild CANNOT spawn depth 3!
+	peerDepth1 := dialLocalRPC(t, ctx, srv, drvCodex.HandleForSession(planChildRes.Session.ID).extraEnv["SKEIN_PEER_TOKEN"])
+	var depth2Res protocol.PeerSpawnResult
+	if err := peerDepth1.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness: protocol.HarnessCodex,
+	}, &depth2Res); err != nil {
+		t.Fatalf("depth 1 -> depth 2 spawn failed: %v", err)
+	}
+	if depth2Res.HopDepth != 2 {
+		t.Fatalf("expected HopDepth=2 for grandchild, got %d", depth2Res.HopDepth)
+	}
+	peerDepth2 := dialLocalRPC(t, ctx, srv, drvCodex.HandleForSession(depth2Res.Session.ID).extraEnv["SKEIN_PEER_TOKEN"])
+	var depth3Res protocol.PeerSpawnResult
+	if err := peerDepth2.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness: protocol.HarnessCodex,
+	}, &depth3Res); !protocol.IsErrorCode(err, protocol.ErrPeerHopLimitExceeded) {
+		t.Fatalf("expected ErrPeerHopLimitExceeded at lineage depth 3 (max=2), got %v", err)
+	}
+
+	// 8. Per-caller spawn cooldown (wake_cooldown_sec = 30).
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID:       proj1.ID,
+		WakeCooldownSec: ptrInt(30),
+	}, &polRes); err != nil {
+		t.Fatalf("set cooldown=30: %v", err)
+	}
+	var cd1, cd2 protocol.PeerSpawnResult
+	if err := peerPlan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness: protocol.HarnessCodex,
+	}, &cd1); err != nil {
+		t.Fatalf("first spawn before cooldown failed: %v", err)
+	}
+	if err := peerPlan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness: protocol.HarnessCodex,
+	}, &cd2); !protocol.IsErrorCode(err, protocol.ErrPeerRateLimited) {
+		t.Fatalf("expected ErrPeerRateLimited on immediate second spawn, got %v", err)
+	}
+
+	// 9. Horizontal children fan-out cap (maxSpawnedChildrenPerParent = 8) on a fresh project.
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID:       proj2.ID,
+		Policy:          ptrMode(protocol.PeerPolicyAutoCollaborate),
+		WakeCooldownSec: ptrInt(0),
+	}, &polRes); err != nil {
+		t.Fatalf("set proj2 auto_collaborate: %v", err)
+	}
+	var fanRoot protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj2.ID, Title: "Fanout Root", Harness: protocol.HarnessCodex,
+	}, &fanRoot); err != nil {
+		t.Fatalf("create fanRoot: %v", err)
+	}
+	peerFan := dialLocalRPC(t, ctx, srv, drvCodex.HandleForSession(fanRoot.ID).extraEnv["SKEIN_PEER_TOKEN"])
+	for i := 0; i < 8; i++ {
+		var r protocol.PeerSpawnResult
+		if err := peerFan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+			Harness: protocol.HarnessCodex,
+			Title:   fmt.Sprintf("Child-%d", i+1),
+		}, &r); err != nil {
+			t.Fatalf("fanout child #%d failed: %v", i+1, err)
+		}
+	}
+	var overCap protocol.PeerSpawnResult
+	if overCapErr := peerFan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness: protocol.HarnessCodex,
+		Title:   "Child-9-OverCap",
+	}, &overCap); !protocol.IsErrorCode(overCapErr, protocol.ErrPeerRateLimited) {
+		t.Fatalf("expected ErrPeerRateLimited on 9th child (cap=8), got %v", overCapErr)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// 11. Solo-Session Turn 1 <skein_peer_tools> Injection (Once-Only, Policy-Aware)
+// -----------------------------------------------------------------------------
+
+func TestPeerSoloToolsHintFirstTurnAndDelta(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		SkipCatalogPrewarm: true,
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "solo-tools"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var solo protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Solo Agent", Harness: protocol.HarnessCodex,
+	}, &solo); err != nil {
+		t.Fatalf("create solo: %v", err)
+	}
+	hSolo := drv.HandleForSession(solo.ID)
+
+	// 1. Under policy=off or ambient=off, solo Turn 1 MUST NOT inject anything and MUST NOT consume the one-shot flag.
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID, Policy: ptrMode(protocol.PeerPolicyOff),
+	}, &polRes); err != nil {
+		t.Fatalf("set policy=off: %v", err)
+	}
+	if xml := srv.PeerPresence().BuildAmbientPreamble(ctx, solo.ID, proj.ID, 400); xml != "" {
+		t.Fatalf("expected empty preamble under policy=off, got %q", xml)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID, Policy: ptrMode(protocol.PeerPolicyAutoCollaborate), Ambient: ptrAmbient(protocol.PeerAmbientOff),
+	}, &polRes); err != nil {
+		t.Fatalf("set ambient=off: %v", err)
+	}
+	if xml := srv.PeerPresence().BuildAmbientPreamble(ctx, solo.ID, proj.ID, 400); xml != "" {
+		t.Fatalf("expected empty preamble under ambient=off, got %q", xml)
+	}
+
+	// 2. Re-enable auto_collaborate + delta: Solo Turn 1 MUST inject <skein_peer_tools policy="auto_collaborate">!
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID, Policy: ptrMode(protocol.PeerPolicyAutoCollaborate), Ambient: ptrAmbient(protocol.PeerAmbientDelta),
+	}, &polRes); err != nil {
+		t.Fatalf("set auto_collaborate + delta: %v", err)
+	}
+	var t1 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: solo.ID, Prompt: "Plan the architecture"},
+	}, &t1); err != nil {
+		t.Fatalf("turn.start #1: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, solo.ID, t1.TurnID)
+
+	reqs := hSolo.TurnRequests()
+	if len(reqs) != 1 || len(reqs[0].Attachments) != 1 || reqs[0].Attachments[0].Kind != "peer_awareness" {
+		t.Fatalf("expected 1 peer_awareness attachment on solo Turn 1, got %+v", reqs)
+	}
+	toolsAtt := reqs[0].Attachments[0].Content
+	for _, want := range []string{
+		`<skein_peer_tools policy="auto_collaborate">`,
+		"skeind peer harnesses",
+		"skeind peer spawn",
+		"</skein_peer_tools>",
+	} {
+		if !strings.Contains(toolsAtt, want) {
+			t.Fatalf("solo Turn 1 peer_awareness missing %q:\n%s", want, toolsAtt)
+		}
+	}
+	if strings.Contains(toolsAtt, "<skein_workspace_peers") {
+		t.Fatalf("solo session should not emit empty <skein_workspace_peers>:\n%s", toolsAtt)
+	}
+
+	// 3. Turn 2 on same solo session (still no siblings): MUST inject ZERO peer_awareness!
+	var t2 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: solo.ID, Prompt: "Refine details"},
+	}, &t2); err != nil {
+		t.Fatalf("turn.start #2: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, solo.ID, t2.TurnID)
+
+	reqs = hSolo.TurnRequests()
+	if len(reqs) != 2 || len(reqs[1].Attachments) != 0 {
+		t.Fatalf("expected ZERO attachments on solo Turn 2, got %+v", reqs[1].Attachments)
+	}
+
+	// 4. Verify ambient_read solo session receives read-only <skein_peer_tools> (NO spawn/send).
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID, Policy: ptrMode(protocol.PeerPolicyAmbientRead), Ambient: ptrAmbient(protocol.PeerAmbientDelta),
+	}, &polRes); err != nil {
+		t.Fatalf("set ambient_read: %v", err)
+	}
+	var readOnlySess protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "ReadOnly Solo", Harness: protocol.HarnessCodex,
+	}, &readOnlySess); err != nil {
+		t.Fatalf("create readOnlySess: %v", err)
+	}
+	roXML := srv.PeerPresence().BuildAmbientPreamble(ctx, readOnlySess.ID, proj.ID, 400)
+	if !strings.Contains(roXML, `<skein_peer_tools policy="ambient_read">`) ||
+		!strings.Contains(roXML, "skeind peer harnesses") ||
+		strings.Contains(roXML, "skeind peer spawn") ||
+		strings.Contains(roXML, "skeind peer send") {
+		t.Fatalf("unexpected ambient_read tools hint XML:\n%s", roXML)
 	}
 }

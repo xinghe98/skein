@@ -23,7 +23,6 @@ expect fun platformIoDispatcher(): CoroutineDispatcher
 expect object PlatformBuildInfo {
     val versionName: String
     val hasNativeGoCore: Boolean
-    val transportLabelKey: String
 }
 
 interface PlatformClipboard {

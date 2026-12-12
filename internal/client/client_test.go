@@ -5586,3 +5586,160 @@ func TestResumeConnectionsWakesBackoffAndDetectsStaleLive(t *testing.T) {
 		t.Fatalf("expected manually disconnected host not to reconnect, got %d handshakes", mockC.handshakeCount.Load())
 	}
 }
+
+func TestSessionParentLineagePreservedAndPeerSpawnProjected(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-spawn", "spawn-box", token, nil)
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	var received atomic.Int32
+	pool := client.NewPool(client.PoolOptions{
+		DisableAutoReconnect: true,
+		OnEvent: func(_ string, _ protocol.EventEnvelope) {
+			received.Add(1)
+		},
+	})
+	defer func() { _ = pool.Close() }()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-spawn",
+		Name:    "spawn-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-spawn"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	// 1. EventSessionCreated establishes parent and child with ParentSessionID.
+	mock.appendEvent("sess-parent", "", protocol.EventSessionCreated, protocol.Session{
+		ID:        "sess-parent",
+		ProjectID: "proj-1",
+		HostID:    "host-spawn",
+		Title:     "Parent Coordinator",
+		Harness:   protocol.HarnessCodex,
+		Status:    protocol.SessionRunning,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	mock.appendEvent("sess-child", "", protocol.EventSessionCreated, protocol.Session{
+		ID:              "sess-child",
+		ProjectID:       "proj-1",
+		WorktreeID:      "wt-1",
+		HostID:          "host-spawn",
+		ParentSessionID: "sess-parent",
+		Title:           "Spawned Worker",
+		Harness:         protocol.HarnessAntigravity,
+		Model:           "gemini-3-pro",
+		Status:          protocol.SessionIdle,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	})
+	mock.appendEvent("sess-late", "", protocol.EventSessionCreated, protocol.Session{
+		ID:        "sess-late",
+		ProjectID: "proj-1",
+		HostID:    "host-spawn",
+		Title:     "Late Parented",
+		Harness:   protocol.HarnessOpenCode,
+		Status:    protocol.SessionIdle,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+
+	// 2. Partial EventSessionUpdated (empty ParentSessionID, no ProjectID) must NOT wipe ParentSessionID.
+	mock.appendEvent("sess-child", "", protocol.EventSessionUpdated, protocol.Session{
+		ID:        "sess-child",
+		Title:     "Spawned Worker (Renamed)",
+		Status:    protocol.SessionRunning,
+		UpdatedAt: now.Add(1 * time.Second),
+	})
+
+	// 3. Full-metadata EventSessionUpdated carrying ProjectID but omitted ParentSessionID must ALSO preserve ParentSessionID.
+	mock.appendEvent("sess-child", "", protocol.EventSessionUpdated, protocol.Session{
+		ID:         "sess-child",
+		ProjectID:  "proj-1",
+		WorktreeID: "wt-1",
+		Title:      "Spawned Worker (Active)",
+		Harness:    protocol.HarnessAntigravity,
+		Status:     protocol.SessionRunning,
+		Additions:  12,
+		Deletions:  3,
+		UpdatedAt:  now.Add(2 * time.Second),
+	})
+
+	// 4. EventSessionUpdated with a non-empty ParentSessionID populates ParentSessionID when previously empty.
+	mock.appendEvent("sess-late", "", protocol.EventSessionUpdated, protocol.Session{
+		ID:              "sess-late",
+		ParentSessionID: "sess-parent",
+		UpdatedAt:       now.Add(2 * time.Second),
+	})
+
+	// 5. EventPeerMessage with Kind: PeerMsgSpawn projects cleanly onto both parent and child timelines.
+	spawnMsg := protocol.PeerMessage{
+		ID:            "pmsg-spawn-1",
+		ProjectID:     "proj-1",
+		FromSessionID: "sess-parent",
+		FromTitle:     "Parent Coordinator",
+		FromHarness:   protocol.HarnessCodex,
+		ToSessionID:   "sess-child",
+		ToTitle:       "Spawned Worker (Active)",
+		Kind:          protocol.PeerMsgSpawn,
+		Body:          "Implement protocol and store contracts",
+		Artifacts:     []string{"pkg/protocol/methods.go", "internal/store/store.go"},
+		HopDepth:      1,
+		CreatedAt:     now.Add(3 * time.Second),
+	}
+	mock.appendEvent("sess-child", "", protocol.EventPeerMessage, protocol.PeerMessagePayload{Message: spawnMsg})
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		return received.Load() == 7
+	})
+
+	snap := pool.Snapshot()
+
+	child, ok := snap.Sessions["sess-child"]
+	if !ok {
+		t.Fatal("expected sess-child in snapshot")
+	}
+	if child.ParentSessionID != "sess-parent" {
+		t.Fatalf("sess-child.ParentSessionID = %q, want %q", child.ParentSessionID, "sess-parent")
+	}
+	if child.Title != "Spawned Worker (Active)" || child.Status != protocol.SessionRunning || child.Additions != 12 || child.Deletions != 3 {
+		t.Fatalf("unexpected sess-child state after updates: %+v", child)
+	}
+
+	late, ok := snap.Sessions["sess-late"]
+	if !ok || late.ParentSessionID != "sess-parent" {
+		t.Fatalf("expected sess-late ParentSessionID updated to sess-parent, got %+v ok=%v", late, ok)
+	}
+
+	parentTL := snap.Timelines["sess-parent"]
+	childTL := snap.Timelines["sess-child"]
+	if parentTL == nil || len(parentTL.PeerMessages) != 1 {
+		t.Fatalf("expected 1 PeerMsgSpawn on parent timeline, got %+v", parentTL)
+	}
+	if childTL == nil || len(childTL.PeerMessages) != 1 {
+		t.Fatalf("expected 1 PeerMsgSpawn on child timeline, got %+v", childTL)
+	}
+	for label, pm := range map[string]protocol.PeerMessage{
+		"parent": parentTL.PeerMessages[0],
+		"child":  childTL.PeerMessages[0],
+	} {
+		if pm.ID != "pmsg-spawn-1" || pm.Kind != protocol.PeerMsgSpawn ||
+			pm.FromSessionID != "sess-parent" || pm.ToSessionID != "sess-child" ||
+			pm.Body != "Implement protocol and store contracts" || len(pm.Artifacts) != 2 {
+			t.Fatalf("%s timeline PeerMsgSpawn mismatch: %+v", label, pm)
+		}
+	}
+}

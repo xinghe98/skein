@@ -208,22 +208,22 @@ func TestGeneratedMobileLocalesParityAndSafety(t *testing.T) {
 		}
 	}
 
-	// Verify required Live Activity & KMP platform keys exist in both catalogs.
-	requiredKMPKeys := []string{
+	// Verify required Live Activity, navigation, and platform keys exist in both catalogs.
+	requiredMobileKeys := []string{
 		"live_activity_title",
 		"live_activity_running",
 		"live_activity_waiting_approval",
 		"live_activity_plan_progress",
 		"live_activity_open_app",
-		"platform_ios_bridge_unlinked",
+		"nav_usage",
+		"approvals_action_open_cd",
+		"model_switching_status",
 		"platform_camera_ios_hint",
-		"settings_transport_kmp_aar_value",
-		"settings_transport_kmp_xcframework_value",
-		"settings_transport_kmp_stub_value",
+		"platform_camera_ios_denied",
 	}
-	for _, k := range requiredKMPKeys {
+	for _, k := range requiredMobileKeys {
 		if strings.TrimSpace(enMap[k]) == "" || strings.TrimSpace(zhMap[k]) == "" {
-			t.Errorf("missing or empty required KMP/LiveActivity key %q", k)
+			t.Errorf("missing or empty required mobile key %q", k)
 		}
 	}
 

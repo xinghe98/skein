@@ -766,23 +766,30 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 	if !tt.HasText("Antigravity is not installed or unavailable on this host") {
 		t.Fatalf("expected unavailable Antigravity message; texts=%v", tt.Texts())
 	}
-	// Switch to available OpenCode tab and select Claude Sonnet 4.5.
+	// Switch to available OpenCode tab and select Claude Sonnet 4.5 (multi-effort -> collapses to Stage 1).
 	clickByRole(t, tt, ui.RoleTab, "OpenCode")
 	clickByRole(t, tt, ui.RoleListItem, "Claude Sonnet 4.5")
-	if app.IsModelPickerOpen() {
-		t.Fatalf("expected model picker to close after draft selection")
+	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
+		t.Fatalf("expected model picker to remain open in Stage 1 after draft selection of multi-effort model; open=%v expanded=%v",
+			app.IsModelPickerOpen(), app.IsModelPickerExpanded())
 	}
 	if app.ActiveThreadHarness() != protocol.HarnessOpenCode || app.ActiveThreadModel() != "anthropic/claude-sonnet-4-5" {
 		t.Fatalf("expected selected draft harness=opencode model=anthropic/claude-sonnet-4-5; got harness=%q model=%q",
 			app.ActiveThreadHarness(), app.ActiveThreadModel())
 	}
+	// User can immediately tweak draft effort in Stage 1 without reopening!
+	clickByRole(t, tt, ui.RoleListItem, "High")
+	if app.ActiveThreadEffort() != "high" {
+		t.Fatalf("expected draft effort updated to high in Stage 1, got %q", app.ActiveThreadEffort())
+	}
 
-	// 2. Access popover & Place/Checkout popover also work in draft state BEFORE sending first message.
+	// 2. Clicking "Full access" transitions cleanly out of ModelPicker Stage 1 into Access popover.
 	if err := tt.Click("Full access"); err != nil {
 		t.Fatalf("open draft access popover: %v", err)
 	}
-	if !app.IsAccessPopoverOpen() {
-		t.Fatalf("expected access popover open in draft state")
+	if app.IsModelPickerOpen() || !app.IsAccessPopoverOpen() {
+		t.Fatalf("expected clicking Full access to close ModelPicker and open Access popover; modelOpen=%v accessOpen=%v",
+			app.IsModelPickerOpen(), app.IsAccessPopoverOpen())
 	}
 	if err := tt.Click("Auto-accept edits"); err != nil {
 		t.Fatalf("select Auto-accept edits in draft state: %v", err)
@@ -843,13 +850,21 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 	srv.createSessionErr = nil
 	srv.mu.Unlock()
 
-	clickByRole(t, tt, ui.RoleButton, "OpenCode · Claude Sonnet 4.5 · Medium")
+	clickByRole(t, tt, ui.RoleButton, "OpenCode · Claude Sonnet 4.5 · High")
 	clickByRole(t, tt, ui.RoleButton, "Claude Sonnet 4.5")
 	clickByRole(t, tt, ui.RoleTab, "OMP")
 	clickByRole(t, tt, ui.RoleListItem, "Claude Opus 4.6")
+	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
+		t.Fatalf("expected draft pick of Claude Opus 4.6 to collapse to Stage 1; open=%v expanded=%v",
+			app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+	}
 	if app.ActiveThreadHarness() != protocol.HarnessOMP || app.ActiveThreadModel() != "anthropic/claude-opus-4-6" {
 		t.Fatalf("expected draft harness=omp model=anthropic/claude-opus-4-6, got harness=%q model=%q",
 			app.ActiveThreadHarness(), app.ActiveThreadModel())
+	}
+	tt.Key(0, ui.KeyEscape)
+	if app.IsModelPickerOpen() {
+		t.Fatal("expected Esc from draft Stage 1 to close ModelPicker")
 	}
 
 	// 4. Send message via circular Send button from draft state -> auto-creates session with omp + model + effort + auto_edit + worktree & starts turn!

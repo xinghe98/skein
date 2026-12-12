@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -719,7 +718,7 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 		{
 			ID:       "statusbar",
 			Page:     m.SettingsPageAppearance(),
-			Keywords: m.SettingsPageAppearance() + " " + m.SettingsRowStatusbar() + " " + m.SettingsRowStatusbarDesc() + " statusbar minimal lualine hidden 状态栏",
+			Keywords: m.SettingsPageAppearance() + " " + m.SettingsRowStatusbar() + " " + m.SettingsRowStatusbarDesc() + " statusbar minimal multi-segment hidden 状态栏",
 			Render:   app.renderSettingRowStatusbar,
 		},
 		{
@@ -867,7 +866,7 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 		{
 			ID:       "about",
 			Page:     m.SettingsPageAbout(),
-			Keywords: m.SettingsPageAbout() + " " + m.SettingsPageAboutDesc() + " about version protocol runtime go platform 关于 版本 协议",
+			Keywords: m.SettingsPageAbout() + " " + m.SettingsPageAboutDesc() + " about version protocol 关于 版本 协议",
 			Render: func(spec ThemeSpec) {
 				renderSettingsRow("search-about", m.SettingsAboutApp(), "v"+desktopAppVersion+" · "+protocol.SchemaVersion, func() {
 					ui.Button(m.SettingsPageAbout() + " →").Key("btn-search-goto-about").Style(s.Padding(5, 12)).
@@ -2176,19 +2175,8 @@ func (app *App) renderSettingsHostsPage(_ ThemeSpec) {
 }
 
 // -----------------------------------------------------------------------------
-// Page 6: About (Pure factual runtime info — zero telemetry marketing)
+// Page 6: About (Pure factual app & protocol info)
 // -----------------------------------------------------------------------------
-
-func nativeBackendName() string {
-	switch runtime.GOOS {
-	case "windows":
-		return "Direct3D 11"
-	case "darwin":
-		return "Metal"
-	default:
-		return "OpenGL"
-	}
-}
 
 func (app *App) effectiveHomeDirDisplay() string {
 	if strings.TrimSpace(app.homeDir) != "" {
@@ -2202,11 +2190,10 @@ func (app *App) renderSettingsAboutPage(_ ThemeSpec) {
 	m := app.msgs()
 	renderSettingsPageHeader(m.SettingsPageAbout(), m.SettingsPageAboutDesc(), nil)
 
-	runtimeInfo := fmt.Sprintf("%s · %s/%s · %s", runtime.Version(), runtime.GOOS, runtime.GOARCH, nativeBackendName())
 	homeDisplay := app.effectiveHomeDirDisplay()
 
-	renderSettingsSection("about-runtime", m.SettingsSecAboutRuntime(), "", func() {
-		renderSettingsGroup("about-runtime", func() {
+	renderSettingsSection("about-info", m.SettingsSecAboutRuntime(), "", func() {
+		renderSettingsGroup("about-info", func() {
 			renderSettingsRow("about-version", m.SettingsAboutApp(), "v"+desktopAppVersion, func() {
 				ui.Button(func() string {
 					app.settingsRev.Get()
@@ -2218,8 +2205,8 @@ func (app *App) renderSettingsAboutPage(_ ThemeSpec) {
 				}).Key("btn-about-copy-info").
 					KeepFocus().Style(s.Padding(4, 10)).
 					OnClick(func() {
-						info := fmt.Sprintf("skein Desktop v%s\nProtocol: %s\nRuntime: %s\nConfig: %s",
-							desktopAppVersion, protocol.SchemaVersion, runtimeInfo, homeDisplay)
+						info := fmt.Sprintf("skein Desktop v%s\nProtocol: %s\nConfig: %s",
+							desktopAppVersion, protocol.SchemaVersion, homeDisplay)
 						app.writeClipboardText(info)
 						app.markCopiedFeedback("about-info")
 					})
@@ -2227,10 +2214,6 @@ func (app *App) renderSettingsAboutPage(_ ThemeSpec) {
 			renderSettingsRule()
 			renderSettingsRow("about-protocol", m.SettingsAboutProtocol(), "", func() {
 				ui.Text(protocol.SchemaVersion).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent))
-			})
-			renderSettingsRule()
-			renderSettingsRow("about-runtime", m.SettingsAboutRuntime(), "", func() {
-				ui.Text(runtimeInfo).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			})
 			renderSettingsRule()
 			renderSettingsRow("about-config-dir", m.SettingsAboutConfigDir(), "", func() {

@@ -1803,6 +1803,9 @@ func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
 	if strings.TrimSpace(incoming.HostID) != "" {
 		merged.HostID = incoming.HostID
 	}
+	if strings.TrimSpace(incoming.ParentSessionID) != "" {
+		merged.ParentSessionID = incoming.ParentSessionID
+	}
 	if strings.TrimSpace(incoming.Title) != "" {
 		merged.Title = incoming.Title
 	}

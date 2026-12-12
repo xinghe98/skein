@@ -2,16 +2,29 @@ package worktree
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/xinghe98/skein/pkg/protocol"
 )
+
+// ErrBranchAlreadyExists is returned by Manager.Create when RequireNewBranch is true
+// and refs/heads/<Branch> already exists in the repository.
+var ErrBranchAlreadyExists = errors.New("worktree: branch already exists")
+
+// MaxWorktreeLeafLen caps the final directory name component of a worktree path
+// to keep deep worktree paths safely within Windows MAX_PATH limits.
+const MaxWorktreeLeafLen = 64
 
 // MergeStrategy controls how a feature branch is linearly integrated into the target branch.
 type MergeStrategy string
@@ -23,10 +36,160 @@ const (
 
 // CreateOptions configures creating or checking out a worktree.
 type CreateOptions struct {
-	RepoRoot    string
-	WorktreeDir string
-	Branch      string
-	BaseRef     string
+	RepoRoot         string
+	WorktreeDir      string
+	Branch           string
+	BaseRef          string
+	RequireNewBranch bool
+}
+
+// ValidateBranchName validates a Git local branch name (without refs/heads/ prefix)
+// using fast pure-Go rules that match git-check-ref-format and prevent git option injection.
+func ValidateBranchName(name string) error {
+	invalid := func(reason string) error {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("invalid git branch name: %s", reason),
+			map[string]any{"branch": name, "reason": reason},
+		)
+	}
+	if name == "" || strings.TrimSpace(name) == "" {
+		return invalid("branch name must not be empty")
+	}
+	if name == "@" {
+		return invalid("branch name must not be '@'")
+	}
+	if strings.HasPrefix(name, "-") {
+		return invalid("branch name must not start with '-'")
+	}
+	if strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") {
+		return invalid("branch name must not start or end with '/'")
+	}
+	if strings.Contains(name, "//") {
+		return invalid("branch name must not contain '//'")
+	}
+	if strings.Contains(name, "..") {
+		return invalid("branch name must not contain '..'")
+	}
+	if strings.Contains(name, "@{") {
+		return invalid("branch name must not contain '@{'")
+	}
+	if strings.HasSuffix(name, ".") {
+		return invalid("branch name must not end with '.'")
+	}
+	if strings.HasSuffix(name, ".lock") {
+		return invalid("branch name must not end with '.lock'")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return invalid("branch name must not contain whitespace or control characters")
+		}
+		switch r {
+		case '~', '^', ':', '?', '*', '[', '\\':
+			return invalid(fmt.Sprintf("branch name contains forbidden character %q", r))
+		}
+	}
+	for _, seg := range strings.Split(name, "/") {
+		if seg == "" {
+			return invalid("branch name must not contain empty path segments")
+		}
+		if strings.HasPrefix(seg, ".") {
+			return invalid("branch name path segments must not start with '.'")
+		}
+		if strings.HasSuffix(seg, ".lock") {
+			return invalid("branch name path segments must not end with '.lock'")
+		}
+	}
+	return nil
+}
+
+// ValidateBaseRef validates a Git base revision reference (branch, tag, SHA, or simple rev)
+// to prevent git option injection and malformed revision arguments.
+func ValidateBaseRef(ref string) error {
+	invalid := func(reason string) error {
+		return protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("invalid git base ref: %s", reason),
+			map[string]any{"base_ref": ref, "reason": reason},
+		)
+	}
+	if ref == "" || strings.TrimSpace(ref) == "" {
+		return invalid("base ref must not be empty")
+	}
+	if strings.HasPrefix(ref, "-") {
+		return invalid("base ref must not start with '-'")
+	}
+	if strings.Contains(ref, "..") {
+		return invalid("base ref must not contain '..'")
+	}
+	if strings.Contains(ref, "@{") {
+		return invalid("base ref must not contain '@{'")
+	}
+	for _, r := range ref {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return invalid("base ref must not contain whitespace or control characters")
+		}
+		switch r {
+		case '\\', '?', '*', '[':
+			return invalid(fmt.Sprintf("base ref contains forbidden character %q", r))
+		}
+	}
+	return nil
+}
+
+// ClampWorktreeLeaf enforces MaxWorktreeLeafLen on a worktree directory leaf name.
+// When leaf exceeds MaxWorktreeLeafLen bytes, it preserves a valid UTF-8 prefix and
+// appends a deterministic 8-hex-char SHA-256 hash suffix of the full leaf name so
+// distinct long branch names never collide while staying Windows MAX_PATH-safe.
+func ClampWorktreeLeaf(leaf string) string {
+	if len(leaf) <= MaxWorktreeLeafLen {
+		return leaf
+	}
+	sum := sha256.Sum256([]byte(leaf))
+	suffix := hex.EncodeToString(sum[:4])
+	maxPrefixBytes := MaxWorktreeLeafLen - 1 - len(suffix)
+	prefix := truncateUTF8Bytes(leaf, maxPrefixBytes)
+	prefix = strings.TrimRight(prefix, "-_. ")
+	if prefix == "" {
+		return "wt-" + suffix
+	}
+	return prefix + "-" + suffix
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		end = i
+	}
+	_, rLen := utf8.DecodeRuneInString(s[end:])
+	if end+rLen <= maxBytes {
+		return s[:end+rLen]
+	}
+	return s[:end]
+}
+
+func clampWorktreeDirLeaf(worktreeDir string) string {
+	parent := filepath.Dir(worktreeDir)
+	leaf := filepath.Base(worktreeDir)
+	if parent == worktreeDir || leaf == "" || leaf == "." || leaf == ".." || leaf == string(filepath.Separator) {
+		return worktreeDir
+	}
+	clamped := ClampWorktreeLeaf(leaf)
+	if clamped == leaf {
+		return worktreeDir
+	}
+	return filepath.Join(parent, clamped)
 }
 
 // MergeOptions configures linear branch integration without bare merge commits.
@@ -414,10 +577,40 @@ func (m *Manager) ListBranches(ctx context.Context, repoRoot string) ([]protocol
 	return branches, nil
 }
 
+// BranchExists reports whether local branch refs/heads/<branch> exists in repoRoot.
+func (m *Manager) BranchExists(ctx context.Context, repoRoot, branch string) (bool, error) {
+	if strings.TrimSpace(repoRoot) == "" {
+		return false, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "repoRoot is required", nil)
+	}
+	if err := ValidateBranchName(branch); err != nil {
+		return false, err
+	}
+	_, _, err := m.runGit(ctx, repoRoot, "", "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	if err == nil {
+		return true, nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	var ge *gitExecError
+	if errors.As(err, &ge) && ge.ExitCode == 1 {
+		return false, nil
+	}
+	return false, mapRepoGitErr(repoRoot, err)
+}
+
 // Create creates or checks out a branch into opts.WorktreeDir based on opts.BaseRef.
 func (m *Manager) Create(ctx context.Context, opts CreateOptions) (protocol.WorktreeInfo, error) {
 	if strings.TrimSpace(opts.RepoRoot) == "" || strings.TrimSpace(opts.WorktreeDir) == "" || strings.TrimSpace(opts.Branch) == "" {
 		return protocol.WorktreeInfo{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "RepoRoot, WorktreeDir, and Branch are required", nil)
+	}
+	if err := ValidateBranchName(opts.Branch); err != nil {
+		return protocol.WorktreeInfo{}, err
+	}
+	if opts.BaseRef != "" {
+		if err := ValidateBaseRef(opts.BaseRef); err != nil {
+			return protocol.WorktreeInfo{}, err
+		}
 	}
 
 	repoRoot, defaultBranch, err := m.DetectRepo(ctx, opts.RepoRoot)
@@ -439,17 +632,29 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (protocol.Work
 		}
 	}
 
-	worktreeDir := normalizeOSPath(opts.WorktreeDir)
+	branchExists, err := m.BranchExists(ctx, repoRoot, opts.Branch)
+	if err != nil {
+		return protocol.WorktreeInfo{}, err
+	}
+	if branchExists && opts.RequireNewBranch {
+		rpcErr := protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrWorktreeConflict,
+			fmt.Sprintf("branch %q already exists", opts.Branch),
+			map[string]any{
+				"branch": opts.Branch,
+				"reason": ErrBranchAlreadyExists.Error(),
+			},
+		)
+		return protocol.WorktreeInfo{}, fmt.Errorf("%w: %w", ErrBranchAlreadyExists, rpcErr)
+	}
+
+	worktreeDir := clampWorktreeDirLeaf(normalizeOSPath(opts.WorktreeDir))
 	if mkErr := os.MkdirAll(filepath.Dir(worktreeDir), 0o755); mkErr != nil {
 		return protocol.WorktreeInfo{}, protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "failed to create parent directory for worktree", map[string]any{
 			"worktree_dir": worktreeDir,
 			"reason":       mkErr.Error(),
 		})
-	}
-
-	branchExists := false
-	if _, _, refErr := m.runGit(ctx, repoRoot, "", "show-ref", "--verify", "--quiet", "refs/heads/"+opts.Branch); refErr == nil {
-		branchExists = true
 	}
 
 	var args []string
@@ -791,7 +996,7 @@ func (m *Manager) Remove(ctx context.Context, repoRoot, worktreePath string, del
 	}
 
 	if deleteBranch && matched != nil && matched.branch != "" && matched.branch != defaultBranch {
-		if _, _, brErr := m.runGit(ctx, detectedRoot, "", "branch", "-D", matched.branch); brErr != nil {
+		if _, _, brErr := m.runGit(ctx, detectedRoot, "", "branch", "-D", "--", matched.branch); brErr != nil {
 			return protocol.NewRPCError(protocol.CodeConflict, protocol.ErrWorktreeConflict, "worktree removed but failed to delete branch", map[string]any{
 				"branch": matched.branch,
 				"reason": gitErrSummary(brErr),

@@ -59,6 +59,8 @@ func TestProtocolPrimitives(t *testing.T) {
 		// >255-byte id must fail.
 		if _, err := almarelay.EncodeBinary(almarelay.BinHChunk, strings.Repeat("y", 256), []byte("a")); err == nil {
 			t.Fatalf("expected error for 256-byte frame id")
+		} else if strings.Contains(strings.ToLower(err.Error()), "alma") {
+			t.Fatalf("EncodeBinary error leaked vendor name: %v", err)
 		}
 
 		// Malformed / truncated frames.
@@ -94,6 +96,8 @@ func TestProtocolPrimitives(t *testing.T) {
 		for _, bad := range []string{"", "   ", "ftp://relay.example.com", "https://", "://bad", "relay.example.com"} {
 			if _, err := almarelay.NormalizeBaseWSURL(bad); !protocol.IsErrorCode(err, protocol.ErrInvalidParams) {
 				t.Fatalf("NormalizeBaseWSURL(%q) expected ErrInvalidParams, got %v", bad, err)
+			} else if strings.Contains(strings.ToLower(err.Error()), "alma") {
+				t.Fatalf("NormalizeBaseWSURL(%q) error leaked vendor name: %v", bad, err)
 			}
 		}
 
@@ -153,6 +157,8 @@ func TestProtocolPrimitives(t *testing.T) {
 		for _, tok := range invalid {
 			if err := almarelay.ValidateRouteToken(tok); !protocol.IsErrorCode(err, protocol.ErrInvalidParams) {
 				t.Fatalf("ValidateRouteToken(%q) expected ErrInvalidParams, got %v", tok, err)
+			} else if strings.Contains(strings.ToLower(err.Error()), "alma") {
+				t.Fatalf("ValidateRouteToken(%q) error leaked vendor name: %v", tok, err)
 			}
 		}
 	})
@@ -766,6 +772,9 @@ func TestAuthAndTerminalCloseCodes(t *testing.T) {
 		if !protocol.IsErrorCode(err, protocol.ErrRelayRouteNotFound) {
 			t.Fatalf("DialRaw on offline route expected ErrRelayRouteNotFound, got %v", err)
 		}
+		if strings.Contains(strings.ToLower(err.Error()), "alma") {
+			t.Fatalf("DialRaw offline route error leaked vendor name: %v", err)
+		}
 	})
 
 	t.Run("unreachable relay returns ErrRelayUnreachable", func(t *testing.T) {
@@ -783,6 +792,9 @@ func TestAuthAndTerminalCloseCodes(t *testing.T) {
 		})
 		if !protocol.IsErrorCode(err, protocol.ErrRelayUnreachable) {
 			t.Fatalf("DialRaw on closed relay expected ErrRelayUnreachable, got %v", err)
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "alma") {
+			t.Fatalf("DialRaw unreachable error leaked vendor name: %v", err)
 		}
 	})
 

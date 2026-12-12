@@ -1289,6 +1289,7 @@ func (app *App) renderThreadRow(
 				Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted), s.Grow(1)).
 				TruncateMiddle()
 
+			app.renderSidebarChildLineageBadge(spec, th)
 			app.renderSidebarOverlapPill(spec, th)
 
 			if th.Additions > 0 {
@@ -1335,6 +1336,9 @@ func (app *App) renderThreadLine1StatusOrAge(spec ThemeSpec, th *threadItem) {
 				if cmd == "" {
 					cmd = strings.TrimSpace(th.PendingApproval.Title)
 				}
+			}
+			if cmd == "" {
+				cmd = approvalRequestSummary(th.PendingApproval)
 			}
 			if cmd != "" {
 				tip = m.SidebarSubtitleApproval(cmd)
@@ -1954,6 +1958,33 @@ func (app *App) indexOfThread(id string) int {
 	}
 	return -1
 }
+func (app *App) renderSidebarChildLineageBadge(spec ThemeSpec, th *threadItem) {
+	if th == nil || strings.TrimSpace(th.ParentSessionID) == "" {
+		return
+	}
+	m := app.msgs()
+	_, parentLabel, _ := app.resolveParentThread(th)
+	fromText := m.ThreadParentBadge(parentLabel)
+	a11yLabel := m.SidebarChildBadge() + " · " + fromText
+	ui.Text("↳").
+		Key("child-lineage-badge-"+th.ID).
+		Role(ui.RoleStatus).
+		Label(a11yLabel).
+		Tooltip(a11yLabel).
+		Style(
+			s.FontSize(10),
+			s.FontWeight(600),
+			s.SingleLine(true),
+			s.NoShrink(true),
+			s.TextColor(spec.Tokens.StatusPlan),
+			s.Background(spec.Tokens.TrayBg),
+			s.BorderWidth(1),
+			s.BorderColor(spec.Tokens.HairlineBorder),
+			s.Padding(0, 4),
+			s.Radius(RadiusSM),
+		)
+}
+
 func (app *App) renderSidebarOverlapPill(spec ThemeSpec, th *threadItem) {
 	if th == nil || th.OverlapCount <= 0 {
 		return

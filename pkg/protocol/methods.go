@@ -53,6 +53,8 @@ const (
 	MethodPeerMessages  = "peer.messages"
 	MethodPeerWait      = "peer.wait"
 	MethodPeerClaim     = "peer.claim"
+	MethodPeerHarnesses = "peer.harnesses"
+	MethodPeerSpawn     = "peer.spawn"
 	MethodPeerPolicyGet = "peer.policy_get"
 	MethodPeerPolicySet = "peer.policy_set"
 
@@ -112,11 +114,12 @@ type ReplayEventsResult struct {
 // When CreateWorktree is true and WorktreeID is empty, skeind creates a new isolated
 // Git worktree (auto-naming the branch skein/<hex> when WorktreeBranch is omitted).
 type CreateSessionParams struct {
-	ProjectID      string      `json:"project_id"`
-	WorktreeID     string      `json:"worktree_id,omitempty"`
-	CreateWorktree bool        `json:"create_worktree,omitempty"`
-	WorktreeBranch string      `json:"worktree_branch,omitempty"`
-	BaseBranch     string      `json:"base_branch,omitempty"`
+	ProjectID       string      `json:"project_id"`
+	WorktreeID      string      `json:"worktree_id,omitempty"`
+	ParentSessionID string      `json:"parent_session_id,omitempty"`
+	CreateWorktree  bool        `json:"create_worktree,omitempty"`
+	WorktreeBranch  string      `json:"worktree_branch,omitempty"`
+	BaseBranch      string      `json:"base_branch,omitempty"`
 	Title           string      `json:"title,omitempty"`
 	Locale          string      `json:"locale,omitempty"`
 	Harness         HarnessKind `json:"harness"`
@@ -484,6 +487,46 @@ type PeerClaimParams struct {
 type PeerClaimResult struct {
 	Claims   []PeerClaim   `json:"claims"`
 	Overlaps []FileOverlap `json:"overlaps,omitempty"`
+}
+
+// PeerHarnessesParams requests the available harnesses, models, and effort tiers visible to a peer session.
+type PeerHarnessesParams struct {
+	ProjectID string      `json:"project_id,omitempty"`
+	Harness   HarnessKind `json:"harness,omitempty"`
+	Refresh   bool        `json:"refresh,omitempty"`
+}
+
+// PeerHarnessesResult returns available harness catalogs (with host binary paths scrubbed for peers).
+type PeerHarnessesResult struct {
+	Harnesses []HarnessInfo `json:"harnesses"`
+}
+
+// PeerSpawnParams asks skeind to spawn a managed child session within the caller's project
+// with an explicit harness, model, and reasoning effort.
+type PeerSpawnParams struct {
+	ProjectID       string      `json:"project_id,omitempty"`
+	FromSessionID   string      `json:"from_session_id,omitempty"`
+	Harness         HarnessKind `json:"harness"`
+	Model           string      `json:"model,omitempty"`
+	ReasoningEffort string      `json:"reasoning_effort,omitempty"`
+	Title           string      `json:"title,omitempty"`
+	Locale          string      `json:"locale,omitempty"`
+	Prompt          string      `json:"prompt,omitempty"`
+	Artifacts       []string    `json:"artifacts,omitempty"`
+	WorktreeID      string      `json:"worktree_id,omitempty"`
+	CreateWorktree  bool        `json:"create_worktree,omitempty"`
+	WorktreeBranch  string      `json:"worktree_branch,omitempty"`
+	BaseBranch      string      `json:"base_branch,omitempty"`
+	AccessMode      AccessMode  `json:"access_mode,omitempty"`
+}
+
+// PeerSpawnResult describes the newly spawned managed child session and optional dispatch outcome.
+type PeerSpawnResult struct {
+	Session      Session      `json:"session"`
+	Message      *PeerMessage `json:"message,omitempty"`
+	Dispatched   bool         `json:"dispatched"`
+	HopDepth     int          `json:"hop_depth"`
+	DeliveredSeq uint64       `json:"delivered_seq,omitempty"`
 }
 
 // PeerPolicyGetParams fetches effective peer policy for a project (or host default when ProjectID is empty).

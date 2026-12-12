@@ -38,7 +38,7 @@ func (p *Provider) DialRaw(ctx context.Context, cfg relaybridge.ClientConfig) (r
 			return nil, protocol.NewRPCError(
 				protocol.CodeRelayError,
 				protocol.ErrRelayRouteNotFound,
-				fmt.Sprintf("alma-relay route not found or host offline (HTTP 502): %v", err),
+				fmt.Sprintf("relay route not found or host offline (HTTP 502): %v", err),
 				map[string]any{
 					"relay_url": cfg.RelayURL,
 					"route_id":  cfg.RouteToken,
@@ -48,7 +48,7 @@ func (p *Provider) DialRaw(ctx context.Context, cfg relaybridge.ClientConfig) (r
 		return nil, protocol.NewRPCError(
 			protocol.CodeRelayError,
 			protocol.ErrRelayUnreachable,
-			fmt.Sprintf("alma-relay dial failed: %v", err),
+			fmt.Sprintf("relay dial failed: %v", err),
 			map[string]any{
 				"relay_url": cfg.RelayURL,
 			},

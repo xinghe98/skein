@@ -112,6 +112,7 @@ type Session struct {
 	ProjectID       string                `json:"project_id"`
 	WorktreeID      string                `json:"worktree_id"`
 	HostID          string                `json:"host_id"`
+	ParentSessionID string                `json:"parent_session_id,omitempty"`
 	Title           string                `json:"title"`
 	Harness         HarnessKind           `json:"harness"`
 	Model           string                `json:"model,omitempty"`
@@ -285,7 +286,7 @@ type PeerPolicy struct {
 // DefaultPeerPolicy returns the Phase 1+2 default peer collaboration policy.
 func DefaultPeerPolicy() PeerPolicy {
 	return PeerPolicy{
-		Policy:          PeerPolicyAmbientRead,
+		Policy:          PeerPolicyAutoCollaborate,
 		Ambient:         PeerAmbientDelta,
 		SteerOnConflict: false,
 		MaxHopDepth:     PeerDefaultMaxHopDepth,
@@ -376,12 +377,13 @@ const (
 	PeerMsgAlert    PeerMessageKind = "alert"
 	PeerMsgHandoff  PeerMessageKind = "handoff"
 	PeerMsgClaim    PeerMessageKind = "claim"
+	PeerMsgSpawn    PeerMessageKind = "spawn"
 )
 
 // Valid reports whether k is a supported PeerMessageKind.
 func (k PeerMessageKind) Valid() bool {
 	switch k {
-	case PeerMsgInfo, PeerMsgQuestion, PeerMsgAnswer, PeerMsgAlert, PeerMsgHandoff, PeerMsgClaim:
+	case PeerMsgInfo, PeerMsgQuestion, PeerMsgAnswer, PeerMsgAlert, PeerMsgHandoff, PeerMsgClaim, PeerMsgSpawn:
 		return true
 	default:
 		return false

@@ -479,6 +479,30 @@ func TestSettingsFlowSearchMinWindowAndZeroTelemetryCopy(t *testing.T) {
 				t.Fatalf("invalid UTF-8 on Settings page %q: %q", p.navLabel, txt)
 			}
 		}
+		if p.navLabel == "Appearance" {
+			if !tt.HasText("Multi-segment") {
+				t.Fatalf("Appearance page missing Multi-segment statusbar label; texts=%v", texts)
+			}
+			for _, txt := range texts {
+				if strings.Contains(strings.ToLower(txt), "lualine") {
+					t.Fatalf("Appearance page must not expose internal Lualine label: %q", txt)
+				}
+			}
+		}
+		if p.navLabel == "About" {
+			for _, wantAbout := range []string{"Version & Protocol", "Protocol Schema", "Config Directory", "Detected Harnesses"} {
+				if !tt.HasText(wantAbout) {
+					t.Fatalf("About page missing %q; texts=%v", wantAbout, texts)
+				}
+			}
+			for _, forbidAbout := range []string{"Direct3D 11", "Metal", "OpenGL", "go1.", "Runtime & Platform"} {
+				for _, txt := range texts {
+					if strings.Contains(txt, forbidAbout) {
+						t.Fatalf("About page must not contain %q, got %q", forbidAbout, txt)
+					}
+				}
+			}
+		}
 	}
 
 	// Test real-time cross-page search filter.
@@ -581,7 +605,7 @@ func TestConfigWritebackNonClobberAndBrokenTOMLGuard(t *testing.T) {
 		t.Fatalf("select Everforest: %v", err)
 	}
 	if err := tt.Click("多段"); err != nil {
-		t.Fatalf("select Lualine statusbar: %v", err)
+		t.Fatalf("select Multi-segment statusbar: %v", err)
 	}
 	if err := tt.Click("快捷键与输入"); err != nil {
 		t.Fatalf("click Shortcuts & Input (zh-CN): %v", err)

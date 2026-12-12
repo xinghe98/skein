@@ -736,4 +736,30 @@ class SkeinThemeWcagTest {
             }
         }
     }
+
+    @Test
+    fun `peer spawn pill peer_spawn boundary badge and parent lineage pill pass WCAG AA across all 6 themes`() {
+        SkeinThemeId.entries.forEach { themeId ->
+            val colors = skeinColorsFor(themeId)
+            val tok = colors.tokens
+            val name = themeId.name
+
+            // 1) PeerMsgSpawn (SkeinPill with tokens.statusPlan over surfaceInset tint + card surface)
+            val spawnPillBg = lerp(colors.surfaceInset, tok.statusPlan, SKEIN_PILL_TINT_ALPHA)
+            assertContrastAtLeast("$name PeerMsgSpawn(statusPlan/SkeinPill)", tok.statusPlan, spawnPillBg, 4.5)
+            assertContrastAtLeast("$name PeerMsgSpawn(statusPlan/surfaceInset)", tok.statusPlan, colors.surfaceInset, 4.5)
+            assertContrastAtLeast("$name PeerMsgSpawn(statusPlan/cardBg)", tok.statusPlan, tok.cardBg, 4.5)
+
+            // 2) BoundaryPeerSpawn (RiskBoundaryBadge -> SkeinPill with tokens.statusApproval over surfaceInset tint + card surface)
+            val boundaryPillBg = lerp(colors.surfaceInset, tok.statusApproval, SKEIN_PILL_TINT_ALPHA)
+            assertContrastAtLeast("$name BoundaryPeerSpawn(statusApproval/SkeinPill)", tok.statusApproval, boundaryPillBg, 4.5)
+            assertContrastAtLeast("$name BoundaryPeerSpawn(statusApproval/surfaceInset)", tok.statusApproval, colors.surfaceInset, 4.5)
+            assertContrastAtLeast("$name BoundaryPeerSpawn(statusApproval/cardBg)", tok.statusApproval, tok.cardBg, 4.5)
+
+            // 3) Parent lineage pill (jumpable: statusPlan on tinted surfaceInset; deleted parent: textMuted on surfaceInset)
+            val lineageJumpableBg = lerp(colors.surfaceInset, tok.statusPlan, SKEIN_PILL_TINT_ALPHA)
+            assertContrastAtLeast("$name ParentLineageJumpable(statusPlan/pill)", tok.statusPlan, lineageJumpableBg, 4.5)
+            assertContrastAtLeast("$name ParentLineageDeleted(textMuted/surfaceInset)", colors.textMuted, colors.surfaceInset, 4.5)
+        }
+    }
 }

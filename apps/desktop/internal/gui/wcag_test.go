@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
+	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
@@ -50,6 +51,9 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 	for _, spec := range builtins {
 		u := spec.UI
 		tok := spec.Tokens
+		spawnFg, spawnBg, _ := gui.PeerKindBadgeStyle(spec, protocol.PeerMsgSpawn)
+		peerWakeCol := gui.ApprovalBoundaryColor(spec, protocol.BoundaryPeerWake)
+		peerSpawnCol := gui.ApprovalBoundaryColor(spec, protocol.BoundaryPeerSpawn)
 		checks := []struct {
 			name string
 			fg   style.Color
@@ -188,10 +192,19 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"PeerCardKindAlert/TrayPill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), tok.TrayBg)},
 			{"PeerCardKindAlert/HoverPill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), u.SurfaceHover)},
 			{"PeerCardKindHandoff/TrayPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), tok.TrayBg)},
+			{"PeerCardKindSpawn/TrayPill", spawnFg, gui.BlendOver(spawnBg, tok.TrayBg)},
+			{"PeerCardKindSpawn/HoverPill", spawnFg, gui.BlendOver(spawnBg, u.SurfaceHover)},
 			{"PeerCardKindClaim/NeutralCardBg", u.TextMuted, tok.CardBg},
 			{"PeerCardJumpCTA/CardPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), tok.CardBg)},
 			{"PeerCardJumpDisabled/TrayBg", u.TextMuted, tok.TrayBg},
 			{"SidebarOverlapPill/StatusApproval", tok.StatusApproval, tok.TrayBg},
+			{"SidebarChildLineage/TrayBg", tok.StatusPlan, tok.TrayBg},
+			{"ThreadParentPill/HeaderActive", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), spec.HeaderBg)},
+			{"ThreadParentPill/HeaderDeleted", u.TextMuted, tok.TrayBg},
+			{"ApprovalBanner/Text/PeerWake", u.Text, gui.BlendOver(peerWakeCol.Alpha(0.12), u.Background)},
+			{"ApprovalBadge/CardBg/PeerWake", peerWakeCol, tok.CardBg},
+			{"ApprovalBanner/Text/PeerSpawn", u.Text, gui.BlendOver(peerSpawnCol.Alpha(0.12), u.Background)},
+			{"ApprovalBadge/CardBg/PeerSpawn", peerSpawnCol, tok.CardBg},
 		}
 
 		for idx, chk := range checks {
@@ -415,6 +428,9 @@ search_highlight_bg = "#eab3083d"
 			t.Errorf("%q Transparent = %+v, want RGBA(0,0,0,0)", s.Name, s.Transparent)
 		}
 		tok := s.Tokens
+		spawnFg, spawnBg, _ := gui.PeerKindBadgeStyle(s, protocol.PeerMsgSpawn)
+		peerWakeCol := gui.ApprovalBoundaryColor(s, protocol.BoundaryPeerWake)
+		peerSpawnCol := gui.ApprovalBoundaryColor(s, protocol.BoundaryPeerSpawn)
 		peerChecks := []struct {
 			name string
 			fg   style.Color
@@ -424,8 +440,13 @@ search_highlight_bg = "#eab3083d"
 			{"PeerCardKindQuestion/TrayPill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), tok.TrayBg)},
 			{"PeerCardKindAnswer/TrayPill", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), tok.TrayBg)},
 			{"PeerCardKindAlert/TrayPill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), tok.TrayBg)},
+			{"PeerCardKindSpawn/TrayPill", spawnFg, gui.BlendOver(spawnBg, tok.TrayBg)},
 			{"PeerCardKindClaim/NeutralCardBg", s.UI.TextMuted, tok.CardBg},
 			{"SidebarOverlapPill/StatusApproval", tok.StatusApproval, tok.TrayBg},
+			{"SidebarChildLineage/TrayBg", tok.StatusPlan, tok.TrayBg},
+			{"ThreadParentPill/HeaderActive", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), s.HeaderBg)},
+			{"ApprovalBadge/CardBg/PeerWake", peerWakeCol, tok.CardBg},
+			{"ApprovalBadge/CardBg/PeerSpawn", peerSpawnCol, tok.CardBg},
 		}
 		for _, chk := range peerChecks {
 			if ratio := gui.ContrastRatio(chk.fg, chk.bg); ratio < 4.5 {
