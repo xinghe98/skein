@@ -53,13 +53,16 @@ import androidx.compose.ui.window.DialogProperties
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ConnectionPhaseBadge
 import io.github.xinghe98.skein.ui.components.SkeinIconTile
+import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinProjectTile
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
+import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
@@ -96,6 +99,7 @@ fun ProjectOpenSheet(
     }
     var rootPath by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
+    var selectedProfile by remember { mutableStateOf(ProtocolConstants.WORKSPACE_PROFILE_AUTO) }
     var showEmptyPathError by remember { mutableStateOf(false) }
 
     LaunchedEffect(sortedHosts) {
@@ -365,13 +369,31 @@ fun ProjectOpenSheet(
                                                 modifier = Modifier.weight(1f),
                                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                                             ) {
-                                                Text(
-                                                    text = proj.name.ifBlank { proj.id },
-                                                    color = colors.text,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = proj.name.ifBlank { proj.id },
+                                                        color = colors.text,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                    if (!proj.isGit) {
+                                                        SkeinPill(
+                                                            label = skeinString(SkeinStr.workspace_kind_folder_badge),
+                                                            accentColor = colors.textMuted,
+                                                        )
+                                                    }
+                                                    if (proj.effectiveProfile == ProtocolConstants.WORKSPACE_PROFILE_OFFICE) {
+                                                        SkeinPill(
+                                                            label = skeinString(SkeinStr.workspace_profile_office),
+                                                            accentColor = colors.activeControlTint,
+                                                        )
+                                                    }
+                                                }
                                                 val meta = listOf(
                                                     hostNames[proj.hostId] ?: proj.hostId,
                                                     proj.rootPath,
@@ -439,6 +461,35 @@ fun ProjectOpenSheet(
                             )
                         }
 
+                        // Workspace Profile selector (Auto / Code / Office)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = skeinString(SkeinStr.workspace_profile_label),
+                                color = colors.text,
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
+                            val profileOptions = listOf(
+                                ProtocolConstants.WORKSPACE_PROFILE_AUTO to skeinString(SkeinStr.workspace_profile_auto),
+                                ProtocolConstants.WORKSPACE_PROFILE_CODE to skeinString(SkeinStr.workspace_profile_code),
+                                ProtocolConstants.WORKSPACE_PROFILE_OFFICE to skeinString(SkeinStr.workspace_profile_office),
+                            )
+                            SkeinSlidingPillBar(
+                                labels = profileOptions.map { it.second },
+                                selectedIndex = profileOptions.indexOfFirst { it.first == selectedProfile }.coerceAtLeast(0),
+                                onSelect = { idx ->
+                                    selectedProfile = profileOptions[idx].first
+                                },
+                                height = 38.dp,
+                            )
+                            Text(
+                                text = skeinString(SkeinStr.workspace_profile_desc),
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
+                        }
+
                         // iOS Action Buttons (RoundedCornerShape(10.dp), height = 44.dp)
                         Row(
                             modifier = Modifier
@@ -472,7 +523,12 @@ fun ProjectOpenSheet(
                                         return@Button
                                     }
                                     if (canSubmitProject) {
-                                        actions.onOpenProject(selectedHostId, trimmedPath, displayName.trim())
+                                        actions.onOpenProjectWithProfile(
+                                            selectedHostId,
+                                            trimmedPath,
+                                            displayName.trim(),
+                                            selectedProfile,
+                                        )
                                     }
                                 },
                                 enabled = canSubmitProject,

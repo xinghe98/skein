@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -225,6 +226,7 @@ func TestLayoutNotificationsAndApprovalConfigDefaultsAndValidation(t *testing.T)
 
 	def := mgr.Current().Config
 	if !def.Layout.InsetCards ||
+		def.Layout.WideReading ||
 		def.Layout.SidebarView != "projects" ||
 		def.Layout.SidebarSort != "updated" ||
 		def.Layout.DiffOrder != "smart" ||
@@ -233,7 +235,9 @@ func TestLayoutNotificationsAndApprovalConfigDefaultsAndValidation(t *testing.T)
 		!def.Notifications.SoundOnInput ||
 		!def.Notifications.SoundOnAttention ||
 		def.Approval.Mode != "boundary" ||
-		!def.Approval.AutoApproveWorkspaceWrites {
+		!def.Approval.AutoApproveWorkspaceWrites ||
+		!def.Approval.AutoApproveSafeOfficeCommands ||
+		!def.Approval.BackupBeforeOfficeOverwrite {
 		t.Fatalf("unexpected new config defaults: layout=%+v notif=%+v approval=%+v",
 			def.Layout, def.Notifications, def.Approval)
 	}
@@ -257,12 +261,15 @@ statusbar = "minimal"
 		t.Fatalf("Reload legacy config failed: err=%v diags=%+v", err, diags)
 	}
 	if !snapLegacy.Config.Layout.InsetCards ||
+		snapLegacy.Config.Layout.WideReading ||
 		snapLegacy.Config.Layout.SidebarView != "projects" ||
 		snapLegacy.Config.Layout.SidebarSort != "updated" ||
 		snapLegacy.Config.Layout.DiffOrder != "smart" ||
 		!snapLegacy.Config.Notifications.SoundEnabled ||
 		snapLegacy.Config.Approval.Mode != "boundary" ||
-		!snapLegacy.Config.Approval.AutoApproveWorkspaceWrites {
+		!snapLegacy.Config.Approval.AutoApproveWorkspaceWrites ||
+		!snapLegacy.Config.Approval.AutoApproveSafeOfficeCommands ||
+		!snapLegacy.Config.Approval.BackupBeforeOfficeOverwrite {
 		t.Fatalf("legacy config lost new defaults: %+v", snapLegacy.Config)
 	}
 
@@ -859,6 +866,66 @@ disabled = [" Flash ", "", "WHICH-KEY", "  ", "flash", "which-key", "Custom_Plug
 	}
 	if gotSnap != prevSnap || mgr.Current() != prevSnap {
 		t.Fatal("expected atomic rollback on unknown [plugins] key")
+	}
+}
+
+func TestOfficeLayoutAndApprovalConfigRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, config.ConfigFileName)
+
+	mgr, diags, err := config.NewManager(home)
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("NewManager default: err=%v diags=%+v", err, diags)
+	}
+
+	def := mgr.Current().Config
+	if def.Layout.WideReading {
+		t.Fatalf("expected default layout.wide_reading=false, got true")
+	}
+	if !def.Approval.AutoApproveSafeOfficeCommands || !def.Approval.BackupBeforeOfficeOverwrite {
+		t.Fatalf("expected office approval defaults true, got %+v", def.Approval)
+	}
+
+	// Modify the 3 office fields, encode via BurntSushi/toml, write to config.toml, and reload cleanly.
+	modified := def
+	modified.Layout.WideReading = true
+	modified.Approval.AutoApproveSafeOfficeCommands = false
+	modified.Approval.BackupBeforeOfficeOverwrite = false
+
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(modified); err != nil {
+		t.Fatalf("encode TOML: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, buf.Bytes(), 0o600); err != nil {
+		t.Fatalf("write encoded config.toml: %v", err)
+	}
+
+	snap1, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload encoded config failed (unknown keys?): err=%v diags=%+v\nTOML:\n%s", err, diags, buf.String())
+	}
+	if !snap1.Config.Layout.WideReading ||
+		snap1.Config.Approval.AutoApproveSafeOfficeCommands ||
+		snap1.Config.Approval.BackupBeforeOfficeOverwrite {
+		t.Fatalf("round-trip mismatch after Reload: layout=%+v approval=%+v", snap1.Config.Layout, snap1.Config.Approval)
+	}
+
+	// Re-encode snap1.Config and reload again to confirm idempotent round-trip.
+	buf.Reset()
+	if err := toml.NewEncoder(&buf).Encode(snap1.Config); err != nil {
+		t.Fatalf("re-encode TOML: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, buf.Bytes(), 0o600); err != nil {
+		t.Fatalf("rewrite encoded config.toml: %v", err)
+	}
+	snap2, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("second Reload failed: err=%v diags=%+v", err, diags)
+	}
+	if !snap2.Config.Layout.WideReading ||
+		snap2.Config.Approval.AutoApproveSafeOfficeCommands ||
+		snap2.Config.Approval.BackupBeforeOfficeOverwrite {
+		t.Fatalf("second round-trip mismatch: layout=%+v approval=%+v", snap2.Config.Layout, snap2.Config.Approval)
 	}
 }
 

@@ -34,6 +34,29 @@ const (
 	EventPeerPolicyUpdated   EventType = "peer.policy_updated"
 )
 
+// EventAdvancesSessionActivity reports whether typ represents a session lifecycle
+// milestone that should advance Session.UpdatedAt (used for "Last updated" card
+// sorting across desktop and mobile).
+//
+// High-frequency in-flight progress events (message/thought deltas, intermediate
+// message completions, tool call updates, worklog entries, diff/plan/command
+// refreshes, queue mutations, peer traffic, and metadata updates) return false so
+// active session cards stay visually stable while streaming and shared-worktree
+// diff fan-out never reshuffles unrelated sibling cards.
+func EventAdvancesSessionActivity(typ EventType) bool {
+	switch typ {
+	case EventSessionCreated,
+		EventTurnStarted,
+		EventTurnSteered,
+		EventTurnCompleted,
+		EventApprovalRequested,
+		EventSessionError:
+		return true
+	default:
+		return false
+	}
+}
+
 // EventEnvelope wraps every persisted and streamed canonical event.
 // Seq is strictly monotonic across the daemon store to support gapless `after_seq` catch-up.
 type EventEnvelope struct {
@@ -103,13 +126,15 @@ type TurnQueuedPayload struct {
 	Interrupt   bool                `json:"interrupt,omitempty"`
 }
 
-// TokenUsage reports optional token and cost metrics at turn completion.
+// TokenUsage reports optional token, context window occupancy, and cost metrics at turn completion.
 type TokenUsage struct {
 	InputTokens      int64   `json:"input_tokens"`
 	OutputTokens     int64   `json:"output_tokens"`
 	ReasoningTokens  int64   `json:"reasoning_tokens,omitempty"`
 	CachedTokens     int64   `json:"cached_tokens,omitempty"`
 	CacheWriteTokens int64   `json:"cache_write_tokens,omitempty"`
+	ContextTokens    int64   `json:"context_tokens,omitempty"`
+	ContextWindow    int64   `json:"context_window,omitempty"`
 	CostUSD          float64 `json:"cost_usd,omitempty"`
 	CostSource       string  `json:"cost_source,omitempty"` // "reported" | "estimated" | "unknown"
 }
@@ -186,13 +211,19 @@ type ToolCallUpdatePayload struct {
 	Deletions   int            `json:"deletions,omitempty"`
 }
 
-// DiffFileStat summarizes line changes in a single file within a worktree patch.
+// DiffFileStat summarizes line or binary artifact changes in a single file within a worktree patch.
 type DiffFileStat struct {
-	Path      string `json:"path"`
-	OldPath   string `json:"old_path,omitempty"`
-	Status    string `json:"status"` // "M" | "A" | "D" | "R"
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
+	Path       string     `json:"path"`
+	OldPath    string     `json:"old_path,omitempty"`
+	Status     string     `json:"status"` // "M" | "A" | "D" | "R"
+	Additions  int        `json:"additions"`
+	Deletions  int        `json:"deletions"`
+	Binary     bool       `json:"binary,omitempty"`
+	SizeBytes  int64      `json:"size_bytes,omitempty"`
+	MimeType   string     `json:"mime_type,omitempty"`
+	ModifiedAt *time.Time `json:"modified_at,omitempty"`
+	Category   string     `json:"category,omitempty"` // "spreadsheet"|"document"|"presentation"|"pdf"|"image"|"data"|"code"|"other"
+	BackupID   string     `json:"backup_id,omitempty"`
 }
 
 // DiffUpdatedPayload carries unified patch text ready for MyGo editor.ParsePatch / SetPatchFiles.

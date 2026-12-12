@@ -77,6 +77,9 @@ func (app *App) openSettings(page string) {
 	if app.settingsPage == settingsPageUsage {
 		app.refreshUsageSummaryAsync()
 	}
+	if app.settingsPage == settingsPageGeneral {
+		app.refreshOfficeToolchainAsync(false)
+	}
 	app.notifyShell()
 	app.notifySettings()
 	app.notifyOverlay()
@@ -135,6 +138,9 @@ func (app *App) selectSettingsPage(page string) {
 	}
 	if page == settingsPageUsage {
 		app.refreshUsageSummaryAsync()
+	}
+	if page == settingsPageGeneral {
+		app.refreshOfficeToolchainAsync(false)
 	}
 	app.notifySettings()
 }
@@ -305,10 +311,12 @@ func (app *App) renderSettingsShell(_ ThemeSpec) {
 		app.vimRev.Get()
 		picker := ensureBool(&app.pickerOpen).Get()
 		remote := ensureBool(&app.remoteModalOpen).Get()
+		archived := ensureBool(&app.archivedModalOpen).Get()
 		proj := ensureBool(&app.projectModalOpen).Get()
 		return !app.isStrictModalOpen() &&
 			!picker &&
 			!remote &&
+			!archived &&
 			!proj &&
 			!app.commandOpen &&
 			!app.isFlashActive() &&
@@ -717,6 +725,30 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Render:   app.renderSettingRowPeerSteerOnConflict,
 		},
 		{
+			ID:       "wide-reading",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecOffice() + " " + m.SettingsRowWideReading() + " " + m.SettingsRowWideReadingDesc() + " wide reading table document width 宽屏 阅读 表格 文档",
+			Render:   app.renderSettingRowWideReading,
+		},
+		{
+			ID:       "auto-approve-office",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecOffice() + " " + m.SettingsRowAutoApproveOffice() + " " + m.SettingsRowAutoApproveOfficeDesc() + " office approval python pandoc libreoffice excel word 办公 审批 自动批准",
+			Render:   app.renderSettingRowAutoApproveOffice,
+		},
+		{
+			ID:       "backup-office-overwrite",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecOffice() + " " + m.SettingsRowBackupOfficeOverwrite() + " " + m.SettingsRowBackupOfficeOverwriteDesc() + " backup snapshot overwrite restore office 备份 快照 覆盖 恢复",
+			Render:   app.renderSettingRowBackupOfficeOverwrite,
+		},
+		{
+			ID:       "office-toolchain",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecOfficeToolchain() + " python openpyxl pandas docx pptx reportlab pandoc libreoffice toolchain 办公 工具链 诊断",
+			Render:   app.renderSettingBlockOfficeToolchain,
+		},
+		{
 			ID:       "theme",
 			Page:     m.SettingsPageAppearance(),
 			Keywords: m.SettingsPageAppearance() + " " + m.SettingsSecTheme() + " theme dark light skein dusk everforest gruvbox color 主题 外观",
@@ -988,6 +1020,18 @@ func (app *App) renderSettingsGeneralPage(spec ThemeSpec) {
 			app.renderSettingRowPeerAmbient(spec)
 			renderSettingsRule()
 			app.renderSettingRowPeerSteerOnConflict(spec)
+		})
+	})
+
+	renderSettingsSection("office-workspace", m.SettingsSecOffice(), m.SettingsSecOfficeHint(), func() {
+		renderSettingsGroup("office-workspace", func() {
+			app.renderSettingRowWideReading(spec)
+			renderSettingsRule()
+			app.renderSettingRowAutoApproveOffice(spec)
+			renderSettingsRule()
+			app.renderSettingRowBackupOfficeOverwrite(spec)
+			renderSettingsRule()
+			app.renderSettingBlockOfficeToolchain(spec)
 		})
 	})
 }
@@ -1907,60 +1951,69 @@ func (app *App) renderSettingsProjectsPage(_ ThemeSpec) {
 						renderSettingsRule()
 					}
 					hostConnecting := app.isHostConnectingOrSyncing(pg.HostID)
-					ui.Row().Key("settings-proj-"+pg.ID).
-						Disabled(hostConnecting).
-						Style(
-							s.Width(s.Fill), s.MinHeight(56), s.Padding(12, 16), s.Gap(12), s.Align(s.Center), s.Wrap(true),
-							s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.45))),
-						).
-						Children(func() {
-							renderProjectBadge(spec, pg.ID, pg.Name, pg.IconHash, pg.IconPNGBase64, 24, 24, 10, 0, 0)
-							ui.Column().Style(s.Grow(1), s.MinWidth(200), s.Gap(3)).Children(func() {
-								ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-									ui.Text(pg.Name).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-									ui.Text("["+pg.HostCapsule+"]").
-										Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Background(spec.SidebarBg), s.Padding(1, 6), s.Radius(4))
-									if pg.DefaultBranch != "" {
-										ui.Text(pg.DefaultBranch).Style(s.FontSize(11), s.TextColor(s.Palette.Accent))
+					ui.Column().Key("settings-proj-wrap-"+pg.ID).Style(s.Width(s.Fill)).Children(func() {
+						ui.Row().Key("settings-proj-"+pg.ID).
+							Disabled(hostConnecting).
+							Style(
+								s.Width(s.Fill), s.MinHeight(56), s.Padding(12, 16), s.Gap(12), s.Align(s.Center), s.Wrap(true),
+								s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.45))),
+							).
+							Children(func() {
+								renderProjectBadge(spec, pg.ID, pg.Name, pg.IconHash, pg.IconPNGBase64, 24, 24, 10, 0, 0)
+								ui.Column().Style(s.Grow(1), s.MinWidth(200), s.Gap(3)).Children(func() {
+									ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+										ui.Text(pg.Name).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+										ui.Text("["+pg.HostCapsule+"]").
+											Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Background(spec.SidebarBg), s.Padding(1, 6), s.Radius(4))
+										kindLabel := m.WorkspaceKindGit()
+										if !pg.IsGit() {
+											kindLabel = m.WorkspaceKindFolder()
+										}
+										ui.Text(kindLabel).
+											Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Accent), s.Background(s.Palette.Accent.Alpha(0.14)), s.Padding(1, 6), s.Radius(4))
+										if pg.IsGit() && pg.DefaultBranch != "" {
+											ui.Text(pg.DefaultBranch).Style(s.FontSize(11), s.TextColor(s.Palette.Accent))
+										}
+										ui.Text(m.SettingsProjectThreadCount(len(pg.Threads))).
+											Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+									})
+									if pg.RootPath != "" {
+										ui.Text(pg.RootPath).
+											Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).TruncateMiddle().
+											Tooltip(pg.RootPath)
 									}
-									ui.Text(m.SettingsProjectThreadCount(len(pg.Threads))).
-										Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 								})
-								if pg.RootPath != "" {
-									ui.Text(pg.RootPath).
-										Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).TruncateMiddle().
-										Tooltip(pg.RootPath)
-								}
+								ui.Row().Style(s.NoShrink(true), s.Gap(6), s.Align(s.Center)).Children(func() {
+									ui.Button(m.SettingsProjectOpenBtn()).Key("btn-settings-proj-focus-" + pg.ID).
+										Disabled(hostConnecting).
+										KeepFocus().Style(s.Padding(4, 10)).
+										OnClick(func() {
+											if hostConnecting {
+												return
+											}
+											app.focusProject(pg)
+											app.notifyShell()
+											app.notifySettings()
+										})
+									ui.Button(m.SettingsProjectNewThreadBtn()).Key("btn-settings-proj-new-" + pg.ID).
+										Disabled(hostConnecting).
+										KeepFocus().Style(s.Padding(4, 10)).
+										OnClick(func() {
+											if hostConnecting {
+												return
+											}
+											app.closeSettings()
+											app.createNewThread(i)
+											if !app.vimEnabled {
+												app.enterComposerInsert("i")
+											} else {
+												app.returnToNormalFocus(vim.CtxTimeline)
+											}
+										})
+								})
 							})
-							ui.Row().Style(s.NoShrink(true), s.Gap(6), s.Align(s.Center)).Children(func() {
-								ui.Button(m.SettingsProjectOpenBtn()).Key("btn-settings-proj-focus-" + pg.ID).
-									Disabled(hostConnecting).
-									KeepFocus().Style(s.Padding(4, 10)).
-									OnClick(func() {
-										if hostConnecting {
-											return
-										}
-										app.focusProject(pg)
-										app.notifyShell()
-										app.notifySettings()
-									})
-								ui.Button(m.SettingsProjectNewThreadBtn()).Key("btn-settings-proj-new-" + pg.ID).
-									Disabled(hostConnecting).
-									KeepFocus().Style(s.Padding(4, 10)).
-									OnClick(func() {
-										if hostConnecting {
-											return
-										}
-										app.closeSettings()
-										app.createNewThread(i)
-										if !app.vimEnabled {
-											app.enterComposerInsert("i")
-										} else {
-											app.returnToNormalFocus(vim.CtxTimeline)
-										}
-									})
-							})
-						})
+						app.renderSettingsProjectOfficeControls(spec, pg, hostConnecting)
+					})
 				}
 			})
 		})

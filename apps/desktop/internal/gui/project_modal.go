@@ -92,6 +92,7 @@ func (app *App) openProjectModal(auto bool) {
 	}
 	app.flashActive = false
 	ensureBool(&app.pickerOpen).Set(false)
+	ensureBool(&app.archivedModalOpen).Set(false)
 	app.commandOpen = false
 	app.commandWasFocused = false
 	app.commandErr = ""
@@ -100,6 +101,7 @@ func (app *App) openProjectModal(auto bool) {
 	app.openProjModalErr = ""
 	app.openProjFocusPending = true
 	app.openProjTargetHostID = app.defaultProjectTargetHostID()
+	app.openProjProfile = protocol.WorkspaceProfileAuto
 	app.vim.SetMode(vim.ModeOverlay)
 	app.vim.SetContext(vim.CtxOverlay)
 	app.notifyOverlay()
@@ -329,6 +331,10 @@ func (app *App) submitOpenProject(rawPath string) {
 		if name == "" || name == "." || name == string(filepath.Separator) {
 			name = targetPath
 		}
+		chosenProfile := app.openProjProfile
+		if !chosenProfile.Valid() {
+			chosenProfile = protocol.WorkspaceProfileAuto
+		}
 		app.openProjInFlight = true
 		app.notifyOverlay()
 		app.bgWG.Add(1)
@@ -337,6 +343,11 @@ func (app *App) submitOpenProject(rawPath string) {
 			ctx, cancel := context.WithTimeout(app.bgCtx, 15*time.Second)
 			defer cancel()
 			opened, err := app.pool.OpenProject(ctx, hid, targetPath, name)
+			if err == nil && strings.TrimSpace(opened.ID) != "" && chosenProfile != "" && chosenProfile != protocol.WorkspaceProfileAuto {
+				if updated, profErr := app.pool.SetProjectProfile(ctx, hid, opened.ID, chosenProfile); profErr == nil && updated.ID != "" {
+					opened = updated
+				}
+			}
 			app.poolMu.Lock()
 			app.pendingOpenProjDone = true
 			if err != nil {
@@ -357,11 +368,17 @@ func (app *App) submitOpenProject(rawPath string) {
 		return
 	}
 
-	// Headless / offline mode without a live daemon pool: verify Git repository locally.
-	if localTarget && !hasGitDirectoryInAncestors(targetPath) {
-		app.openProjModalErr = m.ProjectErrNotGitRepo()
-		app.notifyOverlay()
-		return
+	// Headless / offline mode without a live daemon pool: accept both Git repositories
+	// and plain folders (auto-detecting WorkspaceKind).
+	wsKind := protocol.WorkspaceKindFolder
+	defaultBranch := ""
+	if !localTarget || hasGitDirectoryInAncestors(targetPath) {
+		wsKind = protocol.WorkspaceKindGit
+		defaultBranch = "main"
+	}
+	chosenProfile := app.openProjProfile
+	if !chosenProfile.Valid() {
+		chosenProfile = protocol.WorkspaceProfileAuto
 	}
 
 	name := filepath.Base(targetPath)
@@ -374,16 +391,19 @@ func (app *App) submitOpenProject(rawPath string) {
 		capsule = "local"
 	}
 	pg := &projectGroup{
-		ID:            fmt.Sprintf("proj-local-%d", app.nextMsgID),
-		HostID:        targetHost.Host.ID,
-		Name:          name,
-		HostCapsule:   capsule,
-		RootPath:      targetPath,
-		DefaultBranch: "main",
+		ID:               fmt.Sprintf("proj-local-%d", app.nextMsgID),
+		HostID:           targetHost.Host.ID,
+		Name:             name,
+		HostCapsule:      capsule,
+		RootPath:         targetPath,
+		DefaultBranch:    defaultBranch,
+		WorkspaceKind:    wsKind,
+		WorkspaceProfile: chosenProfile,
 	}
 	app.projects = append(app.projects, pg)
 	app.selectedProjIdx = len(app.projects) - 1
 	app.selectedProjectID = pg.ID
+	app.applyDefaultRightTabForProject(pg)
 	ensureString(&app.openProjDraft).Set("")
 	app.openProjModalErr = ""
 	ensureBool(&app.projectModalOpen).Set(false)
@@ -506,8 +526,9 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 				s.Width(560),
 				s.MaxWidth(s.Percent(92)),
 				s.MaxHeight(s.Percent(88)),
-				s.Padding(20),
-				s.Gap(Space4),
+				s.Overflow(s.Scroll),
+				s.Padding(16),
+				s.Gap(SpaceSnug),
 				s.BorderWidth(1),
 				s.Radius(RadiusCard),
 				s.Dynamic(func() s.Attr {
@@ -617,12 +638,66 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 				})
 		})
 
+		// Workspace Profile Selector (Auto / Code / Office)
+		ui.Row().Key("project-profile-row").
+			Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).
+			Children(func() {
+				ui.Text(func() string {
+					app.shellRev.Get()
+					return app.msgs().WorkspaceProfileLabel()
+				}).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+				ui.Dynamic(func() {
+					app.overlayRev.Get()
+					app.shellRev.Get()
+					m := app.msgs()
+					busy := isBusy()
+					curProf := app.openProjProfile
+					if !curProf.Valid() {
+						curProf = protocol.WorkspaceProfileAuto
+					}
+					opts := []struct {
+						id    protocol.WorkspaceProfile
+						label string
+					}{
+						{protocol.WorkspaceProfileAuto, m.WorkspaceProfileAuto()},
+						{protocol.WorkspaceProfileCode, m.WorkspaceProfileCode()},
+						{protocol.WorkspaceProfileOffice, m.WorkspaceProfileOffice()},
+					}
+					ui.Row().Key("project-profile-group").Role(ui.RoleRadioGroup).Style(s.Gap(6), s.Wrap(true)).Children(func() {
+						for _, opt := range opts {
+							opt := opt
+							selected := curProf == opt.id
+							stateStyle := s.Hover(s.Background(s.Palette.SurfaceHover))
+							if selected {
+								stateStyle = s.Of(
+									s.Background(s.Palette.SurfaceHover),
+									s.BorderWidth(1),
+									s.BorderColor(s.Palette.Accent),
+									s.TextColor(s.Palette.Text),
+								)
+							}
+							btn := ui.Button(opt.label).Key("project-profile-" + string(opt.id)).
+								Role(ui.RoleRadio).
+								Checked(selected).
+								Disabled(busy).
+								Style(s.Padding(3, 10), transitionInteractiveColors().attr(), stateStyle)
+							btn.OnClick(func() {
+								if !isBusy() {
+									app.openProjProfile = opt.id
+									app.notifyOverlay()
+								}
+							})
+						}
+					})
+				})
+			})
+
 		// Tier 2: Primary Entry Card — Open from Local Computer
 		ui.Column().Key("project-local-card").
 			Style(
 				s.Width(s.Fill),
-				s.Padding(14, 16),
-				s.Gap(8),
+				s.Padding(10, 14),
+				s.Gap(6),
 				s.Background(s.Palette.Surface),
 				s.BorderWidth(1),
 				s.BorderColor(s.Palette.Border),
@@ -726,7 +801,7 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 				ui.ScrollView().Key("project-modal-recent-scroll").
 					Style(
 						s.Width(s.Fill),
-						s.MaxHeight(160),
+						s.MaxHeight(104),
 						s.Background(s.Palette.Surface),
 						s.BorderWidth(1),
 						s.BorderColor(s.Palette.Border),

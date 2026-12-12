@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/xinghe98/skein/internal/adapter"
@@ -4450,6 +4451,158 @@ func TestResolveAttachmentText_SkipsFilesystemForNonFileKinds(t *testing.T) {
 		Content: xml,
 	}); got != xml {
 		t.Fatalf("expected explicit session Content preserved, got %q", got)
+	}
+}
+
+func TestResolveAttachmentTextAndPromptBlocks_OfficeBinaryAndDataURIGuards(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Binary .xlsx (PK\x03\x04 + NUL bytes) on disk -> empty embedded text, ResourceLinkBlock emitted.
+	xlsxPath := filepath.Join(dir, "budget.xlsx")
+	xlsxBytes := append([]byte{'P', 'K', 0x03, 0x04, 0x14, 0x00, 0x06, 0x00}, []byte("[Content_Types].xml\x00\x00\x01\x02")...)
+	if err := os.WriteFile(xlsxPath, xlsxBytes, 0o600); err != nil {
+		t.Fatalf("write xlsx fixture: %v", err)
+	}
+	xlsxAtt := protocol.ContextAttachment{
+		Kind: protocol.ContextAttachmentFile,
+		Path: "budget.xlsx",
+	}
+	if got := resolveAttachmentText(dir, xlsxAtt); got != "" {
+		t.Fatalf("expected empty resolveAttachmentText for binary .xlsx, got %d bytes", len(got))
+	}
+
+	caps := acp.PromptCapabilities{Image: true, EmbeddedContext: true}
+	xlsxBlocks := buildPromptBlocks(dir, caps, adapter.TurnRequest{
+		Prompt:      "inspect budget",
+		Attachments: []protocol.ContextAttachment{xlsxAtt},
+	})
+	if len(xlsxBlocks) != 2 {
+		t.Fatalf("expected 2 prompt blocks for .xlsx + prompt, got %d", len(xlsxBlocks))
+	}
+	if xlsxBlocks[0].ResourceLink == nil || xlsxBlocks[0].Resource != nil {
+		t.Fatalf("expected ResourceLinkBlock (and nil Resource) for binary .xlsx, got %+v", xlsxBlocks[0])
+	}
+	if xlsxBlocks[0].ResourceLink.Name != "budget.xlsx" || !strings.HasSuffix(xlsxBlocks[0].ResourceLink.Uri, "/budget.xlsx") {
+		t.Fatalf("unexpected ResourceLinkBlock metadata for .xlsx: %+v", xlsxBlocks[0].ResourceLink)
+	}
+
+	// 2. Binary .pdf (%PDF- header without NUL bytes) on disk -> empty embedded text, ResourceLinkBlock emitted.
+	pdfPath := filepath.Join(dir, "report.pdf")
+	if err := os.WriteFile(pdfPath, []byte("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"), 0o600); err != nil {
+		t.Fatalf("write pdf fixture: %v", err)
+	}
+	pdfAtt := protocol.ContextAttachment{Kind: protocol.ContextAttachmentFile, Path: "report.pdf"}
+	if got := resolveAttachmentText(dir, pdfAtt); got != "" {
+		t.Fatalf("expected empty resolveAttachmentText for .pdf, got %q", got)
+	}
+	pdfBlocks := buildPromptBlocks(dir, caps, adapter.TurnRequest{
+		Prompt:      "summarize report",
+		Attachments: []protocol.ContextAttachment{pdfAtt},
+	})
+	if pdfBlocks[0].ResourceLink == nil || pdfBlocks[0].Resource != nil {
+		t.Fatalf("expected ResourceLinkBlock for .pdf, got %+v", pdfBlocks[0])
+	}
+
+	// 3. Non-image data:application/pdf;base64,... inline content -> never dumped as raw base64.
+	pdfDataURI := "data:application/pdf;base64," + base64.StdEncoding.EncodeToString([]byte("%PDF-1.7 fake payload"))
+	inlinePDFWithPath := protocol.ContextAttachment{
+		Kind:    protocol.ContextAttachmentFile,
+		Path:    "uploaded.pdf",
+		Content: pdfDataURI,
+	}
+	if got := resolveAttachmentText(dir, inlinePDFWithPath); got != "" {
+		t.Fatalf("expected empty text for inline non-image data URI, got %q", got)
+	}
+	inlineBlocks := buildPromptBlocks(dir, caps, adapter.TurnRequest{
+		Prompt:      "check pdf",
+		Attachments: []protocol.ContextAttachment{inlinePDFWithPath},
+	})
+	if inlineBlocks[0].ResourceLink == nil || inlineBlocks[0].Resource != nil {
+		t.Fatalf("expected ResourceLinkBlock for non-image base64 data URI, got %+v", inlineBlocks[0])
+	}
+	// Even with EmbeddedContext=false (fallback XML), raw base64 MUST NOT appear.
+	fallbackBlocks := buildPromptBlocks(dir, acp.PromptCapabilities{Image: false, EmbeddedContext: false}, adapter.TurnRequest{
+		Prompt:      "check pdf",
+		Attachments: []protocol.ContextAttachment{inlinePDFWithPath},
+	})
+	if fallbackBlocks[0].Text == nil || strings.Contains(fallbackBlocks[0].Text.Text, ";base64,") || strings.Contains(fallbackBlocks[0].Text.Text, "JVBERi0") {
+		t.Fatalf("fallback XML leaked raw base64 data URI: %+v", fallbackBlocks[0].Text)
+	}
+
+	// 4. Oversized inline text (>256 KiB) truncates at a valid UTF-8 boundary with "\n...[truncated]".
+	prefix := strings.Repeat("a", maxEmbeddedAttachmentTextBytes-1)
+	oversizedInline := prefix + "中" + strings.Repeat("b", 100)
+	truncated := resolveAttachmentText(dir, protocol.ContextAttachment{
+		Kind:    protocol.ContextAttachmentFile,
+		Path:    "notes.md",
+		Content: oversizedInline,
+	})
+	if !strings.HasSuffix(truncated, "\n...[truncated]") {
+		t.Fatalf("expected truncation suffix, got tail %q", truncated[max(0, len(truncated)-32):])
+	}
+	if !utf8.ValidString(truncated) {
+		t.Fatal("truncated inline attachment split a UTF-8 rune")
+	}
+	if !strings.HasPrefix(truncated, prefix+"\n...[truncated]") {
+		t.Fatalf("expected UTF-8 safe cut right before multi-byte rune, got len=%d", len(truncated))
+	}
+
+	// 5. Oversized disk text (>256 KiB) emits ResourceLinkBlock when unsliced, but allows <=2 MiB slicing.
+	bigCSVLines := make([]string, 0, 12000)
+	bigCSVLines = append(bigCSVLines, "id,name,amount")
+	bigCSVLines = append(bigCSVLines, "1,alpha,100")
+	bigCSVLines = append(bigCSVLines, "2,beta,200")
+	for i := 3; i < 12000; i++ {
+		bigCSVLines = append(bigCSVLines, fmt.Sprintf("%d,item-%05d,999.99,extra-padding-columns-here", i, i))
+	}
+	bigCSVPath := filepath.Join(dir, "ledger.csv")
+	if err := os.WriteFile(bigCSVPath, []byte(strings.Join(bigCSVLines, "\n")), 0o600); err != nil {
+		t.Fatalf("write big csv: %v", err)
+	}
+	if got := resolveAttachmentText(dir, protocol.ContextAttachment{Kind: protocol.ContextAttachmentFile, Path: "ledger.csv"}); got != "" {
+		t.Fatalf("expected empty embedded text for >256 KiB unsliced file, got %d bytes", len(got))
+	}
+	bigBlocks := buildPromptBlocks(dir, caps, adapter.TurnRequest{
+		Prompt:      "analyze ledger",
+		Attachments: []protocol.ContextAttachment{{Kind: protocol.ContextAttachmentFile, Path: "ledger.csv"}},
+	})
+	if bigBlocks[0].ResourceLink == nil || bigBlocks[0].Resource != nil {
+		t.Fatalf("expected ResourceLinkBlock for >256 KiB unsliced file, got %+v", bigBlocks[0])
+	}
+	sliced := resolveAttachmentText(dir, protocol.ContextAttachment{
+		Kind:      protocol.ContextAttachmentRange,
+		Path:      "ledger.csv",
+		StartLine: 2,
+		EndLine:   3,
+	})
+	if sliced != "1,alpha,100\n2,beta,200" {
+		t.Fatalf("expected clean slice for >256 KiB file with StartLine/EndLine, got %q", sliced)
+	}
+
+	// 6. Normal text .go / .md / .csv files still embed cleanly as ResourceBlock.
+	fixtures := map[string]string{
+		"main.go":   "package main\nfunc main() {}\n",
+		"README.md": "# Title\n\nSome markdown notes.\n",
+		"small.csv": "col1,col2\n10,20\n",
+	}
+	for name, body := range fixtures {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		att := protocol.ContextAttachment{Kind: protocol.ContextAttachmentFile, Path: name}
+		if got := resolveAttachmentText(dir, att); got != body {
+			t.Fatalf("expected %s text preserved, got %q", name, got)
+		}
+		blocks := buildPromptBlocks(dir, caps, adapter.TurnRequest{
+			Prompt:      "read " + name,
+			Attachments: []protocol.ContextAttachment{att},
+		})
+		if blocks[0].Resource == nil || blocks[0].Resource.Resource.TextResourceContents == nil {
+			t.Fatalf("expected embedded TextResourceContents for %s, got %+v", name, blocks[0])
+		}
+		if blocks[0].Resource.Resource.TextResourceContents.Text != body {
+			t.Fatalf("embedded text mismatch for %s: got %q, want %q", name, blocks[0].Resource.Resource.TextResourceContents.Text, body)
+		}
 	}
 }
 

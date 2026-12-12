@@ -173,10 +173,12 @@ func (app *App) openWherePopover() {
 	app.notifyOverlay()
 	app.notifyComposer()
 	app.notifyVim()
-	if th != nil {
-		app.refreshProjectBranchesAsync(th.HostID, th.ProjectID)
-	} else if pg != nil {
-		app.refreshProjectBranchesAsync(pg.HostID, pg.ID)
+	if app.activeProjectIsGit() {
+		if th != nil {
+			app.refreshProjectBranchesAsync(th.HostID, th.ProjectID)
+		} else if pg != nil {
+			app.refreshProjectBranchesAsync(pg.HostID, pg.ID)
+		}
 	}
 }
 
@@ -571,6 +573,32 @@ func (app *App) formatWhereChipSegments(th *threadItem, compact, ultraCompact bo
 		host = strings.TrimSpace(pg.HostCapsule)
 	}
 
+	if !app.activeProjectIsGit() {
+		if proj == "" {
+			if pg := app.activeProject(); pg != nil {
+				proj = strings.TrimSpace(pg.Name)
+				if host == "" {
+					host = strings.TrimSpace(pg.HostCapsule)
+				}
+			}
+		}
+		if proj == "" {
+			proj = m.WorkspaceKindFolder()
+		}
+		showHost := len(app.hosts) > 1 || (host != "" && !strings.EqualFold(host, "local"))
+		if showHost && host != "" {
+			full = host + " › " + proj
+		} else {
+			full = proj
+		}
+		if ultraCompact {
+			display = proj
+		} else {
+			display = full
+		}
+		return true, display, full
+	}
+
 	if branch == "" {
 		branch = m.WhereBranchNoRef()
 	}
@@ -629,6 +657,7 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 
 		type whereChipSnap struct {
 			isMain   bool
+			isFolder bool
 			display  string
 			full     string
 			disabled bool
@@ -649,9 +678,17 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 			running := app.isThreadRunning(curTh)
 			starting := app.sessionCreateInFlight
 			wtDisabled := running || syncing || app.worktreeMoveInFlight || starting
+			isFolder := !app.activeProjectIsGit()
 			isMainWT, display, full := app.formatWhereChipSegments(curTh, isCompact, isUltra)
 
 			wtTip := full + " — " + m.BranchToolbarSwitchWorktreeTooltip()
+			if isFolder {
+				_, _, _, rootPath, _ := app.resolveWorkspaceScope()
+				if rootPath == "" {
+					rootPath = full
+				}
+				wtTip = m.WorkspaceFolderChipTooltip(rootPath)
+			}
 			if syncing {
 				wtTip = m.TooltipSyncingBlocked()
 			} else if running {
@@ -663,6 +700,7 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 			}
 			return whereChipSnap{
 				isMain:   isMainWT,
+				isFolder: isFolder,
 				display:  display,
 				full:     full,
 				disabled: wtDisabled,
@@ -715,7 +753,13 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 			)
 
 		trigger.Children(func() {
-			ui.Icon(func() *ui.SVG { return worktreeIcon(readChip().isMain) }).
+			ui.Icon(func() *ui.SVG {
+				st := readChip()
+				if st.isFolder {
+					return iconFolderPlus
+				}
+				return worktreeIcon(st.isMain)
+			}).
 				Style(
 					s.Width(14),
 					s.Height(14),
@@ -765,6 +809,9 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 			app.composerRev.Get()
 			app.sidebarRev.Get()
 			app.shellRev.Get()
+			if !app.activeProjectIsGit() {
+				return false
+			}
 			curTh := app.activeThread()
 			return curTh != nil && curTh.SharedWorktreeCount > 1
 		}, func() {
@@ -901,13 +948,24 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 				app.closeWherePopover()
 			})
 
-			ui.DynamicOn(func() bool {
+			ui.DynamicOn(func() int {
 				app.overlayRev.Get()
-				return app.whereSubmenu == "create"
-			}, func(inCreate bool) {
-				if inCreate {
+				app.shellRev.Get()
+				app.sidebarRev.Get()
+				if !app.activeProjectIsGit() {
+					return 2
+				}
+				if app.whereSubmenu == "create" {
+					return 1
+				}
+				return 0
+			}, func(mode int) {
+				switch mode {
+				case 2:
+					app.renderWhereFolderMenu()
+				case 1:
 					app.renderWhereCreateSubmenu()
-				} else {
+				default:
 					app.renderWhereRootMenu()
 				}
 			})
@@ -1551,5 +1609,79 @@ func (app *App) renderWhereCreateSubmenu() {
 							}
 						})
 				})
+		})
+}
+
+func (app *App) renderWhereFolderMenu() {
+	padV, padH := EvenInset(Space2)
+	ui.Column().Key("composer-where-folder").
+		Style(
+			s.Width(func() s.Length { return s.Px(clampedPopoverWidth(308)) }),
+			s.Padding(padV, padH),
+			s.Gap(Space2),
+		).
+		Children(func() {
+			ui.Dynamic(func() {
+				app.overlayRev.Get()
+				app.shellRev.Get()
+				app.sidebarRev.Get()
+				app.officeRev.Get()
+				app.themeRev.Get()
+				m := app.msgs()
+				pg := app.activeProject()
+				_, _, _, rootPath, isLocal := app.resolveWorkspaceScope()
+
+				ui.Column().Style(s.Width(s.Fill), s.Gap(SpaceHair)).Children(func() {
+					ui.Text(m.WorkspaceFolderMenuTitle()).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+					ui.Text(m.WorkspaceFolderMenuHint()).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+				})
+				if rootPath != "" {
+					ui.Text(rootPath).
+						Style(s.Font("monospace"), s.FontSize(11), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).
+						TruncateMiddle().
+						Tooltip(rootPath)
+				}
+				if pg != nil {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
+						ui.Text(m.WorkspaceProfileLabel()).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+						renderSegmentedControl("where-folder-profile", []segmentedOption{
+							{ID: string(protocol.WorkspaceProfileAuto), Label: m.WorkspaceProfileAuto()},
+							{ID: string(protocol.WorkspaceProfileCode), Label: m.WorkspaceProfileCode()},
+							{ID: string(protocol.WorkspaceProfileOffice), Label: m.WorkspaceProfileOffice()},
+						}, func() string {
+							app.officeRev.Get()
+							app.sidebarRev.Get()
+							if pg.WorkspaceProfile == "" {
+								return string(protocol.WorkspaceProfileAuto)
+							}
+							return string(pg.WorkspaceProfile)
+						}, func(next string) {
+							app.setProjectWorkspaceProfile(pg, protocol.WorkspaceProfile(next))
+						})
+					})
+				}
+				if isLocal && rootPath != "" {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Wrap(true)).Children(func() {
+						ui.Button(m.MarkdownLinkRevealInFolder()).Key("where-folder-reveal").
+							KeepFocus().
+							Style(s.Padding(Space1, Space2)).
+							OnClick(func() {
+								app.closeWherePopover()
+								if err := app.revealPathInFileManager(rootPath); err != nil {
+									app.showToastError(m.MarkdownLinkSystemOpenFailed(rootPath, err.Error()))
+								}
+							})
+						ui.Button(m.MarkdownLinkOpenSystemApp()).Key("where-folder-open").
+							KeepFocus().
+							Style(s.Padding(Space1, Space2)).
+							OnClick(func() {
+								app.closeWherePopover()
+								if err := app.openPathWithSystemApp(rootPath); err != nil {
+									app.showToastError(m.MarkdownLinkSystemOpenFailed(rootPath, err.Error()))
+								}
+							})
+					})
+				}
+			})
 		})
 }

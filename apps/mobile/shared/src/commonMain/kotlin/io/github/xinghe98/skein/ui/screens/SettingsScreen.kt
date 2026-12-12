@@ -52,11 +52,14 @@ import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -85,6 +88,7 @@ import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.PlatformBuildInfo
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.platform.rememberPlatformLiveUpdatesController
+import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
@@ -100,6 +104,7 @@ import io.github.xinghe98.skein.ui.components.SkeinActionPill
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.SkeinIconTile
+import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinProjectTile
 import io.github.xinghe98.skein.ui.components.SkeinScreenHeader
 import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
@@ -144,6 +149,7 @@ fun SettingsScreen(
         }
     }
     var diagnosticsCopied by remember { mutableStateOf(false) }
+    var memoriesModalProject by remember { mutableStateOf<Project?>(null) }
 
     LaunchedEffect(diagnosticsCopied) {
         if (diagnosticsCopied) {
@@ -1314,17 +1320,35 @@ fun SettingsScreen(
                                             modifier = Modifier.weight(1f),
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
-                                            Text(
-                                                text = proj.name.ifBlank { proj.id },
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = colors.text,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            val meta = listOf(
-                                                hostNames[proj.hostId] ?: proj.hostId,
-                                                proj.defaultBranch.ifBlank { "main" },
-                                            ).filter { it.isNotBlank() }.joinToString(" · ")
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = proj.name.ifBlank { proj.id },
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = colors.text,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (!proj.isGit) {
+                                                    SkeinPill(
+                                                        label = skeinString(SkeinStr.workspace_kind_folder_badge),
+                                                        accentColor = colors.textMuted,
+                                                    )
+                                                }
+                                                if (proj.effectiveProfile == ProtocolConstants.WORKSPACE_PROFILE_OFFICE) {
+                                                    SkeinPill(
+                                                        label = skeinString(SkeinStr.workspace_profile_office),
+                                                        accentColor = colors.activeControlTint,
+                                                    )
+                                                }
+                                            }
+                                            val meta = listOfNotNull(
+                                                (hostNames[proj.hostId] ?: proj.hostId).takeIf { it.isNotBlank() },
+                                                if (proj.isGit) proj.defaultBranch.ifBlank { "main" } else null,
+                                            ).joinToString(" · ")
                                             Text(
                                                 text = meta,
                                                 style = SkeinTypographyTokens.monoSmall,
@@ -1355,6 +1379,26 @@ fun SettingsScreen(
                                         )
                                     }
 
+                                    // Workspace profile switcher (Auto / Code / Office)
+                                    val profileChoices = listOf(
+                                        ProtocolConstants.WORKSPACE_PROFILE_AUTO to skeinString(SkeinStr.workspace_profile_auto),
+                                        ProtocolConstants.WORKSPACE_PROFILE_CODE to skeinString(SkeinStr.workspace_profile_code),
+                                        ProtocolConstants.WORKSPACE_PROFILE_OFFICE to skeinString(SkeinStr.workspace_profile_office),
+                                    )
+                                    val curProfile = proj.workspaceProfile.ifBlank { ProtocolConstants.WORKSPACE_PROFILE_AUTO }
+                                    SkeinSlidingPillBar(
+                                        labels = profileChoices.map { it.second },
+                                        selectedIndex = profileChoices.indexOfFirst {
+                                            it.first.equals(curProfile, ignoreCase = true)
+                                        }.coerceAtLeast(0),
+                                        onSelect = { chosen ->
+                                            if (!isProjHostConnecting) {
+                                                actions.onSetProjectProfile(proj.hostId, proj.id, profileChoices[chosen].first)
+                                            }
+                                        },
+                                        height = 32.dp,
+                                    )
+
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1371,6 +1415,17 @@ fun SettingsScreen(
                                             modifier = Modifier.weight(1f),
                                         )
                                         SettingsActionPill(
+                                            label = skeinString(SkeinStr.settings_memories_btn),
+                                            containerColor = tokens.secondaryBtnBg,
+                                            contentColor = colors.text,
+                                            enabled = !isProjHostConnecting,
+                                            onClick = {
+                                                actions.onLoadProjectMemories(proj.hostId, proj.id)
+                                                memoriesModalProject = proj
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        SettingsActionPill(
                                             label = skeinString(SkeinStr.common_open),
                                             containerColor = tokens.secondaryBtnBg,
                                             contentColor = colors.text,
@@ -1380,6 +1435,153 @@ fun SettingsScreen(
                                                 actions.onSelectTab(MainTab.SESSIONS)
                                             },
                                             modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // =========================================================================
+            // SECTION 3B: Office Toolchain Readiness per Host
+            // =========================================================================
+            item(key = "sec-office-toolchain-header") {
+                SkeinSectionHeader(title = skeinString(SkeinStr.settings_office_toolchain_section))
+            }
+            item(key = "sec-office-toolchain-group") {
+                val connectedHosts = uiState.hosts.filter { it.isLive || (it.host.connected && !it.isConnectingOrSyncing) }
+                val toolchainRowCount = connectedHosts.size.coerceAtLeast(1)
+                SkeinSegmentedGroup(count = toolchainRowCount) { idx, shape ->
+                    if (connectedHosts.isEmpty()) {
+                        SkeinSegmentedRow(shape = shape) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                SkeinIconTile(
+                                    icon = Icons.Outlined.TableChart,
+                                    tint = colors.textMuted,
+                                )
+                                Text(
+                                    text = skeinString(SkeinStr.settings_office_toolchain_empty),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    } else {
+                        val hs = connectedHosts[idx]
+                        val report = uiState.officeToolchainByHost[hs.host.id]
+                        SkeinSegmentedRow(shape = shape) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    SkeinIconTile(
+                                        icon = Icons.Outlined.TableChart,
+                                        tint = colors.activeControlTint,
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = hs.host.name.ifBlank { hs.host.id },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = if (report != null) {
+                                                val ready = report.tools.count { it.available }
+                                                skeinString(
+                                                    SkeinStr.settings_office_toolchain_ready_count,
+                                                    ready,
+                                                    report.tools.size,
+                                                )
+                                            } else {
+                                                skeinString(SkeinStr.settings_office_toolchain_desc)
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textMuted,
+                                        )
+                                    }
+                                    if (uiState.officeToolchainLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.activeControlTint,
+                                        )
+                                    } else {
+                                        SettingsActionPill(
+                                            label = skeinString(SkeinStr.settings_office_toolchain_probe_btn),
+                                            containerColor = tokens.secondaryBtnBg,
+                                            contentColor = colors.activeControlTint,
+                                            onClick = { actions.onProbeOfficeToolchain(hs.host.id, true) },
+                                        )
+                                    }
+                                }
+
+                                if (report != null) {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        SkeinPill(
+                                            label = if (report.pythonAvailable) {
+                                                skeinString(
+                                                    SkeinStr.settings_office_toolchain_python_ready,
+                                                    report.pythonVersion.ifBlank { "3" },
+                                                )
+                                            } else {
+                                                skeinString(SkeinStr.settings_office_toolchain_python_missing)
+                                            },
+                                            accentColor = if (report.pythonAvailable) {
+                                                colors.badgeSuccess
+                                            } else {
+                                                tokens.statusFailed
+                                            },
+                                            monospace = true,
+                                        )
+                                        report.tools.forEach { tool ->
+                                            val toolLabel = if (tool.available && tool.version.isNotBlank()) {
+                                                "${tool.name} ${tool.version}"
+                                            } else {
+                                                tool.name
+                                            }
+                                            SkeinPill(
+                                                label = toolLabel,
+                                                accentColor = if (tool.available) {
+                                                    colors.badgeSuccess
+                                                } else {
+                                                    tokens.statusApproval
+                                                },
+                                                monospace = true,
+                                            )
+                                        }
+                                    }
+                                    val firstMissingHint = report.tools
+                                        .firstOrNull { !it.available && it.installHint.isNotBlank() }
+                                        ?.installHint
+                                    if (!firstMissingHint.isNullOrBlank()) {
+                                        Text(
+                                            text = skeinString(
+                                                SkeinStr.settings_office_toolchain_missing_hint,
+                                                firstMissingHint,
+                                            ),
+                                            style = SkeinTypographyTokens.monoSmall,
+                                            color = colors.textMuted,
                                         )
                                     }
                                 }
@@ -1677,6 +1879,28 @@ fun SettingsScreen(
         }
 
         SkeinStatusBarScrim(scrolled = scrolled, color = colors.surfaceInset)
+    }
+
+    val activeMemProject = memoriesModalProject
+    if (activeMemProject != null) {
+        MemoriesSheet(
+            session = null,
+            projectId = activeMemProject.id,
+            projectName = activeMemProject.name.ifBlank { activeMemProject.id },
+            memories = uiState.memoriesByProject[activeMemProject.id].orEmpty(),
+            onRefresh = { actions.onLoadProjectMemories(activeMemProject.hostId, activeMemProject.id) },
+            onUpsertMemory = { scope, key, content, tags ->
+                if (tags.isEmpty()) {
+                    actions.onUpsertProjectMemory(activeMemProject.hostId, activeMemProject.id, scope, key, content)
+                } else {
+                    actions.onUpsertMemory(activeMemProject.hostId, activeMemProject.id, "", scope, key, content, tags)
+                }
+            },
+            onDeleteMemory = { scope, key ->
+                actions.onDeleteProjectMemory(activeMemProject.hostId, activeMemProject.id, scope, key)
+            },
+            onDismiss = { memoriesModalProject = null },
+        )
     }
 }
 

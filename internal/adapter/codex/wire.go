@@ -180,6 +180,8 @@ type codexModelEntry struct {
 	Description               string                       `json:"description,omitempty"`
 	Hidden                    bool                         `json:"hidden,omitempty"`
 	IsDefault                 bool                         `json:"isDefault,omitempty"`
+	ContextWindow             int64                        `json:"contextWindow,omitempty"`
+	ModelContextWindow        int64                        `json:"modelContextWindow,omitempty"`
 	DefaultReasoningEffort    string                       `json:"defaultReasoningEffort,omitempty"`
 	SupportedReasoningEfforts []codexReasoningEffortOption `json:"supportedReasoningEfforts,omitempty"`
 }
@@ -234,6 +236,10 @@ func parseCodexModels(entries []codexModelEntry) []protocol.ModelInfo {
 			defaultIdx = len(out)
 		}
 
+		ctxWin := entry.ContextWindow
+		if ctxWin <= 0 {
+			ctxWin = entry.ModelContextWindow
+		}
 		out = append(out, protocol.ModelInfo{
 			ID:              id,
 			DisplayName:     displayName,
@@ -241,6 +247,7 @@ func parseCodexModels(entries []codexModelEntry) []protocol.ModelInfo {
 			ReasoningEffort: defaultEffort,
 			Efforts:         efforts,
 			Default:         isDefault,
+			ContextWindow:   ctxWin,
 		})
 	}
 
@@ -481,11 +488,14 @@ type codexPlanStep struct {
 }
 
 type tokenUsageUpdatedParams struct {
-	ThreadID   string `json:"threadId"`
-	TurnID     string `json:"turnId"`
-	TokenUsage struct {
-		Last  codexTokenBreakdown `json:"last"`
-		Total codexTokenBreakdown `json:"total"`
+	ThreadID           string `json:"threadId"`
+	TurnID             string `json:"turnId"`
+	ModelContextWindow int64  `json:"modelContextWindow,omitempty"`
+	TokenUsage         struct {
+		Last               codexTokenBreakdown `json:"last"`
+		Total              codexTokenBreakdown `json:"total"`
+		ModelContextWindow int64               `json:"modelContextWindow,omitempty"`
+		ContextWindow      int64               `json:"contextWindow,omitempty"`
 	} `json:"tokenUsage"`
 }
 

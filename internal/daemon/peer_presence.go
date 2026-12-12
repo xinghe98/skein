@@ -833,7 +833,7 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 
 			if wtKey != "" {
 				if len(nextDiff) == 0 {
-					delete(t.worktreeDiffFiles, wtKey)
+					t.worktreeDiffFiles[wtKey] = []string{}
 				} else {
 					t.worktreeDiffFiles[wtKey] = nextDiff
 				}
@@ -1085,6 +1085,25 @@ func (t *PeerPresenceTracker) RefreshSession(ctx context.Context, sessionID stri
 	t.projectSessions[sess.ProjectID][sess.ID] = struct{}{}
 	t.unreadCountBySess[sess.ID] = unread
 	t.recomputeProjectOverlapsLocked(sess.ProjectID)
+	t.mu.Unlock()
+}
+
+// MarkWorktreeCleanBaseline records an empty baseline diff snapshot for worktreeID when
+// no diff snapshot has been recorded yet (used for newly opened plain folder workspaces so
+// the very first file created during a working session's turn is attributed accurately).
+func (t *PeerPresenceTracker) MarkWorktreeCleanBaseline(worktreeID string) {
+	if t == nil {
+		return
+	}
+	id := strings.TrimSpace(worktreeID)
+	if id == "" {
+		return
+	}
+	wtKey := "id:" + id
+	t.mu.Lock()
+	if _, exists := t.worktreeDiffFiles[wtKey]; !exists {
+		t.worktreeDiffFiles[wtKey] = []string{}
+	}
 	t.mu.Unlock()
 }
 

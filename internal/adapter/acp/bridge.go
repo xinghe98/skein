@@ -79,6 +79,12 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 				s.prevReportedCostUSD = u.UsageUpdate.Cost.Amount
 				s.hasPrevReportedCost = true
 			}
+			if u.UsageUpdate.Used > 0 {
+				s.lastContextUsed = u.UsageUpdate.Used
+			}
+			if u.UsageUpdate.Size > 0 {
+				s.lastContextSize = u.UsageUpdate.Size
+			}
 		}
 		s.mu.Unlock()
 		if modelsChanged && onModelsChanged != nil {
@@ -406,6 +412,16 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 
 	case u.UsageUpdate != nil:
 		s.recordReportedCostLocked(u.UsageUpdate.Cost)
+		if u.UsageUpdate.Used > 0 || (u.UsageUpdate.Used == 0 && u.UsageUpdate.Size > 0) {
+			if u.UsageUpdate.Used != s.lastContextUsed {
+				s.lastContextUsed = u.UsageUpdate.Used
+				s.hasTurnContextUpdate = true
+			}
+		}
+		if u.UsageUpdate.Size > 0 && u.UsageUpdate.Size != s.lastContextSize {
+			s.lastContextSize = u.UsageUpdate.Size
+			s.hasTurnContextUpdate = true
+		}
 
 	case u.UserMessageChunk != nil,
 		u.CompactionUpdate != nil,

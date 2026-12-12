@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/xinghe98/skein/internal/adapter"
@@ -110,8 +112,11 @@ type sessionHandle struct {
 
 	prevReportedCostUSD float64
 	hasPrevReportedCost bool
-	turnReportedCostUSD float64
-	hasTurnReportedCost bool
+	turnReportedCostUSD  float64
+	hasTurnReportedCost  bool
+	lastContextUsed      int64
+	lastContextSize      int64
+	hasTurnContextUpdate bool
 
 	activeTurn   *turnState
 	steeringTurn *turnState
@@ -663,8 +668,20 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 				usageDelta.CostUSD = s.turnReportedCostUSD
 				usageDelta.CostSource = protocol.UsageCostSourceReported
 			}
+			if (s.lastContextUsed > 0 || s.lastContextSize > 0) && (usageDelta != nil || s.hasTurnContextUpdate) {
+				if usageDelta == nil {
+					usageDelta = &protocol.TokenUsage{}
+				}
+				if s.lastContextUsed > 0 {
+					usageDelta.ContextTokens = s.lastContextUsed
+				}
+				if s.lastContextSize > 0 {
+					usageDelta.ContextWindow = s.lastContextSize
+				}
+			}
 			s.turnReportedCostUSD = 0
 			s.hasTurnReportedCost = false
+			s.hasTurnContextUpdate = false
 			resolvedModel = strings.TrimSpace(s.model)
 			for id, cancel := range s.pendingPerms {
 				cancel()
@@ -1637,8 +1654,82 @@ func isEmbeddedResourceAttachment(att protocol.ContextAttachment) bool {
 	}
 }
 
+const (
+	maxEmbeddedAttachmentTextBytes = 256 * 1024
+	maxSlicedAttachmentReadBytes   = 2 * 1024 * 1024
+	attachmentBinaryProbeBytes     = 8000
+)
+
+func isBase64DataURI(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) < 5 || !strings.EqualFold(trimmed[:5], "data:") {
+		return false
+	}
+	comma := strings.IndexByte(trimmed, ',')
+	if comma < 0 {
+		return false
+	}
+	return strings.Contains(strings.ToLower(trimmed[:comma]), ";base64")
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && maxBytes-cut < utf8.UTFMax && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "\n...[truncated]"
+}
+
+func isBinaryAttachmentBytes(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	probe := raw[:min(len(raw), attachmentBinaryProbeBytes)]
+	if bytes.IndexByte(probe, 0) >= 0 {
+		return true
+	}
+	switch {
+	case len(probe) >= 4 && bytes.Equal(probe[:4], []byte{'P', 'K', 0x03, 0x04}):
+		return true
+	case len(probe) >= 4 && bytes.Equal(probe[:4], []byte{'P', 'K', 0x05, 0x06}):
+		return true
+	case len(probe) >= 4 && bytes.Equal(probe[:4], []byte{'P', 'K', 0x07, 0x08}):
+		return true
+	case len(probe) >= 5 && bytes.Equal(probe[:5], []byte("%PDF-")):
+		return true
+	case len(probe) >= 8 && bytes.Equal(probe[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
+		return true
+	case len(probe) >= 3 && probe[0] == 0xFF && probe[1] == 0xD8 && probe[2] == 0xFF:
+		return true
+	case len(probe) >= 6 && (bytes.Equal(probe[:6], []byte("GIF87a")) || bytes.Equal(probe[:6], []byte("GIF89a"))):
+		return true
+	case len(probe) >= 12 && bytes.Equal(probe[:4], []byte("RIFF")) && bytes.Equal(probe[8:12], []byte("WEBP")):
+		return true
+	case len(probe) >= 8 && bytes.Equal(probe[:8], []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}):
+		return true
+	case len(probe) >= 3 && probe[0] == 0x1F && probe[1] == 0x8B && probe[2] == 0x08:
+		return true
+	case len(probe) >= 4 && bytes.Equal(probe[:4], []byte{0x7F, 'E', 'L', 'F'}):
+		return true
+	case len(probe) >= 6 && bytes.Equal(probe[:6], []byte{'7', 'z', 0xBC, 0xAF, 0x27, 0x1C}):
+		return true
+	case len(probe) >= 6 && bytes.Equal(probe[:6], []byte{'R', 'a', 'r', '!', 0x1A, 0x07}):
+		return true
+	}
+	return false
+}
+
 func resolveAttachmentText(cwd string, att protocol.ContextAttachment) string {
 	if att.Content != "" {
+		if isBase64DataURI(att.Content) {
+			return ""
+		}
+		if len(att.Content) > maxEmbeddedAttachmentTextBytes {
+			return truncateUTF8Bytes(att.Content, maxEmbeddedAttachmentTextBytes)
+		}
 		return att.Content
 	}
 	if !isEmbeddedResourceAttachment(att) {
@@ -1648,24 +1739,54 @@ func resolveAttachmentText(cwd string, att protocol.ContextAttachment) string {
 	if !filepath.IsAbs(target) && cwd != "" {
 		target = filepath.Join(cwd, target)
 	}
-	raw, err := os.ReadFile(target)
+	f, err := os.Open(target)
 	if err != nil {
 		return ""
 	}
-	text := string(raw)
+	defer func() { _ = f.Close() }()
+
+	readLimit := maxEmbeddedAttachmentTextBytes
 	if att.StartLine > 0 {
-		lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-		start := max(1, att.StartLine) - 1
-		if start >= len(lines) {
+		readLimit = maxSlicedAttachmentReadBytes
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, int64(readLimit)+1))
+	if err != nil {
+		return ""
+	}
+	if isBinaryAttachmentBytes(raw) {
+		return ""
+	}
+	if att.StartLine <= 0 {
+		if len(raw) > maxEmbeddedAttachmentTextBytes {
 			return ""
 		}
-		end := len(lines)
-		if att.EndLine >= att.StartLine {
-			end = min(len(lines), att.EndLine)
-		}
-		return strings.Join(lines[start:end], "\n")
+		return string(raw)
 	}
-	return text
+
+	truncatedRead := len(raw) > readLimit
+	if truncatedRead {
+		raw = raw[:readLimit]
+	}
+	text := string(raw)
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	start := max(1, att.StartLine) - 1
+	if start >= len(lines) {
+		return ""
+	}
+	end := len(lines)
+	if att.EndLine >= att.StartLine {
+		if truncatedRead && len(lines) <= att.EndLine {
+			return ""
+		}
+		end = min(len(lines), att.EndLine)
+	} else if truncatedRead {
+		return ""
+	}
+	sliced := strings.Join(lines[start:end], "\n")
+	if len(sliced) > maxEmbeddedAttachmentTextBytes {
+		return truncateUTF8Bytes(sliced, maxEmbeddedAttachmentTextBytes)
+	}
+	return sliced
 }
 
 func filePathToURI(cwd, path string, startLine, endLine int) string {

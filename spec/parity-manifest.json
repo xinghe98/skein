@@ -27,9 +27,13 @@
       "internal/client/sidebar_group.go",
       "internal/client/usage.go",
       "internal/client/turn_metrics.go",
+      "internal/client/context_usage.go",
       "pkg/protocol/usage.go",
       "pkg/protocol/pricing.go",
-      "pkg/protocol/pricing_catalog.go"
+      "pkg/protocol/pricing_catalog.go",
+      "pkg/protocol/office.go",
+      "internal/client/office_client.go",
+      "pkg/mobile/office_bridge.go"
     ],
     "generator": "cmd/skein-gen",
     "generated_artifacts": [
@@ -109,19 +113,24 @@
     },
     {
       "id": "attention_triage_and_projects_sidebar",
-      "summary": "6-mode session classification (Projects default, Attention, Status, Host, Harness, Recent), 2-order sorting (Updated default, Created), collapsible groups, Draft Project Mode, and Open Project modal",
+      "summary": "6-mode session classification (Projects default, Attention, Status, Host, Harness, Recent), 2-order sorting (Updated default, Created), collapsible groups, archived sessions viewer & reactivation (swipe-right on mobile, modal on desktop), Draft Project Mode, and Open Project modal",
       "shared_go": [
+        "pkg/protocol/entities.go",
         "pkg/protocol/session_title.go",
+        "internal/store/store.go",
         "internal/daemon/locale.go",
         "internal/daemon/session_title.go",
         "internal/client/presenter.go",
         "internal/client/sidebar_group.go",
+        "internal/client/pool.go",
         "internal/client/pool_hydrate.go",
         "pkg/mobile/bridge.go"
       ],
       "desktop": [
         "apps/desktop/internal/gui/sidebar.go",
         "apps/desktop/internal/gui/sidebar_group_popover.go",
+        "apps/desktop/internal/gui/archived_modal.go",
+        "apps/desktop/internal/gui/archived_modal_test.go",
         "apps/desktop/internal/gui/session_auto_title_test.go",
         "apps/desktop/internal/gui/project_modal.go"
       ],
@@ -129,9 +138,11 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/SidebarGroupingFallback.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ArchivedSessionsScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ProjectOpenSheet.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SidebarGroupingTest.kt",
-        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SessionAutoTitleAndSwipeTest.kt"
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SessionAutoTitleAndSwipeTest.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ArchivedSessionsTest.kt"
       ]
     },
     {
@@ -181,22 +192,32 @@
     },
     {
       "id": "composer_telescoping_trays_and_pickers",
-      "summary": "Telescoping control trays, 4-verb Composer (Send/Steer/Queue/Interrupt), @session/@file & /command autocomplete with prominent section divider, 3 zero-jump popovers/sheets (Access+Plan, Where/Worktree, Model+Effort+5 Harnesses including Factory Droid)",
+      "summary": "Telescoping control trays, 4-verb Composer (Send/Steer/Queue/Interrupt), OMP-in-Term top-edge context window progress bar with model-aware denominator, @session/@file & /command autocomplete with prominent section divider, 3 zero-jump popovers/sheets (Access+Plan, Where/Worktree, Model+Effort+5 Harnesses including Factory Droid)",
       "shared_go": [
         "pkg/protocol/brand.go",
         "pkg/protocol/capabilities.go",
         "pkg/protocol/entities.go",
+        "pkg/protocol/events.go",
+        "pkg/protocol/pricing.go",
+        "pkg/protocol/pricing_catalog.go",
         "internal/adapter/acp/driver.go",
         "internal/adapter/acp/models.go",
         "internal/adapter/acp/session.go",
+        "internal/adapter/omp/types.go",
+        "internal/adapter/omp/session.go",
+        "internal/adapter/codex/wire.go",
+        "internal/adapter/codex/session.go",
         "internal/daemon/peer_mention.go",
         "internal/client/presenter.go",
+        "internal/client/context_usage.go",
         "pkg/mobile/bridge.go"
       ],
       "desktop": [
         "apps/desktop/internal/gui/brand_logos.go",
         "apps/desktop/internal/gui/brand_logos/droid.svg",
         "apps/desktop/internal/gui/session_controls.go",
+        "apps/desktop/internal/gui/composer_context_bar.go",
+        "apps/desktop/internal/gui/composer_context_bar_test.go",
         "apps/desktop/internal/gui/composer_autocomplete.go",
         "apps/desktop/internal/gui/composer_access_popover.go",
         "apps/desktop/internal/gui/composer_where_popover.go",
@@ -204,11 +225,14 @@
         "apps/desktop/internal/gui/popover_list.go"
       ],
       "mobile": [
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ContextWindowFallback.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/BrandIcons.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ComposerContextBar.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TelescopingTrays.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ComposerSheets.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
-        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ModelPickerParityTest.kt"
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ModelPickerParityTest.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ContextWindowParityTest.kt"
       ]
     },
     {
@@ -369,6 +393,78 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/UsageScreen.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ProjectIconParityTest.kt"
+      ]
+    },
+    {
+      "id": "office_documents_spreadsheets_and_artifacts",
+      "summary": "Non-Git plain folder workspaces, Auto/Code/Office workspace profiles, binary office artifact tracking & pre-overwrite snapshots/restore, pure-stdlib XLSX/CSV/TSV/DOCX preview & chunked E2EE file transfer, attachment inbox staging & ACP binary/data-URI guard, quoted @\"...\" space-path mentions, desktop OS file drag-drop/clipboard image-table paste/default-app launch, mobile Android FileProvider & iOS UIActivityViewController file open/share, Markdown inline workspace images & table TSV/CSV export bar, assistant plain-text export & heading outline, project memories/templates CRUD with auto-injection, safe local office command approval boundary, wide reading layout, and office toolchain diagnostics",
+      "shared_go": [
+        "pkg/protocol/entities.go",
+        "pkg/protocol/events.go",
+        "pkg/protocol/methods.go",
+        "pkg/protocol/office.go",
+        "pkg/protocol/office_test.go",
+        "pkg/protocol/diff_order.go",
+        "pkg/protocol/boundary.go",
+        "internal/config/config.go",
+        "internal/store/migrations/009_workspace_office.sql",
+        "internal/store/store.go",
+        "internal/store/store_office_test.go",
+        "internal/worktree/manager.go",
+        "internal/worktree/diff.go",
+        "internal/worktree/files.go",
+        "internal/worktree/worktree_office_test.go",
+        "internal/office/sandbox.go",
+        "internal/office/xlsx_reader.go",
+        "internal/office/csv_reader.go",
+        "internal/office/docx_reader.go",
+        "internal/office/staging.go",
+        "internal/office/backup.go",
+        "internal/office/folder_tracker.go",
+        "internal/office/toolchain.go",
+        "internal/office/office_test.go",
+        "internal/adapter/acp/session.go",
+        "internal/daemon/office_handlers.go",
+        "internal/daemon/office_test.go",
+        "internal/client/office_client.go",
+        "internal/client/office_client_test.go",
+        "pkg/mobile/office_bridge.go"
+      ],
+      "desktop": [
+        "apps/desktop/internal/gui/composer_office.go",
+        "apps/desktop/internal/gui/markdown_office.go",
+        "apps/desktop/internal/gui/panels_office.go",
+        "apps/desktop/internal/gui/settings_office.go",
+        "apps/desktop/internal/gui/open_os_windows.go",
+        "apps/desktop/internal/gui/open_os_darwin.go",
+        "apps/desktop/internal/gui/open_os_linux.go",
+        "apps/desktop/internal/gui/office_ui_test.go",
+        "apps/desktop/internal/gui/project_modal.go",
+        "apps/desktop/internal/gui/composer_autocomplete.go",
+        "apps/desktop/internal/gui/markdown_links.go",
+        "apps/desktop/internal/gui/panels.go",
+        "apps/desktop/internal/gui/timeline.go",
+        "apps/desktop/internal/gui/timeline_turn_metrics.go",
+        "apps/desktop/internal/gui/settings.go"
+      ],
+      "mobile": [
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.android.kt",
+        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.ios.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/platform/PlatformImageDecoder.kt",
+        "apps/mobile/androidApp/src/main/AndroidManifest.xml",
+        "apps/mobile/androidApp/src/main/res/xml/file_paths.xml",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/ArtifactsPane.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/ReviewPanelContainer.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/FilesTreePane.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/MarkdownRenderer.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/MarkdownLinks.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ComposerSheets.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ProjectOpenSheet.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionModals.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/OfficeParityTest.kt"
       ]
     }
   ],

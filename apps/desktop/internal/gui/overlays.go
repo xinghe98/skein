@@ -520,6 +520,7 @@ func (app *App) renderWhichKeyOverlay(_ ThemeSpec) {
 		app.shellRev.Get()
 		anyModal := ensureBool(&app.pickerOpen).Get() ||
 			ensureBool(&app.remoteModalOpen).Get() ||
+			ensureBool(&app.archivedModalOpen).Get() ||
 			ensureBool(&app.projectModalOpen).Get() ||
 			ensureBool(&app.deleteConfirmOpen).Get() ||
 			ensureBool(&app.accessPopoverOpen).Get() ||
@@ -706,6 +707,7 @@ func (app *App) commandCompletionCandidates(seed string) []string {
 		"keymap",
 		"hosts",
 		"usage",
+		"archived",
 		"open",
 		"picker",
 		"reload",
@@ -819,6 +821,10 @@ func (app *App) executeCommandLine(raw string) {
 	case "usage", "tokens", "cost":
 		app.closeCommandBar()
 		app.openSettings(settingsPageUsage)
+		return
+	case "archived", "archive":
+		app.closeCommandBar()
+		app.openArchivedModal()
 		return
 	case "open", "project":
 		app.closeCommandBar()
@@ -2325,6 +2331,14 @@ func (app *App) confirmDeleteThread() {
 			break
 		}
 	}
+	if target == nil {
+		for _, item := range app.archivedThreads {
+			if item != nil && item.ID == targetID {
+				target = item
+				break
+			}
+		}
+	}
 	if target != nil {
 		app.deleteThread(target)
 	}
@@ -2338,7 +2352,7 @@ func (app *App) renderDeleteSessionConfirmModal(_ ThemeSpec) {
 	onSignalFall(open, func() {
 		app.deleteConfirmTargetID = ""
 		app.deleteConfirmTargetTitle = ""
-		if app.vim.Mode() == vim.ModeOverlay && !app.flashActive && app.securityAlert == nil && !app.projectModalOpen.Peek() {
+		if app.vim.Mode() == vim.ModeOverlay && !app.flashActive && app.securityAlert == nil && !app.projectModalOpen.Peek() && !app.archivedModalOpen.Peek() {
 			app.returnToNormalFocus(app.restoredOverlayContext())
 		}
 		app.notifyOverlay()

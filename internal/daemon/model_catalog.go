@@ -934,6 +934,7 @@ func equalModelInfos(a, b []protocol.ModelInfo) bool {
 			a[i].Provider != b[i].Provider ||
 			a[i].ReasoningEffort != b[i].ReasoningEffort ||
 			a[i].Default != b[i].Default ||
+			a[i].ContextWindow != b[i].ContextWindow ||
 			!slices.Equal(a[i].Efforts, b[i].Efforts) {
 			return false
 		}

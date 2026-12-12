@@ -777,6 +777,72 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := en.TimelineTurnMetricsDetailTtft("410ms"); got != "TTFT 410ms" || zh.TimelineTurnMetricsDetailTtft("410ms") != "首字 410ms" {
 		t.Fatalf("TimelineTurnMetricsDetailTtft unexpected: en=%q zh=%q", en.TimelineTurnMetricsDetailTtft("410ms"), zh.TimelineTurnMetricsDetailTtft("410ms"))
 	}
+
+	// Verify OMP-style composer context window top-edge bar bilingual entries.
+	if got := en.ComposerContextWindowTitle(); got != "Context window" || zh.ComposerContextWindowTitle() != "上下文窗口" {
+		t.Fatalf("ComposerContextWindowTitle unexpected: en=%q zh=%q", en.ComposerContextWindowTitle(), zh.ComposerContextWindowTitle())
+	}
+	if got := en.ComposerContextWindowTooltip("24%", "48.2K", "200K", "152K"); got != "Context window 24% · Used 48.2K / 200K · Free 152K" {
+		t.Fatalf("en-US ComposerContextWindowTooltip = %q", got)
+	}
+	if got := zh.ComposerContextWindowTooltip("24%", "4.82万", "20万", "15.2万"); got != "上下文窗口 24% · 已用 4.82万 / 20万 · 剩余 15.2万" {
+		t.Fatalf("zh-CN ComposerContextWindowTooltip = %q", got)
+	}
+	if got := en.ComposerContextWindowTooltipWithModel("24%", "48.2K", "200K", "152K", "claude-opus-4-6"); got != "Context window 24% · Used 48.2K / 200K · Free 152K · claude-opus-4-6" {
+		t.Fatalf("en-US ComposerContextWindowTooltipWithModel = %q", got)
+	}
+	if got := zh.ComposerContextWindowTooltipWithModel("24%", "4.82万", "20万", "15.2万", "claude-opus-4-6"); got != "上下文窗口 24% · 已用 4.82万 / 20万 · 剩余 15.2万 · claude-opus-4-6" {
+		t.Fatalf("zh-CN ComposerContextWindowTooltipWithModel = %q", got)
+	}
+	if got := en.ComposerContextWindowUsed("48.2K"); got != "Used 48.2K" || zh.ComposerContextWindowUsed("4.82万") != "已用 4.82万" {
+		t.Fatalf("ComposerContextWindowUsed unexpected: en=%q zh=%q", en.ComposerContextWindowUsed("48.2K"), zh.ComposerContextWindowUsed("4.82万"))
+	}
+	if got := en.ComposerContextWindowLimit("200K"); got != "Limit 200K" || zh.ComposerContextWindowLimit("20万") != "上限 20万" {
+		t.Fatalf("ComposerContextWindowLimit unexpected: en=%q zh=%q", en.ComposerContextWindowLimit("200K"), zh.ComposerContextWindowLimit("20万"))
+	}
+	if got := en.ComposerContextWindowRemaining("152K"); got != "Free 152K" || zh.ComposerContextWindowRemaining("15.2万") != "剩余 15.2万" {
+		t.Fatalf("ComposerContextWindowRemaining unexpected: en=%q zh=%q", en.ComposerContextWindowRemaining("152K"), zh.ComposerContextWindowRemaining("15.2万"))
+	}
+
+	// Verify archived sessions viewer & expanded turn metrics explanations.
+	if got := en.SessionActionArchive(); got != "Archive" || zh.SessionActionArchive() != "归档" {
+		t.Fatalf("SessionActionArchive unexpected: en=%q zh=%q", en.SessionActionArchive(), zh.SessionActionArchive())
+	}
+	if got := en.SessionActionReactivate(); got != "Reactivate" || zh.SessionActionReactivate() != "重新激活" {
+		t.Fatalf("SessionActionReactivate unexpected: en=%q zh=%q", en.SessionActionReactivate(), zh.SessionActionReactivate())
+	}
+	if got := en.ArchivedSessionsTitle(); got != "Archived Sessions" || zh.ArchivedSessionsTitle() != "已归档会话" {
+		t.Fatalf("ArchivedSessionsTitle unexpected: en=%q zh=%q", en.ArchivedSessionsTitle(), zh.ArchivedSessionsTitle())
+	}
+	if got := en.TimelineTurnMetricsLabelInput(); got != "Input" || zh.TimelineTurnMetricsLabelInput() != "新增输入" {
+		t.Fatalf("TimelineTurnMetricsLabelInput unexpected: en=%q zh=%q", en.TimelineTurnMetricsLabelInput(), zh.TimelineTurnMetricsLabelInput())
+	}
+	if got := en.TimelineTurnMetricsHintInput(); got == "" || zh.TimelineTurnMetricsHintInput() == "" {
+		t.Fatalf("TimelineTurnMetricsHintInput must not be empty")
+	}
+	if got := en.TimelineTurnMetricsHintCached(); got == "" || zh.TimelineTurnMetricsHintCached() == "" {
+		t.Fatalf("TimelineTurnMetricsHintCached must not be empty")
+	}
+	if got := en.TimelineTurnMetricsHintEstimated(); got == "" || zh.TimelineTurnMetricsHintEstimated() == "" {
+		t.Fatalf("TimelineTurnMetricsHintEstimated must not be empty")
+	}
+
+	// Verify Office / Document / Spreadsheet workspace bilingual strings.
+	if got := en.ProjectModalTitle(); got != "Open Project or Folder" || zh.ProjectModalTitle() != "打开项目或文件夹" {
+		t.Fatalf("ProjectModalTitle unexpected: en=%q zh=%q", en.ProjectModalTitle(), zh.ProjectModalTitle())
+	}
+	if got := en.RightTabArtifacts(); got != "Artifacts" || zh.RightTabArtifacts() != "产物" {
+		t.Fatalf("RightTabArtifacts unexpected: en=%q zh=%q", en.RightTabArtifacts(), zh.RightTabArtifacts())
+	}
+	if got := en.RightTabOutline(); got != "Outline" || zh.RightTabOutline() != "大纲" {
+		t.Fatalf("RightTabOutline unexpected: en=%q zh=%q", en.RightTabOutline(), zh.RightTabOutline())
+	}
+	if got := en.PreviewCopyExcel(); got != "Copy Excel" || zh.PreviewCopyExcel() != "复制 Excel" {
+		t.Fatalf("PreviewCopyExcel unexpected: en=%q zh=%q", en.PreviewCopyExcel(), zh.PreviewCopyExcel())
+	}
+	if got := en.SettingsSecOfficeToolchain(); got != "Office Toolchain Diagnostics" || zh.SettingsSecOfficeToolchain() != "办公工具链诊断" {
+		t.Fatalf("SettingsSecOfficeToolchain unexpected: en=%q zh=%q", en.SettingsSecOfficeToolchain(), zh.SettingsSecOfficeToolchain())
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

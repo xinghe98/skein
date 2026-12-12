@@ -44,6 +44,7 @@ type ModelInfo struct {
 	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
 	Efforts         []string `json:"efforts,omitempty"`
 	Default         bool     `json:"default,omitempty"`
+	ContextWindow   int64    `json:"context_window,omitempty"`
 }
 
 // HarnessInfo reports local availability and capabilities for a harness driver.

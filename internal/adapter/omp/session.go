@@ -52,6 +52,7 @@ type activeTurnState struct {
 	startedOnce         sync.Once
 	model               string
 	usage               protocol.TokenUsage
+	lastMsgContextToks  int64
 	hasUsage            bool
 	lastStopReason      string
 	msgSeq              int
@@ -1449,6 +1450,9 @@ func (h *sessionHandle) onMessageEnd(f messageEndFrame) {
 				if u.CostUSD > 0 {
 					ts.usage.CostSource = protocol.UsageCostSourceReported
 				}
+				if stepCtx := protocol.EffectiveTotalTokens(protocol.HarnessOMP, u); stepCtx > 0 {
+					ts.lastMsgContextToks = stepCtx
+				}
 				ts.hasUsage = true
 			}
 		}
@@ -1755,6 +1759,17 @@ func (h *sessionHandle) completeTurn(f promptResultFrame) {
 		}
 		if ts.hasUsage {
 			uCopy := ts.usage
+			if ts.lastMsgContextToks > 0 {
+				uCopy.ContextTokens = ts.lastMsgContextToks
+			}
+			if resolvedModel != "" {
+				for _, dm := range h.discoveredModels {
+					if dm.ContextWindow > 0 && strings.EqualFold(strings.TrimSpace(dm.ID), resolvedModel) {
+						uCopy.ContextWindow = dm.ContextWindow
+						break
+					}
+				}
+			}
 			usagePtr = &uCopy
 		}
 	} else {

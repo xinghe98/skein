@@ -914,6 +914,81 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 					_ = reg.Execute(actionUsageOpen, nil)
 				})
 
+				archivedBtn := ui.ButtonBase().Key("btn-sidebar-archived").
+					Group().
+					Label(func() string {
+						app.shellRev.Get()
+						return app.msgs().ArchivedSessionsEntryTooltip()
+					}).
+					Tooltip(func() string {
+						app.shellRev.Get()
+						return app.msgs().ArchivedSessionsEntryTooltip()
+					}).
+					KeepFocus().
+					Style(
+						s.NoShrink(true),
+						s.Gap(Space1),
+						s.Radius(RadiusMD),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						transitionInteractiveColors().attr(),
+						s.Dynamic(func() s.Attr {
+							app.archivedRev.Get()
+							app.shellRev.Get()
+							app.themeRev.Get()
+							rowHover, _ := app.effectiveSidebarRowStateBg(app.currentTheme())
+							if len(app.archivedThreads) > 0 {
+								return s.Of(
+									s.Height(28),
+									s.MinWidth(28),
+									s.Padding(s.Pad(0, SpaceTight)),
+									s.Hover(s.Background(rowHover)),
+									s.Pressed(s.Background(rowHover)),
+								)
+							}
+							return s.Of(
+								s.Width(28),
+								s.Height(28),
+								s.Hover(s.Background(rowHover)),
+								s.Pressed(s.Background(rowHover)),
+							)
+						}),
+					)
+				archivedBtn.Children(func() {
+					ui.Icon(iconArchive).Style(
+						s.Width(16),
+						s.Height(16),
+						s.TextColor(s.Palette.TextMuted),
+						s.GroupHover(s.TextColor(s.Palette.Text)),
+					)
+					ui.Show(func() bool {
+						app.archivedRev.Get()
+						return len(app.archivedThreads) > 0
+					}, func() {
+						ui.Text(func() string {
+							app.archivedRev.Get()
+							return fmt.Sprintf("%d", len(app.archivedThreads))
+						}).Key("sidebar-archived-count").
+							Style(
+								s.FontSize(10),
+								s.FontFeatures("tnum"),
+								s.SingleLine(true),
+								s.NoShrink(true),
+								s.TextColor(s.Palette.TextMuted),
+								s.Background(func() s.Color {
+									app.themeRev.Get()
+									return app.currentTheme().Tokens.TrayBg
+								}),
+								s.Padding(0, 4),
+								s.Radius(RadiusPill),
+							)
+					})
+				})
+				archivedBtn.OnClick(func() {
+					_ = reg.Execute(actionArchivedOpen, nil)
+				})
+
 				ui.Spacer()
 			})
 	})
@@ -1500,6 +1575,15 @@ func (app *App) attachThreadContextMenu(row ui.Element, th *threadItem) {
 			})
 		if ic := menuIconFor(iconBellOff); ic != nil {
 			muteItem.Icon(ic)
+		}
+
+		archiveItem := menu.Item(m.SessionActionArchive()).
+			ID("ctx-session-archive").
+			OnClick(func() {
+				app.archiveThread(target, true)
+			})
+		if ic := menuIconFor(iconArchive); ic != nil {
+			archiveItem.Icon(ic)
 		}
 
 		menu.Separator()

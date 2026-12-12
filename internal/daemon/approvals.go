@@ -32,7 +32,9 @@ type approvalEntry struct {
 
 // ApprovalBoundaryPolicy controls automatic approval decisions by risk boundary.
 type ApprovalBoundaryPolicy struct {
-	AutoApproveWorkspaceWrites bool
+	AutoApproveWorkspaceWrites    bool
+	AutoApproveSafeOfficeCommands bool
+	BackupBeforeOfficeOverwrite   bool
 }
 
 // ApprovalQueue implements the global cross-session tool permission gate (`adapter.ApprovalGate`),
@@ -48,6 +50,7 @@ type ApprovalQueue struct {
 	closedCh          chan struct{}
 	boundaryPolicy    ApprovalBoundaryPolicy
 	workspaceResolver func(sessionID string) (worktreePath string, mode protocol.AccessMode)
+	onBeforeFileEdit  func(workspaceRoot string, paths []string)
 
 	testBeforeResolveAppend func()
 }
@@ -82,6 +85,15 @@ func (q *ApprovalQueue) BoundaryPolicy() ApprovalBoundaryPolicy {
 func (q *ApprovalQueue) SetWorkspaceResolver(fn func(sessionID string) (worktreePath string, mode protocol.AccessMode)) {
 	q.mu.Lock()
 	q.workspaceResolver = fn
+	q.mu.Unlock()
+}
+
+// SetOnBeforeFileEdit installs an optional hook invoked immediately before an ApprovalFileEdit
+// request is approved (automatically or manually) so binary office deliverables can be backed up
+// prior to modification.
+func (q *ApprovalQueue) SetOnBeforeFileEdit(fn func(workspaceRoot string, paths []string)) {
+	q.mu.Lock()
+	q.onBeforeFileEdit = fn
 	q.mu.Unlock()
 }
 
@@ -131,6 +143,7 @@ func (q *ApprovalQueue) RequestApproval(ctx context.Context, req protocol.Approv
 	q.mu.Lock()
 	policy := q.boundaryPolicy
 	resolver := q.workspaceResolver
+	beforeFileEdit := q.onBeforeFileEdit
 	q.mu.Unlock()
 
 	var (
@@ -149,16 +162,18 @@ func (q *ApprovalQueue) RequestApproval(ctx context.Context, req protocol.Approv
 		req.Boundary = classified
 	}
 
-	// Only workspace-contained file edits with a known workspace root may be auto-approved
-	// (and strictly for this single request via DecisionApproveOnce). Outside-workspace writes,
-	// multi-path edits touching any out-of-workspace/secret target, network requests, secrets,
-	// destructive git/rm operations, and general commands always escalate to manual approval.
+	// Only workspace-contained file edits and explicitly allowed local safe office commands
+	// (pandoc/LibreOffice/pdftotext/sandboxed Python office scripts) with a known workspace root
+	// may be auto-approved (strictly via DecisionApproveOnce). High-risk boundaries always escalate.
 	autoApprove := req.Kind != protocol.ApprovalQuestion &&
-		strings.TrimSpace(workspaceRoot) != "" &&
-		req.Boundary == protocol.BoundaryWorkspaceWrite &&
-		(policy.AutoApproveWorkspaceWrites ||
-			accessMode == protocol.AccessAutoEdit ||
-			accessMode == protocol.AccessFullAuto)
+		protocol.ShouldAutoApproveBoundaryWithOffice(
+			req.Boundary,
+			req,
+			workspaceRoot,
+			policy.AutoApproveWorkspaceWrites,
+			policy.AutoApproveSafeOfficeCommands,
+			accessMode,
+		)
 	if autoApprove {
 		req.AutoApproved = true
 	}
@@ -211,11 +226,18 @@ func (q *ApprovalQueue) RequestApproval(ctx context.Context, req protocol.Approv
 	}
 
 	if autoApprove {
+		if req.Kind == protocol.ApprovalFileEdit && beforeFileEdit != nil && strings.TrimSpace(workspaceRoot) != "" {
+			beforeFileEdit(workspaceRoot, collectApprovalFilePaths(req))
+		}
+		note := "auto_approved:workspace_write"
+		if req.Boundary == protocol.BoundaryCommand {
+			note = "auto_approved:safe_office_command"
+		}
 		res := protocol.ApprovalResolution{
 			ApprovalID: req.ApprovalID,
 			SessionID:  req.SessionID,
 			Decision:   protocol.DecisionApproveOnce,
-			Note:       "auto_approved:workspace_write",
+			Note:       note,
 			ResolvedAt: time.Now().UTC(),
 		}
 		resEnv, err := q.store.AppendEvent(ctx, req.SessionID, req.TurnID, protocol.EventApprovalResolved, res)
@@ -325,7 +347,18 @@ func (q *ApprovalQueue) Resolve(ctx context.Context, params protocol.RespondAppr
 	entry.resolving = true
 	sessionID := entry.req.SessionID
 	turnID := entry.turnID
+	reqCopy := entry.req
+	resolver := q.workspaceResolver
+	beforeFileEdit := q.onBeforeFileEdit
 	q.mu.Unlock()
+
+	if reqCopy.Kind == protocol.ApprovalFileEdit &&
+		(params.Decision == protocol.DecisionApproveOnce || params.Decision == protocol.DecisionApproveSession) &&
+		beforeFileEdit != nil && resolver != nil {
+		if wsRoot, _ := resolver(sessionID); strings.TrimSpace(wsRoot) != "" {
+			beforeFileEdit(wsRoot, collectApprovalFilePaths(reqCopy))
+		}
+	}
 
 	var clonedAnswers []protocol.QuestionAnswer
 	if len(params.Answers) > 0 {
@@ -587,6 +620,19 @@ func (q *ApprovalQueue) emitFallbackDeny(entry *approvalEntry, approvalID, sessi
 	}
 	q.mu.Unlock()
 	q.hub.Publish(env)
+}
+
+func collectApprovalFilePaths(req protocol.ApprovalRequest) []string {
+	var out []string
+	if p := strings.TrimSpace(req.FilePath); p != "" {
+		out = append(out, p)
+	}
+	for _, p := range req.FilePaths {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func isValidApprovalDecision(d protocol.ApprovalDecision) bool {

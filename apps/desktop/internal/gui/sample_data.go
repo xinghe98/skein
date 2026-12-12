@@ -12,17 +12,47 @@ import (
 )
 
 type projectGroup struct {
-	ID            string
-	HostID        string
-	Name          string
-	HostCapsule   string
-	RootPath      string
-	DefaultBranch string
-	IconPNGBase64 string
-	IconHash      string
-	Worktrees     []protocol.WorktreeInfo
-	Branches      []protocol.BranchRef
-	Threads       []*threadItem
+	ID               string
+	HostID           string
+	Name             string
+	HostCapsule      string
+	RootPath         string
+	DefaultBranch    string
+	WorkspaceKind    protocol.WorkspaceKind
+	WorkspaceProfile protocol.WorkspaceProfile
+	IconPNGBase64    string
+	IconHash         string
+	Worktrees        []protocol.WorktreeInfo
+	Branches         []protocol.BranchRef
+	Threads          []*threadItem
+}
+
+func (pg *projectGroup) IsGit() bool {
+	if pg == nil {
+		return true
+	}
+	return pg.WorkspaceKind == "" || pg.WorkspaceKind == protocol.WorkspaceKindGit
+}
+
+func (pg *projectGroup) EffectiveWorkspaceKind() protocol.WorkspaceKind {
+	if pg != nil && pg.WorkspaceKind == protocol.WorkspaceKindFolder {
+		return protocol.WorkspaceKindFolder
+	}
+	return protocol.WorkspaceKindGit
+}
+
+func (pg *projectGroup) EffectiveProfile() protocol.WorkspaceProfile {
+	if pg == nil {
+		return protocol.WorkspaceProfileCode
+	}
+	if pg.WorkspaceProfile == protocol.WorkspaceProfileOffice {
+		return protocol.WorkspaceProfileOffice
+	}
+	if (pg.WorkspaceProfile == "" || pg.WorkspaceProfile == protocol.WorkspaceProfileAuto) &&
+		pg.EffectiveWorkspaceKind() == protocol.WorkspaceKindFolder {
+		return protocol.WorkspaceProfileOffice
+	}
+	return protocol.WorkspaceProfileCode
 }
 
 type threadItem struct {
@@ -63,6 +93,7 @@ type threadItem struct {
 	OverlapCount        int
 	PeerOverlaps        []protocol.FileOverlap
 	PeerPresence        *protocol.PeerPresence
+	ContextUsage        *client.ContextWindowUsage
 	Messages            []*timelineMessage
 }
 
@@ -261,6 +292,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		Capabilities:    capsFull,
 		Additions:       138,
 		Deletions:       7,
+		ContextUsage:    client.BuildContextWindowUsage(48_200, 200_000, "anthropic/claude-opus-4-6", false, false),
 		PendingApproval: &protocol.ApprovalRequest{
 			ApprovalID: "appr-01",
 			SessionID:  "sess-ssh-pinning",
@@ -347,6 +379,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		Capabilities:    capsFull,
 		Additions:       64,
 		Deletions:       0,
+		ContextUsage:    client.BuildContextWindowUsage(164_000, 400_000, "gpt-5.3-codex", false, false),
 		Messages: []*timelineMessage{
 			{
 				ID:      10,
@@ -409,6 +442,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		Capabilities:    capsFull,
 		Additions:       42,
 		Deletions:       3,
+		ContextUsage:    client.BuildContextWindowUsage(142_000, 1_000_000, "gemini-4-neon", false, false),
 		Messages: []*timelineMessage{
 			{
 				ID:      20,

@@ -191,8 +191,11 @@ func BuildPricingSnapshot(syncedAt time.Time, sources []string, entries []Pricin
 		if key == "" || isLocalRuntimeModel(key) {
 			return
 		}
-		if _, exists := exact[key]; !exists {
+		if existing, exists := exact[key]; !exists {
 			exact[key] = p
+		} else if existing.ContextWindow <= 0 && p.ContextWindow > 0 {
+			existing.ContextWindow = p.ContextWindow
+			exact[key] = existing
 		}
 	}
 	registerCanonical := func(slug string, p ModelPricing) {
@@ -204,8 +207,11 @@ func BuildPricingSnapshot(syncedAt time.Time, sources []string, entries []Pricin
 		if p.InputPerMTok == 0 && p.OutputPerMTok == 0 {
 			return
 		}
-		if _, exists := canonical[slug]; !exists {
+		if existing, exists := canonical[slug]; !exists {
 			canonical[slug] = p
+		} else if existing.ContextWindow <= 0 && p.ContextWindow > 0 {
+			existing.ContextWindow = p.ContextWindow
+			canonical[slug] = existing
 		}
 	}
 
@@ -321,8 +327,11 @@ func ParseModelsDevPricing(raw []byte) ([]PricingCatalogEntry, error) {
 
 		for _, mk := range modelKeys {
 			var m struct {
-				ID   string          `json:"id"`
-				Cost json.RawMessage `json:"cost"`
+				ID    string          `json:"id"`
+				Cost  json.RawMessage `json:"cost"`
+				Limit struct {
+					Context json.RawMessage `json:"context"`
+				} `json:"limit"`
 			}
 			if err := json.Unmarshal(prov.Models[mk], &m); err != nil || len(bytes.TrimSpace(m.Cost)) == 0 || bytes.Equal(bytes.TrimSpace(m.Cost), []byte("null")) {
 				continue
@@ -330,6 +339,9 @@ func ParseModelsDevPricing(raw []byte) ([]PricingCatalogEntry, error) {
 			pricing, ok := parseModelsDevCostObject(m.Cost)
 			if !ok {
 				continue
+			}
+			if ctxWin := parsePositiveInt64(m.Limit.Context); ctxWin > 0 {
+				pricing.ContextWindow = ctxWin
 			}
 			modelID := strings.TrimSpace(m.ID)
 			if modelID == "" {
@@ -418,9 +430,13 @@ func ParseOpenRouterPricing(raw []byte) ([]PricingCatalogEntry, error) {
 	entries := make([]PricingCatalogEntry, 0, len(payload.Data))
 	for _, itemRaw := range payload.Data {
 		var item struct {
-			ID            string `json:"id"`
-			CanonicalSlug string `json:"canonical_slug"`
-			Pricing       struct {
+			ID            string          `json:"id"`
+			CanonicalSlug string          `json:"canonical_slug"`
+			ContextLength json.RawMessage `json:"context_length"`
+			TopProvider   struct {
+				ContextLength json.RawMessage `json:"context_length"`
+			} `json:"top_provider"`
+			Pricing struct {
 				Prompt          json.RawMessage `json:"prompt"`
 				Completion      json.RawMessage `json:"completion"`
 				InputCacheRead  json.RawMessage `json:"input_cache_read"`
@@ -451,6 +467,11 @@ func ParseOpenRouterPricing(raw []byte) ([]PricingCatalogEntry, error) {
 		pricing, ok := NormalizePricingRates(*promptTok*perMillion, *compTok*perMillion, crPtr, cwPtr)
 		if !ok {
 			continue
+		}
+		if ctxWin := parsePositiveInt64(item.ContextLength); ctxWin > 0 {
+			pricing.ContextWindow = ctxWin
+		} else if ctxWin := parsePositiveInt64(item.TopProvider.ContextLength); ctxWin > 0 {
+			pricing.ContextWindow = ctxWin
 		}
 
 		entries = append(entries, PricingCatalogEntry{
@@ -497,12 +518,14 @@ func ParseLiteLLMPricing(raw []byte) ([]PricingCatalogEntry, error) {
 			continue
 		}
 		var item struct {
-			Provider   string          `json:"litellm_provider"`
-			Mode       string          `json:"mode"`
-			InputCost  json.RawMessage `json:"input_cost_per_token"`
-			OutputCost json.RawMessage `json:"output_cost_per_token"`
-			CacheRead  json.RawMessage `json:"cache_read_input_token_cost"`
-			CacheWrite json.RawMessage `json:"cache_creation_input_token_cost"`
+			Provider       string          `json:"litellm_provider"`
+			Mode           string          `json:"mode"`
+			InputCost      json.RawMessage `json:"input_cost_per_token"`
+			OutputCost     json.RawMessage `json:"output_cost_per_token"`
+			CacheRead      json.RawMessage `json:"cache_read_input_token_cost"`
+			CacheWrite     json.RawMessage `json:"cache_creation_input_token_cost"`
+			MaxInputTokens json.RawMessage `json:"max_input_tokens"`
+			MaxTokens      json.RawMessage `json:"max_tokens"`
 		}
 		if err := json.Unmarshal(root[key], &item); err != nil {
 			continue
@@ -529,6 +552,11 @@ func ParseLiteLLMPricing(raw []byte) ([]PricingCatalogEntry, error) {
 		if !ok {
 			continue
 		}
+		if ctxWin := parsePositiveInt64(item.MaxInputTokens); ctxWin > 0 {
+			pricing.ContextWindow = ctxWin
+		} else if ctxWin := parsePositiveInt64(item.MaxTokens); ctxWin > 0 {
+			pricing.ContextWindow = ctxWin
+		}
 
 		provider := strings.ToLower(strings.TrimSpace(item.Provider))
 		if isLocalRuntimeProvider(provider) {
@@ -549,6 +577,14 @@ func ParseLiteLLMPricing(raw []byte) ([]PricingCatalogEntry, error) {
 		return nil, fmt.Errorf("pricing: litellm payload contained no priced chat models")
 	}
 	return entries, nil
+}
+
+func parsePositiveInt64(raw json.RawMessage) int64 {
+	v, ok := parseFlexFloatPtr(raw)
+	if !ok || v == nil || *v <= 0 {
+		return 0
+	}
+	return int64(math.Round(*v))
 }
 
 func parseFlexFloatPtr(raw json.RawMessage) (*float64, bool) {

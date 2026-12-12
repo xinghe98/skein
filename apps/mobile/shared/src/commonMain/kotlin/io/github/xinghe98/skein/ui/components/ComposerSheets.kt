@@ -658,6 +658,7 @@ fun WhereWorktreeSheet(
     onCreateIsolatedWorktree: (namedBranch: String) -> Unit,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
+    isGitProject: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -672,10 +673,14 @@ fun WhereWorktreeSheet(
     val checkedOutBranches = remember(orderedWorktrees) {
         orderedWorktrees.mapNotNull { it.worktree.branch.trim().takeIf { b -> b.isNotEmpty() } }.toSet()
     }
-    val unCheckedOutBranches = remember(branches, checkedOutBranches) {
-        branches.filter { br ->
-            br.name.isNotBlank() && br.worktreeId.isBlank() && br.name.trim() !in checkedOutBranches
-        }.distinctBy { it.name.trim() }
+    val unCheckedOutBranches = remember(branches, checkedOutBranches, isGitProject) {
+        if (!isGitProject) {
+            emptyList()
+        } else {
+            branches.filter { br ->
+                br.name.isNotBlank() && br.worktreeId.isBlank() && br.name.trim() !in checkedOutBranches
+            }.distinctBy { it.name.trim() }
+        }
     }
 
     val trimmedQuery = searchQuery.trim()
@@ -727,11 +732,22 @@ fun WhereWorktreeSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = skeinString(SkeinStr.where_sheet_title),
-                        color = colors.text,
-                        style = MaterialTheme.typography.titleLarge,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.where_sheet_title),
+                            color = colors.text,
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        if (!isGitProject) {
+                            SkeinPill(
+                                label = skeinString(SkeinStr.workspace_kind_folder_badge),
+                                accentColor = colors.textMuted,
+                            )
+                        }
+                    }
                     val meta = listOf(hostName, projectName).filter { it.isNotBlank() }.joinToString(" · ")
                     if (meta.isNotEmpty()) {
                         Spacer(Modifier.height(2.dp))
@@ -906,26 +922,64 @@ fun WhereWorktreeSheet(
                 }
             }
 
-            // Fixed bottom create actions (iOS RoundedCornerShape(10.dp))
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (trimmedQuery.isNotEmpty() && !hasExactMatch) {
-                    val namedInteraction = remember { MutableInteractionSource() }
+            // Fixed bottom create actions (Git workspaces only)
+            if (isGitProject) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (trimmedQuery.isNotEmpty() && !hasExactMatch) {
+                        val namedInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            onClick = {
+                                onCreateIsolatedWorktree(trimmedQuery)
+                                onDismiss()
+                            },
+                            interactionSource = namedInteraction,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 38.dp)
+                                .skeinPressScale(namedInteraction, pressedScale = 0.985f),
+                            shape = RoundedCornerShape(10.dp),
+                            color = tokens.primaryBtnBg,
+                            contentColor = tokens.primaryBtnText,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = skeinString(SkeinStr.where_create_named_worktree, trimmedQuery),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    val autoInteraction = remember { MutableInteractionSource() }
                     Surface(
                         onClick = {
-                            onCreateIsolatedWorktree(trimmedQuery)
+                            onCreateIsolatedWorktree("")
                             onDismiss()
                         },
-                        interactionSource = namedInteraction,
+                        interactionSource = autoInteraction,
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 38.dp)
-                            .skeinPressScale(namedInteraction, pressedScale = 0.985f),
+                            .skeinPressScale(autoInteraction, pressedScale = 0.985f),
                         shape = RoundedCornerShape(10.dp),
-                        color = tokens.primaryBtnBg,
-                        contentColor = tokens.primaryBtnText,
+                        color = tokens.secondaryBtnBg,
+                        contentColor = colors.text,
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -939,49 +993,13 @@ fun WhereWorktreeSheet(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = skeinString(SkeinStr.where_create_named_worktree, trimmedQuery),
+                                text = skeinString(SkeinStr.where_create_auto_worktree),
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    }
-                }
-
-                val autoInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    onClick = {
-                        onCreateIsolatedWorktree("")
-                        onDismiss()
-                    },
-                    interactionSource = autoInteraction,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 38.dp)
-                        .skeinPressScale(autoInteraction, pressedScale = 0.985f),
-                    shape = RoundedCornerShape(10.dp),
-                    color = tokens.secondaryBtnBg,
-                    contentColor = colors.text,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = skeinString(SkeinStr.where_create_auto_worktree),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
             }
@@ -2321,7 +2339,21 @@ fun detectAutocompleteTrigger(text: String): AutocompleteTrigger {
             tokenEnd = text.length,
         )
     }
-    // Trailing @file mention token
+    // Quoted `@"file with spaces` mention trigger (unclosed quote at end of input)
+    val quotedStart = text.lastIndexOf("@\"")
+    if (quotedStart >= 0) {
+        val boundaryOk = quotedStart == 0 || text[quotedStart - 1].isWhitespace()
+        val afterOpenQuote = text.substring(quotedStart + 2)
+        if (boundaryOk && !afterOpenQuote.contains('"') && !afterOpenQuote.contains('\n')) {
+            return AutocompleteTrigger(
+                kind = AutocompleteKind.FILES,
+                query = afterOpenQuote,
+                tokenStart = quotedStart,
+                tokenEnd = text.length,
+            )
+        }
+    }
+    // Trailing unquoted `@file` mention token
     val lastSpace = text.indexOfLast { it.isWhitespace() }
     val tokenStart = lastSpace + 1
     val token = text.substring(tokenStart)
@@ -2334,6 +2366,37 @@ fun detectAutocompleteTrigger(text: String): AutocompleteTrigger {
         )
     }
     return AutocompleteTrigger(AutocompleteKind.NONE, "", 0, 0)
+}
+
+/**
+ * Formats a workspace file path as an `@` mention token, automatically wrapping paths
+ * containing whitespace in `@"..."` quotes for office document names like `Q3 Budget 2026.xlsx`.
+ */
+fun formatFileMentionToken(path: String): String {
+    val trimmed = path.trim()
+    if (trimmed.isEmpty()) return ""
+    return if (trimmed.any { it.isWhitespace() }) {
+        "@\"${trimmed.replace("\"", "")}\""
+    } else {
+        "@$trimmed"
+    }
+}
+
+private val QUOTED_OR_PLAIN_FILE_MENTION_REGEX = Regex("""(?:^|\s)@(?:"([^"\n]+)"|([^\s"]+))""")
+
+/**
+ * Extracts all `@path` and `@"path with spaces.xlsx"` file mentions from composer text.
+ */
+fun extractFileMentions(text: String): List<String> {
+    if (!text.contains('@')) return emptyList()
+    return QUOTED_OR_PLAIN_FILE_MENTION_REGEX.findAll(text)
+        .mapNotNull { match ->
+            (match.groupValues[1].ifBlank { match.groupValues[2] })
+                .trim()
+                .takeIf { it.isNotEmpty() }
+        }
+        .distinct()
+        .toList()
 }
 
 internal data class FileAutocompleteCandidate(

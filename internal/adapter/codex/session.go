@@ -108,6 +108,7 @@ type Session struct {
 	activeTurnStart   time.Time
 	turnIDMap         map[string]string // codexTurnID -> skeinTurnID
 	lastTokenUsage    *protocol.TokenUsage
+	lastContextWindow int64
 	prevThreadTotal   *codexTokenBreakdown
 	latestTurnTotal   *codexTokenBreakdown
 	thoughtStarts     map[string]time.Time
@@ -1231,8 +1232,18 @@ func (s *Session) handleNotification(env codexEnvelope) {
 				CacheWriteTokens: max(int64(0), p.TokenUsage.Last.CacheWriteInputTokens),
 			}
 		}
+		ctxWin := p.TokenUsage.ModelContextWindow
+		if ctxWin <= 0 {
+			ctxWin = p.TokenUsage.ContextWindow
+		}
+		if ctxWin <= 0 {
+			ctxWin = p.ModelContextWindow
+		}
 		hasTotal := p.TokenUsage.Total.hasAny()
 		s.mu.Lock()
+		if ctxWin > 0 {
+			s.lastContextWindow = ctxWin
+		}
 		if !s.handshakeDone.Load() {
 			if hasTotal {
 				tot := p.TokenUsage.Total
@@ -1605,13 +1616,24 @@ func (s *Session) handleTurnCompleted(p turnLifecycleParams) {
 
 	s.mu.Lock()
 	var usage *protocol.TokenUsage
+	lastStep := s.lastTokenUsage
 	if s.latestTurnTotal != nil {
 		curr := *s.latestTurnTotal
 		usage = computeCodexTurnUsageDelta(curr, s.prevThreadTotal)
 		s.prevThreadTotal = &curr
 		s.latestTurnTotal = nil
 	} else {
-		usage = s.lastTokenUsage
+		usage = lastStep
+	}
+	if usage != nil {
+		if lastStep != nil {
+			if ctxTok := protocol.EffectiveTotalTokens(protocol.HarnessCodex, *lastStep); ctxTok > 0 {
+				usage.ContextTokens = ctxTok
+			}
+		}
+		if s.lastContextWindow > 0 {
+			usage.ContextWindow = s.lastContextWindow
+		}
 	}
 	s.lastTokenUsage = nil
 	resolvedModel := strings.TrimSpace(s.activeTurnModel)

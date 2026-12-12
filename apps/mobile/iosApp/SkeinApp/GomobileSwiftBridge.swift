@@ -217,7 +217,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (96/96 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (119/119 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -232,7 +232,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "TokenListener"
     ]
 
-    /// Complete registry of all 96 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    /// Complete registry of all 119 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
     public static let supportedBridgeMethods: Set<String> = [
         "AddLocalOrSSHHostJSON",
         "AllApprovalsJSON",
@@ -250,11 +250,16 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "CreateSessionJSON",
         "CreateSessionParamsJSON",
         "CreateWorktreeJSON",
+        "DeleteMemory",
         "DeleteSession",
         "DequeueTurn",
         "DiffWorktreeJSON",
         "DisconnectHost",
         "DismissOptimistic",
+        "ExtractMarkdownOutlineJSON",
+        "ExtractMarkdownTablesJSON",
+        "FormatMarkdownTableCSV",
+        "FormatMarkdownTableTSV",
         "FormatSingleHunkPatchJSON",
         "GetPeerPolicyJSON",
         "GetSessionDigestJSON",
@@ -276,6 +281,8 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "ListSessionCommandsJSON",
         "ListSessionsJSON",
         "ListSessionsParamsJSON",
+        "ListWorkspaceArtifactsJSON",
+        "ListWorkspaceBackupsJSON",
         "ListWorktreeFilesJSON",
         "ListWorktreesJSON",
         "Locale",
@@ -284,15 +291,19 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "OpenPTYJSON",
         "OpenProjectJSON",
         "OpenProjectParamsJSON",
+        "OrderDiffFilesForProfileJSON",
         "OrderDiffFilesJSON",
         "ParsePairingPreviewJSON",
         "ParseUnifiedPatchJSON",
         "PendingOneTimeCode",
         "PendingPairingExpiresAtUnixMs",
         "PreviewSessionHandoffJSON",
+        "PreviewWorkspaceTableJSON",
+        "ProbeOfficeToolchainJSON",
         "PromoteQueuedTurnJSON",
         "QueueTurnJSON",
         "RankWorktreeFilesJSON",
+        "ReadWorkspaceFileChunkJSON",
         "RefreshHarnessModelsJSON",
         "RefreshHostPeers",
         "RegisterHostJSON",
@@ -304,6 +315,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "ResizePTY",
         "RespondApproval",
         "RespondQuestionJSON",
+        "RestoreWorkspaceBackupJSON",
         "ResumeConnections",
         "RetryOptimistic",
         "RevertHunk",
@@ -315,6 +327,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "SetPTYListener",
         "SetPeerPolicyJSON",
         "SetPhaseListener",
+        "SetProjectProfileJSON",
         "SetSessionAccessMode",
         "SetSessionHarnessJSON",
         "SetSessionHarnessParamsJSON",
@@ -326,12 +339,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "SetTokenListener",
         "SleepSessionJSON",
         "SnapshotJSON",
+        "StageWorkspaceAttachmentJSON",
         "StartTurn",
         "StartTurnParamsJSON",
         "StartTurnWithID",
         "SteerTurn",
         "SteerTurnParamsJSON",
         "SteerTurnWithID",
+        "StripMarkdownToPlainText",
         "SubmitAnnotationsJSON",
         "UpdatePlanJSON",
         "UpsertMemoryJSON",
@@ -521,6 +536,15 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     )
                 )
 
+            case "DeleteMemory":
+                try bridge.deleteMemory(
+                    stringArg(args, 0),
+                    projectID: stringArg(args, 1),
+                    scope: stringArg(args, 2),
+                    key: stringArg(args, 3)
+                )
+                return encodeVoid()
+
             case "DeleteSession":
                 try bridge.deleteSession(
                     stringArg(args, 0),
@@ -550,6 +574,23 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "DismissOptimistic":
                 return encodeResult(bridge.dismissOptimistic(stringArg(args, 0)))
+
+            case "ExtractMarkdownOutlineJSON":
+                return encodeResult(try bridge.extractMarkdownOutlineJSON(stringArg(args, 0)))
+
+            case "ExtractMarkdownTablesJSON":
+                return encodeResult(try bridge.extractMarkdownTablesJSON(stringArg(args, 0)))
+
+            case "FormatMarkdownTableCSV":
+                return encodeResult(
+                    try bridge.formatMarkdownTableCSV(
+                        stringArg(args, 0),
+                        withBOM: boolArg(args, 1)
+                    )
+                )
+
+            case "FormatMarkdownTableTSV":
+                return encodeResult(try bridge.formatMarkdownTableTSV(stringArg(args, 0)))
 
             case "FormatSingleHunkPatchJSON":
                 return encodeResult(
@@ -693,6 +734,28 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     )
                 )
 
+            case "ListWorkspaceArtifactsJSON":
+                return encodeResult(
+                    try bridge.listWorkspaceArtifactsJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1),
+                        worktreeID: stringArg(args, 2),
+                        query: stringArg(args, 3),
+                        category: stringArg(args, 4),
+                        limit: intArg(args, 5)
+                    )
+                )
+
+            case "ListWorkspaceBackupsJSON":
+                return encodeResult(
+                    try bridge.listWorkspaceBackupsJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1),
+                        worktreeID: stringArg(args, 2),
+                        filePath: stringArg(args, 3)
+                    )
+                )
+
             case "ListWorktreeFilesJSON":
                 return encodeResult(
                     try bridge.listWorktreeFilesJSON(
@@ -763,6 +826,15 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     )
                 )
 
+            case "OrderDiffFilesForProfileJSON":
+                return encodeResult(
+                    try bridge.orderDiffFiles(
+                        forProfileJSON: stringArg(args, 0),
+                        mode: stringArg(args, 1),
+                        profile: stringArg(args, 2)
+                    )
+                )
+
             case "OrderDiffFilesJSON":
                 return encodeResult(
                     try bridge.orderDiffFilesJSON(
@@ -792,6 +864,28 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     )
                 )
 
+            case "PreviewWorkspaceTableJSON":
+                return encodeResult(
+                    try bridge.previewWorkspaceTableJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1),
+                        worktreeID: stringArg(args, 2),
+                        filePath: stringArg(args, 3),
+                        sheet: stringArg(args, 4),
+                        offsetRow: intArg(args, 5),
+                        maxRows: intArg(args, 6),
+                        maxCols: intArg(args, 7)
+                    )
+                )
+
+            case "ProbeOfficeToolchainJSON":
+                return encodeResult(
+                    try bridge.probeOfficeToolchainJSON(
+                        stringArg(args, 0),
+                        force: boolArg(args, 1)
+                    )
+                )
+
             case "PromoteQueuedTurnJSON":
                 return encodeResult(
                     try bridge.promoteQueuedTurnJSON(
@@ -817,6 +911,18 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                         modifiedJSON: stringArg(args, 1),
                         query: stringArg(args, 2),
                         limit: intArg(args, 3)
+                    )
+                )
+
+            case "ReadWorkspaceFileChunkJSON":
+                return encodeResult(
+                    try bridge.readWorkspaceFileChunkJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1),
+                        worktreeID: stringArg(args, 2),
+                        filePath: stringArg(args, 3),
+                        offset: int64Arg(args, 4),
+                        maxBytes: intArg(args, 5)
                     )
                 )
 
@@ -896,6 +1002,16 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
                 return encodeVoid()
 
+            case "RestoreWorkspaceBackupJSON":
+                return encodeResult(
+                    try bridge.restoreWorkspaceBackupJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1),
+                        worktreeID: stringArg(args, 2),
+                        backupID: stringArg(args, 3)
+                    )
+                )
+
             case "ResumeConnections":
                 bridge.resumeConnections()
                 return encodeVoid()
@@ -951,6 +1067,15 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
             case "SetPhaseListener":
                 bridge.setPhaseListener(listenerEnabledArg(args, 0) ? phaseAdapter : nil)
                 return encodeVoid()
+
+            case "SetProjectProfileJSON":
+                return encodeResult(
+                    try bridge.setProjectProfileJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1),
+                        workspaceProfile: stringArg(args, 2)
+                    )
+                )
 
             case "SetSessionAccessMode":
                 try bridge.setSessionAccessMode(
@@ -1024,6 +1149,18 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
             case "SnapshotJSON":
                 return encodeResult(try bridge.snapshotJSON())
 
+            case "StageWorkspaceAttachmentJSON":
+                return encodeResult(
+                    try bridge.stageWorkspaceAttachmentJSON(
+                        stringArg(args, 0),
+                        projectID: stringArg(args, 1),
+                        worktreeID: stringArg(args, 2),
+                        fileName: stringArg(args, 3),
+                        mimeType: stringArg(args, 4),
+                        dataBase64: stringArg(args, 5)
+                    )
+                )
+
             case "StartTurn":
                 try bridge.startTurn(
                     stringArg(args, 0),
@@ -1079,6 +1216,9 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                         clientMsgID: stringArg(args, 4)
                     )
                 )
+
+            case "StripMarkdownToPlainText":
+                return encodeResult(bridge.stripMarkdown(toPlainText: stringArg(args, 0)))
 
             case "SubmitAnnotationsJSON":
                 try bridge.submitAnnotationsJSON(
@@ -1242,6 +1382,23 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
             return Int(value)
         }
         throw BridgeDispatchError.invalidArgType(index: index, expected: "Int")
+    }
+
+    private func int64Arg(_ args: [Any], _ index: Int) throws -> Int64 {
+        guard index < args.count else {
+            throw BridgeDispatchError.missingArg(index: index)
+        }
+        if let number = args[index] as? NSNumber,
+           CFGetTypeID(number) != CFBooleanGetTypeID() {
+            return number.int64Value
+        }
+        if let value = args[index] as? Int64 {
+            return value
+        }
+        if let value = args[index] as? Int {
+            return Int64(value)
+        }
+        throw BridgeDispatchError.invalidArgType(index: index, expected: "Int64")
     }
 
     private func bytesArg(_ args: [Any], _ index: Int) throws -> Data {

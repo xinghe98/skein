@@ -5,7 +5,8 @@ import (
 	"strings"
 )
 
-// ModelPricing defines USD reference pricing per 1,000,000 tokens.
+// ModelPricing defines USD reference pricing per 1,000,000 tokens and optional
+// maximum context window size (in tokens).
 // Used to automatically calculate spend from token counts whenever a harness
 // does not report an exact USD cost (sourced from synced public online model
 // pricing catalogs, with built-in offline rates as fallback).
@@ -14,6 +15,7 @@ type ModelPricing struct {
 	OutputPerMTok     float64 `json:"output_per_mtok"`
 	CacheReadPerMTok  float64 `json:"cache_read_per_mtok"`
 	CacheWritePerMTok float64 `json:"cache_write_per_mtok"`
+	ContextWindow     int64   `json:"context_window,omitempty"`
 }
 
 // PricingResolver resolves USD-per-1M-token rates for a model identifier,
@@ -46,117 +48,117 @@ type pricingRule struct {
 // offline fallback when synced online pricing is unavailable or unmatched.
 var builtinModelPricing = []pricingRule{
 	// Anthropic Claude 5 / 4 / 3.x family
-	{prefix: "claude-fable-5-2", pricing: ModelPricing{InputPerMTok: 8.0, OutputPerMTok: 40.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 10.0}},
-	{prefix: "claude-fable-5-1", pricing: ModelPricing{InputPerMTok: 10.0, OutputPerMTok: 50.0, CacheReadPerMTok: 0.25, CacheWritePerMTok: 12.5}},
-	{prefix: "claude-mythos-5-2", pricing: ModelPricing{InputPerMTok: 8.0, OutputPerMTok: 40.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 10.0}},
-	{prefix: "claude-mythos-5-1", pricing: ModelPricing{InputPerMTok: 10.0, OutputPerMTok: 50.0, CacheReadPerMTok: 0.25, CacheWritePerMTok: 12.5}},
-	{prefix: "claude-mythos-5", pricing: ModelPricing{InputPerMTok: 10.0, OutputPerMTok: 50.0, CacheReadPerMTok: 1.0, CacheWritePerMTok: 12.5}},
-	{prefix: "claude-opus-5-5", pricing: ModelPricing{InputPerMTok: 4.0, OutputPerMTok: 20.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 5.0}},
-	{prefix: "claude-opus-5", pricing: ModelPricing{InputPerMTok: 5.0, OutputPerMTok: 25.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 6.25}},
-	{prefix: "claude-sonnet-5-5", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 10.0, CacheReadPerMTok: 0.10, CacheWritePerMTok: 2.50}},
-	{prefix: "claude-sonnet-5", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 10.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.50}},
-	{prefix: "claude-opus-4-8", pricing: ModelPricing{InputPerMTok: 5.0, OutputPerMTok: 25.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 6.25}},
-	{prefix: "claude-opus-4-7", pricing: ModelPricing{InputPerMTok: 5.0, OutputPerMTok: 25.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 6.25}},
-	{prefix: "claude-opus-4-6", pricing: ModelPricing{InputPerMTok: 5.0, OutputPerMTok: 25.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 6.25}},
-	{prefix: "claude-opus-4-5", pricing: ModelPricing{InputPerMTok: 5.0, OutputPerMTok: 25.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 6.25}},
-	{prefix: "claude-opus-4-1", pricing: ModelPricing{InputPerMTok: 15.0, OutputPerMTok: 75.0, CacheReadPerMTok: 1.50, CacheWritePerMTok: 18.75}},
-	{prefix: "claude-opus-4", pricing: ModelPricing{InputPerMTok: 15.0, OutputPerMTok: 75.0, CacheReadPerMTok: 1.50, CacheWritePerMTok: 18.75}},
-	{prefix: "claude-sonnet-4-6", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75}},
-	{prefix: "claude-sonnet-4-5", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75}},
-	{prefix: "claude-sonnet-4", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75}},
-	{prefix: "claude-haiku-4-5", pricing: ModelPricing{InputPerMTok: 1.0, OutputPerMTok: 5.0, CacheReadPerMTok: 0.10, CacheWritePerMTok: 1.25}},
-	{prefix: "claude-3-7-sonnet", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75}},
-	{prefix: "claude-3-5-sonnet", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75}},
-	{prefix: "claude-3-5-haiku", pricing: ModelPricing{InputPerMTok: 0.80, OutputPerMTok: 4.0, CacheReadPerMTok: 0.08, CacheWritePerMTok: 1.0}},
-	{prefix: "claude-3-opus", pricing: ModelPricing{InputPerMTok: 15.0, OutputPerMTok: 75.0, CacheReadPerMTok: 1.50, CacheWritePerMTok: 18.75}},
+	{prefix: "claude-fable-5-2", pricing: ModelPricing{InputPerMTok: 8.0, OutputPerMTok: 40.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 10.0, ContextWindow: 1_000_000}},
+	{prefix: "claude-fable-5-1", pricing: ModelPricing{InputPerMTok: 10.0, OutputPerMTok: 50.0, CacheReadPerMTok: 0.25, CacheWritePerMTok: 12.5, ContextWindow: 1_000_000}},
+	{prefix: "claude-mythos-5-2", pricing: ModelPricing{InputPerMTok: 8.0, OutputPerMTok: 40.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 10.0, ContextWindow: 1_000_000}},
+	{prefix: "claude-mythos-5-1", pricing: ModelPricing{InputPerMTok: 10.0, OutputPerMTok: 50.0, CacheReadPerMTok: 0.25, CacheWritePerMTok: 12.5, ContextWindow: 1_000_000}},
+	{prefix: "claude-mythos-5", pricing: ModelPricing{InputPerMTok: 10.0, OutputPerMTok: 50.0, CacheReadPerMTok: 1.0, CacheWritePerMTok: 12.5, ContextWindow: 1_000_000}},
+	{prefix: "claude-opus-5-5", pricing: ModelPricing{InputPerMTok: 4.0, OutputPerMTok: 20.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 5.0, ContextWindow: 1_000_000}},
+	{prefix: "claude-opus-5", pricing: ModelPricing{InputPerMTok: 5.0, OutputPerMTok: 25.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 6.25, ContextWindow: 1_000_000}},
+	{prefix: "claude-sonnet-5-5", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 10.0, CacheReadPerMTok: 0.10, CacheWritePerMTok: 2.50, ContextWindow: 1_000_000}},
+	{prefix: "claude-sonnet-5", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 10.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.50, ContextWindow: 1_000_000}},
+	{prefix: "claude-opus-4-8", pricing: ModelPricing{InputPerMTok: 5.0, OutputPerMTok: 25.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 6.25, ContextWindow: 1_000_000}},
+	{prefix: "claude-opus-4-7", pricing: ModelPricing{InputPerMTok: 5.0, OutputPerMTok: 25.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 6.25, ContextWindow: 1_000_000}},
+	{prefix: "claude-opus-4-6", pricing: ModelPricing{InputPerMTok: 5.0, OutputPerMTok: 25.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 6.25, ContextWindow: 200_000}},
+	{prefix: "claude-opus-4-5", pricing: ModelPricing{InputPerMTok: 5.0, OutputPerMTok: 25.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 6.25, ContextWindow: 200_000}},
+	{prefix: "claude-opus-4-1", pricing: ModelPricing{InputPerMTok: 15.0, OutputPerMTok: 75.0, CacheReadPerMTok: 1.50, CacheWritePerMTok: 18.75, ContextWindow: 200_000}},
+	{prefix: "claude-opus-4", pricing: ModelPricing{InputPerMTok: 15.0, OutputPerMTok: 75.0, CacheReadPerMTok: 1.50, CacheWritePerMTok: 18.75, ContextWindow: 200_000}},
+	{prefix: "claude-sonnet-4-6", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75, ContextWindow: 200_000}},
+	{prefix: "claude-sonnet-4-5", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75, ContextWindow: 200_000}},
+	{prefix: "claude-sonnet-4", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75, ContextWindow: 200_000}},
+	{prefix: "claude-haiku-4-5", pricing: ModelPricing{InputPerMTok: 1.0, OutputPerMTok: 5.0, CacheReadPerMTok: 0.10, CacheWritePerMTok: 1.25, ContextWindow: 200_000}},
+	{prefix: "claude-3-7-sonnet", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75, ContextWindow: 200_000}},
+	{prefix: "claude-3-5-sonnet", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75, ContextWindow: 200_000}},
+	{prefix: "claude-3-5-haiku", pricing: ModelPricing{InputPerMTok: 0.80, OutputPerMTok: 4.0, CacheReadPerMTok: 0.08, CacheWritePerMTok: 1.0, ContextWindow: 200_000}},
+	{prefix: "claude-3-opus", pricing: ModelPricing{InputPerMTok: 15.0, OutputPerMTok: 75.0, CacheReadPerMTok: 1.50, CacheWritePerMTok: 18.75, ContextWindow: 200_000}},
 
 	// OpenAI GPT-6 / GPT-5 / Codex / GPT-4 / o-series
-	{prefix: "gpt-6.3-astra", pricing: ModelPricing{InputPerMTok: 8.0, OutputPerMTok: 40.0, CacheReadPerMTok: 0.40, CacheWritePerMTok: 10.0}},
-	{prefix: "gpt-6.2-astra", pricing: ModelPricing{InputPerMTok: 8.0, OutputPerMTok: 40.0, CacheReadPerMTok: 0.40, CacheWritePerMTok: 10.0}},
-	{prefix: "gpt-6.2-sol", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 10.0, CacheReadPerMTok: 0.10, CacheWritePerMTok: 2.50}},
-	{prefix: "gpt-6.1-terra", pricing: ModelPricing{InputPerMTok: 1.0, OutputPerMTok: 5.0, CacheReadPerMTok: 0.05, CacheWritePerMTok: 1.25}},
-	{prefix: "gpt-6-astra", pricing: ModelPricing{InputPerMTok: 10.0, OutputPerMTok: 50.0, CacheReadPerMTok: 1.0, CacheWritePerMTok: 12.5}},
-	{prefix: "gpt-5.6-cyber", pricing: ModelPricing{InputPerMTok: 12.5, OutputPerMTok: 75.0, CacheReadPerMTok: 1.25, CacheWritePerMTok: 15.625}},
-	{prefix: "gpt-5.6-terra", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 12.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.50}},
-	{prefix: "gpt-5.6-luna", pricing: ModelPricing{InputPerMTok: 0.20, OutputPerMTok: 1.20, CacheReadPerMTok: 0.02, CacheWritePerMTok: 0.25}},
-	{prefix: "gpt-5.5", pricing: ModelPricing{InputPerMTok: 5.0, OutputPerMTok: 30.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 5.0}},
-	{prefix: "gpt-5.4-pro", pricing: ModelPricing{InputPerMTok: 30.0, OutputPerMTok: 180.0, CacheReadPerMTok: 30.0, CacheWritePerMTok: 30.0}},
-	{prefix: "gpt-5.4-nano", pricing: ModelPricing{InputPerMTok: 0.20, OutputPerMTok: 1.25, CacheReadPerMTok: 0.02, CacheWritePerMTok: 0.20}},
-	{prefix: "gpt-5.4-mini", pricing: ModelPricing{InputPerMTok: 0.75, OutputPerMTok: 4.50, CacheReadPerMTok: 0.075, CacheWritePerMTok: 0.75}},
-	{prefix: "gpt-5.4", pricing: ModelPricing{InputPerMTok: 2.50, OutputPerMTok: 15.0, CacheReadPerMTok: 0.25, CacheWritePerMTok: 2.50}},
-	{prefix: "gpt-5.3-codex", pricing: ModelPricing{InputPerMTok: 1.75, OutputPerMTok: 14.0, CacheReadPerMTok: 0.175, CacheWritePerMTok: 1.75}},
-	{prefix: "gpt-5.2-codex", pricing: ModelPricing{InputPerMTok: 1.75, OutputPerMTok: 14.0, CacheReadPerMTok: 0.175, CacheWritePerMTok: 1.75}},
-	{prefix: "gpt-5.2-pro", pricing: ModelPricing{InputPerMTok: 21.0, OutputPerMTok: 168.0, CacheReadPerMTok: 2.10, CacheWritePerMTok: 21.0}},
-	{prefix: "gpt-5.2", pricing: ModelPricing{InputPerMTok: 1.75, OutputPerMTok: 14.0, CacheReadPerMTok: 0.175, CacheWritePerMTok: 1.75}},
-	{prefix: "gpt-5.1-codex-mini", pricing: ModelPricing{InputPerMTok: 0.25, OutputPerMTok: 2.0, CacheReadPerMTok: 0.025, CacheWritePerMTok: 0.25}},
-	{prefix: "gpt-5.1-codex", pricing: ModelPricing{InputPerMTok: 1.25, OutputPerMTok: 10.0, CacheReadPerMTok: 0.125, CacheWritePerMTok: 1.25}},
-	{prefix: "gpt-5.1", pricing: ModelPricing{InputPerMTok: 1.25, OutputPerMTok: 10.0, CacheReadPerMTok: 0.125, CacheWritePerMTok: 1.25}},
-	{prefix: "gpt-5-codex", pricing: ModelPricing{InputPerMTok: 1.25, OutputPerMTok: 10.0, CacheReadPerMTok: 0.125, CacheWritePerMTok: 1.25}},
-	{prefix: "gpt-5-nano", pricing: ModelPricing{InputPerMTok: 0.05, OutputPerMTok: 0.40, CacheReadPerMTok: 0.005, CacheWritePerMTok: 0.05}},
-	{prefix: "gpt-5-mini", pricing: ModelPricing{InputPerMTok: 0.25, OutputPerMTok: 2.0, CacheReadPerMTok: 0.025, CacheWritePerMTok: 0.25}},
-	{prefix: "gpt-5", pricing: ModelPricing{InputPerMTok: 1.25, OutputPerMTok: 10.0, CacheReadPerMTok: 0.125, CacheWritePerMTok: 1.25}},
-	{prefix: "gpt-4.1-nano", pricing: ModelPricing{InputPerMTok: 0.10, OutputPerMTok: 0.40, CacheReadPerMTok: 0.025, CacheWritePerMTok: 0.10}},
-	{prefix: "gpt-4.1-mini", pricing: ModelPricing{InputPerMTok: 0.40, OutputPerMTok: 1.60, CacheReadPerMTok: 0.10, CacheWritePerMTok: 0.40}},
-	{prefix: "gpt-4.1", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 8.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 2.0}},
-	{prefix: "gpt-4o-mini", pricing: ModelPricing{InputPerMTok: 0.15, OutputPerMTok: 0.60, CacheReadPerMTok: 0.075, CacheWritePerMTok: 0.15}},
-	{prefix: "gpt-4o", pricing: ModelPricing{InputPerMTok: 2.50, OutputPerMTok: 10.0, CacheReadPerMTok: 1.25, CacheWritePerMTok: 2.50}},
-	{prefix: "codex-mini", pricing: ModelPricing{InputPerMTok: 1.50, OutputPerMTok: 6.0, CacheReadPerMTok: 0.375, CacheWritePerMTok: 1.50}},
-	{prefix: "o4-mini", pricing: ModelPricing{InputPerMTok: 1.10, OutputPerMTok: 4.40, CacheReadPerMTok: 0.275, CacheWritePerMTok: 1.10}},
-	{prefix: "o3-mini", pricing: ModelPricing{InputPerMTok: 1.10, OutputPerMTok: 4.40, CacheReadPerMTok: 0.55, CacheWritePerMTok: 1.10}},
-	{prefix: "o3-pro", pricing: ModelPricing{InputPerMTok: 20.0, OutputPerMTok: 80.0, CacheReadPerMTok: 5.0, CacheWritePerMTok: 20.0}},
-	{prefix: "o3", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 8.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 2.0}},
-	{prefix: "o1-mini", pricing: ModelPricing{InputPerMTok: 1.10, OutputPerMTok: 4.40, CacheReadPerMTok: 0.55, CacheWritePerMTok: 1.10}},
-	{prefix: "o1", pricing: ModelPricing{InputPerMTok: 15.0, OutputPerMTok: 60.0, CacheReadPerMTok: 7.50, CacheWritePerMTok: 15.0}},
+	{prefix: "gpt-6.3-astra", pricing: ModelPricing{InputPerMTok: 8.0, OutputPerMTok: 40.0, CacheReadPerMTok: 0.40, CacheWritePerMTok: 10.0, ContextWindow: 1_000_000}},
+	{prefix: "gpt-6.2-astra", pricing: ModelPricing{InputPerMTok: 8.0, OutputPerMTok: 40.0, CacheReadPerMTok: 0.40, CacheWritePerMTok: 10.0, ContextWindow: 1_000_000}},
+	{prefix: "gpt-6.2-sol", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 10.0, CacheReadPerMTok: 0.10, CacheWritePerMTok: 2.50, ContextWindow: 1_000_000}},
+	{prefix: "gpt-6.1-terra", pricing: ModelPricing{InputPerMTok: 1.0, OutputPerMTok: 5.0, CacheReadPerMTok: 0.05, CacheWritePerMTok: 1.25, ContextWindow: 1_000_000}},
+	{prefix: "gpt-6-astra", pricing: ModelPricing{InputPerMTok: 10.0, OutputPerMTok: 50.0, CacheReadPerMTok: 1.0, CacheWritePerMTok: 12.5, ContextWindow: 1_000_000}},
+	{prefix: "gpt-5.6-cyber", pricing: ModelPricing{InputPerMTok: 12.5, OutputPerMTok: 75.0, CacheReadPerMTok: 1.25, CacheWritePerMTok: 15.625, ContextWindow: 1_000_000}},
+	{prefix: "gpt-5.6-terra", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 12.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.50, ContextWindow: 1_000_000}},
+	{prefix: "gpt-5.6-luna", pricing: ModelPricing{InputPerMTok: 0.20, OutputPerMTok: 1.20, CacheReadPerMTok: 0.02, CacheWritePerMTok: 0.25, ContextWindow: 1_000_000}},
+	{prefix: "gpt-5.5", pricing: ModelPricing{InputPerMTok: 5.0, OutputPerMTok: 30.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 5.0, ContextWindow: 1_000_000}},
+	{prefix: "gpt-5.4-pro", pricing: ModelPricing{InputPerMTok: 30.0, OutputPerMTok: 180.0, CacheReadPerMTok: 30.0, CacheWritePerMTok: 30.0, ContextWindow: 1_050_000}},
+	{prefix: "gpt-5.4-nano", pricing: ModelPricing{InputPerMTok: 0.20, OutputPerMTok: 1.25, CacheReadPerMTok: 0.02, CacheWritePerMTok: 0.20, ContextWindow: 400_000}},
+	{prefix: "gpt-5.4-mini", pricing: ModelPricing{InputPerMTok: 0.75, OutputPerMTok: 4.50, CacheReadPerMTok: 0.075, CacheWritePerMTok: 0.75, ContextWindow: 400_000}},
+	{prefix: "gpt-5.4", pricing: ModelPricing{InputPerMTok: 2.50, OutputPerMTok: 15.0, CacheReadPerMTok: 0.25, CacheWritePerMTok: 2.50, ContextWindow: 1_050_000}},
+	{prefix: "gpt-5.3-codex", pricing: ModelPricing{InputPerMTok: 1.75, OutputPerMTok: 14.0, CacheReadPerMTok: 0.175, CacheWritePerMTok: 1.75, ContextWindow: 400_000}},
+	{prefix: "gpt-5.2-codex", pricing: ModelPricing{InputPerMTok: 1.75, OutputPerMTok: 14.0, CacheReadPerMTok: 0.175, CacheWritePerMTok: 1.75, ContextWindow: 400_000}},
+	{prefix: "gpt-5.2-pro", pricing: ModelPricing{InputPerMTok: 21.0, OutputPerMTok: 168.0, CacheReadPerMTok: 2.10, CacheWritePerMTok: 21.0, ContextWindow: 400_000}},
+	{prefix: "gpt-5.2", pricing: ModelPricing{InputPerMTok: 1.75, OutputPerMTok: 14.0, CacheReadPerMTok: 0.175, CacheWritePerMTok: 1.75, ContextWindow: 400_000}},
+	{prefix: "gpt-5.1-codex-mini", pricing: ModelPricing{InputPerMTok: 0.25, OutputPerMTok: 2.0, CacheReadPerMTok: 0.025, CacheWritePerMTok: 0.25, ContextWindow: 400_000}},
+	{prefix: "gpt-5.1-codex", pricing: ModelPricing{InputPerMTok: 1.25, OutputPerMTok: 10.0, CacheReadPerMTok: 0.125, CacheWritePerMTok: 1.25, ContextWindow: 400_000}},
+	{prefix: "gpt-5.1", pricing: ModelPricing{InputPerMTok: 1.25, OutputPerMTok: 10.0, CacheReadPerMTok: 0.125, CacheWritePerMTok: 1.25, ContextWindow: 400_000}},
+	{prefix: "gpt-5-codex", pricing: ModelPricing{InputPerMTok: 1.25, OutputPerMTok: 10.0, CacheReadPerMTok: 0.125, CacheWritePerMTok: 1.25, ContextWindow: 400_000}},
+	{prefix: "gpt-5-nano", pricing: ModelPricing{InputPerMTok: 0.05, OutputPerMTok: 0.40, CacheReadPerMTok: 0.005, CacheWritePerMTok: 0.05, ContextWindow: 400_000}},
+	{prefix: "gpt-5-mini", pricing: ModelPricing{InputPerMTok: 0.25, OutputPerMTok: 2.0, CacheReadPerMTok: 0.025, CacheWritePerMTok: 0.25, ContextWindow: 400_000}},
+	{prefix: "gpt-5", pricing: ModelPricing{InputPerMTok: 1.25, OutputPerMTok: 10.0, CacheReadPerMTok: 0.125, CacheWritePerMTok: 1.25, ContextWindow: 400_000}},
+	{prefix: "gpt-4.1-nano", pricing: ModelPricing{InputPerMTok: 0.10, OutputPerMTok: 0.40, CacheReadPerMTok: 0.025, CacheWritePerMTok: 0.10, ContextWindow: 1_047_576}},
+	{prefix: "gpt-4.1-mini", pricing: ModelPricing{InputPerMTok: 0.40, OutputPerMTok: 1.60, CacheReadPerMTok: 0.10, CacheWritePerMTok: 0.40, ContextWindow: 1_047_576}},
+	{prefix: "gpt-4.1", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 8.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 2.0, ContextWindow: 1_047_576}},
+	{prefix: "gpt-4o-mini", pricing: ModelPricing{InputPerMTok: 0.15, OutputPerMTok: 0.60, CacheReadPerMTok: 0.075, CacheWritePerMTok: 0.15, ContextWindow: 128_000}},
+	{prefix: "gpt-4o", pricing: ModelPricing{InputPerMTok: 2.50, OutputPerMTok: 10.0, CacheReadPerMTok: 1.25, CacheWritePerMTok: 2.50, ContextWindow: 128_000}},
+	{prefix: "codex-mini", pricing: ModelPricing{InputPerMTok: 1.50, OutputPerMTok: 6.0, CacheReadPerMTok: 0.375, CacheWritePerMTok: 1.50, ContextWindow: 200_000}},
+	{prefix: "o4-mini", pricing: ModelPricing{InputPerMTok: 1.10, OutputPerMTok: 4.40, CacheReadPerMTok: 0.275, CacheWritePerMTok: 1.10, ContextWindow: 200_000}},
+	{prefix: "o3-mini", pricing: ModelPricing{InputPerMTok: 1.10, OutputPerMTok: 4.40, CacheReadPerMTok: 0.55, CacheWritePerMTok: 1.10, ContextWindow: 200_000}},
+	{prefix: "o3-pro", pricing: ModelPricing{InputPerMTok: 20.0, OutputPerMTok: 80.0, CacheReadPerMTok: 5.0, CacheWritePerMTok: 20.0, ContextWindow: 200_000}},
+	{prefix: "o3", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 8.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 2.0, ContextWindow: 200_000}},
+	{prefix: "o1-mini", pricing: ModelPricing{InputPerMTok: 1.10, OutputPerMTok: 4.40, CacheReadPerMTok: 0.55, CacheWritePerMTok: 1.10, ContextWindow: 128_000}},
+	{prefix: "o1", pricing: ModelPricing{InputPerMTok: 15.0, OutputPerMTok: 60.0, CacheReadPerMTok: 7.50, CacheWritePerMTok: 15.0, ContextWindow: 200_000}},
 
 	// Google Gemini family
-	{prefix: "gemini-4-carbon", pricing: ModelPricing{InputPerMTok: 4.0, OutputPerMTok: 20.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 4.0}},
-	{prefix: "gemini-4-neon", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.15, CacheWritePerMTok: 3.0}},
-	{prefix: "gemini-4-hydrogen", pricing: ModelPricing{InputPerMTok: 1.50, OutputPerMTok: 7.50, CacheReadPerMTok: 0.075, CacheWritePerMTok: 1.50}},
-	{prefix: "gemini-3.6-flash", pricing: ModelPricing{InputPerMTok: 0.75, OutputPerMTok: 3.75, CacheReadPerMTok: 0.075, CacheWritePerMTok: 0.75}},
-	{prefix: "gemini-3.1-pro", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 12.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.0}},
-	{prefix: "gemini-3-pro", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 12.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.0}},
-	{prefix: "gemini-3-flash", pricing: ModelPricing{InputPerMTok: 0.50, OutputPerMTok: 3.0, CacheReadPerMTok: 0.05, CacheWritePerMTok: 0.50}},
-	{prefix: "gemini-2.5-pro", pricing: ModelPricing{InputPerMTok: 1.25, OutputPerMTok: 10.0, CacheReadPerMTok: 0.31, CacheWritePerMTok: 1.25}},
-	{prefix: "gemini-2.5-flash-lite", pricing: ModelPricing{InputPerMTok: 0.10, OutputPerMTok: 0.40, CacheReadPerMTok: 0.025, CacheWritePerMTok: 0.10}},
-	{prefix: "gemini-2.5-flash", pricing: ModelPricing{InputPerMTok: 0.30, OutputPerMTok: 2.50, CacheReadPerMTok: 0.075, CacheWritePerMTok: 0.30}},
-	{prefix: "gemini-2.0-flash", pricing: ModelPricing{InputPerMTok: 0.10, OutputPerMTok: 0.40, CacheReadPerMTok: 0.025, CacheWritePerMTok: 0.10}},
+	{prefix: "gemini-4-carbon", pricing: ModelPricing{InputPerMTok: 4.0, OutputPerMTok: 20.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 4.0, ContextWindow: 1_000_000}},
+	{prefix: "gemini-4-neon", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.15, CacheWritePerMTok: 3.0, ContextWindow: 1_000_000}},
+	{prefix: "gemini-4-hydrogen", pricing: ModelPricing{InputPerMTok: 1.50, OutputPerMTok: 7.50, CacheReadPerMTok: 0.075, CacheWritePerMTok: 1.50, ContextWindow: 1_000_000}},
+	{prefix: "gemini-3.6-flash", pricing: ModelPricing{InputPerMTok: 0.75, OutputPerMTok: 3.75, CacheReadPerMTok: 0.075, CacheWritePerMTok: 0.75, ContextWindow: 1_000_000}},
+	{prefix: "gemini-3.1-pro", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 12.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.0, ContextWindow: 1_048_576}},
+	{prefix: "gemini-3-pro", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 12.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.0, ContextWindow: 1_048_576}},
+	{prefix: "gemini-3-flash", pricing: ModelPricing{InputPerMTok: 0.50, OutputPerMTok: 3.0, CacheReadPerMTok: 0.05, CacheWritePerMTok: 0.50, ContextWindow: 1_048_576}},
+	{prefix: "gemini-2.5-pro", pricing: ModelPricing{InputPerMTok: 1.25, OutputPerMTok: 10.0, CacheReadPerMTok: 0.31, CacheWritePerMTok: 1.25, ContextWindow: 1_048_576}},
+	{prefix: "gemini-2.5-flash-lite", pricing: ModelPricing{InputPerMTok: 0.10, OutputPerMTok: 0.40, CacheReadPerMTok: 0.025, CacheWritePerMTok: 0.10, ContextWindow: 1_048_576}},
+	{prefix: "gemini-2.5-flash", pricing: ModelPricing{InputPerMTok: 0.30, OutputPerMTok: 2.50, CacheReadPerMTok: 0.075, CacheWritePerMTok: 0.30, ContextWindow: 1_048_576}},
+	{prefix: "gemini-2.0-flash", pricing: ModelPricing{InputPerMTok: 0.10, OutputPerMTok: 0.40, CacheReadPerMTok: 0.025, CacheWritePerMTok: 0.10, ContextWindow: 1_048_576}},
 
 	// DeepSeek
-	{prefix: "deepseek-v4-pro", pricing: ModelPricing{InputPerMTok: 0.66, OutputPerMTok: 1.98, CacheReadPerMTok: 0.022, CacheWritePerMTok: 0.66}},
-	{prefix: "deepseek-v4-flash", pricing: ModelPricing{InputPerMTok: 0.15, OutputPerMTok: 0.60, CacheReadPerMTok: 0.003, CacheWritePerMTok: 0.15}},
-	{prefix: "deepseek-flash", pricing: ModelPricing{InputPerMTok: 0.15, OutputPerMTok: 0.60, CacheReadPerMTok: 0.003, CacheWritePerMTok: 0.15}},
-	{prefix: "deepseek-reasoner", pricing: ModelPricing{InputPerMTok: 0.55, OutputPerMTok: 2.19, CacheReadPerMTok: 0.14, CacheWritePerMTok: 0.55}},
-	{prefix: "deepseek-r1", pricing: ModelPricing{InputPerMTok: 0.55, OutputPerMTok: 2.19, CacheReadPerMTok: 0.14, CacheWritePerMTok: 0.55}},
-	{prefix: "deepseek-chat", pricing: ModelPricing{InputPerMTok: 0.27, OutputPerMTok: 1.10, CacheReadPerMTok: 0.07, CacheWritePerMTok: 0.27}},
-	{prefix: "deepseek-v3", pricing: ModelPricing{InputPerMTok: 0.27, OutputPerMTok: 1.10, CacheReadPerMTok: 0.07, CacheWritePerMTok: 0.27}},
+	{prefix: "deepseek-v4-pro", pricing: ModelPricing{InputPerMTok: 0.66, OutputPerMTok: 1.98, CacheReadPerMTok: 0.022, CacheWritePerMTok: 0.66, ContextWindow: 256_000}},
+	{prefix: "deepseek-v4-flash", pricing: ModelPricing{InputPerMTok: 0.15, OutputPerMTok: 0.60, CacheReadPerMTok: 0.003, CacheWritePerMTok: 0.15, ContextWindow: 256_000}},
+	{prefix: "deepseek-flash", pricing: ModelPricing{InputPerMTok: 0.15, OutputPerMTok: 0.60, CacheReadPerMTok: 0.003, CacheWritePerMTok: 0.15, ContextWindow: 128_000}},
+	{prefix: "deepseek-reasoner", pricing: ModelPricing{InputPerMTok: 0.55, OutputPerMTok: 2.19, CacheReadPerMTok: 0.14, CacheWritePerMTok: 0.55, ContextWindow: 128_000}},
+	{prefix: "deepseek-r1", pricing: ModelPricing{InputPerMTok: 0.55, OutputPerMTok: 2.19, CacheReadPerMTok: 0.14, CacheWritePerMTok: 0.55, ContextWindow: 128_000}},
+	{prefix: "deepseek-chat", pricing: ModelPricing{InputPerMTok: 0.27, OutputPerMTok: 1.10, CacheReadPerMTok: 0.07, CacheWritePerMTok: 0.27, ContextWindow: 128_000}},
+	{prefix: "deepseek-v3", pricing: ModelPricing{InputPerMTok: 0.27, OutputPerMTok: 1.10, CacheReadPerMTok: 0.07, CacheWritePerMTok: 0.27, ContextWindow: 128_000}},
 
 	// xAI Grok
-	{prefix: "grok-4.20", pricing: ModelPricing{InputPerMTok: 1.25, OutputPerMTok: 2.50, CacheReadPerMTok: 0.20, CacheWritePerMTok: 1.25}},
-	{prefix: "grok-code-fast", pricing: ModelPricing{InputPerMTok: 0.20, OutputPerMTok: 1.50, CacheReadPerMTok: 0.02, CacheWritePerMTok: 0.20}},
-	{prefix: "grok-4-fast", pricing: ModelPricing{InputPerMTok: 0.20, OutputPerMTok: 0.50, CacheReadPerMTok: 0.05, CacheWritePerMTok: 0.20}},
-	{prefix: "grok-4", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.75, CacheWritePerMTok: 3.0}},
-	{prefix: "grok-3-mini", pricing: ModelPricing{InputPerMTok: 0.30, OutputPerMTok: 0.50, CacheReadPerMTok: 0.075, CacheWritePerMTok: 0.30}},
-	{prefix: "grok-3", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.75, CacheWritePerMTok: 3.0}},
+	{prefix: "grok-4.20", pricing: ModelPricing{InputPerMTok: 1.25, OutputPerMTok: 2.50, CacheReadPerMTok: 0.20, CacheWritePerMTok: 1.25, ContextWindow: 2_000_000}},
+	{prefix: "grok-code-fast", pricing: ModelPricing{InputPerMTok: 0.20, OutputPerMTok: 1.50, CacheReadPerMTok: 0.02, CacheWritePerMTok: 0.20, ContextWindow: 256_000}},
+	{prefix: "grok-4-fast", pricing: ModelPricing{InputPerMTok: 0.20, OutputPerMTok: 0.50, CacheReadPerMTok: 0.05, CacheWritePerMTok: 0.20, ContextWindow: 2_000_000}},
+	{prefix: "grok-4", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.75, CacheWritePerMTok: 3.0, ContextWindow: 256_000}},
+	{prefix: "grok-3-mini", pricing: ModelPricing{InputPerMTok: 0.30, OutputPerMTok: 0.50, CacheReadPerMTok: 0.075, CacheWritePerMTok: 0.30, ContextWindow: 131_072}},
+	{prefix: "grok-3", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.75, CacheWritePerMTok: 3.0, ContextWindow: 131_072}},
 
 	// Qwen / Moonshot / Zhipu / MiniMax / Mistral
-	{prefix: "qwen4-max", pricing: ModelPricing{InputPerMTok: 1.425, OutputPerMTok: 4.275, CacheReadPerMTok: 0.07125, CacheWritePerMTok: 1.78125}},
-	{prefix: "qwen3.6-plus", pricing: ModelPricing{InputPerMTok: 0.50, OutputPerMTok: 3.0, CacheReadPerMTok: 0.05, CacheWritePerMTok: 0.625}},
-	{prefix: "qwen3-coder", pricing: ModelPricing{InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.30}},
-	{prefix: "qwen-max", pricing: ModelPricing{InputPerMTok: 1.60, OutputPerMTok: 6.40, CacheReadPerMTok: 0.40, CacheWritePerMTok: 1.60}},
-	{prefix: "kimi-k3.1-pro", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 10.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.0}},
-	{prefix: "kimi-k3", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.0}},
-	{prefix: "kimi-k2.7-code", pricing: ModelPricing{InputPerMTok: 0.95, OutputPerMTok: 4.0, CacheReadPerMTok: 0.19, CacheWritePerMTok: 0.95}},
-	{prefix: "kimi-k2", pricing: ModelPricing{InputPerMTok: 0.60, OutputPerMTok: 2.50, CacheReadPerMTok: 0.15, CacheWritePerMTok: 0.60}},
-	{prefix: "glm-5.4", pricing: ModelPricing{InputPerMTok: 1.40, OutputPerMTok: 4.40, CacheReadPerMTok: 0.26, CacheWritePerMTok: 1.40}},
-	{prefix: "glm-5.3", pricing: ModelPricing{InputPerMTok: 1.20, OutputPerMTok: 4.18, CacheReadPerMTok: 0.30, CacheWritePerMTok: 1.20}},
-	{prefix: "glm-4.7", pricing: ModelPricing{InputPerMTok: 0.60, OutputPerMTok: 2.20, CacheReadPerMTok: 0.11, CacheWritePerMTok: 0.60}},
-	{prefix: "glm-4.5", pricing: ModelPricing{InputPerMTok: 0.60, OutputPerMTok: 2.20, CacheReadPerMTok: 0.11, CacheWritePerMTok: 0.60}},
-	{prefix: "minimax-m4", pricing: ModelPricing{InputPerMTok: 0.80, OutputPerMTok: 3.10, CacheReadPerMTok: 0.05, CacheWritePerMTok: 0.80}},
-	{prefix: "minimax-m2.7", pricing: ModelPricing{InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.375}},
-	{prefix: "minimax-m2.5", pricing: ModelPricing{InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.03, CacheWritePerMTok: 0.375}},
-	{prefix: "minimax-m2", pricing: ModelPricing{InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.03, CacheWritePerMTok: 0.30}},
-	{prefix: "devstral", pricing: ModelPricing{InputPerMTok: 0.10, OutputPerMTok: 0.30, CacheReadPerMTok: 0.025, CacheWritePerMTok: 0.10}},
-	{prefix: "mistral-large", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 6.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 2.0}},
+	{prefix: "qwen4-max", pricing: ModelPricing{InputPerMTok: 1.425, OutputPerMTok: 4.275, CacheReadPerMTok: 0.07125, CacheWritePerMTok: 1.78125, ContextWindow: 262_144}},
+	{prefix: "qwen3.6-plus", pricing: ModelPricing{InputPerMTok: 0.50, OutputPerMTok: 3.0, CacheReadPerMTok: 0.05, CacheWritePerMTok: 0.625, ContextWindow: 1_000_000}},
+	{prefix: "qwen3-coder", pricing: ModelPricing{InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.30, ContextWindow: 262_144}},
+	{prefix: "qwen-max", pricing: ModelPricing{InputPerMTok: 1.60, OutputPerMTok: 6.40, CacheReadPerMTok: 0.40, CacheWritePerMTok: 1.60, ContextWindow: 131_072}},
+	{prefix: "kimi-k3.1-pro", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 10.0, CacheReadPerMTok: 0.20, CacheWritePerMTok: 2.0, ContextWindow: 262_144}},
+	{prefix: "kimi-k3", pricing: ModelPricing{InputPerMTok: 3.0, OutputPerMTok: 15.0, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.0, ContextWindow: 262_144}},
+	{prefix: "kimi-k2.7-code", pricing: ModelPricing{InputPerMTok: 0.95, OutputPerMTok: 4.0, CacheReadPerMTok: 0.19, CacheWritePerMTok: 0.95, ContextWindow: 262_144}},
+	{prefix: "kimi-k2", pricing: ModelPricing{InputPerMTok: 0.60, OutputPerMTok: 2.50, CacheReadPerMTok: 0.15, CacheWritePerMTok: 0.60, ContextWindow: 262_144}},
+	{prefix: "glm-5.4", pricing: ModelPricing{InputPerMTok: 1.40, OutputPerMTok: 4.40, CacheReadPerMTok: 0.26, CacheWritePerMTok: 1.40, ContextWindow: 200_000}},
+	{prefix: "glm-5.3", pricing: ModelPricing{InputPerMTok: 1.20, OutputPerMTok: 4.18, CacheReadPerMTok: 0.30, CacheWritePerMTok: 1.20, ContextWindow: 200_000}},
+	{prefix: "glm-4.7", pricing: ModelPricing{InputPerMTok: 0.60, OutputPerMTok: 2.20, CacheReadPerMTok: 0.11, CacheWritePerMTok: 0.60, ContextWindow: 200_000}},
+	{prefix: "glm-4.5", pricing: ModelPricing{InputPerMTok: 0.60, OutputPerMTok: 2.20, CacheReadPerMTok: 0.11, CacheWritePerMTok: 0.60, ContextWindow: 131_072}},
+	{prefix: "minimax-m4", pricing: ModelPricing{InputPerMTok: 0.80, OutputPerMTok: 3.10, CacheReadPerMTok: 0.05, CacheWritePerMTok: 0.80, ContextWindow: 204_800}},
+	{prefix: "minimax-m2.7", pricing: ModelPricing{InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.375, ContextWindow: 204_800}},
+	{prefix: "minimax-m2.5", pricing: ModelPricing{InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.03, CacheWritePerMTok: 0.375, ContextWindow: 204_800}},
+	{prefix: "minimax-m2", pricing: ModelPricing{InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.03, CacheWritePerMTok: 0.30, ContextWindow: 204_800}},
+	{prefix: "devstral", pricing: ModelPricing{InputPerMTok: 0.10, OutputPerMTok: 0.30, CacheReadPerMTok: 0.025, CacheWritePerMTok: 0.10, ContextWindow: 256_000}},
+	{prefix: "mistral-large", pricing: ModelPricing{InputPerMTok: 2.0, OutputPerMTok: 6.0, CacheReadPerMTok: 0.50, CacheWritePerMTok: 2.0, ContextWindow: 128_000}},
 }
 
 // normalizeModelForPricing extracts the canonical lowercase model slug for
@@ -241,6 +243,38 @@ func LookupModelPricingWithResolver(modelID string, resolver PricingResolver) (M
 		return pricing, UsagePricingSourceBuiltin, true
 	}
 	return ModelPricing{}, "", false
+}
+
+// LookupModelContextWindow resolves the built-in offline maximum context window
+// (in tokens) for modelID. Returns 0 when unknown.
+func LookupModelContextWindow(modelID string) int64 {
+	slug, _ := normalizeModelForPricing(modelID)
+	if slug == "" {
+		return 0
+	}
+	bestLen := -1
+	var best int64
+	for _, candidate := range pricingSlugVariants(slug) {
+		for _, rule := range builtinModelPricing {
+			if rule.pricing.ContextWindow > 0 && matchesModelPrefix(candidate, rule.prefix) && len(rule.prefix) > bestLen {
+				bestLen = len(rule.prefix)
+				best = rule.pricing.ContextWindow
+			}
+		}
+	}
+	return best
+}
+
+// LookupModelContextWindowWithResolver resolves the maximum context window
+// (in tokens) for modelID, preferring an active PricingResolver (synced from
+// models.dev / OpenRouter / LiteLLM) and falling back to built-in limits.
+func LookupModelContextWindowWithResolver(modelID string, resolver PricingResolver) int64 {
+	if resolver != nil {
+		if pricing, _, ok := resolver.LookupModelPricing(modelID); ok && pricing.ContextWindow > 0 {
+			return pricing.ContextWindow
+		}
+	}
+	return LookupModelContextWindow(modelID)
 }
 
 func matchesModelPrefix(slug, prefix string) bool {

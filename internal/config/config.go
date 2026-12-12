@@ -76,6 +76,7 @@ type LayoutConfig struct {
 	Statusbar       string  `toml:"statusbar" json:"statusbar"`
 	ShowTabline     bool    `toml:"show_tabline" json:"show_tabline"`
 	InsetCards      bool    `toml:"inset_cards" json:"inset_cards"`
+	WideReading     bool    `toml:"wide_reading" json:"wide_reading"`
 	SidebarView     string  `toml:"sidebar_view" json:"sidebar_view"`
 	SidebarSort     string  `toml:"sidebar_sort" json:"sidebar_sort"`
 	DiffOrder       string  `toml:"diff_order" json:"diff_order"`
@@ -91,8 +92,10 @@ type NotificationsConfig struct {
 
 // ApprovalConfig configures risk-boundary approval handling.
 type ApprovalConfig struct {
-	Mode                       string `toml:"mode" json:"mode"`
-	AutoApproveWorkspaceWrites bool   `toml:"auto_approve_workspace_writes" json:"auto_approve_workspace_writes"`
+	Mode                         string `toml:"mode" json:"mode"`
+	AutoApproveWorkspaceWrites   bool   `toml:"auto_approve_workspace_writes" json:"auto_approve_workspace_writes"`
+	AutoApproveSafeOfficeCommands bool   `toml:"auto_approve_safe_office_commands" json:"auto_approve_safe_office_commands"`
+	BackupBeforeOfficeOverwrite  bool   `toml:"backup_before_office_overwrite" json:"backup_before_office_overwrite"`
 }
 
 // PeerConfig configures workspace peer awareness, collision handling, and messaging guardrails.
@@ -154,6 +157,7 @@ func DefaultConfig() AppConfig {
 			Statusbar:       "minimal",
 			ShowTabline:     false,
 			InsetCards:      true,
+			WideReading:     false,
 			SidebarView:     "projects",
 			SidebarSort:     "updated",
 			DiffOrder:       "smart",
@@ -173,8 +177,10 @@ func DefaultConfig() AppConfig {
 			SoundOnAttention: true,
 		},
 		Approval: ApprovalConfig{
-			Mode:                       "boundary",
-			AutoApproveWorkspaceWrites: true,
+			Mode:                          "boundary",
+			AutoApproveWorkspaceWrites:    true,
+			AutoApproveSafeOfficeCommands: true,
+			BackupBeforeOfficeOverwrite:   true,
 		},
 		Peer: PeerConfig{
 			Policy:          string(protocol.PeerPolicyAutoCollaborate),

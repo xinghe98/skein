@@ -1,6 +1,7 @@
 package io.github.xinghe98.skein.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -11,25 +12,36 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.WrapText
+import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.PriorityHigh
+import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material.icons.outlined.ZoomOut
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,7 +62,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -69,11 +85,16 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import io.github.xinghe98.skein.bridge.LocalProtocolRules
 import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.i18n.skeinString
+import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
+import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
@@ -114,6 +135,7 @@ sealed class MarkdownBlock {
     ) : MarkdownBlock()
 
     data object HorizontalRule : MarkdownBlock()
+    data class Image(val alt: String, val url: String) : MarkdownBlock()
     data class Table(
         val headers: List<String>,
         val alignments: List<TableColumnAlign>,
@@ -369,6 +391,15 @@ object MarkdownParser {
                 continue
             }
 
+            // 5b. Standalone Markdown Image line `![alt](url)`
+            val standaloneImage = parseStandaloneImageLine(trimmed)
+            if (standaloneImage != null) {
+                flushParagraph()
+                blocks += standaloneImage
+                idx++
+                continue
+            }
+
             // 6. GFM Tables
             if (idx + 1 < lines.size && trimmed.contains('|')) {
                 val alignments = parseTableSeparatorRow(lines[idx + 1])
@@ -529,6 +560,13 @@ object MarkdownParser {
 
     private fun isListItemStart(trimmed: String): Boolean = parseListItemStart(trimmed) != null
 
+    private fun parseStandaloneImageLine(trimmed: String): MarkdownBlock.Image? {
+        if (!trimmed.startsWith("![")) return null
+        val parsed = parseLinkSyntax(trimmed, startBracket = 1) ?: return null
+        if (trimmed.substring(parsed.nextIndex).isNotBlank()) return null
+        return MarkdownBlock.Image(alt = parsed.label.trim(), url = parsed.dest.trim())
+    }
+
     private fun isStructuralBlockStart(line: String, nextLine: String?): Boolean {
         val trimmed = line.trimStart()
         if (trimmed.isBlank()) return true
@@ -536,6 +574,7 @@ object MarkdownParser {
         if (isHorizontalRuleLine(trimmed)) return true
         if (HEADING_LINE_REGEX.matches(trimmed)) return true
         if (trimmed.startsWith(">")) return true
+        if (parseStandaloneImageLine(trimmed) != null) return true
         if (isListItemStart(trimmed)) return true
         if (nextLine != null && trimmed.contains('|') && parseTableSeparatorRow(nextLine) != null) return true
         return false
@@ -681,6 +720,9 @@ fun MarkdownText(
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     compactMuted: Boolean = false,
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
+    formatTableTSV: ((MarkdownTableDto) -> String)? = null,
 ) {
     val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
     MarkdownBlockList(
@@ -689,6 +731,9 @@ fun MarkdownText(
         linkContext = linkContext,
         onLinkClick = onLinkClick,
         compactMuted = compactMuted,
+        onLoadWorkspaceImage = onLoadWorkspaceImage,
+        imageCacheScopeKey = imageCacheScopeKey,
+        formatTableTSV = formatTableTSV,
     )
 }
 
@@ -699,6 +744,9 @@ private fun MarkdownBlockList(
     linkContext: MarkdownLinkContext,
     onLinkClick: (MarkdownLinkTarget) -> Unit,
     compactMuted: Boolean,
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
+    formatTableTSV: ((MarkdownTableDto) -> String)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -723,6 +771,7 @@ private fun MarkdownBlockList(
                         if (compactMuted) 4.dp else 6.dp
                     prev is MarkdownBlock.CodeBlock || block is MarkdownBlock.CodeBlock ||
                         prev is MarkdownBlock.Table || block is MarkdownBlock.Table ||
+                        prev is MarkdownBlock.Image || block is MarkdownBlock.Image ||
                         prev is MarkdownBlock.Blockquote || block is MarkdownBlock.Blockquote ->
                         if (compactMuted) 8.dp else 10.dp
                     else ->
@@ -894,6 +943,9 @@ private fun MarkdownBlockList(
                         linkContext = linkContext,
                         onLinkClick = onLinkClick,
                         compactMuted = compactMuted,
+                        onLoadWorkspaceImage = onLoadWorkspaceImage,
+                        imageCacheScopeKey = imageCacheScopeKey,
+                        formatTableTSV = formatTableTSV,
                     )
                 }
 
@@ -907,12 +959,21 @@ private fun MarkdownBlockList(
                     )
                 }
 
+                is MarkdownBlock.Image -> {
+                    MarkdownImageBlock(
+                        block = block,
+                        onLoadWorkspaceImage = onLoadWorkspaceImage,
+                        imageCacheScopeKey = imageCacheScopeKey,
+                    )
+                }
+
                 is MarkdownBlock.Table -> {
                     MarkdownTableBlock(
                         block = block,
                         linkContext = linkContext,
                         onLinkClick = onLinkClick,
                         compactMuted = compactMuted,
+                        formatTableTSV = formatTableTSV,
                     )
                 }
 
@@ -930,6 +991,9 @@ private fun MarkdownBlockquoteBlock(
     linkContext: MarkdownLinkContext,
     onLinkClick: (MarkdownLinkTarget) -> Unit,
     compactMuted: Boolean,
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
+    formatTableTSV: ((MarkdownTableDto) -> String)? = null,
 ) {
     val colors = SkeinTheme.colors
     val alertKind = block.alertKind
@@ -981,6 +1045,9 @@ private fun MarkdownBlockquoteBlock(
                         linkContext = linkContext,
                         onLinkClick = onLinkClick,
                         compactMuted = compactMuted,
+                        onLoadWorkspaceImage = onLoadWorkspaceImage,
+                        imageCacheScopeKey = imageCacheScopeKey,
+                        formatTableTSV = formatTableTSV,
                     )
                 }
             }
@@ -1007,6 +1074,9 @@ private fun MarkdownBlockquoteBlock(
                 linkContext = linkContext,
                 onLinkClick = onLinkClick,
                 compactMuted = compactMuted,
+                onLoadWorkspaceImage = onLoadWorkspaceImage,
+                imageCacheScopeKey = imageCacheScopeKey,
+                formatTableTSV = formatTableTSV,
             )
         }
     }
@@ -1028,13 +1098,520 @@ private fun resolveAlertVisual(kind: MarkdownAlertKind, colors: SkeinColors): Al
     }
 
 @Composable
+private fun MarkdownImageBlock(
+    block: MarkdownBlock.Image,
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)?,
+    imageCacheScopeKey: String,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val normalizedPath = remember(block.url) {
+        val raw = block.url.trim().removePrefix("./")
+        if (raw.contains('%')) percentDecodeUtf8(raw) else raw
+    }
+    val isExternalUrl = remember(normalizedPath) {
+        normalizedPath.startsWith("http://", ignoreCase = true) ||
+            normalizedPath.startsWith("https://", ignoreCase = true)
+    }
+    val cacheKey = remember(imageCacheScopeKey, normalizedPath) {
+        "$imageCacheScopeKey|$normalizedPath"
+    }
+    var bitmap by remember(cacheKey) { mutableStateOf<ImageBitmap?>(WorkspaceImageBitmapCache.get(cacheKey)) }
+    var loading by remember(cacheKey) { mutableStateOf(false) }
+    var failed by remember(cacheKey) { mutableStateOf(false) }
+    var expanded by remember(cacheKey) { mutableStateOf(false) }
+
+    LaunchedEffect(cacheKey, onLoadWorkspaceImage, isExternalUrl) {
+        if (bitmap != null || isExternalUrl || onLoadWorkspaceImage == null || normalizedPath.isBlank()) {
+            if (bitmap == null && (isExternalUrl || onLoadWorkspaceImage == null)) {
+                failed = true
+            }
+            return@LaunchedEffect
+        }
+        loading = true
+        failed = false
+        val decoded = runCatching {
+            val bytes = onLoadWorkspaceImage(normalizedPath)
+            if (bytes != null && bytes.isNotEmpty()) {
+                WorkspaceImageBitmapCache.putAndDecode(cacheKey, bytes)
+            } else {
+                null
+            }
+        }.getOrNull()
+        bitmap = decoded
+        loading = false
+        failed = decoded == null
+    }
+
+    val caption = block.alt.ifBlank { normalizedPath.substringAfterLast('/') }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = colors.surfaceInset,
+        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            when {
+                bitmap != null -> {
+                    val img = bitmap!!
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button) { expanded = true }
+                            .padding(6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            bitmap = img,
+                            contentDescription = caption,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 96.dp, max = 300.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                        )
+                    }
+                    if (caption.isNotBlank()) {
+                        HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = caption,
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.OpenInFull,
+                                contentDescription = skeinString(SkeinStr.table_action_expand),
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+                loading -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.activeControlTint,
+                        )
+                        Text(
+                            text = caption.ifBlank { skeinString(SkeinStr.image_preview_title) },
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                else -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (failed) Icons.Outlined.BrokenImage else Icons.Outlined.Image,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = caption.ifBlank { skeinString(SkeinStr.image_preview_unavailable) },
+                                color = colors.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (normalizedPath.isNotBlank() && normalizedPath != caption) {
+                                Text(
+                                    text = normalizedPath,
+                                    color = colors.textMuted,
+                                    style = SkeinTypographyTokens.monoSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (expanded && bitmap != null) {
+        MarkdownZoomImageDialog(
+            bitmap = bitmap!!,
+            title = caption.ifBlank { skeinString(SkeinStr.image_preview_title) },
+            onDismiss = { expanded = false },
+        )
+    }
+}
+
+@Composable
+fun MarkdownZoomImageDialog(
+    bitmap: ImageBitmap,
+    title: String,
+    onDismiss: () -> Unit,
+    trailingAction: (@Composable () -> Unit)? = null,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    var zoom by remember { mutableFloatStateOf(1f) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = SkeinTheme.sheetBg,
+            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = title,
+                        color = colors.text,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button) { zoom = (zoom - 0.5f).coerceAtLeast(0.75f) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ZoomOut,
+                            contentDescription = "Zoom out",
+                            tint = colors.text,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Text(
+                        text = "${(zoom * 100).toInt()}%",
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button) { zoom = (zoom + 0.5f).coerceAtMost(3f) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ZoomIn,
+                            contentDescription = "Zoom in",
+                            tint = colors.text,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    if (trailingAction != null) {
+                        trailingAction()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button, onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = skeinString(SkeinStr.common_close),
+                            tint = colors.text,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .graphicsLayer(scaleX = zoom, scaleY = zoom)
+                            .fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MarkdownTableBlock(
     block: MarkdownBlock.Table,
     linkContext: MarkdownLinkContext,
     onLinkClick: (MarkdownLinkTarget) -> Unit,
     compactMuted: Boolean,
+    formatTableTSV: ((MarkdownTableDto) -> String)? = null,
 ) {
     if (block.headers.isEmpty()) return
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val clipboard = rememberPlatformClipboard()
+    var copiedTsv by remember(block) { mutableStateOf(false) }
+    var expanded by remember(block) { mutableStateOf(false) }
+    LaunchedEffect(copiedTsv) {
+        if (copiedTsv) {
+            delay(1500L)
+            copiedTsv = false
+        }
+    }
+    val tableDto = remember(block) {
+        MarkdownTableDto(headers = block.headers, rows = block.rows)
+    }
+    val copyAsTsv = {
+        val tsv = formatTableTSV?.invoke(tableDto) ?: LocalProtocolRules.formatMarkdownTableTSV(tableDto)
+        clipboard.copyText("table", tsv)
+        copiedTsv = true
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = colors.surfaceInset,
+        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Compact flush action toolbar above every table
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.TableChart,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = skeinString(SkeinStr.table_preview_dims, block.rows.size, block.headers.size),
+                    color = colors.textMuted,
+                    style = SkeinTypographyTokens.monoSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button, onClick = copyAsTsv)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (copiedTsv) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                            contentDescription = skeinString(
+                                if (copiedTsv) SkeinStr.table_action_copied_excel else SkeinStr.table_action_copy_excel,
+                            ),
+                            tint = if (copiedTsv) colors.badgeSuccess else colors.activeControlTint,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = skeinString(
+                                if (copiedTsv) SkeinStr.table_action_copied_excel else SkeinStr.table_action_copy_excel,
+                            ),
+                            color = if (copiedTsv) colors.badgeSuccess else colors.activeControlTint,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button) { expanded = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.OpenInFull,
+                        contentDescription = skeinString(SkeinStr.table_action_expand),
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                MarkdownTableGridContent(
+                    block = block,
+                    linkContext = linkContext,
+                    onLinkClick = onLinkClick,
+                    compactMuted = compactMuted,
+                )
+            }
+        }
+    }
+
+    if (expanded) {
+        Dialog(
+            onDismissRequest = { expanded = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = SkeinTheme.sheetBg,
+                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.TableChart,
+                            contentDescription = null,
+                            tint = colors.activeControlTint,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = skeinString(SkeinStr.table_preview_dims, block.rows.size, block.headers.size),
+                            color = colors.text,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button, onClick = copyAsTsv)
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (copiedTsv) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                    contentDescription = null,
+                                    tint = if (copiedTsv) colors.badgeSuccess else colors.activeControlTint,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = skeinString(
+                                        if (copiedTsv) SkeinStr.table_action_copied_excel else SkeinStr.table_action_copy_excel,
+                                    ),
+                                    color = if (copiedTsv) colors.badgeSuccess else colors.activeControlTint,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button) { expanded = false },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = skeinString(SkeinStr.common_close),
+                                tint = colors.text,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp),
+                    ) {
+                        MarkdownTableGridContent(
+                            block = block,
+                            linkContext = linkContext,
+                            onLinkClick = onLinkClick,
+                            compactMuted = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownTableGridContent(
+    block: MarkdownBlock.Table,
+    linkContext: MarkdownLinkContext,
+    onLinkClick: (MarkdownLinkTarget) -> Unit,
+    compactMuted: Boolean,
+) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val baseTextColor = if (compactMuted) colors.textMuted else colors.text

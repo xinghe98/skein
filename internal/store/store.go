@@ -561,11 +561,27 @@ type ProjectIconState struct {
 
 // UpsertProject inserts or updates a tracked workspace project.
 // Existing cached project icon columns are preserved when the incoming Project
-// does not specify new icon fields.
+// does not specify new icon fields. Existing workspace_profile is preserved on
+// conflict when the incoming Project leaves WorkspaceProfile empty.
 func (s *Store) UpsertProject(ctx context.Context, p protocol.Project) error {
 	if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.RootPath) == "" {
 		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project id and root_path are required", nil)
 	}
+	kind := p.WorkspaceKind
+	if kind == "" {
+		kind = protocol.WorkspaceKindGit
+	} else if !kind.Valid() {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid workspace_kind %q", kind), map[string]any{"workspace_kind": string(kind)})
+	}
+	incomingProfile := p.WorkspaceProfile
+	if incomingProfile != "" && !incomingProfile.Valid() {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid workspace_profile %q", incomingProfile), map[string]any{"workspace_profile": string(incomingProfile)})
+	}
+	insertProfile := incomingProfile
+	if insertProfile == "" {
+		insertProfile = protocol.WorkspaceProfileAuto
+	}
+
 	now := time.Now().UTC()
 	createdMs := now.UnixMilli()
 	if !p.CreatedAt.IsZero() {
@@ -576,31 +592,67 @@ func (s *Store) UpsertProject(ctx context.Context, p protocol.Project) error {
 		updatedMs = p.UpdatedAt.UTC().UnixMilli()
 	}
 	branch := strings.TrimSpace(p.DefaultBranch)
-	if branch == "" {
+	if branch == "" && kind != protocol.WorkspaceKindFolder {
 		branch = "main"
 	}
 
 	_, err := s.writeDB.ExecContext(ctx, `
 		INSERT INTO projects (
 			id, host_id, name, root_path, default_branch,
+			workspace_kind, workspace_profile,
 			icon_png_base64, icon_hash, icon_source,
 			created_at_ms, updated_at_ms
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
-			host_id         = excluded.host_id,
-			name            = excluded.name,
-			root_path       = excluded.root_path,
-			default_branch  = excluded.default_branch,
-			icon_png_base64 = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_png_base64 ELSE projects.icon_png_base64 END,
-			icon_hash       = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_hash ELSE projects.icon_hash END,
-			icon_source     = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_source ELSE projects.icon_source END,
-			updated_at_ms   = excluded.updated_at_ms
-	`, p.ID, p.HostID, p.Name, p.RootPath, branch, p.IconPNGBase64, p.IconHash, p.IconSource, createdMs, updatedMs)
+			host_id           = excluded.host_id,
+			name              = excluded.name,
+			root_path         = excluded.root_path,
+			default_branch    = excluded.default_branch,
+			workspace_kind    = excluded.workspace_kind,
+			workspace_profile = CASE WHEN ? != '' THEN ? ELSE projects.workspace_profile END,
+			icon_png_base64   = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_png_base64 ELSE projects.icon_png_base64 END,
+			icon_hash         = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_hash ELSE projects.icon_hash END,
+			icon_source       = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_source ELSE projects.icon_source END,
+			updated_at_ms     = excluded.updated_at_ms
+	`, p.ID, p.HostID, p.Name, p.RootPath, branch,
+		string(kind), string(insertProfile),
+		p.IconPNGBase64, p.IconHash, p.IconSource, createdMs, updatedMs,
+		string(incomingProfile), string(incomingProfile))
 	if err != nil {
 		return fmt.Errorf("store: upsert project %q: %w", p.ID, err)
 	}
 	return nil
+}
+
+// UpdateProjectProfile updates the persisted workspace UX profile (auto, code, or office)
+// for projectID without disturbing sidebar updated_at_ms ordering and returns the updated Project.
+func (s *Store) UpdateProjectProfile(ctx context.Context, projectID string, profile protocol.WorkspaceProfile) (protocol.Project, error) {
+	id := strings.TrimSpace(projectID)
+	if id == "" {
+		return protocol.Project{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project_id is required", nil)
+	}
+	if !profile.Valid() {
+		return protocol.Project{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("invalid workspace_profile %q", profile),
+			map[string]any{"workspace_profile": string(profile)},
+		)
+	}
+	res, err := s.writeDB.ExecContext(ctx, `
+		UPDATE projects
+		SET workspace_profile = ?
+		WHERE id = ?
+	`, string(profile), id)
+	if err != nil {
+		return protocol.Project{}, fmt.Errorf("store: update project profile %q: %w", id, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return protocol.Project{}, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "project not found", map[string]any{"project_id": id})
+	}
+	return s.GetProject(ctx, id)
 }
 
 // GetProjectIconState fetches the persisted icon payload and probe cache metadata for projectID.
@@ -646,18 +698,27 @@ func (s *Store) UpdateProjectIcon(ctx context.Context, projectID string, st Proj
 
 // GetProject fetches a single project by ID.
 func (s *Store) GetProject(ctx context.Context, projectID string) (protocol.Project, error) {
-	var p protocol.Project
-	var createdMs, updatedMs int64
+	var (
+		p                    protocol.Project
+		wsKind, wsProfile    string
+		createdMs, updatedMs int64
+	)
 	err := s.readDB.QueryRowContext(ctx, `
-		SELECT id, host_id, name, root_path, default_branch, icon_png_base64, icon_hash, icon_source, created_at_ms, updated_at_ms
+		SELECT id, host_id, name, root_path, default_branch, workspace_kind, workspace_profile,
+		       icon_png_base64, icon_hash, icon_source, created_at_ms, updated_at_ms
 		FROM projects WHERE id = ?
-	`, projectID).Scan(&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &p.IconPNGBase64, &p.IconHash, &p.IconSource, &createdMs, &updatedMs)
+	`, projectID).Scan(
+		&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &wsKind, &wsProfile,
+		&p.IconPNGBase64, &p.IconHash, &p.IconSource, &createdMs, &updatedMs,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "project not found", map[string]any{"project_id": projectID})
 	}
 	if err != nil {
 		return p, fmt.Errorf("store: get project %q: %w", projectID, err)
 	}
+	p.WorkspaceKind = normalizeStoredWorkspaceKind(wsKind)
+	p.WorkspaceProfile = normalizeStoredWorkspaceProfile(wsProfile)
 	p.CreatedAt = time.UnixMilli(createdMs).UTC()
 	p.UpdatedAt = time.UnixMilli(updatedMs).UTC()
 	return p, nil
@@ -666,7 +727,8 @@ func (s *Store) GetProject(ctx context.Context, projectID string) (protocol.Proj
 // ListProjects lists all tracked projects ordered by most recently updated.
 func (s *Store) ListProjects(ctx context.Context) ([]protocol.Project, error) {
 	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT id, host_id, name, root_path, default_branch, icon_png_base64, icon_hash, icon_source, created_at_ms, updated_at_ms
+		SELECT id, host_id, name, root_path, default_branch, workspace_kind, workspace_profile,
+		       icon_png_base64, icon_hash, icon_source, created_at_ms, updated_at_ms
 		FROM projects
 		ORDER BY updated_at_ms DESC, name ASC
 	`)
@@ -677,11 +739,19 @@ func (s *Store) ListProjects(ctx context.Context) ([]protocol.Project, error) {
 
 	out := []protocol.Project{}
 	for rows.Next() {
-		var p protocol.Project
-		var createdMs, updatedMs int64
-		if err := rows.Scan(&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &p.IconPNGBase64, &p.IconHash, &p.IconSource, &createdMs, &updatedMs); err != nil {
+		var (
+			p                    protocol.Project
+			wsKind, wsProfile    string
+			createdMs, updatedMs int64
+		)
+		if err := rows.Scan(
+			&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &wsKind, &wsProfile,
+			&p.IconPNGBase64, &p.IconHash, &p.IconSource, &createdMs, &updatedMs,
+		); err != nil {
 			return nil, fmt.Errorf("store: scan project: %w", err)
 		}
+		p.WorkspaceKind = normalizeStoredWorkspaceKind(wsKind)
+		p.WorkspaceProfile = normalizeStoredWorkspaceProfile(wsProfile)
 		p.CreatedAt = time.UnixMilli(createdMs).UTC()
 		p.UpdatedAt = time.UnixMilli(updatedMs).UTC()
 		out = append(out, p)
@@ -690,6 +760,22 @@ func (s *Store) ListProjects(ctx context.Context) ([]protocol.Project, error) {
 		return nil, fmt.Errorf("store: iterate projects: %w", err)
 	}
 	return out, nil
+}
+
+func normalizeStoredWorkspaceKind(raw string) protocol.WorkspaceKind {
+	k := protocol.WorkspaceKind(strings.TrimSpace(raw))
+	if k.Valid() {
+		return k
+	}
+	return protocol.WorkspaceKindGit
+}
+
+func normalizeStoredWorkspaceProfile(raw string) protocol.WorkspaceProfile {
+	p := protocol.WorkspaceProfile(strings.TrimSpace(raw))
+	if p.Valid() {
+		return p
+	}
+	return protocol.WorkspaceProfileAuto
 }
 
 // DeleteProject removes a project (cascading to its worktrees, sessions, and events).
@@ -984,21 +1070,21 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) error {
 func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Session, error) {
 	var sess protocol.Session
 	var harness, accessMode, status, capsJSON, sourceCtxJSON string
-	var unreadInt, mutedInt int
+	var unreadInt, mutedInt, archivedInt int
 	var createdMs, updatedMs int64
 
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT id, project_id, worktree_id, host_id, parent_session_id,
 		       title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
-		       last_seq, unread_approvals, unread, muted, additions, deletions,
+		       last_seq, unread_approvals, unread, muted, archived, additions, deletions,
 		       created_at_ms, updated_at_ms
 		FROM sessions WHERE id = ?
 	`, sessionID).Scan(
 		&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
 		&sess.Title, &harness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 		&sourceCtxJSON,
-		&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &sess.Additions, &sess.Deletions,
+		&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &archivedInt, &sess.Additions, &sess.Deletions,
 		&createdMs, &updatedMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1013,6 +1099,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Sess
 	sess.Status = protocol.SessionStatus(status)
 	sess.Unread = unreadInt != 0
 	sess.Muted = mutedInt != 0
+	sess.Archived = archivedInt != 0
 	if capsJSON != "" {
 		_ = json.Unmarshal([]byte(capsJSON), &sess.Capabilities)
 	}
@@ -1030,7 +1117,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 		SELECT id, project_id, worktree_id, host_id, parent_session_id,
 		       title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
-		       last_seq, unread_approvals, unread, muted, additions, deletions,
+		       last_seq, unread_approvals, unread, muted, archived, additions, deletions,
 		       created_at_ms, updated_at_ms
 		FROM sessions
 		WHERE 1 = 1
@@ -1054,13 +1141,13 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 	for rows.Next() {
 		var sess protocol.Session
 		var harness, accessMode, status, capsJSON, sourceCtxJSON string
-		var unreadInt, mutedInt int
+		var unreadInt, mutedInt, archivedInt int
 		var createdMs, updatedMs int64
 		if err := rows.Scan(
 			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
 			&sess.Title, &harness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 			&sourceCtxJSON,
-			&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &sess.Additions, &sess.Deletions,
+			&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &archivedInt, &sess.Additions, &sess.Deletions,
 			&createdMs, &updatedMs,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan session: %w", err)
@@ -1070,6 +1157,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 		sess.Status = protocol.SessionStatus(status)
 		sess.Unread = unreadInt != 0
 		sess.Muted = mutedInt != 0
+		sess.Archived = archivedInt != 0
 		if capsJSON != "" {
 			_ = json.Unmarshal([]byte(capsJSON), &sess.Capabilities)
 		}
@@ -1211,8 +1299,12 @@ func (s *Store) RecoverInterruptedSessionsOnStartup(ctx context.Context) (int, e
 // AppendEvent atomically allocates monotonic global `seq` + `session_seq`, persists
 // the canonical event (preserving any `client_msg_id` field verbatim in `payload_json`),
 // and updates the projected digest columns on `sessions` inside a single write transaction.
+//
+// `sessions.updated_at_ms` is advanced only for lifecycle milestone events
+// (`protocol.EventAdvancesSessionActivity(typ)`), preserving the previous timestamp
+// for high-frequency streaming/progress/diff events so "Last updated" sorting stays stable.
 func (s *Store) AppendEvent(ctx context.Context, sessionID, turnID string, typ protocol.EventType, payload any) (protocol.EventEnvelope, error) {
-	return s.appendEvent(ctx, sessionID, turnID, typ, payload, false)
+	return s.appendEvent(ctx, sessionID, turnID, typ, payload, !protocol.EventAdvancesSessionActivity(typ))
 }
 
 // AppendEventPreservingUpdatedAt behaves like AppendEvent, except it keeps the session's
@@ -1537,7 +1629,7 @@ func (s *Store) UpsertMemory(ctx context.Context, m MemoryEntry) error {
 		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "memory project_id, scope, and key are required", nil)
 	}
 	switch m.Scope {
-	case "project", "session", "preference":
+	case "project", "session", "preference", "template", "office":
 	default:
 		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid memory scope %q", m.Scope), nil)
 	}
@@ -1654,11 +1746,31 @@ func (s *Store) GetMemory(ctx context.Context, projectID, sessionID, scope, key 
 
 // DeleteMemory removes a single memory entry keyed by (project_id, session_id, scope, mem_key).
 func (s *Store) DeleteMemory(ctx context.Context, projectID, sessionID, scope, key string) error {
+	if strings.TrimSpace(projectID) == "" || strings.TrimSpace(scope) == "" || strings.TrimSpace(key) == "" {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "memory project_id, scope, and key are required", nil)
+	}
 	if _, err := s.writeDB.ExecContext(ctx, `
 		DELETE FROM session_memories
 		WHERE project_id = ? AND session_id = ? AND scope = ? AND mem_key = ?
 	`, projectID, sessionID, scope, key); err != nil {
 		return fmt.Errorf("store: delete memory (%s/%s): %w", scope, key, err)
+	}
+	return nil
+}
+
+// DeleteMemoryByKey removes memory rows matching (project_id, scope, mem_key) regardless of session_id.
+func (s *Store) DeleteMemoryByKey(ctx context.Context, projectID, scope, key string) error {
+	projectID = strings.TrimSpace(projectID)
+	scope = strings.TrimSpace(scope)
+	key = strings.TrimSpace(key)
+	if projectID == "" || scope == "" || key == "" {
+		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "memory project_id, scope, and key are required", nil)
+	}
+	if _, err := s.writeDB.ExecContext(ctx, `
+		DELETE FROM session_memories
+		WHERE project_id = ? AND scope = ? AND mem_key = ?
+	`, projectID, scope, key); err != nil {
+		return fmt.Errorf("store: delete memory by key (%s/%s): %w", scope, key, err)
 	}
 	return nil
 }

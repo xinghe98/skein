@@ -233,6 +233,7 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	}
 	app.showTabline = cfg.Layout.ShowTabline
 	app.insetCards = cfg.Layout.InsetCards
+	app.wideReading = cfg.Layout.WideReading
 	sidebarChanged := false
 	if client.IsValidSidebarGroupMode(cfg.Layout.SidebarView) {
 		nextView := string(client.NormalizeSidebarGroupMode(cfg.Layout.SidebarView))
@@ -281,6 +282,8 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 		app.approvalMode = "boundary"
 	}
 	app.autoApproveWorkspaceWrites = cfg.Approval.AutoApproveWorkspaceWrites
+	app.autoApproveSafeOfficeCommands = cfg.Approval.AutoApproveSafeOfficeCommands
+	app.backupBeforeOfficeOverwrite = cfg.Approval.BackupBeforeOfficeOverwrite
 
 	if pol := protocol.PeerPolicyMode(strings.TrimSpace(cfg.Peer.Policy)); pol.Valid() {
 		app.peerPolicyMode = pol
@@ -1063,6 +1066,32 @@ func (app *App) setInsetCardsPreference(enabled bool) {
 	app.notifyShell()
 	app.notifyTheme()
 	app.notifySidebar()
+	app.notifySettings()
+}
+
+func (app *App) setWideReadingPreference(enabled bool) {
+	app.wideReading = enabled
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "layout", Key: "wide_reading", Value: strconv.FormatBool(enabled)},
+	})
+	app.notifyTimeline()
+	app.notifyShell()
+	app.notifySettings()
+}
+
+func (app *App) setAutoApproveSafeOfficePreference(enabled bool) {
+	app.autoApproveSafeOfficeCommands = enabled
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "approval", Key: "auto_approve_safe_office_commands", Value: strconv.FormatBool(enabled)},
+	})
+	app.notifySettings()
+}
+
+func (app *App) setBackupBeforeOfficeOverwritePreference(enabled bool) {
+	app.backupBeforeOfficeOverwrite = enabled
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "approval", Key: "backup_before_office_overwrite", Value: strconv.FormatBool(enabled)},
+	})
 	app.notifySettings()
 }
 

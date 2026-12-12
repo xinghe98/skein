@@ -43,6 +43,38 @@ enum class SkeinStringKey(val id: String) {
     APPROVALS_REASON_LABEL("approvals_reason_label"),
     APPROVALS_SYNCING_LOCKOUT("approvals_syncing_lockout"),
     APPROVALS_TITLE("approvals_title"),
+    ARCHIVED_SESSIONS_BANNER_BODY("archived_sessions_banner_body"),
+    ARCHIVED_SESSIONS_EMPTY_BODY("archived_sessions_empty_body"),
+    ARCHIVED_SESSIONS_EMPTY_TITLE("archived_sessions_empty_title"),
+    ARCHIVED_SESSIONS_LOADING("archived_sessions_loading"),
+    ARCHIVED_SESSIONS_OPEN_CD("archived_sessions_open_cd"),
+    ARCHIVED_SESSIONS_SEARCH_PLACEHOLDER("archived_sessions_search_placeholder"),
+    ARCHIVED_SESSIONS_SWIPE_HINT("archived_sessions_swipe_hint"),
+    ARCHIVED_SESSIONS_TITLE("archived_sessions_title"),
+    ARTIFACTS_ACTION_BACKUPS("artifacts_action_backups"),
+    ARTIFACTS_ACTION_OPEN("artifacts_action_open"),
+    ARTIFACTS_ACTION_PREVIEW("artifacts_action_preview"),
+    ARTIFACTS_ACTION_SHARE("artifacts_action_share"),
+    ARTIFACTS_BACKUP_BADGE("artifacts_backup_badge"),
+    ARTIFACTS_BINARY_BADGE("artifacts_binary_badge"),
+    ARTIFACTS_CATEGORY_CODE("artifacts_category_code"),
+    ARTIFACTS_CATEGORY_DATA("artifacts_category_data"),
+    ARTIFACTS_CATEGORY_DOCUMENT("artifacts_category_document"),
+    ARTIFACTS_CATEGORY_IMAGE("artifacts_category_image"),
+    ARTIFACTS_CATEGORY_OTHER("artifacts_category_other"),
+    ARTIFACTS_CATEGORY_PDF("artifacts_category_pdf"),
+    ARTIFACTS_CATEGORY_PRESENTATION("artifacts_category_presentation"),
+    ARTIFACTS_CATEGORY_SPREADSHEET("artifacts_category_spreadsheet"),
+    ARTIFACTS_DOWNLOADING("artifacts_downloading"),
+    ARTIFACTS_EMPTY_BODY("artifacts_empty_body"),
+    ARTIFACTS_EMPTY_TITLE("artifacts_empty_title"),
+    ARTIFACTS_FILTER_ALL("artifacts_filter_all"),
+    ARTIFACTS_FILTER_DOCUMENT("artifacts_filter_document"),
+    ARTIFACTS_FILTER_IMAGE("artifacts_filter_image"),
+    ARTIFACTS_FILTER_PDF("artifacts_filter_pdf"),
+    ARTIFACTS_FILTER_PRESENTATION("artifacts_filter_presentation"),
+    ARTIFACTS_FILTER_SPREADSHEET("artifacts_filter_spreadsheet"),
+    ARTIFACTS_SEARCH_PLACEHOLDER("artifacts_search_placeholder"),
     AUTOCOMPLETE_BADGE_AGENT("autocomplete_badge_agent"),
     AUTOCOMPLETE_BADGE_MODIFIED("autocomplete_badge_modified"),
     AUTOCOMPLETE_BADGE_SKILL("autocomplete_badge_skill"),
@@ -57,6 +89,11 @@ enum class SkeinStringKey(val id: String) {
     AUTOCOMPLETE_NO_MENTIONS("autocomplete_no_mentions"),
     AUTOCOMPLETE_SESSION_FILES_COUNT("autocomplete_session_files_count"),
     AUTOCOMPLETE_SESSIONS_SECTION("autocomplete_sessions_section"),
+    BACKUPS_EMPTY("backups_empty"),
+    BACKUPS_REASON_PRE_EDIT("backups_reason_pre_edit"),
+    BACKUPS_RESTORE_BTN("backups_restore_btn"),
+    BACKUPS_RESTORED_TOAST("backups_restored_toast"),
+    BACKUPS_SHEET_TITLE("backups_sheet_title"),
     COMMIT_ACTION_CONFIRM("commit_action_confirm"),
     COMMIT_APPLIED_TOAST("commit_applied_toast"),
     COMMIT_MERGING("commit_merging"),
@@ -94,6 +131,11 @@ enum class SkeinStringKey(val id: String) {
     COMPOSER_ATTACH_SHEET_TITLE("composer_attach_sheet_title"),
     COMPOSER_ATTACHMENT_READ_FAILED("composer_attachment_read_failed"),
     COMPOSER_ATTACHMENT_TOO_LARGE("composer_attachment_too_large"),
+    COMPOSER_CONTEXT_WINDOW_A11Y("composer_context_window_a11y"),
+    COMPOSER_CONTEXT_WINDOW_LIMIT("composer_context_window_limit"),
+    COMPOSER_CONTEXT_WINDOW_REMAINING("composer_context_window_remaining"),
+    COMPOSER_CONTEXT_WINDOW_TITLE("composer_context_window_title"),
+    COMPOSER_CONTEXT_WINDOW_USED("composer_context_window_used"),
     COMPOSER_PLACEHOLDER_AUTO_STEER("composer_placeholder_auto_steer"),
     COMPOSER_PLACEHOLDER_INTERRUPT_SEND("composer_placeholder_interrupt_send"),
     COMPOSER_PLACEHOLDER_QUEUE("composer_placeholder_queue"),
@@ -148,6 +190,7 @@ enum class SkeinStringKey(val id: String) {
     ERR_WORKTREE_CONFLICT("err_worktree_conflict"),
     ERR_WORKTREE_DIRTY("err_worktree_dirty"),
     ERR_WORKTREE_NOT_FOUND("err_worktree_not_found"),
+    FILE_SHARE_FAILED("file_share_failed"),
     FILES_EMPTY_HINT("files_empty_hint"),
     HANDOFF_APPLY_SWITCH("handoff_apply_switch"),
     HANDOFF_CHANGED_FILES_LABEL("handoff_changed_files_label"),
@@ -189,6 +232,9 @@ enum class SkeinStringKey(val id: String) {
     HOSTS_TITLE("hosts_title"),
     HOSTS_TRUST_BOUNDARY_DESC("hosts_trust_boundary_desc"),
     HOSTS_TRUST_BOUNDARY_TITLE("hosts_trust_boundary_title"),
+    IMAGE_PREVIEW_TITLE("image_preview_title"),
+    IMAGE_PREVIEW_UNAVAILABLE("image_preview_unavailable"),
+    IMAGE_PREVIEW_ZOOM_HINT("image_preview_zoom_hint"),
     LIVE_ACTIVITY_APPROVE_HINT("live_activity_approve_hint"),
     LIVE_ACTIVITY_COMPLETED("live_activity_completed"),
     LIVE_ACTIVITY_FAILED("live_activity_failed"),
@@ -209,16 +255,22 @@ enum class SkeinStringKey(val id: String) {
     MARKDOWN_FILE_LINK_IN_DIFF_BADGE("markdown_file_link_in_diff_badge"),
     MARKDOWN_FILE_LINK_LINE("markdown_file_link_line"),
     MARKDOWN_FILE_LINK_LINES("markdown_file_link_lines"),
+    MARKDOWN_FILE_LINK_OPEN_ARTIFACT("markdown_file_link_open_artifact"),
     MARKDOWN_FILE_LINK_OPEN_DIFF("markdown_file_link_open_diff"),
+    MARKDOWN_FILE_LINK_SHARE_FILE("markdown_file_link_share_file"),
     MARKDOWN_FILE_LINK_TITLE("markdown_file_link_title"),
     MARKDOWN_FILE_LINK_WORKSPACE_BADGE("markdown_file_link_workspace_badge"),
     MEMORIES_ADD_TITLE("memories_add_title"),
     MEMORIES_CONTENT_PLACEHOLDER("memories_content_placeholder"),
+    MEMORIES_DELETE_CD("memories_delete_cd"),
+    MEMORIES_DELETED_TOAST("memories_deleted_toast"),
     MEMORIES_EMPTY("memories_empty"),
     MEMORIES_KEY_PLACEHOLDER("memories_key_placeholder"),
     MEMORIES_SAVE_BTN("memories_save_btn"),
+    MEMORIES_SCOPE_OFFICE("memories_scope_office"),
     MEMORIES_SCOPE_PROJECT("memories_scope_project"),
     MEMORIES_SCOPE_SESSION("memories_scope_session"),
+    MEMORIES_SCOPE_TEMPLATE("memories_scope_template"),
     MEMORIES_TAGS_PLACEHOLDER("memories_tags_placeholder"),
     MEMORIES_TITLE("memories_title"),
     MERGE_CONFLICT_ASK_AGENT("merge_conflict_ask_agent"),
@@ -246,6 +298,8 @@ enum class SkeinStringKey(val id: String) {
     NAV_SESSIONS("nav_sessions"),
     NAV_SETTINGS("nav_settings"),
     NAV_USAGE("nav_usage"),
+    OUTLINE_SHEET_EMPTY("outline_sheet_empty"),
+    OUTLINE_SHEET_TITLE("outline_sheet_title"),
     PAIRING_CAMERA_BODY("pairing_camera_body"),
     PAIRING_CAMERA_GRANT("pairing_camera_grant"),
     PAIRING_CAMERA_TITLE("pairing_camera_title"),
@@ -438,6 +492,15 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_LIVE_UPDATES_STATUS_NOTIF_OFF("settings_live_updates_status_notif_off"),
     SETTINGS_LIVE_UPDATES_STATUS_PROMO_OFF("settings_live_updates_status_promo_off"),
     SETTINGS_LIVE_UPDATES_STATUS_READY("settings_live_updates_status_ready"),
+    SETTINGS_MEMORIES_BTN("settings_memories_btn"),
+    SETTINGS_OFFICE_TOOLCHAIN_DESC("settings_office_toolchain_desc"),
+    SETTINGS_OFFICE_TOOLCHAIN_EMPTY("settings_office_toolchain_empty"),
+    SETTINGS_OFFICE_TOOLCHAIN_MISSING_HINT("settings_office_toolchain_missing_hint"),
+    SETTINGS_OFFICE_TOOLCHAIN_PROBE_BTN("settings_office_toolchain_probe_btn"),
+    SETTINGS_OFFICE_TOOLCHAIN_PYTHON_MISSING("settings_office_toolchain_python_missing"),
+    SETTINGS_OFFICE_TOOLCHAIN_PYTHON_READY("settings_office_toolchain_python_ready"),
+    SETTINGS_OFFICE_TOOLCHAIN_READY_COUNT("settings_office_toolchain_ready_count"),
+    SETTINGS_OFFICE_TOOLCHAIN_SECTION("settings_office_toolchain_section"),
     SETTINGS_PEER_AMBIENT_DESC("settings_peer_ambient_desc"),
     SETTINGS_PEER_AMBIENT_LABEL("settings_peer_ambient_label"),
     SETTINGS_PEER_POLICY_AMBIENT_READ("settings_peer_policy_ambient_read"),
@@ -534,11 +597,21 @@ enum class SkeinStringKey(val id: String) {
     STATUS_STOPPED("status_stopped"),
     STATUS_WAITING_APPROVAL("status_waiting_approval"),
     SYNC_PROGRESS_LABEL("sync_progress_label"),
+    TABLE_ACTION_COPIED_EXCEL("table_action_copied_excel"),
+    TABLE_ACTION_COPY_EXCEL("table_action_copy_excel"),
+    TABLE_ACTION_EXPAND("table_action_expand"),
+    TABLE_ACTION_SHARE_CSV("table_action_share_csv"),
+    TABLE_PREVIEW_DIMS("table_preview_dims"),
+    TABLE_PREVIEW_EMPTY("table_preview_empty"),
+    TABLE_PREVIEW_LOAD_MORE("table_preview_load_more"),
+    TABLE_PREVIEW_TITLE("table_preview_title"),
+    TABLE_PREVIEW_TRUNCATED("table_preview_truncated"),
     THREAD_ACTION_ARCHIVE("thread_action_archive"),
     THREAD_ACTION_COMMIT("thread_action_commit"),
     THREAD_ACTION_HANDOFF("thread_action_handoff"),
     THREAD_ACTION_MEMORIES("thread_action_memories"),
     THREAD_ACTION_MORE("thread_action_more"),
+    THREAD_ACTION_REACTIVATE("thread_action_reactivate"),
     THREAD_ACTION_RENAME("thread_action_rename"),
     THREAD_ACTION_SEARCH("thread_action_search"),
     THREAD_ACTION_TERMINAL("thread_action_terminal"),
@@ -557,6 +630,8 @@ enum class SkeinStringKey(val id: String) {
     THREAD_SEARCH_PLACEHOLDER("thread_search_placeholder"),
     THREAD_SEARCH_PREV("thread_search_prev"),
     THREAD_SUBAGENT_BADGE("thread_subagent_badge"),
+    THREAD_SWIPE_REACTIVATE("thread_swipe_reactivate"),
+    THREAD_TAB_ARTIFACTS("thread_tab_artifacts"),
     THREAD_TAB_CHAT("thread_tab_chat"),
     THREAD_TAB_DIFF("thread_tab_diff"),
     THREAD_TAB_FILES("thread_tab_files"),
@@ -617,6 +692,7 @@ enum class SkeinStringKey(val id: String) {
     TIMELINE_TOOL_HEADER("timeline_tool_header"),
     TIMELINE_TOOL_PENDING("timeline_tool_pending"),
     TIMELINE_TOOL_RUNNING("timeline_tool_running"),
+    TIMELINE_TURN_METRICS_DETAIL_CACHE_WRITE("timeline_turn_metrics_detail_cache_write"),
     TIMELINE_TURN_METRICS_DETAIL_CACHED("timeline_turn_metrics_detail_cached"),
     TIMELINE_TURN_METRICS_DETAIL_DURATION("timeline_turn_metrics_detail_duration"),
     TIMELINE_TURN_METRICS_DETAIL_INPUT("timeline_turn_metrics_detail_input"),
@@ -626,12 +702,36 @@ enum class SkeinStringKey(val id: String) {
     TIMELINE_TURN_METRICS_DETAIL_TOTAL("timeline_turn_metrics_detail_total"),
     TIMELINE_TURN_METRICS_DETAIL_TTFT("timeline_turn_metrics_detail_ttft"),
     TIMELINE_TURN_METRICS_ESTIMATED("timeline_turn_metrics_estimated"),
+    TIMELINE_TURN_METRICS_HINT_CACHE_WRITE("timeline_turn_metrics_hint_cache_write"),
+    TIMELINE_TURN_METRICS_HINT_CACHED("timeline_turn_metrics_hint_cached"),
+    TIMELINE_TURN_METRICS_HINT_DURATION("timeline_turn_metrics_hint_duration"),
+    TIMELINE_TURN_METRICS_HINT_ESTIMATED("timeline_turn_metrics_hint_estimated"),
+    TIMELINE_TURN_METRICS_HINT_INPUT("timeline_turn_metrics_hint_input"),
+    TIMELINE_TURN_METRICS_HINT_OUTPUT("timeline_turn_metrics_hint_output"),
+    TIMELINE_TURN_METRICS_HINT_REASONING("timeline_turn_metrics_hint_reasoning"),
+    TIMELINE_TURN_METRICS_HINT_SPEED("timeline_turn_metrics_hint_speed"),
+    TIMELINE_TURN_METRICS_HINT_TOTAL("timeline_turn_metrics_hint_total"),
+    TIMELINE_TURN_METRICS_HINT_TTFT("timeline_turn_metrics_hint_ttft"),
+    TIMELINE_TURN_METRICS_LABEL_CACHE_WRITE("timeline_turn_metrics_label_cache_write"),
+    TIMELINE_TURN_METRICS_LABEL_CACHED("timeline_turn_metrics_label_cached"),
+    TIMELINE_TURN_METRICS_LABEL_DURATION("timeline_turn_metrics_label_duration"),
+    TIMELINE_TURN_METRICS_LABEL_INPUT("timeline_turn_metrics_label_input"),
+    TIMELINE_TURN_METRICS_LABEL_OUTPUT("timeline_turn_metrics_label_output"),
+    TIMELINE_TURN_METRICS_LABEL_REASONING("timeline_turn_metrics_label_reasoning"),
+    TIMELINE_TURN_METRICS_LABEL_SPEED("timeline_turn_metrics_label_speed"),
+    TIMELINE_TURN_METRICS_LABEL_TOTAL("timeline_turn_metrics_label_total"),
+    TIMELINE_TURN_METRICS_LABEL_TTFT("timeline_turn_metrics_label_ttft"),
     TIMELINE_TURN_METRICS_LIVE("timeline_turn_metrics_live"),
     TIMELINE_WORKLOG_HEADER("timeline_worklog_header"),
     TRANSPORT_LOCAL("transport_local"),
     TRANSPORT_RELAY("transport_relay"),
     TRANSPORT_SSH("transport_ssh"),
     TRANSPORT_WSS("transport_wss"),
+    TURN_ACTION_COPIED_PLAIN("turn_action_copied_plain"),
+    TURN_ACTION_COPY_MARKDOWN("turn_action_copy_markdown"),
+    TURN_ACTION_COPY_PLAIN("turn_action_copy_plain"),
+    TURN_ACTION_OUTLINE("turn_action_outline"),
+    TURN_ACTION_SHARE_MD("turn_action_share_md"),
     USAGE_ACTION_OPEN_CD("usage_action_open_cd"),
     USAGE_ACTION_REFRESH("usage_action_refresh"),
     USAGE_CHART_METRIC_COST("usage_chart_metric_cost"),
@@ -695,7 +795,16 @@ enum class SkeinStringKey(val id: String) {
     WHERE_HOST_LABEL("where_host_label"),
     WHERE_PROJECT_LABEL("where_project_label"),
     WHERE_SHARED_WORKTREE_WARNING("where_shared_worktree_warning"),
-    WHERE_SHEET_TITLE("where_sheet_title");
+    WHERE_SHEET_TITLE("where_sheet_title"),
+    WORKSPACE_KIND_FOLDER_BADGE("workspace_kind_folder_badge"),
+    WORKSPACE_KIND_GIT_BADGE("workspace_kind_git_badge"),
+    WORKSPACE_PROFILE_AUTO("workspace_profile_auto"),
+    WORKSPACE_PROFILE_CODE("workspace_profile_code"),
+    WORKSPACE_PROFILE_DESC("workspace_profile_desc"),
+    WORKSPACE_PROFILE_LABEL("workspace_profile_label"),
+    WORKSPACE_PROFILE_OFFICE("workspace_profile_office"),
+    WORKSPACE_WIDE_READING_OFF("workspace_wide_reading_off"),
+    WORKSPACE_WIDE_READING_ON("workspace_wide_reading_on");
 
     companion object {
         private val byId: Map<String, SkeinStringKey> = entries.associateBy { it.id }
@@ -747,6 +856,38 @@ object SkeinStr {
     const val approvals_reason_label: String = "approvals_reason_label"
     const val approvals_syncing_lockout: String = "approvals_syncing_lockout"
     const val approvals_title: String = "approvals_title"
+    const val archived_sessions_banner_body: String = "archived_sessions_banner_body"
+    const val archived_sessions_empty_body: String = "archived_sessions_empty_body"
+    const val archived_sessions_empty_title: String = "archived_sessions_empty_title"
+    const val archived_sessions_loading: String = "archived_sessions_loading"
+    const val archived_sessions_open_cd: String = "archived_sessions_open_cd"
+    const val archived_sessions_search_placeholder: String = "archived_sessions_search_placeholder"
+    const val archived_sessions_swipe_hint: String = "archived_sessions_swipe_hint"
+    const val archived_sessions_title: String = "archived_sessions_title"
+    const val artifacts_action_backups: String = "artifacts_action_backups"
+    const val artifacts_action_open: String = "artifacts_action_open"
+    const val artifacts_action_preview: String = "artifacts_action_preview"
+    const val artifacts_action_share: String = "artifacts_action_share"
+    const val artifacts_backup_badge: String = "artifacts_backup_badge"
+    const val artifacts_binary_badge: String = "artifacts_binary_badge"
+    const val artifacts_category_code: String = "artifacts_category_code"
+    const val artifacts_category_data: String = "artifacts_category_data"
+    const val artifacts_category_document: String = "artifacts_category_document"
+    const val artifacts_category_image: String = "artifacts_category_image"
+    const val artifacts_category_other: String = "artifacts_category_other"
+    const val artifacts_category_pdf: String = "artifacts_category_pdf"
+    const val artifacts_category_presentation: String = "artifacts_category_presentation"
+    const val artifacts_category_spreadsheet: String = "artifacts_category_spreadsheet"
+    const val artifacts_downloading: String = "artifacts_downloading"
+    const val artifacts_empty_body: String = "artifacts_empty_body"
+    const val artifacts_empty_title: String = "artifacts_empty_title"
+    const val artifacts_filter_all: String = "artifacts_filter_all"
+    const val artifacts_filter_document: String = "artifacts_filter_document"
+    const val artifacts_filter_image: String = "artifacts_filter_image"
+    const val artifacts_filter_pdf: String = "artifacts_filter_pdf"
+    const val artifacts_filter_presentation: String = "artifacts_filter_presentation"
+    const val artifacts_filter_spreadsheet: String = "artifacts_filter_spreadsheet"
+    const val artifacts_search_placeholder: String = "artifacts_search_placeholder"
     const val autocomplete_badge_agent: String = "autocomplete_badge_agent"
     const val autocomplete_badge_modified: String = "autocomplete_badge_modified"
     const val autocomplete_badge_skill: String = "autocomplete_badge_skill"
@@ -761,6 +902,11 @@ object SkeinStr {
     const val autocomplete_no_mentions: String = "autocomplete_no_mentions"
     const val autocomplete_session_files_count: String = "autocomplete_session_files_count"
     const val autocomplete_sessions_section: String = "autocomplete_sessions_section"
+    const val backups_empty: String = "backups_empty"
+    const val backups_reason_pre_edit: String = "backups_reason_pre_edit"
+    const val backups_restore_btn: String = "backups_restore_btn"
+    const val backups_restored_toast: String = "backups_restored_toast"
+    const val backups_sheet_title: String = "backups_sheet_title"
     const val commit_action_confirm: String = "commit_action_confirm"
     const val commit_applied_toast: String = "commit_applied_toast"
     const val commit_merging: String = "commit_merging"
@@ -798,6 +944,11 @@ object SkeinStr {
     const val composer_attach_sheet_title: String = "composer_attach_sheet_title"
     const val composer_attachment_read_failed: String = "composer_attachment_read_failed"
     const val composer_attachment_too_large: String = "composer_attachment_too_large"
+    const val composer_context_window_a11y: String = "composer_context_window_a11y"
+    const val composer_context_window_limit: String = "composer_context_window_limit"
+    const val composer_context_window_remaining: String = "composer_context_window_remaining"
+    const val composer_context_window_title: String = "composer_context_window_title"
+    const val composer_context_window_used: String = "composer_context_window_used"
     const val composer_placeholder_auto_steer: String = "composer_placeholder_auto_steer"
     const val composer_placeholder_interrupt_send: String = "composer_placeholder_interrupt_send"
     const val composer_placeholder_queue: String = "composer_placeholder_queue"
@@ -852,6 +1003,7 @@ object SkeinStr {
     const val err_worktree_conflict: String = "err_worktree_conflict"
     const val err_worktree_dirty: String = "err_worktree_dirty"
     const val err_worktree_not_found: String = "err_worktree_not_found"
+    const val file_share_failed: String = "file_share_failed"
     const val files_empty_hint: String = "files_empty_hint"
     const val handoff_apply_switch: String = "handoff_apply_switch"
     const val handoff_changed_files_label: String = "handoff_changed_files_label"
@@ -893,6 +1045,9 @@ object SkeinStr {
     const val hosts_title: String = "hosts_title"
     const val hosts_trust_boundary_desc: String = "hosts_trust_boundary_desc"
     const val hosts_trust_boundary_title: String = "hosts_trust_boundary_title"
+    const val image_preview_title: String = "image_preview_title"
+    const val image_preview_unavailable: String = "image_preview_unavailable"
+    const val image_preview_zoom_hint: String = "image_preview_zoom_hint"
     const val live_activity_approve_hint: String = "live_activity_approve_hint"
     const val live_activity_completed: String = "live_activity_completed"
     const val live_activity_failed: String = "live_activity_failed"
@@ -913,16 +1068,22 @@ object SkeinStr {
     const val markdown_file_link_in_diff_badge: String = "markdown_file_link_in_diff_badge"
     const val markdown_file_link_line: String = "markdown_file_link_line"
     const val markdown_file_link_lines: String = "markdown_file_link_lines"
+    const val markdown_file_link_open_artifact: String = "markdown_file_link_open_artifact"
     const val markdown_file_link_open_diff: String = "markdown_file_link_open_diff"
+    const val markdown_file_link_share_file: String = "markdown_file_link_share_file"
     const val markdown_file_link_title: String = "markdown_file_link_title"
     const val markdown_file_link_workspace_badge: String = "markdown_file_link_workspace_badge"
     const val memories_add_title: String = "memories_add_title"
     const val memories_content_placeholder: String = "memories_content_placeholder"
+    const val memories_delete_cd: String = "memories_delete_cd"
+    const val memories_deleted_toast: String = "memories_deleted_toast"
     const val memories_empty: String = "memories_empty"
     const val memories_key_placeholder: String = "memories_key_placeholder"
     const val memories_save_btn: String = "memories_save_btn"
+    const val memories_scope_office: String = "memories_scope_office"
     const val memories_scope_project: String = "memories_scope_project"
     const val memories_scope_session: String = "memories_scope_session"
+    const val memories_scope_template: String = "memories_scope_template"
     const val memories_tags_placeholder: String = "memories_tags_placeholder"
     const val memories_title: String = "memories_title"
     const val merge_conflict_ask_agent: String = "merge_conflict_ask_agent"
@@ -950,6 +1111,8 @@ object SkeinStr {
     const val nav_sessions: String = "nav_sessions"
     const val nav_settings: String = "nav_settings"
     const val nav_usage: String = "nav_usage"
+    const val outline_sheet_empty: String = "outline_sheet_empty"
+    const val outline_sheet_title: String = "outline_sheet_title"
     const val pairing_camera_body: String = "pairing_camera_body"
     const val pairing_camera_grant: String = "pairing_camera_grant"
     const val pairing_camera_title: String = "pairing_camera_title"
@@ -1142,6 +1305,15 @@ object SkeinStr {
     const val settings_live_updates_status_notif_off: String = "settings_live_updates_status_notif_off"
     const val settings_live_updates_status_promo_off: String = "settings_live_updates_status_promo_off"
     const val settings_live_updates_status_ready: String = "settings_live_updates_status_ready"
+    const val settings_memories_btn: String = "settings_memories_btn"
+    const val settings_office_toolchain_desc: String = "settings_office_toolchain_desc"
+    const val settings_office_toolchain_empty: String = "settings_office_toolchain_empty"
+    const val settings_office_toolchain_missing_hint: String = "settings_office_toolchain_missing_hint"
+    const val settings_office_toolchain_probe_btn: String = "settings_office_toolchain_probe_btn"
+    const val settings_office_toolchain_python_missing: String = "settings_office_toolchain_python_missing"
+    const val settings_office_toolchain_python_ready: String = "settings_office_toolchain_python_ready"
+    const val settings_office_toolchain_ready_count: String = "settings_office_toolchain_ready_count"
+    const val settings_office_toolchain_section: String = "settings_office_toolchain_section"
     const val settings_peer_ambient_desc: String = "settings_peer_ambient_desc"
     const val settings_peer_ambient_label: String = "settings_peer_ambient_label"
     const val settings_peer_policy_ambient_read: String = "settings_peer_policy_ambient_read"
@@ -1238,11 +1410,21 @@ object SkeinStr {
     const val status_stopped: String = "status_stopped"
     const val status_waiting_approval: String = "status_waiting_approval"
     const val sync_progress_label: String = "sync_progress_label"
+    const val table_action_copied_excel: String = "table_action_copied_excel"
+    const val table_action_copy_excel: String = "table_action_copy_excel"
+    const val table_action_expand: String = "table_action_expand"
+    const val table_action_share_csv: String = "table_action_share_csv"
+    const val table_preview_dims: String = "table_preview_dims"
+    const val table_preview_empty: String = "table_preview_empty"
+    const val table_preview_load_more: String = "table_preview_load_more"
+    const val table_preview_title: String = "table_preview_title"
+    const val table_preview_truncated: String = "table_preview_truncated"
     const val thread_action_archive: String = "thread_action_archive"
     const val thread_action_commit: String = "thread_action_commit"
     const val thread_action_handoff: String = "thread_action_handoff"
     const val thread_action_memories: String = "thread_action_memories"
     const val thread_action_more: String = "thread_action_more"
+    const val thread_action_reactivate: String = "thread_action_reactivate"
     const val thread_action_rename: String = "thread_action_rename"
     const val thread_action_search: String = "thread_action_search"
     const val thread_action_terminal: String = "thread_action_terminal"
@@ -1261,6 +1443,8 @@ object SkeinStr {
     const val thread_search_placeholder: String = "thread_search_placeholder"
     const val thread_search_prev: String = "thread_search_prev"
     const val thread_subagent_badge: String = "thread_subagent_badge"
+    const val thread_swipe_reactivate: String = "thread_swipe_reactivate"
+    const val thread_tab_artifacts: String = "thread_tab_artifacts"
     const val thread_tab_chat: String = "thread_tab_chat"
     const val thread_tab_diff: String = "thread_tab_diff"
     const val thread_tab_files: String = "thread_tab_files"
@@ -1321,6 +1505,7 @@ object SkeinStr {
     const val timeline_tool_header: String = "timeline_tool_header"
     const val timeline_tool_pending: String = "timeline_tool_pending"
     const val timeline_tool_running: String = "timeline_tool_running"
+    const val timeline_turn_metrics_detail_cache_write: String = "timeline_turn_metrics_detail_cache_write"
     const val timeline_turn_metrics_detail_cached: String = "timeline_turn_metrics_detail_cached"
     const val timeline_turn_metrics_detail_duration: String = "timeline_turn_metrics_detail_duration"
     const val timeline_turn_metrics_detail_input: String = "timeline_turn_metrics_detail_input"
@@ -1330,12 +1515,36 @@ object SkeinStr {
     const val timeline_turn_metrics_detail_total: String = "timeline_turn_metrics_detail_total"
     const val timeline_turn_metrics_detail_ttft: String = "timeline_turn_metrics_detail_ttft"
     const val timeline_turn_metrics_estimated: String = "timeline_turn_metrics_estimated"
+    const val timeline_turn_metrics_hint_cache_write: String = "timeline_turn_metrics_hint_cache_write"
+    const val timeline_turn_metrics_hint_cached: String = "timeline_turn_metrics_hint_cached"
+    const val timeline_turn_metrics_hint_duration: String = "timeline_turn_metrics_hint_duration"
+    const val timeline_turn_metrics_hint_estimated: String = "timeline_turn_metrics_hint_estimated"
+    const val timeline_turn_metrics_hint_input: String = "timeline_turn_metrics_hint_input"
+    const val timeline_turn_metrics_hint_output: String = "timeline_turn_metrics_hint_output"
+    const val timeline_turn_metrics_hint_reasoning: String = "timeline_turn_metrics_hint_reasoning"
+    const val timeline_turn_metrics_hint_speed: String = "timeline_turn_metrics_hint_speed"
+    const val timeline_turn_metrics_hint_total: String = "timeline_turn_metrics_hint_total"
+    const val timeline_turn_metrics_hint_ttft: String = "timeline_turn_metrics_hint_ttft"
+    const val timeline_turn_metrics_label_cache_write: String = "timeline_turn_metrics_label_cache_write"
+    const val timeline_turn_metrics_label_cached: String = "timeline_turn_metrics_label_cached"
+    const val timeline_turn_metrics_label_duration: String = "timeline_turn_metrics_label_duration"
+    const val timeline_turn_metrics_label_input: String = "timeline_turn_metrics_label_input"
+    const val timeline_turn_metrics_label_output: String = "timeline_turn_metrics_label_output"
+    const val timeline_turn_metrics_label_reasoning: String = "timeline_turn_metrics_label_reasoning"
+    const val timeline_turn_metrics_label_speed: String = "timeline_turn_metrics_label_speed"
+    const val timeline_turn_metrics_label_total: String = "timeline_turn_metrics_label_total"
+    const val timeline_turn_metrics_label_ttft: String = "timeline_turn_metrics_label_ttft"
     const val timeline_turn_metrics_live: String = "timeline_turn_metrics_live"
     const val timeline_worklog_header: String = "timeline_worklog_header"
     const val transport_local: String = "transport_local"
     const val transport_relay: String = "transport_relay"
     const val transport_ssh: String = "transport_ssh"
     const val transport_wss: String = "transport_wss"
+    const val turn_action_copied_plain: String = "turn_action_copied_plain"
+    const val turn_action_copy_markdown: String = "turn_action_copy_markdown"
+    const val turn_action_copy_plain: String = "turn_action_copy_plain"
+    const val turn_action_outline: String = "turn_action_outline"
+    const val turn_action_share_md: String = "turn_action_share_md"
     const val usage_action_open_cd: String = "usage_action_open_cd"
     const val usage_action_refresh: String = "usage_action_refresh"
     const val usage_chart_metric_cost: String = "usage_chart_metric_cost"
@@ -1400,6 +1609,15 @@ object SkeinStr {
     const val where_project_label: String = "where_project_label"
     const val where_shared_worktree_warning: String = "where_shared_worktree_warning"
     const val where_sheet_title: String = "where_sheet_title"
+    const val workspace_kind_folder_badge: String = "workspace_kind_folder_badge"
+    const val workspace_kind_git_badge: String = "workspace_kind_git_badge"
+    const val workspace_profile_auto: String = "workspace_profile_auto"
+    const val workspace_profile_code: String = "workspace_profile_code"
+    const val workspace_profile_desc: String = "workspace_profile_desc"
+    const val workspace_profile_label: String = "workspace_profile_label"
+    const val workspace_profile_office: String = "workspace_profile_office"
+    const val workspace_wide_reading_off: String = "workspace_wide_reading_off"
+    const val workspace_wide_reading_on: String = "workspace_wide_reading_on"
 }
 
 object SkeinStringCatalog {
@@ -1490,7 +1708,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(692) {
+    private fun buildEnUs(): Map<String, String> = buildMap(801) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1530,6 +1748,38 @@ object SkeinStringCatalog {
         put("approvals_reason_label", "Reason: %1\$s")
         put("approvals_syncing_lockout", "Syncing missed events (%1\$s)… approvals are temporarily locked to prevent stale decisions.")
         put("approvals_title", "Approvals")
+        put("archived_sessions_banner_body", "This session is archived.")
+        put("archived_sessions_empty_body", "Archived sessions appear here. Swipe right on any session to reactivate it.")
+        put("archived_sessions_empty_title", "No archived sessions")
+        put("archived_sessions_loading", "Loading archived sessions...")
+        put("archived_sessions_open_cd", "View archived sessions")
+        put("archived_sessions_search_placeholder", "Filter archived sessions...")
+        put("archived_sessions_swipe_hint", "Swipe right on a session to reactivate")
+        put("archived_sessions_title", "Archived Sessions")
+        put("artifacts_action_backups", "Backups")
+        put("artifacts_action_open", "Open")
+        put("artifacts_action_preview", "Preview")
+        put("artifacts_action_share", "Share")
+        put("artifacts_backup_badge", "Backup")
+        put("artifacts_binary_badge", "Binary")
+        put("artifacts_category_code", "Code")
+        put("artifacts_category_data", "Data")
+        put("artifacts_category_document", "Doc")
+        put("artifacts_category_image", "Image")
+        put("artifacts_category_other", "File")
+        put("artifacts_category_pdf", "PDF")
+        put("artifacts_category_presentation", "Slides")
+        put("artifacts_category_spreadsheet", "Sheet")
+        put("artifacts_downloading", "Downloading…")
+        put("artifacts_empty_body", "Spreadsheets, documents, presentations, PDFs, and charts in this workspace appear here.")
+        put("artifacts_empty_title", "No artifacts found")
+        put("artifacts_filter_all", "All")
+        put("artifacts_filter_document", "Docs")
+        put("artifacts_filter_image", "Images")
+        put("artifacts_filter_pdf", "PDF")
+        put("artifacts_filter_presentation", "Slides")
+        put("artifacts_filter_spreadsheet", "Sheets")
+        put("artifacts_search_placeholder", "Search sheets, docs, PDFs, images…")
         put("autocomplete_badge_agent", "cmd")
         put("autocomplete_badge_modified", "modified")
         put("autocomplete_badge_skill", "skill")
@@ -1544,6 +1794,11 @@ object SkeinStringCatalog {
         put("autocomplete_no_mentions", "No matching sessions or files")
         put("autocomplete_session_files_count", "%1\$d files")
         put("autocomplete_sessions_section", "Sessions")
+        put("backups_empty", "No backups saved for this workspace yet.")
+        put("backups_reason_pre_edit", "Before edit")
+        put("backups_restore_btn", "Restore")
+        put("backups_restored_toast", "Restored %1\$s from backup.")
+        put("backups_sheet_title", "File Backups")
         put("commit_action_confirm", "Linear Merge")
         put("commit_applied_toast", "Linear merge applied (%1\$s).")
         put("commit_merging", "Merging…")
@@ -1581,6 +1836,11 @@ object SkeinStringCatalog {
         put("composer_attach_sheet_title", "Add to message")
         put("composer_attachment_read_failed", "Could not read the selected file.")
         put("composer_attachment_too_large", "File exceeds the %1\$d MB attachment limit.")
+        put("composer_context_window_a11y", "Context window %1\$s, %2\$s of %3\$s tokens")
+        put("composer_context_window_limit", "Limit %1\$s")
+        put("composer_context_window_remaining", "Free %1\$s")
+        put("composer_context_window_title", "Context window")
+        put("composer_context_window_used", "Used %1\$s")
         put("composer_placeholder_auto_steer", "Send message (auto-steers after this turn)…")
         put("composer_placeholder_interrupt_send", "Interrupt active turn and send now…")
         put("composer_placeholder_queue", "Queue follow-up prompt after this turn…")
@@ -1635,6 +1895,7 @@ object SkeinStringCatalog {
         put("err_worktree_conflict", "Linear merge conflict on %1\$s; target branch cleanly rolled back.")
         put("err_worktree_dirty", "Worktree %1\$s has uncommitted changes.")
         put("err_worktree_not_found", "Worktree %1\$s was not found.")
+        put("file_share_failed", "Could not open or share file.")
         put("files_empty_hint", "No changed files in this worktree yet.")
         put("handoff_apply_switch", "Switch Harness")
         put("handoff_changed_files_label", "Changed files")
@@ -1676,6 +1937,9 @@ object SkeinStringCatalog {
         put("hosts_title", "Remote Hosts")
         put("hosts_trust_boundary_desc", "Sessions stay on your machines; encrypted relay routes forward ciphertext only. Paired remote hosts can access workspace files including .env while .git remains protected.")
         put("hosts_trust_boundary_title", "Local-First Trust Boundary")
+        put("image_preview_title", "Image Preview")
+        put("image_preview_unavailable", "Image preview unavailable")
+        put("image_preview_zoom_hint", "Tap controls to adjust zoom")
         put("live_activity_approve_hint", "Tap to review & approve")
         put("live_activity_completed", "Turn completed")
         put("live_activity_failed", "Attention needed")
@@ -1696,16 +1960,22 @@ object SkeinStringCatalog {
         put("markdown_file_link_in_diff_badge", "Modified")
         put("markdown_file_link_line", "Line %1\$d")
         put("markdown_file_link_lines", "Lines %1\$d–%2\$d")
+        put("markdown_file_link_open_artifact", "Preview / Open File")
         put("markdown_file_link_open_diff", "View in Diff")
+        put("markdown_file_link_share_file", "Download & Share")
         put("markdown_file_link_title", "File Link")
         put("markdown_file_link_workspace_badge", "Workspace")
         put("memories_add_title", "Add or Update Memory")
         put("memories_content_placeholder", "Memory content…")
+        put("memories_delete_cd", "Delete memory")
+        put("memories_deleted_toast", "Deleted memory “%1\$s”.")
         put("memories_empty", "No structured memories saved for this project yet.")
         put("memories_key_placeholder", "Key (e.g. architecture.auth)")
         put("memories_save_btn", "Save Memory")
+        put("memories_scope_office", "Office")
         put("memories_scope_project", "Project")
         put("memories_scope_session", "Session")
+        put("memories_scope_template", "Template")
         put("memories_tags_placeholder", "Tags (comma separated)")
         put("memories_title", "Memories")
         put("merge_conflict_ask_agent", "Ask Agent to Resolve in Worktree")
@@ -1733,6 +2003,8 @@ object SkeinStringCatalog {
         put("nav_sessions", "Sessions")
         put("nav_settings", "Settings")
         put("nav_usage", "Usage")
+        put("outline_sheet_empty", "No headings found in this response.")
+        put("outline_sheet_title", "Document Outline")
         put("pairing_camera_body", "Grant camera access to scan a PairingBundle QR code offline on your device. No frames leave your device.")
         put("pairing_camera_grant", "Allow Camera")
         put("pairing_camera_title", "Camera Permission Needed")
@@ -1816,19 +2088,19 @@ object SkeinStringCatalog {
         put("plan_unsent_badge", "Unsent")
         put("platform_camera_ios_denied", "Camera access is denied. Enable Camera in iOS Settings or switch to Paste JSON.")
         put("platform_camera_ios_hint", "Point the camera at a PairingBundle QR code. Scanning stays completely on-device.")
-        put("project_empty_landing_body", "Open a Git repository on a connected host to start a multi-agent thread.")
-        put("project_empty_landing_title", "No project open")
-        put("project_err_empty_path", "Please enter a repository path.")
-        put("project_modal_subtitle", "Choose a connected host and enter a Git repository path to get started.")
-        put("project_modal_title", "Open Project")
+        put("project_empty_landing_body", "Open any folder or Git repository on a connected host to start a workspace thread.")
+        put("project_empty_landing_title", "No workspace open")
+        put("project_err_empty_path", "Please enter a folder or repository path.")
+        put("project_modal_subtitle", "Choose a connected host and enter any folder or Git repository path to get started.")
+        put("project_modal_title", "Open Folder or Repository")
         put("project_name_label", "Display Name (optional)")
         put("project_name_placeholder", "Derived from folder name if blank")
-        put("project_open_btn", "Open Project")
+        put("project_open_btn", "Open Workspace")
         put("project_opening_btn", "Opening…")
-        put("project_path_label", "Repository Path")
-        put("project_path_placeholder", "Enter Git repository path (e.g. /srv/repos/skein)…")
-        put("project_recent_section", "Opened Projects")
-        put("project_remove_action", "Remove Project")
+        put("project_path_label", "Folder or Repository Path")
+        put("project_path_placeholder", "Enter folder or repository path (e.g. /srv/docs/q4-reports)…")
+        put("project_recent_section", "Opened Workspaces")
+        put("project_remove_action", "Remove Workspace")
         put("project_target_host_label", "Target Host")
         put("pty_action_clear", "Clear")
         put("pty_action_close", "Close PTY")
@@ -1925,6 +2197,15 @@ object SkeinStringCatalog {
         put("settings_live_updates_status_notif_off", "Notifications off")
         put("settings_live_updates_status_promo_off", "Live updates off")
         put("settings_live_updates_status_ready", "Active")
+        put("settings_memories_btn", "Memories")
+        put("settings_office_toolchain_desc", "Check Python packages, Pandoc, and LibreOffice readiness on connected hosts.")
+        put("settings_office_toolchain_empty", "Connect a host and tap Check Tools to inspect office readiness.")
+        put("settings_office_toolchain_missing_hint", "Install: %1\$s")
+        put("settings_office_toolchain_probe_btn", "Check Tools")
+        put("settings_office_toolchain_python_missing", "Python missing")
+        put("settings_office_toolchain_python_ready", "Python %1\$s")
+        put("settings_office_toolchain_ready_count", "%1\$d/%2\$d tools ready")
+        put("settings_office_toolchain_section", "Office Toolchain")
         put("settings_peer_ambient_desc", "Share brief updates on working sibling branches and their overlapping files only when they change; non-working sessions stay read-only.")
         put("settings_peer_ambient_label", "Sibling Context Updates")
         put("settings_peer_policy_ambient_read", "Ambient Read")
@@ -2021,11 +2302,21 @@ object SkeinStringCatalog {
         put("status_stopped", "Stopped")
         put("status_waiting_approval", "Needs Approval")
         put("sync_progress_label", "Syncing %1\$d / %2\$d")
+        put("table_action_copied_excel", "Copied TSV")
+        put("table_action_copy_excel", "Copy Excel")
+        put("table_action_expand", "Expand")
+        put("table_action_share_csv", "Share CSV")
+        put("table_preview_dims", "%1\$d rows × %2\$d cols")
+        put("table_preview_empty", "This table has no rows.")
+        put("table_preview_load_more", "Load more rows")
+        put("table_preview_title", "Table Preview")
+        put("table_preview_truncated", "Showing %1\$d of %2\$d rows")
         put("thread_action_archive", "Archive")
         put("thread_action_commit", "Commit")
         put("thread_action_handoff", "Handoff preview")
         put("thread_action_memories", "Memories")
         put("thread_action_more", "More actions")
+        put("thread_action_reactivate", "Reactivate")
         put("thread_action_rename", "Rename")
         put("thread_action_search", "Search in thread")
         put("thread_action_terminal", "Remote terminal")
@@ -2044,6 +2335,8 @@ object SkeinStringCatalog {
         put("thread_search_placeholder", "Search in timeline…")
         put("thread_search_prev", "Previous match")
         put("thread_subagent_badge", "Agent")
+        put("thread_swipe_reactivate", "Reactivate")
+        put("thread_tab_artifacts", "Artifacts")
         put("thread_tab_chat", "Chat")
         put("thread_tab_diff", "Diff")
         put("thread_tab_files", "Files")
@@ -2104,6 +2397,7 @@ object SkeinStringCatalog {
         put("timeline_tool_header", "Tools (%1\$d)")
         put("timeline_tool_pending", "pending")
         put("timeline_tool_running", "running")
+        put("timeline_turn_metrics_detail_cache_write", "Cache write %1\$s")
         put("timeline_turn_metrics_detail_cached", "Cache %1\$s")
         put("timeline_turn_metrics_detail_duration", "Time %1\$s")
         put("timeline_turn_metrics_detail_input", "In %1\$s")
@@ -2113,12 +2407,36 @@ object SkeinStringCatalog {
         put("timeline_turn_metrics_detail_total", "Total %1\$s")
         put("timeline_turn_metrics_detail_ttft", "TTFT %1\$s")
         put("timeline_turn_metrics_estimated", "Est.")
+        put("timeline_turn_metrics_hint_cache_write", "Saved to prompt cache for later turns")
+        put("timeline_turn_metrics_hint_cached", "Reused prompt cache (lower cost)")
+        put("timeline_turn_metrics_hint_duration", "Total elapsed time for this turn")
+        put("timeline_turn_metrics_hint_estimated", "Estimated from text length (exact usage unavailable)")
+        put("timeline_turn_metrics_hint_input", "New prompt & context sent to model")
+        put("timeline_turn_metrics_hint_output", "Visible reply tokens generated")
+        put("timeline_turn_metrics_hint_reasoning", "Internal thinking tokens used")
+        put("timeline_turn_metrics_hint_speed", "Average output rate while streaming")
+        put("timeline_turn_metrics_hint_total", "All tokens consumed in this turn")
+        put("timeline_turn_metrics_hint_ttft", "Wait time before the first token")
+        put("timeline_turn_metrics_label_cache_write", "Cache write")
+        put("timeline_turn_metrics_label_cached", "Cache read")
+        put("timeline_turn_metrics_label_duration", "Duration")
+        put("timeline_turn_metrics_label_input", "Input")
+        put("timeline_turn_metrics_label_output", "Output")
+        put("timeline_turn_metrics_label_reasoning", "Reasoning")
+        put("timeline_turn_metrics_label_speed", "Speed")
+        put("timeline_turn_metrics_label_total", "Total")
+        put("timeline_turn_metrics_label_ttft", "TTFT")
         put("timeline_turn_metrics_live", "Generating")
         put("timeline_worklog_header", "WorkLog (%1\$d)")
         put("transport_local", "Local")
         put("transport_relay", "E2EE Relay")
         put("transport_ssh", "SSH")
         put("transport_wss", "Direct WSS")
+        put("turn_action_copied_plain", "Copied plain text")
+        put("turn_action_copy_markdown", "Copy Markdown")
+        put("turn_action_copy_plain", "Copy Plain Text")
+        put("turn_action_outline", "Outline")
+        put("turn_action_share_md", "Share .md")
         put("usage_action_open_cd", "Open usage statistics")
         put("usage_action_refresh", "Refresh")
         put("usage_chart_metric_cost", "Cost")
@@ -2183,9 +2501,18 @@ object SkeinStringCatalog {
         put("where_project_label", "Project")
         put("where_shared_worktree_warning", "%1\$d threads share this worktree")
         put("where_sheet_title", "Work in")
+        put("workspace_kind_folder_badge", "Folder")
+        put("workspace_kind_git_badge", "Git")
+        put("workspace_profile_auto", "Auto")
+        put("workspace_profile_code", "Code")
+        put("workspace_profile_desc", "Choose how review tabs and file ranking prioritize code or office deliverables.")
+        put("workspace_profile_label", "Workspace Profile")
+        put("workspace_profile_office", "Office")
+        put("workspace_wide_reading_off", "Standard width")
+        put("workspace_wide_reading_on", "Wide reading")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(692) {
+    private fun buildZhCn(): Map<String, String> = buildMap(801) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2225,6 +2552,38 @@ object SkeinStringCatalog {
         put("approvals_reason_label", "原因: %1\$s")
         put("approvals_syncing_lockout", "正在同步历史事件 (%1\$s)…暂不允许审批以防过期误操作。")
         put("approvals_title", "审批队列")
+        put("archived_sessions_banner_body", "当前会话已归档。")
+        put("archived_sessions_empty_body", "归档后的会话会显示在这里，右滑任意会话可快速激活。")
+        put("archived_sessions_empty_title", "暂无已归档会话")
+        put("archived_sessions_loading", "正在加载已归档会话…")
+        put("archived_sessions_open_cd", "查看已归档会话")
+        put("archived_sessions_search_placeholder", "筛选已归档会话…")
+        put("archived_sessions_swipe_hint", "右滑会话可出现「激活」按钮")
+        put("archived_sessions_title", "已归档会话")
+        put("artifacts_action_backups", "备份")
+        put("artifacts_action_open", "打开")
+        put("artifacts_action_preview", "预览")
+        put("artifacts_action_share", "分享")
+        put("artifacts_backup_badge", "有备份")
+        put("artifacts_binary_badge", "二进制")
+        put("artifacts_category_code", "代码")
+        put("artifacts_category_data", "数据")
+        put("artifacts_category_document", "文档")
+        put("artifacts_category_image", "图片")
+        put("artifacts_category_other", "文件")
+        put("artifacts_category_pdf", "PDF")
+        put("artifacts_category_presentation", "演示")
+        put("artifacts_category_spreadsheet", "表格")
+        put("artifacts_downloading", "正在下载…")
+        put("artifacts_empty_body", "工作区中的表格、文档、演示文稿、PDF 与图表将显示在这里。")
+        put("artifacts_empty_title", "暂无工作区产物")
+        put("artifacts_filter_all", "全部")
+        put("artifacts_filter_document", "文档")
+        put("artifacts_filter_image", "图片")
+        put("artifacts_filter_pdf", "PDF")
+        put("artifacts_filter_presentation", "演示")
+        put("artifacts_filter_spreadsheet", "表格")
+        put("artifacts_search_placeholder", "搜索表格、文档、PDF、图片…")
         put("autocomplete_badge_agent", "命令")
         put("autocomplete_badge_modified", "已修改")
         put("autocomplete_badge_skill", "技能")
@@ -2239,6 +2598,11 @@ object SkeinStringCatalog {
         put("autocomplete_no_mentions", "未找到匹配的会话或文件")
         put("autocomplete_session_files_count", "%1\$d 个文件")
         put("autocomplete_sessions_section", "同项目会话")
+        put("backups_empty", "该工作区暂无自动备份快照。")
+        put("backups_reason_pre_edit", "修改前备份")
+        put("backups_restore_btn", "一键恢复")
+        put("backups_restored_toast", "已从备份恢复 %1\$s。")
+        put("backups_sheet_title", "文件备份快照")
         put("commit_action_confirm", "确认线性合入")
         put("commit_applied_toast", "已执行线性合入（%1\$s）。")
         put("commit_merging", "合入中…")
@@ -2276,6 +2640,11 @@ object SkeinStringCatalog {
         put("composer_attach_sheet_title", "添加到消息")
         put("composer_attachment_read_failed", "无法读取所选文件。")
         put("composer_attachment_too_large", "文件超过 %1\$d MB 附件大小限制。")
+        put("composer_context_window_a11y", "上下文窗口 %1\$s，已用 %2\$s / %3\$s")
+        put("composer_context_window_limit", "上限 %1\$s")
+        put("composer_context_window_remaining", "剩余 %1\$s")
+        put("composer_context_window_title", "上下文窗口")
+        put("composer_context_window_used", "已用 %1\$s")
         put("composer_placeholder_auto_steer", "直接发送，本轮结束后自动引导…")
         put("composer_placeholder_interrupt_send", "打断当前轮次并立即发送…")
         put("composer_placeholder_queue", "排队，本轮结束后自动发送…")
@@ -2330,6 +2699,7 @@ object SkeinStringCatalog {
         put("err_worktree_conflict", "分支 %1\$s 线性合入发生冲突，已自动回滚目标分支。")
         put("err_worktree_dirty", "工作树 %1\$s 存在未提交改动。")
         put("err_worktree_not_found", "未找到工作树 %1\$s。")
+        put("file_share_failed", "无法打开或分享该文件。")
         put("files_empty_hint", "当前工作树暂无变更文件。")
         put("handoff_apply_switch", "切换引擎")
         put("handoff_changed_files_label", "已变更文件")
@@ -2371,6 +2741,9 @@ object SkeinStringCatalog {
         put("hosts_title", "远端主机")
         put("hosts_trust_boundary_desc", "会话默认保留在你的设备本地；端到端加密中继仅盲转发密文。已配对的远端主机可访问对应工作区文件（包含 .env），.git 目录始终受保护。")
         put("hosts_trust_boundary_title", "本地优先信任边界")
+        put("image_preview_title", "图片预览")
+        put("image_preview_unavailable", "图片预览暂不可用")
+        put("image_preview_zoom_hint", "点击按钮调节缩放比例")
         put("live_activity_approve_hint", "轻点查看并审批")
         put("live_activity_completed", "本轮已完成")
         put("live_activity_failed", "需要关注")
@@ -2391,16 +2764,22 @@ object SkeinStringCatalog {
         put("markdown_file_link_in_diff_badge", "有变更")
         put("markdown_file_link_line", "第 %1\$d 行")
         put("markdown_file_link_lines", "第 %1\$d–%2\$d 行")
+        put("markdown_file_link_open_artifact", "预览或打开文件")
         put("markdown_file_link_open_diff", "在差异中查看")
+        put("markdown_file_link_share_file", "下载并分享")
         put("markdown_file_link_title", "文件链接")
         put("markdown_file_link_workspace_badge", "工作区")
         put("memories_add_title", "新增或更新记忆")
         put("memories_content_placeholder", "输入记忆内容…")
+        put("memories_delete_cd", "删除记忆")
+        put("memories_deleted_toast", "已删除记忆「%1\$s」。")
         put("memories_empty", "当前项目暂无保存的结构化记忆。")
         put("memories_key_placeholder", "键名（如 architecture.auth）")
         put("memories_save_btn", "保存记忆")
+        put("memories_scope_office", "办公规范")
         put("memories_scope_project", "项目级")
         put("memories_scope_session", "会话级")
+        put("memories_scope_template", "模板")
         put("memories_tags_placeholder", "标签（逗号分隔）")
         put("memories_title", "结构化记忆")
         put("merge_conflict_ask_agent", "让 Agent 在 Worktree 中解决冲突")
@@ -2428,6 +2807,8 @@ object SkeinStringCatalog {
         put("nav_sessions", "会话")
         put("nav_settings", "设置")
         put("nav_usage", "统计")
+        put("outline_sheet_empty", "该回复中未包含标题大纲。")
+        put("outline_sheet_title", "文档大纲")
         put("pairing_camera_body", "授予相机权限以在本地离线扫描配对二维码，图像帧绝不离开设备。")
         put("pairing_camera_grant", "授予相机权限")
         put("pairing_camera_title", "需要相机权限")
@@ -2511,19 +2892,19 @@ object SkeinStringCatalog {
         put("plan_unsent_badge", "未发送")
         put("platform_camera_ios_denied", "相机权限已被拒绝。请在 iOS 设置中开启相机权限，或切换至粘贴 JSON 配对。")
         put("platform_camera_ios_hint", "将相机对准配对二维码，扫码过程完全在设备本地完成。")
-        put("project_empty_landing_body", "在已连接主机上打开一个 Git 仓库，即可开始多 Agent 编排会话。")
-        put("project_empty_landing_title", "尚未打开项目")
-        put("project_err_empty_path", "请输入仓库路径。")
-        put("project_modal_subtitle", "选择已连接主机并输入 Git 仓库路径以开始工作。")
-        put("project_modal_title", "打开项目")
+        put("project_empty_landing_body", "在已连接主机上打开任意文件夹或 Git 仓库，即可开始多 Agent 编排会话。")
+        put("project_empty_landing_title", "尚未打开工作区")
+        put("project_err_empty_path", "请输入文件夹或仓库路径。")
+        put("project_modal_subtitle", "选择已连接主机并输入任意文件夹或 Git 仓库路径以开始工作。")
+        put("project_modal_title", "打开文件夹或仓库")
         put("project_name_label", "显示名称（可选）")
         put("project_name_placeholder", "留空则默认使用目录名")
-        put("project_open_btn", "打开项目")
+        put("project_open_btn", "打开工作区")
         put("project_opening_btn", "正在打开…")
-        put("project_path_label", "仓库路径")
-        put("project_path_placeholder", "输入 Git 仓库路径（如 /srv/repos/skein）…")
-        put("project_recent_section", "已有项目")
-        put("project_remove_action", "移除项目")
+        put("project_path_label", "文件夹或仓库路径")
+        put("project_path_placeholder", "输入文件夹或仓库路径（如 /srv/docs/q4-reports）…")
+        put("project_recent_section", "已有工作区")
+        put("project_remove_action", "移除工作区")
         put("project_target_host_label", "目标主机")
         put("pty_action_clear", "清屏")
         put("pty_action_close", "关闭终端")
@@ -2620,6 +3001,15 @@ object SkeinStringCatalog {
         put("settings_live_updates_status_notif_off", "通知权限未开启")
         put("settings_live_updates_status_promo_off", "流体云 / 实时通知未开启")
         put("settings_live_updates_status_ready", "已就绪")
+        put("settings_memories_btn", "记忆与模板")
+        put("settings_office_toolchain_desc", "检查已连接主机上的 Python 文档库、Pandoc 与 LibreOffice 就绪状态。")
+        put("settings_office_toolchain_empty", "连接主机后点击检测工具即可查看办公工具链状态。")
+        put("settings_office_toolchain_missing_hint", "安装提示：%1\$s")
+        put("settings_office_toolchain_probe_btn", "检测工具")
+        put("settings_office_toolchain_python_missing", "未检测到 Python")
+        put("settings_office_toolchain_python_ready", "Python %1\$s")
+        put("settings_office_toolchain_ready_count", "%1\$d/%2\$d 工具就绪")
+        put("settings_office_toolchain_section", "办公文档工具链")
         put("settings_peer_ambient_desc", "仅在运行中兄弟分支或其碰撞文件变化时，为当前对话补充精简背景摘要；非运行中会话仅支持只读查阅。")
         put("settings_peer_ambient_label", "变更上下文同步")
         put("settings_peer_policy_ambient_read", "无感感知")
@@ -2716,11 +3106,21 @@ object SkeinStringCatalog {
         put("status_stopped", "已停止")
         put("status_waiting_approval", "待审批")
         put("sync_progress_label", "正在同步 %1\$d / %2\$d")
+        put("table_action_copied_excel", "已复制 TSV")
+        put("table_action_copy_excel", "复制 Excel")
+        put("table_action_expand", "展开全屏")
+        put("table_action_share_csv", "分享 CSV")
+        put("table_preview_dims", "%1\$d 行 × %2\$d 列")
+        put("table_preview_empty", "当前表格暂无数据行。")
+        put("table_preview_load_more", "加载更多行")
+        put("table_preview_title", "表格预览")
+        put("table_preview_truncated", "当前显示 %1\$d / %2\$d 行")
         put("thread_action_archive", "归档")
         put("thread_action_commit", "提交")
         put("thread_action_handoff", "交接预览")
         put("thread_action_memories", "记忆抽屉")
         put("thread_action_more", "更多操作")
+        put("thread_action_reactivate", "重新激活")
         put("thread_action_rename", "重命名")
         put("thread_action_search", "会话内搜索")
         put("thread_action_terminal", "远端终端")
@@ -2739,6 +3139,8 @@ object SkeinStringCatalog {
         put("thread_search_placeholder", "在对话时间线中搜索…")
         put("thread_search_prev", "上一处匹配")
         put("thread_subagent_badge", "子代理")
+        put("thread_swipe_reactivate", "激活")
+        put("thread_tab_artifacts", "产物")
         put("thread_tab_chat", "对话")
         put("thread_tab_diff", "差异")
         put("thread_tab_files", "文件")
@@ -2799,6 +3201,7 @@ object SkeinStringCatalog {
         put("timeline_tool_header", "工具调用 (%1\$d)")
         put("timeline_tool_pending", "等待中")
         put("timeline_tool_running", "执行中")
+        put("timeline_turn_metrics_detail_cache_write", "缓存写入 %1\$s")
         put("timeline_turn_metrics_detail_cached", "缓存 %1\$s")
         put("timeline_turn_metrics_detail_duration", "耗时 %1\$s")
         put("timeline_turn_metrics_detail_input", "输入 %1\$s")
@@ -2808,12 +3211,36 @@ object SkeinStringCatalog {
         put("timeline_turn_metrics_detail_total", "总计 %1\$s")
         put("timeline_turn_metrics_detail_ttft", "首字 %1\$s")
         put("timeline_turn_metrics_estimated", "估算")
+        put("timeline_turn_metrics_hint_cache_write", "写入上下文缓存供后续轮次复用")
+        put("timeline_turn_metrics_hint_cached", "复用历史上下文缓存（成本更低）")
+        put("timeline_turn_metrics_hint_duration", "本轮从发起到完成的全部时间")
+        put("timeline_turn_metrics_hint_estimated", "引擎未上报精确用量，当前数值按文本长度估算")
+        put("timeline_turn_metrics_hint_input", "本次新发送的提示与上下文")
+        put("timeline_turn_metrics_hint_output", "模型生成的可见回复内容")
+        put("timeline_turn_metrics_hint_reasoning", "内部思考过程消耗的 Token")
+        put("timeline_turn_metrics_hint_speed", "生成期间的平均输出速率")
+        put("timeline_turn_metrics_hint_total", "本轮请求消耗的全部 Token")
+        put("timeline_turn_metrics_hint_ttft", "发出请求到收到首个字的时间")
+        put("timeline_turn_metrics_label_cache_write", "缓存写入")
+        put("timeline_turn_metrics_label_cached", "缓存命中")
+        put("timeline_turn_metrics_label_duration", "总耗时")
+        put("timeline_turn_metrics_label_input", "新增输入")
+        put("timeline_turn_metrics_label_output", "模型输出")
+        put("timeline_turn_metrics_label_reasoning", "深度推理")
+        put("timeline_turn_metrics_label_speed", "吞吐速度")
+        put("timeline_turn_metrics_label_total", "本轮总计")
+        put("timeline_turn_metrics_label_ttft", "首字延迟")
         put("timeline_turn_metrics_live", "生成中")
         put("timeline_worklog_header", "工作日志 (%1\$d)")
         put("transport_local", "本机")
         put("transport_relay", "E2EE 中继")
         put("transport_ssh", "SSH")
         put("transport_wss", "直连 WSS")
+        put("turn_action_copied_plain", "已复制纯文本")
+        put("turn_action_copy_markdown", "复制 Markdown")
+        put("turn_action_copy_plain", "复制纯文本")
+        put("turn_action_outline", "大纲")
+        put("turn_action_share_md", "分享 .md")
         put("usage_action_open_cd", "打开用量统计")
         put("usage_action_refresh", "刷新")
         put("usage_chart_metric_cost", "花费")
@@ -2878,5 +3305,14 @@ object SkeinStringCatalog {
         put("where_project_label", "项目")
         put("where_shared_worktree_warning", "%1\$d 个会话共用此工作树")
         put("where_sheet_title", "工作位置")
+        put("workspace_kind_folder_badge", "文件夹")
+        put("workspace_kind_git_badge", "Git")
+        put("workspace_profile_auto", "自动")
+        put("workspace_profile_code", "代码")
+        put("workspace_profile_desc", "选择审阅标签与文件排序偏向代码开发还是办公文档产物。")
+        put("workspace_profile_label", "工作区模式")
+        put("workspace_profile_office", "办公")
+        put("workspace_wide_reading_off", "标准宽度")
+        put("workspace_wide_reading_on", "宽屏阅读")
     }
 }

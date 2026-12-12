@@ -37,6 +37,7 @@ func (app *App) openSidebarGroupMenu() {
 	ensureBool(&app.pickerOpen).Set(false)
 	app.commandOpen = false
 	ensureBool(&app.remoteModalOpen).Set(false)
+	ensureBool(&app.archivedModalOpen).Set(false)
 	if wasOverlay {
 		app.returnToNormalFocus(vim.CtxSidebar)
 	}

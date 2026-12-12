@@ -515,9 +515,23 @@ func (m *mockDaemonServer) dispatch(
 		return map[string]any{"ok": true}, nil, false
 
 	case protocol.MethodSessionList:
+		var p struct {
+			ProjectID       string `json:"project_id"`
+			IncludeArchived bool   `json:"include_archived"`
+		}
+		_ = json.Unmarshal(params, &p)
 		m.mu.Lock()
 		list := make([]protocol.Session, 0, len(m.sessions))
 		for _, s := range m.sessions {
+			if p.ProjectID != "" && s.ProjectID != p.ProjectID {
+				continue
+			}
+			if !p.IncludeArchived && (s.Archived || m.archived[s.ID]) {
+				continue
+			}
+			if m.archived[s.ID] {
+				s.Archived = true
+			}
 			list = append(list, s)
 		}
 		m.mu.Unlock()
@@ -760,6 +774,10 @@ func (m *mockDaemonServer) dispatch(
 		_ = json.Unmarshal(params, &p)
 		m.mu.Lock()
 		m.archived[p.SessionID] = p.Archived
+		if sess, ok := m.sessions[p.SessionID]; ok {
+			sess.Archived = p.Archived
+			m.sessions[p.SessionID] = sess
+		}
 		m.mu.Unlock()
 		return map[string]any{"ok": true}, nil, false
 

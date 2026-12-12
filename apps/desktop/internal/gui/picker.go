@@ -854,6 +854,8 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescSettingsClose()
 	case actionUsageOpen:
 		return m.ActionDescUsageOpen()
+	case actionArchivedOpen:
+		return m.ArchivedSessionsTitle()
 	case actionOpenInEditor:
 		return m.ActionDescOpenEditor()
 	case actionSwitchHarness:

@@ -34,21 +34,28 @@ import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import platform.CoreGraphics.CGRectMake
 import platform.Foundation.NSData
 import platform.Foundation.NSDate
+import platform.Foundation.NSFileManager
 import platform.Foundation.NSLocale
 import platform.Foundation.NSLock
+import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Foundation.NSUUID
 import platform.Foundation.base64EncodedStringWithOptions
 import platform.Foundation.currentLocale
+import platform.Foundation.dataWithBytes
 import platform.Foundation.dataWithContentsOfURL
 import platform.Foundation.languageCode
 import platform.Foundation.timeIntervalSince1970
+import platform.Foundation.writeToURL
 import platform.UIKit.UIAccessibilityIsReduceMotionEnabled
+import platform.UIKit.UIActivityViewController
 import platform.UIKit.UIApplication
 import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
@@ -58,6 +65,7 @@ import platform.UIKit.UIPasteboard
 import platform.UIKit.UIViewController
 import platform.UIKit.UIWindow
 import platform.UIKit.UIWindowScene
+import platform.UIKit.popoverPresentationController
 import platform.UniformTypeIdentifiers.UTType
 import platform.UniformTypeIdentifiers.UTTypeImage
 import platform.UniformTypeIdentifiers.UTTypeItem
@@ -428,4 +436,53 @@ actual fun rememberPlatformAttachmentPicker(
     }
 
     return holder
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun ByteArray.toIosNSData(): NSData {
+    if (isEmpty()) return NSData()
+    return usePinned { pinned ->
+        NSData.dataWithBytes(bytes = pinned.addressOf(0), length = size.toULong())
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+@Composable
+actual fun rememberPlatformFileSharer(): PlatformFileSharer = remember {
+    object : PlatformFileSharer {
+        override fun openOrShareFile(
+            fileName: String,
+            mimeType: String,
+            bytes: ByteArray,
+            shareOnly: Boolean,
+        ): Result<Unit> = runCatching {
+            val safeName = sanitizeArtifactFileName(fileName)
+            val tmpBase = NSTemporaryDirectory().trimEnd('/')
+            val dirPath = "$tmpBase/skein_artifacts"
+            NSFileManager.defaultManager.createDirectoryAtPath(
+                path = dirPath,
+                withIntermediateDirectories = true,
+                attributes = null,
+                error = null,
+            )
+            val fileUrl = NSURL.fileURLWithPath("$dirPath/$safeName")
+            val wrote = bytes.toIosNSData().writeToURL(fileUrl, atomically = true)
+            require(wrote) { "Failed to write temporary artifact file" }
+            val presenter = findTopIosViewController()
+                ?: error("No active UIViewController available to present share sheet")
+            val activityVc = UIActivityViewController(
+                activityItems = listOf(fileUrl),
+                applicationActivities = null,
+            )
+            activityVc.popoverPresentationController?.let { popover ->
+                val view = presenter.view
+                popover.sourceView = view
+                popover.sourceRect = view.bounds.useContents {
+                    CGRectMake(size.width / 2.0, size.height / 2.0, 1.0, 1.0)
+                }
+                popover.permittedArrowDirections = 0UL
+            }
+            presenter.presentViewController(activityVc, animated = true, completion = null)
+        }
+    }
 }

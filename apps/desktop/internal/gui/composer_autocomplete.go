@@ -666,7 +666,7 @@ func (app *App) buildFileACItems(th *threadItem, query string) []composerACItem 
 		return nil
 	}
 	m := app.msgs()
-	q := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(query, "\\", "/")))
+	q := strings.ToLower(strings.TrimSpace(strings.TrimLeft(strings.ReplaceAll(query, "\\", "/"), "\"")))
 
 	type rankedFile struct {
 		path     string
@@ -712,9 +712,13 @@ func (app *App) buildFileACItems(th *threadItem, query string) []composerACItem 
 		if rf.modified {
 			badge = m.AutocompleteBadgeModified()
 		}
+		insertText := "@" + rf.path + " "
+		if strings.ContainsAny(rf.path, " \t") {
+			insertText = "@\"" + rf.path + "\" "
+		}
 		out = append(out, composerACItem{
 			Kind:       composerACFiles,
-			InsertText: "@" + rf.path + " ",
+			InsertText: insertText,
 			Primary:    base,
 			Secondary:  dir,
 			Badge:      badge,
@@ -1120,27 +1124,7 @@ func (app *App) extractPromptAttachments(th *threadItem, text string) []protocol
 		pos = end
 	}
 
-	// 2. Resolve unbracketed @<sessionID> mentions against current project siblings.
-	fields := strings.Fields(string(remaining))
-	consumedField := make([]bool, len(fields))
-	for i, field := range fields {
-		if !strings.HasPrefix(field, "@") || len(field) < 2 {
-			continue
-		}
-		raw := strings.TrimPrefix(field, "@")
-		for _, candStr := range []string{raw, strings.TrimRight(raw, ",.;:!?)]}")} {
-			if candStr == "" {
-				continue
-			}
-			if cand, ok := bySessID[strings.ToLower(candStr)]; ok {
-				addSession(cand.SessionID, cand.Title)
-				consumedField[i] = true
-				break
-			}
-		}
-	}
-
-	// 3. Resolve @file mentions against picked files, workspace indexes, and diff files.
+	// Build workspace file index early so both quoted @"..." and unquoted @file mentions share it.
 	files, _ := app.candidateWorkspaceFiles(th)
 	knownExact := make(map[string]string, len(files)+len(app.composerPickedFiles))
 	byBase := make(map[string]string, len(files))
@@ -1168,6 +1152,83 @@ func (app *App) extractPromptAttachments(th *threadItem, text string) []protocol
 	}
 
 	seenFiles := make(map[string]bool)
+	addFileAttachment := func(matched string) {
+		matched = strings.TrimSpace(matched)
+		if matched == "" || seenFiles[matched] {
+			return
+		}
+		seenFiles[matched] = true
+		out = append(out, protocol.ContextAttachment{
+			Kind: protocol.ContextAttachmentFile,
+			Path: matched,
+		})
+	}
+
+	// 1.5. Resolve quoted @"..." file mentions (supporting filenames with spaces and CJK)
+	// before whitespace splitting, masking matched spans just like @[session].
+	remStr := string(remaining)
+	for pos := 0; pos < len(remStr); {
+		rel := strings.Index(remStr[pos:], "@\"")
+		if rel < 0 {
+			break
+		}
+		start := pos + rel
+		if start > 0 {
+			prevRune, _ := utf8.DecodeLastRuneInString(remStr[:start])
+			if !unicode.IsSpace(prevRune) && !strings.ContainsRune("([{,;:", prevRune) {
+				pos = start + 2
+				continue
+			}
+		}
+		closeRel := strings.IndexByte(remStr[start+2:], '"')
+		if closeRel < 0 {
+			break
+		}
+		end := start + 2 + closeRel + 1
+		inner := remStr[start+2 : end-1]
+		if !strings.ContainsAny(inner, "\r\n") {
+			clean := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(inner), "\\", "/"), "./")
+			matched := ""
+			if clean != "" {
+				if exact, ok := knownExact[clean]; ok {
+					matched = exact
+				} else if uniq, ok := byBase[clean]; ok {
+					matched = uniq
+				} else if !strings.HasPrefix(clean, "../") && clean != ".." && hasRecognizedFileExtension(path.Base(clean)) {
+					matched = clean
+				}
+			}
+			if matched != "" {
+				addFileAttachment(matched)
+				for i := start; i < end; i++ {
+					remaining[i] = ' '
+				}
+			}
+		}
+		pos = end
+	}
+
+	// 2. Resolve unbracketed @<sessionID> mentions against current project siblings.
+	fields := strings.Fields(string(remaining))
+	consumedField := make([]bool, len(fields))
+	for i, field := range fields {
+		if !strings.HasPrefix(field, "@") || len(field) < 2 {
+			continue
+		}
+		raw := strings.TrimPrefix(field, "@")
+		for _, candStr := range []string{raw, strings.TrimRight(raw, ",.;:!?)]}")} {
+			if candStr == "" {
+				continue
+			}
+			if cand, ok := bySessID[strings.ToLower(candStr)]; ok {
+				addSession(cand.SessionID, cand.Title)
+				consumedField[i] = true
+				break
+			}
+		}
+	}
+
+	// 3. Resolve unquoted @file mentions against picked files, workspace indexes, and diff files.
 	for i, field := range fields {
 		if consumedField[i] || !strings.HasPrefix(field, "@") || len(field) < 2 {
 			continue
@@ -1189,14 +1250,7 @@ func (app *App) extractPromptAttachments(th *threadItem, text string) []protocol
 				break
 			}
 		}
-		if matched == "" || seenFiles[matched] {
-			continue
-		}
-		seenFiles[matched] = true
-		out = append(out, protocol.ContextAttachment{
-			Kind: protocol.ContextAttachmentFile,
-			Path: matched,
-		})
+		addFileAttachment(matched)
 	}
 	return out
 }

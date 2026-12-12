@@ -214,14 +214,16 @@ type ompThinkingSpec struct {
 }
 
 type ompAvailableModelEntry struct {
-	Provider       string           `json:"provider"`
-	ID             string           `json:"id"`
-	Name           string           `json:"name,omitempty"`
-	Reasoning      *bool            `json:"reasoning,omitempty"`
-	Thinking       *ompThinkingSpec `json:"thinking,omitempty"`
-	ThinkingLevels []string         `json:"thinkingLevels,omitempty"`
-	Hidden         bool             `json:"hidden,omitempty"`
-	Deprecated     bool             `json:"deprecated,omitempty"`
+	Provider          string           `json:"provider"`
+	ID                string           `json:"id"`
+	Name              string           `json:"name,omitempty"`
+	ContextWindow     int64            `json:"contextWindow,omitempty"`
+	ContextWindowAlt  int64            `json:"context_window,omitempty"`
+	Reasoning         *bool            `json:"reasoning,omitempty"`
+	Thinking          *ompThinkingSpec `json:"thinking,omitempty"`
+	ThinkingLevels    []string         `json:"thinkingLevels,omitempty"`
+	Hidden            bool             `json:"hidden,omitempty"`
+	Deprecated        bool             `json:"deprecated,omitempty"`
 }
 
 type ompAvailableModelsData struct {
@@ -312,6 +314,10 @@ func parseOMPAvailableModels(raw json.RawMessage, state getStateData) []protocol
 			defaultEffort = adapter.NormalizeEffortLevel(state.ThinkingLevel)
 		}
 
+		ctxWin := entry.ContextWindow
+		if ctxWin <= 0 {
+			ctxWin = entry.ContextWindowAlt
+		}
 		out = append(out, protocol.ModelInfo{
 			ID:              canonicalID,
 			DisplayName:     displayName,
@@ -319,6 +325,7 @@ func parseOMPAvailableModels(raw json.RawMessage, state getStateData) []protocol
 			ReasoningEffort: defaultEffort,
 			Efforts:         efforts,
 			Default:         isDefault,
+			ContextWindow:   ctxWin,
 		})
 	}
 

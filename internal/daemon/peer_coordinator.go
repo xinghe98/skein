@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/xinghe98/skein/internal/adapter"
+	"github.com/xinghe98/skein/internal/office"
 	"github.com/xinghe98/skein/internal/store"
 	"github.com/xinghe98/skein/internal/worktree"
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -41,6 +42,7 @@ type PeerCoordinatorConfig struct {
 	Orch          *Orchestrator
 	Approvals     *ApprovalQueue
 	WorktreeMgr   *worktree.Manager
+	FolderTracker *office.FolderTracker
 	Presence      *PeerPresenceTracker
 	DefaultPolicy protocol.PeerPolicy
 }
@@ -64,6 +66,7 @@ type PeerCoordinator struct {
 	orch          *Orchestrator
 	approvals     *ApprovalQueue
 	worktreeMgr   *worktree.Manager
+	folderTracker *office.FolderTracker
 	presence      *PeerPresenceTracker
 	defaultPolicy protocol.PeerPolicy
 
@@ -87,6 +90,7 @@ func NewPeerCoordinator(cfg PeerCoordinatorConfig) *PeerCoordinator {
 		orch:          cfg.Orch,
 		approvals:     cfg.Approvals,
 		worktreeMgr:   cfg.WorktreeMgr,
+		folderTracker: cfg.FolderTracker,
 		presence:      cfg.Presence,
 		defaultPolicy: defPol,
 		lastWake:      make(map[peerWakePair]time.Time),
@@ -454,7 +458,13 @@ func (c *PeerCoordinator) ReadPeerDiff(ctx context.Context, caller PeerCaller, p
 		return protocol.PeerDiffResult{}, err
 	}
 
-	diff, err := c.worktreeMgr.Diff(ctx, wtPath)
+	var diff protocol.DiffUpdatedPayload
+	proj, projErr := c.store.GetProject(ctx, targetSess.ProjectID)
+	if projErr == nil && !proj.IsGit() && c.folderTracker != nil {
+		diff, err = c.folderTracker.ComputeDiff(ctx, wtPath)
+	} else {
+		diff, err = c.worktreeMgr.Diff(ctx, wtPath)
+	}
 	if err != nil {
 		return protocol.PeerDiffResult{}, err
 	}

@@ -7,6 +7,7 @@ import io.github.xinghe98.skein.bridge.ClientBridgeState
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.bridge.LiveActivityBridge
 import io.github.xinghe98.skein.bridge.LocalPresenterRules
+import io.github.xinghe98.skein.bridge.LocalProtocolRules
 import io.github.xinghe98.skein.bridge.NoOpLiveActivityBridge
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
 import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
@@ -32,9 +33,12 @@ import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
+import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.protocol.MemoryRecord
 import io.github.xinghe98.skein.protocol.MergeValidationResultDto
+import io.github.xinghe98.skein.protocol.OfficeToolchainReport
 import io.github.xinghe98.skein.protocol.OrderedDiffFile
+import io.github.xinghe98.skein.protocol.OutlineHeadingDto
 import io.github.xinghe98.skein.protocol.PairedClient
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.ParsedDiffFile
@@ -58,6 +62,10 @@ import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
 import io.github.xinghe98.skein.protocol.UsageSummaryParams
 import io.github.xinghe98.skein.protocol.UsageSummaryResult
+import io.github.xinghe98.skein.protocol.WorkspaceArtifactsResult
+import io.github.xinghe98.skein.protocol.WorkspaceBackupEntry
+import io.github.xinghe98.skein.protocol.WorkspaceReadFileResult
+import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.TokenStore
 import kotlinx.coroutines.CoroutineScope
@@ -91,6 +99,7 @@ sealed class DetailRoute {
     data class ThreadTimeline(val sessionId: String) : DetailRoute()
     data object QrPairing : DetailRoute()
     data object Approvals : DetailRoute()
+    data object ArchivedSessions : DetailRoute()
 }
 
 enum class SessionFilter {
@@ -473,6 +482,8 @@ data class SkeinUiState(
     val hosts: List<HostState> = emptyList(),
     val projects: List<Project> = emptyList(),
     val sessions: List<Session> = emptyList(),
+    val archivedSessions: List<Session> = emptyList(),
+    val archivedSessionsLoading: Boolean = false,
     val timelines: Map<String, SessionTimeline> = emptyMap(),
     val digests: Map<String, SessionDigest> = emptyMap(),
     val approvals: List<ApprovalRequest> = emptyList(),
@@ -534,6 +545,15 @@ data class SkeinUiState(
     val usageChartMetric: String = "tokens",
     val usageLoading: Boolean = false,
     val usageError: String? = null,
+    val artifactsByWorkspace: Map<String, WorkspaceArtifactsResult> = emptyMap(),
+    val artifactsLoading: Boolean = false,
+    val activeTablePreview: WorkspaceTablePreview? = null,
+    val tablePreviewLoading: Boolean = false,
+    val tablePreviewError: String? = null,
+    val backupsByWorkspace: Map<String, List<WorkspaceBackupEntry>> = emptyMap(),
+    val officeToolchainByHost: Map<String, OfficeToolchainReport> = emptyMap(),
+    val officeToolchainLoading: Boolean = false,
+    val wideReadingMode: Boolean = false,
 ) {
     val syncingHosts: List<HostState>
         get() = hosts.filter { it.isSyncing }
@@ -638,15 +658,19 @@ data class SkeinUiState(
                 s.unreadApprovals == 0
         }
 
+    fun findSession(sessionId: String): Session? =
+        sessions.firstOrNull { it.id == sessionId }
+            ?: archivedSessions.firstOrNull { it.id == sessionId }
+
     fun worktreeForSession(sessionId: String): WorktreeInfo? {
-        val sess = sessions.firstOrNull { it.id == sessionId } ?: return null
+        val sess = findSession(sessionId) ?: return null
         if (sess.worktreeId.isBlank()) return null
         return worktrees[sess.projectId]?.firstOrNull { it.id == sess.worktreeId }
             ?: worktrees.values.flatten().firstOrNull { it.id == sess.worktreeId }
     }
 
     fun diffForSession(sessionId: String): DiffUpdatedPayload? {
-        val sess = sessions.firstOrNull { it.id == sessionId } ?: return null
+        val sess = findSession(sessionId) ?: return null
         if (sess.worktreeId.isNotBlank()) {
             diffs[sess.worktreeId]?.let { return it }
             diffs.values.firstOrNull { it.worktreeId == sess.worktreeId }?.let { return it }
@@ -655,7 +679,7 @@ data class SkeinUiState(
     }
 
     fun overlapsForSession(sessionId: String): List<FileOverlap> {
-        val sess = sessions.firstOrNull { it.id == sessionId }
+        val sess = findSession(sessionId)
         val candidates = if (sess != null && sess.projectId.isNotBlank()) {
             peerOverlaps[sess.projectId].orEmpty()
         } else {
@@ -696,7 +720,7 @@ data class SkeinUiState(
 
     fun isHostSyncingForSession(sessionId: String): Boolean {
         if (!isAnyHostSyncing) return false
-        val sessionHostId = sessions.firstOrNull { it.id == sessionId }?.hostId.orEmpty()
+        val sessionHostId = findSession(sessionId)?.hostId.orEmpty()
         return if (sessionHostId.isBlank()) {
             true
         } else {
@@ -712,7 +736,16 @@ data class SkeinUiState(
             sessions = sessions.associateBy { it.id },
             approvals = approvals.groupBy { it.sessionId },
         )
+
+    fun artifactsForWorkspace(hostId: String, projectId: String, worktreeId: String): WorkspaceArtifactsResult? =
+        artifactsByWorkspace[workspaceCacheKey(hostId, projectId, worktreeId)]
+
+    fun backupsForWorkspace(hostId: String, projectId: String, worktreeId: String): List<WorkspaceBackupEntry> =
+        backupsByWorkspace[workspaceCacheKey(hostId, projectId, worktreeId)].orEmpty()
 }
+
+fun workspaceCacheKey(hostId: String, projectId: String, worktreeId: String): String =
+    "${hostId.trim()}|${projectId.trim()}|${worktreeId.trim()}"
 
 interface AppPreferences {
     fun getThemeId(): SkeinThemeId
@@ -890,6 +923,7 @@ class SkeinAppViewModel(
     private val lastPersistedSeqByHost = HashMap<String, Long>()
     private val lastSeqFlushMsByHost = HashMap<String, Long>()
     private var usageRequestSeq = 0L
+    private var archivedSessionsRequestSeq = 0L
     private var draftSubmissionSeq = 0L
 
     private var hasBaselineSnapshot = false
@@ -920,7 +954,7 @@ class SkeinAppViewModel(
             )
         }
         val state = _uiState.value
-        val sess = state.sessions.firstOrNull { it.id == sessionId }
+        val sess = state.findSession(sessionId)
         if (sess != null && sess.unread) {
             setSessionUnread(sessionId, false)
         }
@@ -944,6 +978,65 @@ class SkeinAppViewModel(
 
     fun openApprovals() {
         _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.Approvals) }
+    }
+
+    fun openArchivedSessions() {
+        _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.ArchivedSessions) }
+        refreshArchivedSessions()
+    }
+
+    fun refreshArchivedSessions() {
+        val client = activeClient ?: return
+        val state = _uiState.value
+        val targetHostIds = if (state.demoMode) {
+            state.hosts.map { it.host.id }.filter { it.isNotBlank() }.distinct()
+        } else {
+            state.hosts
+                .filter { it.isLive || it.host.connected }
+                .map { it.host.id }
+                .filter { it.isNotBlank() }
+                .distinct()
+        }
+        val reqSeq = mapLock.withLock {
+            archivedSessionsRequestSeq += 1L
+            archivedSessionsRequestSeq
+        }
+        if (targetHostIds.isEmpty()) {
+            _uiState.update { it.copy(archivedSessionsLoading = false) }
+            return
+        }
+        _uiState.update { it.copy(archivedSessionsLoading = true) }
+        vmScope.launch {
+            val collected = LinkedHashMap<String, Session>()
+            var anySuccess = false
+            for (hostId in targetHostIds) {
+                val res = client.listSessions(hostId, "", includeArchived = true)
+                if (activeClient !== client) return@launch
+                res.onSuccess { list ->
+                    anySuccess = true
+                    list.forEach { s ->
+                        if (s.archived) {
+                            collected[s.id] = s
+                        }
+                    }
+                }
+            }
+            val isLatest = mapLock.withLock { reqSeq == archivedSessionsRequestSeq }
+            if (!isLatest || activeClient !== client) return@launch
+            if (anySuccess) {
+                val sorted = collected.values.sortedByDescending { it.updatedAt }
+                _uiState.update { cur ->
+                    cur.copy(
+                        archivedSessions = sorted,
+                        archivedSessionsLoading = false,
+                    )
+                }
+            } else {
+                _uiState.update { cur ->
+                    cur.copy(archivedSessionsLoading = false)
+                }
+            }
+        }
     }
 
     fun refreshUsage(forcePricing: Boolean = false) {
@@ -1048,7 +1141,7 @@ class SkeinAppViewModel(
                         )
                     }
                     val state = _uiState.value
-                    val sess = state.sessions.firstOrNull { it.id == sid }
+                    val sess = state.findSession(sid)
                     if (sess != null && sess.unread) {
                         setSessionUnread(sid, false)
                     }
@@ -1104,6 +1197,8 @@ class SkeinAppViewModel(
                 bannerMessage = null,
                 detailRoute = null,
                 draftSession = null,
+                archivedSessions = emptyList(),
+                archivedSessionsLoading = false,
                 modelSwitchInFlight = false,
                 modelSwitchError = null,
                 usageSummary = null,
@@ -1321,6 +1416,9 @@ class SkeinAppViewModel(
             if (!_uiState.value.demoMode) {
                 tokenStore.removeHost(hostId)
             }
+            _uiState.update { cur ->
+                cur.copy(archivedSessions = cur.archivedSessions.filterNot { it.hostId == hostId })
+            }
             mapLock.withLock {
                 connectingHostIds.remove(hostId)
                 lastPersistedSeqByHost.remove(hostId)
@@ -1512,6 +1610,9 @@ class SkeinAppViewModel(
 
     fun setShowArchivedSessions(show: Boolean) {
         _uiState.update { it.copy(showArchivedSessions = show) }
+        if (show) {
+            refreshArchivedSessions()
+        }
     }
 
     fun setDefaultHarness(harness: String) {
@@ -1585,17 +1686,35 @@ class SkeinAppViewModel(
 
     // --- Projects, Worktrees, Branches, Files, Diff & Linear Merge ---
 
-    fun openProject(hostId: String, rootPath: String, name: String = "") {
+    fun openProject(
+        hostId: String,
+        rootPath: String,
+        name: String = "",
+        workspaceProfile: String = ProtocolConstants.WORKSPACE_PROFILE_AUTO,
+    ) {
         val trimmedPath = rootPath.trim()
         if (trimmedPath.isEmpty()) {
             _uiState.update { it.copy(bannerMessage = UiMessageSpec.StringKeySpec(SkeinStr.project_err_empty_path)) }
             return
         }
         val client = activeClient ?: return
+        val normalizedProfile = workspaceProfile.trim().lowercase()
         vmScope.launch {
-            client.openProjectWithName(hostId, trimmedPath, name.trim()).onSuccess { proj ->
-                _uiState.update {
-                    it.copy(
+            client.openProjectWithName(hostId, trimmedPath, name.trim()).onSuccess { openedProj ->
+                var proj = openedProj
+                if (normalizedProfile.isNotEmpty() && normalizedProfile != ProtocolConstants.WORKSPACE_PROFILE_AUTO) {
+                    client.setProjectProfile(hostId, proj.id, normalizedProfile).onSuccess { updated ->
+                        proj = updated
+                    }
+                }
+                _uiState.update { cur ->
+                    val mergedProjects = if (cur.projects.any { it.id == proj.id }) {
+                        cur.projects.map { if (it.id == proj.id) proj else it }
+                    } else {
+                        cur.projects + proj
+                    }
+                    cur.copy(
+                        projects = mergedProjects,
                         projectOpenModalVisible = false,
                         projectModalDismissedEmpty = false,
                     )
@@ -1609,13 +1728,263 @@ class SkeinAppViewModel(
                 if (!hasWorktrees) {
                     refreshWorktrees(hostId, proj.id)
                 }
-                if (!hasBranches) {
+                if (proj.isGit && !hasBranches) {
                     refreshBranches(hostId, proj.id)
+                }
+                if (!proj.isGit || proj.effectiveProfile == ProtocolConstants.WORKSPACE_PROFILE_OFFICE) {
+                    loadWorkspaceArtifacts(hostId, proj.id, "")
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
             }
         }
+    }
+
+    fun setProjectProfile(hostId: String, projectId: String, profile: String) {
+        val normalized = profile.trim().lowercase().ifEmpty { ProtocolConstants.WORKSPACE_PROFILE_AUTO }
+        val resolvedHostId = _uiState.value.resolveHostId(hostId)
+        val client = activeClient ?: return
+        vmScope.launch {
+            client.setProjectProfile(resolvedHostId, projectId, normalized).onSuccess { updated ->
+                _uiState.update { cur ->
+                    val nextProjects = cur.projects.map { p ->
+                        if (p.id == projectId) updated else p
+                    }
+                    cur.copy(projects = nextProjects)
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun loadWorkspaceArtifacts(
+        hostId: String,
+        projectId: String,
+        worktreeId: String = "",
+        query: String = "",
+        category: String = "",
+    ) {
+        val client = activeClient ?: return
+        val resolvedHostId = _uiState.value.resolveHostId(hostId)
+        val cacheKey = workspaceCacheKey(resolvedHostId, projectId, worktreeId)
+        _uiState.update { it.copy(artifactsLoading = true) }
+        vmScope.launch {
+            client.listWorkspaceArtifacts(
+                hostId = resolvedHostId,
+                projectId = projectId,
+                worktreeId = worktreeId,
+                query = query.trim(),
+                category = category.trim(),
+            ).onSuccess { result ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        artifactsByWorkspace = cur.artifactsByWorkspace + (cacheKey to result),
+                        artifactsLoading = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        artifactsLoading = false,
+                        bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
+                    )
+                }
+            }
+        }
+    }
+
+    fun previewWorkspaceTable(
+        hostId: String,
+        projectId: String,
+        worktreeId: String = "",
+        path: String,
+        sheet: String = "",
+        offsetRow: Int = 0,
+    ) {
+        val trimmedPath = path.trim()
+        if (trimmedPath.isEmpty()) return
+        val client = activeClient ?: return
+        val resolvedHostId = _uiState.value.resolveHostId(hostId)
+        _uiState.update {
+            it.copy(
+                tablePreviewLoading = true,
+                tablePreviewError = null,
+            )
+        }
+        vmScope.launch {
+            client.previewWorkspaceTable(
+                hostId = resolvedHostId,
+                projectId = projectId,
+                worktreeId = worktreeId,
+                filePath = trimmedPath,
+                sheet = sheet.trim(),
+                offsetRow = offsetRow.coerceAtLeast(0),
+            ).onSuccess { preview ->
+                _uiState.update { cur ->
+                    val merged = if (offsetRow > 0 &&
+                        cur.activeTablePreview != null &&
+                        cur.activeTablePreview.path == preview.path &&
+                        cur.activeTablePreview.activeSheet == preview.activeSheet
+                    ) {
+                        preview.copy(rows = cur.activeTablePreview.rows + preview.rows)
+                    } else {
+                        preview
+                    }
+                    cur.copy(
+                        activeTablePreview = merged,
+                        tablePreviewLoading = false,
+                        tablePreviewError = null,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        tablePreviewLoading = false,
+                        tablePreviewError = err.message?.takeIf { m -> m.isNotBlank() } ?: err.toString(),
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearTablePreview() {
+        _uiState.update {
+            it.copy(
+                activeTablePreview = null,
+                tablePreviewLoading = false,
+                tablePreviewError = null,
+            )
+        }
+    }
+
+    fun downloadWorkspaceFile(
+        hostId: String,
+        projectId: String,
+        worktreeId: String = "",
+        path: String,
+        onResult: (Result<Pair<WorkspaceReadFileResult, ByteArray>>) -> Unit,
+    ) {
+        val trimmedPath = path.trim()
+        if (trimmedPath.isEmpty()) {
+            onResult(Result.failure(IllegalArgumentException("empty file path")))
+            return
+        }
+        val client = activeClient
+        if (client == null) {
+            onResult(Result.failure(IllegalStateException("no active client")))
+            return
+        }
+        val resolvedHostId = _uiState.value.resolveHostId(hostId)
+        vmScope.launch {
+            val res = client.readWorkspaceFileAll(
+                hostId = resolvedHostId,
+                projectId = projectId,
+                worktreeId = worktreeId,
+                filePath = trimmedPath,
+            ).map { (bytes, meta) -> meta to bytes }
+            onResult(res)
+        }
+    }
+
+    suspend fun readWorkspaceFileBytes(
+        hostId: String,
+        projectId: String,
+        worktreeId: String = "",
+        path: String,
+    ): ByteArray? {
+        val trimmedPath = path.trim()
+        if (trimmedPath.isEmpty()) return null
+        val client = activeClient ?: return null
+        val resolvedHostId = _uiState.value.resolveHostId(hostId)
+        return client.readWorkspaceFileAll(
+            hostId = resolvedHostId,
+            projectId = projectId,
+            worktreeId = worktreeId,
+            filePath = trimmedPath,
+            maxTotalBytes = 8L * 1024L * 1024L,
+        ).getOrNull()?.first
+    }
+
+    fun loadWorkspaceBackups(
+        hostId: String,
+        projectId: String,
+        worktreeId: String = "",
+        path: String = "",
+    ) {
+        val client = activeClient ?: return
+        val resolvedHostId = _uiState.value.resolveHostId(hostId)
+        val cacheKey = workspaceCacheKey(resolvedHostId, projectId, worktreeId)
+        vmScope.launch {
+            client.listWorkspaceBackups(
+                hostId = resolvedHostId,
+                projectId = projectId,
+                worktreeId = worktreeId,
+                filePath = path.trim(),
+            ).onSuccess { res ->
+                _uiState.update { cur ->
+                    cur.copy(backupsByWorkspace = cur.backupsByWorkspace + (cacheKey to res.backups))
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun restoreWorkspaceBackup(
+        hostId: String,
+        projectId: String,
+        worktreeId: String = "",
+        backupId: String,
+    ) {
+        val trimmedId = backupId.trim()
+        if (trimmedId.isEmpty()) return
+        val client = activeClient ?: return
+        val resolvedHostId = _uiState.value.resolveHostId(hostId)
+        vmScope.launch {
+            client.restoreWorkspaceBackup(
+                hostId = resolvedHostId,
+                projectId = projectId,
+                worktreeId = worktreeId,
+                backupId = trimmedId,
+            ).onSuccess {
+                loadWorkspaceBackups(resolvedHostId, projectId, worktreeId)
+                loadWorkspaceArtifacts(resolvedHostId, projectId, worktreeId)
+                if (worktreeId.isNotBlank()) {
+                    refreshDiff(resolvedHostId, worktreeId)
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
+    fun probeOfficeToolchain(hostId: String, force: Boolean = false) {
+        val client = activeClient ?: return
+        val resolvedHostId = _uiState.value.resolveHostId(hostId)
+        if (resolvedHostId.isBlank()) return
+        _uiState.update { it.copy(officeToolchainLoading = true) }
+        vmScope.launch {
+            client.probeOfficeToolchain(resolvedHostId, force).onSuccess { report ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        officeToolchainByHost = cur.officeToolchainByHost + (resolvedHostId to report),
+                        officeToolchainLoading = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        officeToolchainLoading = false,
+                        bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleWideReading() {
+        _uiState.update { it.copy(wideReadingMode = !it.wideReadingMode) }
     }
 
     fun removeProject(hostId: String, projectId: String) {
@@ -1863,7 +2232,9 @@ class SkeinAppViewModel(
             )
         }
         if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
-            refreshBranches(resolvedHostId, resolvedProjectId)
+            if (resolvedProject?.isGit != false) {
+                refreshBranches(resolvedHostId, resolvedProjectId)
+            }
             refreshWorktrees(resolvedHostId, resolvedProjectId)
         }
     }
@@ -2022,22 +2393,79 @@ class SkeinAppViewModel(
     fun renameSession(sessionId: String, title: String) {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         vmScope.launch {
-            client.renameSession(session.hostId, sessionId, trimmed).onFailure { err ->
+            client.renameSession(session.hostId, sessionId, trimmed).onSuccess { updated ->
+                if (activeClient !== client) return@onSuccess
+                val resolvedTitle = updated.title.ifBlank { trimmed }
+                _uiState.update { cur ->
+                    val nextArchived = if (cur.archivedSessions.any { it.id == sessionId }) {
+                        cur.archivedSessions.map { s ->
+                            if (s.id == sessionId) s.copy(title = resolvedTitle) else s
+                        }
+                    } else {
+                        cur.archivedSessions
+                    }
+                    cur.copy(archivedSessions = nextArchived)
+                }
+            }.onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
             }
         }
     }
 
     fun archiveSession(sessionId: String, archived: Boolean = true) {
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         vmScope.launch {
             client.archiveSession(session.hostId, sessionId, archived).onSuccess {
-                if (archived && (_uiState.value.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId == sessionId) {
-                    _uiState.update { it.copy(detailRoute = null) }
+                if (activeClient !== client) return@onSuccess
+                if (archived) {
+                    _uiState.update { cur ->
+                        val archivedEntry = session.copy(archived = true)
+                        val nextArchived = (cur.archivedSessions.filterNot { it.id == sessionId } + archivedEntry)
+                            .sortedByDescending { it.updatedAt }
+                        val nextRoute = if ((cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId == sessionId) {
+                            null
+                        } else {
+                            cur.detailRoute
+                        }
+                        cur.copy(
+                            archivedSessions = nextArchived,
+                            detailRoute = nextRoute,
+                        )
+                    }
+                } else {
+                    _uiState.update { cur ->
+                        val nextArchived = cur.archivedSessions.filterNot { it.id == sessionId }
+                        val reactivated = session.copy(archived = false)
+                        val hasInActive = cur.sessions.any { it.id == sessionId }
+                        val nextSessions = if (hasInActive) {
+                            cur.sessions.map { if (it.id == sessionId) reactivated else it }
+                        } else {
+                            (cur.sessions + reactivated).sortedWith(
+                                compareByDescending<Session> { it.unreadApprovals > 0 }
+                                    .thenByDescending { it.status == ProtocolConstants.SESSION_RUNNING }
+                                    .thenByDescending { it.updatedAt },
+                            )
+                        }
+                        val updatedState = cur.copy(
+                            archivedSessions = nextArchived,
+                            sessions = nextSessions,
+                        )
+                        updatedState.copy(
+                            groupedSessions = SidebarGroupingFallback.groupSessions(
+                                snap = updatedState.toGroupingSnapshot(),
+                                mode = updatedState.groupMode,
+                                sortOrder = updatedState.sortOrder,
+                                query = "",
+                            ),
+                        )
+                    }
+                    if (session.hostId.isNotBlank()) {
+                        refreshSessions(session.hostId, "", false)
+                    }
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
@@ -2046,7 +2474,7 @@ class SkeinAppViewModel(
     }
 
     fun sleepSession(sessionId: String) {
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         vmScope.launch {
             client.sleepSession(session.hostId, sessionId).onFailure { err ->
@@ -2056,7 +2484,7 @@ class SkeinAppViewModel(
     }
 
     fun setSessionUnread(sessionId: String, unread: Boolean) {
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         vmScope.launch {
             client.setSessionState(session.hostId, sessionId, unread = unread).onFailure { err ->
@@ -2066,7 +2494,7 @@ class SkeinAppViewModel(
     }
 
     fun setSessionMuted(sessionId: String, muted: Boolean) {
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         vmScope.launch {
             client.setSessionState(session.hostId, sessionId, muted = muted).onFailure { err ->
@@ -2076,7 +2504,7 @@ class SkeinAppViewModel(
     }
 
     fun deleteSession(sessionId: String) {
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         _uiState.update { cur ->
             val nextRoute = if ((cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId == sessionId) {
@@ -2084,7 +2512,10 @@ class SkeinAppViewModel(
             } else {
                 cur.detailRoute
             }
-            cur.copy(detailRoute = nextRoute)
+            cur.copy(
+                detailRoute = nextRoute,
+                archivedSessions = cur.archivedSessions.filterNot { it.id == sessionId },
+            )
         }
         vmScope.launch {
             client.deleteSession(session.hostId, sessionId).onFailure { err ->
@@ -2331,7 +2762,7 @@ class SkeinAppViewModel(
     }
 
     fun refreshSessionCommands(sessionId: String) {
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         vmScope.launch {
             client.listSessionCommands(session.hostId, sessionId).onSuccess { cmds ->
@@ -2682,6 +3113,47 @@ class SkeinAppViewModel(
         }
     }
 
+    fun loadProjectMemories(hostId: String, projectId: String) {
+        refreshMemories(hostId, projectId, sessionId = "", scope = "")
+    }
+
+    fun upsertProjectMemory(
+        hostId: String,
+        projectId: String,
+        scope: String,
+        key: String,
+        content: String,
+    ) {
+        upsertMemory(
+            hostId = hostId,
+            projectId = projectId,
+            sessionId = "",
+            scope = scope,
+            key = key,
+            content = content,
+            tags = emptyList(),
+        )
+    }
+
+    fun deleteProjectMemory(hostId: String, projectId: String, scope: String, key: String) {
+        val trimmedKey = key.trim()
+        if (trimmedKey.isEmpty()) return
+        val client = activeClient ?: return
+        val resolvedHostId = _uiState.value.resolveHostId(hostId)
+        vmScope.launch {
+            client.deleteMemory(
+                hostId = resolvedHostId,
+                projectId = projectId,
+                scope = scope.ifBlank { "project" },
+                key = trimmedKey,
+            ).onSuccess {
+                refreshMemories(resolvedHostId, projectId)
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            }
+        }
+    }
+
     // --- Peer Collaboration ---
 
     fun refreshPeers(hostId: String, projectId: String) {
@@ -2785,7 +3257,27 @@ class SkeinAppViewModel(
         files: List<DiffFileStat>,
         mode: DiffOrderMode = _uiState.value.diffOrder,
     ): List<OrderedDiffFile> =
-        activeClient?.orderDiffFiles(files, mode.id) ?: emptyList()
+        activeClient?.orderDiffFiles(files, mode.id) ?: LocalProtocolRules.orderDiffFiles(files, mode.id)
+
+    fun orderDiffFilesForProfile(
+        files: List<DiffFileStat>,
+        mode: DiffOrderMode = _uiState.value.diffOrder,
+        profile: String = ProtocolConstants.WORKSPACE_PROFILE_CODE,
+    ): List<OrderedDiffFile> =
+        activeClient?.orderDiffFilesForProfile(files, mode.id, profile)
+            ?: LocalProtocolRules.orderDiffFilesForProfile(files, mode.id, profile)
+
+    fun formatTableTSV(table: MarkdownTableDto): String =
+        activeClient?.formatMarkdownTableTSV(table) ?: LocalProtocolRules.formatMarkdownTableTSV(table)
+
+    fun formatTableCSV(table: MarkdownTableDto, withBOM: Boolean = true): String =
+        activeClient?.formatMarkdownTableCSV(table, withBOM) ?: LocalProtocolRules.formatMarkdownTableCSV(table, withBOM)
+
+    fun stripMarkdownToPlainText(markdown: String): String =
+        activeClient?.stripMarkdownToPlainText(markdown) ?: LocalProtocolRules.stripMarkdownToPlainText(markdown)
+
+    fun extractMarkdownOutline(markdown: String): List<OutlineHeadingDto> =
+        activeClient?.extractMarkdownOutline(markdown) ?: LocalProtocolRules.extractMarkdownOutline(markdown)
 
     fun parseUnifiedPatch(patch: String): List<ParsedDiffFile> =
         activeClient?.parseUnifiedPatch(patch) ?: emptyList()
@@ -3133,7 +3625,9 @@ class SkeinAppViewModel(
         }
         collectorJobs = listOf(stateJob, tokenJob, securityJob, ptyOutJob, ptyClosedJob)
 
-        if (savedRecords.isNotEmpty()) {
+        if (demoMode) {
+            refreshArchivedSessions()
+        } else if (savedRecords.isNotEmpty()) {
             vmScope.launch {
                 runCatching { client.restoreHosts(savedRecords) }
                 savedRecords.forEach { rec ->
@@ -3321,11 +3815,10 @@ class SkeinAppViewModel(
                 cur.peerPolicies[key]?.let { mergedPeerPolicies[key] = it }
             }
             val activeDetailSid = (cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
-            val prevSessionById = cur.sessions.associateBy { it.id }
             val mergedTimelines = snap.timelines.toMutableMap()
             cur.timelines.forEach { (sid, prevTl) ->
                 val keepOnDisconnectOrTransient = sid in snap.sessions ||
-                    (sid == activeDetailSid && prevSessionById[sid]?.let { prevSess ->
+                    (sid == activeDetailSid && cur.findSession(sid)?.let { prevSess ->
                         prevSess.hostId in activeHostIds || (prevSess.hostId.isBlank() && activeHostIds.isNotEmpty())
                     } == true)
                 if (keepOnDisconnectOrTransient && prevTl.hasConversationHistory()) {
@@ -3375,7 +3868,7 @@ class SkeinAppViewModel(
             val postState = _uiState.value
             val openSid = (postState.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
             if (!openSid.isNullOrBlank() && postState.timelines[openSid]?.hasConversationHistory() != true) {
-                val openSess = postState.sessions.firstOrNull { it.id == openSid }
+                val openSess = postState.findSession(openSid)
                 val openHostId = postState.resolveHostId(openSess?.hostId.orEmpty())
                 if (openHostId in newlyLiveHostIds) {
                     hydrateHost(openHostId)
@@ -3384,6 +3877,7 @@ class SkeinAppViewModel(
             if (postState.currentTab == MainTab.USAGE) {
                 refreshUsage()
             }
+            refreshArchivedSessions()
         }
         forwardLiveActivity(liveSnap)
     }

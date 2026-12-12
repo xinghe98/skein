@@ -66,6 +66,8 @@ import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
+import io.github.xinghe98.skein.ui.components.formatFileSizeBytes
+import io.github.xinghe98.skein.ui.components.isOfficeDeliverableExtension
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -80,21 +82,40 @@ fun FilesTreePane(
     actions: SkeinUiActions,
     onOpenFileInDiff: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenBinaryArtifact: ((DiffFileStat) -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
 
-    val session = remember(uiState.sessions, sessionId) {
-        uiState.sessions.firstOrNull { it.id == sessionId }
+    val session = remember(uiState.sessions, uiState.archivedSessions, sessionId) {
+        uiState.findSession(sessionId)
     }
-    val hostId = session?.hostId.orEmpty()
+    val project = remember(uiState.projects, session?.projectId) {
+        uiState.projects.firstOrNull { it.id == session?.projectId }
+    }
+    val effectiveProfile = project?.effectiveProfile ?: ProtocolConstants.WORKSPACE_PROFILE_CODE
+    val hostId = uiState.resolveHostId(session?.hostId.orEmpty())
+    val projectId = session?.projectId.orEmpty()
     val diff = uiState.diffForSession(sessionId)
     val worktreeId = diff?.worktreeId?.ifBlank { session?.worktreeId.orEmpty() }
         ?: session?.worktreeId.orEmpty()
     val canRefresh = hostId.isNotBlank() && worktreeId.isNotBlank()
 
     var searchQuery by rememberSaveable(sessionId) { mutableStateOf("") }
+    var previewArtifactPath by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
+
+    val handleFileTap: (DiffFileStat) -> Unit = { stat ->
+        if (stat.binary || isOfficeDeliverableExtension(stat.path)) {
+            if (onOpenBinaryArtifact != null) {
+                onOpenBinaryArtifact(stat)
+            } else {
+                previewArtifactPath = stat.path
+            }
+        } else {
+            onOpenFileInDiff(stat.path)
+        }
+    }
 
     val fileStats = remember(diff?.files, diff?.patch) {
         val explicit = diff?.files.orEmpty()
@@ -113,11 +134,11 @@ fun FilesTreePane(
         }
     }
 
-    val orderedFiles = remember(fileStats, uiState.diffOrder) {
+    val orderedFiles = remember(fileStats, uiState.diffOrder, effectiveProfile) {
         if (fileStats.isEmpty()) {
             emptyList()
         } else {
-            val fromBridge = actions.orderDiffFiles(fileStats, uiState.diffOrder)
+            val fromBridge = actions.onOrderDiffFilesForProfile(fileStats, uiState.diffOrder, effectiveProfile)
             if (fromBridge.isNotEmpty()) {
                 fromBridge
             } else {
@@ -406,7 +427,7 @@ fun FilesTreePane(
                                     annotationCount = notesCountByFile[entry.stat.path] ?: 0,
                                     hasOverlap = entry.stat.path in overlapPaths,
                                     showBottomDivider = idx < entries.lastIndex,
-                                    onClick = { onOpenFileInDiff(entry.stat.path) },
+                                    onClick = { handleFileTap(entry.stat) },
                                 )
                             }
                         }
@@ -435,12 +456,28 @@ fun FilesTreePane(
                             annotationCount = notesCountByFile[entry.stat.path] ?: 0,
                             hasOverlap = entry.stat.path in overlapPaths,
                             showBottomDivider = idx < filteredFiles.lastIndex,
-                            onClick = { onOpenFileInDiff(entry.stat.path) },
+                            onClick = { handleFileTap(entry.stat) },
                         )
                     }
                 }
             }
         }
+    }
+
+    val activePreviewPath = previewArtifactPath
+    if (activePreviewPath != null && hostId.isNotBlank()) {
+        WorkspaceArtifactPreviewModal(
+            hostId = hostId,
+            projectId = projectId,
+            worktreeId = worktreeId,
+            filePath = activePreviewPath,
+            uiState = uiState,
+            actions = actions,
+            onDismiss = {
+                previewArtifactPath = null
+                actions.onClearTablePreview()
+            },
+        )
     }
 }
 
@@ -617,10 +654,37 @@ private fun DiffFileSegmentedRow(
                 }
             }
 
-            DiffStatsText(
-                additions = entry.stat.additions,
-                deletions = entry.stat.deletions,
-            )
+            val isBinaryOrOffice = entry.stat.binary || isOfficeDeliverableExtension(entry.stat.path)
+            if (isBinaryOrOffice) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    val catBadge = if (entry.stat.category.isNotBlank()) {
+                        artifactCategoryLabel(entry.stat.category)
+                    } else {
+                        skeinString(SkeinStr.artifacts_binary_badge)
+                    }
+                    SkeinPill(
+                        label = catBadge,
+                        accentColor = colors.activeControlTint,
+                    )
+                    if (entry.stat.sizeBytes > 0L) {
+                        Text(
+                            text = formatFileSizeBytes(entry.stat.sizeBytes),
+                            color = colors.textMuted,
+                            style = SkeinTypographyTokens.monoSmall.copy(fontSize = 10.5.sp),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            } else {
+                DiffStatsText(
+                    additions = entry.stat.additions,
+                    deletions = entry.stat.deletions,
+                )
+            }
         }
     }
 }

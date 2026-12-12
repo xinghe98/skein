@@ -169,7 +169,7 @@ func TestIMENormalGateAcrossContextsAndModalCloseRecovery(t *testing.T) {
 	if !app.IsProjectModalOpen() {
 		t.Fatal("expected New Project modal open after <Cmd-o>")
 	}
-	clickByRole(t, tt, ui.RoleTextField, "Or enter repository path")
+	clickByRole(t, tt, ui.RoleTextField, "Or enter folder or repository path")
 	assertOSIMEEnabled(t, tt, "project-modal-manual-input")
 	tt.Type("/tmp/draft")
 	tt.Key(0, ui.KeyEscape)

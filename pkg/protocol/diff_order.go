@@ -253,3 +253,134 @@ func OrderDiffFiles(files []DiffFileStat, mode string) []OrderedDiffFile {
 	})
 	return out
 }
+
+// ClassifyDiffFileForProfile categorizes a file path according to the active workspace profile.
+// Non-office profiles delegate verbatim to ClassifyDiffFile.
+// Under WorkspaceProfileOffice, office deliverables (spreadsheets, documents, decks, PDFs,
+// Markdown/text prose, and chart images) surface as DiffImportanceCore with their canonical
+// artifact category as reason, scripts/code/config are DiffImportanceSupporting, and temporary
+// or internal/lock files (~$*, .DS_Store, Thumbs.db, .skein/*) are DiffImportanceMuted.
+func ClassifyDiffFileForProfile(filePath string, profile WorkspaceProfile) (DiffFileImportance, string) {
+	if profile != WorkspaceProfileOffice {
+		return ClassifyDiffFile(filePath)
+	}
+
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(filePath), "\\", "/"))
+	norm = strings.TrimPrefix(norm, "./")
+	norm = strings.TrimPrefix(norm, "/")
+	if norm == "" {
+		return DiffImportanceSupporting, "other"
+	}
+
+	base := path.Base(norm)
+	segments := strings.Split(norm, "/")
+	dirSegments := segments[:max(0, len(segments)-1)]
+
+	// 1. Muted: Office lock/temp files, OS metadata, internal .skein storage, and lockfiles.
+	if strings.HasPrefix(base, "~$") ||
+		strings.HasPrefix(base, ".~lock.") ||
+		base == ".ds_store" ||
+		base == "thumbs.db" ||
+		base == "desktop.ini" ||
+		strings.HasSuffix(base, ".tmp") ||
+		strings.HasSuffix(base, ".bak") ||
+		strings.HasSuffix(base, ".swp") {
+		return DiffImportanceMuted, "temp"
+	}
+	for _, seg := range dirSegments {
+		if seg == ".skein" {
+			return DiffImportanceMuted, "internal"
+		}
+		if reason, ok := diffMutedDirs[seg]; ok {
+			return DiffImportanceMuted, reason
+		}
+	}
+	if base == ".skein" {
+		return DiffImportanceMuted, "internal"
+	}
+	if diffLockFiles[base] {
+		return DiffImportanceMuted, "lockfile"
+	}
+	if strings.HasSuffix(base, ".min.js") || strings.HasSuffix(base, ".min.css") {
+		return DiffImportanceMuted, "minified"
+	}
+	if strings.HasSuffix(base, ".snap") {
+		return DiffImportanceMuted, "snapshot"
+	}
+
+	// 2. Core: Office deliverables (spreadsheets, docs, presentations, PDFs, prose, chart images).
+	if IsOfficeDeliverableExt(norm) {
+		return DiffImportanceCore, ClassifyArtifactCategory(norm)
+	}
+
+	// 3. Supporting: scripts, code, data/config files, and anything else.
+	ext := path.Ext(base)
+	switch ext {
+	case ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd":
+		return DiffImportanceSupporting, "script"
+	case ".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".env", ".xml":
+		return DiffImportanceSupporting, "config"
+	}
+	if diffCoreExts[ext] {
+		return DiffImportanceSupporting, "code"
+	}
+	return DiffImportanceSupporting, "other"
+}
+
+// OrderDiffFilesForProfile orders changed files using profile-aware importance rules.
+// Non-office profiles delegate verbatim to OrderDiffFiles.
+func OrderDiffFilesForProfile(files []DiffFileStat, mode string, profile WorkspaceProfile) []OrderedDiffFile {
+	if profile != WorkspaceProfileOffice {
+		return OrderDiffFiles(files, mode)
+	}
+	if len(files) == 0 {
+		return nil
+	}
+
+	out := make([]OrderedDiffFile, len(files))
+	for i, st := range files {
+		imp, reason := ClassifyDiffFileForProfile(st.Path, profile)
+		out[i] = OrderedDiffFile{
+			OriginalIdx: i,
+			Stat:        st,
+			Importance:  imp,
+			Reason:      reason,
+		}
+	}
+
+	normalizedMode := strings.ToLower(strings.TrimSpace(mode))
+	if normalizedMode == DiffOrderAlpha {
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Stat.Path != out[j].Stat.Path {
+				return out[i].Stat.Path < out[j].Stat.Path
+			}
+			return out[i].OriginalIdx < out[j].OriginalIdx
+		})
+		return out
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		ri := diffImportanceRank(out[i].Importance)
+		rj := diffImportanceRank(out[j].Importance)
+		if ri != rj {
+			return ri < rj
+		}
+		magI := out[i].Stat.Additions + out[i].Stat.Deletions
+		magJ := out[j].Stat.Additions + out[j].Stat.Deletions
+		if magI != magJ {
+			return magI > magJ
+		}
+		if out[i].Stat.ModifiedAt != nil && out[j].Stat.ModifiedAt != nil &&
+			!out[i].Stat.ModifiedAt.Equal(*out[j].Stat.ModifiedAt) {
+			return out[i].Stat.ModifiedAt.After(*out[j].Stat.ModifiedAt)
+		}
+		if out[i].Stat.SizeBytes != out[j].Stat.SizeBytes {
+			return out[i].Stat.SizeBytes > out[j].Stat.SizeBytes
+		}
+		if out[i].Stat.Path != out[j].Stat.Path {
+			return out[i].Stat.Path < out[j].Stat.Path
+		}
+		return out[i].OriginalIdx < out[j].OriginalIdx
+	})
+	return out
+}

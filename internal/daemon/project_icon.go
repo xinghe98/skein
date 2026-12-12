@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"image"
 	"io"
 	"net/url"
@@ -191,7 +192,20 @@ func (s *projectIconScanner) discoverTier1() (DiscoveredProjectIcon, bool) {
 		return icon, true
 	}
 
-	// 7. Web manifests
+	// 7. .NET project manifests (*.csproj, *.fsproj, *.vbproj at root, src/*, apps/*)
+	if icon, ok := s.tryDotNetProjectManifests(appSubdirs); ok {
+		return icon, true
+	}
+
+	// 8. Flutter pubspec.yaml / flutter_launcher_icons.yaml
+	if icon, ok := s.tryFlutterManifest(filepath.Join(s.evalRoot, "flutter_launcher_icons.yaml")); ok {
+		return icon, true
+	}
+	if icon, ok := s.tryFlutterManifest(filepath.Join(s.evalRoot, "pubspec.yaml")); ok {
+		return icon, true
+	}
+
+	// 9. Web & Browser Extension manifests (supports both Web App Manifest array and MV2/MV3 object map)
 	webManifests := []string{
 		"public/manifest.webmanifest",
 		"public/site.webmanifest",
@@ -200,6 +214,13 @@ func (s *projectIconScanner) discoverTier1() (DiscoveredProjectIcon, bool) {
 		"manifest.json",
 		"static/manifest.json",
 		"app/manifest.json",
+		"web/manifest.json",
+		"frontend/public/manifest.webmanifest",
+		"frontend/public/manifest.json",
+		"web/public/manifest.webmanifest",
+		"web/public/manifest.json",
+		"client/public/manifest.webmanifest",
+		"client/public/manifest.json",
 	}
 	for _, rel := range webManifests {
 		if icon, ok := s.tryWebManifest(filepath.Join(s.evalRoot, filepath.FromSlash(rel))); ok {
@@ -207,12 +228,17 @@ func (s *projectIconScanner) discoverTier1() (DiscoveredProjectIcon, bool) {
 		}
 	}
 
-	// 8. HTML icon links
+	// 10. HTML icon links
 	htmlFiles := []string{
 		"index.html",
 		"public/index.html",
 		"src/index.html",
 		"app/index.html",
+		"web/index.html",
+		"frontend/index.html",
+		"frontend/public/index.html",
+		"client/index.html",
+		"client/public/index.html",
 	}
 	for _, rel := range htmlFiles {
 		if icon, ok := s.tryHTMLIconLinks(filepath.Join(s.evalRoot, filepath.FromSlash(rel))); ok {
@@ -423,55 +449,82 @@ func (s *projectIconScanner) tryWebManifest(manifestPath string) (DiscoveredProj
 		return DiscoveredProjectIcon{}, false
 	}
 	var mf struct {
-		Icons []struct {
+		Icons json.RawMessage `json:"icons"`
+	}
+	if err := json.Unmarshal(trimUTF8BOM(raw), &mf); err != nil {
+		return DiscoveredProjectIcon{}, false
+	}
+	trimmedIcons := bytes.TrimSpace(mf.Icons)
+	if len(trimmedIcons) == 0 || bytes.Equal(trimmedIcons, []byte("null")) {
+		return DiscoveredProjectIcon{}, false
+	}
+
+	var ranked []rankedWebIcon
+	switch trimmedIcons[0] {
+	case '[':
+		var list []struct {
 			Src     string `json:"src"`
 			Sizes   string `json:"sizes"`
 			Type    string `json:"type"`
 			Purpose string `json:"purpose"`
-		} `json:"icons"`
-	}
-	if err := json.Unmarshal(trimUTF8BOM(raw), &mf); err != nil || len(mf.Icons) == 0 {
+		}
+		if err := json.Unmarshal(trimmedIcons, &list); err != nil || len(list) == 0 {
+			return DiscoveredProjectIcon{}, false
+		}
+		ranked = make([]rankedWebIcon, 0, len(list))
+		for i, item := range list {
+			src := cleanManifestAssetRef(item.Src)
+			if src == "" {
+				continue
+			}
+			monochrome := strings.Contains(strings.ToLower(item.Purpose), "monochrome")
+			size, isAny := parseBestIconSize(item.Sizes)
+			ext := strings.ToLower(filepath.Ext(src))
+			isSVG := ext == ".svg" || strings.EqualFold(strings.TrimSpace(item.Type), "image/svg+xml")
+			band, dist := rankWebIconSizeBand(size, isAny || isSVG)
+			ranked = append(ranked, rankedWebIcon{
+				src:        src,
+				monochrome: monochrome,
+				band:       band,
+				dist:       dist,
+				extRank:    webIconExtRank(ext, item.Type),
+				order:      i,
+			})
+		}
+	case '{':
+		// Browser extension MV2/MV3 manifest: {"icons": {"16": "icon16.png", "128": "icon128.png"}}
+		var iconMap map[string]string
+		if err := json.Unmarshal(trimmedIcons, &iconMap); err != nil || len(iconMap) == 0 {
+			return DiscoveredProjectIcon{}, false
+		}
+		keys := make([]string, 0, len(iconMap))
+		for k := range iconMap {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		ranked = make([]rankedWebIcon, 0, len(keys))
+		for i, k := range keys {
+			src := cleanManifestAssetRef(iconMap[k])
+			if src == "" {
+				continue
+			}
+			size, _ := strconv.Atoi(strings.TrimSpace(k))
+			ext := strings.ToLower(filepath.Ext(src))
+			band, dist := rankWebIconSizeBand(size, ext == ".svg")
+			ranked = append(ranked, rankedWebIcon{
+				src:     src,
+				band:    band,
+				dist:    dist,
+				extRank: webIconExtRank(ext, ""),
+				order:   i,
+			})
+		}
+	default:
 		return DiscoveredProjectIcon{}, false
 	}
 
-	ranked := make([]rankedWebIcon, 0, len(mf.Icons))
-	for i, item := range mf.Icons {
-		src := cleanManifestAssetRef(item.Src)
-		if src == "" {
-			continue
-		}
-		monochrome := strings.Contains(strings.ToLower(item.Purpose), "monochrome")
-		size, isAny := parseBestIconSize(item.Sizes)
-		ext := strings.ToLower(filepath.Ext(src))
-		isSVG := ext == ".svg" || strings.EqualFold(strings.TrimSpace(item.Type), "image/svg+xml")
-
-		var band, dist int
-		switch {
-		case size >= 64 && size <= 256:
-			band = 0
-			dist = absInt(size - 128)
-		case isAny || isSVG:
-			band = 1
-			dist = 0
-		case size > 256:
-			band = 2
-			dist = size - 256
-		case size == 0:
-			band = 3
-			dist = 0
-		default: // 0 < size < 64
-			band = 4
-			dist = 64 - size
-		}
-
-		ranked = append(ranked, rankedWebIcon{
-			src:        src,
-			monochrome: monochrome,
-			band:       band,
-			dist:       dist,
-			extRank:    webIconExtRank(ext, item.Type),
-			order:      i,
-		})
+	if len(ranked) == 0 {
+		return DiscoveredProjectIcon{}, false
 	}
 
 	sort.SliceStable(ranked, func(i, j int) bool {
@@ -499,6 +552,286 @@ func (s *projectIconScanner) tryWebManifest(manifestPath string) (DiscoveredProj
 		}
 	}
 	return DiscoveredProjectIcon{}, false
+}
+
+func rankWebIconSizeBand(size int, isScalable bool) (band, dist int) {
+	switch {
+	case size >= 64 && size <= 256:
+		return 0, absInt(size - 128)
+	case isScalable:
+		return 1, 0
+	case size > 256:
+		return 2, size - 256
+	case size == 0:
+		return 3, 0
+	default: // 0 < size < 64
+		return 4, 64 - size
+	}
+}
+
+type dotNetProjectCandidate struct {
+	absPath string
+	rank    int
+	order   int
+}
+
+func (s *projectIconScanner) tryDotNetProjectManifests(appSubdirs []string) (DiscoveredProjectIcon, bool) {
+	dirs := []string{s.evalRoot}
+	for _, sub := range listShallowSubdirs(s.evalRoot, "src", projectIconMaxShallowDirs) {
+		dirs = append(dirs, filepath.Join(s.evalRoot, "src", sub))
+	}
+	for _, sub := range appSubdirs {
+		dirs = append(dirs, filepath.Join(s.evalRoot, "apps", sub))
+	}
+
+	var projFiles []string
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		var local []string
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			ext := strings.ToLower(filepath.Ext(name))
+			if ext != ".csproj" && ext != ".fsproj" && ext != ".vbproj" {
+				continue
+			}
+			lower := strings.ToLower(name)
+			if strings.Contains(lower, ".test") || strings.Contains(lower, "tests.") {
+				continue
+			}
+			local = append(local, filepath.Join(dir, name))
+		}
+		sort.Strings(local)
+		projFiles = append(projFiles, local...)
+	}
+	if len(projFiles) == 0 {
+		return DiscoveredProjectIcon{}, false
+	}
+
+	var ranked []dotNetProjectCandidate
+	order := 0
+	for _, projPath := range projFiles {
+		raw, resolvedProj, ok := readSafeManifestFile(s.evalRoot, projPath, projectIconMaxManifestBytes)
+		if !ok {
+			continue
+		}
+		isUIApp, refs := parseDotNetProjectIcons(trimUTF8BOM(raw))
+		if len(refs) == 0 {
+			continue
+		}
+		baseDir := filepath.Dir(resolvedProj)
+		appBoost := 0
+		if !isUIApp {
+			appBoost = 10
+		}
+		for _, r := range refs {
+			cleaned := cleanManifestAssetRef(r.ref)
+			if cleaned == "" {
+				continue
+			}
+			absPath := resolveManifestRelativePath(baseDir, cleaned)
+			ranked = append(ranked, dotNetProjectCandidate{
+				absPath: absPath,
+				rank:    appBoost + r.rank,
+				order:   order,
+			})
+			order++
+		}
+	}
+
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].rank != ranked[j].rank {
+			return ranked[i].rank < ranked[j].rank
+		}
+		return ranked[i].order < ranked[j].order
+	})
+
+	for _, c := range ranked {
+		if icon, found := s.tryFile(c.absPath); found {
+			return icon, true
+		}
+	}
+	return DiscoveredProjectIcon{}, false
+}
+
+type dotNetIconRef struct {
+	ref  string
+	rank int
+}
+
+func parseDotNetProjectIcons(raw []byte) (isUIApp bool, refs []dotNetIconRef) {
+	dec := xml.NewDecoder(bytes.NewReader(raw))
+	dec.Strict = false
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		tag := strings.ToLower(strings.TrimSpace(se.Name.Local))
+		switch tag {
+		case "outputtype":
+			var val string
+			if dec.DecodeElement(&val, &se) == nil {
+				v := strings.ToLower(strings.TrimSpace(val))
+				if v == "winexe" || v == "exe" {
+					isUIApp = true
+				}
+			}
+		case "usewpf", "usewindowsforms", "usemaui", "usewinui":
+			var val string
+			if dec.DecodeElement(&val, &se) == nil && strings.EqualFold(strings.TrimSpace(val), "true") {
+				isUIApp = true
+			}
+		case "applicationicon":
+			var val string
+			if dec.DecodeElement(&val, &se) == nil && strings.TrimSpace(val) != "" {
+				refs = append(refs, dotNetIconRef{ref: val, rank: 0})
+			}
+		case "mauiicon":
+			for _, attr := range se.Attr {
+				if strings.EqualFold(attr.Name.Local, "Include") || strings.EqualFold(attr.Name.Local, "Update") {
+					if strings.TrimSpace(attr.Value) != "" {
+						refs = append(refs, dotNetIconRef{ref: attr.Value, rank: 1})
+					}
+				}
+			}
+		case "packageicon":
+			var val string
+			if dec.DecodeElement(&val, &se) == nil && strings.TrimSpace(val) != "" {
+				refs = append(refs, dotNetIconRef{ref: val, rank: 2})
+			}
+		case "resource", "content", "none", "avaloniaresource":
+			for _, attr := range se.Attr {
+				if !strings.EqualFold(attr.Name.Local, "Include") {
+					continue
+				}
+				val := strings.TrimSpace(attr.Value)
+				if val == "" || strings.ContainsAny(val, "*?;") {
+					continue
+				}
+				if isLikelyNamedAppIconPath(val) {
+					refs = append(refs, dotNetIconRef{ref: val, rank: 3})
+				}
+			}
+		}
+	}
+	return isUIApp, refs
+}
+
+func isLikelyNamedAppIconPath(ref string) bool {
+	norm := strings.ReplaceAll(strings.TrimSpace(ref), "\\", "/")
+	ext := strings.ToLower(filepath.Ext(norm))
+	if !isSupportedIconExtension(ext) {
+		return false
+	}
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(norm), filepath.Ext(norm)))
+	switch base {
+	case "appicon", "applogo", "app_icon", "app-icon", "app_logo", "app-logo", "icon", "logo":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *projectIconScanner) tryFlutterManifest(manifestPath string) (DiscoveredProjectIcon, bool) {
+	raw, resolvedManifest, ok := readSafeManifestFile(s.evalRoot, manifestPath, projectIconMaxManifestBytes)
+	if !ok {
+		return DiscoveredProjectIcon{}, false
+	}
+	refs := extractFlutterLauncherIconPaths(string(trimUTF8BOM(raw)))
+	if len(refs) == 0 {
+		return DiscoveredProjectIcon{}, false
+	}
+	baseDir := filepath.Dir(resolvedManifest)
+	for _, ref := range refs {
+		cleaned := cleanManifestAssetRef(ref)
+		if cleaned == "" {
+			continue
+		}
+		if icon, found := s.tryFile(resolveManifestRelativePath(baseDir, cleaned)); found {
+			return icon, true
+		}
+	}
+	return DiscoveredProjectIcon{}, false
+}
+
+func extractFlutterLauncherIconPaths(doc string) []string {
+	lines := strings.Split(strings.ReplaceAll(doc, "\r\n", "\n"), "\n")
+	inSection := false
+	sectionIndent := 0
+	var primary, secondary []string
+
+	for _, rawLine := range lines {
+		line := stripYAMLInlineComment(rawLine)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if indent == 0 {
+			lower := strings.ToLower(trimmed)
+			if strings.HasPrefix(lower, "flutter_launcher_icons:") ||
+				strings.HasPrefix(lower, "flutter_icons:") ||
+				strings.HasPrefix(lower, "icons_launcher:") {
+				inSection = true
+				sectionIndent = indent
+			} else {
+				inSection = false
+			}
+			continue
+		}
+		if !inSection || indent <= sectionIndent {
+			continue
+		}
+		key, val, ok := strings.Cut(trimmed, ":")
+		if !ok {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(key))
+		v := strings.TrimSpace(val)
+		v = strings.Trim(v, `"'`)
+		if v == "" {
+			continue
+		}
+		switch k {
+		case "image_path":
+			primary = append(primary, v)
+		case "image_path_android", "image_path_ios", "image_path_web", "image_path_windows", "image_path_macos", "image_path_linux":
+			secondary = append(secondary, v)
+		}
+	}
+	return append(primary, secondary...)
+}
+
+func stripYAMLInlineComment(line string) string {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+			return line[:i]
+		}
+	}
+	return line
 }
 
 type htmlIconLink struct {
@@ -769,9 +1102,16 @@ func (s *projectIconScanner) discoverTier2() (DiscoveredProjectIcon, bool) {
 		"src/assets/icon.png", "src/assets/icon.svg", "src/assets/icon.webp",
 		"assets/logo.png", "assets/logo.svg", "assets/logo.webp",
 		"assets/icon.png", "assets/icon.svg", "assets/icon.webp",
-		"assets/app_icon.png",
+		"assets/app_icon.png", "assets/app-icon.png",
+		"assets/icon/app_icon.png", "assets/icon/app-icon.png", "assets/icon/icon.png", "assets/icon/logo.png",
+		"assets/icons/app_icon.png", "assets/icons/app-icon.png", "assets/icons/icon.png", "assets/icons/logo.png",
+		"assets/images/logo.png", "assets/images/app_icon.png", "assets/images/icon.png",
 		"images/logo.png", "images/logo.svg", "images/logo.webp",
 		"img/logo.png", "img/logo.svg", "img/logo.webp",
+		"web/icons/Icon-192.png", "web/favicon.png", "web/favicon.svg", "web/favicon.ico",
+		"frontend/public/logo.png", "frontend/public/logo.svg", "frontend/public/icon.png", "frontend/public/app_icon.png", "frontend/public/app-icon.png", "frontend/public/favicon.png", "frontend/public/favicon.svg", "frontend/public/favicon.ico",
+		"frontend/src/assets/logo.png", "frontend/src/assets/logo.svg", "frontend/src/assets/icon.png", "frontend/src/assets/images/logo.png", "frontend/src/assets/images/logo-universal.png",
+		"client/public/logo.png", "client/public/logo.svg", "client/public/icon.png", "client/public/app_icon.png", "client/public/favicon.png", "client/public/favicon.svg", "client/public/favicon.ico",
 	}
 	for _, rel := range webDirect {
 		if icon, ok := s.tryRel(rel); ok {
@@ -783,8 +1123,11 @@ func (s *projectIconScanner) discoverTier2() (DiscoveredProjectIcon, bool) {
 	desktopDirect := []string{
 		"resources/icon.png", "resources/icon.svg", "resources/icon.ico",
 		"resources/icon-256.png",
+		"Assets/AppLogo.png", "Assets/AppIcon.png", "Assets/AppIcon.ico",
+		"Resources/AppIcon/appicon.svg", "Resources/AppIcon/appicon.png",
 		"build/appicon.png",
 		"build/icon.png", "build/icon.ico", "build/icon.icns",
+		"windows/runner/resources/app_icon.ico",
 		"apps/desktop/resources/icon.png", "apps/desktop/resources/icon.svg",
 		"apps/desktop/resources/icon-256.png",
 		"src-tauri/icons/128x128.png",
@@ -797,7 +1140,7 @@ func (s *projectIconScanner) discoverTier2() (DiscoveredProjectIcon, bool) {
 		}
 	}
 
-	// Mobile native (Android mipmaps + bounded iOS AppIcon.appiconset lookup)
+	// Mobile & Apple native (Android mipmaps + bounded iOS/macOS AppIcon.appiconset lookup)
 	mobileDirect := []string{
 		"android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
 		"android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
@@ -808,28 +1151,26 @@ func (s *projectIconScanner) discoverTier2() (DiscoveredProjectIcon, bool) {
 			return icon, true
 		}
 	}
-	for _, iosBase := range []string{"ios", "apps/mobile/iosApp"} {
-		if icon, ok := s.tryIOSAppIconSet(filepath.Join(s.evalRoot, filepath.FromSlash(iosBase))); ok {
+	for _, appleBase := range []string{"ios", "macos", "apps/mobile/iosApp"} {
+		if icon, ok := s.tryIOSAppIconSet(filepath.Join(s.evalRoot, filepath.FromSlash(appleBase))); ok {
 			return icon, true
 		}
 	}
 
-	// Shallow monorepo fallback: up to 12 sorted subdirs under apps/ and packages/
-	for _, parent := range []string{"apps", "packages"} {
+	// Shallow monorepo / solution fallback: up to 12 sorted subdirs under apps/, src/, and packages/
+	for _, parent := range []string{"apps", "src", "packages"} {
 		subs := listShallowSubdirs(s.evalRoot, parent, projectIconMaxShallowDirs)
 		for _, sub := range subs {
 			prefix := parent + "/" + sub + "/"
-			if icon, ok := s.tryRelStemExts(prefix+"public/logo", "png", "svg"); ok {
-				return icon, true
-			}
-			if icon, ok := s.tryRelStemExts(prefix+"resources/icon", "png", "svg"); ok {
-				return icon, true
-			}
-			if icon, ok := s.tryRelStemExts(prefix+"assets/logo", "png", "svg"); ok {
-				return icon, true
-			}
-			if icon, ok := s.tryRelStemExts(prefix+"public/favicon", "png", "svg", "ico"); ok {
-				return icon, true
+			for _, stem := range []string{
+				"public/logo", "public/icon", "public/app_icon", "public/favicon",
+				"resources/icon", "resources/logo", "Resources/AppLogo", "Resources/AppIcon",
+				"assets/logo", "assets/icon", "assets/app_icon",
+				"Assets/AppLogo", "Assets/AppIcon", "Assets/logo", "Assets/icon",
+			} {
+				if icon, ok := s.tryRelStemExts(prefix+stem, "png", "svg", "webp", "ico"); ok {
+					return icon, true
+				}
 			}
 		}
 	}
@@ -1119,7 +1460,7 @@ func cleanHTMLHref(raw string) string {
 }
 
 func resolveManifestRelativePath(baseDir, ref string) string {
-	cleaned := filepath.FromSlash(ref)
+	cleaned := filepath.FromSlash(strings.ReplaceAll(ref, "\\", "/"))
 	if filepath.IsAbs(cleaned) {
 		return cleaned
 	}
@@ -1127,21 +1468,24 @@ func resolveManifestRelativePath(baseDir, ref string) string {
 }
 
 func resolveWebAssetPaths(evalRoot, manifestDir, ref string) []string {
-	if strings.HasPrefix(ref, "/") {
-		rel := filepath.FromSlash(strings.TrimLeft(ref, "/"))
+	norm := strings.ReplaceAll(ref, "\\", "/")
+	if strings.HasPrefix(norm, "/") {
+		rel := filepath.FromSlash(strings.TrimLeft(norm, "/"))
 		if rel == "" {
 			return nil
 		}
 		return []string{
+			filepath.Join(manifestDir, "public", rel),
 			filepath.Join(evalRoot, "public", rel),
 			filepath.Join(manifestDir, rel),
 			filepath.Join(evalRoot, "static", rel),
 			filepath.Join(evalRoot, rel),
 		}
 	}
-	rel := filepath.FromSlash(ref)
+	rel := filepath.FromSlash(norm)
 	return []string{
 		filepath.Join(manifestDir, rel),
+		filepath.Join(manifestDir, "public", rel),
 		filepath.Join(evalRoot, "public", rel),
 		filepath.Join(evalRoot, rel),
 	}
@@ -1249,6 +1593,7 @@ type projectIconManager struct {
 	mu               sync.Mutex
 	closing          bool
 	inFlight         map[string]struct{}
+	negativeProbed   map[string]int64
 	nowFn            func() time.Time
 	negativeCooldown time.Duration
 	probeTimeout     time.Duration
@@ -1269,6 +1614,7 @@ func newProjectIconManager(
 		baseCtx:          baseCtx,
 		baseCancel:       baseCancel,
 		inFlight:         make(map[string]struct{}),
+		negativeProbed:   make(map[string]int64),
 		nowFn:            func() time.Time { return time.Now().UTC() },
 		negativeCooldown: defaultProjectIconNegativeCooldown,
 		probeTimeout:     defaultProjectIconProbeTimeout,
@@ -1392,9 +1738,15 @@ func (m *projectIconManager) probeProject(ctx context.Context, projectID string)
 		}
 	}
 
-	// Fast path 2: recent negative probe within cooldown window.
-	if prev.IconHash == "" && prev.IconProbedAtMs > 0 && negCooldown > 0 {
-		if nowMs-prev.IconProbedAtMs < negCooldown.Milliseconds() {
+	// Fast path 2: recent in-process negative probe within cooldown window.
+	// Scoped in memory per daemon lifecycle so upgrading/restarting skeind with
+	// improved detector rules allows previously unmatched projects to re-probe
+	// on their next session start without waiting out a stale DB timestamp.
+	if prev.IconHash == "" && negCooldown > 0 {
+		m.mu.Lock()
+		lastNegMs := m.negativeProbed[projectID]
+		m.mu.Unlock()
+		if lastNegMs > 0 && nowMs-lastNegMs < negCooldown.Milliseconds() {
 			return
 		}
 	}
@@ -1409,6 +1761,9 @@ func (m *projectIconManager) probeProject(ctx context.Context, projectID string)
 
 	var nextState store.ProjectIconState
 	if found {
+		m.mu.Lock()
+		delete(m.negativeProbed, projectID)
+		m.mu.Unlock()
 		nextState = store.ProjectIconState{
 			IconPNGBase64:     discovered.IconPNGBase64,
 			IconHash:          discovered.IconHash,
@@ -1417,6 +1772,9 @@ func (m *projectIconManager) probeProject(ctx context.Context, projectID string)
 			IconProbedAtMs:    nowMs,
 		}
 	} else {
+		m.mu.Lock()
+		m.negativeProbed[projectID] = nowMs
+		m.mu.Unlock()
 		nextState = store.ProjectIconState{
 			IconPNGBase64:     "",
 			IconHash:          "",

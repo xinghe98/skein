@@ -156,3 +156,66 @@ func TestOrderDiffFilesSmartAlphaAndJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyAndOrderDiffFilesForOfficeProfile(t *testing.T) {
+	cases := []struct {
+		path   string
+		want   protocol.DiffFileImportance
+		reason string
+	}{
+		{"reports/Q4财务预算.xlsx", protocol.DiffImportanceCore, protocol.ArtifactCategorySpreadsheet},
+		{"data/sales.csv", protocol.DiffImportanceCore, protocol.ArtifactCategorySpreadsheet},
+		{"docs/合作方案.docx", protocol.DiffImportanceCore, protocol.ArtifactCategoryDocument},
+		{"notes/会议纪要.md", protocol.DiffImportanceCore, protocol.ArtifactCategoryDocument},
+		{"slides/述职汇报.pptx", protocol.DiffImportanceCore, protocol.ArtifactCategoryPresentation},
+		{"contracts/签章版.pdf", protocol.DiffImportanceCore, protocol.ArtifactCategoryPDF},
+		{"charts/trend.png", protocol.DiffImportanceCore, protocol.ArtifactCategoryImage},
+		{"scripts/generate.py", protocol.DiffImportanceSupporting, "code"},
+		{"scripts/convert.sh", protocol.DiffImportanceSupporting, "script"},
+		{"config/settings.yaml", protocol.DiffImportanceSupporting, "config"},
+		{"reports/~$Q4财务预算.xlsx", protocol.DiffImportanceMuted, "temp"},
+		{".DS_Store", protocol.DiffImportanceMuted, "temp"},
+		{"Thumbs.db", protocol.DiffImportanceMuted, "temp"},
+		{".skein/inbox/upload.xlsx", protocol.DiffImportanceMuted, "internal"},
+		{".skein/backups/abc/1_budget.xlsx", protocol.DiffImportanceMuted, "internal"},
+	}
+
+	for _, tc := range cases {
+		got, reason := protocol.ClassifyDiffFileForProfile(tc.path, protocol.WorkspaceProfileOffice)
+		if got != tc.want || reason != tc.reason {
+			t.Errorf("ClassifyDiffFileForProfile(%q, office) = (%q, %q), want (%q, %q)", tc.path, got, reason, tc.want, tc.reason)
+		}
+	}
+
+	// Code profile must remain 100% identical to ClassifyDiffFile.
+	if imp, reason := protocol.ClassifyDiffFileForProfile("internal/daemon/server.go", protocol.WorkspaceProfileCode); imp != protocol.DiffImportanceCore || reason != "source" {
+		t.Fatalf("code profile diverged from ClassifyDiffFile: (%q, %q)", imp, reason)
+	}
+
+	input := []protocol.DiffFileStat{
+		{Path: ".DS_Store", Status: "M", Binary: true, SizeBytes: 4096},
+		{Path: "scripts/build.py", Status: "M", Additions: 120, Deletions: 20},
+		{Path: "reports/budget.xlsx", Status: "M", Binary: true, SizeBytes: 25000},
+		{Path: "reports/~$budget.xlsx", Status: "A", Binary: true, SizeBytes: 165},
+		{Path: "summary.md", Status: "M", Additions: 45, Deletions: 5},
+		{Path: "slides/deck.pptx", Status: "A", Binary: true, SizeBytes: 80000},
+	}
+
+	ordered := protocol.OrderDiffFilesForProfile(input, protocol.DiffOrderSmart, protocol.WorkspaceProfileOffice)
+	wantOrder := []string{
+		"summary.md",          // Core with text magnitude 50
+		"slides/deck.pptx",    // Core binary, larger size 80000
+		"reports/budget.xlsx", // Core binary, size 25000
+		"scripts/build.py",    // Supporting script/code
+		".DS_Store",           // Muted temp
+		"reports/~$budget.xlsx",
+	}
+	if len(ordered) != len(wantOrder) {
+		t.Fatalf("ordered len = %d, want %d", len(ordered), len(wantOrder))
+	}
+	for i, wp := range wantOrder {
+		if ordered[i].Stat.Path != wp {
+			t.Fatalf("ordered[%d].Stat.Path = %q, want %q (all=%+v)", i, ordered[i].Stat.Path, wp, ordered)
+		}
+	}
+}

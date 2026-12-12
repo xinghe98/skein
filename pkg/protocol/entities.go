@@ -37,18 +37,86 @@ type HostInfo struct {
 	ZeroTelemetry         bool          `json:"zero_telemetry"`
 }
 
+// WorkspaceKind identifies whether a project root is backed by a Git repository
+// or a plain local folder without Git metadata.
+type WorkspaceKind string
+
+const (
+	WorkspaceKindGit    WorkspaceKind = "git"
+	WorkspaceKindFolder WorkspaceKind = "folder"
+)
+
+// Valid reports whether k is a supported WorkspaceKind.
+func (k WorkspaceKind) Valid() bool {
+	switch k {
+	case WorkspaceKindGit, WorkspaceKindFolder:
+		return true
+	default:
+		return false
+	}
+}
+
+// WorkspaceProfile controls workspace UX specialization (auto, code, or office/document).
+type WorkspaceProfile string
+
+const (
+	WorkspaceProfileAuto   WorkspaceProfile = "auto"
+	WorkspaceProfileCode   WorkspaceProfile = "code"
+	WorkspaceProfileOffice WorkspaceProfile = "office"
+)
+
+// Valid reports whether p is a supported WorkspaceProfile.
+func (p WorkspaceProfile) Valid() bool {
+	switch p {
+	case WorkspaceProfileAuto, WorkspaceProfileCode, WorkspaceProfileOffice:
+		return true
+	default:
+		return false
+	}
+}
+
 // Project represents a workspace/repository tracked on a skeind host.
 type Project struct {
-	ID            string    `json:"id"`
-	HostID        string    `json:"host_id"`
-	Name          string    `json:"name"`
-	RootPath      string    `json:"root_path"`
-	DefaultBranch string    `json:"default_branch"`
-	IconPNGBase64 string    `json:"icon_png_base64,omitempty"`
-	IconHash      string    `json:"icon_hash,omitempty"`
-	IconSource    string    `json:"icon_source,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID               string           `json:"id"`
+	HostID           string           `json:"host_id"`
+	Name             string           `json:"name"`
+	RootPath         string           `json:"root_path"`
+	DefaultBranch    string           `json:"default_branch"`
+	WorkspaceKind    WorkspaceKind    `json:"workspace_kind,omitempty"`
+	WorkspaceProfile WorkspaceProfile `json:"workspace_profile,omitempty"`
+	IconPNGBase64    string           `json:"icon_png_base64,omitempty"`
+	IconHash         string           `json:"icon_hash,omitempty"`
+	IconSource       string           `json:"icon_source,omitempty"`
+	CreatedAt        time.Time        `json:"created_at"`
+	UpdatedAt        time.Time        `json:"updated_at"`
+}
+
+// IsGit reports whether the project uses Git repository tracking.
+// An empty WorkspaceKind defaults to Git for backward compatibility.
+func (p Project) IsGit() bool {
+	return p.WorkspaceKind == "" || p.WorkspaceKind == WorkspaceKindGit
+}
+
+// EffectiveWorkspaceKind returns WorkspaceKindFolder for plain folders,
+// and WorkspaceKindGit otherwise.
+func (p Project) EffectiveWorkspaceKind() WorkspaceKind {
+	if p.WorkspaceKind == WorkspaceKindFolder {
+		return WorkspaceKindFolder
+	}
+	return WorkspaceKindGit
+}
+
+// EffectiveProfile resolves the active workspace profile, defaulting plain folders
+// with auto/empty profile to WorkspaceProfileOffice and Git repos to WorkspaceProfileCode.
+func (p Project) EffectiveProfile() WorkspaceProfile {
+	if p.WorkspaceProfile == WorkspaceProfileOffice {
+		return WorkspaceProfileOffice
+	}
+	if (p.WorkspaceProfile == "" || p.WorkspaceProfile == WorkspaceProfileAuto) &&
+		p.EffectiveWorkspaceKind() == WorkspaceKindFolder {
+		return WorkspaceProfileOffice
+	}
+	return WorkspaceProfileCode
 }
 
 // WorktreeInfo represents a Git worktree managed for isolated parallel sessions.
@@ -135,6 +203,7 @@ type Session struct {
 	UnreadApprovals int                   `json:"unread_approvals"`
 	Unread          bool                  `json:"unread,omitempty"`
 	Muted           bool                  `json:"muted,omitempty"`
+	Archived        bool                  `json:"archived,omitempty"`
 	Additions       int                   `json:"additions"`
 	Deletions       int                   `json:"deletions"`
 	CreatedAt       time.Time             `json:"created_at"`

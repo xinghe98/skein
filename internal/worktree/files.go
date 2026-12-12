@@ -25,6 +25,7 @@ var errWalkFileCapReached = errors.New("walk visited file limit reached")
 
 var skipWalkDirs = map[string]bool{
 	".git":         true,
+	".skein":       true,
 	"node_modules": true,
 	"vendor":       true,
 	".next":        true,
@@ -33,6 +34,25 @@ var skipWalkDirs = map[string]bool{
 	"target":       true,
 	".venv":        true,
 	"__pycache__":  true,
+}
+
+func isSkippedWorkspaceFileName(name string) bool {
+	if strings.HasPrefix(name, "~$") {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(name), ".~lock.")
+}
+
+func isSkippedWorkspaceRelPath(normSlash string) bool {
+	trimmed := strings.TrimPrefix(normSlash, "/")
+	if trimmed == "" {
+		return false
+	}
+	firstSeg, _, _ := strings.Cut(trimmed, "/")
+	if strings.EqualFold(firstSeg, ".skein") || strings.EqualFold(firstSeg, ".git") {
+		return true
+	}
+	return isSkippedWorkspaceFileName(path.Base(trimmed))
 }
 
 const (
@@ -140,7 +160,7 @@ func (m *Manager) collectWorkspaceFiles(ctx context.Context, dir string) ([]stri
 				continue
 			}
 			norm := normalizeSlash(raw)
-			if norm == "" || norm == "." {
+			if norm == "" || norm == "." || isSkippedWorkspaceRelPath(norm) {
 				continue
 			}
 			if _, dup := seen[norm]; dup {
@@ -182,6 +202,9 @@ func walkWorkspaceFiles(ctx context.Context, dir string) ([]string, bool, error)
 			if curPath != dir && skipWalkDirs[d.Name()] {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if isSkippedWorkspaceFileName(d.Name()) {
 			return nil
 		}
 		visited++

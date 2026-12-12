@@ -27,6 +27,23 @@ object ProtocolConstants {
     const val TRANSPORT_WSS = "wss"
     const val TRANSPORT_RELAY = "relay"
 
+    // Workspace kinds & profiles (pkg/protocol/entities.go)
+    const val WORKSPACE_KIND_GIT = "git"
+    const val WORKSPACE_KIND_FOLDER = "folder"
+    const val WORKSPACE_PROFILE_AUTO = "auto"
+    const val WORKSPACE_PROFILE_CODE = "code"
+    const val WORKSPACE_PROFILE_OFFICE = "office"
+
+    // Canonical artifact categories (pkg/protocol/office.go)
+    const val ARTIFACT_CATEGORY_SPREADSHEET = "spreadsheet"
+    const val ARTIFACT_CATEGORY_DOCUMENT = "document"
+    const val ARTIFACT_CATEGORY_PRESENTATION = "presentation"
+    const val ARTIFACT_CATEGORY_PDF = "pdf"
+    const val ARTIFACT_CATEGORY_IMAGE = "image"
+    const val ARTIFACT_CATEGORY_DATA = "data"
+    const val ARTIFACT_CATEGORY_CODE = "code"
+    const val ARTIFACT_CATEGORY_OTHER = "other"
+
     // Connection phases (internal/client/projection.go)
     const val PHASE_DISCONNECTED = "disconnected"
     const val PHASE_CONNECTING_LOCAL = "connecting_local"
@@ -315,6 +332,7 @@ data class ModelInfo(
     val default: Boolean = false,
     val provider: String = "",
     val efforts: List<String> = emptyList(),
+    @SerialName("context_window") val contextWindow: Long = 0L,
 )
 
 @Serializable
@@ -374,7 +392,30 @@ data class Project(
     @SerialName("icon_png_base64") val iconPngBase64: String = "",
     @SerialName("icon_hash") val iconHash: String = "",
     @SerialName("icon_source") val iconSource: String = "",
-)
+    @SerialName("workspace_kind") val workspaceKind: String = ProtocolConstants.WORKSPACE_KIND_GIT,
+    @SerialName("workspace_profile") val workspaceProfile: String = ProtocolConstants.WORKSPACE_PROFILE_AUTO,
+) {
+    val isGit: Boolean
+        get() = workspaceKind.isBlank() || workspaceKind == ProtocolConstants.WORKSPACE_KIND_GIT
+
+    val effectiveWorkspaceKind: String
+        get() = if (workspaceKind == ProtocolConstants.WORKSPACE_KIND_FOLDER) {
+            ProtocolConstants.WORKSPACE_KIND_FOLDER
+        } else {
+            ProtocolConstants.WORKSPACE_KIND_GIT
+        }
+
+    val effectiveProfile: String
+        get() = when {
+            workspaceProfile == ProtocolConstants.WORKSPACE_PROFILE_OFFICE ->
+                ProtocolConstants.WORKSPACE_PROFILE_OFFICE
+            (workspaceProfile.isBlank() || workspaceProfile == ProtocolConstants.WORKSPACE_PROFILE_AUTO) &&
+                effectiveWorkspaceKind == ProtocolConstants.WORKSPACE_KIND_FOLDER ->
+                ProtocolConstants.WORKSPACE_PROFILE_OFFICE
+            else ->
+                ProtocolConstants.WORKSPACE_PROFILE_CODE
+        }
+}
 
 @Serializable
 data class WorktreeInfo(
@@ -513,6 +554,8 @@ data class TokenUsage(
     @SerialName("cache_write_tokens") val cacheWriteTokens: Long = 0L,
     @SerialName("cost_usd") val costUsd: Double = 0.0,
     @SerialName("cost_source") val costSource: String = "",
+    @SerialName("context_tokens") val contextTokens: Long = 0L,
+    @SerialName("context_window") val contextWindow: Long = 0L,
 )
 
 @Serializable
@@ -647,6 +690,8 @@ data class TurnSummary(
     @SerialName("streamed_token_units") val streamedTokenUnits: Long = 0L,
     @SerialName("estimated_output_tokens") val estimatedOutputTokens: Long = 0L,
     @SerialName("live_tokens_per_sec") val liveTokensPerSec: Double = 0.0,
+    val model: String = "",
+    @SerialName("completed_seq") val completedSeq: Long = 0L,
 )
 
 @Serializable
@@ -666,6 +711,24 @@ data class TurnMetrics(
 ) {
     val hasDisplayData: Boolean
         get() = totalTokens > 0L || tokensPerSec > 0.0
+}
+
+@Serializable
+data class ContextWindowUsage(
+    @SerialName("used_tokens") val usedTokens: Long = 0L,
+    @SerialName("max_tokens") val maxTokens: Long = 0L,
+    val ratio: Double = 0.0,
+    val percent: Double = 0.0,
+    val level: String = "normal",
+    @SerialName("model_id") val modelId: String = "",
+    @SerialName("is_estimated") val isEstimated: Boolean = false,
+    @SerialName("is_live") val isLive: Boolean = false,
+) {
+    val isValid: Boolean
+        get() = maxTokens > 0L
+
+    val remainingTokens: Long
+        get() = if (isValid) (maxTokens - usedTokens).coerceAtLeast(0L) else 0L
 }
 
 @Serializable
@@ -757,6 +820,12 @@ data class DiffFileStat(
     val status: String = "M",
     val additions: Int = 0,
     val deletions: Int = 0,
+    @SerialName("binary") val binary: Boolean = false,
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
+    @SerialName("mime_type") val mimeType: String = "",
+    @SerialName("modified_at") val modifiedAt: String = "",
+    @SerialName("category") val category: String = "",
+    @SerialName("backup_id") val backupId: String = "",
 )
 
 @Serializable
@@ -1436,4 +1505,126 @@ data class RPCResponseFrame(
 data class HandshakeFixtureEnvelope(
     val request: RPCRequestFrame,
     val response: RPCResponseFrame,
+)
+
+// -----------------------------------------------------------------------------
+// Office / Spreadsheet / Document Workspace DTOs (pkg/protocol/methods.go & office.go)
+// -----------------------------------------------------------------------------
+
+@Serializable
+data class ArtifactInfo(
+    val path: String = "",
+    val name: String = "",
+    val category: String = ProtocolConstants.ARTIFACT_CATEGORY_OTHER,
+    @SerialName("mime_type") val mimeType: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
+    val binary: Boolean = false,
+    @SerialName("modified_at") val modifiedAt: String = "",
+    val status: String = "",
+    @SerialName("has_backup") val hasBackup: Boolean = false,
+    @SerialName("latest_backup_id") val latestBackupId: String = "",
+    val previewable: Boolean = false,
+)
+
+@Serializable
+data class WorkspaceArtifactsResult(
+    @SerialName("project_id") val projectId: String = "",
+    @SerialName("worktree_id") val worktreeId: String = "",
+    @SerialName("root_path") val rootPath: String = "",
+    val artifacts: List<ArtifactInfo> = emptyList(),
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class WorkspaceReadFileResult(
+    val path: String = "",
+    val name: String = "",
+    @SerialName("mime_type") val mimeType: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
+    val offset: Long = 0L,
+    @SerialName("bytes_read") val bytesRead: Int = 0,
+    @SerialName("data_base64") val dataBase64: String = "",
+    val eof: Boolean = false,
+    val sha256: String = "",
+)
+
+@Serializable
+data class WorkspaceTablePreview(
+    val path: String = "",
+    val format: String = "",
+    val sheets: List<String> = emptyList(),
+    @SerialName("active_sheet") val activeSheet: String = "",
+    @SerialName("total_rows") val totalRows: Int = 0,
+    @SerialName("total_cols") val totalCols: Int = 0,
+    @SerialName("offset_row") val offsetRow: Int = 0,
+    val headers: List<String> = emptyList(),
+    val rows: List<List<String>> = emptyList(),
+    @SerialName("text_preview") val textPreview: String = "",
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class WorkspaceStageAttachmentResult(
+    val path: String = "",
+    @SerialName("relative_path") val relativePath: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
+    @SerialName("mime_type") val mimeType: String = "",
+    val category: String = ProtocolConstants.ARTIFACT_CATEGORY_OTHER,
+    val summary: String = "",
+)
+
+@Serializable
+data class WorkspaceBackupEntry(
+    val id: String = "",
+    @SerialName("original_path") val originalPath: String = "",
+    @SerialName("backup_path") val backupPath: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
+    @SerialName("created_at") val createdAt: String = "",
+    val reason: String = "",
+)
+
+@Serializable
+data class WorkspaceBackupsResult(
+    val backups: List<WorkspaceBackupEntry> = emptyList(),
+)
+
+@Serializable
+data class WorkspaceRestoreBackupResult(
+    @SerialName("restored_path") val restoredPath: String = "",
+    @SerialName("backup_id") val backupId: String = "",
+)
+
+@Serializable
+data class OfficeToolStatus(
+    val name: String = "",
+    val kind: String = "",
+    val available: Boolean = false,
+    val version: String = "",
+    @SerialName("binary_path") val binaryPath: String = "",
+    @SerialName("install_hint") val installHint: String = "",
+)
+
+@Serializable
+data class OfficeToolchainReport(
+    @SerialName("checked_at") val checkedAt: String = "",
+    @SerialName("python_available") val pythonAvailable: Boolean = false,
+    @SerialName("python_binary") val pythonBinary: String = "",
+    @SerialName("python_version") val pythonVersion: String = "",
+    val tools: List<OfficeToolStatus> = emptyList(),
+)
+
+@Serializable
+data class MarkdownTableDto(
+    val index: Int = 0,
+    val headers: List<String> = emptyList(),
+    val alignments: List<String> = emptyList(),
+    val rows: List<List<String>> = emptyList(),
+)
+
+@Serializable
+data class OutlineHeadingDto(
+    val level: Int = 1,
+    val title: String = "",
+    val slug: String = "",
+    val line: Int = 0,
 )

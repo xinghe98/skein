@@ -15,6 +15,7 @@ import io.github.xinghe98.skein.protocol.TokenUsage
 import io.github.xinghe98.skein.protocol.TurnMetrics
 import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.protocol.TurnSummary
+import io.github.xinghe98.skein.ui.components.buildTurnMetricsDetailRows
 import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
 import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
 import kotlinx.coroutines.test.runTest
@@ -474,5 +475,104 @@ class TurnMetricsParityTest {
             "首字 420ms",
             SkeinStringCatalog.resolve("zh-CN", SkeinStr.timeline_turn_metrics_detail_ttft, "420ms"),
         )
+        assertEquals(
+            "Cache write 400",
+            SkeinStringCatalog.resolve("en-US", SkeinStr.timeline_turn_metrics_detail_cache_write, "400"),
+        )
+        assertEquals(
+            "缓存写入 400",
+            SkeinStringCatalog.resolve("zh-CN", SkeinStr.timeline_turn_metrics_detail_cache_write, "400"),
+        )
+
+        val labelAndHintKeys = listOf(
+            SkeinStr.timeline_turn_metrics_label_speed,
+            SkeinStr.timeline_turn_metrics_hint_speed,
+            SkeinStr.timeline_turn_metrics_label_total,
+            SkeinStr.timeline_turn_metrics_hint_total,
+            SkeinStr.timeline_turn_metrics_label_input,
+            SkeinStr.timeline_turn_metrics_hint_input,
+            SkeinStr.timeline_turn_metrics_label_output,
+            SkeinStr.timeline_turn_metrics_hint_output,
+            SkeinStr.timeline_turn_metrics_label_reasoning,
+            SkeinStr.timeline_turn_metrics_hint_reasoning,
+            SkeinStr.timeline_turn_metrics_label_cached,
+            SkeinStr.timeline_turn_metrics_hint_cached,
+            SkeinStr.timeline_turn_metrics_label_cache_write,
+            SkeinStr.timeline_turn_metrics_hint_cache_write,
+            SkeinStr.timeline_turn_metrics_label_duration,
+            SkeinStr.timeline_turn_metrics_hint_duration,
+            SkeinStr.timeline_turn_metrics_label_ttft,
+            SkeinStr.timeline_turn_metrics_hint_ttft,
+            SkeinStr.timeline_turn_metrics_hint_estimated,
+        )
+        labelAndHintKeys.forEach { key ->
+            val en = SkeinStringCatalog.resolve("en-US", key)
+            val zh = SkeinStringCatalog.resolve("zh-CN", key)
+            assertTrue("Missing en-US copy for $key", en.isNotBlank() && en != key)
+            assertTrue("Missing zh-CN copy for $key", zh.isNotBlank() && zh != key)
+        }
+    }
+
+    @Test
+    fun `buildTurnMetricsDetailRows emits structured localized explanations and omits zero fields`() {
+        val fullMetrics = TurnMetrics(
+            tokensPerSec = 88.5,
+            totalTokens = 18_400L,
+            inputTokens = 12_000L,
+            outputTokens = 900L,
+            reasoningTokens = 300L,
+            cachedTokens = 4_800L,
+            cacheWriteTokens = 400L,
+            durationMs = 14_200L,
+            ttftMs = 480L,
+            isEstimated = false,
+        )
+        val expectedKeys = listOf(
+            "speed",
+            "total",
+            "input",
+            "output",
+            "reasoning",
+            "cached",
+            "cache_write",
+            "duration",
+            "ttft",
+        )
+
+        val enRows = buildTurnMetricsDetailRows(fullMetrics, "en-US")
+        assertEquals(expectedKeys, enRows.map { it.key })
+        assertTrue(enRows.first().isSpeed)
+        assertTrue(enRows.drop(1).none { it.isSpeed })
+        enRows.forEach { row ->
+            assertTrue("Expected non-blank label for ${row.key}", row.label.isNotBlank())
+            assertTrue("Expected non-blank hint for ${row.key}", row.hint.isNotBlank())
+            assertTrue("Expected non-blank value for ${row.key}", row.value.isNotBlank())
+        }
+        assertEquals("88.5 tok/s", enRows[0].value)
+        assertEquals("18.4K tok", enRows[1].value)
+        assertEquals("400 tok", enRows[6].value)
+        assertEquals("14s", enRows[7].value)
+        assertEquals("480ms", enRows[8].value)
+
+        val zhRows = buildTurnMetricsDetailRows(fullMetrics, "zh-CN")
+        assertEquals(expectedKeys, zhRows.map { it.key })
+        assertEquals("吞吐速度", zhRows[0].label)
+        assertEquals("1.84万 tok", zhRows[1].value)
+        assertEquals("缓存写入", zhRows[6].label)
+        assertEquals("首字延迟", zhRows[8].label)
+        zhRows.forEachIndexed { idx, row ->
+            assertTrue("Expected non-blank zh-CN hint for ${row.key}", row.hint.isNotBlank())
+            assertFalse("Expected zh-CN hint to differ from en-US for ${row.key}", row.hint == enRows[idx].hint)
+        }
+
+        val sparseMetrics = TurnMetrics(
+            totalTokens = 650L,
+            outputTokens = 650L,
+            isEstimated = true,
+        )
+        val sparseRows = buildTurnMetricsDetailRows(sparseMetrics, "en-US")
+        assertEquals(listOf("total", "output"), sparseRows.map { it.key })
+        assertEquals("~650 tok", sparseRows[0].value)
+        assertEquals("650 tok", sparseRows[1].value)
     }
 }

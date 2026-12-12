@@ -143,6 +143,9 @@ func (app *App) syncMarkdownThemes() {
 		app.thoughtMdOpts.Theme = &markdown.Theme{}
 	}
 	syncThoughtMarkdownTheme(app.thoughtMdOpts.Theme, spec.UI, spec)
+
+	app.mdTableInnerOpts.Theme = app.mdOpts.Theme
+	app.mdPreviewOpts.Theme = app.mdOpts.Theme
 }
 
 // parseCodeBlockFenceTitle extracts a display label for a fenced code block

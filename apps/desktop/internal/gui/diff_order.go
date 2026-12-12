@@ -1,6 +1,9 @@
 package gui
 
-import "github.com/xinghe98/skein/pkg/protocol"
+import (
+	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
 
 // DiffOrderMode selects how changed files are ordered in the right-panel Files tab.
 type DiffOrderMode = protocol.DiffOrderMode
@@ -36,4 +39,10 @@ func ClassifyDiffFile(filePath string) (DiffFileImportance, string) {
 // followed by Supporting and Muted files.
 func OrderDiffFiles(files []protocol.DiffFileStat, mode string) []OrderedDiffFile {
 	return protocol.OrderDiffFiles(files, mode)
+}
+
+// OrderDiffFilesForProfile orders changed files using profile-aware importance rules
+// shared identically across desktop and mobile clients.
+func OrderDiffFilesForProfile(files []protocol.DiffFileStat, mode string, profile protocol.WorkspaceProfile) []OrderedDiffFile {
+	return client.OrderDiffFilesForProfile(files, mode, profile)
 }

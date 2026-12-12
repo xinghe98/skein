@@ -2,10 +2,13 @@ package io.github.xinghe98.skein.state
 
 import io.github.xinghe98.skein.audio.NotificationSoundPrefs
 import io.github.xinghe98.skein.audio.SkeinSoundCue
+import io.github.xinghe98.skein.bridge.LocalProtocolRules
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.DiffFileStat
+import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.protocol.OrderedDiffFile
+import io.github.xinghe98.skein.protocol.OutlineHeadingDto
 import io.github.xinghe98.skein.protocol.ParsedDiffFile
 import io.github.xinghe98.skein.protocol.PeerPolicy
 import io.github.xinghe98.skein.protocol.PlanStep
@@ -14,6 +17,7 @@ import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SidebarGroup
+import io.github.xinghe98.skein.protocol.WorkspaceReadFileResult
 
 /**
  * Aggregated, UI-layer-agnostic callback contract decoupling Compose screens from SkeinAppViewModel.
@@ -25,6 +29,8 @@ data class SkeinUiActions(
     val onOpenThread: (String) -> Unit = {},
     val onOpenPairing: () -> Unit = {},
     val onOpenApprovals: () -> Unit = {},
+    val onOpenArchivedSessions: () -> Unit = {},
+    val onRefreshArchivedSessions: () -> Unit = {},
     val onCloseDetail: () -> Unit = {},
     val onSelectSessionFilter: (SessionFilter) -> Unit = {},
     val onSetGroupMode: (SessionGroupMode) -> Unit = {},
@@ -59,6 +65,8 @@ data class SkeinUiActions(
 
     // Projects, Worktrees, Branches, Files, Diff & Linear Merge
     val onOpenProject: (hostId: String, rootPath: String, name: String) -> Unit = { _, _, _ -> },
+    val onOpenProjectWithProfile: (hostId: String, rootPath: String, name: String, profile: String) -> Unit = { _, _, _, _ -> },
+    val onSetProjectProfile: (hostId: String, projectId: String, profile: String) -> Unit = { _, _, _ -> },
     val onRemoveProject: (hostId: String, projectId: String) -> Unit = { _, _ -> },
     val onRefreshWorktrees: (hostId: String, projectId: String) -> Unit = { _, _ -> },
     val onCreateWorktree: (hostId: String, projectId: String, branch: String, baseBranch: String) -> Unit = { _, _, _, _ -> },
@@ -144,6 +152,26 @@ data class SkeinUiActions(
         content: String,
         tags: List<String>,
     ) -> Unit = { _, _, _, _, _, _, _ -> },
+    val onLoadProjectMemories: (hostId: String, projectId: String) -> Unit = { _, _ -> },
+    val onUpsertProjectMemory: (hostId: String, projectId: String, scope: String, key: String, content: String) -> Unit = { _, _, _, _, _ -> },
+    val onDeleteProjectMemory: (hostId: String, projectId: String, scope: String, key: String) -> Unit = { _, _, _, _ -> },
+
+    // Office Artifacts, Table Preview, Backups & Toolchain
+    val onLoadWorkspaceArtifacts: (hostId: String, projectId: String, worktreeId: String, query: String, category: String) -> Unit = { _, _, _, _, _ -> },
+    val onPreviewWorkspaceTable: (hostId: String, projectId: String, worktreeId: String, path: String, sheet: String, offsetRow: Int) -> Unit = { _, _, _, _, _, _ -> },
+    val onClearTablePreview: () -> Unit = {},
+    val onDownloadWorkspaceFile: (
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        path: String,
+        onResult: (Result<Pair<WorkspaceReadFileResult, ByteArray>>) -> Unit,
+    ) -> Unit = { _, _, _, _, cb -> cb(Result.failure(UnsupportedOperationException("download unavailable"))) },
+    val onReadWorkspaceFileBytes: suspend (hostId: String, projectId: String, worktreeId: String, path: String) -> ByteArray? = { _, _, _, _ -> null },
+    val onLoadWorkspaceBackups: (hostId: String, projectId: String, worktreeId: String, path: String) -> Unit = { _, _, _, _ -> },
+    val onRestoreWorkspaceBackup: (hostId: String, projectId: String, worktreeId: String, backupId: String) -> Unit = { _, _, _, _ -> },
+    val onProbeOfficeToolchain: (hostId: String, force: Boolean) -> Unit = { _, _ -> },
+    val onToggleWideReading: () -> Unit = {},
 
     // Peer Collaboration
     val onRefreshPeers: (hostId: String, projectId: String) -> Unit = { _, _ -> },
@@ -155,7 +183,18 @@ data class SkeinUiActions(
     val classifyApprovalBoundary: (ApprovalRequest, String) -> String = { req, _ ->
         req.boundary.ifBlank { ProtocolConstants.BOUNDARY_COMMAND }
     },
-    val orderDiffFiles: (List<DiffFileStat>, DiffOrderMode) -> List<OrderedDiffFile> = { _, _ -> emptyList() },
+    val orderDiffFiles: (List<DiffFileStat>, DiffOrderMode) -> List<OrderedDiffFile> = { files, mode ->
+        LocalProtocolRules.orderDiffFiles(files, mode.id)
+    },
+    val onOrderDiffFilesForProfile: (List<DiffFileStat>, DiffOrderMode, String) -> List<OrderedDiffFile> = { files, mode, profile ->
+        LocalProtocolRules.orderDiffFilesForProfile(files, mode.id, profile)
+    },
+    val onFormatTableTSV: (MarkdownTableDto) -> String = { LocalProtocolRules.formatMarkdownTableTSV(it) },
+    val onFormatTableCSV: (MarkdownTableDto, Boolean) -> String = { table, withBom ->
+        LocalProtocolRules.formatMarkdownTableCSV(table, withBom)
+    },
+    val onStripMarkdownToPlainText: (String) -> String = { LocalProtocolRules.stripMarkdownToPlainText(it) },
+    val onExtractMarkdownOutline: (String) -> List<OutlineHeadingDto> = { LocalProtocolRules.extractMarkdownOutline(it) },
     val parseUnifiedPatch: (String) -> List<ParsedDiffFile> = { emptyList() },
 
     // Remote PTY Escape Hatch
@@ -204,6 +243,8 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onOpenThread = ::openThread,
         onOpenPairing = ::openPairing,
         onOpenApprovals = ::openApprovals,
+        onOpenArchivedSessions = ::openArchivedSessions,
+        onRefreshArchivedSessions = ::refreshArchivedSessions,
         onCloseDetail = ::closeDetail,
         onSelectSessionFilter = ::setSessionFilter,
         onSetGroupMode = ::setGroupMode,
@@ -233,7 +274,9 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onDismissPairInvite = ::dismissPairInvite,
         onRefreshPairedClients = ::refreshPairedClients,
         onRevokePairedClient = ::revokePairedClient,
-        onOpenProject = ::openProject,
+        onOpenProject = { hostId, rootPath, name -> openProject(hostId, rootPath, name) },
+        onOpenProjectWithProfile = ::openProject,
+        onSetProjectProfile = ::setProjectProfile,
         onRemoveProject = ::removeProject,
         onRefreshWorktrees = ::refreshWorktrees,
         onCreateWorktree = ::createWorktree,
@@ -284,12 +327,29 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onUpdatePlan = ::updatePlan,
         onRefreshMemories = ::refreshMemories,
         onUpsertMemory = ::upsertMemory,
+        onLoadProjectMemories = ::loadProjectMemories,
+        onUpsertProjectMemory = ::upsertProjectMemory,
+        onDeleteProjectMemory = ::deleteProjectMemory,
+        onLoadWorkspaceArtifacts = ::loadWorkspaceArtifacts,
+        onPreviewWorkspaceTable = ::previewWorkspaceTable,
+        onClearTablePreview = ::clearTablePreview,
+        onDownloadWorkspaceFile = ::downloadWorkspaceFile,
+        onReadWorkspaceFileBytes = ::readWorkspaceFileBytes,
+        onLoadWorkspaceBackups = ::loadWorkspaceBackups,
+        onRestoreWorkspaceBackup = ::restoreWorkspaceBackup,
+        onProbeOfficeToolchain = ::probeOfficeToolchain,
+        onToggleWideReading = ::toggleWideReading,
         onRefreshPeers = ::refreshPeers,
         onRefreshHostPeers = ::refreshHostPeers,
         onRefreshPeerMessages = ::refreshPeerMessages,
         onUpdatePeerPolicy = ::updatePeerPolicy,
         classifyApprovalBoundary = ::classifyApprovalBoundary,
         orderDiffFiles = ::orderDiffFiles,
+        onOrderDiffFilesForProfile = ::orderDiffFilesForProfile,
+        onFormatTableTSV = ::formatTableTSV,
+        onFormatTableCSV = ::formatTableCSV,
+        onStripMarkdownToPlainText = ::stripMarkdownToPlainText,
+        onExtractMarkdownOutline = ::extractMarkdownOutline,
         parseUnifiedPatch = ::parseUnifiedPatch,
         onOpenPty = ::openPty,
         onWritePtyInput = ::writePtyInput,

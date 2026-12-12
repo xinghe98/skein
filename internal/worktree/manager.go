@@ -275,6 +275,35 @@ func (m *Manager) DetectRepo(ctx context.Context, path string) (repoRoot, defaul
 	return repoRoot, defaultBranch, nil
 }
 
+// DetectWorkspace resolves path as either a Git repository (WorkspaceKindGit) or a
+// plain local folder workspace (WorkspaceKindFolder) when path is not inside a Git repo.
+func (m *Manager) DetectWorkspace(ctx context.Context, path string) (rootPath, defaultBranch string, kind protocol.WorkspaceKind, err error) {
+	if strings.TrimSpace(path) == "" {
+		return "", "", "", protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "workspace path is empty", nil)
+	}
+	info, statErr := os.Stat(path)
+	if statErr != nil {
+		return "", "", "", protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "workspace path not found", map[string]any{
+			"path":   path,
+			"reason": statErr.Error(),
+		})
+	}
+	probeDir := path
+	if !info.IsDir() {
+		probeDir = filepath.Dir(path)
+	}
+
+	if repoRoot, defBranch, repoErr := m.DetectRepo(ctx, probeDir); repoErr == nil {
+		return repoRoot, defBranch, protocol.WorkspaceKindGit, nil
+	}
+	return normalizeOSPath(probeDir), "", protocol.WorkspaceKindFolder, nil
+}
+
+// FolderWorktreeID returns the deterministic synthetic worktree ID for a plain folder root.
+func FolderWorktreeID(rootPath string) string {
+	return worktreeID(rootPath)
+}
+
 func (m *Manager) detectDefaultBranch(ctx context.Context, repoRoot string) string {
 	if out, _, err := m.runGit(ctx, repoRoot, "", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
 		ref := strings.TrimSpace(out)

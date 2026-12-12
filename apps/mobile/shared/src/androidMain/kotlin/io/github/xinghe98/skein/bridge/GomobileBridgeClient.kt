@@ -22,9 +22,12 @@ import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.ListWorktreeFilesResult
 import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
+import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.protocol.MemoryRecord
 import io.github.xinghe98.skein.protocol.MergeValidationResultDto
+import io.github.xinghe98.skein.protocol.OfficeToolchainReport
 import io.github.xinghe98.skein.protocol.OrderedDiffFile
+import io.github.xinghe98.skein.protocol.OutlineHeadingDto
 import io.github.xinghe98.skein.protocol.PairedClient
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.ParsedDiffFile
@@ -53,6 +56,12 @@ import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
 import io.github.xinghe98.skein.protocol.UsageSummaryParams
 import io.github.xinghe98.skein.protocol.UsageSummaryResult
+import io.github.xinghe98.skein.protocol.WorkspaceArtifactsResult
+import io.github.xinghe98.skein.protocol.WorkspaceBackupsResult
+import io.github.xinghe98.skein.protocol.WorkspaceReadFileResult
+import io.github.xinghe98.skein.protocol.WorkspaceRestoreBackupResult
+import io.github.xinghe98.skein.protocol.WorkspaceStageAttachmentResult
+import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.CoroutineDispatcher
@@ -812,6 +821,161 @@ class GomobileBridgeClient(
             }
         }
 
+    override suspend fun deleteMemory(
+        hostId: String,
+        projectId: String,
+        scope: String,
+        key: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.deleteMemory(hostId, projectId, scope, key)
+            }
+        }
+
+    override suspend fun setProjectProfile(
+        hostId: String,
+        projectId: String,
+        workspaceProfile: String,
+    ): Result<Project> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.setProjectProfileJSON(hostId, projectId, workspaceProfile)
+                val project = ProtocolJson.decodeFromString<Project>(raw)
+                refreshSnapshotInternal()
+                project
+            }
+        }
+
+    override suspend fun listWorkspaceArtifacts(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        query: String,
+        category: String,
+        limit: Int,
+    ): Result<WorkspaceArtifactsResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.listWorkspaceArtifactsJSON(
+                    hostId,
+                    projectId,
+                    worktreeId,
+                    query,
+                    category,
+                    limit.toLong(),
+                )
+                ProtocolJson.decodeFromString<WorkspaceArtifactsResult>(raw)
+            }
+        }
+
+    override suspend fun readWorkspaceFileChunk(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        filePath: String,
+        offset: Long,
+        maxBytes: Int,
+    ): Result<WorkspaceReadFileResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.readWorkspaceFileChunkJSON(
+                    hostId,
+                    projectId,
+                    worktreeId,
+                    filePath,
+                    offset,
+                    maxBytes.toLong(),
+                )
+                ProtocolJson.decodeFromString<WorkspaceReadFileResult>(raw)
+            }
+        }
+
+    override suspend fun previewWorkspaceTable(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        filePath: String,
+        sheet: String,
+        offsetRow: Int,
+        maxRows: Int,
+        maxCols: Int,
+    ): Result<WorkspaceTablePreview> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.previewWorkspaceTableJSON(
+                    hostId,
+                    projectId,
+                    worktreeId,
+                    filePath,
+                    sheet,
+                    offsetRow.toLong(),
+                    maxRows.toLong(),
+                    maxCols.toLong(),
+                )
+                ProtocolJson.decodeFromString<WorkspaceTablePreview>(raw)
+            }
+        }
+
+    override suspend fun stageWorkspaceAttachment(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        fileName: String,
+        mimeType: String,
+        dataBase64: String,
+    ): Result<WorkspaceStageAttachmentResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.stageWorkspaceAttachmentJSON(
+                    hostId,
+                    projectId,
+                    worktreeId,
+                    fileName,
+                    mimeType,
+                    dataBase64,
+                )
+                ProtocolJson.decodeFromString<WorkspaceStageAttachmentResult>(raw)
+            }
+        }
+
+    override suspend fun listWorkspaceBackups(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        filePath: String,
+    ): Result<WorkspaceBackupsResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.listWorkspaceBackupsJSON(hostId, projectId, worktreeId, filePath)
+                ProtocolJson.decodeFromString<WorkspaceBackupsResult>(raw)
+            }
+        }
+
+    override suspend fun restoreWorkspaceBackup(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        backupId: String,
+    ): Result<WorkspaceRestoreBackupResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.restoreWorkspaceBackupJSON(hostId, projectId, worktreeId, backupId)
+                ProtocolJson.decodeFromString<WorkspaceRestoreBackupResult>(raw)
+            }
+        }
+
+    override suspend fun probeOfficeToolchain(
+        hostId: String,
+        force: Boolean,
+    ): Result<OfficeToolchainReport> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.probeOfficeToolchainJSON(hostId, force)
+                ProtocolJson.decodeFromString<OfficeToolchainReport>(raw)
+            }
+        }
+
     override suspend fun openProjectWithName(
         hostId: String,
         rootPath: String,
@@ -1292,6 +1456,58 @@ class GomobileBridgeClient(
             ProtocolJson.decodeFromString<List<OrderedDiffFile>>(raw)
         }.getOrElse {
             LocalProtocolRules.orderDiffFiles(files, mode)
+        }
+
+    override fun orderDiffFilesForProfile(
+        files: List<DiffFileStat>,
+        mode: String,
+        profile: String,
+    ): List<OrderedDiffFile> =
+        runCatching {
+            val filesJson = ProtocolJson.encodeToString(files)
+            val raw = bridge.orderDiffFilesForProfileJSON(filesJson, mode, profile)
+            ProtocolJson.decodeFromString<List<OrderedDiffFile>>(raw)
+        }.getOrElse {
+            LocalProtocolRules.orderDiffFilesForProfile(files, mode, profile)
+        }
+
+    override fun extractMarkdownTables(markdown: String): List<MarkdownTableDto> =
+        runCatching {
+            val raw = bridge.extractMarkdownTablesJSON(markdown)
+            ProtocolJson.decodeFromString<List<MarkdownTableDto>>(raw)
+        }.getOrElse {
+            LocalProtocolRules.extractMarkdownTables(markdown)
+        }
+
+    override fun formatMarkdownTableTSV(table: MarkdownTableDto): String =
+        runCatching {
+            val tableJson = ProtocolJson.encodeToString(table)
+            bridge.formatMarkdownTableTSV(tableJson)
+        }.getOrElse {
+            LocalProtocolRules.formatMarkdownTableTSV(table)
+        }
+
+    override fun formatMarkdownTableCSV(table: MarkdownTableDto, withBom: Boolean): String =
+        runCatching {
+            val tableJson = ProtocolJson.encodeToString(table)
+            bridge.formatMarkdownTableCSV(tableJson, withBom)
+        }.getOrElse {
+            LocalProtocolRules.formatMarkdownTableCSV(table, withBom)
+        }
+
+    override fun stripMarkdownToPlainText(markdown: String): String =
+        runCatching {
+            bridge.stripMarkdownToPlainText(markdown)
+        }.getOrElse {
+            LocalProtocolRules.stripMarkdownToPlainText(markdown)
+        }
+
+    override fun extractMarkdownOutline(markdown: String): List<OutlineHeadingDto> =
+        runCatching {
+            val raw = bridge.extractMarkdownOutlineJSON(markdown)
+            ProtocolJson.decodeFromString<List<OutlineHeadingDto>>(raw)
+        }.getOrElse {
+            LocalProtocolRules.extractMarkdownOutline(markdown)
         }
 
     override fun parseUnifiedPatch(patch: String): List<ParsedDiffFile> =

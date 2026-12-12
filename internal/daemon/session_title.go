@@ -122,11 +122,10 @@ func (o *Orchestrator) maybeAutoNameSessionFromPrompt(
 		return
 	}
 	cur.Title = derived
-	cur.UpdatedAt = time.Now().UTC()
 	if err := o.store.UpdateSession(ctx, cur); err != nil {
 		return
 	}
-	if env, err := o.store.AppendEvent(ctx, cur.ID, "", protocol.EventSessionUpdated, cur); err == nil {
+	if env, err := o.store.AppendEventPreservingUpdatedAt(ctx, cur.ID, "", protocol.EventSessionUpdated, cur); err == nil {
 		cur.LastSeq = env.Seq
 		o.hub.Publish(env)
 	}

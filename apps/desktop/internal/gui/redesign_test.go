@@ -158,9 +158,9 @@ func TestOpenProjectModalDirectoryPickerCancelInvalidAndRemoteHostGuard(t *testi
 	}
 
 	// 1. Cancel directory picker ("", nil) -> modal stays open, draft preserved, NO error banner.
-	if err := tt.Click("Enter Git repository path"); err != nil {
+	if err := tt.Click("Enter folder or Git repository path"); err != nil {
 		// Focus manual path input by label
-		if err2 := tt.Click("Or enter repository path"); err2 != nil {
+		if err2 := tt.Click("Or enter folder or repository path"); err2 != nil {
 			t.Fatalf("focus manual path input: %v / %v", err, err2)
 		}
 	}
@@ -179,20 +179,40 @@ func TestOpenProjectModalDirectoryPickerCancelInvalidAndRemoteHostGuard(t *testi
 		t.Fatalf("canceling OS folder chooser must not show error; texts=%v", tt.Texts())
 	}
 
-	// 2. Non-Git folder picked -> modal stays open and shows inline RoleAlert error.
+	// 2. Nonexistent path picked -> modal stays open and shows inline RoleAlert error.
+	missingDir := filepath.Join(nonGitDir, "does-not-exist-folder")
+	setNextPick(missingDir, nil)
+	if err := tt.Click("Browse Local Folder…"); err != nil {
+		t.Fatalf("click Browse Local Folder (nonexistent): %v", err)
+	}
+	waitForCondition(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("does not exist")
+	}, "inline RoleAlert error for nonexistent directory")
+	if !app.IsProjectModalOpen() {
+		t.Fatal("nonexistent path must keep modal open with inline error")
+	}
+
+	// 2b. Plain non-Git folder picked -> opens cleanly as a Folder workspace!
 	setNextPick(nonGitDir, nil)
 	if err := tt.Click("Browse Local Folder…"); err != nil {
 		t.Fatalf("click Browse Local Folder (non-git): %v", err)
 	}
 	waitForCondition(t, tt, 2*time.Second, func() bool {
-		return tt.HasText("not a valid Git repository")
-	}, "inline RoleAlert error for non-git directory")
+		return !app.IsProjectModalOpen()
+	}, "non-git plain folder opens and closes modal")
+	if app.ProjectCount() != initialProjCount+1 {
+		t.Fatalf("expected project count %d after opening plain folder, got %d", initialProjCount+1, app.ProjectCount())
+	}
+	initialProjCount = app.ProjectCount()
+
+	// Reopen modal for remote host and Git repo checks.
+	tt.Key(ui.Cmd, ui.KeyO)
 	if !app.IsProjectModalOpen() {
-		t.Fatal("non-git folder must keep modal open with inline error")
+		t.Fatal("expected Open Project modal reopened")
 	}
 
-	// 3. Invalid nonexistent manual path -> inline RoleAlert error.
-	if err := tt.Click("Or enter repository path"); err != nil {
+	// 3. Remote host disables Browse Local Folder button.
+	if err := tt.Click("Or enter folder or repository path"); err != nil {
 		t.Fatalf("focus manual input: %v", err)
 	}
 	tt.Type(string([]rune{'\x00'})) // no-op safety; select & replace via direct clear

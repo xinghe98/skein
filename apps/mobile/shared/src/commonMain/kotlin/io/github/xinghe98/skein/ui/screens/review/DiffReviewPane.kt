@@ -113,9 +113,13 @@ fun DiffReviewPane(
     val tokens = SkeinTheme.tokens
     val haptics = LocalHapticFeedback.current
 
-    val session = remember(uiState.sessions, sessionId) {
-        uiState.sessions.firstOrNull { it.id == sessionId }
+    val session = remember(uiState.sessions, uiState.archivedSessions, sessionId) {
+        uiState.findSession(sessionId)
     }
+    val project = remember(uiState.projects, session?.projectId) {
+        uiState.projects.firstOrNull { it.id == session?.projectId }
+    }
+    val effectiveProfile = project?.effectiveProfile ?: ProtocolConstants.WORKSPACE_PROFILE_CODE
     val hostId = session?.hostId.orEmpty()
     val diff = uiState.diffForSession(sessionId)
     val worktreeId = diff?.worktreeId?.ifBlank { session?.worktreeId.orEmpty() }
@@ -126,7 +130,7 @@ fun DiffReviewPane(
         actions.parseUnifiedPatch(diff?.patch.orEmpty())
     }
 
-    val parsedFiles = remember(rawParsedFiles, diff?.files, uiState.diffOrder) {
+    val parsedFiles = remember(rawParsedFiles, diff?.files, uiState.diffOrder, effectiveProfile) {
         val baseList = if (rawParsedFiles.isNotEmpty()) {
             rawParsedFiles
         } else {
@@ -145,7 +149,8 @@ fun DiffReviewPane(
         if (stats.isEmpty() || baseList.size <= 1) {
             baseList
         } else {
-            val orderedPaths = actions.orderDiffFiles(stats, uiState.diffOrder).map { it.stat.path }
+            val orderedPaths = actions.onOrderDiffFilesForProfile(stats, uiState.diffOrder, effectiveProfile)
+                .map { it.stat.path }
             if (orderedPaths.isEmpty()) {
                 baseList
             } else {

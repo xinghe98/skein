@@ -286,9 +286,12 @@ fun SessionsScreen(
     ) {
         openSwipeSessionId = null
     }
-    LaunchedEffect(sessionById, openSwipeSessionId) {
+    LaunchedEffect(sessionById, uiState.archivedSessions, openSwipeSessionId) {
         val currentOpenId = openSwipeSessionId
-        if (currentOpenId != null && currentOpenId !in sessionById) {
+        if (currentOpenId != null &&
+            currentOpenId !in sessionById &&
+            uiState.archivedSessions.none { it.id == currentOpenId }
+        ) {
             openSwipeSessionId = null
         }
     }
@@ -355,17 +358,26 @@ fun SessionsScreen(
             sess
         }
 
-    val archivedSessions = remember(rawGroups, uiState.sessions, uiState.sortOrder) {
-        val fromGroups = rawGroups.flatMap { group ->
-            group.sessionIds.mapNotNull { sid -> sessionById[sid]?.takeIf { it.archived } }
+    val archivedSessions = remember(rawGroups, uiState.sessions, uiState.archivedSessions, uiState.sortOrder) {
+        val merged = LinkedHashMap<String, Session>()
+        uiState.archivedSessions.forEach { s ->
+            merged[s.id] = if (s.archived) s else s.copy(archived = true)
         }
-        if (fromGroups.isNotEmpty()) {
-            fromGroups.distinctBy { it.id }
-        } else {
-            val allArchived = uiState.sessions.filter { it.archived }.toMutableList()
-            SidebarGroupingFallback.sortSessionsForSidebar(allArchived, uiState.sortOrder)
-            allArchived
+        rawGroups.forEach { group ->
+            group.sessionIds.forEach { sid ->
+                sessionById[sid]?.takeIf { it.archived }?.let { s ->
+                    if (s.id !in merged) merged[s.id] = s
+                }
+            }
         }
+        uiState.sessions.forEach { s ->
+            if (s.archived && s.id !in merged) {
+                merged[s.id] = s
+            }
+        }
+        val allArchived = merged.values.toMutableList()
+        SidebarGroupingFallback.sortSessionsForSidebar(allArchived, uiState.sortOrder)
+        allArchived
     }
 
     val containerBg = if (compactPane && uiState.insetCards) tokens.cardBg else colors.surfaceInset
@@ -431,6 +443,14 @@ fun SessionsScreen(
                     },
                     onReconnect = { hostId -> actions.onConnectHost(hostId) },
                     modifier = Modifier.weight(1f),
+                )
+                SkeinTonalCircleButton(
+                    icon = Icons.Outlined.Archive,
+                    contentDescription = skeinString(SkeinStr.archived_sessions_open_cd),
+                    onClick = actions.onOpenArchivedSessions,
+                    badgeCount = archivedSessions.size,
+                    size = 32.dp,
+                    iconSize = 16.dp,
                 )
                 SkeinTonalCircleButton(
                     icon = Icons.Outlined.CheckCircle,
@@ -762,7 +782,20 @@ fun SessionsScreen(
                                         },
                                         onRefreshWorktrees = {
                                             actions.onRefreshWorktrees(registeredProject.hostId, registeredProject.id)
-                                            actions.onRefreshBranches(registeredProject.hostId, registeredProject.id)
+                                            if (registeredProject.isGit) {
+                                                actions.onRefreshBranches(registeredProject.hostId, registeredProject.id)
+                                            } else {
+                                                actions.onLoadWorkspaceArtifacts(
+                                                    registeredProject.hostId,
+                                                    registeredProject.id,
+                                                    "",
+                                                    "",
+                                                    "",
+                                                )
+                                            }
+                                        },
+                                        onSetProfile = { profile ->
+                                            actions.onSetProjectProfile(registeredProject.hostId, registeredProject.id, profile)
                                         },
                                         onRemoveProject = {
                                             actions.onRemoveProject(registeredProject.hostId, registeredProject.id)
@@ -1253,6 +1286,11 @@ private fun LazyListScope.skeinSessionBucketItems(
                     onOpenSwipeSessionChange(null)
                     actions.onArchiveSession(session.id, true)
                 },
+                isArchived = session.archived,
+                onReactivate = {
+                    onOpenSwipeSessionChange(null)
+                    actions.onArchiveSession(session.id, false)
+                },
             ) { isSwipeRevealedOrOffset, isSwipeOffset, onDismissSwipe ->
                 SkeinSessionRow(
                     session = session,
@@ -1730,7 +1768,7 @@ private fun localizedHarnessGroupLabel(raw: String): String = when (raw.trim().l
 }
 
 @Composable
-private fun SwipeableSkeinSessionRow(
+internal fun SwipeableSkeinSessionRow(
     sessionId: String,
     shape: Shape,
     enableSwipeArchive: Boolean,
@@ -1738,13 +1776,17 @@ private fun SwipeableSkeinSessionRow(
     onRenameRevealedChange: (Boolean) -> Unit,
     onRename: () -> Unit,
     onArchive: () -> Unit,
+    isArchived: Boolean = false,
+    onReactivate: () -> Unit = {},
     content: @Composable (isSwipeRevealedOrOffset: Boolean, isSwipeOffset: Boolean, onDismissSwipe: () -> Unit) -> Unit,
 ) {
     val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
+    val effectiveEnableSwipeArchive = enableSwipeArchive && !isArchived
 
     val renameRevealWidthPx = with(density) { SessionSwipeRenameRevealWidth.toPx() }
     val maxRightOverscrollPx = with(density) { SessionSwipeMaxRightOverscroll.toPx() }
@@ -1758,6 +1800,8 @@ private fun SwipeableSkeinSessionRow(
     val latestOnRenameRevealedChange by rememberUpdatedState(onRenameRevealedChange)
     val latestOnRename by rememberUpdatedState(onRename)
     val latestOnArchive by rememberUpdatedState(onArchive)
+    val latestIsArchived by rememberUpdatedState(isArchived)
+    val latestOnReactivate by rememberUpdatedState(onReactivate)
     val latestReducedMotion by rememberUpdatedState(reducedMotion)
 
     LaunchedEffect(isRenameRevealed, renameRevealWidthPx, reducedMotion) {
@@ -1794,12 +1838,12 @@ private fun SwipeableSkeinSessionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .pointerInput(sessionId, enableSwipeArchive, renameRevealWidthPx, archiveTriggerWidthPx) {
+            .pointerInput(sessionId, effectiveEnableSwipeArchive, renameRevealWidthPx, archiveTriggerWidthPx) {
                 val velocityTracker = VelocityTracker()
                 var rawDragOffset = 0f
                 val overscrollRoom = (maxRightOverscrollPx - renameRevealWidthPx).coerceAtLeast(0f)
                 val maxRawRight = renameRevealWidthPx + if (overscrollRoom > 0f) overscrollRoom / 0.35f else 0f
-                val minRawLeft = if (enableSwipeArchive) -maxLeftDragPx else 0f
+                val minRawLeft = if (effectiveEnableSwipeArchive) -maxLeftDragPx else 0f
 
                 fun settleAfterDrag(cancelled: Boolean) {
                     isDragging = false
@@ -1809,7 +1853,7 @@ private fun SwipeableSkeinSessionRow(
                         velocityPxPerSec = velocityX,
                         renameRevealWidthPx = renameRevealWidthPx,
                         archiveTriggerWidthPx = archiveTriggerWidthPx,
-                        enableSwipeArchive = enableSwipeArchive && !cancelled,
+                        enableSwipeArchive = effectiveEnableSwipeArchive && !cancelled,
                     )
                     when (outcome) {
                         SessionSwipeOutcome.REVEAL_RENAME -> {
@@ -1877,7 +1921,7 @@ private fun SwipeableSkeinSessionRow(
                             renameRevealWidthPx = renameRevealWidthPx,
                             maxRightOverscrollPx = maxRightOverscrollPx,
                             maxLeftDragPx = maxLeftDragPx,
-                            enableSwipeArchive = enableSwipeArchive,
+                            enableSwipeArchive = effectiveEnableSwipeArchive,
                         )
                         coroutineScope.launch { offsetX.snapTo(clamped) }
                     },
@@ -1889,10 +1933,16 @@ private fun SwipeableSkeinSessionRow(
         val currentOffset = offsetX.value
         if (abs(currentOffset) > 0.5f) {
             if (currentOffset > 0.5f) {
+                val revealBg = if (isArchived) tokens.statusDone else colors.accent
+                val revealFg = if (isArchived) SkeinTokens.contrastInk(tokens.statusDone) else colors.accentText
+                val revealIcon = if (isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Edit
+                val revealLabel = skeinString(
+                    if (isArchived) SkeinStr.thread_swipe_reactivate else SkeinStr.thread_action_rename,
+                )
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(colors.accent),
+                        .background(revealBg),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Column(
@@ -1913,21 +1963,25 @@ private fun SwipeableSkeinSessionRow(
                                         )
                                     }
                                 }
-                                latestOnRename()
+                                if (latestIsArchived) {
+                                    latestOnReactivate()
+                                } else {
+                                    latestOnRename()
+                                }
                             }
                             .padding(horizontal = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Edit,
+                            imageVector = revealIcon,
                             contentDescription = null,
-                            tint = colors.accentText,
+                            tint = revealFg,
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = skeinString(SkeinStr.thread_action_rename),
-                            color = colors.accentText,
+                            text = revealLabel,
+                            color = revealFg,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -1935,7 +1989,7 @@ private fun SwipeableSkeinSessionRow(
                         )
                     }
                 }
-            } else if (currentOffset < -0.5f && enableSwipeArchive) {
+            } else if (currentOffset < -0.5f && effectiveEnableSwipeArchive) {
                 Box(
                     modifier = Modifier
                         .matchParentSize()
@@ -1978,7 +2032,7 @@ private fun SwipeableSkeinSessionRow(
 }
 
 @Composable
-private fun SkeinSessionRow(
+internal fun SkeinSessionRow(
     session: Session,
     digest: SessionDigest?,
     projectName: String,
@@ -2333,7 +2387,7 @@ private fun SkeinSessionRow(
                 text = {
                     Text(
                         text = skeinString(
-                            if (session.archived) SkeinStr.thread_action_unarchive else SkeinStr.thread_action_archive,
+                            if (session.archived) SkeinStr.thread_action_reactivate else SkeinStr.thread_action_archive,
                         ),
                         color = colors.text,
                     )
@@ -2461,6 +2515,7 @@ private fun ProjectSectionHeader(
     onToggle: () -> Unit,
     onNewDraft: () -> Unit,
     onRefreshWorktrees: () -> Unit,
+    onSetProfile: (String) -> Unit,
     onRemoveProject: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2537,6 +2592,18 @@ private fun ProjectSectionHeader(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
+            if (!project.isGit) {
+                SkeinPill(
+                    label = skeinString(SkeinStr.workspace_kind_folder_badge),
+                    accentColor = colors.textMuted,
+                )
+            }
+            if (project.effectiveProfile == ProtocolConstants.WORKSPACE_PROFILE_OFFICE) {
+                SkeinPill(
+                    label = skeinString(SkeinStr.workspace_profile_office),
+                    accentColor = colors.activeControlTint,
+                )
+            }
             GroupCountCapsule(count = sessionCount)
         }
 
@@ -2590,6 +2657,48 @@ private fun ProjectSectionHeader(
                             onRefreshWorktrees()
                         },
                     )
+                    HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+                    Text(
+                        text = skeinString(SkeinStr.workspace_profile_label),
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+                    )
+                    val currentProfile = project.workspaceProfile.ifBlank { ProtocolConstants.WORKSPACE_PROFILE_AUTO }
+                    listOf(
+                        ProtocolConstants.WORKSPACE_PROFILE_AUTO to SkeinStr.workspace_profile_auto,
+                        ProtocolConstants.WORKSPACE_PROFILE_CODE to SkeinStr.workspace_profile_code,
+                        ProtocolConstants.WORKSPACE_PROFILE_OFFICE to SkeinStr.workspace_profile_office,
+                    ).forEach { (profileId, labelKey) ->
+                        val isSelectedProfile = currentProfile.equals(profileId, ignoreCase = true)
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = skeinString(labelKey),
+                                    color = colors.text,
+                                    fontWeight = if (isSelectedProfile) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            },
+                            trailingIcon = if (isSelectedProfile) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = null,
+                                        tint = colors.activeControlTint,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onSetProfile(profileId)
+                            },
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
                     DropdownMenuItem(
                         leadingIcon = {
                             Icon(
@@ -2617,7 +2726,7 @@ private fun ProjectSectionHeader(
 }
 
 @Composable
-private fun RenameSessionDialog(
+internal fun RenameSessionDialog(
     currentTitle: String,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
@@ -2690,7 +2799,7 @@ private fun RenameSessionDialog(
 }
 
 @Composable
-private fun DeleteSessionConfirmDialog(
+internal fun DeleteSessionConfirmDialog(
     sessionTitle: String,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
@@ -2859,7 +2968,7 @@ private fun formatSessionTimestamp(iso: String): String {
     }
 }
 
-private fun resolveSourceBranch(session: Session, uiState: SkeinUiState): String {
+internal fun resolveSourceBranch(session: Session, uiState: SkeinUiState): String {
     val fromContext = session.sourceContext?.branch?.trim().orEmpty()
     if (fromContext.isNotEmpty()) return fromContext
     val fromWorktree = uiState.worktreeForSession(session.id)?.branch?.trim().orEmpty()

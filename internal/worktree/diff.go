@@ -44,9 +44,9 @@ func (m *Manager) diffChecked(ctx context.Context, worktreePath string, skipTopL
 	var trackedPatch string
 	var err error
 	if hasHead {
-		trackedPatch, _, err = m.runGit(ctx, worktreePath, "", "diff", "HEAD", "--no-ext-diff", "--unified=3", "-M")
+		trackedPatch, _, err = m.runGit(ctx, worktreePath, "", "diff", "HEAD", "--no-ext-diff", "--no-textconv", "--unified=3", "-M")
 	} else {
-		trackedPatch, _, err = m.runGit(ctx, worktreePath, "", "diff", "--cached", "--no-ext-diff", "--unified=3", "-M")
+		trackedPatch, _, err = m.runGit(ctx, worktreePath, "", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--unified=3", "-M")
 	}
 	if err != nil {
 		return protocol.DiffUpdatedPayload{}, mapWorktreeGitErr(worktreePath, err)
@@ -76,12 +76,16 @@ func (m *Manager) diffChecked(ctx context.Context, worktreePath string, skipTopL
 
 	for _, rel := range untrackedPaths {
 		slashPath := normalizeSlash(rel)
+		if isSkippedWorkspaceRelPath(slashPath) {
+			continue
+		}
 		fullPath := filepath.Join(worktreePath, filepath.FromSlash(slashPath))
 		info, lstatErr := os.Lstat(fullPath)
 		if lstatErr != nil || info.IsDir() {
 			continue
 		}
 
+		modTime := info.ModTime().UTC()
 		var data []byte
 		if info.Mode()&os.ModeSymlink != 0 {
 			target, linkErr := os.Readlink(fullPath)
@@ -90,19 +94,77 @@ func (m *Manager) diffChecked(ctx context.Context, worktreePath string, skipTopL
 			}
 			data = []byte(target)
 			if isBinaryData(data) {
+				files = append(files, protocol.DiffFileStat{
+					Path:       slashPath,
+					Status:     "A",
+					Binary:     true,
+					SizeBytes:  info.Size(),
+					MimeType:   protocol.DetectMimeTypeByPath(slashPath),
+					ModifiedAt: &modTime,
+					Category:   protocol.ClassifyArtifactCategory(slashPath),
+				})
 				continue
 			}
 		} else {
+			if protocol.IsSystemOpenPreferredExt(slashPath) {
+				files = append(files, protocol.DiffFileStat{
+					Path:       slashPath,
+					Status:     "A",
+					Binary:     true,
+					SizeBytes:  info.Size(),
+					MimeType:   protocol.DetectMimeTypeByPath(slashPath),
+					ModifiedAt: &modTime,
+					Category:   protocol.ClassifyArtifactCategory(slashPath),
+				})
+				continue
+			}
 			var binary bool
 			data, binary, err = readUntrackedTextFile(fullPath)
-			if err != nil || binary {
+			if err != nil {
+				continue
+			}
+			if binary {
+				files = append(files, protocol.DiffFileStat{
+					Path:       slashPath,
+					Status:     "A",
+					Binary:     true,
+					SizeBytes:  info.Size(),
+					MimeType:   protocol.DetectMimeTypeByPath(slashPath),
+					ModifiedAt: &modTime,
+					Category:   protocol.ClassifyArtifactCategory(slashPath),
+				})
 				continue
 			}
 		}
 
 		section, stat := formatUntrackedPatch(slashPath, data)
+		stat.SizeBytes = info.Size()
+		stat.MimeType = protocol.DetectMimeTypeByPath(slashPath)
+		stat.ModifiedAt = &modTime
+		stat.Category = protocol.ClassifyArtifactCategory(slashPath)
 		patchBuf.WriteString(section)
 		files = append(files, stat)
+	}
+
+	// Enrich tracked and untracked files with MIME, category, disk size, and modification time.
+	for i := range files {
+		if !files[i].Binary && protocol.IsSystemOpenPreferredExt(files[i].Path) {
+			files[i].Binary = true
+		}
+		if files[i].MimeType == "" {
+			files[i].MimeType = protocol.DetectMimeTypeByPath(files[i].Path)
+		}
+		if files[i].Category == "" {
+			files[i].Category = protocol.ClassifyArtifactCategory(files[i].Path)
+		}
+		if files[i].Status != "D" && files[i].ModifiedAt == nil {
+			fullPath := filepath.Join(worktreePath, filepath.FromSlash(files[i].Path))
+			if st, statErr := os.Stat(fullPath); statErr == nil && !st.IsDir() {
+				files[i].SizeBytes = st.Size()
+				mt := st.ModTime().UTC()
+				files[i].ModifiedAt = &mt
+			}
+		}
 	}
 
 	var totalAdd, totalDel int
@@ -358,6 +420,10 @@ func parseUnifiedPatchStats(patch string) []protocol.DiffFileStat {
 		case strings.HasPrefix(line, "rename to "):
 			cur.Status = "R"
 			cur.Path = strings.TrimPrefix(line, "rename to ")
+		case strings.HasPrefix(line, "Binary files ") && strings.HasSuffix(line, " differ"):
+			cur.Binary = true
+		case line == "GIT binary patch":
+			cur.Binary = true
 		case strings.HasPrefix(line, "--- a/"):
 			headerOld = strings.TrimPrefix(line, "--- a/")
 		case strings.HasPrefix(line, "+++ b/"):

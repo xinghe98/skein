@@ -91,28 +91,57 @@ func (app *App) renderRightPanel(_ ThemeSpec) {
 				}),
 			).DragWindow().
 			Children(func() {
-				ui.Row().Key("right-panel-tablist").Role(ui.RoleTabList).Style(s.Gap(SpaceTight), s.Align(s.Center)).Children(func() {
-					app.renderTabButton(rightTabDiff, func() string {
+				ui.Row().Key("right-panel-tablist").Role(ui.RoleTabList).Style(s.Gap(Space1), s.Align(s.Center), s.MinWidth(0), s.Grow(1)).Children(func() {
+					ui.DynamicOn(func() string {
 						app.shellRev.Get()
-						return app.msgs().RightTabDiff()
-					})
-					app.renderTabButton(rightTabFiles, func() string {
-						app.shellRev.Get()
+						app.sidebarRev.Get()
 						app.diffRev.Get()
-						return app.msgs().RightTabFiles(len(app.diffFiles))
-					})
-					app.renderTabButton(rightTabPlan, func() string {
-						app.shellRev.Get()
-						return app.msgs().RightTabPlan()
+						app.officeRev.Get()
+						tabs := app.rightPanelTabsForActiveWorkspace()
+						var b strings.Builder
+						for _, t := range tabs {
+							fmt.Fprintf(&b, "%d,", t)
+						}
+						return b.String()
+					}, func(_ string) {
+						for _, tabID := range app.rightPanelTabsForActiveWorkspace() {
+							switch tabID {
+							case rightTabDiff:
+								app.renderTabButton(rightTabDiff, func() string {
+									app.shellRev.Get()
+									return app.msgs().RightTabDiff()
+								})
+							case rightTabFiles:
+								app.renderTabButton(rightTabFiles, func() string {
+									app.shellRev.Get()
+									app.diffRev.Get()
+									return app.msgs().RightTabFiles(len(app.diffFiles))
+								})
+							case rightTabArtifacts:
+								app.renderTabButton(rightTabArtifacts, func() string {
+									app.shellRev.Get()
+									return app.msgs().RightTabArtifacts()
+								})
+							case rightTabOutline:
+								app.renderTabButton(rightTabOutline, func() string {
+									app.shellRev.Get()
+									return app.msgs().RightTabOutline()
+								})
+							case rightTabPlan:
+								app.renderTabButton(rightTabPlan, func() string {
+									app.shellRev.Get()
+									return app.msgs().RightTabPlan()
+								})
+							}
+						}
 					})
 				})
-				ui.Spacer()
 				ui.Button("✕").Key("btn-close-right").
 					Label(func() string {
 						app.shellRev.Get()
 						return app.msgs().RightClose()
 					}).
-					KeepFocus().Style(s.Padding(3, Space2)).
+					KeepFocus().Style(s.Padding(3, Space2), s.NoShrink(true)).
 					OnClick(func() {
 						_ = reg.Execute(vim.ActionToggleRightPanel, nil)
 					})
@@ -122,6 +151,7 @@ func (app *App) renderRightPanel(_ ThemeSpec) {
 			ui.DynamicOn(func() int {
 				app.diffRev.Get()
 				app.planRev.Get()
+				app.officeRev.Get()
 				app.shellRev.Get()
 				return app.rightTab
 			}, func(tab int) {
@@ -131,6 +161,18 @@ func (app *App) renderRightPanel(_ ThemeSpec) {
 						Style(s.Width(s.Fill), s.Height(s.Fill), transitionViewCrossfade().attr()).
 						Children(func() {
 							app.renderFilesTab()
+						})
+				case rightTabArtifacts:
+					ui.Box().Key("right-tab-body-artifacts").
+						Style(s.Width(s.Fill), s.Height(s.Fill), transitionViewCrossfade().attr()).
+						Children(func() {
+							app.renderArtifactsTab()
+						})
+				case rightTabOutline:
+					ui.Box().Key("right-tab-body-outline").
+						Style(s.Width(s.Fill), s.Height(s.Fill), transitionViewCrossfade().attr()).
+						Children(func() {
+							app.renderOutlineTab()
 						})
 				case rightTabPlan:
 					ui.Box().Key("right-tab-body-plan").
@@ -150,10 +192,21 @@ func (app *App) renderRightPanel(_ ThemeSpec) {
 	})
 }
 
+func (app *App) rightPanelTabsForActiveWorkspace() []int {
+	if app.activeWorkspaceProfile() == protocol.WorkspaceProfileOffice {
+		if !app.activeProjectIsGit() && len(app.diffFiles) == 0 {
+			return []int{rightTabArtifacts, rightTabFiles, rightTabOutline, rightTabPlan}
+		}
+		return []int{rightTabArtifacts, rightTabDiff, rightTabFiles, rightTabOutline, rightTabPlan}
+	}
+	return []int{rightTabDiff, rightTabFiles, rightTabPlan, rightTabArtifacts, rightTabOutline}
+}
+
 func (app *App) renderTabButton(idx int, labelFn func() string) {
 	selectedFn := func() bool {
 		app.diffRev.Get()
 		app.planRev.Get()
+		app.officeRev.Get()
 		app.shellRev.Get()
 		return app.rightTab == idx
 	}
@@ -162,7 +215,9 @@ func (app *App) renderTabButton(idx int, labelFn func() string) {
 		Checked(selectedFn).
 		KeepFocus().
 		Style(
-			s.Padding(4, 10),
+			s.Padding(4, 7),
+			s.FontSize(12),
+			s.SingleLine(true),
 			transitionInteractiveColors().attr(),
 			s.Dynamic(func() s.Attr {
 				if selectedFn() {
@@ -179,35 +234,57 @@ func (app *App) renderTabButton(idx int, labelFn func() string) {
 			}
 		}
 		app.rightTab = idx
+		if idx == rightTabArtifacts {
+			app.ensureArtifactsLoaded(false)
+		}
 		app.notifyDiff()
 		app.notifyPlan()
+		app.notifyOffice()
 	})
 }
 
 func (app *App) stepRightTab(delta int) {
 	app.rightPanelOpen = true
-	const numTabs = 3
-	next := (app.rightTab + delta) % numTabs
-	if next < 0 {
-		next += numTabs
+	tabs := app.rightPanelTabsForActiveWorkspace()
+	if len(tabs) == 0 {
+		tabs = []int{rightTabDiff, rightTabFiles, rightTabArtifacts, rightTabOutline, rightTabPlan}
 	}
-	app.rightTab = next
+	cur := 0
+	for i, t := range tabs {
+		if t == app.rightTab {
+			cur = i
+			break
+		}
+	}
+	next := (cur + delta) % len(tabs)
+	if next < 0 {
+		next += len(tabs)
+	}
+	app.rightTab = tabs[next]
+	if app.rightTab == rightTabArtifacts {
+		app.ensureArtifactsLoaded(false)
+	}
 	app.notifyShell()
 	app.notifyDiff()
 	app.notifyPlan()
+	app.notifyOffice()
 }
 
 func (app *App) setRightTab(tab int) {
 	app.rightPanelOpen = true
 	if tab < rightTabDiff {
 		tab = rightTabDiff
-	} else if tab > rightTabPlan {
-		tab = rightTabPlan
+	} else if tab > rightTabOutline {
+		tab = rightTabOutline
 	}
 	app.rightTab = tab
+	if tab == rightTabArtifacts {
+		app.ensureArtifactsLoaded(false)
+	}
 	app.notifyShell()
 	app.notifyDiff()
 	app.notifyPlan()
+	app.notifyOffice()
 }
 
 func (app *App) currentDiffHunkIndex() int {

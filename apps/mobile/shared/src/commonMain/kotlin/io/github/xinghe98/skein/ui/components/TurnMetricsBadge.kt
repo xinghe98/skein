@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -19,7 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,8 +42,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.ThroughputTier
 import io.github.xinghe98.skein.protocol.TurnMetrics
@@ -55,10 +60,120 @@ import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 private const val THROUGHPUT_BAR_COUNT = 5
 private val THROUGHPUT_BAR_RATIOS = floatArrayOf(0.40f, 0.55f, 0.70f, 0.85f, 1.00f)
 
-private data class TurnMetricsChipEntry(
+internal data class TurnMetricsDetailRow(
+    val key: String,
     val label: String,
-    val tint: Color,
+    val hint: String,
+    val value: String,
+    val isSpeed: Boolean = false,
 )
+
+internal fun buildTurnMetricsDetailRows(
+    metrics: TurnMetrics,
+    localeTag: String,
+): List<TurnMetricsDetailRow> {
+    val speedText = TurnMetricsFallback.formatThroughputTps(metrics.tokensPerSec, metrics.isEstimated)
+    val totalText = TurnMetricsFallback.formatTurnTokenTotal(metrics.totalTokens, localeTag, metrics.isEstimated)
+    return buildList {
+        if (metrics.tokensPerSec > 0.0 && speedText.isNotEmpty()) {
+            add(
+                TurnMetricsDetailRow(
+                    key = "speed",
+                    label = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_label_speed),
+                    hint = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_hint_speed),
+                    value = speedText,
+                    isSpeed = true,
+                ),
+            )
+        }
+        if (metrics.totalTokens > 0L && totalText.isNotEmpty()) {
+            add(
+                TurnMetricsDetailRow(
+                    key = "total",
+                    label = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_label_total),
+                    hint = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_hint_total),
+                    value = totalText,
+                ),
+            )
+        }
+        if (metrics.inputTokens > 0L) {
+            add(
+                TurnMetricsDetailRow(
+                    key = "input",
+                    label = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_label_input),
+                    hint = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_hint_input),
+                    value = "${formatCompactTokens(metrics.inputTokens, localeTag)} tok",
+                ),
+            )
+        }
+        if (metrics.outputTokens > 0L) {
+            add(
+                TurnMetricsDetailRow(
+                    key = "output",
+                    label = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_label_output),
+                    hint = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_hint_output),
+                    value = "${formatCompactTokens(metrics.outputTokens, localeTag)} tok",
+                ),
+            )
+        }
+        if (metrics.reasoningTokens > 0L) {
+            add(
+                TurnMetricsDetailRow(
+                    key = "reasoning",
+                    label = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_label_reasoning),
+                    hint = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_hint_reasoning),
+                    value = "${formatCompactTokens(metrics.reasoningTokens, localeTag)} tok",
+                ),
+            )
+        }
+        if (metrics.cachedTokens > 0L) {
+            add(
+                TurnMetricsDetailRow(
+                    key = "cached",
+                    label = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_label_cached),
+                    hint = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_hint_cached),
+                    value = "${formatCompactTokens(metrics.cachedTokens, localeTag)} tok",
+                ),
+            )
+        }
+        if (metrics.cacheWriteTokens > 0L) {
+            add(
+                TurnMetricsDetailRow(
+                    key = "cache_write",
+                    label = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_label_cache_write),
+                    hint = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_hint_cache_write),
+                    value = "${formatCompactTokens(metrics.cacheWriteTokens, localeTag)} tok",
+                ),
+            )
+        }
+        if (metrics.durationMs > 0L) {
+            val durText = TurnMetricsFallback.formatTurnDurationMs(metrics.durationMs)
+            if (durText.isNotEmpty()) {
+                add(
+                    TurnMetricsDetailRow(
+                        key = "duration",
+                        label = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_label_duration),
+                        hint = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_hint_duration),
+                        value = durText,
+                    ),
+                )
+            }
+        }
+        if (metrics.ttftMs > 0L) {
+            val ttftText = TurnMetricsFallback.formatTurnDurationMs(metrics.ttftMs)
+            if (ttftText.isNotEmpty()) {
+                add(
+                    TurnMetricsDetailRow(
+                        key = "ttft",
+                        label = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_label_ttft),
+                        hint = SkeinStringCatalog.resolve(localeTag, SkeinStr.timeline_turn_metrics_hint_ttft),
+                        value = ttftText,
+                    ),
+                )
+            }
+        }
+    }
+}
 
 /**
  * OMP-style per-turn token throughput (`tok/s`) & total token footer rendered beneath
@@ -117,100 +232,11 @@ fun TurnMetricsFooter(
         1f
     }
 
-    val detailChips = buildList {
-        if (speedText.isNotEmpty()) {
-            add(
-                TurnMetricsChipEntry(
-                    label = skeinString(SkeinStr.timeline_turn_metrics_detail_speed, speedText),
-                    tint = tierColor,
-                ),
-            )
-        }
-        if (totalText.isNotEmpty()) {
-            add(
-                TurnMetricsChipEntry(
-                    label = skeinString(SkeinStr.timeline_turn_metrics_detail_total, totalText),
-                    tint = colors.text,
-                ),
-            )
-        }
-        if (metrics.inputTokens > 0L) {
-            add(
-                TurnMetricsChipEntry(
-                    label = skeinString(
-                        SkeinStr.timeline_turn_metrics_detail_input,
-                        formatCompactTokens(metrics.inputTokens, localeTag),
-                    ),
-                    tint = colors.textMuted,
-                ),
-            )
-        }
-        if (metrics.outputTokens > 0L) {
-            add(
-                TurnMetricsChipEntry(
-                    label = skeinString(
-                        SkeinStr.timeline_turn_metrics_detail_output,
-                        formatCompactTokens(metrics.outputTokens, localeTag),
-                    ),
-                    tint = colors.textMuted,
-                ),
-            )
-        }
-        if (metrics.reasoningTokens > 0L) {
-            add(
-                TurnMetricsChipEntry(
-                    label = skeinString(
-                        SkeinStr.timeline_turn_metrics_detail_reasoning,
-                        formatCompactTokens(metrics.reasoningTokens, localeTag),
-                    ),
-                    tint = colors.textMuted,
-                ),
-            )
-        }
-        if (metrics.cachedTokens > 0L) {
-            add(
-                TurnMetricsChipEntry(
-                    label = skeinString(
-                        SkeinStr.timeline_turn_metrics_detail_cached,
-                        formatCompactTokens(metrics.cachedTokens, localeTag),
-                    ),
-                    tint = colors.textMuted,
-                ),
-            )
-        }
-        if (metrics.durationMs > 0L) {
-            val durText = TurnMetricsFallback.formatTurnDurationMs(metrics.durationMs)
-            if (durText.isNotEmpty()) {
-                add(
-                    TurnMetricsChipEntry(
-                        label = skeinString(SkeinStr.timeline_turn_metrics_detail_duration, durText),
-                        tint = colors.textMuted,
-                    ),
-                )
-            }
-        }
-        if (metrics.ttftMs > 0L) {
-            val ttftText = TurnMetricsFallback.formatTurnDurationMs(metrics.ttftMs)
-            if (ttftText.isNotEmpty()) {
-                add(
-                    TurnMetricsChipEntry(
-                        label = skeinString(SkeinStr.timeline_turn_metrics_detail_ttft, ttftText),
-                        tint = colors.textMuted,
-                    ),
-                )
-            }
-        }
-        if (metrics.isEstimated) {
-            add(
-                TurnMetricsChipEntry(
-                    label = skeinString(SkeinStr.timeline_turn_metrics_estimated),
-                    tint = colors.textMuted,
-                ),
-            )
-        }
+    val detailRows = remember(metrics, localeTag) {
+        buildTurnMetricsDetailRows(metrics, localeTag)
     }
 
-    val hasDetails = detailChips.isNotEmpty()
+    val hasDetails = detailRows.isNotEmpty() || metrics.isEstimated
     var expanded by remember { mutableStateOf(false) }
     val chevronDeg by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
@@ -332,28 +358,75 @@ fun TurnMetricsFooter(
                 color = SkeinTheme.cardBg,
                 border = BorderStroke(0.5.dp, tokens.hairlineBorder),
             ) {
-                FlowRow(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    detailChips.forEach { chip ->
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = SkeinTheme.chipBg.copy(alpha = 0.65f),
-                        ) {
-                            Text(
-                                text = chip.label,
-                                color = chip.tint,
-                                style = tabularMono,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    detailRows.forEachIndexed { index, row ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = tokens.hairlineBorder,
+                                modifier = Modifier.padding(vertical = 7.dp),
                             )
                         }
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = row.label,
+                                    color = colors.text,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
+                                )
+                                Text(
+                                    text = row.value,
+                                    color = if (row.isSpeed) tierColor else colors.text,
+                                    style = tabularMono,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            Text(
+                                text = row.hint,
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                ),
+                            )
+                        }
+                    }
+
+                    if (metrics.isEstimated) {
+                        if (detailRows.isNotEmpty()) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = tokens.hairlineBorder,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 7.dp),
+                            )
+                        }
+                        Text(
+                            text = skeinString(SkeinStr.timeline_turn_metrics_hint_estimated),
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                            ),
+                        )
                     }
                 }
             }

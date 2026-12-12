@@ -1418,6 +1418,14 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 		updated := false
 		p.mu.Lock()
 		if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+			if existing, exists := p.proj.projects[payload.Project.ID]; exists {
+				if payload.Project.WorkspaceKind == "" {
+					payload.Project.WorkspaceKind = existing.WorkspaceKind
+				}
+				if payload.Project.WorkspaceProfile == "" {
+					payload.Project.WorkspaceProfile = existing.WorkspaceProfile
+				}
+			}
 			p.proj.projects[payload.Project.ID] = payload.Project
 			p.proj.projectHosts[payload.Project.ID] = trimmedHostID
 			updated = true
@@ -2239,6 +2247,12 @@ func (p *Pool) ListSessions(ctx context.Context, hostID, projectID string, inclu
 		if trimmedHostID != "" {
 			list[i].HostID = trimmedHostID
 		}
+		if list[i].Archived {
+			// Keep StateSnapshot.Sessions strictly active-only so triage buckets,
+			// Live Activities, and active sidebars never mix in archived threads.
+			delete(p.proj.sessions, list[i].ID)
+			continue
+		}
 		p.proj.sessions[list[i].ID] = cloneSession(list[i])
 		p.proj.ensureTimeline(list[i].ID)
 	}
@@ -2266,7 +2280,11 @@ func (p *Pool) CreateSession(ctx context.Context, hostID string, params protocol
 	}
 	if sess.ID != "" {
 		p.mu.Lock()
-		p.proj.sessions[sess.ID] = cloneSession(sess)
+		if sess.Archived {
+			delete(p.proj.sessions, sess.ID)
+		} else {
+			p.proj.sessions[sess.ID] = cloneSession(sess)
+		}
 		p.proj.ensureTimeline(sess.ID)
 		p.mu.Unlock()
 		p.notifySubscribers()
@@ -2296,7 +2314,11 @@ func (p *Pool) GetSession(ctx context.Context, hostID, sessionID string) (protoc
 	}
 	if sess.ID != "" {
 		p.mu.Lock()
-		p.proj.sessions[sess.ID] = cloneSession(sess)
+		if sess.Archived {
+			delete(p.proj.sessions, sess.ID)
+		} else {
+			p.proj.sessions[sess.ID] = cloneSession(sess)
+		}
 		p.proj.ensureTimeline(sess.ID)
 		p.mu.Unlock()
 		p.notifySubscribers()
@@ -2374,6 +2396,13 @@ func (p *Pool) ArchiveSession(ctx context.Context, hostID, sessionID string, arc
 		p.proj.cleanupSessionPeerState(sessionID)
 		p.mu.Unlock()
 		p.notifySubscribers()
+	} else {
+		// Best-effort rehydrate the reactivated session back into the active projection
+		// so both desktop and mobile sidebars display it immediately.
+		if _, err := p.GetSession(ctx, hostID, sessionID); err != nil {
+			// Fall back to refreshing active sessions if GetSession is unavailable on an older mock/host.
+			_, _ = p.ListSessions(ctx, hostID, "", false)
+		}
 	}
 	return nil
 }

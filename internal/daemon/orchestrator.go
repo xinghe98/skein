@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/xinghe98/skein/internal/adapter"
+	"github.com/xinghe98/skein/internal/office"
 	"github.com/xinghe98/skein/internal/store"
 	"github.com/xinghe98/skein/internal/worktree"
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -136,7 +137,9 @@ type liveSession struct {
 	abortedTurns     map[string]struct{}
 	toolKinds        map[string]string
 	lastDiffPatch    string
+	lastDiffSig      string
 	hasDiffBaseline  bool
+	lastMemoryDigest string
 	titleLocale      string
 	titleUserLocked  bool
 	titleMetaLoaded  bool
@@ -175,6 +178,9 @@ type Orchestrator struct {
 	hub             *EventHub
 	approvals       *ApprovalQueue
 	worktreeMgr     *worktree.Manager
+	folderTracker   *office.FolderTracker
+	officeBackups   *officeBackupGuard
+	pricingResolver protocol.PricingResolver
 	binaryOverrides map[string]string
 	catalogs        *ModelCatalogManager
 
@@ -224,9 +230,12 @@ type OrchestratorConfig struct {
 	HostID                string
 	Store                 *store.Store
 	Hub                   *EventHub
-	Approvals             *ApprovalQueue
-	WorktreeMgr           *worktree.Manager
-	Drivers               []adapter.Driver
+	Approvals                   *ApprovalQueue
+	WorktreeMgr                 *worktree.Manager
+	FolderTracker               *office.FolderTracker
+	BackupBeforeOfficeOverwrite *bool
+	PricingResolver             protocol.PricingResolver
+	Drivers                []adapter.Driver
 	BinaryOverrides       map[string]string
 	DefaultLocale         string
 	OnHarnessesUpdated     func([]protocol.HarnessInfo)
@@ -246,6 +255,14 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 			overrides[strings.ToLower(strings.TrimSpace(k))] = trimmed
 		}
 	}
+	folderTracker := cfg.FolderTracker
+	if folderTracker == nil {
+		folderTracker = office.NewFolderTracker()
+	}
+	backupEnabled := true
+	if cfg.BackupBeforeOfficeOverwrite != nil {
+		backupEnabled = *cfg.BackupBeforeOfficeOverwrite
+	}
 	o := &Orchestrator{
 		hostID:             cfg.HostID,
 		defaultLocale:      strings.TrimSpace(cfg.DefaultLocale),
@@ -253,6 +270,9 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		hub:                cfg.Hub,
 		approvals:          cfg.Approvals,
 		worktreeMgr:        cfg.WorktreeMgr,
+		folderTracker:      folderTracker,
+		officeBackups:      newOfficeBackupGuard(backupEnabled),
+		pricingResolver:    cfg.PricingResolver,
 		binaryOverrides:    overrides,
 		drivers:            make(map[protocol.HarnessKind]adapter.Driver),
 		lastProbed:         make(map[protocol.HarnessKind]protocol.HarnessInfo),
@@ -287,6 +307,25 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 // Approvals returns the ApprovalQueue bound to this Orchestrator.
 func (o *Orchestrator) Approvals() *ApprovalQueue {
 	return o.approvals
+}
+
+// SetBackupBeforeOfficeOverwrite enables or disables automatic pre-overwrite snapshots
+// for binary office deliverables.
+func (o *Orchestrator) SetBackupBeforeOfficeOverwrite(enabled bool) {
+	if o != nil && o.officeBackups != nil {
+		o.officeBackups.SetEnabled(enabled)
+	}
+}
+
+// BackupOfficeFilesBeforeEdit snapshots any existing binary office deliverables in paths
+// under workspaceRoot before modification (SHA-256 deduplicated).
+func (o *Orchestrator) BackupOfficeFilesBeforeEdit(workspaceRoot string, paths []string) {
+	if o == nil || o.officeBackups == nil || len(paths) == 0 {
+		return
+	}
+	for _, p := range paths {
+		o.officeBackups.BackupFileIfChanged(workspaceRoot, p, "pre_edit", true)
+	}
 }
 
 // ModelCatalogs returns the ModelCatalogManager bound to this Orchestrator.
@@ -552,8 +591,23 @@ func (o *Orchestrator) ProbeAll(ctx context.Context) []protocol.HarnessInfo {
 			applyCatalogSnapshot(&results[i], liveSnap)
 		}
 		results[i] = cloneHarnessInfo(results[i])
+		o.enrichHarnessContextWindows(&results[i])
 	}
 	return results
+}
+
+func (o *Orchestrator) enrichHarnessContextWindows(info *protocol.HarnessInfo) {
+	if o == nil || info == nil || len(info.Models) == 0 {
+		return
+	}
+	for i := range info.Models {
+		if info.Models[i].ContextWindow > 0 {
+			continue
+		}
+		if ctxWin := protocol.LookupModelContextWindowWithResolver(info.Models[i].ID, o.pricingResolver); ctxWin > 0 {
+			info.Models[i].ContextWindow = ctxWin
+		}
+	}
 }
 
 // PrewarmModelCatalogs triggers a non-blocking background probe and async model catalog warmup
@@ -697,6 +751,7 @@ func (o *Orchestrator) buildCurrentHarnessesSnapshot() []protocol.HarnessInfo {
 			}
 		}
 		out[i] = cloneHarnessInfo(info)
+		o.enrichHarnessContextWindows(&out[i])
 	}
 	return out
 }
@@ -1436,6 +1491,9 @@ func (o *Orchestrator) CreateSessionWithOptions(
 		if err != nil {
 			return protocol.Session{}, nil, "", false, err
 		}
+		if !proj.IsGit() {
+			return protocol.Session{}, nil, "", false, gitRequiredRPCError("worktree.create", proj.ID)
+		}
 		wt, createdBranch, err := o.createAutoWorktree(ctx, proj, params.WorktreeBranch, params.BaseBranch, requireNewBranch)
 		if err != nil {
 			return protocol.Session{}, nil, "", false, err
@@ -1846,11 +1904,10 @@ func (o *Orchestrator) startTurnOnLive(
 			map[string]any{"session_id": sessionID, "turn_id": busyTurn},
 		)
 	}
-	origAttachments := slices.Clone(params.Attachments)
 	ts := &turnState{
 		turnID:      turnID,
 		prompt:      params.Prompt,
-		attachments: origAttachments,
+		attachments: slices.Clone(params.Attachments),
 		clientMsgID: strings.TrimSpace(clientMsgID),
 		hopDepth:    hopDepth,
 	}
@@ -1858,14 +1915,26 @@ func (o *Orchestrator) startTurnOnLive(
 	ls.mu.Unlock()
 	o.liveMu.Unlock()
 
+	origAttachments, stagedAttachments, stagedForHarness := prepareTurnAttachments(ls.worktreePath, params.Attachments)
+	if len(origAttachments) > 0 {
+		ls.mu.Lock()
+		ts.attachments = origAttachments
+		ls.mu.Unlock()
+	}
+
 	o.notifySessionTurnStarted(ls.projectID)
+
+	if o.officeBackups != nil {
+		o.officeBackups.SnapshotWorkspaceOfficeFiles(ls.worktreePath)
+	}
 
 	pendingHandoff := o.loadPendingHandoff(ctx, ls.projectID, sessionID)
 	ambientXML, commitAmbient := o.prepareAmbientPreamble(ctx, sessionID, ls.projectID)
+	memXML, memDigest := o.prepareProjectMemoriesPreamble(ctx, ls)
 
 	promptForHarness := params.Prompt
-	attachmentsForHarness := slices.Clone(origAttachments)
-	injected := false
+	attachmentsForHarness := slices.Clone(stagedAttachments)
+	injected := stagedForHarness
 
 	if hydratedAttachments, hydrated := o.hydrateSessionMentionAttachments(ctx, sessionID, ls.projectID, attachmentsForHarness); hydrated {
 		attachmentsForHarness = hydratedAttachments
@@ -1886,6 +1955,14 @@ func (o *Orchestrator) startTurnOnLive(
 			Content: ambientXML,
 		}
 		attachmentsForHarness = append([]protocol.ContextAttachment{peerAtt}, attachmentsForHarness...)
+	}
+	if memXML != "" {
+		injected = true
+		memAtt := protocol.ContextAttachment{
+			Kind:    "memory",
+			Content: memXML,
+		}
+		attachmentsForHarness = append([]protocol.ContextAttachment{memAtt}, attachmentsForHarness...)
 	}
 	if injected {
 		ls.mu.Lock()
@@ -1917,12 +1994,38 @@ func (o *Orchestrator) startTurnOnLive(
 	if commitAmbient != nil {
 		commitAmbient()
 	}
+	if memDigest != "" {
+		ls.mu.Lock()
+		ls.lastMemoryDigest = memDigest
+		ls.mu.Unlock()
+	}
 
 	if err := o.ensureTurnStartedLogged(ctx, ls, ts); err != nil {
 		o.abortUnloggedTurn(ls, ts, turnID)
 		return "", err
 	}
 	return turnID, nil
+}
+
+func (o *Orchestrator) prepareProjectMemoriesPreamble(ctx context.Context, ls *liveSession) (string, string) {
+	if o == nil || o.store == nil || ls == nil || strings.TrimSpace(ls.projectID) == "" {
+		return "", ""
+	}
+	entries, err := o.store.ListMemories(ctx, ls.projectID, "")
+	if err != nil || len(entries) == 0 {
+		return "", ""
+	}
+	xml, digest := buildProjectMemoriesXML(ls.projectID, entries, ls.sessionID)
+	if xml == "" || digest == "" {
+		return "", ""
+	}
+	ls.mu.Lock()
+	unchanged := ls.lastMemoryDigest == digest
+	ls.mu.Unlock()
+	if unchanged {
+		return "", ""
+	}
+	return xml, digest
 }
 
 func (o *Orchestrator) prepareAmbientPreamble(ctx context.Context, sessionID, projectID string) (string, func()) {
@@ -2042,11 +2145,13 @@ func (o *Orchestrator) QueuePeerTurn(ctx context.Context, params protocol.QueueT
 		return protocol.QueueTurnResult{}, err
 	}
 
+	sanitizedQueuedAtts, _, _ := prepareTurnAttachments(ls.worktreePath, params.Attachments)
+
 	enqueueLocked := func() (int, error) {
 		item := queuedTurn{
 			queueID:     queueID,
 			prompt:      params.Prompt,
-			attachments: slices.Clone(params.Attachments),
+			attachments: slices.Clone(sanitizedQueuedAtts),
 			hopDepth:    hopDepth,
 			createdAt:   time.Now().UTC(),
 		}
@@ -2091,7 +2196,7 @@ func (o *Orchestrator) QueuePeerTurn(ctx context.Context, params protocol.QueueT
 	if _, startErr := o.startTurnOnLive(ctx, ls, protocol.StartTurnParams{
 		SessionID:   sessionID,
 		Prompt:      params.Prompt,
-		Attachments: params.Attachments,
+		Attachments: sanitizedQueuedAtts,
 	}, "", hopDepth, nil); startErr != nil {
 		var rpcErr *protocol.RPCError
 		if errors.As(startErr, &rpcErr) && rpcErr.ErrorCode == protocol.ErrSessionBusy {
@@ -2154,6 +2259,8 @@ func (o *Orchestrator) QueuePeerTurnIfWorking(ctx context.Context, params protoc
 		return protocol.QueueTurnResult{}, err
 	}
 
+	sanitizedQueuedAtts, _, _ := prepareTurnAttachments(ls.worktreePath, params.Attachments)
+
 	ls.mu.Lock()
 	if (ls.activeTurn == nil && ls.dispatchingCount == 0) || o.hasPendingApproval(sessionID) {
 		ls.mu.Unlock()
@@ -2162,7 +2269,7 @@ func (o *Orchestrator) QueuePeerTurnIfWorking(ctx context.Context, params protoc
 	item := queuedTurn{
 		queueID:     queueID,
 		prompt:      params.Prompt,
-		attachments: slices.Clone(params.Attachments),
+		attachments: slices.Clone(sanitizedQueuedAtts),
 		hopDepth:    hopDepth,
 		createdAt:   time.Now().UTC(),
 	}
@@ -2249,9 +2356,13 @@ func (o *Orchestrator) SendTurn(
 		caps = ls.handle.Capabilities()
 	}
 
+	// Stage any non-image base64 data-URI uploads once before start/steer/queue dispatch so
+	// persisted events never bloat with megabytes of raw base64 and steer fallback never double-stages.
+	baseAttachments, _, _ := prepareTurnAttachments(ls.worktreePath, params.Attachments)
+
 	// Prepare start/queue payload (formatting any inline annotations into prompt + attachments).
 	fullPrompt := params.Prompt
-	fullAttachments := slices.Clone(params.Attachments)
+	fullAttachments := slices.Clone(baseAttachments)
 	if len(params.Annotations) > 0 {
 		fullPrompt = formatAnnotationsPrompt(params.Prompt, params.Annotations)
 		for _, ann := range params.Annotations {
@@ -2388,7 +2499,7 @@ func (o *Orchestrator) SendTurn(
 					SessionID:   sessionID,
 					TurnID:      activeTurnID,
 					Instruction: params.Prompt,
-					Attachments: params.Attachments,
+					Attachments: baseAttachments,
 					Annotations: params.Annotations,
 				}, msgID, 0)
 				if steerErr == nil {
@@ -2931,12 +3042,13 @@ func (o *Orchestrator) steerTurnWithHop(ctx context.Context, params protocol.Ste
 		)
 	}
 
-	origAttachments := slices.Clone(params.Attachments)
+	origAttachments, stagedAttachments, stagedForHarness := prepareTurnAttachments(ls.worktreePath, params.Attachments)
 	projectID := ls.projectID
 	if projectID == "" {
 		projectID = sess.ProjectID
 	}
-	attachmentsForHarness, hydratedAttachments := o.hydrateSessionMentionAttachments(ctx, sessionID, projectID, origAttachments)
+	attachmentsForHarness, hydratedAttachments := o.hydrateSessionMentionAttachments(ctx, sessionID, projectID, stagedAttachments)
+	hydratedAttachments = hydratedAttachments || stagedForHarness
 
 	ls.mu.Lock()
 	if ls.activeTurn == nil {
@@ -3322,7 +3434,7 @@ func (o *Orchestrator) SleepSession(ctx context.Context, sessionID string) (prot
 	if err := o.store.UpdateSession(ctx, sess); err != nil {
 		return protocol.Session{}, err
 	}
-	if env, err := o.store.AppendEvent(ctx, sess.ID, "", protocol.EventSessionUpdated, sess); err == nil {
+	if env, err := o.store.AppendEventPreservingUpdatedAt(ctx, sess.ID, "", protocol.EventSessionUpdated, sess); err == nil {
 		sess.LastSeq = env.Seq
 		o.hub.Publish(env)
 	}
@@ -3629,6 +3741,9 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 		}
 	}()
 	if params.CreateWorktree {
+		if !proj.IsGit() {
+			return protocol.Session{}, gitRequiredRPCError("worktree.create", proj.ID)
+		}
 		wt, createdBranch, wtErr := o.createAutoWorktree(ctx, proj, params.Branch, params.BaseBranch, false)
 		if wtErr != nil {
 			return protocol.Session{}, wtErr
@@ -3911,6 +4026,7 @@ func (o *Orchestrator) NotifyWorktreeMutated(ctx context.Context, worktreeID str
 	if err != nil {
 		return
 	}
+	sig := computeDiffSignature(diffPayload)
 	for _, sess := range sessions {
 		if sess.WorktreeID != worktreeID {
 			continue
@@ -3918,6 +4034,7 @@ func (o *Orchestrator) NotifyWorktreeMutated(ctx context.Context, worktreeID str
 		if ls, ok := o.getLiveSession(sess.ID); ok {
 			ls.mu.Lock()
 			ls.lastDiffPatch = diffPayload.Patch
+			ls.lastDiffSig = sig
 			ls.hasDiffBaseline = true
 			ls.mu.Unlock()
 		}
@@ -3939,6 +4056,7 @@ func (o *Orchestrator) ReconcileWorktreeDiff(ctx context.Context, worktreeID str
 	if err != nil {
 		return
 	}
+	sig := computeDiffSignature(diffPayload)
 	for _, sess := range sessions {
 		if sess.WorktreeID != worktreeID {
 			continue
@@ -3949,6 +4067,7 @@ func (o *Orchestrator) ReconcileWorktreeDiff(ctx context.Context, worktreeID str
 		if ls, ok := o.getLiveSession(sess.ID); ok && ls != nil {
 			ls.mu.Lock()
 			ls.lastDiffPatch = diffPayload.Patch
+			ls.lastDiffSig = sig
 			ls.hasDiffBaseline = true
 			ls.mu.Unlock()
 		}
@@ -4579,8 +4698,52 @@ func (o *Orchestrator) logTurnSteered(
 	return nil
 }
 
+func (o *Orchestrator) computeWorktreeDiff(ctx context.Context, projectID, worktreePath string) (protocol.DiffUpdatedPayload, error) {
+	isFolder := false
+	if o.store != nil && strings.TrimSpace(projectID) != "" {
+		if proj, err := o.store.GetProject(ctx, projectID); err == nil && !proj.IsGit() {
+			isFolder = true
+		}
+	}
+	if isFolder && o.folderTracker != nil {
+		diff, err := o.folderTracker.ComputeDiff(ctx, worktreePath)
+		if err != nil {
+			return protocol.DiffUpdatedPayload{}, err
+		}
+		enrichDiffWithBackups(worktreePath, &diff)
+		return diff, nil
+	}
+	if o.worktreeMgr != nil {
+		diff, err := o.worktreeMgr.Diff(ctx, worktreePath)
+		if err == nil {
+			enrichDiffWithBackups(worktreePath, &diff)
+			return diff, nil
+		}
+		if o.folderTracker != nil {
+			if _, _, kind, detErr := o.worktreeMgr.DetectWorkspace(ctx, worktreePath); detErr == nil && kind == protocol.WorkspaceKindFolder {
+				fDiff, fErr := o.folderTracker.ComputeDiff(ctx, worktreePath)
+				if fErr != nil {
+					return protocol.DiffUpdatedPayload{}, fErr
+				}
+				enrichDiffWithBackups(worktreePath, &fDiff)
+				return fDiff, nil
+			}
+		}
+		return protocol.DiffUpdatedPayload{}, err
+	}
+	if o.folderTracker != nil {
+		diff, err := o.folderTracker.ComputeDiff(ctx, worktreePath)
+		if err != nil {
+			return protocol.DiffUpdatedPayload{}, err
+		}
+		enrichDiffWithBackups(worktreePath, &diff)
+		return diff, nil
+	}
+	return protocol.DiffUpdatedPayload{}, errors.New("no diff tracker available")
+}
+
 func (o *Orchestrator) triggerBackgroundDiffRefresh(ls *liveSession, turnID string) {
-	if o.worktreeMgr == nil || strings.TrimSpace(ls.worktreePath) == "" {
+	if (o.worktreeMgr == nil && o.folderTracker == nil) || strings.TrimSpace(ls.worktreePath) == "" {
 		return
 	}
 	o.goBg(func() {
@@ -4593,9 +4756,9 @@ func (o *Orchestrator) triggerBackgroundDiffRefresh(ls *liveSession, turnID stri
 		// Let an already-started short git diff finish naturally instead of forcibly
 		// terminating git mid-flight (on Windows, terminating the git.exe shim can
 		// leave a child process holding stdout/stderr pipes open).
-		gitCtx, gitCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		diffPayload, err := o.worktreeMgr.Diff(gitCtx, ls.worktreePath)
-		gitCancel()
+		diffRunCtx, diffRunCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		diffPayload, err := o.computeWorktreeDiff(diffRunCtx, ls.projectID, ls.worktreePath)
+		diffRunCancel()
 		if err != nil || o.bgCtx.Err() != nil {
 			return
 		}
@@ -4606,11 +4769,13 @@ func (o *Orchestrator) triggerBackgroundDiffRefresh(ls *liveSession, turnID stri
 		diffCtx, cancel := context.WithTimeout(o.bgCtx, 5*time.Second)
 		defer cancel()
 
+		diffSig := computeDiffSignature(diffPayload)
 		ls.mu.Lock()
 		hadBaseline := ls.hasDiffBaseline
-		unchanged := (hadBaseline && ls.lastDiffPatch == diffPayload.Patch) ||
-			(!hadBaseline && diffPayload.Patch == "")
+		unchanged := (hadBaseline && ls.lastDiffSig == diffSig) ||
+			(!hadBaseline && diffSig == "")
 		ls.lastDiffPatch = diffPayload.Patch
+		ls.lastDiffSig = diffSig
 		ls.hasDiffBaseline = true
 		ls.mu.Unlock()
 
@@ -4625,7 +4790,7 @@ func (o *Orchestrator) triggerBackgroundDiffRefresh(ls *liveSession, turnID stri
 			}
 		}
 
-		if unchanged && !hadBaseline && diffPayload.Patch == "" && o.hasStaleSessionDiffStats(diffCtx, ls) {
+		if unchanged && !hadBaseline && diffSig == "" && o.hasStaleSessionDiffStats(diffCtx, ls) {
 			unchanged = false
 		}
 
@@ -4659,6 +4824,7 @@ func (o *Orchestrator) triggerBackgroundDiffRefresh(ls *liveSession, turnID stri
 			} else if sib, ok := o.getLiveSession(sess.ID); ok && sib != nil {
 				sib.mu.Lock()
 				sib.lastDiffPatch = diffPayload.Patch
+				sib.lastDiffSig = diffSig
 				sib.hasDiffBaseline = true
 				sib.mu.Unlock()
 			}
@@ -4826,25 +4992,38 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 				if updated.Capabilities != (protocol.Capabilities{}) {
 					cur.Capabilities = updated.Capabilities
 				}
-				if !isStoppedTransition {
-					cur.UpdatedAt = time.Now().UTC()
-				}
 				_ = s.orch.store.UpdateSession(ctx, cur)
 				outPayload = cur
 			}
 		}
 
 	case protocol.EventToolCallStarted:
-		if tc, ok := decodeAs[protocol.ToolCallPayload](payload); ok && tc.ToolCallID != "" {
-			s.ls.mu.Lock()
-			s.ls.toolKinds[tc.ToolCallID] = tc.Kind
-			s.ls.mu.Unlock()
+		if tc, ok := decodeAs[protocol.ToolCallPayload](payload); ok {
+			if tc.ToolCallID != "" {
+				s.ls.mu.Lock()
+				s.ls.toolKinds[tc.ToolCallID] = tc.Kind
+				s.ls.mu.Unlock()
+			}
+			if isFileMutatingTool(tc.Kind, tc.Name) && s.orch != nil && s.orch.officeBackups != nil {
+				var targets []string
+				for _, loc := range tc.Locations {
+					if strings.TrimSpace(loc.Path) != "" {
+						targets = append(targets, loc.Path)
+					}
+				}
+				targets = append(targets, extractPathsFromToolInput(tc.Input)...)
+				if len(targets) > 0 {
+					s.orch.BackupOfficeFilesBeforeEdit(s.ls.worktreePath, targets)
+				}
+			}
 		}
 
 	case protocol.EventDiffUpdated:
 		if diff, ok := decodeAs[protocol.DiffUpdatedPayload](payload); ok {
+			sig := computeDiffSignature(diff)
 			s.ls.mu.Lock()
 			s.ls.lastDiffPatch = diff.Patch
+			s.ls.lastDiffSig = sig
 			s.ls.hasDiffBaseline = true
 			s.ls.mu.Unlock()
 		}

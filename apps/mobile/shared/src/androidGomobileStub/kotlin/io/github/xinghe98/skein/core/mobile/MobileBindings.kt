@@ -1,7 +1,10 @@
 package io.github.xinghe98.skein.core.mobile
 
 import io.github.xinghe98.skein.bridge.LocalPresenterRules
+import io.github.xinghe98.skein.bridge.LocalProtocolRules
 import io.github.xinghe98.skein.protocol.ActivitySummary
+import io.github.xinghe98.skein.protocol.DiffFileStat
+import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
@@ -105,6 +108,8 @@ class Bridge internal constructor(
         val name: String,
         val rootPath: String,
         val defaultBranch: String = "main",
+        val workspaceKind: String = "git",
+        val workspaceProfile: String = "auto",
         val updatedAt: String = Instant.now().toString(),
     )
 
@@ -227,6 +232,7 @@ class Bridge internal constructor(
     private val appliedHunks = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
     private val revertedHunks = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
     private val ptys = ConcurrentHashMap<String, StubPty>()
+    private val stagedFiles = ConcurrentHashMap<String, ByteArray>()
     private val idCounter = AtomicInteger(1)
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -1514,6 +1520,292 @@ class Bridge internal constructor(
     }
 
     @Throws(Exception::class)
+    fun deleteMemory(hostID: String, projectID: String, scope: String, key: String) {
+        requireConnectedHost(hostID)
+        val trimmedScope = scope.trim().ifEmpty { "project" }
+        val trimmedKey = key.trim()
+        require(trimmedKey.isNotEmpty()) { "ERR_INVALID_PARAMS: key is required" }
+        memories.entries.removeIf { (_, m) ->
+            m.hostId == hostID &&
+                (projectID.isBlank() || m.projectId == projectID) &&
+                m.scope == trimmedScope &&
+                m.key == trimmedKey
+        }
+    }
+
+    @Throws(Exception::class)
+    fun setProjectProfileJSON(hostID: String, projectID: String, workspaceProfile: String): String {
+        requireConnectedHost(hostID)
+        val trimmedProfile = workspaceProfile.trim().lowercase()
+        require(trimmedProfile in setOf("auto", "code", "office")) {
+            "ERR_INVALID_PARAMS: unsupported workspace_profile $workspaceProfile"
+        }
+        val existing = projects[projectID]
+            ?: throw IllegalStateException("ERR_PROJECT_NOT_FOUND: $projectID")
+        val updated = existing.copy(
+            workspaceProfile = trimmedProfile,
+            updatedAt = Instant.now().toString(),
+        )
+        projects[projectID] = updated
+        notifySnapshotUpdated(true)
+        return projectToJson(updated).toString()
+    }
+
+    @Throws(Exception::class)
+    fun listWorkspaceArtifactsJSON(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        query: String,
+        category: String,
+        limit: Long,
+    ): String {
+        requireConnectedHost(hostID)
+        val now = Instant.now().toString()
+        val rootPath = projects[projectID]?.rootPath.orEmpty()
+        val baseArtifacts = mutableListOf(
+            Triple("reports/Q4-Budget.xlsx", "spreadsheet", 24_576L),
+            Triple("docs/Executive-Summary.docx", "document", 18_432L),
+            Triple("docs/README.md", "document", 2_048L),
+        )
+        stagedFiles.forEach { (relPath, data) ->
+            baseArtifacts.add(Triple(relPath, LocalProtocolRules.classifyArtifactCategory(relPath), data.size.toLong()))
+        }
+        val q = query.trim().lowercase()
+        val cat = category.trim().lowercase()
+        val filtered = baseArtifacts.filter { (p, c, _) ->
+            (q.isEmpty() || p.lowercase().contains(q)) && (cat.isEmpty() || c == cat)
+        }
+        val effectiveLimit = if (limit > 0L) limit.coerceAtMost(Int.MAX_VALUE.toLong()).toInt() else filtered.size
+        val sliced = filtered.take(effectiveLimit)
+        return buildJsonObject {
+            if (projectID.isNotBlank()) put("project_id", JsonPrimitive(projectID))
+            if (worktreeID.isNotBlank()) put("worktree_id", JsonPrimitive(worktreeID))
+            if (rootPath.isNotBlank()) put("root_path", JsonPrimitive(rootPath))
+            put(
+                "artifacts",
+                buildJsonArray {
+                    sliced.forEach { (p, c, sz) ->
+                        val name = p.substringAfterLast('/')
+                        val isBin = c in setOf("spreadsheet", "presentation", "pdf", "image") || p.endsWith(".docx")
+                        add(
+                            buildJsonObject {
+                                put("path", JsonPrimitive(p))
+                                put("name", JsonPrimitive(name))
+                                put("category", JsonPrimitive(c))
+                                put("size_bytes", JsonPrimitive(sz))
+                                put("binary", JsonPrimitive(isBin))
+                                put("modified_at", JsonPrimitive(now))
+                                put("previewable", JsonPrimitive(true))
+                            },
+                        )
+                    }
+                },
+            )
+            put("truncated", JsonPrimitive(sliced.size < filtered.size))
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun readWorkspaceFileChunkJSON(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        filePath: String,
+        offset: Long,
+        maxBytes: Long,
+    ): String {
+        requireConnectedHost(hostID)
+        val trimmedPath = filePath.trim()
+        require(trimmedPath.isNotEmpty()) { "ERR_INVALID_PARAMS: path is required" }
+        val rawBytes = stagedFiles[trimmedPath] ?: "stub content for $trimmedPath\n".toByteArray(Charsets.UTF_8)
+        val start = offset.coerceAtLeast(0L).coerceAtMost(rawBytes.size.toLong()).toInt()
+        val limit = if (maxBytes > 0L) maxBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt() else rawBytes.size
+        val end = (start + limit).coerceAtMost(rawBytes.size)
+        val slice = rawBytes.copyOfRange(start, end)
+        val b64 = java.util.Base64.getEncoder().encodeToString(slice)
+        return buildJsonObject {
+            put("path", JsonPrimitive(trimmedPath))
+            put("name", JsonPrimitive(trimmedPath.substringAfterLast('/')))
+            put("mime_type", JsonPrimitive("application/octet-stream"))
+            put("size_bytes", JsonPrimitive(rawBytes.size.toLong()))
+            put("offset", JsonPrimitive(start.toLong()))
+            put("bytes_read", JsonPrimitive(slice.size))
+            put("data_base64", JsonPrimitive(b64))
+            put("eof", JsonPrimitive(end >= rawBytes.size))
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun previewWorkspaceTableJSON(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        filePath: String,
+        sheet: String,
+        offsetRow: Long,
+        maxRows: Long,
+        maxCols: Long,
+    ): String {
+        requireConnectedHost(hostID)
+        val trimmedPath = filePath.trim()
+        require(trimmedPath.isNotEmpty()) { "ERR_INVALID_PARAMS: path is required" }
+        val activeSheet = sheet.trim().ifEmpty { "Summary" }
+        return buildJsonObject {
+            put("path", JsonPrimitive(trimmedPath))
+            put("format", JsonPrimitive("xlsx"))
+            put("sheets", buildJsonArray { add(JsonPrimitive("Summary")); add(JsonPrimitive("Details")) })
+            put("active_sheet", JsonPrimitive(activeSheet))
+            put("total_rows", JsonPrimitive(2))
+            put("total_cols", JsonPrimitive(3))
+            put("offset_row", JsonPrimitive(offsetRow.toInt().coerceAtLeast(0)))
+            put(
+                "headers",
+                buildJsonArray {
+                    add(JsonPrimitive("Region"))
+                    add(JsonPrimitive("Revenue"))
+                    add(JsonPrimitive("YoY"))
+                },
+            )
+            put(
+                "rows",
+                buildJsonArray {
+                    add(buildJsonArray { add(JsonPrimitive("APAC")); add(JsonPrimitive("1240000")); add(JsonPrimitive("+14.2%")) })
+                    add(buildJsonArray { add(JsonPrimitive("EMEA")); add(JsonPrimitive("980000")); add(JsonPrimitive("+9.8%")) })
+                },
+            )
+            put("truncated", JsonPrimitive(false))
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun stageWorkspaceAttachmentJSON(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        fileName: String,
+        mimeType: String,
+        dataBase64: String,
+    ): String {
+        requireConnectedHost(hostID)
+        val cleanName = fileName.trim().substringAfterLast('/').substringAfterLast('\\')
+        require(cleanName.isNotEmpty()) { "ERR_INVALID_PARAMS: file_name is required" }
+        val bytes = if (dataBase64.isNotEmpty()) java.util.Base64.getDecoder().decode(dataBase64) else ByteArray(0)
+        val relPath = ".skein/inbox/$cleanName"
+        stagedFiles[relPath] = bytes
+        val category = LocalProtocolRules.classifyArtifactCategory(cleanName)
+        return buildJsonObject {
+            put("path", JsonPrimitive(relPath))
+            put("relative_path", JsonPrimitive(relPath))
+            put("size_bytes", JsonPrimitive(bytes.size.toLong()))
+            if (mimeType.isNotBlank()) put("mime_type", JsonPrimitive(mimeType))
+            put("category", JsonPrimitive(category))
+            put("summary", JsonPrimitive("Staged $cleanName (${bytes.size} bytes)"))
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun listWorkspaceBackupsJSON(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        filePath: String,
+    ): String {
+        requireConnectedHost(hostID)
+        val targetPath = filePath.trim().ifEmpty { "reports/Q4-Budget.xlsx" }
+        return buildJsonObject {
+            put(
+                "backups",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("id", JsonPrimitive("bak-stub-1"))
+                            put("original_path", JsonPrimitive(targetPath))
+                            put("backup_path", JsonPrimitive(".skein/backups/bak-stub-1"))
+                            put("size_bytes", JsonPrimitive(24_576L))
+                            put("created_at", JsonPrimitive(Instant.now().toString()))
+                            put("reason", JsonPrimitive("pre_edit"))
+                        },
+                    )
+                },
+            )
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun restoreWorkspaceBackupJSON(
+        hostID: String,
+        projectID: String,
+        worktreeID: String,
+        backupID: String,
+    ): String {
+        requireConnectedHost(hostID)
+        val trimmedId = backupID.trim()
+        require(trimmedId.isNotEmpty()) { "ERR_INVALID_PARAMS: backup_id is required" }
+        return buildJsonObject {
+            put("restored_path", JsonPrimitive("reports/Q4-Budget.xlsx"))
+            put("backup_id", JsonPrimitive(trimmedId))
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun probeOfficeToolchainJSON(hostID: String, force: Boolean): String {
+        requireConnectedHost(hostID)
+        return buildJsonObject {
+            put("checked_at", JsonPrimitive(Instant.now().toString()))
+            put("python_available", JsonPrimitive(true))
+            put("python_binary", JsonPrimitive("python3"))
+            put("python_version", JsonPrimitive("3.12.4"))
+            put(
+                "tools",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("name", JsonPrimitive("openpyxl"))
+                            put("kind", JsonPrimitive("python_pkg"))
+                            put("available", JsonPrimitive(true))
+                            put("version", JsonPrimitive("3.1.5"))
+                        },
+                    )
+                },
+            )
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun orderDiffFilesForProfileJSON(filesJSON: String, mode: String, profile: String): String {
+        val files = if (filesJSON.isBlank()) {
+            emptyList()
+        } else {
+            ProtocolJson.decodeFromString<List<DiffFileStat>>(filesJSON)
+        }
+        return ProtocolJson.encodeToString(LocalProtocolRules.orderDiffFilesForProfile(files, mode, profile))
+    }
+
+    @Throws(Exception::class)
+    fun extractMarkdownTablesJSON(markdown: String): String =
+        ProtocolJson.encodeToString(LocalProtocolRules.extractMarkdownTables(markdown))
+
+    @Throws(Exception::class)
+    fun formatMarkdownTableTSV(tableJSON: String): String {
+        val tbl = ProtocolJson.decodeFromString<MarkdownTableDto>(tableJSON)
+        return LocalProtocolRules.formatMarkdownTableTSV(tbl)
+    }
+
+    @Throws(Exception::class)
+    fun formatMarkdownTableCSV(tableJSON: String, withBOM: Boolean): String {
+        val tbl = ProtocolJson.decodeFromString<MarkdownTableDto>(tableJSON)
+        return LocalProtocolRules.formatMarkdownTableCSV(tbl, withBOM)
+    }
+
+    fun stripMarkdownToPlainText(markdown: String): String =
+        LocalProtocolRules.stripMarkdownToPlainText(markdown)
+
+    @Throws(Exception::class)
+    fun extractMarkdownOutlineJSON(markdown: String): String =
+        ProtocolJson.encodeToString(LocalProtocolRules.extractMarkdownOutline(markdown))
+
+    @Throws(Exception::class)
     fun getPeerPolicyJSON(hostID: String, projectID: String): String {
         requireConnectedHost(hostID)
         val key = projectID.trim().ifEmpty { hostID }
@@ -1901,6 +2193,7 @@ class Bridge internal constructor(
         pairedClients.clear()
         appliedHunks.clear()
         revertedHunks.clear()
+        stagedFiles.clear()
     }
 
     private fun requireConnectedHost(hostID: String): StubHost {
@@ -1918,6 +2211,8 @@ class Bridge internal constructor(
             put("name", JsonPrimitive(entry.name))
             put("root_path", JsonPrimitive(entry.rootPath))
             put("default_branch", JsonPrimitive(entry.defaultBranch))
+            put("workspace_kind", JsonPrimitive(entry.workspaceKind))
+            put("workspace_profile", JsonPrimitive(entry.workspaceProfile))
             put("created_at", JsonPrimitive(entry.updatedAt))
             put("updated_at", JsonPrimitive(entry.updatedAt))
         }

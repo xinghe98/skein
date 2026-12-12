@@ -19,9 +19,12 @@ import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.ListWorktreeFilesResult
 import io.github.xinghe98.skein.protocol.LiveActivityPayload
 import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
+import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.protocol.MemoryRecord
 import io.github.xinghe98.skein.protocol.MergeValidationResultDto
+import io.github.xinghe98.skein.protocol.OfficeToolchainReport
 import io.github.xinghe98.skein.protocol.OrderedDiffFile
+import io.github.xinghe98.skein.protocol.OutlineHeadingDto
 import io.github.xinghe98.skein.protocol.PairedClient
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.ParsedDiffFile
@@ -50,6 +53,12 @@ import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
 import io.github.xinghe98.skein.protocol.UsageSummaryParams
 import io.github.xinghe98.skein.protocol.UsageSummaryResult
+import io.github.xinghe98.skein.protocol.WorkspaceArtifactsResult
+import io.github.xinghe98.skein.protocol.WorkspaceBackupsResult
+import io.github.xinghe98.skein.protocol.WorkspaceReadFileResult
+import io.github.xinghe98.skein.protocol.WorkspaceRestoreBackupResult
+import io.github.xinghe98.skein.protocol.WorkspaceStageAttachmentResult
+import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1081,6 +1090,177 @@ class IosBridgeClient(
             runCatching { invokeUnit("UpsertMemoryJSON", arg(hostId), arg(paramsJson)) }
         }
 
+    override suspend fun deleteMemory(
+        hostId: String,
+        projectId: String,
+        scope: String,
+        key: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("DeleteMemory", arg(hostId), arg(projectId), arg(scope), arg(key))
+            }
+        }
+
+    override suspend fun setProjectProfile(
+        hostId: String,
+        projectId: String,
+        workspaceProfile: String,
+    ): Result<Project> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString("SetProjectProfileJSON", arg(hostId), arg(projectId), arg(workspaceProfile))
+                val proj = ProtocolJson.decodeFromString<Project>(raw)
+                refreshSnapshotInternal()
+                proj
+            }
+        }
+
+    override suspend fun listWorkspaceArtifacts(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        query: String,
+        category: String,
+        limit: Int,
+    ): Result<WorkspaceArtifactsResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString(
+                    "ListWorkspaceArtifactsJSON",
+                    arg(hostId),
+                    arg(projectId),
+                    arg(worktreeId),
+                    arg(query),
+                    arg(category),
+                    arg(limit.toLong()),
+                )
+                ProtocolJson.decodeFromString<WorkspaceArtifactsResult>(raw)
+            }
+        }
+
+    override suspend fun readWorkspaceFileChunk(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        filePath: String,
+        offset: Long,
+        maxBytes: Int,
+    ): Result<WorkspaceReadFileResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString(
+                    "ReadWorkspaceFileChunkJSON",
+                    arg(hostId),
+                    arg(projectId),
+                    arg(worktreeId),
+                    arg(filePath),
+                    arg(offset),
+                    arg(maxBytes.toLong()),
+                )
+                ProtocolJson.decodeFromString<WorkspaceReadFileResult>(raw)
+            }
+        }
+
+    override suspend fun previewWorkspaceTable(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        filePath: String,
+        sheet: String,
+        offsetRow: Int,
+        maxRows: Int,
+        maxCols: Int,
+    ): Result<WorkspaceTablePreview> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString(
+                    "PreviewWorkspaceTableJSON",
+                    arg(hostId),
+                    arg(projectId),
+                    arg(worktreeId),
+                    arg(filePath),
+                    arg(sheet),
+                    arg(offsetRow.toLong()),
+                    arg(maxRows.toLong()),
+                    arg(maxCols.toLong()),
+                )
+                ProtocolJson.decodeFromString<WorkspaceTablePreview>(raw)
+            }
+        }
+
+    override suspend fun stageWorkspaceAttachment(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        fileName: String,
+        mimeType: String,
+        dataBase64: String,
+    ): Result<WorkspaceStageAttachmentResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString(
+                    "StageWorkspaceAttachmentJSON",
+                    arg(hostId),
+                    arg(projectId),
+                    arg(worktreeId),
+                    arg(fileName),
+                    arg(mimeType),
+                    arg(dataBase64),
+                )
+                ProtocolJson.decodeFromString<WorkspaceStageAttachmentResult>(raw)
+            }
+        }
+
+    override suspend fun listWorkspaceBackups(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        filePath: String,
+    ): Result<WorkspaceBackupsResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString(
+                    "ListWorkspaceBackupsJSON",
+                    arg(hostId),
+                    arg(projectId),
+                    arg(worktreeId),
+                    arg(filePath),
+                )
+                ProtocolJson.decodeFromString<WorkspaceBackupsResult>(raw)
+            }
+        }
+
+    override suspend fun restoreWorkspaceBackup(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        backupId: String,
+    ): Result<WorkspaceRestoreBackupResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString(
+                    "RestoreWorkspaceBackupJSON",
+                    arg(hostId),
+                    arg(projectId),
+                    arg(worktreeId),
+                    arg(backupId),
+                )
+                ProtocolJson.decodeFromString<WorkspaceRestoreBackupResult>(raw)
+            }
+        }
+
+    override suspend fun probeOfficeToolchain(
+        hostId: String,
+        force: Boolean,
+    ): Result<OfficeToolchainReport> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString("ProbeOfficeToolchainJSON", arg(hostId), arg(force))
+                ProtocolJson.decodeFromString<OfficeToolchainReport>(raw)
+            }
+        }
+
     override suspend fun getPeerPolicy(hostId: String, projectId: String): Result<PeerPolicy> =
         withContext(ioDispatcher) {
             runCatching { ProtocolJson.decodeFromString(invokeString("GetPeerPolicyJSON", arg(hostId), arg(projectId))) }
@@ -1168,6 +1348,55 @@ class IosBridgeClient(
                 invokeString("OrderDiffFilesJSON", arg(ProtocolJson.encodeToString(files)), arg(mode)),
             )
         }.getOrElse { LocalProtocolRules.orderDiffFiles(files, mode) }
+
+    override fun orderDiffFilesForProfile(
+        files: List<DiffFileStat>,
+        mode: String,
+        profile: String,
+    ): List<OrderedDiffFile> =
+        runCatching {
+            ProtocolJson.decodeFromString<List<OrderedDiffFile>>(
+                invokeString(
+                    "OrderDiffFilesForProfileJSON",
+                    arg(ProtocolJson.encodeToString(files)),
+                    arg(mode),
+                    arg(profile),
+                ),
+            )
+        }.getOrElse { LocalProtocolRules.orderDiffFilesForProfile(files, mode, profile) }
+
+    override fun extractMarkdownTables(markdown: String): List<MarkdownTableDto> =
+        runCatching {
+            ProtocolJson.decodeFromString<List<MarkdownTableDto>>(
+                invokeString("ExtractMarkdownTablesJSON", arg(markdown)),
+            )
+        }.getOrElse { LocalProtocolRules.extractMarkdownTables(markdown) }
+
+    override fun formatMarkdownTableTSV(table: MarkdownTableDto): String =
+        runCatching {
+            invokeString("FormatMarkdownTableTSV", arg(ProtocolJson.encodeToString(table)))
+        }.getOrElse { LocalProtocolRules.formatMarkdownTableTSV(table) }
+
+    override fun formatMarkdownTableCSV(table: MarkdownTableDto, withBom: Boolean): String =
+        runCatching {
+            invokeString(
+                "FormatMarkdownTableCSV",
+                arg(ProtocolJson.encodeToString(table)),
+                arg(withBom),
+            )
+        }.getOrElse { LocalProtocolRules.formatMarkdownTableCSV(table, withBom) }
+
+    override fun stripMarkdownToPlainText(markdown: String): String =
+        runCatching {
+            invokeString("StripMarkdownToPlainText", arg(markdown))
+        }.getOrElse { LocalProtocolRules.stripMarkdownToPlainText(markdown) }
+
+    override fun extractMarkdownOutline(markdown: String): List<OutlineHeadingDto> =
+        runCatching {
+            ProtocolJson.decodeFromString<List<OutlineHeadingDto>>(
+                invokeString("ExtractMarkdownOutlineJSON", arg(markdown)),
+            )
+        }.getOrElse { LocalProtocolRules.extractMarkdownOutline(markdown) }
 
     override fun parseUnifiedPatch(patch: String): List<ParsedDiffFile> =
         runCatching {

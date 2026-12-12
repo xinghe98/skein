@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -96,12 +97,14 @@ private sealed interface CompactRoute {
     data object MainTabs : CompactRoute
     data object QrPairing : CompactRoute
     data object Approvals : CompactRoute
+    data object ArchivedSessions : CompactRoute
     data class Thread(val sessionId: String?) : CompactRoute
 }
 
 private enum class ExpandedRoute {
     PAIRING,
     APPROVALS,
+    ARCHIVED,
     SESSIONS,
     HOSTS,
     USAGE,
@@ -273,6 +276,7 @@ private fun CompactPhoneShell(
     val currentRoute: CompactRoute = when (val detail = uiState.detailRoute) {
         is DetailRoute.QrPairing -> CompactRoute.QrPairing
         is DetailRoute.Approvals -> CompactRoute.Approvals
+        is DetailRoute.ArchivedSessions -> CompactRoute.ArchivedSessions
         is DetailRoute.ThreadTimeline -> CompactRoute.Thread(detail.sessionId)
         null -> if (uiState.draftSession != null) CompactRoute.Thread(null) else CompactRoute.MainTabs
     }
@@ -329,6 +333,14 @@ private fun CompactPhoneShell(
 
                 CompactRoute.Approvals -> {
                     ApprovalsScreen(
+                        uiState = uiState,
+                        actions = actions,
+                        onBack = onCloseWorkspace,
+                    )
+                }
+
+                CompactRoute.ArchivedSessions -> {
+                    ArchivedSessionsScreen(
                         uiState = uiState,
                         actions = actions,
                         onBack = onCloseWorkspace,
@@ -453,12 +465,14 @@ private fun ExpandedSkeinShell(
     val canShowReviewPane = uiState.currentTab == MainTab.SESSIONS &&
         uiState.detailRoute !is DetailRoute.QrPairing &&
         uiState.detailRoute !is DetailRoute.Approvals &&
+        uiState.detailRoute !is DetailRoute.ArchivedSessions &&
         !isDraftMode &&
         activeSessionId != null
 
     val expandedRoute = when {
         uiState.detailRoute is DetailRoute.QrPairing -> ExpandedRoute.PAIRING
         uiState.detailRoute is DetailRoute.Approvals -> ExpandedRoute.APPROVALS
+        uiState.detailRoute is DetailRoute.ArchivedSessions -> ExpandedRoute.ARCHIVED
         else -> when (uiState.currentTab) {
             MainTab.HOSTS -> ExpandedRoute.HOSTS
             MainTab.SESSIONS -> ExpandedRoute.SESSIONS
@@ -610,6 +624,18 @@ private fun ExpandedSkeinShell(
                     iconSize = 16.dp,
                 )
 
+                val archivedActive = uiState.detailRoute is DetailRoute.ArchivedSessions
+                SkeinTonalCircleButton(
+                    icon = Icons.Outlined.Archive,
+                    contentDescription = skeinString(SkeinStr.archived_sessions_open_cd),
+                    onClick = actions.onOpenArchivedSessions,
+                    badgeCount = uiState.archivedSessions.size,
+                    size = 34.dp,
+                    iconSize = 16.dp,
+                    containerColor = if (archivedActive) tokens.primaryBtnBg else tokens.secondaryBtnBg,
+                    contentColor = if (archivedActive) tokens.primaryBtnText else colors.textMuted,
+                )
+
                 val approvalsActive = uiState.detailRoute is DetailRoute.Approvals
                 SkeinTonalCircleButton(
                     icon = Icons.Outlined.CheckCircle,
@@ -661,9 +687,13 @@ private fun ExpandedSkeinShell(
                 .padding(framePad),
             transitionSpec = {
                 when {
-                    targetState == ExpandedRoute.PAIRING || targetState == ExpandedRoute.APPROVALS ->
+                    targetState == ExpandedRoute.PAIRING ||
+                        targetState == ExpandedRoute.APPROVALS ||
+                        targetState == ExpandedRoute.ARCHIVED ->
                         SkeinMotion.screenPushTransition(forward = true, reducedMotion = reducedMotion)
-                    initialState == ExpandedRoute.PAIRING || initialState == ExpandedRoute.APPROVALS ->
+                    initialState == ExpandedRoute.PAIRING ||
+                        initialState == ExpandedRoute.APPROVALS ||
+                        initialState == ExpandedRoute.ARCHIVED ->
                         SkeinMotion.screenPushTransition(forward = false, reducedMotion = reducedMotion)
                     else ->
                         SkeinMotion.tabSwitchTransition(
@@ -702,6 +732,21 @@ private fun ExpandedSkeinShell(
                                 .fillMaxHeight(),
                         ) {
                             ApprovalsScreen(
+                                uiState = uiState,
+                                actions = actions,
+                                onBack = onCloseWorkspace,
+                            )
+                        }
+                    }
+
+                    ExpandedRoute.ARCHIVED -> {
+                        SkeinPaneFrame(
+                            insetCards = inset,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        ) {
+                            ArchivedSessionsScreen(
                                 uiState = uiState,
                                 actions = actions,
                                 onBack = onCloseWorkspace,

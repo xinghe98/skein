@@ -4,14 +4,17 @@ import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.platform.PlatformLock
 import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.platform.currentIsoTimestamp
+import io.github.xinghe98.skein.platform.decodeBase64Strict
 import io.github.xinghe98.skein.platform.randomUuidString
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.ApprovalRequest
+import io.github.xinghe98.skein.protocol.ArtifactInfo
 import io.github.xinghe98.skein.protocol.BranchRef
 import io.github.xinghe98.skein.protocol.Capabilities
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.ContextHandoffPacket
+import io.github.xinghe98.skein.protocol.ContextWindowFallback
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
 import io.github.xinghe98.skein.protocol.FileLocation
@@ -23,6 +26,8 @@ import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.ListWorktreeFilesResult
 import io.github.xinghe98.skein.protocol.MemoryRecord
 import io.github.xinghe98.skein.protocol.ModelInfo
+import io.github.xinghe98.skein.protocol.OfficeToolStatus
+import io.github.xinghe98.skein.protocol.OfficeToolchainReport
 import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.PairedClient
 import io.github.xinghe98.skein.protocol.PairingBundle
@@ -67,6 +72,13 @@ import io.github.xinghe98.skein.protocol.UsageSummaryParams
 import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.UsageTotals
 import io.github.xinghe98.skein.protocol.WorkLogPayload
+import io.github.xinghe98.skein.protocol.WorkspaceArtifactsResult
+import io.github.xinghe98.skein.protocol.WorkspaceBackupEntry
+import io.github.xinghe98.skein.protocol.WorkspaceBackupsResult
+import io.github.xinghe98.skein.protocol.WorkspaceReadFileResult
+import io.github.xinghe98.skein.protocol.WorkspaceRestoreBackupResult
+import io.github.xinghe98.skein.protocol.WorkspaceStageAttachmentResult
+import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.flow.Flow
@@ -108,6 +120,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     private val stateLock = PlatformLock()
     private var activeLocale: String = "en-US"
     private val archivedSessionIds = mutableSetOf<String>()
+    private val archivedSessionsById = LinkedHashMap<String, Session>()
     private val demoMemories = mutableListOf<MemoryRecord>()
     private val demoPairedClients = LinkedHashMap<String, MutableList<PairedClient>>().apply {
         this["host-devbox"] = mutableListOf(
@@ -137,6 +150,25 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         )
     }
     private val demoPtys = LinkedHashMap<String, String>()
+    private val demoStagedFiles = LinkedHashMap<String, Pair<ArtifactInfo, ByteArray>>()
+    private val demoBackups = mutableListOf(
+        WorkspaceBackupEntry(
+            id = "bak-demo-xlsx-01",
+            originalPath = "reports/Q4-Revenue-Model.xlsx",
+            backupPath = ".skein/backups/20261203T031500Z_Q4-Revenue-Model.xlsx",
+            sizeBytes = 42_180L,
+            createdAt = "2026-12-03T03:15:00Z",
+            reason = "pre_agent_edit",
+        ),
+        WorkspaceBackupEntry(
+            id = "bak-demo-docx-01",
+            originalPath = "docs/Executive-Brief.docx",
+            backupPath = ".skein/backups/20261203T024000Z_Executive-Brief.docx",
+            sizeBytes = 28_640L,
+            createdAt = "2026-12-03T02:40:00Z",
+            reason = "pre_agent_edit",
+        ),
+    )
 
     override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
 
@@ -319,6 +351,21 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 streaming = false,
                 timestamp = now,
             )
+            val session = cur.snapshot.sessions[sessionId]
+            val hostHarnesses = cur.snapshot.hosts.firstOrNull { it.host.id == hostId }?.harnesses.orEmpty()
+            val prevContextUsed = ContextWindowFallback.computeSessionContextUsage(
+                harness = session?.harness.orEmpty(),
+                modelId = session?.model.orEmpty(),
+                harnesses = hostHarnesses,
+                timeline = tl,
+                isRunning = false,
+            )?.usedTokens ?: 0L
+            val resolvedWindow = ContextWindowFallback.resolveModelContextWindow(
+                harness = session?.harness.orEmpty(),
+                activeModelId = session?.model.orEmpty(),
+                harnesses = hostHarnesses,
+            ).takeIf { it > 0L } ?: 200_000L
+            val nextContextUsed = (prevContextUsed + 4_396L).coerceAtMost(resolvedWindow)
             val demoTurn = TurnSummary(
                 turnId = newMsg.turnId,
                 stopReason = "end_turn",
@@ -331,8 +378,12 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     inputTokens = 4_200L,
                     outputTokens = 196L,
                     cachedTokens = 1_800L,
+                    contextTokens = nextContextUsed,
+                    contextWindow = resolvedWindow,
                 ),
                 completed = true,
+                model = session?.model.orEmpty(),
+                completedSeq = replyMsg.seq,
             )
             val nextTl = tl.copy(
                 messages = tl.messages + newMsg + replyMsg,
@@ -707,13 +758,22 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         sessionId: String,
         title: String,
     ): Result<Session> = runCatching {
-        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
-        val updated = existing.copy(title = title, updatedAt = currentIsoTimestamp())
-        _state.update { cur ->
-            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
-            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        val activeExisting = _state.value.snapshot.sessions[sessionId]
+        if (activeExisting != null) {
+            val updated = activeExisting.copy(title = title, updatedAt = currentIsoTimestamp())
+            _state.update { cur ->
+                val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+                cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+            }
+            return@runCatching updated
         }
-        updated
+        val archivedUpdated = stateLock.withLock {
+            val archivedExisting = archivedSessionsById[sessionId] ?: return@withLock null
+            val next = archivedExisting.copy(title = title, updatedAt = currentIsoTimestamp())
+            archivedSessionsById[sessionId] = next
+            next
+        }
+        archivedUpdated ?: error("Unknown demo session $sessionId")
     }
 
     override suspend fun archiveSession(
@@ -721,14 +781,31 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         sessionId: String,
         archived: Boolean,
     ): Result<Unit> = runCatching {
+        var restoredSession: Session? = null
         stateLock.withLock {
-            if (archived) archivedSessionIds += sessionId else archivedSessionIds -= sessionId
+            if (archived) {
+                archivedSessionIds += sessionId
+                val existing = _state.value.snapshot.sessions[sessionId] ?: archivedSessionsById[sessionId]
+                if (existing != null) {
+                    archivedSessionsById[sessionId] = existing.copy(archived = true)
+                }
+            } else {
+                archivedSessionIds -= sessionId
+                restoredSession = archivedSessionsById.remove(sessionId)?.copy(archived = false)
+            }
         }
         _state.update { cur ->
-            val existing = cur.snapshot.sessions[sessionId] ?: return@update cur
-            val nextSnap = cur.snapshot.copy(
-                sessions = cur.snapshot.sessions + (sessionId to existing.copy(archived = archived)),
-            )
+            val nextSessions = if (archived) {
+                cur.snapshot.sessions - sessionId
+            } else {
+                val target = restoredSession ?: cur.snapshot.sessions[sessionId]?.copy(archived = false)
+                if (target != null) {
+                    cur.snapshot.sessions + (sessionId to target)
+                } else {
+                    cur.snapshot.sessions
+                }
+            }
+            val nextSnap = cur.snapshot.copy(sessions = nextSessions)
             cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
         }
     }
@@ -767,7 +844,10 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     }
 
     override suspend fun deleteSession(hostId: String, sessionId: String): Result<Unit> = runCatching {
-        stateLock.withLock { archivedSessionIds -= sessionId }
+        stateLock.withLock {
+            archivedSessionIds -= sessionId
+            archivedSessionsById.remove(sessionId)
+        }
         _state.update { cur ->
             val nextSnap = cur.snapshot.copy(
                 sessions = cur.snapshot.sessions - sessionId,
@@ -857,6 +937,406 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             )
             if (existingIdx >= 0) demoMemories[existingIdx] = record else demoMemories += record
         }
+    }
+
+    override suspend fun deleteMemory(
+        hostId: String,
+        projectId: String,
+        scope: String,
+        key: String,
+    ): Result<Unit> = runCatching {
+        val trimmedScope = scope.trim().ifEmpty { "project" }
+        val trimmedKey = key.trim()
+        require(trimmedKey.isNotEmpty()) { "ERR_INVALID_PARAMS: key is required" }
+        stateLock.withLock {
+            demoMemories.removeAll { mem ->
+                (projectId.isBlank() || mem.projectId == projectId) &&
+                    mem.scope == trimmedScope &&
+                    mem.key == trimmedKey
+            }
+        }
+    }
+
+    override suspend fun setProjectProfile(
+        hostId: String,
+        projectId: String,
+        workspaceProfile: String,
+    ): Result<Project> = runCatching {
+        val normalized = workspaceProfile.trim().lowercase()
+        require(
+            normalized == ProtocolConstants.WORKSPACE_PROFILE_AUTO ||
+                normalized == ProtocolConstants.WORKSPACE_PROFILE_CODE ||
+                normalized == ProtocolConstants.WORKSPACE_PROFILE_OFFICE,
+        ) { "ERR_INVALID_PARAMS: invalid workspace_profile $workspaceProfile" }
+        var updatedProject: Project? = null
+        val now = currentIsoTimestamp()
+        _state.update { cur ->
+            val nextProjects = cur.snapshot.projects.map { proj ->
+                if (proj.id == projectId) {
+                    val next = proj.copy(workspaceProfile = normalized, updatedAt = now)
+                    updatedProject = next
+                    next
+                } else {
+                    proj
+                }
+            }
+            cur.copy(snapshot = cur.snapshot.copy(projects = nextProjects))
+        }
+        updatedProject ?: error("ERR_PROJECT_NOT_FOUND: $projectId")
+    }
+
+    override suspend fun listWorkspaceArtifacts(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        query: String,
+        category: String,
+        limit: Int,
+    ): Result<WorkspaceArtifactsResult> = runCatching {
+        val project = _state.value.snapshot.projects.firstOrNull { it.id == projectId }
+        val builtIn = listOf(
+            ArtifactInfo(
+                path = "reports/Q4-Revenue-Model.xlsx",
+                name = "Q4-Revenue-Model.xlsx",
+                category = ProtocolConstants.ARTIFACT_CATEGORY_SPREADSHEET,
+                mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                sizeBytes = 44_920L,
+                binary = true,
+                modifiedAt = "2026-12-03T03:30:00Z",
+                status = "M",
+                hasBackup = true,
+                latestBackupId = "bak-demo-xlsx-01",
+                previewable = true,
+            ),
+            ArtifactInfo(
+                path = "docs/Executive-Brief.docx",
+                name = "Executive-Brief.docx",
+                category = ProtocolConstants.ARTIFACT_CATEGORY_DOCUMENT,
+                mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                sizeBytes = 31_240L,
+                binary = true,
+                modifiedAt = "2026-12-03T03:18:00Z",
+                status = "M",
+                hasBackup = true,
+                latestBackupId = "bak-demo-docx-01",
+                previewable = true,
+            ),
+            ArtifactInfo(
+                path = "reports/Board-Deck-Q4.pptx",
+                name = "Board-Deck-Q4.pptx",
+                category = ProtocolConstants.ARTIFACT_CATEGORY_PRESENTATION,
+                mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                sizeBytes = 186_400L,
+                binary = true,
+                modifiedAt = "2026-12-03T02:55:00Z",
+                status = "A",
+                previewable = false,
+            ),
+            ArtifactInfo(
+                path = "reports/Audit-Summary.pdf",
+                name = "Audit-Summary.pdf",
+                category = ProtocolConstants.ARTIFACT_CATEGORY_PDF,
+                mimeType = "application/pdf",
+                sizeBytes = 98_120L,
+                binary = true,
+                modifiedAt = "2026-12-03T02:20:00Z",
+                previewable = false,
+            ),
+            ArtifactInfo(
+                path = "charts/margin-trend.png",
+                name = "margin-trend.png",
+                category = ProtocolConstants.ARTIFACT_CATEGORY_IMAGE,
+                mimeType = "image/png",
+                sizeBytes = 68L,
+                binary = true,
+                modifiedAt = "2026-12-03T03:22:00Z",
+                status = "A",
+                previewable = true,
+            ),
+            ArtifactInfo(
+                path = "docs/Release-Notes.md",
+                name = "Release-Notes.md",
+                category = ProtocolConstants.ARTIFACT_CATEGORY_DOCUMENT,
+                mimeType = "text/markdown; charset=utf-8",
+                sizeBytes = 342L,
+                binary = false,
+                modifiedAt = "2026-12-03T03:10:00Z",
+                status = "M",
+                previewable = true,
+            ),
+        )
+        val staged = stateLock.withLock { demoStagedFiles.values.map { it.first } }
+        val q = query.trim().lowercase()
+        val cat = category.trim().lowercase()
+        val filtered = (staged + builtIn).filter { art ->
+            (q.isEmpty() || art.path.lowercase().contains(q) || art.name.lowercase().contains(q)) &&
+                (cat.isEmpty() || art.category.equals(cat, ignoreCase = true))
+        }
+        val sliced = if (limit > 0) filtered.take(limit) else filtered
+        WorkspaceArtifactsResult(
+            projectId = projectId,
+            worktreeId = worktreeId,
+            rootPath = project?.rootPath ?: "/srv/repos/skein",
+            artifacts = sliced,
+            truncated = sliced.size < filtered.size,
+        )
+    }
+
+    override suspend fun readWorkspaceFileChunk(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        filePath: String,
+        offset: Long,
+        maxBytes: Int,
+    ): Result<WorkspaceReadFileResult> = runCatching {
+        val trimmedPath = filePath.trim()
+        require(trimmedPath.isNotEmpty()) { "ERR_INVALID_PARAMS: path is required" }
+        val staged = stateLock.withLock { demoStagedFiles[trimmedPath] }
+        val (bytes, mimeType) = when {
+            staged != null -> staged.second to staged.first.mimeType.ifBlank { "application/octet-stream" }
+            trimmedPath.endsWith(".png", ignoreCase = true) -> {
+                val pngBytes = decodeBase64Strict(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                ) ?: ByteArray(0)
+                pngBytes to "image/png"
+            }
+            trimmedPath.endsWith(".md", ignoreCase = true) -> {
+                val md = """
+                    |# Q4 Release Notes
+                    |
+                    |## Highlights
+                    |- Margin improved by **+3.4 pts** YoY.
+                    |- Automated spreadsheet reconciliation ready.
+                    |
+                    || Region | Revenue | Margin |
+                    || --- | ---: | ---: |
+                    || APAC | 1,240,000 | 34.2% |
+                    || EMEA | 980,000 | 31.8% |
+                """.trimMargin().encodeToByteArray()
+                md to "text/markdown; charset=utf-8"
+            }
+            else -> {
+                val csv = "Region,Revenue,YoY\r\nAPAC,1240000,+14.2%\r\nEMEA,980000,+9.8%\r\nNA,1520000,+11.4%\r\n"
+                    .encodeToByteArray()
+                csv to "text/csv; charset=utf-8"
+            }
+        }
+        val start = offset.coerceAtLeast(0L).coerceAtMost(bytes.size.toLong()).toInt()
+        val limit = if (maxBytes > 0) maxBytes else bytes.size
+        val end = (start + limit).coerceAtMost(bytes.size)
+        val slice = bytes.copyOfRange(start, end)
+        WorkspaceReadFileResult(
+            path = trimmedPath,
+            name = trimmedPath.substringAfterLast('/'),
+            mimeType = mimeType,
+            sizeBytes = bytes.size.toLong(),
+            offset = start.toLong(),
+            bytesRead = slice.size,
+            dataBase64 = encodeDemoBase64(slice),
+            eof = end >= bytes.size,
+        )
+    }
+
+    override suspend fun previewWorkspaceTable(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        filePath: String,
+        sheet: String,
+        offsetRow: Int,
+        maxRows: Int,
+        maxCols: Int,
+    ): Result<WorkspaceTablePreview> = runCatching {
+        val trimmedPath = filePath.trim()
+        require(trimmedPath.isNotEmpty()) { "ERR_INVALID_PARAMS: path is required" }
+        val lower = trimmedPath.lowercase()
+        if (lower.endsWith(".docx") || lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".txt")) {
+            val fmt = lower.substringAfterLast('.')
+            return@runCatching WorkspaceTablePreview(
+                path = trimmedPath,
+                format = fmt,
+                textPreview = "# Executive Brief — Q4 FY26\n\n## Key Takeaways\n- Consolidated revenue reached **$3.74M** (+11.8% YoY).\n- Gross margin expanded to **33.1%**.\n\n## Next Quarter Focus\n- Expand APAC enterprise renewals and automate monthly variance sheets.",
+                truncated = false,
+            )
+        }
+        val sheets = listOf("Executive Summary", "Regional Breakdown", "Assumptions")
+        val activeSheet = sheet.trim().takeIf { it in sheets } ?: sheets.first()
+        val (headers, allRows) = when (activeSheet) {
+            "Regional Breakdown" -> listOf("Region", "Q3 Actual", "Q4 Actual", "YoY Growth", "Owner") to listOf(
+                listOf("APAC", "1,120,000", "1,240,000", "+14.2%", "Lin Wei"),
+                listOf("EMEA", "910,000", "980,000", "+9.8%", "Clara Novak"),
+                listOf("North America", "1,410,000", "1,520,000", "+11.4%", "Devon Patel"),
+            )
+            "Assumptions" -> listOf("Parameter", "Base Case", "Upside", "Notes") to listOf(
+                listOf("FX USD/EUR", "0.92", "0.90", "Treasury lock"),
+                listOf("Net Retention", "114%", "118%", "Enterprise expansion"),
+            )
+            else -> listOf("Metric", "Q3 FY26", "Q4 FY26", "Delta") to listOf(
+                listOf("Revenue ($)", "3,440,000", "3,740,000", "+8.7%"),
+                listOf("Gross Margin", "31.9%", "33.1%", "+1.2 pts"),
+                listOf("Operating Cash Flow ($)", "680,000", "790,000", "+16.2%"),
+                listOf("Active Accounts", "412", "448", "+36"),
+            )
+        }
+        val colCap = if (maxCols > 0) maxCols else headers.size
+        val rowStart = offsetRow.coerceAtLeast(0).coerceAtMost(allRows.size)
+        val rowCap = if (maxRows > 0) maxRows else allRows.size
+        val slicedRows = allRows.drop(rowStart).take(rowCap).map { it.take(colCap) }
+        val slicedHeaders = headers.take(colCap)
+        WorkspaceTablePreview(
+            path = trimmedPath,
+            format = if (lower.endsWith(".csv")) "csv" else if (lower.endsWith(".tsv")) "tsv" else "xlsx",
+            sheets = if (lower.endsWith(".csv") || lower.endsWith(".tsv")) emptyList() else sheets,
+            activeSheet = if (lower.endsWith(".csv") || lower.endsWith(".tsv")) "" else activeSheet,
+            totalRows = allRows.size,
+            totalCols = headers.size,
+            offsetRow = rowStart,
+            headers = slicedHeaders,
+            rows = slicedRows,
+            truncated = (rowStart + slicedRows.size) < allRows.size || colCap < headers.size,
+        )
+    }
+
+    override suspend fun stageWorkspaceAttachment(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        fileName: String,
+        mimeType: String,
+        dataBase64: String,
+    ): Result<WorkspaceStageAttachmentResult> = runCatching {
+        val cleanName = fileName.trim().substringAfterLast('/').substringAfterLast('\\')
+        require(cleanName.isNotEmpty()) { "ERR_INVALID_PARAMS: file_name is required" }
+        val bytes = if (dataBase64.isNotEmpty()) {
+            decodeBase64Strict(dataBase64)
+                ?: throw IllegalArgumentException("ERR_INVALID_PARAMS: invalid base64 payload")
+        } else {
+            ByteArray(0)
+        }
+        val relPath = ".skein/inbox/$cleanName"
+        val category = LocalProtocolRules.classifyArtifactCategory(cleanName)
+        val resolvedMime = mimeType.ifBlank { "application/octet-stream" }
+        val info = ArtifactInfo(
+            path = relPath,
+            name = cleanName,
+            category = category,
+            mimeType = resolvedMime,
+            sizeBytes = bytes.size.toLong(),
+            binary = category != ProtocolConstants.ARTIFACT_CATEGORY_CODE,
+            modifiedAt = currentIsoTimestamp(),
+            status = "A",
+            previewable = true,
+        )
+        stateLock.withLock { demoStagedFiles[relPath] = info to bytes }
+        WorkspaceStageAttachmentResult(
+            path = relPath,
+            relativePath = relPath,
+            sizeBytes = bytes.size.toLong(),
+            mimeType = resolvedMime,
+            category = category,
+            summary = "Staged $cleanName (${bytes.size} bytes)",
+        )
+    }
+
+    override suspend fun listWorkspaceBackups(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        filePath: String,
+    ): Result<WorkspaceBackupsResult> = runCatching {
+        val target = filePath.trim()
+        val list = stateLock.withLock {
+            demoBackups.filter { target.isEmpty() || it.originalPath == target }
+        }
+        WorkspaceBackupsResult(backups = list)
+    }
+
+    override suspend fun restoreWorkspaceBackup(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        backupId: String,
+    ): Result<WorkspaceRestoreBackupResult> = runCatching {
+        val trimmedId = backupId.trim()
+        require(trimmedId.isNotEmpty()) { "ERR_INVALID_PARAMS: backup_id is required" }
+        val entry = stateLock.withLock { demoBackups.firstOrNull { it.id == trimmedId } }
+        WorkspaceRestoreBackupResult(
+            restoredPath = entry?.originalPath ?: "reports/Q4-Revenue-Model.xlsx",
+            backupId = trimmedId,
+        )
+    }
+
+    override suspend fun probeOfficeToolchain(
+        hostId: String,
+        force: Boolean,
+    ): Result<OfficeToolchainReport> = runCatching {
+        OfficeToolchainReport(
+            checkedAt = currentIsoTimestamp(),
+            pythonAvailable = true,
+            pythonBinary = "/usr/bin/python3",
+            pythonVersion = "3.12.4",
+            tools = listOf(
+                OfficeToolStatus(
+                    name = "openpyxl",
+                    kind = "python_pkg",
+                    available = true,
+                    version = "3.1.5",
+                ),
+                OfficeToolStatus(
+                    name = "python-docx",
+                    kind = "python_pkg",
+                    available = true,
+                    version = "1.1.2",
+                ),
+                OfficeToolStatus(
+                    name = "python-pptx",
+                    kind = "python_pkg",
+                    available = true,
+                    version = "1.0.2",
+                ),
+                OfficeToolStatus(
+                    name = "pypdf",
+                    kind = "python_pkg",
+                    available = true,
+                    version = "5.1.0",
+                ),
+                OfficeToolStatus(
+                    name = "pandoc",
+                    kind = "cli",
+                    available = true,
+                    version = "3.5",
+                    binaryPath = "/usr/bin/pandoc",
+                ),
+                OfficeToolStatus(
+                    name = "libreoffice",
+                    kind = "cli",
+                    available = false,
+                    installHint = "brew install --cask libreoffice",
+                ),
+            ),
+        )
+    }
+
+    private fun encodeDemoBase64(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val sb = StringBuilder(((bytes.size + 2) / 3) * 4)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val hasB1 = i + 1 < bytes.size
+            val hasB2 = i + 2 < bytes.size
+            val b1 = if (hasB1) bytes[i + 1].toInt() and 0xFF else 0
+            val b2 = if (hasB2) bytes[i + 2].toInt() and 0xFF else 0
+            val triple = (b0 shl 16) or (b1 shl 8) or b2
+            sb.append(table[(triple ushr 18) and 0x3F])
+            sb.append(table[(triple ushr 12) and 0x3F])
+            sb.append(if (hasB1) table[(triple ushr 6) and 0x3F] else '=')
+            sb.append(if (hasB2) table[triple and 0x3F] else '=')
+            i += 3
+        }
+        return sb.toString()
     }
 
     override fun setLocale(localeTag: String) {
@@ -969,16 +1449,34 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         projectId: String,
         includeArchived: Boolean,
     ): Result<List<Session>> = runCatching {
-        val archived = stateLock.withLock { archivedSessionIds.toSet() }
-        _state.value.snapshot.sessions.values.filter { s ->
+        val (archivedIds, archivedMap) = stateLock.withLock {
+            archivedSessionIds.toSet() to archivedSessionsById.toMap()
+        }
+        val combined = LinkedHashMap<String, Session>()
+        _state.value.snapshot.sessions.values.forEach { s ->
+            val isArch = s.archived || s.id in archivedIds
+            if (includeArchived || !isArch) {
+                combined[s.id] = if (isArch) s.copy(archived = true) else s
+            }
+        }
+        if (includeArchived) {
+            archivedMap.values.forEach { s ->
+                if (s.id !in combined) {
+                    combined[s.id] = s.copy(archived = true)
+                }
+            }
+        }
+        combined.values.filter { s ->
             (hostId.isBlank() || s.hostId == hostId) &&
                 (projectId.isBlank() || s.projectId == projectId) &&
-                (includeArchived || (!s.archived && s.id !in archived))
+                (includeArchived || (!s.archived && s.id !in archivedIds))
         }
     }
 
     override suspend fun getSession(hostId: String, sessionId: String): Result<Session> = runCatching {
-        _state.value.snapshot.sessions[sessionId] ?: error("ERR_SESSION_NOT_FOUND: $sessionId")
+        _state.value.snapshot.sessions[sessionId]
+            ?: stateLock.withLock { archivedSessionsById[sessionId] }
+            ?: error("ERR_SESSION_NOT_FOUND: $sessionId")
     }
 
     override suspend fun createSessionAdvanced(
@@ -2235,8 +2733,9 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                         supportsCancel = true,
                     ),
                     models = listOf(
-                        ModelInfo("gpt-5-codex", "GPT-5 Codex", "high", default = true, provider = "openai", efforts = stdEfforts),
-                        ModelInfo("o4-mini", "o4-mini", "medium", default = false, provider = "openai", efforts = stdEfforts),
+                        ModelInfo("gpt-5-codex", "GPT-5 Codex", "high", default = true, provider = "openai", efforts = stdEfforts, contextWindow = 400_000L),
+                        ModelInfo("gpt-5.3-codex", "GPT-5.3 Codex", "high", default = false, provider = "openai", efforts = stdEfforts, contextWindow = 400_000L),
+                        ModelInfo("o4-mini", "o4-mini", "medium", default = false, provider = "openai", efforts = stdEfforts, contextWindow = 200_000L),
                     ),
                     catalogStatus = "ready",
                 ),
@@ -2254,8 +2753,9 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                         supportsCancel = true,
                     ),
                     models = listOf(
-                        ModelInfo("claude-sonnet-4", "Claude Sonnet 4", "high", default = true, provider = "anthropic", efforts = stdEfforts),
-                        ModelInfo("claude-opus-4", "Claude Opus 4", "max", default = false, provider = "anthropic", efforts = stdEfforts),
+                        ModelInfo("claude-sonnet-4", "Claude Sonnet 4", "high", default = true, provider = "anthropic", efforts = stdEfforts, contextWindow = 200_000L),
+                        ModelInfo("claude-opus-4-6", "Claude Opus 4.6", "max", default = false, provider = "anthropic", efforts = stdEfforts, contextWindow = 200_000L),
+                        ModelInfo("claude-opus-4", "Claude Opus 4", "max", default = false, provider = "anthropic", efforts = stdEfforts, contextWindow = 200_000L),
                     ),
                     catalogStatus = "ready",
                 ),
@@ -2273,8 +2773,8 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                         supportsCancel = true,
                     ),
                     models = listOf(
-                        ModelInfo("gpt-5-codex", "GPT-5 Codex", "medium", default = true, provider = "openai", efforts = stdEfforts),
-                        ModelInfo("claude-sonnet-4", "Claude Sonnet 4", "high", default = false, provider = "anthropic", efforts = stdEfforts),
+                        ModelInfo("gpt-5-codex", "GPT-5 Codex", "medium", default = true, provider = "openai", efforts = stdEfforts, contextWindow = 400_000L),
+                        ModelInfo("claude-sonnet-4", "Claude Sonnet 4", "high", default = false, provider = "anthropic", efforts = stdEfforts, contextWindow = 200_000L),
                     ),
                     catalogStatus = "ready",
                 ),
@@ -2292,8 +2792,9 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                         supportsCancel = true,
                     ),
                     models = listOf(
-                        ModelInfo("gemini-2.5-pro", "Gemini 2.5 Pro", "high", default = true, provider = "google", efforts = stdEfforts),
-                        ModelInfo("gemini-2.5-flash", "Gemini 2.5 Flash", "low", default = false, provider = "google", efforts = stdEfforts),
+                        ModelInfo("gemini-2.5-pro", "Gemini 2.5 Pro", "high", default = true, provider = "google", efforts = stdEfforts, contextWindow = 1_048_576L),
+                        ModelInfo("gemini-4-neon", "Gemini 4 Neon", "high", default = false, provider = "google", efforts = stdEfforts, contextWindow = 1_000_000L),
+                        ModelInfo("gemini-2.5-flash", "Gemini 2.5 Flash", "low", default = false, provider = "google", efforts = stdEfforts, contextWindow = 1_048_576L),
                     ),
                     catalogStatus = "ready",
                 ),
@@ -2311,8 +2812,8 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                         supportsCancel = true,
                     ),
                     models = listOf(
-                        ModelInfo("claude-opus-5-5", "Opus 5.5", "high", default = true, provider = "anthropic", efforts = stdEfforts),
-                        ModelInfo("auto", "Auto Model", "medium", default = false, provider = "factory", efforts = stdEfforts),
+                        ModelInfo("claude-opus-5-5", "Opus 5.5", "high", default = true, provider = "anthropic", efforts = stdEfforts, contextWindow = 1_000_000L),
+                        ModelInfo("auto", "Auto Model", "medium", default = false, provider = "factory", efforts = stdEfforts, contextWindow = 200_000L),
                     ),
                     catalogStatus = "ready",
                 ),
@@ -2823,8 +3324,12 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                             outputTokens = 620L,
                             reasoningTokens = 180L,
                             cachedTokens = 6_200L,
+                            contextTokens = 48_200L,
+                            contextWindow = 200_000L,
                         ),
                         completed = true,
+                        model = "claude-sonnet-4",
+                        completedSeq = 98L,
                     ),
                     "turn-01" to TurnSummary(
                         turnId = "turn-01",
@@ -2888,6 +3393,25 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     ),
                 ),
                 turns = mapOf(
+                    "turn-eval-00" to TurnSummary(
+                        turnId = "turn-eval-00",
+                        stopReason = "end_turn",
+                        durationMs = 11_600L,
+                        activeStreamMs = 8_200L,
+                        startedAt = "2026-12-03T03:41:00Z",
+                        firstTokenAt = "2026-12-03T03:41:00.750Z",
+                        lastTokenAt = "2026-12-03T03:41:11.600Z",
+                        usage = TokenUsage(
+                            inputTokens = 24_000L,
+                            outputTokens = 1_400L,
+                            cachedTokens = 12_000L,
+                            contextTokens = 296_000L,
+                            contextWindow = 400_000L,
+                        ),
+                        completed = true,
+                        model = "gpt-5-codex",
+                        completedSeq = 140L,
+                    ),
                     "turn-eval" to TurnSummary(
                         turnId = "turn-eval",
                         completed = false,
@@ -2931,8 +3455,12 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                             reasoningTokens = 320L,
                             cachedTokens = 9_600L,
                             cacheWriteTokens = 1_200L,
+                            contextTokens = 142_000L,
+                            contextWindow = 1_048_576L,
                         ),
                         completed = true,
+                        model = "gemini-2.5-pro",
+                        completedSeq = 88L,
                     ),
                 ),
                 lastError = SessionErrorPayload(

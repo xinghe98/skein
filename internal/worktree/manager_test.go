@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -175,7 +174,7 @@ func TestDiffUTF8UntrackedTrackedAndDeleted(t *testing.T) {
 		t.Fatalf("write chinese file: %v", err)
 	}
 
-	// 4. Untracked binary file (must be skipped)
+	// 4. Untracked binary file (omitted from text Patch, but emitted in Files with Binary=true)
 	if err := os.WriteFile(filepath.Join(repo, "blob.bin"), []byte{0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02}, 0o644); err != nil {
 		t.Fatalf("write binary file: %v", err)
 	}
@@ -206,7 +205,7 @@ func TestDiffUTF8UntrackedTrackedAndDeleted(t *testing.T) {
 		}
 	}
 	if strings.Contains(diff.Patch, "blob.bin") || strings.Contains(diff.Patch, "temp.ignored") {
-		t.Fatalf("patch should skip binary and gitignored files:\n%s", diff.Patch)
+		t.Fatalf("patch should skip binary text body and gitignored files:\n%s", diff.Patch)
 	}
 
 	gotStats := map[string]protocol.DiffFileStat{}
@@ -216,13 +215,31 @@ func TestDiffUTF8UntrackedTrackedAndDeleted(t *testing.T) {
 		}
 		gotStats[f.Path] = f
 	}
-	wantStats := map[string]protocol.DiffFileStat{
-		"README.md": {Path: "README.md", Status: "M", Additions: 2, Deletions: 1},
-		"old.txt":   {Path: "old.txt", Status: "D", Additions: 0, Deletions: 2},
-		cnRel:       {Path: cnRel, Status: "A", Additions: 3, Deletions: 0},
+	if len(gotStats) != 4 {
+		t.Fatalf("expected 4 file stats (README.md, old.txt, %s, blob.bin), got %+v", cnRel, gotStats)
 	}
-	if !reflect.DeepEqual(gotStats, wantStats) {
-		t.Fatalf("file stats mismatch:\ngot:  %+v\nwant: %+v", gotStats, wantStats)
+	checkStat := func(p, status string, adds, dels int, binary bool) {
+		t.Helper()
+		st, ok := gotStats[p]
+		if !ok {
+			t.Fatalf("missing stat for %q in %+v", p, gotStats)
+		}
+		if st.Status != status || st.Additions != adds || st.Deletions != dels || st.Binary != binary {
+			t.Fatalf("stat[%q] = %+v, want status=%q +%d -%d binary=%v", p, st, status, adds, dels, binary)
+		}
+		if st.MimeType == "" || st.Category == "" {
+			t.Fatalf("stat[%q] missing MimeType/Category: %+v", p, st)
+		}
+		if status != "D" && (st.SizeBytes <= 0 || st.ModifiedAt == nil) {
+			t.Fatalf("stat[%q] missing SizeBytes/ModifiedAt: %+v", p, st)
+		}
+	}
+	checkStat("README.md", "M", 2, 1, false)
+	checkStat("old.txt", "D", 0, 2, false)
+	checkStat(cnRel, "A", 3, 0, false)
+	checkStat("blob.bin", "A", 0, 0, true)
+	if gotStats["blob.bin"].SizeBytes != 7 {
+		t.Fatalf("blob.bin SizeBytes = %d, want 7", gotStats["blob.bin"].SizeBytes)
 	}
 	if diff.TotalAdditions != 5 || diff.TotalDeletions != 3 {
 		t.Fatalf("total stats got (+%d -%d), want (+5 -3)", diff.TotalAdditions, diff.TotalDeletions)
@@ -786,10 +803,17 @@ func TestDiffLargeUntrackedTextAndBinaryFiles(t *testing.T) {
 		t.Fatalf("Diff failed: %v", err)
 	}
 	if strings.Contains(diff.Patch, "archive.bin") {
-		t.Fatalf("expected binary file archive.bin to be skipped")
+		t.Fatalf("expected binary file archive.bin body to be omitted from text patch")
 	}
-	if len(diff.Files) != 1 || diff.Files[0].Path != "large.txt" || diff.Files[0].Additions != totalLines {
+	byPath := make(map[string]protocol.DiffFileStat, len(diff.Files))
+	for _, f := range diff.Files {
+		byPath[f.Path] = f
+	}
+	if len(byPath) != 2 || byPath["large.txt"].Additions != totalLines || byPath["large.txt"].Binary {
 		t.Fatalf("unexpected diff files for large.txt: %+v", diff.Files)
+	}
+	if arch, ok := byPath["archive.bin"]; !ok || !arch.Binary || arch.Status != "A" || arch.SizeBytes != int64(len(binContent)) {
+		t.Fatalf("expected binary DiffFileStat for archive.bin, got %+v", byPath)
 	}
 	if diff.TotalAdditions != totalLines || diff.TotalDeletions != 0 {
 		t.Fatalf("unexpected total stats (+%d -%d), want (+%d -0)", diff.TotalAdditions, diff.TotalDeletions, totalLines)

@@ -1,5 +1,7 @@
 package io.github.xinghe98.skein.bridge
 
+import io.github.xinghe98.skein.platform.IsoTimeParser
+import io.github.xinghe98.skein.platform.decodeBase64Strict
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.ApprovalRequest
@@ -14,9 +16,12 @@ import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.ListWorktreeFilesResult
 import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
+import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.protocol.MemoryRecord
 import io.github.xinghe98.skein.protocol.MergeValidationResultDto
+import io.github.xinghe98.skein.protocol.OfficeToolchainReport
 import io.github.xinghe98.skein.protocol.OrderedDiffFile
+import io.github.xinghe98.skein.protocol.OutlineHeadingDto
 import io.github.xinghe98.skein.protocol.PairedClient
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.ParsedDiffFile
@@ -45,6 +50,12 @@ import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
 import io.github.xinghe98.skein.protocol.UsageSummaryParams
 import io.github.xinghe98.skein.protocol.UsageSummaryResult
+import io.github.xinghe98.skein.protocol.WorkspaceArtifactsResult
+import io.github.xinghe98.skein.protocol.WorkspaceBackupsResult
+import io.github.xinghe98.skein.protocol.WorkspaceReadFileResult
+import io.github.xinghe98.skein.protocol.WorkspaceRestoreBackupResult
+import io.github.xinghe98.skein.protocol.WorkspaceStageAttachmentResult
+import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.flow.Flow
@@ -298,6 +309,154 @@ interface SkeinMobileClient {
     ): Result<Unit> =
         Result.failure(UnsupportedOperationException("upsertMemoryJSON is not implemented"))
 
+    suspend fun deleteMemory(
+        hostId: String,
+        projectId: String,
+        scope: String,
+        key: String,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("deleteMemory is not implemented"))
+
+    suspend fun setProjectProfile(
+        hostId: String,
+        projectId: String,
+        workspaceProfile: String,
+    ): Result<Project> =
+        Result.failure(UnsupportedOperationException("setProjectProfile is not implemented"))
+
+    suspend fun listWorkspaceArtifacts(
+        hostId: String,
+        projectId: String = "",
+        worktreeId: String = "",
+        query: String = "",
+        category: String = "",
+        limit: Int = 0,
+    ): Result<WorkspaceArtifactsResult> =
+        Result.failure(UnsupportedOperationException("listWorkspaceArtifacts is not implemented"))
+
+    suspend fun readWorkspaceFileChunk(
+        hostId: String,
+        projectId: String = "",
+        worktreeId: String = "",
+        filePath: String,
+        offset: Long = 0L,
+        maxBytes: Int = 262_144,
+    ): Result<WorkspaceReadFileResult> =
+        Result.failure(UnsupportedOperationException("readWorkspaceFileChunk is not implemented"))
+
+    suspend fun readWorkspaceFileAll(
+        hostId: String,
+        projectId: String = "",
+        worktreeId: String = "",
+        filePath: String,
+        maxTotalBytes: Long = 10L * 1024L * 1024L,
+    ): Result<Pair<ByteArray, WorkspaceReadFileResult>> = runCatching {
+        val effectiveMax = if (maxTotalBytes <= 0L) 10L * 1024L * 1024L else maxTotalBytes
+        val chunkSize = 256 * 1024
+        val chunks = mutableListOf<ByteArray>()
+        var totalBytes = 0L
+        var offset = 0L
+        var lastMeta = WorkspaceReadFileResult(path = filePath)
+
+        while (true) {
+            val remaining = effectiveMax - totalBytes
+            if (remaining <= 0L) {
+                throw IllegalStateException("workspace file $filePath exceeds maxTotalBytes ($effectiveMax)")
+            }
+            val reqSize = minOf(chunkSize.toLong(), remaining).toInt().coerceAtLeast(1)
+            val chunk = readWorkspaceFileChunk(
+                hostId = hostId,
+                projectId = projectId,
+                worktreeId = worktreeId,
+                filePath = filePath,
+                offset = offset,
+                maxBytes = reqSize,
+            ).getOrThrow()
+            lastMeta = chunk
+
+            if (chunk.sizeBytes > effectiveMax) {
+                throw IllegalStateException(
+                    "workspace file $filePath size (${chunk.sizeBytes} bytes) exceeds cap ($effectiveMax bytes)",
+                )
+            }
+            val decoded = if (chunk.dataBase64.isNotEmpty()) {
+                decodeBase64Strict(chunk.dataBase64)
+                    ?: throw IllegalStateException("failed to decode base64 chunk for $filePath at offset $offset")
+            } else {
+                ByteArray(0)
+            }
+            if (totalBytes + decoded.size > effectiveMax) {
+                throw IllegalStateException("workspace file $filePath exceeds maxTotalBytes ($effectiveMax)")
+            }
+            if (decoded.isNotEmpty()) {
+                chunks.add(decoded)
+                totalBytes += decoded.size
+            }
+            val advance = maxOf(chunk.bytesRead, decoded.size)
+            if (chunk.eof || advance <= 0) {
+                break
+            }
+            offset += advance.toLong()
+        }
+
+        val merged = ByteArray(totalBytes.toInt())
+        var pos = 0
+        for (c in chunks) {
+            c.copyInto(merged, pos)
+            pos += c.size
+        }
+        merged to lastMeta.copy(
+            offset = 0L,
+            bytesRead = merged.size,
+            dataBase64 = "",
+            eof = true,
+        )
+    }
+
+    suspend fun previewWorkspaceTable(
+        hostId: String,
+        projectId: String = "",
+        worktreeId: String = "",
+        filePath: String,
+        sheet: String = "",
+        offsetRow: Int = 0,
+        maxRows: Int = 200,
+        maxCols: Int = 50,
+    ): Result<WorkspaceTablePreview> =
+        Result.failure(UnsupportedOperationException("previewWorkspaceTable is not implemented"))
+
+    suspend fun stageWorkspaceAttachment(
+        hostId: String,
+        projectId: String = "",
+        worktreeId: String = "",
+        fileName: String,
+        mimeType: String = "",
+        dataBase64: String,
+    ): Result<WorkspaceStageAttachmentResult> =
+        Result.failure(UnsupportedOperationException("stageWorkspaceAttachment is not implemented"))
+
+    suspend fun listWorkspaceBackups(
+        hostId: String,
+        projectId: String = "",
+        worktreeId: String = "",
+        filePath: String = "",
+    ): Result<WorkspaceBackupsResult> =
+        Result.failure(UnsupportedOperationException("listWorkspaceBackups is not implemented"))
+
+    suspend fun restoreWorkspaceBackup(
+        hostId: String,
+        projectId: String = "",
+        worktreeId: String = "",
+        backupId: String,
+    ): Result<WorkspaceRestoreBackupResult> =
+        Result.failure(UnsupportedOperationException("restoreWorkspaceBackup is not implemented"))
+
+    suspend fun probeOfficeToolchain(
+        hostId: String,
+        force: Boolean = false,
+    ): Result<OfficeToolchainReport> =
+        Result.failure(UnsupportedOperationException("probeOfficeToolchain is not implemented"))
+
     suspend fun openProjectWithName(
         hostId: String,
         rootPath: String,
@@ -544,6 +703,28 @@ interface SkeinMobileClient {
 
     fun orderDiffFiles(files: List<DiffFileStat>, mode: String): List<OrderedDiffFile> =
         LocalProtocolRules.orderDiffFiles(files, mode)
+
+    fun orderDiffFilesForProfile(
+        files: List<DiffFileStat>,
+        mode: String,
+        profile: String,
+    ): List<OrderedDiffFile> =
+        LocalProtocolRules.orderDiffFilesForProfile(files, mode, profile)
+
+    fun extractMarkdownTables(markdown: String): List<MarkdownTableDto> =
+        LocalProtocolRules.extractMarkdownTables(markdown)
+
+    fun formatMarkdownTableTSV(table: MarkdownTableDto): String =
+        LocalProtocolRules.formatMarkdownTableTSV(table)
+
+    fun formatMarkdownTableCSV(table: MarkdownTableDto, withBom: Boolean = true): String =
+        LocalProtocolRules.formatMarkdownTableCSV(table, withBom)
+
+    fun stripMarkdownToPlainText(markdown: String): String =
+        LocalProtocolRules.stripMarkdownToPlainText(markdown)
+
+    fun extractMarkdownOutline(markdown: String): List<OutlineHeadingDto> =
+        LocalProtocolRules.extractMarkdownOutline(markdown)
 
     fun parseUnifiedPatch(patch: String): List<ParsedDiffFile> =
         LocalProtocolRules.parseUnifiedPatch(patch)
@@ -1106,5 +1287,699 @@ object LocalProtocolRules {
         ProtocolConstants.DIFF_IMPORTANCE_CORE -> 0
         ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING -> 1
         else -> 2
+    }
+
+    private val officeDeliverableExts = setOf(
+        ".xlsx", ".xls", ".xlsm", ".ods", ".csv", ".tsv",
+        ".docx", ".doc", ".odt", ".rtf",
+        ".pptx", ".ppt", ".odp",
+        ".pdf",
+        ".md", ".mdx", ".markdown", ".txt",
+        ".png", ".jpg", ".jpeg", ".webp", ".svg",
+    )
+
+    private val officeSpreadsheetExts = setOf(".xlsx", ".xls", ".xlsm", ".xlsb", ".ods", ".csv", ".tsv", ".numbers")
+    private val officeDocumentExts = setOf(".docx", ".doc", ".docm", ".odt", ".rtf", ".md", ".mdx", ".markdown", ".txt", ".rst", ".pages", ".tex", ".wps")
+    private val officePresentationExts = setOf(".pptx", ".ppt", ".pptm", ".odp", ".key", ".dps")
+    private val officeImageExts = setOf(".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".bmp", ".tif", ".tiff", ".ico", ".heic", ".avif")
+    private val officeDataExts = setOf(".json", ".jsonl", ".ndjson", ".yaml", ".yml", ".toml", ".xml", ".parquet", ".sqlite", ".sqlite3", ".db", ".ini", ".cfg", ".properties", ".env")
+    private val officeCodeExts = coreExts + setOf(".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd", ".htm", ".r", ".m")
+
+    fun classifyArtifactCategory(filePath: String): String {
+        val ext = normalizedFileExt(filePath)
+        return when (ext) {
+            in officeSpreadsheetExts -> ProtocolConstants.ARTIFACT_CATEGORY_SPREADSHEET
+            in officeDocumentExts -> ProtocolConstants.ARTIFACT_CATEGORY_DOCUMENT
+            in officePresentationExts -> ProtocolConstants.ARTIFACT_CATEGORY_PRESENTATION
+            ".pdf" -> ProtocolConstants.ARTIFACT_CATEGORY_PDF
+            in officeImageExts -> ProtocolConstants.ARTIFACT_CATEGORY_IMAGE
+            in officeDataExts -> ProtocolConstants.ARTIFACT_CATEGORY_DATA
+            in officeCodeExts -> ProtocolConstants.ARTIFACT_CATEGORY_CODE
+            else -> ProtocolConstants.ARTIFACT_CATEGORY_OTHER
+        }
+    }
+
+    fun isOfficeDeliverableExt(filePath: String): Boolean =
+        normalizedFileExt(filePath) in officeDeliverableExts
+
+    fun orderDiffFilesForProfile(
+        files: List<DiffFileStat>,
+        mode: String,
+        profile: String,
+    ): List<OrderedDiffFile> {
+        if (profile.trim().lowercase() != ProtocolConstants.WORKSPACE_PROFILE_OFFICE) {
+            return orderDiffFiles(files, mode)
+        }
+        if (files.isEmpty()) return emptyList()
+        val list = files.mapIndexed { idx, st ->
+            val (imp, reason) = classifyDiffFileForOffice(st.path)
+            OrderedDiffFile(originalIdx = idx, stat = st, importance = imp, reason = reason)
+        }
+        if (mode.trim().lowercase() == ProtocolConstants.DIFF_ORDER_ALPHA) {
+            return list.sortedWith(compareBy<OrderedDiffFile> { it.stat.path }.thenBy { it.originalIdx })
+        }
+        return list.sortedWith(
+            Comparator { a, b ->
+                val rankDiff = importanceRank(a.importance) - importanceRank(b.importance)
+                if (rankDiff != 0) return@Comparator rankDiff
+                val magDiff = (b.stat.additions + b.stat.deletions) - (a.stat.additions + a.stat.deletions)
+                if (magDiff != 0) return@Comparator magDiff
+                val modA = IsoTimeParser.parseEpochMillis(a.stat.modifiedAt)
+                val modB = IsoTimeParser.parseEpochMillis(b.stat.modifiedAt)
+                if (modA != null && modB != null && modA != modB) {
+                    return@Comparator modB.compareTo(modA)
+                }
+                if (a.stat.sizeBytes != b.stat.sizeBytes) {
+                    return@Comparator b.stat.sizeBytes.compareTo(a.stat.sizeBytes)
+                }
+                val pathDiff = a.stat.path.compareTo(b.stat.path)
+                if (pathDiff != 0) return@Comparator pathDiff
+                a.originalIdx - b.originalIdx
+            },
+        )
+    }
+
+    fun extractMarkdownTables(markdown: String): List<MarkdownTableDto> {
+        val lines = splitNormalizedLines(markdown)
+        val tables = mutableListOf<MarkdownTableDto>()
+        var inFence = false
+        var fenceChar = '\u0000'
+        var fenceLen = 0
+
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            val fence = parseFenceLine(line)
+            if (fence != null) {
+                if (!inFence) {
+                    inFence = true
+                    fenceChar = fence.first
+                    fenceLen = fence.second
+                    i++
+                    continue
+                }
+                if (fence.first == fenceChar && fence.second >= fenceLen &&
+                    line.trim().trimStart(fenceChar).trim().isEmpty()
+                ) {
+                    inFence = false
+                    fenceChar = '\u0000'
+                    fenceLen = 0
+                    i++
+                    continue
+                }
+            }
+            if (inFence || i + 1 >= lines.size) {
+                i++
+                continue
+            }
+            if (!hasUnescapedPipe(line) || !hasUnescapedPipe(lines[i + 1])) {
+                i++
+                continue
+            }
+            val headers = splitGFMTableRow(line)
+            val aligns = parseGFMDelimiterRow(lines[i + 1])
+            if (headers == null || aligns == null || headers.isEmpty() || headers.size != aligns.size) {
+                i++
+                continue
+            }
+            val rows = mutableListOf<List<String>>()
+            var j = i + 2
+            while (j < lines.size) {
+                val bodyLine = lines[j]
+                if (bodyLine.trim().isEmpty() || parseFenceLine(bodyLine) != null || !hasUnescapedPipe(bodyLine)) {
+                    break
+                }
+                val cells = splitGFMTableRow(bodyLine) ?: break
+                val row = List(headers.size) { c -> if (c < cells.size) cells[c] else "" }
+                rows.add(row)
+                j++
+            }
+            tables.add(
+                MarkdownTableDto(
+                    index = tables.size,
+                    headers = headers,
+                    alignments = aligns,
+                    rows = rows,
+                ),
+            )
+            i = j
+        }
+        return tables
+    }
+
+    fun formatMarkdownTableTSV(table: MarkdownTableDto): String {
+        val sb = StringBuilder()
+        var first = true
+        fun writeRow(cells: List<String>) {
+            if (!first) sb.append('\n')
+            first = false
+            cells.forEachIndexed { idx, raw ->
+                if (idx > 0) sb.append('\t')
+                val clean = cleanTableCellForExport(raw)
+                if (clean.any { it == '\t' || it == '\n' || it == '\r' || it == '"' }) {
+                    sb.append('"').append(clean.replace("\"", "\"\"")).append('"')
+                } else {
+                    sb.append(clean)
+                }
+            }
+        }
+        if (table.headers.isNotEmpty()) writeRow(table.headers)
+        table.rows.forEach(::writeRow)
+        return sb.toString()
+    }
+
+    fun formatMarkdownTableCSV(table: MarkdownTableDto, withBom: Boolean = true): String {
+        val sb = StringBuilder()
+        if (withBom) sb.append('\uFEFF')
+        fun writeRow(cells: List<String>) {
+            cells.forEachIndexed { idx, raw ->
+                if (idx > 0) sb.append(',')
+                val clean = cleanTableCellForExport(raw)
+                if (clean.any { it == ',' || it == '"' || it == '\r' || it == '\n' }) {
+                    sb.append('"').append(clean.replace("\"", "\"\"")).append('"')
+                } else {
+                    sb.append(clean)
+                }
+            }
+            sb.append("\r\n")
+        }
+        if (table.headers.isNotEmpty()) writeRow(table.headers)
+        table.rows.forEach(::writeRow)
+        return sb.toString()
+    }
+
+    fun stripMarkdownToPlainText(markdown: String): String {
+        val lines = splitNormalizedLines(markdown)
+        val out = mutableListOf<String>()
+        var inFence = false
+        var fenceChar = '\u0000'
+        var fenceLen = 0
+
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            val fence = parseFenceLine(line)
+            if (fence != null) {
+                if (!inFence) {
+                    inFence = true
+                    fenceChar = fence.first
+                    fenceLen = fence.second
+                    i++
+                    continue
+                }
+                if (fence.first == fenceChar && fence.second >= fenceLen &&
+                    line.trim().trimStart(fenceChar).trim().isEmpty()
+                ) {
+                    inFence = false
+                    fenceChar = '\u0000'
+                    fenceLen = 0
+                    i++
+                    continue
+                }
+            }
+            if (inFence) {
+                out.add(line)
+                i++
+                continue
+            }
+
+            if (i + 1 < lines.size && hasUnescapedPipe(line) && hasUnescapedPipe(lines[i + 1])) {
+                val headers = splitGFMTableRow(line)
+                val aligns = parseGFMDelimiterRow(lines[i + 1])
+                if (headers != null && aligns != null && headers.size == aligns.size) {
+                    val rows = mutableListOf<List<String>>()
+                    var j = i + 2
+                    while (j < lines.size) {
+                        val bodyLine = lines[j]
+                        if (bodyLine.trim().isEmpty() || !hasUnescapedPipe(bodyLine) || parseFenceLine(bodyLine) != null) {
+                            break
+                        }
+                        val cells = splitGFMTableRow(bodyLine) ?: break
+                        rows.add(List(headers.size) { c -> if (c < cells.size) cells[c] else "" })
+                        j++
+                    }
+                    val tsv = formatMarkdownTableTSV(
+                        MarkdownTableDto(headers = headers, alignments = aligns, rows = rows),
+                    )
+                    out.addAll(tsv.split('\n'))
+                    i = j
+                    continue
+                }
+            }
+
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || isHorizontalRule(trimmed)) {
+                if (out.isNotEmpty() && out.last().isNotEmpty()) out.add("")
+                i++
+                continue
+            }
+
+            val heading = parseATXHeading(line)
+            if (heading != null) {
+                out.add(stripInlineMarkdown(heading.second))
+                i++
+                continue
+            }
+
+            var work = line
+            while (true) {
+                val ltrim = work.trimStart(' ', '\t')
+                if (ltrim.startsWith(">")) {
+                    work = ltrim.removePrefix(">").removePrefix(" ")
+                } else {
+                    break
+                }
+            }
+
+            val rest = work.trimStart(' ', '\t')
+            val indent = work.substring(0, work.length - rest.length)
+            when {
+                rest.startsWith("- [x] ") || rest.startsWith("- [X] ") ||
+                    rest.startsWith("* [x] ") || rest.startsWith("* [X] ") ->
+                    out.add("$indent[x] ${stripInlineMarkdown(rest.substring(6))}")
+                rest.startsWith("- [ ] ") || rest.startsWith("* [ ] ") ->
+                    out.add("$indent[ ] ${stripInlineMarkdown(rest.substring(6))}")
+                rest.startsWith("- ") || rest.startsWith("* ") || rest.startsWith("+ ") ->
+                    out.add("$indent• ${stripInlineMarkdown(rest.substring(2))}")
+                else ->
+                    out.add(stripInlineMarkdown(work))
+            }
+            i++
+        }
+
+        while (out.isNotEmpty() && out.last().isBlank()) out.removeAt(out.lastIndex)
+        while (out.isNotEmpty() && out.first().isBlank()) out.removeAt(0)
+        return out.joinToString("\n")
+    }
+
+    fun extractMarkdownOutline(markdown: String): List<OutlineHeadingDto> {
+        val lines = splitNormalizedLines(markdown)
+        val headings = mutableListOf<OutlineHeadingDto>()
+        val slugCounts = HashMap<String, Int>()
+        var inFence = false
+        var fenceChar = '\u0000'
+        var fenceLen = 0
+
+        for (i in lines.indices) {
+            val line = lines[i]
+            val fence = parseFenceLine(line)
+            if (fence != null) {
+                if (!inFence) {
+                    inFence = true
+                    fenceChar = fence.first
+                    fenceLen = fence.second
+                    continue
+                }
+                if (fence.first == fenceChar && fence.second >= fenceLen &&
+                    line.trim().trimStart(fenceChar).trim().isEmpty()
+                ) {
+                    inFence = false
+                    fenceChar = '\u0000'
+                    fenceLen = 0
+                    continue
+                }
+            }
+            if (inFence) continue
+
+            val heading = parseATXHeading(line) ?: continue
+            val title = stripInlineMarkdown(heading.second).trim()
+            if (title.isEmpty()) continue
+            val baseSlug = generateHeadingSlug(title)
+            val count = slugCounts[baseSlug] ?: 0
+            val slug = if (count > 0) "$baseSlug-$count" else baseSlug
+            slugCounts[baseSlug] = count + 1
+            headings.add(
+                OutlineHeadingDto(
+                    level = heading.first,
+                    title = title,
+                    slug = slug,
+                    line = i + 1,
+                ),
+            )
+        }
+        return headings
+    }
+
+    private fun normalizedFileExt(filePath: String): String {
+        val norm = filePath.trim().replace('\\', '/')
+        if (norm.isEmpty()) return ""
+        val base = norm.substringAfterLast('/')
+        val dot = base.lastIndexOf('.')
+        return if (dot >= 0) base.substring(dot).lowercase() else ""
+    }
+
+    private fun classifyDiffFileForOffice(filePath: String): Pair<String, String> {
+        val norm = filePath.trim().replace('\\', '/').lowercase().removePrefix("./").removePrefix("/")
+        if (norm.isEmpty()) return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to "other"
+        val segments = norm.split('/')
+        val base = segments.last()
+        val dirs = if (segments.size > 1) segments.dropLast(1) else emptyList()
+
+        if (base.startsWith("~$") ||
+            base.startsWith(".~lock.") ||
+            base == ".ds_store" ||
+            base == "thumbs.db" ||
+            base == "desktop.ini" ||
+            base.endsWith(".tmp") ||
+            base.endsWith(".bak") ||
+            base.endsWith(".swp")
+        ) {
+            return ProtocolConstants.DIFF_IMPORTANCE_MUTED to "temp"
+        }
+        for (seg in dirs) {
+            if (seg == ".skein") return ProtocolConstants.DIFF_IMPORTANCE_MUTED to "internal"
+            mutedDirs[seg]?.let { return ProtocolConstants.DIFF_IMPORTANCE_MUTED to it }
+        }
+        if (base == ".skein") return ProtocolConstants.DIFF_IMPORTANCE_MUTED to "internal"
+        if (base in lockFiles) return ProtocolConstants.DIFF_IMPORTANCE_MUTED to "lockfile"
+        if (base.endsWith(".min.js") || base.endsWith(".min.css")) return ProtocolConstants.DIFF_IMPORTANCE_MUTED to "minified"
+        if (base.endsWith(".snap")) return ProtocolConstants.DIFF_IMPORTANCE_MUTED to "snapshot"
+
+        if (isOfficeDeliverableExt(norm)) {
+            return ProtocolConstants.DIFF_IMPORTANCE_CORE to classifyArtifactCategory(norm)
+        }
+
+        val dotIdx = base.lastIndexOf('.')
+        val ext = if (dotIdx >= 0) base.substring(dotIdx) else ""
+        when (ext) {
+            ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd" -> return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to "script"
+            ".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".env", ".xml" -> return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to "config"
+        }
+        if (ext in coreExts) return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to "code"
+        return ProtocolConstants.DIFF_IMPORTANCE_SUPPORTING to "other"
+    }
+
+    private fun splitNormalizedLines(s: String): List<String> =
+        s.replace("\r\n", "\n").replace("\r", "\n").split('\n')
+
+    private fun parseFenceLine(line: String): Pair<Char, Int>? {
+        var i = 0
+        while (i < line.length && i < 3 && line[i] == ' ') i++
+        if (i >= line.length) return null
+        val ch = line[i]
+        if (ch != '`' && ch != '~') return null
+        var j = i
+        while (j < line.length && line[j] == ch) j++
+        val n = j - i
+        if (n < 3) return null
+        if (ch == '`' && line.indexOf('`', j) >= 0) return null
+        return ch to n
+    }
+
+    private fun parseATXHeading(line: String): Pair<Int, String>? {
+        var i = 0
+        while (i < line.length && i < 3 && line[i] == ' ') i++
+        var j = i
+        while (j < line.length && line[j] == '#') j++
+        val level = j - i
+        if (level !in 1..6) return null
+        if (j < line.length && line[j] != ' ' && line[j] != '\t') return null
+        var rest = line.substring(j).trim()
+        val trimmedRight = rest.trimEnd('#')
+        if (trimmedRight.length < rest.length) {
+            if (trimmedRight.isEmpty() || trimmedRight.endsWith(" ") || trimmedRight.endsWith("\t")) {
+                rest = trimmedRight.trim()
+            }
+        }
+        return level to rest
+    }
+
+    private fun isHorizontalRule(trimmed: String): Boolean {
+        if (trimmed.length < 3) return false
+        var marker = '\u0000'
+        var count = 0
+        for (ch in trimmed) {
+            if (ch == ' ' || ch == '\t') continue
+            if (ch != '-' && ch != '*' && ch != '_') return false
+            if (marker == '\u0000') marker = ch else if (ch != marker) return false
+            count++
+        }
+        return count >= 3
+    }
+
+    private fun hasUnescapedPipe(line: String): Boolean {
+        var escaped = false
+        for (ch in line) {
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (ch == '\\') {
+                escaped = true
+                continue
+            }
+            if (ch == '|') return true
+        }
+        return false
+    }
+
+    private fun splitGFMTableRow(line: String): List<String>? {
+        var s = line.trim()
+        if (s.isEmpty()) return null
+        if (s.startsWith("|")) s = s.substring(1)
+        if (s.endsWith("|")) {
+            var bs = 0
+            var k = s.length - 2
+            while (k >= 0 && s[k] == '\\') {
+                bs++
+                k--
+            }
+            if (bs % 2 == 0) s = s.substring(0, s.length - 1)
+        }
+        val cells = mutableListOf<String>()
+        val cur = StringBuilder()
+        var i = 0
+        while (i < s.length) {
+            if (s[i] == '\\' && i + 1 < s.length && s[i + 1] == '|') {
+                cur.append('|')
+                i += 2
+                continue
+            }
+            if (s[i] == '|') {
+                cells.add(cur.toString().trim())
+                cur.setLength(0)
+                i++
+                continue
+            }
+            cur.append(s[i])
+            i++
+        }
+        cells.add(cur.toString().trim())
+        return if (cells.isNotEmpty()) cells else null
+    }
+
+    private fun parseGFMDelimiterRow(line: String): List<String>? {
+        val cells = splitGFMTableRow(line) ?: return null
+        if (cells.isEmpty()) return null
+        val aligns = ArrayList<String>(cells.size)
+        for (raw in cells) {
+            val c = raw.trim()
+            if (c.isEmpty()) return null
+            val left = c.startsWith(":")
+            val right = c.endsWith(":")
+            val inner = c.removePrefix(":").removeSuffix(":")
+            if (inner.isEmpty() || inner.any { it != '-' }) return null
+            aligns.add(
+                when {
+                    left && right -> "center"
+                    left -> "left"
+                    right -> "right"
+                    else -> ""
+                },
+            )
+        }
+        return aligns
+    }
+
+    private fun cleanTableCellForExport(cell: String): String =
+        stripInlineMarkdown(replaceHtmlBreaks(cell, "\n")).trim()
+
+    private fun replaceHtmlBreaks(s: String, repl: String): String {
+        val sb = StringBuilder(s.length)
+        val lower = s.lowercase()
+        var i = 0
+        while (i < s.length) {
+            if (lower.startsWith("<br", i)) {
+                val end = lower.indexOf('>', i)
+                if (end >= 0) {
+                    val inner = lower.substring(i + 3, end).trim()
+                    if (inner.isEmpty() || inner == "/") {
+                        sb.append(repl)
+                        i = end + 1
+                        continue
+                    }
+                }
+            }
+            sb.append(s[i])
+            i++
+        }
+        return sb.toString()
+    }
+
+    private fun stripInlineMarkdown(s: String): String {
+        if (s.isEmpty()) return ""
+        val sb = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            if (s[i] == '\\' && i + 1 < s.length && isMarkdownEscapable(s[i + 1])) {
+                sb.append(s[i + 1])
+                i += 2
+                continue
+            }
+            if (s[i] == '`') {
+                var ticks = 0
+                while (i + ticks < s.length && s[i + ticks] == '`') ticks++
+                val delim = s.substring(i, i + ticks)
+                val end = s.indexOf(delim, i + ticks)
+                if (end >= 0) {
+                    var content = s.substring(i + ticks, end)
+                    if (content.length >= 2 && content.startsWith(" ") && content.endsWith(" ") && content.trim().isNotEmpty()) {
+                        content = content.substring(1, content.length - 1)
+                    }
+                    sb.append(content)
+                    i = end + ticks
+                    continue
+                }
+            }
+            if (s[i] == '!' && i + 1 < s.length && s[i + 1] == '[') {
+                val parsed = parseMarkdownLink(s, i + 1)
+                if (parsed != null) {
+                    sb.append(stripInlineMarkdown(parsed.first))
+                    i = parsed.second
+                    continue
+                }
+            }
+            if (s[i] == '[') {
+                val parsed = parseMarkdownLink(s, i)
+                if (parsed != null) {
+                    sb.append(stripInlineMarkdown(parsed.first))
+                    i = parsed.second
+                    continue
+                }
+            }
+            if (s.startsWith("~~", i)) {
+                val end = s.indexOf("~~", i + 2)
+                if (end > i + 2) {
+                    sb.append(stripInlineMarkdown(s.substring(i + 2, end)))
+                    i = end + 2
+                    continue
+                }
+            }
+            if (s.startsWith("**", i)) {
+                val end = s.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    sb.append(stripInlineMarkdown(s.substring(i + 2, end)))
+                    i = end + 2
+                    continue
+                }
+            }
+            if (s.startsWith("__", i) && isDelimiterWordBoundaryBefore(s, i)) {
+                val end = s.indexOf("__", i + 2)
+                if (end > i + 2 && isDelimiterWordBoundaryAfter(s, end + 2)) {
+                    sb.append(stripInlineMarkdown(s.substring(i + 2, end)))
+                    i = end + 2
+                    continue
+                }
+            }
+            if (s[i] == '*' && i + 1 < s.length && s[i + 1] != ' ' && s[i + 1] != '*') {
+                val end = s.indexOf('*', i + 1)
+                if (end > i + 1 && s[end - 1] != ' ') {
+                    sb.append(stripInlineMarkdown(s.substring(i + 1, end)))
+                    i = end + 1
+                    continue
+                }
+            }
+            if (s[i] == '_' && i + 1 < s.length && s[i + 1] != ' ' && s[i + 1] != '_' && isDelimiterWordBoundaryBefore(s, i)) {
+                val end = s.indexOf('_', i + 1)
+                if (end > i + 1 && s[end - 1] != ' ' && isDelimiterWordBoundaryAfter(s, end + 1)) {
+                    sb.append(stripInlineMarkdown(s.substring(i + 1, end)))
+                    i = end + 1
+                    continue
+                }
+            }
+            sb.append(s[i])
+            i++
+        }
+        return sb.toString()
+    }
+
+    private fun isMarkdownEscapable(ch: Char): Boolean =
+        ch in "\\`*_{}[]()#+-.!|~"
+
+    private fun isDelimiterWordBoundaryBefore(s: String, idx: Int): Boolean =
+        idx <= 0 || (!s[idx - 1].isLetterOrDigit())
+
+    private fun isDelimiterWordBoundaryAfter(s: String, idx: Int): Boolean =
+        idx >= s.length || (!s[idx].isLetterOrDigit())
+
+    private fun parseMarkdownLink(s: String, openBracket: Int): Pair<String, Int>? {
+        if (openBracket >= s.length || s[openBracket] != '[') return null
+        var depth = 0
+        var closeBracket = -1
+        var i = openBracket
+        while (i < s.length) {
+            if (s[i] == '\\') {
+                i += 2
+                continue
+            }
+            if (s[i] == '[') depth++
+            else if (s[i] == ']') {
+                depth--
+                if (depth == 0) {
+                    closeBracket = i
+                    break
+                }
+            }
+            i++
+        }
+        if (closeBracket < 0 || closeBracket + 1 >= s.length || s[closeBracket + 1] != '(') return null
+        var pDepth = 0
+        var closeParen = -1
+        var j = closeBracket + 1
+        while (j < s.length) {
+            if (s[j] == '\\') {
+                j += 2
+                continue
+            }
+            if (s[j] == '(') pDepth++
+            else if (s[j] == ')') {
+                pDepth--
+                if (pDepth == 0) {
+                    closeParen = j
+                    break
+                }
+            }
+            j++
+        }
+        if (closeParen < 0) return null
+        return s.substring(openBracket + 1, closeBracket) to (closeParen + 1)
+    }
+
+    private fun generateHeadingSlug(title: String): String {
+        val sb = StringBuilder()
+        var prevHyphen = false
+        for (ch in title.trim().lowercase()) {
+            when {
+                ch.isLetterOrDigit() -> {
+                    sb.append(ch)
+                    prevHyphen = false
+                }
+                ch == '-' -> {
+                    sb.append('-')
+                    prevHyphen = true
+                }
+                ch == '_' -> {
+                    sb.append('_')
+                    prevHyphen = false
+                }
+                ch.isWhitespace() -> {
+                    if (sb.isNotEmpty() && !prevHyphen) {
+                        sb.append('-')
+                        prevHyphen = true
+                    }
+                }
+            }
+        }
+        return sb.toString().trim('-').ifEmpty { "section" }
     }
 }

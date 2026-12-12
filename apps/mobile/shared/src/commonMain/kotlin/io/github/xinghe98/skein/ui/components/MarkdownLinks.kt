@@ -539,14 +539,97 @@ private val INLINE_CODE_FORBIDDEN_CHARS = setOf(
     '"', '\'', '<', '>', '*', '?', '|', '{', '}', '(', ')', '[', ']', ';', ',', '`',
 )
 
+fun fileExtensionLower(fileName: String): String {
+    val clean = fileName.trim().replace('\\', '/').substringAfterLast('/')
+    val dotIdx = clean.lastIndexOf('.')
+    if (dotIdx <= 0 || dotIdx == clean.lastIndex) return ""
+    return clean.substring(dotIdx + 1).lowercase()
+}
+
+fun isOfficeDeliverableExtension(fileName: String): Boolean =
+    fileExtensionLower(fileName) in OFFICE_DELIVERABLE_EXTENSIONS
+
+fun isSpreadsheetExtension(fileName: String): Boolean =
+    fileExtensionLower(fileName) in SPREADSHEET_EXTENSIONS
+
+fun isImageExtension(fileName: String): Boolean =
+    fileExtensionLower(fileName) in IMAGE_EXTENSIONS
+
+fun isDocumentPreviewExtension(fileName: String): Boolean =
+    fileExtensionLower(fileName) in DOCUMENT_PREVIEW_EXTENSIONS
+
+fun guessMimeTypeForPath(path: String): String = when (fileExtensionLower(path)) {
+    "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    "xls" -> "application/vnd.ms-excel"
+    "xlsm" -> "application/vnd.ms-excel.sheet.macroEnabled.12"
+    "ods" -> "application/vnd.oasis.opendocument.spreadsheet"
+    "csv" -> "text/csv"
+    "tsv" -> "text/tab-separated-values"
+    "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    "doc" -> "application/msword"
+    "odt" -> "application/vnd.oasis.opendocument.text"
+    "rtf" -> "application/rtf"
+    "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    "ppt" -> "application/vnd.ms-powerpoint"
+    "odp" -> "application/vnd.oasis.opendocument.presentation"
+    "pdf" -> "application/pdf"
+    "png" -> "image/png"
+    "jpg", "jpeg" -> "image/jpeg"
+    "webp" -> "image/webp"
+    "gif" -> "image/gif"
+    "bmp" -> "image/bmp"
+    "md", "markdown", "mdx" -> "text/markdown"
+    "txt" -> "text/plain"
+    "json" -> "application/json"
+    "mp3" -> "audio/mpeg"
+    "mp4" -> "video/mp4"
+    "zip" -> "application/zip"
+    else -> "application/octet-stream"
+}
+
+fun formatFileSizeBytes(bytes: Long): String {
+    if (bytes < 0L) return "0 B"
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) {
+        val rounded = (kb * 10.0).toLong() / 10.0
+        return if (rounded >= 100.0) "${rounded.toLong()} KB" else "$rounded KB"
+    }
+    val mb = kb / 1024.0
+    if (mb < 1024.0) {
+        val rounded = (mb * 10.0).toLong() / 10.0
+        return "$rounded MB"
+    }
+    val gb = mb / 1024.0
+    val rounded = (gb * 100.0).toLong() / 100.0
+    return "$rounded GB"
+}
+
+private val SPREADSHEET_EXTENSIONS = setOf("xlsx", "xls", "xlsm", "ods", "csv", "tsv")
+private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
+private val DOCUMENT_PREVIEW_EXTENSIONS = setOf("docx", "doc", "odt", "rtf", "md", "markdown", "txt")
+private val OFFICE_DELIVERABLE_EXTENSIONS = setOf(
+    "xlsx", "xls", "xlsm", "ods", "csv", "tsv",
+    "docx", "doc", "odt", "rtf",
+    "pptx", "ppt", "odp",
+    "pdf",
+    "png", "jpg", "jpeg", "webp", "gif", "bmp",
+)
+
 private val RECOGNIZED_FILE_EXTENSIONS = setOf(
     "go", "kt", "kts", "swift", "java",
     "ts", "tsx", "js", "jsx", "mjs", "cjs",
     "py", "rs", "c", "cc", "cpp", "h", "hpp",
     "cs", "rb", "php", "sh", "bash", "zsh", "ps1",
     "sql", "json", "yaml", "yml", "toml", "xml",
-    "md", "mdx", "txt", "html", "css", "scss",
+    "md", "markdown", "mdx", "txt", "html", "css", "scss",
     "vue", "svelte", "proto", "gradle", "lua",
     "zig", "dart", "ex", "exs", "tf", "hcl",
     "ini", "conf", "env",
+    "xlsx", "xls", "xlsm", "ods", "csv", "tsv",
+    "docx", "doc", "odt", "rtf",
+    "pptx", "ppt", "odp",
+    "pdf",
+    "png", "jpg", "jpeg", "webp", "gif", "bmp",
+    "mp3", "mp4", "zip",
 )

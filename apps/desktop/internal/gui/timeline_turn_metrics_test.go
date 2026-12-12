@@ -239,6 +239,82 @@ func TestTimelineTurnMetricsFormattingBilingual(t *testing.T) {
 	if got := formatTurnMetricsTooltip(&doneEst, "zh-CN"); !strings.Contains(got, "估算") || strings.Contains(got, "生成中") {
 		t.Errorf("zh-CN completed estimated tooltip unexpected: %q", got)
 	}
+
+	// CacheWriteTokens included in both tooltip and detail parts when non-zero.
+	withCacheWrite := *exact
+	withCacheWrite.CacheWriteTokens = 1450
+	if got := formatTurnMetricsTooltip(&withCacheWrite, "en-US"); !strings.Contains(got, "Cache write 1.4K") {
+		t.Errorf("en-US tooltip missing cache write: %q", got)
+	}
+	if got := formatTurnMetricsTooltip(&withCacheWrite, "zh-CN"); !strings.Contains(got, "缓存写入 1450") {
+		t.Errorf("zh-CN tooltip missing cache write: %q", got)
+	}
+}
+
+func TestBuildTurnMetricsDetailRowsBilingualAndSparse(t *testing.T) {
+	full := &client.TurnMetrics{
+		TokensPerSec:     78.4,
+		TotalTokens:      14290,
+		InputTokens:      9620,
+		OutputTokens:     2180,
+		ReasoningTokens:  440,
+		CachedTokens:     600,
+		CacheWriteTokens: 1450,
+		DurationMs:       4820,
+		TTFTMs:           410,
+	}
+
+	wantOrder := []string{"speed", "total", "input", "output", "reasoning", "cached", "cache_write", "duration", "ttft"}
+	for _, loc := range []string{"en-US", "zh-CN"} {
+		rows := buildTurnMetricsDetailRows(full, loc)
+		if len(rows) != len(wantOrder) {
+			t.Fatalf("%s: got %d detail rows, want %d: %+v", loc, len(rows), len(wantOrder), rows)
+		}
+		for i, key := range wantOrder {
+			r := rows[i]
+			if r.Key != key {
+				t.Errorf("%s: row[%d].Key = %q, want %q", loc, i, r.Key, key)
+			}
+			if strings.TrimSpace(r.Label) == "" {
+				t.Errorf("%s: row %q has empty Label", loc, key)
+			}
+			if strings.TrimSpace(r.Hint) == "" {
+				t.Errorf("%s: row %q has empty Hint", loc, key)
+			}
+			if strings.TrimSpace(r.Value) == "" {
+				t.Errorf("%s: row %q has empty Value", loc, key)
+			}
+			if (key == "speed") != r.UseTierColor {
+				t.Errorf("%s: row %q UseTierColor = %v, want %v", loc, key, r.UseTierColor, key == "speed")
+			}
+		}
+	}
+
+	// Verify exact values for en-US vs zh-CN including CacheWriteTokens.
+	enRows := buildTurnMetricsDetailRows(full, "en-US")
+	if enRows[0].Label != "Speed" || enRows[0].Value != "78.4 tok/s" {
+		t.Errorf("en-US speed row unexpected: %+v", enRows[0])
+	}
+	if enRows[6].Label != "Cache write" || enRows[6].Value != "1.4K tok" {
+		t.Errorf("en-US cache_write row unexpected: %+v", enRows[6])
+	}
+	zhRows := buildTurnMetricsDetailRows(full, "zh-CN")
+	if zhRows[0].Label != "吞吐速度" || zhRows[0].Value != "78.4 tok/s" {
+		t.Errorf("zh-CN speed row unexpected: %+v", zhRows[0])
+	}
+	if zhRows[6].Label != "缓存写入" || zhRows[6].Value != "1450 tok" {
+		t.Errorf("zh-CN cache_write row unexpected: %+v", zhRows[6])
+	}
+
+	// Sparse metrics: only TotalTokens non-zero still produces an expandable row; zero fields omitted.
+	sparse := &client.TurnMetrics{TotalTokens: 512}
+	sparseRows := buildTurnMetricsDetailRows(sparse, "en-US")
+	if len(sparseRows) != 1 || sparseRows[0].Key != "total" || sparseRows[0].Value != "512 tok" {
+		t.Fatalf("expected single total row for sparse metrics, got %+v", sparseRows)
+	}
+	if nilRows := buildTurnMetricsDetailRows(nil, "en-US"); len(nilRows) != 0 {
+		t.Fatalf("expected nil/empty rows for nil metrics, got %+v", nilRows)
+	}
 }
 
 func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *testing.T) {
@@ -273,15 +349,16 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 			Content: "Completed reply with exact token usage.",
 			Done:    true,
 			TurnMetrics: &client.TurnMetrics{
-				TokensPerSec:    78.4,
-				TotalTokens:     12840,
-				InputTokens:     9620,
-				OutputTokens:    2180,
-				ReasoningTokens: 440,
-				CachedTokens:    600,
-				DurationMs:      4820,
-				ActiveStreamMs:  3340,
-				TTFTMs:          410,
+				TokensPerSec:     78.4,
+				TotalTokens:      12840,
+				InputTokens:      9620,
+				OutputTokens:     2180,
+				ReasoningTokens:  440,
+				CachedTokens:     600,
+				CacheWriteTokens: 1450,
+				DurationMs:       4820,
+				ActiveStreamMs:   3340,
+				TTFTMs:           410,
 			},
 		},
 		{
@@ -339,38 +416,73 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 	if acc.Expanded {
 		t.Fatal("expected turn metrics breakdown collapsed by default")
 	}
-	if tt.HasText("In 9.6K") {
-		t.Fatal("inline breakdown must stay hidden before clicking")
+	if tt.HasText("New prompt & context sent to model") {
+		t.Fatal("inline breakdown card must stay hidden before clicking")
 	}
 
 	tt.ClickAt(ui.Point{X: acc.Bounds.X + acc.Bounds.W/2, Y: acc.Bounds.Y + acc.Bounds.H/2})
-	for _, want := range []string{"In 9.6K", "Out 2.2K", "Reason 440", "Cache 600", "Time 4.8s", "TTFT 410ms"} {
+	for _, want := range []string{
+		"Speed", "Average output rate while streaming",
+		"Total", "All tokens consumed in this turn",
+		"Input", "New prompt & context sent to model", "9.6K tok",
+		"Output", "Visible reply tokens generated", "2.2K tok",
+		"Reasoning", "Internal thinking tokens used", "440 tok",
+		"Cache read", "Reused prompt cache (lower cost)", "600 tok",
+		"Cache write", "Saved to prompt cache for later turns", "1.4K tok",
+		"Duration", "Total elapsed time for this turn", "4.8s",
+		"TTFT", "Wait time before the first token", "410ms",
+	} {
 		if !tt.HasText(want) {
-			t.Fatalf("expanded inline breakdown missing %q; texts=%v", want, tt.Texts())
+			t.Fatalf("expanded inline breakdown card missing %q; texts=%v", want, tt.Texts())
 		}
+	}
+	if tt.HasText("Estimated from text length (exact usage unavailable)") {
+		t.Fatal("exact completed turn must not show estimated footer note")
 	}
 	if app.Vim().Mode() != vim.ModeNormal || app.Vim().InputMethodEnabled() {
 		t.Fatalf("clicking turn metrics must preserve Vim NORMAL mode and IME off; mode=%s ime=%v",
 			app.Vim().Mode(), app.Vim().InputMethodEnabled())
 	}
 
-	// Switch to zh-CN while expanded -> readout & breakdown localize immediately.
+	// Expand the estimated live turn as well and verify the estimated explanation note renders.
+	liveAcc, ok := tt.AccessByRole(ui.RoleButton, "~48.2 tok/s · ~840 tok · Generating")
+	if !ok {
+		t.Fatalf("missing live RoleButton; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(ui.Point{X: liveAcc.Bounds.X + liveAcc.Bounds.W/2, Y: liveAcc.Bounds.Y + liveAcc.Bounds.H/2})
+	if !tt.HasText("Estimated from text length (exact usage unavailable)") {
+		t.Fatalf("expanded estimated turn card missing estimated footer note; texts=%v", tt.Texts())
+	}
+
+	// Switch to zh-CN while expanded -> readout, structured labels, explanations & estimated note localize immediately.
 	app.localeOverride = "zh-CN"
 	app.notifyAll()
 	tt.Frame()
-	for _, want := range []string{"1.28万 tok", "生成中", "输入 9620", "输出 2180", "推理 440", "缓存 600", "耗时 4.8s", "首字 410ms"} {
+	for _, want := range []string{
+		"1.28万 tok", "生成中",
+		"吞吐速度", "生成期间的平均输出速率",
+		"本轮总计", "本轮请求消耗的全部 Token",
+		"新增输入", "本次新发送的提示与上下文", "9620 tok",
+		"模型输出", "模型生成的可见回复内容", "2180 tok",
+		"深度推理", "内部思考过程消耗的 Token", "440 tok",
+		"缓存命中", "复用历史上下文缓存（成本更低）", "600 tok",
+		"缓存写入", "写入上下文缓存供后续轮次复用", "1450 tok",
+		"总耗时", "本轮从发起到完成的全部时间", "4.8s",
+		"首字延迟", "发出请求到收到首个字的时间", "410ms",
+		"引擎未上报精确用量，当前数值按文本长度估算",
+	} {
 		if !tt.HasText(want) {
 			t.Fatalf("zh-CN turn metrics missing %q; texts=%v", want, tt.Texts())
 		}
 	}
 
-	// Click again to collapse in zh-CN.
+	// Click again to collapse completed turn card in zh-CN.
 	zhAcc, ok := tt.AccessByRole(ui.RoleButton, "78.4 tok/s · 1.28万 tok")
 	if !ok {
 		t.Fatalf("missing zh-CN RoleButton; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(ui.Point{X: zhAcc.Bounds.X + zhAcc.Bounds.W/2, Y: zhAcc.Bounds.Y + zhAcc.Bounds.H/2})
-	if tt.HasText("输入 9620") {
+	if tt.HasText("本次新发送的提示与上下文") {
 		t.Fatal("expected zh-CN inline breakdown collapsed after second click")
 	}
 
@@ -520,16 +632,20 @@ func TestTimelineTurnMetricsWCAGAAContrastAllBuiltinThemes(t *testing.T) {
 		}{
 			{"Fast/Background", fastCol, u.Background},
 			{"Fast/CardBg", fastCol, tok.CardBg},
+			{"Fast/TrayBg", fastCol, tok.TrayBg},
 			{"Fast/SurfaceHover", fastCol, u.SurfaceHover},
 			{"Steady/Background", steadyCol, u.Background},
 			{"Steady/CardBg", steadyCol, tok.CardBg},
+			{"Steady/TrayBg", steadyCol, tok.TrayBg},
 			{"Steady/SurfaceHover", steadyCol, u.SurfaceHover},
 			{"Slow/Background", slowCol, u.Background},
 			{"Slow/CardBg", slowCol, tok.CardBg},
+			{"Slow/TrayBg", slowCol, tok.TrayBg},
 			{"Slow/SurfaceHover", slowCol, u.SurfaceHover},
 			{"LivePill/Background", tok.StatusWorking, BlendOver(tok.StatusWorking.Alpha(0.14), u.Background)},
 			{"LivePill/CardBg", tok.StatusWorking, BlendOver(tok.StatusWorking.Alpha(0.14), tok.CardBg)},
 			{"EstimatedPill/TrayBg", u.TextMuted, tok.TrayBg},
+			{"DetailLabel/TrayBg", u.Text, tok.TrayBg},
 			{"DetailText/TrayBg", u.TextMuted, tok.TrayBg},
 		}
 		for _, chk := range checks {

@@ -3243,6 +3243,7 @@ func TestCodexMultiStepUsageTotalsCacheWriteAndActiveModel(t *testing.T) {
 		ReasoningTokens:  90,
 		CachedTokens:     1100,
 		CacheWriteTokens: 170,
+		ContextTokens:    1970,
 	}
 	if done1.Usage == nil || *done1.Usage != want1 {
 		t.Fatalf("Turn 1 Usage = %+v, want %+v", done1.Usage, want1)
@@ -3270,6 +3271,7 @@ func TestCodexMultiStepUsageTotalsCacheWriteAndActiveModel(t *testing.T) {
 		ReasoningTokens:  60,
 		CachedTokens:     1200,
 		CacheWriteTokens: 120,
+		ContextTokens:    1020,
 	}
 	if done2.Usage == nil || *done2.Usage != want2 {
 		t.Fatalf("Turn 2 Usage = %+v, want %+v", done2.Usage, want2)
@@ -3289,6 +3291,7 @@ func TestCodexMultiStepUsageTotalsCacheWriteAndActiveModel(t *testing.T) {
 		ReasoningTokens:  20,
 		CachedTokens:     300,
 		CacheWriteTokens: 40,
+		ContextTokens:    1060,
 	}
 	if done3.Usage == nil || *done3.Usage != want3 {
 		t.Fatalf("Turn 3 Usage = %+v, want %+v", done3.Usage, want3)

@@ -108,6 +108,8 @@ type TurnSummary struct {
 	TurnID                string               `json:"turn_id"`
 	StopReason            string               `json:"stop_reason"`
 	DurationMs            int64                `json:"duration_ms,omitempty"`
+	Model                 string               `json:"model,omitempty"`
+	CompletedSeq          uint64               `json:"completed_seq,omitempty"`
 	Usage                 *protocol.TokenUsage `json:"usage,omitempty"`
 	Completed             bool                 `json:"completed"`
 	StartedAt             time.Time            `json:"started_at,omitempty"`
@@ -749,7 +751,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				Timestamp:   ev.Timestamp,
 			})
 			ps.recordTurnStarted(tl, sid, turnID, ev.Timestamp)
-			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
+			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
 				s.Status = protocol.SessionRunning
 			})
 		}
@@ -783,7 +785,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				ClientMsgID: p.ClientMsgID,
 				Timestamp:   ev.Timestamp,
 			})
-			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 		}
 
 	case protocol.EventTurnQueued:
@@ -833,7 +835,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				tl.QueuedTurns = slices.Delete(tl.QueuedTurns, idx, idx+1)
 			}
 		}
-		ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, nil)
+		ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 
 	case protocol.EventTurnCompleted:
 		var p protocol.TurnCompletedPayload
@@ -869,13 +871,19 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				prev.TurnID = turnID
 				prev.StopReason = p.StopReason
 				prev.DurationMs = p.DurationMs
+				if m := strings.TrimSpace(p.Model); m != "" {
+					prev.Model = m
+				}
+				if ev.Seq > 0 {
+					prev.CompletedSeq = ev.Seq
+				}
 				prev.Usage = usageCopy
 				prev.Completed = true
 				prev.LiveTokensPerSec = 0
 				tl.Turns[turnID] = prev
 				delete(ps.turnStreamTrack, turnTrackKey(sid, turnID))
 			}
-			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
+			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
 				if p.StopReason == "error" {
 					s.Status = protocol.SessionError
 				} else {
@@ -932,7 +940,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		if role == protocol.RoleAssistant {
 			ps.recordTurnDelta(tl, sid, effectiveTurnID, p.Delta, ev.Timestamp)
 		}
-		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 
 	case protocol.EventMessageCompleted:
 		var p protocol.MessageCompletedPayload
@@ -977,7 +985,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				Timestamp: ev.Timestamp,
 			})
 		}
-		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 
 	case protocol.EventThoughtDelta:
 		var p protocol.ThoughtDeltaPayload
@@ -1014,7 +1022,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			})
 		}
 		ps.recordTurnDelta(tl, sid, effectiveTurnID, p.Delta, ev.Timestamp)
-		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 
 	case protocol.EventWorkLogEntry:
 		var p protocol.WorkLogPayload
@@ -1035,12 +1043,12 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 					p.TurnID = tl.WorkLog[idx].TurnID
 				}
 				tl.WorkLog[idx] = p
-				ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+				ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 				return
 			}
 		}
 		tl.WorkLog = append(tl.WorkLog, p)
-		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 
 	case protocol.EventToolCallStarted:
 		var p protocol.ToolCallPayload
@@ -1068,7 +1076,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			tl.ToolCalls = append(tl.ToolCalls, tc)
 		}
 		ps.recordTurnToolActivity(sid, ev.TurnID, ev.Timestamp)
-		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 
 	case protocol.EventToolCallUpdated:
 		var p protocol.ToolCallUpdatePayload
@@ -1115,14 +1123,14 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			toolTurnID = tl.ToolCalls[idx].TurnID
 		}
 		ps.recordTurnToolActivity(sid, toolTurnID, ev.Timestamp)
-		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 
 	case protocol.EventDiffUpdated:
 		var p protocol.DiffUpdatedPayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
 			return
 		}
-		p.Files = slices.Clone(p.Files)
+		p.Files = cloneDiffFileStats(p.Files)
 		wtID := strings.TrimSpace(p.WorktreeID)
 		p.WorktreeID = wtID
 		if sid != "" {
@@ -1132,7 +1140,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			ps.diffs[wtID] = cloneDiffPayload(p)
 		}
 		if sid != "" {
-			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
+			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
 				s.Additions = p.TotalAdditions
 				s.Deletions = p.TotalDeletions
 			})
@@ -1144,7 +1152,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			return
 		}
 		ps.plans[sid] = slices.Clone(p.Steps)
-		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 
 	case protocol.EventCommandsUpdated:
 		var p protocol.CommandsUpdatedPayload
@@ -1152,7 +1160,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			return
 		}
 		ps.SetSessionCommands(sid, p.Commands)
-		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 
 	case protocol.EventApprovalRequested:
 		var req protocol.ApprovalRequest
@@ -1182,7 +1190,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		} else if sess, ok := ps.sessions[targetSid]; ok && sess.HostID != "" {
 			ps.approvalHosts[targetSid] = sess.HostID
 		}
-		ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
+		ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
 			s.Status = protocol.SessionWaitingApproval
 			s.UnreadApprovals = len(ps.approvals[targetSid])
 		})
@@ -1200,7 +1208,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		if targetSid != "" {
 			isCancelledFallback := res.Decision == protocol.DecisionDeny &&
 				(res.Note == "cancelled" || res.Note == "context_cancelled" || res.Note == "daemon_shutdown")
-			ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
+			ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
 				remaining := len(ps.approvals[targetSid])
 				s.UnreadApprovals = remaining
 				if remaining == 0 && s.Status == protocol.SessionWaitingApproval && !isCancelledFallback {
@@ -1220,7 +1228,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		tl := ps.ensureTimeline(sid)
 		cp := p
 		tl.LastError = &cp
-		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, func(s *protocol.Session) {
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
 			if !p.Recoverable {
 				s.Status = protocol.SessionError
 			}
@@ -1246,7 +1254,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		ps.projectPeerMessage(sid, msg)
 		if sid != "" {
 			if _, exists := ps.sessions[sid]; exists {
-				ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, nil)
+				ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 			}
 		}
 
@@ -1664,6 +1672,7 @@ func (ps *projectionStore) touchSession(
 	sessionID, hostID string,
 	seq uint64,
 	ts time.Time,
+	evType protocol.EventType,
 	mutate func(*protocol.Session),
 ) {
 	sess, ok := ps.sessions[sessionID]
@@ -1673,6 +1682,7 @@ func (ps *projectionStore) touchSession(
 			HostID:    hostID,
 			Status:    protocol.SessionIdle,
 			CreatedAt: ts,
+			UpdatedAt: ts,
 		}
 	}
 	if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
@@ -1681,7 +1691,7 @@ func (ps *projectionStore) touchSession(
 	if seq > sess.LastSeq {
 		sess.LastSeq = seq
 	}
-	if !ts.IsZero() && ts.After(sess.UpdatedAt) {
+	if !ts.IsZero() && (sess.UpdatedAt.IsZero() || (protocol.EventAdvancesSessionActivity(evType) && ts.After(sess.UpdatedAt))) {
 		sess.UpdatedAt = ts
 	}
 	if mutate != nil {
@@ -2066,9 +2076,25 @@ func cloneTimeline(tl *SessionTimeline) *SessionTimeline {
 	return cp
 }
 
+func cloneDiffFileStats(in []protocol.DiffFileStat) []protocol.DiffFileStat {
+	if in == nil {
+		return nil
+	}
+	out := make([]protocol.DiffFileStat, len(in))
+	for i, f := range in {
+		cp := f
+		if f.ModifiedAt != nil {
+			ts := *f.ModifiedAt
+			cp.ModifiedAt = &ts
+		}
+		out[i] = cp
+	}
+	return out
+}
+
 func cloneDiffPayload(d protocol.DiffUpdatedPayload) protocol.DiffUpdatedPayload {
 	cp := d
-	cp.Files = slices.Clone(d.Files)
+	cp.Files = cloneDiffFileStats(d.Files)
 	return cp
 }
 

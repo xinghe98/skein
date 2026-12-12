@@ -588,6 +588,13 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 	case protocol.MethodDaemonInfo:
 		return s.hostInfoSnapshot(conn.stream.Mode()), nil
 
+	case protocol.MethodDaemonOfficeToolchain:
+		var params officeToolchainParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return s.handleDaemonOfficeToolchain(ctx, params), nil
+
 	case protocol.MethodAuthHandshake:
 		var params protocol.AuthHandshakeRequest
 		if err := decodeParams(rawParams, &params, false); err != nil {
@@ -668,6 +675,55 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 			return nil, err
 		}
 		return s.handleProjectRemove(ctx, params.ProjectID)
+
+	case protocol.MethodProjectSetProfile:
+		var params protocol.ProjectSetProfileParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleProjectSetProfile(ctx, params)
+
+	case protocol.MethodWorkspaceArtifacts:
+		var params protocol.WorkspaceArtifactsParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorkspaceArtifacts(ctx, params)
+
+	case protocol.MethodWorkspaceReadFile:
+		var params protocol.WorkspaceReadFileParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorkspaceReadFile(ctx, params)
+
+	case protocol.MethodWorkspacePreviewTable:
+		var params protocol.WorkspacePreviewTableParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorkspacePreviewTable(ctx, params)
+
+	case protocol.MethodWorkspaceStageAttachment:
+		var params protocol.WorkspaceStageAttachmentParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorkspaceStageAttachment(ctx, params)
+
+	case protocol.MethodWorkspaceBackups:
+		var params protocol.WorkspaceBackupsParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorkspaceBackups(ctx, params)
+
+	case protocol.MethodWorkspaceRestoreBackup:
+		var params protocol.WorkspaceRestoreBackupParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleWorkspaceRestoreBackup(ctx, params)
 
 	case protocol.MethodWorktreeList:
 		var params ProjectIDParams
@@ -933,6 +989,13 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return s.handleMemoryUpsert(ctx, params)
 
+	case protocol.MethodMemoryDelete:
+		var params protocol.MemoryDeleteParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleMemoryDelete(ctx, params)
+
 	case protocol.MethodPeerList:
 		var params protocol.PeerListParams
 		if err := decodeParams(rawParams, &params, false); err != nil {
@@ -1172,23 +1235,25 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 }
 
 func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams) (ProjectOpenResult, error) {
-	repoRoot, defaultBranch, err := s.worktreeMgr.DetectRepo(ctx, params.Path)
+	rootPath, defaultBranch, wsKind, err := s.worktreeMgr.DetectWorkspace(ctx, params.Path)
 	if err != nil {
 		return ProjectOpenResult{}, err
 	}
 
-	projID := deterministicProjectID(repoRoot)
+	projID := deterministicProjectID(rootPath)
 	var createdAt time.Time
 	var iconPNGBase64, iconHash, iconSource string
+	var existingProfile protocol.WorkspaceProfile
 	existingList, err := s.store.ListProjects(ctx)
 	if err == nil {
 		for _, p := range existingList {
-			if normalizeComparePath(p.RootPath) == normalizeComparePath(repoRoot) {
+			if normalizeComparePath(p.RootPath) == normalizeComparePath(rootPath) {
 				projID = p.ID
 				createdAt = p.CreatedAt
 				iconPNGBase64 = p.IconPNGBase64
 				iconHash = p.IconHash
 				iconSource = p.IconSource
+				existingProfile = p.WorkspaceProfile
 				break
 			}
 		}
@@ -1200,26 +1265,63 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 	}
 	name := strings.TrimSpace(params.Name)
 	if name == "" {
-		name = filepath.Base(repoRoot)
+		name = filepath.Base(rootPath)
+	}
+	if existingProfile == "" {
+		existingProfile = protocol.WorkspaceProfileAuto
 	}
 
 	proj := protocol.Project{
-		ID:            projID,
-		HostID:        s.hostID,
-		Name:          name,
-		RootPath:      repoRoot,
-		DefaultBranch: defaultBranch,
-		IconPNGBase64: iconPNGBase64,
-		IconHash:      iconHash,
-		IconSource:    iconSource,
-		CreatedAt:     createdAt,
-		UpdatedAt:     now,
+		ID:               projID,
+		HostID:           s.hostID,
+		Name:             name,
+		RootPath:         rootPath,
+		DefaultBranch:    defaultBranch,
+		WorkspaceKind:    wsKind,
+		WorkspaceProfile: existingProfile,
+		IconPNGBase64:    iconPNGBase64,
+		IconHash:         iconHash,
+		IconSource:       iconSource,
+		CreatedAt:        createdAt,
+		UpdatedAt:        now,
 	}
 	if err := s.store.UpsertProject(ctx, proj); err != nil {
 		return ProjectOpenResult{}, err
 	}
 
-	discovered, err := s.worktreeMgr.List(ctx, repoRoot)
+	if wsKind == protocol.WorkspaceKindFolder {
+		s.ensureFolderBaseline(ctx, rootPath)
+		wt := protocol.WorktreeInfo{
+			ID:         worktree.FolderWorktreeID(rootPath),
+			ProjectID:  proj.ID,
+			Name:       proj.Name,
+			Path:       rootPath,
+			Branch:     "",
+			BaseBranch: "",
+			IsMain:     true,
+			UpdatedAt:  now,
+		}
+		if s.folderTracker != nil {
+			if diff, diffErr := s.folderTracker.ComputeDiff(ctx, rootPath); diffErr == nil {
+				wt.Additions = diff.TotalAdditions
+				wt.Deletions = diff.TotalDeletions
+				wt.ChangedFiles = len(diff.Files)
+				wt.Dirty = diff.Patch != "" || len(diff.Files) > 0
+			}
+		}
+		if err := s.store.UpsertWorktree(ctx, wt); err != nil {
+			return ProjectOpenResult{}, err
+		}
+		if s.peerPresence != nil && !wt.Dirty {
+			s.peerPresence.MarkWorktreeCleanBaseline(wt.ID)
+		}
+		return ProjectOpenResult{
+			Project:   proj,
+			Worktrees: []protocol.WorktreeInfo{wt},
+		}, nil
+	}
+
+	discovered, err := s.worktreeMgr.List(ctx, rootPath)
 	if err != nil {
 		return ProjectOpenResult{}, err
 	}
@@ -1269,6 +1371,7 @@ func (s *Server) handleProjectRemove(ctx context.Context, projectID string) (any
 	if err := s.store.DeleteProject(ctx, proj.ID); err != nil {
 		return nil, err
 	}
+	s.clearFolderBaseline(proj.RootPath)
 	return map[string]bool{"ok": true}, nil
 }
 
@@ -1276,6 +1379,37 @@ func (s *Server) handleWorktreeList(ctx context.Context, projectID string) ([]pr
 	proj, err := s.store.GetProject(ctx, strings.TrimSpace(projectID))
 	if err != nil {
 		return nil, err
+	}
+	if !proj.IsGit() {
+		s.ensureFolderBaseline(ctx, proj.RootPath)
+		existing, _ := s.store.ListWorktrees(ctx, proj.ID)
+		var wt protocol.WorktreeInfo
+		if len(existing) > 0 {
+			wt = existing[0]
+		} else {
+			wt = protocol.WorktreeInfo{
+				ID:        worktree.FolderWorktreeID(proj.RootPath),
+				ProjectID: proj.ID,
+				Name:      proj.Name,
+				Path:      proj.RootPath,
+				IsMain:    true,
+				UpdatedAt: time.Now().UTC(),
+			}
+		}
+		if s.folderTracker != nil {
+			if diff, diffErr := s.folderTracker.ComputeDiff(ctx, wt.Path); diffErr == nil {
+				wt.Additions = diff.TotalAdditions
+				wt.Deletions = diff.TotalDeletions
+				wt.ChangedFiles = len(diff.Files)
+				wt.Dirty = diff.Patch != "" || len(diff.Files) > 0
+				wt.UpdatedAt = time.Now().UTC()
+			}
+		}
+		_ = s.store.UpsertWorktree(ctx, wt)
+		if s.orch != nil && !wt.Dirty && wt.Additions == 0 && wt.Deletions == 0 {
+			s.orch.ReconcileWorktreeDiff(ctx, wt.ID, protocol.DiffUpdatedPayload{WorktreeID: wt.ID})
+		}
+		return []protocol.WorktreeInfo{wt}, nil
 	}
 	liveList, err := s.worktreeMgr.List(ctx, proj.RootPath)
 	if err != nil {
@@ -1321,6 +1455,9 @@ func (s *Server) handleWorktreeBranches(ctx context.Context, projectID string) (
 	proj, err := s.store.GetProject(ctx, strings.TrimSpace(projectID))
 	if err != nil {
 		return nil, err
+	}
+	if !proj.IsGit() {
+		return []protocol.BranchRef{}, nil
 	}
 	return s.worktreeMgr.ListBranches(ctx, proj.RootPath)
 }
@@ -1379,6 +1516,9 @@ func (s *Server) handleWorktreeCreate(ctx context.Context, params WorktreeCreate
 	if err != nil {
 		return protocol.WorktreeInfo{}, err
 	}
+	if !proj.IsGit() {
+		return protocol.WorktreeInfo{}, gitRequiredRPCError("worktree.create", proj.ID)
+	}
 	branch := strings.TrimSpace(params.Branch)
 	if branch == "" {
 		var genErr error
@@ -1429,7 +1569,7 @@ func (s *Server) handleWorktreeDiff(ctx context.Context, params WorktreeDiffPara
 	if err != nil {
 		return protocol.DiffUpdatedPayload{}, err
 	}
-	diff, err := s.worktreeMgr.Diff(ctx, wtPath)
+	diff, err := s.computeWorkspaceDiff(ctx, nil, wtID, wtPath)
 	if err != nil {
 		return protocol.DiffUpdatedPayload{}, err
 	}
@@ -1458,6 +1598,12 @@ func (s *Server) handleWorktreeHunk(ctx context.Context, params WorktreeHunkPara
 	if err != nil {
 		return protocol.DiffUpdatedPayload{}, err
 	}
+	if isFolder, projID := s.isFolderWorkspace(ctx, wtID, wtPath); isFolder {
+		return protocol.DiffUpdatedPayload{}, gitRequiredRPCError("worktree.hunk", projID)
+	}
+	if _, _, kind, detErr := s.worktreeMgr.DetectWorkspace(ctx, wtPath); detErr == nil && kind == protocol.WorkspaceKindFolder {
+		return protocol.DiffUpdatedPayload{}, gitRequiredRPCError("worktree.hunk", "")
+	}
 	if err := s.worktreeMgr.ApplyPatchHunk(ctx, wtPath, params.Patch, reverse); err != nil {
 		return protocol.DiffUpdatedPayload{}, err
 	}
@@ -1465,6 +1611,7 @@ func (s *Server) handleWorktreeHunk(ctx context.Context, params WorktreeHunkPara
 	if err != nil {
 		return protocol.DiffUpdatedPayload{}, err
 	}
+	enrichDiffWithBackups(wtPath, &diff)
 	if wtID != "" {
 		diff.WorktreeID = wtID
 		if wt, getErr := s.store.GetWorktree(ctx, wtID); getErr == nil {
@@ -1507,6 +1654,9 @@ func (s *Server) handleWorktreeMerge(ctx context.Context, params WorktreeMergePa
 	proj, err := s.store.GetProject(ctx, projID)
 	if err != nil {
 		return nil, err
+	}
+	if !proj.IsGit() {
+		return nil, gitRequiredRPCError("worktree.merge", proj.ID)
 	}
 	repoRoot = proj.RootPath
 	if targetBranch == "" {
@@ -1557,6 +1707,9 @@ func (s *Server) handleWorktreeRemove(ctx context.Context, params WorktreeRemove
 	if err != nil {
 		return nil, err
 	}
+	if !proj.IsGit() {
+		return nil, gitRequiredRPCError("worktree.remove", proj.ID)
+	}
 
 	if err := s.worktreeMgr.Remove(ctx, proj.RootPath, wtPath, params.DeleteBranch); err != nil {
 		return nil, err
@@ -1602,12 +1755,8 @@ func (s *Server) handleMemoryList(ctx context.Context, params protocol.MemoryLis
 		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project_id is required", nil)
 	}
 	scope := strings.TrimSpace(params.Scope)
-	if scope != "" {
-		switch scope {
-		case "project", "session", "preference":
-		default:
-			return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid memory scope %q", scope), nil)
-		}
+	if scope != "" && !isValidMemoryScope(scope) {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid memory scope %q", scope), nil)
 	}
 	entries, err := s.store.ListMemories(ctx, projectID, scope)
 	if err != nil {

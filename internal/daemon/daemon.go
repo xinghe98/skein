@@ -28,6 +28,7 @@ import (
 	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/internal/adapter/pty"
 	"github.com/xinghe98/skein/internal/config"
+	"github.com/xinghe98/skein/internal/office"
 	"github.com/xinghe98/skein/internal/pricing"
 	"github.com/xinghe98/skein/internal/store"
 	"github.com/xinghe98/skein/internal/transport"
@@ -92,10 +93,18 @@ type Server struct {
 	ptyMgr       *pty.Manager
 	orch         *Orchestrator
 	pairingMgr   *transport.PairingManager
-	peerAuth     *PeerAuthManager
-	peerPresence *PeerPresenceTracker
-	peerCoord    *PeerCoordinator
-	projectIcons *projectIconManager
+	peerAuth      *PeerAuthManager
+	peerPresence  *PeerPresenceTracker
+	peerCoord     *PeerCoordinator
+	projectIcons  *projectIconManager
+	folderTracker *office.FolderTracker
+
+	folderBaseMu    sync.Mutex
+	folderBaselines map[string]bool
+
+	toolchainMu       sync.Mutex
+	toolchainCache    protocol.OfficeToolchainReport
+	toolchainCachedAt time.Time
 
 	loopbackListenCfg string
 	wssListenCfg      string
@@ -197,7 +206,8 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 
 	hub := NewEventHub(defaultSubscriberBuffer)
 	approvals := NewApprovalQueue(st, hub)
-	approvals.SetBoundaryPolicy(cfg.ApprovalPolicy)
+	effectiveApprovalPolicy := resolveApprovalBoundaryPolicy(homeDir, cfg.ApprovalPolicy)
+	approvals.SetBoundaryPolicy(effectiveApprovalPolicy)
 
 	wtMgr := cfg.WorktreeMgr
 	if wtMgr == nil {
@@ -207,18 +217,24 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	if ptyMgr == nil {
 		ptyMgr = pty.NewManager()
 	}
+	folderTracker := office.NewFolderTracker()
+	backupEnabled := effectiveApprovalPolicy.BackupBeforeOfficeOverwrite
 
 	orch := NewOrchestrator(OrchestratorConfig{
-		HomeDir:         homeDir,
-		HostID:          hostID,
-		Store:           st,
-		Hub:             hub,
-		Approvals:       approvals,
-		WorktreeMgr:     wtMgr,
-		Drivers:         cfg.Drivers,
-		BinaryOverrides: cfg.BinaryOverrides,
-		DefaultLocale:   cfg.DefaultLocale,
+		HomeDir:                     homeDir,
+		HostID:                      hostID,
+		Store:                       st,
+		Hub:                         hub,
+		Approvals:                   approvals,
+		WorktreeMgr:                 wtMgr,
+		FolderTracker:               folderTracker,
+		BackupBeforeOfficeOverwrite: &backupEnabled,
+		PricingResolver:             pricingMgr,
+		Drivers:                     cfg.Drivers,
+		BinaryOverrides:             cfg.BinaryOverrides,
+		DefaultLocale:               cfg.DefaultLocale,
 	})
+	approvals.SetOnBeforeFileEdit(orch.BackupOfficeFilesBeforeEdit)
 
 	prevBeforeRemove := wtMgr.OnBeforeRemove
 	wtMgr.OnBeforeRemove = func(rmCtx context.Context, worktreePath string) error {
@@ -261,6 +277,8 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		worktreeMgr:        wtMgr,
 		ptyMgr:             ptyMgr,
 		orch:               orch,
+		folderTracker:      folderTracker,
+		folderBaselines:    make(map[string]bool),
 		loopbackListenCfg:  loopbackListen,
 		wssListenCfg:       strings.TrimSpace(cfg.WSSListen),
 		wssPublicURLCfg:    strings.TrimSpace(cfg.WSSPublicURL),
@@ -290,6 +308,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		Orch:          orch,
 		Approvals:     approvals,
 		WorktreeMgr:   wtMgr,
+		FolderTracker: folderTracker,
 		Presence:      srv.peerPresence,
 		DefaultPolicy: defaultPeerPolicy,
 	})
@@ -739,6 +758,9 @@ func (s *Server) PeerPresence() *PeerPresenceTracker { return s.peerPresence }
 // PeerCoordinator returns the peer collaboration business-logic coordinator.
 func (s *Server) PeerCoordinator() *PeerCoordinator { return s.peerCoord }
 
+// FolderTracker returns the non-Git folder snapshot & artifact tracker.
+func (s *Server) FolderTracker() *office.FolderTracker { return s.folderTracker }
+
 // Shutdown gracefully stops all listeners, active RPC streams, harness subprocesses,
 // PTY sessions, and removes <HomeDir>/daemon.json if written by this Server.
 func (s *Server) Shutdown(ctx context.Context) error {
@@ -997,6 +1019,30 @@ func (s *Server) closePeerConnsForSession(sessionID string) {
 	for _, c := range matched {
 		_ = c.stream.Close()
 	}
+}
+
+func resolveApprovalBoundaryPolicy(homeDir string, explicit ApprovalBoundaryPolicy) ApprovalBoundaryPolicy {
+	out := explicit
+	loadedFromFile := false
+	if trimmed := strings.TrimSpace(homeDir); trimmed != "" {
+		cfgPath := filepath.Join(trimmed, config.ConfigFileName)
+		if _, err := os.Stat(cfgPath); err == nil {
+			if mgr, _, loadErr := config.NewManager(trimmed); mgr != nil && loadErr == nil {
+				ac := mgr.Current().Config.Approval
+				loadedFromFile = true
+				if !out.AutoApproveSafeOfficeCommands && ac.Mode == "boundary" && ac.AutoApproveSafeOfficeCommands {
+					out.AutoApproveSafeOfficeCommands = true
+				}
+				if !out.BackupBeforeOfficeOverwrite {
+					out.BackupBeforeOfficeOverwrite = ac.BackupBeforeOfficeOverwrite
+				}
+			}
+		}
+	}
+	if !loadedFromFile && !out.BackupBeforeOfficeOverwrite {
+		out.BackupBeforeOfficeOverwrite = config.DefaultConfig().Approval.BackupBeforeOfficeOverwrite
+	}
+	return out
 }
 
 func resolveDefaultPeerPolicy(homeDir string, explicit *protocol.PeerPolicy) protocol.PeerPolicy {

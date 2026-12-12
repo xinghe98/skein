@@ -126,3 +126,57 @@ object ProjectIconBitmapCache {
 
     internal fun containsKeyForTest(key: String): Boolean = lock.withLock { entries.containsKey(key) }
 }
+
+/**
+ * Bounded cross-platform in-memory cache of decoded workspace image [ImageBitmap]s
+ * (PNG / JPEG / WebP / GIF), keyed by `"$hostId|$projectId|$worktreeId|$path"`.
+ */
+object WorkspaceImageBitmapCache {
+    internal const val MAX_ENTRIES: Int = 64
+
+    private class CachedBitmap(val bitmap: ImageBitmap?)
+
+    private val lock = PlatformLock()
+    private val entries = LinkedHashMap<String, CachedBitmap>()
+
+    fun cacheKey(
+        hostId: String,
+        projectId: String,
+        worktreeId: String,
+        path: String,
+    ): String = "$hostId|$projectId|$worktreeId|$path"
+
+    fun get(key: String): ImageBitmap? = lock.withLock { entries[key]?.bitmap }
+
+    fun contains(key: String): Boolean = lock.withLock { entries.containsKey(key) }
+
+    fun putAndDecode(key: String, bytes: ByteArray): ImageBitmap? {
+        if (key.isBlank()) return null
+        val cached = lock.withLock { entries[key] }
+        if (cached != null) return cached.bitmap
+
+        val decoded = if (bytes.isEmpty()) null else decodePngToImageBitmap(bytes)
+
+        return lock.withLock {
+            val existing = entries[key]
+            if (existing != null) {
+                existing.bitmap
+            } else {
+                while (entries.size >= MAX_ENTRIES) {
+                    val oldestKey = entries.keys.firstOrNull() ?: break
+                    entries.remove(oldestKey)
+                }
+                entries[key] = CachedBitmap(decoded)
+                decoded
+            }
+        }
+    }
+
+    internal fun clearForTest() {
+        lock.withLock {
+            entries.clear()
+        }
+    }
+
+    internal fun sizeForTest(): Int = lock.withLock { entries.size }
+}

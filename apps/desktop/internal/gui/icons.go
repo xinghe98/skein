@@ -50,6 +50,8 @@ var iconFiles = []struct {
 	{"bell.svg", &iconBell},
 	{"bell-off.svg", &iconBellOff},
 	{"trash-2.svg", &iconTrash2},
+	{"archive.svg", &iconArchive},
+	{"archive-restore.svg", &iconArchiveRestore},
 }
 
 var (
@@ -81,6 +83,8 @@ var (
 	iconBell              *ui.SVG // mark session unread / read
 	iconBellOff           *ui.SVG // mute / unmute session notifications
 	iconTrash2            *ui.SVG // delete session
+	iconArchive           *ui.SVG // archive session / archived sessions view
+	iconArchiveRestore    *ui.SVG // reactivate / unarchive session
 
 	menuIconMu    sync.Mutex
 	menuIconCache = make(map[*ui.SVG]ui.MenuIcon)

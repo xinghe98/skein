@@ -687,7 +687,7 @@ func (ctrl *vimEditorController) onInput(ev editor.InputEvent) bool {
 		now = app.clockNow()
 	}
 
-	if app.isStrictModalOpen() || app.settingsOpen || app.pickerOpen.Peek() || app.commandOpen || app.remoteModalOpen.Peek() || app.isFlashActive() {
+	if app.isStrictModalOpen() || app.settingsOpen || app.pickerOpen.Peek() || app.commandOpen || app.remoteModalOpen.Peek() || app.archivedModalOpen.Peek() || app.isFlashActive() {
 		if ev.Kind == editor.InputText || ev.Kind == editor.InputCommand {
 			return true
 		}

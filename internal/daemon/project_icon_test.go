@@ -1406,3 +1406,123 @@ func TestProjectIconNegativeProbeCooldown(t *testing.T) {
 		t.Fatalf("expected icon.png after cooldown expiry, got source=%q hash=%q", pushed.IconSource, pushed.IconHash)
 	}
 }
+
+func TestProjectIconDotNetFlutterExtensionAndFullstackDiscovery(t *testing.T) {
+	png64 := encodePNGBytes(t, makeSolidRGBA(64, 64, color.RGBA{R: 30, G: 144, B: 255, A: 255}))
+	png128 := encodePNGBytes(t, makeSolidRGBA(128, 128, color.RGBA{R: 16, G: 185, B: 129, A: 255}))
+	ico := buildICOContainer([]icoTestEntry{
+		{w: 64, h: 64, bpp: 32, payload: png64},
+	})
+
+	t.Run("dotnet_wpf_src_csproj_application_icon", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "src", "Hr.Core", "Hr.Core.csproj"), []byte(`<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>`))
+		writeTestFile(t, filepath.Join(root, "src", "Hr.Wpf", "Hr.Wpf.csproj"), []byte(`
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets/AppLogo.png" />
+  </ItemGroup>
+</Project>`))
+		writeTestFile(t, filepath.Join(root, "src", "Hr.Wpf", "Assets", "AppIcon.ico"), ico)
+		writeTestFile(t, filepath.Join(root, "src", "Hr.Wpf", "Assets", "AppLogo.png"), png128)
+
+		got, ok := DiscoverProjectIcon(root)
+		if !ok {
+			t.Fatal("expected .NET WPF project icon discovery to succeed")
+		}
+		if got.IconSource != "src/Hr.Wpf/Assets/AppIcon.ico" {
+			t.Fatalf("IconSource = %q, want %q", got.IconSource, "src/Hr.Wpf/Assets/AppIcon.ico")
+		}
+		decodeNormalizedBase64PNG(t, got.IconPNGBase64, got.IconHash)
+	})
+
+	t.Run("dotnet_maui_and_resource_fallback", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "DemoApp.csproj"), []byte(`
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><UseMaui>true</UseMaui></PropertyGroup>
+  <ItemGroup><MauiIcon Include="Resources\AppIcon\appicon.png" /></ItemGroup>
+</Project>`))
+		writeTestFile(t, filepath.Join(root, "Resources", "AppIcon", "appicon.png"), png128)
+
+		got, ok := DiscoverProjectIcon(root)
+		if !ok || got.IconSource != "Resources/AppIcon/appicon.png" {
+			t.Fatalf("expected MauiIcon hit, got ok=%v source=%q", ok, got.IconSource)
+		}
+
+		rootRes := t.TempDir()
+		writeTestFile(t, filepath.Join(rootRes, "src", "Desktop", "Desktop.csproj"), []byte(`
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>WinExe</OutputType></PropertyGroup>
+  <ItemGroup><Resource Include="Assets/AppLogo.png" /></ItemGroup>
+</Project>`))
+		writeTestFile(t, filepath.Join(rootRes, "src", "Desktop", "Assets", "AppLogo.png"), png128)
+
+		gotRes, ok := DiscoverProjectIcon(rootRes)
+		if !ok || gotRes.IconSource != "src/Desktop/Assets/AppLogo.png" {
+			t.Fatalf("expected csproj Resource AppLogo hit, got ok=%v source=%q", ok, gotRes.IconSource)
+		}
+	})
+
+	t.Run("flutter_pubspec_launcher_icons", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "pubspec.yaml"), []byte(`
+name: demo_flutter
+dependencies:
+  flutter:
+    sdk: flutter
+flutter_launcher_icons:
+  image_path: "assets/icon/app_icon.png" # comment
+  windows:
+    generate: true
+`))
+		writeTestFile(t, filepath.Join(root, "assets", "icon", "app_icon.png"), png128)
+
+		got, ok := DiscoverProjectIcon(root)
+		if !ok || got.IconSource != "assets/icon/app_icon.png" {
+			t.Fatalf("expected Flutter pubspec icon hit, got ok=%v source=%q", ok, got.IconSource)
+		}
+	})
+
+	t.Run("browser_extension_mv3_manifest_object_icons", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "public", "manifest.json"), []byte(`{
+  "manifest_version": 3,
+  "name": "Demo Ext",
+  "icons": {
+    "16": "icons/small.png",
+    "48": "icons/med.png",
+    "128": "icons/large.png"
+  }
+}`))
+		writeTestFile(t, filepath.Join(root, "public", "icons", "small.png"), encodePNGBytes(t, makeSolidRGBA(16, 16, color.RGBA{R: 255, G: 0, B: 0, A: 255})))
+		writeTestFile(t, filepath.Join(root, "public", "icons", "med.png"), encodePNGBytes(t, makeSolidRGBA(48, 48, color.RGBA{R: 0, G: 255, B: 0, A: 255})))
+		writeTestFile(t, filepath.Join(root, "public", "icons", "large.png"), png128)
+
+		got, ok := DiscoverProjectIcon(root)
+		if !ok || got.IconSource != "public/icons/large.png" {
+			t.Fatalf("expected MV3 128px icon hit, got ok=%v source=%q", ok, got.IconSource)
+		}
+	})
+
+	t.Run("frontend_public_and_src_shallow_fallback", func(t *testing.T) {
+		rootFE := t.TempDir()
+		writeTestFile(t, filepath.Join(rootFE, "frontend", "public", "app_icon.png"), png128)
+		gotFE, ok := DiscoverProjectIcon(rootFE)
+		if !ok || gotFE.IconSource != "frontend/public/app_icon.png" {
+			t.Fatalf("expected frontend/public/app_icon.png hit, got ok=%v source=%q", ok, gotFE.IconSource)
+		}
+
+		rootSrc := t.TempDir()
+		writeTestFile(t, filepath.Join(rootSrc, "src", "MyApp", "Assets", "AppLogo.png"), png128)
+		gotSrc, ok := DiscoverProjectIcon(rootSrc)
+		if !ok || gotSrc.IconSource != "src/MyApp/Assets/AppLogo.png" {
+			t.Fatalf("expected src/MyApp/Assets/AppLogo.png hit, got ok=%v source=%q", ok, gotSrc.IconSource)
+		}
+	})
+}

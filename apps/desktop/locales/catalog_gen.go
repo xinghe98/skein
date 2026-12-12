@@ -2606,25 +2606,25 @@ func (msgs Messages) DiagConfigBrokenSaveHint() string {
 	return Catalog.Format(msgs.locale, "diagConfigBrokenSaveHint", nil)
 }
 
-// ProjectModalTitle says "Open Project"
+// ProjectModalTitle says "Open Project or Folder"
 // in the language the app shows.
 func ProjectModalTitle() string {
 	return i18n.Say(func(l string) string { return In(l).ProjectModalTitle() })
 }
 
-// ProjectModalTitle says "Open Project"
+// ProjectModalTitle says "Open Project or Folder"
 // in the language of msgs.
 func (msgs Messages) ProjectModalTitle() string {
 	return Catalog.Format(msgs.locale, "projectModalTitle", nil)
 }
 
-// ProjectModalSubtitle says "Choose a local Git repository folder or enter a repository path to get started."
+// ProjectModalSubtitle says "Choose any local folder or Git repository, or enter a path to get started."
 // in the language the app shows.
 func ProjectModalSubtitle() string {
 	return i18n.Say(func(l string) string { return In(l).ProjectModalSubtitle() })
 }
 
-// ProjectModalSubtitle says "Choose a local Git repository folder or enter a repository path to get started."
+// ProjectModalSubtitle says "Choose any local folder or Git repository, or enter a path to get started."
 // in the language of msgs.
 func (msgs Messages) ProjectModalSubtitle() string {
 	return Catalog.Format(msgs.locale, "projectModalSubtitle", nil)
@@ -2642,13 +2642,13 @@ func (msgs Messages) ProjectBrowseLocalTitle() string {
 	return Catalog.Format(msgs.locale, "projectBrowseLocalTitle", nil)
 }
 
-// ProjectBrowseLocalDesc says "Pick a local Git repository directory using the native folder chooser."
+// ProjectBrowseLocalDesc says "Pick any local folder or Git repository using the native folder chooser."
 // in the language the app shows.
 func ProjectBrowseLocalDesc() string {
 	return i18n.Say(func(l string) string { return In(l).ProjectBrowseLocalDesc() })
 }
 
-// ProjectBrowseLocalDesc says "Pick a local Git repository directory using the native folder chooser."
+// ProjectBrowseLocalDesc says "Pick any local folder or Git repository using the native folder chooser."
 // in the language of msgs.
 func (msgs Messages) ProjectBrowseLocalDesc() string {
 	return Catalog.Format(msgs.locale, "projectBrowseLocalDesc", nil)
@@ -2690,13 +2690,13 @@ func (msgs Messages) ProjectTargetHostLabel() string {
 	return Catalog.Format(msgs.locale, "projectTargetHostLabel", nil)
 }
 
-// ProjectRemoteHostBrowseHint says "Local folder browsing is only available for the local host. Enter the remote repository path below."
+// ProjectRemoteHostBrowseHint says "Local folder browsing is only available for the local host. Enter the remote folder or repository path below."
 // in the language the app shows.
 func ProjectRemoteHostBrowseHint() string {
 	return i18n.Say(func(l string) string { return In(l).ProjectRemoteHostBrowseHint() })
 }
 
-// ProjectRemoteHostBrowseHint says "Local folder browsing is only available for the local host. Enter the remote repository path below."
+// ProjectRemoteHostBrowseHint says "Local folder browsing is only available for the local host. Enter the remote folder or repository path below."
 // in the language of msgs.
 func (msgs Messages) ProjectRemoteHostBrowseHint() string {
 	return Catalog.Format(msgs.locale, "projectRemoteHostBrowseHint", nil)
@@ -2738,37 +2738,37 @@ func (msgs Messages) ProjectRecentSection() string {
 	return Catalog.Format(msgs.locale, "projectRecentSection", nil)
 }
 
-// ProjectManualPathLabel says "Or enter repository path"
+// ProjectManualPathLabel says "Or enter folder or repository path"
 // in the language the app shows.
 func ProjectManualPathLabel() string {
 	return i18n.Say(func(l string) string { return In(l).ProjectManualPathLabel() })
 }
 
-// ProjectManualPathLabel says "Or enter repository path"
+// ProjectManualPathLabel says "Or enter folder or repository path"
 // in the language of msgs.
 func (msgs Messages) ProjectManualPathLabel() string {
 	return Catalog.Format(msgs.locale, "projectManualPathLabel", nil)
 }
 
-// ProjectManualPathPlaceholder says "Enter Git repository path (e.g. {example})…"
+// ProjectManualPathPlaceholder says "Enter folder or Git repository path (e.g. {example})…"
 // in the language the app shows.
 func ProjectManualPathPlaceholder(example string) string {
 	return i18n.Say(func(l string) string { return In(l).ProjectManualPathPlaceholder(example) })
 }
 
-// ProjectManualPathPlaceholder says "Enter Git repository path (e.g. {example})…"
+// ProjectManualPathPlaceholder says "Enter folder or Git repository path (e.g. {example})…"
 // in the language of msgs.
 func (msgs Messages) ProjectManualPathPlaceholder(example string) string {
 	return Catalog.Format(msgs.locale, "projectManualPathPlaceholder", map[string]any{"example": example})
 }
 
-// ProjectErrEmptyPath says "Please choose a folder or enter a repository path."
+// ProjectErrEmptyPath says "Please choose a folder or enter a path."
 // in the language the app shows.
 func ProjectErrEmptyPath() string {
 	return i18n.Say(func(l string) string { return In(l).ProjectErrEmptyPath() })
 }
 
-// ProjectErrEmptyPath says "Please choose a folder or enter a repository path."
+// ProjectErrEmptyPath says "Please choose a folder or enter a path."
 // in the language of msgs.
 func (msgs Messages) ProjectErrEmptyPath() string {
 	return Catalog.Format(msgs.locale, "projectErrEmptyPath", nil)
@@ -2822,13 +2822,13 @@ func (msgs Messages) EmptyLandingTitle() string {
 	return Catalog.Format(msgs.locale, "emptyLandingTitle", nil)
 }
 
-// EmptyLandingBody says "Open a local Git repository folder to start a session, or open Settings to configure hosts and preferences."
+// EmptyLandingBody says "Open any local folder or Git repository to start a session, or open Settings to configure hosts and preferences."
 // in the language the app shows.
 func EmptyLandingBody() string {
 	return i18n.Say(func(l string) string { return In(l).EmptyLandingBody() })
 }
 
-// EmptyLandingBody says "Open a local Git repository folder to start a session, or open Settings to configure hosts and preferences."
+// EmptyLandingBody says "Open any local folder or Git repository to start a session, or open Settings to configure hosts and preferences."
 // in the language of msgs.
 func (msgs Messages) EmptyLandingBody() string {
 	return Catalog.Format(msgs.locale, "emptyLandingBody", nil)
@@ -11542,4 +11542,1900 @@ func TimelineTurnMetricsDetailTtft(duration string) string {
 // breakdown.
 func (msgs Messages) TimelineTurnMetricsDetailTtft(duration string) string {
 	return Catalog.Format(msgs.locale, "timelineTurnMetricsDetailTtft", map[string]any{"duration": duration})
+}
+
+// ComposerContextWindowTitle says "Context window"
+// in the language the app shows.
+//
+// Accessible title and header label for the composer top-edge context
+// window usage bar.
+func ComposerContextWindowTitle() string {
+	return i18n.Say(func(l string) string { return In(l).ComposerContextWindowTitle() })
+}
+
+// ComposerContextWindowTitle says "Context window"
+// in the language of msgs.
+//
+// Accessible title and header label for the composer top-edge context
+// window usage bar.
+func (msgs Messages) ComposerContextWindowTitle() string {
+	return Catalog.Format(msgs.locale, "composerContextWindowTitle", nil)
+}
+
+// ComposerContextWindowTooltip says "Context window {percent} · Used {used} / {max} · Free {remaining}"
+// in the language the app shows.
+//
+// Hover tooltip showing context window usage percentage, used/limit tokens,
+// and remaining capacity.
+func ComposerContextWindowTooltip(percent string, used string, max string, remaining string) string {
+	return i18n.Say(func(l string) string { return In(l).ComposerContextWindowTooltip(percent, used, max, remaining) })
+}
+
+// ComposerContextWindowTooltip says "Context window {percent} · Used {used} / {max} · Free {remaining}"
+// in the language of msgs.
+//
+// Hover tooltip showing context window usage percentage, used/limit tokens,
+// and remaining capacity.
+func (msgs Messages) ComposerContextWindowTooltip(percent string, used string, max string, remaining string) string {
+	return Catalog.Format(msgs.locale, "composerContextWindowTooltip", map[string]any{"percent": percent, "used": used, "max": max, "remaining": remaining})
+}
+
+// ComposerContextWindowTooltipWithModel says "Context window {percent} · Used {used} / {max} · Free {remaining} · {model}"
+// in the language the app shows.
+//
+// Hover tooltip showing context window usage details together with the
+// active model identifier.
+func ComposerContextWindowTooltipWithModel(percent string, used string, max string, remaining string, model string) string {
+	return i18n.Say(func(l string) string {
+		return In(l).ComposerContextWindowTooltipWithModel(percent, used, max, remaining, model)
+	})
+}
+
+// ComposerContextWindowTooltipWithModel says "Context window {percent} · Used {used} / {max} · Free {remaining} · {model}"
+// in the language of msgs.
+//
+// Hover tooltip showing context window usage details together with the
+// active model identifier.
+func (msgs Messages) ComposerContextWindowTooltipWithModel(percent string, used string, max string, remaining string, model string) string {
+	return Catalog.Format(msgs.locale, "composerContextWindowTooltipWithModel", map[string]any{"percent": percent, "used": used, "max": max, "remaining": remaining, "model": model})
+}
+
+// ComposerContextWindowUsed says "Used {tokens}"
+// in the language the app shows.
+//
+// Compact breakdown label showing tokens currently occupying the model
+// context window.
+func ComposerContextWindowUsed(tokens string) string {
+	return i18n.Say(func(l string) string { return In(l).ComposerContextWindowUsed(tokens) })
+}
+
+// ComposerContextWindowUsed says "Used {tokens}"
+// in the language of msgs.
+//
+// Compact breakdown label showing tokens currently occupying the model
+// context window.
+func (msgs Messages) ComposerContextWindowUsed(tokens string) string {
+	return Catalog.Format(msgs.locale, "composerContextWindowUsed", map[string]any{"tokens": tokens})
+}
+
+// ComposerContextWindowLimit says "Limit {tokens}"
+// in the language the app shows.
+//
+// Compact breakdown label showing the active model maximum context window
+// capacity.
+func ComposerContextWindowLimit(tokens string) string {
+	return i18n.Say(func(l string) string { return In(l).ComposerContextWindowLimit(tokens) })
+}
+
+// ComposerContextWindowLimit says "Limit {tokens}"
+// in the language of msgs.
+//
+// Compact breakdown label showing the active model maximum context window
+// capacity.
+func (msgs Messages) ComposerContextWindowLimit(tokens string) string {
+	return Catalog.Format(msgs.locale, "composerContextWindowLimit", map[string]any{"tokens": tokens})
+}
+
+// ComposerContextWindowRemaining says "Free {tokens}"
+// in the language the app shows.
+//
+// Compact breakdown label showing remaining tokens available in the model
+// context window.
+func ComposerContextWindowRemaining(tokens string) string {
+	return i18n.Say(func(l string) string { return In(l).ComposerContextWindowRemaining(tokens) })
+}
+
+// ComposerContextWindowRemaining says "Free {tokens}"
+// in the language of msgs.
+//
+// Compact breakdown label showing remaining tokens available in the model
+// context window.
+func (msgs Messages) ComposerContextWindowRemaining(tokens string) string {
+	return Catalog.Format(msgs.locale, "composerContextWindowRemaining", map[string]any{"tokens": tokens})
+}
+
+// SessionActionArchive says "Archive"
+// in the language the app shows.
+//
+// Context menu action to archive an active session.
+func SessionActionArchive() string {
+	return i18n.Say(func(l string) string { return In(l).SessionActionArchive() })
+}
+
+// SessionActionArchive says "Archive"
+// in the language of msgs.
+//
+// Context menu action to archive an active session.
+func (msgs Messages) SessionActionArchive() string {
+	return Catalog.Format(msgs.locale, "sessionActionArchive", nil)
+}
+
+// SessionActionReactivate says "Reactivate"
+// in the language the app shows.
+//
+// Action button to reactivate an archived session back into the active
+// list.
+func SessionActionReactivate() string {
+	return i18n.Say(func(l string) string { return In(l).SessionActionReactivate() })
+}
+
+// SessionActionReactivate says "Reactivate"
+// in the language of msgs.
+//
+// Action button to reactivate an archived session back into the active
+// list.
+func (msgs Messages) SessionActionReactivate() string {
+	return Catalog.Format(msgs.locale, "sessionActionReactivate", nil)
+}
+
+// ArchivedSessionsTitle says "Archived Sessions"
+// in the language the app shows.
+//
+// Header title for the archived sessions viewer modal.
+func ArchivedSessionsTitle() string {
+	return i18n.Say(func(l string) string { return In(l).ArchivedSessionsTitle() })
+}
+
+// ArchivedSessionsTitle says "Archived Sessions"
+// in the language of msgs.
+//
+// Header title for the archived sessions viewer modal.
+func (msgs Messages) ArchivedSessionsTitle() string {
+	return Catalog.Format(msgs.locale, "archivedSessionsTitle", nil)
+}
+
+// ArchivedSessionsEntryTooltip says "View archived sessions"
+// in the language the app shows.
+//
+// Tooltip and accessible label for the sidebar archived sessions entry
+// button.
+func ArchivedSessionsEntryTooltip() string {
+	return i18n.Say(func(l string) string { return In(l).ArchivedSessionsEntryTooltip() })
+}
+
+// ArchivedSessionsEntryTooltip says "View archived sessions"
+// in the language of msgs.
+//
+// Tooltip and accessible label for the sidebar archived sessions entry
+// button.
+func (msgs Messages) ArchivedSessionsEntryTooltip() string {
+	return Catalog.Format(msgs.locale, "archivedSessionsEntryTooltip", nil)
+}
+
+// ArchivedSessionsSearchPlaceholder says "Filter archived sessions..."
+// in the language the app shows.
+//
+// Placeholder text inside the archived sessions search input.
+func ArchivedSessionsSearchPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).ArchivedSessionsSearchPlaceholder() })
+}
+
+// ArchivedSessionsSearchPlaceholder says "Filter archived sessions..."
+// in the language of msgs.
+//
+// Placeholder text inside the archived sessions search input.
+func (msgs Messages) ArchivedSessionsSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "archivedSessionsSearchPlaceholder", nil)
+}
+
+// ArchivedSessionsEmptyTitle says "No archived sessions"
+// in the language the app shows.
+//
+// Empty state title when no archived sessions exist.
+func ArchivedSessionsEmptyTitle() string {
+	return i18n.Say(func(l string) string { return In(l).ArchivedSessionsEmptyTitle() })
+}
+
+// ArchivedSessionsEmptyTitle says "No archived sessions"
+// in the language of msgs.
+//
+// Empty state title when no archived sessions exist.
+func (msgs Messages) ArchivedSessionsEmptyTitle() string {
+	return Catalog.Format(msgs.locale, "archivedSessionsEmptyTitle", nil)
+}
+
+// ArchivedSessionsEmptyBody says "Archived sessions appear here and can be reactivated at any time."
+// in the language the app shows.
+//
+// Empty state body explaining how archived sessions work.
+func ArchivedSessionsEmptyBody() string {
+	return i18n.Say(func(l string) string { return In(l).ArchivedSessionsEmptyBody() })
+}
+
+// ArchivedSessionsEmptyBody says "Archived sessions appear here and can be reactivated at any time."
+// in the language of msgs.
+//
+// Empty state body explaining how archived sessions work.
+func (msgs Messages) ArchivedSessionsEmptyBody() string {
+	return Catalog.Format(msgs.locale, "archivedSessionsEmptyBody", nil)
+}
+
+// ArchivedSessionsLoading says "Loading archived sessions..."
+// in the language the app shows.
+//
+// Status text displayed while fetching archived sessions from connected
+// hosts.
+func ArchivedSessionsLoading() string {
+	return i18n.Say(func(l string) string { return In(l).ArchivedSessionsLoading() })
+}
+
+// ArchivedSessionsLoading says "Loading archived sessions..."
+// in the language of msgs.
+//
+// Status text displayed while fetching archived sessions from connected
+// hosts.
+func (msgs Messages) ArchivedSessionsLoading() string {
+	return Catalog.Format(msgs.locale, "archivedSessionsLoading", nil)
+}
+
+// TimelineTurnMetricsDetailCacheWrite says "Cache write {tokens}"
+// in the language the app shows.
+//
+// Cache write token count entry in the assistant reply metrics tooltip.
+func TimelineTurnMetricsDetailCacheWrite(tokens string) string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsDetailCacheWrite(tokens) })
+}
+
+// TimelineTurnMetricsDetailCacheWrite says "Cache write {tokens}"
+// in the language of msgs.
+//
+// Cache write token count entry in the assistant reply metrics tooltip.
+func (msgs Messages) TimelineTurnMetricsDetailCacheWrite(tokens string) string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsDetailCacheWrite", map[string]any{"tokens": tokens})
+}
+
+// TimelineTurnMetricsLabelSpeed says "Speed"
+// in the language the app shows.
+//
+// Structured metric row label for generation speed in the expanded turn
+// metrics card.
+func TimelineTurnMetricsLabelSpeed() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsLabelSpeed() })
+}
+
+// TimelineTurnMetricsLabelSpeed says "Speed"
+// in the language of msgs.
+//
+// Structured metric row label for generation speed in the expanded turn
+// metrics card.
+func (msgs Messages) TimelineTurnMetricsLabelSpeed() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsLabelSpeed", nil)
+}
+
+// TimelineTurnMetricsHintSpeed says "Average output rate while streaming"
+// in the language the app shows.
+//
+// Short explanation of generation speed in the expanded turn metrics card.
+func TimelineTurnMetricsHintSpeed() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsHintSpeed() })
+}
+
+// TimelineTurnMetricsHintSpeed says "Average output rate while streaming"
+// in the language of msgs.
+//
+// Short explanation of generation speed in the expanded turn metrics card.
+func (msgs Messages) TimelineTurnMetricsHintSpeed() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsHintSpeed", nil)
+}
+
+// TimelineTurnMetricsLabelTotal says "Total"
+// in the language the app shows.
+//
+// Structured metric row label for total tokens in the expanded turn metrics
+// card.
+func TimelineTurnMetricsLabelTotal() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsLabelTotal() })
+}
+
+// TimelineTurnMetricsLabelTotal says "Total"
+// in the language of msgs.
+//
+// Structured metric row label for total tokens in the expanded turn metrics
+// card.
+func (msgs Messages) TimelineTurnMetricsLabelTotal() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsLabelTotal", nil)
+}
+
+// TimelineTurnMetricsHintTotal says "All tokens consumed in this turn"
+// in the language the app shows.
+//
+// Short explanation of total tokens in the expanded turn metrics card.
+func TimelineTurnMetricsHintTotal() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsHintTotal() })
+}
+
+// TimelineTurnMetricsHintTotal says "All tokens consumed in this turn"
+// in the language of msgs.
+//
+// Short explanation of total tokens in the expanded turn metrics card.
+func (msgs Messages) TimelineTurnMetricsHintTotal() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsHintTotal", nil)
+}
+
+// TimelineTurnMetricsLabelInput says "Input"
+// in the language the app shows.
+//
+// Structured metric row label for new input tokens in the expanded turn
+// metrics card.
+func TimelineTurnMetricsLabelInput() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsLabelInput() })
+}
+
+// TimelineTurnMetricsLabelInput says "Input"
+// in the language of msgs.
+//
+// Structured metric row label for new input tokens in the expanded turn
+// metrics card.
+func (msgs Messages) TimelineTurnMetricsLabelInput() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsLabelInput", nil)
+}
+
+// TimelineTurnMetricsHintInput says "New prompt & context sent to model"
+// in the language the app shows.
+//
+// Short explanation of input tokens in the expanded turn metrics card.
+func TimelineTurnMetricsHintInput() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsHintInput() })
+}
+
+// TimelineTurnMetricsHintInput says "New prompt & context sent to model"
+// in the language of msgs.
+//
+// Short explanation of input tokens in the expanded turn metrics card.
+func (msgs Messages) TimelineTurnMetricsHintInput() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsHintInput", nil)
+}
+
+// TimelineTurnMetricsLabelOutput says "Output"
+// in the language the app shows.
+//
+// Structured metric row label for output tokens in the expanded turn
+// metrics card.
+func TimelineTurnMetricsLabelOutput() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsLabelOutput() })
+}
+
+// TimelineTurnMetricsLabelOutput says "Output"
+// in the language of msgs.
+//
+// Structured metric row label for output tokens in the expanded turn
+// metrics card.
+func (msgs Messages) TimelineTurnMetricsLabelOutput() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsLabelOutput", nil)
+}
+
+// TimelineTurnMetricsHintOutput says "Visible reply tokens generated"
+// in the language the app shows.
+//
+// Short explanation of output tokens in the expanded turn metrics card.
+func TimelineTurnMetricsHintOutput() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsHintOutput() })
+}
+
+// TimelineTurnMetricsHintOutput says "Visible reply tokens generated"
+// in the language of msgs.
+//
+// Short explanation of output tokens in the expanded turn metrics card.
+func (msgs Messages) TimelineTurnMetricsHintOutput() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsHintOutput", nil)
+}
+
+// TimelineTurnMetricsLabelReasoning says "Reasoning"
+// in the language the app shows.
+//
+// Structured metric row label for reasoning tokens in the expanded turn
+// metrics card.
+func TimelineTurnMetricsLabelReasoning() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsLabelReasoning() })
+}
+
+// TimelineTurnMetricsLabelReasoning says "Reasoning"
+// in the language of msgs.
+//
+// Structured metric row label for reasoning tokens in the expanded turn
+// metrics card.
+func (msgs Messages) TimelineTurnMetricsLabelReasoning() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsLabelReasoning", nil)
+}
+
+// TimelineTurnMetricsHintReasoning says "Internal thinking tokens used"
+// in the language the app shows.
+//
+// Short explanation of reasoning tokens in the expanded turn metrics card.
+func TimelineTurnMetricsHintReasoning() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsHintReasoning() })
+}
+
+// TimelineTurnMetricsHintReasoning says "Internal thinking tokens used"
+// in the language of msgs.
+//
+// Short explanation of reasoning tokens in the expanded turn metrics card.
+func (msgs Messages) TimelineTurnMetricsHintReasoning() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsHintReasoning", nil)
+}
+
+// TimelineTurnMetricsLabelCached says "Cache read"
+// in the language the app shows.
+//
+// Structured metric row label for cache-hit tokens in the expanded turn
+// metrics card.
+func TimelineTurnMetricsLabelCached() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsLabelCached() })
+}
+
+// TimelineTurnMetricsLabelCached says "Cache read"
+// in the language of msgs.
+//
+// Structured metric row label for cache-hit tokens in the expanded turn
+// metrics card.
+func (msgs Messages) TimelineTurnMetricsLabelCached() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsLabelCached", nil)
+}
+
+// TimelineTurnMetricsHintCached says "Reused prompt cache (lower cost)"
+// in the language the app shows.
+//
+// Short explanation of cache-read tokens in the expanded turn metrics card.
+func TimelineTurnMetricsHintCached() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsHintCached() })
+}
+
+// TimelineTurnMetricsHintCached says "Reused prompt cache (lower cost)"
+// in the language of msgs.
+//
+// Short explanation of cache-read tokens in the expanded turn metrics card.
+func (msgs Messages) TimelineTurnMetricsHintCached() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsHintCached", nil)
+}
+
+// TimelineTurnMetricsLabelCacheWrite says "Cache write"
+// in the language the app shows.
+//
+// Structured metric row label for cache-write tokens in the expanded turn
+// metrics card.
+func TimelineTurnMetricsLabelCacheWrite() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsLabelCacheWrite() })
+}
+
+// TimelineTurnMetricsLabelCacheWrite says "Cache write"
+// in the language of msgs.
+//
+// Structured metric row label for cache-write tokens in the expanded turn
+// metrics card.
+func (msgs Messages) TimelineTurnMetricsLabelCacheWrite() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsLabelCacheWrite", nil)
+}
+
+// TimelineTurnMetricsHintCacheWrite says "Saved to prompt cache for later turns"
+// in the language the app shows.
+//
+// Short explanation of cache-write tokens in the expanded turn metrics
+// card.
+func TimelineTurnMetricsHintCacheWrite() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsHintCacheWrite() })
+}
+
+// TimelineTurnMetricsHintCacheWrite says "Saved to prompt cache for later turns"
+// in the language of msgs.
+//
+// Short explanation of cache-write tokens in the expanded turn metrics
+// card.
+func (msgs Messages) TimelineTurnMetricsHintCacheWrite() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsHintCacheWrite", nil)
+}
+
+// TimelineTurnMetricsLabelDuration says "Duration"
+// in the language the app shows.
+//
+// Structured metric row label for turn duration in the expanded turn
+// metrics card.
+func TimelineTurnMetricsLabelDuration() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsLabelDuration() })
+}
+
+// TimelineTurnMetricsLabelDuration says "Duration"
+// in the language of msgs.
+//
+// Structured metric row label for turn duration in the expanded turn
+// metrics card.
+func (msgs Messages) TimelineTurnMetricsLabelDuration() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsLabelDuration", nil)
+}
+
+// TimelineTurnMetricsHintDuration says "Total elapsed time for this turn"
+// in the language the app shows.
+//
+// Short explanation of turn duration in the expanded turn metrics card.
+func TimelineTurnMetricsHintDuration() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsHintDuration() })
+}
+
+// TimelineTurnMetricsHintDuration says "Total elapsed time for this turn"
+// in the language of msgs.
+//
+// Short explanation of turn duration in the expanded turn metrics card.
+func (msgs Messages) TimelineTurnMetricsHintDuration() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsHintDuration", nil)
+}
+
+// TimelineTurnMetricsLabelTtft says "TTFT"
+// in the language the app shows.
+//
+// Structured metric row label for time-to-first-token in the expanded turn
+// metrics card.
+func TimelineTurnMetricsLabelTtft() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsLabelTtft() })
+}
+
+// TimelineTurnMetricsLabelTtft says "TTFT"
+// in the language of msgs.
+//
+// Structured metric row label for time-to-first-token in the expanded turn
+// metrics card.
+func (msgs Messages) TimelineTurnMetricsLabelTtft() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsLabelTtft", nil)
+}
+
+// TimelineTurnMetricsHintTtft says "Wait time before the first token"
+// in the language the app shows.
+//
+// Short explanation of time-to-first-token in the expanded turn metrics
+// card.
+func TimelineTurnMetricsHintTtft() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsHintTtft() })
+}
+
+// TimelineTurnMetricsHintTtft says "Wait time before the first token"
+// in the language of msgs.
+//
+// Short explanation of time-to-first-token in the expanded turn metrics
+// card.
+func (msgs Messages) TimelineTurnMetricsHintTtft() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsHintTtft", nil)
+}
+
+// TimelineTurnMetricsHintEstimated says "Estimated from text length (exact usage unavailable)"
+// in the language the app shows.
+//
+// Footnote explaining estimated token numbers in the expanded turn metrics
+// card.
+func TimelineTurnMetricsHintEstimated() string {
+	return i18n.Say(func(l string) string { return In(l).TimelineTurnMetricsHintEstimated() })
+}
+
+// TimelineTurnMetricsHintEstimated says "Estimated from text length (exact usage unavailable)"
+// in the language of msgs.
+//
+// Footnote explaining estimated token numbers in the expanded turn metrics
+// card.
+func (msgs Messages) TimelineTurnMetricsHintEstimated() string {
+	return Catalog.Format(msgs.locale, "timelineTurnMetricsHintEstimated", nil)
+}
+
+// WorkspaceKindGit says "Git"
+// in the language the app shows.
+func WorkspaceKindGit() string {
+	return i18n.Say(func(l string) string { return In(l).WorkspaceKindGit() })
+}
+
+// WorkspaceKindGit says "Git"
+// in the language of msgs.
+func (msgs Messages) WorkspaceKindGit() string {
+	return Catalog.Format(msgs.locale, "workspaceKindGit", nil)
+}
+
+// WorkspaceKindFolder says "Folder"
+// in the language the app shows.
+func WorkspaceKindFolder() string {
+	return i18n.Say(func(l string) string { return In(l).WorkspaceKindFolder() })
+}
+
+// WorkspaceKindFolder says "Folder"
+// in the language of msgs.
+func (msgs Messages) WorkspaceKindFolder() string {
+	return Catalog.Format(msgs.locale, "workspaceKindFolder", nil)
+}
+
+// WorkspaceProfileLabel says "Workspace Profile"
+// in the language the app shows.
+func WorkspaceProfileLabel() string {
+	return i18n.Say(func(l string) string { return In(l).WorkspaceProfileLabel() })
+}
+
+// WorkspaceProfileLabel says "Workspace Profile"
+// in the language of msgs.
+func (msgs Messages) WorkspaceProfileLabel() string {
+	return Catalog.Format(msgs.locale, "workspaceProfileLabel", nil)
+}
+
+// WorkspaceProfileAuto says "Auto"
+// in the language the app shows.
+func WorkspaceProfileAuto() string {
+	return i18n.Say(func(l string) string { return In(l).WorkspaceProfileAuto() })
+}
+
+// WorkspaceProfileAuto says "Auto"
+// in the language of msgs.
+func (msgs Messages) WorkspaceProfileAuto() string {
+	return Catalog.Format(msgs.locale, "workspaceProfileAuto", nil)
+}
+
+// WorkspaceProfileCode says "Code"
+// in the language the app shows.
+func WorkspaceProfileCode() string {
+	return i18n.Say(func(l string) string { return In(l).WorkspaceProfileCode() })
+}
+
+// WorkspaceProfileCode says "Code"
+// in the language of msgs.
+func (msgs Messages) WorkspaceProfileCode() string {
+	return Catalog.Format(msgs.locale, "workspaceProfileCode", nil)
+}
+
+// WorkspaceProfileOffice says "Office"
+// in the language the app shows.
+func WorkspaceProfileOffice() string {
+	return i18n.Say(func(l string) string { return In(l).WorkspaceProfileOffice() })
+}
+
+// WorkspaceProfileOffice says "Office"
+// in the language of msgs.
+func (msgs Messages) WorkspaceProfileOffice() string {
+	return Catalog.Format(msgs.locale, "workspaceProfileOffice", nil)
+}
+
+// WorkspaceProfileUpdatedToast says "Workspace profile set to {profile}."
+// in the language the app shows.
+func WorkspaceProfileUpdatedToast(profile string) string {
+	return i18n.Say(func(l string) string { return In(l).WorkspaceProfileUpdatedToast(profile) })
+}
+
+// WorkspaceProfileUpdatedToast says "Workspace profile set to {profile}."
+// in the language of msgs.
+func (msgs Messages) WorkspaceProfileUpdatedToast(profile string) string {
+	return Catalog.Format(msgs.locale, "workspaceProfileUpdatedToast", map[string]any{"profile": profile})
+}
+
+// WorkspaceFolderChipTooltip says "Plain folder workspace: {path}"
+// in the language the app shows.
+func WorkspaceFolderChipTooltip(path string) string {
+	return i18n.Say(func(l string) string { return In(l).WorkspaceFolderChipTooltip(path) })
+}
+
+// WorkspaceFolderChipTooltip says "Plain folder workspace: {path}"
+// in the language of msgs.
+func (msgs Messages) WorkspaceFolderChipTooltip(path string) string {
+	return Catalog.Format(msgs.locale, "workspaceFolderChipTooltip", map[string]any{"path": path})
+}
+
+// WorkspaceFolderMenuTitle says "Folder Workspace"
+// in the language the app shows.
+func WorkspaceFolderMenuTitle() string {
+	return i18n.Say(func(l string) string { return In(l).WorkspaceFolderMenuTitle() })
+}
+
+// WorkspaceFolderMenuTitle says "Folder Workspace"
+// in the language of msgs.
+func (msgs Messages) WorkspaceFolderMenuTitle() string {
+	return Catalog.Format(msgs.locale, "workspaceFolderMenuTitle", nil)
+}
+
+// WorkspaceFolderMenuHint says "Git branches and worktrees are disabled for plain folders."
+// in the language the app shows.
+func WorkspaceFolderMenuHint() string {
+	return i18n.Say(func(l string) string { return In(l).WorkspaceFolderMenuHint() })
+}
+
+// WorkspaceFolderMenuHint says "Git branches and worktrees are disabled for plain folders."
+// in the language of msgs.
+func (msgs Messages) WorkspaceFolderMenuHint() string {
+	return Catalog.Format(msgs.locale, "workspaceFolderMenuHint", nil)
+}
+
+// HeaderWideReadingToggle says "Wide Reading"
+// in the language the app shows.
+func HeaderWideReadingToggle() string {
+	return i18n.Say(func(l string) string { return In(l).HeaderWideReadingToggle() })
+}
+
+// HeaderWideReadingToggle says "Wide Reading"
+// in the language of msgs.
+func (msgs Messages) HeaderWideReadingToggle() string {
+	return Catalog.Format(msgs.locale, "headerWideReadingToggle", nil)
+}
+
+// HeaderWideReadingTooltip says "Toggle wide reading width for tables and long documents"
+// in the language the app shows.
+func HeaderWideReadingTooltip() string {
+	return i18n.Say(func(l string) string { return In(l).HeaderWideReadingTooltip() })
+}
+
+// HeaderWideReadingTooltip says "Toggle wide reading width for tables and long documents"
+// in the language of msgs.
+func (msgs Messages) HeaderWideReadingTooltip() string {
+	return Catalog.Format(msgs.locale, "headerWideReadingTooltip", nil)
+}
+
+// ComposerAttachButton says "Attach or insert"
+// in the language the app shows.
+func ComposerAttachButton() string {
+	return i18n.Say(func(l string) string { return In(l).ComposerAttachButton() })
+}
+
+// ComposerAttachButton says "Attach or insert"
+// in the language of msgs.
+func (msgs Messages) ComposerAttachButton() string {
+	return Catalog.Format(msgs.locale, "composerAttachButton", nil)
+}
+
+// ComposerAttachFiles says "Attach Files…"
+// in the language the app shows.
+func ComposerAttachFiles() string {
+	return i18n.Say(func(l string) string { return In(l).ComposerAttachFiles() })
+}
+
+// ComposerAttachFiles says "Attach Files…"
+// in the language of msgs.
+func (msgs Messages) ComposerAttachFiles() string {
+	return Catalog.Format(msgs.locale, "composerAttachFiles", nil)
+}
+
+// ComposerAttachPasteClipboard says "Paste Image / Table from Clipboard"
+// in the language the app shows.
+func ComposerAttachPasteClipboard() string {
+	return i18n.Say(func(l string) string { return In(l).ComposerAttachPasteClipboard() })
+}
+
+// ComposerAttachPasteClipboard says "Paste Image / Table from Clipboard"
+// in the language of msgs.
+func (msgs Messages) ComposerAttachPasteClipboard() string {
+	return Catalog.Format(msgs.locale, "composerAttachPasteClipboard", nil)
+}
+
+// ComposerAttachMentionFile says "Mention @file"
+// in the language the app shows.
+func ComposerAttachMentionFile() string {
+	return i18n.Say(func(l string) string { return In(l).ComposerAttachMentionFile() })
+}
+
+// ComposerAttachMentionFile says "Mention @file"
+// in the language of msgs.
+func (msgs Messages) ComposerAttachMentionFile() string {
+	return Catalog.Format(msgs.locale, "composerAttachMentionFile", nil)
+}
+
+// ComposerAttachSlashCommand says "Slash Command /"
+// in the language the app shows.
+func ComposerAttachSlashCommand() string {
+	return i18n.Say(func(l string) string { return In(l).ComposerAttachSlashCommand() })
+}
+
+// ComposerAttachSlashCommand says "Slash Command /"
+// in the language of msgs.
+func (msgs Messages) ComposerAttachSlashCommand() string {
+	return Catalog.Format(msgs.locale, "composerAttachSlashCommand", nil)
+}
+
+// ComposerDropHint says "Drop files here to attach to this prompt"
+// in the language the app shows.
+func ComposerDropHint() string {
+	return i18n.Say(func(l string) string { return In(l).ComposerDropHint() })
+}
+
+// ComposerDropHint says "Drop files here to attach to this prompt"
+// in the language of msgs.
+func (msgs Messages) ComposerDropHint() string {
+	return Catalog.Format(msgs.locale, "composerDropHint", nil)
+}
+
+// ComposerAttachmentRemove says "Remove attachment {name}"
+// in the language the app shows.
+func ComposerAttachmentRemove(name string) string {
+	return i18n.Say(func(l string) string { return In(l).ComposerAttachmentRemove(name) })
+}
+
+// ComposerAttachmentRemove says "Remove attachment {name}"
+// in the language of msgs.
+func (msgs Messages) ComposerAttachmentRemove(name string) string {
+	return Catalog.Format(msgs.locale, "composerAttachmentRemove", map[string]any{"name": name})
+}
+
+// ComposerAttachmentStaging says "Staging attachment…"
+// in the language the app shows.
+func ComposerAttachmentStaging() string {
+	return i18n.Say(func(l string) string { return In(l).ComposerAttachmentStaging() })
+}
+
+// ComposerAttachmentStaging says "Staging attachment…"
+// in the language of msgs.
+func (msgs Messages) ComposerAttachmentStaging() string {
+	return Catalog.Format(msgs.locale, "composerAttachmentStaging", nil)
+}
+
+// ComposerAttachmentAddedToast says "Attached {name}"
+// in the language the app shows.
+func ComposerAttachmentAddedToast(name string) string {
+	return i18n.Say(func(l string) string { return In(l).ComposerAttachmentAddedToast(name) })
+}
+
+// ComposerAttachmentAddedToast says "Attached {name}"
+// in the language of msgs.
+func (msgs Messages) ComposerAttachmentAddedToast(name string) string {
+	return Catalog.Format(msgs.locale, "composerAttachmentAddedToast", map[string]any{"name": name})
+}
+
+// ComposerAttachmentTooLargeErr says "File {name} exceeds the 20 MB attachment limit."
+// in the language the app shows.
+func ComposerAttachmentTooLargeErr(name string) string {
+	return i18n.Say(func(l string) string { return In(l).ComposerAttachmentTooLargeErr(name) })
+}
+
+// ComposerAttachmentTooLargeErr says "File {name} exceeds the 20 MB attachment limit."
+// in the language of msgs.
+func (msgs Messages) ComposerAttachmentTooLargeErr(name string) string {
+	return Catalog.Format(msgs.locale, "composerAttachmentTooLargeErr", map[string]any{"name": name})
+}
+
+// ComposerClipboardTablePastedToast says "Pasted spreadsheet table as Markdown."
+// in the language the app shows.
+func ComposerClipboardTablePastedToast() string {
+	return i18n.Say(func(l string) string { return In(l).ComposerClipboardTablePastedToast() })
+}
+
+// ComposerClipboardTablePastedToast says "Pasted spreadsheet table as Markdown."
+// in the language of msgs.
+func (msgs Messages) ComposerClipboardTablePastedToast() string {
+	return Catalog.Format(msgs.locale, "composerClipboardTablePastedToast", nil)
+}
+
+// ComposerClipboardImagePastedToast says "Attached clipboard screenshot."
+// in the language the app shows.
+func ComposerClipboardImagePastedToast() string {
+	return i18n.Say(func(l string) string { return In(l).ComposerClipboardImagePastedToast() })
+}
+
+// ComposerClipboardImagePastedToast says "Attached clipboard screenshot."
+// in the language of msgs.
+func (msgs Messages) ComposerClipboardImagePastedToast() string {
+	return Catalog.Format(msgs.locale, "composerClipboardImagePastedToast", nil)
+}
+
+// ComposerClipboardNoTableOrImageToast says "No image or table found in clipboard."
+// in the language the app shows.
+func ComposerClipboardNoTableOrImageToast() string {
+	return i18n.Say(func(l string) string { return In(l).ComposerClipboardNoTableOrImageToast() })
+}
+
+// ComposerClipboardNoTableOrImageToast says "No image or table found in clipboard."
+// in the language of msgs.
+func (msgs Messages) ComposerClipboardNoTableOrImageToast() string {
+	return Catalog.Format(msgs.locale, "composerClipboardNoTableOrImageToast", nil)
+}
+
+// ComposerDefaultAttachPrompt says "Please inspect the attached file(s)."
+// in the language the app shows.
+func ComposerDefaultAttachPrompt() string {
+	return i18n.Say(func(l string) string { return In(l).ComposerDefaultAttachPrompt() })
+}
+
+// ComposerDefaultAttachPrompt says "Please inspect the attached file(s)."
+// in the language of msgs.
+func (msgs Messages) ComposerDefaultAttachPrompt() string {
+	return Catalog.Format(msgs.locale, "composerDefaultAttachPrompt", nil)
+}
+
+// MarkdownLinkPreviewInSkein says "Preview in Skein"
+// in the language the app shows.
+func MarkdownLinkPreviewInSkein() string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownLinkPreviewInSkein() })
+}
+
+// MarkdownLinkPreviewInSkein says "Preview in Skein"
+// in the language of msgs.
+func (msgs Messages) MarkdownLinkPreviewInSkein() string {
+	return Catalog.Format(msgs.locale, "markdownLinkPreviewInSkein", nil)
+}
+
+// MarkdownLinkOpenSystemApp says "Open with System App"
+// in the language the app shows.
+func MarkdownLinkOpenSystemApp() string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownLinkOpenSystemApp() })
+}
+
+// MarkdownLinkOpenSystemApp says "Open with System App"
+// in the language of msgs.
+func (msgs Messages) MarkdownLinkOpenSystemApp() string {
+	return Catalog.Format(msgs.locale, "markdownLinkOpenSystemApp", nil)
+}
+
+// MarkdownLinkRevealInFolder says "Reveal in Folder"
+// in the language the app shows.
+func MarkdownLinkRevealInFolder() string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownLinkRevealInFolder() })
+}
+
+// MarkdownLinkRevealInFolder says "Reveal in Folder"
+// in the language of msgs.
+func (msgs Messages) MarkdownLinkRevealInFolder() string {
+	return Catalog.Format(msgs.locale, "markdownLinkRevealInFolder", nil)
+}
+
+// MarkdownLinkSaveCopy says "Save Copy…"
+// in the language the app shows.
+func MarkdownLinkSaveCopy() string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownLinkSaveCopy() })
+}
+
+// MarkdownLinkSaveCopy says "Save Copy…"
+// in the language of msgs.
+func (msgs Messages) MarkdownLinkSaveCopy() string {
+	return Catalog.Format(msgs.locale, "markdownLinkSaveCopy", nil)
+}
+
+// MarkdownLinkSystemOpenFailed says "Failed to open {name}: {reason}"
+// in the language the app shows.
+func MarkdownLinkSystemOpenFailed(name string, reason string) string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownLinkSystemOpenFailed(name, reason) })
+}
+
+// MarkdownLinkSystemOpenFailed says "Failed to open {name}: {reason}"
+// in the language of msgs.
+func (msgs Messages) MarkdownLinkSystemOpenFailed(name string, reason string) string {
+	return Catalog.Format(msgs.locale, "markdownLinkSystemOpenFailed", map[string]any{"name": name, "reason": reason})
+}
+
+// MarkdownLinkSavedCopyToast says "Saved copy to {path}"
+// in the language the app shows.
+func MarkdownLinkSavedCopyToast(path string) string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownLinkSavedCopyToast(path) })
+}
+
+// MarkdownLinkSavedCopyToast says "Saved copy to {path}"
+// in the language of msgs.
+func (msgs Messages) MarkdownLinkSavedCopyToast(path string) string {
+	return Catalog.Format(msgs.locale, "markdownLinkSavedCopyToast", map[string]any{"path": path})
+}
+
+// RightTabArtifacts says "Artifacts"
+// in the language the app shows.
+func RightTabArtifacts() string {
+	return i18n.Say(func(l string) string { return In(l).RightTabArtifacts() })
+}
+
+// RightTabArtifacts says "Artifacts"
+// in the language of msgs.
+func (msgs Messages) RightTabArtifacts() string {
+	return Catalog.Format(msgs.locale, "rightTabArtifacts", nil)
+}
+
+// RightTabOutline says "Outline"
+// in the language the app shows.
+func RightTabOutline() string {
+	return i18n.Say(func(l string) string { return In(l).RightTabOutline() })
+}
+
+// RightTabOutline says "Outline"
+// in the language of msgs.
+func (msgs Messages) RightTabOutline() string {
+	return Catalog.Format(msgs.locale, "rightTabOutline", nil)
+}
+
+// ArtifactsSearchPlaceholder says "Filter files & deliverables…"
+// in the language the app shows.
+func ArtifactsSearchPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsSearchPlaceholder() })
+}
+
+// ArtifactsSearchPlaceholder says "Filter files & deliverables…"
+// in the language of msgs.
+func (msgs Messages) ArtifactsSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "artifactsSearchPlaceholder", nil)
+}
+
+// ArtifactsFilterAll says "All"
+// in the language the app shows.
+func ArtifactsFilterAll() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsFilterAll() })
+}
+
+// ArtifactsFilterAll says "All"
+// in the language of msgs.
+func (msgs Messages) ArtifactsFilterAll() string {
+	return Catalog.Format(msgs.locale, "artifactsFilterAll", nil)
+}
+
+// ArtifactsFilterSheets says "Sheets"
+// in the language the app shows.
+func ArtifactsFilterSheets() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsFilterSheets() })
+}
+
+// ArtifactsFilterSheets says "Sheets"
+// in the language of msgs.
+func (msgs Messages) ArtifactsFilterSheets() string {
+	return Catalog.Format(msgs.locale, "artifactsFilterSheets", nil)
+}
+
+// ArtifactsFilterDocs says "Docs"
+// in the language the app shows.
+func ArtifactsFilterDocs() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsFilterDocs() })
+}
+
+// ArtifactsFilterDocs says "Docs"
+// in the language of msgs.
+func (msgs Messages) ArtifactsFilterDocs() string {
+	return Catalog.Format(msgs.locale, "artifactsFilterDocs", nil)
+}
+
+// ArtifactsFilterPDF says "PDF"
+// in the language the app shows.
+func ArtifactsFilterPDF() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsFilterPDF() })
+}
+
+// ArtifactsFilterPDF says "PDF"
+// in the language of msgs.
+func (msgs Messages) ArtifactsFilterPDF() string {
+	return Catalog.Format(msgs.locale, "artifactsFilterPDF", nil)
+}
+
+// ArtifactsFilterImages says "Images"
+// in the language the app shows.
+func ArtifactsFilterImages() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsFilterImages() })
+}
+
+// ArtifactsFilterImages says "Images"
+// in the language of msgs.
+func (msgs Messages) ArtifactsFilterImages() string {
+	return Catalog.Format(msgs.locale, "artifactsFilterImages", nil)
+}
+
+// ArtifactsRefresh says "Refresh"
+// in the language the app shows.
+func ArtifactsRefresh() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsRefresh() })
+}
+
+// ArtifactsRefresh says "Refresh"
+// in the language of msgs.
+func (msgs Messages) ArtifactsRefresh() string {
+	return Catalog.Format(msgs.locale, "artifactsRefresh", nil)
+}
+
+// ArtifactsLoading says "Loading workspace artifacts…"
+// in the language the app shows.
+func ArtifactsLoading() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsLoading() })
+}
+
+// ArtifactsLoading says "Loading workspace artifacts…"
+// in the language of msgs.
+func (msgs Messages) ArtifactsLoading() string {
+	return Catalog.Format(msgs.locale, "artifactsLoading", nil)
+}
+
+// ArtifactsEmpty says "No matching workspace files or deliverables."
+// in the language the app shows.
+func ArtifactsEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsEmpty() })
+}
+
+// ArtifactsEmpty says "No matching workspace files or deliverables."
+// in the language of msgs.
+func (msgs Messages) ArtifactsEmpty() string {
+	return Catalog.Format(msgs.locale, "artifactsEmpty", nil)
+}
+
+// ArtifactsBackupBadge says "Backup"
+// in the language the app shows.
+func ArtifactsBackupBadge() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsBackupBadge() })
+}
+
+// ArtifactsBackupBadge says "Backup"
+// in the language of msgs.
+func (msgs Messages) ArtifactsBackupBadge() string {
+	return Catalog.Format(msgs.locale, "artifactsBackupBadge", nil)
+}
+
+// ArtifactsActionPreview says "Preview"
+// in the language the app shows.
+func ArtifactsActionPreview() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsActionPreview() })
+}
+
+// ArtifactsActionPreview says "Preview"
+// in the language of msgs.
+func (msgs Messages) ArtifactsActionPreview() string {
+	return Catalog.Format(msgs.locale, "artifactsActionPreview", nil)
+}
+
+// ArtifactsActionOpen says "Open"
+// in the language the app shows.
+func ArtifactsActionOpen() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsActionOpen() })
+}
+
+// ArtifactsActionOpen says "Open"
+// in the language of msgs.
+func (msgs Messages) ArtifactsActionOpen() string {
+	return Catalog.Format(msgs.locale, "artifactsActionOpen", nil)
+}
+
+// ArtifactsActionReveal says "Reveal"
+// in the language the app shows.
+func ArtifactsActionReveal() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsActionReveal() })
+}
+
+// ArtifactsActionReveal says "Reveal"
+// in the language of msgs.
+func (msgs Messages) ArtifactsActionReveal() string {
+	return Catalog.Format(msgs.locale, "artifactsActionReveal", nil)
+}
+
+// ArtifactsActionSaveAs says "Save As"
+// in the language the app shows.
+func ArtifactsActionSaveAs() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsActionSaveAs() })
+}
+
+// ArtifactsActionSaveAs says "Save As"
+// in the language of msgs.
+func (msgs Messages) ArtifactsActionSaveAs() string {
+	return Catalog.Format(msgs.locale, "artifactsActionSaveAs", nil)
+}
+
+// ArtifactsActionBackups says "Backups"
+// in the language the app shows.
+func ArtifactsActionBackups() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsActionBackups() })
+}
+
+// ArtifactsActionBackups says "Backups"
+// in the language of msgs.
+func (msgs Messages) ArtifactsActionBackups() string {
+	return Catalog.Format(msgs.locale, "artifactsActionBackups", nil)
+}
+
+// ArtifactsBackupsTitle says "File Backups"
+// in the language the app shows.
+func ArtifactsBackupsTitle() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsBackupsTitle() })
+}
+
+// ArtifactsBackupsTitle says "File Backups"
+// in the language of msgs.
+func (msgs Messages) ArtifactsBackupsTitle() string {
+	return Catalog.Format(msgs.locale, "artifactsBackupsTitle", nil)
+}
+
+// ArtifactsBackupsEmpty says "No saved backups for this file yet."
+// in the language the app shows.
+func ArtifactsBackupsEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsBackupsEmpty() })
+}
+
+// ArtifactsBackupsEmpty says "No saved backups for this file yet."
+// in the language of msgs.
+func (msgs Messages) ArtifactsBackupsEmpty() string {
+	return Catalog.Format(msgs.locale, "artifactsBackupsEmpty", nil)
+}
+
+// ArtifactsBackupRestoreBtn says "Restore"
+// in the language the app shows.
+func ArtifactsBackupRestoreBtn() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsBackupRestoreBtn() })
+}
+
+// ArtifactsBackupRestoreBtn says "Restore"
+// in the language of msgs.
+func (msgs Messages) ArtifactsBackupRestoreBtn() string {
+	return Catalog.Format(msgs.locale, "artifactsBackupRestoreBtn", nil)
+}
+
+// ArtifactsBackupRestoringBtn says "Restoring…"
+// in the language the app shows.
+func ArtifactsBackupRestoringBtn() string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsBackupRestoringBtn() })
+}
+
+// ArtifactsBackupRestoringBtn says "Restoring…"
+// in the language of msgs.
+func (msgs Messages) ArtifactsBackupRestoringBtn() string {
+	return Catalog.Format(msgs.locale, "artifactsBackupRestoringBtn", nil)
+}
+
+// ArtifactsBackupRestoredToast says "Restored {path} from backup."
+// in the language the app shows.
+func ArtifactsBackupRestoredToast(path string) string {
+	return i18n.Say(func(l string) string { return In(l).ArtifactsBackupRestoredToast(path) })
+}
+
+// ArtifactsBackupRestoredToast says "Restored {path} from backup."
+// in the language of msgs.
+func (msgs Messages) ArtifactsBackupRestoredToast(path string) string {
+	return Catalog.Format(msgs.locale, "artifactsBackupRestoredToast", map[string]any{"path": path})
+}
+
+// PreviewBackBtn says "Back"
+// in the language the app shows.
+func PreviewBackBtn() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewBackBtn() })
+}
+
+// PreviewBackBtn says "Back"
+// in the language of msgs.
+func (msgs Messages) PreviewBackBtn() string {
+	return Catalog.Format(msgs.locale, "previewBackBtn", nil)
+}
+
+// PreviewLoading says "Loading preview…"
+// in the language the app shows.
+func PreviewLoading() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewLoading() })
+}
+
+// PreviewLoading says "Loading preview…"
+// in the language of msgs.
+func (msgs Messages) PreviewLoading() string {
+	return Catalog.Format(msgs.locale, "previewLoading", nil)
+}
+
+// PreviewDimensions says "{rows} rows × {cols} cols"
+// in the language the app shows.
+func PreviewDimensions(rows int, cols int) string {
+	return i18n.Say(func(l string) string { return In(l).PreviewDimensions(rows, cols) })
+}
+
+// PreviewDimensions says "{rows} rows × {cols} cols"
+// in the language of msgs.
+func (msgs Messages) PreviewDimensions(rows int, cols int) string {
+	return Catalog.Format(msgs.locale, "previewDimensions", map[string]any{"rows": rows, "cols": cols})
+}
+
+// PreviewCopyExcel says "Copy Excel"
+// in the language the app shows.
+func PreviewCopyExcel() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewCopyExcel() })
+}
+
+// PreviewCopyExcel says "Copy Excel"
+// in the language of msgs.
+func (msgs Messages) PreviewCopyExcel() string {
+	return Catalog.Format(msgs.locale, "previewCopyExcel", nil)
+}
+
+// PreviewExportCSV says "Export CSV"
+// in the language the app shows.
+func PreviewExportCSV() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewExportCSV() })
+}
+
+// PreviewExportCSV says "Export CSV"
+// in the language of msgs.
+func (msgs Messages) PreviewExportCSV() string {
+	return Catalog.Format(msgs.locale, "previewExportCSV", nil)
+}
+
+// PreviewCopyText says "Copy Text"
+// in the language the app shows.
+func PreviewCopyText() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewCopyText() })
+}
+
+// PreviewCopyText says "Copy Text"
+// in the language of msgs.
+func (msgs Messages) PreviewCopyText() string {
+	return Catalog.Format(msgs.locale, "previewCopyText", nil)
+}
+
+// PreviewOpenInApp says "Open in App"
+// in the language the app shows.
+func PreviewOpenInApp() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewOpenInApp() })
+}
+
+// PreviewOpenInApp says "Open in App"
+// in the language of msgs.
+func (msgs Messages) PreviewOpenInApp() string {
+	return Catalog.Format(msgs.locale, "previewOpenInApp", nil)
+}
+
+// PreviewZoomActual says "1:1"
+// in the language the app shows.
+func PreviewZoomActual() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewZoomActual() })
+}
+
+// PreviewZoomActual says "1:1"
+// in the language of msgs.
+func (msgs Messages) PreviewZoomActual() string {
+	return Catalog.Format(msgs.locale, "previewZoomActual", nil)
+}
+
+// PreviewZoomFit says "Fit"
+// in the language the app shows.
+func PreviewZoomFit() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewZoomFit() })
+}
+
+// PreviewZoomFit says "Fit"
+// in the language of msgs.
+func (msgs Messages) PreviewZoomFit() string {
+	return Catalog.Format(msgs.locale, "previewZoomFit", nil)
+}
+
+// PreviewTruncatedBanner says "Showing {shown} of {total} rows"
+// in the language the app shows.
+func PreviewTruncatedBanner(shown int, total int) string {
+	return i18n.Say(func(l string) string { return In(l).PreviewTruncatedBanner(shown, total) })
+}
+
+// PreviewTruncatedBanner says "Showing {shown} of {total} rows"
+// in the language of msgs.
+func (msgs Messages) PreviewTruncatedBanner(shown int, total int) string {
+	return Catalog.Format(msgs.locale, "previewTruncatedBanner", map[string]any{"shown": shown, "total": total})
+}
+
+// PreviewNextPage says "Next page"
+// in the language the app shows.
+func PreviewNextPage() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewNextPage() })
+}
+
+// PreviewNextPage says "Next page"
+// in the language of msgs.
+func (msgs Messages) PreviewNextPage() string {
+	return Catalog.Format(msgs.locale, "previewNextPage", nil)
+}
+
+// PreviewPrevPage says "Prev page"
+// in the language the app shows.
+func PreviewPrevPage() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewPrevPage() })
+}
+
+// PreviewPrevPage says "Prev page"
+// in the language of msgs.
+func (msgs Messages) PreviewPrevPage() string {
+	return Catalog.Format(msgs.locale, "previewPrevPage", nil)
+}
+
+// PreviewCopiedTSVToast says "Copied table for Excel (TSV)."
+// in the language the app shows.
+func PreviewCopiedTSVToast() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewCopiedTSVToast() })
+}
+
+// PreviewCopiedTSVToast says "Copied table for Excel (TSV)."
+// in the language of msgs.
+func (msgs Messages) PreviewCopiedTSVToast() string {
+	return Catalog.Format(msgs.locale, "previewCopiedTSVToast", nil)
+}
+
+// PreviewExportedCSVToast says "Exported CSV to {path}"
+// in the language the app shows.
+func PreviewExportedCSVToast(path string) string {
+	return i18n.Say(func(l string) string { return In(l).PreviewExportedCSVToast(path) })
+}
+
+// PreviewExportedCSVToast says "Exported CSV to {path}"
+// in the language of msgs.
+func (msgs Messages) PreviewExportedCSVToast(path string) string {
+	return Catalog.Format(msgs.locale, "previewExportedCSVToast", map[string]any{"path": path})
+}
+
+// OutlineTitle says "Document Outline"
+// in the language the app shows.
+func OutlineTitle() string {
+	return i18n.Say(func(l string) string { return In(l).OutlineTitle() })
+}
+
+// OutlineTitle says "Document Outline"
+// in the language of msgs.
+func (msgs Messages) OutlineTitle() string {
+	return Catalog.Format(msgs.locale, "outlineTitle", nil)
+}
+
+// OutlineEmpty says "No headings found in the active message or document."
+// in the language the app shows.
+func OutlineEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).OutlineEmpty() })
+}
+
+// OutlineEmpty says "No headings found in the active message or document."
+// in the language of msgs.
+func (msgs Messages) OutlineEmpty() string {
+	return Catalog.Format(msgs.locale, "outlineEmpty", nil)
+}
+
+// OutlineJumpToast says "Jumped to section: {title}"
+// in the language the app shows.
+func OutlineJumpToast(title string) string {
+	return i18n.Say(func(l string) string { return In(l).OutlineJumpToast(title) })
+}
+
+// OutlineJumpToast says "Jumped to section: {title}"
+// in the language of msgs.
+func (msgs Messages) OutlineJumpToast(title string) string {
+	return Catalog.Format(msgs.locale, "outlineJumpToast", map[string]any{"title": title})
+}
+
+// MarkdownTableHeader says "Table · {rows} × {cols}"
+// in the language the app shows.
+func MarkdownTableHeader(rows int, cols int) string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownTableHeader(rows, cols) })
+}
+
+// MarkdownTableHeader says "Table · {rows} × {cols}"
+// in the language of msgs.
+func (msgs Messages) MarkdownTableHeader(rows int, cols int) string {
+	return Catalog.Format(msgs.locale, "markdownTableHeader", map[string]any{"rows": rows, "cols": cols})
+}
+
+// MarkdownTableExpand says "Expand"
+// in the language the app shows.
+func MarkdownTableExpand() string {
+	return i18n.Say(func(l string) string { return In(l).MarkdownTableExpand() })
+}
+
+// MarkdownTableExpand says "Expand"
+// in the language of msgs.
+func (msgs Messages) MarkdownTableExpand() string {
+	return Catalog.Format(msgs.locale, "markdownTableExpand", nil)
+}
+
+// AssistantExportCopyMD says "Copy MD"
+// in the language the app shows.
+func AssistantExportCopyMD() string {
+	return i18n.Say(func(l string) string { return In(l).AssistantExportCopyMD() })
+}
+
+// AssistantExportCopyMD says "Copy MD"
+// in the language of msgs.
+func (msgs Messages) AssistantExportCopyMD() string {
+	return Catalog.Format(msgs.locale, "assistantExportCopyMD", nil)
+}
+
+// AssistantExportCopyText says "Copy Text"
+// in the language the app shows.
+func AssistantExportCopyText() string {
+	return i18n.Say(func(l string) string { return In(l).AssistantExportCopyText() })
+}
+
+// AssistantExportCopyText says "Copy Text"
+// in the language of msgs.
+func (msgs Messages) AssistantExportCopyText() string {
+	return Catalog.Format(msgs.locale, "assistantExportCopyText", nil)
+}
+
+// AssistantExportCopyTable says "Copy Table"
+// in the language the app shows.
+func AssistantExportCopyTable() string {
+	return i18n.Say(func(l string) string { return In(l).AssistantExportCopyTable() })
+}
+
+// AssistantExportCopyTable says "Copy Table"
+// in the language of msgs.
+func (msgs Messages) AssistantExportCopyTable() string {
+	return Catalog.Format(msgs.locale, "assistantExportCopyTable", nil)
+}
+
+// AssistantExportSaveMD says "Save .md"
+// in the language the app shows.
+func AssistantExportSaveMD() string {
+	return i18n.Say(func(l string) string { return In(l).AssistantExportSaveMD() })
+}
+
+// AssistantExportSaveMD says "Save .md"
+// in the language of msgs.
+func (msgs Messages) AssistantExportSaveMD() string {
+	return Catalog.Format(msgs.locale, "assistantExportSaveMD", nil)
+}
+
+// AssistantExportOutline says "Outline"
+// in the language the app shows.
+func AssistantExportOutline() string {
+	return i18n.Say(func(l string) string { return In(l).AssistantExportOutline() })
+}
+
+// AssistantExportOutline says "Outline"
+// in the language of msgs.
+func (msgs Messages) AssistantExportOutline() string {
+	return Catalog.Format(msgs.locale, "assistantExportOutline", nil)
+}
+
+// AssistantExportCopiedMDToast says "Copied Markdown response."
+// in the language the app shows.
+func AssistantExportCopiedMDToast() string {
+	return i18n.Say(func(l string) string { return In(l).AssistantExportCopiedMDToast() })
+}
+
+// AssistantExportCopiedMDToast says "Copied Markdown response."
+// in the language of msgs.
+func (msgs Messages) AssistantExportCopiedMDToast() string {
+	return Catalog.Format(msgs.locale, "assistantExportCopiedMDToast", nil)
+}
+
+// AssistantExportCopiedTextToast says "Copied clean plain text."
+// in the language the app shows.
+func AssistantExportCopiedTextToast() string {
+	return i18n.Say(func(l string) string { return In(l).AssistantExportCopiedTextToast() })
+}
+
+// AssistantExportCopiedTextToast says "Copied clean plain text."
+// in the language of msgs.
+func (msgs Messages) AssistantExportCopiedTextToast() string {
+	return Catalog.Format(msgs.locale, "assistantExportCopiedTextToast", nil)
+}
+
+// AssistantExportSavedMDToast says "Saved Markdown to {path}"
+// in the language the app shows.
+func AssistantExportSavedMDToast(path string) string {
+	return i18n.Say(func(l string) string { return In(l).AssistantExportSavedMDToast(path) })
+}
+
+// AssistantExportSavedMDToast says "Saved Markdown to {path}"
+// in the language of msgs.
+func (msgs Messages) AssistantExportSavedMDToast(path string) string {
+	return Catalog.Format(msgs.locale, "assistantExportSavedMDToast", map[string]any{"path": path})
+}
+
+// SettingsSecOffice says "Documents & Office Workspace"
+// in the language the app shows.
+func SettingsSecOffice() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsSecOffice() })
+}
+
+// SettingsSecOffice says "Documents & Office Workspace"
+// in the language of msgs.
+func (msgs Messages) SettingsSecOffice() string {
+	return Catalog.Format(msgs.locale, "settingsSecOffice", nil)
+}
+
+// SettingsSecOfficeHint says "Configure reading width, safe local office commands, automatic overwrite backups, and host document tools."
+// in the language the app shows.
+func SettingsSecOfficeHint() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsSecOfficeHint() })
+}
+
+// SettingsSecOfficeHint says "Configure reading width, safe local office commands, automatic overwrite backups, and host document tools."
+// in the language of msgs.
+func (msgs Messages) SettingsSecOfficeHint() string {
+	return Catalog.Format(msgs.locale, "settingsSecOfficeHint", nil)
+}
+
+// SettingsRowWideReading says "Wide Reading Layout"
+// in the language the app shows.
+func SettingsRowWideReading() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRowWideReading() })
+}
+
+// SettingsRowWideReading says "Wide Reading Layout"
+// in the language of msgs.
+func (msgs Messages) SettingsRowWideReading() string {
+	return Catalog.Format(msgs.locale, "settingsRowWideReading", nil)
+}
+
+// SettingsRowWideReadingDesc says "Widen the chat timeline column from 760px to 1120px for wide tables and long documents."
+// in the language the app shows.
+func SettingsRowWideReadingDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRowWideReadingDesc() })
+}
+
+// SettingsRowWideReadingDesc says "Widen the chat timeline column from 760px to 1120px for wide tables and long documents."
+// in the language of msgs.
+func (msgs Messages) SettingsRowWideReadingDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowWideReadingDesc", nil)
+}
+
+// SettingsRowAutoApproveOffice says "Auto-Approve Safe Local Office Commands"
+// in the language the app shows.
+func SettingsRowAutoApproveOffice() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRowAutoApproveOffice() })
+}
+
+// SettingsRowAutoApproveOffice says "Auto-Approve Safe Local Office Commands"
+// in the language of msgs.
+func (msgs Messages) SettingsRowAutoApproveOffice() string {
+	return Catalog.Format(msgs.locale, "settingsRowAutoApproveOffice", nil)
+}
+
+// SettingsRowAutoApproveOfficeDesc says "Allow local read-only and workspace-scoped Python, pandoc, and LibreOffice commands without prompting."
+// in the language the app shows.
+func SettingsRowAutoApproveOfficeDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRowAutoApproveOfficeDesc() })
+}
+
+// SettingsRowAutoApproveOfficeDesc says "Allow local read-only and workspace-scoped Python, pandoc, and LibreOffice commands without prompting."
+// in the language of msgs.
+func (msgs Messages) SettingsRowAutoApproveOfficeDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowAutoApproveOfficeDesc", nil)
+}
+
+// SettingsRowBackupOfficeOverwrite says "Auto-Backup Before Office Overwrite"
+// in the language the app shows.
+func SettingsRowBackupOfficeOverwrite() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRowBackupOfficeOverwrite() })
+}
+
+// SettingsRowBackupOfficeOverwrite says "Auto-Backup Before Office Overwrite"
+// in the language of msgs.
+func (msgs Messages) SettingsRowBackupOfficeOverwrite() string {
+	return Catalog.Format(msgs.locale, "settingsRowBackupOfficeOverwrite", nil)
+}
+
+// SettingsRowBackupOfficeOverwriteDesc says "Automatically snapshot spreadsheets, documents, decks, and PDFs into .skein/backups before edits."
+// in the language the app shows.
+func SettingsRowBackupOfficeOverwriteDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRowBackupOfficeOverwriteDesc() })
+}
+
+// SettingsRowBackupOfficeOverwriteDesc says "Automatically snapshot spreadsheets, documents, decks, and PDFs into .skein/backups before edits."
+// in the language of msgs.
+func (msgs Messages) SettingsRowBackupOfficeOverwriteDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowBackupOfficeOverwriteDesc", nil)
+}
+
+// SettingsSecOfficeToolchain says "Office Toolchain Diagnostics"
+// in the language the app shows.
+func SettingsSecOfficeToolchain() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsSecOfficeToolchain() })
+}
+
+// SettingsSecOfficeToolchain says "Office Toolchain Diagnostics"
+// in the language of msgs.
+func (msgs Messages) SettingsSecOfficeToolchain() string {
+	return Catalog.Format(msgs.locale, "settingsSecOfficeToolchain", nil)
+}
+
+// SettingsToolchainRefresh says "Re-check"
+// in the language the app shows.
+func SettingsToolchainRefresh() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsToolchainRefresh() })
+}
+
+// SettingsToolchainRefresh says "Re-check"
+// in the language of msgs.
+func (msgs Messages) SettingsToolchainRefresh() string {
+	return Catalog.Format(msgs.locale, "settingsToolchainRefresh", nil)
+}
+
+// SettingsToolchainChecking says "Checking host toolchain…"
+// in the language the app shows.
+func SettingsToolchainChecking() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsToolchainChecking() })
+}
+
+// SettingsToolchainChecking says "Checking host toolchain…"
+// in the language of msgs.
+func (msgs Messages) SettingsToolchainChecking() string {
+	return Catalog.Format(msgs.locale, "settingsToolchainChecking", nil)
+}
+
+// SettingsToolchainOffline says "Connect to a host daemon to inspect Python and document conversion tools."
+// in the language the app shows.
+func SettingsToolchainOffline() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsToolchainOffline() })
+}
+
+// SettingsToolchainOffline says "Connect to a host daemon to inspect Python and document conversion tools."
+// in the language of msgs.
+func (msgs Messages) SettingsToolchainOffline() string {
+	return Catalog.Format(msgs.locale, "settingsToolchainOffline", nil)
+}
+
+// SettingsToolchainAvailable says "Ready"
+// in the language the app shows.
+func SettingsToolchainAvailable() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsToolchainAvailable() })
+}
+
+// SettingsToolchainAvailable says "Ready"
+// in the language of msgs.
+func (msgs Messages) SettingsToolchainAvailable() string {
+	return Catalog.Format(msgs.locale, "settingsToolchainAvailable", nil)
+}
+
+// SettingsToolchainMissing says "Missing"
+// in the language the app shows.
+func SettingsToolchainMissing() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsToolchainMissing() })
+}
+
+// SettingsToolchainMissing says "Missing"
+// in the language of msgs.
+func (msgs Messages) SettingsToolchainMissing() string {
+	return Catalog.Format(msgs.locale, "settingsToolchainMissing", nil)
+}
+
+// SettingsToolchainCopyHint says "Copy Install Hint"
+// in the language the app shows.
+func SettingsToolchainCopyHint() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsToolchainCopyHint() })
+}
+
+// SettingsToolchainCopyHint says "Copy Install Hint"
+// in the language of msgs.
+func (msgs Messages) SettingsToolchainCopyHint() string {
+	return Catalog.Format(msgs.locale, "settingsToolchainCopyHint", nil)
+}
+
+// SettingsToolchainCopiedHintToast says "Copied install command."
+// in the language the app shows.
+func SettingsToolchainCopiedHintToast() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsToolchainCopiedHintToast() })
+}
+
+// SettingsToolchainCopiedHintToast says "Copied install command."
+// in the language of msgs.
+func (msgs Messages) SettingsToolchainCopiedHintToast() string {
+	return Catalog.Format(msgs.locale, "settingsToolchainCopiedHintToast", nil)
+}
+
+// SettingsProjectMemoriesBtn says "Memories & Templates"
+// in the language the app shows.
+func SettingsProjectMemoriesBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsProjectMemoriesBtn() })
+}
+
+// SettingsProjectMemoriesBtn says "Memories & Templates"
+// in the language of msgs.
+func (msgs Messages) SettingsProjectMemoriesBtn() string {
+	return Catalog.Format(msgs.locale, "settingsProjectMemoriesBtn", nil)
+}
+
+// SettingsProjectMemoriesEmpty says "No project memories or document templates saved yet."
+// in the language the app shows.
+func SettingsProjectMemoriesEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsProjectMemoriesEmpty() })
+}
+
+// SettingsProjectMemoriesEmpty says "No project memories or document templates saved yet."
+// in the language of msgs.
+func (msgs Messages) SettingsProjectMemoriesEmpty() string {
+	return Catalog.Format(msgs.locale, "settingsProjectMemoriesEmpty", nil)
+}
+
+// SettingsProjectMemoriesAddTitle says "Add / Update Memory or Template"
+// in the language the app shows.
+func SettingsProjectMemoriesAddTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsProjectMemoriesAddTitle() })
+}
+
+// SettingsProjectMemoriesAddTitle says "Add / Update Memory or Template"
+// in the language of msgs.
+func (msgs Messages) SettingsProjectMemoriesAddTitle() string {
+	return Catalog.Format(msgs.locale, "settingsProjectMemoriesAddTitle", nil)
+}
+
+// SettingsProjectMemoryScopeProject says "Project"
+// in the language the app shows.
+func SettingsProjectMemoryScopeProject() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsProjectMemoryScopeProject() })
+}
+
+// SettingsProjectMemoryScopeProject says "Project"
+// in the language of msgs.
+func (msgs Messages) SettingsProjectMemoryScopeProject() string {
+	return Catalog.Format(msgs.locale, "settingsProjectMemoryScopeProject", nil)
+}
+
+// SettingsProjectMemoryScopeTemplate says "Template"
+// in the language the app shows.
+func SettingsProjectMemoryScopeTemplate() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsProjectMemoryScopeTemplate() })
+}
+
+// SettingsProjectMemoryScopeTemplate says "Template"
+// in the language of msgs.
+func (msgs Messages) SettingsProjectMemoryScopeTemplate() string {
+	return Catalog.Format(msgs.locale, "settingsProjectMemoryScopeTemplate", nil)
+}
+
+// SettingsProjectMemoryScopeOffice says "Office"
+// in the language the app shows.
+func SettingsProjectMemoryScopeOffice() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsProjectMemoryScopeOffice() })
+}
+
+// SettingsProjectMemoryScopeOffice says "Office"
+// in the language of msgs.
+func (msgs Messages) SettingsProjectMemoryScopeOffice() string {
+	return Catalog.Format(msgs.locale, "settingsProjectMemoryScopeOffice", nil)
+}
+
+// SettingsProjectMemoryKeyPlaceholder says "Key (e.g. report-style, currency-format)…"
+// in the language the app shows.
+func SettingsProjectMemoryKeyPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsProjectMemoryKeyPlaceholder() })
+}
+
+// SettingsProjectMemoryKeyPlaceholder says "Key (e.g. report-style, currency-format)…"
+// in the language of msgs.
+func (msgs Messages) SettingsProjectMemoryKeyPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsProjectMemoryKeyPlaceholder", nil)
+}
+
+// SettingsProjectMemoryContentPlaceholder says "Content injected into agent context (style rules, formulas, naming conventions)…"
+// in the language the app shows.
+func SettingsProjectMemoryContentPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsProjectMemoryContentPlaceholder() })
+}
+
+// SettingsProjectMemoryContentPlaceholder says "Content injected into agent context (style rules, formulas, naming conventions)…"
+// in the language of msgs.
+func (msgs Messages) SettingsProjectMemoryContentPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsProjectMemoryContentPlaceholder", nil)
+}
+
+// SettingsProjectMemorySave says "Save Memory"
+// in the language the app shows.
+func SettingsProjectMemorySave() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsProjectMemorySave() })
+}
+
+// SettingsProjectMemorySave says "Save Memory"
+// in the language of msgs.
+func (msgs Messages) SettingsProjectMemorySave() string {
+	return Catalog.Format(msgs.locale, "settingsProjectMemorySave", nil)
+}
+
+// SettingsProjectMemoryDelete says "Delete"
+// in the language the app shows.
+func SettingsProjectMemoryDelete() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsProjectMemoryDelete() })
+}
+
+// SettingsProjectMemoryDelete says "Delete"
+// in the language of msgs.
+func (msgs Messages) SettingsProjectMemoryDelete() string {
+	return Catalog.Format(msgs.locale, "settingsProjectMemoryDelete", nil)
+}
+
+// SettingsProjectMemorySavedToast says "Saved memory \"{key}\"."
+// in the language the app shows.
+func SettingsProjectMemorySavedToast(key string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsProjectMemorySavedToast(key) })
+}
+
+// SettingsProjectMemorySavedToast says "Saved memory \"{key}\"."
+// in the language of msgs.
+func (msgs Messages) SettingsProjectMemorySavedToast(key string) string {
+	return Catalog.Format(msgs.locale, "settingsProjectMemorySavedToast", map[string]any{"key": key})
+}
+
+// SettingsProjectMemoryDeletedToast says "Deleted memory \"{key}\"."
+// in the language the app shows.
+func SettingsProjectMemoryDeletedToast(key string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsProjectMemoryDeletedToast(key) })
+}
+
+// SettingsProjectMemoryDeletedToast says "Deleted memory \"{key}\"."
+// in the language of msgs.
+func (msgs Messages) SettingsProjectMemoryDeletedToast(key string) string {
+	return Catalog.Format(msgs.locale, "settingsProjectMemoryDeletedToast", map[string]any{"key": key})
 }

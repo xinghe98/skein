@@ -4,14 +4,23 @@ import "time"
 
 // Canonical JSON-RPC 2.0 method and server notification names.
 const (
-	MethodDaemonPing    = "daemon.ping"
-	MethodDaemonInfo    = "daemon.info"
-	MethodAuthHandshake = "auth.handshake"
-	MethodAuthPair      = "auth.pair"
+	MethodDaemonPing            = "daemon.ping"
+	MethodDaemonInfo            = "daemon.info"
+	MethodDaemonOfficeToolchain = "daemon.office_toolchain"
+	MethodAuthHandshake         = "auth.handshake"
+	MethodAuthPair              = "auth.pair"
 
-	MethodProjectList   = "project.list"
-	MethodProjectOpen   = "project.open"
-	MethodProjectRemove = "project.remove"
+	MethodProjectList       = "project.list"
+	MethodProjectOpen       = "project.open"
+	MethodProjectRemove     = "project.remove"
+	MethodProjectSetProfile = "project.set_profile"
+
+	MethodWorkspaceArtifacts       = "workspace.artifacts"
+	MethodWorkspaceReadFile        = "workspace.read_file"
+	MethodWorkspacePreviewTable    = "workspace.preview_table"
+	MethodWorkspaceStageAttachment = "workspace.stage_attachment"
+	MethodWorkspaceBackups         = "workspace.backups"
+	MethodWorkspaceRestoreBackup   = "workspace.restore_backup"
 
 	MethodWorktreeList       = "worktree.list"
 	MethodWorktreeBranches   = "worktree.branches"
@@ -45,6 +54,7 @@ const (
 
 	MethodMemoryList   = "memory.list"
 	MethodMemoryUpsert = "memory.upsert"
+	MethodMemoryDelete = "memory.delete"
 
 	MethodPeerList      = "peer.list"
 	MethodPeerDigest    = "peer.digest"
@@ -564,4 +574,171 @@ type PeerPolicySetParams struct {
 type PeerPolicySetResult struct {
 	ProjectID string     `json:"project_id,omitempty"`
 	Policy    PeerPolicy `json:"policy"`
+}
+
+// ProjectSetProfileParams updates a project's workspace UX profile (auto, code, or office).
+type ProjectSetProfileParams struct {
+	ProjectID        string           `json:"project_id"`
+	WorkspaceProfile WorkspaceProfile `json:"workspace_profile"`
+}
+
+// MemoryDeleteParams deletes a persisted structured memory entry by scope and key.
+type MemoryDeleteParams struct {
+	ProjectID string `json:"project_id"`
+	Scope     string `json:"scope"`
+	Key       string `json:"key"`
+}
+
+// ArtifactInfo describes a workspace file deliverable or data artifact with preview/backup metadata.
+type ArtifactInfo struct {
+	Path           string    `json:"path"`
+	Name           string    `json:"name"`
+	Category       string    `json:"category"`
+	MimeType       string    `json:"mime_type,omitempty"`
+	SizeBytes      int64     `json:"size_bytes"`
+	Binary         bool      `json:"binary,omitempty"`
+	ModifiedAt     time.Time `json:"modified_at"`
+	Status         string    `json:"status,omitempty"`
+	HasBackup      bool      `json:"has_backup,omitempty"`
+	LatestBackupID string    `json:"latest_backup_id,omitempty"`
+	Previewable    bool      `json:"previewable,omitempty"`
+}
+
+// WorkspaceArtifactsParams lists and filters files/artifacts in a project or worktree.
+type WorkspaceArtifactsParams struct {
+	ProjectID  string `json:"project_id,omitempty"`
+	WorktreeID string `json:"worktree_id,omitempty"`
+	Query      string `json:"query,omitempty"`
+	Category   string `json:"category,omitempty"`
+	Limit      int    `json:"limit,omitempty"`
+}
+
+// WorkspaceArtifactsResult returns ranked workspace artifacts matching a query.
+type WorkspaceArtifactsResult struct {
+	ProjectID  string         `json:"project_id,omitempty"`
+	WorktreeID string         `json:"worktree_id,omitempty"`
+	RootPath   string         `json:"root_path,omitempty"`
+	Artifacts  []ArtifactInfo `json:"artifacts"`
+	Truncated  bool           `json:"truncated,omitempty"`
+}
+
+// WorkspaceReadFileParams reads a bounded byte chunk of a workspace file for preview or remote transfer.
+type WorkspaceReadFileParams struct {
+	ProjectID  string `json:"project_id,omitempty"`
+	WorktreeID string `json:"worktree_id,omitempty"`
+	Path       string `json:"path"`
+	Offset     int64  `json:"offset,omitempty"`
+	MaxBytes   int    `json:"max_bytes,omitempty"`
+}
+
+// WorkspaceReadFileResult returns base64-encoded file bytes and integrity metadata.
+type WorkspaceReadFileResult struct {
+	Path       string `json:"path"`
+	Name       string `json:"name"`
+	MimeType   string `json:"mime_type,omitempty"`
+	SizeBytes  int64  `json:"size_bytes"`
+	Offset     int64  `json:"offset"`
+	BytesRead  int    `json:"bytes_read"`
+	DataBase64 string `json:"data_base64"`
+	EOF        bool   `json:"eof"`
+	SHA256     string `json:"sha256,omitempty"`
+}
+
+// WorkspacePreviewTableParams requests a structured spreadsheet/table or document preview.
+type WorkspacePreviewTableParams struct {
+	ProjectID  string `json:"project_id,omitempty"`
+	WorktreeID string `json:"worktree_id,omitempty"`
+	Path       string `json:"path"`
+	Sheet      string `json:"sheet,omitempty"`
+	OffsetRow  int    `json:"offset_row,omitempty"`
+	MaxRows    int    `json:"max_rows,omitempty"`
+	MaxCols    int    `json:"max_cols,omitempty"`
+}
+
+// WorkspaceTablePreview carries a bounded table grid (XLSX/CSV/TSV) or text preview (DOCX/MD/TXT).
+type WorkspaceTablePreview struct {
+	Path        string     `json:"path"`
+	Format      string     `json:"format"`
+	Sheets      []string   `json:"sheets,omitempty"`
+	ActiveSheet string     `json:"active_sheet,omitempty"`
+	TotalRows   int        `json:"total_rows"`
+	TotalCols   int        `json:"total_cols"`
+	OffsetRow   int        `json:"offset_row,omitempty"`
+	Headers     []string   `json:"headers,omitempty"`
+	Rows        [][]string `json:"rows,omitempty"`
+	TextPreview string     `json:"text_preview,omitempty"`
+	Truncated   bool       `json:"truncated,omitempty"`
+}
+
+// WorkspaceStageAttachmentParams uploads a client file into the workspace staging inbox.
+type WorkspaceStageAttachmentParams struct {
+	ProjectID  string `json:"project_id,omitempty"`
+	WorktreeID string `json:"worktree_id,omitempty"`
+	FileName   string `json:"file_name"`
+	MimeType   string `json:"mime_type,omitempty"`
+	DataBase64 string `json:"data_base64"`
+}
+
+// WorkspaceStageAttachmentResult describes a file staged into the workspace inbox with its summary.
+type WorkspaceStageAttachmentResult struct {
+	Path         string `json:"path"`
+	RelativePath string `json:"relative_path"`
+	SizeBytes    int64  `json:"size_bytes"`
+	MimeType     string `json:"mime_type,omitempty"`
+	Category     string `json:"category"`
+	Summary      string `json:"summary,omitempty"`
+}
+
+// WorkspaceBackupEntry describes a single automatic or manual snapshot of a workspace file.
+type WorkspaceBackupEntry struct {
+	ID           string    `json:"id"`
+	OriginalPath string    `json:"original_path"`
+	BackupPath   string    `json:"backup_path"`
+	SizeBytes    int64     `json:"size_bytes"`
+	CreatedAt    time.Time `json:"created_at"`
+	Reason       string    `json:"reason,omitempty"`
+}
+
+// WorkspaceBackupsParams queries available file backups in a workspace.
+type WorkspaceBackupsParams struct {
+	ProjectID  string `json:"project_id,omitempty"`
+	WorktreeID string `json:"worktree_id,omitempty"`
+	Path       string `json:"path,omitempty"`
+}
+
+// WorkspaceBackupsResult returns matching backup snapshots ordered newest first.
+type WorkspaceBackupsResult struct {
+	Backups []WorkspaceBackupEntry `json:"backups"`
+}
+
+// WorkspaceRestoreBackupParams restores a workspace file from a recorded backup snapshot.
+type WorkspaceRestoreBackupParams struct {
+	ProjectID  string `json:"project_id,omitempty"`
+	WorktreeID string `json:"worktree_id,omitempty"`
+	BackupID   string `json:"backup_id"`
+}
+
+// WorkspaceRestoreBackupResult confirms the restored workspace file path and backup ID.
+type WorkspaceRestoreBackupResult struct {
+	RestoredPath string `json:"restored_path"`
+	BackupID     string `json:"backup_id"`
+}
+
+// OfficeToolStatus reports availability and version metadata for one document/office toolchain item.
+type OfficeToolStatus struct {
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	Available   bool   `json:"available"`
+	Version     string `json:"version,omitempty"`
+	BinaryPath  string `json:"binary_path,omitempty"`
+	InstallHint string `json:"install_hint,omitempty"`
+}
+
+// OfficeToolchainReport summarizes host Python and office document processing capabilities.
+type OfficeToolchainReport struct {
+	CheckedAt       time.Time          `json:"checked_at"`
+	PythonAvailable bool               `json:"python_available"`
+	PythonBinary    string             `json:"python_binary,omitempty"`
+	PythonVersion   string             `json:"python_version,omitempty"`
+	Tools           []OfficeToolStatus `json:"tools"`
 }

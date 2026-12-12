@@ -12,6 +12,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
+	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 // ParsedMarkdownFileLink holds normalized path, line/column target, and
@@ -86,6 +88,13 @@ var recognizedMarkdownFileExtensions = map[string]bool{
 	".patch": true, ".diff": true, ".log": true,
 	".pbxproj": true, ".xcconfig": true, ".entitlements": true,
 	".podfile": true, ".podspec": true, ".gemspec": true,
+	// Office, documents, presentations, PDFs, media, and archives
+	".xlsx": true, ".xls": true, ".xlsm": true, ".ods": true,
+	".docx": true, ".doc": true, ".odt": true, ".rtf": true,
+	".pptx": true, ".ppt": true, ".odp": true,
+	".pdf": true,
+	".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true, ".bmp": true,
+	".mp3": true, ".mp4": true, ".zip": true,
 }
 
 var disallowedNonFileSchemes = map[string]bool{
@@ -675,18 +684,39 @@ func (app *App) configureMarkdownOptions() {
 	linkMenu := func(m *ui.Menu, dest string) { app.buildMarkdownLinkMenu(m, dest) }
 	preview := func(dest string) func(tip ui.Element) { return app.buildMarkdownLinkPreview(dest) }
 	codeBlock := func(b *markdown.CodeBlockView) { app.renderUnifiedCodeBlock(b) }
+	loadImg := func(rawURL string) (ui.ImageSource, error) { return app.loadMarkdownImage(rawURL) }
+	customBlock := func(d *parser.Document, i int) bool { return app.renderMarkdownCustomBlock(d, i) }
 
 	app.mdOpts.OnLink = onLink
 	app.mdOpts.CodeLink = codeLink
 	app.mdOpts.LinkMenu = linkMenu
 	app.mdOpts.Preview = preview
 	app.mdOpts.CodeBlock = codeBlock
+	app.mdOpts.LoadImage = loadImg
+	app.mdOpts.Block = customBlock
 
 	app.thoughtMdOpts.OnLink = onLink
 	app.thoughtMdOpts.CodeLink = codeLink
 	app.thoughtMdOpts.LinkMenu = linkMenu
 	app.thoughtMdOpts.Preview = preview
 	app.thoughtMdOpts.CodeBlock = codeBlock
+	app.thoughtMdOpts.LoadImage = loadImg
+
+	app.mdTableInnerOpts.Theme = app.mdOpts.Theme
+	app.mdTableInnerOpts.OnLink = onLink
+	app.mdTableInnerOpts.CodeLink = codeLink
+	app.mdTableInnerOpts.LinkMenu = linkMenu
+	app.mdTableInnerOpts.Preview = preview
+	app.mdTableInnerOpts.LoadImage = loadImg
+	app.mdTableInnerOpts.ShareSelection = true
+
+	app.mdPreviewOpts.Theme = app.mdOpts.Theme
+	app.mdPreviewOpts.OnLink = onLink
+	app.mdPreviewOpts.CodeLink = codeLink
+	app.mdPreviewOpts.LinkMenu = linkMenu
+	app.mdPreviewOpts.Preview = preview
+	app.mdPreviewOpts.CodeBlock = codeBlock
+	app.mdPreviewOpts.LoadImage = loadImg
 }
 
 func (app *App) markdownLinkContext() (worktreeRoot, projectRoot string, diffPaths, worktreePaths []string) {
@@ -862,6 +892,29 @@ func (app *App) handleMarkdownLink(dest string) {
 	if !ok {
 		return
 	}
+	targetRel := parsed.RelativePath
+	if targetRel == "" {
+		targetRel = parsed.DecodedPath
+	}
+	isPreviewableOffice := protocol.IsPreviewableTableExt(targetRel) ||
+		protocol.IsPreviewableImageExt(targetRel) ||
+		(protocol.IsPreviewableDocExt(targetRel) && protocol.IsSystemOpenPreferredExt(targetRel))
+	if isPreviewableOffice {
+		app.openArtifactPreview(targetRel, protocol.ClassifyArtifactCategory(targetRel))
+		return
+	}
+	if protocol.IsSystemOpenPreferredExt(targetRel) {
+		if localPath, canOpen := app.canOpenLocalFile(parsed); canOpen {
+			if err := app.openPathWithSystemApp(localPath); err != nil {
+				app.showToastError(app.msgs().MarkdownLinkSystemOpenFailed(parsed.DisplayPath, err.Error()))
+			}
+			return
+		}
+		if app.pool != nil {
+			app.openWorkspaceFileWithSystemApp(targetRel)
+			return
+		}
+	}
 	if parsed.MatchedDiffIdx >= 0 && parsed.MatchedDiffIdx < len(app.diffFiles) {
 		app.openDiffFileFromMarkdownLink(parsed.MatchedDiffIdx)
 		return
@@ -884,15 +937,48 @@ func (app *App) buildMarkdownLinkMenu(menu *ui.Menu, dest string) {
 	m := app.msgs()
 
 	if parsed, ok := app.parseMarkdownFileLinkForActiveContext(dest); ok {
+		targetRel := parsed.RelativePath
+		if targetRel == "" {
+			targetRel = parsed.DecodedPath
+		}
+		canPreview := protocol.IsPreviewableTableExt(targetRel) ||
+			protocol.IsPreviewableDocExt(targetRel) ||
+			protocol.IsPreviewableImageExt(targetRel)
+		if canPreview {
+			cat := protocol.ClassifyArtifactCategory(targetRel)
+			menu.Item(m.MarkdownLinkPreviewInSkein()).OnClick(func() {
+				app.openArtifactPreview(targetRel, cat)
+			})
+		}
 		if parsed.MatchedDiffIdx >= 0 && parsed.MatchedDiffIdx < len(app.diffFiles) {
 			diffIdx := parsed.MatchedDiffIdx
 			menu.Item(m.MarkdownLinkOpenDiff()).OnClick(func() {
 				app.openDiffFileFromMarkdownLink(diffIdx)
 			})
 		}
-		if localPath, canOpen := app.canOpenLocalFile(parsed); canOpen {
+		localPath, canOpen := app.canOpenLocalFile(parsed)
+		if canOpen {
+			menu.Item(m.MarkdownLinkOpenSystemApp()).OnClick(func() {
+				if err := app.openPathWithSystemApp(localPath); err != nil {
+					app.showToastError(app.msgs().MarkdownLinkSystemOpenFailed(parsed.DisplayPath, err.Error()))
+				}
+			})
+			menu.Item(m.MarkdownLinkRevealInFolder()).OnClick(func() {
+				if err := app.revealPathInFileManager(localPath); err != nil {
+					app.showToastError(app.msgs().MarkdownLinkSystemOpenFailed(parsed.DisplayPath, err.Error()))
+				}
+			})
 			menu.Item(m.MarkdownLinkOpenEditor(app.EditorDisplayName())).OnClick(func() {
 				app.openMarkdownFileInEditor(parsed, localPath)
+			})
+		} else if app.pool != nil {
+			menu.Item(m.MarkdownLinkOpenSystemApp()).OnClick(func() {
+				app.openWorkspaceFileWithSystemApp(targetRel)
+			})
+		}
+		if canOpen || app.pool != nil {
+			menu.Item(m.MarkdownLinkSaveCopy()).OnClick(func() {
+				app.saveWorkspaceFileCopy(targetRel)
 			})
 		}
 		copyTarget := parsed.CopyTarget()

@@ -820,16 +820,18 @@ func (app *App) syncFromPool() {
 			capsule = "local"
 		}
 		pg := &projectGroup{
-			ID:            proj.ID,
-			HostID:        resolvedHostID,
-			Name:          proj.Name,
-			HostCapsule:   capsule,
-			RootPath:      proj.RootPath,
-			DefaultBranch: proj.DefaultBranch,
-			IconPNGBase64: proj.IconPNGBase64,
-			IconHash:      proj.IconHash,
-			Worktrees:     append([]protocol.WorktreeInfo(nil), snap.Worktrees[proj.ID]...),
-			Branches:      append([]protocol.BranchRef(nil), snap.Branches[proj.ID]...),
+			ID:               proj.ID,
+			HostID:           resolvedHostID,
+			Name:             proj.Name,
+			HostCapsule:      capsule,
+			RootPath:         proj.RootPath,
+			DefaultBranch:    proj.DefaultBranch,
+			WorkspaceKind:    proj.WorkspaceKind,
+			WorkspaceProfile: proj.WorkspaceProfile,
+			IconPNGBase64:    proj.IconPNGBase64,
+			IconHash:         proj.IconHash,
+			Worktrees:        append([]protocol.WorktreeInfo(nil), snap.Worktrees[proj.ID]...),
+			Branches:         append([]protocol.BranchRef(nil), snap.Branches[proj.ID]...),
 		}
 		groupsByProj[proj.ID] = pg
 		groups = append(groups, pg)
@@ -1007,6 +1009,24 @@ func (app *App) syncFromPool() {
 			presence = &cpPres
 		}
 
+		var hostHarnesses []protocol.HarnessInfo
+		if hs, ok := snap.HostByID(sess.HostID); ok {
+			hostHarnesses = hs.Harnesses
+		} else if hs, ok := lookupPoolHostState(sess.HostID, hostMap, snap.Hosts); ok {
+			hostHarnesses = hs.Harnesses
+		} else if pg != nil && pg.HostID != "" {
+			if hs, ok := snap.HostByID(pg.HostID); ok {
+				hostHarnesses = hs.Harnesses
+			}
+		}
+		contextUsage := client.ComputeSessionContextUsage(
+			sess.Harness,
+			sess.Model,
+			hostHarnesses,
+			tl,
+			sess.Status == protocol.SessionRunning,
+		)
+
 		msgs := app.buildTimelineFromSnapshotWithState(sess, tl, diffPayload, snap)
 		title := sess.Title
 		if app.titleEditActive && app.activeThreadID == sess.ID {
@@ -1078,6 +1098,7 @@ func (app *App) syncFromPool() {
 			OverlapCount:        len(overlaps),
 			PeerOverlaps:        overlaps,
 			PeerPresence:        presence,
+			ContextUsage:        contextUsage,
 			Messages:            msgs,
 		}
 		var th *threadItem

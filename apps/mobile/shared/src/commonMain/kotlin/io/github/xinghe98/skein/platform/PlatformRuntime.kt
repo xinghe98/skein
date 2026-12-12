@@ -107,6 +107,28 @@ private const val ATTACHMENT_TEXT_INLINE_LIMIT_BYTES: Int = 512 * 1024
 internal class AttachmentTooLargeException(val maxMb: Int) :
     IllegalArgumentException("Attachment exceeds $maxMb MB limit")
 
+interface PlatformFileSharer {
+    fun openOrShareFile(
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        shareOnly: Boolean = false,
+    ): Result<Unit>
+}
+
+@Composable
+expect fun rememberPlatformFileSharer(): PlatformFileSharer
+
+internal fun sanitizeArtifactFileName(fileName: String): String {
+    val leaf = fileName.trim()
+        .replace('\\', '/')
+        .substringAfterLast('/')
+        .replace(Regex("""[<>:"/\\|?*\u0000-\u001F]"""), "_")
+        .trim()
+        .trimStart('.')
+    return leaf.ifBlank { "artifact.bin" }
+}
+
 interface PlatformAttachmentPicker {
     fun launchImagePicker()
     fun launchFilePicker()

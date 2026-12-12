@@ -496,25 +496,25 @@
   "commonClose": "Close",
   "diagViewInSettings": "View in Settings",
   "diagConfigBrokenSaveHint": "config.toml has syntax or validation errors; this change applies to the current session only until fixed.",
-  "projectModalTitle": "Open Project",
-  "projectModalSubtitle": "Choose a local Git repository folder or enter a repository path to get started.",
+  "projectModalTitle": "Open Project or Folder",
+  "projectModalSubtitle": "Choose any local folder or Git repository, or enter a path to get started.",
   "projectBrowseLocalTitle": "Open from Local Computer",
-  "projectBrowseLocalDesc": "Pick a local Git repository directory using the native folder chooser.",
+  "projectBrowseLocalDesc": "Pick any local folder or Git repository using the native folder chooser.",
   "projectBrowseLocalBtn": "Browse Local Folder…",
   "projectBrowsingBtn": "Browsing…",
   "projectTargetHostLabel": "Target Host",
-  "projectRemoteHostBrowseHint": "Local folder browsing is only available for the local host. Enter the remote repository path below.",
+  "projectRemoteHostBrowseHint": "Local folder browsing is only available for the local host. Enter the remote folder or repository path below.",
   "projectLocalHostDisconnectedHint": "Local host is not connected. Connect the local daemon or check Hosts & Pairing in Settings.",
   "projectBrowseUnavailableErr": "System folder chooser is unavailable in this environment. Enter the path manually below.",
   "projectRecentSection": "Opened Projects",
-  "projectManualPathLabel": "Or enter repository path",
-  "projectManualPathPlaceholder": "Enter Git repository path (e.g. {example})…",
+  "projectManualPathLabel": "Or enter folder or repository path",
+  "projectManualPathPlaceholder": "Enter folder or Git repository path (e.g. {example})…",
   "@projectManualPathPlaceholder": {
     "placeholders": {
       "example": { "type": "String" }
     }
   },
-  "projectErrEmptyPath": "Please choose a folder or enter a repository path.",
+  "projectErrEmptyPath": "Please choose a folder or enter a path.",
   "projectErrNotDir": "Path does not exist or is not a directory: {path}",
   "@projectErrNotDir": {
     "placeholders": {
@@ -524,7 +524,7 @@
   "projectErrNotGitRepo": "Selected folder is not a valid Git repository. Pick a directory containing .git or run git init first.",
   "projectOpeningBtn": "Opening…",
   "emptyLandingTitle": "No project open",
-  "emptyLandingBody": "Open a local Git repository folder to start a session, or open Settings to configure hosts and preferences.",
+  "emptyLandingBody": "Open any local folder or Git repository to start a session, or open Settings to configure hosts and preferences.",
   "emptyLandingOpenBtn": "Open Project…",
   "emptyLandingSettingsBtn": "Open Settings",
   "bootConnectingTitle": "Connecting to local daemon…",
@@ -2088,6 +2088,360 @@
     "description": "Time-to-first-token latency entry in the assistant reply metrics breakdown.",
     "placeholders": {
       "duration": { "type": "String" }
+    }
+  },
+  "composerContextWindowTitle": "Context window",
+  "@composerContextWindowTitle": {
+    "description": "Accessible title and header label for the composer top-edge context window usage bar."
+  },
+  "composerContextWindowTooltip": "Context window {percent} · Used {used} / {max} · Free {remaining}",
+  "@composerContextWindowTooltip": {
+    "description": "Hover tooltip showing context window usage percentage, used/limit tokens, and remaining capacity.",
+    "placeholders": {
+      "percent": { "type": "String" },
+      "used": { "type": "String" },
+      "max": { "type": "String" },
+      "remaining": { "type": "String" }
+    }
+  },
+  "composerContextWindowTooltipWithModel": "Context window {percent} · Used {used} / {max} · Free {remaining} · {model}",
+  "@composerContextWindowTooltipWithModel": {
+    "description": "Hover tooltip showing context window usage details together with the active model identifier.",
+    "placeholders": {
+      "percent": { "type": "String" },
+      "used": { "type": "String" },
+      "max": { "type": "String" },
+      "remaining": { "type": "String" },
+      "model": { "type": "String" }
+    }
+  },
+  "composerContextWindowUsed": "Used {tokens}",
+  "@composerContextWindowUsed": {
+    "description": "Compact breakdown label showing tokens currently occupying the model context window.",
+    "placeholders": {
+      "tokens": { "type": "String" }
+    }
+  },
+  "composerContextWindowLimit": "Limit {tokens}",
+  "@composerContextWindowLimit": {
+    "description": "Compact breakdown label showing the active model maximum context window capacity.",
+    "placeholders": {
+      "tokens": { "type": "String" }
+    }
+  },
+  "composerContextWindowRemaining": "Free {tokens}",
+  "@composerContextWindowRemaining": {
+    "description": "Compact breakdown label showing remaining tokens available in the model context window.",
+    "placeholders": {
+      "tokens": { "type": "String" }
+    }
+  },
+  "sessionActionArchive": "Archive",
+  "@sessionActionArchive": {
+    "description": "Context menu action to archive an active session."
+  },
+  "sessionActionReactivate": "Reactivate",
+  "@sessionActionReactivate": {
+    "description": "Action button to reactivate an archived session back into the active list."
+  },
+  "archivedSessionsTitle": "Archived Sessions",
+  "@archivedSessionsTitle": {
+    "description": "Header title for the archived sessions viewer modal."
+  },
+  "archivedSessionsEntryTooltip": "View archived sessions",
+  "@archivedSessionsEntryTooltip": {
+    "description": "Tooltip and accessible label for the sidebar archived sessions entry button."
+  },
+  "archivedSessionsSearchPlaceholder": "Filter archived sessions...",
+  "@archivedSessionsSearchPlaceholder": {
+    "description": "Placeholder text inside the archived sessions search input."
+  },
+  "archivedSessionsEmptyTitle": "No archived sessions",
+  "@archivedSessionsEmptyTitle": {
+    "description": "Empty state title when no archived sessions exist."
+  },
+  "archivedSessionsEmptyBody": "Archived sessions appear here and can be reactivated at any time.",
+  "@archivedSessionsEmptyBody": {
+    "description": "Empty state body explaining how archived sessions work."
+  },
+  "archivedSessionsLoading": "Loading archived sessions...",
+  "@archivedSessionsLoading": {
+    "description": "Status text displayed while fetching archived sessions from connected hosts."
+  },
+  "timelineTurnMetricsDetailCacheWrite": "Cache write {tokens}",
+  "@timelineTurnMetricsDetailCacheWrite": {
+    "description": "Cache write token count entry in the assistant reply metrics tooltip.",
+    "placeholders": {
+      "tokens": { "type": "String" }
+    }
+  },
+  "timelineTurnMetricsLabelSpeed": "Speed",
+  "@timelineTurnMetricsLabelSpeed": {
+    "description": "Structured metric row label for generation speed in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsHintSpeed": "Average output rate while streaming",
+  "@timelineTurnMetricsHintSpeed": {
+    "description": "Short explanation of generation speed in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsLabelTotal": "Total",
+  "@timelineTurnMetricsLabelTotal": {
+    "description": "Structured metric row label for total tokens in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsHintTotal": "All tokens consumed in this turn",
+  "@timelineTurnMetricsHintTotal": {
+    "description": "Short explanation of total tokens in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsLabelInput": "Input",
+  "@timelineTurnMetricsLabelInput": {
+    "description": "Structured metric row label for new input tokens in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsHintInput": "New prompt & context sent to model",
+  "@timelineTurnMetricsHintInput": {
+    "description": "Short explanation of input tokens in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsLabelOutput": "Output",
+  "@timelineTurnMetricsLabelOutput": {
+    "description": "Structured metric row label for output tokens in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsHintOutput": "Visible reply tokens generated",
+  "@timelineTurnMetricsHintOutput": {
+    "description": "Short explanation of output tokens in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsLabelReasoning": "Reasoning",
+  "@timelineTurnMetricsLabelReasoning": {
+    "description": "Structured metric row label for reasoning tokens in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsHintReasoning": "Internal thinking tokens used",
+  "@timelineTurnMetricsHintReasoning": {
+    "description": "Short explanation of reasoning tokens in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsLabelCached": "Cache read",
+  "@timelineTurnMetricsLabelCached": {
+    "description": "Structured metric row label for cache-hit tokens in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsHintCached": "Reused prompt cache (lower cost)",
+  "@timelineTurnMetricsHintCached": {
+    "description": "Short explanation of cache-read tokens in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsLabelCacheWrite": "Cache write",
+  "@timelineTurnMetricsLabelCacheWrite": {
+    "description": "Structured metric row label for cache-write tokens in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsHintCacheWrite": "Saved to prompt cache for later turns",
+  "@timelineTurnMetricsHintCacheWrite": {
+    "description": "Short explanation of cache-write tokens in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsLabelDuration": "Duration",
+  "@timelineTurnMetricsLabelDuration": {
+    "description": "Structured metric row label for turn duration in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsHintDuration": "Total elapsed time for this turn",
+  "@timelineTurnMetricsHintDuration": {
+    "description": "Short explanation of turn duration in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsLabelTtft": "TTFT",
+  "@timelineTurnMetricsLabelTtft": {
+    "description": "Structured metric row label for time-to-first-token in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsHintTtft": "Wait time before the first token",
+  "@timelineTurnMetricsHintTtft": {
+    "description": "Short explanation of time-to-first-token in the expanded turn metrics card."
+  },
+  "timelineTurnMetricsHintEstimated": "Estimated from text length (exact usage unavailable)",
+  "@timelineTurnMetricsHintEstimated": {
+    "description": "Footnote explaining estimated token numbers in the expanded turn metrics card."
+  },
+  "workspaceKindGit": "Git",
+  "workspaceKindFolder": "Folder",
+  "workspaceProfileLabel": "Workspace Profile",
+  "workspaceProfileAuto": "Auto",
+  "workspaceProfileCode": "Code",
+  "workspaceProfileOffice": "Office",
+  "workspaceProfileUpdatedToast": "Workspace profile set to {profile}.",
+  "@workspaceProfileUpdatedToast": {
+    "placeholders": {
+      "profile": { "type": "String" }
+    }
+  },
+  "workspaceFolderChipTooltip": "Plain folder workspace: {path}",
+  "@workspaceFolderChipTooltip": {
+    "placeholders": {
+      "path": { "type": "String" }
+    }
+  },
+  "workspaceFolderMenuTitle": "Folder Workspace",
+  "workspaceFolderMenuHint": "Git branches and worktrees are disabled for plain folders.",
+  "headerWideReadingToggle": "Wide Reading",
+  "headerWideReadingTooltip": "Toggle wide reading width for tables and long documents",
+  "composerAttachButton": "Attach or insert",
+  "composerAttachFiles": "Attach Files…",
+  "composerAttachPasteClipboard": "Paste Image / Table from Clipboard",
+  "composerAttachMentionFile": "Mention @file",
+  "composerAttachSlashCommand": "Slash Command /",
+  "composerDropHint": "Drop files here to attach to this prompt",
+  "composerAttachmentRemove": "Remove attachment {name}",
+  "@composerAttachmentRemove": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "composerAttachmentStaging": "Staging attachment…",
+  "composerAttachmentAddedToast": "Attached {name}",
+  "@composerAttachmentAddedToast": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "composerAttachmentTooLargeErr": "File {name} exceeds the 20 MB attachment limit.",
+  "@composerAttachmentTooLargeErr": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "composerClipboardTablePastedToast": "Pasted spreadsheet table as Markdown.",
+  "composerClipboardImagePastedToast": "Attached clipboard screenshot.",
+  "composerClipboardNoTableOrImageToast": "No image or table found in clipboard.",
+  "composerDefaultAttachPrompt": "Please inspect the attached file(s).",
+  "markdownLinkPreviewInSkein": "Preview in Skein",
+  "markdownLinkOpenSystemApp": "Open with System App",
+  "markdownLinkRevealInFolder": "Reveal in Folder",
+  "markdownLinkSaveCopy": "Save Copy…",
+  "markdownLinkSystemOpenFailed": "Failed to open {name}: {reason}",
+  "@markdownLinkSystemOpenFailed": {
+    "placeholders": {
+      "name": { "type": "String" },
+      "reason": { "type": "String" }
+    }
+  },
+  "markdownLinkSavedCopyToast": "Saved copy to {path}",
+  "@markdownLinkSavedCopyToast": {
+    "placeholders": {
+      "path": { "type": "String" }
+    }
+  },
+  "rightTabArtifacts": "Artifacts",
+  "rightTabOutline": "Outline",
+  "artifactsSearchPlaceholder": "Filter files & deliverables…",
+  "artifactsFilterAll": "All",
+  "artifactsFilterSheets": "Sheets",
+  "artifactsFilterDocs": "Docs",
+  "artifactsFilterPDF": "PDF",
+  "artifactsFilterImages": "Images",
+  "artifactsRefresh": "Refresh",
+  "artifactsLoading": "Loading workspace artifacts…",
+  "artifactsEmpty": "No matching workspace files or deliverables.",
+  "artifactsBackupBadge": "Backup",
+  "artifactsActionPreview": "Preview",
+  "artifactsActionOpen": "Open",
+  "artifactsActionReveal": "Reveal",
+  "artifactsActionSaveAs": "Save As",
+  "artifactsActionBackups": "Backups",
+  "artifactsBackupsTitle": "File Backups",
+  "artifactsBackupsEmpty": "No saved backups for this file yet.",
+  "artifactsBackupRestoreBtn": "Restore",
+  "artifactsBackupRestoringBtn": "Restoring…",
+  "artifactsBackupRestoredToast": "Restored {path} from backup.",
+  "@artifactsBackupRestoredToast": {
+    "placeholders": {
+      "path": { "type": "String" }
+    }
+  },
+  "previewBackBtn": "Back",
+  "previewLoading": "Loading preview…",
+  "previewDimensions": "{rows} rows × {cols} cols",
+  "@previewDimensions": {
+    "placeholders": {
+      "rows": { "type": "int" },
+      "cols": { "type": "int" }
+    }
+  },
+  "previewCopyExcel": "Copy Excel",
+  "previewExportCSV": "Export CSV",
+  "previewCopyText": "Copy Text",
+  "previewOpenInApp": "Open in App",
+  "previewZoomActual": "1:1",
+  "previewZoomFit": "Fit",
+  "previewTruncatedBanner": "Showing {shown} of {total} rows",
+  "@previewTruncatedBanner": {
+    "placeholders": {
+      "shown": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "previewNextPage": "Next page",
+  "previewPrevPage": "Prev page",
+  "previewCopiedTSVToast": "Copied table for Excel (TSV).",
+  "previewExportedCSVToast": "Exported CSV to {path}",
+  "@previewExportedCSVToast": {
+    "placeholders": {
+      "path": { "type": "String" }
+    }
+  },
+  "outlineTitle": "Document Outline",
+  "outlineEmpty": "No headings found in the active message or document.",
+  "outlineJumpToast": "Jumped to section: {title}",
+  "@outlineJumpToast": {
+    "placeholders": {
+      "title": { "type": "String" }
+    }
+  },
+  "markdownTableHeader": "Table · {rows} × {cols}",
+  "@markdownTableHeader": {
+    "placeholders": {
+      "rows": { "type": "int" },
+      "cols": { "type": "int" }
+    }
+  },
+  "markdownTableExpand": "Expand",
+  "assistantExportCopyMD": "Copy MD",
+  "assistantExportCopyText": "Copy Text",
+  "assistantExportCopyTable": "Copy Table",
+  "assistantExportSaveMD": "Save .md",
+  "assistantExportOutline": "Outline",
+  "assistantExportCopiedMDToast": "Copied Markdown response.",
+  "assistantExportCopiedTextToast": "Copied clean plain text.",
+  "assistantExportSavedMDToast": "Saved Markdown to {path}",
+  "@assistantExportSavedMDToast": {
+    "placeholders": {
+      "path": { "type": "String" }
+    }
+  },
+  "settingsSecOffice": "Documents & Office Workspace",
+  "settingsSecOfficeHint": "Configure reading width, safe local office commands, automatic overwrite backups, and host document tools.",
+  "settingsRowWideReading": "Wide Reading Layout",
+  "settingsRowWideReadingDesc": "Widen the chat timeline column from 760px to 1120px for wide tables and long documents.",
+  "settingsRowAutoApproveOffice": "Auto-Approve Safe Local Office Commands",
+  "settingsRowAutoApproveOfficeDesc": "Allow local read-only and workspace-scoped Python, pandoc, and LibreOffice commands without prompting.",
+  "settingsRowBackupOfficeOverwrite": "Auto-Backup Before Office Overwrite",
+  "settingsRowBackupOfficeOverwriteDesc": "Automatically snapshot spreadsheets, documents, decks, and PDFs into .skein/backups before edits.",
+  "settingsSecOfficeToolchain": "Office Toolchain Diagnostics",
+  "settingsToolchainRefresh": "Re-check",
+  "settingsToolchainChecking": "Checking host toolchain…",
+  "settingsToolchainOffline": "Connect to a host daemon to inspect Python and document conversion tools.",
+  "settingsToolchainAvailable": "Ready",
+  "settingsToolchainMissing": "Missing",
+  "settingsToolchainCopyHint": "Copy Install Hint",
+  "settingsToolchainCopiedHintToast": "Copied install command.",
+  "settingsProjectMemoriesBtn": "Memories & Templates",
+  "settingsProjectMemoriesEmpty": "No project memories or document templates saved yet.",
+  "settingsProjectMemoriesAddTitle": "Add / Update Memory or Template",
+  "settingsProjectMemoryScopeProject": "Project",
+  "settingsProjectMemoryScopeTemplate": "Template",
+  "settingsProjectMemoryScopeOffice": "Office",
+  "settingsProjectMemoryKeyPlaceholder": "Key (e.g. report-style, currency-format)…",
+  "settingsProjectMemoryContentPlaceholder": "Content injected into agent context (style rules, formulas, naming conventions)…",
+  "settingsProjectMemorySave": "Save Memory",
+  "settingsProjectMemoryDelete": "Delete",
+  "settingsProjectMemorySavedToast": "Saved memory \"{key}\".",
+  "@settingsProjectMemorySavedToast": {
+    "placeholders": {
+      "key": { "type": "String" }
+    }
+  },
+  "settingsProjectMemoryDeletedToast": "Deleted memory \"{key}\".",
+  "@settingsProjectMemoryDeletedToast": {
+    "placeholders": {
+      "key": { "type": "String" }
     }
   }
 }

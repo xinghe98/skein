@@ -32,9 +32,11 @@ import (
 )
 
 const (
-	rightTabDiff  = 0
-	rightTabFiles = 1
-	rightTabPlan  = 2
+	rightTabDiff      = 0
+	rightTabFiles     = 1
+	rightTabPlan      = 2
+	rightTabArtifacts = 3
+	rightTabOutline   = 4
 
 	actionRemoteHostsOpen  = "remote.hosts_open"
 	actionOpenInEditor     = "editor.open"
@@ -48,6 +50,7 @@ const (
 	actionSettingsOpen     = "app.settings_open"
 	actionSettingsClose    = "app.settings_close"
 	actionUsageOpen        = "app.usage_open"
+	actionArchivedOpen     = "app.archived_open"
 	actionPeerSetPolicy    = "peer.set_policy"
 	actionPeerJumpToThread = "peer.jump_to_thread"
 )
@@ -62,8 +65,13 @@ type Options struct {
 	ConfigMgr        *config.Manager
 	HomeDir          string
 	AutoConnectLocal bool
-	EditorLauncher   func(bin string, args []string) error
-	DirectoryPicker  DirectoryPickerFunc
+	EditorLauncher     func(bin string, args []string) error
+	DirectoryPicker    DirectoryPickerFunc
+	SystemOpenLauncher func(path string) error
+	RevealLauncher     func(path string) error
+	SaveCopyFunc       func(srcPath, defaultName string) (string, error)
+	SaveBytesFunc      func(defaultName string, data []byte) (string, error)
+	FilePickerFunc     func(ctx context.Context, opts mygo.OpenDialogOptions) ([]string, error)
 }
 
 type pendingPlanResult struct {
@@ -172,6 +180,18 @@ type App struct {
 	bundleJSONDraft   *ui.Signal[string]
 	bundleInputHandle ui.Element
 
+	archivedModalOpen      *ui.Signal[bool]
+	archivedQuery          *ui.Signal[string]
+	archivedSearchHandle   ui.Element
+	archivedFocusPending   bool
+	archivedThreads        []*threadItem
+	archivedLoading        bool
+	archivedRev            *ui.Signal[uint64]
+	archivedFetchSeq       atomic.Uint64
+	pendingArchivedDone    bool
+	pendingArchivedSeq     uint64
+	pendingArchivedThreads []*threadItem
+
 	approvalInFlight           bool
 	questionApprovalID         string
 	questionStepIdx            int
@@ -186,6 +206,7 @@ type App struct {
 	openProjInFlight           bool
 	openProjModalErr           string
 	openProjTargetHostID       string
+	openProjProfile            protocol.WorkspaceProfile
 	openProjFocusPending       bool
 	projectModalOpen           *ui.Signal[bool]
 	projectModalDismissedEmpty bool
@@ -294,6 +315,7 @@ type App struct {
 	terminalRev        *ui.Signal[uint64]
 	pairingTickRev     *ui.Signal[uint64]
 	usageRev           *ui.Signal[uint64]
+	officeRev          *ui.Signal[uint64]
 
 	toastMu      sync.Mutex
 	toastText    string
@@ -319,8 +341,10 @@ type App struct {
 
 	soundConfig                SoundConfig
 	sound                      *SoundPlayer
-	approvalMode               string
-	autoApproveWorkspaceWrites bool
+	approvalMode                  string
+	autoApproveWorkspaceWrites    bool
+	autoApproveSafeOfficeCommands bool
+	backupBeforeOfficeOverwrite   bool
 
 	awaitingNewThreadID    string
 	awaitingNewThreadUntil time.Time
@@ -346,6 +370,7 @@ type App struct {
 	sidebarSort              string
 	sidebarGroupMenuOpen     *ui.Signal[bool]
 	insetCards               bool
+	wideReading              bool
 	diffOrderMode            string
 	rightPanelOpen           bool
 	rightPanelWidth          float32
@@ -469,6 +494,10 @@ type App struct {
 	composerPendingEntry       string
 	mdOpts                     markdown.Options
 	thoughtMdOpts              markdown.Options
+	mdTableInnerOpts           markdown.Options
+	mdPreviewOpts              markdown.Options
+	mdImageCache               *markdownImageCache
+	activeMarkdownViews        map[int]*markdown.ViewElement
 	composerDraft              string
 	composerACKind             composerACKind
 	composerACQuery            string
@@ -543,6 +572,71 @@ type App struct {
 	ptyEscDeadline      time.Time
 	ptyEscExpected      string
 	dropNextSpaceText   bool
+
+	// Office / Document / Spreadsheet workspace state
+	attachMenuOpen              *ui.Signal[bool]
+	profilePopoverOpen          *ui.Signal[bool]
+	composerFileDragOver        *ui.Signal[bool]
+	composerAttachments         []protocol.ContextAttachment
+	composerAttachmentMeta      map[string]composerAttachmentInfo
+	attachStagingInFlight       bool
+	lastProfileDefaultProjectID string
+
+	artifactsQuery    *ui.Signal[string]
+	artifactsCategory string
+	artifactsList     []protocol.ArtifactInfo
+	artifactsLoading  bool
+	artifactsErr      string
+	artifactsScopeKey string
+	artifactsScroll   *ui.ScrollState
+
+	previewOpen          bool
+	previewPath          string
+	previewName          string
+	previewCategory      string
+	previewLoading       bool
+	previewErr           string
+	previewTable         *protocol.WorkspaceTablePreview
+	previewSheet         string
+	previewOffsetRow     int
+	previewImage         ui.ImageSource
+	previewImageZoom     bool
+	previewMarkdownTable *protocol.MarkdownTable
+	previewScroll        *ui.ScrollState
+	previewHScroll       *ui.ScrollState
+
+	backupsTargetPath  string
+	backupsList        []protocol.WorkspaceBackupEntry
+	backupsLoading     bool
+	backupsRestoringID string
+	backupsErr         string
+
+	outlineTargetMsgID int
+	outlineScroll      *ui.ScrollState
+
+	projectMemoriesExpanded map[string]bool
+	projectMemories         map[string][]protocol.MemoryRecord
+	projectMemoriesLoading  map[string]bool
+	projectMemoriesErr      map[string]string
+	memoryEditProjectID     string
+	memoryScopeChoice       string
+	memoryKeyDraft          *ui.Signal[string]
+	memoryContentDraft      *ui.Signal[string]
+	memorySaving            bool
+
+	officeToolchain        *protocol.OfficeToolchainReport
+	officeToolchainLoading bool
+	officeToolchainErr     string
+	officeToolchainHostID  string
+
+	officeMu      sync.Mutex
+	pendingOffice pendingOfficeBatch
+
+	systemOpenLauncher func(path string) error
+	revealLauncher     func(path string) error
+	saveCopyFunc       func(srcPath, defaultName string) (string, error)
+	saveBytesFunc      func(defaultName string, data []byte) (string, error)
+	filePickerFunc     func(ctx context.Context, opts mygo.OpenDialogOptions) ([]string, error)
 }
 
 // New constructs a new App and wires all interactive capabilities into ActionRegistry.
@@ -624,8 +718,24 @@ func New(opts Options) *App {
 		peerSteerOnConflict:        true,
 		soundConfig:                defaultSound,
 		sound:                      NewSoundPlayer(defaultSound, opts.Headless),
-		approvalMode:               "boundary",
-		autoApproveWorkspaceWrites: true,
+		approvalMode:                  "boundary",
+		autoApproveWorkspaceWrites:    true,
+		autoApproveSafeOfficeCommands: true,
+		backupBeforeOfficeOverwrite:   true,
+		openProjProfile:               protocol.WorkspaceProfileAuto,
+		composerAttachmentMeta:        make(map[string]composerAttachmentInfo),
+		mdImageCache:                  newMarkdownImageCache(32),
+		activeMarkdownViews:           make(map[int]*markdown.ViewElement),
+		projectMemoriesExpanded:       make(map[string]bool),
+		projectMemories:               make(map[string][]protocol.MemoryRecord),
+		projectMemoriesLoading:        make(map[string]bool),
+		projectMemoriesErr:            make(map[string]string),
+		memoryScopeChoice:             "project",
+		systemOpenLauncher:            opts.SystemOpenLauncher,
+		revealLauncher:                opts.RevealLauncher,
+		saveCopyFunc:                  opts.SaveCopyFunc,
+		saveBytesFunc:                 opts.SaveBytesFunc,
+		filePickerFunc:                opts.FilePickerFunc,
 		statusbarStyle:             "minimal",
 		imeMode:                    "remember",
 		editorCmd:                  "nvim",
@@ -699,6 +809,10 @@ func New(opts Options) *App {
 	app.planListScroll = ui.NewScrollState()
 	app.settingsScroll = ui.NewScrollState()
 	app.keymapRowsScroll = ui.NewScrollState()
+	app.artifactsScroll = ui.NewScrollState()
+	app.previewScroll = ui.NewScrollState()
+	app.previewHScroll = ui.NewScrollState()
+	app.outlineScroll = ui.NewScrollState()
 	app.initSignals()
 	if opts.InitialLocale != "" {
 		app.localePinnedByUser = true
@@ -766,6 +880,31 @@ func (app *App) PluginStatuses() []plugin.PluginStatus {
 // SetEditorLauncher overrides the external $EDITOR command launcher (useful for testing).
 func (app *App) SetEditorLauncher(fn func(bin string, args []string) error) {
 	app.editorLauncher = fn
+}
+
+// SetSystemOpenLauncher overrides the OS default-app file launcher (useful for testing).
+func (app *App) SetSystemOpenLauncher(fn func(path string) error) {
+	app.systemOpenLauncher = fn
+}
+
+// SetRevealLauncher overrides the OS file-manager reveal launcher (useful for testing).
+func (app *App) SetRevealLauncher(fn func(path string) error) {
+	app.revealLauncher = fn
+}
+
+// SetSaveCopyFunc overrides the native Save Copy dialog (useful for testing).
+func (app *App) SetSaveCopyFunc(fn func(srcPath, defaultName string) (string, error)) {
+	app.saveCopyFunc = fn
+}
+
+// SetSaveBytesFunc overrides the native Save bytes dialog (useful for testing).
+func (app *App) SetSaveBytesFunc(fn func(defaultName string, data []byte) (string, error)) {
+	app.saveBytesFunc = fn
+}
+
+// SetFilePickerFunc overrides the native multi-file open dialog (useful for testing).
+func (app *App) SetFilePickerFunc(fn func(ctx context.Context, opts mygo.OpenDialogOptions) ([]string, error)) {
+	app.filePickerFunc = fn
 }
 
 func (app *App) window() *mygo.Window {
@@ -954,7 +1093,7 @@ func (app *App) restoreFocusAfterWorkspaceSplitToggle() {
 }
 
 func (app *App) hasComposerNonModalPopoverOpen() bool {
-	return app != nil && (app.accessPopoverOpen.Peek() || app.wherePopoverOpen.Peek() || app.modelPickerOpen.Peek() || app.commitPopoverOpen.Peek())
+	return app != nil && (app.accessPopoverOpen.Peek() || app.wherePopoverOpen.Peek() || app.modelPickerOpen.Peek() || app.commitPopoverOpen.Peek() || ensureBool(&app.attachMenuOpen).Peek() || ensureBool(&app.profilePopoverOpen).Peek())
 }
 
 func (app *App) isComposerInputBlocked() bool {
@@ -962,6 +1101,7 @@ func (app *App) isComposerInputBlocked() bool {
 		app.hasComposerNonModalPopoverOpen() ||
 		app.settingsOpen || app.pickerOpen.Peek() ||
 		app.commandOpen || app.remoteModalOpen.Peek() ||
+		app.archivedModalOpen.Peek() ||
 		app.isFlashActive())
 }
 
@@ -993,6 +1133,8 @@ func (app *App) closeComposerNonModalPopovers() {
 	app.modelPickerQuery.Set("")
 	app.modelPickerSearchWasFocused = false
 	app.harnessSwitcherErr = ""
+	ensureBool(&app.attachMenuOpen).Set(false)
+	ensureBool(&app.profilePopoverOpen).Set(false)
 	app.notifyOverlay()
 	app.notifyComposer()
 }
@@ -1045,6 +1187,19 @@ func (app *App) handleComposerNonModalPopoverEscape() bool {
 	}
 	if app.accessPopoverOpen.Peek() {
 		app.closeAccessPopover()
+		return true
+	}
+	if ensureBool(&app.attachMenuOpen).Peek() {
+		ensureBool(&app.attachMenuOpen).Set(false)
+		app.returnFocusFromComposerPopover()
+		app.notifyOverlay()
+		app.notifyComposer()
+		return true
+	}
+	if ensureBool(&app.profilePopoverOpen).Peek() {
+		ensureBool(&app.profilePopoverOpen).Set(false)
+		app.returnFocusFromComposerPopover()
+		app.notifyOverlay()
 		return true
 	}
 	if app.commitPopoverOpen.Peek() {
@@ -1250,6 +1405,7 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	app.commandWasFocused = false
 	app.commandErr = ""
 	app.remoteModalOpen.Set(false)
+	app.archivedModalOpen.Set(false)
 	app.projectModalOpen.Set(false)
 	app.openProjModalErr = ""
 	app.deleteConfirmOpen.Set(false)
@@ -1345,6 +1501,11 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.resetComposerAutocompleteForContextSwitch()
 		clear(app.composerPickedFiles)
 		clear(app.composerPickedSessions)
+		app.clearComposerAttachments()
+		app.resetOfficePanelForSwitch()
+		if pg := app.projectByID(th.ProjectID); pg != nil {
+			app.applyDefaultRightTabForProject(pg)
+		}
 	}
 	app.vim.SetActiveTarget(th.ID)
 	app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
@@ -2103,6 +2264,9 @@ func (app *App) selectProject(projIdx int) {
 		app.resetComposerAutocompleteForContextSwitch()
 		clear(app.composerPickedFiles)
 		clear(app.composerPickedSessions)
+		app.clearComposerAttachments()
+		app.resetOfficePanelForSwitch()
+		app.applyDefaultRightTabForProject(pg)
 		app.diffFiles = nil
 		app.parsedPatches = nil
 		app.planSteps = nil
@@ -2583,8 +2747,45 @@ func (app *App) handleDiffHunkAction(hunkIdx int, revert bool) {
 	}
 }
 
+func (app *App) activeWorkspaceProfile() protocol.WorkspaceProfile {
+	if th := app.activeThread(); th != nil {
+		if pg := app.projectByID(th.ProjectID); pg != nil {
+			return pg.EffectiveProfile()
+		}
+	}
+	if pg := app.activeProject(); pg != nil {
+		return pg.EffectiveProfile()
+	}
+	return protocol.WorkspaceProfileCode
+}
+
+func (app *App) activeProjectIsGit() bool {
+	if th := app.activeThread(); th != nil {
+		if pg := app.projectByID(th.ProjectID); pg != nil {
+			return pg.IsGit()
+		}
+	}
+	if pg := app.activeProject(); pg != nil {
+		return pg.IsGit()
+	}
+	return true
+}
+
+func (app *App) applyDefaultRightTabForProject(pg *projectGroup) {
+	if pg == nil || pg.ID == "" {
+		return
+	}
+	if app.lastProfileDefaultProjectID == pg.ID {
+		return
+	}
+	app.lastProfileDefaultProjectID = pg.ID
+	if pg.EffectiveProfile() == protocol.WorkspaceProfileOffice {
+		app.rightTab = rightTabArtifacts
+	}
+}
+
 func (app *App) orderedDiffFiles() []OrderedDiffFile {
-	return OrderDiffFiles(app.diffFiles, app.diffOrderMode)
+	return OrderDiffFilesForProfile(app.diffFiles, app.diffOrderMode, app.activeWorkspaceProfile())
 }
 
 func (app *App) moveNav(delta int) {
@@ -3777,6 +3978,11 @@ func (app *App) registerActions() {
 		return nil
 	})
 
+	reg.Register(actionArchivedOpen, "Open Archived Sessions", func(map[string]string) error {
+		app.openArchivedModal()
+		return nil
+	})
+
 	reg.Register(actionOpenInEditor, "Open active file in configured $EDITOR", func(args map[string]string) error {
 		file := ""
 		line := 1
@@ -4302,6 +4508,147 @@ func (app *App) setThreadMuted(th *threadItem, muted bool) {
 	}
 }
 
+func (app *App) archiveThread(th *threadItem, archived bool) {
+	if th == nil || strings.TrimSpace(th.ID) == "" {
+		return
+	}
+	sessionID := th.ID
+	hostID := app.resolvePoolHostID(th.HostID)
+
+	if archived {
+		wasActive := app.activeThreadID == sessionID
+		for _, pg := range app.projects {
+			if pg == nil {
+				continue
+			}
+			for i, item := range pg.Threads {
+				if item != nil && item.ID == sessionID {
+					pg.Threads = append(pg.Threads[:i], pg.Threads[i+1:]...)
+					break
+				}
+			}
+		}
+		app.upsertArchivedThreadLocal(th)
+		app.archivedFetchSeq.Add(1)
+		app.rebuildFlatThreads()
+		if wasActive {
+			if len(app.flatThreads) > 0 {
+				nextIdx := app.activeIdx
+				if nextIdx >= len(app.flatThreads) {
+					nextIdx = len(app.flatThreads) - 1
+				}
+				if nextIdx < 0 {
+					nextIdx = 0
+				}
+				app.selectActiveThread(app.flatThreads[nextIdx])
+			} else {
+				app.activeThreadID = ""
+				app.activeIdx = 0
+				app.draftProjectMode = true
+			}
+		}
+		app.notifySidebar()
+		app.notifyTimeline()
+		app.notifyComposer()
+		app.notifyShell()
+		app.notifyArchived()
+		app.notifyOverlay()
+
+		if app.pool != nil && hostID != "" {
+			app.bgWG.Add(1)
+			go func() {
+				defer app.bgWG.Done()
+				ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+				defer cancel()
+				if err := app.pool.ArchiveSession(ctx, hostID, sessionID, true); err != nil {
+					app.enqueueActionError(err)
+				} else {
+					fetchSeq := app.archivedFetchSeq.Add(1)
+					items := app.fetchArchivedThreadsFromPool(ctx)
+					app.poolMu.Lock()
+					if fetchSeq >= app.pendingArchivedSeq {
+						app.pendingArchivedThreads = items
+						app.pendingArchivedSeq = fetchSeq
+						app.pendingArchivedDone = true
+					}
+					app.poolMu.Unlock()
+				}
+				app.poolDirty.Store(true)
+				app.invalidateUI()
+			}()
+		}
+		return
+	}
+
+	// Reactivate (unarchive) an archived session back into the active workspace.
+	app.removeArchivedThreadLocal(sessionID)
+	app.archivedFetchSeq.Add(1)
+	if app.pool == nil {
+		var targetProj *projectGroup
+		for _, pg := range app.projects {
+			if pg != nil && pg.ID == th.ProjectID {
+				targetProj = pg
+				break
+			}
+		}
+		if targetProj == nil && len(app.projects) > 0 {
+			targetProj = app.projects[0]
+		}
+		if targetProj != nil {
+			exists := false
+			for _, item := range targetProj.Threads {
+				if item != nil && item.ID == sessionID {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				restored := *th
+				restored.ProjectID = targetProj.ID
+				if strings.TrimSpace(restored.ProjectName) == "" {
+					restored.ProjectName = targetProj.Name
+				}
+				targetProj.Threads = append(targetProj.Threads, &restored)
+			}
+		}
+		app.rebuildFlatThreads()
+		app.notifySidebar()
+		app.notifyTimeline()
+		app.notifyComposer()
+		app.notifyShell()
+		app.notifyArchived()
+		app.notifyOverlay()
+		return
+	}
+
+	app.notifySidebar()
+	app.notifyArchived()
+	app.notifyOverlay()
+
+	if hostID != "" {
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+			defer cancel()
+			if err := app.pool.ArchiveSession(ctx, hostID, sessionID, false); err != nil {
+				app.enqueueActionError(err)
+				fetchSeq := app.archivedFetchSeq.Add(1)
+				items := app.fetchArchivedThreadsFromPool(ctx)
+				app.poolMu.Lock()
+				if fetchSeq >= app.pendingArchivedSeq {
+					app.pendingArchivedThreads = items
+					app.pendingArchivedSeq = fetchSeq
+					app.pendingArchivedDone = true
+				}
+				app.poolMu.Unlock()
+			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
+		}()
+	}
+}
+
 func (app *App) deleteThread(th *threadItem) {
 	if th == nil {
 		return
@@ -4320,6 +4667,11 @@ func (app *App) deleteThread(th *threadItem) {
 				break
 			}
 		}
+	}
+	if app.removeArchivedThreadLocal(sessionID) {
+		app.archivedFetchSeq.Add(1)
+		app.notifyArchived()
+		app.notifyOverlay()
 	}
 	app.rebuildFlatThreads()
 	if wasActive {
@@ -4544,8 +4896,11 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	worktreeID := origDraftWTID
 	worktreeBranch := origDraftWTBranch
 	createWT := origDraftCreateWT || (worktreeID == "" && normalizeEnvMode(app.envMode) == "worktree")
-	if worktreeID != "" {
+	if worktreeID != "" || !pg.IsGit() {
 		createWT = false
+	}
+	if !pg.IsGit() {
+		worktreeBranch = ""
 	}
 	app.draftWorktreeID = ""
 	app.draftWorktreeBranch = ""
@@ -4802,8 +5157,11 @@ func (app *App) submitPrompt() {
 		return
 	}
 	text := strings.TrimSpace(app.composerDraft)
-	if text == "" {
+	if text == "" && len(app.composerAttachments) == 0 {
 		return
+	}
+	if text == "" && len(app.composerAttachments) > 0 {
+		text = app.msgs().ComposerDefaultAttachPrompt()
 	}
 	if th == nil {
 		pg := app.activeProject()
@@ -4815,9 +5173,10 @@ func (app *App) submitPrompt() {
 			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
 			return
 		}
-		atts := app.extractPromptAttachments(nil, text)
+		atts := app.mergeComposerAttachments(nil, text)
 		clear(app.composerPickedFiles)
 		clear(app.composerPickedSessions)
+		app.clearComposerAttachments()
 		app.composerDraft = ""
 		app.syncComposerFromDraft()
 		projIdx := app.activeProjectIndex()
@@ -4836,9 +5195,10 @@ func (app *App) submitPrompt() {
 		}
 		return
 	}
-	atts := app.extractPromptAttachments(th, text)
+	atts := app.mergeComposerAttachments(th, text)
 	clear(app.composerPickedFiles)
 	clear(app.composerPickedSessions)
+	app.clearComposerAttachments()
 	app.composerDraft = ""
 	app.syncComposerFromDraft()
 	app.submitPromptTextWithAttachments(text, atts)
@@ -4875,12 +5235,16 @@ func (app *App) queuePrompt() {
 		return
 	}
 	text := strings.TrimSpace(app.composerDraft)
-	if text == "" {
+	if text == "" && len(app.composerAttachments) == 0 {
 		return
 	}
-	atts := app.extractPromptAttachments(th, text)
+	if text == "" && len(app.composerAttachments) > 0 {
+		text = app.msgs().ComposerDefaultAttachPrompt()
+	}
+	atts := app.mergeComposerAttachments(th, text)
 	clear(app.composerPickedFiles)
 	clear(app.composerPickedSessions)
+	app.clearComposerAttachments()
 	app.composerDraft = ""
 	app.syncComposerFromDraft()
 	app.queuePromptTextWithAttachments(text, atts)
@@ -5276,10 +5640,13 @@ func (app *App) View() {
 				app.securityAlert != nil ||
 				app.pickerOpen.Get() ||
 				app.remoteModalOpen.Get() ||
+				app.archivedModalOpen.Get() ||
 				app.accessPopoverOpen.Get() ||
 				app.wherePopoverOpen.Get() ||
 				app.modelPickerOpen.Get() ||
 				app.commitPopoverOpen.Get() ||
+				ensureBool(&app.attachMenuOpen).Get() ||
+				ensureBool(&app.profilePopoverOpen).Get() ||
 				app.commandOpen ||
 				app.timelineSearchOpen ||
 				app.keymapEditOpen
@@ -5347,6 +5714,7 @@ func (app *App) View() {
 	app.renderCommandBar(spec)
 	app.renderPickerModal(spec)
 	app.renderRemoteHostsModal(spec)
+	app.renderArchivedSessionsModal(spec)
 	app.renderOpenProjectModal(spec)
 	app.renderDeleteSessionConfirmModal(spec)
 	app.renderKeymapRecorderModal(spec)
@@ -5602,7 +5970,7 @@ func (app *App) renderCenterColumn(_ ThemeSpec) {
 }
 
 func (app *App) bindWindowShortcuts() {
-	if app.isStrictModalOpen() || app.pickerOpen.Peek() || app.remoteModalOpen.Peek() || app.hasComposerNonModalPopoverOpen() || app.commandOpen || app.timelineSearchOpen || app.keymapEditOpen {
+	if app.isStrictModalOpen() || app.pickerOpen.Peek() || app.remoteModalOpen.Peek() || app.archivedModalOpen.Peek() || app.hasComposerNonModalPopoverOpen() || app.commandOpen || app.timelineSearchOpen || app.keymapEditOpen {
 		return
 	}
 	curMode := app.vim.Mode()

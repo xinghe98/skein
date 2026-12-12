@@ -28,6 +28,7 @@ import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 
 private enum class ReviewPanelTab {
+    ARTIFACTS,
     DIFF,
     FILES,
     PLAN,
@@ -44,8 +45,31 @@ fun ReviewPanelContainer(
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
 
-    var activeTab by rememberSaveable(sessionId) { mutableStateOf(ReviewPanelTab.DIFF) }
+    val session = remember(uiState.sessions, uiState.archivedSessions, sessionId) {
+        uiState.findSession(sessionId)
+    }
+    val project = remember(uiState.projects, session?.projectId) {
+        uiState.projects.firstOrNull { it.id == session?.projectId }
+    }
+    val isGitProject = project?.isGit != false
+    val isOfficeProfile = project?.effectiveProfile == ProtocolConstants.WORKSPACE_PROFILE_OFFICE
+    val visibleTabs = remember(isGitProject, isOfficeProfile) {
+        when {
+            !isGitProject -> listOf(ReviewPanelTab.ARTIFACTS, ReviewPanelTab.FILES, ReviewPanelTab.PLAN)
+            isOfficeProfile -> listOf(ReviewPanelTab.ARTIFACTS, ReviewPanelTab.DIFF, ReviewPanelTab.FILES, ReviewPanelTab.PLAN)
+            else -> listOf(ReviewPanelTab.DIFF, ReviewPanelTab.FILES, ReviewPanelTab.ARTIFACTS, ReviewPanelTab.PLAN)
+        }
+    }
+    val defaultTab = if (isOfficeProfile || !isGitProject) ReviewPanelTab.ARTIFACTS else ReviewPanelTab.DIFF
+
+    var activeTab by rememberSaveable(sessionId, defaultTab) { mutableStateOf(defaultTab) }
+    val resolvedTab = if (activeTab in visibleTabs) activeTab else visibleTabs.first()
     var selectedFilePath by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
+
+    val hostId = uiState.resolveHostId(session?.hostId.orEmpty())
+    val projectId = session?.projectId.orEmpty()
+    val worktreeId = session?.worktreeId.orEmpty()
+    val artifactsCount = uiState.artifactsForWorkspace(hostId, projectId, worktreeId)?.artifacts?.size ?: 0
 
     val diff = uiState.diffForSession(sessionId)
     val filesCount = remember(diff?.files, diff?.patch) {
@@ -68,6 +92,7 @@ fun ReviewPanelContainer(
         RoundedCornerShape(0.dp)
     }
 
+    val artifactsLabel = skeinString(SkeinStr.thread_tab_artifacts)
     val diffLabel = skeinString(SkeinStr.thread_tab_diff)
     val filesLabel = skeinString(SkeinStr.thread_tab_files)
     val planBase = skeinString(SkeinStr.thread_tab_plan)
@@ -76,6 +101,24 @@ fun ReviewPanelContainer(
     } else {
         planBase
     }
+
+    val tabLabels = visibleTabs.map { tab ->
+        when (tab) {
+            ReviewPanelTab.ARTIFACTS -> artifactsLabel
+            ReviewPanelTab.DIFF -> diffLabel
+            ReviewPanelTab.FILES -> filesLabel
+            ReviewPanelTab.PLAN -> planLabel
+        }
+    }
+    val tabBadges = visibleTabs.map { tab ->
+        when (tab) {
+            ReviewPanelTab.ARTIFACTS -> artifactsCount
+            ReviewPanelTab.DIFF -> pendingNotesCount
+            ReviewPanelTab.FILES -> filesCount
+            ReviewPanelTab.PLAN -> 0
+        }
+    }
+    val selectedTabIdx = visibleTabs.indexOf(resolvedTab).coerceAtLeast(0)
 
     Surface(
         modifier = modifier
@@ -87,32 +130,40 @@ fun ReviewPanelContainer(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             SkeinSlidingPillBar(
-                labels = listOf(diffLabel, filesLabel, planLabel),
-                selectedIndex = activeTab.ordinal,
+                labels = tabLabels,
+                selectedIndex = selectedTabIdx,
                 onSelect = { idx ->
-                    activeTab = ReviewPanelTab.entries.getOrElse(idx) { ReviewPanelTab.DIFF }
+                    activeTab = visibleTabs.getOrElse(idx) { defaultTab }
                 },
                 height = 28.dp,
-                badgeCounts = listOf(pendingNotesCount, filesCount, 0),
+                badgeCounts = tabBadges,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp),
             )
 
             AnimatedContent(
-                targetState = activeTab,
+                targetState = resolvedTab,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 transitionSpec = {
+                    val fromIdx = visibleTabs.indexOf(initialState).coerceAtLeast(0)
+                    val toIdx = visibleTabs.indexOf(targetState).coerceAtLeast(0)
                     SkeinMotion.tabSwitchTransition(
-                        direction = targetState.ordinal - initialState.ordinal,
+                        direction = toIdx - fromIdx,
                         reducedMotion = reducedMotion,
                     )
                 },
                 label = "review-panel-tab-content",
             ) { tab ->
                 when (tab) {
+                    ReviewPanelTab.ARTIFACTS -> ArtifactsPane(
+                        sessionId = sessionId,
+                        uiState = uiState,
+                        actions = actions,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                     ReviewPanelTab.DIFF -> DiffReviewPane(
                         sessionId = sessionId,
                         uiState = uiState,
@@ -127,7 +178,9 @@ fun ReviewPanelContainer(
                         actions = actions,
                         onOpenFileInDiff = { filePath ->
                             selectedFilePath = filePath
-                            activeTab = ReviewPanelTab.DIFF
+                            if (ReviewPanelTab.DIFF in visibleTabs) {
+                                activeTab = ReviewPanelTab.DIFF
+                            }
                         },
                         modifier = Modifier.fillMaxSize(),
                     )

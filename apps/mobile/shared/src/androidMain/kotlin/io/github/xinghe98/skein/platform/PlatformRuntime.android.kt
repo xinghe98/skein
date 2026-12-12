@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -56,6 +57,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
@@ -358,6 +360,72 @@ actual fun playPcm16MonoAsync(pcm: ShortArray, sampleRate: Int) {
 }
 
 actual fun createPlatformLiveClient(): SkeinMobileClient = GomobileBridgeClient()
+
+@Composable
+actual fun rememberPlatformFileSharer(): PlatformFileSharer {
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    return remember(context, appContext) {
+        object : PlatformFileSharer {
+            override fun openOrShareFile(
+                fileName: String,
+                mimeType: String,
+                bytes: ByteArray,
+                shareOnly: Boolean,
+            ): Result<Unit> = runCatching {
+                val safeName = sanitizeArtifactFileName(fileName)
+                val resolvedMime = mimeType.trim().substringBefore(';').trim().ifBlank { "application/octet-stream" }
+                val cacheDir = File(appContext.cacheDir, "skein_artifacts").apply { mkdirs() }
+                val targetFile = File(cacheDir, safeName)
+                targetFile.writeBytes(bytes)
+                val uri = FileProvider.getUriForFile(
+                    appContext,
+                    "${appContext.packageName}.fileprovider",
+                    targetFile,
+                )
+                val launchContext = context
+                val isActivityContext = launchContext is android.app.Activity
+
+                fun launchShareChooser() {
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = resolvedMime
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, safeName)
+                        clipData = ClipData.newRawUri(safeName, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(sendIntent, safeName).apply {
+                        if (!isActivityContext) {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    launchContext.startActivity(chooser)
+                }
+
+                if (!shareOnly) {
+                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, resolvedMime)
+                        clipData = ClipData.newRawUri(safeName, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        if (!isActivityContext) {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }
+                    try {
+                        launchContext.startActivity(viewIntent)
+                    } catch (_: ActivityNotFoundException) {
+                        launchShareChooser()
+                    } catch (_: SecurityException) {
+                        launchShareChooser()
+                    }
+                } else {
+                    launchShareChooser()
+                }
+            }
+        }
+    }
+}
 
 private data class NormalizedImagePayload(
     val mimeType: String,

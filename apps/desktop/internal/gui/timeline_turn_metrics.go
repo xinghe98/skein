@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/apps/desktop/locales"
 	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 const (
@@ -99,14 +100,118 @@ func drawThroughputBars(
 	}
 }
 
+// turnMetricsDetailRow represents a single structured metric entry inside the
+// expanded turn-metrics detail card, pairing a concise localized label and
+// human-friendly explanation with its tabular formatted value.
+type turnMetricsDetailRow struct {
+	Key          string
+	Label        string
+	Hint         string
+	Value        string
+	UseTierColor bool
+}
+
+// buildTurnMetricsDetailRows returns the ordered structured breakdown rows
+// (Speed, Total, Input, Output, Reasoning, Cache read, Cache write, Duration,
+// TTFT), omitting any zero or empty fields.
+func buildTurnMetricsDetailRows(m *client.TurnMetrics, locale string) []turnMetricsDetailRow {
+	if !m.HasDisplayData() {
+		return nil
+	}
+	msgs := locales.In(locale)
+	rows := make([]turnMetricsDetailRow, 0, 9)
+	if m.TokensPerSec > 0 {
+		if speed := client.FormatThroughputTPS(m.TokensPerSec, m.IsEstimated); speed != "" {
+			rows = append(rows, turnMetricsDetailRow{
+				Key:          "speed",
+				Label:        msgs.TimelineTurnMetricsLabelSpeed(),
+				Hint:         msgs.TimelineTurnMetricsHintSpeed(),
+				Value:        speed,
+				UseTierColor: true,
+			})
+		}
+	}
+	if m.TotalTokens > 0 {
+		if total := client.FormatTurnTokenTotal(m.TotalTokens, locale, m.IsEstimated); total != "" {
+			rows = append(rows, turnMetricsDetailRow{
+				Key:   "total",
+				Label: msgs.TimelineTurnMetricsLabelTotal(),
+				Hint:  msgs.TimelineTurnMetricsHintTotal(),
+				Value: total,
+			})
+		}
+	}
+	if m.InputTokens > 0 {
+		rows = append(rows, turnMetricsDetailRow{
+			Key:   "input",
+			Label: msgs.TimelineTurnMetricsLabelInput(),
+			Hint:  msgs.TimelineTurnMetricsHintInput(),
+			Value: client.FormatCompactTokensForLocale(m.InputTokens, locale) + " tok",
+		})
+	}
+	if m.OutputTokens > 0 {
+		rows = append(rows, turnMetricsDetailRow{
+			Key:   "output",
+			Label: msgs.TimelineTurnMetricsLabelOutput(),
+			Hint:  msgs.TimelineTurnMetricsHintOutput(),
+			Value: client.FormatCompactTokensForLocale(m.OutputTokens, locale) + " tok",
+		})
+	}
+	if m.ReasoningTokens > 0 {
+		rows = append(rows, turnMetricsDetailRow{
+			Key:   "reasoning",
+			Label: msgs.TimelineTurnMetricsLabelReasoning(),
+			Hint:  msgs.TimelineTurnMetricsHintReasoning(),
+			Value: client.FormatCompactTokensForLocale(m.ReasoningTokens, locale) + " tok",
+		})
+	}
+	if m.CachedTokens > 0 {
+		rows = append(rows, turnMetricsDetailRow{
+			Key:   "cached",
+			Label: msgs.TimelineTurnMetricsLabelCached(),
+			Hint:  msgs.TimelineTurnMetricsHintCached(),
+			Value: client.FormatCompactTokensForLocale(m.CachedTokens, locale) + " tok",
+		})
+	}
+	if m.CacheWriteTokens > 0 {
+		rows = append(rows, turnMetricsDetailRow{
+			Key:   "cache_write",
+			Label: msgs.TimelineTurnMetricsLabelCacheWrite(),
+			Hint:  msgs.TimelineTurnMetricsHintCacheWrite(),
+			Value: client.FormatCompactTokensForLocale(m.CacheWriteTokens, locale) + " tok",
+		})
+	}
+	if m.DurationMs > 0 {
+		if dur := client.FormatTurnDurationMs(m.DurationMs); dur != "" {
+			rows = append(rows, turnMetricsDetailRow{
+				Key:   "duration",
+				Label: msgs.TimelineTurnMetricsLabelDuration(),
+				Hint:  msgs.TimelineTurnMetricsHintDuration(),
+				Value: dur,
+			})
+		}
+	}
+	if m.TTFTMs > 0 {
+		if ttft := client.FormatTurnDurationMs(m.TTFTMs); ttft != "" {
+			rows = append(rows, turnMetricsDetailRow{
+				Key:   "ttft",
+				Label: msgs.TimelineTurnMetricsLabelTtft(),
+				Hint:  msgs.TimelineTurnMetricsHintTtft(),
+				Value: ttft,
+			})
+		}
+	}
+	return rows
+}
+
 // formatTurnMetricsDetailParts returns the ordered localized breakdown chips
-// (In · Out · Reason · Cache · Time · TTFT), omitting any zero fields.
+// (In · Out · Reason · Cache · Cache write · Time · TTFT), omitting any zero fields.
 func formatTurnMetricsDetailParts(m *client.TurnMetrics, locale string) []string {
 	if !m.HasDisplayData() {
 		return nil
 	}
 	msgs := locales.In(locale)
-	parts := make([]string, 0, 6)
+	parts := make([]string, 0, 7)
 	if m.InputTokens > 0 {
 		parts = append(parts, msgs.TimelineTurnMetricsDetailInput(client.FormatCompactTokensForLocale(m.InputTokens, locale)))
 	}
@@ -118,6 +223,9 @@ func formatTurnMetricsDetailParts(m *client.TurnMetrics, locale string) []string
 	}
 	if m.CachedTokens > 0 {
 		parts = append(parts, msgs.TimelineTurnMetricsDetailCached(client.FormatCompactTokensForLocale(m.CachedTokens, locale)))
+	}
+	if m.CacheWriteTokens > 0 {
+		parts = append(parts, msgs.TimelineTurnMetricsDetailCacheWrite(client.FormatCompactTokensForLocale(m.CacheWriteTokens, locale)))
 	}
 	if dur := client.FormatTurnDurationMs(m.DurationMs); dur != "" {
 		parts = append(parts, msgs.TimelineTurnMetricsDetailDuration(dur))
@@ -258,6 +366,9 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 	type assistantFooterKey struct {
 		hasMetrics bool
 		hasDiff    bool
+		canExport  bool
+		hasTables  bool
+		hasOutline bool
 	}
 	type diffSummaryRef struct {
 		show bool
@@ -273,12 +384,22 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 		if curTh == nil || curMsg == nil {
 			return assistantFooterKey{}
 		}
+		canExport := curMsg.Role == protocol.RoleAssistant && curMsg.Done && strings.TrimSpace(curMsg.Content) != ""
+		hasTables := false
+		hasOutline := false
+		if canExport {
+			hasTables = len(client.ExtractMarkdownTables(curMsg.Content)) > 0
+			hasOutline = len(client.ExtractMarkdownOutline(curMsg.Content)) >= 2
+		}
 		return assistantFooterKey{
 			hasMetrics: curMsg.TurnMetrics.HasDisplayData(),
 			hasDiff:    curMsg.ShowFilesChip,
+			canExport:  canExport,
+			hasTables:  hasTables,
+			hasOutline: hasOutline,
 		}
 	}, func(fk assistantFooterKey) {
-		if !fk.hasMetrics && !fk.hasDiff {
+		if !fk.hasMetrics && !fk.hasDiff && !fk.canExport {
 			return
 		}
 		ui.Column().Key(fmt.Sprintf("asst-footer-%d", msgID)).
@@ -309,6 +430,9 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 							}
 							app.renderTimelineDiffSummaryChip(ref.th, ref.msg, !fk.hasMetrics)
 						})
+					}
+					if fk.canExport {
+						app.renderAssistantOfficeExportPills(threadID, msgID, msgIdxFn, fk.hasTables, fk.hasOutline)
 					}
 				})
 
@@ -344,8 +468,8 @@ func (app *App) renderTimelineTurnMetricsChip(
 		if spec.UI != nil && spec.UI.TextMuted.IsSet() {
 			mutedCol = spec.UI.TextMuted
 		}
-		detailParts := formatTurnMetricsDetailParts(metrics, k.locale)
-		hasDetails := len(detailParts) > 0
+		detailRows := buildTurnMetricsDetailRows(metrics, k.locale)
+		hasDetails := len(detailRows) > 0
 		tooltipText := formatTurnMetricsTooltip(metrics, k.locale)
 		a11yLabel := formatTurnMetricsA11yLabel(metrics, k.locale)
 
@@ -495,18 +619,20 @@ func (app *App) renderTimelineTurnMetricsDetailDrawer(
 				return
 			}
 			metrics := turnMetricsFromKey(k)
-			detailParts := formatTurnMetricsDetailParts(metrics, k.locale)
-			if len(detailParts) == 0 {
+			detailRows := buildTurnMetricsDetailRows(metrics, k.locale)
+			if len(detailRows) == 0 {
 				return
 			}
 			spec := app.currentTheme()
-			ui.Row().Key(fmt.Sprintf("turn-metrics-detail-%d", msgID)).
+			msgs := locales.In(k.locale)
+			tier := client.ThroughputSpeedTier(metrics.TokensPerSec)
+			tierCol := ThroughputTierColor(spec, tier)
+
+			ui.Column().Key(fmt.Sprintf("turn-metrics-detail-%d", msgID)).
 				Style(
 					style.Width(style.Fill),
-					style.Wrap(true),
-					style.Align(style.Center),
-					style.Gap(SpaceTight),
-					style.Padding(Space1, Space2),
+					style.Padding(Space2, SpaceSnug),
+					style.Gap(Space1),
 					style.Radius(RadiusMD),
 					transitionDisclosureBody().attr(),
 					style.Background(spec.Tokens.TrayBg),
@@ -514,23 +640,62 @@ func (app *App) renderTimelineTurnMetricsDetailDrawer(
 					style.BorderColor(spec.Tokens.HairlineBorder),
 				).
 				Children(func() {
-					for i, part := range detailParts {
-						if i > 0 {
-							ui.Text("·").Style(
-								style.FontSize(11),
-								style.SingleLine(true),
-								style.NoShrink(true),
-								style.TextColor(style.Palette.TextMuted),
-							)
+					for _, row := range detailRows {
+						valCol := style.Palette.Text
+						if row.UseTierColor {
+							valCol = tierCol
 						}
-						ui.Text(part).Style(
-							style.Font("monospace"),
-							style.FontSize(11),
-							style.FontFeatures("tnum"),
-							style.SingleLine(true),
-							style.NoShrink(true),
-							style.TextColor(style.Palette.TextMuted),
-						)
+						ui.Row().Key(fmt.Sprintf("turn-metrics-row-%d-%s", msgID, row.Key)).
+							Style(
+								style.Width(style.Fill),
+								style.Align(style.Center),
+								style.Gap(Space2),
+							).
+							Children(func() {
+								ui.Row().Style(
+									style.Grow(1),
+									style.MinWidth(0),
+									style.Wrap(true),
+									style.Align(style.Center),
+									style.Gap(SpaceTight),
+								).Children(func() {
+									ui.Text(row.Label).Style(
+										style.FontSize(11.5),
+										style.FontWeight(style.Medium),
+										style.SingleLine(true),
+										style.NoShrink(true),
+										style.TextColor(style.Palette.Text),
+									)
+									ui.Text(row.Hint).Style(
+										style.FontSize(11),
+										style.TextColor(style.Palette.TextMuted),
+									)
+								})
+								ui.Text(row.Value).Style(
+									style.Font("monospace"),
+									style.FontSize(11.5),
+									style.FontFeatures("tnum"),
+									style.SingleLine(true),
+									style.NoShrink(true),
+									style.TextColor(valCol),
+								)
+							})
+					}
+					if metrics.IsEstimated {
+						ui.Box().Key(fmt.Sprintf("turn-metrics-est-note-%d", msgID)).
+							Style(
+								style.Width(style.Fill),
+								style.Padding(Space1, 0, 0, 0),
+								style.Margin(SpaceHair, 0, 0, 0),
+								style.BorderWidth(1, 0, 0, 0),
+								style.BorderColor(spec.Tokens.HairlineBorder),
+							).
+							Children(func() {
+								ui.Text(msgs.TimelineTurnMetricsHintEstimated()).Style(
+									style.FontSize(10.5),
+									style.TextColor(style.Palette.TextMuted),
+								)
+							})
 					}
 				})
 		})

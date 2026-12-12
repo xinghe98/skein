@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.outlined.CallMade
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.BottomSheetDefaults
@@ -59,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
@@ -800,28 +802,43 @@ fun PeerPresenceSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MemoriesSheet(
-    session: Session,
+    session: Session? = null,
     memories: List<MemoryRecord>,
     onRefresh: (scope: String) -> Unit,
     onUpsertMemory: (scope: String, key: String, content: String, tags: List<String>) -> Unit,
     onDismiss: () -> Unit,
+    projectId: String = session?.projectId.orEmpty(),
+    projectName: String = "",
+    onDeleteMemory: ((scope: String, key: String) -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val stateKey = session?.id?.ifBlank { projectId } ?: projectId
 
-    var activeScope by rememberSaveable(session.id) { mutableStateOf("project") }
-    var draftKey by rememberSaveable(session.id) { mutableStateOf("") }
-    var draftContent by rememberSaveable(session.id) { mutableStateOf("") }
-    var draftTags by rememberSaveable(session.id) { mutableStateOf("") }
+    val scopeTabs = remember(session != null) {
+        buildList {
+            add("project" to SkeinStr.memories_scope_project)
+            add("template" to SkeinStr.memories_scope_template)
+            add("office" to SkeinStr.memories_scope_office)
+            if (session != null) {
+                add("session" to SkeinStr.memories_scope_session)
+            }
+        }
+    }
 
-    LaunchedEffect(session.id, activeScope) {
+    var activeScope by rememberSaveable(stateKey) { mutableStateOf("project") }
+    var draftKey by rememberSaveable(stateKey) { mutableStateOf("") }
+    var draftContent by rememberSaveable(stateKey) { mutableStateOf("") }
+    var draftTags by rememberSaveable(stateKey) { mutableStateOf("") }
+
+    LaunchedEffect(stateKey, activeScope) {
         onRefresh(activeScope)
     }
 
     val canSave = draftKey.trim().isNotEmpty() && draftContent.trim().isNotEmpty()
-    val scopeIndex = if (activeScope == "project") 0 else 1
+    val scopeIndex = scopeTabs.indexOfFirst { it.first == activeScope }.coerceAtLeast(0)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -847,13 +864,23 @@ fun MemoriesSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = skeinString(SkeinStr.memories_title),
-                    color = colors.text,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = skeinString(SkeinStr.memories_title),
+                        color = colors.text,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (projectName.isNotBlank()) {
+                        Text(
+                            text = projectName,
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 SkeinTonalCircleButton(
                     icon = Icons.Outlined.Refresh,
                     contentDescription = skeinString(SkeinStr.common_refresh),
@@ -874,14 +901,11 @@ fun MemoriesSheet(
                 )
             }
 
-            // Gliding spring pill switcher for Project / Session scope
+            // Gliding spring pill switcher for Project / Template / Office (/ Session) scopes
             SkeinSlidingPillBar(
-                labels = listOf(
-                    skeinString(SkeinStr.memories_scope_project),
-                    skeinString(SkeinStr.memories_scope_session),
-                ),
+                labels = scopeTabs.map { skeinString(it.second) },
                 selectedIndex = scopeIndex,
-                onSelect = { idx -> activeScope = if (idx == 0) "project" else "session" },
+                onSelect = { idx -> activeScope = scopeTabs.getOrElse(idx) { scopeTabs.first() }.first },
                 height = 42.dp,
             )
 
@@ -894,16 +918,19 @@ fun MemoriesSheet(
                 AnimatedContent(
                     targetState = activeScope,
                     transitionSpec = {
-                        val dir = if (targetState == "session") 1 else -1
-                        SkeinMotion.tabSwitchTransition(direction = dir, reducedMotion = reducedMotion)
+                        val fromIdx = scopeTabs.indexOfFirst { it.first == initialState }.coerceAtLeast(0)
+                        val toIdx = scopeTabs.indexOfFirst { it.first == targetState }.coerceAtLeast(0)
+                        SkeinMotion.tabSwitchTransition(direction = toIdx - fromIdx, reducedMotion = reducedMotion)
                     },
                     label = "memories-scope-tab",
                 ) { scope ->
-                    val scopeMemories = remember(memories, scope, session.id) {
+                    val scopeMemories = remember(memories, scope, session?.id) {
                         memories.filter { rec ->
                             when (scope) {
                                 "session" -> rec.scope.equals("session", ignoreCase = true) &&
-                                    (rec.sessionId.isBlank() || rec.sessionId == session.id)
+                                    (rec.sessionId.isBlank() || rec.sessionId == session?.id)
+                                "template" -> rec.scope.equals("template", ignoreCase = true)
+                                "office" -> rec.scope.equals("office", ignoreCase = true)
                                 else -> rec.scope.isBlank() || rec.scope.equals("project", ignoreCase = true)
                             }
                         }
@@ -955,16 +982,29 @@ fun MemoriesSheet(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f),
                                             )
+                                            val scopeLabelKey = when (rec.scope.trim().lowercase()) {
+                                                "session" -> SkeinStr.memories_scope_session
+                                                "template" -> SkeinStr.memories_scope_template
+                                                "office" -> SkeinStr.memories_scope_office
+                                                else -> SkeinStr.memories_scope_project
+                                            }
                                             SkeinPill(
-                                                label = skeinString(
-                                                    if (rec.scope.equals("session", ignoreCase = true)) {
-                                                        SkeinStr.memories_scope_session
-                                                    } else {
-                                                        SkeinStr.memories_scope_project
-                                                    },
-                                                ),
+                                                label = skeinString(scopeLabelKey),
                                                 accentColor = colors.textMuted,
                                             )
+                                            if (onDeleteMemory != null) {
+                                                SkeinTonalCircleButton(
+                                                    icon = Icons.Outlined.DeleteOutline,
+                                                    contentDescription = skeinString(SkeinStr.memories_delete_cd),
+                                                    onClick = {
+                                                        onDeleteMemory(rec.scope.ifBlank { scope }, rec.key)
+                                                    },
+                                                    size = 32.dp,
+                                                    iconSize = 16.dp,
+                                                    containerColor = Color.Transparent,
+                                                    contentColor = tokens.statusFailed,
+                                                )
+                                            }
                                         }
                                         SelectionContainer {
                                             Text(

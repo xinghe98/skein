@@ -541,12 +541,18 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 				ui.Spacer()
 			})
 
+			app.renderHeaderWorkspaceProfilePill(isCompactCenter)
+			app.renderHeaderWideReadingBtn(isNarrowCenter)
+
 			ui.Show(func() bool {
 				app.shellRev.Get()
 				app.sidebarRev.Get()
 				app.timelineRev.Get()
 				app.diffRev.Get()
 				app.overlayRev.Get()
+				if !app.activeProjectIsGit() {
+					return false
+				}
 				open := ensureBool(&app.commitPopoverOpen).Get()
 				cur := app.activeThread()
 				return cur != nil && (cur.Additions > 0 || cur.Deletions > 0 || app.mergeConflict != nil || open || (cur.SourceBranch() != "" && cur.SourceBranch() != app.resolveMergeTargetBranch(cur)))
@@ -1168,7 +1174,16 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 		return out
 	}, nil)
 
-	ui.Column().Key("chat-pane").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+	ui.Column().Key("chat-pane").
+		Style(style.Width(style.Fill), style.Height(style.Fill)).
+		OnFileDragOver(func(over bool) {
+			ensureBool(&app.composerFileDragOver).Set(over)
+		}).
+		OnFileDrop(func(files []string) {
+			ensureBool(&app.composerFileDragOver).Set(false)
+			app.handleDroppedLocalFiles(files)
+		}).
+		Children(func() {
 		// Centered MessagesTimeline with optional right-edge Turn Minimap Rail
 		timelineRow := ui.Row().Style(style.Grow(1), style.Width(style.Fill))
 		timelineRow.OnPressInside(func() {
@@ -1814,7 +1829,19 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 		// (which ran parallel to the expanded thinking rail).
 		tickY := timelineFocusTickOffset(item.role)
 		col := ui.Column().Key(fmt.Sprintf("timeline-msg-col-%d", msgID)).
-			Style(style.Grow(1), style.MaxWidth(760), style.Gap(8), style.Padding(0, 0, 0, timelineFocusSlotW))
+			Style(
+				style.Grow(1),
+				style.MaxWidth(func() style.Length {
+					app.shellRev.Get()
+					app.settingsRev.Get()
+					if app.wideReading {
+						return style.Px(1120)
+					}
+					return style.Px(760)
+				}),
+				style.Gap(8),
+				style.Padding(0, 0, 0, timelineFocusSlotW),
+			)
 
 		tickFocused := false
 		tickCol := style.Transparent
@@ -2132,7 +2159,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 						app.renderAssistantSearchSnippetPill(spec, curMsg, k.searchQuery)
 					}
 				}
-				markdown.Stream(
+				mv := markdown.Stream(
 					func() string {
 						app.timelineRev.Get()
 						_, curMsg := resolve()
@@ -2151,6 +2178,10 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 					},
 					&app.mdOpts,
 				)
+				if app.activeMarkdownViews == nil {
+					app.activeMarkdownViews = make(map[int]*markdown.ViewElement)
+				}
+				app.activeMarkdownViews[msgID] = mv
 			})
 
 			app.renderTimelineAssistantFooter(threadID, msgID, msgIdxFn)
@@ -4194,6 +4225,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 		sidebarRev    uint64
 		pickerOpen    bool
 		remoteOpen    bool
+		archivedOpen  bool
 		projectOpen   bool
 		accessOpen    bool
 		whereOpen     bool
@@ -4220,6 +4252,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 			sidebarRev:    app.sidebarRev.Get(),
 			pickerOpen:    ensureBool(&app.pickerOpen).Get(),
 			remoteOpen:    ensureBool(&app.remoteModalOpen).Get(),
+			archivedOpen:  ensureBool(&app.archivedModalOpen).Get(),
 			projectOpen:   ensureBool(&app.projectModalOpen).Get(),
 			accessOpen:    ensureBool(&app.accessPopoverOpen).Get(),
 			whereOpen:     ensureBool(&app.wherePopoverOpen).Get(),
@@ -4276,6 +4309,13 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 	})
 
 	card := ui.Column().Key("chat-composer").
+		OnFileDragOver(func(over bool) {
+			ensureBool(&app.composerFileDragOver).Set(over)
+		}).
+		OnFileDrop(func(files []string) {
+			ensureBool(&app.composerFileDragOver).Set(false)
+			app.handleDroppedLocalFiles(files)
+		}).
 		Style(
 			style.Width(style.Fill),
 			style.Radius(RadiusComposer),
@@ -4286,6 +4326,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 				app.composerRev.Get()
 				app.overlayRev.Get()
 				app.shellRev.Get()
+				dragOver := ensureBool(&app.composerFileDragOver).Get()
 				winH := c.Size().Get().Height
 				spec := app.currentTheme()
 
@@ -4302,7 +4343,10 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 				borderCol := spec.Tokens.HairlineBorder
 				inComposer := app.vim.Context() == vim.CtxComposer
 				mode := app.vim.Mode()
-				if inComposer {
+				if dragOver {
+					borderW = 2
+					borderCol = style.Palette.Accent
+				} else if inComposer {
 					borderW = 2
 					if !app.vimEnabled {
 						borderCol = style.Palette.Accent
@@ -4328,6 +4372,24 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 				)
 			}),
 		)
+
+	var paintedContextUsage *client.ContextWindowUsage
+	var paintedContextSpec ThemeSpec
+	ui.Effect(func() {
+		app.themeRev.Get()
+		app.composerRev.Get()
+		app.timelineRev.Get()
+		app.sidebarRev.Get()
+		app.shellRev.Get()
+		paintedContextUsage = app.activeComposerContextUsage()
+		paintedContextSpec = app.currentTheme()
+		card.Repaint()
+	})
+	card.Draw(func(p *ui.Painter, r ui.Rect) {
+		drawComposerTopEdgeContextBar(p, r, paintedContextUsage, paintedContextSpec, RadiusComposer)
+	})
+
+	contextDetailExpanded := ui.NewSignal(false)
 
 	card.Children(func() {
 		ui.Show(func() bool {
@@ -4400,6 +4462,9 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 			})
 		})
 
+		app.renderComposerDropBanner()
+		app.renderComposerAttachmentChips()
+
 		// Retained composer editor.View — mounted once for the lifetime of chat-pane.
 		editorEl := ctrl.buildView("composer-input").
 			Style(
@@ -4465,10 +4530,12 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 			editorEl.AutoFocus()
 		}
 
-		// Bottom composer controls: quiet leading hint/IME on the left, 28x28
-		// circular monochrome action button(s) anchored cleanly to the right.
+		// Bottom composer controls: quiet '+' attach trigger & leading hint/IME on the left,
+		// 28x28 circular monochrome action button(s) anchored cleanly to the right.
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(Space2)).Children(func() {
 			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
+				app.renderComposerAttachButtonAndMenu()
+
 				type leadingStatusKey struct {
 					mode         int // 0=none, 1=starting, 2=auto-steer, 3=enter-hint
 					startHarness protocol.HarnessKind
@@ -4485,7 +4552,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 					th := app.activeThread()
 					running := app.isThreadRunning(th)
 					starting := app.sessionCreateInFlight
-					hasDraft := strings.TrimSpace(app.composerDraft) != ""
+					hasDraft := strings.TrimSpace(app.composerDraft) != "" || len(app.composerAttachments) > 0
 					inComposer := app.vim.Context() == vim.CtxComposer
 					mode := app.vim.Mode()
 					hideEnterHint := app.vimEnabled && inComposer && (mode == vim.ModeVisual || mode == vim.ModeOpPending || ctrl.buf.Visual() != vim.VisualNone || ctrl.buf.PendingOp() != "")
@@ -4555,6 +4622,8 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 			})
 
 			ui.Row().Style(style.Align(style.Center), style.Gap(Space2), style.NoShrink(true)).Children(func() {
+				app.renderComposerContextReadout(contextDetailExpanded)
+
 				type composerActionKey struct {
 					running       bool
 					hasThread     bool
@@ -4584,7 +4653,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 					return composerActionKey{
 						running:       app.isThreadRunning(th),
 						hasThread:     th != nil,
-						hasDraft:      strings.TrimSpace(app.composerDraft) != "",
+						hasDraft:      strings.TrimSpace(app.composerDraft) != "" || len(app.composerAttachments) > 0,
 						starting:      app.sessionCreateInFlight,
 						syncing:       app.isActiveHostSyncing(),
 						canCancel:     canCancel,
@@ -4724,6 +4793,8 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 				})
 			})
 		})
+
+		app.renderComposerContextDetailDrawer(contextDetailExpanded)
 	})
 
 	app.renderComposerAutocompleteOverlay(app.currentTheme(), card, nil, 0)

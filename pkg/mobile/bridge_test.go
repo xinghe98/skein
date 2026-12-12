@@ -3840,3 +3840,308 @@ func TestMobileBridgeGetUsageSummaryJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestMobileBridgeOfficeRPCsAndPresenterHelpers(t *testing.T) {
+	relaySrv, relayID := newMockRelayServer(t)
+
+	var (
+		mu          sync.Mutex
+		deletedMems []protocol.MemoryDeleteParams
+		lastProfile protocol.ProjectSetProfileParams
+	)
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        "host-office-mob",
+					HostName:      "office-mob",
+					DaemonVersion: "0.2.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    0,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsReplay:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{CurrentSeq: 0})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodProjectSetProfile:
+				var p protocol.ProjectSetProfileParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastProfile = p
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.Project{
+					ID:               p.ProjectID,
+					HostID:           "local",
+					Name:             "Q4 Deck",
+					RootPath:         "/docs/q4",
+					WorkspaceKind:    protocol.WorkspaceKindFolder,
+					WorkspaceProfile: p.WorkspaceProfile,
+					UpdatedAt:        now,
+				})
+			case protocol.MethodWorkspaceArtifacts:
+				var p protocol.WorkspaceArtifactsParams
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.WorkspaceArtifactsResult{
+					ProjectID: p.ProjectID,
+					RootPath:  "/docs/q4",
+					Artifacts: []protocol.ArtifactInfo{
+						{
+							Path:        "metrics.xlsx",
+							Name:        "metrics.xlsx",
+							Category:    protocol.ArtifactCategorySpreadsheet,
+							SizeBytes:   2048,
+							Binary:      true,
+							ModifiedAt:  now,
+							Previewable: true,
+						},
+					},
+				})
+			case protocol.MethodWorkspaceReadFile:
+				var p protocol.WorkspaceReadFileParams
+				_ = json.Unmarshal(req.Params, &p)
+				data := []byte("hello-office")
+				resp, _ = protocol.NewResponse(*req.ID, protocol.WorkspaceReadFileResult{
+					Path:       p.Path,
+					Name:       p.Path,
+					MimeType:   "text/plain; charset=utf-8",
+					SizeBytes:  int64(len(data)),
+					Offset:     p.Offset,
+					BytesRead:  len(data),
+					DataBase64: base64.StdEncoding.EncodeToString(data),
+					EOF:        true,
+					SHA256:     "abc123",
+				})
+			case protocol.MethodWorkspacePreviewTable:
+				var p protocol.WorkspacePreviewTableParams
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.WorkspaceTablePreview{
+					Path:        p.Path,
+					Format:      "xlsx",
+					Sheets:      []string{"Sheet1", "Sheet2"},
+					ActiveSheet: "Sheet1",
+					TotalRows:   1,
+					TotalCols:   2,
+					Headers:     []string{"Item", "Amount"},
+					Rows:        [][]string{{"Licenses", "4200"}},
+				})
+			case protocol.MethodWorkspaceStageAttachment:
+				var p protocol.WorkspaceStageAttachmentParams
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.WorkspaceStageAttachmentResult{
+					Path:         "/docs/q4/.skein/inbox/" + p.FileName,
+					RelativePath: ".skein/inbox/" + p.FileName,
+					SizeBytes:    12,
+					MimeType:     p.MimeType,
+					Category:     protocol.ClassifyArtifactCategory(p.FileName),
+					Summary:      "Staged OK",
+				})
+			case protocol.MethodWorkspaceBackups:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.WorkspaceBackupsResult{
+					Backups: []protocol.WorkspaceBackupEntry{
+						{
+							ID:           "bkp-99",
+							OriginalPath: "metrics.xlsx",
+							BackupPath:   ".skein/backups/bkp-99.xlsx",
+							SizeBytes:    2000,
+							CreatedAt:    now,
+							Reason:       "auto",
+						},
+					},
+				})
+			case protocol.MethodWorkspaceRestoreBackup:
+				var p protocol.WorkspaceRestoreBackupParams
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.WorkspaceRestoreBackupResult{
+					RestoredPath: "metrics.xlsx",
+					BackupID:     p.BackupID,
+				})
+			case protocol.MethodMemoryDelete:
+				var p protocol.MemoryDeleteParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				deletedMems = append(deletedMems, p)
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"deleted": true})
+			case protocol.MethodDaemonOfficeToolchain:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.OfficeToolchainReport{
+					CheckedAt:       now,
+					PythonAvailable: true,
+					PythonVersion:   "3.12.2",
+					Tools: []protocol.OfficeToolStatus{
+						{Name: "openpyxl", Kind: "python_pkg", Available: true, Version: "3.1.5"},
+					},
+				})
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+	startMockRelayHost(t, relaySrv, relayID, serveHostStream)
+
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+
+	hostBytes, _ := json.Marshal(protocol.HostInfo{
+		ID:                  "host-office-mob",
+		Name:                "office-mob",
+		Mode:                protocol.TransportRelay,
+		Address:             relaySrv.URL(),
+		RelayURL:            relaySrv.URL(),
+		RelayRouteID:        relayID.RouteID,
+		HostPublicKeyX25519: relayID.PublicKeyX25519,
+	})
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok-office"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost("host-office-mob"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	projJSON, err := bridge.SetProjectProfileJSON("host-office-mob", "proj-q4", "office")
+	if err != nil {
+		t.Fatalf("SetProjectProfileJSON: %v", err)
+	}
+	var proj protocol.Project
+	if err := json.Unmarshal([]byte(projJSON), &proj); err != nil || proj.WorkspaceProfile != protocol.WorkspaceProfileOffice || proj.HostID != "host-office-mob" {
+		t.Fatalf("unexpected SetProjectProfileJSON result=%s err=%v", projJSON, err)
+	}
+	mu.Lock()
+	gotProfile := lastProfile
+	mu.Unlock()
+	if gotProfile.ProjectID != "proj-q4" || gotProfile.WorkspaceProfile != protocol.WorkspaceProfileOffice {
+		t.Fatalf("unexpected server profile params: %+v", gotProfile)
+	}
+
+	artJSON, err := bridge.ListWorkspaceArtifactsJSON("host-office-mob", "proj-q4", "", "", "spreadsheet", 50)
+	if err != nil {
+		t.Fatalf("ListWorkspaceArtifactsJSON: %v", err)
+	}
+	var artRes protocol.WorkspaceArtifactsResult
+	if err := json.Unmarshal([]byte(artJSON), &artRes); err != nil || len(artRes.Artifacts) != 1 || artRes.Artifacts[0].Name != "metrics.xlsx" {
+		t.Fatalf("unexpected ListWorkspaceArtifactsJSON: %s (%v)", artJSON, err)
+	}
+
+	chunkJSON, err := bridge.ReadWorkspaceFileChunkJSON("host-office-mob", "proj-q4", "", "notes.txt", 0, 1024)
+	if err != nil {
+		t.Fatalf("ReadWorkspaceFileChunkJSON: %v", err)
+	}
+	var chunkRes protocol.WorkspaceReadFileResult
+	if err := json.Unmarshal([]byte(chunkJSON), &chunkRes); err != nil || !chunkRes.EOF || chunkRes.BytesRead != 12 {
+		t.Fatalf("unexpected ReadWorkspaceFileChunkJSON: %s (%v)", chunkJSON, err)
+	}
+
+	tblJSON, err := bridge.PreviewWorkspaceTableJSON("host-office-mob", "proj-q4", "", "metrics.xlsx", "Sheet1", 0, 100, 20)
+	if err != nil {
+		t.Fatalf("PreviewWorkspaceTableJSON: %v", err)
+	}
+	var tblRes protocol.WorkspaceTablePreview
+	if err := json.Unmarshal([]byte(tblJSON), &tblRes); err != nil || tblRes.ActiveSheet != "Sheet1" || len(tblRes.Rows) != 1 {
+		t.Fatalf("unexpected PreviewWorkspaceTableJSON: %s (%v)", tblJSON, err)
+	}
+
+	stageJSON, err := bridge.StageWorkspaceAttachmentJSON("host-office-mob", "proj-q4", "", "draft.docx", protocol.DetectMimeTypeByPath("draft.docx"), base64.StdEncoding.EncodeToString([]byte("docx-content")))
+	if err != nil {
+		t.Fatalf("StageWorkspaceAttachmentJSON: %v", err)
+	}
+	var stageRes protocol.WorkspaceStageAttachmentResult
+	if err := json.Unmarshal([]byte(stageJSON), &stageRes); err != nil || stageRes.Category != protocol.ArtifactCategoryDocument {
+		t.Fatalf("unexpected StageWorkspaceAttachmentJSON: %s (%v)", stageJSON, err)
+	}
+
+	bkpJSON, err := bridge.ListWorkspaceBackupsJSON("host-office-mob", "proj-q4", "", "metrics.xlsx")
+	if err != nil {
+		t.Fatalf("ListWorkspaceBackupsJSON: %v", err)
+	}
+	var bkpRes protocol.WorkspaceBackupsResult
+	if err := json.Unmarshal([]byte(bkpJSON), &bkpRes); err != nil || len(bkpRes.Backups) != 1 || bkpRes.Backups[0].ID != "bkp-99" {
+		t.Fatalf("unexpected ListWorkspaceBackupsJSON: %s (%v)", bkpJSON, err)
+	}
+
+	restJSON, err := bridge.RestoreWorkspaceBackupJSON("host-office-mob", "proj-q4", "", "bkp-99")
+	if err != nil {
+		t.Fatalf("RestoreWorkspaceBackupJSON: %v", err)
+	}
+	var restRes protocol.WorkspaceRestoreBackupResult
+	if err := json.Unmarshal([]byte(restJSON), &restRes); err != nil || restRes.BackupID != "bkp-99" {
+		t.Fatalf("unexpected RestoreWorkspaceBackupJSON: %s (%v)", restJSON, err)
+	}
+
+	if err := bridge.DeleteMemory("host-office-mob", "proj-q4", "project", "tone"); err != nil {
+		t.Fatalf("DeleteMemory: %v", err)
+	}
+	mu.Lock()
+	gotDel := append([]protocol.MemoryDeleteParams(nil), deletedMems...)
+	mu.Unlock()
+	if len(gotDel) != 1 || gotDel[0].Key != "tone" {
+		t.Fatalf("unexpected DeleteMemory records: %+v", gotDel)
+	}
+
+	tcJSON, err := bridge.ProbeOfficeToolchainJSON("host-office-mob", true)
+	if err != nil {
+		t.Fatalf("ProbeOfficeToolchainJSON: %v", err)
+	}
+	var tcRes protocol.OfficeToolchainReport
+	if err := json.Unmarshal([]byte(tcJSON), &tcRes); err != nil || !tcRes.PythonAvailable || len(tcRes.Tools) != 1 {
+		t.Fatalf("unexpected ProbeOfficeToolchainJSON: %s (%v)", tcJSON, err)
+	}
+
+	// Stateless Layer 1 Presenter helpers.
+	filesJSON, _ := json.Marshal([]protocol.DiffFileStat{
+		{Path: "~$lock.xlsx", Status: "M"},
+		{Path: "q4.xlsx", Status: "M", Binary: true},
+	})
+	orderedJSON, err := bridge.OrderDiffFilesForProfileJSON(string(filesJSON), "smart", "office")
+	if err != nil {
+		t.Fatalf("OrderDiffFilesForProfileJSON: %v", err)
+	}
+	var ordered []protocol.OrderedDiffFile
+	if err := json.Unmarshal([]byte(orderedJSON), &ordered); err != nil || len(ordered) != 2 || ordered[0].Stat.Path != "q4.xlsx" {
+		t.Fatalf("unexpected OrderDiffFilesForProfileJSON: %s (%v)", orderedJSON, err)
+	}
+
+	md := "# Title\n\n| A | B |\n|---|---|\n| 1 | 2 |\n"
+	tablesJSON, err := bridge.ExtractMarkdownTablesJSON(md)
+	if err != nil {
+		t.Fatalf("ExtractMarkdownTablesJSON: %v", err)
+	}
+	var tables []protocol.MarkdownTable
+	if err := json.Unmarshal([]byte(tablesJSON), &tables); err != nil || len(tables) != 1 {
+		t.Fatalf("unexpected ExtractMarkdownTablesJSON: %s (%v)", tablesJSON, err)
+	}
+	oneTblJSON, _ := json.Marshal(tables[0])
+	tsv, err := bridge.FormatMarkdownTableTSV(string(oneTblJSON))
+	if err != nil || !strings.Contains(tsv, "A\tB\n1\t2") {
+		t.Fatalf("unexpected FormatMarkdownTableTSV: %q err=%v", tsv, err)
+	}
+	csvStr, err := bridge.FormatMarkdownTableCSV(string(oneTblJSON), true)
+	if err != nil || !strings.HasPrefix(csvStr, "\xEF\xBB\xBF") || !strings.Contains(csvStr, "1,2") {
+		t.Fatalf("unexpected FormatMarkdownTableCSV: %q err=%v", csvStr, err)
+	}
+	plain := bridge.StripMarkdownToPlainText(md)
+	if !strings.Contains(plain, "Title") || strings.Contains(plain, "# Title") {
+		t.Fatalf("unexpected StripMarkdownToPlainText: %q", plain)
+	}
+	outlineJSON, err := bridge.ExtractMarkdownOutlineJSON(md)
+	if err != nil {
+		t.Fatalf("ExtractMarkdownOutlineJSON: %v", err)
+	}
+	var outline []protocol.OutlineHeading
+	if err := json.Unmarshal([]byte(outlineJSON), &outline); err != nil || len(outline) != 1 || outline[0].Title != "Title" {
+		t.Fatalf("unexpected ExtractMarkdownOutlineJSON: %s (%v)", outlineJSON, err)
+	}
+}

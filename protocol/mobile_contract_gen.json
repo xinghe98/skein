@@ -605,6 +605,38 @@
       "throws": true
     },
     {
+      "go_name": "DeleteMemory",
+      "kotlin_name": "deleteMemory",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "scope",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "key",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
       "go_name": "DeleteSession",
       "kotlin_name": "deleteSession",
       "source_file": "pkg/mobile/bridge.go",
@@ -709,6 +741,83 @@
       ],
       "kotlin_return": "Boolean",
       "throws": false
+    },
+    {
+      "go_name": "ExtractMarkdownOutlineJSON",
+      "kotlin_name": "extractMarkdownOutlineJSON",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "markdown",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ExtractMarkdownTablesJSON",
+      "kotlin_name": "extractMarkdownTablesJSON",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "markdown",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "FormatMarkdownTableCSV",
+      "kotlin_name": "formatMarkdownTableCSV",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "tableJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "withBOM",
+          "go_type": "bool",
+          "kotlin_type": "Boolean"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "FormatMarkdownTableTSV",
+      "kotlin_name": "formatMarkdownTableTSV",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "tableJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
     },
     {
       "go_name": "FormatSingleHunkPatchJSON",
@@ -1177,6 +1286,82 @@
       "throws": true
     },
     {
+      "go_name": "ListWorkspaceArtifactsJSON",
+      "kotlin_name": "listWorkspaceArtifactsJSON",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "query",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "category",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "limit",
+          "go_type": "int",
+          "kotlin_type": "Long"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ListWorkspaceBackupsJSON",
+      "kotlin_name": "listWorkspaceBackupsJSON",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "filePath",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
       "go_name": "ListWorktreeFilesJSON",
       "kotlin_name": "listWorktreeFilesJSON",
       "source_file": "pkg/mobile/bridge.go",
@@ -1404,6 +1589,34 @@
       "throws": true
     },
     {
+      "go_name": "OrderDiffFilesForProfileJSON",
+      "kotlin_name": "orderDiffFilesForProfileJSON",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "filesJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "mode",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "profile",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
       "go_name": "OrderDiffFilesJSON",
       "kotlin_name": "orderDiffFilesJSON",
       "source_file": "pkg/mobile/bridge.go",
@@ -1525,6 +1738,82 @@
       "throws": true
     },
     {
+      "go_name": "PreviewWorkspaceTableJSON",
+      "kotlin_name": "previewWorkspaceTableJSON",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "filePath",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sheet",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "offsetRow",
+          "go_type": "int",
+          "kotlin_type": "Long"
+        },
+        {
+          "name": "maxRows",
+          "go_type": "int",
+          "kotlin_type": "Long"
+        },
+        {
+          "name": "maxCols",
+          "go_type": "int",
+          "kotlin_type": "Long"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ProbeOfficeToolchainJSON",
+      "kotlin_name": "probeOfficeToolchainJSON",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "force",
+          "go_type": "bool",
+          "kotlin_type": "Boolean"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
       "go_name": "PromoteQueuedTurnJSON",
       "kotlin_name": "promoteQueuedTurnJSON",
       "source_file": "pkg/mobile/bridge.go",
@@ -1602,6 +1891,49 @@
         },
         {
           "name": "limit",
+          "go_type": "int",
+          "kotlin_type": "Long"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "ReadWorkspaceFileChunkJSON",
+      "kotlin_name": "readWorkspaceFileChunkJSON",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "filePath",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "offset",
+          "go_type": "int64",
+          "kotlin_type": "Long"
+        },
+        {
+          "name": "maxBytes",
           "go_type": "int",
           "kotlin_type": "Long"
         }
@@ -1895,6 +2227,39 @@
       "throws": true
     },
     {
+      "go_name": "RestoreWorkspaceBackupJSON",
+      "kotlin_name": "restoreWorkspaceBackupJSON",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "backupID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
       "go_name": "ResumeConnections",
       "kotlin_name": "resumeConnections",
       "source_file": "pkg/mobile/bridge.go",
@@ -2087,6 +2452,34 @@
       "go_returns": [],
       "kotlin_return": "Unit",
       "throws": false
+    },
+    {
+      "go_name": "SetProjectProfileJSON",
+      "kotlin_name": "setProjectProfileJSON",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "workspaceProfile",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
     },
     {
       "go_name": "SetSessionAccessMode",
@@ -2324,6 +2717,49 @@
       "throws": true
     },
     {
+      "go_name": "StageWorkspaceAttachmentJSON",
+      "kotlin_name": "stageWorkspaceAttachmentJSON",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "worktreeID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "fileName",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "mimeType",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "dataBase64",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
       "go_name": "StartTurn",
       "kotlin_name": "startTurn",
       "source_file": "pkg/mobile/bridge.go",
@@ -2508,6 +2944,23 @@
       ],
       "kotlin_return": "String",
       "throws": true
+    },
+    {
+      "go_name": "StripMarkdownToPlainText",
+      "kotlin_name": "stripMarkdownToPlainText",
+      "source_file": "pkg/mobile/office_bridge.go",
+      "params": [
+        {
+          "name": "markdown",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string"
+      ],
+      "kotlin_return": "String",
+      "throws": false
     },
     {
       "go_name": "SubmitAnnotationsJSON",
