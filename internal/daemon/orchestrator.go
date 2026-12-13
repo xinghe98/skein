@@ -129,20 +129,23 @@ type liveSession struct {
 	harness      protocol.HarnessKind
 	handle       adapter.SessionHandle
 
-	mu               sync.Mutex
-	activeTurn       *turnState
-	pendingSteers    []*steerState
-	queuedTurns      []queuedTurn
-	dispatchingCount int
-	abortedTurns     map[string]struct{}
-	toolKinds        map[string]string
-	lastDiffPatch    string
-	lastDiffSig      string
-	hasDiffBaseline  bool
-	lastMemoryDigest string
-	titleLocale      string
-	titleUserLocked  bool
-	titleMetaLoaded  bool
+	mu                sync.Mutex
+	activeTurn        *turnState
+	pendingSteers     []*steerState
+	queuedTurns       []queuedTurn
+	dispatchingCount  int
+	abortedTurns      map[string]struct{}
+	toolKinds         map[string]string
+	lastDiffPatch     string
+	lastDiffSig       string
+	hasDiffBaseline   bool
+	diffRefreshActive bool
+	diffRefreshDirty  bool
+	diffPendingTurnID string
+	lastMemoryDigest  string
+	titleLocale       string
+	titleUserLocked   bool
+	titleMetaLoaded   bool
 
 	diffMu sync.Mutex
 }
@@ -4783,101 +4786,156 @@ func (o *Orchestrator) computeWorktreeDiff(ctx context.Context, projectID, workt
 }
 
 func (o *Orchestrator) triggerBackgroundDiffRefresh(ls *liveSession, turnID string) {
-	if (o.worktreeMgr == nil && o.folderTracker == nil) || strings.TrimSpace(ls.worktreePath) == "" {
+	if ls == nil || (o.worktreeMgr == nil && o.folderTracker == nil) || strings.TrimSpace(ls.worktreePath) == "" {
 		return
 	}
-	o.goBg(func() {
-		ls.diffMu.Lock()
-		defer ls.diffMu.Unlock()
-
-		if o.bgCtx.Err() != nil {
-			return
+	ls.mu.Lock()
+	if ls.diffRefreshActive {
+		ls.diffRefreshDirty = true
+		if turnID != "" {
+			ls.diffPendingTurnID = turnID
 		}
-		// Let an already-started short git diff finish naturally instead of forcibly
-		// terminating git mid-flight (on Windows, terminating the git.exe shim can
-		// leave a child process holding stdout/stderr pipes open).
-		diffRunCtx, diffRunCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		diffPayload, err := o.computeWorktreeDiff(diffRunCtx, ls.projectID, ls.worktreePath)
-		diffRunCancel()
-		if err != nil || o.bgCtx.Err() != nil {
-			return
-		}
-		if ls.worktreeID != "" {
-			diffPayload.WorktreeID = ls.worktreeID
-		}
-
-		diffCtx, cancel := context.WithTimeout(o.bgCtx, 5*time.Second)
-		defer cancel()
-
-		diffSig := computeDiffSignature(diffPayload)
-		ls.mu.Lock()
-		hadBaseline := ls.hasDiffBaseline
-		unchanged := (hadBaseline && ls.lastDiffSig == diffSig) ||
-			(!hadBaseline && diffSig == "")
-		ls.lastDiffPatch = diffPayload.Patch
-		ls.lastDiffSig = diffSig
-		ls.hasDiffBaseline = true
 		ls.mu.Unlock()
+		return
+	}
+	ls.diffRefreshActive = true
+	ls.diffRefreshDirty = false
+	ls.diffPendingTurnID = ""
+	ls.mu.Unlock()
 
-		if ls.worktreeID != "" {
-			if wt, wtErr := o.store.GetWorktree(diffCtx, ls.worktreeID); wtErr == nil {
-				wt.Additions = diffPayload.TotalAdditions
-				wt.Deletions = diffPayload.TotalDeletions
-				wt.ChangedFiles = len(diffPayload.Files)
-				wt.Dirty = diffPayload.Patch != "" || len(diffPayload.Files) > 0
-				wt.UpdatedAt = time.Now().UTC()
-				_ = o.store.UpsertWorktree(diffCtx, wt)
+	started := o.goBg(func() {
+		released := false
+		defer func() {
+			if released {
+				return
 			}
-		}
+			ls.mu.Lock()
+			ls.diffRefreshActive = false
+			ls.diffRefreshDirty = false
+			ls.diffPendingTurnID = ""
+			ls.mu.Unlock()
+		}()
 
-		if unchanged && !hadBaseline && diffSig == "" && o.hasStaleSessionDiffStats(diffCtx, ls) {
-			unchanged = false
-		}
+		curTurnID := turnID
+		for {
+			o.runBackgroundDiffRefreshPass(ls, curTurnID)
 
-		if unchanged {
-			return
-		}
-		if ls.worktreeID == "" {
-			if env, appErr := o.store.AppendEvent(diffCtx, ls.sessionID, turnID, protocol.EventDiffUpdated, diffPayload); appErr == nil {
-				o.hub.Publish(env)
-			}
-			return
-		}
-
-		// Shared-worktree diff fan-out: notify ALL non-archived sibling sessions bound to ls.worktreeID.
-		sessions, listErr := o.store.ListSessions(diffCtx, ls.projectID, false)
-		if listErr != nil {
-			if env, appErr := o.store.AppendEvent(diffCtx, ls.sessionID, turnID, protocol.EventDiffUpdated, diffPayload); appErr == nil {
-				o.hub.Publish(env)
-			}
-			return
-		}
-		emittedSelf := false
-		for _, sess := range sessions {
-			if sess.WorktreeID != ls.worktreeID {
+			ls.mu.Lock()
+			if ls.diffRefreshDirty && o.bgCtx.Err() == nil {
+				curTurnID = ls.diffPendingTurnID
+				ls.diffRefreshDirty = false
+				ls.diffPendingTurnID = ""
+				ls.mu.Unlock()
 				continue
 			}
-			evTurnID := ""
-			if sess.ID == ls.sessionID {
-				evTurnID = turnID
-				emittedSelf = true
-			} else if sib, ok := o.getLiveSession(sess.ID); ok && sib != nil {
-				sib.mu.Lock()
-				sib.lastDiffPatch = diffPayload.Patch
-				sib.lastDiffSig = diffSig
-				sib.hasDiffBaseline = true
-				sib.mu.Unlock()
-			}
-			if env, appErr := o.store.AppendEvent(diffCtx, sess.ID, evTurnID, protocol.EventDiffUpdated, diffPayload); appErr == nil {
-				o.hub.Publish(env)
-			}
-		}
-		if !emittedSelf {
-			if env, appErr := o.store.AppendEvent(diffCtx, ls.sessionID, turnID, protocol.EventDiffUpdated, diffPayload); appErr == nil {
-				o.hub.Publish(env)
-			}
+			ls.diffRefreshActive = false
+			ls.diffRefreshDirty = false
+			ls.diffPendingTurnID = ""
+			released = true
+			ls.mu.Unlock()
+			return
 		}
 	})
+	if !started {
+		ls.mu.Lock()
+		ls.diffRefreshActive = false
+		ls.diffRefreshDirty = false
+		ls.diffPendingTurnID = ""
+		ls.mu.Unlock()
+	}
+}
+
+func (o *Orchestrator) runBackgroundDiffRefreshPass(ls *liveSession, turnID string) {
+	ls.diffMu.Lock()
+	defer ls.diffMu.Unlock()
+
+	if o.bgCtx.Err() != nil {
+		return
+	}
+	// Let an already-started short git diff finish naturally instead of forcibly
+	// terminating git mid-flight (on Windows, terminating the git.exe shim can
+	// leave a child process holding stdout/stderr pipes open).
+	diffRunCtx, diffRunCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	diffPayload, err := o.computeWorktreeDiff(diffRunCtx, ls.projectID, ls.worktreePath)
+	diffRunCancel()
+	if err != nil || o.bgCtx.Err() != nil {
+		return
+	}
+	if ls.worktreeID != "" {
+		diffPayload.WorktreeID = ls.worktreeID
+	}
+
+	diffCtx, cancel := context.WithTimeout(o.bgCtx, 5*time.Second)
+	defer cancel()
+
+	diffSig := computeDiffSignature(diffPayload)
+	ls.mu.Lock()
+	hadBaseline := ls.hasDiffBaseline
+	unchanged := (hadBaseline && ls.lastDiffSig == diffSig) ||
+		(!hadBaseline && diffSig == "")
+	ls.lastDiffPatch = diffPayload.Patch
+	ls.lastDiffSig = diffSig
+	ls.hasDiffBaseline = true
+	ls.mu.Unlock()
+
+	if ls.worktreeID != "" {
+		if wt, wtErr := o.store.GetWorktree(diffCtx, ls.worktreeID); wtErr == nil {
+			wt.Additions = diffPayload.TotalAdditions
+			wt.Deletions = diffPayload.TotalDeletions
+			wt.ChangedFiles = len(diffPayload.Files)
+			wt.Dirty = diffPayload.Patch != "" || len(diffPayload.Files) > 0
+			wt.UpdatedAt = time.Now().UTC()
+			_ = o.store.UpsertWorktree(diffCtx, wt)
+		}
+	}
+
+	if unchanged && !hadBaseline && diffSig == "" && o.hasStaleSessionDiffStats(diffCtx, ls) {
+		unchanged = false
+	}
+
+	if unchanged {
+		return
+	}
+	if ls.worktreeID == "" {
+		if env, appErr := o.store.AppendEvent(diffCtx, ls.sessionID, turnID, protocol.EventDiffUpdated, diffPayload); appErr == nil {
+			o.hub.Publish(env)
+		}
+		return
+	}
+
+	// Shared-worktree diff fan-out: notify ALL non-archived sibling sessions bound to ls.worktreeID.
+	sessions, listErr := o.store.ListSessions(diffCtx, ls.projectID, false)
+	if listErr != nil {
+		if env, appErr := o.store.AppendEvent(diffCtx, ls.sessionID, turnID, protocol.EventDiffUpdated, diffPayload); appErr == nil {
+			o.hub.Publish(env)
+		}
+		return
+	}
+	emittedSelf := false
+	for _, sess := range sessions {
+		if sess.WorktreeID != ls.worktreeID {
+			continue
+		}
+		evTurnID := ""
+		if sess.ID == ls.sessionID {
+			evTurnID = turnID
+			emittedSelf = true
+		} else if sib, ok := o.getLiveSession(sess.ID); ok && sib != nil {
+			sib.mu.Lock()
+			sib.lastDiffPatch = diffPayload.Patch
+			sib.lastDiffSig = diffSig
+			sib.hasDiffBaseline = true
+			sib.mu.Unlock()
+		}
+		if env, appErr := o.store.AppendEvent(diffCtx, sess.ID, evTurnID, protocol.EventDiffUpdated, diffPayload); appErr == nil {
+			o.hub.Publish(env)
+		}
+	}
+	if !emittedSelf {
+		if env, appErr := o.store.AppendEvent(diffCtx, ls.sessionID, turnID, protocol.EventDiffUpdated, diffPayload); appErr == nil {
+			o.hub.Publish(env)
+		}
+	}
 }
 
 func (o *Orchestrator) hasStaleSessionDiffStats(ctx context.Context, ls *liveSession) bool {

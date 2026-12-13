@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,6 +69,7 @@ type controlledSyncStream struct {
 
 	mu                 sync.Mutex
 	deliveredSeqs      []uint64
+	deliveredEnvs      []protocol.EventEnvelope
 	stallNextPush      bool
 	pushStallEnteredCh chan struct{}
 	pushStallReleaseCh chan struct{}
@@ -139,6 +141,7 @@ func (s *controlledSyncStream) WriteFrame(ctx context.Context, frame []byte) err
 				releaseCh = s.pushStallReleaseCh
 			}
 			s.deliveredSeqs = append(s.deliveredSeqs, env.Seq)
+			s.deliveredEnvs = append(s.deliveredEnvs, env)
 			s.mu.Unlock()
 			s.deliveredCount.Add(1)
 
@@ -174,6 +177,22 @@ func (s *controlledSyncStream) hasDeliveredSeq(seq uint64) bool {
 		}
 	}
 	return false
+}
+
+func (s *controlledSyncStream) deliveredSeqsSnapshot() []uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]uint64, len(s.deliveredSeqs))
+	copy(out, s.deliveredSeqs)
+	return out
+}
+
+func (s *controlledSyncStream) deliveredEnvsSnapshot() []protocol.EventEnvelope {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]protocol.EventEnvelope, len(s.deliveredEnvs))
+	copy(out, s.deliveredEnvs)
+	return out
 }
 
 func (s *controlledSyncStream) Close() error {
@@ -408,7 +427,7 @@ func TestSubscribeEventsEmitsDroppedHeartbeatOnTailDrop(t *testing.T) {
 	}
 
 	// Burst #1: stall the subscriber goroutine inside writeEnv for event #1, then
-	// fill the 512-slot EventHub subscriber buffer and drop 5 tail events including
+	// fill the EventHub subscriber buffer and drop 5 tail events including
 	// turn.completed so the client would otherwise sit silently until next heartbeat.
 	stalledCh, releaseStall := stream.armPushStall()
 	ev1, err := st.AppendEvent(ctx, sess.ID, "turn-drop-1", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
@@ -427,18 +446,16 @@ func TestSubscribeEventsEmitsDroppedHeartbeatOnTailDrop(t *testing.T) {
 		t.Fatal("timed out waiting for subscribeEvents to enter first WriteFrame")
 	}
 
-	const hubBufSize = 512
+	hubBufSize := hub.BufferSize()
+	if hubBufSize != 4096 {
+		t.Fatalf("hub.BufferSize() = %d, want 4096", hubBufSize)
+	}
 	const dropCount = 5
+	// Reuse ev1 for in-memory EventHub buffer fillers (avoiding thousands of
+	// redundant SQLite commits) while persisting the dropped tail event in store
+	// so heartbeat.current_seq verifies exact store.CurrentSeq() reporting.
 	for i := 0; i < hubBufSize+dropCount-1; i++ {
-		ev, err := st.AppendEvent(ctx, sess.ID, "turn-drop-1", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
-			MessageID: "m-drop-1",
-			Role:      protocol.RoleAssistant,
-			Delta:     "d",
-		})
-		if err != nil {
-			t.Fatalf("AppendEvent burst1 #%d: %v", i, err)
-		}
-		hub.Publish(ev)
+		hub.Publish(ev1)
 	}
 	tailEv1, err := st.AppendEvent(ctx, sess.ID, "turn-drop-1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
 		TurnID:     "turn-drop-1",
@@ -449,7 +466,7 @@ func TestSubscribeEventsEmitsDroppedHeartbeatOnTailDrop(t *testing.T) {
 	}
 	hub.Publish(tailEv1)
 
-	// Unblock the slow stream so the 512 buffered events drain out and trigger the
+	// Unblock the slow stream so the buffered events drain out and trigger the
 	// immediate tail-drop daemon.heartbeat notification.
 	releaseStall()
 
@@ -468,7 +485,7 @@ func TestSubscribeEventsEmitsDroppedHeartbeatOnTailDrop(t *testing.T) {
 		t.Fatal("timed out waiting for tail-drop daemon.heartbeat after subscriber drained")
 	}
 
-	if got := stream.deliveredCount.Load(); got != 1+hubBufSize {
+	if got := stream.deliveredCount.Load(); got != int64(1+hubBufSize) {
 		t.Fatalf("burst #1 delivered event count = %d, want %d (5 tail events dropped)", got, 1+hubBufSize)
 	}
 	if stream.hasDeliveredSeq(tailEv1.Seq) {
@@ -512,15 +529,7 @@ func TestSubscribeEventsEmitsDroppedHeartbeatOnTailDrop(t *testing.T) {
 	}
 
 	for i := 0; i < hubBufSize+2; i++ {
-		ev, err := st.AppendEvent(ctx, sess.ID, "turn-drop-2", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
-			MessageID: "m-drop-2",
-			Role:      protocol.RoleAssistant,
-			Delta:     "e",
-		})
-		if err != nil {
-			t.Fatalf("AppendEvent burst2 #%d: %v", i, err)
-		}
-		hub.Publish(ev)
+		hub.Publish(ev2Start)
 	}
 	tailEv2, err := st.AppendEvent(ctx, sess.ID, "turn-drop-2", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
 		TurnID:     "turn-drop-2",
@@ -546,6 +555,157 @@ func TestSubscribeEventsEmitsDroppedHeartbeatOnTailDrop(t *testing.T) {
 	}
 	if stream.hasDeliveredSeq(tailEv2.Seq) {
 		t.Fatalf("expected burst #2 dropped tail event seq=%d NOT to be delivered via events.push", tailEv2.Seq)
+	}
+}
+
+func TestSubscribeEventsSortsOutOfOrderQueuedBurst(t *testing.T) {
+	restore := daemon.SetDaemonHeartbeatIntervalForTest(0)
+	defer restore()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	homeDir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(homeDir, "state.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	if err := st.UpsertProject(ctx, protocol.Project{
+		ID:            "proj_sync_ooo_sort",
+		HostID:        "local",
+		Name:          "sync-test-ooo-sort",
+		RootPath:      t.TempDir(),
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	sess := protocol.Session{
+		ID:         "sess_sync_ooo_sort",
+		ProjectID:  "proj_sync_ooo_sort",
+		HostID:     "local",
+		Title:      "Sync OOO Sort",
+		Harness:    protocol.HarnessCodex,
+		Status:     protocol.SessionIdle,
+		AccessMode: protocol.AccessFullAuto,
+	}
+	if err := st.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	srv, err := daemon.NewServer(ctx, daemon.Config{
+		HomeDir:            homeDir,
+		Store:              st,
+		DisableAutoWSS:     true,
+		SkipCatalogPrewarm: true,
+		Drivers:            []adapter.Driver{newMockDriver(protocol.HarnessCodex, false)},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("Server.Start: %v", err)
+	}
+	defer func() { _ = srv.Shutdown(context.Background()) }()
+
+	hub := srv.EventHub()
+	stream := newControlledSyncStream(protocol.TransportRelay)
+	subReq, err := protocol.NewRequest(protocol.IntID(1), protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatalf("NewRequest subscribe: %v", err)
+	}
+	rawReq, err := json.Marshal(subReq)
+	if err != nil {
+		t.Fatalf("Marshal subscribe: %v", err)
+	}
+	stream.readCh <- rawReq
+
+	serveCtx, cancelServe := context.WithCancel(ctx)
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		srv.ServeRPCStreamForTest(serveCtx, stream)
+	}()
+	defer func() {
+		cancelServe()
+		_ = stream.Close()
+		<-serveDone
+	}()
+
+	select {
+	case <-stream.subAckCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for events.subscribe ack")
+	}
+
+	var evs [5]protocol.EventEnvelope
+	for i := range evs {
+		ev, err := st.AppendEvent(ctx, sess.ID, "turn-ooo-sort", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: "m-ooo-sort",
+			Role:      protocol.RoleAssistant,
+			Delta:     fmt.Sprintf("chunk-%d", i+1),
+		})
+		if err != nil {
+			t.Fatalf("AppendEvent ev%d: %v", i+1, err)
+		}
+		evs[i] = ev
+	}
+
+	// Stall writeEnv on ev1 so the queued burst accumulates in sub.Events().
+	stalledCh, releaseStall := stream.armPushStall()
+	hub.Publish(evs[0])
+
+	select {
+	case <-stalledCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for subscribeEvents to enter first WriteFrame")
+	}
+
+	// Publish out-of-order seqs [ev4, ev2, ephemeral(seq=0), ev5, ev3] while stalled.
+	ephemeral := protocol.EventEnvelope{
+		Seq:       0,
+		SessionID: sess.ID,
+		Type:      protocol.EventSessionUpdated,
+		Timestamp: time.Now().UTC(),
+		Payload:   json.RawMessage(`{"ephemeral":true}`),
+	}
+	hub.Publish(evs[3])
+	hub.Publish(evs[1])
+	hub.Publish(ephemeral)
+	hub.Publish(evs[4])
+	hub.Publish(evs[2])
+
+	releaseStall()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for stream.deliveredCount.Load() < 6 {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for 6 delivered events; got %d (%v)", stream.deliveredCount.Load(), stream.deliveredSeqsSnapshot())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	gotAll := stream.deliveredSeqsSnapshot()
+	wantAll := []uint64{evs[0].Seq, evs[1].Seq, evs[2].Seq, 0, evs[3].Seq, evs[4].Seq}
+	if !slices.Equal(gotAll, wantAll) {
+		t.Fatalf("delivered seqs = %v, want %v (seq=0 should stay at original batch index)", gotAll, wantAll)
+	}
+
+	var gotSequenced []uint64
+	for _, seq := range gotAll {
+		if seq > 0 {
+			gotSequenced = append(gotSequenced, seq)
+		}
+	}
+	wantSequenced := []uint64{evs[0].Seq, evs[1].Seq, evs[2].Seq, evs[3].Seq, evs[4].Seq}
+	if !slices.Equal(gotSequenced, wantSequenced) {
+		t.Fatalf("delivered seq > 0 order = %v, want %v", gotSequenced, wantSequenced)
+	}
+
+	select {
+	case hb := <-stream.heartbeatCh:
+		t.Fatalf("unexpected daemon.heartbeat without dropped events: %+v", hb)
+	case <-time.After(150 * time.Millisecond):
 	}
 }
 

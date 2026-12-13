@@ -5876,6 +5876,25 @@ func TestSubscribeEventsDeliversOutOfOrderLiveEventsAboveFloor(t *testing.T) {
 		Timestamp: now,
 		Payload:   json.RawMessage(`{"tool_call_id":"tc_b","status":"done"}`),
 	})
+
+	var receivedSeqs []uint64
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case env := <-cli.eventsCh:
+			receivedSeqs = append(receivedSeqs, env.Seq)
+			if env.Seq == seqNPlus1 {
+				goto PublishPhase1LateSeqN
+			}
+		case <-timer.C:
+			t.Fatalf("timed out waiting for seqNPlus1=%d; received=%v", seqNPlus1, receivedSeqs)
+		}
+	}
+
+PublishPhase1LateSeqN:
+	// Publish seq=N AFTER seq=N+1 has already been delivered and advanced lastSentSeq,
+	// proving live events > liveFloor arriving out of order across batches are never dropped.
 	hub.Publish(protocol.EventEnvelope{
 		Seq:       seqN,
 		SessionID: sessA.ID,
@@ -5891,9 +5910,6 @@ func TestSubscribeEventsDeliversOutOfOrderLiveEventsAboveFloor(t *testing.T) {
 		Payload:   json.RawMessage(`{"turn_id":"t_end","stop_reason":"end_turn"}`),
 	})
 
-	var receivedSeqs []uint64
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
 	for {
 		select {
 		case env := <-cli.eventsCh:
@@ -5939,6 +5955,23 @@ VerifyPhase1:
 		Timestamp: now,
 		Payload:   json.RawMessage(`{"delta":"ooo-m-plus-1"}`),
 	})
+
+	var receivedPhase2 []uint64
+	timer2 := time.NewTimer(5 * time.Second)
+	defer timer2.Stop()
+	for {
+		select {
+		case env := <-cli.eventsCh:
+			receivedPhase2 = append(receivedPhase2, env.Seq)
+			if env.Seq == seqMPlus1 {
+				goto PublishPhase2LateSeqM
+			}
+		case <-timer2.C:
+			t.Fatalf("timed out waiting for seqMPlus1=%d; received=%v", seqMPlus1, receivedPhase2)
+		}
+	}
+
+PublishPhase2LateSeqM:
 	hub.Publish(protocol.EventEnvelope{
 		Seq:       seqM,
 		SessionID: sessA.ID,
@@ -5954,9 +5987,6 @@ VerifyPhase1:
 		Payload:   json.RawMessage(`{"turn_id":"t_end_2","stop_reason":"end_turn"}`),
 	})
 
-	var receivedPhase2 []uint64
-	timer2 := time.NewTimer(5 * time.Second)
-	defer timer2.Stop()
 	for {
 		select {
 		case env := <-cli.eventsCh:

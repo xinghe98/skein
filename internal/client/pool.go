@@ -29,8 +29,15 @@ const (
 	defaultWSSDialTimeout    = 4 * time.Second
 	defaultResumePingTimeout = 4 * time.Second
 	replayPageLimit          = 500
-	backfillReplayLimit      = 200
+	backfillReplayLimit      = 500
 	maxSeqGapRetries         = 3
+
+	defaultLiveReorderGrace  = 200 * time.Millisecond
+	defaultResumeLagGrace    = 350 * time.Millisecond
+	heartbeatQuietLagWindow  = 5 * time.Second
+	maxLiveReorderGap        = 64
+	maxLiveReorderQueueLen   = 128
+	syncProgressEmitInterval = 150 * time.Millisecond
 
 	// Remote pairing management RPC methods (aligned with internal/daemon/router.go).
 	MethodAuthPairInvite   = "auth.pair_invite"
@@ -92,6 +99,15 @@ type PoolOptions struct {
 	ReconnectSchedule []time.Duration
 	// ResumePingTimeout overrides the default liveness probe timeout (4s) used by ResumeConnections.
 	ResumePingTimeout time.Duration
+	// LiveReorderGrace overrides the default grace window (200ms) for absorbing transient
+	// out-of-order live event bursts before escalating to PhaseSyncingSeq.
+	// When 0, defaults to defaultLiveReorderGrace; when < 0, disables the grace window and
+	// escalates immediately.
+	LiveReorderGrace time.Duration
+	// ResumeLagGrace overrides the default grace window (350ms) used by ResumeConnections
+	// when live events were recently delivered before escalating a small seq lag to PhaseSyncingSeq.
+	// When 0, defaults to defaultResumeLagGrace; when < 0, escalates immediately.
+	ResumeLagGrace time.Duration
 
 	OnEvent       func(hostID string, env protocol.EventEnvelope)
 	OnPhaseChange func(state HostState)
@@ -124,6 +140,18 @@ type hostEntry struct {
 	lastEventAt            time.Time
 	catchupQueue           []protocol.EventEnvelope
 	ptys                   map[string]*PTYConn
+
+	// deliverMu serializes OnEvent callbacks per host across connectHost, backfillGap,
+	// and handleNotification(NotifyEvent). Lock ordering: ALWAYS acquire deliverMu BEFORE
+	// p.mu, unlock p.mu BEFORE invoking OnEvent, and unlock deliverMu BEFORE invoking
+	// emitPhaseAndSubscribers / notifySubscribers or any RPC call.
+	deliverMu *sync.Mutex
+
+	reorderTimer       *time.Timer
+	reorderGen         uint64
+	resumeLagTimer     *time.Timer
+	resumeLagGen       uint64
+	resumeLagTargetSeq uint64
 }
 
 type hydrateSessionFlight struct {
@@ -886,10 +914,12 @@ func (p *Pool) RegisterHost(reg HostRegistration) error {
 			pairingExpiresAt: reg.PairingExpiresAt,
 			localLastSeq:     reg.InitialSeq,
 			ptys:             make(map[string]*PTYConn),
+			deliverMu:        &sync.Mutex{},
 		}
 		p.hosts[host.ID] = entry
 		p.hostOrder = append(p.hostOrder, host.ID)
 	} else {
+		ensureDeliverMuLocked(entry)
 		host.Connected = entry.state.Host.Connected
 		if host.DaemonVersion == "" {
 			host.DaemonVersion = entry.state.Host.DaemonVersion
@@ -1036,6 +1066,8 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	entry.backfilling = false
 	entry.lastEventAt = time.Time{}
 	entry.catchupQueue = nil
+	p.cancelReorderTimerLocked(entry)
+	p.cancelResumeLagTimerLocked(entry)
 
 	host := entry.state.Host
 	token := entry.token
@@ -1087,6 +1119,9 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	currentEntry.catchingUp = true
 	currentEntry.backfilling = false
 	currentEntry.catchupQueue = nil
+	p.cancelReorderTimerLocked(currentEntry)
+	p.cancelResumeLagTimerLocked(currentEntry)
+	deliverMu := ensureDeliverMuLocked(currentEntry)
 	p.mu.Unlock()
 
 	// Step 1: Exchange pending one-time pairing code via auth.pair if present.
@@ -1154,6 +1189,8 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			e.catchupQueue = nil
 			e.backfilling = false
 			e.lastEventAt = time.Time{}
+			p.cancelReorderTimerLocked(e)
+			p.cancelResumeLagTimerLocked(e)
 			for sid, sess := range p.proj.sessions {
 				if sess.HostID != hostID {
 					continue
@@ -1216,10 +1253,12 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			var delivered []protocol.EventEnvelope
 			var gapDetected bool
 			var batchState HostState
+			deliverMu.Lock()
 			p.mu.Lock()
 			e, ok := p.hosts[hostID]
 			if !ok || e.conn != rpcConn {
 				p.mu.Unlock()
+				deliverMu.Unlock()
 				_ = rpcConn.Close()
 				return errors.New("client: connection superseded during replay")
 			}
@@ -1254,8 +1293,9 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 					p.opts.OnEvent(hostID, ev)
 				}
 			}
+			deliverMu.Unlock()
 			now := time.Now()
-			if !page.HasMore || lastSyncEmitAt.IsZero() || now.Sub(lastSyncEmitAt) >= 150*time.Millisecond {
+			if !page.HasMore || lastSyncEmitAt.IsZero() || now.Sub(lastSyncEmitAt) >= syncProgressEmitInterval {
 				lastSyncEmitAt = now
 				p.emitPhaseAndSubscribers(batchState)
 			}
@@ -1321,18 +1361,23 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	// Step 5: Drain any pushed events buffered during catch-up, backfill any sequence gaps,
 	// reconcile unconfirmed pre-disconnect optimistic bubbles, and enter PhaseLive.
 	catchupGapRetries := 0
+	lastCatchupSyncEmitAt := time.Time{}
 	for {
 		var (
 			prefix      []protocol.EventEnvelope
 			gapDetected bool
 			stepState   HostState
 			afterSeq    uint64
+			enteredLive bool
+			liveState   HostState
 		)
 
+		deliverMu.Lock()
 		p.mu.Lock()
 		e, ok := p.hosts[hostID]
 		if !ok || e.conn != rpcConn {
 			p.mu.Unlock()
+			deliverMu.Unlock()
 			_ = rpcConn.Close()
 			return errors.New("client: connection superseded before PhaseLive")
 		}
@@ -1347,7 +1392,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		}
 		e.state.SyncTargetSeq = targetSeq
 
-		if !gapDetected && len(prefix) == 0 {
+		if !gapDetected {
 			e.catchingUp = false
 			e.backfilling = false
 			e.localLastSeq = localLastSeq
@@ -1362,35 +1407,36 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			e.state.Host.Connected = true
 			e.state.ActiveMode = activeMode
 			e.state.SyncLocalSeq = localLastSeq
-			e.state.SyncTargetSeq = targetSeq
+			e.state.SyncTargetSeq = localLastSeq
 			e.state.LastError = nil
-			liveState := cloneHostState(e.state)
+			p.cancelReorderTimerLocked(e)
+			p.cancelResumeLagTimerLocked(e)
+			liveState = cloneHostState(e.state)
+			enteredLive = true
 			p.mu.Unlock()
-
-			p.emitPhaseAndSubscribers(liveState)
-			return nil
-		}
-
-		if gapDetected {
+		} else {
 			e.state.Phase = PhaseSyncingSeq
+			afterSeq = localLastSeq
+			stepState = cloneHostState(e.state)
+			p.mu.Unlock()
 		}
-		afterSeq = localLastSeq
-		stepState = cloneHostState(e.state)
-		p.mu.Unlock()
 
 		for _, ev := range prefix {
 			if p.opts.OnEvent != nil {
 				p.opts.OnEvent(hostID, ev)
 			}
 		}
-		if gapDetected {
+		deliverMu.Unlock()
+
+		if enteredLive {
+			p.emitPhaseAndSubscribers(liveState)
+			return nil
+		}
+
+		now := time.Now()
+		if lastCatchupSyncEmitAt.IsZero() || now.Sub(lastCatchupSyncEmitAt) >= syncProgressEmitInterval {
+			lastCatchupSyncEmitAt = now
 			p.emitPhaseAndSubscribers(stepState)
-		} else {
-			if len(prefix) > 0 {
-				p.notifySubscribers()
-			}
-			catchupGapRetries = 0
-			continue
 		}
 
 		var page protocol.ReplayEventsResult
@@ -1403,13 +1449,21 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			return err
 		}
 
-		var pageDelivered []protocol.EventEnvelope
-		var pageState HostState
-		var pageAdvanced bool
+		var (
+			pageDelivered  []protocol.EventEnvelope
+			queueDelivered []protocol.EventEnvelope
+			pageGap        bool
+			queueGap       bool
+			pageState      HostState
+			pageAdvanced   bool
+			caughtUp       bool
+		)
+		deliverMu.Lock()
 		p.mu.Lock()
 		e, ok = p.hosts[hostID]
 		if !ok || e.conn != rpcConn {
 			p.mu.Unlock()
+			deliverMu.Unlock()
 			_ = rpcConn.Close()
 			return errors.New("client: connection superseded during catch-up backfill")
 		}
@@ -1427,9 +1481,10 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 				e.state.SyncLocalSeq = page.CurrentSeq
 			}
 		} else {
-			pageDelivered, _, _ = p.applyContiguousLocked(hostID, e, page.Events)
+			pageDelivered, _, pageGap = p.applyContiguousLocked(hostID, e, page.Events)
 		}
 		pageAdvanced = len(pageDelivered) > 0 || e.localLastSeq > prevLocalSeq
+		queueDelivered, e.catchupQueue, queueGap = p.applyContiguousLocked(hostID, e, e.catchupQueue)
 		localLastSeq = e.localLastSeq
 		if localLastSeq > targetSeq {
 			targetSeq = localLastSeq
@@ -1438,17 +1493,67 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			targetSeq = e.state.SyncTargetSeq
 		}
 		e.state.SyncTargetSeq = targetSeq
-		pageState = cloneHostState(e.state)
-		p.mu.Unlock()
+
+		canHandoffTailToReorder := !page.HasMore && !pageGap && queueGap &&
+			len(e.catchupQueue) > 0 &&
+			len(e.catchupQueue) <= maxLiveReorderQueueLen &&
+			(page.CurrentSeq > 0 || e.localLastSeq == 0) &&
+			e.catchupQueue[0].Seq > page.CurrentSeq &&
+			e.catchupQueue[0].Seq-e.localLastSeq <= maxLiveReorderGap &&
+			p.liveReorderGrace() > 0
+		caughtUp = (!page.HasMore && !pageGap && !queueGap && len(e.catchupQueue) == 0) || canHandoffTailToReorder
+		if caughtUp {
+			e.catchingUp = false
+			e.backfilling = false
+			e.localLastSeq = localLastSeq
+			e.liveEpoch++
+			newEpoch := e.liveEpoch
+
+			p.proj.markUnconfirmedOptimisticFailed(hostID, newEpoch)
+
+			e.state.Phase = PhaseLive
+			e.state.Host.Connected = true
+			e.state.ActiveMode = activeMode
+			e.state.SyncLocalSeq = localLastSeq
+			e.state.SyncTargetSeq = localLastSeq
+			e.state.LastError = nil
+			if canHandoffTailToReorder {
+				p.armReorderTimerLocked(hostID, e, rpcConn)
+			} else {
+				p.cancelReorderTimerLocked(e)
+			}
+			p.cancelResumeLagTimerLocked(e)
+			liveState = cloneHostState(e.state)
+			p.mu.Unlock()
+		} else {
+			pageState = cloneHostState(e.state)
+			p.mu.Unlock()
+		}
 
 		for _, ev := range pageDelivered {
 			if p.opts.OnEvent != nil {
 				p.opts.OnEvent(hostID, ev)
 			}
 		}
-		p.emitPhaseAndSubscribers(pageState)
+		for _, ev := range queueDelivered {
+			if p.opts.OnEvent != nil {
+				p.opts.OnEvent(hostID, ev)
+			}
+		}
+		deliverMu.Unlock()
 
-		if len(prefix) > 0 || pageAdvanced {
+		if caughtUp {
+			p.emitPhaseAndSubscribers(liveState)
+			return nil
+		}
+
+		now = time.Now()
+		if lastCatchupSyncEmitAt.IsZero() || now.Sub(lastCatchupSyncEmitAt) >= syncProgressEmitInterval {
+			lastCatchupSyncEmitAt = now
+			p.emitPhaseAndSubscribers(pageState)
+		}
+
+		if len(prefix) > 0 || len(pageDelivered) > 0 || len(queueDelivered) > 0 || pageAdvanced {
 			catchupGapRetries = 0
 			continue
 		}
@@ -1617,6 +1722,8 @@ func (p *Pool) failHostConnection(hostID string, expectedConn *RPCConn, rpcErr *
 			e.backfilling = false
 			e.lastEventAt = time.Time{}
 			e.catchupQueue = nil
+			p.cancelReorderTimerLocked(e)
+			p.cancelResumeLagTimerLocked(e)
 			e.state.Phase = PhaseDisconnected
 			e.state.Host.Connected = false
 			e.state.LastError = cloneRPCError(rpcErr)
@@ -1656,6 +1763,8 @@ func (p *Pool) handleUnexpectedDisconnect(hostID string, conn *RPCConn, err erro
 		e.backfilling = false
 		e.lastEventAt = time.Time{}
 		e.catchupQueue = nil
+		p.cancelReorderTimerLocked(e)
+		p.cancelResumeLagTimerLocked(e)
 		e.state.Phase = PhaseDisconnected
 		e.state.Host.Connected = false
 		e.state.LastError = rpcErr
@@ -1783,15 +1892,22 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 				p.mu.Lock()
 				if e, ok := p.hosts[hostID]; ok && e.conn == conn && !p.closed.Load() {
 					if !e.catchingUp && !e.backfilling && pong.CurrentSeq > e.localLastSeq {
-						if pong.CurrentSeq > e.state.SyncTargetSeq {
-							e.state.SyncTargetSeq = pong.CurrentSeq
+						if e.lastEventAt.IsZero() || time.Since(e.lastEventAt) >= heartbeatQuietLagWindow || p.resumeLagGrace() <= 0 {
+							p.cancelReorderTimerLocked(e)
+							p.cancelResumeLagTimerLocked(e)
+							if pong.CurrentSeq > e.state.SyncTargetSeq {
+								e.state.SyncTargetSeq = pong.CurrentSeq
+							}
+							syncTargetFromQueueLocked(e)
+							e.catchingUp = true
+							e.state.Phase = PhaseSyncingSeq
+							e.backfilling = true
+							needBackfill = true
+							p.backfillWG.Add(1)
+							syncState = cloneHostState(e.state)
+						} else {
+							p.armResumeLagTimerLocked(hostID, e, conn, pong.CurrentSeq)
 						}
-						e.catchingUp = true
-						e.state.Phase = PhaseSyncingSeq
-						e.backfilling = true
-						needBackfill = true
-						p.backfillWG.Add(1)
-						syncState = cloneHostState(e.state)
 					}
 					for sid, sess := range p.proj.sessions {
 						if sess.HostID != hostID || sess.Archived {
@@ -1912,6 +2028,183 @@ func (p *Pool) runAutoReconnect(ctx context.Context, hostID string, seq uint64, 
 	}
 }
 
+func (p *Pool) liveReorderGrace() time.Duration {
+	if p.opts.LiveReorderGrace < 0 {
+		return 0
+	}
+	if p.opts.LiveReorderGrace == 0 {
+		return defaultLiveReorderGrace
+	}
+	return p.opts.LiveReorderGrace
+}
+
+func (p *Pool) resumeLagGrace() time.Duration {
+	if p.opts.ResumeLagGrace < 0 {
+		return 0
+	}
+	if p.opts.ResumeLagGrace == 0 {
+		return defaultResumeLagGrace
+	}
+	return p.opts.ResumeLagGrace
+}
+
+func ensureDeliverMuLocked(e *hostEntry) *sync.Mutex {
+	if e.deliverMu == nil {
+		e.deliverMu = &sync.Mutex{}
+	}
+	return e.deliverMu
+}
+
+func (p *Pool) hostDeliverMu(hostID string, expectedConn *RPCConn) (*sync.Mutex, bool) {
+	p.mu.RLock()
+	e, ok := p.hosts[hostID]
+	var mu *sync.Mutex
+	if ok && (expectedConn == nil || e.conn == expectedConn) {
+		mu = e.deliverMu
+	}
+	p.mu.RUnlock()
+	if !ok || mu == nil {
+		return nil, false
+	}
+	return mu, true
+}
+
+func (p *Pool) cancelReorderTimerLocked(e *hostEntry) {
+	if e == nil {
+		return
+	}
+	e.reorderGen++
+	if e.reorderTimer != nil {
+		e.reorderTimer.Stop()
+		e.reorderTimer = nil
+	}
+}
+
+func (p *Pool) cancelResumeLagTimerLocked(e *hostEntry) {
+	if e == nil {
+		return
+	}
+	e.resumeLagGen++
+	if e.resumeLagTimer != nil {
+		e.resumeLagTimer.Stop()
+		e.resumeLagTimer = nil
+	}
+	e.resumeLagTargetSeq = 0
+}
+
+func (p *Pool) armReorderTimerLocked(hostID string, e *hostEntry, conn *RPCConn) {
+	if e == nil || p.closed.Load() {
+		return
+	}
+	grace := p.liveReorderGrace()
+	if grace <= 0 {
+		p.cancelReorderTimerLocked(e)
+		return
+	}
+	p.cancelReorderTimerLocked(e)
+	e.reorderGen++
+	gen := e.reorderGen
+	e.reorderTimer = time.AfterFunc(grace, func() {
+		p.onReorderGraceExpired(hostID, conn, gen)
+	})
+}
+
+func (p *Pool) armResumeLagTimerLocked(hostID string, e *hostEntry, conn *RPCConn, targetSeq uint64) {
+	if e == nil || p.closed.Load() || targetSeq <= e.localLastSeq {
+		return
+	}
+	if targetSeq > e.resumeLagTargetSeq {
+		e.resumeLagTargetSeq = targetSeq
+	}
+	if e.resumeLagTimer != nil {
+		return
+	}
+	grace := p.resumeLagGrace()
+	if grace <= 0 {
+		return
+	}
+	e.resumeLagGen++
+	gen := e.resumeLagGen
+	e.resumeLagTimer = time.AfterFunc(grace, func() {
+		p.onResumeLagExpired(hostID, conn, gen)
+	})
+}
+
+func syncTargetFromQueueLocked(e *hostEntry) {
+	if e == nil {
+		return
+	}
+	if e.localLastSeq > e.state.SyncTargetSeq {
+		e.state.SyncTargetSeq = e.localLastSeq
+	}
+	for _, ev := range e.catchupQueue {
+		if ev.Seq > e.state.SyncTargetSeq {
+			e.state.SyncTargetSeq = ev.Seq
+		}
+	}
+}
+
+func (p *Pool) onReorderGraceExpired(hostID string, conn *RPCConn, gen uint64) {
+	var (
+		syncState    HostState
+		needBackfill bool
+	)
+	p.mu.Lock()
+	if !p.closed.Load() {
+		if e, ok := p.hosts[hostID]; ok && e.conn == conn && e.reorderGen == gen && !e.catchingUp && !e.backfilling && len(e.catchupQueue) > 0 {
+			e.reorderTimer = nil
+			p.cancelResumeLagTimerLocked(e)
+			syncTargetFromQueueLocked(e)
+			e.catchingUp = true
+			e.state.Phase = PhaseSyncingSeq
+			e.backfilling = true
+			needBackfill = true
+			p.backfillWG.Add(1)
+			syncState = cloneHostState(e.state)
+		}
+	}
+	p.mu.Unlock()
+
+	if needBackfill {
+		p.emitPhaseAndSubscribers(syncState)
+		go p.backfillGap(hostID, conn)
+	}
+}
+
+func (p *Pool) onResumeLagExpired(hostID string, conn *RPCConn, gen uint64) {
+	var (
+		syncState    HostState
+		needBackfill bool
+	)
+	p.mu.Lock()
+	if !p.closed.Load() {
+		if e, ok := p.hosts[hostID]; ok && e.conn == conn && e.resumeLagGen == gen && !e.catchingUp && !e.backfilling {
+			target := e.resumeLagTargetSeq
+			e.resumeLagTimer = nil
+			e.resumeLagTargetSeq = 0
+			if target > e.localLastSeq {
+				p.cancelReorderTimerLocked(e)
+				if target > e.state.SyncTargetSeq {
+					e.state.SyncTargetSeq = target
+				}
+				syncTargetFromQueueLocked(e)
+				e.catchingUp = true
+				e.state.Phase = PhaseSyncingSeq
+				e.backfilling = true
+				needBackfill = true
+				p.backfillWG.Add(1)
+				syncState = cloneHostState(e.state)
+			}
+		}
+	}
+	p.mu.Unlock()
+
+	if needBackfill {
+		p.emitPhaseAndSubscribers(syncState)
+		go p.backfillGap(hostID, conn)
+	}
+}
+
 func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, params json.RawMessage) {
 	switch method {
 	case protocol.NotifyEvent:
@@ -1921,16 +2214,23 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 		}
 		events = sortEventsBySeq(events)
 
+		deliverMu, ok := p.hostDeliverMu(hostID, conn)
+		if !ok {
+			return
+		}
+
 		var (
 			delivered    []protocol.EventEnvelope
-			gapDetected  bool
+			escalated    bool
 			needBackfill bool
 			syncState    HostState
 		)
+		deliverMu.Lock()
 		p.mu.Lock()
 		e, ok := p.hosts[hostID]
 		if !ok || e.conn != conn {
 			p.mu.Unlock()
+			deliverMu.Unlock()
 			return
 		}
 		if e.catchingUp {
@@ -1941,20 +2241,57 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 				}
 			}
 			p.mu.Unlock()
+			deliverMu.Unlock()
 			return
 		}
-		var remainder []protocol.EventEnvelope
-		delivered, remainder, gapDetected = p.applyContiguousLocked(hostID, e, events)
-		if gapDetected {
-			e.catchingUp = true
-			e.state.Phase = PhaseSyncingSeq
-			e.catchupQueue = append(e.catchupQueue, remainder...)
-			if !e.backfilling && !p.closed.Load() {
-				e.backfilling = true
-				needBackfill = true
-				p.backfillWG.Add(1)
+
+		merged := events
+		if len(e.catchupQueue) > 0 {
+			merged = make([]protocol.EventEnvelope, 0, len(e.catchupQueue)+len(events))
+			merged = append(merged, e.catchupQueue...)
+			merged = append(merged, events...)
+		}
+
+		var (
+			remainder   []protocol.EventEnvelope
+			gapDetected bool
+		)
+		prevLocalSeq := e.localLastSeq
+		delivered, remainder, gapDetected = p.applyContiguousLocked(hostID, e, merged)
+		if !gapDetected {
+			e.catchupQueue = nil
+			p.cancelReorderTimerLocked(e)
+			if e.resumeLagTimer != nil && e.localLastSeq >= e.resumeLagTargetSeq {
+				p.cancelResumeLagTimerLocked(e)
 			}
-			syncState = cloneHostState(e.state)
+			e.state.SyncTargetSeq = e.localLastSeq
+		} else {
+			gapSize := remainder[0].Seq - e.localLastSeq
+			grace := p.liveReorderGrace()
+			if grace > 0 && gapSize <= maxLiveReorderGap && len(remainder) <= maxLiveReorderQueueLen {
+				e.catchupQueue = remainder
+				e.state.SyncTargetSeq = e.localLastSeq
+				if e.reorderTimer == nil || e.localLastSeq > prevLocalSeq {
+					p.armReorderTimerLocked(hostID, e, conn)
+				}
+				if e.resumeLagTimer != nil && e.localLastSeq >= e.resumeLagTargetSeq {
+					p.cancelResumeLagTimerLocked(e)
+				}
+			} else {
+				p.cancelReorderTimerLocked(e)
+				p.cancelResumeLagTimerLocked(e)
+				e.catchupQueue = remainder
+				syncTargetFromQueueLocked(e)
+				e.catchingUp = true
+				e.state.Phase = PhaseSyncingSeq
+				if !e.backfilling && !p.closed.Load() {
+					e.backfilling = true
+					needBackfill = true
+					p.backfillWG.Add(1)
+				}
+				syncState = cloneHostState(e.state)
+				escalated = true
+			}
 		}
 		p.mu.Unlock()
 
@@ -1963,7 +2300,9 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 				p.opts.OnEvent(hostID, ev)
 			}
 		}
-		if gapDetected {
+		deliverMu.Unlock()
+
+		if escalated {
 			p.emitPhaseAndSubscribers(syncState)
 			if needBackfill {
 				go p.backfillGap(hostID, conn)
@@ -2076,7 +2415,6 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 		if hb.CurrentSeq == 0 {
 			return
 		}
-		const heartbeatQuietLagWindow = 2 * time.Second
 		var (
 			needBackfill bool
 			syncState    HostState
@@ -2084,9 +2422,12 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 		p.mu.Lock()
 		if e, ok := p.hosts[hostID]; ok && e.conn == conn && !e.catchingUp && !e.backfilling && !p.closed.Load() && hb.CurrentSeq > e.localLastSeq {
 			if hb.Reason == "dropped" || e.lastEventAt.IsZero() || time.Since(e.lastEventAt) >= heartbeatQuietLagWindow {
+				p.cancelReorderTimerLocked(e)
+				p.cancelResumeLagTimerLocked(e)
 				if hb.CurrentSeq > e.state.SyncTargetSeq {
 					e.state.SyncTargetSeq = hb.CurrentSeq
 				}
+				syncTargetFromQueueLocked(e)
 				e.catchingUp = true
 				e.state.Phase = PhaseSyncingSeq
 				e.backfilling = true
@@ -2188,8 +2529,19 @@ func (p *Pool) applyAuthoritativeReplayLocked(
 func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 	defer p.backfillWG.Done()
 
+	deliverMu, ok := p.hostDeliverMu(hostID, conn)
+	if !ok {
+		p.mu.Lock()
+		if e, exists := p.hosts[hostID]; exists && e.conn == conn {
+			e.backfilling = false
+		}
+		p.mu.Unlock()
+		return
+	}
+
 	gapRetries := 0
 	needReplay := true
+	lastSyncEmitAt := time.Time{}
 
 	for {
 		var (
@@ -2197,49 +2549,65 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 			preGap       bool
 			afterSeq     uint64
 			preState     HostState
+			exitLive     bool
+			liveState    HostState
 		)
 
+		deliverMu.Lock()
 		p.mu.Lock()
 		if p.closed.Load() || p.bgCtx.Err() != nil {
 			if e, ok := p.hosts[hostID]; ok && e.conn == conn {
 				e.backfilling = false
 			}
 			p.mu.Unlock()
+			deliverMu.Unlock()
 			return
 		}
 		e, ok := p.hosts[hostID]
 		if !ok || e.conn != conn {
 			p.mu.Unlock()
+			deliverMu.Unlock()
 			return
 		}
 
 		preDelivered, e.catchupQueue, preGap = p.applyContiguousLocked(hostID, e, e.catchupQueue)
-		if !needReplay && !preGap && len(e.catchupQueue) == 0 && len(preDelivered) == 0 {
+		if !needReplay && !preGap && len(e.catchupQueue) == 0 {
 			e.catchingUp = false
 			e.backfilling = false
-			if e.localLastSeq > e.state.SyncTargetSeq {
-				e.state.SyncTargetSeq = e.localLastSeq
-			}
 			e.state.Phase = PhaseLive
 			e.state.Host.Connected = true
 			e.state.LastError = nil
-			liveState := cloneHostState(e.state)
+			e.state.SyncLocalSeq = e.localLastSeq
+			e.state.SyncTargetSeq = e.localLastSeq
+			p.cancelReorderTimerLocked(e)
+			p.cancelResumeLagTimerLocked(e)
+			liveState = cloneHostState(e.state)
+			exitLive = true
 			p.mu.Unlock()
+		} else {
+			afterSeq = e.localLastSeq
+			preState = cloneHostState(e.state)
+			p.mu.Unlock()
+		}
+
+		for _, ev := range preDelivered {
+			if p.opts.OnEvent != nil {
+				p.opts.OnEvent(hostID, ev)
+			}
+		}
+		deliverMu.Unlock()
+
+		if exitLive {
 			p.emitPhaseAndSubscribers(liveState)
 			return
 		}
 
-		afterSeq = e.localLastSeq
-		preState = cloneHostState(e.state)
-		p.mu.Unlock()
-
 		if len(preDelivered) > 0 {
-			for _, ev := range preDelivered {
-				if p.opts.OnEvent != nil {
-					p.opts.OnEvent(hostID, ev)
-				}
+			now := time.Now()
+			if lastSyncEmitAt.IsZero() || now.Sub(lastSyncEmitAt) >= syncProgressEmitInterval {
+				lastSyncEmitAt = now
+				p.emitPhaseAndSubscribers(preState)
 			}
-			p.emitPhaseAndSubscribers(preState)
 			gapRetries = 0
 			if !needReplay && !preGap {
 				continue
@@ -2276,12 +2644,14 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 			queueGap       bool
 			pageAdvanced   bool
 			postState      HostState
-			done           bool
+			caughtUp       bool
 		)
+		deliverMu.Lock()
 		p.mu.Lock()
 		e, ok = p.hosts[hostID]
 		if !ok || e.conn != conn {
 			p.mu.Unlock()
+			deliverMu.Unlock()
 			return
 		}
 		if page.CurrentSeq > e.state.SyncTargetSeq {
@@ -2299,24 +2669,38 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 		}
 		pageAdvanced = len(pageDelivered) > 0 || e.localLastSeq > prevLocalSeq
 		queueDelivered, e.catchupQueue, queueGap = p.applyContiguousLocked(hostID, e, e.catchupQueue)
-		done = len(e.catchupQueue) == 0 && !pageGap && !queueGap && !page.HasMore
-		if done && len(pageDelivered) == 0 && len(queueDelivered) == 0 {
+
+		canHandoffTailToReorder := !page.HasMore && !pageGap && queueGap &&
+			len(e.catchupQueue) > 0 &&
+			len(e.catchupQueue) <= maxLiveReorderQueueLen &&
+			(page.CurrentSeq > 0 || e.localLastSeq == 0) &&
+			e.catchupQueue[0].Seq > page.CurrentSeq &&
+			e.catchupQueue[0].Seq-e.localLastSeq <= maxLiveReorderGap &&
+			p.liveReorderGrace() > 0
+		caughtUp = (!page.HasMore && !pageGap && !queueGap && len(e.catchupQueue) == 0) || canHandoffTailToReorder
+		if caughtUp {
 			e.catchingUp = false
 			e.backfilling = false
-			if e.localLastSeq > e.state.SyncTargetSeq {
-				e.state.SyncTargetSeq = e.localLastSeq
-			}
 			e.state.Phase = PhaseLive
 			e.state.Host.Connected = true
 			e.state.LastError = nil
-			liveState := cloneHostState(e.state)
+			e.state.SyncLocalSeq = e.localLastSeq
+			e.state.SyncTargetSeq = e.localLastSeq
+			if canHandoffTailToReorder {
+				p.armReorderTimerLocked(hostID, e, conn)
+			} else {
+				p.cancelReorderTimerLocked(e)
+			}
+			if e.resumeLagTimer != nil && e.localLastSeq >= e.resumeLagTargetSeq {
+				p.cancelResumeLagTimerLocked(e)
+			}
+			liveState = cloneHostState(e.state)
 			p.mu.Unlock()
-			p.emitPhaseAndSubscribers(liveState)
-			return
+		} else {
+			needReplay = pageGap || queueGap || page.HasMore || len(e.catchupQueue) > 0
+			postState = cloneHostState(e.state)
+			p.mu.Unlock()
 		}
-		needReplay = pageGap || queueGap || page.HasMore || len(e.catchupQueue) > 0
-		postState = cloneHostState(e.state)
-		p.mu.Unlock()
 
 		for _, ev := range pageDelivered {
 			if p.opts.OnEvent != nil {
@@ -2328,8 +2712,19 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 				p.opts.OnEvent(hostID, ev)
 			}
 		}
+		deliverMu.Unlock()
+
+		if caughtUp {
+			p.emitPhaseAndSubscribers(liveState)
+			return
+		}
+
 		if len(pageDelivered) > 0 || len(queueDelivered) > 0 || pageAdvanced {
-			p.emitPhaseAndSubscribers(postState)
+			now := time.Now()
+			if lastSyncEmitAt.IsZero() || now.Sub(lastSyncEmitAt) >= syncProgressEmitInterval {
+				lastSyncEmitAt = now
+				p.emitPhaseAndSubscribers(postState)
+			}
 			gapRetries = 0
 			continue
 		}
@@ -2378,6 +2773,8 @@ func (p *Pool) DisconnectHost(hostID string) error {
 	e.manualDisconnect = true
 	e.immediateNextReconnect = false
 	p.cancelReconnectLocked(e)
+	p.cancelReorderTimerLocked(e)
+	p.cancelResumeLagTimerLocked(e)
 	conn := e.conn
 	e.conn = nil
 	e.harnessesUpdatedOnConn = false

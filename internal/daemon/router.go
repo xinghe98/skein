@@ -323,6 +323,45 @@ func (c *rpcConn) closeSubscription() {
 	}
 }
 
+const maxLiveDrainBatch = 64
+
+// sortLiveEventBatch orders seq > 0 events in ascending Seq order in-place among
+// the seq > 0 slots while keeping seq == 0 ephemeral events in their original
+// positions and preserving arrival order for equal seq values.
+func sortLiveEventBatch(batch []protocol.EventEnvelope) {
+	if len(batch) <= 1 {
+		return
+	}
+	var prevSeq uint64
+	outOfOrder := false
+	var idxBuf [maxLiveDrainBatch]int
+	pos := idxBuf[:0]
+	if len(batch) > len(idxBuf) {
+		pos = make([]int, 0, len(batch))
+	}
+	for i := range batch {
+		if seq := batch[i].Seq; seq > 0 {
+			if seq < prevSeq {
+				outOfOrder = true
+			}
+			prevSeq = seq
+			pos = append(pos, i)
+		}
+	}
+	if !outOfOrder || len(pos) <= 1 {
+		return
+	}
+	for k := 1; k < len(pos); k++ {
+		cur := batch[pos[k]]
+		j := k
+		for j > 0 && batch[pos[j-1]].Seq > cur.Seq {
+			batch[pos[j]] = batch[pos[j-1]]
+			j--
+		}
+		batch[pos[j]] = cur
+	}
+}
+
 func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.SubscribeEventsParams) (SubscribeEventsResult, error) {
 	c.closeSubscription()
 
@@ -445,25 +484,59 @@ func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.Subscribe
 			}
 		}
 		// Live EventHub events may arrive slightly out of commit seq order across
-		// concurrent sessions; only suppress events already covered by <= liveFloor
-		// so out-of-order live events > liveFloor are never silently dropped.
+		// concurrent sessions. Drain currently-ready queued events into a bounded
+		// batch and sort seq > 0 entries into ascending Seq order (preserving
+		// seq == 0 positions and equal-seq arrival order) before writing each
+		// EventEnvelope individually. Only suppress events already covered by
+		// <= liveFloor so out-of-order live events > liveFloor are never silently dropped.
 		// When EventHub sheds events on a slow subscriber and the bounded channel
 		// subsequently drains, emit a daemon.heartbeat carrying current_seq and
 		// reason="dropped" so the client immediately backfills any dropped tail
 		// rather than waiting for the next periodic heartbeat or future event.
-		for env := range sub.Events() {
-			if !(env.Seq > 0 && env.Seq <= liveFloor) {
-				if !writeEnv(env) {
+		ch := sub.Events()
+		batch := make([]protocol.EventEnvelope, 0, maxLiveDrainBatch)
+		for {
+			env, ok := <-ch
+			if !ok {
+				return
+			}
+			batch = append(batch[:0], env)
+			closed := false
+		drain:
+			for len(batch) < maxLiveDrainBatch {
+				select {
+				case next, ok := <-ch:
+					if !ok {
+						closed = true
+						break drain
+					}
+					batch = append(batch, next)
+				default:
+					break drain
+				}
+			}
+			if len(batch) > 1 {
+				sortLiveEventBatch(batch)
+			}
+			for _, item := range batch {
+				if item.Seq > 0 && item.Seq <= liveFloor {
+					continue
+				}
+				if !writeEnv(item) {
 					return
 				}
 			}
-			if len(sub.Events()) == 0 {
+			clear(batch)
+			if len(ch) == 0 {
 				if curDropped := sub.Dropped(); curDropped > lastDropped {
 					lastDropped = curDropped
 					if !writeDroppedHeartbeat() {
 						return
 					}
 				}
+			}
+			if closed {
+				return
 			}
 		}
 	}()

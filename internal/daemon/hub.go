@@ -7,7 +7,7 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const defaultSubscriberBuffer = 512
+const defaultSubscriberBuffer = 4096
 
 // Subscription represents a bounded, backpressure-safe event stream for a single client.
 type Subscription struct {
@@ -36,7 +36,7 @@ type EventHub struct {
 	subs map[uint64]*Subscription
 }
 
-// NewEventHub creates an EventHub with a bounded per-subscriber buffer (default 512).
+// NewEventHub creates an EventHub with a bounded per-subscriber buffer (default 4096).
 func NewEventHub(bufferSize int) *EventHub {
 	if bufferSize <= 0 {
 		bufferSize = defaultSubscriberBuffer
@@ -46,6 +46,9 @@ func NewEventHub(bufferSize int) *EventHub {
 		subs:    make(map[uint64]*Subscription),
 	}
 }
+
+// BufferSize returns the configured per-subscriber event channel capacity.
+func (h *EventHub) BufferSize() int { return h.bufSize }
 
 // Subscribe registers a new subscriber optionally filtered to sessionIDs (empty = all sessions)
 // and returns the Subscription along with an idempotent unsubscribe closure.

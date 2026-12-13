@@ -343,10 +343,12 @@ class IosBridgeClient(
             _state.update { cur ->
                 val updatedHosts = cur.snapshot.hosts.map { hs ->
                     if (hs.host.id == hostId) {
+                        // Phase transitions are owned strictly by onPhaseEventJSON and authoritative
+                        // snapshots (matching Android GomobileBridgeClient). Never clobber PHASE_LIVE
+                        // or PHASE_DISCONNECTED from a progress tick.
                         hs.copy(
                             syncLocalSeq = replayed,
                             syncTargetSeq = target,
-                            phase = if (done) ProtocolConstants.PHASE_LIVE else ProtocolConstants.PHASE_SYNCING_SEQ,
                         )
                     } else {
                         hs
