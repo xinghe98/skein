@@ -430,14 +430,7 @@ fun SessionsScreen(
 
     val onNewThreadClick: () -> Unit = {
         openSwipeSessionId = null
-        if (uiState.projects.isNotEmpty()) {
-            val activeProjId = uiState.sessions.firstOrNull { it.id == selectedSessionId }?.projectId
-            val targetProj = uiState.projects.firstOrNull { it.id == activeProjId }
-                ?: uiState.projects.first()
-            actions.onStartDraftSession(targetProj.hostId, targetProj.id, "")
-        } else {
-            actions.onOpenProjectModal()
-        }
+        actions.onOpenNewSessionProjectPicker()
     }
 
     val isAppConnecting = uiState.isAppConnecting
@@ -1227,7 +1220,7 @@ fun SessionsScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Edit,
-                            contentDescription = skeinString(SkeinStr.sidebar_new_thread),
+                            contentDescription = skeinString(SkeinStr.new_thread_picker_action_desc),
                             tint = tokens.primaryBtnText,
                             modifier = Modifier.size(15.dp),
                         )

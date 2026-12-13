@@ -837,6 +837,8 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionToggleVimModeDesc()
 	case vim.ActionNewThread:
 		return m.ActionDescNewThread()
+	case actionNewThreadProjectPicker:
+		return m.ActionDescNewThreadChooseProject()
 	case vim.ActionSessionSelect1, vim.ActionSessionSelect2, vim.ActionSessionSelect3,
 		vim.ActionSessionSelect4, vim.ActionSessionSelect5, vim.ActionSessionSelect6,
 		vim.ActionSessionSelect7, vim.ActionSessionSelect8, vim.ActionSessionSelect9:

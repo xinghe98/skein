@@ -230,10 +230,15 @@ theme = "Skein Dark"
 		t.Fatal("expected :vim off to close command bar cleanly")
 	}
 
-	// 10. Create a new empty thread in Standard mode -> empty hint must omit Vim "press i".
+	// 10. Create a new empty thread in Standard mode via global project selector -> empty hint must omit Vim "press i".
 	if err := tt.Click("New thread"); err != nil {
 		t.Fatalf("click New thread: %v", err)
 	}
+	if !app.IsNewThreadProjectPickerOpen() {
+		t.Fatal("expected global New thread click to open project selector popover")
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
 	if !tt.HasText("Start a thread or type below to send a prompt.") {
 		t.Fatalf("expected standard empty timeline hint without 'press i'; texts=%v", tt.Texts())
 	}
@@ -485,8 +490,8 @@ func TestStandardModePopoverIsolationSelectionEscAndChipSwitch(t *testing.T) {
 		t.Fatalf("expected draft preserved after <Esc> closes Access popover, got %q", got)
 	}
 
-	// 2. Cross-Chip switching (Access -> Model Stage 2 -> Where -> Access -> Commit):
-	//    must NOT leave a stale focusPending that steals focus from Stage-2 / Where search inputs!
+	// 2. Cross-Chip switching (Access -> Model -> Where -> Access -> Commit):
+	//    must NOT leave a stale focusPending that steals focus from Model / Where search inputs!
 	tt.Key(ui.Cmd, ui.KeyA)
 	if err := tt.Click("Supervised"); err != nil {
 		t.Fatalf("re-open Access popover: %v", err)
@@ -499,28 +504,20 @@ func TestStandardModePopoverIsolationSelectionEscAndChipSwitch(t *testing.T) {
 	if app.IsAccessPopoverOpen() || !app.IsModelPickerOpen() {
 		t.Fatalf("expected cross-chip click to switch Access -> Model; access=%v model=%v", app.IsAccessPopoverOpen(), app.IsModelPickerOpen())
 	}
-	accCurModel, ok := tt.AccessByRole(ui.RoleButton, "Claude Opus 4.6")
-	if !ok {
-		t.Fatalf("missing Stage 1 current model button; access=%+v", tt.AccessAll())
-	}
-	tt.ClickAt(ui.Point{X: accCurModel.Bounds.X + accCurModel.Bounds.W/2, Y: accCurModel.Bounds.Y + accCurModel.Bounds.H/2})
-	if !app.IsModelPickerExpanded() {
-		t.Fatal("expected ModelPicker expanded to Stage 2")
-	}
 
-	// Focus Stage-2 search input and advance frames to confirm Composer never steals focus back.
+	// Focus ModelPicker search input and advance frames to confirm Composer never steals focus back.
 	focusTextFieldByLabel(t, tt, "Search OMP models…")
 	tt.Frame()
 	tt.Frame()
 	tt.Type("Gemini")
 	if !tt.HasText("Gemini 3 Pro") || tt.HasText("Claude Sonnet 4.5") {
-		t.Fatalf("expected Stage-2 search input to filter OMP models for 'Gemini'; texts=%v", tt.Texts())
+		t.Fatalf("expected ModelPicker search input to filter OMP models for 'Gemini'; texts=%v", tt.Texts())
 	}
 	if got := app.ComposerDraft(); got != wantDraft {
-		t.Fatalf("expected Stage-2 search typing not to leak into Composer draft, got %q", got)
+		t.Fatalf("expected ModelPicker search typing not to leak into Composer draft, got %q", got)
 	}
 
-	// Switch directly from open ModelPicker Stage 2 -> Where popover and type into Where branch search.
+	// Switch directly from open ModelPicker -> Where popover and type into Where branch search.
 	accWhereChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
 	if !ok {
 		t.Fatalf("missing Where chip; access=%+v", tt.AccessAll())

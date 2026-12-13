@@ -146,6 +146,7 @@ fun SkeinAppScaffold(
 
     val hasBackTarget = uiState.securityAlert == null && (
         uiState.activePty != null ||
+            uiState.newSessionProjectPickerOpen ||
             uiState.quickPickerOpen ||
             uiState.activePairInvite != null ||
             uiState.detailRoute != null ||
@@ -155,6 +156,7 @@ fun SkeinAppScaffold(
     PlatformBackHandler(enabled = hasBackTarget) {
         when {
             uiState.activePty != null -> actions.onClosePty()
+            uiState.newSessionProjectPickerOpen -> actions.onCloseNewSessionProjectPicker()
             uiState.quickPickerOpen -> actions.onCloseQuickPicker()
             uiState.activePairInvite != null -> actions.onDismissPairInvite()
             else -> onCloseWorkspace()
@@ -284,6 +286,24 @@ fun SkeinAppScaffold(
                 actions = actions,
             )
         }
+    }
+
+    if (uiState.newSessionProjectPickerOpen) {
+        val activeProjectId = remember(
+            uiState.detailRoute,
+            uiState.sessions,
+            uiState.archivedSessions,
+            uiState.draftSession,
+        ) {
+            val activeThreadId = (uiState.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+            val threadProjectId = activeThreadId?.let { uiState.findSession(it)?.projectId }
+            threadProjectId?.ifBlank { null } ?: uiState.draftSession?.projectId?.ifBlank { null }
+        }
+        NewSessionProjectSheet(
+            uiState = uiState,
+            actions = actions,
+            activeProjectId = activeProjectId,
+        )
     }
 
     if (uiState.projectOpenModalVisible) {
@@ -851,14 +871,7 @@ private fun ExpandedSkeinShell(
                                 ExpandedEmptyWorkspace(
                                     hasProjects = uiState.projects.isNotEmpty(),
                                     onOpenProject = actions.onOpenProjectModal,
-                                    onStartDraft = {
-                                        val first = uiState.projects.firstOrNull()
-                                        if (first != null) {
-                                            actions.onStartDraftSession(first.hostId, first.id, "")
-                                        } else {
-                                            actions.onOpenProjectModal()
-                                        }
-                                    },
+                                    onStartDraft = actions.onOpenNewSessionProjectPicker,
                                 )
                             }
                         }

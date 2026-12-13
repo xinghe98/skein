@@ -179,6 +179,8 @@ import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionErrorPayload
 import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.ThoughtBlock
+import io.github.xinghe98.skein.protocol.TimelineLiveStatusFallback
+import io.github.xinghe98.skein.protocol.TimelineLiveStatusInput
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.TurnMetrics
@@ -222,6 +224,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.TelescopingTraysStack
+import io.github.xinghe98.skein.ui.components.TimelineLiveStatusBar
 import io.github.xinghe98.skein.ui.components.TurnMetricsFooter
 import io.github.xinghe98.skein.ui.components.WhereWorktreeSheet
 import io.github.xinghe98.skein.ui.components.buildSearchHighlightedText
@@ -1289,6 +1292,7 @@ internal data class TimelineAutoScrollSignature(
     val tailContentWeight: Int,
     val queuedCount: Int,
     val isRunning: Boolean,
+    val liveStatusPhase: String = "",
 )
 
 private fun timelineItemContentWeight(item: TimelineDisplayItem): Int =
@@ -1352,6 +1356,7 @@ internal fun computeTimelineAutoScrollSignature(
     items: List<TimelineDisplayItem>,
     queuedCount: Int,
     isRunning: Boolean,
+    liveStatusPhase: String = "",
 ): TimelineAutoScrollSignature {
     var userAndOptCount = 0
     items.forEach { item ->
@@ -1372,6 +1377,7 @@ internal fun computeTimelineAutoScrollSignature(
         tailContentWeight = tailWeight,
         queuedCount = queuedCount,
         isRunning = isRunning,
+        liveStatusPhase = liveStatusPhase,
     )
 }
 
@@ -1397,13 +1403,15 @@ private fun rememberTimelineAutoScrollController(
     isChatPaneActive: Boolean = true,
     isSearchActive: Boolean = false,
     reducedMotion: Boolean = false,
+    liveStatusPhase: String = "",
 ): TimelineAutoScrollController {
-    val autoScrollSig = remember(sessionKey, items, queuedCount, isRunning) {
+    val autoScrollSig = remember(sessionKey, items, queuedCount, isRunning, liveStatusPhase) {
         computeTimelineAutoScrollSignature(
             sessionId = sessionKey,
             items = items,
             queuedCount = queuedCount,
             isRunning = isRunning,
+            liveStatusPhase = liveStatusPhase,
         )
     }
 
@@ -2524,6 +2532,32 @@ fun ThreadWorkspaceScreen(
         }
     }
     val activeSessionKey = session?.id.orEmpty()
+    val activeToolFallback = remember(activeSessionId, uiState.digests, uiState.peerPresences) {
+        if (activeSessionId.isBlank()) {
+            ""
+        } else {
+            uiState.digests[activeSessionId]?.activeTool?.trim()?.takeIf { it.isNotEmpty() }
+                ?: uiState.peerPresences[activeSessionId]?.activeTool?.trim().orEmpty()
+        }
+    }
+    val bottomLiveStatus = remember(
+        session,
+        timelineContentFingerprint,
+        renderableTimelineItems,
+        pendingApproval,
+        activeToolFallback,
+        isDraftMode,
+        draft?.isSubmitting,
+    ) {
+        TimelineLiveStatusFallback.resolveFromTimeline(
+            session = session,
+            timeline = timeline,
+            items = renderableTimelineItems,
+            pendingApproval = pendingApproval,
+            activeToolFallback = activeToolFallback,
+            isStartingSession = isDraftMode && draft?.isSubmitting == true,
+        )
+    }
     val initialTailIndex = if (renderableTimelineItems.isNotEmpty()) renderableTimelineItems.size else 0
     val listState = key(activeSessionKey) {
         rememberLazyListState(initialFirstVisibleItemIndex = initialTailIndex)
@@ -2542,6 +2576,7 @@ fun ThreadWorkspaceScreen(
         isChatPaneActive = session != null && effectivePane == ThreadPane.CHAT,
         isSearchActive = searchQuery.isNotBlank(),
         reducedMotion = reducedMotion,
+        liveStatusPhase = bottomLiveStatus.phase.wireValue,
     )
 
     val chatCanvasBg = if (colors.isDark) colors.background else colors.surface
@@ -3022,9 +3057,18 @@ fun ThreadWorkspaceScreen(
                                     }
                                 }
 
-                                if (renderableTimelineItems.isNotEmpty()) {
+                                if (renderableTimelineItems.isNotEmpty() || bottomLiveStatus.active) {
                                     item(key = TIMELINE_BOTTOM_ANCHOR_KEY) {
-                                        Spacer(modifier = Modifier.height(1.dp))
+                                        if (bottomLiveStatus.active) {
+                                            TimelineLiveStatusBar(
+                                                status = bottomLiveStatus,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 2.dp, bottom = 4.dp),
+                                            )
+                                        } else {
+                                            Spacer(modifier = Modifier.height(1.dp))
+                                        }
                                     }
                                 }
                             }
@@ -5940,6 +5984,18 @@ private fun DraftWorkspaceContent(
                         onDismiss = {},
                     )
                 }
+                item(key = TIMELINE_BOTTOM_ANCHOR_KEY) {
+                    TimelineLiveStatusBar(
+                        status = remember {
+                            TimelineLiveStatusFallback.resolve(
+                                TimelineLiveStatusInput(isStartingSession = true),
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp, bottom = 4.dp),
+                    )
+                }
             }
         } else {
             Box(
@@ -7022,6 +7078,14 @@ fun ThreadTimelineScreen(
             peerFallbackLabel = legacyPeerFallback,
         )
     }
+    val legacyBottomLiveStatus = remember(session, timeline, items, pendingApprovals) {
+        TimelineLiveStatusFallback.resolveFromTimeline(
+            session = session,
+            timeline = timeline,
+            items = items,
+            pendingApproval = pendingApprovals.firstOrNull(),
+        )
+    }
     val autoScrollController = rememberTimelineAutoScrollController(
         sessionKey = sessionKey,
         listState = listState,
@@ -7030,6 +7094,7 @@ fun ThreadTimelineScreen(
         isRunning = isRunning,
         composerDockHeight = dockHeight,
         reducedMotion = reducedMotion,
+        liveStatusPhase = legacyBottomLiveStatus.phase.wireValue,
     )
 
     Column(
@@ -7198,9 +7263,18 @@ fun ThreadTimelineScreen(
                     }
                 }
 
-                if (items.isNotEmpty()) {
+                if (items.isNotEmpty() || legacyBottomLiveStatus.active) {
                     item(key = TIMELINE_BOTTOM_ANCHOR_KEY) {
-                        Spacer(modifier = Modifier.height(1.dp))
+                        if (legacyBottomLiveStatus.active) {
+                            TimelineLiveStatusBar(
+                                status = legacyBottomLiveStatus,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp, bottom = 4.dp),
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.height(1.dp))
+                        }
                     }
                 }
             }

@@ -385,11 +385,24 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 
 	tt := ui.NewTesterWith(app.View, 1380, 900, ui.TesterOptions{Now: baseNow})
 
-	// 1. Both completed exact and live estimated metrics render cleanly.
-	for _, want := range []string{"78.4 tok/s", "12.8K tok", "~48.2 tok/s", "~840 tok", "Generating"} {
+	hasExactText := func(target string) bool {
+		for _, txt := range tt.Texts() {
+			if txt == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Both completed exact and live estimated metrics render cleanly as pure
+	//    borderless text buttons without trailing "Generating" or "Est." pill badges.
+	for _, want := range []string{"78.4 tok/s", "12.8K tok", "~48.2 tok/s", "~840 tok"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing expected turn metrics text %q; texts=%v", want, tt.Texts())
 		}
+	}
+	if hasExactText("Generating") || hasExactText("Est.") {
+		t.Fatalf("turn metrics must not render trailing 'Generating' or 'Est.' pill badges; texts=%v", tt.Texts())
 	}
 
 	// 2. Headless rendering is strictly deterministic with zero animation frame spin.
@@ -445,9 +458,12 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 	}
 
 	// Expand the estimated live turn as well and verify the estimated explanation note renders.
-	liveAcc, ok := tt.AccessByRole(ui.RoleButton, "~48.2 tok/s · ~840 tok · Generating")
+	if _, legacyFound := tt.AccessByRole(ui.RoleButton, "~48.2 tok/s · ~840 tok · Generating"); legacyFound {
+		t.Fatal("live turn metrics button must not append ' · Generating' to its accessible label")
+	}
+	liveAcc, ok := tt.AccessByRole(ui.RoleButton, "~48.2 tok/s · ~840 tok")
 	if !ok {
-		t.Fatalf("missing live RoleButton; access=%+v", tt.AccessAll())
+		t.Fatalf("missing live RoleButton '~48.2 tok/s · ~840 tok'; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(ui.Point{X: liveAcc.Bounds.X + liveAcc.Bounds.W/2, Y: liveAcc.Bounds.Y + liveAcc.Bounds.H/2})
 	if !tt.HasText("Estimated from text length (exact usage unavailable)") {
@@ -459,7 +475,7 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 	app.notifyAll()
 	tt.Frame()
 	for _, want := range []string{
-		"1.28万 tok", "生成中",
+		"1.28万 tok", "~48.2 tok/s", "~840 tok",
 		"吞吐速度", "生成期间的平均输出速率",
 		"本轮总计", "本轮请求消耗的全部 Token",
 		"新增输入", "本次新发送的提示与上下文", "9620 tok",
@@ -474,6 +490,12 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 		if !tt.HasText(want) {
 			t.Fatalf("zh-CN turn metrics missing %q; texts=%v", want, tt.Texts())
 		}
+	}
+	if hasExactText("生成中") || hasExactText("估算") {
+		t.Fatalf("zh-CN turn metrics must not render trailing '生成中' or '估算' pill badges; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "~48.2 tok/s · ~840 tok"); !ok {
+		t.Fatalf("missing zh-CN live RoleButton '~48.2 tok/s · ~840 tok'; access=%+v", tt.AccessAll())
 	}
 
 	// Click again to collapse completed turn card in zh-CN.
@@ -491,8 +513,8 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 	app.localeOverride = "en-US"
 	app.notifyAll()
 	tt.Frame()
-	if !tt.HasText("12.8K tok") || !tt.HasText("Generating") {
-		t.Fatalf("expected en-US metrics after theme/locale flip; texts=%v", tt.Texts())
+	if !tt.HasText("12.8K tok") || !tt.HasText("~48.2 tok/s") || !tt.HasText("~840 tok") || hasExactText("Generating") {
+		t.Fatalf("expected en-US borderless metrics without Generating pill after theme/locale flip; texts=%v", tt.Texts())
 	}
 
 	// 4. Zero reactive hygiene violations.
@@ -659,9 +681,11 @@ func TestTimelineTurnMetricsWCAGAAContrastAllBuiltinThemes(t *testing.T) {
 func TestTimelineTurnMetricsLivePillSpinnerWhenTokensPerSecZero(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
-	// 1. Live mode (Headless: false) with TokensPerSec == 0 (so throughput equalizer
-	//    bars are NOT mounted): the "生成中" pill MUST still animate its 10x10 micro
-	//    spinner and stop cleanly when IsLive flips to false.
+	// 1. Live mode (Headless: false) with TokensPerSec == 0 and IsLive == true
+	//    (with th.Status = SessionIdle and Done = true so the bottom timeline
+	//    live-status row is unmounted): turn metrics renders only the clean
+	//    borderless "~128 tok" text button with NO "生成中" pill, NO spinner,
+	//    and ZERO scheduled animation frames (live status moved to timeline bottom).
 	app := New(Options{Headless: false, InitialLocale: "zh-CN"})
 	defer app.Close()
 	th := app.activeThread()
@@ -674,7 +698,7 @@ func TestTimelineTurnMetricsLivePillSpinnerWhenTokensPerSecZero(t *testing.T) {
 		Role:    protocol.RoleAssistant,
 		Harness: protocol.HarnessOMP,
 		Content: "正在流式输出首块内容。",
-		Done:    true, // Keep assistant header idle so only turn-metrics-live-loader animates.
+		Done:    true,
 		TurnMetrics: &client.TurnMetrics{
 			TokensPerSec: 0,
 			TotalTokens:  128,
@@ -684,36 +708,34 @@ func TestTimelineTurnMetricsLivePillSpinnerWhenTokensPerSecZero(t *testing.T) {
 		},
 	}
 	th.Messages = []*timelineMessage{
-		{ID: 450, MsgKey: "tm-zero-tps-u", Role: protocol.RoleUser, Content: "测试生成中微调动画", Done: true},
+		{ID: 450, MsgKey: "tm-zero-tps-u", Role: protocol.RoleUser, Content: "测试无尾部加载动画", Done: true},
 		liveMsg,
 	}
 	app.planSteps = nil
 
 	tt := ui.NewTesterWith(app.View, 1280, 760, ui.TesterOptions{Now: baseNow})
-	if !tt.HasText("生成中") {
-		t.Fatalf("expected '生成中' live pill rendered; texts=%v", tt.Texts())
+	if !tt.HasText("~128 tok") {
+		t.Fatalf("expected '~128 tok' text button rendered; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "~128 tok"); !ok {
+		t.Fatalf("expected RoleButton '~128 tok'; access=%+v", tt.AccessAll())
+	}
+	if tt.HasText("生成中") || tt.HasText("估算") {
+		t.Fatalf("turn metrics must not render '生成中' or '估算' pill; texts=%v", tt.Texts())
 	}
 	if tt.HasText("tok/s") {
 		t.Fatalf("expected no tok/s readout when TokensPerSec==0; texts=%v", tt.Texts())
 	}
-	if !tt.FrameRequested() && tt.Timers() == 0 {
-		t.Fatal("expected turn-metrics-live-loader to schedule animation frames even when TokensPerSec==0")
+	if tt.FrameRequested() || tt.Timers() > 0 {
+		t.Fatalf("expected 0 animation frames/timers in turn metrics when TokensPerSec==0 (live spinner moved to timeline bottom); frameReq=%v timers=%d",
+			tt.FrameRequested(), tt.Timers())
 	}
 	imgA := cloneRGBA(tt.Image())
 	tt.Advance(250 * time.Millisecond)
-	imgB := cloneRGBA(tt.Image())
-	if imageRGBAEqual(imgA, imgB) {
-		t.Fatal("expected turn-metrics-live-loader spinner pixels to progress across Advance when TokensPerSec==0")
-	}
-
-	// Completing the turn unmounts the live pill loader and settles completely idle.
-	liveMsg.TurnMetrics.IsLive = false
-	app.notifyTimeline()
 	tt.Frame()
-	tt.Advance(300 * time.Millisecond)
-	if tt.FrameRequested() || tt.Timers() > 0 {
-		t.Fatalf("expected turn-metrics-live-loader to stop scheduling frames once IsLive=false; frameReq=%v timers=%d",
-			tt.FrameRequested(), tt.Timers())
+	imgB := cloneRGBA(tt.Image())
+	if !imageRGBAEqual(imgA, imgB) {
+		t.Fatal("expected static deterministic rendering in turn metrics when TokensPerSec==0")
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked signal reads: %v", u)
@@ -728,7 +750,8 @@ func TestTimelineTurnMetricsLivePillSpinnerWhenTokensPerSecZero(t *testing.T) {
 		t.Errorf("outside store writes: %v", sw)
 	}
 
-	// 2. ReduceMotion (even with Headless: false): zero frames scheduled and deterministic static pixels.
+	// 2. ReduceMotion (even with Headless: false): also renders clean "~128 tok"
+	//    without "生成中" pill, zero frames scheduled, and deterministic static pixels.
 	appRM := New(Options{Headless: false, InitialLocale: "zh-CN"})
 	defer appRM.Close()
 	thRM := appRM.activeThread()
@@ -742,7 +765,7 @@ func TestTimelineTurnMetricsLivePillSpinnerWhenTokensPerSecZero(t *testing.T) {
 			TurnID:  "turn-zero-tps-rm",
 			Role:    protocol.RoleAssistant,
 			Harness: protocol.HarnessOMP,
-			Content: "低动效模式生成中。",
+			Content: "低动效模式输出。",
 			Done:    true,
 			TurnMetrics: &client.TurnMetrics{
 				TokensPerSec: 0,
@@ -759,8 +782,11 @@ func TestTimelineTurnMetricsLivePillSpinnerWhenTokensPerSecZero(t *testing.T) {
 		ReduceMotion: true,
 		Preferences:  ui.Preferences{ReduceMotion: true},
 	})
-	if !ttRM.HasText("生成中") {
-		t.Fatalf("expected '生成中' pill under ReduceMotion; texts=%v", ttRM.Texts())
+	if !ttRM.HasText("~128 tok") {
+		t.Fatalf("expected '~128 tok' under ReduceMotion; texts=%v", ttRM.Texts())
+	}
+	if ttRM.HasText("生成中") || ttRM.HasText("估算") {
+		t.Fatalf("turn metrics must not render '生成中' or '估算' pill under ReduceMotion; texts=%v", ttRM.Texts())
 	}
 	ttRM.Advance(300 * time.Millisecond)
 	if ttRM.FrameRequested() || ttRM.Timers() > 0 {
@@ -770,6 +796,6 @@ func TestTimelineTurnMetricsLivePillSpinnerWhenTokensPerSecZero(t *testing.T) {
 	ttRM.Advance(350 * time.Millisecond)
 	ttRM.Frame()
 	if !imageRGBAEqual(rmImgA, ttRM.Image()) {
-		t.Fatal("expected static deterministic spinner under ReduceMotion")
+		t.Fatal("expected static deterministic rendering under ReduceMotion")
 	}
 }

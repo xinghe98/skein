@@ -16,7 +16,6 @@ const (
 	turnMetricsBarCount       = 5
 	turnMetricsGaugeW         = float32(22)
 	turnMetricsGaugeH         = float32(10)
-	turnMetricsLiveLoaderSize = float32(10)
 	turnMetricsLiveFPS        = 15
 	turnMetricsPulsePeriodSec = 1.35
 )
@@ -267,22 +266,7 @@ func formatTurnMetricsA11yLabel(m *client.TurnMetrics, locale string) string {
 	if !m.HasDisplayData() {
 		return ""
 	}
-	compact := client.FormatTurnMetricsCompactLine(m, locale)
-	msgs := locales.In(locale)
-	switch {
-	case m.IsLive:
-		if compact == "" {
-			return msgs.TimelineTurnMetricsLive()
-		}
-		return compact + " · " + msgs.TimelineTurnMetricsLive()
-	case m.IsEstimated:
-		if compact == "" {
-			return msgs.TimelineTurnMetricsEstimated()
-		}
-		return compact + " · " + msgs.TimelineTurnMetricsEstimated()
-	default:
-		return compact
-	}
+	return client.FormatTurnMetricsCompactLine(m, locale)
 }
 
 type turnMetricsKey struct {
@@ -459,7 +443,6 @@ func (app *App) renderTimelineTurnMetricsChip(
 			return
 		}
 		spec := app.currentTheme()
-		msgs := locales.In(k.locale)
 		metrics := turnMetricsFromKey(k)
 
 		speedText := client.FormatThroughputTPS(metrics.TokensPerSec, metrics.IsEstimated)
@@ -558,53 +541,6 @@ func (app *App) renderTimelineTurnMetricsChip(
 						style.SingleLine(true),
 						style.NoShrink(true),
 						mutedToInk,
-					)
-			}
-
-			if metrics.IsLive {
-				liveCol := spec.Tokens.StatusWorking
-				anim := k.animate
-				rm := k.reduceMotion
-				ui.Row().Key(fmt.Sprintf("turn-metrics-live-%d", msgID)).
-					Style(
-						style.Align(style.Center),
-						style.Gap(Space1),
-						style.Background(liveCol.Alpha(0.14)),
-						style.Padding(SpaceHair, SpaceTight),
-						style.Radius(RadiusPill),
-						style.NoShrink(true),
-					).
-					Children(func() {
-						ui.Box().Key(fmt.Sprintf("turn-metrics-live-loader-%d", msgID)).
-							AccessHidden(true).
-							Style(
-								style.Width(turnMetricsLiveLoaderSize),
-								style.Height(turnMetricsLiveLoaderSize),
-								style.NoShrink(true),
-							).
-							Draw(func(p *ui.Painter, r ui.Rect) {
-								drawBootSpinnerLoader(p, r, liveCol, liveCol, anim, rm)
-							})
-						ui.Text(msgs.TimelineTurnMetricsLive()).
-							Style(
-								style.FontSize(chatBadgeFontSize),
-								style.FontWeight(style.Medium),
-								style.SingleLine(true),
-								style.NoShrink(true),
-								style.TextColor(liveCol),
-							)
-					})
-			} else if metrics.IsEstimated {
-				ui.Text(msgs.TimelineTurnMetricsEstimated()).
-					Key(fmt.Sprintf("turn-metrics-est-%d", msgID)).
-					Style(
-						style.FontSize(chatBadgeFontSize),
-						style.SingleLine(true),
-						style.NoShrink(true),
-						style.TextColor(style.Palette.TextMuted),
-						style.Background(spec.Tokens.TrayBg),
-						style.Padding(SpaceHair, Space1),
-						style.Radius(RadiusSM),
 					)
 			}
 

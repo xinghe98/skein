@@ -157,12 +157,10 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 		// 2. Search + 3 compact action icons row: [search] Search   [list-filter] [folder-plus] [square-pen]
 		pickerShortcut := "Ctrl+P"
 		openProjShortcut := "Ctrl+O"
-		newThreadShortcut := "Ctrl+N"
 		settingsKeyHint := "Ctrl+,"
 		if runtime.GOOS == "darwin" {
 			pickerShortcut = "⌘P"
 			openProjShortcut = "⌘O"
-			newThreadShortcut = "⌘N"
 			settingsKeyHint = "⌘,"
 		}
 
@@ -405,19 +403,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 					nil,
 					func() { _ = reg.Execute(actionProjectOpenModal, nil) },
 				)
-				renderCompactActionIcon(
-					"btn-sidebar-new-thread",
-					iconSquarePen,
-					func() string { app.shellRev.Get(); return app.msgs().SidebarNewThread() },
-					func() string { app.shellRev.Get(); return app.msgs().SidebarNewThread() + " (" + newThreadShortcut + ")" },
-					func() bool {
-						app.sidebarRev.Get()
-						app.shellRev.Get()
-						return len(app.projects) == 0 || app.sessionCreateInFlight
-					},
-					func() bool { return len(app.projects) > 0 && !app.sessionCreateInFlight },
-					func() { _ = reg.Execute(vim.ActionNewThread, nil) },
-				)
+				app.renderNewThreadProjectTriggerAndPopover(isCompact)
 			})
 
 		renderEmptyThreadsCue := func() {

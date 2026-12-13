@@ -97,6 +97,7 @@ func (app *App) openProjectModal(auto bool) {
 	app.commandWasFocused = false
 	app.commandErr = ""
 	app.closeComposerNonModalPopovers()
+	app.resetNewThreadProjectPickerForDismiss()
 	ensureBool(&app.projectModalOpen).Set(true)
 	app.openProjModalErr = ""
 	app.openProjFocusPending = true

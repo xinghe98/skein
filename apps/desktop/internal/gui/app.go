@@ -46,8 +46,9 @@ const (
 	actionSelectWorktree   = "session.select_worktree"
 	actionToggleEnvMode    = "session.toggle_env_mode"
 	actionRefreshModels    = "harness.refresh_models"
-	actionProjectOpenModal = "app.open_project"
-	actionSettingsOpen     = "app.settings_open"
+	actionProjectOpenModal       = "app.open_project"
+	actionNewThreadProjectPicker = "thread.new_choose_project"
+	actionSettingsOpen           = "app.settings_open"
 	actionSettingsClose    = "app.settings_close"
 	actionUsageOpen        = "app.usage_open"
 	actionArchivedOpen     = "app.archived_open"
@@ -280,7 +281,6 @@ type App struct {
 	worktreeMoveInFlight        bool
 	worktreeSwitcherErr         string
 	modelPickerOpen             *ui.Signal[bool]
-	modelPickerExpanded         bool
 	modelPickerTab              string
 	modelPickerQuery            *ui.Signal[string]
 	modelPickerSearchHandle     ui.Element
@@ -401,7 +401,14 @@ type App struct {
 	preferredSidebarWidth    float32
 	sidebarView              string
 	sidebarSort              string
-	sidebarGroupMenuOpen     *ui.Signal[bool]
+	sidebarGroupMenuOpen             *ui.Signal[bool]
+	newThreadProjPickerOpen          *ui.Signal[bool]
+	newThreadProjQuery               *ui.Signal[string]
+	newThreadProjHighlightSig        *ui.Signal[string]
+	newThreadProjHighlightKey        string
+	newThreadProjFocusPending        bool
+	newThreadProjClosingProgrammatic bool
+	newThreadProjSearchHandle        ui.Element
 	insetCards               bool
 	wideReading              bool
 	diffOrderMode            string
@@ -1198,6 +1205,7 @@ func (app *App) hasComposerNonModalPopoverOpen() bool {
 func (app *App) isComposerInputBlocked() bool {
 	return app != nil && (app.isStrictModalOpen() ||
 		app.hasComposerNonModalPopoverOpen() ||
+		ensureBool(&app.newThreadProjPickerOpen).Peek() ||
 		app.settingsOpen || app.pickerOpen.Peek() ||
 		app.commandOpen || app.remoteModalOpen.Peek() ||
 		app.archivedModalOpen.Peek() ||
@@ -1228,7 +1236,6 @@ func (app *App) closeComposerNonModalPopovers() {
 	app.resetWhereKeyboardState()
 	app.worktreeSwitcherErr = ""
 	app.modelPickerOpen.Set(false)
-	app.modelPickerExpanded = false
 	app.modelPickerQuery.Set("")
 	app.modelPickerSearchWasFocused = false
 	app.harnessSwitcherErr = ""
@@ -1244,17 +1251,6 @@ func (app *App) handleComposerNonModalPopoverEscape() bool {
 	if app.modelPickerOpen.Peek() {
 		if app.harnessSwitchInFlight {
 			return true
-		}
-		if app.modelPickerExpanded && app.harnessSwitcherErr == "" {
-			if th := app.activeThread(); th != nil || app.activeProject() != nil {
-				if _, mod := app.resolveActiveModelInfo(th); len(mod.Efforts) > 1 {
-					app.modelPickerExpanded = false
-					app.modelPickerQuery.Set("")
-					app.modelPickerSearchWasFocused = false
-					app.notifyOverlay()
-					return true
-				}
-			}
 		}
 		app.closeModelPicker()
 		return true
@@ -1529,6 +1525,7 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	app.deleteConfirmTargetID = ""
 	app.deleteConfirmTargetTitle = ""
 	app.sidebarGroupMenuOpen.Set(false)
+	app.resetNewThreadProjectPickerForDismiss()
 	if app.timelineSearchOpen {
 		app.timelineSearchOpen = false
 		app.timelineSearchFocusPending = false
@@ -1609,6 +1606,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.planNewStepDraft.Set("")
 		app.accessPopoverOpen.Set(false)
 		app.sidebarGroupMenuOpen.Set(false)
+		app.resetNewThreadProjectPickerForDismiss()
 		app.wherePopoverOpen.Set(false)
 		app.whereSubmenu = ""
 		app.resetWhereCreateState()
@@ -1620,7 +1618,6 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.resetWhereKeyboardState()
 		app.worktreeSwitcherErr = ""
 		app.modelPickerOpen.Set(false)
-		app.modelPickerExpanded = false
 		app.modelPickerQuery.Set("")
 		app.modelPickerSearchWasFocused = false
 		app.harnessSwitcherErr = ""
@@ -1972,11 +1969,6 @@ func (app *App) IsHarnessSwitcherOpen() bool {
 // IsModelPickerOpen reports whether the unified ModelPicker popover is open.
 func (app *App) IsModelPickerOpen() bool {
 	return app.modelPickerOpen.Peek()
-}
-
-// IsModelPickerExpanded reports whether the ModelPicker is in Stage 2 (expanded catalog).
-func (app *App) IsModelPickerExpanded() bool {
-	return app.modelPickerOpen.Peek() && app.modelPickerExpanded
 }
 
 // IsAccessPopoverOpen reports whether the Access & Plan popover is open.
@@ -2413,6 +2405,7 @@ func (app *App) selectProject(projIdx int) {
 		app.collapsedProjects[pg.ID] = false
 	}
 	app.sidebarGroupMenuOpen.Set(false)
+	app.resetNewThreadProjectPickerForDismiss()
 	if len(pg.Threads) > 0 {
 		app.draftProjectMode = false
 		app.rebuildFlatThreads()
@@ -2439,6 +2432,7 @@ func (app *App) selectProject(projIdx int) {
 		app.commitPopoverOpen.Set(false)
 		app.accessPopoverOpen.Set(false)
 		app.sidebarGroupMenuOpen.Set(false)
+		app.resetNewThreadProjectPickerForDismiss()
 		app.wherePopoverOpen.Set(false)
 		app.whereSubmenu = ""
 		app.resetWhereCreateState()
@@ -2450,7 +2444,6 @@ func (app *App) selectProject(projIdx int) {
 		app.resetWhereKeyboardState()
 		app.worktreeSwitcherErr = ""
 		app.modelPickerOpen.Set(false)
-		app.modelPickerExpanded = false
 		app.modelPickerQuery.Set("")
 		app.draftWorktreeID = ""
 		app.draftWorktreeBranch = ""
@@ -4145,6 +4138,11 @@ func (app *App) registerActions() {
 		return nil
 	})
 
+	reg.Register(actionNewThreadProjectPicker, "Choose a project and start a new thread", func(map[string]string) error {
+		app.toggleNewThreadProjectPicker()
+		return nil
+	})
+
 	for slot := 1; slot <= maxSidebarShortcutSlots; slot++ {
 		s := slot
 		actID := vim.ActionSessionSelectForSlot(s)
@@ -4207,7 +4205,7 @@ func (app *App) registerActions() {
 				return nil
 			}
 		}
-		app.openModelPicker(true)
+		app.openModelPicker()
 		return nil
 	})
 
@@ -4225,7 +4223,7 @@ func (app *App) registerActions() {
 			app.selectActiveThreadModel(hk, strings.TrimSpace(args["model"]), strings.TrimSpace(args["effort"]))
 			return nil
 		}
-		app.openModelPicker(false)
+		app.openModelPicker()
 		return nil
 	})
 
@@ -5068,7 +5066,7 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	pg := app.projects[projIdx]
 	m := app.msgs()
 	if app.pool != nil {
-		if app.isActiveHostSyncing() {
+		if app.isHostConnectingOrSyncing(pg.HostID) {
 			app.showToastError(m.TooltipSyncingBlocked())
 			return
 		}
@@ -5864,6 +5862,7 @@ func (app *App) View() {
 				app.wherePopoverOpen.Get() ||
 				app.modelPickerOpen.Get() ||
 				app.commitPopoverOpen.Get() ||
+				ensureBool(&app.newThreadProjPickerOpen).Get() ||
 				ensureBool(&app.attachMenuOpen).Get() ||
 				app.commandOpen ||
 				app.timelineSearchOpen ||
@@ -6600,6 +6599,11 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 			return app.ptyRawSink != nil
 		}
 		return false
+	}
+
+	if ensureBool(&app.newThreadProjPickerOpen).Peek() && ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+		app.closeNewThreadProjectPicker(true)
+		return true
 	}
 
 	if app.sidebarGroupMenuOpen.Peek() && ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {

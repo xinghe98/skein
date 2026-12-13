@@ -322,7 +322,7 @@ func (app *App) effectiveComposerHarness() protocol.HarnessKind {
 }
 
 func (app *App) openHarnessSwitcher() {
-	app.openModelPicker(true)
+	app.openModelPicker()
 }
 
 func (app *App) closeHarnessSwitcher() {

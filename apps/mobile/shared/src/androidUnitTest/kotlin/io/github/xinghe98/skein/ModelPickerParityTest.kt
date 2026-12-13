@@ -12,18 +12,19 @@ import io.github.xinghe98.skein.ui.components.resolveEffortSliderPointerFraction
 import io.github.xinghe98.skein.ui.components.resolveEffortStopIndex
 import io.github.xinghe98.skein.ui.components.resolveModelSelectionOutcome
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ModelPickerParityTest {
 
     @Test
-    fun `resolveModelSelectionOutcome collapses to Stage 1 for multi-effort models and dismisses otherwise`() {
+    fun `resolveModelSelectionOutcome keeps single-stage sheet open for multi-effort models and dismisses otherwise`() {
         assertEquals(ModelSelectionOutcome.DISMISS_SHEET, resolveModelSelectionOutcome(-1))
         assertEquals(ModelSelectionOutcome.DISMISS_SHEET, resolveModelSelectionOutcome(0))
         assertEquals(ModelSelectionOutcome.DISMISS_SHEET, resolveModelSelectionOutcome(1))
-        assertEquals(ModelSelectionOutcome.COLLAPSE_TO_STAGE_1, resolveModelSelectionOutcome(2))
-        assertEquals(ModelSelectionOutcome.COLLAPSE_TO_STAGE_1, resolveModelSelectionOutcome(4))
+        assertEquals(ModelSelectionOutcome.KEEP_OPEN, resolveModelSelectionOutcome(2))
+        assertEquals(ModelSelectionOutcome.KEEP_OPEN, resolveModelSelectionOutcome(4))
     }
 
     @Test
@@ -166,5 +167,22 @@ class ModelPickerParityTest {
         val zh = SkeinStringCatalog.raw("zh-CN", SkeinStr.model_switching_status)
         assertTrue("Expected non-blank en-US model_switching_status", en.isNotBlank() && en != SkeinStr.model_switching_status)
         assertTrue("Expected non-blank zh-CN model_switching_status", zh.isNotBlank() && zh != SkeinStr.model_switching_status)
+    }
+
+    @Test
+    fun `harness terminology uses Harness consistently in model sheet and avoids legacy yinqing wording in zh-CN`() {
+        assertEquals("Model & Harness", SkeinStringCatalog.raw("en-US", SkeinStr.model_sheet_title))
+        assertEquals("模型与 Harness", SkeinStringCatalog.raw("zh-CN", SkeinStr.model_sheet_title))
+
+        val zhHarnessKeys = listOf(
+            SkeinStr.model_sheet_title,
+            SkeinStr.settings_default_harness_label,
+            SkeinStr.err_harness_unavailable,
+            SkeinStr.handoff_subtitle,
+        )
+        zhHarnessKeys.forEach { key ->
+            val zh = SkeinStringCatalog.raw("zh-CN", key)
+            assertFalse("Expected zh-CN '$key' not to contain '引擎', got '$zh'", zh.contains("引擎"))
+        }
     }
 }

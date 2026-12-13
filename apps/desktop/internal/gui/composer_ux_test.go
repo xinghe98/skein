@@ -88,7 +88,7 @@ func TestComposerAccessAndPlanPopover(t *testing.T) {
 	}, "SetSessionAccessMode(full_auto) RPC")
 }
 
-func TestComposerTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
+func TestComposerModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	homeDir := t.TempDir()
 	srv := newWorkbenchUXMockServer()
 	srv.sessions[0].Model = "gpt-5.3-codex"
@@ -100,23 +100,29 @@ func TestComposerTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 		t.Fatalf("select Alpha root session: %v", err)
 	}
 
-	// 1. Clicking footer model chip opens Stage 1 (folded): current model row + EffortSlider, NO provider tabs yet.
+	// 1. Clicking footer model chip opens directly into the unified Model & Harness catalog:
+	//    provider tabs, search box, model list, and docked EffortSlider are all immediately visible.
 	accModelChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "GPT-5.3 Codex")
 	if !ok {
 		t.Fatalf("missing ModelPicker chip showing GPT-5.3 Codex; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(ui.Point{X: accModelChip.Bounds.X + accModelChip.Bounds.W/2, Y: accModelChip.Bounds.Y + accModelChip.Bounds.H/2})
-	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-		t.Fatalf("expected ModelPicker open in Stage 1 (folded); open=%v expanded=%v", app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+	if !app.IsModelPickerOpen() {
+		t.Fatalf("expected unified ModelPicker open; open=%v", app.IsModelPickerOpen())
 	}
 	if !tt.HasText("REASONING") {
-		t.Fatalf("expected REASONING EffortSlider header in Stage 1; texts=%v", tt.Texts())
+		t.Fatalf("expected REASONING EffortSlider header in unified ModelPicker; texts=%v", tt.Texts())
 	}
-	if _, hasTab := tt.AccessByRole(ui.RoleTab, "Codex"); hasTab {
-		t.Fatal("Stage 1 (folded) must NOT show provider tabs before expanding")
+	for _, tabName := range []string{"Starred", "Codex", "OMP", "OpenCode", "Antigravity", "Droid"} {
+		if _, ok := tt.AccessByRole(ui.RoleTab, tabName); !ok {
+			t.Fatalf("unified ModelPicker missing provider tab %q", tabName)
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTextField, "Search Codex models…"); !ok {
+		t.Fatalf("unified ModelPicker missing search box; access=%+v", tt.AccessAll())
 	}
 
-	// 2. Click "High" effort stop inside Stage 1 -> updates ReasoningEffort, sends RPC, persists default_effort, stays open.
+	// 2. Click "High" effort stop directly inside the unified picker -> updates ReasoningEffort, sends RPC, persists default_effort, stays open.
 	accHighStop, ok := tt.AccessByRole(ui.RoleListItem, "High")
 	if !ok {
 		t.Fatalf("missing High effort stop option in EffortSlider; access=%+v", tt.AccessAll())
@@ -134,39 +140,20 @@ func TestComposerTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 		return len(srv.setModelCalls) >= 1 && srv.setModelCalls[0].ReasoningEffort == "high"
 	}, "SetSessionModelWithEffort(high) RPC")
 
-	// 3. Click current model row in Stage 1 -> expands to Stage 2 with provider tabs & search.
-	accCurRow, ok := tt.AccessByRole(ui.RoleButton, "GPT-5.3 Codex")
-	if !ok {
-		t.Fatalf("missing Stage 1 current model row button; access=%+v", tt.AccessAll())
-	}
-	tt.ClickAt(ui.Point{X: accCurRow.Bounds.X + accCurRow.Bounds.W/2, Y: accCurRow.Bounds.Y + accCurRow.Bounds.H/2})
-	if !app.IsModelPickerExpanded() {
-		t.Fatal("expected clicking Stage 1 current model row to expand to Stage 2")
-	}
-	for _, tabName := range []string{"Starred", "Codex", "OMP", "OpenCode", "Antigravity", "Droid"} {
-		if _, ok := tt.AccessByRole(ui.RoleTab, tabName); !ok {
-			t.Fatalf("Stage 2 missing provider tab %q", tabName)
-		}
-	}
-
-	// 4. Esc in Stage 2 collapses back to Stage 1; second Esc closes popover cleanly.
-	tt.Key(0, ui.KeyEscape)
-	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-		t.Fatalf("expected first Esc to collapse Stage 2 -> Stage 1; open=%v expanded=%v", app.IsModelPickerOpen(), app.IsModelPickerExpanded())
-	}
+	// 3. Single Esc closes the unified ModelPicker cleanly and restores NORMAL mode.
 	tt.Key(0, ui.KeyEscape)
 	if app.IsModelPickerOpen() || app.Vim().Mode() != vim.ModeNormal {
-		t.Fatalf("expected second Esc to close ModelPicker and restore NORMAL; open=%v mode=%s", app.IsModelPickerOpen(), app.Vim().Mode())
+		t.Fatalf("expected single Esc to close ModelPicker and restore NORMAL; open=%v mode=%s", app.IsModelPickerOpen(), app.Vim().Mode())
 	}
 
-	// 5. Open Stage 2 directly via session.switch_harness, verify unavailable Antigravity state,
+	// 4. Open unified ModelPicker via session.switch_harness, verify unavailable Antigravity state,
 	//    upstream provider search on OMP, starring + config.toml persistence, and cross-harness pick from Starred!
 	if err := app.Vim().Registry().Execute("session.switch_harness", nil); err != nil {
 		t.Fatalf("execute session.switch_harness: %v", err)
 	}
 	tt.Frame()
-	if !app.IsModelPickerExpanded() {
-		t.Fatal("expected session.switch_harness to open ModelPicker directly in Stage 2")
+	if !app.IsModelPickerOpen() {
+		t.Fatal("expected session.switch_harness to open unified ModelPicker")
 	}
 
 	// Unavailable harness tab shows clean unavailable message.
@@ -209,7 +196,7 @@ func TestComposerTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	}
 
 	// Switch to Starred tab and pick Claude Opus 4.6 -> atomically switches Codex -> OMP + model
-	// and collapses Stage 2 -> Stage 1 (keeping picker open because Claude Opus 4.6 has multiple efforts).
+	// and keeps the unified picker open on the OMP tab (because Claude Opus 4.6 has multiple efforts).
 	accStarTab, ok := tt.AccessByRole(ui.RoleTab, "Starred")
 	if !ok {
 		t.Fatal("missing Starred tab")
@@ -223,31 +210,30 @@ func TestComposerTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 	}
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return app.ActiveThreadHarness() == protocol.HarnessOMP &&
-			app.IsModelPickerOpen() &&
-			!app.IsModelPickerExpanded()
-	}, "atomic cross-harness model pick from Starred tab collapsing to Stage 1")
+			app.IsModelPickerOpen()
+	}, "atomic cross-harness model pick from Starred tab staying open on OMP tab")
 
 	if !tt.HasText("REASONING") {
-		t.Fatalf("expected Stage 1 REASONING slider after picking multi-effort model; texts=%v", tt.Texts())
+		t.Fatalf("expected REASONING slider after picking multi-effort model; texts=%v", tt.Texts())
 	}
-	if _, hasTab := tt.AccessByRole(ui.RoleTab, "OMP"); hasTab {
-		t.Fatal("Stage 1 after selection must collapse Stage 2 provider tabs")
+	if ompTab, hasTab := tt.AccessByRole(ui.RoleTab, "OMP"); !hasTab || !ompTab.Selected {
+		t.Fatalf("expected unified picker focused on OMP tab after selection; hasTab=%v tab=%+v", hasTab, ompTab)
 	}
 	if app.Vim().Mode() != vim.ModeOverlay {
-		t.Fatalf("expected Vim to stay in OVERLAY mode while adjusting Stage 1 effort, got %s", app.Vim().Mode())
+		t.Fatalf("expected Vim to stay in OVERLAY mode while adjusting effort, got %s", app.Vim().Mode())
 	}
 
 	// User can immediately adjust thinking level on the newly selected model without reopening.
 	accXHighStop, ok := tt.AccessByRole(ui.RoleListItem, "XHigh")
 	if !ok {
-		t.Fatalf("missing XHigh effort stop option for Claude Opus 4.6 in Stage 1; access=%+v", tt.AccessAll())
+		t.Fatalf("missing XHigh effort stop option for Claude Opus 4.6; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(ui.Point{X: accXHighStop.Bounds.X + accXHighStop.Bounds.W/2, Y: accXHighStop.Bounds.Y + accXHighStop.Bounds.H/2})
-	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-		t.Fatalf("adjusting Stage 1 effort should keep ModelPicker open in Stage 1; open=%v expanded=%v", app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+	if !app.IsModelPickerOpen() {
+		t.Fatalf("adjusting effort should keep unified ModelPicker open; open=%v", app.IsModelPickerOpen())
 	}
 	if app.ActiveThreadEffort() != "xhigh" {
-		t.Fatalf("expected ActiveThreadEffort=xhigh after Stage 1 adjustment, got %q", app.ActiveThreadEffort())
+		t.Fatalf("expected ActiveThreadEffort=xhigh after effort adjustment, got %q", app.ActiveThreadEffort())
 	}
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		srv.mu.Lock()
@@ -255,10 +241,10 @@ func TestComposerTwoStageModelPickerSearchStarredAndEffortSlider(t *testing.T) {
 		return len(srv.setModelCalls) >= 2 && srv.setModelCalls[len(srv.setModelCalls)-1].ReasoningEffort == "xhigh"
 	}, "SetSessionModelWithEffort(xhigh) RPC on newly selected model")
 
-	// Pressing Esc once from Stage 1 closes the picker cleanly.
+	// Pressing Esc once closes the unified picker cleanly.
 	tt.Key(0, ui.KeyEscape)
 	if app.IsModelPickerOpen() {
-		t.Fatal("expected single Esc from Stage 1 to close ModelPicker")
+		t.Fatal("expected single Esc to close ModelPicker")
 	}
 
 	srv.mu.Lock()
@@ -422,22 +408,20 @@ func TestComposerBilingualZhCN(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEscape)
 
-	// 3. ModelPicker Stage 1 & Stage 2 in zh-CN
+	// 3. Unified ModelPicker in zh-CN (tabs, search, and reasoning slider immediately visible)
 	accModel, ok := findRoleAccessContaining(tt, ui.RoleButton, "Claude Opus 4.6")
 	if !ok {
 		t.Fatalf("missing zh-CN Model chip; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(ui.Point{X: accModel.Bounds.X + accModel.Bounds.W/2, Y: accModel.Bounds.Y + accModel.Bounds.H/2})
 	if !tt.HasText("推理强度") {
-		t.Fatalf("zh-CN ModelPicker Stage 1 missing 推理强度; texts=%v", tt.Texts())
+		t.Fatalf("zh-CN unified ModelPicker missing 推理强度; texts=%v", tt.Texts())
 	}
-	accCurRow, ok := tt.AccessByRole(ui.RoleButton, "Claude Opus 4.6")
-	if !ok {
-		t.Fatalf("missing zh-CN Stage 1 current model button; access=%+v", tt.AccessAll())
-	}
-	tt.ClickAt(ui.Point{X: accCurRow.Bounds.X + accCurRow.Bounds.W/2, Y: accCurRow.Bounds.Y + accCurRow.Bounds.H/2})
 	if _, ok := tt.AccessByRole(ui.RoleTab, "已加星标"); !ok {
-		t.Fatalf("zh-CN ModelPicker Stage 2 missing 已加星标 tab; access=%+v", tt.AccessAll())
+		t.Fatalf("zh-CN unified ModelPicker missing 已加星标 tab; access=%+v", tt.AccessAll())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTextField, "搜索 OMP 模型…"); !ok {
+		t.Fatalf("zh-CN unified ModelPicker missing 搜索 OMP 模型… input; access=%+v", tt.AccessAll())
 	}
 }
 
@@ -503,9 +487,9 @@ func TestLiveModelCatalogStatesRefreshAndUltraEffort(t *testing.T) {
 		t.Fatalf("select Alpha root session: %v", err)
 	}
 
-	// Open Stage 2 ModelPicker: Codex tab MUST show live loading state and ZERO hardcoded fallback models!
+	// Open unified ModelPicker: Codex tab MUST show live loading state and ZERO hardcoded fallback models!
 	if err := app.Vim().Registry().Execute("session.switch_harness", nil); err != nil {
-		t.Fatalf("open ModelPicker Stage 2: %v", err)
+		t.Fatalf("open ModelPicker: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("Loading models…") {
@@ -642,13 +626,8 @@ func TestModelPickerSelectionEffortSettlement(t *testing.T) {
 			t.Fatalf("missing ModelPicker chip; access=%+v", tt.AccessAll())
 		}
 		tt.ClickAt(ui.Point{X: accModelChip.Bounds.X + accModelChip.Bounds.W/2, Y: accModelChip.Bounds.Y + accModelChip.Bounds.H/2})
-		accCurRow, ok := tt.AccessByRole(ui.RoleButton, "GPT-5.3 Codex")
-		if !ok {
-			t.Fatalf("missing Stage 1 current model row; access=%+v", tt.AccessAll())
-		}
-		tt.ClickAt(ui.Point{X: accCurRow.Bounds.X + accCurRow.Bounds.W/2, Y: accCurRow.Bounds.Y + accCurRow.Bounds.H/2})
-		if !app.IsModelPickerExpanded() {
-			t.Fatal("expected ModelPicker expanded to Stage 2")
+		if !app.IsModelPickerOpen() {
+			t.Fatal("expected unified ModelPicker open")
 		}
 
 		accOCTab, ok := tt.AccessByRole(ui.RoleTab, "OpenCode")
@@ -680,7 +659,7 @@ func TestModelPickerSelectionEffortSettlement(t *testing.T) {
 		}, "single-effort model selection closes ModelPicker immediately")
 	})
 
-	t.Run("AlreadyActiveMultiEffortModelCollapsesToStage1WithoutComposerFocus", func(t *testing.T) {
+	t.Run("AlreadyActiveMultiEffortModelStaysOpenWithoutComposerFocus", func(t *testing.T) {
 		// Use Standard (non-Vim) mode so any erroneous returnFocusFromComposerPopover()
 		// would immediately jump focus into the composer editor and accept typed text!
 		homeDir := t.TempDir()
@@ -700,75 +679,65 @@ func TestModelPickerSelectionEffortSettlement(t *testing.T) {
 			t.Fatalf("select Alpha root session: %v", err)
 		}
 
-		// Open Stage 1 -> expand Stage 2.
+		// Open unified ModelPicker directly.
 		accModelChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "GPT-5.3 Codex")
 		if !ok {
 			t.Fatalf("missing ModelPicker chip; access=%+v", tt.AccessAll())
 		}
 		tt.ClickAt(ui.Point{X: accModelChip.Bounds.X + accModelChip.Bounds.W/2, Y: accModelChip.Bounds.Y + accModelChip.Bounds.H/2})
-		accCurRow, ok := tt.AccessByRole(ui.RoleButton, "GPT-5.3 Codex")
-		if !ok {
-			t.Fatalf("missing Stage 1 current model row; access=%+v", tt.AccessAll())
-		}
-		tt.ClickAt(ui.Point{X: accCurRow.Bounds.X + accCurRow.Bounds.W/2, Y: accCurRow.Bounds.Y + accCurRow.Bounds.H/2})
-		if !app.IsModelPickerExpanded() {
-			t.Fatal("expected Stage 2 open")
+		if !app.IsModelPickerOpen() {
+			t.Fatal("expected unified ModelPicker open")
 		}
 
-		// Click the already-active GPT-5.3 Codex row in Stage 2 (no-op selection).
+		// Click the already-active GPT-5.3 Codex row (no-op selection).
 		accOpt, ok := tt.AccessByRole(ui.RoleListItem, "GPT-5.3 Codex")
 		if !ok {
-			t.Fatalf("missing Stage 2 option GPT-5.3 Codex; access=%+v", tt.AccessAll())
+			t.Fatalf("missing option GPT-5.3 Codex; access=%+v", tt.AccessAll())
 		}
 		tt.ClickAt(ui.Point{X: accOpt.Bounds.X + accOpt.Bounds.W/2, Y: accOpt.Bounds.Y + accOpt.Bounds.H/2})
-		if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-			t.Fatalf("expected no-op click on active multi-effort model to collapse Stage 2 -> Stage 1; open=%v expanded=%v",
-				app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+		if !app.IsModelPickerOpen() {
+			t.Fatalf("expected no-op click on active multi-effort model to keep unified ModelPicker open; open=%v",
+				app.IsModelPickerOpen())
 		}
 		if app.Vim().Mode() != vim.ModeOverlay || app.Vim().Context() != vim.CtxOverlay {
-			t.Fatalf("expected OVERLAY mode/context after collapsing to Stage 1, got mode=%s ctx=%s",
+			t.Fatalf("expected OVERLAY mode/context after clicking active multi-effort model, got mode=%s ctx=%s",
 				app.Vim().Mode(), app.Vim().Context())
 		}
 
-		// Typing while Stage 1 is open must NOT leak into the composer draft (focus did not jump to composer).
+		// Typing while unified picker is open must NOT leak into the composer draft (focus did not jump to composer).
 		tt.Type("nope")
 		if app.ComposerDraft() != "" {
-			t.Fatalf("composer stole focus after Stage 2 -> Stage 1 collapse; draft=%q", app.ComposerDraft())
+			t.Fatalf("composer stole focus after active multi-effort click; draft=%q", app.ComposerDraft())
 		}
 
-		// Re-expand to Stage 2, type into search box, press Enter on active model -> also collapses to Stage 1 in OVERLAY mode.
-		accCurRow2, ok := tt.AccessByRole(ui.RoleButton, "GPT-5.3 Codex")
-		if !ok {
-			t.Fatalf("missing Stage 1 current model row after collapse; access=%+v", tt.AccessAll())
-		}
-		tt.ClickAt(ui.Point{X: accCurRow2.Bounds.X + accCurRow2.Bounds.W/2, Y: accCurRow2.Bounds.Y + accCurRow2.Bounds.H/2})
+		// Focus search box, type "5.3", press Enter on active model -> keeps unified picker open in OVERLAY mode without composer focus.
 		focusTextFieldByLabel(t, tt, "Search Codex models…")
 		tt.Type("5.3")
 		tt.Key(0, ui.KeyEnter)
-		if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-			t.Fatalf("expected Enter in Stage 2 search box on multi-effort model to collapse to Stage 1; open=%v expanded=%v",
-				app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+		if !app.IsModelPickerOpen() {
+			t.Fatalf("expected Enter in search box on multi-effort model to keep ModelPicker open; open=%v",
+				app.IsModelPickerOpen())
 		}
 		if app.Vim().Mode() != vim.ModeOverlay || app.Vim().Context() != vim.CtxOverlay {
-			t.Fatalf("expected OVERLAY mode/context after Enter collapse, got mode=%s ctx=%s",
+			t.Fatalf("expected OVERLAY mode/context after Enter selection, got mode=%s ctx=%s",
 				app.Vim().Mode(), app.Vim().Context())
 		}
 		tt.Type("still-overlay")
 		if app.ComposerDraft() != "" {
-			t.Fatalf("composer stole focus after search-Enter collapse; draft=%q", app.ComposerDraft())
+			t.Fatalf("composer stole focus after search-Enter selection; draft=%q", app.ComposerDraft())
 		}
 		tt.Key(0, ui.KeyEscape)
 		if app.IsModelPickerOpen() {
-			t.Fatal("expected single Esc from Stage 1 to close ModelPicker")
+			t.Fatal("expected single Esc to close ModelPicker")
 		}
-		// After Esc closes Stage 1 in Standard mode, composer regains focus cleanly.
+		// After Esc closes unified ModelPicker in Standard mode, composer regains focus cleanly.
 		tt.Type("ready")
 		if app.ComposerDraft() != "ready" {
-			t.Fatalf("expected composer focus restored after closing Stage 1 in Standard mode; draft=%q", app.ComposerDraft())
+			t.Fatalf("expected composer focus restored after closing ModelPicker in Standard mode; draft=%q", app.ComposerDraft())
 		}
 	})
 
-	t.Run("LivePoolAsyncSwitchFromZeroEffortToMultiEffortStaysOpenInStage1", func(t *testing.T) {
+	t.Run("LivePoolAsyncSwitchFromZeroEffortToMultiEffortStaysOpen", func(t *testing.T) {
 		srv := newWorkbenchUXMockServer()
 		// Start on a 0-effort model so the OLD thread state has len(Efforts)==0 before syncFromPoolIfNeeded()!
 		srv.sessions[0].Harness = protocol.HarnessOpenCode
@@ -780,14 +749,14 @@ func TestModelPickerSelectionEffortSettlement(t *testing.T) {
 			t.Fatalf("select Alpha root session: %v", err)
 		}
 
-		// Opening the picker on a 0-effort model opens straight into Stage 2.
+		// Opening the picker opens directly into the unified catalog.
 		accModelChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "Big Pickle")
 		if !ok {
 			t.Fatalf("missing Big Pickle chip; access=%+v", tt.AccessAll())
 		}
 		tt.ClickAt(ui.Point{X: accModelChip.Bounds.X + accModelChip.Bounds.W/2, Y: accModelChip.Bounds.Y + accModelChip.Bounds.H/2})
-		if !app.IsModelPickerOpen() || !app.IsModelPickerExpanded() {
-			t.Fatalf("expected Stage 2 open for 0-effort model; open=%v expanded=%v", app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+		if !app.IsModelPickerOpen() {
+			t.Fatalf("expected unified ModelPicker open for 0-effort model; open=%v", app.IsModelPickerOpen())
 		}
 
 		// Gate SetSessionHarness so async completion genuinely drains after syncFromPoolIfNeeded().
@@ -811,25 +780,25 @@ func TestModelPickerSelectionEffortSettlement(t *testing.T) {
 		}, "gated SetSessionHarness RPC reached mock server")
 		close(blockCh)
 
-		// After async settlement, NEW model (GPT-5.3 Codex) has 4 efforts -> must stay open in Stage 1!
+		// After async settlement, NEW model (GPT-5.3 Codex) has 4 efforts -> must stay open on Codex tab with slider!
 		waitForCondition(t, tt, 3*time.Second, func() bool {
 			return app.ActiveThreadHarness() == protocol.HarnessCodex &&
 				app.ActiveThreadModel() == "gpt-5.3-codex" &&
 				!tt.HasText("Switching harness…")
 		}, "async cross-harness switch from 0-effort to multi-effort settled")
 
-		if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-			t.Fatalf("expected ModelPicker open in Stage 1 after async switch from 0-effort -> multi-effort; open=%v expanded=%v",
-				app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+		if !app.IsModelPickerOpen() {
+			t.Fatalf("expected ModelPicker open after async switch from 0-effort -> multi-effort; open=%v",
+				app.IsModelPickerOpen())
 		}
 		if !tt.HasText("REASONING") {
-			t.Fatalf("expected Stage 1 REASONING slider for GPT-5.3 Codex; texts=%v", tt.Texts())
+			t.Fatalf("expected REASONING slider for GPT-5.3 Codex; texts=%v", tt.Texts())
 		}
 
-		// Adjust effort on newly switched model directly in Stage 1.
+		// Adjust effort on newly switched model directly in unified picker.
 		accXHigh, ok := tt.AccessByRole(ui.RoleListItem, "XHigh")
 		if !ok {
-			t.Fatalf("missing XHigh stop in Stage 1; access=%+v", tt.AccessAll())
+			t.Fatalf("missing XHigh stop; access=%+v", tt.AccessAll())
 		}
 		tt.ClickAt(ui.Point{X: accXHigh.Bounds.X + accXHigh.Bounds.W/2, Y: accXHigh.Bounds.Y + accXHigh.Bounds.H/2})
 		if app.ActiveThreadEffort() != "xhigh" {
@@ -837,11 +806,11 @@ func TestModelPickerSelectionEffortSettlement(t *testing.T) {
 		}
 		tt.Key(0, ui.KeyEscape)
 		if app.IsModelPickerOpen() {
-			t.Fatal("expected Esc to close Stage 1 after async switch")
+			t.Fatal("expected single Esc to close ModelPicker after async switch")
 		}
 	})
 
-	t.Run("LivePoolSameHarnessAsyncSwitchFromZeroEffortToMultiEffortStaysOpenInStage1", func(t *testing.T) {
+	t.Run("LivePoolSameHarnessAsyncSwitchFromZeroEffortToMultiEffortStaysOpen", func(t *testing.T) {
 		srv := newWorkbenchUXMockServer()
 		srv.sessions[0].Harness = protocol.HarnessOpenCode
 		srv.sessions[0].Model = "opencode/big-pickle"
@@ -857,8 +826,8 @@ func TestModelPickerSelectionEffortSettlement(t *testing.T) {
 			t.Fatalf("missing Big Pickle chip; access=%+v", tt.AccessAll())
 		}
 		tt.ClickAt(ui.Point{X: accModelChip.Bounds.X + accModelChip.Bounds.W/2, Y: accModelChip.Bounds.Y + accModelChip.Bounds.H/2})
-		if !app.IsModelPickerOpen() || !app.IsModelPickerExpanded() {
-			t.Fatalf("expected Stage 2 open for 0-effort model; open=%v expanded=%v", app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+		if !app.IsModelPickerOpen() {
+			t.Fatalf("expected unified ModelPicker open for 0-effort model; open=%v", app.IsModelPickerOpen())
 		}
 
 		// Switch within OpenCode from 0-effort Big Pickle -> multi-effort Claude Sonnet 4.5 (SetSessionModelWithEffort).
@@ -867,16 +836,15 @@ func TestModelPickerSelectionEffortSettlement(t *testing.T) {
 		}
 		waitForCondition(t, tt, 3*time.Second, func() bool {
 			return app.ActiveThreadModel() == "anthropic/claude-sonnet-4-5" &&
-				app.IsModelPickerOpen() &&
-				!app.IsModelPickerExpanded()
-		}, "same-harness async switch from 0-effort to multi-effort collapses to Stage 1")
+				app.IsModelPickerOpen()
+		}, "same-harness async switch from 0-effort to multi-effort stays open")
 
 		if !tt.HasText("REASONING") {
-			t.Fatalf("expected Stage 1 REASONING slider after same-harness async switch; texts=%v", tt.Texts())
+			t.Fatalf("expected REASONING slider after same-harness async switch; texts=%v", tt.Texts())
 		}
 		tt.Key(0, ui.KeyEscape)
 		if app.IsModelPickerOpen() {
-			t.Fatal("expected Esc to close Stage 1")
+			t.Fatal("expected single Esc to close ModelPicker")
 		}
 	})
 
@@ -924,55 +892,43 @@ func TestModelPickerSelectionEffortSettlement(t *testing.T) {
 			t.Fatalf("missing offline ModelPicker chip; access=%+v", tt.AccessAll())
 		}
 		tt.ClickAt(ui.Point{X: accChip.Bounds.X + accChip.Bounds.W/2, Y: accChip.Bounds.Y + accChip.Bounds.H/2})
-		accCur, ok := tt.AccessByRole(ui.RoleButton, "Claude Opus 4.6")
-		if !ok {
-			t.Fatalf("missing Stage 1 current model button; access=%+v", tt.AccessAll())
+		if !app.IsModelPickerOpen() {
+			t.Fatal("expected offline unified ModelPicker open")
 		}
-		tt.ClickAt(ui.Point{X: accCur.Bounds.X + accCur.Bounds.W/2, Y: accCur.Bounds.Y + accCur.Bounds.H/2})
 
-		// 1. Same-harness offline pick -> Claude Sonnet 4.5 (multi-effort) collapses to Stage 1.
+		// 1. Same-harness offline pick -> Claude Sonnet 4.5 (multi-effort) keeps unified picker open.
 		if err := tt.Click("Claude Sonnet 4.5"); err != nil {
 			t.Fatalf("click Claude Sonnet 4.5 in offline mode: %v", err)
 		}
-		if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-			t.Fatalf("expected offline same-harness multi-effort pick to collapse to Stage 1; open=%v expanded=%v",
-				app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+		if !app.IsModelPickerOpen() {
+			t.Fatalf("expected offline same-harness multi-effort pick to keep ModelPicker open; open=%v",
+				app.IsModelPickerOpen())
 		}
 		if app.ActiveThreadModel() != "anthropic/claude-sonnet-4-5" {
 			t.Fatalf("expected offline model anthropic/claude-sonnet-4-5, got %q", app.ActiveThreadModel())
 		}
 
-		// 2. Cross-harness offline pick -> Codex / GPT-5.3 Codex (multi-effort) collapses to Stage 1.
-		accCur2, ok := tt.AccessByRole(ui.RoleButton, "Claude Sonnet 4.5")
-		if !ok {
-			t.Fatalf("missing Stage 1 current model button for Claude Sonnet 4.5; access=%+v", tt.AccessAll())
-		}
-		tt.ClickAt(ui.Point{X: accCur2.Bounds.X + accCur2.Bounds.W/2, Y: accCur2.Bounds.Y + accCur2.Bounds.H/2})
+		// 2. Cross-harness offline pick -> Codex / GPT-5.3 Codex (multi-effort) keeps unified picker open on Codex tab.
 		accCodexTab, ok := tt.AccessByRole(ui.RoleTab, "Codex")
 		if !ok {
-			t.Fatal("missing Codex tab in offline Stage 2")
+			t.Fatal("missing Codex tab in offline ModelPicker")
 		}
 		tt.ClickAt(ui.Point{X: accCodexTab.Bounds.X + accCodexTab.Bounds.W/2, Y: accCodexTab.Bounds.Y + accCodexTab.Bounds.H/2})
 		if err := tt.Click("GPT-5.3 Codex"); err != nil {
 			t.Fatalf("click GPT-5.3 Codex in offline mode: %v", err)
 		}
-		if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-			t.Fatalf("expected offline cross-harness multi-effort pick to collapse to Stage 1; open=%v expanded=%v",
-				app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+		if !app.IsModelPickerOpen() {
+			t.Fatalf("expected offline cross-harness multi-effort pick to keep ModelPicker open; open=%v",
+				app.IsModelPickerOpen())
 		}
 		if app.ActiveThreadHarness() != protocol.HarnessCodex || app.ActiveThreadModel() != "gpt-5.3-codex" {
 			t.Fatalf("expected offline codex/gpt-5.3-codex, got %q/%q", app.ActiveThreadHarness(), app.ActiveThreadModel())
 		}
 
 		// 3. Cross-harness offline pick -> OpenCode / Big Pickle (0 efforts) closes immediately.
-		accCur3, ok := tt.AccessByRole(ui.RoleButton, "GPT-5.3 Codex")
-		if !ok {
-			t.Fatalf("missing Stage 1 current model button for GPT-5.3 Codex; access=%+v", tt.AccessAll())
-		}
-		tt.ClickAt(ui.Point{X: accCur3.Bounds.X + accCur3.Bounds.W/2, Y: accCur3.Bounds.Y + accCur3.Bounds.H/2})
 		accOCTab, ok := tt.AccessByRole(ui.RoleTab, "OpenCode")
 		if !ok {
-			t.Fatal("missing OpenCode tab in offline Stage 2")
+			t.Fatal("missing OpenCode tab in offline ModelPicker")
 		}
 		tt.ClickAt(ui.Point{X: accOCTab.Bounds.X + accOCTab.Bounds.W/2, Y: accOCTab.Bounds.Y + accOCTab.Bounds.H/2})
 		if err := tt.Click("Big Pickle"); err != nil {
@@ -995,19 +951,19 @@ func TestModelPickerEffortSliderDirectInteractionAndHygiene(t *testing.T) {
 		t.Fatalf("select Alpha root session: %v", err)
 	}
 
-	// Open Stage 1 ModelPicker showing the stepped REASONING slider.
+	// Open unified ModelPicker showing the stepped REASONING slider directly.
 	accModelChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "GPT-5.3 Codex")
 	if !ok {
 		t.Fatalf("missing ModelPicker chip; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(ui.Point{X: accModelChip.Bounds.X + accModelChip.Bounds.W/2, Y: accModelChip.Bounds.Y + accModelChip.Bounds.H/2})
-	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-		t.Fatalf("expected ModelPicker open in Stage 1; open=%v expanded=%v", app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+	if !app.IsModelPickerOpen() {
+		t.Fatalf("expected unified ModelPicker open; open=%v", app.IsModelPickerOpen())
 	}
 
 	slider, ok := tt.AccessByRole(ui.RoleSlider, "REASONING")
 	if !ok {
-		t.Fatalf("missing REASONING RoleSlider in Stage 1; access=%+v", tt.AccessAll())
+		t.Fatalf("missing REASONING RoleSlider in unified ModelPicker; access=%+v", tt.AccessAll())
 	}
 
 	// 1. Hover and press/release near the far-right stop ("xhigh") on the slider track directly.
@@ -1023,9 +979,9 @@ func TestModelPickerEffortSliderDirectInteractionAndHygiene(t *testing.T) {
 	tt.Release(farRight)
 	tt.Frame()
 
-	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-		t.Fatalf("interacting directly with RoleSlider should keep ModelPicker open in Stage 1; open=%v expanded=%v",
-			app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+	if !app.IsModelPickerOpen() {
+		t.Fatalf("interacting directly with RoleSlider should keep ModelPicker open; open=%v",
+			app.IsModelPickerOpen())
 	}
 	if app.ActiveThreadEffort() != "xhigh" {
 		t.Fatalf("expected ActiveThreadEffort=xhigh after clicking far-right slider stop, got %q", app.ActiveThreadEffort())
@@ -1055,9 +1011,9 @@ func TestModelPickerEffortSliderDirectInteractionAndHygiene(t *testing.T) {
 	// Step one notch right via keyboard Right arrow while the slider has focus ("low" -> "medium").
 	tt.Key(0, ui.KeyRight)
 	tt.Frame()
-	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-		t.Fatalf("keyboard stepping on RoleSlider should keep ModelPicker open in Stage 1; open=%v expanded=%v",
-			app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+	if !app.IsModelPickerOpen() {
+		t.Fatalf("keyboard stepping on RoleSlider should keep ModelPicker open; open=%v",
+			app.IsModelPickerOpen())
 	}
 	if app.ActiveThreadEffort() != "medium" {
 		t.Fatalf("expected ActiveThreadEffort=medium after KeyRight on focused slider, got %q", app.ActiveThreadEffort())

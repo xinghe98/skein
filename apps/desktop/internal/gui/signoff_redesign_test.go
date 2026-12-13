@@ -243,7 +243,7 @@ func TestS4ModelPickerInUseDotEqualHeightPlaceholderPrettyNameAndSubtitle(t *tes
 	app := New(Options{Headless: true, InitialLocale: "en-US"})
 	defer app.Close()
 	tt := ui.NewTester(app.View, 1380, 860)
-	app.openModelPicker(true)
+	app.openModelPicker()
 	tt.Frame()
 	// Let the popover enter scale animation settle so AccessInfo.Bounds reflects resting layout height.
 	tt.Advance(250 * time.Millisecond)
@@ -272,8 +272,11 @@ func TestS4ModelPickerInUseDotEqualHeightPlaceholderPrettyNameAndSubtitle(t *tes
 	if _, hasSlider := tt.AccessByRole(ui.RoleSlider, "REASONING"); hasSlider {
 		t.Fatal("other harness tab must not render the active model's effort slider")
 	}
-	placeholderAcc, ok := tt.AccessByRole(ui.RoleStatus, "")
-	if ok && placeholderAcc.Bounds.H != effortSliderBlockH {
+	placeholderAcc, ok := tt.AccessByRole(ui.RoleStatus, "Pick a model to adjust its reasoning effort")
+	if !ok {
+		t.Fatalf("missing effort slider placeholder RoleStatus; access=%+v", tt.AccessAll())
+	}
+	if placeholderAcc.Bounds.H != effortSliderBlockH {
 		t.Fatalf("expected placeholder height %.1f == effortSliderBlockH %.1f", placeholderAcc.Bounds.H, effortSliderBlockH)
 	}
 }

@@ -709,15 +709,14 @@ func TestInPlaceHarnessSwitchWorktreeMoveAndEnvModeToggle(t *testing.T) {
 	}
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return app.ActiveThreadHarness() == protocol.HarnessOpenCode &&
-			app.IsModelPickerOpen() &&
-			!app.IsModelPickerExpanded()
-	}, "in-place harness+model switch to opencode collapsing to Stage 1")
+			app.IsModelPickerOpen()
+	}, "in-place harness+model switch to opencode staying open on OpenCode tab")
 	if !tt.HasText("REASONING") {
-		t.Fatalf("expected Stage 1 effort slider open after cross-harness multi-effort switch; texts=%v", tt.Texts())
+		t.Fatalf("expected effort slider open after cross-harness multi-effort switch; texts=%v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	if app.IsModelPickerOpen() {
-		t.Fatal("expected single Esc from Stage 1 to close ModelPicker")
+		t.Fatal("expected single Esc to close ModelPicker")
 	}
 
 	srv.mu.Lock()

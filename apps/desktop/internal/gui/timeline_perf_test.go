@@ -868,8 +868,9 @@ func TestTimelineListItemsStructuralStabilityAndFocusSignal(t *testing.T) {
 	tt.Frame()
 
 	initialNotifications := downstreamNotifications
-	if len(latestRows) != 2 {
-		t.Fatalf("expected 2 initial timeline rows, got %d", len(latestRows))
+	if len(latestRows) != 3 || logicalTimelineRowCount(latestRows) != 2 || !latestRows[2].isLiveStatus {
+		t.Fatalf("expected 3 initial timeline rows (2 logical messages + 1 live status tail row), got len=%d logical=%d rows=%+v",
+			len(latestRows), logicalTimelineRowCount(latestRows), latestRows)
 	}
 
 	// 1. Streaming content deltas bump timelineRev, but slices.Equal suppresses downstream list resets!
@@ -914,8 +915,9 @@ func TestTimelineListItemsStructuralStabilityAndFocusSignal(t *testing.T) {
 		t.Fatalf("expected exactly 1 downstream listItems notification on message append, got %d -> %d",
 			initialNotifications, downstreamNotifications)
 	}
-	if len(latestRows) != 3 {
-		t.Fatalf("expected 3 timeline rows after append, got %d", len(latestRows))
+	if len(latestRows) != 4 || logicalTimelineRowCount(latestRows) != 3 || !latestRows[3].isLiveStatus {
+		t.Fatalf("expected 4 timeline rows (3 logical messages + 1 live status tail row) after append, got len=%d logical=%d rows=%+v",
+			len(latestRows), logicalTimelineRowCount(latestRows), latestRows)
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

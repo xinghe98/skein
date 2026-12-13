@@ -53,7 +53,7 @@ func TestDesktopShellReactiveHygiene(t *testing.T) {
 	app.notifyShell()
 	tt.Frame()
 
-	// 3. Composer popovers: Access, Where (+ create submenu), Model Picker (Stage 1 & Stage 2).
+	// 3. Composer popovers: Access, Where (+ create submenu), Model Picker.
 	app.openAccessPopover()
 	tt.Frame()
 	app.closeAccessPopover()
@@ -68,9 +68,7 @@ func TestDesktopShellReactiveHygiene(t *testing.T) {
 	app.closeWherePopover()
 	tt.Frame()
 
-	app.openModelPicker(false)
-	tt.Frame()
-	app.openModelPicker(true)
+	app.openModelPicker()
 	tt.Frame()
 	app.closeModelPicker()
 	tt.Frame()

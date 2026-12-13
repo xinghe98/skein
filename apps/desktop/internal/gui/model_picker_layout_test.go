@@ -78,7 +78,7 @@ func measureUnconstrainedSingleLineTextWidth(label string, fontSize float32, bol
 	return measured
 }
 
-func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
+func TestModelPickerSymmetricMargins(t *testing.T) {
 	t.Run("live-en-US", func(t *testing.T) {
 		srv := newWorkbenchUXMockServer()
 		srv.sessions[0].Model = "gpt-5.3-codex"
@@ -89,61 +89,39 @@ func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
 			t.Fatalf("select Alpha root session: %v", err)
 		}
 
-		// Open Stage 1 (folded).
+		// Clicking footer model chip opens directly into the unified Model & Harness catalog.
 		chip, ok := findRoleAccessContaining(tt, ui.RoleButton, "GPT-5.3 Codex")
 		if !ok {
 			t.Fatalf("missing model chip; access=%+v", tt.AccessAll())
 		}
 		tt.ClickAt(ui.Point{X: chip.Bounds.X + chip.Bounds.W/2, Y: chip.Bounds.Y + chip.Bounds.H/2})
-		if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-			t.Fatalf("expected Stage 1 open; open=%v expanded=%v", app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+		if !app.IsModelPickerOpen() {
+			t.Fatalf("expected unified ModelPicker open; open=%v", app.IsModelPickerOpen())
 		}
 
-		pop1 := findModelPickerPopup(t, tt)
-		curRow, ok := tt.AccessByRole(ui.RoleButton, "GPT-5.3 Codex")
-		if !ok {
-			t.Fatalf("missing Stage 1 current model row; access=%+v", tt.AccessAll())
-		}
-		assertSymmetricHorizontalMargins(t, "Stage1/current-row", pop1, curRow.Bounds.X, curRow.Bounds.X+curRow.Bounds.W)
+		pop := findModelPickerPopup(t, tt)
 
-		slider1, ok := tt.AccessByRole(ui.RoleSlider, "REASONING")
-		if !ok {
-			t.Fatalf("missing Stage 1 effort slider; access=%+v", tt.AccessAll())
-		}
-		assertSymmetricHorizontalMargins(t, "Stage1/effort-slider", pop1, slider1.Bounds.X, slider1.Bounds.X+slider1.Bounds.W)
-
-		// Expand to Stage 2.
-		tt.ClickAt(ui.Point{X: curRow.Bounds.X + curRow.Bounds.W/2, Y: curRow.Bounds.Y + curRow.Bounds.H/2})
-		if !app.IsModelPickerExpanded() {
-			t.Fatal("expected Stage 2 expanded")
-		}
-
-		pop2 := findModelPickerPopup(t, tt)
-		if pop2.W <= pop1.W {
-			t.Fatalf("expected Stage 2 popover (%.1f) wider than Stage 1 (%.1f) to fit full harness names cleanly", pop2.W, pop1.W)
-		}
-
-		tabList := findRoleInsideRect(t, tt, ui.RoleTabList, pop2)
-		assertSymmetricHorizontalMargins(t, "Stage2/tab-list", pop2, tabList.Bounds.X, tabList.Bounds.X+tabList.Bounds.W)
+		tabList := findRoleInsideRect(t, tt, ui.RoleTabList, pop)
+		assertSymmetricHorizontalMargins(t, "en-US/tab-list", pop, tabList.Bounds.X, tabList.Bounds.X+tabList.Bounds.W)
 
 		searchField, ok := tt.AccessByRole(ui.RoleTextField, "Search Codex models…")
 		if !ok {
-			t.Fatalf("missing Stage 2 search box; access=%+v", tt.AccessAll())
+			t.Fatalf("missing search box; access=%+v", tt.AccessAll())
 		}
 		refreshBtn, ok := tt.AccessByRole(ui.RoleButton, "Refresh models")
 		if !ok {
-			t.Fatalf("missing Stage 2 refresh button; access=%+v", tt.AccessAll())
+			t.Fatalf("missing refresh button; access=%+v", tt.AccessAll())
 		}
-		assertSymmetricHorizontalMargins(t, "Stage2/search-row", pop2, searchField.Bounds.X, refreshBtn.Bounds.X+refreshBtn.Bounds.W)
+		assertSymmetricHorizontalMargins(t, "en-US/search-row", pop, searchField.Bounds.X, refreshBtn.Bounds.X+refreshBtn.Bounds.W)
 
-		scroll := findScrollInsideRect(t, tt, pop2)
-		assertSymmetricHorizontalMargins(t, "Stage2/scroll", pop2, scroll.Bounds.X, scroll.Bounds.X+scroll.Bounds.W)
+		scroll := findScrollInsideRect(t, tt, pop)
+		assertSymmetricHorizontalMargins(t, "en-US/scroll", pop, scroll.Bounds.X, scroll.Bounds.X+scroll.Bounds.W)
 
-		slider2, ok := tt.AccessByRole(ui.RoleSlider, "REASONING")
+		slider, ok := tt.AccessByRole(ui.RoleSlider, "REASONING")
 		if !ok {
-			t.Fatalf("missing Stage 2 effort slider; access=%+v", tt.AccessAll())
+			t.Fatalf("missing effort slider; access=%+v", tt.AccessAll())
 		}
-		assertSymmetricHorizontalMargins(t, "Stage2/effort-slider", pop2, slider2.Bounds.X, slider2.Bounds.X+slider2.Bounds.W)
+		assertSymmetricHorizontalMargins(t, "en-US/effort-slider", pop, slider.Bounds.X, slider.Bounds.X+slider.Bounds.W)
 	})
 
 	t.Run("offline-zh-CN-and-narrow-window", func(t *testing.T) {
@@ -159,20 +137,25 @@ func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
 			t.Fatalf("missing zh-CN model chip; access=%+v", tt.AccessAll())
 		}
 		tt.ClickAt(ui.Point{X: chip.Bounds.X + chip.Bounds.W/2, Y: chip.Bounds.Y + chip.Bounds.H/2})
-		pop1 := findModelPickerPopup(t, tt)
-		curRow, ok := tt.AccessByRole(ui.RoleButton, "Claude Opus 4.6")
-		if !ok {
-			t.Fatalf("missing zh-CN Stage 1 current model row")
-		}
-		assertSymmetricHorizontalMargins(t, "zh-CN/Stage1/current-row", pop1, curRow.Bounds.X, curRow.Bounds.X+curRow.Bounds.W)
+		pop := findModelPickerPopup(t, tt)
 
-		tt.ClickAt(ui.Point{X: curRow.Bounds.X + curRow.Bounds.W/2, Y: curRow.Bounds.Y + curRow.Bounds.H/2})
-		pop2 := findModelPickerPopup(t, tt)
+		tabList := findRoleInsideRect(t, tt, ui.RoleTabList, pop)
+		assertSymmetricHorizontalMargins(t, "zh-CN/tab-list", pop, tabList.Bounds.X, tabList.Bounds.X+tabList.Bounds.W)
+
 		searchField, ok := tt.AccessByRole(ui.RoleTextField, "搜索 OMP 模型…")
 		if !ok {
 			t.Fatalf("missing zh-CN search box; access=%+v", tt.AccessAll())
 		}
-		assertSymmetricHorizontalMargins(t, "zh-CN/Stage2/search", pop2, searchField.Bounds.X, searchField.Bounds.X+searchField.Bounds.W)
+		assertSymmetricHorizontalMargins(t, "zh-CN/search", pop, searchField.Bounds.X, searchField.Bounds.X+searchField.Bounds.W)
+
+		scroll := findScrollInsideRect(t, tt, pop)
+		assertSymmetricHorizontalMargins(t, "zh-CN/scroll", pop, scroll.Bounds.X, scroll.Bounds.X+scroll.Bounds.W)
+
+		slider, ok := tt.AccessByRole(ui.RoleSlider, "推理强度")
+		if !ok {
+			t.Fatalf("missing zh-CN effort slider; access=%+v", tt.AccessAll())
+		}
+		assertSymmetricHorizontalMargins(t, "zh-CN/effort-slider", pop, slider.Bounds.X, slider.Bounds.X+slider.Bounds.W)
 
 		// Narrow viewport should still clamp cleanly with symmetric margins and fit all 6 tabs.
 		tt.Resize(380, 760)
@@ -182,7 +165,7 @@ func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
 			t.Fatalf("narrow viewport popover width %.1f exceeds window width 380", popNarrow.W)
 		}
 		tabListNarrow := findRoleInsideRect(t, tt, ui.RoleTabList, popNarrow)
-		assertSymmetricHorizontalMargins(t, "narrow/Stage2/tab-list", popNarrow, tabListNarrow.Bounds.X, tabListNarrow.Bounds.X+tabListNarrow.Bounds.W)
+		assertSymmetricHorizontalMargins(t, "narrow/tab-list", popNarrow, tabListNarrow.Bounds.X, tabListNarrow.Bounds.X+tabListNarrow.Bounds.W)
 		narrowTabOrder := []string{"已加星标", "Codex", "OMP", "OpenCode", "Antigravity", "Droid"}
 		var prevNarrowTab ui.AccessInfo
 		for i, label := range narrowTabOrder {
@@ -206,7 +189,12 @@ func TestModelPickerStage1AndStage2SymmetricMargins(t *testing.T) {
 			prevNarrowTab = acc
 		}
 		scrollNarrow := findScrollInsideRect(t, tt, popNarrow)
-		assertSymmetricHorizontalMargins(t, "narrow/Stage2/scroll", popNarrow, scrollNarrow.Bounds.X, scrollNarrow.Bounds.X+scrollNarrow.Bounds.W)
+		assertSymmetricHorizontalMargins(t, "narrow/scroll", popNarrow, scrollNarrow.Bounds.X, scrollNarrow.Bounds.X+scrollNarrow.Bounds.W)
+		sliderNarrow, ok := tt.AccessByRole(ui.RoleSlider, "推理强度")
+		if !ok {
+			t.Fatalf("missing narrow effort slider; access=%+v", tt.AccessAll())
+		}
+		assertSymmetricHorizontalMargins(t, "narrow/effort-slider", popNarrow, sliderNarrow.Bounds.X, sliderNarrow.Bounds.X+sliderNarrow.Bounds.W)
 	})
 }
 
@@ -311,7 +299,7 @@ func TestModelPickerAllFiveHarnessTabsFullNamesNoOverlap(t *testing.T) {
 			}
 
 			if err := app.Vim().Registry().Execute("session.switch_harness", nil); err != nil {
-				t.Fatalf("open ModelPicker Stage 2: %v", err)
+				t.Fatalf("open ModelPicker: %v", err)
 			}
 			tt.Frame()
 
@@ -457,7 +445,7 @@ func TestModelPickerScrollableListStarButtonsClearOfScrollbarGutter(t *testing.T
 	}
 
 	if err := app.Vim().Registry().Execute("session.switch_harness", nil); err != nil {
-		t.Fatalf("open ModelPicker Stage 2: %v", err)
+		t.Fatalf("open ModelPicker: %v", err)
 	}
 	tt.Frame()
 

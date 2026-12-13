@@ -3,7 +3,6 @@ package gui
 import (
 	"math"
 	"reflect"
-	"strings"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -64,27 +63,7 @@ func activityLoaderKindFor(cat client.ActivityCategory, kind, name string) activ
 }
 
 func isScanActivityToken(raw string) bool {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	if s == "" {
-		return false
-	}
-	switch s {
-	case "read", "search", "web_search", "fetch", "grep", "glob", "find", "list", "ls", "view_file":
-		return true
-	}
-	if strings.HasPrefix(s, "view_file") || strings.Contains(s, "web_search") {
-		return true
-	}
-	tokens := strings.FieldsFunc(s, func(r rune) bool {
-		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
-	})
-	for _, tok := range tokens {
-		switch tok {
-		case "read", "search", "fetch", "grep", "glob", "find", "list", "ls":
-			return true
-		}
-	}
-	return false
+	return client.IsScanActivityToken(raw)
 }
 
 // activityLoaderAccentColor returns a theme-derived semantic accent color for

@@ -23,6 +23,7 @@ func (app *App) initSignals() {
 	app.modelPickerOpen = ui.NewSignal(false)
 	app.commitPopoverOpen = ui.NewSignal(false)
 	app.sidebarGroupMenuOpen = ui.NewSignal(false)
+	app.newThreadProjPickerOpen = ui.NewSignal(false)
 	app.attachMenuOpen = ui.NewSignal(false)
 	app.composerFileDragOver = ui.NewSignal(false)
 
@@ -35,6 +36,8 @@ func (app *App) initSignals() {
 	app.whereProjectQuerySig = ui.NewSignal("")
 	app.whereArmedSig = ui.NewSignal("")
 	app.whereHighlightSig = ui.NewSignal("")
+	app.newThreadProjQuery = ui.NewSignal("")
+	app.newThreadProjHighlightSig = ui.NewSignal("")
 	app.modelPickerQuery = ui.NewSignal("")
 	app.settingsQuery = ui.NewSignal("")
 	if app.editorCmdDraft == nil {

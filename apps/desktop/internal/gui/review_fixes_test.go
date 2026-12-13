@@ -629,7 +629,7 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	// FollowEnd can pin the expanded message below the summary bar; scroll up within the
 	// timeline log so the summary bar and expanded detail drawer are in-viewport for bounds auditing.
 	if logAcc, ok := tt.AccessByRole(ui.RoleLog, ""); ok && logAcc.Bounds.W > 0 && logAcc.Bounds.H > 0 {
-		tt.Scroll(ui.Point{X: logAcc.Bounds.X + logAcc.Bounds.W/2, Y: logAcc.Bounds.Y + logAcc.Bounds.H/2}, 0, -70)
+		tt.Scroll(ui.Point{X: logAcc.Bounds.X + logAcc.Bounds.W/2, Y: logAcc.Bounds.Y + logAcc.Bounds.H/2}, 0, -110)
 	}
 	expandedSummaryBtn := requireAccess(t, tt, ui.RoleButton, "Collapse activity details: Ran 1 command and used 1 tool")
 	assertRectInside(t, "expanded activity summary bar inside center at 920x580", expandedSummaryBtn.Bounds, centerRect)

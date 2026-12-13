@@ -1474,12 +1474,13 @@ func (app *App) markdownOptsFor(withTableBlock bool) *markdown.Options {
 }
 
 type timelineRowItem struct {
-	threadID   string
-	msgID      int
-	role       protocol.MessageRole
-	isPeerCard bool
-	chunkIdx   int
-	chunkCount int
+	threadID     string
+	msgID        int
+	role         protocol.MessageRole
+	isPeerCard   bool
+	isLiveStatus bool
+	chunkIdx     int
+	chunkCount   int
 }
 
 type timelineRowKey struct {
@@ -1491,7 +1492,7 @@ type timelineRowKey struct {
 func logicalTimelineRowCount(items []timelineRowItem) int {
 	n := 0
 	for _, it := range items {
-		if it.chunkIdx == 0 {
+		if !it.isLiveStatus && it.chunkIdx == 0 {
 			n++
 		}
 	}
@@ -1499,19 +1500,19 @@ func logicalTimelineRowCount(items []timelineRowItem) int {
 }
 
 func logicalTimelineRowItems(items []timelineRowItem) []timelineRowItem {
-	hasChunks := false
+	needsFilter := false
 	for _, it := range items {
-		if it.chunkIdx > 0 {
-			hasChunks = true
+		if it.isLiveStatus || it.chunkIdx > 0 {
+			needsFilter = true
 			break
 		}
 	}
-	if !hasChunks {
+	if !needsFilter {
 		return items
 	}
 	out := make([]timelineRowItem, 0, len(items))
 	for _, it := range items {
-		if it.chunkIdx == 0 {
+		if !it.isLiveStatus && it.chunkIdx == 0 {
 			out = append(out, it)
 		}
 	}
@@ -1527,12 +1528,12 @@ func timelineRowToMsgIdx(items []timelineRowItem, rowIdx int) int {
 	}
 	msgIdx := -1
 	for i := 0; i <= rowIdx; i++ {
-		if items[i].chunkIdx == 0 {
+		if !items[i].isLiveStatus && items[i].chunkIdx == 0 {
 			msgIdx++
 		}
 	}
 	if msgIdx < 0 {
-		return 0
+		return -1
 	}
 	return msgIdx
 }
@@ -1542,7 +1543,12 @@ func timelineMsgToFirstRowIdx(items []timelineRowItem, msgIdx int) int {
 		return -1
 	}
 	curMsg := -1
+	lastMsgRow := -1
 	for i, it := range items {
+		if it.isLiveStatus {
+			continue
+		}
+		lastMsgRow = i
 		if it.chunkIdx == 0 {
 			curMsg++
 			if curMsg == msgIdx {
@@ -1550,7 +1556,7 @@ func timelineMsgToFirstRowIdx(items []timelineRowItem, msgIdx int) int {
 			}
 		}
 	}
-	return len(items) - 1
+	return lastMsgRow
 }
 
 func timelineMsgToLastRowIdx(items []timelineRowItem, msgIdx int) int {
@@ -1573,7 +1579,7 @@ func (app *App) buildTimelineRowItems() []timelineRowItem {
 	th := app.activeThread()
 	if th == nil || len(th.Messages) == 0 {
 		if dm := app.pendingDraftUserMessage(th); dm != nil {
-			return []timelineRowItem{{
+			rows := []timelineRowItem{{
 				threadID:   draftPendingThreadID,
 				msgID:      dm.ID,
 				role:       dm.Role,
@@ -1581,10 +1587,29 @@ func (app *App) buildTimelineRowItems() []timelineRowItem {
 				chunkIdx:   0,
 				chunkCount: 1,
 			}}
+			if app.resolveTimelineLiveStatus(th).Active {
+				rows = append(rows, timelineRowItem{
+					threadID:     draftPendingThreadID,
+					msgID:        liveStatusRowMsgID,
+					isLiveStatus: true,
+					chunkIdx:     0,
+					chunkCount:   1,
+				})
+			}
+			return rows
+		}
+		if th != nil && app.resolveTimelineLiveStatus(th).Active {
+			return []timelineRowItem{{
+				threadID:     th.ID,
+				msgID:        liveStatusRowMsgID,
+				isLiveStatus: true,
+				chunkIdx:     0,
+				chunkCount:   1,
+			}}
 		}
 		return nil
 	}
-	out := make([]timelineRowItem, 0, len(th.Messages))
+	out := make([]timelineRowItem, 0, len(th.Messages)+1)
 	for _, msg := range th.Messages {
 		if msg == nil {
 			continue
@@ -1606,6 +1631,15 @@ func (app *App) buildTimelineRowItems() []timelineRowItem {
 				chunkCount: chunkCount,
 			})
 		}
+	}
+	if app.resolveTimelineLiveStatus(th).Active {
+		out = append(out, timelineRowItem{
+			threadID:     th.ID,
+			msgID:        liveStatusRowMsgID,
+			isLiveStatus: true,
+			chunkIdx:     0,
+			chunkCount:   1,
+		})
 	}
 	return out
 }
@@ -1758,6 +1792,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 			app.timelineListRev.Get()
 		}
 		app.timelineRev.Get()
+		app.sidebarRev.Get()
 		return app.buildTimelineRowItems()
 	}, slices.Equal)
 
@@ -1906,15 +1941,16 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 			// so ui.List's internal bindItems watch (registered first on listItems)
 			// always updates the virtual list count before this watch calls ScrollToEnd.
 			type timelineScrollSyncSnap struct {
-				threadID     string
-				rowCount     int
-				tailID       int
-				tailChunk    int
-				scrollY      float32
-				scrollMaxY   float32
-				atEnd        bool
-				resetPending bool
-				pinToLatest  bool
+				threadID      string
+				rowCount      int
+				tailID        int
+				tailChunk     int
+				hasLiveStatus bool
+				scrollY       float32
+				scrollMaxY    float32
+				atEnd         bool
+				resetPending  bool
+				pinToLatest   bool
 			}
 			ui.Watch(func() timelineScrollSyncSnap {
 				items := listItems.Get()
@@ -1925,23 +1961,33 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 				cnt := len(items)
 				tailID := 0
 				tailChunk := 0
+				hasLiveStatus := false
 				if cnt > 0 {
 					tid = items[0].threadID
-					tailID = items[cnt-1].msgID
-					tailChunk = items[cnt-1].chunkIdx
+					if items[cnt-1].isLiveStatus {
+						hasLiveStatus = true
+					}
+					for i := cnt - 1; i >= 0; i-- {
+						if !items[i].isLiveStatus {
+							tailID = items[i].msgID
+							tailChunk = items[i].chunkIdx
+							break
+						}
+					}
 				} else if th := app.activeThread(); th != nil {
 					tid = th.ID
 				}
 				return timelineScrollSyncSnap{
-					threadID:     tid,
-					rowCount:     cnt,
-					tailID:       tailID,
-					tailChunk:    tailChunk,
-					scrollY:      sy,
-					scrollMaxY:   sMaxY,
-					atEnd:        atEnd,
-					resetPending: app.timelineResetPending,
-					pinToLatest:  app.timelinePinToLatest,
+					threadID:      tid,
+					rowCount:      cnt,
+					tailID:        tailID,
+					tailChunk:     tailChunk,
+					hasLiveStatus: hasLiveStatus,
+					scrollY:       sy,
+					scrollMaxY:    sMaxY,
+					atEnd:         atEnd,
+					resetPending:  app.timelineResetPending,
+					pinToLatest:   app.timelinePinToLatest,
 				}
 			}, func(cur, _ timelineScrollSyncSnap) {
 				prevFocused := app.focusedMsgIdx
@@ -2374,6 +2420,10 @@ func (app *App) renderTimelineSearchBar(_ ThemeSpec) {
 }
 
 func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxFn func() int) {
+	if item.isLiveStatus {
+		app.renderTimelineBottomLiveStatus(app.currentTheme(), item.threadID)
+		return
+	}
 	c := ui.Current()
 	threadID := item.threadID
 	msgID := item.msgID
@@ -4919,9 +4969,10 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 		accessOpen    bool
 		whereOpen     bool
 		modelOpen     bool
-		commitOpen    bool
-		groupMenuOpen bool
-		editorVersion uint64
+		commitOpen        bool
+		groupMenuOpen     bool
+		newThreadProjOpen bool
+		editorVersion     uint64
 	}
 	syncInitialized := false
 	lastNotifiedDraft := app.composerDraft
@@ -4946,9 +4997,10 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 			accessOpen:    ensureBool(&app.accessPopoverOpen).Get(),
 			whereOpen:     ensureBool(&app.wherePopoverOpen).Get(),
 			modelOpen:     ensureBool(&app.modelPickerOpen).Get(),
-			commitOpen:    ensureBool(&app.commitPopoverOpen).Get(),
-			groupMenuOpen: ensureBool(&app.sidebarGroupMenuOpen).Get(),
-			editorVersion: ctrl.state.Version(),
+			commitOpen:        ensureBool(&app.commitPopoverOpen).Get(),
+			groupMenuOpen:     ensureBool(&app.sidebarGroupMenuOpen).Get(),
+			newThreadProjOpen: ensureBool(&app.newThreadProjPickerOpen).Get(),
+			editorVersion:     ctrl.state.Version(),
 		}
 	}, func(_, _ composerSyncKey) {
 		th := app.activeThread()

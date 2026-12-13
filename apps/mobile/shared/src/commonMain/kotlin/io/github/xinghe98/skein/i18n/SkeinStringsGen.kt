@@ -343,6 +343,16 @@ enum class SkeinStringKey(val id: String) {
     NAV_SESSIONS("nav_sessions"),
     NAV_SETTINGS("nav_settings"),
     NAV_USAGE("nav_usage"),
+    NEW_THREAD_PICKER_ACTION_DESC("new_thread_picker_action_desc"),
+    NEW_THREAD_PICKER_CURRENT_BADGE("new_thread_picker_current_badge"),
+    NEW_THREAD_PICKER_HOST_OFFLINE("new_thread_picker_host_offline"),
+    NEW_THREAD_PICKER_HOST_SYNCING("new_thread_picker_host_syncing"),
+    NEW_THREAD_PICKER_NO_MATCHES("new_thread_picker_no_matches"),
+    NEW_THREAD_PICKER_OPEN_PROJECT("new_thread_picker_open_project"),
+    NEW_THREAD_PICKER_OPEN_PROJECT_HINT("new_thread_picker_open_project_hint"),
+    NEW_THREAD_PICKER_SEARCH_PLACEHOLDER("new_thread_picker_search_placeholder"),
+    NEW_THREAD_PICKER_SUBTITLE("new_thread_picker_subtitle"),
+    NEW_THREAD_PICKER_TITLE("new_thread_picker_title"),
     NOTIF_BODY_APPROVAL_FALLBACK("notif_body_approval_fallback"),
     NOTIF_BODY_DONE_FALLBACK("notif_body_done_fallback"),
     NOTIF_BODY_ERROR_FALLBACK("notif_body_error_fallback"),
@@ -753,6 +763,17 @@ enum class SkeinStringKey(val id: String) {
     TIMELINE_COMPOSER_PLACEHOLDER("timeline_composer_placeholder"),
     TIMELINE_COMPOSER_STEER_PLACEHOLDER("timeline_composer_steer_placeholder"),
     TIMELINE_EMPTY("timeline_empty"),
+    TIMELINE_LIVE_STATUS_EDITING_FILES("timeline_live_status_editing_files"),
+    TIMELINE_LIVE_STATUS_RUNNING_COMMAND("timeline_live_status_running_command"),
+    TIMELINE_LIVE_STATUS_RUNNING_SUBAGENT("timeline_live_status_running_subagent"),
+    TIMELINE_LIVE_STATUS_RUNNING_TOOL("timeline_live_status_running_tool"),
+    TIMELINE_LIVE_STATUS_SEARCHING("timeline_live_status_searching"),
+    TIMELINE_LIVE_STATUS_STARTING("timeline_live_status_starting"),
+    TIMELINE_LIVE_STATUS_STREAMING("timeline_live_status_streaming"),
+    TIMELINE_LIVE_STATUS_THINKING("timeline_live_status_thinking"),
+    TIMELINE_LIVE_STATUS_WAITING_APPROVAL("timeline_live_status_waiting_approval"),
+    TIMELINE_LIVE_STATUS_WAITING_QUESTION("timeline_live_status_waiting_question"),
+    TIMELINE_LIVE_STATUS_WORKING("timeline_live_status_working"),
     TIMELINE_OPTIMISTIC_DISMISS("timeline_optimistic_dismiss"),
     TIMELINE_OPTIMISTIC_FAILED("timeline_optimistic_failed"),
     TIMELINE_OPTIMISTIC_PENDING("timeline_optimistic_pending"),
@@ -1253,6 +1274,16 @@ object SkeinStr {
     const val nav_sessions: String = "nav_sessions"
     const val nav_settings: String = "nav_settings"
     const val nav_usage: String = "nav_usage"
+    const val new_thread_picker_action_desc: String = "new_thread_picker_action_desc"
+    const val new_thread_picker_current_badge: String = "new_thread_picker_current_badge"
+    const val new_thread_picker_host_offline: String = "new_thread_picker_host_offline"
+    const val new_thread_picker_host_syncing: String = "new_thread_picker_host_syncing"
+    const val new_thread_picker_no_matches: String = "new_thread_picker_no_matches"
+    const val new_thread_picker_open_project: String = "new_thread_picker_open_project"
+    const val new_thread_picker_open_project_hint: String = "new_thread_picker_open_project_hint"
+    const val new_thread_picker_search_placeholder: String = "new_thread_picker_search_placeholder"
+    const val new_thread_picker_subtitle: String = "new_thread_picker_subtitle"
+    const val new_thread_picker_title: String = "new_thread_picker_title"
     const val notif_body_approval_fallback: String = "notif_body_approval_fallback"
     const val notif_body_done_fallback: String = "notif_body_done_fallback"
     const val notif_body_error_fallback: String = "notif_body_error_fallback"
@@ -1663,6 +1694,17 @@ object SkeinStr {
     const val timeline_composer_placeholder: String = "timeline_composer_placeholder"
     const val timeline_composer_steer_placeholder: String = "timeline_composer_steer_placeholder"
     const val timeline_empty: String = "timeline_empty"
+    const val timeline_live_status_editing_files: String = "timeline_live_status_editing_files"
+    const val timeline_live_status_running_command: String = "timeline_live_status_running_command"
+    const val timeline_live_status_running_subagent: String = "timeline_live_status_running_subagent"
+    const val timeline_live_status_running_tool: String = "timeline_live_status_running_tool"
+    const val timeline_live_status_searching: String = "timeline_live_status_searching"
+    const val timeline_live_status_starting: String = "timeline_live_status_starting"
+    const val timeline_live_status_streaming: String = "timeline_live_status_streaming"
+    const val timeline_live_status_thinking: String = "timeline_live_status_thinking"
+    const val timeline_live_status_waiting_approval: String = "timeline_live_status_waiting_approval"
+    const val timeline_live_status_waiting_question: String = "timeline_live_status_waiting_question"
+    const val timeline_live_status_working: String = "timeline_live_status_working"
     const val timeline_optimistic_dismiss: String = "timeline_optimistic_dismiss"
     const val timeline_optimistic_failed: String = "timeline_optimistic_failed"
     const val timeline_optimistic_pending: String = "timeline_optimistic_pending"
@@ -1902,7 +1944,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(898) {
+    private fun buildEnUs(): Map<String, String> = buildMap(919) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2242,6 +2284,16 @@ object SkeinStringCatalog {
         put("nav_sessions", "Sessions")
         put("nav_settings", "Settings")
         put("nav_usage", "Usage")
+        put("new_thread_picker_action_desc", "Choose a project and start a new thread")
+        put("new_thread_picker_current_badge", "Current")
+        put("new_thread_picker_host_offline", "Offline")
+        put("new_thread_picker_host_syncing", "Connecting")
+        put("new_thread_picker_no_matches", "No matching projects")
+        put("new_thread_picker_open_project", "Open project…")
+        put("new_thread_picker_open_project_hint", "Add a folder or Git repository")
+        put("new_thread_picker_search_placeholder", "Search projects…")
+        put("new_thread_picker_subtitle", "Choose a project to start a new thread.")
+        put("new_thread_picker_title", "New session in…")
         put("notif_body_approval_fallback", "An agent requested your approval to continue.")
         put("notif_body_done_fallback", "The agent finished its turn.")
         put("notif_body_error_fallback", "The session encountered an error.")
@@ -2652,6 +2704,17 @@ object SkeinStringCatalog {
         put("timeline_composer_placeholder", "Send prompt or attach context…")
         put("timeline_composer_steer_placeholder", "Steer active turn…")
         put("timeline_empty", "No messages in this thread yet.")
+        put("timeline_live_status_editing_files", "Editing files")
+        put("timeline_live_status_running_command", "Running command")
+        put("timeline_live_status_running_subagent", "Running subagent")
+        put("timeline_live_status_running_tool", "Running tool")
+        put("timeline_live_status_searching", "Reading & searching")
+        put("timeline_live_status_starting", "Starting session")
+        put("timeline_live_status_streaming", "Generating reply")
+        put("timeline_live_status_thinking", "Thinking")
+        put("timeline_live_status_waiting_approval", "Waiting for approval")
+        put("timeline_live_status_waiting_question", "Waiting for answer")
+        put("timeline_live_status_working", "Working")
         put("timeline_optimistic_dismiss", "Dismiss")
         put("timeline_optimistic_failed", "! Not delivered · Tap to retry")
         put("timeline_optimistic_pending", "Sending…")
@@ -2803,7 +2866,7 @@ object SkeinStringCatalog {
         put("workspace_wide_reading_on", "Wide reading")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(898) {
+    private fun buildZhCn(): Map<String, String> = buildMap(919) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3014,7 +3077,7 @@ object SkeinStringCatalog {
         put("err_capability_unsupported", "当前 Harness 不支持该操作能力。")
         put("err_cert_fingerprint_mismatch", "主机 %1\$s TLS 指纹不匹配（期望 %2\$s，实际 %3\$s）。")
         put("err_generic", "错误 (%1\$s): %2\$s")
-        put("err_harness_unavailable", "当前主机不可用 Harness 引擎：%1\$s。")
+        put("err_harness_unavailable", "当前主机不可用 Harness：%1\$s。")
         put("err_pairing_expired", "配对码已过期，请重新生成配对码后再试。")
         put("err_pairing_invalid_code", "配对码无效（剩余尝试次数：%1\$s）。")
         put("err_peer_disabled", "当前策略已关闭多会话协同。")
@@ -3040,7 +3103,7 @@ object SkeinStringCatalog {
         put("handoff_apply_switch", "切换引擎")
         put("handoff_changed_files_label", "已变更文件")
         put("handoff_prompt_preview_label", "交接摘要预览")
-        put("handoff_subtitle", "在切换 Harness 引擎前预览令牌预算内的上下文摘要。")
+        put("handoff_subtitle", "在切换 Harness 前预览令牌预算内的上下文摘要。")
         put("handoff_title", "便携上下文交接")
         put("handoff_tokens_summary", "%1\$d / %2\$d tokens · %3\$d 项")
         put("harness_agy", "Antigravity")
@@ -3132,7 +3195,7 @@ object SkeinStringCatalog {
         put("model_reasoning_label", "推理强度")
         put("model_refresh_btn", "刷新模型列表")
         put("model_search_placeholder", "搜索模型…")
-        put("model_sheet_title", "模型与 Harness 引擎")
+        put("model_sheet_title", "模型与 Harness")
         put("model_star_cd", "加星标")
         put("model_switching_status", "正在切换模型…")
         put("model_tab_starred", "已加星标")
@@ -3143,6 +3206,16 @@ object SkeinStringCatalog {
         put("nav_sessions", "会话")
         put("nav_settings", "设置")
         put("nav_usage", "统计")
+        put("new_thread_picker_action_desc", "选择项目并新建会话")
+        put("new_thread_picker_current_badge", "当前")
+        put("new_thread_picker_host_offline", "离线")
+        put("new_thread_picker_host_syncing", "连接中")
+        put("new_thread_picker_no_matches", "未找到匹配的项目")
+        put("new_thread_picker_open_project", "打开项目…")
+        put("new_thread_picker_open_project_hint", "添加文件夹或 Git 仓库")
+        put("new_thread_picker_search_placeholder", "搜索项目…")
+        put("new_thread_picker_subtitle", "选择一个项目以发起新的会话。")
+        put("new_thread_picker_title", "选择项目新建会话")
         put("notif_body_approval_fallback", "智能体正在等待你的审批以继续执行。")
         put("notif_body_done_fallback", "智能体已完成本轮任务。")
         put("notif_body_error_fallback", "当前会话遇到错误，请及时查看。")
@@ -3325,7 +3398,7 @@ object SkeinStringCatalog {
         put("settings_approval_policy_desc", "边界模式在自动编辑会话中静默放行工作区内修改，对外网、敏感凭证与越界路径统一送入待审队列。")
         put("settings_approval_policy_label", "审批策略")
         put("settings_default_access_label", "默认访问权限")
-        put("settings_default_harness_label", "默认 Harness 引擎")
+        put("settings_default_harness_label", "默认 Harness")
         put("settings_demo_clear_sync", "完成事件追帧")
         put("settings_demo_desc", "无需连接真实守护进程，即可预览流式 Markdown、思考、工作日志、E2EE 中继回退与安全阻断。")
         put("settings_demo_section", "演示预览模式")
@@ -3553,6 +3626,17 @@ object SkeinStringCatalog {
         put("timeline_composer_placeholder", "发送指令或附加上下文…")
         put("timeline_composer_steer_placeholder", "向运行中的轮次发送引导…")
         put("timeline_empty", "当前会话暂无消息。")
+        put("timeline_live_status_editing_files", "正在编辑文件")
+        put("timeline_live_status_running_command", "正在运行命令")
+        put("timeline_live_status_running_subagent", "子任务协作中")
+        put("timeline_live_status_running_tool", "正在调用工具")
+        put("timeline_live_status_searching", "正在读取与检索")
+        put("timeline_live_status_starting", "正在启动会话")
+        put("timeline_live_status_streaming", "正在输出")
+        put("timeline_live_status_thinking", "正在思考")
+        put("timeline_live_status_waiting_approval", "等待审批")
+        put("timeline_live_status_waiting_question", "等待回答")
+        put("timeline_live_status_working", "处理中")
         put("timeline_optimistic_dismiss", "移除")
         put("timeline_optimistic_failed", "! 未送达 · 点击重发")
         put("timeline_optimistic_pending", "发送中…")

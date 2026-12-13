@@ -9,7 +9,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -17,7 +20,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -25,6 +27,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,11 +35,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -50,12 +55,12 @@ import io.github.xinghe98.skein.protocol.ThroughputTier
 import io.github.xinghe98.skein.protocol.TurnMetrics
 import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.ui.screens.formatCompactTokens
-import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
 import io.github.xinghe98.skein.ui.theme.EaseInOutStandard
 import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 
 private const val THROUGHPUT_BAR_COUNT = 5
 private val THROUGHPUT_BAR_RATIOS = floatArrayOf(0.40f, 0.55f, 0.70f, 0.85f, 1.00f)
@@ -176,12 +181,13 @@ internal fun buildTurnMetricsDetailRows(
 }
 
 /**
- * OMP-style per-turn token throughput (`tok/s`) & total token footer rendered beneath
- * assistant replies with 100% parity against Layer 1 Go (`internal/client/turn_metrics.go`).
+ * Borderless text-button per-turn token throughput (`tok/s`) & total token footer rendered
+ * beneath assistant replies with 100% parity against Layer 1 Go (`internal/client/turn_metrics.go`).
  *
  * Shows a 5-bar logarithmic micro throughput meter, tabular speed readout, locale-aware
- * compact total tokens (`万`/`亿` in `zh-CN`, `K`/`M`/`B` in `en-US`), optional live
- * generation label, and a tap-to-expand breakdown card with non-zero token/latency chips.
+ * compact total tokens (`万`/`亿` in `zh-CN`, `K`/`M`/`B` in `en-US`), and a tap-to-expand
+ * breakdown card with non-zero token/latency rows (live status & loading live at the bottom
+ * of the timeline via `TimelineLiveStatusBar`).
  */
 @Composable
 fun TurnMetricsFooter(
@@ -238,6 +244,7 @@ fun TurnMetricsFooter(
 
     val hasDetails = detailRows.isNotEmpty() || metrics.isEstimated
     var expanded by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
     val chevronDeg by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
@@ -251,24 +258,28 @@ fun TurnMetricsFooter(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        SkeinCompactSurface(
-            onClick = { if (hasDetails) expanded = !expanded },
-            enabled = hasDetails,
-            shape = RoundedCornerShape(10.dp),
-            color = SkeinTheme.chipBg.copy(alpha = 0.65f),
-            contentColor = colors.textMuted,
-            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-            pressedScale = 0.985f,
-            modifier = Modifier.semantics {
-                if (summaryDescription.isNotEmpty()) {
-                    contentDescription = summaryDescription
-                }
-            },
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 32.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(
+                    enabled = hasDetails,
+                    interactionSource = interactionSource,
+                    indication = ripple(color = colors.text.copy(alpha = 0.10f)),
+                    role = Role.Button,
+                    onClick = { expanded = !expanded },
+                )
+                .semantics {
+                    if (summaryDescription.isNotEmpty()) {
+                        contentDescription = summaryDescription
+                    }
+                },
+            contentAlignment = Alignment.CenterStart,
         ) {
             FlowRow(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 28.dp)
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                    .skeinPressScale(interactionSource, pressedScale = 0.97f)
+                    .padding(horizontal = 2.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 itemVerticalAlignment = Alignment.CenterVertically,
@@ -314,42 +325,6 @@ fun TurnMetricsFooter(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-
-                if (metrics.isLive) {
-                    if (speedText.isNotEmpty() || totalText.isNotEmpty()) {
-                        Text(
-                            text = "·",
-                            color = colors.textMuted.copy(alpha = 0.72f),
-                            style = tabularMono,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = tokens.statusWorking.copy(alpha = 0.14f),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            BraidedThinkingIndicator(
-                                color = tokens.statusWorking,
-                                mutedColor = tokens.statusWorking.copy(alpha = 0.45f),
-                                modifier = Modifier.size(width = 14.dp, height = 10.dp),
-                            )
-                            Text(
-                                text = skeinString(SkeinStr.timeline_turn_metrics_live),
-                                color = tokens.statusWorking,
-                                style = tabularMono,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
                 }
 
                 if (hasDetails) {

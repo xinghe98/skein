@@ -752,38 +752,34 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 	if !ok || modelChipAcc.Disabled {
 		t.Fatalf("expected enabled model/harness chip in draft state; ok=%v acc=%+v texts=%v", ok, modelChipAcc, tt.Texts())
 	}
-	// Click model chip -> opens Stage 1, click current model row -> expands Stage 2 with provider tabs.
+	// Click model chip -> opens directly into unified catalog with provider tabs & effort slider.
 	clickByRole(t, tt, ui.RoleButton, "Codex · GPT-5.3 Codex · Medium")
 	if !app.IsModelPickerOpen() {
 		t.Fatalf("expected model picker open in draft state")
-	}
-	clickByRole(t, tt, ui.RoleButton, "GPT-5.3 Codex")
-	if !app.IsModelPickerExpanded() {
-		t.Fatalf("expected Stage 2 model picker expanded")
 	}
 	// Unavailable harness tab (Antigravity) clearly shows unavailable message.
 	clickByRole(t, tt, ui.RoleTab, "Antigravity")
 	if !tt.HasText("Antigravity is not installed or unavailable on this host") {
 		t.Fatalf("expected unavailable Antigravity message; texts=%v", tt.Texts())
 	}
-	// Switch to available OpenCode tab and select Claude Sonnet 4.5 (multi-effort -> collapses to Stage 1).
+	// Switch to available OpenCode tab and select Claude Sonnet 4.5 (multi-effort -> stays open on OpenCode tab).
 	clickByRole(t, tt, ui.RoleTab, "OpenCode")
 	clickByRole(t, tt, ui.RoleListItem, "Claude Sonnet 4.5")
-	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-		t.Fatalf("expected model picker to remain open in Stage 1 after draft selection of multi-effort model; open=%v expanded=%v",
-			app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+	if !app.IsModelPickerOpen() {
+		t.Fatalf("expected model picker to remain open after draft selection of multi-effort model; open=%v",
+			app.IsModelPickerOpen())
 	}
 	if app.ActiveThreadHarness() != protocol.HarnessOpenCode || app.ActiveThreadModel() != "anthropic/claude-sonnet-4-5" {
 		t.Fatalf("expected selected draft harness=opencode model=anthropic/claude-sonnet-4-5; got harness=%q model=%q",
 			app.ActiveThreadHarness(), app.ActiveThreadModel())
 	}
-	// User can immediately tweak draft effort in Stage 1 without reopening!
+	// User can immediately tweak draft effort without reopening!
 	clickByRole(t, tt, ui.RoleListItem, "High")
 	if app.ActiveThreadEffort() != "high" {
-		t.Fatalf("expected draft effort updated to high in Stage 1, got %q", app.ActiveThreadEffort())
+		t.Fatalf("expected draft effort updated to high, got %q", app.ActiveThreadEffort())
 	}
 
-	// 2. Clicking "Full access" transitions cleanly out of ModelPicker Stage 1 into Access popover.
+	// 2. Clicking "Full access" transitions cleanly out of ModelPicker into Access popover.
 	if err := tt.Click("Full access"); err != nil {
 		t.Fatalf("open draft access popover: %v", err)
 	}
@@ -851,12 +847,11 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 	srv.mu.Unlock()
 
 	clickByRole(t, tt, ui.RoleButton, "OpenCode · Claude Sonnet 4.5 · High")
-	clickByRole(t, tt, ui.RoleButton, "Claude Sonnet 4.5")
 	clickByRole(t, tt, ui.RoleTab, "OMP")
 	clickByRole(t, tt, ui.RoleListItem, "Claude Opus 4.6")
-	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
-		t.Fatalf("expected draft pick of Claude Opus 4.6 to collapse to Stage 1; open=%v expanded=%v",
-			app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+	if !app.IsModelPickerOpen() {
+		t.Fatalf("expected draft pick of Claude Opus 4.6 to keep ModelPicker open; open=%v",
+			app.IsModelPickerOpen())
 	}
 	if app.ActiveThreadHarness() != protocol.HarnessOMP || app.ActiveThreadModel() != "anthropic/claude-opus-4-6" {
 		t.Fatalf("expected draft harness=omp model=anthropic/claude-opus-4-6, got harness=%q model=%q",
@@ -864,7 +859,7 @@ func TestBottomLeftHarnessSelectorAndDraftPromptAutoCreateSession(t *testing.T) 
 	}
 	tt.Key(0, ui.KeyEscape)
 	if app.IsModelPickerOpen() {
-		t.Fatal("expected Esc from draft Stage 1 to close ModelPicker")
+		t.Fatal("expected single Esc to close ModelPicker")
 	}
 
 	// 4. Send message via circular Send button from draft state -> auto-creates session with omp + model + effort + auto_edit + worktree & starts turn!
@@ -1135,8 +1130,10 @@ func TestDraftWorktreePreservedOnEarlyReturnAndRestoredOnCreateSessionError(t *t
 	tt.Frame()
 
 	// Direct createNewThread early-return while disconnected must NOT clear DraftWorktreeID!
-	newThreadBtn := requireAccess(t, tt, ui.RoleButton, "New thread")
-	tt.ClickAt(ui.Point{X: newThreadBtn.Bounds.X + newThreadBtn.Bounds.W/2, Y: newThreadBtn.Bounds.Y + newThreadBtn.Bounds.H/2})
+	if err := app.Vim().Registry().Execute(vim.ActionNewThread, nil); err != nil {
+		t.Fatalf("execute ActionNewThread while disconnected: %v", err)
+	}
+	tt.Frame()
 	if app.DraftWorktreeID() != "wt-feat-auth" || app.DraftCreateWorktree() {
 		t.Fatalf("synchronous early return in createNewThread wiped draft worktree: id=%q create=%v",
 			app.DraftWorktreeID(), app.DraftCreateWorktree())
@@ -1421,10 +1418,6 @@ func TestDraftReadyHintHorizontalLayoutNotCollapsed(t *testing.T) {
 	// where RoleLog size does NOT change while ui.Dynamic recreates the Text node!
 	if err := tt.Click("GPT-5.3 Codex"); err != nil {
 		t.Fatalf("open model picker: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("Codex · OpenAI"); err != nil {
-		t.Fatalf("expand model list: %v", err)
 	}
 	tt.Frame()
 	if err := tt.Click("OpenCode"); err != nil {
@@ -1978,6 +1971,11 @@ func TestCreateSessionRespectsUserNavigationWhileInFlight(t *testing.T) {
 	newThreadBtn := requireAccess(t, tt, ui.RoleButton, "New thread")
 	tt.ClickAt(ui.Point{X: newThreadBtn.Bounds.X + newThreadBtn.Bounds.W/2, Y: newThreadBtn.Bounds.Y + newThreadBtn.Bounds.H/2})
 	tt.Frame()
+	if !app.IsNewThreadProjectPickerOpen() {
+		t.Fatal("expected global New thread button to open project selector popover")
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
 
 	settingsBtn := requireAccess(t, tt, ui.RoleButton, "Settings")
 	tt.ClickAt(ui.Point{X: settingsBtn.Bounds.X + settingsBtn.Bounds.W/2, Y: settingsBtn.Bounds.Y + settingsBtn.Bounds.H/2})
@@ -2024,6 +2022,11 @@ func TestCreateSessionRespectsUserNavigationWhileInFlight(t *testing.T) {
 
 	newThreadBtn2 := requireAccess(t, tt, ui.RoleButton, "New thread")
 	tt.ClickAt(ui.Point{X: newThreadBtn2.Bounds.X + newThreadBtn2.Bounds.W/2, Y: newThreadBtn2.Bounds.Y + newThreadBtn2.Bounds.H/2})
+	tt.Frame()
+	if !app.IsNewThreadProjectPickerOpen() {
+		t.Fatal("expected global New thread button to open project selector popover (second time)")
+	}
+	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 
 	if !app.JumpToThread(srv.hostID, secondSessID) {

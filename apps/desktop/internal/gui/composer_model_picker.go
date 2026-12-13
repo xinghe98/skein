@@ -320,7 +320,7 @@ func effortLevelColor(spec ThemeSpec, level string) style.Color {
 	}
 }
 
-func (app *App) openModelPicker(expanded bool) {
+func (app *App) openModelPicker() {
 	if app.securityAlert != nil {
 		return
 	}
@@ -341,14 +341,12 @@ func (app *App) openModelPicker(expanded bool) {
 		app.showToastError(reason)
 		return
 	}
-	if ensureBool(&app.modelPickerOpen).Peek() && !expanded {
+	if ensureBool(&app.modelPickerOpen).Peek() {
 		app.closeModelPicker()
 		return
 	}
 	app.dismissAllTransientOverlays(true)
-	_, mod := app.resolveActiveModelInfo(th)
 	ensureBool(&app.modelPickerOpen).Set(true)
-	app.modelPickerExpanded = expanded || len(mod.Efforts) <= 1
 	curHarness := app.effectiveComposerHarness()
 	if th != nil && th.Harness != "" {
 		curHarness = th.Harness
@@ -372,7 +370,6 @@ func (app *App) closeModelPicker() {
 		return
 	}
 	ensureBool(&app.modelPickerOpen).Set(false)
-	app.modelPickerExpanded = false
 	ensureString(&app.modelPickerQuery).Set("")
 	app.modelPickerSearchWasFocused = false
 	app.harnessSwitcherErr = ""
@@ -382,10 +379,10 @@ func (app *App) closeModelPicker() {
 	app.notifyVim()
 }
 
-// finishModelPickerSelection settles the model picker popover after a model or
-// harness selection completes. If the newly active model exposes multiple
-// thinking/reasoning effort tiers, the popover stays open and collapses from
-// Stage 2 back to Stage 1 so the user can adjust effort immediately without
+// finishModelPickerSelection settles the unified model picker popover after a
+// model or harness selection completes. If the newly active model exposes
+// multiple thinking/reasoning effort tiers, the popover stays open on the
+// selected harness tab so the user can adjust effort immediately without
 // reopening or losing overlay mode. Otherwise the popover closes cleanly.
 func (app *App) finishModelPickerSelection(targetHarness protocol.HarnessKind, modelID string) {
 	if !ensureBool(&app.modelPickerOpen).Peek() {
@@ -420,7 +417,6 @@ func (app *App) finishModelPickerSelection(targetHarness protocol.HarnessKind, m
 		}
 	}
 	if len(mod.Efforts) > 1 {
-		app.modelPickerExpanded = false
 		if targetHarness != "" {
 			app.modelPickerTab = string(targetHarness)
 		}
@@ -952,7 +948,7 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 		trigger.OnClick(func() {
 			curTh := app.activeThread()
 			if !app.isThreadRunning(curTh) && !app.isActiveHostSyncing() && !app.harnessSwitchInFlight && !app.sessionCreateInFlight {
-				app.openModelPicker(false)
+				app.openModelPicker()
 			}
 		})
 
@@ -961,7 +957,6 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 				open.Set(true)
 				return
 			}
-			app.modelPickerExpanded = false
 			ensureString(&app.modelPickerQuery).Set("")
 			app.modelPickerSearchWasFocused = false
 			app.harnessSwitcherErr = ""
@@ -994,33 +989,10 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 				if app.harnessSwitchInFlight {
 					return
 				}
-				curTh := app.activeThread()
-				_, activeMod := app.resolveActiveModelInfo(curTh)
-				if app.modelPickerExpanded && len(activeMod.Efforts) > 1 && app.harnessSwitcherErr == "" {
-					app.modelPickerExpanded = false
-					ensureString(&app.modelPickerQuery).Set("")
-					app.modelPickerSearchWasFocused = false
-					app.notifyOverlay()
-					return
-				}
 				app.closeModelPicker()
 			})
 
-			ui.DynamicOn(func() bool {
-				app.overlayRev.Get()
-				app.composerRev.Get()
-				app.sidebarRev.Get()
-				app.shellRev.Get()
-				curTh := app.activeThread()
-				_, activeMod := app.resolveActiveModelInfo(curTh)
-				return app.modelPickerExpanded || len(activeMod.Efforts) <= 1
-			}, func(stage2 bool) {
-				if !stage2 {
-					app.renderModelPickerStage1()
-				} else {
-					app.renderModelPickerStage2()
-				}
-			})
+			app.renderModelPickerCatalog()
 		}, ui.Placement{Side: ui.SideTop, Align: style.End, Offset: SpaceTight, EdgeMargin: Space2})
 	})
 }
@@ -1034,131 +1006,7 @@ func modelPickerPopoverWidth(desired, minW float32) float32 {
 	return min(desired, max(minW, winW-2*Space3))
 }
 
-func (app *App) renderModelPickerStage1() {
-	itemRadius := NestedRadius(RadiusXL, SpaceTight)
-	busyFn := func() bool {
-		app.overlayRev.Get()
-		app.composerRev.Get()
-		return app.harnessSwitchInFlight || app.sessionCreateInFlight
-	}
-	readActive := func() (curHarness protocol.HarnessKind, harnessShort string, activeModel protocol.ModelInfo) {
-		app.overlayRev.Get()
-		app.composerRev.Get()
-		app.sidebarRev.Get()
-		app.shellRev.Get()
-		curTh := app.activeThread()
-		_, activeModel = app.resolveActiveModelInfo(curTh)
-		curHarness = app.effectiveComposerHarness()
-		if curTh != nil && curTh.Harness != "" {
-			curHarness = curTh.Harness
-		}
-		_, harnessShort = harnessMarkAndShortName(curHarness)
-		return
-	}
-
-	ui.Column().Key("model-picker-stage1").
-		Style(
-			style.Width(func() style.Length { return style.Px(modelPickerPopoverWidth(320, 240)) }),
-			style.Padding(Space2),
-			style.Gap(Space1),
-		).
-		Children(func() {
-			// Current model trigger row -> expands to Stage 2
-			curRow := ui.Row().Key("model-picker-current-row").
-				Role(ui.RoleButton).
-				Label(func() string {
-					_, _, activeModel := readActive()
-					return activeModel.DisplayName
-				}).
-				Disabled(busyFn).
-				Focusable().
-				Style(
-					style.Width(style.Fill),
-					style.Padding(SpaceTight, Space2),
-					style.Gap(Space2),
-					style.Radius(itemRadius),
-					style.Align(style.Center),
-					transitionInteractiveColors().attr(),
-					style.When(func() bool { return !busyFn() },
-						style.Cursor(style.CursorPointer),
-						style.Hover(style.Background(style.Palette.SurfaceHover)),
-						style.Pressed(style.Background(style.Palette.SurfaceHover)),
-					),
-				)
-			curRow.OnClick(func() {
-				if app.harnessSwitchInFlight || app.sessionCreateInFlight {
-					return
-				}
-				curTh := app.activeThread()
-				curHarness := app.effectiveComposerHarness()
-				if curTh != nil && curTh.Harness != "" {
-					curHarness = curTh.Harness
-				}
-				app.modelPickerExpanded = true
-				app.modelPickerTab = string(curHarness)
-				ensureString(&app.modelPickerQuery).Set("")
-				app.notifyOverlay()
-			})
-			curRow.Children(func() {
-				ui.Image(func() ui.ImageSource {
-					curHarness, _, activeModel := readActive()
-					return brandLogoSVG(protocol.ResolveModelBrand(activeModel.ID, activeModel.DisplayName, activeModel.Provider, curHarness))
-				}).Fit(ui.Contain).Style(style.Width(16), style.Height(16), style.NoShrink(true))
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(0)).Children(func() {
-					ui.Text(func() string {
-						_, _, activeModel := readActive()
-						return activeModel.DisplayName
-					}).Style(style.FontSize(13), style.FontWeight(style.Bold), style.SingleLine(true), style.TextColor(style.Palette.Text)).TruncateMiddle()
-					ui.Text(func() string {
-						_, harnessShort, activeModel := readActive()
-						if strings.TrimSpace(activeModel.Provider) != "" {
-							return harnessShort + " · " + activeModel.Provider
-						}
-						return harnessShort
-					}).Style(style.FontSize(11), style.SingleLine(true), style.TextColor(style.Palette.TextMuted)).TruncateMiddle()
-				})
-				ui.Text("▾").Style(style.FontSize(11), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
-			})
-
-			ui.Box().Style(
-				style.Width(style.Fill),
-				style.Height(1),
-				style.Margin(SpaceHair, 0),
-				style.Background(func() style.Color {
-					app.themeRev.Get()
-					return app.currentTheme().Tokens.HairlineBorder
-				}),
-			)
-
-			app.renderEffortSlider(320, 240)
-
-			ui.Show(busyFn, func() {
-				ui.Row().Key("model-picker-status").
-					Role(ui.RoleStatus).
-					Style(
-						style.Width(style.Fill),
-						style.Padding(SpaceTight, Space2),
-						style.Background(style.Palette.Accent.Alpha(0.14)),
-						style.Radius(itemRadius),
-						transitionInlineBanner().attr(),
-					).
-					Children(func() {
-						ui.Text(func() string {
-							app.overlayRev.Get()
-							return app.msgs().HarnessSwitchingStatus()
-						}).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.Accent))
-					})
-			})
-			ui.Show(func() bool {
-				app.overlayRev.Get()
-				return app.harnessSwitcherErr != ""
-			}, func() {
-				app.renderModelPickerErrorCard(itemRadius)
-			})
-		})
-}
-
-func (app *App) renderModelPickerStage2() {
+func (app *App) renderModelPickerCatalog() {
 	itemRadius := NestedRadius(RadiusXL, SpaceTight)
 	querySig := ensureString(&app.modelPickerQuery)
 
@@ -1245,7 +1093,7 @@ func (app *App) renderModelPickerStage2() {
 		return style.Pad(Space1, padH, 0, padH)
 	}
 
-	ui.Column().Key("model-picker-stage2").
+	ui.Column().Key("model-picker-catalog").
 		Style(
 			style.Width(func() style.Length { return style.Px(modelPickerPopoverWidth(396, 280)) }),
 			style.Padding(Space2),
@@ -1465,15 +1313,6 @@ func (app *App) renderModelPickerStage2() {
 							busy := app.harnessSwitchInFlight || app.sessionCreateInFlight
 							if k.Key == ui.KeyEscape && k.Mods == 0 {
 								if busy {
-									return true
-								}
-								curTh := app.activeThread()
-								_, activeMod := app.resolveActiveModelInfo(curTh)
-								if len(activeMod.Efforts) > 1 && app.harnessSwitcherErr == "" {
-									app.modelPickerExpanded = false
-									querySig.Set("")
-									app.modelPickerSearchWasFocused = false
-									app.notifyOverlay()
 									return true
 								}
 								app.closeModelPicker()

@@ -749,8 +749,8 @@ func TestComposerPopoversPersistAcrossResizeSplitDragAndThemeSwitch(t *testing.T
 	tt := ui.NewTesterWith(app.View, 1380, 860, ui.TesterOptions{Now: baseNow})
 	tt.Advance(400 * time.Millisecond)
 
-	// 1. Model Picker Stage 2 search focus persists across 1px resize, split drag, and theme cycle.
-	app.openModelPicker(true)
+	// 1. Model Picker search focus persists across 1px resize, split drag, and theme cycle.
+	app.openModelPicker()
 	tt.Frame()
 	tt.Advance(300 * time.Millisecond)
 

@@ -595,6 +595,7 @@ data class SkeinUiState(
     val nonPlanAccessModeBySession: Map<String, String> = emptyMap(),
     val activePty: ActivePtyState? = null,
     val quickPickerOpen: Boolean = false,
+    val newSessionProjectPickerOpen: Boolean = false,
     val projectOpenModalVisible: Boolean = false,
     val projectModalDismissedEmpty: Boolean = false,
     val defaultHarness: String = ProtocolConstants.HARNESS_CODEX,
@@ -2553,8 +2554,30 @@ class SkeinAppViewModel(
         _uiState.update { it.copy(quickPickerOpen = false) }
     }
 
+    fun openNewSessionProjectPicker() {
+        _uiState.update { cur ->
+            if (cur.projects.isEmpty()) {
+                cur.copy(
+                    newSessionProjectPickerOpen = false,
+                    projectOpenModalVisible = true,
+                )
+            } else {
+                cur.copy(newSessionProjectPickerOpen = true)
+            }
+        }
+    }
+
+    fun closeNewSessionProjectPicker() {
+        _uiState.update { it.copy(newSessionProjectPickerOpen = false) }
+    }
+
     fun openProjectModal() {
-        _uiState.update { it.copy(projectOpenModalVisible = true) }
+        _uiState.update {
+            it.copy(
+                newSessionProjectPickerOpen = false,
+                projectOpenModalVisible = true,
+            )
+        }
     }
 
     fun closeProjectModal(dismissedEmpty: Boolean = false) {
@@ -3099,6 +3122,7 @@ class SkeinAppViewModel(
 
         _uiState.update {
             it.copy(
+                newSessionProjectPickerOpen = false,
                 detailRoute = null,
                 draftSession = DraftSessionState(
                     hostId = resolvedHostId,

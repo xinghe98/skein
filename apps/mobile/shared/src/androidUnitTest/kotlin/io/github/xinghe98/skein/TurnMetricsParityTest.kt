@@ -575,4 +575,29 @@ class TurnMetricsParityTest {
         assertEquals("~650 tok", sparseRows[0].value)
         assertEquals("650 tok", sparseRows[1].value)
     }
+
+    @Test
+    fun `TurnMetricsFooter uses borderless text button style without trailing live loader animation`() {
+        val badgeFile = generateSequence(java.io.File(".").absoluteFile) { it.parentFile }
+            .map { java.io.File(it, "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TurnMetricsBadge.kt") }
+            .firstOrNull { it.exists() }
+            ?: error("Could not locate TurnMetricsBadge.kt")
+        val source = badgeFile.readText(Charsets.UTF_8)
+        assertFalse(
+            "TurnMetricsFooter must not wrap throughput readout in a boxed SkeinCompactSurface background",
+            source.contains("SkeinCompactSurface"),
+        )
+        assertFalse(
+            "TurnMetricsFooter must not render a trailing BraidedThinkingIndicator loading animation",
+            source.contains("BraidedThinkingIndicator"),
+        )
+        assertFalse(
+            "TurnMetricsFooter must not render the inline live generating pill inside the tok/s readout",
+            source.contains("timeline_turn_metrics_live"),
+        )
+        assertTrue(
+            "TurnMetricsFooter should expose borderless clickable Role.Button text-button semantics",
+            source.contains("role = Role.Button") && source.contains("ripple("),
+        )
+    }
 }

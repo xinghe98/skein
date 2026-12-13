@@ -1185,7 +1185,7 @@ private fun WhereWorktreeItemRow(
 }
 
 // -----------------------------------------------------------------------------
-// 3. Model, Effort & Harness Two-Stage Zero-Bounce Sheet
+// 3. Unified Single-Stage Model, Effort & Harness Zero-Bounce Sheet
 // -----------------------------------------------------------------------------
 
 internal fun resolveEffectiveEffortLevel(
@@ -1201,13 +1201,13 @@ internal fun resolveEffectiveEffortLevel(
 }
 
 internal enum class ModelSelectionOutcome {
-    COLLAPSE_TO_STAGE_1,
+    KEEP_OPEN,
     DISMISS_SHEET,
 }
 
 internal fun resolveModelSelectionOutcome(effortsCount: Int): ModelSelectionOutcome =
     if (effortsCount > 1) {
-        ModelSelectionOutcome.COLLAPSE_TO_STAGE_1
+        ModelSelectionOutcome.KEEP_OPEN
     } else {
         ModelSelectionOutcome.DISMISS_SHEET
     }
@@ -1357,10 +1357,6 @@ fun ModelEffortHarnessSheet(
     val activeEfforts = activeModel.efforts
     val resolvedActiveEffort = resolveEffectiveEffortLevel(currentEffort, activeModel)
 
-    // Stage 1 (compact) when active model has >1 effort tier; Stage 2 (full catalog) otherwise.
-    // Initialize once per sheet open so same-harness model switches never stay stuck in Stage 2
-    // and live catalog refreshes never unexpectedly collapse Stage 2.
-    var expandedCatalog by remember { mutableStateOf(activeEfforts.size <= 1) }
     var selectedTab by remember { mutableStateOf(normalizedHarness) }
     var lastHarnessTab by remember { mutableStateOf(normalizedHarness) }
     var searchQuery by remember { mutableStateOf("") }
@@ -1368,8 +1364,7 @@ fun ModelEffortHarnessSheet(
     var pendingModelSelection by remember { mutableStateOf(false) }
     val autoRefreshedKeys = remember(hostId) { mutableSetOf<String>() }
 
-    val collapseToStage1: (String) -> Unit = { targetHarness ->
-        expandedCatalog = false
+    val focusSelectedHarnessTab: (String) -> Unit = { targetHarness ->
         selectedTab = targetHarness
         lastHarnessTab = targetHarness
         searchQuery = ""
@@ -1386,13 +1381,13 @@ fun ModelEffortHarnessSheet(
                         val nextEffort = resolveEffectiveEffortLevel(currentEffort, model)
                         onSelectModel(targetHarness, model.id, nextEffort)
                         when (resolveModelSelectionOutcome(model.efforts.size)) {
-                            ModelSelectionOutcome.COLLAPSE_TO_STAGE_1 -> collapseToStage1(targetHarness)
+                            ModelSelectionOutcome.KEEP_OPEN -> focusSelectedHarnessTab(targetHarness)
                             ModelSelectionOutcome.DISMISS_SHEET -> onDismiss()
                         }
                     }
                     isAlreadyActive -> {
                         when (resolveModelSelectionOutcome(model.efforts.size)) {
-                            ModelSelectionOutcome.COLLAPSE_TO_STAGE_1 -> collapseToStage1(targetHarness)
+                            ModelSelectionOutcome.KEEP_OPEN -> focusSelectedHarnessTab(targetHarness)
                             ModelSelectionOutcome.DISMISS_SHEET -> onDismiss()
                         }
                     }
@@ -1411,7 +1406,7 @@ fun ModelEffortHarnessSheet(
             if (pendingModelSelection) {
                 pendingModelSelection = false
                 when (resolveModelSelectionOutcome(switchLastEffortsCount)) {
-                    ModelSelectionOutcome.COLLAPSE_TO_STAGE_1 -> collapseToStage1(normalizedHarness)
+                    ModelSelectionOutcome.KEEP_OPEN -> focusSelectedHarnessTab(normalizedHarness)
                     ModelSelectionOutcome.DISMISS_SHEET -> onDismiss()
                 }
             }
@@ -1427,7 +1422,7 @@ fun ModelEffortHarnessSheet(
     // Desktop parity (composer_model_picker.go:1157-1180): auto-fetch once per host+harness
     // when opening an available harness whose catalog has not been populated yet, or when host
     // harnesses are still empty after connecting.
-    LaunchedEffect(hostId, isHostConnected, expandedCatalog, selectedTab, harnesses) {
+    LaunchedEffect(hostId, isHostConnected, selectedTab, harnesses) {
         if (!isHostConnected || hostId.isBlank()) return@LaunchedEffect
         if (harnesses.isEmpty()) {
             val allKey = "$hostId:*"
@@ -1436,7 +1431,7 @@ fun ModelEffortHarnessSheet(
             }
             return@LaunchedEffect
         }
-        if (expandedCatalog && selectedTab != TAB_STARRED) {
+        if (selectedTab != TAB_STARRED) {
             val tabInfo = catalog.firstOrNull { it.kind == selectedTab } ?: return@LaunchedEffect
             val tabStatus = tabInfo.catalogStatus.trim().lowercase()
             if (tabInfo.available && tabInfo.models.isEmpty() && tabStatus.isEmpty()) {
@@ -1495,37 +1490,35 @@ fun ModelEffortHarnessSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (expandedCatalog) {
-                    if (isHeaderRefreshing) {
-                        Surface(
-                            modifier = Modifier.size(28.dp),
-                            shape = CircleShape,
-                            color = tokens.secondaryBtnBg,
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.activeControlTint,
-                                )
-                            }
+                if (isHeaderRefreshing) {
+                    Surface(
+                        modifier = Modifier.size(28.dp),
+                        shape = CircleShape,
+                        color = tokens.secondaryBtnBg,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.activeControlTint,
+                            )
                         }
-                    } else {
-                        SkeinTonalCircleButton(
-                            icon = Icons.Outlined.Refresh,
-                            contentDescription = skeinString(SkeinStr.model_refresh_btn),
-                            onClick = {
-                                if (!isSwitchingModel) {
-                                    val targetHarness = if (selectedTab == TAB_STARRED) "" else selectedTab
-                                    autoRefreshedKeys.remove("$hostId:$targetHarness")
-                                    onRefreshModels(targetHarness, true)
-                                }
-                            },
-                            enabled = !isSwitchingModel,
-                            size = 28.dp,
-                            iconSize = 15.dp,
-                        )
                     }
+                } else {
+                    SkeinTonalCircleButton(
+                        icon = Icons.Outlined.Refresh,
+                        contentDescription = skeinString(SkeinStr.model_refresh_btn),
+                        onClick = {
+                            if (!isSwitchingModel) {
+                                val targetHarness = if (selectedTab == TAB_STARRED) "" else selectedTab
+                                autoRefreshedKeys.remove("$hostId:$targetHarness")
+                                onRefreshModels(targetHarness, true)
+                            }
+                        },
+                        enabled = !isSwitchingModel,
+                        size = 28.dp,
+                        iconSize = 15.dp,
+                    )
                 }
                 SkeinTonalCircleButton(
                     icon = Icons.Outlined.Close,
@@ -1580,79 +1573,319 @@ fun ModelEffortHarnessSheet(
                 onDismiss = onDismissRefreshError,
             )
 
-            if (!expandedCatalog) {
-                // Stage 1: Compact active model card + 74dp Effort Slider
-                val compactInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .alpha(if (isSwitchingModel) 0.6f else 1f)
-                        .skeinPressScale(compactInteraction, pressedScale = 0.992f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(
-                            enabled = !isSwitchingModel,
-                            interactionSource = compactInteraction,
-                            indication = null,
-                            role = Role.Button,
-                        ) { expandedCatalog = true },
-                    shape = RoundedCornerShape(12.dp),
-                    color = SkeinTheme.cardBg,
-                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 56.dp)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        SkeinHarnessTile(
-                            harness = normalizedHarness,
-                            projectName = activeModel.displayName.ifBlank { activeModel.id },
-                            size = 36.dp,
-                            brand = resolveModelBrand(
-                                modelId = activeModel.id,
-                                displayName = activeModel.displayName,
-                                provider = activeModel.provider,
-                                harness = normalizedHarness,
-                            ),
+            // Full Catalog with Icon-Only Brand SkeinSlidingPillBar Provider Switcher
+            val harnessLabels = catalog.map { localizedHarnessTabName(it.kind) }
+            val inUseHarnessIdx = catalog.indexOfFirst { it.kind == normalizedHarness }
+            val currentHarnessIdx = catalog.indexOfFirst {
+                it.kind == (if (selectedTab == TAB_STARRED) lastHarnessTab else selectedTab)
+            }.coerceAtLeast(0)
+
+            SkeinSlidingPillBar(
+                labels = harnessLabels,
+                selectedIndex = currentHarnessIdx,
+                onSelect = { idx ->
+                    if (!isSwitchingModel) {
+                        val picked = catalog[idx].kind
+                        lastHarnessTab = picked
+                        selectedTab = picked
+                    }
+                },
+                leadingIcons = catalog.map { hi ->
+                    val isTabSelected = selectedTab == hi.kind
+                    val isInUse = hi.kind == normalizedHarness
+                    {
+                        BrandLogo(
+                            brand = resolveHarnessBrand(hi.kind),
+                            size = 15.dp,
+                            alpha = if (isTabSelected || isInUse) 1f else 0.72f,
                         )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = activeModel.displayName.ifBlank { activeModel.id },
-                                color = colors.text,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = harnessShortName(normalizedHarness),
-                                color = colors.textMuted,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                    }
+                },
+                iconOnly = true,
+                inUseIndex = inUseHarnessIdx,
+                height = 28.dp,
+                modifier = Modifier.alpha(
+                    if (isSwitchingModel || selectedTab == TAB_STARRED) 0.55f else 1f,
+                ),
+            )
+
+            // Search Bar + Starred toggle pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SheetSearchBar(
+                    query = searchQuery,
+                    placeholder = skeinString(SkeinStr.model_search_placeholder),
+                    onQueryChanged = { searchQuery = it },
+                    modifier = Modifier.weight(1f),
+                )
+                SkeinActionPill(
+                    label = skeinString(SkeinStr.model_tab_starred),
+                    selected = selectedTab == TAB_STARRED,
+                    enabled = !isSwitchingModel,
+                    icon = if (selectedTab == TAB_STARRED) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                    onClick = {
+                        if (!isSwitchingModel) {
+                            selectedTab = if (selectedTab == TAB_STARRED) lastHarnessTab else TAB_STARRED
                         }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = tokens.secondaryBtnBg,
-                        ) {
-                            Text(
-                                text = "${skeinString(SkeinStr.common_edit)} ›",
-                                color = colors.text,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            )
+                    },
+                )
+            }
+
+            val trimmedQ = searchQuery.trim()
+            val tabOrder = remember(catalog) { listOf(TAB_STARRED) + catalog.map { it.kind } }
+
+            // Fixed deterministic 280dp height catalog list prevents sheet height bounce
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(MODEL_LIST_HEIGHT),
+            ) {
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        val fromIdx = tabOrder.indexOf(initialState)
+                        val toIdx = tabOrder.indexOf(targetState)
+                        SkeinMotion.tabSwitchTransition(
+                            direction = toIdx - fromIdx,
+                            reducedMotion = reducedMotion,
+                        )
+                    },
+                    label = "model-catalog-tab",
+                ) { activeTab ->
+                    if (activeTab == TAB_STARRED) {
+                        val starredEntries = remember(catalog, starredModels, trimmedQ) {
+                            val seenKeys = HashSet<String>()
+                            catalog.flatMap { hi ->
+                                hi.models.filter { mod ->
+                                    val compoundKey = "${hi.kind}:${mod.id}"
+                                    (compoundKey in starredModels || mod.id in starredModels) &&
+                                        matchesModelSearch(mod, hi.kind, trimmedQ) &&
+                                        (mod.id.isBlank() || seenKeys.add(compoundKey))
+                                }.map { mod -> ModelCatalogEntry(hi.kind, mod, hi.available) }
+                            }
+                        }
+                        val starredEntryKeys = remember(starredEntries) {
+                            buildUniqueLazyKeys(starredEntries) { idx, it ->
+                                "star-${it.harnessKind}-${it.model.id.ifBlank { "idx-$idx" }}"
+                            }
+                        }
+                        if (starredEntries.isEmpty()) {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.model_no_starred),
+                                    color = colors.text,
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Spacer(modifier = Modifier.height(Space1))
+                                Text(
+                                    text = skeinString(SkeinStr.model_no_starred_hint),
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = starredEntries,
+                                    key = { idx, _ -> starredEntryKeys[idx] },
+                                ) { _, entry ->
+                                    val isInUse = entry.harnessKind == normalizedHarness &&
+                                        (entry.model.id == currentModelId || (currentModelId.isBlank() && entry.model.id == activeModel.id))
+                                    val rowEnabled = !isSwitchingModel && (isInUse || entry.available)
+                                    val starKey = "${entry.harnessKind}:${entry.model.id}"
+                                    ModelCatalogRow(
+                                        harnessKind = entry.harnessKind,
+                                        model = entry.model,
+                                        showHarnessBadge = true,
+                                        isInUse = isInUse,
+                                        isStarred = true,
+                                        enabled = rowEnabled,
+                                        starEnabled = !isSwitchingModel,
+                                        onToggleStar = { onToggleStarredModel(starKey) },
+                                        onSelect = {
+                                            handleSelectModel(entry.harnessKind, entry.model, entry.available)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val viewingHarness = catalog.firstOrNull { it.kind == activeTab }
+                        if (viewingHarness != null) {
+                            val status = viewingHarness.catalogStatus.trim().lowercase()
+                            val isTabRefreshing = isRefreshingForHarness(viewingHarness.kind)
+                            val filteredModels = remember(viewingHarness, trimmedQ) {
+                                val seenIds = HashSet<String>()
+                                viewingHarness.models.filter { mod ->
+                                    matchesModelSearch(mod, viewingHarness.kind, trimmedQ) &&
+                                        (mod.id.isBlank() || seenIds.add(mod.id))
+                                }
+                            }
+                            val filteredModelKeys = remember(viewingHarness.kind, filteredModels) {
+                                buildUniqueLazyKeys(filteredModels) { idx, it ->
+                                    "${viewingHarness.kind}-${it.id.ifBlank { "idx-$idx" }}"
+                                }
+                            }
+                            val hasStaleWarning = status == "error" &&
+                                viewingHarness.catalogError.isNotBlank() &&
+                                filteredModels.isNotEmpty()
+                            when {
+                                (isTabRefreshing || status == "loading") && filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
+                                    Column(
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.55f)
+                                                .height(4.dp)
+                                                .clip(CircleShape),
+                                            color = colors.activeControlTint,
+                                            trackColor = tokens.hairlineBorder,
+                                        )
+                                        Spacer(modifier = Modifier.height(Space2))
+                                        Text(
+                                            text = skeinString(SkeinStr.common_loading),
+                                            color = colors.textMuted,
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                }
+                                status == "auth_required" && filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
+                                    CatalogStatusPlaceholder(
+                                        message = skeinString(SkeinStr.model_auth_required),
+                                        detail = viewingHarness.catalogError,
+                                        accentColor = tokens.statusApproval,
+                                        enabled = !isSwitchingModel,
+                                        onRefresh = { onRefreshModels(viewingHarness.kind, true) },
+                                    )
+                                }
+                                status == "error" && filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
+                                    CatalogStatusPlaceholder(
+                                        message = skeinString(SkeinStr.model_load_error),
+                                        detail = viewingHarness.catalogError,
+                                        accentColor = tokens.statusFailed,
+                                        enabled = !isSwitchingModel,
+                                        onRefresh = { onRefreshModels(viewingHarness.kind, true) },
+                                    )
+                                }
+                                !viewingHarness.available && filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
+                                    CatalogStatusPlaceholder(
+                                        message = skeinString(
+                                            SkeinStr.model_agent_unavailable,
+                                            localizedHarnessTabName(viewingHarness.kind),
+                                        ),
+                                        detail = viewingHarness.catalogError,
+                                        accentColor = colors.textMuted,
+                                        enabled = !isSwitchingModel,
+                                        onRefresh = { onRefreshModels(viewingHarness.kind, true) },
+                                    )
+                                }
+                                filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
+                                    CatalogStatusPlaceholder(
+                                        message = skeinString(SkeinStr.model_no_models),
+                                        detail = viewingHarness.catalogError,
+                                        accentColor = colors.textMuted,
+                                        enabled = !isSwitchingModel,
+                                        onRefresh = { onRefreshModels(viewingHarness.kind, true) },
+                                    )
+                                }
+                                filteredModels.isEmpty() -> {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = skeinString(SkeinStr.model_no_models),
+                                            color = colors.textMuted,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    Column(
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (isTabRefreshing || status == "loading") {
+                                            LinearProgressIndicator(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(3.dp)
+                                                    .clip(CircleShape),
+                                                color = colors.activeControlTint,
+                                                trackColor = tokens.hairlineBorder,
+                                            )
+                                        }
+                                        if (hasStaleWarning) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = tokens.statusApproval.copy(alpha = 0.12f),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Text(
+                                                    text = "⚠ ${viewingHarness.catalogError}",
+                                                    color = tokens.statusApproval,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                )
+                                            }
+                                        }
+                                        LazyColumn(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            itemsIndexed(
+                                                items = filteredModels,
+                                                key = { idx, _ -> filteredModelKeys[idx] },
+                                            ) { _, model ->
+                                                val starKey = "${viewingHarness.kind}:${model.id}"
+                                                val isStarred = starKey in starredModels || model.id in starredModels
+                                                val isInUse = viewingHarness.kind == normalizedHarness &&
+                                                    (model.id == currentModelId || (currentModelId.isBlank() && model.id == activeModel.id))
+                                                val rowEnabled = !isSwitchingModel && (isInUse || viewingHarness.available)
+                                                ModelCatalogRow(
+                                                    harnessKind = viewingHarness.kind,
+                                                    model = model,
+                                                    showHarnessBadge = false,
+                                                    isInUse = isInUse,
+                                                    isStarred = isStarred,
+                                                    enabled = rowEnabled,
+                                                    starEnabled = !isSwitchingModel,
+                                                    onToggleStar = { onToggleStarredModel(starKey) },
+                                                    onSelect = {
+                                                        handleSelectModel(viewingHarness.kind, model, viewingHarness.available)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+            }
 
+            // Fixed 86dp Effort slot: active slider or equal-height placeholder (zero jump across tabs!)
+            val showActiveEffort = (selectedTab == normalizedHarness || selectedTab == TAB_STARRED) &&
+                activeEfforts.size > 1
+            if (showActiveEffort) {
                 EffortSliderSection(
                     efforts = activeEfforts,
                     selectedEffort = resolvedActiveEffort,
@@ -1663,356 +1896,32 @@ fun ModelEffortHarnessSheet(
                     },
                 )
             } else {
-                // Stage 2: Full Catalog with Icon-Only Brand SkeinSlidingPillBar Provider Switcher
-                val harnessLabels = catalog.map { localizedHarnessTabName(it.kind) }
-                val inUseHarnessIdx = catalog.indexOfFirst { it.kind == normalizedHarness }
-                val currentHarnessIdx = catalog.indexOfFirst {
-                    it.kind == (if (selectedTab == TAB_STARRED) lastHarnessTab else selectedTab)
-                }.coerceAtLeast(0)
-
-                SkeinSlidingPillBar(
-                    labels = harnessLabels,
-                    selectedIndex = currentHarnessIdx,
-                    onSelect = { idx ->
-                        if (!isSwitchingModel) {
-                            val picked = catalog[idx].kind
-                            lastHarnessTab = picked
-                            selectedTab = picked
-                        }
-                    },
-                    leadingIcons = catalog.map { hi ->
-                        val isTabSelected = selectedTab == hi.kind
-                        val isInUse = hi.kind == normalizedHarness
-                        {
-                            BrandLogo(
-                                brand = resolveHarnessBrand(hi.kind),
-                                size = 15.dp,
-                                alpha = if (isTabSelected || isInUse) 1f else 0.72f,
-                            )
-                        }
-                    },
-                    iconOnly = true,
-                    inUseIndex = inUseHarnessIdx,
-                    height = 28.dp,
-                    modifier = Modifier.alpha(
-                        if (isSwitchingModel || selectedTab == TAB_STARRED) 0.55f else 1f,
-                    ),
-                )
-
-                // Search Bar + Starred toggle pill
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SheetSearchBar(
-                        query = searchQuery,
-                        placeholder = skeinString(SkeinStr.model_search_placeholder),
-                        onQueryChanged = { searchQuery = it },
-                        modifier = Modifier.weight(1f),
-                    )
-                    SkeinActionPill(
-                        label = skeinString(SkeinStr.model_tab_starred),
-                        selected = selectedTab == TAB_STARRED,
-                        enabled = !isSwitchingModel,
-                        icon = if (selectedTab == TAB_STARRED) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                        onClick = {
-                            if (!isSwitchingModel) {
-                                selectedTab = if (selectedTab == TAB_STARRED) lastHarnessTab else TAB_STARRED
-                            }
-                        },
-                    )
-                }
-
-                val trimmedQ = searchQuery.trim()
-                val tabOrder = remember(catalog) { listOf(TAB_STARRED) + catalog.map { it.kind } }
-
-                // Fixed deterministic 280dp height catalog list prevents sheet height bounce
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(MODEL_LIST_HEIGHT),
+                        .height(EFFORT_SECTION_HEIGHT),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    AnimatedContent(
-                        targetState = selectedTab,
-                        transitionSpec = {
-                            val fromIdx = tabOrder.indexOf(initialState)
-                            val toIdx = tabOrder.indexOf(targetState)
-                            SkeinMotion.tabSwitchTransition(
-                                direction = toIdx - fromIdx,
-                                reducedMotion = reducedMotion,
-                            )
-                        },
-                        label = "model-catalog-tab",
-                    ) { activeTab ->
-                        if (activeTab == TAB_STARRED) {
-                            val starredEntries = remember(catalog, starredModels, trimmedQ) {
-                                val seenKeys = HashSet<String>()
-                                catalog.flatMap { hi ->
-                                    hi.models.filter { mod ->
-                                        val compoundKey = "${hi.kind}:${mod.id}"
-                                        (compoundKey in starredModels || mod.id in starredModels) &&
-                                            matchesModelSearch(mod, hi.kind, trimmedQ) &&
-                                            (mod.id.isBlank() || seenKeys.add(compoundKey))
-                                    }.map { mod -> ModelCatalogEntry(hi.kind, mod, hi.available) }
-                                }
-                            }
-                            val starredEntryKeys = remember(starredEntries) {
-                                buildUniqueLazyKeys(starredEntries) { idx, it ->
-                                    "star-${it.harnessKind}-${it.model.id.ifBlank { "idx-$idx" }}"
-                                }
-                            }
-                            if (starredEntries.isEmpty()) {
-                                Column(
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.Center,
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    Text(
-                                        text = skeinString(SkeinStr.model_no_starred),
-                                        color = colors.text,
-                                        style = MaterialTheme.typography.titleMedium,
-                                    )
-                                    Spacer(modifier = Modifier.height(Space1))
-                                    Text(
-                                        text = skeinString(SkeinStr.model_no_starred_hint),
-                                        color = colors.textMuted,
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                            } else {
-                                LazyColumn(
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    itemsIndexed(
-                                        items = starredEntries,
-                                        key = { idx, _ -> starredEntryKeys[idx] },
-                                    ) { _, entry ->
-                                        val isInUse = entry.harnessKind == normalizedHarness &&
-                                            (entry.model.id == currentModelId || (currentModelId.isBlank() && entry.model.id == activeModel.id))
-                                        val rowEnabled = !isSwitchingModel && (isInUse || entry.available)
-                                        val starKey = "${entry.harnessKind}:${entry.model.id}"
-                                        ModelCatalogRow(
-                                            harnessKind = entry.harnessKind,
-                                            model = entry.model,
-                                            showHarnessBadge = true,
-                                            isInUse = isInUse,
-                                            isStarred = true,
-                                            enabled = rowEnabled,
-                                            starEnabled = !isSwitchingModel,
-                                            onToggleStar = { onToggleStarredModel(starKey) },
-                                            onSelect = {
-                                                handleSelectModel(entry.harnessKind, entry.model, entry.available)
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            val viewingHarness = catalog.firstOrNull { it.kind == activeTab }
-                            if (viewingHarness != null) {
-                                val status = viewingHarness.catalogStatus.trim().lowercase()
-                                val isTabRefreshing = isRefreshingForHarness(viewingHarness.kind)
-                                val filteredModels = remember(viewingHarness, trimmedQ) {
-                                    val seenIds = HashSet<String>()
-                                    viewingHarness.models.filter { mod ->
-                                        matchesModelSearch(mod, viewingHarness.kind, trimmedQ) &&
-                                            (mod.id.isBlank() || seenIds.add(mod.id))
-                                    }
-                                }
-                                val filteredModelKeys = remember(viewingHarness.kind, filteredModels) {
-                                    buildUniqueLazyKeys(filteredModels) { idx, it ->
-                                        "${viewingHarness.kind}-${it.id.ifBlank { "idx-$idx" }}"
-                                    }
-                                }
-                                val hasStaleWarning = status == "error" &&
-                                    viewingHarness.catalogError.isNotBlank() &&
-                                    filteredModels.isNotEmpty()
-                                when {
-                                    (isTabRefreshing || status == "loading") && filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
-                                        Column(
-                                            modifier = Modifier.fillMaxSize(),
-                                            verticalArrangement = Arrangement.Center,
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                        ) {
-                                            LinearProgressIndicator(
-                                                modifier = Modifier
-                                                    .fillMaxWidth(0.55f)
-                                                    .height(4.dp)
-                                                    .clip(CircleShape),
-                                                color = colors.activeControlTint,
-                                                trackColor = tokens.hairlineBorder,
-                                            )
-                                            Spacer(modifier = Modifier.height(Space2))
-                                            Text(
-                                                text = skeinString(SkeinStr.common_loading),
-                                                color = colors.textMuted,
-                                                style = MaterialTheme.typography.bodySmall,
-                                            )
-                                        }
-                                    }
-                                    status == "auth_required" && filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
-                                        CatalogStatusPlaceholder(
-                                            message = skeinString(SkeinStr.model_auth_required),
-                                            detail = viewingHarness.catalogError,
-                                            accentColor = tokens.statusApproval,
-                                            enabled = !isSwitchingModel,
-                                            onRefresh = { onRefreshModels(viewingHarness.kind, true) },
-                                        )
-                                    }
-                                    status == "error" && filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
-                                        CatalogStatusPlaceholder(
-                                            message = skeinString(SkeinStr.model_load_error),
-                                            detail = viewingHarness.catalogError,
-                                            accentColor = tokens.statusFailed,
-                                            enabled = !isSwitchingModel,
-                                            onRefresh = { onRefreshModels(viewingHarness.kind, true) },
-                                        )
-                                    }
-                                    !viewingHarness.available && filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
-                                        CatalogStatusPlaceholder(
-                                            message = skeinString(
-                                                SkeinStr.model_agent_unavailable,
-                                                localizedHarnessTabName(viewingHarness.kind),
-                                            ),
-                                            detail = viewingHarness.catalogError,
-                                            accentColor = colors.textMuted,
-                                            enabled = !isSwitchingModel,
-                                            onRefresh = { onRefreshModels(viewingHarness.kind, true) },
-                                        )
-                                    }
-                                    filteredModels.isEmpty() && trimmedQ.isEmpty() -> {
-                                        CatalogStatusPlaceholder(
-                                            message = skeinString(SkeinStr.model_no_models),
-                                            detail = viewingHarness.catalogError,
-                                            accentColor = colors.textMuted,
-                                            enabled = !isSwitchingModel,
-                                            onRefresh = { onRefreshModels(viewingHarness.kind, true) },
-                                        )
-                                    }
-                                    filteredModels.isEmpty() -> {
-                                        Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = skeinString(SkeinStr.model_no_models),
-                                                color = colors.textMuted,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                        }
-                                    }
-                                    else -> {
-                                        Column(
-                                            modifier = Modifier.fillMaxSize(),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            if (isTabRefreshing || status == "loading") {
-                                                LinearProgressIndicator(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(3.dp)
-                                                        .clip(CircleShape),
-                                                    color = colors.activeControlTint,
-                                                    trackColor = tokens.hairlineBorder,
-                                                )
-                                            }
-                                            if (hasStaleWarning) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    color = tokens.statusApproval.copy(alpha = 0.12f),
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                ) {
-                                                    Text(
-                                                        text = "⚠ ${viewingHarness.catalogError}",
-                                                        color = tokens.statusApproval,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                    )
-                                                }
-                                            }
-                                            LazyColumn(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                                            ) {
-                                                itemsIndexed(
-                                                    items = filteredModels,
-                                                    key = { idx, _ -> filteredModelKeys[idx] },
-                                                ) { _, model ->
-                                                    val starKey = "${viewingHarness.kind}:${model.id}"
-                                                    val isStarred = starKey in starredModels || model.id in starredModels
-                                                    val isInUse = viewingHarness.kind == normalizedHarness &&
-                                                        (model.id == currentModelId || (currentModelId.isBlank() && model.id == activeModel.id))
-                                                    val rowEnabled = !isSwitchingModel && (isInUse || viewingHarness.available)
-                                                    ModelCatalogRow(
-                                                        harnessKind = viewingHarness.kind,
-                                                        model = model,
-                                                        showHarnessBadge = false,
-                                                        isInUse = isInUse,
-                                                        isStarred = isStarred,
-                                                        enabled = rowEnabled,
-                                                        starEnabled = !isSwitchingModel,
-                                                        onToggleStar = { onToggleStarredModel(starKey) },
-                                                        onSelect = {
-                                                            handleSelectModel(viewingHarness.kind, model, viewingHarness.available)
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Fixed 86dp Effort slot: active slider or equal-height placeholder (zero jump across tabs!)
-                val showActiveEffort = (selectedTab == normalizedHarness || selectedTab == TAB_STARRED) &&
-                    activeEfforts.size > 1
-                if (showActiveEffort) {
-                    EffortSliderSection(
-                        efforts = activeEfforts,
-                        selectedEffort = resolvedActiveEffort,
-                        enabled = !isSwitchingModel,
-                        onSelectEffort = { effort ->
-                            pendingModelSelection = false
-                            onSelectEffort(effort)
-                        },
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(EFFORT_SECTION_HEIGHT),
-                        contentAlignment = Alignment.CenterStart,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-                        ) {
-                            BrandLogo(
-                                brand = resolveModelBrand(
-                                    modelId = activeModel.id,
-                                    displayName = activeModel.displayName,
-                                    provider = activeModel.provider,
-                                    harness = normalizedHarness,
-                                ),
-                                size = 14.dp,
-                            )
-                            Text(
-                                text = activeModel.displayName.ifBlank { activeModel.id },
-                                color = colors.textMuted,
-                                style = SkeinTypographyTokens.monoSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        BrandLogo(
+                            brand = resolveModelBrand(
+                                modelId = activeModel.id,
+                                displayName = activeModel.displayName,
+                                provider = activeModel.provider,
+                                harness = normalizedHarness,
+                            ),
+                            size = 14.dp,
+                        )
+                        Text(
+                            text = activeModel.displayName.ifBlank { activeModel.id },
+                            color = colors.textMuted,
+                            style = SkeinTypographyTokens.monoSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

@@ -336,7 +336,7 @@ func TestMotionToastShellSettingsPanelsAndDrawersSettleIdle(t *testing.T) {
 	}{
 		{"access", func() { app.openAccessPopover() }, func() { app.closeAccessPopover() }},
 		{"where", func() { app.openWherePopover() }, func() { app.closeWherePopover() }},
-		{"model", func() { app.openModelPicker(false) }, func() { app.closeModelPicker() }},
+		{"model", func() { app.openModelPicker() }, func() { app.closeModelPicker() }},
 	} {
 		tc.open()
 		tt.Frame()
