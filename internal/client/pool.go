@@ -668,6 +668,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		p.emitPhaseAndSubscribers(syncState)
 
 		gapRetries := 0
+		lastSyncEmitAt := time.Time{}
 		for {
 			var page protocol.ReplayEventsResult
 			if err := rpcConn.Call(ctx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
@@ -720,7 +721,11 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 					p.opts.OnEvent(hostID, ev)
 				}
 			}
-			p.emitPhaseAndSubscribers(batchState)
+			now := time.Now()
+			if !page.HasMore || lastSyncEmitAt.IsZero() || now.Sub(lastSyncEmitAt) >= 150*time.Millisecond {
+				lastSyncEmitAt = now
+				p.emitPhaseAndSubscribers(batchState)
+			}
 
 			if gapDetected {
 				if len(delivered) > 0 {
@@ -2257,10 +2262,17 @@ func (p *Pool) ListSessions(ctx context.Context, hostID, projectID string, inclu
 		if list[i].Archived {
 			// Keep StateSnapshot.Sessions strictly active-only so triage buckets,
 			// Live Activities, and active sidebars never mix in archived threads.
-			delete(p.proj.sessions, list[i].ID)
-			delete(p.proj.sessionStatusSeq, list[i].ID)
-			delete(p.proj.sessionLatestStatus, list[i].ID)
-			delete(p.proj.sessionSyntheticPlaceholder, list[i].ID)
+			if !includeArchived {
+				p.proj.evictSessionProjection(list[i].ID)
+			} else {
+				delete(p.proj.sessions, list[i].ID)
+				if d, ok := p.proj.diffs[list[i].ID]; ok && (d.WorktreeID == "" || d.WorktreeID != list[i].ID) {
+					delete(p.proj.diffs, list[i].ID)
+				}
+				delete(p.proj.sessionStatusSeq, list[i].ID)
+				delete(p.proj.sessionLatestStatus, list[i].ID)
+				delete(p.proj.sessionSyntheticPlaceholder, list[i].ID)
+			}
 			continue
 		}
 		p.proj.upsertAuthoritativeSession(list[i], false)
@@ -2406,12 +2418,7 @@ func (p *Pool) ArchiveSession(ctx context.Context, hostID, sessionID string, arc
 	}
 	if archived {
 		p.mu.Lock()
-		delete(p.proj.sessions, sessionID)
-		delete(p.proj.sessionCommands, sessionID)
-		delete(p.proj.sessionStatusSeq, sessionID)
-		delete(p.proj.sessionLatestStatus, sessionID)
-		delete(p.proj.sessionSyntheticPlaceholder, sessionID)
-		p.proj.cleanupSessionPeerState(sessionID)
+		p.proj.evictSessionProjection(sessionID)
 		p.mu.Unlock()
 		p.notifySubscribers()
 	} else {
@@ -2496,21 +2503,7 @@ func (p *Pool) DeleteSession(ctx context.Context, hostID, sessionID string) erro
 		return err
 	}
 	p.mu.Lock()
-	delete(p.proj.sessions, sessionID)
-	delete(p.proj.timelines, sessionID)
-	delete(p.proj.plans, sessionID)
-	delete(p.proj.approvals, sessionID)
-	delete(p.proj.approvalHosts, sessionID)
-	delete(p.proj.sessionCommands, sessionID)
-	delete(p.proj.sessionLastProjectedSeq, sessionID)
-	delete(p.proj.sessionLatestStatus, sessionID)
-	delete(p.proj.sessionStatusSeq, sessionID)
-	delete(p.proj.sessionSyntheticPlaceholder, sessionID)
-	delete(p.proj.sessionAppliedSeqs, sessionID)
-	delete(p.proj.sessionBackfilled, sessionID)
-	delete(p.proj.sessionSawCreate, sessionID)
-	p.proj.cleanupSessionTurnTrackers(sessionID)
-	p.proj.cleanupSessionPeerState(sessionID)
+	p.proj.evictSessionProjection(sessionID)
 	p.mu.Unlock()
 	p.notifySubscribers()
 	return nil

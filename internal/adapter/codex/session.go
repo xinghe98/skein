@@ -49,16 +49,17 @@ type turnStartMeta struct {
 }
 
 type cachedItemMeta struct {
-	itemType  string
-	command   string
-	cwd       string
-	workKind  string
-	filePath  string
-	filePaths []string
-	locations []protocol.FileLocation
-	patch     string
-	additions int
-	deletions int
+	itemType           string
+	command            string
+	cwd                string
+	workKind           string
+	filePath           string
+	filePaths          []string
+	locations          []protocol.FileLocation
+	patch              string
+	additions          int
+	deletions          int
+	emittedOutputBytes int
 }
 
 // Session implements adapter.SessionHandle, adapter.ResumeTokenProvider,
@@ -1125,10 +1126,14 @@ func (s *Session) handleNotification(env codexEnvelope) {
 			return
 		}
 		turnID := s.resolveSkeinTurnID(p.TurnID)
+		delta := s.boundItemOutputDelta(p.ItemID, p.Delta)
+		if delta == "" {
+			return
+		}
 		s.emit(s.bgCtx, protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
 			ToolCallID:  p.ItemID,
 			Status:      "running",
-			OutputDelta: p.Delta,
+			OutputDelta: delta,
 		})
 
 	case "item/fileChange/patchUpdated", "item/fileChange/outputDelta":
@@ -1145,22 +1150,26 @@ func (s *Session) handleNotification(env codexEnvelope) {
 		}
 
 		s.mu.Lock()
-		if cached, ok := s.activeItems[p.ItemID]; ok {
-			if patchText != "" {
-				cached.patch = patchText
-				cached.additions = add
-				cached.deletions = del
-			}
-			if p.Path != "" && cached.filePath == "" {
-				cached.filePath = p.Path
-			}
+		cached, ok := s.activeItems[p.ItemID]
+		if !ok {
+			cached = &cachedItemMeta{}
+			s.activeItems[p.ItemID] = cached
 		}
+		if patchText != "" {
+			cached.patch = patchText
+			cached.additions = add
+			cached.deletions = del
+		}
+		if p.Path != "" && cached.filePath == "" {
+			cached.filePath = p.Path
+		}
+		boundedPatch := adapter.BoundToolOutputDelta(&cached.emittedOutputBytes, patchText, adapter.MaxEmittedToolOutputBytes)
 		s.mu.Unlock()
 
 		s.emit(s.bgCtx, protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
 			ToolCallID:  p.ItemID,
 			Status:      "running",
-			OutputDelta: patchText,
+			OutputDelta: boundedPatch,
 			Locations:   locs,
 			Additions:   add,
 			Deletions:   del,
@@ -1172,10 +1181,14 @@ func (s *Session) handleNotification(env codexEnvelope) {
 			return
 		}
 		turnID := s.resolveSkeinTurnID(p.TurnID)
+		delta := s.boundItemOutputDelta(p.ItemID, firstNonEmpty(p.Message, p.Delta))
+		if delta == "" {
+			return
+		}
 		s.emit(s.bgCtx, protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
 			ToolCallID:  p.ItemID,
 			Status:      "running",
-			OutputDelta: firstNonEmpty(p.Message, p.Delta),
+			OutputDelta: delta,
 		})
 
 	case "item/completed":
@@ -1380,7 +1393,7 @@ func (s *Session) handleItemStarted(p itemLifecycleParams) {
 			ToolCallID: it.ID,
 			Name:       "apply_patch",
 			Kind:       "edit",
-			Input:      inputJSON,
+			Input:      adapter.BoundToolInputJSON(inputJSON, adapter.MaxEmittedToolInputBytes),
 			Locations:  locs,
 			Status:     "running",
 		})
@@ -1403,7 +1416,7 @@ func (s *Session) handleItemStarted(p itemLifecycleParams) {
 			ToolCallID: it.ID,
 			Name:       firstNonEmpty(name, "mcp"),
 			Kind:       "mcp",
-			Input:      it.Arguments,
+			Input:      adapter.BoundToolInputJSON(it.Arguments, adapter.MaxEmittedToolInputBytes),
 			Status:     "running",
 		})
 
@@ -1412,7 +1425,7 @@ func (s *Session) handleItemStarted(p itemLifecycleParams) {
 			ToolCallID: it.ID,
 			Name:       firstNonEmpty(it.Tool, "tool"),
 			Kind:       "other",
-			Input:      it.Arguments,
+			Input:      adapter.BoundToolInputJSON(it.Arguments, adapter.MaxEmittedToolInputBytes),
 			Status:     "running",
 		})
 
@@ -1568,6 +1581,9 @@ func (s *Session) handleItemCompleted(p itemLifecycleParams) {
 		})
 
 	case "mcpToolCall", "dynamicToolCall", "imageView":
+		s.mu.Lock()
+		delete(s.activeItems, it.ID)
+		s.mu.Unlock()
 		s.emit(s.bgCtx, protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
 			ToolCallID: it.ID,
 			Status:     status,
@@ -1593,6 +1609,20 @@ func (s *Session) handleItemCompleted(p itemLifecycleParams) {
 			Status:  status,
 		})
 	}
+}
+
+func (s *Session) boundItemOutputDelta(itemID, delta string) string {
+	if delta == "" {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cached, ok := s.activeItems[itemID]
+	if !ok {
+		cached = &cachedItemMeta{}
+		s.activeItems[itemID] = cached
+	}
+	return adapter.BoundToolOutputDelta(&cached.emittedOutputBytes, delta, adapter.MaxEmittedToolOutputBytes)
 }
 
 func (s *Session) handleTurnCompleted(p turnLifecycleParams) {

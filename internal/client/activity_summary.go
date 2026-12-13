@@ -26,8 +26,9 @@ const (
 )
 
 const (
-	defaultInputPreviewMaxRunes = 1600
-	defaultTitleMaxRunes        = 160
+	defaultInputPreviewMaxRunes  = 1600
+	defaultOutputPreviewMaxRunes = 2400
+	defaultTitleMaxRunes         = 160
 )
 
 // ActivityItem is a unified, deduplicated view of a tool execution and/or
@@ -205,7 +206,7 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 			Title:      title,
 			Command:    cmd,
 			InputText:  inputPreview,
-			Output:     tc.Output,
+			Output:     FormatOutputPreview(tc.Output, defaultOutputPreviewMaxRunes),
 			Locations:  locs,
 			FilePaths:  paths,
 			Additions:  max(0, tc.Additions),
@@ -718,4 +719,22 @@ func cleanSingleLine(s string, maxRunes int) string {
 		return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
 	}
 	return out
+}
+
+// FormatOutputPreview bounds an activity item's tool output to maxRunes (UTF-8
+// rune safe) so ActivitySummary never duplicates multi-kilobyte raw tool dumps
+// beyond what desktop and mobile detail drawers preview.
+func FormatOutputPreview(raw string, maxRunes int) string {
+	trimmed := strings.TrimRight(raw, "\r\n")
+	if trimmed == "" || maxRunes <= 0 {
+		return trimmed
+	}
+	if len(trimmed) <= maxRunes {
+		return trimmed
+	}
+	if utf8.RuneCountInString(trimmed) <= maxRunes {
+		return trimmed
+	}
+	runes := []rune(trimmed)
+	return strings.TrimRight(string(runes[:maxRunes]), " \t\r\n") + "…"
 }

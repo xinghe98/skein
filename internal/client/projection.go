@@ -326,10 +326,23 @@ type projectionStore struct {
 	sessionStatusSeq            map[string]uint64
 	sessionSyntheticPlaceholder map[string]bool
 	sessionAppliedSeqs          map[string]map[uint64]uint64
+	sessionAppliedFloor         map[string]uint64
+	sessionFirstSeq             map[string]seqFingerprint
 	sessionBackfilled           map[string]bool
 	sessionSawCreate            map[string]bool
 	turnStreamTrack             map[string]*turnStreamTracker
 }
+
+type seqFingerprint struct {
+	seq uint64
+	fp  uint64
+}
+
+const (
+	maxSessionAppliedSeqWindow = 512
+	maxProjectedToolOutputRunes = 4096
+	maxProjectedToolInputBytes  = 4096
+)
 
 type turnStreamTracker struct {
 	samples    []turnStreamSample
@@ -360,6 +373,8 @@ func newProjectionStore() *projectionStore {
 		sessionStatusSeq:            make(map[string]uint64),
 		sessionSyntheticPlaceholder: make(map[string]bool),
 		sessionAppliedSeqs:          make(map[string]map[uint64]uint64),
+		sessionAppliedFloor:         make(map[string]uint64),
+		sessionFirstSeq:             make(map[string]seqFingerprint),
 		sessionBackfilled:           make(map[string]bool),
 		sessionSawCreate:            make(map[string]bool),
 		turnStreamTrack:             make(map[string]*turnStreamTracker),
@@ -515,12 +530,19 @@ func (ps *projectionStore) isDuplicateSessionEvent(sessionID string, ev protocol
 	if sid == "" || ev.Seq == 0 {
 		return false
 	}
-	applied := ps.sessionAppliedSeqs[sid]
-	if applied == nil {
-		return false
+	fp := eventEnvelopeFingerprint(ev)
+	if first, ok := ps.sessionFirstSeq[sid]; ok && ev.Seq == first.seq {
+		return first.fp == fp
 	}
-	prevFP, exists := applied[ev.Seq]
-	return exists && prevFP == eventEnvelopeFingerprint(ev)
+	if applied := ps.sessionAppliedSeqs[sid]; applied != nil {
+		if prevFP, exists := applied[ev.Seq]; exists {
+			return prevFP == fp
+		}
+	}
+	if floor := ps.sessionAppliedFloor[sid]; floor > 0 && ev.Seq <= floor {
+		return true
+	}
+	return false
 }
 
 func (ps *projectionStore) checkAndRecordSessionSeq(sessionID string, ev protocol.EventEnvelope) bool {
@@ -533,10 +555,24 @@ func (ps *projectionStore) checkAndRecordSessionSeq(sessionID string, ev protoco
 	if applied == nil {
 		applied = make(map[uint64]uint64)
 		ps.sessionAppliedSeqs[sid] = applied
+	}
+	first, hasFirst := ps.sessionFirstSeq[sid]
+	resetDetected := false
+	if hasFirst && ev.Seq == first.seq {
+		if first.fp == fp {
+			return true
+		}
+		resetDetected = true
 	} else if prevFP, exists := applied[ev.Seq]; exists {
 		if prevFP == fp {
 			return true
 		}
+		resetDetected = true
+	} else if floor := ps.sessionAppliedFloor[sid]; floor > 0 && ev.Seq <= floor {
+		return true
+	}
+
+	if resetDetected {
 		// Sequence reused by a distinct event envelope (remote daemon store wiped/rebuilt):
 		// purge stale applied sequence markers >= ev.Seq and recompute high-water mark.
 		var recomputedMax uint64
@@ -546,6 +582,19 @@ func (ps *projectionStore) checkAndRecordSessionSeq(sessionID string, ev protoco
 			} else if seq > recomputedMax {
 				recomputedMax = seq
 			}
+		}
+		if ps.sessionAppliedFloor[sid] >= ev.Seq {
+			if ev.Seq > 1 {
+				ps.sessionAppliedFloor[sid] = ev.Seq - 1
+			} else {
+				delete(ps.sessionAppliedFloor, sid)
+			}
+		}
+		if ps.sessionAppliedFloor[sid] > recomputedMax {
+			recomputedMax = ps.sessionAppliedFloor[sid]
+		}
+		if hasFirst && first.seq >= ev.Seq {
+			delete(ps.sessionFirstSeq, sid)
 		}
 		ps.sessionLastProjectedSeq[sid] = recomputedMax
 		delete(ps.sessionLatestStatus, sid)
@@ -557,11 +606,72 @@ func (ps *projectionStore) checkAndRecordSessionSeq(sessionID string, ev protoco
 		}
 		ps.sessionBackfilled[sid] = false
 	}
+
 	applied[ev.Seq] = fp
+	if curFirst, ok := ps.sessionFirstSeq[sid]; !ok || ev.Seq < curFirst.seq {
+		ps.sessionFirstSeq[sid] = seqFingerprint{seq: ev.Seq, fp: fp}
+	}
+	if len(applied) > maxSessionAppliedSeqWindow {
+		ps.compactSessionAppliedSeqs(sid, applied)
+	}
 	if ev.Seq > ps.sessionLastProjectedSeq[sid] {
 		ps.sessionLastProjectedSeq[sid] = ev.Seq
 	}
 	return false
+}
+
+func (ps *projectionStore) compactSessionAppliedSeqs(sid string, applied map[uint64]uint64) {
+	if len(applied) <= maxSessionAppliedSeqWindow {
+		return
+	}
+	seqs := make([]uint64, 0, len(applied))
+	for seq := range applied {
+		seqs = append(seqs, seq)
+	}
+	slices.Sort(seqs)
+	// Evict the oldest half of tracked entries while raising sessionAppliedFloor
+	// so steady-state memory stays O(1) per session regardless of total event count.
+	trimCount := len(seqs) - (maxSessionAppliedSeqWindow / 2)
+	if trimCount <= 0 {
+		return
+	}
+	newFloor := ps.sessionAppliedFloor[sid]
+	for _, seq := range seqs[:trimCount] {
+		delete(applied, seq)
+		if seq > newFloor {
+			newFloor = seq
+		}
+	}
+	if newFloor > 0 {
+		ps.sessionAppliedFloor[sid] = newFloor
+	}
+}
+
+func (ps *projectionStore) evictSessionProjection(sessionID string) {
+	targetID := strings.TrimSpace(sessionID)
+	if targetID == "" {
+		return
+	}
+	delete(ps.sessions, targetID)
+	delete(ps.timelines, targetID)
+	if d, ok := ps.diffs[targetID]; ok && (d.WorktreeID == "" || d.WorktreeID != targetID) {
+		delete(ps.diffs, targetID)
+	}
+	delete(ps.plans, targetID)
+	delete(ps.approvals, targetID)
+	delete(ps.approvalHosts, targetID)
+	delete(ps.sessionCommands, targetID)
+	delete(ps.sessionLastProjectedSeq, targetID)
+	delete(ps.sessionLatestStatus, targetID)
+	delete(ps.sessionStatusSeq, targetID)
+	delete(ps.sessionSyntheticPlaceholder, targetID)
+	delete(ps.sessionAppliedSeqs, targetID)
+	delete(ps.sessionAppliedFloor, targetID)
+	delete(ps.sessionFirstSeq, targetID)
+	delete(ps.sessionBackfilled, targetID)
+	delete(ps.sessionSawCreate, targetID)
+	ps.cleanupSessionTurnTrackers(targetID)
+	ps.cleanupSessionPeerState(targetID)
 }
 
 func (ps *projectionStore) recordAuthoritativeStatus(sid string, seq uint64, status protocol.SessionStatus) {
@@ -792,6 +902,10 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			if ev.Seq > sess.LastSeq {
 				sess.LastSeq = ev.Seq
 			}
+			if sess.Archived && !isHistoricalBackfill {
+				ps.evictSessionProjection(sess.ID)
+				break
+			}
 			ps.sessions[sess.ID] = cloneSession(sess)
 			if !isHistoricalBackfill {
 				delete(ps.sessionSyntheticPlaceholder, sess.ID)
@@ -824,21 +938,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			}
 		}
 		if targetID != "" {
-			delete(ps.sessions, targetID)
-			delete(ps.timelines, targetID)
-			delete(ps.plans, targetID)
-			delete(ps.approvals, targetID)
-			delete(ps.approvalHosts, targetID)
-			delete(ps.sessionCommands, targetID)
-			delete(ps.sessionLastProjectedSeq, targetID)
-			delete(ps.sessionLatestStatus, targetID)
-			delete(ps.sessionStatusSeq, targetID)
-			delete(ps.sessionSyntheticPlaceholder, targetID)
-			delete(ps.sessionAppliedSeqs, targetID)
-			delete(ps.sessionBackfilled, targetID)
-			delete(ps.sessionSawCreate, targetID)
-			ps.cleanupSessionTurnTrackers(targetID)
-			ps.cleanupSessionPeerState(targetID)
+			ps.evictSessionProjection(targetID)
 		}
 
 	case protocol.EventTurnStarted:
@@ -866,7 +966,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				Role:        protocol.RoleUser,
 				Harness:     p.Harness,
 				Content:     p.Prompt,
-				Attachments: slices.Clone(p.Attachments),
+				Attachments: sanitizeProjectedAttachments(p.Attachments),
 				ClientMsgID: p.ClientMsgID,
 				Timestamp:   ev.Timestamp,
 			})
@@ -906,7 +1006,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				TurnID:      turnID,
 				Role:        protocol.RoleUser,
 				Content:     p.Instruction,
-				Attachments: slices.Clone(p.Attachments),
+				Attachments: sanitizeProjectedAttachments(p.Attachments),
 				Annotations: slices.Clone(p.Annotations),
 				Steered:     true,
 				ClientMsgID: p.ClientMsgID,
@@ -937,7 +1037,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				QueueID:     p.QueueID,
 				SessionID:   targetSid,
 				Prompt:      p.Prompt,
-				Attachments: slices.Clone(p.Attachments),
+				Attachments: sanitizeProjectedAttachments(p.Attachments),
 				Interrupt:   p.Interrupt,
 				CreatedAt:   ev.Timestamp,
 			}
@@ -1209,7 +1309,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			TurnID:     ev.TurnID,
 			Name:       p.Name,
 			Kind:       p.Kind,
-			Input:      bytes.Clone(p.Input),
+			Input:      boundProjectedToolInput(p.Input, maxProjectedToolInputBytes),
 			Locations:  slices.Clone(p.Locations),
 			Status:     p.Status,
 			Timestamp:  ev.Timestamp,
@@ -1240,7 +1340,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			return p.ToolCallID != "" && existing.ToolCallID == p.ToolCallID
 		})
 		if idx >= 0 {
-			tl.ToolCalls[idx].Output += p.OutputDelta
+			tl.ToolCalls[idx].Output = appendBoundedToolOutput(tl.ToolCalls[idx].Output, p.OutputDelta, maxProjectedToolOutputRunes)
 			if p.Status != "" {
 				tl.ToolCalls[idx].Status = p.Status
 			}
@@ -1261,7 +1361,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				ToolCallID: p.ToolCallID,
 				Seq:        ev.Seq,
 				TurnID:     ev.TurnID,
-				Output:     p.OutputDelta,
+				Output:     appendBoundedToolOutput("", p.OutputDelta, maxProjectedToolOutputRunes),
 				Locations:  slices.Clone(p.Locations),
 				Additions:  p.Additions,
 				Deletions:  p.Deletions,
@@ -2082,12 +2182,16 @@ func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
 		merged.LastSeq = incoming.LastSeq
 	}
 	if strings.TrimSpace(incoming.ProjectID) != "" {
+		merged.Archived = incoming.Archived
 		merged.UnreadApprovals = incoming.UnreadApprovals
 		merged.Unread = incoming.Unread
 		merged.Muted = incoming.Muted
 		merged.Additions = incoming.Additions
 		merged.Deletions = incoming.Deletions
 	} else {
+		if incoming.Archived {
+			merged.Archived = true
+		}
 		if incoming.UnreadApprovals != 0 {
 			merged.UnreadApprovals = incoming.UnreadApprovals
 		}

@@ -29,14 +29,15 @@ func (b *Bridge) SetSnapshotListener(listener SnapshotListener) {
 }
 
 type snapshotCoalescer struct {
-	mu               sync.Mutex
-	listener         SnapshotListener
-	coalescedBatch   bool
-	immediateBatch   bool
-	pendingCoalesced bool
-	pendingImmediate bool
-	revision         int64
-	closed           bool
+	mu                     sync.Mutex
+	listener               SnapshotListener
+	coalescedBatch         bool
+	immediateBatch         bool
+	suppressNextPoolUpdate bool
+	pendingCoalesced       bool
+	pendingImmediate       bool
+	revision               int64
+	closed                 bool
 
 	window    time.Duration
 	wakeCh    chan struct{}
@@ -71,6 +72,7 @@ func (c *snapshotCoalescer) OnEvent(typ protocol.EventType) {
 			return
 		}
 		c.coalescedBatch = true
+		c.suppressNextPoolUpdate = false
 		c.pendingCoalesced = true
 		c.mu.Unlock()
 		c.wake()
@@ -84,6 +86,7 @@ func (c *snapshotCoalescer) OnEvent(typ protocol.EventType) {
 	}
 	c.coalescedBatch = false
 	c.immediateBatch = true
+	c.suppressNextPoolUpdate = false
 	c.pendingImmediate = true
 	c.mu.Unlock()
 	c.wake()
@@ -97,9 +100,21 @@ func (c *snapshotCoalescer) OnPhaseChange() {
 	}
 	c.coalescedBatch = false
 	c.immediateBatch = true
+	c.suppressNextPoolUpdate = false
 	c.pendingImmediate = true
 	c.mu.Unlock()
 	c.wake()
+}
+
+// SuppressNextPoolUpdate marks the immediately following OnPoolUpdated notification
+// from the same emitPhaseAndSubscribers batch as non-flushing (used for repeated
+// syncing_seq progress ticks whose counts already flow over SyncProgressListener).
+func (c *snapshotCoalescer) SuppressNextPoolUpdate() {
+	c.mu.Lock()
+	if !c.closed {
+		c.suppressNextPoolUpdate = true
+	}
+	c.mu.Unlock()
 }
 
 // OnPoolUpdated handles Pool.Subscribe() callbacks. When immediately preceded by
@@ -111,6 +126,11 @@ func (c *snapshotCoalescer) OnPoolUpdated() {
 	defer recoverSilent("snapshotCoalescer.OnPoolUpdated")
 	c.mu.Lock()
 	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	if c.suppressNextPoolUpdate {
+		c.suppressNextPoolUpdate = false
 		c.mu.Unlock()
 		return
 	}

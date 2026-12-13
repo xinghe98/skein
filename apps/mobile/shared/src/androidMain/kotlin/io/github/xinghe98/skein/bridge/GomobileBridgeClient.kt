@@ -78,8 +78,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonPrimitive
@@ -120,7 +118,7 @@ class GomobileBridgeClient(
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, _ -> }
     private val clientScope = CoroutineScope(SupervisorJob() + snapshotDispatcher + scopeExceptionHandler)
     private val snapshotSignals = Channel<Long>(Channel.CONFLATED)
-    private val snapshotMutex = Mutex()
+    private val snapshotExecutor = SingleFlightSnapshotExecutor()
     private val closed = AtomicBoolean(false)
     private val hydratingHosts = ConcurrentHashMap<String, Boolean>()
     private val hydratedHosts = ConcurrentHashMap<String, Boolean>()
@@ -285,6 +283,7 @@ class GomobileBridgeClient(
     }
 
     private val bridge: Bridge = bridgeFactory(eventListener).apply {
+        runCatching { setEventStreamEnabled(false) }
         setPhaseListener(phaseListener)
         setTokenListener(tokenListener)
         setSyncProgressListener(syncProgressListener)
@@ -343,8 +342,14 @@ class GomobileBridgeClient(
     override suspend fun hydrateHostWorkspace(hostId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.hydrateHostWorkspaceJSON(hostId)
-                applySnapshotJson(raw)
+                if (closed.get()) return@runCatching
+                // Serialize snapshot fetch + decode through snapshotExecutor so hydrateHostWorkspace
+                // can never overlap with refreshSnapshotInternal and double-allocate StateSnapshot JSON.
+                snapshotExecutor.runExclusive {
+                    if (closed.get()) return@runExclusive
+                    val raw = bridge.hydrateHostWorkspaceJSON(hostId)
+                    applySnapshotJson(raw)
+                }
             }
         }
 
@@ -1674,8 +1679,8 @@ class GomobileBridgeClient(
 
     private suspend fun refreshSnapshotInternal() {
         if (closed.get()) return
-        snapshotMutex.withLock {
-            if (closed.get()) return
+        snapshotExecutor.runExclusive {
+            if (closed.get()) return@runExclusive
             applySnapshotJson(bridge.snapshotJSON())
         }
     }

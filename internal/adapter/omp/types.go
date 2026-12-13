@@ -709,15 +709,16 @@ func buildOMPQuestionUIResponse(id, method string, rawOptions []string, res prot
 }
 
 type activeToolCall struct {
-	toolCallID  string
-	toolName    string
-	intent      string
-	argsRaw     json.RawMessage
-	locations   []protocol.FileLocation
-	filePaths   []string
-	command     string
-	cwd         string
-	partialText string
+	toolCallID         string
+	toolName           string
+	intent             string
+	argsRaw            json.RawMessage
+	locations          []protocol.FileLocation
+	filePaths          []string
+	command            string
+	cwd                string
+	partialText        string
+	emittedOutputBytes int
 }
 
 // --- Formatting & Mapping Helpers ---

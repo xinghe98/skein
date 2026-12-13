@@ -1,6 +1,7 @@
 package io.github.xinghe98.skein
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -11,6 +12,8 @@ import androidx.core.os.LocaleListCompat
 import io.github.xinghe98.skein.audio.SkeinSoundPlayer
 import io.github.xinghe98.skein.bridge.AndroidFluidCloudNotifier
 import io.github.xinghe98.skein.bridge.AndroidLiveActivityBridge
+import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
+import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.security.KeystoreTokenStore
 import io.github.xinghe98.skein.security.TokenStore
 import io.github.xinghe98.skein.state.AppLanguage
@@ -54,6 +57,27 @@ class SkeinApplication : Application() {
             liveActivityBridge = liveActivityBridge,
         )
         registerNetworkMonitor()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                WorkspaceImageBitmapCache.clear()
+                ProjectIconBitmapCache.clear()
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
+                WorkspaceImageBitmapCache.trimToMaxBytes(16L * 1024L * 1024L)
+            }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        WorkspaceImageBitmapCache.clear()
+        ProjectIconBitmapCache.clear()
     }
 
     private fun registerNetworkMonitor() {

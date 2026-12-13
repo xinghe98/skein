@@ -1543,13 +1543,24 @@ func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsPa
 			LIMIT ?
 		`, params.SessionID, params.AfterSeq, limit+1)
 	} else {
+		// Host-level replay skips heavy historical events belonging to already-archived
+		// sessions across ALL replay pages, while preserving session.updated/session.deleted
+		// lifecycle notices during incremental catch-up (AfterSeq > 0) so already-connected
+		// clients evict newly archived threads. Archived session timelines remain fully
+		// replayable on demand via explicit SessionID != "".
 		rows, err = tx.QueryContext(ctx, `
-			SELECT seq, session_seq, session_id, turn_id, event_type, payload_json, created_at_ms
-			FROM session_events
-			WHERE seq > ?
-			ORDER BY seq ASC
+			SELECT e.seq, e.session_seq, e.session_id, e.turn_id, e.event_type, e.payload_json, e.created_at_ms
+			FROM session_events e
+			LEFT JOIN sessions s ON s.id = e.session_id
+			WHERE e.seq > ?
+			  AND (
+			    s.archived IS NULL
+			    OR s.archived = 0
+			    OR (? > 0 AND e.event_type IN ('session.updated', 'session.deleted'))
+			  )
+			ORDER BY e.seq ASC
 			LIMIT ?
-		`, params.AfterSeq, limit+1)
+		`, params.AfterSeq, params.AfterSeq, limit+1)
 	}
 	if err != nil {
 		return protocol.ReplayEventsResult{}, fmt.Errorf("store: replay events: %w", err)

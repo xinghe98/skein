@@ -9,6 +9,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -171,7 +172,9 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 			additions:  add,
 			deletions:  del,
 		}
-		s.tools[toolID] = tracked
+		if tc.Status != acp.ToolCallStatusCompleted && tc.Status != acp.ToolCallStatusFailed {
+			s.tools[toolID] = tracked
+		}
 
 		locations := mapACPLocations(tc.Locations)
 		filePaths := collectApprovalPaths(tc.Locations, diffs, extractRawInputPaths(tc.RawInput))
@@ -183,7 +186,7 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 				ToolCallID: toolID,
 				Name:       name,
 				Kind:       mapToolCallKind(tc.Kind, name),
-				Input:      cloneRawJSON(tc.RawInput),
+				Input:      adapter.BoundToolInputJSON(tc.RawInput, adapter.MaxEmittedToolInputBytes),
 				Locations:  locations,
 				Status:     mapToolCallStatus(tc.Status, true),
 			},
@@ -260,6 +263,7 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 				outputDelta = currOutput
 			}
 			tracked.prevOutput = currOutput
+			outputDelta = adapter.BoundToolOutputDelta(&tracked.emittedOutputBytes, outputDelta, adapter.MaxEmittedToolOutputBytes)
 		}
 
 		out = append(out, queuedEmit{
@@ -290,6 +294,9 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 					Status:    mapWorkLogStatus(tracked.status),
 				},
 			})
+			// Release completed/failed tool tracking buffers so long-lived ACP sessions do
+			// not retain unbounded prevOutput / rawInput copies on the daemon heap.
+			delete(s.tools, toolID)
 		}
 
 		if len(diffs) > 0 {

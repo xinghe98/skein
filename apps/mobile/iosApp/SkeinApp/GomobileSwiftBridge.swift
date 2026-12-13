@@ -217,7 +217,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (118/118 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (119/119 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -323,6 +323,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "SchemaVersion",
         "SendMessageJSON",
         "SessionActivitySummaryJSON",
+        "SetEventStreamEnabled",
         "SetLocale",
         "SetPTYListener",
         "SetPeerPolicyJSON",
@@ -391,6 +392,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
         #if canImport(Mobile) || canImport(SkeinCore)
         if let created = MobileNewBridge(eventAdapter) {
+            created.setEventStreamEnabled(false)
             created.setPhaseListener(phaseAdapter)
             created.setTokenListener(tokenAdapter)
             created.setSyncProgressListener(syncAdapter)
@@ -1115,6 +1117,10 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                         paramsJSON: stringArg(args, 1)
                     )
                 )
+
+            case "SetEventStreamEnabled":
+                bridge.setEventStreamEnabled(boolArg(args, 0))
+                return encodeVoid()
 
             case "SetSnapshotListener":
                 bridge.setSnapshotListener(listenerEnabledArg(args, 0) ? snapshotAdapter : nil)

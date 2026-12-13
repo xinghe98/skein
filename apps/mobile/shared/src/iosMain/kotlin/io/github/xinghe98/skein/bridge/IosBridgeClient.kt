@@ -67,6 +67,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -138,6 +139,8 @@ class IosBridgeClient(
     private val clientScope = CoroutineScope(
         SupervisorJob() + ioDispatcher + CoroutineExceptionHandler { _, _ -> },
     )
+    private val snapshotSignals = Channel<Long>(Channel.CONFLATED)
+    private val snapshotExecutor = SingleFlightSnapshotExecutor()
     private val hydrateLock = PlatformLock()
     private val hydratingHosts = HashSet<String>()
     private val hydratedHosts = HashSet<String>()
@@ -210,9 +213,7 @@ class IosBridgeClient(
             if (phase == ProtocolConstants.PHASE_DISCONNECTED) {
                 hydrateLock.withLock { hydratedHosts.remove(hostId) }
             } else if (phase == ProtocolConstants.PHASE_LIVE) {
-                clientScope.launch {
-                    runCatching { refreshSnapshotInternal() }
-                }
+                snapshotSignals.trySend(-1L)
                 triggerAutoHydrateOnce(hostId)
             }
         }
@@ -243,7 +244,13 @@ class IosBridgeClient(
         }
 
         override fun onSnapshotJSON(snapshotJson: String) {
-            runCatching { applySnapshotJson(snapshotJson) }
+            clientScope.launch {
+                runCatching {
+                    snapshotExecutor.runExclusive {
+                        applySnapshotJson(snapshotJson)
+                    }
+                }
+            }
         }
 
         override fun onPTYOutput(ptyId: String, dataBase64: String) {
@@ -263,8 +270,14 @@ class IosBridgeClient(
 
     init {
         delegate.registerListeners(eventSink)
+        runCatching { invokeUnit("SetEventStreamEnabled", arg(false)) }
         val ver = runCatching { invokeString("SchemaVersion") }.getOrDefault(ProtocolConstants.SCHEMA_VERSION)
         _state.update { it.copy(schemaVersion = ver.ifBlank { ProtocolConstants.SCHEMA_VERSION }) }
+        clientScope.launch {
+            for (@Suppress("UNUSED_VARIABLE") signal in snapshotSignals) {
+                runCatching { refreshSnapshotInternal() }
+            }
+        }
     }
 
     private fun invokeRaw(method: String, vararg args: JsonElement): JsonElement? {
@@ -305,8 +318,10 @@ class IosBridgeClient(
         }
     }
 
-    private fun refreshSnapshotInternal() {
-        applySnapshotJson(invokeString("SnapshotJSON"))
+    private suspend fun refreshSnapshotInternal() {
+        snapshotExecutor.runExclusive {
+            applySnapshotJson(invokeString("SnapshotJSON"))
+        }
     }
 
     private fun triggerAutoHydrateOnce(hostId: String) {
@@ -354,7 +369,9 @@ class IosBridgeClient(
     override suspend fun hydrateHostWorkspace(hostId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                applySnapshotJson(invokeString("HydrateHostWorkspaceJSON", arg(hostId)))
+                snapshotExecutor.runExclusive {
+                    applySnapshotJson(invokeString("HydrateHostWorkspaceJSON", arg(hostId)))
+                }
             }
         }
 
@@ -1511,6 +1528,7 @@ class IosBridgeClient(
         }
 
     override fun close() {
+        snapshotSignals.close()
         clientScope.cancel()
         runCatching { invokeUnit("Close") }
     }

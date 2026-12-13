@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -360,6 +361,90 @@ func prepareTurnAttachments(worktreePath string, raw []protocol.ContextAttachmen
 		}
 	}
 	return persisted, staged, modifiedForHarness
+}
+
+// isInlineBinaryContent reports whether content is an inline RFC 2397 base64 data URI
+// (e.g. `data:image/jpeg;base64,...`) OR a raw base64-encoded binary payload (e.g. raw
+// JPEG/PNG/WebP bytes starting with `/9j/` or `iVBORw0KGgo` uploaded without a data: prefix).
+func isInlineBinaryContent(content string) bool {
+	trimmed := strings.TrimSpace(content)
+	if len(trimmed) < 13 {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+		comma := strings.IndexByte(trimmed, ',')
+		if comma >= 0 && strings.Contains(strings.ToLower(trimmed[5:comma]), ";base64") {
+			return true
+		}
+	}
+	// Detect raw base64 blobs (>= 512 chars consisting strictly of RFC 4648 base64 characters
+	// and optional whitespace, with no spaces inside words).
+	if len(trimmed) < 512 {
+		return false
+	}
+	nonWS := 0
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=' || c == '-' || c == '_' {
+			nonWS++
+			continue
+		}
+		if c == '\r' || c == '\n' {
+			continue
+		}
+		return false
+	}
+	return nonWS >= 512
+}
+
+// stripInlineBinaryAttachments strips inline base64 payloads (both `data:...;base64,`
+// URIs and raw base64 image uploads such as 400 KiB+ mobile camera JPEGs) before
+// persisting turn events to SQLite and broadcasting to replay/snapshot streams, while
+// preserving attachment kind, path, and line metadata for timeline pills. Harnesses
+// still receive the full in-memory payload via TurnRequest/SteerRequest.
+func stripInlineBinaryAttachments(atts []protocol.ContextAttachment) []protocol.ContextAttachment {
+	if len(atts) == 0 {
+		return atts
+	}
+	var out []protocol.ContextAttachment
+	for i := range atts {
+		if strings.EqualFold(strings.TrimSpace(atts[i].Kind), protocol.ContextAttachmentSession) {
+			continue
+		}
+		if !isInlineBinaryContent(atts[i].Content) {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(atts)
+		}
+		out[i].Content = ""
+	}
+	if out == nil {
+		return atts
+	}
+	return out
+}
+
+func sanitizeTurnEventPayloadAttachments(typ protocol.EventType, payload any) any {
+	switch typ {
+	case protocol.EventTurnStarted:
+		if p, ok := decodeAs[protocol.TurnStartedPayload](payload); ok {
+			cleaned := stripInlineBinaryAttachments(p.Attachments)
+			if len(cleaned) != len(p.Attachments) || !slices.Equal(cleaned, p.Attachments) {
+				p.Attachments = cleaned
+				return p
+			}
+		}
+	case protocol.EventTurnSteered:
+		if p, ok := decodeAs[protocol.TurnSteeredPayload](payload); ok {
+			cleaned := stripInlineBinaryAttachments(p.Attachments)
+			if len(cleaned) != len(p.Attachments) || !slices.Equal(cleaned, p.Attachments) {
+				p.Attachments = cleaned
+				return p
+			}
+		}
+	}
+	return payload
 }
 
 // buildProjectMemoriesXML builds a deterministic, rune-capped <skein_project_memories> XML block

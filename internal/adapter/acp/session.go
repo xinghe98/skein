@@ -23,16 +23,17 @@ import (
 )
 
 type trackedToolCall struct {
-	id         string
-	name       string
-	title      string
-	acpKind    acp.ToolKind
-	status     acp.ToolCallStatus
-	locations  []acp.ToolCallLocation
-	rawInput   json.RawMessage
-	prevOutput string
-	additions  int
-	deletions  int
+	id                 string
+	name               string
+	title              string
+	acpKind            acp.ToolKind
+	status             acp.ToolCallStatus
+	locations          []acp.ToolCallLocation
+	rawInput           json.RawMessage
+	prevOutput         string
+	emittedOutputBytes int
+	additions          int
+	deletions          int
 }
 
 type turnState struct {

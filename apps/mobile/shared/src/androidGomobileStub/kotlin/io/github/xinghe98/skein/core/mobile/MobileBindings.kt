@@ -247,6 +247,10 @@ class Bridge internal constructor(
         syncListener.set(listener)
     }
 
+    fun setEventStreamEnabled(@Suppress("UNUSED_PARAMETER") enabled: Boolean) {
+        // Stub does not emit per-event JSON floods; method aligns 1:1 with Go pkg/mobile.Bridge.
+    }
+
     fun setSnapshotListener(listener: SnapshotListener?) {
         snapshotListener.set(listener)
     }

@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
 private const val DEFAULT_INPUT_PREVIEW_MAX_CHARS = 1600
+private const val DEFAULT_OUTPUT_PREVIEW_MAX_CHARS = 2400
 private const val DEFAULT_TITLE_MAX_CHARS = 160
 private const val GO_ZERO_TIMESTAMP_PREFIX = "0001-01-01"
 
@@ -113,7 +114,7 @@ object ActivitySummaryFallback {
                 title = title,
                 command = cmd,
                 inputText = inputPreview,
-                output = tc.output,
+                output = formatOutputPreview(tc.output, DEFAULT_OUTPUT_PREVIEW_MAX_CHARS),
                 locations = locs,
                 filePaths = paths,
                 additions = tc.additions.coerceAtLeast(0),
@@ -393,6 +394,12 @@ object ActivitySummaryFallback {
         } else {
             formatted
         }
+    }
+
+    private fun formatOutputPreview(raw: String, maxChars: Int): String {
+        val trimmed = raw.trimEnd('\r', '\n')
+        if (trimmed.isEmpty() || maxChars <= 0 || trimmed.length <= maxChars) return trimmed
+        return trimmed.take(maxChars).trimEnd() + "…"
     }
 
     private fun buildToolCallTitle(

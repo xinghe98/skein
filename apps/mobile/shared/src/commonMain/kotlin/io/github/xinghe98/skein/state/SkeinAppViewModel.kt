@@ -1436,7 +1436,16 @@ class SkeinAppViewModel(
                 runCatching { tokenStore.removeHost(hostId) }
             }
             _uiState.update { cur ->
-                cur.copy(archivedSessions = cur.archivedSessions.filterNot { it.hostId == hostId })
+                val removedProjectIds = cur.projects
+                    .filter { it.hostId == hostId }
+                    .mapTo(HashSet()) { it.id }
+                val hostPrefix = "$hostId|"
+                cur.copy(
+                    archivedSessions = cur.archivedSessions.filterNot { it.hostId == hostId },
+                    artifactsByWorkspace = cur.artifactsByWorkspace.filterKeys { !it.startsWith(hostPrefix) },
+                    backupsByWorkspace = cur.backupsByWorkspace.filterKeys { !it.startsWith(hostPrefix) },
+                    memoriesByProject = cur.memoriesByProject.filterKeys { it !in removedProjectIds },
+                )
             }
             mapLock.withLock {
                 connectingHostIds.remove(hostId)
@@ -1774,7 +1783,7 @@ class SkeinAppViewModel(
             ).onSuccess { result ->
                 _uiState.update { cur ->
                     cur.copy(
-                        artifactsByWorkspace = cur.artifactsByWorkspace + (cacheKey to result),
+                        artifactsByWorkspace = putBoundedMapEntry(cur.artifactsByWorkspace, cacheKey, result, MAX_CACHED_WORKSPACE_MAPS),
                         artifactsLoading = false,
                     )
                 }
@@ -1932,7 +1941,9 @@ class SkeinAppViewModel(
                 filePath = path.trim(),
             ).onSuccess { res ->
                 _uiState.update { cur ->
-                    cur.copy(backupsByWorkspace = cur.backupsByWorkspace + (cacheKey to res.backups))
+                    cur.copy(
+                        backupsByWorkspace = putBoundedMapEntry(cur.backupsByWorkspace, cacheKey, res.backups, MAX_CACHED_WORKSPACE_MAPS),
+                    )
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
@@ -3082,7 +3093,9 @@ class SkeinAppViewModel(
         vmScope.launch {
             client.listMemories(hostId, projectId, sessionId, scope).onSuccess { list ->
                 _uiState.update { cur ->
-                    cur.copy(memoriesByProject = cur.memoriesByProject + (projectId to list))
+                    cur.copy(
+                        memoriesByProject = putBoundedMapEntry(cur.memoriesByProject, projectId, list, MAX_CACHED_WORKSPACE_MAPS),
+                    )
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
@@ -4052,6 +4065,29 @@ class SkeinAppViewModel(
         internal fun parseIsoEpochMs(iso: String): Long {
             if (iso.isBlank()) return 0L
             return IsoTimeParser.parseEpochMillis(iso) ?: 0L
+        }
+
+        internal const val MAX_CACHED_WORKSPACE_MAPS: Int = 16
+
+        internal fun <K, V> putBoundedMapEntry(
+            existing: Map<K, V>,
+            key: K,
+            value: V,
+            maxEntries: Int = MAX_CACHED_WORKSPACE_MAPS,
+        ): Map<K, V> {
+            val limit = maxEntries.coerceAtLeast(1)
+            val next = LinkedHashMap<K, V>(minOf(existing.size + 1, limit + 1))
+            existing.forEach { (k, v) ->
+                if (k != key) {
+                    next[k] = v
+                }
+            }
+            next[key] = value
+            while (next.size > limit) {
+                val oldestKey = next.keys.firstOrNull() ?: break
+                next.remove(oldestKey)
+            }
+            return next
         }
 
         internal fun computeRemainingSeconds(expiresAtEpochMs: Long, nowMs: Long): Long {

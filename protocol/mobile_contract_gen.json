@@ -2387,6 +2387,21 @@
       "throws": true
     },
     {
+      "go_name": "SetEventStreamEnabled",
+      "kotlin_name": "setEventStreamEnabled",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "enabled",
+          "go_type": "bool",
+          "kotlin_type": "Boolean"
+        }
+      ],
+      "go_returns": [],
+      "kotlin_return": "Unit",
+      "throws": false
+    },
+    {
       "go_name": "SetLocale",
       "kotlin_name": "setLocale",
       "source_file": "pkg/mobile/bridge.go",

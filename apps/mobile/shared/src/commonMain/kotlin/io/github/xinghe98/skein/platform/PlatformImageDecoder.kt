@@ -116,11 +116,13 @@ object ProjectIconBitmapCache {
         }
     }
 
-    internal fun clearForTest() {
+    fun clear() {
         lock.withLock {
             entries.clear()
         }
     }
+
+    internal fun clearForTest() = clear()
 
     internal fun sizeForTest(): Int = lock.withLock { entries.size }
 
@@ -218,12 +220,27 @@ object WorkspaceImageBitmapCache {
         }
     }
 
-    internal fun clearForTest() {
+    fun clear() {
         lock.withLock {
             entries.clear()
             totalBytes = 0L
         }
     }
+
+    fun trimToMaxBytes(maxBytes: Long) {
+        val target = maxBytes.coerceAtLeast(0L)
+        lock.withLock {
+            while (entries.isNotEmpty() && totalBytes > target) {
+                val oldestKey = entries.keys.firstOrNull() ?: break
+                val removed = entries.remove(oldestKey)
+                if (removed != null) {
+                    totalBytes = (totalBytes - removed.byteSize).coerceAtLeast(0L)
+                }
+            }
+        }
+    }
+
+    internal fun clearForTest() = clear()
 
     internal fun sizeForTest(): Int = lock.withLock { entries.size }
 

@@ -1506,7 +1506,7 @@ func (h *sessionHandle) onToolExecutionStart(f toolExecutionStartFrame) {
 		ToolCallID: f.ToolCallID,
 		Name:       f.ToolName,
 		Kind:       classifyToolCallKind(f.ToolName),
-		Input:      inputRaw,
+		Input:      adapter.BoundToolInputJSON(inputRaw, adapter.MaxEmittedToolInputBytes),
 		Locations:  locs,
 		Status:     "running",
 	})
@@ -1537,12 +1537,19 @@ func (h *sessionHandle) onToolExecutionUpdate(f toolExecutionUpdateFrame) {
 					delta = text[len(tc.partialText):]
 				}
 				tc.partialText = text
+				delta = adapter.BoundToolOutputDelta(&tc.emittedOutputBytes, delta, adapter.MaxEmittedToolOutputBytes)
 				break
 			}
 		}
 		h.mu.Unlock()
+	} else {
+		var zero int
+		delta = adapter.BoundToolOutputDelta(&zero, delta, adapter.MaxEmittedToolOutputBytes)
 	}
 
+	if delta == "" {
+		return
+	}
 	h.emit(context.Background(), protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
 		ToolCallID:  f.ToolCallID,
 		Status:      "running",
@@ -1551,7 +1558,7 @@ func (h *sessionHandle) onToolExecutionUpdate(f toolExecutionUpdateFrame) {
 }
 
 func (h *sessionHandle) onToolStreamUpdate(f toolStreamUpdateFrame) {
-	_, turnID := h.currentTurnAndEnsureStarted()
+	ts, turnID := h.currentTurnAndEnsureStarted()
 	delta := f.Delta
 	if delta == "" {
 		delta = f.Text
@@ -1561,6 +1568,29 @@ func (h *sessionHandle) onToolStreamUpdate(f toolStreamUpdateFrame) {
 	}
 	if delta == "" && f.PartialResult != nil {
 		delta = f.PartialResult.extractText()
+	}
+
+	if ts != nil {
+		h.mu.Lock()
+		found := false
+		for _, tc := range ts.activeTools {
+			if tc.toolCallID == f.ToolCallID {
+				delta = adapter.BoundToolOutputDelta(&tc.emittedOutputBytes, delta, adapter.MaxEmittedToolOutputBytes)
+				found = true
+				break
+			}
+		}
+		h.mu.Unlock()
+		if !found {
+			var zero int
+			delta = adapter.BoundToolOutputDelta(&zero, delta, adapter.MaxEmittedToolOutputBytes)
+		}
+	} else {
+		var zero int
+		delta = adapter.BoundToolOutputDelta(&zero, delta, adapter.MaxEmittedToolOutputBytes)
+	}
+	if delta == "" {
+		return
 	}
 
 	h.emit(context.Background(), protocol.EventToolCallUpdated, turnID, protocol.ToolCallUpdatePayload{
@@ -1609,8 +1639,14 @@ func (h *sessionHandle) onToolExecutionEnd(f toolExecutionEndFrame) {
 
 	fullText := f.Result.extractText()
 	outputDelta := fullText
-	if matched != nil && matched.partialText != "" && strings.HasPrefix(fullText, matched.partialText) {
-		outputDelta = fullText[len(matched.partialText):]
+	if matched != nil {
+		if matched.partialText != "" && strings.HasPrefix(fullText, matched.partialText) {
+			outputDelta = fullText[len(matched.partialText):]
+		}
+		outputDelta = adapter.BoundToolOutputDelta(&matched.emittedOutputBytes, outputDelta, adapter.MaxEmittedToolOutputBytes)
+	} else {
+		var zero int
+		outputDelta = adapter.BoundToolOutputDelta(&zero, outputDelta, adapter.MaxEmittedToolOutputBytes)
 	}
 
 	var details toolResultDetails

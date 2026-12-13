@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xinghe98/skein/internal/client"
@@ -57,18 +58,21 @@ type SyncProgressListener interface {
 
 // Bridge is the stateful multi-host client controller instantiated by Android & iOS apps.
 type Bridge struct {
-	mu            sync.RWMutex
-	locale        string
-	listener      EventListener
-	phaseListener PhaseEventListener
-	tokenListener TokenListener
-	syncListener  SyncProgressListener
-	ptyListener   PTYListener
-	pool          *client.Pool
-	coalescer     *snapshotCoalescer
-	unsubPool     func()
-	ctx           context.Context
-	cancel        context.CancelFunc
+	mu                 sync.RWMutex
+	locale             string
+	listener           EventListener
+	phaseListener      PhaseEventListener
+	tokenListener      TokenListener
+	syncListener       SyncProgressListener
+	ptyListener        PTYListener
+	lastPhaseByHost    map[string]client.ConnectionPhase
+	syncingHosts       map[string]bool
+	eventStreamEnabled atomic.Bool
+	pool               *client.Pool
+	coalescer          *snapshotCoalescer
+	unsubPool          func()
+	ctx                context.Context
+	cancel             context.CancelFunc
 
 	ptyMu      sync.Mutex
 	ptysClosed bool
@@ -80,13 +84,16 @@ type Bridge struct {
 func NewBridge(listener EventListener) *Bridge {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Bridge{
-		locale:    "en-US",
-		listener:  listener,
-		coalescer: newSnapshotCoalescer(snapshotCoalesceWindow),
-		ctx:       ctx,
-		cancel:    cancel,
-		ptys:      make(map[string]*client.PTYConn),
+		locale:          "en-US",
+		listener:        listener,
+		lastPhaseByHost: make(map[string]client.ConnectionPhase),
+		syncingHosts:    make(map[string]bool),
+		coalescer:       newSnapshotCoalescer(snapshotCoalesceWindow),
+		ctx:             ctx,
+		cancel:          cancel,
+		ptys:            make(map[string]*client.PTYConn),
 	}
+	b.eventStreamEnabled.Store(true)
 	b.pool = client.NewPool(client.PoolOptions{
 		ClientName:     "skein-mobile",
 		ClientPlatform: "mobile",
@@ -117,6 +124,15 @@ func (b *Bridge) SetSyncProgressListener(listener SyncProgressListener) {
 	b.mu.Lock()
 	b.syncListener = listener
 	b.mu.Unlock()
+}
+
+// SetEventStreamEnabled controls whether per-event JSON payloads are marshaled and
+// pushed to EventListener.OnEventJSON. Mobile runtimes that consume coalesced
+// SnapshotListener + SnapshotJSON projections should disable it to avoid allocating
+// tens of thousands of throwaway JNI/Bridge strings during bulk event replay.
+func (b *Bridge) SetEventStreamEnabled(enabled bool) {
+	defer recoverSilent("Bridge.SetEventStreamEnabled")
+	b.eventStreamEnabled.Store(enabled)
 }
 
 // SchemaVersion returns the wire protocol version compiled into this mobile SDK.
@@ -382,6 +398,10 @@ func (b *Bridge) ResumeConnections() {
 
 // RemoveHost disconnects and removes hostID from the bridge pool.
 func (b *Bridge) RemoveHost(hostID string) error {
+	b.mu.Lock()
+	delete(b.lastPhaseByHost, hostID)
+	delete(b.syncingHosts, hostID)
+	b.mu.Unlock()
 	return b.pool.RemoveHost(hostID)
 }
 
@@ -906,10 +926,11 @@ func (b *Bridge) IsSyncing(hostID string) bool {
 	return b.pool.IsSyncing(hostID)
 }
 
-// SnapshotJSON returns the serialized immutable StateSnapshot JSON across all hosts and sessions.
+// SnapshotJSON returns the serialized mobile-compacted immutable StateSnapshot JSON
+// across all hosts and sessions.
 func (b *Bridge) SnapshotJSON() (_ string, err error) {
 	defer recoverErr(&err, "Bridge.SnapshotJSON")
-	snap := b.pool.Snapshot()
+	snap := client.CompactSnapshotForMobile(b.pool.Snapshot())
 	out, err := json.Marshal(snap)
 	if err != nil {
 		return "", err
@@ -1530,12 +1551,17 @@ func marshalJSONString(v any) (string, error) {
 
 func (b *Bridge) handlePoolEvent(hostID string, env protocol.EventEnvelope) {
 	defer recoverSilent("Bridge.handlePoolEvent")
-	b.coalescer.OnEvent(env.Type)
-
 	b.mu.RLock()
+	isSyncing := b.syncingHosts[hostID]
 	listener := b.listener
 	b.mu.RUnlock()
-	if listener == nil {
+
+	// Suppress per-event snapshot flushes during bulk syncing_seq replay; the
+	// transition to PhaseLive triggers a single immediate snapshot flush.
+	if !isSyncing {
+		b.coalescer.OnEvent(env.Type)
+	}
+	if listener == nil || !b.eventStreamEnabled.Load() {
 		return
 	}
 	raw, err := json.Marshal(env)
@@ -1557,13 +1583,28 @@ func (b *Bridge) handleTokenIssued(hostID, accessToken string) {
 
 func (b *Bridge) handlePoolPhase(st client.HostState) {
 	defer recoverSilent("Bridge.handlePoolPhase")
-	b.coalescer.OnPhaseChange()
 
-	b.mu.RLock()
+	b.mu.Lock()
+	prevPhase, hadPrev := b.lastPhaseByHost[st.Host.ID]
+	b.lastPhaseByHost[st.Host.ID] = st.Phase
+	if st.Phase == client.PhaseSyncingSeq {
+		b.syncingHosts[st.Host.ID] = true
+	} else {
+		delete(b.syncingHosts, st.Host.ID)
+	}
 	listener := b.listener
 	phaseListener := b.phaseListener
 	syncListener := b.syncListener
-	b.mu.RUnlock()
+	b.mu.Unlock()
+
+	// Only trigger an immediate SnapshotListener refresh when the connection phase
+	// actually transitions (e.g. syncing_seq -> live), NOT on every intermediate
+	// syncing_seq progress tick (SyncProgressListener delivers progress cheaply).
+	if !hadPrev || st.Phase != prevPhase {
+		b.coalescer.OnPhaseChange()
+	} else if st.Phase == client.PhaseSyncingSeq {
+		b.coalescer.SuppressNextPoolUpdate()
+	}
 
 	if listener == nil && phaseListener == nil && syncListener == nil {
 		return

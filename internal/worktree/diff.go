@@ -15,7 +15,11 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const binaryProbeLimit = 8000
+const (
+	binaryProbeLimit          = 8000
+	maxUntrackedTextDiffBytes = 512 * 1024      // 512 KiB max untracked file read for inline diff
+	maxWorktreePatchBytes     = 2 * 1024 * 1024 // 2 MiB max unified patch payload per worktree diff
+)
 
 // Diff produces a complete unified git patch covering staged + unstaged tracked changes
 // and non-binary, non-ignored untracked files in worktreePath.
@@ -106,7 +110,7 @@ func (m *Manager) diffChecked(ctx context.Context, worktreePath string, skipTopL
 				continue
 			}
 		} else {
-			if protocol.IsSystemOpenPreferredExt(slashPath) {
+			if protocol.IsSystemOpenPreferredExt(slashPath) || info.Size() > maxUntrackedTextDiffBytes {
 				files = append(files, protocol.DiffFileStat{
 					Path:       slashPath,
 					Status:     "A",
@@ -175,7 +179,7 @@ func (m *Manager) diffChecked(ctx context.Context, worktreePath string, skipTopL
 
 	return protocol.DiffUpdatedPayload{
 		WorktreeID:     worktreeID(worktreePath),
-		Patch:          patchBuf.String(),
+		Patch:          boundWorktreePatch(patchBuf.String(), maxWorktreePatchBytes),
 		Files:          files,
 		TotalAdditions: totalAdd,
 		TotalDeletions: totalDel,
@@ -235,14 +239,37 @@ func readUntrackedTextFile(fullPath string) ([]byte, bool, error) {
 		return out, false, nil
 	}
 
-	rest, err := io.ReadAll(f)
+	remainingBudget := int64(maxUntrackedTextDiffBytes - n)
+	if remainingBudget < 0 {
+		remainingBudget = 0
+	}
+	rest, err := io.ReadAll(io.LimitReader(f, remainingBudget+1))
 	if err != nil {
 		return nil, false, err
+	}
+	if int64(len(rest)) > remainingBudget {
+		// Oversized untracked file: surface in changed-files list as binary/large without slurping into patch.
+		return nil, true, nil
 	}
 	data := make([]byte, n+len(rest))
 	copy(data, prefix)
 	copy(data[n:], rest)
 	return data, false, nil
+}
+
+func boundWorktreePatch(patch string, maxBytes int) string {
+	if maxBytes <= 0 || len(patch) <= maxBytes {
+		return patch
+	}
+	cut := maxBytes
+	for cut > 0 && (patch[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	if nl := strings.LastIndexByte(patch[:cut], '\n'); nl > 0 {
+		cut = nl + 1
+	}
+	omitted := len(patch) - cut
+	return patch[:cut] + fmt.Sprintf("... (diff patch truncated; %d bytes omitted)\n", omitted)
 }
 
 func isBinaryData(data []byte) bool {

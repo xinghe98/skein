@@ -2163,7 +2163,7 @@ func (o *Orchestrator) QueuePeerTurn(ctx context.Context, params protocol.QueueT
 			QueueID:     queueID,
 			SessionID:   sessionID,
 			Prompt:      item.prompt,
-			Attachments: slices.Clone(item.attachments),
+			Attachments: stripInlineBinaryAttachments(slices.Clone(item.attachments)),
 			Action:      "queued",
 			Position:    pos,
 		})
@@ -2281,7 +2281,7 @@ func (o *Orchestrator) QueuePeerTurnIfWorking(ctx context.Context, params protoc
 		QueueID:     queueID,
 		SessionID:   sessionID,
 		Prompt:      item.prompt,
-		Attachments: slices.Clone(item.attachments),
+		Attachments: stripInlineBinaryAttachments(slices.Clone(item.attachments)),
 		Action:      "queued",
 		Position:    pos,
 	})
@@ -2411,7 +2411,7 @@ func (o *Orchestrator) SendTurn(
 			QueueID:     queueID,
 			SessionID:   sessionID,
 			Prompt:      item.prompt,
-			Attachments: slices.Clone(item.attachments),
+			Attachments: stripInlineBinaryAttachments(slices.Clone(item.attachments)),
 			Action:      "queued",
 			Position:    pos,
 			ClientMsgID: msgID,
@@ -4606,6 +4606,7 @@ func (o *Orchestrator) logTurnStarted(
 			return err
 		}
 	}
+	payload = sanitizeTurnEventPayloadAttachments(protocol.EventTurnStarted, payload)
 	enriched, err := withOptionalClientMsgID(payload, clientMsgID)
 	if err != nil {
 		return err
@@ -4680,6 +4681,7 @@ func (o *Orchestrator) logTurnSteered(
 	clientMsgID := st.clientMsgID
 	ls.mu.Unlock()
 
+	payload = sanitizeTurnEventPayloadAttachments(protocol.EventTurnSteered, payload)
 	enriched, err := withOptionalClientMsgID(payload, clientMsgID)
 	if err != nil {
 		return err
