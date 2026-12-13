@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -86,6 +85,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSegmentedGap
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
+import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolvePeerReplyContext
@@ -503,6 +503,25 @@ fun PeerPresenceSheet(
             .filter { session.projectId.isBlank() || it.projectId == session.projectId }
             .sortedByDescending { it.sessionId == session.id }
     }
+    val peerSheetReservedKeys = remember { setOf("peers-header", "peer-msgs-header") }
+    val overlapKeys = remember(peerOverlaps) {
+        buildUniqueLazyKeys(peerOverlaps, reservedKeys = peerSheetReservedKeys) { idx, it ->
+            "ov-${it.filePath.ifBlank { "idx-$idx" }}-${it.detectedAt}"
+        }
+    }
+    val projectPeerKeys = remember(projectPeers, overlapKeys) {
+        buildUniqueLazyKeys(projectPeers, reservedKeys = peerSheetReservedKeys + overlapKeys) { idx, it ->
+            "peer-pres-${it.sessionId.ifBlank { "idx-$idx" }}"
+        }
+    }
+    val peerMessageKeys = remember(peerMessages, overlapKeys, projectPeerKeys) {
+        buildUniqueLazyKeys(
+            items = peerMessages,
+            reservedKeys = peerSheetReservedKeys + overlapKeys + projectPeerKeys,
+        ) { idx, it ->
+            "pm-sheet-${it.id.ifBlank { "idx-$idx" }}-${it.deliveredSeq}"
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -562,7 +581,7 @@ fun PeerPresenceSheet(
                 contentPadding = PaddingValues(bottom = Space3),
             ) {
                 if (peerOverlaps.isNotEmpty()) {
-                    items(peerOverlaps, key = { "ov-${it.filePath}-${it.detectedAt}" }) { overlap ->
+                    itemsIndexed(peerOverlaps, key = { idx, _ -> overlapKeys[idx] }) { _, overlap ->
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -664,7 +683,7 @@ fun PeerPresenceSheet(
                     )
                 }
 
-                itemsIndexed(projectPeers, key = { _, it -> "peer-pres-${it.sessionId}" }) { idx, peer ->
+                itemsIndexed(projectPeers, key = { idx, _ -> projectPeerKeys[idx] }) { idx, peer ->
                     val isSelf = peer.sessionId == session.id
                     val canJump = !isSelf && sessions.any { it.id == peer.sessionId }
                     val shape = skeinSegmentShape(
@@ -765,7 +784,7 @@ fun PeerPresenceSheet(
                             modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp),
                         )
                     }
-                    items(peerMessages, key = { "pm-sheet-${it.id}-${it.deliveredSeq}" }) { pm ->
+                    itemsIndexed(peerMessages, key = { idx, _ -> peerMessageKeys[idx] }) { _, pm ->
                         val fallbackPeer = skeinString(SkeinStr.peer_sender_fallback)
                         val replyCtx = resolvePeerReplyContext(
                             message = pm,
@@ -935,6 +954,11 @@ fun MemoriesSheet(
                             }
                         }
                     }
+                    val scopeMemoryKeys = remember(scopeMemories) {
+                        buildUniqueLazyKeys(scopeMemories) { idx, it ->
+                            it.id.ifBlank { "${it.scope}:${it.key.ifBlank { "idx-$idx" }}" }
+                        }
+                    }
                     if (scopeMemories.isEmpty()) {
                         Box(
                             modifier = Modifier.fillMaxSize(),
@@ -953,7 +977,7 @@ fun MemoriesSheet(
                         ) {
                             itemsIndexed(
                                 items = scopeMemories,
-                                key = { _, it -> it.id.ifBlank { "${it.scope}:${it.key}" } },
+                                key = { idx, _ -> scopeMemoryKeys[idx] },
                             ) { idx, rec ->
                                 SkeinSegmentedRow(
                                     shape = skeinSegmentShape(idx, scopeMemories.size, outer = 12.dp, inner = 0.dp),

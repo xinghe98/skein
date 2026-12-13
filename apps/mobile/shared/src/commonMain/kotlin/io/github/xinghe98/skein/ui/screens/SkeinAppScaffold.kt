@@ -629,7 +629,6 @@ private fun ExpandedSkeinShell(
                     icon = Icons.Outlined.Archive,
                     contentDescription = skeinString(SkeinStr.archived_sessions_open_cd),
                     onClick = actions.onOpenArchivedSessions,
-                    badgeCount = uiState.archivedSessions.size,
                     size = 34.dp,
                     iconSize = 16.dp,
                     containerColor = if (archivedActive) tokens.primaryBtnBg else tokens.secondaryBtnBg,

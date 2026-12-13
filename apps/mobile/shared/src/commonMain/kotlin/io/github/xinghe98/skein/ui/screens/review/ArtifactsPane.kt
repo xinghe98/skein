@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -106,6 +107,7 @@ import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
+import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.fileExtensionLower
 import io.github.xinghe98.skein.ui.components.formatFileSizeBytes
 import io.github.xinghe98.skein.ui.components.guessMimeTypeForPath
@@ -176,6 +178,11 @@ fun ArtifactsPane(
                 item.name.contains(q, ignoreCase = true) ||
                 item.path.contains(q, ignoreCase = true)
             catOk && qOk
+        }
+    }
+    val artifactKeys = remember(artifacts) {
+        buildUniqueLazyKeys(artifacts) { idx, it ->
+            it.path.ifBlank { "artifact-$idx" }
         }
     }
     val backupsList = uiState.backupsForWorkspace(hostId, projectId, worktreeId)
@@ -367,7 +374,7 @@ fun ArtifactsPane(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(artifacts, key = { it.path }) { artifact ->
+                itemsIndexed(artifacts, key = { idx, _ -> artifactKeys[idx] }) { _, artifact ->
                     ArtifactDeliverableCard(
                         artifact = artifact,
                         isDownloading = downloadingPath == artifact.path,
@@ -403,8 +410,10 @@ fun ArtifactsPane(
     val activeBackupFilter = backupsFilePath
     if (activeBackupFilter != null && canLoad) {
         val visibleBackups = remember(backupsList, activeBackupFilter) {
-            if (activeBackupFilter.isBlank()) backupsList
+            val base = if (activeBackupFilter.isBlank()) backupsList
             else backupsList.filter { it.originalPath == activeBackupFilter }
+            val seenIds = HashSet<String>()
+            base.filter { it.id.isBlank() || seenIds.add(it.id) }
         }
         val restoredTemplate = skeinString(SkeinStr.backups_restored_toast, "")
         WorkspaceBackupsSheet(
@@ -1095,8 +1104,13 @@ private fun SpreadsheetPreviewContent(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (preview.sheets.size > 1) {
+                val sheetKeys = remember(preview.sheets) {
+                    buildUniqueLazyKeys(preview.sheets) { idx, name ->
+                        name.ifBlank { "sheet-$idx" }
+                    }
+                }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(preview.sheets, key = { it }) { sheetName ->
+                    itemsIndexed(preview.sheets, key = { idx, _ -> sheetKeys[idx] }) { _, sheetName ->
                         SkeinActionPill(
                             label = sheetName,
                             selected = sheetName == preview.activeSheet,

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -81,6 +82,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
+import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
@@ -93,6 +95,11 @@ import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
 import kotlin.math.round
 import kotlin.math.roundToInt
+
+private fun Double.finiteOrZero(): Double = if (isFinite()) this else 0.0
+
+internal fun computeCacheHitPercent(cacheHitRate: Double): Int =
+    (cacheHitRate.finiteOrZero().coerceIn(0.0, 1.0) * 100.0).roundToInt()
 
 /**
  * Formats a token count into a compact human-readable label matching Go
@@ -381,6 +388,14 @@ fun UsageScreen(
             // Host filter row (when more than one host is registered)
             if (uiState.hosts.size > 1) {
                 item(key = "usage-host-filter") {
+                    val hostFilterKeys = remember(uiState.hosts) {
+                        buildUniqueLazyKeys(
+                            items = uiState.hosts,
+                            reservedKeys = setOf("host:all"),
+                        ) { idx, hs ->
+                            "host:${hs.host.id.ifBlank { "idx-$idx" }}"
+                        }
+                    }
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -393,7 +408,7 @@ fun UsageScreen(
                                 onClick = { actions.onSelectUsageHost("") },
                             )
                         }
-                        items(uiState.hosts, key = { hs -> "host:${hs.host.id}" }) { hs ->
+                        itemsIndexed(uiState.hosts, key = { idx, _ -> hostFilterKeys[idx] }) { _, hs ->
                             val label = hs.host.name.ifBlank { hs.host.id }
                             val hostBusy = uiState.isHostConnecting(hs.host.id)
                             SkeinActionPill(
@@ -662,25 +677,28 @@ private fun SpendKpiCard(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val safeCostUsd = totals.costUsd.finiteOrZero()
+    val safeReportedUsd = totals.reportedCostUsd.finiteOrZero()
+    val safeEstimatedUsd = totals.estimatedCostUsd.finiteOrZero()
     val overallCostSource = if (
-        totals.costUsd <= 0.0 &&
+        safeCostUsd <= 0.0 &&
         totals.unpricedTurns > 0L &&
-        totals.reportedCostUsd <= 0.0 &&
-        totals.estimatedCostUsd <= 0.0
+        safeReportedUsd <= 0.0 &&
+        safeEstimatedUsd <= 0.0
     ) {
         ProtocolConstants.USAGE_COST_SOURCE_UNKNOWN
     } else {
         ""
     }
-    val costText = formatCostUsd(totals.costUsd, overallCostSource)
+    val costText = formatCostUsd(safeCostUsd, overallCostSource)
     val provenanceText = when {
-        totals.reportedCostUsd > 0.0 && totals.estimatedCostUsd > 0.0 -> skeinString(
+        safeReportedUsd > 0.0 && safeEstimatedUsd > 0.0 -> skeinString(
             SkeinStr.usage_kpi_cost_reported_est,
-            formatCostUsd(totals.reportedCostUsd, ProtocolConstants.USAGE_COST_SOURCE_REPORTED),
-            formatCostUsd(totals.estimatedCostUsd, ProtocolConstants.USAGE_COST_SOURCE_ESTIMATED),
+            formatCostUsd(safeReportedUsd, ProtocolConstants.USAGE_COST_SOURCE_REPORTED),
+            formatCostUsd(safeEstimatedUsd, ProtocolConstants.USAGE_COST_SOURCE_ESTIMATED),
         )
-        totals.reportedCostUsd > 0.0 -> skeinString(SkeinStr.usage_kpi_cost_reported_only)
-        totals.estimatedCostUsd > 0.0 -> skeinString(SkeinStr.usage_kpi_cost_estimated_only)
+        safeReportedUsd > 0.0 -> skeinString(SkeinStr.usage_kpi_cost_reported_only)
+        safeEstimatedUsd > 0.0 -> skeinString(SkeinStr.usage_kpi_cost_estimated_only)
         else -> ""
     }
 
@@ -734,7 +752,7 @@ private fun TokensKpiCard(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val cachePct = (totals.cacheHitRate.coerceIn(0.0, 1.0) * 100.0).roundToInt()
+    val cachePct = computeCacheHitPercent(totals.cacheHitRate)
 
     SkeinOutlinedCard(
         modifier = modifier,
@@ -842,9 +860,15 @@ private fun UsageDailyChartCard(
     val tokens = SkeinTheme.tokens
     val isCost = metric == "cost"
     val values = remember(daily, isCost) {
-        daily.map { pt -> if (isCost) pt.costUsd.coerceAtLeast(0.0) else pt.totalTokens.coerceAtLeast(0L).toDouble() }
+        daily.map { pt ->
+            if (isCost) {
+                pt.costUsd.finiteOrZero().coerceAtLeast(0.0)
+            } else {
+                pt.totalTokens.coerceAtLeast(0L).toDouble()
+            }
+        }
     }
-    val peakValue = values.maxOrNull() ?: 0.0
+    val peakValue = (values.maxOrNull() ?: 0.0).finiteOrZero().coerceAtLeast(0.0)
     val localeTag = LocalSkeinLocale.current
     val peakFormatted = if (isCost) {
         formatCostUsd(peakValue)
@@ -945,8 +969,8 @@ private fun UsageDailyChartCard(
                     cornerRadius = corner,
                 )
                 if (v > 0.0 && peakValue > 0.0) {
-                    val frac = (v / peakValue).toFloat().coerceIn(0f, 1f)
-                    val barH = (chartH * frac).coerceAtLeast(minNonZeroH)
+                    val frac = (v / peakValue).finiteOrZero().coerceIn(0.0, 1.0).toFloat()
+                    val barH = (chartH * frac).coerceIn(minNonZeroH.coerceAtMost(chartH), chartH)
                     val isPeak = v >= peakValue * 0.999
                     drawRoundRect(
                         color = if (isPeak) barFillColor else barFillColor.copy(alpha = 0.74f),
@@ -1393,7 +1417,7 @@ private fun UsageShareBar(
     fillColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    val fraction = share.coerceIn(0.0, 1.0).toFloat()
+    val fraction = share.finiteOrZero().coerceIn(0.0, 1.0).toFloat()
     Box(
         modifier = modifier
             .fillMaxWidth()

@@ -70,6 +70,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinStatusBannerPill
 import io.github.xinghe98.skein.ui.components.SkeinTopBar
 import io.github.xinghe98.skein.ui.components.StructuredQuestionTrayCard
+import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
@@ -101,6 +102,14 @@ fun ApprovalsScreen(
 
     val listState = rememberLazyListState()
     val isAppConnecting = uiState.isAppConnecting
+    val approvalKeys = remember(uiState.approvals) {
+        buildUniqueLazyKeys(
+            items = uiState.approvals,
+            reservedKeys = setOf("approvals-sync-lockout", "approvals-empty", "approvals-section-header"),
+        ) { idx, req ->
+            "${req.sessionId}:${req.approvalId.ifBlank { "idx-$idx" }}"
+        }
+    }
 
     Column(
         modifier = modifier
@@ -206,7 +215,7 @@ fun ApprovalsScreen(
 
                 itemsIndexed(
                     items = uiState.approvals,
-                    key = { _, req -> req.approvalId },
+                    key = { idx, _ -> approvalKeys[idx] },
                 ) { index, req ->
                     val session = sessionsById[req.sessionId]
                     val sessionTitle = session?.title?.ifBlank { req.sessionId } ?: req.sessionId

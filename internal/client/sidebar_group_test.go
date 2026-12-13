@@ -133,3 +133,154 @@ func TestGroupSessionsAllSixModesAndTwoSortOrders(t *testing.T) {
 		t.Fatalf("unexpected filtered project groups: %+v", filtered)
 	}
 }
+
+func TestResolveSessionCardStatusDot(t *testing.T) {
+	tests := []struct {
+		name               string
+		status             protocol.SessionStatus
+		isRunning          bool
+		hasPendingApproval bool
+		unread             bool
+		archived           bool
+		want               SessionCardStatusDot
+	}{
+		{
+			name:   "completed and read stays without dot",
+			status: protocol.SessionIdle,
+			want:   SessionCardDotNone,
+		},
+		{
+			name:   "stopped and read stays without dot",
+			status: protocol.SessionStopped,
+			want:   SessionCardDotNone,
+		},
+		{
+			name:   "completed unread shows completed_unread dot",
+			status: protocol.SessionIdle,
+			unread: true,
+			want:   SessionCardDotCompletedUnread,
+		},
+		{
+			name:   "sleeping but still unread shows completed_unread dot",
+			status: protocol.SessionStopped,
+			unread: true,
+			want:   SessionCardDotCompletedUnread,
+		},
+		{
+			name:      "running shows working dot",
+			status:    protocol.SessionRunning,
+			isRunning: true,
+			want:      SessionCardDotWorking,
+		},
+		{
+			name:      "streaming idle fallback shows working dot over unread",
+			status:    protocol.SessionIdle,
+			isRunning: true,
+			unread:    true,
+			want:      SessionCardDotWorking,
+		},
+		{
+			name:               "waiting approval shows needs_input dot",
+			status:             protocol.SessionWaitingApproval,
+			hasPendingApproval: true,
+			want:               SessionCardDotNeedsInput,
+		},
+		{
+			name:               "pending approval overrides working and unread",
+			status:             protocol.SessionRunning,
+			isRunning:          true,
+			hasPendingApproval: true,
+			unread:             true,
+			want:               SessionCardDotNeedsInput,
+		},
+		{
+			name:   "error session does not show completed_unread dot",
+			status: protocol.SessionError,
+			unread: true,
+			want:   SessionCardDotNone,
+		},
+		{
+			name:               "archived session never shows status dot",
+			status:             protocol.SessionWaitingApproval,
+			isRunning:          true,
+			hasPendingApproval: true,
+			unread:             true,
+			archived:           true,
+			want:               SessionCardDotNone,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolveSessionCardStatusDot(tc.status, tc.isRunning, tc.hasPendingApproval, tc.unread, tc.archived)
+			if got != tc.want {
+				t.Fatalf("ResolveSessionCardStatusDot(%q, running=%v, pending=%v, unread=%v, archived=%v) = %q, want %q",
+					tc.status, tc.isRunning, tc.hasPendingApproval, tc.unread, tc.archived, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGroupSessionsGuardsDuplicateProjectsAndSessionIDs(t *testing.T) {
+	t0 := time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)
+	snap := StateSnapshot{
+		Projects: []protocol.Project{
+			{ID: "proj-dup", HostID: "host-1", Name: "Primary Project"},
+			{ID: "proj-dup", HostID: "host-1", Name: "Duplicate Project Entry"},
+			{ID: "proj-other", HostID: "host-1", Name: "Other Project"},
+		},
+		Sessions: map[string]protocol.Session{
+			"s-1": {
+				ID: "s-1", ProjectID: "proj-dup", HostID: "host-1",
+				Title: "First copy", Harness: protocol.HarnessCodex,
+				Status: protocol.SessionRunning, UpdatedAt: t0,
+			},
+			"s-1-alias": {
+				ID: "s-1", ProjectID: "proj-dup", HostID: "host-1",
+				Title: "Stale duplicate ID under distinct map key", Harness: protocol.HarnessCodex,
+				Status: protocol.SessionIdle, UpdatedAt: t0.Add(-time.Minute),
+			},
+			"s-no-id": {
+				ID: "", ProjectID: "proj-other", HostID: "host-1",
+				Title: "Map-key fallback ID", Harness: protocol.HarnessAntigravity,
+				Status: protocol.SessionIdle, UpdatedAt: t0.Add(-2 * time.Minute),
+			},
+		},
+	}
+
+	for _, mode := range AllSidebarGroupModes() {
+		groups := GroupSessions(snap, mode, SidebarSortUpdated, "")
+		seenGroupKeys := make(map[string]bool, len(groups))
+		for _, g := range groups {
+			if seenGroupKeys[g.Key] {
+				t.Fatalf("mode %q emitted duplicate SidebarGroup.Key %q: %+v", mode, g.Key, groups)
+			}
+			seenGroupKeys[g.Key] = true
+
+			seenSessionIDs := make(map[string]bool, len(g.SessionIDs))
+			for _, sid := range g.SessionIDs {
+				if sid == "" {
+					t.Fatalf("mode %q group %q emitted empty session ID: %+v", mode, g.Key, g)
+				}
+				if seenSessionIDs[sid] {
+					t.Fatalf("mode %q group %q emitted duplicate session ID %q: %+v", mode, g.Key, sid, g)
+				}
+				seenSessionIDs[sid] = true
+			}
+			if g.TotalCount != len(g.SessionIDs) {
+				t.Fatalf("mode %q group %q TotalCount=%d != len(SessionIDs)=%d", mode, g.Key, g.TotalCount, len(g.SessionIDs))
+			}
+		}
+	}
+
+	projGroups := GroupSessions(snap, SidebarGroupProjects, SidebarSortUpdated, "")
+	if len(projGroups) != 2 {
+		t.Fatalf("expected 2 deduplicated project groups, got %d: %+v", len(projGroups), projGroups)
+	}
+	if projGroups[0].ProjectID != "proj-dup" || len(projGroups[0].SessionIDs) != 1 || projGroups[0].SessionIDs[0] != "s-1" {
+		t.Fatalf("unexpected proj-dup group: %+v", projGroups[0])
+	}
+	if projGroups[1].ProjectID != "proj-other" || len(projGroups[1].SessionIDs) != 1 || projGroups[1].SessionIDs[0] != "s-no-id" {
+		t.Fatalf("unexpected proj-other group: %+v", projGroups[1])
+	}
+}

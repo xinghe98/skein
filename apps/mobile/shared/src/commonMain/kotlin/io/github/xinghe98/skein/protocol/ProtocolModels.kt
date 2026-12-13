@@ -2,13 +2,21 @@ package io.github.xinghe98.skein.protocol
 
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 val ProtocolJson: Json = Json {
     ignoreUnknownKeys = true
@@ -27,12 +35,9 @@ object ProtocolConstants {
     const val TRANSPORT_WSS = "wss"
     const val TRANSPORT_RELAY = "relay"
 
-    // Workspace kinds & profiles (pkg/protocol/entities.go)
+    // Workspace kinds (pkg/protocol/entities.go)
     const val WORKSPACE_KIND_GIT = "git"
     const val WORKSPACE_KIND_FOLDER = "folder"
-    const val WORKSPACE_PROFILE_AUTO = "auto"
-    const val WORKSPACE_PROFILE_CODE = "code"
-    const val WORKSPACE_PROFILE_OFFICE = "office"
 
     // Canonical artifact categories (pkg/protocol/office.go)
     const val ARTIFACT_CATEGORY_SPREADSHEET = "spreadsheet"
@@ -356,7 +361,7 @@ data class RPCError(
     val message: String = "",
     val args: Map<String, JsonElement> = emptyMap(),
 ) {
-    fun argString(key: String): String = args[key]?.jsonPrimitive?.contentOrNull.orEmpty()
+    fun argString(key: String): String = (args[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
 }
 
 @Serializable
@@ -393,7 +398,6 @@ data class Project(
     @SerialName("icon_hash") val iconHash: String = "",
     @SerialName("icon_source") val iconSource: String = "",
     @SerialName("workspace_kind") val workspaceKind: String = ProtocolConstants.WORKSPACE_KIND_GIT,
-    @SerialName("workspace_profile") val workspaceProfile: String = ProtocolConstants.WORKSPACE_PROFILE_AUTO,
 ) {
     val isGit: Boolean
         get() = workspaceKind.isBlank() || workspaceKind == ProtocolConstants.WORKSPACE_KIND_GIT
@@ -403,17 +407,6 @@ data class Project(
             ProtocolConstants.WORKSPACE_KIND_FOLDER
         } else {
             ProtocolConstants.WORKSPACE_KIND_GIT
-        }
-
-    val effectiveProfile: String
-        get() = when {
-            workspaceProfile == ProtocolConstants.WORKSPACE_PROFILE_OFFICE ->
-                ProtocolConstants.WORKSPACE_PROFILE_OFFICE
-            (workspaceProfile.isBlank() || workspaceProfile == ProtocolConstants.WORKSPACE_PROFILE_AUTO) &&
-                effectiveWorkspaceKind == ProtocolConstants.WORKSPACE_KIND_FOLDER ->
-                ProtocolConstants.WORKSPACE_PROFILE_OFFICE
-            else ->
-                ProtocolConstants.WORKSPACE_PROFILE_CODE
         }
 }
 
@@ -1228,6 +1221,7 @@ data class SessionTimeline(
     @SerialName("tool_calls") val toolCalls: List<ToolCallState> = emptyList(),
     @SerialName("activity_summary") val activitySummary: ActivitySummary? = null,
     val optimistic: List<OptimisticMessage> = emptyList(),
+    @Serializable(with = TurnSummaryMapSerializer::class)
     val turns: Map<String, TurnSummary> = emptyMap(),
     @SerialName("last_error") val lastError: SessionErrorPayload? = null,
     @SerialName("peer_messages") val peerMessages: List<PeerMessage> = emptyList(),
@@ -1241,17 +1235,29 @@ data class SessionTimeline(
 data class StateSnapshot(
     val hosts: List<HostState> = emptyList(),
     val projects: List<Project> = emptyList(),
+    @Serializable(with = WorktreeListMapSerializer::class)
     val worktrees: Map<String, List<WorktreeInfo>> = emptyMap(),
+    @Serializable(with = SessionMapSerializer::class)
     val sessions: Map<String, Session> = emptyMap(),
+    @Serializable(with = SessionTimelineMapSerializer::class)
     val timelines: Map<String, SessionTimeline> = emptyMap(),
+    @Serializable(with = DiffUpdatedPayloadMapSerializer::class)
     val diffs: Map<String, DiffUpdatedPayload> = emptyMap(),
+    @Serializable(with = PlanStepListMapSerializer::class)
     val plans: Map<String, List<PlanStep>> = emptyMap(),
+    @Serializable(with = ApprovalListMapSerializer::class)
     val approvals: Map<String, List<ApprovalRequest>> = emptyMap(),
+    @Serializable(with = BranchRefListMapSerializer::class)
     val branches: Map<String, List<BranchRef>> = emptyMap(),
+    @Serializable(with = StringListMapSerializer::class)
     @SerialName("worktree_files") val worktreeFiles: Map<String, List<String>> = emptyMap(),
+    @Serializable(with = SlashCommandListMapSerializer::class)
     @SerialName("session_commands") val sessionCommands: Map<String, List<SlashCommand>> = emptyMap(),
+    @Serializable(with = FileOverlapListMapSerializer::class)
     @SerialName("peer_overlaps") val peerOverlaps: Map<String, List<FileOverlap>> = emptyMap(),
+    @Serializable(with = PeerPresenceMapSerializer::class)
     @SerialName("peer_presences") val peerPresences: Map<String, PeerPresence> = emptyMap(),
+    @Serializable(with = PeerPolicyMapSerializer::class)
     @SerialName("peer_policies") val peerPolicies: Map<String, PeerPolicy> = emptyMap(),
 ) {
     fun allApprovals(): List<ApprovalRequest> =
@@ -1558,6 +1564,7 @@ data class WorkspaceTablePreview(
     @SerialName("total_cols") val totalCols: Int = 0,
     @SerialName("offset_row") val offsetRow: Int = 0,
     val headers: List<String> = emptyList(),
+    @Serializable(with = NonNullStringMatrixSerializer::class)
     val rows: List<List<String>> = emptyList(),
     @SerialName("text_preview") val textPreview: String = "",
     val truncated: Boolean = false,
@@ -1618,6 +1625,7 @@ data class MarkdownTableDto(
     val index: Int = 0,
     val headers: List<String> = emptyList(),
     val alignments: List<String> = emptyList(),
+    @Serializable(with = NonNullStringMatrixSerializer::class)
     val rows: List<List<String>> = emptyList(),
 )
 
@@ -1628,3 +1636,87 @@ data class OutlineHeadingDto(
     val slug: String = "",
     val line: Int = 0,
 )
+
+// -----------------------------------------------------------------------------
+// Null-Tolerant Collection Serializers for Go nil-slice / nil-pointer Maps
+// -----------------------------------------------------------------------------
+
+abstract class NonNullListMapSerializer<T : Any>(
+    elementSerializer: KSerializer<T>,
+) : KSerializer<Map<String, List<T>>> {
+    private val cleanSerializer = MapSerializer(String.serializer(), ListSerializer(elementSerializer))
+    private val nullableSerializer = MapSerializer(
+        String.serializer(),
+        ListSerializer(elementSerializer.nullable).nullable,
+    ).nullable
+
+    override val descriptor: SerialDescriptor = cleanSerializer.descriptor
+
+    override fun serialize(encoder: Encoder, value: Map<String, List<T>>) {
+        cleanSerializer.serialize(encoder, value)
+    }
+
+    override fun deserialize(decoder: Decoder): Map<String, List<T>> {
+        val raw = nullableSerializer.deserialize(decoder) ?: return emptyMap()
+        return buildMap(raw.size) {
+            for ((k, v) in raw) {
+                put(k, v?.filterNotNull() ?: emptyList())
+            }
+        }
+    }
+}
+
+abstract class NonNullValueMapSerializer<V : Any>(
+    valueSerializer: KSerializer<V>,
+) : KSerializer<Map<String, V>> {
+    private val cleanSerializer = MapSerializer(String.serializer(), valueSerializer)
+    private val nullableSerializer = MapSerializer(String.serializer(), valueSerializer.nullable).nullable
+
+    override val descriptor: SerialDescriptor = cleanSerializer.descriptor
+
+    override fun serialize(encoder: Encoder, value: Map<String, V>) {
+        cleanSerializer.serialize(encoder, value)
+    }
+
+    override fun deserialize(decoder: Decoder): Map<String, V> {
+        val raw = nullableSerializer.deserialize(decoder) ?: return emptyMap()
+        return buildMap(raw.size) {
+            for ((k, v) in raw) {
+                if (v != null) put(k, v)
+            }
+        }
+    }
+}
+
+object NonNullStringMatrixSerializer : KSerializer<List<List<String>>> {
+    private val cleanSerializer = ListSerializer(ListSerializer(String.serializer()))
+    private val nullableSerializer = ListSerializer(
+        ListSerializer(String.serializer().nullable).nullable,
+    ).nullable
+
+    override val descriptor: SerialDescriptor = cleanSerializer.descriptor
+
+    override fun serialize(encoder: Encoder, value: List<List<String>>) {
+        cleanSerializer.serialize(encoder, value)
+    }
+
+    override fun deserialize(decoder: Decoder): List<List<String>> {
+        val raw = nullableSerializer.deserialize(decoder) ?: return emptyList()
+        return raw.map { row -> row?.map { cell -> cell.orEmpty() } ?: emptyList() }
+    }
+}
+
+object WorktreeListMapSerializer : NonNullListMapSerializer<WorktreeInfo>(WorktreeInfo.serializer())
+object PlanStepListMapSerializer : NonNullListMapSerializer<PlanStep>(PlanStep.serializer())
+object ApprovalListMapSerializer : NonNullListMapSerializer<ApprovalRequest>(ApprovalRequest.serializer())
+object BranchRefListMapSerializer : NonNullListMapSerializer<BranchRef>(BranchRef.serializer())
+object StringListMapSerializer : NonNullListMapSerializer<String>(String.serializer())
+object SlashCommandListMapSerializer : NonNullListMapSerializer<SlashCommand>(SlashCommand.serializer())
+object FileOverlapListMapSerializer : NonNullListMapSerializer<FileOverlap>(FileOverlap.serializer())
+
+object SessionMapSerializer : NonNullValueMapSerializer<Session>(Session.serializer())
+object SessionTimelineMapSerializer : NonNullValueMapSerializer<SessionTimeline>(SessionTimeline.serializer())
+object DiffUpdatedPayloadMapSerializer : NonNullValueMapSerializer<DiffUpdatedPayload>(DiffUpdatedPayload.serializer())
+object PeerPresenceMapSerializer : NonNullValueMapSerializer<PeerPresence>(PeerPresence.serializer())
+object PeerPolicyMapSerializer : NonNullValueMapSerializer<PeerPolicy>(PeerPolicy.serializer())
+object TurnSummaryMapSerializer : NonNullValueMapSerializer<TurnSummary>(TurnSummary.serializer())

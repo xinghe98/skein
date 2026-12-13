@@ -36,6 +36,12 @@ func platformDefaultUIFont() string {
 	return GeneratedMetrics().Typography.UIFontFamily + ", Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
 }
 
+// platformChatFont returns the Windows native OS sans stack for chat session
+// text, keeping app chrome on bundled Geist while prose renders in native sans.
+func platformChatFont() string {
+	return "Segoe UI, Microsoft YaHei UI, sans-serif"
+}
+
 func platformUseGrayscaleTextBackdrop() bool {
 	return true
 }

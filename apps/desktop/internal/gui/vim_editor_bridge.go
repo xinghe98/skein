@@ -68,6 +68,8 @@ func newVimEditorController(app *App, initial string, readOnly bool) *vimEditorC
 		lastSyncedDraft: initial,
 		state: editor.State{
 			Buffer:            editor.NewBuffer(initial),
+			Font:              editor.Font{Family: platformChatFont(), Size: chatBodyFontSize},
+			LineHeight:        chatComposerLineHeight,
 			ReadOnly:          readOnly,
 			SoftWrap:          true,
 			LineNumbers:       editor.LineNumbersOff,
@@ -271,6 +273,8 @@ func (ctrl *vimEditorController) syncBeforeComposerBuild(spec ThemeSpec, placeho
 	ctrl.syncExternalDraft()
 
 	inComposer := app.vim.Context() == vim.CtxComposer && !app.isComposerInputBlocked()
+	ctrl.state.Font = editor.Font{Family: platformChatFont(), Size: chatBodyFontSize}
+	ctrl.state.LineHeight = chatComposerLineHeight
 	ctrl.state.ReadOnly = ctrl.readOnly || app.isComposerInputBlocked()
 	if !app.vimEnabled {
 		if !ctrl.state.ReadOnly {
@@ -367,6 +371,8 @@ func (ctrl *vimEditorController) syncBeforeTimelineVisualBuild(spec ThemeSpec, m
 	// Keep editor.State.ReadOnly = false so MyGo 1.0's TextInputClient delivers
 	// single-character Vim motions (w, iw, y, j, k) to onReadOnlyTimelineInput;
 	// read-only immutability is enforced strictly by ctrl.readOnly + *vim.Buffer.
+	ctrl.state.Font = editor.Font{Family: platformChatFont(), Size: chatBodyFontSize}
+	ctrl.state.LineHeight = chatComposerLineHeight
 	ctrl.state.ReadOnly = false
 	ctrl.state.FitContent = true
 	ctrl.state.NoScrollbars = true

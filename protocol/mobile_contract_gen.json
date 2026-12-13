@@ -1589,8 +1589,8 @@
       "throws": true
     },
     {
-      "go_name": "OrderDiffFilesForProfileJSON",
-      "kotlin_name": "orderDiffFilesForProfileJSON",
+      "go_name": "OrderDiffFilesForWorkspaceJSON",
+      "kotlin_name": "orderDiffFilesForWorkspaceJSON",
       "source_file": "pkg/mobile/office_bridge.go",
       "params": [
         {
@@ -1604,7 +1604,7 @@
           "kotlin_type": "String"
         },
         {
-          "name": "profile",
+          "name": "workspaceKind",
           "go_type": "string",
           "kotlin_type": "String"
         }
@@ -2452,34 +2452,6 @@
       "go_returns": [],
       "kotlin_return": "Unit",
       "throws": false
-    },
-    {
-      "go_name": "SetProjectProfileJSON",
-      "kotlin_name": "setProjectProfileJSON",
-      "source_file": "pkg/mobile/office_bridge.go",
-      "params": [
-        {
-          "name": "hostID",
-          "go_type": "string",
-          "kotlin_type": "String"
-        },
-        {
-          "name": "projectID",
-          "go_type": "string",
-          "kotlin_type": "String"
-        },
-        {
-          "name": "workspaceProfile",
-          "go_type": "string",
-          "kotlin_type": "String"
-        }
-      ],
-      "go_returns": [
-        "string",
-        "error"
-      ],
-      "kotlin_return": "String",
-      "throws": true
     },
     {
       "go_name": "SetSessionAccessMode",

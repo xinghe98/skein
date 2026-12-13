@@ -16,7 +16,6 @@ import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.ContextHandoffPacket
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
-import io.github.xinghe98.skein.protocol.EventEnvelope
 import io.github.xinghe98.skein.protocol.HarnessInfo
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.InlineAnnotation
@@ -65,6 +64,7 @@ import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -78,6 +78,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonPrimitive
@@ -87,6 +89,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Android production implementation delegating blocking Go RPC calls onto Dispatchers.IO,
@@ -114,38 +117,45 @@ class GomobileBridgeClient(
     private val _ptyClosed = MutableSharedFlow<PtyClosedEvent>(extraBufferCapacity = 16)
     override val ptyClosed: Flow<PtyClosedEvent> = _ptyClosed.asSharedFlow()
 
-    private val clientScope = CoroutineScope(SupervisorJob() + snapshotDispatcher)
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    private val clientScope = CoroutineScope(SupervisorJob() + snapshotDispatcher + scopeExceptionHandler)
     private val snapshotSignals = Channel<Long>(Channel.CONFLATED)
+    private val snapshotMutex = Mutex()
+    private val closed = AtomicBoolean(false)
     private val hydratingHosts = ConcurrentHashMap<String, Boolean>()
     private val hydratedHosts = ConcurrentHashMap<String, Boolean>()
 
     private val eventListener = object : EventListener {
         override fun onEventJSON(hostID: String, seq: Long, eventJSON: String) {
-            runCatching {
-                ProtocolJson.decodeFromString<EventEnvelope>(eventJSON)
+            try {
+                // Fast no-op: state projections flow via SnapshotListener without per-event JSON decoding.
+            } catch (_: Throwable) {
             }
         }
 
         override fun onConnectionState(hostID: String, mode: String, connected: Boolean, errCode: String) {
-            _state.update { cur ->
-                val hosts = cur.snapshot.hosts.map { hs ->
-                    if (hs.host.id == hostID) {
-                        hs.copy(
-                            activeMode = mode.ifBlank { hs.activeMode },
-                            host = hs.host.copy(connected = connected),
-                            phase = if (connected && hs.phase == ProtocolConstants.PHASE_DISCONNECTED) {
-                                ProtocolConstants.PHASE_LIVE
-                            } else if (!connected) {
-                                ProtocolConstants.PHASE_DISCONNECTED
-                            } else {
-                                hs.phase
-                            },
-                        )
-                    } else {
-                        hs
+            try {
+                _state.update { cur ->
+                    val hosts = cur.snapshot.hosts.map { hs ->
+                        if (hs.host.id == hostID) {
+                            hs.copy(
+                                activeMode = mode.ifBlank { hs.activeMode },
+                                host = hs.host.copy(connected = connected),
+                                phase = if (connected && hs.phase == ProtocolConstants.PHASE_DISCONNECTED) {
+                                    ProtocolConstants.PHASE_LIVE
+                                } else if (!connected) {
+                                    ProtocolConstants.PHASE_DISCONNECTED
+                                } else {
+                                    hs.phase
+                                },
+                            )
+                        } else {
+                            hs
+                        }
                     }
+                    cur.copy(snapshot = cur.snapshot.copy(hosts = hosts))
                 }
-                cur.copy(snapshot = cur.snapshot.copy(hosts = hosts))
+            } catch (_: Throwable) {
             }
         }
     }
@@ -159,99 +169,117 @@ class GomobileBridgeClient(
             errCode: String,
             errArgsJSON: String,
         ) {
-            val argsMap = parseErrArgs(errArgsJSON)
-            _state.update { cur ->
-                val existing = cur.snapshot.hosts.firstOrNull { it.host.id == hostID }
-                val updatedList = if (existing != null) {
-                    cur.snapshot.hosts.map { hs ->
-                        if (hs.host.id == hostID) {
-                            hs.copy(
-                                activeMode = mode.ifBlank { hs.activeMode },
-                                phase = phase,
-                                host = hs.host.copy(connected = connected),
-                                lastError = if (errCode.isNotBlank()) {
-                                    RPCError(errorCode = errCode, message = errCode)
-                                } else if (connected) {
-                                    null
-                                } else {
-                                    hs.lastError
-                                },
-                            )
-                        } else {
-                            hs
+            try {
+                val argsMap = parseErrArgs(errArgsJSON)
+                _state.update { cur ->
+                    val existing = cur.snapshot.hosts.firstOrNull { it.host.id == hostID }
+                    val updatedList = if (existing != null) {
+                        cur.snapshot.hosts.map { hs ->
+                            if (hs.host.id == hostID) {
+                                hs.copy(
+                                    activeMode = mode.ifBlank { hs.activeMode },
+                                    phase = phase,
+                                    host = hs.host.copy(connected = connected),
+                                    lastError = if (errCode.isNotBlank()) {
+                                        RPCError(errorCode = errCode, message = errCode)
+                                    } else if (connected) {
+                                        null
+                                    } else {
+                                        hs.lastError
+                                    },
+                                )
+                            } else {
+                                hs
+                            }
                         }
+                    } else {
+                        cur.snapshot.hosts
                     }
-                } else {
-                    cur.snapshot.hosts
+                    cur.copy(snapshot = cur.snapshot.copy(hosts = updatedList))
                 }
-                cur.copy(snapshot = cur.snapshot.copy(hosts = updatedList))
-            }
 
-            if (errCode == ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH ||
-                errCode == ProtocolConstants.ERR_RELAY_E2EE_AUTH_FAILED
-            ) {
-                val hostName = argsMap["host"]
-                    ?: _state.value.snapshot.hosts.firstOrNull { it.host.id == hostID }?.host?.name
-                    ?: hostID
-                _securityAlerts.tryEmit(
-                    SecurityAlertEvent(
-                        hostId = hostID,
-                        hostName = hostName,
-                        errorCode = errCode,
-                        expected = argsMap["expected"].orEmpty(),
-                        actual = argsMap["actual"].orEmpty(),
-                    ),
-                )
-            }
+                if (errCode == ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH ||
+                    errCode == ProtocolConstants.ERR_RELAY_E2EE_AUTH_FAILED
+                ) {
+                    val hostName = argsMap["host"]
+                        ?: _state.value.snapshot.hosts.firstOrNull { it.host.id == hostID }?.host?.name
+                        ?: hostID
+                    _securityAlerts.tryEmit(
+                        SecurityAlertEvent(
+                            hostId = hostID,
+                            hostName = hostName,
+                            errorCode = errCode,
+                            expected = argsMap["expected"].orEmpty(),
+                            actual = argsMap["actual"].orEmpty(),
+                        ),
+                    )
+                }
 
-            if (phase == ProtocolConstants.PHASE_DISCONNECTED) {
-                hydratedHosts.remove(hostID)
-            } else if (phase == ProtocolConstants.PHASE_LIVE) {
-                snapshotSignals.trySend(-1L)
-                triggerAutoHydrateOnce(hostID)
+                if (phase == ProtocolConstants.PHASE_DISCONNECTED) {
+                    hydratedHosts.remove(hostID)
+                } else if (phase == ProtocolConstants.PHASE_LIVE) {
+                    snapshotSignals.trySend(-1L)
+                    triggerAutoHydrateOnce(hostID)
+                }
+            } catch (_: Throwable) {
             }
         }
     }
 
     private val tokenListener = object : TokenListener {
         override fun onTokenIssued(hostID: String, accessToken: String) {
-            if (hostID.isNotBlank() && accessToken.isNotBlank()) {
-                _issuedTokens.tryEmit(IssuedTokenEvent(hostID, accessToken))
+            try {
+                if (hostID.isNotBlank() && accessToken.isNotBlank()) {
+                    _issuedTokens.tryEmit(IssuedTokenEvent(hostID, accessToken))
+                }
+            } catch (_: Throwable) {
             }
         }
     }
 
     private val syncProgressListener = object : SyncProgressListener {
         override fun onSyncProgress(hostID: String, localSeq: Long, targetSeq: Long) {
-            _state.update { cur ->
-                val updatedHosts = cur.snapshot.hosts.map { hs ->
-                    if (hs.host.id == hostID) {
-                        hs.copy(syncLocalSeq = localSeq, syncTargetSeq = targetSeq)
-                    } else {
-                        hs
+            try {
+                _state.update { cur ->
+                    val updatedHosts = cur.snapshot.hosts.map { hs ->
+                        if (hs.host.id == hostID) {
+                            hs.copy(syncLocalSeq = localSeq, syncTargetSeq = targetSeq)
+                        } else {
+                            hs
+                        }
                     }
+                    cur.copy(snapshot = cur.snapshot.copy(hosts = updatedHosts))
                 }
-                cur.copy(snapshot = cur.snapshot.copy(hosts = updatedHosts))
+            } catch (_: Throwable) {
             }
         }
     }
 
     private val snapshotListener = object : SnapshotListener {
         override fun onSnapshotUpdated(revision: Long, immediate: Boolean) {
-            snapshotSignals.trySend(revision)
+            try {
+                snapshotSignals.trySend(revision)
+            } catch (_: Throwable) {
+            }
         }
     }
 
     private val ptyListener = object : PTYListener {
         override fun onPTYOutput(ptyID: String, data: ByteArray?) {
-            if (ptyID.isNotBlank() && data != null && data.isNotEmpty()) {
-                _ptyOutput.tryEmit(PtyOutputEvent(ptyId = ptyID, data = data.copyOf()))
+            try {
+                if (ptyID.isNotBlank() && data != null && data.isNotEmpty()) {
+                    _ptyOutput.tryEmit(PtyOutputEvent(ptyId = ptyID, data = data.copyOf()))
+                }
+            } catch (_: Throwable) {
             }
         }
 
         override fun onPTYClosed(ptyID: String, errMsg: String) {
-            if (ptyID.isNotBlank()) {
-                _ptyClosed.tryEmit(PtyClosedEvent(ptyId = ptyID, errorMessage = errMsg))
+            try {
+                if (ptyID.isNotBlank()) {
+                    _ptyClosed.tryEmit(PtyClosedEvent(ptyId = ptyID, errorMessage = errMsg))
+                }
+            } catch (_: Throwable) {
             }
         }
     }
@@ -308,7 +336,7 @@ class GomobileBridgeClient(
                     bridge.registerHostJSON(specJson)
                 }
             }
-            refreshSnapshotInternal()
+            runCatching { refreshSnapshotInternal() }
         }
     }
 
@@ -493,7 +521,7 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             val removed = runCatching { bridge.dismissOptimistic(clientMsgId) }.getOrDefault(false)
             if (removed) {
-                refreshSnapshotInternal()
+                runCatching { refreshSnapshotInternal() }
             }
             removed
         }
@@ -830,20 +858,6 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 bridge.deleteMemory(hostId, projectId, scope, key)
-            }
-        }
-
-    override suspend fun setProjectProfile(
-        hostId: String,
-        projectId: String,
-        workspaceProfile: String,
-    ): Result<Project> =
-        withContext(ioDispatcher) {
-            runCatching {
-                val raw = bridge.setProjectProfileJSON(hostId, projectId, workspaceProfile)
-                val project = ProtocolJson.decodeFromString<Project>(raw)
-                refreshSnapshotInternal()
-                project
             }
         }
 
@@ -1458,17 +1472,17 @@ class GomobileBridgeClient(
             LocalProtocolRules.orderDiffFiles(files, mode)
         }
 
-    override fun orderDiffFilesForProfile(
+    override fun orderDiffFilesForWorkspace(
         files: List<DiffFileStat>,
         mode: String,
-        profile: String,
+        workspaceKind: String,
     ): List<OrderedDiffFile> =
         runCatching {
             val filesJson = ProtocolJson.encodeToString(files)
-            val raw = bridge.orderDiffFilesForProfileJSON(filesJson, mode, profile)
+            val raw = bridge.orderDiffFilesForWorkspaceJSON(filesJson, mode, workspaceKind)
             ProtocolJson.decodeFromString<List<OrderedDiffFile>>(raw)
         }.getOrElse {
-            LocalProtocolRules.orderDiffFilesForProfile(files, mode, profile)
+            LocalProtocolRules.orderDiffFilesForWorkspace(files, mode, workspaceKind)
         }
 
     override fun extractMarkdownTables(markdown: String): List<MarkdownTableDto> =
@@ -1645,13 +1659,25 @@ class GomobileBridgeClient(
         }
 
     override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        runCatching { bridge.setSnapshotListener(null) }
+        runCatching { bridge.setPhaseListener(null) }
+        runCatching { bridge.setPTYListener(null) }
+        runCatching { bridge.setSyncProgressListener(null) }
+        runCatching { bridge.setTokenListener(null) }
         snapshotSignals.close()
         clientScope.cancel()
-        runCatching { bridge.close() }
+        CoroutineScope(SupervisorJob() + ioDispatcher + scopeExceptionHandler).launch {
+            runCatching { bridge.close() }
+        }
     }
 
-    private fun refreshSnapshotInternal() {
-        applySnapshotJson(bridge.snapshotJSON())
+    private suspend fun refreshSnapshotInternal() {
+        if (closed.get()) return
+        snapshotMutex.withLock {
+            if (closed.get()) return
+            applySnapshotJson(bridge.snapshotJSON())
+        }
     }
 
     private fun applySnapshotJson(raw: String) {

@@ -317,13 +317,6 @@ interface SkeinMobileClient {
     ): Result<Unit> =
         Result.failure(UnsupportedOperationException("deleteMemory is not implemented"))
 
-    suspend fun setProjectProfile(
-        hostId: String,
-        projectId: String,
-        workspaceProfile: String,
-    ): Result<Project> =
-        Result.failure(UnsupportedOperationException("setProjectProfile is not implemented"))
-
     suspend fun listWorkspaceArtifacts(
         hostId: String,
         projectId: String = "",
@@ -351,7 +344,8 @@ interface SkeinMobileClient {
         filePath: String,
         maxTotalBytes: Long = 10L * 1024L * 1024L,
     ): Result<Pair<ByteArray, WorkspaceReadFileResult>> = runCatching {
-        val effectiveMax = if (maxTotalBytes <= 0L) 10L * 1024L * 1024L else maxTotalBytes
+        val effectiveMax = (if (maxTotalBytes <= 0L) 10L * 1024L * 1024L else maxTotalBytes)
+            .coerceAtMost(Int.MAX_VALUE.toLong() - 8L)
         val chunkSize = 256 * 1024
         val chunks = mutableListOf<ByteArray>()
         var totalBytes = 0L
@@ -704,12 +698,12 @@ interface SkeinMobileClient {
     fun orderDiffFiles(files: List<DiffFileStat>, mode: String): List<OrderedDiffFile> =
         LocalProtocolRules.orderDiffFiles(files, mode)
 
-    fun orderDiffFilesForProfile(
+    fun orderDiffFilesForWorkspace(
         files: List<DiffFileStat>,
         mode: String,
-        profile: String,
+        workspaceKind: String,
     ): List<OrderedDiffFile> =
-        LocalProtocolRules.orderDiffFilesForProfile(files, mode, profile)
+        LocalProtocolRules.orderDiffFilesForWorkspace(files, mode, workspaceKind)
 
     fun extractMarkdownTables(markdown: String): List<MarkdownTableDto> =
         LocalProtocolRules.extractMarkdownTables(markdown)
@@ -1120,10 +1114,10 @@ object LocalProtocolRules {
                     flushHunk()
                     curHunkIndex = hunks.size
                     curHunkHeader = line
-                    curOldStart = m.groupValues[1].toInt()
-                    curOldLines = m.groupValues[2].ifEmpty { "1" }.toInt()
-                    curNewStart = m.groupValues[3].toInt()
-                    curNewLines = m.groupValues[4].ifEmpty { "1" }.toInt()
+                    curOldStart = m.groupValues[1].toIntOrNull() ?: 0
+                    curOldLines = if (m.groupValues[2].isEmpty()) 1 else (m.groupValues[2].toIntOrNull() ?: 0)
+                    curNewStart = m.groupValues[3].toIntOrNull() ?: 0
+                    curNewLines = if (m.groupValues[4].isEmpty()) 1 else (m.groupValues[4].toIntOrNull() ?: 0)
                     curHunkLines = mutableListOf()
                     inHunk = true
                     oldCur = curOldStart; newCur = curNewStart; oldRem = curOldLines; newRem = curNewLines
@@ -1322,12 +1316,12 @@ object LocalProtocolRules {
     fun isOfficeDeliverableExt(filePath: String): Boolean =
         normalizedFileExt(filePath) in officeDeliverableExts
 
-    fun orderDiffFilesForProfile(
+    fun orderDiffFilesForWorkspace(
         files: List<DiffFileStat>,
         mode: String,
-        profile: String,
+        workspaceKind: String,
     ): List<OrderedDiffFile> {
-        if (profile.trim().lowercase() != ProtocolConstants.WORKSPACE_PROFILE_OFFICE) {
+        if (workspaceKind.trim().lowercase() != ProtocolConstants.WORKSPACE_KIND_FOLDER) {
             return orderDiffFiles(files, mode)
         }
         if (files.isEmpty()) return emptyList()
@@ -1794,16 +1788,24 @@ object LocalProtocolRules {
     private fun cleanTableCellForExport(cell: String): String =
         stripInlineMarkdown(replaceHtmlBreaks(cell, "\n")).trim()
 
-    private fun replaceHtmlBreaks(s: String, repl: String): String {
+    internal fun replaceHtmlBreaks(s: String, repl: String): String {
+        if (s.length < 4 || s.indexOf('<') < 0) return s
         val sb = StringBuilder(s.length)
-        val lower = s.lowercase()
         var i = 0
         while (i < s.length) {
-            if (lower.startsWith("<br", i)) {
-                val end = lower.indexOf('>', i)
+            if (i + 3 < s.length &&
+                s[i] == '<' &&
+                (s[i + 1] == 'b' || s[i + 1] == 'B') &&
+                (s[i + 2] == 'r' || s[i + 2] == 'R')
+            ) {
+                val end = s.indexOf('>', i + 3)
                 if (end >= 0) {
-                    val inner = lower.substring(i + 3, end).trim()
-                    if (inner.isEmpty() || inner == "/") {
+                    var j = i + 3
+                    while (j < end && s[j].isWhitespace()) j++
+                    var k = end
+                    while (k > j && s[k - 1].isWhitespace()) k--
+                    val innerLen = k - j
+                    if (innerLen == 0 || (innerLen == 1 && s[j] == '/')) {
                         sb.append(repl)
                         i = end + 1
                         continue

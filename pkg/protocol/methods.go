@@ -10,10 +10,9 @@ const (
 	MethodAuthHandshake         = "auth.handshake"
 	MethodAuthPair              = "auth.pair"
 
-	MethodProjectList       = "project.list"
-	MethodProjectOpen       = "project.open"
-	MethodProjectRemove     = "project.remove"
-	MethodProjectSetProfile = "project.set_profile"
+	MethodProjectList   = "project.list"
+	MethodProjectOpen   = "project.open"
+	MethodProjectRemove = "project.remove"
 
 	MethodWorkspaceArtifacts       = "workspace.artifacts"
 	MethodWorkspaceReadFile        = "workspace.read_file"
@@ -574,12 +573,6 @@ type PeerPolicySetParams struct {
 type PeerPolicySetResult struct {
 	ProjectID string     `json:"project_id,omitempty"`
 	Policy    PeerPolicy `json:"policy"`
-}
-
-// ProjectSetProfileParams updates a project's workspace UX profile (auto, code, or office).
-type ProjectSetProfileParams struct {
-	ProjectID        string           `json:"project_id"`
-	WorkspaceProfile WorkspaceProfile `json:"workspace_profile"`
 }
 
 // MemoryDeleteParams deletes a persisted structured memory entry by scope and key.

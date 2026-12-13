@@ -7,8 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2104,5 +2107,385 @@ func TestRecoverInterruptedSessionsOnStartup(t *testing.T) {
 	}
 	if recoveredAgain != 0 {
 		t.Fatalf("second recovered = %d, want 0", recoveredAgain)
+	}
+}
+
+func TestAppendEventTurnCompletedAutoMarksUnreadAndTurnStartedClears(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	proj := protocol.Project{
+		ID: "proj_unread", HostID: "host-local", Name: "unread-lab",
+		RootPath: "/ws/unread-lab", DefaultBranch: "main",
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.UpsertProject(ctx, proj); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	wt := protocol.WorktreeInfo{
+		ID: "wt_unread", ProjectID: proj.ID, Name: "main",
+		Path: "/ws/unread-lab", Branch: "main", IsMain: true,
+	}
+	if err := st.UpsertWorktree(ctx, wt); err != nil {
+		t.Fatalf("UpsertWorktree: %v", err)
+	}
+	sess := protocol.Session{
+		ID: "sess_unread", ProjectID: proj.ID, WorktreeID: wt.ID, HostID: "host-local",
+		Title: "Completion unread", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// 1. Freshly created session starts read.
+	got, err := st.GetSession(ctx, sess.ID)
+	if err != nil || got.Unread {
+		t.Fatalf("fresh session unread=%v err=%v, want false", got.Unread, err)
+	}
+
+	// 2. Turn starts -> running, unread=false.
+	if _, err := st.AppendEvent(ctx, sess.ID, "t1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "t1", Prompt: "hello",
+	}); err != nil {
+		t.Fatalf("AppendEvent turn.started: %v", err)
+	}
+	got, _ = st.GetSession(ctx, sess.ID)
+	if got.Status != protocol.SessionRunning || got.Unread {
+		t.Fatalf("after turn.started: status=%q unread=%v, want running/false", got.Status, got.Unread)
+	}
+
+	// 3. Normal TurnCompleted -> idle, unread=true.
+	if _, err := st.AppendEvent(ctx, sess.ID, "t1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID: "t1", StopReason: "end_turn",
+	}); err != nil {
+		t.Fatalf("AppendEvent turn.completed: %v", err)
+	}
+	got, _ = st.GetSession(ctx, sess.ID)
+	if got.Status != protocol.SessionIdle || !got.Unread {
+		t.Fatalf("after end_turn: status=%q unread=%v, want idle/true", got.Status, got.Unread)
+	}
+
+	// 4. Subsequent TurnStarted clears unread back to false.
+	if _, err := st.AppendEvent(ctx, sess.ID, "t2", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "t2", Prompt: "follow-up",
+	}); err != nil {
+		t.Fatalf("AppendEvent t2 turn.started: %v", err)
+	}
+	got, _ = st.GetSession(ctx, sess.ID)
+	if got.Status != protocol.SessionRunning || got.Unread {
+		t.Fatalf("after t2 turn.started: status=%q unread=%v, want running/false", got.Status, got.Unread)
+	}
+
+	// 5. Cancelled TurnCompleted does NOT set unread=true.
+	if _, err := st.AppendEvent(ctx, sess.ID, "t2", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID: "t2", StopReason: "cancelled",
+	}); err != nil {
+		t.Fatalf("AppendEvent t2 cancelled: %v", err)
+	}
+	got, _ = st.GetSession(ctx, sess.ID)
+	if got.Status != protocol.SessionIdle || got.Unread {
+		t.Fatalf("after cancelled: status=%q unread=%v, want idle/false", got.Status, got.Unread)
+	}
+
+	// 6. Error TurnCompleted sets SessionError and does NOT set unread=true.
+	if _, err := st.AppendEvent(ctx, sess.ID, "t3", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "t3", Prompt: "error turn",
+	}); err != nil {
+		t.Fatalf("AppendEvent t3 start: %v", err)
+	}
+	if _, err := st.AppendEvent(ctx, sess.ID, "t3", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID: "t3", StopReason: "error",
+	}); err != nil {
+		t.Fatalf("AppendEvent t3 error: %v", err)
+	}
+	got, _ = st.GetSession(ctx, sess.ID)
+	if got.Status != protocol.SessionError || got.Unread {
+		t.Fatalf("after error turn.completed: status=%q unread=%v, want error/false", got.Status, got.Unread)
+	}
+
+	// 7. Complete again -> unread=true, then UpdateSessionPrefs(unread=false) + EventSessionUpdated keeps unread=false.
+	if _, err := st.AppendEvent(ctx, sess.ID, "t4", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID: "t4", StopReason: "max_tokens",
+	}); err != nil {
+		t.Fatalf("AppendEvent t4 max_tokens: %v", err)
+	}
+	got, _ = st.GetSession(ctx, sess.ID)
+	if got.Status != protocol.SessionIdle || !got.Unread {
+		t.Fatalf("after max_tokens: status=%q unread=%v, want idle/true", got.Status, got.Unread)
+	}
+	fVal := false
+	updated, err := st.UpdateSessionPrefs(ctx, sess.ID, &fVal, nil)
+	if err != nil || updated.Unread {
+		t.Fatalf("UpdateSessionPrefs(unread=false): unread=%v err=%v", updated.Unread, err)
+	}
+	if _, err := st.AppendEventPreservingUpdatedAt(ctx, sess.ID, "", protocol.EventSessionUpdated, updated); err != nil {
+		t.Fatalf("AppendEventPreservingUpdatedAt session.updated: %v", err)
+	}
+	got, _ = st.GetSession(ctx, sess.ID)
+	if got.Unread {
+		t.Fatalf("expected unread=false preserved after EventSessionUpdated, got true")
+	}
+}
+
+func TestReplayEventsConsistentSnapshotUnderConcurrentWrites(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "replay-snap.db")
+
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open WAL store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	if err := st.UpsertProject(ctx, protocol.Project{
+		ID:            "proj_snap_race",
+		HostID:        "local",
+		Name:          "skein",
+		RootPath:      "/workspace/skein",
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+
+	sessA := protocol.Session{
+		ID:         "sess_snap_race_a",
+		ProjectID:  "proj_snap_race",
+		HostID:     "local",
+		Title:      "Concurrent Replay A",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessFullAuto,
+	}
+	sessB := sessA
+	sessB.ID = "sess_snap_race_b"
+	sessB.Title = "Concurrent Replay B"
+	if err := st.CreateSession(ctx, sessA); err != nil {
+		t.Fatalf("CreateSession A: %v", err)
+	}
+	if err := st.CreateSession(ctx, sessB); err != nil {
+		t.Fatalf("CreateSession B: %v", err)
+	}
+
+	var (
+		nonCompactedMu sync.Mutex
+		nonCompacted   = make(map[uint64]bool)
+	)
+	recordNonCompacted := func(seq uint64) {
+		nonCompactedMu.Lock()
+		nonCompacted[seq] = true
+		nonCompactedMu.Unlock()
+	}
+
+	// Seed a baseline of non-compacted events so readers always have rows to scan.
+	payloadPad := strings.Repeat("x", 1024)
+	for i := 0; i < 20; i++ {
+		env, err := st.AppendEvent(ctx, sessA.ID, "turn_seed", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: "m_seed",
+			Role:      protocol.RoleAssistant,
+			Delta:     fmt.Sprintf("seed-%d-%s", i, payloadPad),
+		})
+		if err != nil {
+			t.Fatalf("seed AppendEvent %d: %v", i, err)
+		}
+		recordNonCompacted(env.Seq)
+	}
+
+	type replaySample struct {
+		afterSeq uint64
+		res      protocol.ReplayEventsResult
+	}
+	var (
+		samplesMu sync.Mutex
+		samples   []replaySample
+		writerErr atomic.Value
+		readerErr atomic.Value
+		stopRead  atomic.Bool
+	)
+
+	var readerWG sync.WaitGroup
+	const numReaders = 4
+	for r := 0; r < numReaders; r++ {
+		readerWG.Add(1)
+		go func(workerID int) {
+			defer readerWG.Done()
+			var local []replaySample
+			iter := 0
+			for !stopRead.Load() {
+				cur := st.CurrentSeq()
+				var afterSeq uint64
+				switch (iter + workerID) % 4 {
+				case 0:
+					afterSeq = 0
+				case 1:
+					afterSeq = cur / 2
+				case 2:
+					if cur > 5 {
+						afterSeq = cur - 5
+					}
+				case 3:
+					afterSeq = cur
+				}
+				iter++
+
+				res, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+					AfterSeq: afterSeq,
+					Limit:    500,
+				})
+				if err != nil {
+					readerErr.CompareAndSwap(nil, fmt.Errorf("reader %d ReplayEvents(after=%d): %w", workerID, afterSeq, err))
+					return
+				}
+				if res.CurrentSeq < afterSeq {
+					readerErr.CompareAndSwap(nil, fmt.Errorf("reader %d ReplayEvents(after=%d): CurrentSeq=%d regressed below afterSeq", workerID, afterSeq, res.CurrentSeq))
+					return
+				}
+				var prev uint64 = afterSeq
+				for _, ev := range res.Events {
+					if ev.Seq <= prev {
+						readerErr.CompareAndSwap(nil, fmt.Errorf("reader %d non-monotonic seq %d after %d", workerID, ev.Seq, prev))
+						return
+					}
+					if ev.Seq > res.CurrentSeq {
+						readerErr.CompareAndSwap(nil, fmt.Errorf("reader %d returned event seq=%d > snapshot CurrentSeq=%d", workerID, ev.Seq, res.CurrentSeq))
+						return
+					}
+					prev = ev.Seq
+				}
+				if !res.HasMore {
+					local = append(local, replaySample{afterSeq: afterSeq, res: res})
+				}
+			}
+			samplesMu.Lock()
+			samples = append(samples, local...)
+			samplesMu.Unlock()
+		}(r)
+	}
+
+	// Concurrently write non-compacted events (interleaved with compacted diff snapshots) on writeDB.
+	const totalWrites = 180
+	for i := 0; i < totalWrites; i++ {
+		if i%9 == 0 {
+			if _, err := st.AppendEvent(ctx, sessB.ID, "turn_diff", protocol.EventDiffUpdated, protocol.DiffUpdatedPayload{
+				WorktreeID:     "wt_1",
+				TotalAdditions: i,
+				TotalDeletions: 1,
+				Patch:          fmt.Sprintf("diff-%d", i),
+			}); err != nil {
+				writerErr.CompareAndSwap(nil, fmt.Errorf("AppendEvent diff %d: %w", i, err))
+				break
+			}
+			continue
+		}
+		env, err := st.AppendEvent(ctx, sessA.ID, "turn_live", protocol.EventToolCallUpdated, protocol.ToolCallUpdatePayload{
+			ToolCallID:  fmt.Sprintf("tc_%d", i),
+			Status:      "done",
+			OutputDelta: payloadPad,
+		})
+		if err != nil {
+			writerErr.CompareAndSwap(nil, fmt.Errorf("AppendEvent live %d: %w", i, err))
+			break
+		}
+		recordNonCompacted(env.Seq)
+	}
+
+	stopRead.Store(true)
+	readerWG.Wait()
+
+	if errVal := writerErr.Load(); errVal != nil {
+		t.Fatal(errVal)
+	}
+	if errVal := readerErr.Load(); errVal != nil {
+		t.Fatal(errVal)
+	}
+	if len(samples) == 0 {
+		t.Fatal("expected concurrent readers to collect at least one ReplayEvents sample")
+	}
+
+	// Every non-truncated ReplayEvents snapshot (HasMore == false) MUST contain every
+	// non-compacted event with afterSeq < seq <= res.CurrentSeq. If CurrentSeq had been
+	// read outside the SQLite read transaction, concurrent writeDB commits would advance
+	// CurrentSeq past the read snapshot and leave missing non-compacted events in (maxReturnedSeq, CurrentSeq].
+	for idx, sample := range samples {
+		returned := make(map[uint64]bool, len(sample.res.Events))
+		var maxReturnedSeq uint64 = sample.afterSeq
+		for _, ev := range sample.res.Events {
+			returned[ev.Seq] = true
+			if ev.Seq > maxReturnedSeq {
+				maxReturnedSeq = ev.Seq
+			}
+		}
+		for seq := range nonCompacted {
+			if seq > sample.afterSeq && seq <= sample.res.CurrentSeq && !returned[seq] {
+				t.Fatalf("sample[%d] WAL snapshot race: afterSeq=%d CurrentSeq=%d maxReturnedSeq=%d missing non-compacted seq=%d (returned=%d events)",
+					idx, sample.afterSeq, sample.res.CurrentSeq, maxReturnedSeq, seq, len(sample.res.Events))
+			}
+		}
+	}
+
+	// Verify CurrentSeq watermark survives cascading deletion of the newest session/events
+	// via sqlite_sequence inside the ReplayEvents read snapshot.
+	sessDoomed := protocol.Session{
+		ID:         "sess_snap_doomed",
+		ProjectID:  "proj_snap_race",
+		HostID:     "local",
+		Title:      "Doomed Tail Session",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessFullAuto,
+	}
+	if err := st.CreateSession(ctx, sessDoomed); err != nil {
+		t.Fatalf("CreateSession doomed: %v", err)
+	}
+	tailEv, err := st.AppendEvent(ctx, sessDoomed.ID, "turn_tail", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "turn_tail",
+		Prompt: "tail watermark",
+	})
+	if err != nil {
+		t.Fatalf("AppendEvent tail: %v", err)
+	}
+	watermark := tailEv.Seq
+	if st.CurrentSeq() != watermark {
+		t.Fatalf("store.CurrentSeq() = %d, want %d", st.CurrentSeq(), watermark)
+	}
+
+	if err := st.DeleteSession(ctx, sessDoomed.ID); err != nil {
+		t.Fatalf("DeleteSession doomed: %v", err)
+	}
+
+	afterDel, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+		AfterSeq: 0,
+		Limit:    500,
+	})
+	if err != nil {
+		t.Fatalf("ReplayEvents after DeleteSession: %v", err)
+	}
+	if afterDel.CurrentSeq != watermark {
+		t.Fatalf("ReplayEvents CurrentSeq after deleting latest session = %d, want sqlite_sequence watermark %d", afterDel.CurrentSeq, watermark)
+	}
+	if afterDel.HasMore {
+		t.Fatalf("expected HasMore=false after deleting latest session, got true")
+	}
+
+	// Even when ALL sessions/events are deleted (MAX(seq)==0), sqlite_sequence still holds watermark.
+	if err := st.DeleteSession(ctx, sessA.ID); err != nil {
+		t.Fatalf("DeleteSession A: %v", err)
+	}
+	if err := st.DeleteSession(ctx, sessB.ID); err != nil {
+		t.Fatalf("DeleteSession B: %v", err)
+	}
+	emptyRes, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+		AfterSeq: 0,
+		Limit:    500,
+	})
+	if err != nil {
+		t.Fatalf("ReplayEvents on emptied session_events: %v", err)
+	}
+	if len(emptyRes.Events) != 0 || emptyRes.HasMore || emptyRes.CurrentSeq != watermark {
+		t.Fatalf("emptied ReplayEvents = (len=%d, hasMore=%v, currentSeq=%d), want (0, false, %d)",
+			len(emptyRes.Events), emptyRes.HasMore, emptyRes.CurrentSeq, watermark)
 	}
 }

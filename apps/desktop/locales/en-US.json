@@ -1717,6 +1717,9 @@
   "sidebarBadgeSleeping": "Sleeping",
   "sidebarBadgeUnread": "Unread",
   "sidebarBadgeMuted": "Muted",
+  "sidebarStatusDotCompletedUnread": "Completed (unread)",
+  "sidebarStatusDotWorking": "Working",
+  "sidebarStatusDotNeedsInput": "Needs input",
   "actionDescSessionSleep": "Put active session to sleep",
   "actionDescSessionToggleUnread": "Toggle session unread mark",
   "actionDescSessionToggleMute": "Toggle session notification mute",
@@ -2253,16 +2256,6 @@
   },
   "workspaceKindGit": "Git",
   "workspaceKindFolder": "Folder",
-  "workspaceProfileLabel": "Workspace Profile",
-  "workspaceProfileAuto": "Auto",
-  "workspaceProfileCode": "Code",
-  "workspaceProfileOffice": "Office",
-  "workspaceProfileUpdatedToast": "Workspace profile set to {profile}.",
-  "@workspaceProfileUpdatedToast": {
-    "placeholders": {
-      "profile": { "type": "String" }
-    }
-  },
   "workspaceFolderChipTooltip": "Plain folder workspace: {path}",
   "@workspaceFolderChipTooltip": {
     "placeholders": {

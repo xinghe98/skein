@@ -5776,6 +5776,206 @@ func TestSubscribeEventsWriteFailureClosesStream(t *testing.T) {
 	}
 }
 
+func TestSubscribeEventsDeliversOutOfOrderLiveEventsAboveFloor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	drv := newMockDriver(protocol.HarnessCodex, false)
+	srv, _ := startTestServer(t, daemon.Config{
+		DisableAutoWSS:     true,
+		SkipCatalogPrewarm: true,
+		Drivers:            []adapter.Driver{drv},
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+
+	// Seed a project, two sessions, and 5 persisted events (seq 1..5).
+	st := srv.Store()
+	if err := st.UpsertProject(ctx, protocol.Project{
+		ID:            "proj_ooo",
+		HostID:        "local",
+		Name:          "ooo-live",
+		RootPath:      t.TempDir(),
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	sessA := protocol.Session{
+		ID:         "sess_ooo_a",
+		ProjectID:  "proj_ooo",
+		HostID:     "local",
+		Title:      "OOO A",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessFullAuto,
+	}
+	sessB := sessA
+	sessB.ID = "sess_ooo_b"
+	sessB.Title = "OOO B"
+	if err := st.CreateSession(ctx, sessA); err != nil {
+		t.Fatalf("CreateSession A: %v", err)
+	}
+	if err := st.CreateSession(ctx, sessB); err != nil {
+		t.Fatalf("CreateSession B: %v", err)
+	}
+
+	var seeded []protocol.EventEnvelope
+	for i := 1; i <= 5; i++ {
+		sid := sessA.ID
+		if i%2 == 0 {
+			sid = sessB.ID
+		}
+		ev, err := st.AppendEvent(ctx, sid, "turn_seed", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: fmt.Sprintf("m_%d", i),
+			Role:      protocol.RoleAssistant,
+			Delta:     fmt.Sprintf("seed-%d", i),
+		})
+		if err != nil {
+			t.Fatalf("AppendEvent seed %d: %v", i, err)
+		}
+		seeded = append(seeded, ev)
+	}
+	afterSeq := seeded[1].Seq  // seq=2
+	liveFloor := seeded[4].Seq // seq=5
+
+	// Subscribe with AfterSeq=2 so backlog catches up (2, 5] and sets liveFloor=5.
+	var subRes daemon.SubscribeEventsResult
+	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{
+		AfterSeq: afterSeq,
+	}, &subRes); err != nil {
+		t.Fatalf("events.subscribe: %v", err)
+	}
+	if !subRes.Subscribed || subRes.CurrentSeq != liveFloor {
+		t.Fatalf("unexpected subscribe result: %+v (want current_seq=%d)", subRes, liveFloor)
+	}
+
+	// Publish duplicates <= liveFloor (must be suppressed), followed by out-of-order live
+	// events > liveFloor: seq=N+1 (liveFloor+2) BEFORE seq=N (liveFloor+1), then sentinel liveFloor+3.
+	hub := srv.EventHub()
+	now := time.Now().UTC()
+	hub.Publish(protocol.EventEnvelope{
+		Seq:       afterSeq,
+		SessionID: sessA.ID,
+		Type:      protocol.EventMessageDelta,
+		Timestamp: now,
+		Payload:   json.RawMessage(`{"delta":"dup-after"}`),
+	})
+	hub.Publish(protocol.EventEnvelope{
+		Seq:       liveFloor,
+		SessionID: sessA.ID,
+		Type:      protocol.EventMessageDelta,
+		Timestamp: now,
+		Payload:   json.RawMessage(`{"delta":"dup-floor"}`),
+	})
+	seqN := liveFloor + 1
+	seqNPlus1 := liveFloor + 2
+	seqSentinel := liveFloor + 3
+
+	hub.Publish(protocol.EventEnvelope{
+		Seq:       seqNPlus1,
+		SessionID: sessB.ID,
+		Type:      protocol.EventToolCallUpdated,
+		Timestamp: now,
+		Payload:   json.RawMessage(`{"tool_call_id":"tc_b","status":"done"}`),
+	})
+	hub.Publish(protocol.EventEnvelope{
+		Seq:       seqN,
+		SessionID: sessA.ID,
+		Type:      protocol.EventToolCallUpdated,
+		Timestamp: now,
+		Payload:   json.RawMessage(`{"tool_call_id":"tc_a","status":"done"}`),
+	})
+	hub.Publish(protocol.EventEnvelope{
+		Seq:       seqSentinel,
+		SessionID: sessA.ID,
+		Type:      protocol.EventTurnCompleted,
+		Timestamp: now,
+		Payload:   json.RawMessage(`{"turn_id":"t_end","stop_reason":"end_turn"}`),
+	})
+
+	var receivedSeqs []uint64
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case env := <-cli.eventsCh:
+			receivedSeqs = append(receivedSeqs, env.Seq)
+			if env.Seq == seqSentinel {
+				goto VerifyPhase1
+			}
+		case <-timer.C:
+			t.Fatalf("timed out waiting for sentinel seq=%d; received=%v", seqSentinel, receivedSeqs)
+		}
+	}
+
+VerifyPhase1:
+	wantPhase1 := []uint64{seeded[2].Seq, seeded[3].Seq, seeded[4].Seq, seqNPlus1, seqN, seqSentinel}
+	if !slices.Equal(receivedSeqs, wantPhase1) {
+		t.Fatalf("phase 1 delivered seqs = %v, want %v", receivedSeqs, wantPhase1)
+	}
+
+	// Re-subscribe on the same connection: prior lastSentSeq (seqSentinel) must advance
+	// both backlogCutoff and liveFloor so <= seqSentinel is suppressed while out-of-order
+	// events > seqSentinel are both delivered.
+	var resubRes daemon.SubscribeEventsResult
+	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{
+		AfterSeq: afterSeq,
+	}, &resubRes); err != nil {
+		t.Fatalf("second events.subscribe: %v", err)
+	}
+
+	hub.Publish(protocol.EventEnvelope{
+		Seq:       seqSentinel,
+		SessionID: sessA.ID,
+		Type:      protocol.EventMessageDelta,
+		Timestamp: now,
+		Payload:   json.RawMessage(`{"delta":"dup-resub-floor"}`),
+	})
+	seqM := seqSentinel + 1
+	seqMPlus1 := seqSentinel + 2
+	seqSentinel2 := seqSentinel + 3
+	hub.Publish(protocol.EventEnvelope{
+		Seq:       seqMPlus1,
+		SessionID: sessB.ID,
+		Type:      protocol.EventMessageDelta,
+		Timestamp: now,
+		Payload:   json.RawMessage(`{"delta":"ooo-m-plus-1"}`),
+	})
+	hub.Publish(protocol.EventEnvelope{
+		Seq:       seqM,
+		SessionID: sessA.ID,
+		Type:      protocol.EventMessageDelta,
+		Timestamp: now,
+		Payload:   json.RawMessage(`{"delta":"ooo-m"}`),
+	})
+	hub.Publish(protocol.EventEnvelope{
+		Seq:       seqSentinel2,
+		SessionID: sessA.ID,
+		Type:      protocol.EventTurnCompleted,
+		Timestamp: now,
+		Payload:   json.RawMessage(`{"turn_id":"t_end_2","stop_reason":"end_turn"}`),
+	})
+
+	var receivedPhase2 []uint64
+	timer2 := time.NewTimer(5 * time.Second)
+	defer timer2.Stop()
+	for {
+		select {
+		case env := <-cli.eventsCh:
+			receivedPhase2 = append(receivedPhase2, env.Seq)
+			if env.Seq == seqSentinel2 {
+				goto VerifyPhase2
+			}
+		case <-timer2.C:
+			t.Fatalf("timed out waiting for phase 2 sentinel seq=%d; received=%v", seqSentinel2, receivedPhase2)
+		}
+	}
+
+VerifyPhase2:
+	wantPhase2 := []uint64{seqMPlus1, seqM, seqSentinel2}
+	if !slices.Equal(receivedPhase2, wantPhase2) {
+		t.Fatalf("phase 2 delivered seqs = %v, want %v", receivedPhase2, wantPhase2)
+	}
+}
+
 func TestWorktreeDiffAndListReconcileStaleSessionDiffAfterCommit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

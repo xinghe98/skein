@@ -105,6 +105,37 @@ func NormalizeSidebarSortOrder(raw string) SidebarSortOrder {
 	return SidebarSortUpdated
 }
 
+// IsSessionEffectivelyRunning reports whether sess should be presented as actively
+// working across desktop and mobile session cards, status dots, filters, and composers.
+// Archived, waiting-approval, errored, and stopped sessions never report as running;
+// otherwise either authoritative SessionRunning or an in-flight streaming message /
+// uncompleted thought block in tl qualifies as running.
+func IsSessionEffectivelyRunning(sess protocol.Session, tl *SessionTimeline) bool {
+	if sess.Archived {
+		return false
+	}
+	switch sess.Status {
+	case protocol.SessionWaitingApproval, protocol.SessionError, protocol.SessionStopped:
+		return false
+	case protocol.SessionRunning:
+		return true
+	}
+	if tl == nil {
+		return false
+	}
+	for i := len(tl.Messages) - 1; i >= 0; i-- {
+		if tl.Messages[i].Streaming {
+			return true
+		}
+	}
+	for i := len(tl.Thoughts) - 1; i >= 0; i-- {
+		if !tl.Thoughts[i].Completed {
+			return true
+		}
+	}
+	return false
+}
+
 // SessionStatusBucket classifies a session into the three canonical attention/status tiers:
 // "needs_you", "working", or "settled".
 func SessionStatusBucket(status protocol.SessionStatus, hasPendingApproval bool) string {
@@ -115,6 +146,45 @@ func SessionStatusBucket(status protocol.SessionStatus, hasPendingApproval bool)
 		return "working"
 	}
 	return "settled"
+}
+
+// SessionCardStatusDot identifies the semantic left-edge status dot rendered on a
+// sidebar session card across desktop and mobile clients.
+type SessionCardStatusDot string
+
+const (
+	SessionCardDotNone            SessionCardStatusDot = ""
+	SessionCardDotNeedsInput      SessionCardStatusDot = "needs_input"
+	SessionCardDotWorking         SessionCardStatusDot = "working"
+	SessionCardDotCompletedUnread SessionCardStatusDot = "completed_unread"
+)
+
+// ResolveSessionCardStatusDot resolves the left status dot for a session card
+// using deterministic cross-platform priority:
+//  1. Needs input (pending approval / question / waiting_approval)
+//  2. Working (actively running / streaming)
+//  3. Completed unread (unread settled session; never mislabels errored sessions)
+//  4. None (completed & read or archived cards stay unchanged with no left dot)
+func ResolveSessionCardStatusDot(
+	status protocol.SessionStatus,
+	isRunning bool,
+	hasPendingApproval bool,
+	unread bool,
+	archived bool,
+) SessionCardStatusDot {
+	if archived {
+		return SessionCardDotNone
+	}
+	if hasPendingApproval || status == protocol.SessionWaitingApproval {
+		return SessionCardDotNeedsInput
+	}
+	if isRunning || status == protocol.SessionRunning {
+		return SessionCardDotWorking
+	}
+	if unread && status != protocol.SessionError {
+		return SessionCardDotCompletedUnread
+	}
+	return SessionCardDotNone
 }
 
 // SidebarGroup represents one collapsible or flat group of sessions returned by GroupSessions.
@@ -147,13 +217,20 @@ func GroupSessions(snap StateSnapshot, mode SidebarGroupMode, sortOrder SidebarS
 	}
 
 	sessions := make([]protocol.Session, 0, len(snap.Sessions))
-	for _, sess := range snap.Sessions {
+	for mapKey, sess := range snap.Sessions {
+		if strings.TrimSpace(sess.ID) == "" {
+			sess.ID = strings.TrimSpace(mapKey)
+		}
+		if strings.TrimSpace(sess.ID) == "" {
+			continue
+		}
 		if q != "" && !sessionMatchesSidebarQuery(sess, projectByID[sess.ProjectID], hostByID[sess.HostID], q) {
 			continue
 		}
 		sessions = append(sessions, sess)
 	}
 	sortSessionsForSidebar(sessions, sortOrder)
+	sessions = dedupSessionsByID(sessions)
 
 	switch mode {
 	case SidebarGroupProjects:
@@ -202,6 +279,9 @@ func groupSessionsByProject(
 	var out []SidebarGroup
 	seen := make(map[string]bool, len(snap.Projects))
 	for _, proj := range snap.Projects {
+		if seen[proj.ID] {
+			continue
+		}
 		seen[proj.ID] = true
 		list := byProj[proj.ID]
 		if query != "" && len(list) == 0 {
@@ -257,7 +337,12 @@ func groupSessionsForAttention(snap StateSnapshot, sessions []protocol.Session) 
 	var needsYou, working, settled []string
 	for _, sess := range sessions {
 		hasAppr := len(snap.Approvals[sess.ID]) > 0 || sess.UnreadApprovals > 0
-		switch SessionStatusBucket(sess.Status, hasAppr) {
+		effStatus := sess.Status
+		if effStatus != protocol.SessionWaitingApproval && effStatus != protocol.SessionError &&
+			IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]) {
+			effStatus = protocol.SessionRunning
+		}
+		switch SessionStatusBucket(effStatus, hasAppr) {
 		case "needs_you":
 			needsYou = append(needsYou, sess.ID)
 		case "working":
@@ -290,7 +375,12 @@ func groupSessionsByStatus(snap StateSnapshot, sessions []protocol.Session) []Si
 	}
 	for _, sess := range sessions {
 		hasAppr := len(snap.Approvals[sess.ID]) > 0 || sess.UnreadApprovals > 0
-		b := SessionStatusBucket(sess.Status, hasAppr)
+		effStatus := sess.Status
+		if effStatus != protocol.SessionWaitingApproval && effStatus != protocol.SessionError &&
+			IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]) {
+			effStatus = protocol.SessionRunning
+		}
+		b := SessionStatusBucket(effStatus, hasAppr)
 		buckets[b] = append(buckets[b], sess.ID)
 	}
 	order := []string{"needs_you", "working", "settled"}
@@ -455,13 +545,34 @@ func sessionMatchesSidebarQuery(sess protocol.Session, proj protocol.Project, hs
 	return false
 }
 
+func dedupSessionsByID(list []protocol.Session) []protocol.Session {
+	if len(list) <= 1 {
+		return list
+	}
+	seen := make(map[string]bool, len(list))
+	out := make([]protocol.Session, 0, len(list))
+	for _, s := range list {
+		if seen[s.ID] {
+			continue
+		}
+		seen[s.ID] = true
+		out = append(out, s)
+	}
+	return out
+}
+
 func extractSessionIDs(list []protocol.Session) []string {
 	if len(list) == 0 {
 		return []string{}
 	}
-	ids := make([]string, len(list))
-	for i, s := range list {
-		ids[i] = s.ID
+	seen := make(map[string]bool, len(list))
+	ids := make([]string, 0, len(list))
+	for _, s := range list {
+		if s.ID == "" || seen[s.ID] {
+			continue
+		}
+		seen[s.ID] = true
+		ids = append(ids, s.ID)
 	}
 	return ids
 }

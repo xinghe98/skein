@@ -43,6 +43,23 @@ internal fun dispatchLiveActivityToHost(
     }
 }
 
+internal fun dispatchLiveActivityModelToHost(
+    model: AndroidLiveActivityCardModel,
+    ensureForeground: () -> Boolean,
+    fallbackNotify: () -> Unit,
+    detachForeground: () -> Unit,
+) {
+    // Only keep the Foreground Service running while an agent run is actively executing.
+    // On Android 16 (API 36+), terminal summary cards set model.ongoing = true to retain
+    // promoted chip styling, but model.active is false so FGS must detach immediately.
+    dispatchLiveActivityToHost(
+        ongoing = model.active,
+        ensureForeground = ensureForeground,
+        fallbackNotify = fallbackNotify,
+        detachForeground = detachForeground,
+    )
+}
+
 class AndroidFluidCloudNotifier(
     context: Context,
     private val foregroundHost: AndroidForegroundHost = SkeinLiveActivityService.createHost(context),
@@ -54,60 +71,68 @@ class AndroidFluidCloudNotifier(
 
     @SuppressLint("MissingPermission")
     override fun render(model: AndroidLiveActivityCardModel) {
-        if (!canPostNotifications()) {
-            return
+        try {
+            if (!canPostNotifications()) {
+                return
+            }
+            ensureNotificationChannel(model.locale)
+
+            val openPendingIntent = buildOpenPendingIntent(model.deepLinkUri)
+            val dismissPendingIntent = buildDismissPendingIntent()
+
+            val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_skein)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setDefaults(0)
+                .setOngoing(model.ongoing)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setColorized(false)
+                .setRequestPromotedOngoing(model.ongoing)
+                .setShortCriticalText(if (model.ongoing) model.chip else null)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setTimeoutAfter(model.timeoutMs)
+                .setDeleteIntent(dismissPendingIntent)
+                .setAutoCancel(!model.ongoing)
+
+            if (openPendingIntent != null) {
+                builder.setContentIntent(openPendingIntent)
+            }
+
+            applyModelToNotificationBuilder(builder, model, appContext)
+
+            if (!model.primaryActionLabel.isNullOrBlank() && openPendingIntent != null) {
+                builder.addAction(0, model.primaryActionLabel, openPendingIntent)
+            }
+            if (!model.dismissActionLabel.isNullOrBlank()) {
+                builder.addAction(0, model.dismissActionLabel, dismissPendingIntent)
+            }
+
+            val notification = builder.build()
+            dispatchLiveActivityModelToHost(
+                model = model,
+                ensureForeground = { foregroundHost.ensureForeground(notification) },
+                fallbackNotify = {
+                    try {
+                        NotificationManagerCompat.from(appContext)
+                            .notify(NOTIFICATION_ID, notification)
+                    } catch (_: Throwable) {
+                        // Permission revocation or OEM NotificationManager failure is non-fatal.
+                    }
+                },
+                detachForeground = { foregroundHost.detachForeground(notification) },
+            )
+        } catch (_: Throwable) {
+            // Never let OEM Binder / NotificationManager failures crash the client process.
         }
-        ensureNotificationChannel(model.locale)
-
-        val openPendingIntent = buildOpenPendingIntent(model.deepLinkUri)
-        val dismissPendingIntent = buildDismissPendingIntent()
-
-        val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_skein)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setDefaults(0)
-            .setOngoing(model.ongoing)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setColorized(false)
-            .setRequestPromotedOngoing(model.ongoing)
-            .setShortCriticalText(if (model.ongoing) model.chip else null)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setTimeoutAfter(model.timeoutMs)
-            .setDeleteIntent(dismissPendingIntent)
-            .setAutoCancel(!model.ongoing)
-
-        if (openPendingIntent != null) {
-            builder.setContentIntent(openPendingIntent)
-        }
-
-        applyModelToNotificationBuilder(builder, model, appContext)
-
-        if (!model.primaryActionLabel.isNullOrBlank() && openPendingIntent != null) {
-            builder.addAction(0, model.primaryActionLabel, openPendingIntent)
-        }
-        if (!model.dismissActionLabel.isNullOrBlank()) {
-            builder.addAction(0, model.dismissActionLabel, dismissPendingIntent)
-        }
-
-        val notification = builder.build()
-        dispatchLiveActivityToHost(
-            ongoing = model.ongoing,
-            ensureForeground = { foregroundHost.ensureForeground(notification) },
-            fallbackNotify = {
-                try {
-                    NotificationManagerCompat.from(appContext)
-                        .notify(NOTIFICATION_ID, notification)
-                } catch (_: SecurityException) {
-                    // Permission may be revoked between check and notify.
-                }
-            },
-            detachForeground = { foregroundHost.detachForeground(notification) },
-        )
     }
 
     override fun cancel() {
-        foregroundHost.stopAndRemove()
+        try {
+            foregroundHost.stopAndRemove()
+        } catch (_: Throwable) {
+            // Ignore OEM Binder / service shutdown failures.
+        }
     }
 
     private fun canPostNotifications(): Boolean {
@@ -208,7 +233,11 @@ class AndroidFluidCloudNotifier(
 
 class SkeinLiveActivityDismissReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        AndroidLiveActivityBridge.dispatchDismissFromReceiver(context)
+        try {
+            AndroidLiveActivityBridge.dispatchDismissFromReceiver(context)
+        } catch (_: Throwable) {
+            // Never crash BroadcastReceiver delivery on OEM system failures.
+        }
     }
 }
 

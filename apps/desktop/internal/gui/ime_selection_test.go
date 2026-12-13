@@ -96,6 +96,12 @@ func TestIMENormalGateAcrossContextsAndModalCloseRecovery(t *testing.T) {
 	tt.Frame()
 	assertNormalIMEOff(t, tt, app, "restored-CtxChat")
 
+	// Scroll timeline up so the assistant Thought/WorkLog toggles stay inside the
+	// viewport under the 15px session typography ramp when FollowEnd pins to bottom.
+	if logAcc, ok := tt.AccessByRole(ui.RoleLog, ""); ok && logAcc.Bounds.W > 0 && logAcc.Bounds.H > 0 {
+		tt.Scroll(ui.Point{X: logAcc.Bounds.X + logAcc.Bounds.W/2, Y: logAcc.Bounds.Y + logAcc.Bounds.H/2}, 0, -400)
+	}
+
 	// Clicking interactive NORMAL-mode toggles (Thought, WorkLog, Plan Tray) must NOT steal keyboard focus or break IME-off.
 	if err := tt.Click("Thought 1.4s"); err != nil {
 		t.Fatalf("click Thought row: %v", err)

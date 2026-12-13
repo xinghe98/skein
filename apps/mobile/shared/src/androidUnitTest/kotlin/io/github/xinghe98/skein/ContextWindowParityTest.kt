@@ -15,6 +15,7 @@ import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.TokenUsage
 import io.github.xinghe98.skein.protocol.TurnSummary
+import io.github.xinghe98.skein.ui.components.allocateComposerMetaRowWidths
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -513,5 +514,214 @@ class ContextWindowParityTest {
             "上下文窗口 24%，已用 4.82万 / 20万",
             SkeinStringCatalog.resolve("zh-CN", SkeinStr.composer_context_window_a11y, "24%", "4.82万", "20万"),
         )
+    }
+
+    @Test
+    fun `formatContextUsagePercentReadout matches Go percentage-only contract`() {
+        assertEquals("", ContextWindowFallback.formatContextUsagePercentReadout(null))
+        assertEquals(
+            "",
+            ContextWindowFallback.formatContextUsagePercentReadout(
+                ContextWindowUsage(usedTokens = 100L, maxTokens = 0L, percent = 50.0),
+            ),
+        )
+
+        val zero = ContextWindowFallback.buildContextWindowUsage(
+            usedTokens = 0L,
+            maxTokens = 200_000L,
+            modelId = "claude-sonnet-4",
+        )
+        assertEquals("0%", ContextWindowFallback.formatContextUsagePercentReadout(zero))
+
+        val zeroEstimated = ContextWindowFallback.buildContextWindowUsage(
+            usedTokens = 0L,
+            maxTokens = 200_000L,
+            modelId = "claude-sonnet-4",
+            isEstimated = true,
+        )
+        assertEquals("0%", ContextWindowFallback.formatContextUsagePercentReadout(zeroEstimated))
+
+        val smallFraction = ContextWindowFallback.buildContextWindowUsage(
+            usedTokens = 8_400L,
+            maxTokens = 200_000L,
+            modelId = "claude-sonnet-4",
+        )
+        assertEquals("4.2%", ContextWindowFallback.formatContextUsagePercentReadout(smallFraction))
+
+        val midExact = ContextWindowFallback.buildContextWindowUsage(
+            usedTokens = 48_200L,
+            maxTokens = 200_000L,
+            modelId = "claude-sonnet-4",
+        )
+        assertEquals("24%", ContextWindowFallback.formatContextUsagePercentReadout(midExact))
+
+        val estimated = ContextWindowFallback.buildContextWindowUsage(
+            usedTokens = 124_000L,
+            maxTokens = 200_000L,
+            modelId = "claude-sonnet-4",
+            isEstimated = true,
+        )
+        assertEquals("~62%", ContextWindowFallback.formatContextUsagePercentReadout(estimated))
+
+        val critical = ContextWindowFallback.buildContextWindowUsage(
+            usedTokens = 190_000L,
+            maxTokens = 200_000L,
+            modelId = "claude-sonnet-4",
+        )
+        assertEquals("95%", ContextWindowFallback.formatContextUsagePercentReadout(critical))
+    }
+
+    @Test
+    fun `allocateComposerMetaRowWidths guarantees branch switcher visibility across narrow and worst-case phones`() {
+        // 1. Standard 360dp & 390dp fit (e.g. 完全访问 + main + ● 24%): both get exact natural widths
+        val fit360 = allocateComposerMetaRowWidths(
+            totalWidthPx = 332, // 360dp - 28dp horizontal padding
+            accessNaturalPx = 92,
+            branchNaturalPx = 76,
+            contextNaturalPx = 48,
+            chipGapPx = 6,
+            contextGapPx = 6,
+        )
+        assertEquals(92, fit360.accessMaxWidthPx)
+        assertEquals(76, fit360.branchMaxWidthPx)
+        assertEquals(48, fit360.contextMaxWidthPx)
+
+        val fit390 = allocateComposerMetaRowWidths(
+            totalWidthPx = 362, // 390dp - 28dp horizontal padding
+            accessNaturalPx = 114,
+            branchNaturalPx = 82,
+            contextNaturalPx = 50,
+            chipGapPx = 6,
+            contextGapPx = 6,
+        )
+        assertEquals(114, fit390.accessMaxWidthPx)
+        assertEquals(82, fit390.branchMaxWidthPx)
+        assertEquals(50, fit390.contextMaxWidthPx)
+
+        // 2. Long branch name (feat/context-bar-redesign) + short Access: Access keeps full width, Branch gets all remaining room
+        val longBranch = allocateComposerMetaRowWidths(
+            totalWidthPx = 332,
+            accessNaturalPx = 92,
+            branchNaturalPx = 240,
+            contextNaturalPx = 48,
+            chipGapPx = 6,
+            contextGapPx = 6,
+        )
+        val availLongBranch = 332 - (48 + 6) - 6 // 272
+        assertEquals(92, longBranch.accessMaxWidthPx)
+        assertEquals(availLongBranch - 92, longBranch.branchMaxWidthPx)
+        assertEquals(48, longBranch.contextMaxWidthPx)
+        assertTrue(longBranch.branchMaxWidthPx >= 180)
+
+        // 3. Long Access (Auto-accept edits · Plan) + short branch (main): Branch keeps 100% full width, Access gets remaining room
+        val longAccess = allocateComposerMetaRowWidths(
+            totalWidthPx = 332,
+            accessNaturalPx = 228,
+            branchNaturalPx = 76,
+            contextNaturalPx = 48,
+            chipGapPx = 6,
+            contextGapPx = 6,
+        )
+        val availLongAccess = 332 - (48 + 6) - 6 // 272
+        assertEquals(76, longAccess.branchMaxWidthPx)
+        assertEquals(availLongAccess - 76, longAccess.accessMaxWidthPx)
+        assertEquals(48, longAccess.contextMaxWidthPx)
+
+        // 4. Simultaneous worst-case (Auto-accept edits · Plan + very long branch) at 320dp & 360dp
+        for (totalWidth in listOf(292, 332)) {
+            val ctxW = 50
+            val chipGap = 6
+            val ctxGap = 6
+            val avail = totalWidth - (ctxW + ctxGap) - chipGap
+            val worst = allocateComposerMetaRowWidths(
+                totalWidthPx = totalWidth,
+                accessNaturalPx = 230,
+                branchNaturalPx = 260,
+                contextNaturalPx = ctxW,
+                chipGapPx = chipGap,
+                contextGapPx = ctxGap,
+            )
+            assertTrue("Branch must receive at least 52% floor share at width=$totalWidth", worst.branchMaxWidthPx >= (avail * 52) / 100)
+            assertTrue("Access must receive at least 48% share at width=$totalWidth", worst.accessMaxWidthPx >= (avail * 48) / 100)
+            assertTrue("Branch share should be >= Access share at width=$totalWidth", worst.branchMaxWidthPx >= worst.accessMaxWidthPx)
+            assertEquals(avail, worst.accessMaxWidthPx + worst.branchMaxWidthPx)
+            assertEquals(ctxW, worst.contextMaxWidthPx)
+            assertTrue(worst.accessMaxWidthPx + chipGap + worst.branchMaxWidthPx + ctxGap + worst.contextMaxWidthPx <= totalWidth)
+        }
+
+        // 5. No context usage (contextNaturalPx == 0): full width minus chipGap goes to Access + Branch
+        val noCtx = allocateComposerMetaRowWidths(
+            totalWidthPx = 332,
+            accessNaturalPx = 180,
+            branchNaturalPx = 190,
+            contextNaturalPx = 0,
+            chipGapPx = 6,
+            contextGapPx = 6,
+        )
+        assertEquals(0, noCtx.contextMaxWidthPx)
+        assertEquals(332 - 6, noCtx.accessMaxWidthPx + noCtx.branchMaxWidthPx)
+        assertTrue(noCtx.branchMaxWidthPx >= ((332 - 6) * 52) / 100)
+
+        // 6. Extreme / zero / overflowing inputs stay safe with zero negative values or Int overflow
+        val zeroWidth = allocateComposerMetaRowWidths(
+            totalWidthPx = 0,
+            accessNaturalPx = 100,
+            branchNaturalPx = 120,
+            contextNaturalPx = 48,
+            chipGapPx = 6,
+            contextGapPx = 6,
+        )
+        assertEquals(0, zeroWidth.accessMaxWidthPx)
+        assertEquals(0, zeroWidth.branchMaxWidthPx)
+        assertEquals(0, zeroWidth.contextMaxWidthPx)
+
+        val tinyPositive = allocateComposerMetaRowWidths(
+            totalWidthPx = 13,
+            accessNaturalPx = 100,
+            branchNaturalPx = 120,
+            contextNaturalPx = 0,
+            chipGapPx = 12,
+            contextGapPx = 6,
+        )
+        // availForChips == 1 -> branch guaranteed min(wantBranch, max(1, floor)) == 1
+        assertEquals(1, tinyPositive.branchMaxWidthPx)
+        assertEquals(0, tinyPositive.accessMaxWidthPx)
+
+        val hugeNoCtx = allocateComposerMetaRowWidths(
+            totalWidthPx = Int.MAX_VALUE,
+            accessNaturalPx = Int.MAX_VALUE,
+            branchNaturalPx = Int.MAX_VALUE,
+            contextNaturalPx = 0,
+            chipGapPx = 6,
+            contextGapPx = 6,
+        )
+        assertTrue(hugeNoCtx.accessMaxWidthPx > 0)
+        assertTrue(hugeNoCtx.branchMaxWidthPx > 0)
+        assertEquals(0, hugeNoCtx.contextMaxWidthPx)
+        assertTrue(hugeNoCtx.accessMaxWidthPx.toLong() + hugeNoCtx.branchMaxWidthPx.toLong() <= Int.MAX_VALUE.toLong() - 6L)
+
+        val hugeAll = allocateComposerMetaRowWidths(
+            totalWidthPx = Int.MAX_VALUE,
+            accessNaturalPx = Int.MAX_VALUE,
+            branchNaturalPx = Int.MAX_VALUE,
+            contextNaturalPx = Int.MAX_VALUE,
+            chipGapPx = 6,
+            contextGapPx = 6,
+        )
+        assertEquals(0, hugeAll.accessMaxWidthPx)
+        assertEquals(0, hugeAll.branchMaxWidthPx)
+        assertEquals(Int.MAX_VALUE, hugeAll.contextMaxWidthPx)
+
+        val negativeInputs = allocateComposerMetaRowWidths(
+            totalWidthPx = -50,
+            accessNaturalPx = -10,
+            branchNaturalPx = -20,
+            contextNaturalPx = -30,
+            chipGapPx = -4,
+            contextGapPx = -4,
+        )
+        assertEquals(0, negativeInputs.accessMaxWidthPx)
+        assertEquals(0, negativeInputs.branchMaxWidthPx)
+        assertEquals(0, negativeInputs.contextMaxWidthPx)
     }
 }

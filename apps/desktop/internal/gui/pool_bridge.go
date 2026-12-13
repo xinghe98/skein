@@ -827,7 +827,6 @@ func (app *App) syncFromPool() {
 			RootPath:         proj.RootPath,
 			DefaultBranch:    proj.DefaultBranch,
 			WorkspaceKind:    proj.WorkspaceKind,
-			WorkspaceProfile: proj.WorkspaceProfile,
 			IconPNGBase64:    proj.IconPNGBase64,
 			IconHash:         proj.IconHash,
 			Worktrees:        append([]protocol.WorktreeInfo(nil), snap.Worktrees[proj.ID]...),
@@ -1205,7 +1204,12 @@ func (app *App) syncFromPool() {
 	if th := app.activeThread(); th != nil {
 		app.activeThreadID = th.ID
 		app.vim.SetActiveTarget(th.ID)
+		if pg := app.projectByID(th.ProjectID); pg != nil {
+			app.applyDefaultRightTabForProject(pg)
+		}
 		app.syncActiveThreadPanels(th, snap)
+	} else if pg := app.activeProject(); pg != nil {
+		app.applyDefaultRightTabForProject(pg)
 	}
 	if switchedAwaiting {
 		app.focusStandardComposerIfReady()
@@ -1293,14 +1297,30 @@ func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
 
 		nowRunning := sess.Status == protocol.SessionRunning
 		nextRunning[sess.ID] = nowRunning
+		if !sess.Unread {
+			delete(app.autoUnreadThreads, sess.ID)
+		}
 		if initialized {
 			prevRunning := app.hookSessionRunning[sess.ID]
 			if !prevRunning && nowRunning {
+				delete(app.autoUnreadThreads, sess.ID)
 				_ = app.vim.EmitHook(vim.HookTurnStarted, meta)
 			} else if prevRunning && sess.Status == protocol.SessionIdle {
 				_ = app.vim.EmitHook(vim.HookTurnCompleted, meta)
 				if !sess.Muted {
 					app.sound.Play(SoundCueDone)
+				}
+				if sess.Unread {
+					if app.isViewingThread(sess.ID) {
+						if th := app.findThread(sess.HostID, sess.ID); th != nil {
+							app.setThreadUnread(th, false)
+						}
+					} else {
+						if app.autoUnreadThreads == nil {
+							app.autoUnreadThreads = make(map[string]bool)
+						}
+						app.autoUnreadThreads[sess.ID] = true
+					}
 				}
 			}
 		}

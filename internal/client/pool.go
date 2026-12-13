@@ -632,9 +632,19 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			e.catchupQueue = nil
 			e.backfilling = false
 			for sid, sess := range p.proj.sessions {
-				if sess.HostID == hostID && sess.LastSeq > hsResp.CurrentSeq {
+				if sess.HostID != hostID {
+					continue
+				}
+				if sess.LastSeq > hsResp.CurrentSeq {
 					sess.LastSeq = 0
 					p.proj.sessions[sid] = sess
+					delete(p.proj.sessionStatusSeq, sid)
+					delete(p.proj.sessionLatestStatus, sid)
+					delete(p.proj.sessionSyntheticPlaceholder, sid)
+				} else if p.proj.sessionStatusSeq[sid] > hsResp.CurrentSeq {
+					delete(p.proj.sessionStatusSeq, sid)
+					delete(p.proj.sessionLatestStatus, sid)
+					delete(p.proj.sessionSyntheticPlaceholder, sid)
 				}
 			}
 		}
@@ -1421,9 +1431,6 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 			if existing, exists := p.proj.projects[payload.Project.ID]; exists {
 				if payload.Project.WorkspaceKind == "" {
 					payload.Project.WorkspaceKind = existing.WorkspaceKind
-				}
-				if payload.Project.WorkspaceProfile == "" {
-					payload.Project.WorkspaceProfile = existing.WorkspaceProfile
 				}
 			}
 			p.proj.projects[payload.Project.ID] = payload.Project
@@ -2251,10 +2258,12 @@ func (p *Pool) ListSessions(ctx context.Context, hostID, projectID string, inclu
 			// Keep StateSnapshot.Sessions strictly active-only so triage buckets,
 			// Live Activities, and active sidebars never mix in archived threads.
 			delete(p.proj.sessions, list[i].ID)
+			delete(p.proj.sessionStatusSeq, list[i].ID)
+			delete(p.proj.sessionLatestStatus, list[i].ID)
+			delete(p.proj.sessionSyntheticPlaceholder, list[i].ID)
 			continue
 		}
-		p.proj.sessions[list[i].ID] = cloneSession(list[i])
-		p.proj.ensureTimeline(list[i].ID)
+		p.proj.upsertAuthoritativeSession(list[i], false)
 	}
 	p.mu.Unlock()
 	p.notifySubscribers()
@@ -2282,10 +2291,13 @@ func (p *Pool) CreateSession(ctx context.Context, hostID string, params protocol
 		p.mu.Lock()
 		if sess.Archived {
 			delete(p.proj.sessions, sess.ID)
+			delete(p.proj.sessionStatusSeq, sess.ID)
+			delete(p.proj.sessionLatestStatus, sess.ID)
+			delete(p.proj.sessionSyntheticPlaceholder, sess.ID)
+			p.proj.ensureTimeline(sess.ID)
 		} else {
-			p.proj.sessions[sess.ID] = cloneSession(sess)
+			p.proj.upsertAuthoritativeSession(sess, true)
 		}
-		p.proj.ensureTimeline(sess.ID)
 		p.mu.Unlock()
 		p.notifySubscribers()
 	}
@@ -2316,10 +2328,13 @@ func (p *Pool) GetSession(ctx context.Context, hostID, sessionID string) (protoc
 		p.mu.Lock()
 		if sess.Archived {
 			delete(p.proj.sessions, sess.ID)
+			delete(p.proj.sessionStatusSeq, sess.ID)
+			delete(p.proj.sessionLatestStatus, sess.ID)
+			delete(p.proj.sessionSyntheticPlaceholder, sess.ID)
+			p.proj.ensureTimeline(sess.ID)
 		} else {
-			p.proj.sessions[sess.ID] = cloneSession(sess)
+			p.proj.upsertAuthoritativeSession(sess, false)
 		}
-		p.proj.ensureTimeline(sess.ID)
 		p.mu.Unlock()
 		p.notifySubscribers()
 	}
@@ -2366,7 +2381,7 @@ func (p *Pool) RenameSession(ctx context.Context, hostID, sessionID, title strin
 		if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
 			sess.HostID = trimmedHostID
 		}
-		p.proj.sessions[sess.ID] = cloneSession(sess)
+		p.proj.upsertAuthoritativeSession(sess, false)
 	} else if existing, ok := p.proj.sessions[sessionID]; ok {
 		existing.Title = title
 		p.proj.sessions[sessionID] = existing
@@ -2393,6 +2408,9 @@ func (p *Pool) ArchiveSession(ctx context.Context, hostID, sessionID string, arc
 		p.mu.Lock()
 		delete(p.proj.sessions, sessionID)
 		delete(p.proj.sessionCommands, sessionID)
+		delete(p.proj.sessionStatusSeq, sessionID)
+		delete(p.proj.sessionLatestStatus, sessionID)
+		delete(p.proj.sessionSyntheticPlaceholder, sessionID)
 		p.proj.cleanupSessionPeerState(sessionID)
 		p.mu.Unlock()
 		p.notifySubscribers()
@@ -2428,8 +2446,12 @@ func (p *Pool) SleepSession(ctx context.Context, hostID, sessionID string) (prot
 			sess.HostID = trimmedHostID
 		}
 		p.mu.Lock()
-		p.proj.sessions[sess.ID] = cloneSession(sess)
+		p.proj.upsertAuthoritativeSession(sess, true)
 		delete(p.proj.approvals, sess.ID)
+		delete(p.proj.approvalHosts, sess.ID)
+		if tl, ok := p.proj.timelines[sess.ID]; ok {
+			clearTimelineStreaming(tl)
+		}
 		p.mu.Unlock()
 		p.notifySubscribers()
 	}
@@ -2455,7 +2477,7 @@ func (p *Pool) SetSessionState(ctx context.Context, hostID string, params protoc
 			sess.HostID = trimmedHostID
 		}
 		p.mu.Lock()
-		p.proj.sessions[sess.ID] = cloneSession(sess)
+		p.proj.upsertAuthoritativeSession(sess, false)
 		p.mu.Unlock()
 		p.notifySubscribers()
 	}
@@ -2478,7 +2500,16 @@ func (p *Pool) DeleteSession(ctx context.Context, hostID, sessionID string) erro
 	delete(p.proj.timelines, sessionID)
 	delete(p.proj.plans, sessionID)
 	delete(p.proj.approvals, sessionID)
+	delete(p.proj.approvalHosts, sessionID)
 	delete(p.proj.sessionCommands, sessionID)
+	delete(p.proj.sessionLastProjectedSeq, sessionID)
+	delete(p.proj.sessionLatestStatus, sessionID)
+	delete(p.proj.sessionStatusSeq, sessionID)
+	delete(p.proj.sessionSyntheticPlaceholder, sessionID)
+	delete(p.proj.sessionAppliedSeqs, sessionID)
+	delete(p.proj.sessionBackfilled, sessionID)
+	delete(p.proj.sessionSawCreate, sessionID)
+	p.proj.cleanupSessionTurnTrackers(sessionID)
 	p.proj.cleanupSessionPeerState(sessionID)
 	p.mu.Unlock()
 	p.notifySubscribers()
@@ -2591,8 +2622,7 @@ func (p *Pool) SetSessionHarnessWithEffort(
 	updated := false
 	p.mu.Lock()
 	if sess.ID != "" {
-		p.proj.sessions[sess.ID] = cloneSession(sess)
-		p.proj.ensureTimeline(sess.ID)
+		p.proj.upsertAuthoritativeSession(sess, false)
 		updated = true
 	} else if existing, ok := p.proj.sessions[sessionID]; ok {
 		existing.Harness = harness
@@ -2633,8 +2663,7 @@ func (p *Pool) MoveSessionWorktree(ctx context.Context, hostID string, params pr
 	updated := false
 	p.mu.Lock()
 	if sess.ID != "" {
-		p.proj.sessions[sess.ID] = cloneSession(sess)
-		p.proj.ensureTimeline(sess.ID)
+		p.proj.upsertAuthoritativeSession(sess, false)
 		updated = true
 	} else if existing, ok := p.proj.sessions[params.SessionID]; ok && params.WorktreeID != "" {
 		existing.WorktreeID = params.WorktreeID
@@ -2952,7 +2981,7 @@ func (p *Pool) SetSessionModelWithEffort(ctx context.Context, hostID, sessionID,
 		if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
 			sess.HostID = trimmedHostID
 		}
-		p.proj.sessions[sess.ID] = cloneSession(sess)
+		p.proj.upsertAuthoritativeSession(sess, false)
 	} else if s, ok := p.proj.sessions[sessionID]; ok {
 		if trimmedModel != "" {
 			s.Model = trimmedModel

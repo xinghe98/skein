@@ -87,9 +87,12 @@ type pendingACFetchDone struct {
 
 // App holds thin presentation state for the Skein desktop shell.
 type App struct {
-	win           atomic.Pointer[mygo.Window]
-	headless      bool
-	motionEnabled bool
+	win                   atomic.Pointer[mygo.Window]
+	windowFocused         atomic.Bool
+	headless              bool
+	headlessWindowBlurred bool
+	motionEnabled         bool
+	autoUnreadThreads     map[string]bool
 
 	// Config, home dir, and live client pool integration
 	configMgr        *config.Manager
@@ -206,7 +209,6 @@ type App struct {
 	openProjInFlight           bool
 	openProjModalErr           string
 	openProjTargetHostID       string
-	openProjProfile            protocol.WorkspaceProfile
 	openProjFocusPending       bool
 	projectModalOpen           *ui.Signal[bool]
 	projectModalDismissedEmpty bool
@@ -574,13 +576,12 @@ type App struct {
 	dropNextSpaceText   bool
 
 	// Office / Document / Spreadsheet workspace state
-	attachMenuOpen              *ui.Signal[bool]
-	profilePopoverOpen          *ui.Signal[bool]
-	composerFileDragOver        *ui.Signal[bool]
-	composerAttachments         []protocol.ContextAttachment
-	composerAttachmentMeta      map[string]composerAttachmentInfo
-	attachStagingInFlight       bool
-	lastProfileDefaultProjectID string
+	attachMenuOpen                *ui.Signal[bool]
+	composerFileDragOver          *ui.Signal[bool]
+	composerAttachments           []protocol.ContextAttachment
+	composerAttachmentMeta        map[string]composerAttachmentInfo
+	attachStagingInFlight         bool
+	lastWorkspaceDefaultProjectID string
 
 	artifactsQuery    *ui.Signal[string]
 	artifactsCategory string
@@ -680,6 +681,7 @@ func New(opts Options) *App {
 	app := &App{
 		headless:                   opts.Headless,
 		motionEnabled:              !opts.Headless || opts.EnableMotion,
+		autoUnreadThreads:          make(map[string]bool),
 		configMgr:                  opts.ConfigMgr,
 		homeDir:                    homeDir,
 		pool:                       opts.Pool,
@@ -722,7 +724,6 @@ func New(opts Options) *App {
 		autoApproveWorkspaceWrites:    true,
 		autoApproveSafeOfficeCommands: true,
 		backupBeforeOfficeOverwrite:   true,
-		openProjProfile:               protocol.WorkspaceProfileAuto,
 		composerAttachmentMeta:        make(map[string]composerAttachmentInfo),
 		mdImageCache:                  newMarkdownImageCache(32),
 		activeMarkdownViews:           make(map[int]*markdown.ViewElement),
@@ -803,6 +804,7 @@ func New(opts Options) *App {
 	app.configureMarkdownOptions()
 	if opts.Window != nil {
 		app.win.Store(opts.Window)
+		app.windowFocused.Store(opts.Window.IsFocused())
 	}
 	app.timelineScroll = ui.NewScrollState()
 	app.filesListScroll = ui.NewScrollState()
@@ -932,6 +934,7 @@ func (app *App) BindWindow(win *mygo.Window) {
 
 	app.win.Store(win)
 	if win != nil {
+		app.windowFocused.Store(win.IsFocused())
 		spec := app.currentTheme()
 		app.syncMarkdownThemes()
 		if spec.Dark {
@@ -942,9 +945,12 @@ func (app *App) BindWindow(win *mygo.Window) {
 		syncNativeWindowChrome(win, spec, win.IsFocused())
 		app.replaceWinChromeUnsubscribers([]func(){
 			win.OnFocus(func() {
+				app.windowFocused.Store(true)
+				app.clearAutoUnreadOnFocusedActiveThread()
 				syncNativeWindowChrome(win, app.currentTheme(), true)
 			}),
 			win.OnBlur(func() {
+				app.windowFocused.Store(false)
 				syncNativeWindowChrome(win, app.currentTheme(), false)
 			}),
 		})
@@ -955,6 +961,39 @@ func (app *App) BindWindow(win *mygo.Window) {
 		if app.toastText != "" && !app.headless {
 			app.scheduleToastAutoDismiss()
 		}
+	} else {
+		app.windowFocused.Store(false)
+	}
+}
+
+func (app *App) isViewingThread(sessionID string) bool {
+	if app == nil || sessionID == "" || app.draftProjectMode || app.activeThreadID != sessionID {
+		return false
+	}
+	if w := app.win.Load(); w != nil {
+		return app.windowFocused.Load() && w.IsFocused()
+	}
+	return !app.headlessWindowBlurred
+}
+
+func (app *App) clearAutoUnreadOnFocusedActiveThread() {
+	if app == nil || app.draftProjectMode {
+		return
+	}
+	if th := app.activeThread(); th != nil && th.Unread && app.autoUnreadThreads[th.ID] {
+		app.setThreadUnread(th, false)
+	}
+}
+
+// SetHeadlessWindowBlurredForTest simulates OS window blur/focus transitions in headless tests.
+func (app *App) SetHeadlessWindowBlurredForTest(blurred bool) {
+	if app == nil {
+		return
+	}
+	wasBlurred := app.headlessWindowBlurred
+	app.headlessWindowBlurred = blurred
+	if wasBlurred && !blurred {
+		app.clearAutoUnreadOnFocusedActiveThread()
 	}
 }
 
@@ -1093,7 +1132,7 @@ func (app *App) restoreFocusAfterWorkspaceSplitToggle() {
 }
 
 func (app *App) hasComposerNonModalPopoverOpen() bool {
-	return app != nil && (app.accessPopoverOpen.Peek() || app.wherePopoverOpen.Peek() || app.modelPickerOpen.Peek() || app.commitPopoverOpen.Peek() || ensureBool(&app.attachMenuOpen).Peek() || ensureBool(&app.profilePopoverOpen).Peek())
+	return app != nil && (app.accessPopoverOpen.Peek() || app.wherePopoverOpen.Peek() || app.modelPickerOpen.Peek() || app.commitPopoverOpen.Peek() || ensureBool(&app.attachMenuOpen).Peek())
 }
 
 func (app *App) isComposerInputBlocked() bool {
@@ -1134,7 +1173,6 @@ func (app *App) closeComposerNonModalPopovers() {
 	app.modelPickerSearchWasFocused = false
 	app.harnessSwitcherErr = ""
 	ensureBool(&app.attachMenuOpen).Set(false)
-	ensureBool(&app.profilePopoverOpen).Set(false)
 	app.notifyOverlay()
 	app.notifyComposer()
 }
@@ -1194,12 +1232,6 @@ func (app *App) handleComposerNonModalPopoverEscape() bool {
 		app.returnFocusFromComposerPopover()
 		app.notifyOverlay()
 		app.notifyComposer()
-		return true
-	}
-	if ensureBool(&app.profilePopoverOpen).Peek() {
-		ensureBool(&app.profilePopoverOpen).Set(false)
-		app.returnFocusFromComposerPopover()
-		app.notifyOverlay()
 		return true
 	}
 	if app.commitPopoverOpen.Peek() {
@@ -1447,6 +1479,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 		}
 	}
 	app.activeThreadID = th.ID
+	delete(app.autoUnreadThreads, th.ID)
 	if th.Unread {
 		app.setThreadUnread(th, false)
 	}
@@ -1691,14 +1724,28 @@ func (app *App) stopPairingTicker() {
 	}
 }
 
+// isThreadRunningItem mirrors client.IsSessionEffectivelyRunning on desktop's
+// projected *threadItem view model so running-state detection stays 1:1 with Layer 1.
 func isThreadRunningItem(th *threadItem) bool {
 	if th == nil {
 		return false
 	}
-	if th.Status == protocol.SessionRunning {
+	switch th.Status {
+	case protocol.SessionWaitingApproval, protocol.SessionError, protocol.SessionStopped:
+		return false
+	case protocol.SessionRunning:
 		return true
 	}
-	return len(th.Messages) > 0 && !th.Messages[len(th.Messages)-1].Done
+	for i := len(th.Messages) - 1; i >= 0; i-- {
+		m := th.Messages[i]
+		if m == nil {
+			continue
+		}
+		if m.Role == protocol.RoleAssistant && (!m.Done || m.ThoughtStreaming) {
+			return true
+		}
+	}
+	return false
 }
 
 func (app *App) isThreadRunning(th *threadItem) bool {
@@ -2747,45 +2794,41 @@ func (app *App) handleDiffHunkAction(hunkIdx int, revert bool) {
 	}
 }
 
-func (app *App) activeWorkspaceProfile() protocol.WorkspaceProfile {
+func (app *App) activeWorkspaceKind() protocol.WorkspaceKind {
 	if th := app.activeThread(); th != nil {
 		if pg := app.projectByID(th.ProjectID); pg != nil {
-			return pg.EffectiveProfile()
+			return pg.EffectiveWorkspaceKind()
 		}
 	}
 	if pg := app.activeProject(); pg != nil {
-		return pg.EffectiveProfile()
+		return pg.EffectiveWorkspaceKind()
 	}
-	return protocol.WorkspaceProfileCode
+	return protocol.WorkspaceKindGit
 }
 
 func (app *App) activeProjectIsGit() bool {
-	if th := app.activeThread(); th != nil {
-		if pg := app.projectByID(th.ProjectID); pg != nil {
-			return pg.IsGit()
-		}
-	}
-	if pg := app.activeProject(); pg != nil {
-		return pg.IsGit()
-	}
-	return true
+	return app.activeWorkspaceKind() != protocol.WorkspaceKindFolder
 }
 
 func (app *App) applyDefaultRightTabForProject(pg *projectGroup) {
 	if pg == nil || pg.ID == "" {
 		return
 	}
-	if app.lastProfileDefaultProjectID == pg.ID {
+	if app.lastWorkspaceDefaultProjectID == pg.ID {
 		return
 	}
-	app.lastProfileDefaultProjectID = pg.ID
-	if pg.EffectiveProfile() == protocol.WorkspaceProfileOffice {
+	app.lastWorkspaceDefaultProjectID = pg.ID
+	if !pg.IsGit() {
 		app.rightTab = rightTabArtifacts
+		return
+	}
+	if app.rightTab == rightTabArtifacts {
+		app.rightTab = rightTabDiff
 	}
 }
 
 func (app *App) orderedDiffFiles() []OrderedDiffFile {
-	return OrderDiffFilesForProfile(app.diffFiles, app.diffOrderMode, app.activeWorkspaceProfile())
+	return OrderDiffFilesForWorkspace(app.diffFiles, app.diffOrderMode, app.activeWorkspaceKind())
 }
 
 func (app *App) moveNav(delta int) {
@@ -4455,7 +4498,11 @@ func (app *App) sleepThread(th *threadItem) {
 }
 
 func (app *App) setThreadUnread(th *threadItem, unread bool) {
-	if th == nil || th.Unread == unread {
+	if th == nil {
+		return
+	}
+	delete(app.autoUnreadThreads, th.ID)
+	if th.Unread == unread {
 		return
 	}
 	sessionID := th.ID
@@ -5646,7 +5693,6 @@ func (app *App) View() {
 				app.modelPickerOpen.Get() ||
 				app.commitPopoverOpen.Get() ||
 				ensureBool(&app.attachMenuOpen).Get() ||
-				ensureBool(&app.profilePopoverOpen).Get() ||
 				app.commandOpen ||
 				app.timelineSearchOpen ||
 				app.keymapEditOpen

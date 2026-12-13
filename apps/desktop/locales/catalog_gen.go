@@ -10322,6 +10322,42 @@ func (msgs Messages) SidebarBadgeMuted() string {
 	return Catalog.Format(msgs.locale, "sidebarBadgeMuted", nil)
 }
 
+// SidebarStatusDotCompletedUnread says "Completed (unread)"
+// in the language the app shows.
+func SidebarStatusDotCompletedUnread() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarStatusDotCompletedUnread() })
+}
+
+// SidebarStatusDotCompletedUnread says "Completed (unread)"
+// in the language of msgs.
+func (msgs Messages) SidebarStatusDotCompletedUnread() string {
+	return Catalog.Format(msgs.locale, "sidebarStatusDotCompletedUnread", nil)
+}
+
+// SidebarStatusDotWorking says "Working"
+// in the language the app shows.
+func SidebarStatusDotWorking() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarStatusDotWorking() })
+}
+
+// SidebarStatusDotWorking says "Working"
+// in the language of msgs.
+func (msgs Messages) SidebarStatusDotWorking() string {
+	return Catalog.Format(msgs.locale, "sidebarStatusDotWorking", nil)
+}
+
+// SidebarStatusDotNeedsInput says "Needs input"
+// in the language the app shows.
+func SidebarStatusDotNeedsInput() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarStatusDotNeedsInput() })
+}
+
+// SidebarStatusDotNeedsInput says "Needs input"
+// in the language of msgs.
+func (msgs Messages) SidebarStatusDotNeedsInput() string {
+	return Catalog.Format(msgs.locale, "sidebarStatusDotNeedsInput", nil)
+}
+
 // ActionDescSessionSleep says "Put active session to sleep"
 // in the language the app shows.
 func ActionDescSessionSleep() string {
@@ -12154,66 +12190,6 @@ func WorkspaceKindFolder() string {
 // in the language of msgs.
 func (msgs Messages) WorkspaceKindFolder() string {
 	return Catalog.Format(msgs.locale, "workspaceKindFolder", nil)
-}
-
-// WorkspaceProfileLabel says "Workspace Profile"
-// in the language the app shows.
-func WorkspaceProfileLabel() string {
-	return i18n.Say(func(l string) string { return In(l).WorkspaceProfileLabel() })
-}
-
-// WorkspaceProfileLabel says "Workspace Profile"
-// in the language of msgs.
-func (msgs Messages) WorkspaceProfileLabel() string {
-	return Catalog.Format(msgs.locale, "workspaceProfileLabel", nil)
-}
-
-// WorkspaceProfileAuto says "Auto"
-// in the language the app shows.
-func WorkspaceProfileAuto() string {
-	return i18n.Say(func(l string) string { return In(l).WorkspaceProfileAuto() })
-}
-
-// WorkspaceProfileAuto says "Auto"
-// in the language of msgs.
-func (msgs Messages) WorkspaceProfileAuto() string {
-	return Catalog.Format(msgs.locale, "workspaceProfileAuto", nil)
-}
-
-// WorkspaceProfileCode says "Code"
-// in the language the app shows.
-func WorkspaceProfileCode() string {
-	return i18n.Say(func(l string) string { return In(l).WorkspaceProfileCode() })
-}
-
-// WorkspaceProfileCode says "Code"
-// in the language of msgs.
-func (msgs Messages) WorkspaceProfileCode() string {
-	return Catalog.Format(msgs.locale, "workspaceProfileCode", nil)
-}
-
-// WorkspaceProfileOffice says "Office"
-// in the language the app shows.
-func WorkspaceProfileOffice() string {
-	return i18n.Say(func(l string) string { return In(l).WorkspaceProfileOffice() })
-}
-
-// WorkspaceProfileOffice says "Office"
-// in the language of msgs.
-func (msgs Messages) WorkspaceProfileOffice() string {
-	return Catalog.Format(msgs.locale, "workspaceProfileOffice", nil)
-}
-
-// WorkspaceProfileUpdatedToast says "Workspace profile set to {profile}."
-// in the language the app shows.
-func WorkspaceProfileUpdatedToast(profile string) string {
-	return i18n.Say(func(l string) string { return In(l).WorkspaceProfileUpdatedToast(profile) })
-}
-
-// WorkspaceProfileUpdatedToast says "Workspace profile set to {profile}."
-// in the language of msgs.
-func (msgs Messages) WorkspaceProfileUpdatedToast(profile string) string {
-	return Catalog.Format(msgs.locale, "workspaceProfileUpdatedToast", map[string]any{"profile": profile})
 }
 
 // WorkspaceFolderChipTooltip says "Plain folder workspace: {path}"

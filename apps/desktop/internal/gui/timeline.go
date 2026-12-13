@@ -541,7 +541,6 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 				ui.Spacer()
 			})
 
-			app.renderHeaderWorkspaceProfilePill(isCompactCenter)
 			app.renderHeaderWideReadingBtn(isNarrowCenter)
 
 			ui.Show(func() bool {
@@ -2034,7 +2033,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 										return ""
 									}
 									return curMsg.Content
-								}).Selectable()
+								}).Style(chatProseStyle()).Selectable()
 							})
 						})
 					})
@@ -2952,7 +2951,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 										ui.Text(func() string {
 											app.themeRev.Get()
 											return app.msgs().PeerCardArtifactsLabel()
-										}).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
+										}).Style(style.FontSize(chatDetailFontSize), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
 										ui.Row().Style(style.Width(style.Fill), style.Gap(SpaceTight), style.Wrap(true)).Children(func() {
 											artSurface := style.Dynamic(func() style.Attr {
 												app.themeRev.Get()
@@ -4485,7 +4484,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 					}
 					dockW := min(float32(780), max(float32(220), dockCenterW-40))
 					textW := max(float32(160), dockW-44)
-					colsPerRow := max(18, int(textW/7.8))
+					colsPerRow := max(16, int(textW/8.4))
 
 					lineCount := 1
 					extraWraps := 0
@@ -4498,9 +4497,9 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 						}
 					}
 					rows := max(2, lineCount+extraWraps)
-					editorH := float32(rows)*21 + 6
-					if editorH < 48 {
-						editorH = 48
+					editorH := float32(rows)*24 + 6
+					if editorH < 52 {
+						editorH = 52
 					}
 					maxEditorH := float32(168)
 					if winH > 0 && winH < 620 {
@@ -4904,7 +4903,7 @@ func renderSearchHighlightedRich(spec ThemeSpec, text, query string, baseColor s
 			Style: style.TextColor(baseColor),
 		})
 	}
-	ui.Spans(spans).Selectable()
+	ui.Spans(spans).Style(chatProseStyle()).Selectable()
 	return true
 }
 

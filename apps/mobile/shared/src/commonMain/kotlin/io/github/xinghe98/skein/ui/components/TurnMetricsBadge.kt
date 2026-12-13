@@ -22,7 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,7 +41,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
@@ -52,9 +50,9 @@ import io.github.xinghe98.skein.protocol.TurnMetrics
 import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.ui.screens.formatCompactTokens
 import io.github.xinghe98.skein.ui.theme.EaseInOutStandard
+import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
-import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 
 private const val THROUGHPUT_BAR_COUNT = 5
@@ -213,7 +211,7 @@ fun TurnMetricsFooter(
         ThroughputTier.SLOW, ThroughputTier.NONE -> colors.textMuted
     }
     val tabularMono = remember {
-        SkeinTypographyTokens.monoSmall.copy(fontFeatureSettings = "tnum")
+        SkeinChatTypography.metaMono.copy(fontFeatureSettings = "tnum")
     }
 
     val activeBarAlpha = if (metrics.isLive && !reducedMotion) {
@@ -383,7 +381,7 @@ fun TurnMetricsFooter(
                                 Text(
                                     text = row.label,
                                     color = colors.text,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = SkeinChatTypography.meta,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -403,10 +401,7 @@ fun TurnMetricsFooter(
                             Text(
                                 text = row.hint,
                                 color = colors.textMuted,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 16.sp,
-                                ),
+                                style = SkeinChatTypography.meta,
                             )
                         }
                     }
@@ -422,10 +417,7 @@ fun TurnMetricsFooter(
                         Text(
                             text = skeinString(SkeinStr.timeline_turn_metrics_hint_estimated),
                             color = colors.textMuted,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp,
-                            ),
+                            style = SkeinChatTypography.meta,
                         )
                     }
                 }

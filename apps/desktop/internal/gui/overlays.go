@@ -362,7 +362,7 @@ func (app *App) renderFlashHighlightedRich(spec ThemeSpec, sourceID, text string
 	plain := flashPlainMarkdown(text)
 	targets := app.flashTargetsForSource(sourceID)
 	if len(targets) == 0 {
-		ui.Text(plain).Style(style.TextColor(baseColor.Alpha(0.45)))
+		ui.Text(plain).Style(chatProseStyle(), style.TextColor(baseColor.Alpha(0.45)))
 		return true
 	}
 
@@ -401,7 +401,7 @@ func (app *App) renderFlashHighlightedRich(spec ThemeSpec, sourceID, text string
 			Style: style.TextColor(dimColor),
 		})
 	}
-	ui.Spans(spans)
+	ui.Spans(spans).Style(chatProseStyle())
 	return true
 }
 

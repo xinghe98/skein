@@ -68,9 +68,9 @@ import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.ui.theme.ActivityCategoryLoader
+import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
-import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.SpaceHair
@@ -493,8 +493,7 @@ fun ActivitySummaryCard(
                     Text(
                         text = summaryText,
                         color = colors.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
+                        style = SkeinChatTypography.activitySummaryTitle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -682,8 +681,7 @@ private fun SubagentActivityCard(
                     Text(
                         text = "${skeinString(SkeinStr.thread_subagent_badge)} · $rawTitle",
                         color = colors.text,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
+                        style = SkeinChatTypography.activityRowTitle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -691,7 +689,7 @@ private fun SubagentActivityCard(
                         Text(
                             text = subtitle,
                             color = colors.textMuted,
-                            style = SkeinTypographyTokens.monoSmall,
+                            style = SkeinChatTypography.activityDetailMono,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -787,11 +785,10 @@ private fun ActiveActivityCompactRow(
                     text = headline,
                     color = colors.text,
                     style = if (item.category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
-                        SkeinTypographyTokens.monoMedium
+                        SkeinChatTypography.activityCommandTitle
                     } else {
-                        MaterialTheme.typography.bodySmall
+                        SkeinChatTypography.activityRowTitle
                     },
-                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -904,11 +901,10 @@ private fun ActivityDetailRow(
                     text = displayTitle,
                     color = colors.text,
                     style = if (item.category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
-                        SkeinTypographyTokens.monoMedium
+                        SkeinChatTypography.activityCommandTitle
                     } else {
-                        MaterialTheme.typography.bodySmall
+                        SkeinChatTypography.activityRowTitle
                     },
-                    fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -916,7 +912,11 @@ private fun ActivityDetailRow(
                     Text(
                         text = locationSubtitle,
                         color = if (subtitleIsFile) colors.accent else colors.textMuted,
-                        style = SkeinTypographyTokens.monoSmall,
+                        style = if (subtitleIsFile) {
+                            SkeinChatTypography.activityDetailMono
+                        } else {
+                            SkeinChatTypography.activitySubtitle
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1030,7 +1030,7 @@ private fun ActivityItemDetailPanel(
                             Text(
                                 text = metaText,
                                 color = colors.textMuted,
-                                style = SkeinTypographyTokens.monoSmall,
+                                style = SkeinChatTypography.metaMono,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
@@ -1163,7 +1163,7 @@ private fun ActivityItemDetailPanel(
                             Text(
                                 text = fallbackText,
                                 color = colors.textMuted,
-                                style = SkeinTypographyTokens.monoSmall,
+                                style = SkeinChatTypography.activityDetailMono,
                             )
                         }
                     }
@@ -1189,7 +1189,7 @@ private fun ActivityDetailSection(
         Text(
             text = label,
             color = colors.textMuted,
-            style = MaterialTheme.typography.labelMedium,
+            style = SkeinChatTypography.meta,
             fontWeight = FontWeight.SemiBold,
         )
         if (scrollableBody && useCardContainer) {
@@ -1209,7 +1209,7 @@ private fun ActivityDetailSection(
                         Text(
                             text = body,
                             color = bodyColor,
-                            style = SkeinTypographyTokens.monoSmall,
+                            style = SkeinChatTypography.activityDetailMono,
                         )
                     }
                 }
@@ -1225,7 +1225,7 @@ private fun ActivityDetailSection(
                     Text(
                         text = body,
                         color = bodyColor,
-                        style = SkeinTypographyTokens.monoSmall,
+                        style = SkeinChatTypography.activityDetailMono,
                     )
                 }
             }
@@ -1234,7 +1234,7 @@ private fun ActivityDetailSection(
                 Text(
                     text = body,
                     color = bodyColor,
-                    style = SkeinTypographyTokens.monoSmall,
+                    style = SkeinChatTypography.activityDetailMono,
                 )
             }
         }

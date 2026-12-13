@@ -3847,7 +3847,6 @@ func TestMobileBridgeOfficeRPCsAndPresenterHelpers(t *testing.T) {
 	var (
 		mu          sync.Mutex
 		deletedMems []protocol.MemoryDeleteParams
-		lastProfile protocol.ProjectSetProfileParams
 	)
 	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
 
@@ -3876,21 +3875,6 @@ func TestMobileBridgeOfficeRPCsAndPresenterHelpers(t *testing.T) {
 				resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{CurrentSeq: 0})
 			case protocol.MethodEventsSubscribe:
 				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
-			case protocol.MethodProjectSetProfile:
-				var p protocol.ProjectSetProfileParams
-				_ = json.Unmarshal(req.Params, &p)
-				mu.Lock()
-				lastProfile = p
-				mu.Unlock()
-				resp, _ = protocol.NewResponse(*req.ID, protocol.Project{
-					ID:               p.ProjectID,
-					HostID:           "local",
-					Name:             "Q4 Deck",
-					RootPath:         "/docs/q4",
-					WorkspaceKind:    protocol.WorkspaceKindFolder,
-					WorkspaceProfile: p.WorkspaceProfile,
-					UpdatedAt:        now,
-				})
 			case protocol.MethodWorkspaceArtifacts:
 				var p protocol.WorkspaceArtifactsParams
 				_ = json.Unmarshal(req.Params, &p)
@@ -4012,21 +3996,6 @@ func TestMobileBridgeOfficeRPCsAndPresenterHelpers(t *testing.T) {
 		t.Fatalf("ConnectHost: %v", err)
 	}
 
-	projJSON, err := bridge.SetProjectProfileJSON("host-office-mob", "proj-q4", "office")
-	if err != nil {
-		t.Fatalf("SetProjectProfileJSON: %v", err)
-	}
-	var proj protocol.Project
-	if err := json.Unmarshal([]byte(projJSON), &proj); err != nil || proj.WorkspaceProfile != protocol.WorkspaceProfileOffice || proj.HostID != "host-office-mob" {
-		t.Fatalf("unexpected SetProjectProfileJSON result=%s err=%v", projJSON, err)
-	}
-	mu.Lock()
-	gotProfile := lastProfile
-	mu.Unlock()
-	if gotProfile.ProjectID != "proj-q4" || gotProfile.WorkspaceProfile != protocol.WorkspaceProfileOffice {
-		t.Fatalf("unexpected server profile params: %+v", gotProfile)
-	}
-
 	artJSON, err := bridge.ListWorkspaceArtifactsJSON("host-office-mob", "proj-q4", "", "", "spreadsheet", 50)
 	if err != nil {
 		t.Fatalf("ListWorkspaceArtifactsJSON: %v", err)
@@ -4105,13 +4074,13 @@ func TestMobileBridgeOfficeRPCsAndPresenterHelpers(t *testing.T) {
 		{Path: "~$lock.xlsx", Status: "M"},
 		{Path: "q4.xlsx", Status: "M", Binary: true},
 	})
-	orderedJSON, err := bridge.OrderDiffFilesForProfileJSON(string(filesJSON), "smart", "office")
+	orderedJSON, err := bridge.OrderDiffFilesForWorkspaceJSON(string(filesJSON), "smart", "folder")
 	if err != nil {
-		t.Fatalf("OrderDiffFilesForProfileJSON: %v", err)
+		t.Fatalf("OrderDiffFilesForWorkspaceJSON: %v", err)
 	}
 	var ordered []protocol.OrderedDiffFile
 	if err := json.Unmarshal([]byte(orderedJSON), &ordered); err != nil || len(ordered) != 2 || ordered[0].Stat.Path != "q4.xlsx" {
-		t.Fatalf("unexpected OrderDiffFilesForProfileJSON: %s (%v)", orderedJSON, err)
+		t.Fatalf("unexpected OrderDiffFilesForWorkspaceJSON: %s (%v)", orderedJSON, err)
 	}
 
 	md := "# Title\n\n| A | B |\n|---|---|\n| 1 | 2 |\n"
@@ -4143,5 +4112,143 @@ func TestMobileBridgeOfficeRPCsAndPresenterHelpers(t *testing.T) {
 	var outline []protocol.OutlineHeading
 	if err := json.Unmarshal([]byte(outlineJSON), &outline); err != nil || len(outline) != 1 || outline[0].Title != "Title" {
 		t.Fatalf("unexpected ExtractMarkdownOutlineJSON: %s (%v)", outlineJSON, err)
+	}
+}
+
+type panickingMobileListener struct {
+	snapshotCalls atomic.Int32
+	deliveredCh   chan int64
+}
+
+func (p *panickingMobileListener) OnEventJSON(string, int64, string) {
+	panic("simulated JNI listener panic in OnEventJSON")
+}
+
+func (p *panickingMobileListener) OnConnectionState(string, string, bool, string) {
+	panic("simulated JNI listener panic in OnConnectionState")
+}
+
+func (p *panickingMobileListener) OnConnectionPhase(string, string, string, bool, string, string) {
+	panic("simulated JNI listener panic in OnConnectionPhase")
+}
+
+func (p *panickingMobileListener) OnSnapshotUpdated(revision int64, _ bool) {
+	n := p.snapshotCalls.Add(1)
+	if n == 1 {
+		panic("simulated JNI listener panic in OnSnapshotUpdated")
+	}
+	select {
+	case p.deliveredCh <- revision:
+	default:
+	}
+}
+
+func TestMobileBridgeUTF8CaseFoldingAndPanicRecoveryBoundaries(t *testing.T) {
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+
+	// 1. UTF-8 byte-length hazard string through Bridge office helpers.
+	hazard := "10 kΩ <br> 300 K İstanbul GROẞ"
+	tblBytes, err := json.Marshal(protocol.MarkdownTable{
+		Headers: []string{"Sensor", "Reading<BR>Notes"},
+		Rows: [][]string{
+			{"R1", hazard},
+			{"R2", "Ⱥ Ⱦ <BR/> " + hazard},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal MarkdownTable: %v", err)
+	}
+
+	tsv, err := bridge.FormatMarkdownTableTSV(string(tblBytes))
+	if err != nil {
+		t.Fatalf("FormatMarkdownTableTSV: %v", err)
+	}
+	if !strings.Contains(tsv, "10 kΩ \n 300 K İstanbul GROẞ") && !strings.Contains(tsv, "300 K İstanbul GROẞ") {
+		t.Fatalf("unexpected FormatMarkdownTableTSV output:\n%s", tsv)
+	}
+
+	csvOut, err := bridge.FormatMarkdownTableCSV(string(tblBytes), true)
+	if err != nil || !strings.Contains(csvOut, "300 K İstanbul GROẞ") {
+		t.Fatalf("unexpected FormatMarkdownTableCSV output: err=%v out=%q", err, csvOut)
+	}
+
+	md := "# " + hazard + "\n\n| Col1 | Col2 |\n| --- | --- |\n| A | " + hazard + " |\n"
+	plain := bridge.StripMarkdownToPlainText(md)
+	if !strings.Contains(plain, "300 K İstanbul GROẞ") {
+		t.Fatalf("StripMarkdownToPlainText missing UTF-8 runes:\n%s", plain)
+	}
+
+	// 2. Verify recoverErr converts runtime panics (e.g. nil *Bridge receiver dereference)
+	// into structured ERR_INTERNAL errors instead of crashing the process via SIGABRT.
+	var nilBridge *mobile.Bridge
+	panicChecks := []struct {
+		name string
+		call func() (string, error)
+	}{
+		{"SnapshotJSON", func() (string, error) { return nilBridge.SnapshotJSON() }},
+		{"GroupedSessionsJSON", func() (string, error) { return nilBridge.GroupedSessionsJSON("projects", "updated", "") }},
+		{"BuildInterleavedTimelineJSON", func() (string, error) { return nilBridge.BuildInterleavedTimelineJSON("sess-1") }},
+		{"ComputeLiveActivityStateJSON", func() (string, error) { return nilBridge.ComputeLiveActivityStateJSON() }},
+	}
+	for _, tc := range panicChecks {
+		out, pErr := tc.call()
+		if pErr == nil || out != "" {
+			t.Fatalf("%s on nil *Bridge expected recovered error, got out=%q err=%v", tc.name, out, pErr)
+		}
+		var rpcErr *protocol.RPCError
+		if !errors.As(pErr, &rpcErr) || rpcErr.ErrorCode != protocol.ErrInternal {
+			t.Fatalf("%s expected ERR_INTERNAL RPCError from recoverErr, got %T (%v)", tc.name, pErr, pErr)
+		}
+	}
+
+	// Void/string methods with recoverSilent must also survive panics without SIGABRT.
+	nilBridge.ResumeConnections()
+
+	// 3. Verify recoverSilent protects callback & background snapshotCoalescer goroutine
+	// so a panicking listener neither kills the process nor kills future coalescer deliveries.
+	panicker := &panickingMobileListener{
+		deliveredCh: make(chan int64, 4),
+	}
+	resilientBridge := mobile.NewBridge(panicker)
+	defer resilientBridge.Close()
+	resilientBridge.SetPhaseListener(panicker)
+	resilientBridge.SetSnapshotListener(panicker)
+
+	host1Bytes, _ := json.Marshal(protocol.HostInfo{
+		ID:      "host-panic-1",
+		Name:    "panic-box-1",
+		Mode:    protocol.TransportLocal,
+		Address: "http://127.0.0.1:1",
+	})
+	if err := resilientBridge.AddLocalOrSSHHostJSON(string(host1Bytes), "tok-1"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON(host-panic-1): %v", err)
+	}
+	// Wait briefly for the first OnSnapshotUpdated call (which panics and is recovered).
+	deadline := time.Now().Add(2 * time.Second)
+	for panicker.snapshotCalls.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if panicker.snapshotCalls.Load() < 1 {
+		t.Fatal("expected first OnSnapshotUpdated callback to fire")
+	}
+
+	// Trigger a second pool update and confirm snapshotCoalescer.run() survived the panic!
+	host2Bytes, _ := json.Marshal(protocol.HostInfo{
+		ID:      "host-panic-2",
+		Name:    "panic-box-2",
+		Mode:    protocol.TransportLocal,
+		Address: "http://127.0.0.1:2",
+	})
+	if err := resilientBridge.AddLocalOrSSHHostJSON(string(host2Bytes), "tok-2"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON(host-panic-2): %v", err)
+	}
+	select {
+	case rev := <-panicker.deliveredCh:
+		if rev < 2 {
+			t.Fatalf("expected revision >= 2 after recovered panic, got %d", rev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("snapshotCoalescer.run() died after first listener panic instead of recovering")
 	}
 }

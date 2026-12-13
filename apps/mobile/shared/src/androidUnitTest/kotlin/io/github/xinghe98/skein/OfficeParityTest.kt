@@ -128,7 +128,7 @@ class OfficeParityTest {
     }
 
     @Test
-    fun `local protocol rules provide TSV CSV plain text outline and office profile diff ordering`() {
+    fun `local protocol rules provide TSV CSV plain text outline and git vs folder workspace diff ordering`() {
         val table = MarkdownTableDto(
             headers = listOf("Region", "Q4 Revenue"),
             rows = listOf(
@@ -166,7 +166,7 @@ class OfficeParityTest {
         assertEquals(3, outline[2].level)
 
         val stats = listOf(
-            DiffFileStat(path = "scripts/gen_report.py", status = "M", additions = 20, deletions = 5),
+            DiffFileStat(path = "src/gen_report.py", status = "M", additions = 20, deletions = 5),
             DiffFileStat(
                 path = "reports/Q4-Revenue.xlsx",
                 status = "M",
@@ -176,13 +176,21 @@ class OfficeParityTest {
             ),
             DiffFileStat(path = "go.sum", status = "M", additions = 2, deletions = 2),
         )
-        val officeOrdered = LocalProtocolRules.orderDiffFilesForProfile(
+        val folderOrdered = LocalProtocolRules.orderDiffFilesForWorkspace(
             stats,
             ProtocolConstants.DIFF_ORDER_SMART,
-            ProtocolConstants.WORKSPACE_PROFILE_OFFICE,
+            ProtocolConstants.WORKSPACE_KIND_FOLDER,
         )
-        assertEquals("reports/Q4-Revenue.xlsx", officeOrdered.first().stat.path)
-        assertEquals(ProtocolConstants.DIFF_IMPORTANCE_CORE, officeOrdered.first().importance)
+        assertEquals("reports/Q4-Revenue.xlsx", folderOrdered.first().stat.path)
+        assertEquals(ProtocolConstants.DIFF_IMPORTANCE_CORE, folderOrdered.first().importance)
+
+        val gitOrdered = LocalProtocolRules.orderDiffFilesForWorkspace(
+            stats,
+            ProtocolConstants.DIFF_ORDER_SMART,
+            ProtocolConstants.WORKSPACE_KIND_GIT,
+        )
+        assertEquals("src/gen_report.py", gitOrdered.first().stat.path)
+        assertEquals(ProtocolConstants.DIFF_IMPORTANCE_CORE, gitOrdered.first().importance)
     }
 
     @Test
@@ -201,11 +209,9 @@ class OfficeParityTest {
             val hostId = initial.hosts.first().host.id
             val project = initial.projects.first()
 
-            // 1. Set workspace profile -> office
-            actions.onSetProjectProfile(hostId, project.id, ProtocolConstants.WORKSPACE_PROFILE_OFFICE)
-            val updatedProject = vm.uiState.value.projects.first { it.id == project.id }
-            assertEquals(ProtocolConstants.WORKSPACE_PROFILE_OFFICE, updatedProject.workspaceProfile)
-            assertEquals(ProtocolConstants.WORKSPACE_PROFILE_OFFICE, updatedProject.effectiveProfile)
+            // 1. Project workspace kind defaults automatically from Git detection
+            assertTrue(project.isGit)
+            assertEquals(ProtocolConstants.WORKSPACE_KIND_GIT, project.effectiveWorkspaceKind)
 
             // 2. Load workspace artifacts
             actions.onLoadWorkspaceArtifacts(hostId, project.id, "", "", "")
@@ -253,13 +259,27 @@ class OfficeParityTest {
             assertFalse(vm.uiState.value.wideReadingMode)
             actions.onToggleWideReading()
             assertTrue(vm.uiState.value.wideReadingMode)
-            assertTrue(
-                actions.onOrderDiffFilesForProfile(
-                    listOf(DiffFileStat(path = "deck.pptx", binary = true)),
-                    DiffOrderMode.SMART,
-                    ProtocolConstants.WORKSPACE_PROFILE_OFFICE,
-                ).isNotEmpty(),
+            val mixedStats = listOf(
+                DiffFileStat(path = "scripts/gen_report.py", status = "M", additions = 20, deletions = 5),
+                DiffFileStat(
+                    path = "deck.pptx",
+                    status = "M",
+                    binary = true,
+                    category = ProtocolConstants.ARTIFACT_CATEGORY_PRESENTATION,
+                ),
             )
+            val folderOrdered = actions.onOrderDiffFilesForWorkspace(
+                mixedStats,
+                DiffOrderMode.SMART,
+                ProtocolConstants.WORKSPACE_KIND_FOLDER,
+            )
+            assertEquals("deck.pptx", folderOrdered.first().stat.path)
+            val gitOrdered = actions.onOrderDiffFilesForWorkspace(
+                mixedStats,
+                DiffOrderMode.SMART,
+                ProtocolConstants.WORKSPACE_KIND_GIT,
+            )
+            assertEquals("scripts/gen_report.py", gitOrdered.first().stat.path)
         } finally {
             vm.close()
         }

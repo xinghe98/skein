@@ -18,7 +18,7 @@ const (
 	thinkingStaticPhase    = math.Pi / 6.0
 	// assistantMetaRowH is the fixed height of the per-reply meta row
 	// ([slot] Harness · Thinking 3s ›) that heads every assistant reply.
-	assistantMetaRowH = float32(20)
+	assistantMetaRowH = float32(22)
 	// assistantMetaSlot is the single 14px leading slot shared by the live
 	// loader and the harness glyph, so the row never changes width.
 	assistantMetaSlot = float32(14)
@@ -172,7 +172,7 @@ func (app *App) ensureThoughtMdOpts() *markdown.Options {
 	return &app.thoughtMdOpts
 }
 
-// renderAssistantHarnessAndThought renders the fixed 20px meta row that heads
+// renderAssistantHarnessAndThought renders the fixed 22px meta row that heads
 // every assistant reply plus, when expanded, the verbatim thinking body.
 func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, msgID int, msgIdxFn func() int) {
 	c := ui.Current()
@@ -442,7 +442,7 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 				_, name := resolveHarness()
 				return name
 			}).Key(fmt.Sprintf("asst-harness-%d", msgID)).
-				Style(s.FontSize(12), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+				Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 
 			// 3. Thinking fragment.
 			type metaFragKey struct {
@@ -463,21 +463,21 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 						ui.Row().Key(fmt.Sprintf("asst-meta-fade-%d", msgID)).
 							Style(s.Gap(Space1), s.Align(s.Center), ui.LiveOpacity(fadeOpacity)).
 							Children(func() {
-								ui.Text("·").Style(s.FontSize(12), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
+								ui.Text("·").Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
 								ui.Text(func() string { return fadeLabelSig.Get() + " ›" }).
-									Style(s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
+									Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
 							})
 					})
 					return
 				}
 
-				ui.Text("·").Style(s.FontSize(12), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+				ui.Text("·").Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 				labelCol := s.Palette.TextMuted
 				if k.state == metaStreaming {
 					labelCol = s.Palette.Text
 				}
 				if !k.canToggle {
-					ui.Text(labelTextFn).Style(s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(labelCol))
+					ui.Text(labelTextFn).Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(labelCol))
 					return
 				}
 
@@ -528,7 +528,7 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 					app.notifyTimeline()
 				})
 				btn.Children(func() {
-					ui.Text(labelTextFn).Style(s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(labelCol))
+					ui.Text(labelTextFn).Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(labelCol))
 					ui.Text(func() string {
 						app.timelineRev.Get()
 						_, curMsg := resolve()
@@ -536,7 +536,7 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 							return "⌄"
 						}
 						return "›"
-					}).Style(s.FontSize(12), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
+					}).Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
 				})
 			})
 
@@ -581,7 +581,7 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 				ui.Text(pillText).
 					Key(fmt.Sprintf("asst-peer-trigger-%d", msgID)).
 					Style(
-						s.FontSize(10),
+						s.FontSize(chatBadgeFontSize),
 						s.FontWeight(s.Bold),
 						s.SingleLine(true),
 						s.NoShrink(true),
@@ -679,7 +679,7 @@ func (app *App) renderExpandedThoughtBody(spec ThemeSpec, threadID string, msgID
 			ui.Text(func() string {
 				app.themeRev.Get()
 				return app.msgs().TimelineThinkingWaiting()
-			}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			}).Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.TextColor(s.Palette.TextMuted))
 		})
 	})
 }
@@ -705,11 +705,11 @@ func syncThoughtMarkdownTheme(dst *markdown.Theme, t *ui.Theme, spec ThemeSpec) 
 		ruleColor = t.TextMuted.Alpha(0.30)
 	}
 
-	dst.FontSize = 12
-	dst.Font = t.Font
+	dst.FontSize = chatThoughtFontSize
+	dst.Font = platformChatFont()
 	dst.CodeFont = ""
-	dst.LineHeight = 1.5
-	dst.CodeLineHeight = 1.45
+	dst.LineHeight = chatThoughtLineHeight
+	dst.CodeLineHeight = chatCodeLineHeight
 	dst.Text = t.TextMuted
 	dst.Muted = t.TextMuted
 	dst.Strong = t.Text

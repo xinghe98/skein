@@ -217,7 +217,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (119/119 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (118/118 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -232,7 +232,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "TokenListener"
     ]
 
-    /// Complete registry of all 119 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    /// Complete registry of all 118 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
     public static let supportedBridgeMethods: Set<String> = [
         "AddLocalOrSSHHostJSON",
         "AllApprovalsJSON",
@@ -291,7 +291,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "OpenPTYJSON",
         "OpenProjectJSON",
         "OpenProjectParamsJSON",
-        "OrderDiffFilesForProfileJSON",
+        "OrderDiffFilesForWorkspaceJSON",
         "OrderDiffFilesJSON",
         "ParsePairingPreviewJSON",
         "ParseUnifiedPatchJSON",
@@ -327,7 +327,6 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "SetPTYListener",
         "SetPeerPolicyJSON",
         "SetPhaseListener",
-        "SetProjectProfileJSON",
         "SetSessionAccessMode",
         "SetSessionHarnessJSON",
         "SetSessionHarnessParamsJSON",
@@ -826,12 +825,12 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     )
                 )
 
-            case "OrderDiffFilesForProfileJSON":
+            case "OrderDiffFilesForWorkspaceJSON":
                 return encodeResult(
                     try bridge.orderDiffFiles(
-                        forProfileJSON: stringArg(args, 0),
+                        forWorkspaceJSON: stringArg(args, 0),
                         mode: stringArg(args, 1),
-                        profile: stringArg(args, 2)
+                        workspaceKind: stringArg(args, 2)
                     )
                 )
 
@@ -1067,15 +1066,6 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
             case "SetPhaseListener":
                 bridge.setPhaseListener(listenerEnabledArg(args, 0) ? phaseAdapter : nil)
                 return encodeVoid()
-
-            case "SetProjectProfileJSON":
-                return encodeResult(
-                    try bridge.setProjectProfileJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1),
-                        workspaceProfile: stringArg(args, 2)
-                    )
-                )
 
             case "SetSessionAccessMode":
                 try bridge.setSessionAccessMode(

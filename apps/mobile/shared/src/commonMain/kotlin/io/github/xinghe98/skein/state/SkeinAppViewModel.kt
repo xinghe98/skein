@@ -67,7 +67,10 @@ import io.github.xinghe98.skein.protocol.WorkspaceBackupEntry
 import io.github.xinghe98.skein.protocol.WorkspaceReadFileResult
 import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.security.TokenStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,13 +83,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 enum class MainTab {
     SESSIONS,
@@ -109,16 +111,21 @@ enum class SessionFilter {
     IDLE,
 }
 
-internal fun matchesSessionFilter(session: Session, filter: SessionFilter): Boolean = when (filter) {
+internal fun matchesSessionFilter(
+    session: Session,
+    filter: SessionFilter,
+    timeline: SessionTimeline? = null,
+): Boolean = when (filter) {
     SessionFilter.ALL -> true
     SessionFilter.NEEDS_APPROVAL ->
         session.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
             session.unreadApprovals > 0 ||
             session.status == ProtocolConstants.SESSION_ERROR
-    SessionFilter.RUNNING -> session.status == ProtocolConstants.SESSION_RUNNING
+    SessionFilter.RUNNING -> isSessionEffectivelyRunning(session, timeline)
     SessionFilter.IDLE ->
-        session.status == ProtocolConstants.SESSION_IDLE ||
-            session.status == ProtocolConstants.SESSION_STOPPED
+        !isSessionEffectivelyRunning(session, timeline) &&
+            (session.status == ProtocolConstants.SESSION_IDLE ||
+                session.status == ProtocolConstants.SESSION_STOPPED)
 }
 
 private const val MAX_AUTO_TITLE_CJK_RUNES = 24
@@ -636,7 +643,7 @@ data class SkeinUiState(
         get() = if (showArchivedSessions) sessions else sessions.filterNot { it.archived }
 
     val filteredSessions: List<Session>
-        get() = visibleSessions.filter { s -> matchesSessionFilter(s, sessionFilter) }
+        get() = visibleSessions.filter { s -> matchesSessionFilter(s, sessionFilter, timelines[s.id]) }
 
     val needsYouSessions: List<Session>
         get() = visibleSessions.filter { s ->
@@ -647,12 +654,12 @@ data class SkeinUiState(
 
     val workingSessions: List<Session>
         get() = visibleSessions.filter { s ->
-            s.status == ProtocolConstants.SESSION_RUNNING && s.unreadApprovals == 0
+            isSessionEffectivelyRunning(s, timelines[s.id]) && s.unreadApprovals == 0
         }
 
     val settledSessions: List<Session>
         get() = visibleSessions.filter { s ->
-            s.status != ProtocolConstants.SESSION_RUNNING &&
+            !isSessionEffectivelyRunning(s, timelines[s.id]) &&
                 s.status != ProtocolConstants.SESSION_WAITING_APPROVAL &&
                 s.status != ProtocolConstants.SESSION_ERROR &&
                 s.unreadApprovals == 0
@@ -734,6 +741,7 @@ data class SkeinUiState(
             projects = projects,
             worktrees = worktrees,
             sessions = sessions.associateBy { it.id },
+            timelines = timelines,
             approvals = approvals.groupBy { it.sessionId },
         )
 
@@ -880,7 +888,9 @@ class SkeinAppViewModel(
     private val liveClientFactory: () -> SkeinMobileClient = { createPlatformLiveClient() },
     private val demoClientFactory: () -> SkeinMobileClient = { DemoPreviewBridgeClient() },
     private val nowMsProvider: () -> Long = { currentEpochMillis() },
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val scope: CoroutineScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, _ -> },
+    ),
     private val onLocaleApplied: (AppLanguage) -> Unit = {},
     private val soundPlayer: SkeinSoundPlayer = SkeinSoundPlayer(
         initialPrefs = preferences.getSoundPrefs(),
@@ -909,8 +919,15 @@ class SkeinAppViewModel(
     val uiState: StateFlow<SkeinUiState> = _uiState.asStateFlow()
 
     private val vmJob = SupervisorJob(scope.coroutineContext[Job])
-    private val vmScope = CoroutineScope(scope.coroutineContext + vmJob)
+    private val vmScope = CoroutineScope(
+        if (scope.coroutineContext[CoroutineExceptionHandler] != null) {
+            scope.coroutineContext + vmJob
+        } else {
+            scope.coroutineContext + vmJob + CoroutineExceptionHandler { _, _ -> }
+        },
+    )
 
+    @kotlin.concurrent.Volatile
     private var activeClient: SkeinMobileClient? = null
     private var collectorJobs: List<Job> = emptyList()
     private var countdownJob: Job? = null
@@ -935,7 +952,7 @@ class SkeinAppViewModel(
 
     init {
         soundPlayer.setPrefs(preferences.getSoundPrefs())
-        liveActivityBridge.setEnabled(preferences.isLiveUpdatesEnabled())
+        runCatching { liveActivityBridge.setEnabled(preferences.isLiveUpdatesEnabled()) }
         attachClient(demoMode = preferences.isDemoMode(), restorePersisted = true)
     }
 
@@ -1181,7 +1198,7 @@ class SkeinAppViewModel(
     fun setLanguage(language: AppLanguage) {
         preferences.setLanguage(language)
         val effectiveLocale = resolveEffectiveLocaleTag(language.tag)
-        activeClient?.setLocale(effectiveLocale)
+        runCatching { activeClient?.setLocale(effectiveLocale) }
         _uiState.update { it.copy(language = language) }
         onLocaleApplied(language)
         forwardLiveActivity(_uiState.value.liveActivitySnapshot)
@@ -1277,8 +1294,10 @@ class SkeinAppViewModel(
     }
 
     fun onQrPayloadScanned(rawPayload: String) {
-        if (_uiState.value.pairingDraft.rawInput == rawPayload) return
-        onPairingInputChanged(rawPayload)
+        vmScope.launch {
+            if (_uiState.value.pairingDraft.rawInput == rawPayload) return@launch
+            onPairingInputChanged(rawPayload)
+        }
     }
 
     fun clearPairingDraft() {
@@ -1299,7 +1318,7 @@ class SkeinAppViewModel(
             val result = client.registerAndConnectPairing(draft.rawInput.trim())
             result.onSuccess { host ->
                 if (!_uiState.value.demoMode) {
-                    tokenStore.saveHost(host)
+                    runCatching { tokenStore.saveHost(host) }
                 }
                 countdownJob?.cancel()
                 _uiState.update {
@@ -1386,9 +1405,9 @@ class SkeinAppViewModel(
      * pings so stale half-open sockets recover immediately without waiting for backoff.
      */
     fun onAppForeground() {
-        if (_uiState.value.demoMode) return
-        val client = activeClient ?: return
         vmScope.launch {
+            if (_uiState.value.demoMode) return@launch
+            val client = activeClient ?: return@launch
             client.resumeConnections()
         }
     }
@@ -1399,9 +1418,9 @@ class SkeinAppViewModel(
      * so background WSS/Relay tunnels recover immediately without waiting for backoff.
      */
     fun onNetworkAvailable() {
-        if (_uiState.value.demoMode) return
-        val client = activeClient ?: return
         vmScope.launch {
+            if (_uiState.value.demoMode) return@launch
+            val client = activeClient ?: return@launch
             client.resumeConnections()
         }
     }
@@ -1414,7 +1433,7 @@ class SkeinAppViewModel(
         vmScope.launch {
             client.removeHost(hostId)
             if (!_uiState.value.demoMode) {
-                tokenStore.removeHost(hostId)
+                runCatching { tokenStore.removeHost(hostId) }
             }
             _uiState.update { cur ->
                 cur.copy(archivedSessions = cur.archivedSessions.filterNot { it.hostId == hostId })
@@ -1464,7 +1483,7 @@ class SkeinAppViewModel(
         vmScope.launch {
             client.addHostManually(host, token.trim(), 0L).onSuccess { registered ->
                 if (!_uiState.value.demoMode) {
-                    tokenStore.saveHost(registered, token.trim())
+                    runCatching { tokenStore.saveHost(registered, token.trim()) }
                 }
                 if (autoConnect) {
                     client.connectHost(registered.id)
@@ -1579,11 +1598,13 @@ class SkeinAppViewModel(
     ): List<SidebarGroup> {
         val client = activeClient
         if (client != null) {
-            return runCatching {
-                client.groupedSessions(groupMode, sortOrder, query)
-            }.getOrElse {
-                SidebarGroupingFallback.groupSessions(state.toGroupingSnapshot(), groupMode, sortOrder, query)
-            }
+            return SidebarGroupingFallback.sanitizeGroups(
+                runCatching {
+                    client.groupedSessions(groupMode, sortOrder, query)
+                }.getOrElse {
+                    SidebarGroupingFallback.groupSessions(state.toGroupingSnapshot(), groupMode, sortOrder, query)
+                },
+            )
         }
         return SidebarGroupingFallback.groupSessions(state.toGroupingSnapshot(), groupMode, sortOrder, query)
     }
@@ -1655,7 +1676,7 @@ class SkeinAppViewModel(
     fun setLiveUpdatesEnabled(enabled: Boolean) {
         preferences.setLiveUpdatesEnabled(enabled)
         _uiState.update { it.copy(liveUpdatesEnabled = enabled) }
-        liveActivityBridge.setEnabled(enabled)
+        runCatching { liveActivityBridge.setEnabled(enabled) }
         if (enabled) {
             forwardLiveActivity(_uiState.value.liveActivitySnapshot)
         } else {
@@ -1690,7 +1711,6 @@ class SkeinAppViewModel(
         hostId: String,
         rootPath: String,
         name: String = "",
-        workspaceProfile: String = ProtocolConstants.WORKSPACE_PROFILE_AUTO,
     ) {
         val trimmedPath = rootPath.trim()
         if (trimmedPath.isEmpty()) {
@@ -1698,15 +1718,8 @@ class SkeinAppViewModel(
             return
         }
         val client = activeClient ?: return
-        val normalizedProfile = workspaceProfile.trim().lowercase()
         vmScope.launch {
-            client.openProjectWithName(hostId, trimmedPath, name.trim()).onSuccess { openedProj ->
-                var proj = openedProj
-                if (normalizedProfile.isNotEmpty() && normalizedProfile != ProtocolConstants.WORKSPACE_PROFILE_AUTO) {
-                    client.setProjectProfile(hostId, proj.id, normalizedProfile).onSuccess { updated ->
-                        proj = updated
-                    }
-                }
+            client.openProjectWithName(hostId, trimmedPath, name.trim()).onSuccess { proj ->
                 _uiState.update { cur ->
                     val mergedProjects = if (cur.projects.any { it.id == proj.id }) {
                         cur.projects.map { if (it.id == proj.id) proj else it }
@@ -1731,26 +1744,8 @@ class SkeinAppViewModel(
                 if (proj.isGit && !hasBranches) {
                     refreshBranches(hostId, proj.id)
                 }
-                if (!proj.isGit || proj.effectiveProfile == ProtocolConstants.WORKSPACE_PROFILE_OFFICE) {
+                if (!proj.isGit) {
                     loadWorkspaceArtifacts(hostId, proj.id, "")
-                }
-            }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
-            }
-        }
-    }
-
-    fun setProjectProfile(hostId: String, projectId: String, profile: String) {
-        val normalized = profile.trim().lowercase().ifEmpty { ProtocolConstants.WORKSPACE_PROFILE_AUTO }
-        val resolvedHostId = _uiState.value.resolveHostId(hostId)
-        val client = activeClient ?: return
-        vmScope.launch {
-            client.setProjectProfile(resolvedHostId, projectId, normalized).onSuccess { updated ->
-                _uiState.update { cur ->
-                    val nextProjects = cur.projects.map { p ->
-                        if (p.id == projectId) updated else p
-                    }
-                    cur.copy(projects = nextProjects)
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
@@ -1865,25 +1860,39 @@ class SkeinAppViewModel(
         path: String,
         onResult: (Result<Pair<WorkspaceReadFileResult, ByteArray>>) -> Unit,
     ) {
+        fun deliverResult(res: Result<Pair<WorkspaceReadFileResult, ByteArray>>) {
+            try {
+                onResult(res)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+            }
+        }
         val trimmedPath = path.trim()
         if (trimmedPath.isEmpty()) {
-            onResult(Result.failure(IllegalArgumentException("empty file path")))
+            deliverResult(Result.failure(IllegalArgumentException("empty file path")))
             return
         }
         val client = activeClient
         if (client == null) {
-            onResult(Result.failure(IllegalStateException("no active client")))
+            deliverResult(Result.failure(IllegalStateException("no active client")))
             return
         }
         val resolvedHostId = _uiState.value.resolveHostId(hostId)
         vmScope.launch {
-            val res = client.readWorkspaceFileAll(
-                hostId = resolvedHostId,
-                projectId = projectId,
-                worktreeId = worktreeId,
-                filePath = trimmedPath,
-            ).map { (bytes, meta) -> meta to bytes }
-            onResult(res)
+            val res = try {
+                client.readWorkspaceFileAll(
+                    hostId = resolvedHostId,
+                    projectId = projectId,
+                    worktreeId = worktreeId,
+                    filePath = trimmedPath,
+                ).map { (bytes, meta) -> meta to bytes }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            deliverResult(res)
         }
     }
 
@@ -3259,13 +3268,13 @@ class SkeinAppViewModel(
     ): List<OrderedDiffFile> =
         activeClient?.orderDiffFiles(files, mode.id) ?: LocalProtocolRules.orderDiffFiles(files, mode.id)
 
-    fun orderDiffFilesForProfile(
+    fun orderDiffFilesForWorkspace(
         files: List<DiffFileStat>,
         mode: DiffOrderMode = _uiState.value.diffOrder,
-        profile: String = ProtocolConstants.WORKSPACE_PROFILE_CODE,
+        workspaceKind: String = ProtocolConstants.WORKSPACE_KIND_GIT,
     ): List<OrderedDiffFile> =
-        activeClient?.orderDiffFilesForProfile(files, mode.id, profile)
-            ?: LocalProtocolRules.orderDiffFilesForProfile(files, mode.id, profile)
+        activeClient?.orderDiffFilesForWorkspace(files, mode.id, workspaceKind)
+            ?: LocalProtocolRules.orderDiffFilesForWorkspace(files, mode.id, workspaceKind)
 
     fun formatTableTSV(table: MarkdownTableDto): String =
         activeClient?.formatMarkdownTableTSV(table) ?: LocalProtocolRules.formatMarkdownTableTSV(table)
@@ -3283,7 +3292,9 @@ class SkeinAppViewModel(
         activeClient?.parseUnifiedPatch(patch) ?: emptyList()
 
     fun buildInterleavedTimeline(sessionId: String): List<TimelineRenderItemDto> =
-        activeClient?.buildInterleavedTimeline(sessionId) ?: emptyList()
+        LocalPresenterRules.ensureUniqueTimelineRenderKeys(
+            activeClient?.buildInterleavedTimeline(sessionId) ?: emptyList(),
+        )
 
     fun buildAttentionBuckets(): AttentionBucketsDto =
         activeClient?.buildAttentionBuckets() ?: AttentionBucketsDto()
@@ -3518,13 +3529,13 @@ class SkeinAppViewModel(
         countdownJob?.cancel()
         inviteCountdownJob?.cancel()
         collectorJobs.forEach { it.cancel() }
-        activeClient?.close()
+        runCatching { activeClient?.close() }
         vmJob.cancel()
     }
 
     private fun attachClient(demoMode: Boolean, restorePersisted: Boolean) {
         collectorJobs.forEach { it.cancel() }
-        activeClient?.close()
+        runCatching { activeClient?.close() }
         hasBaselineSnapshot = false
         prevApprovalIds = emptySet()
         prevSessionStatusById = emptyMap()
@@ -3537,10 +3548,10 @@ class SkeinAppViewModel(
         val client = if (demoMode) demoClientFactory() else liveClientFactory()
         activeClient = client
 
-        client.setLocale(resolveEffectiveLocaleTag(_uiState.value.language.tag))
+        runCatching { client.setLocale(resolveEffectiveLocaleTag(_uiState.value.language.tag)) }
 
         val savedRecords = if (restorePersisted && !demoMode) {
-            tokenStore.getAllHosts()
+            runCatching { tokenStore.getAllHosts() }.getOrDefault(emptyList())
         } else {
             emptyList()
         }
@@ -3577,7 +3588,7 @@ class SkeinAppViewModel(
         val tokenJob = vmScope.launch {
             client.issuedTokens.collect { ev ->
                 if (!_uiState.value.demoMode) {
-                    tokenStore.saveToken(ev.hostId, ev.accessToken)
+                    runCatching { tokenStore.saveToken(ev.hostId, ev.accessToken) }
                 }
             }
         }
@@ -3684,6 +3695,7 @@ class SkeinAppViewModel(
         val currentHostPhases = snap.hosts.associate { it.host.id to it.phase }
 
         val hostsWithTurnCompletion = mutableSetOf<String>()
+        val autoClearUnreadSessionIds = mutableListOf<String>()
         if (hasBaselineSnapshot) {
             val unmutedApprovalAdded = allApprovals.any { req ->
                 req.approvalId !in prevApprovalIds && snap.sessions[req.sessionId]?.muted != true
@@ -3693,6 +3705,7 @@ class SkeinAppViewModel(
             }
             var sawDone = false
             var sawAttention = false
+            val viewedSessionId = (_uiState.value.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
             snap.sessions.forEach { (sid, sess) ->
                 val prevStatus = prevSessionStatusById[sid]
                 if (prevStatus == ProtocolConstants.SESSION_RUNNING &&
@@ -3702,6 +3715,10 @@ class SkeinAppViewModel(
                         sawDone = true
                     }
                     hostsWithTurnCompletion += sess.hostId
+                    val currentlyViewing = viewedSessionId == sid
+                    if (sess.unread && currentlyViewing) {
+                        autoClearUnreadSessionIds += sid
+                    }
                 }
                 if (prevStatus != ProtocolConstants.SESSION_ERROR &&
                     sess.status == ProtocolConstants.SESSION_ERROR
@@ -3759,7 +3776,7 @@ class SkeinAppViewModel(
                         }
                     }
                     if (shouldFlush) {
-                        tokenStore.updateHostSeq(hid, seq)
+                        runCatching { tokenStore.updateHostSeq(hid, seq) }
                     }
                 }
             }
@@ -3790,9 +3807,11 @@ class SkeinAppViewModel(
         val optKeys = mapLock.withLock { optimisticPeerPolicyKeys.toSet() }
         val curMode = _uiState.value.groupMode
         val curSort = _uiState.value.sortOrder
-        val computedGroups = runCatching {
-            activeClient?.groupedSessions(curMode, curSort, "")
-        }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, curMode, curSort, "")
+        val computedGroups = SidebarGroupingFallback.sanitizeGroups(
+            runCatching {
+                activeClient?.groupedSessions(curMode, curSort, "")
+            }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, curMode, curSort, ""),
+        )
 
         val inFlightConnectingIds = mapLock.withLock { connectingHostIds.toSet() }
         val effectiveSnapHosts = snap.hosts.map { hs ->
@@ -3800,6 +3819,15 @@ class SkeinAppViewModel(
                 hs.copy(phase = connectingPhaseForMode(hs.activeMode.ifBlank { hs.host.mode }))
             } else {
                 hs
+            }
+        }
+
+        val effectiveOrderedSessions = if (autoClearUnreadSessionIds.isEmpty()) {
+            orderedSessions
+        } else {
+            val autoClearSet = autoClearUnreadSessionIds.toSet()
+            orderedSessions.map { sess ->
+                if (sess.id in autoClearSet && sess.unread) sess.copy(unread = false) else sess
             }
         }
 
@@ -3839,9 +3867,11 @@ class SkeinAppViewModel(
             val groupsForState = if (cur.groupMode == curMode && cur.sortOrder == curSort) {
                 computedGroups
             } else {
-                runCatching {
-                    activeClient?.groupedSessions(cur.groupMode, cur.sortOrder, "")
-                }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, cur.groupMode, cur.sortOrder, "")
+                SidebarGroupingFallback.sanitizeGroups(
+                    runCatching {
+                        activeClient?.groupedSessions(cur.groupMode, cur.sortOrder, "")
+                    }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, cur.groupMode, cur.sortOrder, ""),
+                )
             }
             cur.copy(
                 hosts = resolvedHosts,
@@ -3849,7 +3879,7 @@ class SkeinAppViewModel(
                 worktrees = snap.worktrees,
                 branches = snap.branches,
                 worktreeFiles = snap.worktreeFiles,
-                sessions = orderedSessions,
+                sessions = effectiveOrderedSessions,
                 groupedSessions = groupsForState,
                 sessionCommands = snap.sessionCommands,
                 timelines = mergedTimelines,
@@ -3863,6 +3893,9 @@ class SkeinAppViewModel(
                 schemaVersion = bridgeState.schemaVersion,
                 liveActivitySnapshot = liveSnap,
             )
+        }
+        autoClearUnreadSessionIds.forEach { sid ->
+            setSessionUnread(sid, false)
         }
         if (newlyLiveHostIds.isNotEmpty()) {
             val postState = _uiState.value
@@ -3887,17 +3920,17 @@ class SkeinAppViewModel(
         if (!state.liveUpdatesEnabled) {
             if (wasLiveActivityActive) {
                 wasLiveActivityActive = false
-                liveActivityBridge.end()
+                runCatching { liveActivityBridge.end() }
             }
             return
         }
         val effLocale = resolveEffectiveLocaleTag(state.language.tag)
         if (snapshot.active) {
             wasLiveActivityActive = true
-            liveActivityBridge.sync(snapshot, state.theme.id, effLocale)
+            runCatching { liveActivityBridge.sync(snapshot, state.theme.id, effLocale) }
         } else if (wasLiveActivityActive) {
             wasLiveActivityActive = false
-            liveActivityBridge.end(snapshot, state.theme.id, effLocale)
+            runCatching { liveActivityBridge.end(snapshot, state.theme.id, effLocale) }
         }
     }
 
@@ -3916,7 +3949,7 @@ class SkeinAppViewModel(
             }
         }
         if (shouldPersist) {
-            tokenStore.updateHostSeq(hostId, seq)
+            runCatching { tokenStore.updateHostSeq(hostId, seq) }
         }
     }
 
@@ -3942,11 +3975,12 @@ class SkeinAppViewModel(
 
     private fun extractConflictFilesFromJson(raw: String): List<String> {
         return runCatching {
-            val obj = ProtocolJson.parseToJsonElement(raw).jsonObject
+            val obj = ProtocolJson.parseToJsonElement(raw) as? JsonObject
+                ?: return@runCatching emptyList()
             val arr = obj["conflicts"] as? JsonArray
                 ?: obj["conflict_files"] as? JsonArray
                 ?: return@runCatching emptyList()
-            arr.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            arr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
         }.getOrDefault(emptyList())
     }
 

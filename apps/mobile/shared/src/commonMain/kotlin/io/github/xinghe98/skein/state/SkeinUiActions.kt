@@ -65,8 +65,6 @@ data class SkeinUiActions(
 
     // Projects, Worktrees, Branches, Files, Diff & Linear Merge
     val onOpenProject: (hostId: String, rootPath: String, name: String) -> Unit = { _, _, _ -> },
-    val onOpenProjectWithProfile: (hostId: String, rootPath: String, name: String, profile: String) -> Unit = { _, _, _, _ -> },
-    val onSetProjectProfile: (hostId: String, projectId: String, profile: String) -> Unit = { _, _, _ -> },
     val onRemoveProject: (hostId: String, projectId: String) -> Unit = { _, _ -> },
     val onRefreshWorktrees: (hostId: String, projectId: String) -> Unit = { _, _ -> },
     val onCreateWorktree: (hostId: String, projectId: String, branch: String, baseBranch: String) -> Unit = { _, _, _, _ -> },
@@ -186,8 +184,8 @@ data class SkeinUiActions(
     val orderDiffFiles: (List<DiffFileStat>, DiffOrderMode) -> List<OrderedDiffFile> = { files, mode ->
         LocalProtocolRules.orderDiffFiles(files, mode.id)
     },
-    val onOrderDiffFilesForProfile: (List<DiffFileStat>, DiffOrderMode, String) -> List<OrderedDiffFile> = { files, mode, profile ->
-        LocalProtocolRules.orderDiffFilesForProfile(files, mode.id, profile)
+    val onOrderDiffFilesForWorkspace: (List<DiffFileStat>, DiffOrderMode, String) -> List<OrderedDiffFile> = { files, mode, workspaceKind ->
+        LocalProtocolRules.orderDiffFilesForWorkspace(files, mode.id, workspaceKind)
     },
     val onFormatTableTSV: (MarkdownTableDto) -> String = { LocalProtocolRules.formatMarkdownTableTSV(it) },
     val onFormatTableCSV: (MarkdownTableDto, Boolean) -> String = { table, withBom ->
@@ -274,9 +272,7 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onDismissPairInvite = ::dismissPairInvite,
         onRefreshPairedClients = ::refreshPairedClients,
         onRevokePairedClient = ::revokePairedClient,
-        onOpenProject = { hostId, rootPath, name -> openProject(hostId, rootPath, name) },
-        onOpenProjectWithProfile = ::openProject,
-        onSetProjectProfile = ::setProjectProfile,
+        onOpenProject = ::openProject,
         onRemoveProject = ::removeProject,
         onRefreshWorktrees = ::refreshWorktrees,
         onCreateWorktree = ::createWorktree,
@@ -345,7 +341,7 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onUpdatePeerPolicy = ::updatePeerPolicy,
         classifyApprovalBoundary = ::classifyApprovalBoundary,
         orderDiffFiles = ::orderDiffFiles,
-        onOrderDiffFilesForProfile = ::orderDiffFilesForProfile,
+        onOrderDiffFilesForWorkspace = ::orderDiffFilesForWorkspace,
         onFormatTableTSV = ::formatTableTSV,
         onFormatTableCSV = ::formatTableCSV,
         onStripMarkdownToPlainText = ::stripMarkdownToPlainText,

@@ -193,8 +193,8 @@ func (app *App) renderRightPanel(_ ThemeSpec) {
 }
 
 func (app *App) rightPanelTabsForActiveWorkspace() []int {
-	if app.activeWorkspaceProfile() == protocol.WorkspaceProfileOffice {
-		if !app.activeProjectIsGit() && len(app.diffFiles) == 0 {
+	if !app.activeProjectIsGit() {
+		if len(app.diffFiles) == 0 {
 			return []int{rightTabArtifacts, rightTabFiles, rightTabOutline, rightTabPlan}
 		}
 		return []int{rightTabArtifacts, rightTabDiff, rightTabFiles, rightTabOutline, rightTabPlan}

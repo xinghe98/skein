@@ -124,6 +124,32 @@ private val WHERE_LIST_HEIGHT = 260.dp
 private val MODEL_LIST_HEIGHT = 280.dp
 private val EFFORT_SECTION_HEIGHT = 64.dp
 
+internal fun <T> buildUniqueLazyKeys(
+    items: List<T>,
+    reservedKeys: Set<String> = emptySet(),
+    baseKeySelector: (index: Int, item: T) -> String,
+): List<String> {
+    if (items.isEmpty()) return emptyList()
+    val used = HashSet<String>(items.size + reservedKeys.size)
+    used.addAll(reservedKeys)
+    val dupCounts = HashMap<String, Int>()
+    return items.mapIndexed { index, item ->
+        val raw = baseKeySelector(index, item).trim().ifEmpty { "lazy-item-$index" }
+        if (used.add(raw)) {
+            raw
+        } else {
+            var nextDup = (dupCounts[raw] ?: 0) + 1
+            var candidate = "$raw#dup$nextDup"
+            while (!used.add(candidate)) {
+                nextDup++
+                candidate = "$raw#dup$nextDup"
+            }
+            dupCounts[raw] = nextDup
+            candidate
+        }
+    }
+}
+
 // -----------------------------------------------------------------------------
 // 0. Composer "+" Attachment & Upload Sheet
 // -----------------------------------------------------------------------------
@@ -692,8 +718,22 @@ fun WhereWorktreeSheet(
         }
     }
     val filteredBranches = remember(unCheckedOutBranches, trimmedQuery) {
-        if (trimmedQuery.isEmpty()) unCheckedOutBranches
+        val base = if (trimmedQuery.isEmpty()) unCheckedOutBranches
         else unCheckedOutBranches.filter { it.name.contains(trimmedQuery, ignoreCase = true) }
+        base.distinctBy { it.name }
+    }
+    val filteredWorktreeKeys = remember(filteredWorktrees) {
+        buildUniqueLazyKeys(filteredWorktrees, reservedKeys = setOf("branches-header")) { idx, it ->
+            "wt-${it.worktree.id.ifBlank { "idx-$idx" }}"
+        }
+    }
+    val filteredBranchKeys = remember(filteredBranches, filteredWorktreeKeys) {
+        buildUniqueLazyKeys(
+            items = filteredBranches,
+            reservedKeys = filteredWorktreeKeys.toSet() + "branches-header",
+        ) { idx, it ->
+            "br-${it.name.ifBlank { "idx-$idx" }}"
+        }
     }
     val showBranchesList = trimmedQuery.isNotEmpty() || branchesExpanded
     val hasExactMatch = trimmedQuery.isNotEmpty() && (
@@ -804,7 +844,7 @@ fun WhereWorktreeSheet(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
                     ) {
-                        itemsIndexed(filteredWorktrees, key = { _, it -> "wt-${it.worktree.id}" }) { idx, row ->
+                        itemsIndexed(filteredWorktrees, key = { idx, _ -> filteredWorktreeKeys[idx] }) { idx, row ->
                             WhereWorktreeItemRow(
                                 row = row,
                                 index = idx,
@@ -865,7 +905,7 @@ fun WhereWorktreeSheet(
                             }
 
                             if (showBranchesList) {
-                                itemsIndexed(filteredBranches, key = { _, it -> "br-${it.name}" }) { idx, br ->
+                                itemsIndexed(filteredBranches, key = { idx, _ -> filteredBranchKeys[idx] }) { idx, br ->
                                     val shape = skeinSegmentShape(
                                         index = idx,
                                         count = filteredBranches.size,
@@ -1644,12 +1684,19 @@ fun ModelEffortHarnessSheet(
                     ) { activeTab ->
                         if (activeTab == TAB_STARRED) {
                             val starredEntries = remember(catalog, starredModels, trimmedQ) {
+                                val seenKeys = HashSet<String>()
                                 catalog.flatMap { hi ->
                                     hi.models.filter { mod ->
                                         val compoundKey = "${hi.kind}:${mod.id}"
                                         (compoundKey in starredModels || mod.id in starredModels) &&
-                                            matchesModelSearch(mod, hi.kind, trimmedQ)
+                                            matchesModelSearch(mod, hi.kind, trimmedQ) &&
+                                            (mod.id.isBlank() || seenKeys.add(compoundKey))
                                     }.map { mod -> ModelCatalogEntry(hi.kind, mod, hi.available) }
+                                }
+                            }
+                            val starredEntryKeys = remember(starredEntries) {
+                                buildUniqueLazyKeys(starredEntries) { idx, it ->
+                                    "star-${it.harnessKind}-${it.model.id.ifBlank { "idx-$idx" }}"
                                 }
                             }
                             if (starredEntries.isEmpty()) {
@@ -1677,7 +1724,7 @@ fun ModelEffortHarnessSheet(
                                 ) {
                                     itemsIndexed(
                                         items = starredEntries,
-                                        key = { _, it -> "star-${it.harnessKind}-${it.model.id}" },
+                                        key = { idx, _ -> starredEntryKeys[idx] },
                                     ) { _, entry ->
                                         val isInUse = entry.harnessKind == normalizedHarness &&
                                             (entry.model.id == currentModelId || (currentModelId.isBlank() && entry.model.id == activeModel.id))
@@ -1705,7 +1752,16 @@ fun ModelEffortHarnessSheet(
                                 val status = viewingHarness.catalogStatus.trim().lowercase()
                                 val isTabRefreshing = isRefreshingForHarness(viewingHarness.kind)
                                 val filteredModels = remember(viewingHarness, trimmedQ) {
-                                    viewingHarness.models.filter { matchesModelSearch(it, viewingHarness.kind, trimmedQ) }
+                                    val seenIds = HashSet<String>()
+                                    viewingHarness.models.filter { mod ->
+                                        matchesModelSearch(mod, viewingHarness.kind, trimmedQ) &&
+                                            (mod.id.isBlank() || seenIds.add(mod.id))
+                                    }
+                                }
+                                val filteredModelKeys = remember(viewingHarness.kind, filteredModels) {
+                                    buildUniqueLazyKeys(filteredModels) { idx, it ->
+                                        "${viewingHarness.kind}-${it.id.ifBlank { "idx-$idx" }}"
+                                    }
                                 }
                                 val hasStaleWarning = status == "error" &&
                                     viewingHarness.catalogError.isNotBlank() &&
@@ -1823,7 +1879,7 @@ fun ModelEffortHarnessSheet(
                                             ) {
                                                 itemsIndexed(
                                                     items = filteredModels,
-                                                    key = { _, it -> "${viewingHarness.kind}-${it.id}" },
+                                                    key = { idx, _ -> filteredModelKeys[idx] },
                                                 ) { _, model ->
                                                     val starKey = "${viewingHarness.kind}:${model.id}"
                                                     val isStarred = starKey in starredModels || model.id in starredModels
@@ -2678,6 +2734,7 @@ fun ComposerAutocompleteTray(
         lastActiveTrigger = trigger
     }
     val shownTrigger = if (trigger.kind != AutocompleteKind.NONE) trigger else lastActiveTrigger
+    val isTrayActive = trigger.kind != AutocompleteKind.NONE
     val hasSiblingSessions = remember(projectSessions, currentSessionId, projectId) {
         val normProj = projectId?.trim().orEmpty()
         val normCurr = currentSessionId?.trim().orEmpty()
@@ -2761,6 +2818,22 @@ fun ComposerAutocompleteTray(
                         val fileMatches = remember(worktreeFiles, modifiedFiles, shownTrigger.query) {
                             rankFileAutocompleteCandidates(worktreeFiles, modifiedFiles, shownTrigger.query)
                         }
+                        val acReservedKeys = remember {
+                            setOf("ac-sec-sessions", "ac-section-divider", "ac-sec-files")
+                        }
+                        val sessionMatchKeys = remember(sessionMatches) {
+                            buildUniqueLazyKeys(sessionMatches, reservedKeys = acReservedKeys) { idx, it ->
+                                "ac-sess-${it.session.id.ifBlank { "idx-$idx" }}"
+                            }
+                        }
+                        val fileMatchKeys = remember(fileMatches, sessionMatchKeys) {
+                            buildUniqueLazyKeys(
+                                items = fileMatches,
+                                reservedKeys = acReservedKeys + sessionMatchKeys,
+                            ) { idx, it ->
+                                "ac-file-${it.path.ifBlank { "idx-$idx" }}"
+                            }
+                        }
                         if (sessionMatches.isEmpty() && fileMatches.isEmpty()) {
                             Text(
                                 text = skeinString(
@@ -2813,7 +2886,7 @@ fun ComposerAutocompleteTray(
 
                                     itemsIndexed(
                                         items = sessionMatches,
-                                        key = { _, it -> "ac-sess-${it.session.id}" },
+                                        key = { idx, _ -> sessionMatchKeys[idx] },
                                     ) { idx, item ->
                                         val (statusLabelKey, statusAccent) = when (item.status.trim().lowercase()) {
                                             ProtocolConstants.SESSION_RUNNING ->
@@ -2840,7 +2913,7 @@ fun ComposerAutocompleteTray(
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                             showBottomDivider = idx < sessionMatches.lastIndex,
                                             dividerStartIndent = 34.dp,
-                                            onClick = { onSelectSession(item.session) },
+                                            onClick = { if (isTrayActive) onSelectSession(item.session) },
                                         ) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -2948,7 +3021,7 @@ fun ComposerAutocompleteTray(
                                         }
                                     }
 
-                                    itemsIndexed(fileMatches, key = { _, it -> "ac-file-${it.path}" }) { idx, item ->
+                                    itemsIndexed(fileMatches, key = { idx, _ -> fileMatchKeys[idx] }) { idx, item ->
                                         val base = item.path.substringAfterLast('/')
                                         val dir = item.path.substringBeforeLast('/', "")
                                         SkeinSegmentedRow(
@@ -2956,7 +3029,7 @@ fun ComposerAutocompleteTray(
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                             showBottomDivider = idx < fileMatches.lastIndex,
                                             dividerStartIndent = 34.dp,
-                                            onClick = { onSelectFile(item.path) },
+                                            onClick = { if (isTrayActive) onSelectFile(item.path) },
                                         ) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -3012,6 +3085,11 @@ fun ComposerAutocompleteTray(
                                     cmd.description.contains(q, ignoreCase = true)
                             }
                         }
+                        val commandMatchKeys = remember(matches) {
+                            buildUniqueLazyKeys(matches) { idx, it ->
+                                "ac-cmd-${it.name.ifBlank { "idx-$idx" }}-${it.source}"
+                            }
+                        }
                         if (matches.isEmpty()) {
                             Text(
                                 text = skeinString(SkeinStr.autocomplete_no_commands),
@@ -3027,13 +3105,13 @@ fun ComposerAutocompleteTray(
                                 contentPadding = PaddingValues(bottom = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
                             ) {
-                                itemsIndexed(matches, key = { _, it -> "ac-cmd-${it.name}-${it.source}" }) { idx, cmd ->
+                                itemsIndexed(matches, key = { idx, _ -> commandMatchKeys[idx] }) { idx, cmd ->
                                     SkeinSegmentedRow(
                                         shape = skeinSegmentShape(idx, matches.size, outer = 10.dp, inner = 0.dp),
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                         showBottomDivider = idx < matches.lastIndex,
                                         dividerStartIndent = 34.dp,
-                                        onClick = { onSelectCommand(cmd) },
+                                        onClick = { if (isTrayActive) onSelectCommand(cmd) },
                                     ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),

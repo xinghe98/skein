@@ -184,6 +184,7 @@ import io.github.xinghe98.skein.protocol.TurnMetrics
 import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
@@ -191,11 +192,12 @@ import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.AccessAndPlanSheet
 import io.github.xinghe98.skein.ui.components.ActivitySummaryCard
 import io.github.xinghe98.skein.ui.components.AutocompleteKind
+import io.github.xinghe98.skein.ui.components.AutocompleteTrigger
 import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.ComposerAttachSheet
 import io.github.xinghe98.skein.ui.components.ComposerAutocompleteTray
 import io.github.xinghe98.skein.ui.components.ComposerContextDetailStrip
-import io.github.xinghe98.skein.ui.components.ComposerContextEdgeReadout
+import io.github.xinghe98.skein.ui.components.ComposerTopMetaRow
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
 import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
@@ -253,6 +255,7 @@ import io.github.xinghe98.skein.ui.screens.review.FilesTreePane
 import io.github.xinghe98.skein.ui.screens.review.WorkspaceArtifactPreviewModal
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
 import io.github.xinghe98.skein.ui.theme.GentleEllipsisIndicator
+import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
@@ -332,6 +335,62 @@ internal sealed class TimelineDisplayItem {
         override val key: String,
         val payload: SessionErrorPayload,
     ) : TimelineDisplayItem()
+
+    fun withKey(newKey: String): TimelineDisplayItem =
+        when (this) {
+            is UserTurnItem -> copy(key = newKey)
+            is AssistantTurnBlock -> copy(key = newKey)
+            is SystemMessageItem -> copy(key = newKey)
+            is PeerMessageItem -> copy(key = newKey)
+            is OptimisticTurnItem -> copy(key = newKey)
+            is SessionErrorItem -> copy(key = newKey)
+        }
+}
+
+internal fun ensureUniqueTimelineDisplayKeys(items: List<TimelineDisplayItem>): List<TimelineDisplayItem> {
+    if (items.isEmpty()) return items
+    val used = HashSet<String>(items.size + 4)
+    used.add(TIMELINE_BOTTOM_ANCHOR_KEY)
+    used.add("empty-timeline")
+    used.add("legacy-empty")
+    val dupCounts = HashMap<String, Int>()
+    var anyRewritten = false
+    val out = ArrayList<TimelineDisplayItem>(items.size)
+    items.forEachIndexed { index, item ->
+        val rawKey = item.key.trim().ifEmpty { "tl-item-$index" }
+        val uniqueKey = if (rawKey == item.key && used.add(rawKey)) {
+            rawKey
+        } else {
+            anyRewritten = true
+            if (used.add(rawKey)) {
+                rawKey
+            } else {
+                var nextDup = (dupCounts[rawKey] ?: 0) + 1
+                var candidate = "$rawKey#dup$nextDup"
+                while (!used.add(candidate)) {
+                    nextDup++
+                    candidate = "$rawKey#dup$nextDup"
+                }
+                dupCounts[rawKey] = nextDup
+                candidate
+            }
+        }
+        out.add(if (uniqueKey == item.key) item else item.withKey(uniqueKey))
+    }
+    return if (anyRewritten) out else items
+}
+
+internal fun replaceAutocompleteToken(
+    composerText: String,
+    activeTrigger: AutocompleteTrigger,
+    replacement: String,
+): String? {
+    if (activeTrigger.kind == AutocompleteKind.NONE) return null
+    val safeStart = activeTrigger.tokenStart.coerceIn(0, composerText.length)
+    val safeEnd = activeTrigger.tokenEnd.coerceIn(safeStart, composerText.length)
+    val before = composerText.substring(0, safeStart)
+    val after = composerText.substring(safeEnd)
+    return "$before$replacement$after"
 }
 
 internal fun isToolCallActive(status: String): Boolean =
@@ -1083,50 +1142,56 @@ internal fun buildInterleavedTimelineItems(
             val turnDone = turnId.isNotEmpty() && timeline.turns[turnId]?.completed == true
             if (!turnDone) {
                 val keySeed = turnId.ifBlank { lastTail.key }
-                merged.add(
-                    TimelineDisplayItem.AssistantTurnBlock(
-                        key = "asst-pending-${timeline.sessionId}-$keySeed",
-                        turnId = turnId,
-                        harness = lastTail.message.harness.ifBlank { sessionHarness },
-                        message = null,
-                        thoughts = emptyList(),
-                        toolCalls = emptyList(),
-                        pinnedSubagents = emptyList(),
-                        regularWorkLogs = emptyList(),
-                        isStreaming = true,
-                        isSyntheticPlaceholder = true,
-                        thinkingStartedAtMs = parseTimelineTimestampMs(lastTail.message.timestamp),
-                        showDiffSummary = false,
-                        diffFilesCount = 0,
-                        diffAdditions = 0,
-                        diffDeletions = 0,
-                    ),
-                )
+                val candidateKey = "asst-pending-${timeline.sessionId}-$keySeed"
+                if (merged.none { it.key == candidateKey }) {
+                    merged.add(
+                        TimelineDisplayItem.AssistantTurnBlock(
+                            key = candidateKey,
+                            turnId = turnId,
+                            harness = lastTail.message.harness.ifBlank { sessionHarness },
+                            message = null,
+                            thoughts = emptyList(),
+                            toolCalls = emptyList(),
+                            pinnedSubagents = emptyList(),
+                            regularWorkLogs = emptyList(),
+                            isStreaming = true,
+                            isSyntheticPlaceholder = true,
+                            thinkingStartedAtMs = parseTimelineTimestampMs(lastTail.message.timestamp),
+                            showDiffSummary = false,
+                            diffFilesCount = 0,
+                            diffAdditions = 0,
+                            diffDeletions = 0,
+                        ),
+                    )
+                }
             }
         } else if (pendingPeerWake != null) {
             val wake = pendingPeerWake!!
             val turnDone = wake.turnId.isNotEmpty() && timeline.turns[wake.turnId]?.completed == true
             if (!turnDone) {
-                merged.add(
-                    TimelineDisplayItem.AssistantTurnBlock(
-                        key = "asst-pending-${timeline.sessionId}-${wake.keySeed}",
-                        turnId = wake.turnId,
-                        harness = wake.harness.ifBlank { sessionHarness },
-                        message = null,
-                        thoughts = emptyList(),
-                        toolCalls = emptyList(),
-                        pinnedSubagents = emptyList(),
-                        regularWorkLogs = emptyList(),
-                        isStreaming = true,
-                        isSyntheticPlaceholder = true,
-                        thinkingStartedAtMs = wake.timestampMs,
-                        showDiffSummary = false,
-                        diffFilesCount = 0,
-                        diffAdditions = 0,
-                        diffDeletions = 0,
-                        peerTrigger = wake.trigger,
-                    ),
-                )
+                val candidateKey = "asst-pending-${timeline.sessionId}-${wake.keySeed}"
+                if (merged.none { it.key == candidateKey }) {
+                    merged.add(
+                        TimelineDisplayItem.AssistantTurnBlock(
+                            key = candidateKey,
+                            turnId = wake.turnId,
+                            harness = wake.harness.ifBlank { sessionHarness },
+                            message = null,
+                            thoughts = emptyList(),
+                            toolCalls = emptyList(),
+                            pinnedSubagents = emptyList(),
+                            regularWorkLogs = emptyList(),
+                            isStreaming = true,
+                            isSyntheticPlaceholder = true,
+                            thinkingStartedAtMs = wake.timestampMs,
+                            showDiffSummary = false,
+                            diffFilesCount = 0,
+                            diffAdditions = 0,
+                            diffDeletions = 0,
+                            peerTrigger = wake.trigger,
+                        ),
+                    )
+                }
             }
         }
     }
@@ -1134,7 +1199,7 @@ internal fun buildInterleavedTimelineItems(
         merged.add(TimelineDisplayItem.SessionErrorItem(key = "session-error-${timeline.sessionId}", payload = err))
     }
 
-    return merged
+    return ensureUniqueTimelineDisplayKeys(merged)
 }
 
 // -----------------------------------------------------------------------------
@@ -1490,13 +1555,11 @@ fun ThreadWorkspaceScreen(
     val resolvedProject = uiState.projects.firstOrNull { it.id == resolvedProjectId }
     val projectName = resolvedProject?.name?.ifBlank { resolvedProjectId }.orEmpty()
     val isGitProject = resolvedProject?.isGit != false
-    val effectiveProfile = resolvedProject?.effectiveProfile ?: ProtocolConstants.WORKSPACE_PROFILE_CODE
-    val isOfficeProfile = effectiveProfile == ProtocolConstants.WORKSPACE_PROFILE_OFFICE
-    val visiblePanes = remember(isGitProject, isOfficeProfile) {
-        when {
-            !isGitProject -> listOf(ThreadPane.CHAT, ThreadPane.ARTIFACTS, ThreadPane.FILES, ThreadPane.PLAN)
-            isOfficeProfile -> listOf(ThreadPane.CHAT, ThreadPane.ARTIFACTS, ThreadPane.DIFF, ThreadPane.FILES, ThreadPane.PLAN)
-            else -> listOf(ThreadPane.CHAT, ThreadPane.DIFF, ThreadPane.FILES, ThreadPane.ARTIFACTS, ThreadPane.PLAN)
+    val visiblePanes = remember(isGitProject) {
+        if (!isGitProject) {
+            listOf(ThreadPane.CHAT, ThreadPane.ARTIFACTS, ThreadPane.FILES, ThreadPane.PLAN)
+        } else {
+            listOf(ThreadPane.CHAT, ThreadPane.DIFF, ThreadPane.FILES, ThreadPane.ARTIFACTS, ThreadPane.PLAN)
         }
     }
     val fileSharer = rememberPlatformFileSharer()
@@ -1649,7 +1712,7 @@ fun ThreadWorkspaceScreen(
             if (isGitProject && uiState.branches[resolvedProjectId] == null) {
                 actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
             }
-            if (!isGitProject || isOfficeProfile) {
+            if (!isGitProject) {
                 actions.onLoadWorkspaceArtifacts(resolvedHostId, resolvedProjectId, currentWorktreeId, "", "")
             }
             actions.onRefreshPeers(resolvedHostId, resolvedProjectId)
@@ -1668,7 +1731,7 @@ fun ThreadWorkspaceScreen(
         }
     }
 
-    val isRunning = session?.status == ProtocolConstants.SESSION_RUNNING
+    val isRunning = isSessionEffectivelyRunning(session, timeline)
     val isTurnActive = isRunning || session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
     val peerFallbackLabel = skeinString(SkeinStr.peer_sender_fallback)
     val timelineItems = remember(
@@ -1796,8 +1859,6 @@ fun ThreadWorkspaceScreen(
             showBackButton = showBackButton,
             showCommitButton = showCommitButton,
             isGitProject = isGitProject,
-            workspaceProfile = resolvedProject?.workspaceProfile?.ifBlank { ProtocolConstants.WORKSPACE_PROFILE_AUTO }
-                ?: ProtocolConstants.WORKSPACE_PROFILE_AUTO,
             wideReadingMode = uiState.wideReadingMode,
             renamingActive = renamingActive,
             renameDraft = renameDraft,
@@ -1872,12 +1933,6 @@ fun ThreadWorkspaceScreen(
                     actions.onArchiveSession(session.id, !session.archived)
                 }
             },
-            onSetWorkspaceProfile = { profile ->
-                overflowExpanded = false
-                if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
-                    actions.onSetProjectProfile(resolvedHostId, resolvedProjectId, profile)
-                }
-            },
             onToggleWideReading = {
                 overflowExpanded = false
                 actions.onToggleWideReading()
@@ -1924,7 +1979,7 @@ fun ThreadWorkspaceScreen(
             )
         }
 
-        // Physics-animated sliding workspace bar (adaptive for Git vs Folder & Code vs Office)
+        // Physics-animated sliding workspace bar (adaptive for Git vs Folder)
         if (showReviewTabs && session != null) {
             val diffBadge = if (totalAdditions > 0 || totalDeletions > 0) {
                 diffFilesCount.coerceAtLeast(1)
@@ -2325,6 +2380,16 @@ fun ThreadWorkspaceScreen(
                                     modifiedFiles = modifiedFileSet,
                                     commands = effectiveCommands,
                                     onSelectFile = { filePath ->
+                                        val replacement = if (filePath.any { it.isWhitespace() }) {
+                                            "${formatFileMentionToken(filePath)} "
+                                        } else {
+                                            ""
+                                        }
+                                        val nextText = replaceAutocompleteToken(
+                                            composerText = composerText,
+                                            activeTrigger = activeTrigger,
+                                            replacement = replacement,
+                                        ) ?: return@ComposerAutocompleteTray
                                         if (composerAttachments.none {
                                             it.kind.equals(ProtocolConstants.ATTACHMENT_FILE, ignoreCase = true) &&
                                                 it.path == filePath
@@ -2333,16 +2398,16 @@ fun ThreadWorkspaceScreen(
                                                 ContextAttachment(kind = ProtocolConstants.ATTACHMENT_FILE, path = filePath),
                                             )
                                         }
-                                        val before = composerText.substring(0, activeTrigger.tokenStart)
-                                        composerText = if (filePath.any { it.isWhitespace() }) {
-                                            "$before${formatFileMentionToken(filePath)} "
-                                        } else {
-                                            before
-                                        }
+                                        composerText = nextText
                                         dismissedAutocompleteText = null
                                     },
                                     onSelectCommand = { cmd ->
-                                        composerText = "/${cmd.name} "
+                                        val nextText = replaceAutocompleteToken(
+                                            composerText = composerText,
+                                            activeTrigger = activeTrigger,
+                                            replacement = "/${cmd.name} ",
+                                        ) ?: return@ComposerAutocompleteTray
+                                        composerText = nextText
                                         dismissedAutocompleteText = null
                                     },
                                     onDismiss = { dismissedAutocompleteText = composerText },
@@ -2352,6 +2417,11 @@ fun ThreadWorkspaceScreen(
                                     peerPresences = uiState.peerPresences,
                                     worktrees = projectWorktrees,
                                     onSelectSession = { targetSession ->
+                                        val nextText = replaceAutocompleteToken(
+                                            composerText = composerText,
+                                            activeTrigger = activeTrigger,
+                                            replacement = "",
+                                        ) ?: return@ComposerAutocompleteTray
                                         if (composerAttachments.none {
                                             it.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true) &&
                                                 it.path == targetSession.id
@@ -2364,8 +2434,7 @@ fun ThreadWorkspaceScreen(
                                                 ),
                                             )
                                         }
-                                        val before = composerText.substring(0, activeTrigger.tokenStart)
-                                        composerText = before
+                                        composerText = nextText
                                         dismissedAutocompleteText = null
                                     },
                                 )
@@ -3124,7 +3193,6 @@ private fun ThreadDualLayerHeader(
     showBackButton: Boolean,
     showCommitButton: Boolean,
     isGitProject: Boolean = true,
-    workspaceProfile: String = ProtocolConstants.WORKSPACE_PROFILE_AUTO,
     wideReadingMode: Boolean = false,
     renamingActive: Boolean,
     renameDraft: String,
@@ -3144,7 +3212,6 @@ private fun ThreadDualLayerHeader(
     onOpenMemories: () -> Unit,
     onOpenPty: () -> Unit,
     onToggleArchive: () -> Unit,
-    onSetWorkspaceProfile: (String) -> Unit = {},
     onToggleWideReading: () -> Unit = {},
 ) {
     val colors = SkeinTheme.colors
@@ -3453,43 +3520,6 @@ private fun ThreadDualLayerHeader(
                                     },
                                     onClick = onToggleWideReading,
                                 )
-                                HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
-                                Text(
-                                    text = skeinString(SkeinStr.workspace_profile_label),
-                                    color = colors.textMuted,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                                )
-                                listOf(
-                                    ProtocolConstants.WORKSPACE_PROFILE_AUTO to SkeinStr.workspace_profile_auto,
-                                    ProtocolConstants.WORKSPACE_PROFILE_CODE to SkeinStr.workspace_profile_code,
-                                    ProtocolConstants.WORKSPACE_PROFILE_OFFICE to SkeinStr.workspace_profile_office,
-                                ).forEach { (pid, labelKey) ->
-                                    val selectedProf = workspaceProfile.equals(pid, ignoreCase = true)
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = skeinString(labelKey),
-                                                color = colors.text,
-                                                fontWeight = if (selectedProf) FontWeight.SemiBold else FontWeight.Normal,
-                                            )
-                                        },
-                                        trailingIcon = if (selectedProf) {
-                                            {
-                                                Icon(
-                                                    Icons.Outlined.Check,
-                                                    contentDescription = null,
-                                                    tint = colors.activeControlTint,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onClick = { onSetWorkspaceProfile(pid) },
-                                    )
-                                }
                                 HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
                                 DropdownMenuItem(
                                     text = {
@@ -3849,14 +3879,14 @@ private fun UserChatBubbleSurface(
                 Text(
                     text = styledText,
                     color = colors.text,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = SkeinChatTypography.body,
                 )
             } else {
                 SelectionContainer {
                     Text(
                         text = styledText,
                         color = colors.text,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = SkeinChatTypography.body,
                     )
                 }
             }
@@ -3930,7 +3960,7 @@ private fun UserChatBubbleCard(
                 Text(
                     text = skeinString(SkeinStr.timeline_optimistic_failed),
                     color = tokens.statusFailed,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SkeinChatTypography.activitySubtitle,
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.End,
                     modifier = Modifier
@@ -4148,8 +4178,7 @@ private fun AssistantTurnCard(
                     Text(
                         text = harnessShortName(block.harness),
                         color = colors.textMuted,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        style = SkeinChatTypography.author,
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -4171,7 +4200,7 @@ private fun AssistantTurnCard(
                                 Text(
                                     text = thoughtLabel,
                                     color = colors.textMuted,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = SkeinChatTypography.meta,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -4194,7 +4223,7 @@ private fun AssistantTurnCard(
                             Text(
                                 text = thoughtLabel,
                                 color = colors.textMuted,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = SkeinChatTypography.meta,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
@@ -4313,7 +4342,7 @@ private fun AssistantTurnCard(
                             highlightFg = colors.text,
                         ),
                         color = colors.textMuted,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SkeinChatTypography.activitySubtitle,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
@@ -4428,7 +4457,7 @@ private fun AssistantTurnCard(
                             block.diffDeletions,
                         ),
                         color = colors.text,
-                        style = SkeinTypographyTokens.monoSmall,
+                        style = SkeinChatTypography.metaMono,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -4467,7 +4496,7 @@ private fun SystemTurnCard(
             Text(
                 text = skeinString(SkeinStr.timeline_role_system),
                 color = colors.textMuted,
-                style = SkeinTypographyTokens.monoSmall,
+                style = SkeinChatTypography.metaMono,
                 fontWeight = FontWeight.SemiBold,
             )
             MarkdownText(
@@ -5239,15 +5268,18 @@ private fun DraftWorkspaceContent(
                 modifiedFiles = emptySet(),
                 commands = emptyList(),
                 onSelectFile = { filePath ->
+                    val replacement = if (filePath.any { it.isWhitespace() }) {
+                        "${formatFileMentionToken(filePath)} "
+                    } else {
+                        ""
+                    }
+                    val nextText = replaceAutocompleteToken(
+                        composerText = composerText,
+                        activeTrigger = activeTrigger,
+                        replacement = replacement,
+                    ) ?: return@ComposerAutocompleteTray
                     onAddAttachment(filePath)
-                    val before = composerText.substring(0, activeTrigger.tokenStart)
-                    onTextChanged(
-                        if (filePath.any { it.isWhitespace() }) {
-                            "$before${formatFileMentionToken(filePath)} "
-                        } else {
-                            before
-                        },
-                    )
+                    onTextChanged(nextText)
                 },
                 onSelectCommand = {},
                 onDismiss = onDismissAutocomplete,
@@ -5257,8 +5289,13 @@ private fun DraftWorkspaceContent(
                 peerPresences = peerPresences,
                 worktrees = worktrees,
                 onSelectSession = { targetSession ->
+                    val nextText = replaceAutocompleteToken(
+                        composerText = composerText,
+                        activeTrigger = activeTrigger,
+                        replacement = "",
+                    ) ?: return@ComposerAutocompleteTray
                     onAddSessionAttachment(targetSession)
-                    onTextChanged(composerText.substring(0, activeTrigger.tokenStart))
+                    onTextChanged(nextText)
                 },
             )
 
@@ -5375,8 +5412,8 @@ private fun ExplicitFourVerbComposer(
     text: String,
     attachments: List<ContextAttachment>,
     attachmentError: String?,
-    hostName: String,
-    hostPhase: String,
+    @Suppress("UNUSED_PARAMETER") hostName: String,
+    @Suppress("UNUSED_PARAMETER") hostPhase: String,
     isRunning: Boolean,
     canSteer: Boolean,
     supportsCancel: Boolean,
@@ -5454,23 +5491,6 @@ private fun ExplicitFourVerbComposer(
     val maskColor = colors.text.copy(alpha = 1f)
     val focusAccent = if (colors.isDark) colors.accent else tokens.primaryBtnBg
 
-    val accessTitle = when (baseAccessMode) {
-        ProtocolConstants.ACCESS_ASK -> skeinString(SkeinStr.access_mode_ask)
-        ProtocolConstants.ACCESS_AUTO_EDIT -> skeinString(SkeinStr.access_mode_auto_edit)
-        else -> skeinString(SkeinStr.access_mode_full_auto)
-    }
-    val accessChipLabel = if (isPlanMode) {
-        "$accessTitle · ${skeinString(SkeinStr.access_plan_short)}"
-    } else {
-        accessTitle
-    }
-    val whereChipLabel = buildString {
-        append(branchLabel.ifBlank { "main" })
-        if (isNewWorktreeDraft) {
-            append(" · ")
-            append(skeinString(SkeinStr.where_branch_new_tag))
-        }
-    }
     val modelChipLabel = buildString {
         append(modelLabel.ifBlank { harnessShortName(harness) })
         if (effort.isNotBlank()) {
@@ -5478,204 +5498,21 @@ private fun ExplicitFourVerbComposer(
             append(localizedEffortLabel(effort))
         }
     }
-    val hostStatusDotColor = when (hostPhase) {
-        ProtocolConstants.PHASE_LIVE -> tokens.statusDone
-        ProtocolConstants.PHASE_SYNCING_SEQ,
-        ProtocolConstants.PHASE_CONNECTING_LOCAL,
-        ProtocolConstants.PHASE_CONNECTING_SSH,
-        ProtocolConstants.PHASE_CONNECTING_WSS,
-        ProtocolConstants.PHASE_FALLBACK_RELAY,
-        -> tokens.statusApproval
-        else -> colors.textMuted
-    }
-    val accessStripTint = if (isPlanMode) tokens.statusPlan else colors.textMuted
-    val whereStripTint = if (isNewWorktreeDraft) {
-        if (colors.isDark) colors.accent else colors.text
-    } else {
-        colors.textMuted
-    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        // 1. Sleek outside-above metadata strip: Host Name + Access Mode + Worktree Branch | OMP Context Readout
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .then(
-                        if (hasValidContextUsage) {
-                            Modifier
-                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                                .drawWithContent {
-                                    drawContent()
-                                    val fade = 14.dp.toPx().coerceAtMost(size.width * 0.25f)
-                                    if (fade > 0f) {
-                                        drawRect(
-                                            brush = Brush.horizontalGradient(
-                                                colors = listOf(maskColor, Color.Transparent),
-                                                startX = size.width - fade,
-                                                endX = size.width,
-                                            ),
-                                            topLeft = Offset(size.width - fade, 0f),
-                                            blendMode = BlendMode.DstIn,
-                                        )
-                                    }
-                                }
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-            if (hostName.isNotBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(5.dp)
-                            .clip(CircleShape)
-                            .background(hostStatusDotColor),
-                    )
-                    Icon(
-                        imageVector = Icons.Outlined.Dns,
-                        contentDescription = null,
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(11.5.dp),
-                    )
-                    Text(
-                        text = hostName,
-                        color = colors.textMuted,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-
-            SkeinCompactSurface(
-                onClick = onOpenAccessSheet,
-                shape = RoundedCornerShape(6.dp),
-                color = Color.Transparent,
-                contentColor = accessStripTint,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Icon(
-                        imageVector = if (baseAccessMode == ProtocolConstants.ACCESS_FULL_AUTO) {
-                            Icons.Outlined.GppMaybe
-                        } else {
-                            Icons.Outlined.GppGood
-                        },
-                        contentDescription = null,
-                        tint = accessStripTint,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Text(
-                        text = accessChipLabel,
-                        color = accessStripTint,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = accessStripTint,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
-            }
-
-            if (isGitProject) {
-                SkeinCompactSurface(
-                    onClick = onOpenWhereSheet,
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color.Transparent,
-                    contentColor = whereStripTint,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Text(
-                            text = "⎇",
-                            color = whereStripTint,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        Text(
-                            text = whereChipLabel,
-                            color = whereStripTint,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        Icon(
-                            imageVector = Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = whereStripTint,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.FolderOpen,
-                        contentDescription = null,
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Text(
-                        text = skeinString(SkeinStr.workspace_kind_folder_badge),
-                        color = colors.textMuted,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-            if (hasValidContextUsage) {
-                Spacer(modifier = Modifier.width(8.dp))
-            }
-            }
-
-            if (hasValidContextUsage) {
-                ComposerContextEdgeReadout(
-                    usage = contextUsage!!,
-                    expanded = contextDetailExpanded,
-                    onToggleExpanded = { contextDetailExpanded = !contextDetailExpanded },
-                )
-            }
-        }
+        // 1. Redesigned non-scrolling top metadata bar: Access Mode (+ Plan) + Branch/Worktree | Percentage-only Context Readout
+        ComposerTopMetaRow(
+            baseAccessMode = baseAccessMode,
+            isPlanMode = isPlanMode,
+            isGitProject = isGitProject,
+            branchLabel = branchLabel,
+            isNewWorktreeDraft = isNewWorktreeDraft,
+            contextUsage = contextUsage,
+            contextDetailExpanded = contextDetailExpanded,
+            onOpenAccessSheet = onOpenAccessSheet,
+            onOpenWhereSheet = onOpenWhereSheet,
+            onToggleContextDetail = { contextDetailExpanded = !contextDetailExpanded },
+        )
 
         // 2. Sleek Composer Card (RoundedCornerShape(18.dp), OMP-in-Term top-edge context bar)
         Surface(
@@ -5901,18 +5738,15 @@ private fun ExplicitFourVerbComposer(
                     Text(
                         text = hintText,
                         color = colors.textMuted,
-                        style = SkeinTypographyTokens.monoSmall,
+                        style = SkeinChatTypography.metaMono,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp),
                     )
                 }
 
-                // Compact Text Input Area (14.5.sp bodyMedium)
-                val inputTextStyle = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 14.5.sp,
-                    lineHeight = 20.sp,
-                )
+                // Native composer input (16.sp / 22.sp, native OS system sans)
+                val inputTextStyle = SkeinChatTypography.composerInput
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -6367,7 +6201,7 @@ fun ThreadTimelineScreen(
         session?.worktreeId?.takeIf { it.isNotBlank() },
     ).joinToString(" · ")
 
-    val isRunning = session?.status == ProtocolConstants.SESSION_RUNNING
+    val isRunning = isSessionEffectivelyRunning(session, timeline)
     val isTurnActive = isRunning || session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
     val queuedTurns = timeline?.queuedTurns.orEmpty()
     val legacyPeerFallback = skeinString(SkeinStr.peer_sender_fallback)

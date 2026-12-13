@@ -22,6 +22,7 @@ type PTYListener interface {
 
 // SetPTYListener installs or clears an optional PTYListener on Bridge.
 func (b *Bridge) SetPTYListener(listener PTYListener) {
+	defer recoverSilent("Bridge.SetPTYListener")
 	b.mu.Lock()
 	b.ptyListener = listener
 	b.mu.Unlock()
@@ -30,7 +31,8 @@ func (b *Bridge) SetPTYListener(listener PTYListener) {
 // OpenPTYJSON unmarshals a protocol.PTYOpenParams JSON payload, opens a remote PTY
 // stream on hostID, starts a background reader forwarding chunks to PTYListener,
 // and returns `{"pty_id":"..."}`.
-func (b *Bridge) OpenPTYJSON(hostID, paramsJSON string) (string, error) {
+func (b *Bridge) OpenPTYJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.OpenPTYJSON")
 	var params protocol.PTYOpenParams
 	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
 		return "", err
@@ -68,7 +70,8 @@ func (b *Bridge) OpenPTYJSON(hostID, paramsJSON string) (string, error) {
 }
 
 // WritePTY writes raw terminal input bytes to an active PTY session opened by Bridge.
-func (b *Bridge) WritePTY(ptyID string, data []byte) error {
+func (b *Bridge) WritePTY(ptyID string, data []byte) (err error) {
+	defer recoverErr(&err, "Bridge.WritePTY")
 	ptyConn, ok := b.lookupPTY(ptyID)
 	if !ok {
 		return protocol.NewRPCError(
@@ -81,12 +84,13 @@ func (b *Bridge) WritePTY(ptyID string, data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
-	_, err := ptyConn.Write(data)
+	_, err = ptyConn.Write(data)
 	return err
 }
 
 // ResizePTY updates the remote PTY terminal dimensions for ptyID.
-func (b *Bridge) ResizePTY(ptyID string, cols, rows int) error {
+func (b *Bridge) ResizePTY(ptyID string, cols, rows int) (err error) {
+	defer recoverErr(&err, "Bridge.ResizePTY")
 	if cols <= 0 || rows <= 0 || cols > 65535 || rows > 65535 {
 		return protocol.NewRPCError(
 			protocol.CodeInvalidParams,
@@ -108,7 +112,8 @@ func (b *Bridge) ResizePTY(ptyID string, cols, rows int) error {
 }
 
 // ClosePTY closes and unregisters an active PTY session by ptyID.
-func (b *Bridge) ClosePTY(ptyID string) error {
+func (b *Bridge) ClosePTY(ptyID string) (err error) {
+	defer recoverErr(&err, "Bridge.ClosePTY")
 	trimmed := strings.TrimSpace(ptyID)
 	b.ptyMu.Lock()
 	ptyConn, ok := b.ptys[trimmed]
@@ -138,6 +143,7 @@ func (b *Bridge) lookupPTY(ptyID string) (*client.PTYConn, bool) {
 
 func (b *Bridge) readPTYLoop(ptyID string, ptyConn *client.PTYConn) {
 	defer b.ptyWG.Done()
+	defer recoverSilent("Bridge.readPTYLoop")
 
 	buf := make([]byte, ptyReadBufferSize)
 	var errMsg string
@@ -150,7 +156,9 @@ func (b *Bridge) readPTYLoop(ptyID string, ptyConn *client.PTYConn) {
 			listener := b.ptyListener
 			b.mu.RUnlock()
 			if listener != nil {
-				listener.OnPTYOutput(ptyID, chunk)
+				callRecoverSilent("PTYListener.OnPTYOutput", func() {
+					listener.OnPTYOutput(ptyID, chunk)
+				})
 			}
 		}
 		if err != nil {
@@ -171,7 +179,9 @@ func (b *Bridge) readPTYLoop(ptyID string, ptyConn *client.PTYConn) {
 	listener := b.ptyListener
 	b.mu.RUnlock()
 	if listener != nil {
-		listener.OnPTYClosed(ptyID, errMsg)
+		callRecoverSilent("PTYListener.OnPTYClosed", func() {
+			listener.OnPTYClosed(ptyID, errMsg)
+		})
 	}
 }
 

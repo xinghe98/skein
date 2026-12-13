@@ -530,7 +530,7 @@ func (app *App) renderTimelineTurnMetricsChip(
 
 				ui.Text(speedText).
 					Style(
-						style.FontSize(11.5),
+						style.FontSize(chatDetailFontSize),
 						style.FontFeatures("tnum"),
 						style.SingleLine(true),
 						style.NoShrink(true),
@@ -541,7 +541,7 @@ func (app *App) renderTimelineTurnMetricsChip(
 			if speedText != "" && totalText != "" {
 				ui.Text("·").
 					Style(
-						style.FontSize(11.5),
+						style.FontSize(chatDetailFontSize),
 						style.SingleLine(true),
 						style.NoShrink(true),
 						style.TextColor(style.Palette.TextMuted),
@@ -551,7 +551,7 @@ func (app *App) renderTimelineTurnMetricsChip(
 			if totalText != "" {
 				ui.Text(totalText).
 					Style(
-						style.FontSize(11.5),
+						style.FontSize(chatDetailFontSize),
 						style.FontFeatures("tnum"),
 						style.SingleLine(true),
 						style.NoShrink(true),
@@ -564,7 +564,7 @@ func (app *App) renderTimelineTurnMetricsChip(
 				ui.Text(msgs.TimelineTurnMetricsLive()).
 					Key(fmt.Sprintf("turn-metrics-live-%d", msgID)).
 					Style(
-						style.FontSize(10),
+						style.FontSize(chatBadgeFontSize),
 						style.FontWeight(style.Medium),
 						style.SingleLine(true),
 						style.NoShrink(true),
@@ -577,7 +577,7 @@ func (app *App) renderTimelineTurnMetricsChip(
 				ui.Text(msgs.TimelineTurnMetricsEstimated()).
 					Key(fmt.Sprintf("turn-metrics-est-%d", msgID)).
 					Style(
-						style.FontSize(10),
+						style.FontSize(chatBadgeFontSize),
 						style.SingleLine(true),
 						style.NoShrink(true),
 						style.TextColor(style.Palette.TextMuted),
@@ -594,7 +594,7 @@ func (app *App) renderTimelineTurnMetricsChip(
 					}
 					return "›"
 				}).Style(
-					style.FontSize(11.5),
+					style.FontSize(chatDetailFontSize),
 					style.SingleLine(true),
 					style.NoShrink(true),
 					mutedToInk,
@@ -660,20 +660,20 @@ func (app *App) renderTimelineTurnMetricsDetailDrawer(
 									style.Gap(SpaceTight),
 								).Children(func() {
 									ui.Text(row.Label).Style(
-										style.FontSize(11.5),
+										style.FontSize(chatDetailFontSize),
 										style.FontWeight(style.Medium),
 										style.SingleLine(true),
 										style.NoShrink(true),
 										style.TextColor(style.Palette.Text),
 									)
 									ui.Text(row.Hint).Style(
-										style.FontSize(11),
+										style.FontSize(chatDetailFontSize),
 										style.TextColor(style.Palette.TextMuted),
 									)
 								})
 								ui.Text(row.Value).Style(
 									style.Font("monospace"),
-									style.FontSize(11.5),
+									style.FontSize(chatDetailFontSize),
 									style.FontFeatures("tnum"),
 									style.SingleLine(true),
 									style.NoShrink(true),
@@ -692,7 +692,7 @@ func (app *App) renderTimelineTurnMetricsDetailDrawer(
 							).
 							Children(func() {
 								ui.Text(msgs.TimelineTurnMetricsHintEstimated()).Style(
-									style.FontSize(10.5),
+									style.FontSize(chatBadgeFontSize),
 									style.TextColor(style.Palette.TextMuted),
 								)
 							})

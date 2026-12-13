@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -145,7 +146,8 @@ fun QuickPickerModal(
     var category by remember { mutableStateOf(QuickPickerCategory.ALL) }
 
     LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+        withFrameNanos { }
+        runCatching { focusRequester.requestFocus() }
     }
 
     val projectMap = remember(uiState.projects) { uiState.projects.associateBy { it.id } }
@@ -170,8 +172,27 @@ fun QuickPickerModal(
     ) {
         val trimmedQuery = query.trim()
 
+        val usedPickerKeys = HashSet<String>().apply {
+            add("picker-empty")
+            add("sec-threads")
+            add("sec-files")
+            add("sec-hosts")
+        }
+        fun allocUniquePickerKey(base: String): String {
+            if (usedPickerKeys.add(base)) return base
+            var dup = 1
+            var candidate = "$base#dup$dup"
+            while (!usedPickerKeys.add(candidate)) {
+                dup++
+                candidate = "$base#dup$dup"
+            }
+            return candidate
+        }
+
         val threads = mutableListOf<PickerEntry.ThreadEntry>()
-        uiState.sessions.forEach { sess ->
+        val seenSessionIds = HashSet<String>()
+        uiState.sessions.forEachIndexed { idx, sess ->
+            if (sess.id.isNotBlank() && !seenSessionIds.add(sess.id)) return@forEachIndexed
             val proj = projectMap[sess.projectId]
             val projName = proj?.name?.ifBlank { noProjectLabel } ?: noProjectLabel
             val branch = sess.sourceContext?.branch?.ifBlank { "" }
@@ -180,7 +201,7 @@ fun QuickPickerModal(
             val score = fuzzyMatchScore(trimmedQuery, haystack)
             if (score != null) {
                 threads += PickerEntry.ThreadEntry(
-                    key = "thread:${sess.id}",
+                    key = allocUniquePickerKey("thread:${sess.id.ifBlank { "idx-$idx" }}"),
                     score = score + 20,
                     session = sess,
                     projectName = projName,
@@ -208,7 +229,7 @@ fun QuickPickerModal(
                     val score = fuzzyMatchScore(trimmedQuery, "${stat.path} $projName")
                     if (score != null) {
                         files += PickerEntry.FileEntry(
-                            key = "file:$dedupKey",
+                            key = allocUniquePickerKey("file:$dedupKey"),
                             score = score + 15,
                             path = stat.path,
                             worktreeId = resolvedWtId,
@@ -235,7 +256,7 @@ fun QuickPickerModal(
                 val score = fuzzyMatchScore(trimmedQuery, "$path $projName")
                 if (score != null) {
                     files += PickerEntry.FileEntry(
-                        key = "file:$dedupKey",
+                        key = allocUniquePickerKey("file:$dedupKey"),
                         score = score,
                         path = path,
                         worktreeId = wtId,
@@ -251,12 +272,14 @@ fun QuickPickerModal(
         }
 
         val hosts = mutableListOf<PickerEntry.HostEntry>()
-        uiState.hosts.forEach { hs ->
+        val seenHostIds = HashSet<String>()
+        uiState.hosts.forEachIndexed { idx, hs ->
+            if (hs.host.id.isNotBlank() && !seenHostIds.add(hs.host.id)) return@forEachIndexed
             val haystack = "${hs.host.name} ${hs.host.address} ${hs.effectiveMode} ${hs.phase} ${hs.host.id}"
             val score = fuzzyMatchScore(trimmedQuery, haystack)
             if (score != null) {
                 hosts += PickerEntry.HostEntry(
-                    key = "host:${hs.host.id}",
+                    key = allocUniquePickerKey("host:${hs.host.id.ifBlank { "idx-$idx" }}"),
                     score = score + 10,
                     hostState = hs,
                 )

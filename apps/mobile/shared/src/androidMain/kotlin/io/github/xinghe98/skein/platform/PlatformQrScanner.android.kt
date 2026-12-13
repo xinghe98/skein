@@ -44,6 +44,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,7 +125,7 @@ actual fun PlatformQrScannerView(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Button(
-                    onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                    onClick = { runCatching { permissionLauncher.launch(Manifest.permission.CAMERA) } },
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp),
@@ -183,20 +184,33 @@ private fun AndroidCameraXQrViewport(
     var torchEnabled by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var cameraBindFailed by remember { mutableStateOf(false) }
+    val currentOnQrDecoded by rememberUpdatedState(onQrDecoded)
     val previewView = remember {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
-    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val analysisExecutor = remember(lifecycleOwner) { Executors.newSingleThreadExecutor() }
 
     DisposableEffect(lifecycleOwner) {
+        var disposed = false
         val providerFuture = ProcessCameraProvider.getInstance(context)
         val mainExecutor = ContextCompat.getMainExecutor(context)
-        val analyzer = OfflineZxingQrAnalyzer(onDecoded = onQrDecoded)
+        val analyzer = OfflineZxingQrAnalyzer(
+            onDecoded = { text ->
+                mainExecutor.execute {
+                    if (!disposed) {
+                        currentOnQrDecoded(text)
+                    }
+                }
+            },
+        )
 
         providerFuture.addListener(
             {
+                if (disposed || analysisExecutor.isShutdown) {
+                    return@addListener
+                }
                 val bindResult = runCatching {
                     val cameraProvider = providerFuture.get()
                     if (!cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
@@ -219,7 +233,7 @@ private fun AndroidCameraXQrViewport(
                     )
                     boundCamera = cam
                 }
-                if (bindResult.isFailure) {
+                if (bindResult.isFailure && !disposed) {
                     cameraBindFailed = true
                 }
             },
@@ -227,8 +241,17 @@ private fun AndroidCameraXQrViewport(
         )
 
         onDispose {
-            runCatching { providerFuture.get().unbindAll() }
-            analysisExecutor.shutdown()
+            disposed = true
+            boundCamera = null
+            if (providerFuture.isDone) {
+                runCatching { providerFuture.get().unbindAll() }
+            } else {
+                providerFuture.addListener(
+                    { runCatching { providerFuture.get().unbindAll() } },
+                    mainExecutor,
+                )
+            }
+            runCatching { analysisExecutor.shutdown() }
         }
     }
 
@@ -377,7 +400,7 @@ private fun AndroidCameraXQrViewport(
                     onClick = {
                         val next = !torchEnabled
                         torchEnabled = next
-                        boundCamera?.cameraControl?.enableTorch(next)
+                        runCatching { boundCamera?.cameraControl?.enableTorch(next) }
                     },
                     modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 44.dp),
                     shape = RoundedCornerShape(8.dp),
@@ -439,9 +462,11 @@ private class OfflineZxingQrAnalyzer(
             if (result != null && !result.text.isNullOrBlank()) {
                 onDecoded(result.text)
             }
+        } catch (_: Throwable) {
+            // Swallow closed-image or OEM YUV stride exceptions so the analyzer thread survives.
         } finally {
-            reader.reset()
-            image.close()
+            runCatching { reader.reset() }
+            runCatching { image.close() }
         }
     }
 }

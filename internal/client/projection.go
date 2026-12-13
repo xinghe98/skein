@@ -321,12 +321,14 @@ type projectionStore struct {
 	peerPresences           map[string]protocol.PeerPresence
 	peerPolicies            map[string]protocol.PeerPolicy
 	peerPolicyExplicit      map[string]bool
-	sessionLastProjectedSeq map[string]uint64
-	sessionLatestStatus     map[string]protocol.SessionStatus
-	sessionAppliedSeqs      map[string]map[uint64]uint64
-	sessionBackfilled       map[string]bool
-	sessionSawCreate        map[string]bool
-	turnStreamTrack         map[string]*turnStreamTracker
+	sessionLastProjectedSeq     map[string]uint64
+	sessionLatestStatus         map[string]protocol.SessionStatus
+	sessionStatusSeq            map[string]uint64
+	sessionSyntheticPlaceholder map[string]bool
+	sessionAppliedSeqs          map[string]map[uint64]uint64
+	sessionBackfilled           map[string]bool
+	sessionSawCreate            map[string]bool
+	turnStreamTrack             map[string]*turnStreamTracker
 }
 
 type turnStreamTracker struct {
@@ -336,29 +338,31 @@ type turnStreamTracker struct {
 
 func newProjectionStore() *projectionStore {
 	return &projectionStore{
-		projects:                make(map[string]protocol.Project),
-		projectHosts:            make(map[string]string),
-		worktrees:               make(map[string][]protocol.WorktreeInfo),
-		branches:                make(map[string][]protocol.BranchRef),
-		worktreeFiles:           make(map[string][]string),
-		sessions:                make(map[string]protocol.Session),
-		sessionCommands:         make(map[string][]protocol.SlashCommand),
-		timelines:               make(map[string]*SessionTimeline),
-		diffs:                   make(map[string]protocol.DiffUpdatedPayload),
-		plans:                   make(map[string][]protocol.PlanStep),
-		approvals:               make(map[string][]protocol.ApprovalRequest),
-		approvalHosts:           make(map[string]string),
-		optimistic:              make(map[string]*optimisticRecord),
-		peerOverlaps:            make(map[string][]protocol.FileOverlap),
-		peerPresences:           make(map[string]protocol.PeerPresence),
-		peerPolicies:            make(map[string]protocol.PeerPolicy),
-		peerPolicyExplicit:      make(map[string]bool),
-		sessionLastProjectedSeq: make(map[string]uint64),
-		sessionLatestStatus:     make(map[string]protocol.SessionStatus),
-		sessionAppliedSeqs:      make(map[string]map[uint64]uint64),
-		sessionBackfilled:       make(map[string]bool),
-		sessionSawCreate:        make(map[string]bool),
-		turnStreamTrack:         make(map[string]*turnStreamTracker),
+		projects:                    make(map[string]protocol.Project),
+		projectHosts:                make(map[string]string),
+		worktrees:                   make(map[string][]protocol.WorktreeInfo),
+		branches:                    make(map[string][]protocol.BranchRef),
+		worktreeFiles:               make(map[string][]string),
+		sessions:                    make(map[string]protocol.Session),
+		sessionCommands:             make(map[string][]protocol.SlashCommand),
+		timelines:                   make(map[string]*SessionTimeline),
+		diffs:                       make(map[string]protocol.DiffUpdatedPayload),
+		plans:                       make(map[string][]protocol.PlanStep),
+		approvals:                   make(map[string][]protocol.ApprovalRequest),
+		approvalHosts:               make(map[string]string),
+		optimistic:                  make(map[string]*optimisticRecord),
+		peerOverlaps:                make(map[string][]protocol.FileOverlap),
+		peerPresences:               make(map[string]protocol.PeerPresence),
+		peerPolicies:                make(map[string]protocol.PeerPolicy),
+		peerPolicyExplicit:          make(map[string]bool),
+		sessionLastProjectedSeq:     make(map[string]uint64),
+		sessionLatestStatus:         make(map[string]protocol.SessionStatus),
+		sessionStatusSeq:            make(map[string]uint64),
+		sessionSyntheticPlaceholder: make(map[string]bool),
+		sessionAppliedSeqs:          make(map[string]map[uint64]uint64),
+		sessionBackfilled:           make(map[string]bool),
+		sessionSawCreate:            make(map[string]bool),
+		turnStreamTrack:             make(map[string]*turnStreamTracker),
 	}
 }
 
@@ -545,6 +549,12 @@ func (ps *projectionStore) checkAndRecordSessionSeq(sessionID string, ev protoco
 		}
 		ps.sessionLastProjectedSeq[sid] = recomputedMax
 		delete(ps.sessionLatestStatus, sid)
+		delete(ps.sessionStatusSeq, sid)
+		delete(ps.sessionSyntheticPlaceholder, sid)
+		if sess, ok := ps.sessions[sid]; ok && sess.LastSeq >= ev.Seq {
+			sess.LastSeq = recomputedMax
+			ps.sessions[sid] = sess
+		}
 		ps.sessionBackfilled[sid] = false
 	}
 	applied[ev.Seq] = fp
@@ -552,6 +562,86 @@ func (ps *projectionStore) checkAndRecordSessionSeq(sessionID string, ev protoco
 		ps.sessionLastProjectedSeq[sid] = ev.Seq
 	}
 	return false
+}
+
+func (ps *projectionStore) recordAuthoritativeStatus(sid string, seq uint64, status protocol.SessionStatus) {
+	sid = strings.TrimSpace(sid)
+	if sid == "" {
+		return
+	}
+	delete(ps.sessionSyntheticPlaceholder, sid)
+	if status == "" {
+		return
+	}
+	if seq == 0 || seq >= ps.sessionStatusSeq[sid] {
+		ps.sessionLatestStatus[sid] = status
+		if seq > ps.sessionStatusSeq[sid] {
+			ps.sessionStatusSeq[sid] = seq
+		}
+	}
+}
+
+func (ps *projectionStore) isHistoricalStatusEvent(sid string, evSeq uint64) bool {
+	existing, hadExisting := ps.sessions[sid]
+	if !hadExisting || evSeq == 0 || ps.sessionSyntheticPlaceholder[sid] {
+		return false
+	}
+	authSeq := ps.sessionStatusSeq[sid]
+	if existing.LastSeq > authSeq {
+		authSeq = existing.LastSeq
+	}
+	return authSeq > 0 && evSeq <= authSeq
+}
+
+func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, forceStatus bool) {
+	sess = cloneSession(sess)
+	if sess.ID == "" {
+		return
+	}
+	ps.ensureTimeline(sess.ID)
+
+	hasNewerLiveStatus := !forceStatus &&
+		ps.sessionStatusSeq[sess.ID] > sess.LastSeq &&
+		ps.sessionLatestStatus[sess.ID] != ""
+
+	if hasNewerLiveStatus {
+		delete(ps.sessionSyntheticPlaceholder, sess.ID)
+		sess.Status = ps.sessionLatestStatus[sess.ID]
+		if existing, ok := ps.sessions[sess.ID]; ok && existing.LastSeq > sess.LastSeq {
+			sess.LastSeq = existing.LastSeq
+		}
+		if maxProj := ps.sessionLastProjectedSeq[sess.ID]; maxProj > sess.LastSeq {
+			sess.LastSeq = maxProj
+		}
+	} else {
+		delete(ps.sessionSyntheticPlaceholder, sess.ID)
+		if sess.Status != "" {
+			ps.sessionLatestStatus[sess.ID] = sess.Status
+			if sess.LastSeq > ps.sessionStatusSeq[sess.ID] {
+				ps.sessionStatusSeq[sess.ID] = sess.LastSeq
+			}
+		}
+		if maxProj := ps.sessionLastProjectedSeq[sess.ID]; maxProj > sess.LastSeq {
+			sess.LastSeq = maxProj
+		}
+	}
+	ps.sessions[sess.ID] = sess
+}
+
+func clearTimelineStreaming(tl *SessionTimeline) {
+	if tl == nil {
+		return
+	}
+	for i := range tl.Messages {
+		if tl.Messages[i].Streaming {
+			tl.Messages[i].Streaming = false
+		}
+	}
+	for i := range tl.Thoughts {
+		if !tl.Thoughts[i].Completed {
+			tl.Thoughts[i].Completed = true
+		}
+	}
 }
 
 func (ps *projectionStore) needsSessionTimelineBackfill(sessionID string) bool {
@@ -586,6 +676,9 @@ func (ps *projectionStore) applySessionHistoryEvents(
 	sorted := sortEventsBySeq(events)
 	prevMaxSeq := ps.sessionLastProjectedSeq[sid]
 	prevSess, hadPrevSess := ps.sessions[sid]
+	prevWasPlaceholder := ps.sessionSyntheticPlaceholder[sid]
+	authoritativeSeq := prevSess.LastSeq
+	sawNewerThanAuthoritative := false
 
 	changed := false
 	insertedOlder := false
@@ -603,8 +696,27 @@ func (ps *projectionStore) applySessionHistoryEvents(
 		if prevMaxSeq > 0 && ev.Seq > 0 && ev.Seq < prevMaxSeq {
 			insertedOlder = true
 		}
+		if hadPrevSess && !prevWasPlaceholder && authoritativeSeq > 0 && ev.Seq > authoritativeSeq {
+			sawNewerThanAuthoritative = true
+		}
 		ps.applyEvent(hostID, ev)
 		changed = true
+	}
+
+	if hadPrevSess && !prevWasPlaceholder && authoritativeSeq > 0 && !sawNewerThanAuthoritative {
+		if curSess, ok := ps.sessions[sid]; ok {
+			curSess.Unread = prevSess.Unread
+			curSess.Muted = prevSess.Muted
+			if prevSess.LastSeq > curSess.LastSeq {
+				curSess.LastSeq = prevSess.LastSeq
+			}
+			ps.sessions[sid] = curSess
+		}
+	} else if hadPrevSess && prevWasPlaceholder {
+		if curSess, ok := ps.sessions[sid]; ok && prevMaxSeq > curSess.LastSeq {
+			curSess.LastSeq = prevMaxSeq
+			ps.sessions[sid] = curSess
+		}
 	}
 
 	if insertedOlder {
@@ -629,7 +741,7 @@ func (ps *projectionStore) applySessionHistoryEvents(
 			if curSess, ok := ps.sessions[sid]; ok {
 				if latest := ps.sessionLatestStatus[sid]; latest != "" {
 					curSess.Status = latest
-				} else {
+				} else if ps.sessionStatusSeq[sid] == 0 && !prevWasPlaceholder && !ps.sessionSyntheticPlaceholder[sid] {
 					curSess.Status = prevSess.Status
 				}
 				ps.sessions[sid] = curSess
@@ -642,26 +754,14 @@ func (ps *projectionStore) applySessionHistoryEvents(
 // applyEvent projects one of the canonical protocol.EventType envelopes into ps.
 func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) {
 	sid := strings.TrimSpace(ev.SessionID)
-	prevMaxSeq := ps.sessionLastProjectedSeq[sid]
 	if sid != "" && ev.Seq > 0 {
 		if ps.checkAndRecordSessionSeq(sid, ev) {
 			return
-		}
-		// If checkAndRecordSessionSeq purged regressed seqs, refresh prevMaxSeq.
-		if ps.sessionLastProjectedSeq[sid] < prevMaxSeq {
-			prevMaxSeq = 0
 		}
 	}
 	if ev.Type == protocol.EventSessionCreated && sid != "" {
 		ps.sessionSawCreate[sid] = true
 	}
-	defer func() {
-		if sid != "" && (ev.Seq == 0 || ev.Seq >= prevMaxSeq) {
-			if cur, ok := ps.sessions[sid]; ok && cur.Status != "" {
-				ps.sessionLatestStatus[sid] = cur.Status
-			}
-		}
-	}()
 
 	switch ev.Type {
 	case protocol.EventSessionCreated, protocol.EventSessionUpdated:
@@ -676,10 +776,15 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				ps.sessionSawCreate[sess.ID] = true
 			}
 			updatedStatus := sess.Status
-			if ev.Type == protocol.EventSessionUpdated {
-				if existing, ok := ps.sessions[sess.ID]; ok {
-					sess = mergeSessionUpdate(existing, sess)
-				}
+			existing, hadExisting := ps.sessions[sess.ID]
+			isHistoricalBackfill := ps.isHistoricalStatusEvent(sess.ID, ev.Seq)
+			if isHistoricalBackfill {
+				// Backfilling an older EventSessionCreated/EventSessionUpdated behind an
+				// already-projected or session.list-hydrated session: fill missing identity
+				// fields without clobbering newer status, title, unread/muted prefs, or LastSeq.
+				sess = mergeSessionUpdate(sess, existing)
+			} else if ev.Type == protocol.EventSessionUpdated && hadExisting {
+				sess = mergeSessionUpdate(existing, sess)
 			}
 			if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
 				sess.HostID = trimmedHostID
@@ -688,8 +793,14 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				sess.LastSeq = ev.Seq
 			}
 			ps.sessions[sess.ID] = cloneSession(sess)
+			if !isHistoricalBackfill {
+				delete(ps.sessionSyntheticPlaceholder, sess.ID)
+				if sess.Status != "" {
+					ps.recordAuthoritativeStatus(sess.ID, ev.Seq, sess.Status)
+				}
+			}
 			tl := ps.ensureTimeline(sess.ID)
-			if ev.Type == protocol.EventSessionUpdated {
+			if ev.Type == protocol.EventSessionUpdated && !isHistoricalBackfill {
 				if updatedStatus == protocol.SessionStopped || updatedStatus == protocol.SessionIdle {
 					tl.LastError = nil
 				}
@@ -699,6 +810,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 					cur := ps.sessions[sess.ID]
 					cur.UnreadApprovals = 0
 					ps.sessions[sess.ID] = cur
+					clearTimelineStreaming(tl)
 				}
 			}
 		}
@@ -716,7 +828,15 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			delete(ps.timelines, targetID)
 			delete(ps.plans, targetID)
 			delete(ps.approvals, targetID)
+			delete(ps.approvalHosts, targetID)
 			delete(ps.sessionCommands, targetID)
+			delete(ps.sessionLastProjectedSeq, targetID)
+			delete(ps.sessionLatestStatus, targetID)
+			delete(ps.sessionStatusSeq, targetID)
+			delete(ps.sessionSyntheticPlaceholder, targetID)
+			delete(ps.sessionAppliedSeqs, targetID)
+			delete(ps.sessionBackfilled, targetID)
+			delete(ps.sessionSawCreate, targetID)
 			ps.cleanupSessionTurnTrackers(targetID)
 			ps.cleanupSessionPeerState(targetID)
 		}
@@ -751,9 +871,16 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				Timestamp:   ev.Timestamp,
 			})
 			ps.recordTurnStarted(tl, sid, turnID, ev.Timestamp)
+			isHistorical := ps.isHistoricalStatusEvent(sid, ev.Seq)
 			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
-				s.Status = protocol.SessionRunning
+				if !isHistorical {
+					s.Status = protocol.SessionRunning
+					s.Unread = false
+				}
 			})
+			if !isHistorical {
+				ps.recordAuthoritativeStatus(sid, ev.Seq, protocol.SessionRunning)
+			}
 		}
 
 	case protocol.EventTurnSteered:
@@ -883,13 +1010,23 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				tl.Turns[turnID] = prev
 				delete(ps.turnStreamTrack, turnTrackKey(sid, turnID))
 			}
+			isHistorical := ps.isHistoricalStatusEvent(sid, ev.Seq)
+			sr := strings.ToLower(strings.TrimSpace(p.StopReason))
+			nextStatus := protocol.SessionIdle
+			if sr == "error" {
+				nextStatus = protocol.SessionError
+			}
 			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
-				if p.StopReason == "error" {
-					s.Status = protocol.SessionError
-				} else {
-					s.Status = protocol.SessionIdle
+				if !isHistorical {
+					s.Status = nextStatus
+					if nextStatus != protocol.SessionError && sr != "cancelled" {
+						s.Unread = true
+					}
 				}
 			})
+			if !isHistorical {
+				ps.recordAuthoritativeStatus(sid, ev.Seq, nextStatus)
+			}
 		}
 
 	case protocol.EventMessageDelta:
@@ -940,7 +1077,12 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		if role == protocol.RoleAssistant {
 			ps.recordTurnDelta(tl, sid, effectiveTurnID, p.Delta, ev.Timestamp)
 		}
-		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
+		isFreshLive := ev.Seq == 0 || ps.sessionSyntheticPlaceholder[sid] || (ps.sessionStatusSeq[sid] > 0 && ev.Seq > ps.sessionStatusSeq[sid])
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
+			if isFreshLive && s.Status == protocol.SessionIdle {
+				s.Status = protocol.SessionRunning
+			}
+		})
 
 	case protocol.EventMessageCompleted:
 		var p protocol.MessageCompletedPayload
@@ -1022,7 +1164,12 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			})
 		}
 		ps.recordTurnDelta(tl, sid, effectiveTurnID, p.Delta, ev.Timestamp)
-		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
+		isFreshLive := !p.Completed && (ev.Seq == 0 || ps.sessionSyntheticPlaceholder[sid] || (ps.sessionStatusSeq[sid] > 0 && ev.Seq > ps.sessionStatusSeq[sid]))
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
+			if isFreshLive && s.Status == protocol.SessionIdle {
+				s.Status = protocol.SessionRunning
+			}
+		})
 
 	case protocol.EventWorkLogEntry:
 		var p protocol.WorkLogPayload
@@ -1076,7 +1223,12 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			tl.ToolCalls = append(tl.ToolCalls, tc)
 		}
 		ps.recordTurnToolActivity(sid, ev.TurnID, ev.Timestamp)
-		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
+		isFreshLive := IsActivityStatusActive(p.Status) && (ev.Seq == 0 || ps.sessionSyntheticPlaceholder[sid] || (ps.sessionStatusSeq[sid] > 0 && ev.Seq > ps.sessionStatusSeq[sid]))
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
+			if isFreshLive && s.Status == protocol.SessionIdle {
+				s.Status = protocol.SessionRunning
+			}
+		})
 
 	case protocol.EventToolCallUpdated:
 		var p protocol.ToolCallUpdatePayload
@@ -1151,7 +1303,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		if err := json.Unmarshal(ev.Payload, &p); err != nil || sid == "" {
 			return
 		}
-		ps.plans[sid] = slices.Clone(p.Steps)
+		ps.plans[sid] = cloneNonNilSlice(p.Steps)
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 
 	case protocol.EventCommandsUpdated:
@@ -1190,10 +1342,16 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		} else if sess, ok := ps.sessions[targetSid]; ok && sess.HostID != "" {
 			ps.approvalHosts[targetSid] = sess.HostID
 		}
+		isHistorical := ps.isHistoricalStatusEvent(targetSid, ev.Seq)
 		ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
-			s.Status = protocol.SessionWaitingApproval
 			s.UnreadApprovals = len(ps.approvals[targetSid])
+			if !isHistorical {
+				s.Status = protocol.SessionWaitingApproval
+			}
 		})
+		if !isHistorical {
+			ps.recordAuthoritativeStatus(targetSid, ev.Seq, protocol.SessionWaitingApproval)
+		}
 
 	case protocol.EventApprovalResolved:
 		var res protocol.ApprovalResolution
@@ -1208,13 +1366,19 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		if targetSid != "" {
 			isCancelledFallback := res.Decision == protocol.DecisionDeny &&
 				(res.Note == "cancelled" || res.Note == "context_cancelled" || res.Note == "daemon_shutdown")
+			isHistorical := ps.isHistoricalStatusEvent(targetSid, ev.Seq)
+			becameRunning := false
 			ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
 				remaining := len(ps.approvals[targetSid])
 				s.UnreadApprovals = remaining
-				if remaining == 0 && s.Status == protocol.SessionWaitingApproval && !isCancelledFallback {
+				if !isHistorical && remaining == 0 && s.Status == protocol.SessionWaitingApproval && !isCancelledFallback {
 					s.Status = protocol.SessionRunning
+					becameRunning = true
 				}
 			})
+			if becameRunning {
+				ps.recordAuthoritativeStatus(targetSid, ev.Seq, protocol.SessionRunning)
+			}
 		}
 
 	case protocol.EventSessionError:
@@ -1228,11 +1392,15 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		tl := ps.ensureTimeline(sid)
 		cp := p
 		tl.LastError = &cp
+		isHistorical := ps.isHistoricalStatusEvent(sid, ev.Seq)
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
-			if !p.Recoverable {
+			if !isHistorical && !p.Recoverable {
 				s.Status = protocol.SessionError
 			}
 		})
+		if !isHistorical && !p.Recoverable {
+			ps.recordAuthoritativeStatus(sid, ev.Seq, protocol.SessionError)
+		}
 
 	case protocol.EventPeerMessage:
 		var msg protocol.PeerMessage
@@ -1589,12 +1757,18 @@ func (ps *projectionStore) syncSessionApprovalState(sessionID string) {
 	}
 	count := len(ps.approvals[sessionID])
 	s.UnreadApprovals = count
+	statusChanged := false
 	if count > 0 {
 		s.Status = protocol.SessionWaitingApproval
+		statusChanged = true
 	} else if s.Status == protocol.SessionWaitingApproval {
 		s.Status = protocol.SessionRunning
+		statusChanged = true
 	}
 	ps.sessions[sessionID] = s
+	if statusChanged && (ps.sessionLatestStatus[sessionID] != "" || count > 0) {
+		ps.sessionLatestStatus[sessionID] = s.Status
+	}
 }
 
 func (ps *projectionStore) replaceApprovalsForSession(hostID, sessionID string, list []protocol.ApprovalRequest) {
@@ -1677,10 +1851,16 @@ func (ps *projectionStore) touchSession(
 ) {
 	sess, ok := ps.sessions[sessionID]
 	if !ok {
+		initialStatus := protocol.SessionIdle
+		switch evType {
+		case protocol.EventMessageDelta, protocol.EventThoughtDelta, protocol.EventToolCallStarted:
+			initialStatus = protocol.SessionRunning
+		}
+		ps.sessionSyntheticPlaceholder[sessionID] = true
 		sess = protocol.Session{
 			ID:        sessionID,
 			HostID:    hostID,
-			Status:    protocol.SessionIdle,
+			Status:    initialStatus,
 			CreatedAt: ts,
 			UpdatedAt: ts,
 		}
@@ -1719,21 +1899,17 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 
 	worktrees := make(map[string][]protocol.WorktreeInfo, len(ps.worktrees))
 	for pid, list := range ps.worktrees {
-		worktrees[pid] = slices.Clone(list)
+		worktrees[pid] = cloneNonNilSlice(list)
 	}
 
 	branches := make(map[string][]protocol.BranchRef, len(ps.branches))
 	for pid, list := range ps.branches {
-		branches[pid] = slices.Clone(list)
+		branches[pid] = cloneNonNilSlice(list)
 	}
 
 	worktreeFiles := make(map[string][]string, len(ps.worktreeFiles))
 	for k, files := range ps.worktreeFiles {
-		if files == nil {
-			worktreeFiles[k] = []string{}
-		} else {
-			worktreeFiles[k] = slices.Clone(files)
-		}
+		worktreeFiles[k] = cloneNonNilSlice(files)
 	}
 
 	sessions := make(map[string]protocol.Session, len(ps.sessions))
@@ -1748,6 +1924,9 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 
 	timelines := make(map[string]*SessionTimeline, len(ps.timelines))
 	for sid, tl := range ps.timelines {
+		if tl == nil {
+			continue
+		}
 		timelines[sid] = cloneTimeline(tl)
 	}
 
@@ -1758,7 +1937,7 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 
 	plans := make(map[string][]protocol.PlanStep, len(ps.plans))
 	for sid, steps := range ps.plans {
-		plans[sid] = slices.Clone(steps)
+		plans[sid] = cloneNonNilSlice(steps)
 	}
 
 	approvals := make(map[string][]protocol.ApprovalRequest, len(ps.approvals))
@@ -2000,6 +2179,13 @@ func turnHarnessForTimeline(tl *SessionTimeline, turnID string) protocol.Harness
 	return ""
 }
 
+func cloneNonNilSlice[S ~[]E, E any](s S) S {
+	if len(s) == 0 {
+		return S{}
+	}
+	return slices.Clone(s)
+}
+
 func cloneTimeline(tl *SessionTimeline) *SessionTimeline {
 	if tl == nil {
 		return nil
@@ -2007,7 +2193,7 @@ func cloneTimeline(tl *SessionTimeline) *SessionTimeline {
 	cp := &SessionTimeline{
 		SessionID:  tl.SessionID,
 		Messages:   make([]TimelineMessage, len(tl.Messages)),
-		Thoughts:   slices.Clone(tl.Thoughts),
+		Thoughts:   cloneNonNilSlice(tl.Thoughts),
 		WorkLog:    make([]protocol.WorkLogPayload, len(tl.WorkLog)),
 		ToolCalls:  make([]ToolCallState, len(tl.ToolCalls)),
 		Optimistic: make([]OptimisticMessage, len(tl.Optimistic)),
@@ -2101,7 +2287,7 @@ func cloneDiffPayload(d protocol.DiffUpdatedPayload) protocol.DiffUpdatedPayload
 func cloneApprovalRequest(a protocol.ApprovalRequest) protocol.ApprovalRequest {
 	cp := a
 	cp.FilePaths = slices.Clone(a.FilePaths)
-	cp.Options = slices.Clone(a.Options)
+	cp.Options = cloneNonNilSlice(a.Options)
 	if len(a.Questions) > 0 {
 		cp.Questions = make([]protocol.QuestionPrompt, len(a.Questions))
 		for i, q := range a.Questions {

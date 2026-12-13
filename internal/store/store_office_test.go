@@ -10,7 +10,7 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-func TestStoreWorkspaceKindFolderAndProfileRoundTrip(t *testing.T) {
+func TestStoreWorkspaceKindFolderRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "office-store.db")
 
@@ -21,7 +21,7 @@ func TestStoreWorkspaceKindFolderAndProfileRoundTrip(t *testing.T) {
 
 	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 
-	// 1. Plain folder workspace must preserve empty DefaultBranch and default profile "auto".
+	// 1. Plain folder workspace must preserve empty DefaultBranch and WorkspaceKindFolder.
 	folderProj := protocol.Project{
 		ID:            "proj_folder",
 		HostID:        "local",
@@ -46,10 +46,6 @@ func TestStoreWorkspaceKindFolderAndProfileRoundTrip(t *testing.T) {
 		_ = st.Close()
 		t.Fatalf("WorkspaceKind = %q, want %q", gotFolder.WorkspaceKind, protocol.WorkspaceKindFolder)
 	}
-	if gotFolder.WorkspaceProfile != protocol.WorkspaceProfileAuto {
-		_ = st.Close()
-		t.Fatalf("WorkspaceProfile = %q, want %q", gotFolder.WorkspaceProfile, protocol.WorkspaceProfileAuto)
-	}
 	if gotFolder.DefaultBranch != "" {
 		_ = st.Close()
 		t.Fatalf("folder DefaultBranch = %q, want empty (must not force main)", gotFolder.DefaultBranch)
@@ -58,12 +54,12 @@ func TestStoreWorkspaceKindFolderAndProfileRoundTrip(t *testing.T) {
 		_ = st.Close()
 		t.Fatalf("expected folder project IsGit() == false")
 	}
-	if gotFolder.EffectiveProfile() != protocol.WorkspaceProfileOffice {
+	if gotFolder.EffectiveWorkspaceKind() != protocol.WorkspaceKindFolder {
 		_ = st.Close()
-		t.Fatalf("EffectiveProfile() = %q, want office", gotFolder.EffectiveProfile())
+		t.Fatalf("EffectiveWorkspaceKind() = %q, want folder", gotFolder.EffectiveWorkspaceKind())
 	}
 
-	// 2. Git project with empty WorkspaceKind/DefaultBranch still defaults to git + main + auto.
+	// 2. Git project with empty WorkspaceKind/DefaultBranch still defaults to git + main.
 	gitProj := protocol.Project{
 		ID:        "proj_git",
 		HostID:    "local",
@@ -81,57 +77,29 @@ func TestStoreWorkspaceKindFolderAndProfileRoundTrip(t *testing.T) {
 		_ = st.Close()
 		t.Fatalf("GetProject(git): %v", err)
 	}
-	if gotGit.WorkspaceKind != protocol.WorkspaceKindGit || gotGit.DefaultBranch != "main" || gotGit.WorkspaceProfile != protocol.WorkspaceProfileAuto {
+	if gotGit.WorkspaceKind != protocol.WorkspaceKindGit || gotGit.DefaultBranch != "main" || !gotGit.IsGit() {
 		_ = st.Close()
 		t.Fatalf("unexpected git project defaults: %+v", gotGit)
 	}
 
-	// 3. UpdateProjectProfile switches profile and validates inputs.
-	updated, err := st.UpdateProjectProfile(ctx, folderProj.ID, protocol.WorkspaceProfileCode)
-	if err != nil {
+	// 3. UpsertProject conflict updates name while preserving WorkspaceKindFolder and empty DefaultBranch.
+	reopenFolder := folderProj
+	reopenFolder.Name = "Q1财务文档-重命名"
+	if err := st.UpsertProject(ctx, reopenFolder); err != nil {
 		_ = st.Close()
-		t.Fatalf("UpdateProjectProfile(code): %v", err)
-	}
-	if updated.WorkspaceProfile != protocol.WorkspaceProfileCode || updated.EffectiveProfile() != protocol.WorkspaceProfileCode {
-		_ = st.Close()
-		t.Fatalf("unexpected updated profile: %+v", updated)
-	}
-	if _, err := st.UpdateProjectProfile(ctx, folderProj.ID, protocol.WorkspaceProfile("bogus")); !protocol.IsErrorCode(err, protocol.ErrInvalidParams) {
-		_ = st.Close()
-		t.Fatalf("expected ErrInvalidParams for bogus profile, got %v", err)
-	}
-	if _, err := st.UpdateProjectProfile(ctx, "proj_missing", protocol.WorkspaceProfileOffice); !protocol.IsErrorCode(err, protocol.ErrProjectNotFound) {
-		_ = st.Close()
-		t.Fatalf("expected ErrProjectNotFound for missing project, got %v", err)
-	}
-
-	// 4. UpsertProject conflict with empty WorkspaceProfile preserves existing non-empty profile.
-	reopenEmptyProfile := folderProj
-	reopenEmptyProfile.Name = "Q1财务文档-重命名"
-	reopenEmptyProfile.WorkspaceProfile = ""
-	if err := st.UpsertProject(ctx, reopenEmptyProfile); err != nil {
-		_ = st.Close()
-		t.Fatalf("UpsertProject reopen with empty profile: %v", err)
+		t.Fatalf("UpsertProject reopen: %v", err)
 	}
 	afterReopen, err := st.GetProject(ctx, folderProj.ID)
 	if err != nil {
 		_ = st.Close()
 		t.Fatalf("GetProject after reopen: %v", err)
 	}
-	if afterReopen.Name != "Q1财务文档-重命名" || afterReopen.WorkspaceProfile != protocol.WorkspaceProfileCode || afterReopen.DefaultBranch != "" {
+	if afterReopen.Name != "Q1财务文档-重命名" || afterReopen.WorkspaceKind != protocol.WorkspaceKindFolder || afterReopen.DefaultBranch != "" {
 		_ = st.Close()
-		t.Fatalf("reopen failed to preserve WorkspaceProfile=code / empty DefaultBranch: %+v", afterReopen)
+		t.Fatalf("reopen failed to preserve WorkspaceKindFolder / empty DefaultBranch: %+v", afterReopen)
 	}
 
-	// 5. Explicit incoming WorkspaceProfile overwrites existing profile.
-	reopenExplicit := folderProj
-	reopenExplicit.WorkspaceProfile = protocol.WorkspaceProfileOffice
-	if err := st.UpsertProject(ctx, reopenExplicit); err != nil {
-		_ = st.Close()
-		t.Fatalf("UpsertProject explicit office profile: %v", err)
-	}
-
-	// 6. ListProjects and reopen from disk preserve all office fields.
+	// 4. ListProjects and reopen from disk preserve workspace_kind fields.
 	if err := st.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -153,11 +121,11 @@ func TestStoreWorkspaceKindFolderAndProfileRoundTrip(t *testing.T) {
 		byID[p.ID] = p
 	}
 	pFolder := byID[folderProj.ID]
-	if pFolder.WorkspaceKind != protocol.WorkspaceKindFolder || pFolder.WorkspaceProfile != protocol.WorkspaceProfileOffice || pFolder.DefaultBranch != "" {
+	if pFolder.WorkspaceKind != protocol.WorkspaceKindFolder || pFolder.DefaultBranch != "" {
 		t.Fatalf("reopened folder project mismatch: %+v", pFolder)
 	}
 	pGit := byID[gitProj.ID]
-	if pGit.WorkspaceKind != protocol.WorkspaceKindGit || pGit.WorkspaceProfile != protocol.WorkspaceProfileAuto || pGit.DefaultBranch != "main" {
+	if pGit.WorkspaceKind != protocol.WorkspaceKindGit || pGit.DefaultBranch != "main" {
 		t.Fatalf("reopened git project mismatch: %+v", pGit)
 	}
 }

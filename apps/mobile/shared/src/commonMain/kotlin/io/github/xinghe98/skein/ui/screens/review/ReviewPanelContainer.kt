@@ -52,15 +52,14 @@ fun ReviewPanelContainer(
         uiState.projects.firstOrNull { it.id == session?.projectId }
     }
     val isGitProject = project?.isGit != false
-    val isOfficeProfile = project?.effectiveProfile == ProtocolConstants.WORKSPACE_PROFILE_OFFICE
-    val visibleTabs = remember(isGitProject, isOfficeProfile) {
-        when {
-            !isGitProject -> listOf(ReviewPanelTab.ARTIFACTS, ReviewPanelTab.FILES, ReviewPanelTab.PLAN)
-            isOfficeProfile -> listOf(ReviewPanelTab.ARTIFACTS, ReviewPanelTab.DIFF, ReviewPanelTab.FILES, ReviewPanelTab.PLAN)
-            else -> listOf(ReviewPanelTab.DIFF, ReviewPanelTab.FILES, ReviewPanelTab.ARTIFACTS, ReviewPanelTab.PLAN)
+    val visibleTabs = remember(isGitProject) {
+        if (!isGitProject) {
+            listOf(ReviewPanelTab.ARTIFACTS, ReviewPanelTab.FILES, ReviewPanelTab.PLAN)
+        } else {
+            listOf(ReviewPanelTab.DIFF, ReviewPanelTab.FILES, ReviewPanelTab.ARTIFACTS, ReviewPanelTab.PLAN)
         }
     }
-    val defaultTab = if (isOfficeProfile || !isGitProject) ReviewPanelTab.ARTIFACTS else ReviewPanelTab.DIFF
+    val defaultTab = if (!isGitProject) ReviewPanelTab.ARTIFACTS else ReviewPanelTab.DIFF
 
     var activeTab by rememberSaveable(sessionId, defaultTab) { mutableStateOf(defaultTab) }
     val resolvedTab = if (activeTab in visibleTabs) activeTab else visibleTabs.first()

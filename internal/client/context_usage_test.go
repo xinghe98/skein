@@ -148,4 +148,32 @@ func TestComputeSessionContextUsageEmptyDraftUsesDefaultModelLimit(t *testing.T)
 	if got := FormatContextUsageCompact(u, "zh-CN"); got != "0% · 0/40万" {
 		t.Fatalf("draft zh-CN = %q, want 0%% · 0/40万", got)
 	}
+	if got := FormatContextUsagePercentReadout(u); got != "0%" {
+		t.Fatalf("draft percent readout = %q, want 0%%", got)
+	}
+}
+
+func TestFormatContextUsagePercentReadout(t *testing.T) {
+	if got := FormatContextUsagePercentReadout(nil); got != "" {
+		t.Fatalf("nil usage = %q, want empty", got)
+	}
+	if got := FormatContextUsagePercentReadout(&ContextWindowUsage{}); got != "" {
+		t.Fatalf("invalid usage = %q, want empty", got)
+	}
+	exact := BuildContextWindowUsage(48_200, 200_000, "claude-opus-4-6", false, false)
+	if got := FormatContextUsagePercentReadout(exact); got != "24%" {
+		t.Fatalf("exact 24%% = %q, want 24%%", got)
+	}
+	small := BuildContextWindowUsage(8_400, 200_000, "claude-opus-4-6", false, false)
+	if got := FormatContextUsagePercentReadout(small); got != "4.2%" {
+		t.Fatalf("small 4.2%% = %q, want 4.2%%", got)
+	}
+	est := BuildContextWindowUsage(125_000, 200_000, "claude-opus-4-6", true, false)
+	if got := FormatContextUsagePercentReadout(est); got != "~62%" {
+		t.Fatalf("estimated 62%% = %q, want ~62%%", got)
+	}
+	zeroEst := BuildContextWindowUsage(0, 200_000, "claude-opus-4-6", true, false)
+	if got := FormatContextUsagePercentReadout(zeroEst); got != "0%" {
+		t.Fatalf("zero estimated = %q, want 0%%", got)
+	}
 }

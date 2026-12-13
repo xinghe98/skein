@@ -754,25 +754,31 @@ func BuildInterleavedTimeline(
 				if keySeed == "" {
 					keySeed = last.Key
 				}
-				merged = append(merged, TimelineRenderItem{
-					Key:                    fmt.Sprintf("asst-pending-%s-%s", tl.SessionID, keySeed),
-					Kind:                   TimelineKindAssistantTurn,
-					TurnID:                 turnID,
-					Harness:                resolveHarness(last.Message.Harness, sessionHarness),
-					IsStreaming:            true,
-					IsSyntheticPlaceholder: true,
-				})
+				candKey := fmt.Sprintf("asst-pending-%s-%s", tl.SessionID, keySeed)
+				if !hasTimelineRenderKey(merged, candKey) {
+					merged = append(merged, TimelineRenderItem{
+						Key:                    candKey,
+						Kind:                   TimelineKindAssistantTurn,
+						TurnID:                 turnID,
+						Harness:                resolveHarness(last.Message.Harness, sessionHarness),
+						IsStreaming:            true,
+						IsSyntheticPlaceholder: true,
+					})
+				}
 			}
 		} else if pendingPeerWake != nil && (pendingPeerWake.turnID == "" || !isTurnCompleted(pendingPeerWake.turnID)) {
-			merged = append(merged, TimelineRenderItem{
-				Key:                    fmt.Sprintf("asst-pending-%s-%s", tl.SessionID, pendingPeerWake.keySeed),
-				Kind:                   TimelineKindAssistantTurn,
-				TurnID:                 pendingPeerWake.turnID,
-				Harness:                resolveHarness(pendingPeerWake.harness, sessionHarness),
-				IsStreaming:            true,
-				IsSyntheticPlaceholder: true,
-				PeerTrigger:            clonePeerTurnTrigger(pendingPeerWake.trigger),
-			})
+			candKey := fmt.Sprintf("asst-pending-%s-%s", tl.SessionID, pendingPeerWake.keySeed)
+			if !hasTimelineRenderKey(merged, candKey) {
+				merged = append(merged, TimelineRenderItem{
+					Key:                    candKey,
+					Kind:                   TimelineKindAssistantTurn,
+					TurnID:                 pendingPeerWake.turnID,
+					Harness:                resolveHarness(pendingPeerWake.harness, sessionHarness),
+					IsStreaming:            true,
+					IsSyntheticPlaceholder: true,
+					PeerTrigger:            clonePeerTurnTrigger(pendingPeerWake.trigger),
+				})
+			}
 		}
 	}
 	if tl.LastError != nil {
@@ -784,7 +790,47 @@ func BuildInterleavedTimeline(
 		})
 	}
 
+	ensureUniqueTimelineKeys(merged)
 	return merged
+}
+
+func hasTimelineRenderKey(items []TimelineRenderItem, key string) bool {
+	for i := range items {
+		if items[i].Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureUniqueTimelineKeys(items []TimelineRenderItem) {
+	if len(items) == 0 {
+		return
+	}
+	seen := make(map[string]int, len(items))
+	for i := range items {
+		base := strings.TrimSpace(items[i].Key)
+		if base == "" {
+			base = fmt.Sprintf("item-%d", i)
+		}
+		if count := seen[base]; count == 0 {
+			items[i].Key = base
+			seen[base] = 1
+		} else {
+			next := count
+			var candidate string
+			for {
+				candidate = fmt.Sprintf("%s#dup%d", base, next)
+				next++
+				if seen[candidate] == 0 {
+					break
+				}
+			}
+			seen[base] = next
+			seen[candidate] = 1
+			items[i].Key = candidate
+		}
+	}
 }
 
 // BuildAttentionBuckets classifies all active (non-archived) sessions in snap into
@@ -862,7 +908,7 @@ func BuildAttentionBuckets(snap StateSnapshot) AttentionBuckets {
 			}
 			needsErrorEntries = append(needsErrorEntries, entry)
 
-		case sess.Status == protocol.SessionRunning:
+		case IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]):
 			workingEntries = append(workingEntries, entry)
 
 		default:
@@ -1243,11 +1289,11 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 			}
 			continue
 		}
-		switch sess.Status {
-		case protocol.SessionRunning:
-			runningSessions = append(runningSessions, sess)
-		case protocol.SessionError:
+		switch {
+		case sess.Status == protocol.SessionError:
 			errorSessions = append(errorSessions, sess)
+		case IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]):
+			runningSessions = append(runningSessions, sess)
 		default:
 			idleSessions = append(idleSessions, sess)
 		}

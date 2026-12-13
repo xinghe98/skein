@@ -444,6 +444,21 @@ func FormatContextUsagePercent(percent float64) string {
 	return fmt.Sprintf("%.0f%%", percent)
 }
 
+// FormatContextUsagePercentReadout formats the concise percentage-only readout
+// rendered beside the composer top-edge context bar (e.g. "0%", "4.2%", "24%",
+// "~62%", "95%"). Full token counts remain available in the expandable detail
+// drawer and tooltip.
+func FormatContextUsagePercentReadout(u *ContextWindowUsage) string {
+	if !u.Valid() {
+		return ""
+	}
+	prefix := ""
+	if u.IsEstimated && u.UsedTokens > 0 {
+		prefix = "~"
+	}
+	return prefix + FormatContextUsagePercent(u.Percent)
+}
+
 // FormatContextUsageCompact formats the OMP-style compact context usage readout
 // using locale-appropriate token units (万/亿 for zh*, K/M/B for en*):
 // e.g. "24% · 4.82万/20万" (zh-CN), "24% · 48.2K/200K" (en-US).

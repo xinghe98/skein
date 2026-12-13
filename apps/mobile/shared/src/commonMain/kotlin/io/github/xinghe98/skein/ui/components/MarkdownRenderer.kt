@@ -95,6 +95,7 @@ import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.protocol.MarkdownTableDto
+import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
@@ -752,11 +753,15 @@ private fun MarkdownBlockList(
     val tokens = SkeinTheme.tokens
     val baseTextColor = if (compactMuted) colors.textMuted else colors.text
     val bodyStyle = if (compactMuted) {
-        MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 18.5.sp)
+        SkeinChatTypography.thoughtBody
     } else {
-        MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.5.sp)
+        SkeinChatTypography.body
     }
-    val inlineCodeSize = if (compactMuted) 11.sp else 12.5.sp
+    val inlineCodeSize = if (compactMuted) {
+        SkeinChatTypography.thoughtInlineCodeSize
+    } else {
+        SkeinChatTypography.inlineCodeSize
+    }
 
     Column(modifier = modifier) {
         blocks.forEachIndexed { index, block ->
@@ -785,50 +790,20 @@ private fun MarkdownBlockList(
                     val headingColor = if (compactMuted || block.level >= 6) colors.textMuted else colors.text
                     val style = if (compactMuted) {
                         when (block.level) {
-                            1, 2 -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                            else -> MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 12.5.sp,
-                                lineHeight = 17.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            1, 2 -> SkeinChatTypography.thoughtHeadingLarge
+                            else -> SkeinChatTypography.thoughtHeadingSmall
                         }
                     } else {
                         when (block.level) {
-                            1 -> MaterialTheme.typography.titleLarge.copy(
-                                fontSize = 19.sp,
-                                lineHeight = 25.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = (-0.25).sp,
-                            )
-                            2 -> MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 17.sp,
-                                lineHeight = 22.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = (-0.15).sp,
-                            )
-                            3 -> MaterialTheme.typography.titleSmall.copy(
-                                fontSize = 15.5.sp,
-                                lineHeight = 20.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = (-0.05).sp,
-                            )
-                            else -> MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 14.sp,
-                                lineHeight = 19.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.sp,
-                            )
+                            1 -> SkeinChatTypography.heading1
+                            2 -> SkeinChatTypography.heading2
+                            else -> SkeinChatTypography.heading3
                         }
                     }
                     val headingInlineCodeSize = if (compactMuted) {
-                        11.sp
+                        SkeinChatTypography.thoughtInlineCodeSize
                     } else {
-                        when (block.level) {
-                            1 -> 16.sp
-                            2 -> 14.5.sp
-                            3 -> 13.sp
-                            else -> 12.5.sp
-                        }
+                        SkeinChatTypography.headingInlineCodeSize(block.level)
                     }
                     val annotated = remember(block.text, colors, linkContext, headingColor, headingInlineCodeSize, onLinkClick) {
                         buildInlineMarkdownAnnotated(
@@ -978,7 +953,7 @@ private fun MarkdownBlockList(
                 }
 
                 is MarkdownBlock.CodeBlock -> {
-                    MarkdownCodeBlock(block = block)
+                    MarkdownCodeBlock(block = block, compactMuted = compactMuted)
                 }
             }
         }
@@ -1034,8 +1009,11 @@ private fun MarkdownBlockquoteBlock(
                     Text(
                         text = alertLabel,
                         color = alertStyle.tint,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        style = if (compactMuted) {
+                            SkeinChatTypography.thoughtCalloutTitle
+                        } else {
+                            SkeinChatTypography.calloutTitle
+                        },
                     )
                 }
                 if (block.blocks.isNotEmpty()) {
@@ -1616,24 +1594,20 @@ private fun MarkdownTableGridContent(
     val tokens = SkeinTheme.tokens
     val baseTextColor = if (compactMuted) colors.textMuted else colors.text
     val cellStyle = if (compactMuted) {
-        MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp)
+        SkeinChatTypography.thoughtTableCell
     } else {
-        MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 19.sp)
+        SkeinChatTypography.tableCell
     }
     val headerStyle = if (compactMuted) {
-        MaterialTheme.typography.bodySmall.copy(
-            fontSize = 12.sp,
-            lineHeight = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
+        SkeinChatTypography.thoughtTableHeader
     } else {
-        MaterialTheme.typography.bodyMedium.copy(
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
+        SkeinChatTypography.tableHeader
     }
-    val inlineCodeSize = if (compactMuted) 10.5.sp else 11.5.sp
+    val inlineCodeSize = if (compactMuted) {
+        SkeinChatTypography.thoughtTableInlineCodeSize
+    } else {
+        SkeinChatTypography.tableInlineCodeSize
+    }
     val lastCol = block.headers.lastIndex
 
     val naturalColWidths = remember(block) {
@@ -1780,7 +1754,10 @@ private fun estimateCellDisplayUnits(raw: String): Int {
 }
 
 @Composable
-private fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
+private fun MarkdownCodeBlock(
+    block: MarkdownBlock.CodeBlock,
+    compactMuted: Boolean = false,
+) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val locale = LocalSkeinLocale.current
@@ -1818,7 +1795,7 @@ private fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
                     Text(
                         text = headerLabel,
                         color = colors.textMuted,
-                        style = SkeinTypographyTokens.monoSmall,
+                        style = SkeinChatTypography.codeBlockHeader,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -1909,7 +1886,11 @@ private fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
                         Text(
                             text = codeLine.ifEmpty { " " },
                             color = lineColor,
-                            style = SkeinTypographyTokens.monoMedium,
+                            style = if (compactMuted) {
+                                SkeinChatTypography.thoughtCodeBlock
+                            } else {
+                                SkeinChatTypography.codeBlock
+                            },
                             softWrap = softWrap,
                             modifier = (if (softWrap) Modifier.fillMaxWidth() else Modifier)
                                 .background(lineBg)
@@ -1946,7 +1927,7 @@ internal fun buildInlineMarkdownAnnotated(
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     baseTextColor: Color = colors.text,
-    inlineCodeFontSize: TextUnit = 12.5.sp,
+    inlineCodeFontSize: TextUnit = SkeinChatTypography.inlineCodeSize,
 ): AnnotatedString = buildAnnotatedString {
     val env = InlineStyleEnv(
         colors = colors,

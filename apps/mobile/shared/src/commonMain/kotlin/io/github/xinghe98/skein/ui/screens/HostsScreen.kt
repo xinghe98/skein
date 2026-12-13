@@ -116,6 +116,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
+import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.formatCountdownMmSs
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
@@ -153,6 +154,14 @@ fun HostsScreen(
     val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val liveCount = remember(uiState.hosts) {
         uiState.hosts.count { it.isLive || it.host.connected }
+    }
+    val hostKeys = remember(uiState.hosts) {
+        buildUniqueLazyKeys(
+            items = uiState.hosts,
+            reservedKeys = setOf("hosts-header", "hosts-empty", "hosts-section-header"),
+        ) { idx, hs ->
+            hs.host.id.ifBlank { "host-idx-$idx" }
+        }
     }
     val isAppConnecting = uiState.isAppConnecting
 
@@ -257,7 +266,7 @@ fun HostsScreen(
 
                 itemsIndexed(
                     items = uiState.hosts,
-                    key = { _, hostState -> hostState.host.id },
+                    key = { idx, _ -> hostKeys[idx] },
                 ) { index, hostState ->
                     val hostId = hostState.host.id
                     val shape = skeinSegmentShape(

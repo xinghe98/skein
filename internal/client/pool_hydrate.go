@@ -202,9 +202,10 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 		if sess.HostID != trimmedHostID {
 			continue
 		}
+		origLastSeq := sess.LastSeq
 		if maxSeq := p.proj.sessionLastProjectedSeq[sid]; maxSeq > sess.LastSeq {
 			sess.LastSeq = maxSeq
-			if latestStatus := p.proj.sessionLatestStatus[sid]; latestStatus != "" {
+			if latestStatus := p.proj.sessionLatestStatus[sid]; latestStatus != "" && p.proj.sessionStatusSeq[sid] > origLastSeq {
 				sess.Status = latestStatus
 			}
 			p.proj.sessions[sid] = sess

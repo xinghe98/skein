@@ -24,6 +24,7 @@ type SnapshotListener interface {
 
 // SetSnapshotListener installs or clears an optional dual-speed SnapshotListener on Bridge.
 func (b *Bridge) SetSnapshotListener(listener SnapshotListener) {
+	defer recoverSilent("Bridge.SetSnapshotListener")
 	b.coalescer.SetListener(listener)
 }
 
@@ -107,6 +108,7 @@ func (c *snapshotCoalescer) OnPhaseChange() {
 // escalating streaming deltas. Non-OnEvent updates (e.g. harnesses.updated, RPC
 // hydration, optimistic turn insertion) flush immediately.
 func (c *snapshotCoalescer) OnPoolUpdated() {
+	defer recoverSilent("snapshotCoalescer.OnPoolUpdated")
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -149,6 +151,7 @@ func (c *snapshotCoalescer) wake() {
 
 func (c *snapshotCoalescer) run() {
 	defer close(c.doneCh)
+	defer recoverSilent("snapshotCoalescer.run")
 
 	var timer *time.Timer
 	var timerC <-chan time.Time
@@ -184,9 +187,7 @@ func (c *snapshotCoalescer) run() {
 				c.mu.Unlock()
 
 				stopTimer()
-				if l != nil {
-					l.OnSnapshotUpdated(rev, true)
-				}
+				notifySnapshotListener(l, rev, true)
 				continue
 			}
 			if c.pendingCoalesced && timer == nil {
@@ -212,9 +213,7 @@ func (c *snapshotCoalescer) run() {
 				l := c.listener
 				c.mu.Unlock()
 
-				if l != nil {
-					l.OnSnapshotUpdated(rev, true)
-				}
+				notifySnapshotListener(l, rev, true)
 				continue
 			}
 			if !c.pendingCoalesced {
@@ -227,11 +226,17 @@ func (c *snapshotCoalescer) run() {
 			l := c.listener
 			c.mu.Unlock()
 
-			if l != nil {
-				l.OnSnapshotUpdated(rev, false)
-			}
+			notifySnapshotListener(l, rev, false)
 		}
 	}
+}
+
+func notifySnapshotListener(l SnapshotListener, rev int64, immediate bool) {
+	if l == nil {
+		return
+	}
+	defer recoverSilent("SnapshotListener.OnSnapshotUpdated")
+	l.OnSnapshotUpdated(rev, immediate)
 }
 
 func isCoalescedEventType(typ protocol.EventType) bool {

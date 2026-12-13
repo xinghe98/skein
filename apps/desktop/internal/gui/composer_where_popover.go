@@ -1632,7 +1632,21 @@ func (app *App) renderWhereFolderMenu() {
 				_, _, _, rootPath, isLocal := app.resolveWorkspaceScope()
 
 				ui.Column().Style(s.Width(s.Fill), s.Gap(SpaceHair)).Children(func() {
-					ui.Text(m.WorkspaceFolderMenuTitle()).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space1)).Children(func() {
+						ui.Text(m.WorkspaceFolderMenuTitle()).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+						kindLabel := m.WorkspaceKindFolder()
+						if pg != nil && pg.IsGit() {
+							kindLabel = m.WorkspaceKindGit()
+						}
+						ui.Text(kindLabel).Style(
+							s.FontSize(10.5),
+							s.FontWeight(s.Medium),
+							s.TextColor(s.Palette.Accent),
+							s.Background(s.Palette.Accent.Alpha(0.14)),
+							s.Padding(1, 6),
+							s.Radius(RadiusSM),
+						)
+					})
 					ui.Text(m.WorkspaceFolderMenuHint()).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 				})
 				if rootPath != "" {
@@ -1640,25 +1654,6 @@ func (app *App) renderWhereFolderMenu() {
 						Style(s.Font("monospace"), s.FontSize(11), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).
 						TruncateMiddle().
 						Tooltip(rootPath)
-				}
-				if pg != nil {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
-						ui.Text(m.WorkspaceProfileLabel()).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
-						renderSegmentedControl("where-folder-profile", []segmentedOption{
-							{ID: string(protocol.WorkspaceProfileAuto), Label: m.WorkspaceProfileAuto()},
-							{ID: string(protocol.WorkspaceProfileCode), Label: m.WorkspaceProfileCode()},
-							{ID: string(protocol.WorkspaceProfileOffice), Label: m.WorkspaceProfileOffice()},
-						}, func() string {
-							app.officeRev.Get()
-							app.sidebarRev.Get()
-							if pg.WorkspaceProfile == "" {
-								return string(protocol.WorkspaceProfileAuto)
-							}
-							return string(pg.WorkspaceProfile)
-						}, func(next string) {
-							app.setProjectWorkspaceProfile(pg, protocol.WorkspaceProfile(next))
-						})
-					})
 				}
 				if isLocal && rootPath != "" {
 					ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Wrap(true)).Children(func() {

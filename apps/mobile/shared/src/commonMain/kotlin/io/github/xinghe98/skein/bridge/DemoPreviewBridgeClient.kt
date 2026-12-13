@@ -90,11 +90,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Interactive offline showcase client demonstrating all protocol capabilities,
@@ -892,7 +891,9 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         hostId: String,
         paramsJson: String,
     ): Result<Unit> = runCatching {
-        ProtocolJson.parseToJsonElement(paramsJson).jsonObject
+        require(ProtocolJson.parseToJsonElement(paramsJson) is JsonObject) {
+            "ERR_INVALID_PARAMS: JSON object expected"
+        }
     }
 
     override suspend fun listMemories(
@@ -914,13 +915,14 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         hostId: String,
         paramsJson: String,
     ): Result<Unit> = runCatching {
-        val obj = ProtocolJson.parseToJsonElement(paramsJson).jsonObject
-        val projectId = obj["project_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val scope = obj["scope"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "project" }
-        val key = obj["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val content = obj["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val tags = (obj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+        val obj = ProtocolJson.parseToJsonElement(paramsJson) as? JsonObject
+            ?: throw IllegalArgumentException("ERR_INVALID_PARAMS: JSON object expected")
+        val projectId = (obj["project_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val sessionId = (obj["session_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val scope = (obj["scope"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { "project" }
+        val key = (obj["key"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val content = (obj["content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val tags = (obj["tags"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
         stateLock.withLock {
             val existingIdx = demoMemories.indexOfFirst {
                 it.projectId == projectId && it.sessionId == sessionId && it.scope == scope && it.key == key
@@ -955,34 +957,6 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     mem.key == trimmedKey
             }
         }
-    }
-
-    override suspend fun setProjectProfile(
-        hostId: String,
-        projectId: String,
-        workspaceProfile: String,
-    ): Result<Project> = runCatching {
-        val normalized = workspaceProfile.trim().lowercase()
-        require(
-            normalized == ProtocolConstants.WORKSPACE_PROFILE_AUTO ||
-                normalized == ProtocolConstants.WORKSPACE_PROFILE_CODE ||
-                normalized == ProtocolConstants.WORKSPACE_PROFILE_OFFICE,
-        ) { "ERR_INVALID_PARAMS: invalid workspace_profile $workspaceProfile" }
-        var updatedProject: Project? = null
-        val now = currentIsoTimestamp()
-        _state.update { cur ->
-            val nextProjects = cur.snapshot.projects.map { proj ->
-                if (proj.id == projectId) {
-                    val next = proj.copy(workspaceProfile = normalized, updatedAt = now)
-                    updatedProject = next
-                    next
-                } else {
-                    proj
-                }
-            }
-            cur.copy(snapshot = cur.snapshot.copy(projects = nextProjects))
-        }
-        updatedProject ?: error("ERR_PROJECT_NOT_FOUND: $projectId")
     }
 
     override suspend fun listWorkspaceArtifacts(

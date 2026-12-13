@@ -254,14 +254,14 @@ func OrderDiffFiles(files []DiffFileStat, mode string) []OrderedDiffFile {
 	return out
 }
 
-// ClassifyDiffFileForProfile categorizes a file path according to the active workspace profile.
-// Non-office profiles delegate verbatim to ClassifyDiffFile.
-// Under WorkspaceProfileOffice, office deliverables (spreadsheets, documents, decks, PDFs,
+// ClassifyDiffFileForWorkspace categorizes a file path according to the workspace kind.
+// Git repositories (and empty/unknown kinds) delegate verbatim to ClassifyDiffFile.
+// Under WorkspaceKindFolder, office deliverables (spreadsheets, documents, decks, PDFs,
 // Markdown/text prose, and chart images) surface as DiffImportanceCore with their canonical
 // artifact category as reason, scripts/code/config are DiffImportanceSupporting, and temporary
 // or internal/lock files (~$*, .DS_Store, Thumbs.db, .skein/*) are DiffImportanceMuted.
-func ClassifyDiffFileForProfile(filePath string, profile WorkspaceProfile) (DiffFileImportance, string) {
-	if profile != WorkspaceProfileOffice {
+func ClassifyDiffFileForWorkspace(filePath string, kind WorkspaceKind) (DiffFileImportance, string) {
+	if kind != WorkspaceKindFolder {
 		return ClassifyDiffFile(filePath)
 	}
 
@@ -327,10 +327,10 @@ func ClassifyDiffFileForProfile(filePath string, profile WorkspaceProfile) (Diff
 	return DiffImportanceSupporting, "other"
 }
 
-// OrderDiffFilesForProfile orders changed files using profile-aware importance rules.
-// Non-office profiles delegate verbatim to OrderDiffFiles.
-func OrderDiffFilesForProfile(files []DiffFileStat, mode string, profile WorkspaceProfile) []OrderedDiffFile {
-	if profile != WorkspaceProfileOffice {
+// OrderDiffFilesForWorkspace orders changed files using workspace-kind-aware importance rules.
+// Git repositories (and empty/unknown kinds) delegate verbatim to OrderDiffFiles.
+func OrderDiffFilesForWorkspace(files []DiffFileStat, mode string, kind WorkspaceKind) []OrderedDiffFile {
+	if kind != WorkspaceKindFolder {
 		return OrderDiffFiles(files, mode)
 	}
 	if len(files) == 0 {
@@ -339,7 +339,7 @@ func OrderDiffFilesForProfile(files []DiffFileStat, mode string, profile Workspa
 
 	out := make([]OrderedDiffFile, len(files))
 	for i, st := range files {
-		imp, reason := ClassifyDiffFileForProfile(st.Path, profile)
+		imp, reason := ClassifyDiffFileForWorkspace(st.Path, kind)
 		out[i] = OrderedDiffFile{
 			OriginalIdx: i,
 			Stat:        st,

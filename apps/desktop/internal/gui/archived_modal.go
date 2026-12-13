@@ -2,7 +2,6 @@ package gui
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -373,7 +372,7 @@ func (app *App) renderArchivedSessionsModal(_ ThemeSpec) {
 			}),
 		)
 
-		// 1. Header: [archive icon] Title [count pill]   [refresh] [close]
+		// 1. Header: [archive icon] Title   [refresh] [close]
 		ui.Row().Key("archived-modal-header").
 			Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(Space2)).
 			Children(func() {
@@ -392,23 +391,6 @@ func (app *App) renderArchivedSessionsModal(_ ThemeSpec) {
 					style.SingleLine(true),
 					style.TextColor(style.Palette.Text),
 				)
-				ui.Text(func() string {
-					app.archivedRev.Get()
-					return fmt.Sprintf("%d", len(app.archivedThreads))
-				}).Key("archived-modal-count").
-					Style(
-						style.FontSize(11),
-						style.FontFeatures("tnum"),
-						style.SingleLine(true),
-						style.NoShrink(true),
-						style.TextColor(style.Palette.TextMuted),
-						style.Padding(1, 7),
-						style.Radius(RadiusPill),
-						style.Background(func() style.Color {
-							app.themeRev.Get()
-							return app.currentTheme().Tokens.TrayBg
-						}),
-					)
 
 				ui.Spacer()
 

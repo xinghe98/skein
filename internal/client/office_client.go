@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -14,85 +13,6 @@ const (
 	defaultReadWorkspaceChunkBytes    = 256 * 1024
 	defaultReadWorkspaceMaxTotalBytes = 10 * 1024 * 1024
 )
-
-// SetProjectProfile updates a project's workspace UX profile ("auto", "code", or "office")
-// on hostID, synchronizes the updated Project into projected Pool state, and notifies subscribers.
-func (p *Pool) SetProjectProfile(
-	ctx context.Context,
-	hostID, projectID string,
-	profile protocol.WorkspaceProfile,
-) (protocol.Project, error) {
-	trimmedProjectID := strings.TrimSpace(projectID)
-	if trimmedProjectID == "" {
-		return protocol.Project{}, protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			"project_id must not be empty",
-			nil,
-		)
-	}
-	normalizedProfile := protocol.WorkspaceProfile(strings.ToLower(strings.TrimSpace(string(profile))))
-	if !normalizedProfile.Valid() {
-		return protocol.Project{}, protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			fmt.Sprintf("unsupported workspace_profile %q", profile),
-			map[string]any{"workspace_profile": string(profile)},
-		)
-	}
-
-	conn, err := p.activeConn(hostID)
-	if err != nil {
-		return protocol.Project{}, err
-	}
-
-	var raw json.RawMessage
-	if err := conn.Call(ctx, protocol.MethodProjectSetProfile, protocol.ProjectSetProfileParams{
-		ProjectID:        trimmedProjectID,
-		WorkspaceProfile: normalizedProfile,
-	}, &raw); err != nil {
-		return protocol.Project{}, err
-	}
-
-	var proj protocol.Project
-	if err := decodeSingleOrWrapped(raw, "project", &proj); err != nil {
-		return protocol.Project{}, err
-	}
-
-	trimmedHostID := strings.TrimSpace(hostID)
-	updated := false
-
-	p.mu.Lock()
-	if proj.ID != "" {
-		if trimmedHostID != "" {
-			proj.HostID = trimmedHostID
-		}
-		if proj.WorkspaceProfile == "" {
-			proj.WorkspaceProfile = normalizedProfile
-		}
-		if existing, exists := p.proj.projects[proj.ID]; exists && proj.WorkspaceKind == "" {
-			proj.WorkspaceKind = existing.WorkspaceKind
-		}
-		p.proj.projects[proj.ID] = proj
-		p.proj.projectHosts[proj.ID] = trimmedHostID
-		updated = true
-	} else if existing, exists := p.proj.projects[trimmedProjectID]; exists {
-		existing.WorkspaceProfile = normalizedProfile
-		if trimmedHostID != "" {
-			existing.HostID = trimmedHostID
-		}
-		p.proj.projects[trimmedProjectID] = existing
-		p.proj.projectHosts[trimmedProjectID] = trimmedHostID
-		proj = existing
-		updated = true
-	}
-	p.mu.Unlock()
-
-	if updated {
-		p.notifySubscribers()
-	}
-	return proj, nil
-}
 
 // ListWorkspaceArtifacts fetches ranked files and office/document deliverables for a project or worktree.
 func (p *Pool) ListWorkspaceArtifacts(
@@ -391,14 +311,14 @@ func (p *Pool) ProbeOfficeToolchain(
 // Layer 1 Shared Office / Document Presenter Helpers
 // -----------------------------------------------------------------------------
 
-// OrderDiffFilesForProfile orders changed files using profile-aware importance rules
+// OrderDiffFilesForWorkspace orders changed files using workspace-kind-aware importance rules
 // shared identically across desktop and mobile clients.
-func OrderDiffFilesForProfile(
+func OrderDiffFilesForWorkspace(
 	files []protocol.DiffFileStat,
 	mode string,
-	profile protocol.WorkspaceProfile,
+	kind protocol.WorkspaceKind,
 ) []protocol.OrderedDiffFile {
-	ordered := protocol.OrderDiffFilesForProfile(files, mode, profile)
+	ordered := protocol.OrderDiffFilesForWorkspace(files, mode, kind)
 	if ordered == nil {
 		return []protocol.OrderedDiffFile{}
 	}

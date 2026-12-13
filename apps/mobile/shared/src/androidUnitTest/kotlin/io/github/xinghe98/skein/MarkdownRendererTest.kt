@@ -21,6 +21,7 @@ import io.github.xinghe98.skein.ui.components.parseMarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.percentDecodeUtf8
 import io.github.xinghe98.skein.ui.components.resolveInlineCodeFileLink
 import io.github.xinghe98.skein.ui.components.stripMarkdownForPreview
+import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -130,7 +131,7 @@ class MarkdownRendererTest {
                 it.item.fontFamily == FontFamily.Monospace &&
                     it.item.color == darkColors.text &&
                     it.item.background == darkColors.text.copy(alpha = 0.09f) &&
-                    it.item.fontSize == 12.5.sp
+                    it.item.fontSize == SkeinChatTypography.inlineCodeSize
             },
         )
         assertTrue("Inline `[Mobile]` should not become a clickable file link", clicked0.isEmpty())

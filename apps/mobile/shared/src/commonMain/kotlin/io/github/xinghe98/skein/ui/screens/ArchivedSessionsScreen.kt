@@ -50,9 +50,9 @@ import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.SkeinBackButton
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
-import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.SkeinTopBar
+import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
@@ -88,20 +88,30 @@ fun ArchivedSessionsScreen(
 
     val allArchived = remember(uiState.archivedSessions, uiState.sessions) {
         val merged = LinkedHashMap<String, Session>()
+        val blankIdSessions = mutableListOf<Session>()
         uiState.archivedSessions.forEach { s ->
-            merged[s.id] = if (s.archived) s else s.copy(archived = true)
-        }
-        uiState.sessions.forEach { s ->
-            if (s.archived && s.id !in merged) {
-                merged[s.id] = s
+            val normalized = if (s.archived) s else s.copy(archived = true)
+            if (s.id.isBlank()) {
+                blankIdSessions += normalized
+            } else {
+                merged[s.id] = normalized
             }
         }
-        merged.values.sortedByDescending { it.updatedAt }
+        uiState.sessions.forEach { s ->
+            if (s.archived) {
+                if (s.id.isBlank()) {
+                    blankIdSessions += s
+                } else if (s.id !in merged) {
+                    merged[s.id] = s
+                }
+            }
+        }
+        (merged.values + blankIdSessions).sortedByDescending { it.updatedAt }
     }
 
     val filteredArchived = remember(allArchived, searchQuery, projectMap, hostNames) {
         val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) {
+        val base = if (q.isEmpty()) {
             allArchived
         } else {
             allArchived.filter { s ->
@@ -115,6 +125,16 @@ fun ArchivedSessionsScreen(
                     branch.lowercase().contains(q) ||
                     s.harness.lowercase().contains(q)
             }
+        }
+        val seenIds = HashSet<String>()
+        base.filter { s -> s.id.isBlank() || seenIds.add(s.id) }
+    }
+    val filteredArchivedKeys = remember(filteredArchived) {
+        buildUniqueLazyKeys(
+            items = filteredArchived,
+            reservedKeys = setOf("archived-loading", "archived-empty", "archived-swipe-hint"),
+        ) { idx, s ->
+            "archived:${s.id.ifBlank { "idx-$idx" }}"
         }
     }
 
@@ -143,13 +163,6 @@ fun ArchivedSessionsScreen(
                         contentDescription = skeinString(SkeinStr.nav_back),
                     )
                 }
-            },
-            titleBadge = {
-                SkeinPill(
-                    label = "${allArchived.size}",
-                    accentColor = colors.textMuted,
-                    monospace = true,
-                )
             },
             actions = {
                 SkeinTonalCircleButton(
@@ -295,7 +308,7 @@ fun ArchivedSessionsScreen(
 
                 itemsIndexed(
                     items = filteredArchived,
-                    key = { _, s -> "archived:${s.id}" },
+                    key = { idx, _ -> filteredArchivedKeys[idx] },
                 ) { index, session ->
                     val shape = skeinSegmentShape(index, filteredArchived.size, outer = 12.dp, inner = 0.dp)
                     val showDivider = index < filteredArchived.lastIndex

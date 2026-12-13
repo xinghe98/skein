@@ -332,6 +332,7 @@ func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.Subscribe
 	c.subMu.Lock()
 	c.subCancel = cancel
 	c.subDone = done
+	prevLastSentSeq := c.lastSentSeq
 	if params.AfterSeq > c.lastSentSeq {
 		c.lastSentSeq = params.AfterSeq
 	}
@@ -353,8 +354,10 @@ func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.Subscribe
 				close(done)
 				return SubscribeEventsResult{}, err
 			}
+			reachedCurSeq := false
 			for _, ev := range page.Events {
 				if ev.Seq > curSeq {
+					reachedCurSeq = true
 					break
 				}
 				if len(sessionFilter) > 0 {
@@ -366,22 +369,33 @@ func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.Subscribe
 				backlog = append(backlog, ev)
 				after = ev.Seq
 			}
-			if !page.HasMore || len(page.Events) == 0 || after >= curSeq {
+			if reachedCurSeq || !page.HasMore || len(page.Events) == 0 || after >= curSeq {
 				break
+			}
+		}
+	}
+
+	backlogCutoff := prevLastSentSeq
+	liveFloor := max(prevLastSentSeq, params.AfterSeq)
+	if (params.AfterSeq > 0 && params.AfterSeq < curSeq) || len(backlog) > 0 {
+		if curSeq > liveFloor {
+			liveFloor = curSeq
+		}
+		for _, ev := range backlog {
+			if ev.Seq > liveFloor {
+				liveFloor = ev.Seq
 			}
 		}
 	}
 
 	go func() {
 		defer close(done)
-		pushEnv := func(env protocol.EventEnvelope) bool {
+		writeEnv := func(env protocol.EventEnvelope) bool {
 			if env.Seq > 0 {
 				c.subMu.Lock()
-				if env.Seq <= c.lastSentSeq {
-					c.subMu.Unlock()
-					return true
+				if env.Seq > c.lastSentSeq {
+					c.lastSentSeq = env.Seq
 				}
-				c.lastSentSeq = env.Seq
 				c.subMu.Unlock()
 			}
 
@@ -401,15 +415,21 @@ func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.Subscribe
 		}
 
 		for _, ev := range backlog {
-			if !pushEnv(ev) {
+			if ev.Seq > 0 && ev.Seq <= backlogCutoff {
+				continue
+			}
+			if !writeEnv(ev) {
 				return
 			}
 		}
+		// Live EventHub events may arrive slightly out of commit seq order across
+		// concurrent sessions; only suppress events already covered by <= liveFloor
+		// so out-of-order live events > liveFloor are never silently dropped.
 		for env := range sub.Events() {
-			if env.Seq > 0 && params.AfterSeq > 0 && env.Seq <= params.AfterSeq {
+			if env.Seq > 0 && env.Seq <= liveFloor {
 				continue
 			}
-			if !pushEnv(env) {
+			if !writeEnv(env) {
 				return
 			}
 		}
@@ -675,13 +695,6 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 			return nil, err
 		}
 		return s.handleProjectRemove(ctx, params.ProjectID)
-
-	case protocol.MethodProjectSetProfile:
-		var params protocol.ProjectSetProfileParams
-		if err := decodeParams(rawParams, &params, true); err != nil {
-			return nil, err
-		}
-		return s.handleProjectSetProfile(ctx, params)
 
 	case protocol.MethodWorkspaceArtifacts:
 		var params protocol.WorkspaceArtifactsParams
@@ -1243,7 +1256,6 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 	projID := deterministicProjectID(rootPath)
 	var createdAt time.Time
 	var iconPNGBase64, iconHash, iconSource string
-	var existingProfile protocol.WorkspaceProfile
 	existingList, err := s.store.ListProjects(ctx)
 	if err == nil {
 		for _, p := range existingList {
@@ -1253,7 +1265,6 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 				iconPNGBase64 = p.IconPNGBase64
 				iconHash = p.IconHash
 				iconSource = p.IconSource
-				existingProfile = p.WorkspaceProfile
 				break
 			}
 		}
@@ -1267,23 +1278,19 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 	if name == "" {
 		name = filepath.Base(rootPath)
 	}
-	if existingProfile == "" {
-		existingProfile = protocol.WorkspaceProfileAuto
-	}
 
 	proj := protocol.Project{
-		ID:               projID,
-		HostID:           s.hostID,
-		Name:             name,
-		RootPath:         rootPath,
-		DefaultBranch:    defaultBranch,
-		WorkspaceKind:    wsKind,
-		WorkspaceProfile: existingProfile,
-		IconPNGBase64:    iconPNGBase64,
-		IconHash:         iconHash,
-		IconSource:       iconSource,
-		CreatedAt:        createdAt,
-		UpdatedAt:        now,
+		ID:            projID,
+		HostID:        s.hostID,
+		Name:          name,
+		RootPath:      rootPath,
+		DefaultBranch: defaultBranch,
+		WorkspaceKind: wsKind,
+		IconPNGBase64: iconPNGBase64,
+		IconHash:      iconHash,
+		IconSource:    iconSource,
+		CreatedAt:     createdAt,
+		UpdatedAt:     now,
 	}
 	if err := s.store.UpsertProject(ctx, proj); err != nil {
 		return ProjectOpenResult{}, err

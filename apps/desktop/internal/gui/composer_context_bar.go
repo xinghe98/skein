@@ -297,12 +297,12 @@ func (app *App) renderComposerContextReadout(expanded *ui.Signal[bool]) {
 		}
 		spec := app.currentTheme()
 		msgs := locales.In(k.locale)
-		compactText := client.FormatContextUsageCompact(usage, k.locale)
-		if compactText == "" {
+		readoutText := client.FormatContextUsagePercentReadout(usage)
+		if readoutText == "" {
 			return
 		}
 		tooltipText := formatComposerContextTooltip(usage, k.locale)
-		a11yLabel := msgs.ComposerContextWindowTitle() + " · " + compactText
+		a11yLabel := msgs.ComposerContextWindowTitle() + " · " + readoutText
 
 		var textStyle style.Attr
 		switch usage.Level {
@@ -348,7 +348,14 @@ func (app *App) renderComposerContextReadout(expanded *ui.Signal[bool]) {
 				expanded.Set(!expanded.Peek())
 			}).
 			Children(func() {
-				ui.Text(compactText).Style(
+				ui.Box().Style(
+					style.Width(5),
+					style.Height(5),
+					style.Radius(RadiusPill),
+					style.NoShrink(true),
+					style.Background(ContextUsageLevelColor(spec, usage.Level)),
+				)
+				ui.Text(readoutText).Style(
 					style.FontSize(10.5),
 					style.FontFeatures("tnum"),
 					style.SingleLine(true),

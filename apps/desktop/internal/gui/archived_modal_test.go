@@ -52,9 +52,13 @@ func TestArchivedSessionsContextMenuModalDeleteAndReactiveHygiene(t *testing.T) 
 	}
 
 	// 2. Click sidebar footer archived entry button -> opens Archived Sessions modal.
+	//    Entry button stays compact 28x28 icon-only without a count badge.
 	archBtn, okBtn := tt.AccessByRole(ui.RoleButton, "View archived sessions")
 	if !okBtn {
 		t.Fatalf("missing sidebar archived sessions button; access=%+v", tt.AccessAll())
+	}
+	if archBtn.Bounds.W != 28 || archBtn.Bounds.H != 28 {
+		t.Fatalf("expected archived footer button to stay 28x28 icon-only without count badge, got %.1fx%.1f", archBtn.Bounds.W, archBtn.Bounds.H)
 	}
 	tt.ClickAt(ui.Point{X: archBtn.Bounds.X + archBtn.Bounds.W/2, Y: archBtn.Bounds.Y + archBtn.Bounds.H/2})
 	if !app.IsArchivedModalOpen() {
@@ -458,6 +462,11 @@ func TestArchivedSessionsMockDaemonListFilterReactivateAndArchive(t *testing.T) 
 	}
 	if !tt.HasText("feat/cache-layer") {
 		t.Fatalf("expected archived worktree branch rendered in modal; texts=%v", tt.Texts())
+	}
+	for _, txt := range tt.Texts() {
+		if txt == "2" {
+			t.Fatalf("archived sessions drawer/modal must not render count badge '2'; texts=%v", tt.Texts())
+		}
 	}
 	// Verify StateSnapshot.Sessions still excludes archived sessions.
 	snap := pool.Snapshot()

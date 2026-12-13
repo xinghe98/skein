@@ -507,7 +507,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 				})
 
 				ui.Text(summaryTextFn).
-					Style(s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
+					Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
 					TruncateMiddle()
 
 				ui.Show(func() bool {
@@ -520,7 +520,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 						return app.msgs().TimelineActivityActiveBadge(resolveMessageActivity(msg).ActiveCount)
 					}).Key(fmt.Sprintf("activity-active-badge-%d", msg.ID)).
 						Style(
-							s.FontSize(10),
+							s.FontSize(chatBadgeFontSize),
 							s.FontWeight(s.Bold),
 							s.FontFeatures("tnum"),
 							s.SingleLine(true),
@@ -545,7 +545,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 						return app.msgs().TimelineActivityFailedBadge(resolveMessageActivity(msg).FailedCount)
 					}).Key(fmt.Sprintf("activity-failed-badge-%d", msg.ID)).
 						Style(
-							s.FontSize(10),
+							s.FontSize(chatBadgeFontSize),
 							s.FontWeight(s.Bold),
 							s.FontFeatures("tnum"),
 							s.SingleLine(true),
@@ -566,7 +566,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 						return "⌄"
 					}
 					return "›"
-				}).Style(s.FontSize(12), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+				}).Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 			})
 
 			// 2. Subagent chips remain visible while details are folded and toggle ONLY
@@ -679,7 +679,8 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 									})
 								}
 								ui.Text(chipLabelFn).Style(
-									s.FontSize(11),
+									s.Font(platformChatFont()),
+									s.FontSize(chatDetailFontSize),
 									s.FontWeight(s.Bold),
 									s.SingleLine(true),
 									s.MinWidth(0),
@@ -696,7 +697,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 										}
 										return "▸"
 									}).Style(
-										s.FontSize(10),
+										s.FontSize(chatBadgeFontSize),
 										s.NoShrink(true),
 										s.TextColor(func() s.Color {
 											app.themeRev.Get()
@@ -849,12 +850,12 @@ func (app *App) renderLiveActivityRow(
 		})
 
 		ui.Text(item.Title).
-			Style(s.FontSize(12), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
+			Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
 			TruncateMiddle()
 
 		if locText != "" {
 			ui.Text(locText).
-				Style(s.FontSize(11), s.SingleLine(true), s.MaxWidth(130), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).
+				Style(s.FontSize(chatDetailFontSize), s.SingleLine(true), s.MaxWidth(130), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).
 				TruncateMiddle()
 		}
 
@@ -862,7 +863,7 @@ func (app *App) renderLiveActivityRow(
 			app.themeRev.Get()
 			return app.msgs().TimelineActivityRunningStatus()
 		}).Style(
-			s.FontSize(11),
+			s.FontSize(chatDetailFontSize),
 			s.SingleLine(true),
 			s.NoShrink(true),
 			s.TextColor(func() s.Color {
@@ -960,7 +961,7 @@ func (app *App) renderExpandedActivityPanel(
 								}
 								return "▸"
 							}).Style(
-								s.FontSize(10),
+								s.FontSize(chatBadgeFontSize),
 								s.NoShrink(true),
 								s.TextColor(func() s.Color {
 									app.themeRev.Get()
@@ -997,7 +998,7 @@ func (app *App) renderExpandedActivityPanel(
 							app.themeRev.Get()
 							return "🤖 " + app.msgs().TimelineSubagentBadge()
 						}).Style(
-							s.FontSize(10),
+							s.FontSize(chatBadgeFontSize),
 							s.FontWeight(s.Bold),
 							s.SingleLine(true),
 							s.NoShrink(true),
@@ -1007,7 +1008,7 @@ func (app *App) renderExpandedActivityPanel(
 							}),
 						)
 						ui.Text(item.Title).
-							Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
+							Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
 							TruncateMiddle()
 
 						if item.Active {
@@ -1015,7 +1016,7 @@ func (app *App) renderExpandedActivityPanel(
 								app.themeRev.Get()
 								return app.msgs().ToolCallRunning()
 							}).Style(
-								s.FontSize(10),
+								s.FontSize(chatBadgeFontSize),
 								s.FontWeight(s.Bold),
 								s.SingleLine(true),
 								s.NoShrink(true),
@@ -1081,7 +1082,7 @@ func (app *App) renderExpandedActivityPanel(
 								return "▾"
 							}
 							return "▸"
-						}).Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+						}).Style(s.FontSize(chatBadgeFontSize), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 					}
 
 					if item.Active {
@@ -1115,12 +1116,12 @@ func (app *App) renderExpandedActivityPanel(
 					}
 
 					ui.Text(item.Title).
-						Style(s.FontSize(12), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
+						Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
 						TruncateMiddle()
 
 					if locText != "" {
 						ui.Text(locText).
-							Style(s.FontSize(11), s.SingleLine(true), s.MaxWidth(130), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).
+							Style(s.FontSize(chatDetailFontSize), s.SingleLine(true), s.MaxWidth(130), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).
 							TruncateMiddle()
 					}
 
@@ -1129,7 +1130,7 @@ func (app *App) renderExpandedActivityPanel(
 							if item.Additions > 0 {
 								ui.Textf("+%d", item.Additions).
 									Style(
-										s.FontSize(10),
+										s.FontSize(chatBadgeFontSize),
 										s.FontFeatures("tnum"),
 										s.SingleLine(true),
 										s.TextColor(func() s.Color {
@@ -1141,7 +1142,7 @@ func (app *App) renderExpandedActivityPanel(
 							if item.Deletions > 0 {
 								ui.Textf("-%d", item.Deletions).
 									Style(
-										s.FontSize(10),
+										s.FontSize(chatBadgeFontSize),
 										s.FontFeatures("tnum"),
 										s.SingleLine(true),
 										s.TextColor(func() s.Color {
@@ -1155,7 +1156,7 @@ func (app *App) renderExpandedActivityPanel(
 
 					if durText != "" {
 						ui.Text(durText).
-							Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+							Style(s.FontSize(chatBadgeFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 					}
 
 					ui.Text(func() string {
@@ -1163,7 +1164,7 @@ func (app *App) renderExpandedActivityPanel(
 						lbl, _ := activityItemStatusBadge(app.msgs(), app.currentTheme(), item.Status)
 						return lbl
 					}).Style(
-						s.FontSize(10),
+						s.FontSize(chatBadgeFontSize),
 						s.FontWeight(s.Bold),
 						s.SingleLine(true),
 						s.NoShrink(true),
@@ -1239,7 +1240,7 @@ func (app *App) renderActivityDetailDrawer(
 					if name := strings.TrimSpace(item.Name); name != "" && !strings.EqualFold(name, strings.TrimSpace(item.Title)) {
 						ui.Text(name).
 							Style(
-								s.FontSize(10),
+								s.FontSize(chatBadgeFontSize),
 								s.FontWeight(s.Bold),
 								s.SingleLine(true),
 								s.MinWidth(0),
@@ -1292,7 +1293,7 @@ func (app *App) renderActivityDetailDrawer(
 					copyBtn.Children(func() {
 						ui.Text(copyLabelFn).
 							Style(
-								s.FontSize(10),
+								s.FontSize(chatBadgeFontSize),
 								s.FontWeight(s.Bold),
 								s.SingleLine(true),
 								s.Dynamic(func() s.Attr {
@@ -1315,17 +1316,17 @@ func (app *App) renderActivityDetailDrawer(
 					ui.Text(func() string {
 						app.themeRev.Get()
 						return app.msgs().TimelineActivityDetailCommand()
-					}).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+					}).Style(s.FontSize(chatBadgeFontSize), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
 					ui.Text(cmd).
 						Selectable().
-						Style(s.FontSize(11), s.TextColor(s.Palette.Text))
+						Style(s.FontSize(chatDetailFontSize), s.TextColor(s.Palette.Text))
 				})
 			}
 
 			if summary := strings.TrimSpace(item.Summary); summary != "" {
 				ui.Text(summary).
 					Selectable().
-					Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					Style(s.Font(platformChatFont()), s.FontSize(chatDetailFontSize), s.TextColor(s.Palette.TextMuted))
 			}
 
 			if files := formatActivityFileEntries(item); len(files) > 0 {
@@ -1333,13 +1334,13 @@ func (app *App) renderActivityDetailDrawer(
 					ui.Text(func() string {
 						app.themeRev.Get()
 						return app.msgs().TimelineActivityDetailFiles()
-					}).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+					}).Style(s.FontSize(chatBadgeFontSize), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
 					ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Wrap(true)).Children(func() {
 						for fi, f := range files {
 							ui.Text(f.label).
 								Key(fmt.Sprintf("tc-file-%d-%d-%d", msgID, idx, fi)).
 								Style(
-									s.FontSize(11),
+									s.FontSize(chatDetailFontSize),
 									s.SingleLine(true),
 									s.MinWidth(0),
 									s.MaxWidth(220),
@@ -1359,7 +1360,7 @@ func (app *App) renderActivityDetailDrawer(
 					ui.Text(func() string {
 						app.themeRev.Get()
 						return app.msgs().TimelineActivityDetailInput()
-					}).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+					}).Style(s.FontSize(chatBadgeFontSize), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
 					ui.ScrollView().Key(fmt.Sprintf("tc-input-scroll-%d-%d", msgID, idx)).
 						Style(
 							s.Width(s.Fill),
@@ -1371,7 +1372,7 @@ func (app *App) renderActivityDetailDrawer(
 						Children(func() {
 							ui.Text(inputText).
 								Selectable().
-								Style(s.FontSize(11), s.TextColor(s.Palette.Text))
+								Style(s.FontSize(chatDetailFontSize), s.TextColor(s.Palette.Text))
 						})
 				})
 			}
@@ -1383,12 +1384,12 @@ func (app *App) renderActivityDetailDrawer(
 						ui.Text(func() string {
 							app.themeRev.Get()
 							return app.msgs().TimelineActivityDetailOutput()
-						}).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+						}).Style(s.FontSize(chatBadgeFontSize), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
 						if truncated {
 							ui.Text(func() string {
 								app.themeRev.Get()
 								return app.msgs().TimelineActivityOutputTruncated(shownChars)
-							}).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+							}).Style(s.FontSize(chatBadgeFontSize), s.TextColor(s.Palette.TextMuted))
 						}
 					})
 					ui.ScrollView().Key(fmt.Sprintf("tc-output-scroll-%d-%d", msgID, idx)).
@@ -1402,7 +1403,7 @@ func (app *App) renderActivityDetailDrawer(
 						Children(func() {
 							ui.Text(preview).
 								Selectable().
-								Style(s.FontSize(11), s.TextColor(s.Palette.Text))
+								Style(s.FontSize(chatDetailFontSize), s.TextColor(s.Palette.Text))
 						})
 				})
 			}

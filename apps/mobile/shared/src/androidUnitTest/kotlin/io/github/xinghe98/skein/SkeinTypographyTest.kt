@@ -1,6 +1,9 @@
 package io.github.xinghe98.skein
 
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinGeneratedTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.SkeinUiFontAssetFileName
@@ -56,6 +59,135 @@ class SkeinTypographyTest {
         assertEquals("monoSmall must stay monospace", FontFamily.Monospace, SkeinTypographyTokens.monoSmall.fontFamily)
         assertEquals("monoMedium must stay monospace", FontFamily.Monospace, SkeinTypographyTokens.monoMedium.fontFamily)
         assertEquals("monoLarge must stay monospace", FontFamily.Monospace, SkeinTypographyTokens.monoLarge.fontFamily)
+    }
+
+    @Test
+    fun `SkeinChatTypography uses native system sans and monospace with exact mobile chat ramp`() {
+        assertEquals(FontFamily.Default, SkeinChatTypography.fontFamily)
+
+        val systemSansStyles = linkedMapOf(
+            "body" to SkeinChatTypography.body,
+            "heading1" to SkeinChatTypography.heading1,
+            "heading2" to SkeinChatTypography.heading2,
+            "heading3" to SkeinChatTypography.heading3,
+            "calloutTitle" to SkeinChatTypography.calloutTitle,
+            "tableCell" to SkeinChatTypography.tableCell,
+            "tableHeader" to SkeinChatTypography.tableHeader,
+            "composerInput" to SkeinChatTypography.composerInput,
+            "thoughtBody" to SkeinChatTypography.thoughtBody,
+            "thoughtHeadingLarge" to SkeinChatTypography.thoughtHeadingLarge,
+            "thoughtHeadingSmall" to SkeinChatTypography.thoughtHeadingSmall,
+            "thoughtCalloutTitle" to SkeinChatTypography.thoughtCalloutTitle,
+            "thoughtTableCell" to SkeinChatTypography.thoughtTableCell,
+            "thoughtTableHeader" to SkeinChatTypography.thoughtTableHeader,
+            "author" to SkeinChatTypography.author,
+            "activitySummaryTitle" to SkeinChatTypography.activitySummaryTitle,
+            "activityRowTitle" to SkeinChatTypography.activityRowTitle,
+            "activitySubtitle" to SkeinChatTypography.activitySubtitle,
+            "meta" to SkeinChatTypography.meta,
+        )
+        systemSansStyles.forEach { (name, style) ->
+            assertEquals("Expected $name to use native OS system sans", FontFamily.Default, style.fontFamily)
+        }
+
+        val monoStyles = linkedMapOf(
+            "codeBlock" to SkeinChatTypography.codeBlock,
+            "codeBlockHeader" to SkeinChatTypography.codeBlockHeader,
+            "thoughtCodeBlock" to SkeinChatTypography.thoughtCodeBlock,
+            "activityCommandTitle" to SkeinChatTypography.activityCommandTitle,
+            "activityDetailMono" to SkeinChatTypography.activityDetailMono,
+            "metaMono" to SkeinChatTypography.metaMono,
+        )
+        monoStyles.forEach { (name, style) ->
+            assertEquals("Expected $name to use system monospace", FontFamily.Monospace, style.fontFamily)
+        }
+
+        // Exact mobile chat ramp assertions
+        assertEquals(16.sp, SkeinChatTypography.body.fontSize)
+        assertEquals(23.sp, SkeinChatTypography.body.lineHeight)
+        assertEquals(FontWeight.Normal, SkeinChatTypography.body.fontWeight)
+
+        assertEquals(20.sp, SkeinChatTypography.heading1.fontSize)
+        assertEquals(26.sp, SkeinChatTypography.heading1.lineHeight)
+        assertEquals(FontWeight.SemiBold, SkeinChatTypography.heading1.fontWeight)
+        assertEquals((-0.2).sp, SkeinChatTypography.heading1.letterSpacing)
+
+        assertEquals(18.sp, SkeinChatTypography.heading2.fontSize)
+        assertEquals(24.sp, SkeinChatTypography.heading2.lineHeight)
+        assertEquals(FontWeight.SemiBold, SkeinChatTypography.heading2.fontWeight)
+        assertEquals((-0.2).sp, SkeinChatTypography.heading2.letterSpacing)
+
+        assertEquals(16.sp, SkeinChatTypography.heading3.fontSize)
+        assertEquals(22.sp, SkeinChatTypography.heading3.lineHeight)
+        assertEquals(FontWeight.SemiBold, SkeinChatTypography.heading3.fontWeight)
+        assertEquals(0.sp, SkeinChatTypography.heading3.letterSpacing)
+
+        assertEquals(16.sp, SkeinChatTypography.calloutTitle.fontSize)
+        assertEquals(22.sp, SkeinChatTypography.calloutTitle.lineHeight)
+        assertEquals(FontWeight.SemiBold, SkeinChatTypography.calloutTitle.fontWeight)
+
+        assertEquals(14.sp, SkeinChatTypography.inlineCodeSize)
+        assertEquals(17.5.sp, SkeinChatTypography.headingInlineCodeSize(1))
+        assertEquals(15.5.sp, SkeinChatTypography.headingInlineCodeSize(2))
+        assertEquals(14.sp, SkeinChatTypography.headingInlineCodeSize(3))
+        assertEquals(14.sp, SkeinChatTypography.headingInlineCodeSize(6))
+
+        assertEquals(14.sp, SkeinChatTypography.codeBlock.fontSize)
+        assertEquals(20.sp, SkeinChatTypography.codeBlock.lineHeight)
+        assertEquals(12.sp, SkeinChatTypography.codeBlockHeader.fontSize)
+        assertEquals(16.sp, SkeinChatTypography.codeBlockHeader.lineHeight)
+
+        assertEquals(15.sp, SkeinChatTypography.tableCell.fontSize)
+        assertEquals(22.sp, SkeinChatTypography.tableCell.lineHeight)
+        assertEquals(15.sp, SkeinChatTypography.tableHeader.fontSize)
+        assertEquals(22.sp, SkeinChatTypography.tableHeader.lineHeight)
+        assertEquals(FontWeight.SemiBold, SkeinChatTypography.tableHeader.fontWeight)
+        assertEquals(13.5.sp, SkeinChatTypography.tableInlineCodeSize)
+
+        assertEquals(16.sp, SkeinChatTypography.composerInput.fontSize)
+        assertEquals(22.sp, SkeinChatTypography.composerInput.lineHeight)
+
+        assertEquals(14.sp, SkeinChatTypography.thoughtBody.fontSize)
+        assertEquals(21.sp, SkeinChatTypography.thoughtBody.lineHeight)
+        assertEquals(15.sp, SkeinChatTypography.thoughtHeadingLarge.fontSize)
+        assertEquals(21.sp, SkeinChatTypography.thoughtHeadingLarge.lineHeight)
+        assertEquals(FontWeight.SemiBold, SkeinChatTypography.thoughtHeadingLarge.fontWeight)
+        assertEquals(14.sp, SkeinChatTypography.thoughtHeadingSmall.fontSize)
+        assertEquals(20.sp, SkeinChatTypography.thoughtHeadingSmall.lineHeight)
+        assertEquals(FontWeight.SemiBold, SkeinChatTypography.thoughtHeadingSmall.fontWeight)
+        assertEquals(14.sp, SkeinChatTypography.thoughtCalloutTitle.fontSize)
+        assertEquals(20.sp, SkeinChatTypography.thoughtCalloutTitle.lineHeight)
+        assertEquals(FontWeight.SemiBold, SkeinChatTypography.thoughtCalloutTitle.fontWeight)
+        assertEquals(12.5.sp, SkeinChatTypography.thoughtInlineCodeSize)
+        assertEquals(12.sp, SkeinChatTypography.thoughtCodeBlock.fontSize)
+        assertEquals(18.sp, SkeinChatTypography.thoughtCodeBlock.lineHeight)
+        assertEquals(13.5.sp, SkeinChatTypography.thoughtTableCell.fontSize)
+        assertEquals(20.sp, SkeinChatTypography.thoughtTableCell.lineHeight)
+        assertEquals(13.5.sp, SkeinChatTypography.thoughtTableHeader.fontSize)
+        assertEquals(20.sp, SkeinChatTypography.thoughtTableHeader.lineHeight)
+        assertEquals(FontWeight.SemiBold, SkeinChatTypography.thoughtTableHeader.fontWeight)
+        assertEquals(12.sp, SkeinChatTypography.thoughtTableInlineCodeSize)
+
+        assertEquals(13.5.sp, SkeinChatTypography.author.fontSize)
+        assertEquals(18.sp, SkeinChatTypography.author.lineHeight)
+        assertEquals(FontWeight.SemiBold, SkeinChatTypography.author.fontWeight)
+        assertEquals(15.sp, SkeinChatTypography.activitySummaryTitle.fontSize)
+        assertEquals(20.sp, SkeinChatTypography.activitySummaryTitle.lineHeight)
+        assertEquals(FontWeight.Medium, SkeinChatTypography.activitySummaryTitle.fontWeight)
+        assertEquals(14.sp, SkeinChatTypography.activityRowTitle.fontSize)
+        assertEquals(20.sp, SkeinChatTypography.activityRowTitle.lineHeight)
+        assertEquals(FontWeight.Medium, SkeinChatTypography.activityRowTitle.fontWeight)
+        assertEquals(13.5.sp, SkeinChatTypography.activityCommandTitle.fontSize)
+        assertEquals(19.sp, SkeinChatTypography.activityCommandTitle.lineHeight)
+        assertEquals(FontWeight.Medium, SkeinChatTypography.activityCommandTitle.fontWeight)
+        assertEquals(13.sp, SkeinChatTypography.activitySubtitle.fontSize)
+        assertEquals(18.sp, SkeinChatTypography.activitySubtitle.lineHeight)
+        assertEquals(12.5.sp, SkeinChatTypography.activityDetailMono.fontSize)
+        assertEquals(18.sp, SkeinChatTypography.activityDetailMono.lineHeight)
+        assertEquals(12.sp, SkeinChatTypography.meta.fontSize)
+        assertEquals(16.sp, SkeinChatTypography.meta.lineHeight)
+        assertEquals(12.sp, SkeinChatTypography.metaMono.fontSize)
+        assertEquals(16.sp, SkeinChatTypography.metaMono.lineHeight)
     }
 
     @Test

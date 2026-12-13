@@ -202,7 +202,7 @@ func (app *App) renderSettingBlockOfficeToolchain(_ ThemeSpec) {
 }
 
 // -----------------------------------------------------------------------------
-// Settings -> Projects: Workspace Profile & Project Memories / Templates CRUD
+// Settings -> Projects: Project Memories / Templates CRUD
 // -----------------------------------------------------------------------------
 
 func (app *App) refreshProjectMemoriesAsync(projectID string, force bool) {
@@ -400,26 +400,6 @@ func (app *App) renderSettingsProjectOfficeControls(spec ThemeSpec, pg *projectG
 		Style(s.Width(s.Fill), s.Padding(0, 16, 12, 52), s.Gap(Space2)).
 		Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space2), s.Wrap(true)).Children(func() {
-				ui.Text(m.WorkspaceProfileLabel()).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
-				renderSegmentedControl("settings-proj-profile-"+pg.ID, []segmentedOption{
-					{ID: string(protocol.WorkspaceProfileAuto), Label: m.WorkspaceProfileAuto()},
-					{ID: string(protocol.WorkspaceProfileCode), Label: m.WorkspaceProfileCode()},
-					{ID: string(protocol.WorkspaceProfileOffice), Label: m.WorkspaceProfileOffice()},
-				}, func() string {
-					app.settingsRev.Get()
-					app.officeRev.Get()
-					if pg.WorkspaceProfile == "" {
-						return string(protocol.WorkspaceProfileAuto)
-					}
-					return string(pg.WorkspaceProfile)
-				}, func(next string) {
-					if !hostConnecting {
-						app.setProjectWorkspaceProfile(pg, protocol.WorkspaceProfile(next))
-					}
-				})
-
-				ui.Spacer()
-
 				memLabel := m.SettingsProjectMemoriesBtn()
 				if recs := app.projectMemories[pg.ID]; len(recs) > 0 {
 					memLabel = fmt.Sprintf("%s (%d)", memLabel, len(recs))

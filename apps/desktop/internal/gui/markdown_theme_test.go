@@ -8,6 +8,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -18,7 +19,7 @@ func TestSyncChatMarkdownThemeAcrossAllThemes(t *testing.T) {
 		t.Fatalf("expected 6 built-in themes, got %d", len(builtins))
 	}
 
-	wantHeadingSizes := [6]float32{1.38, 1.22, 1.10, 1.00, 1.00, 1.00}
+	wantHeadingSizes := chatHeadingScale
 	wantHeadingTops := [6]float32{1.35, 1.28, 1.18, 1.05, 1.00, 1.00}
 	wantHeadingBottoms := [6]float32{0.48, 0.46, 0.42, 0.38, 0.36, 0.36}
 
@@ -26,17 +27,17 @@ func TestSyncChatMarkdownThemeAcrossAllThemes(t *testing.T) {
 	for _, spec := range builtins {
 		syncChatMarkdownTheme(dst, spec.UI, spec)
 
-		if dst.FontSize != 14 {
-			t.Errorf("%s: FontSize = %v, want 14", spec.Name, dst.FontSize)
+		if dst.FontSize != chatBodyFontSize {
+			t.Errorf("%s: FontSize = %v, want %v", spec.Name, dst.FontSize, chatBodyFontSize)
 		}
-		if math.Abs(float64(dst.LineHeight-1.62)) > 1e-4 {
-			t.Errorf("%s: LineHeight = %v, want 1.62", spec.Name, dst.LineHeight)
+		if math.Abs(float64(dst.LineHeight-chatBodyLineHeight)) > 1e-4 {
+			t.Errorf("%s: LineHeight = %v, want %v", spec.Name, dst.LineHeight, chatBodyLineHeight)
 		}
-		if math.Abs(float64(dst.CodeLineHeight-1.45)) > 1e-4 {
-			t.Errorf("%s: CodeLineHeight = %v, want 1.45", spec.Name, dst.CodeLineHeight)
+		if math.Abs(float64(dst.CodeLineHeight-chatCodeLineHeight)) > 1e-4 {
+			t.Errorf("%s: CodeLineHeight = %v, want %v", spec.Name, dst.CodeLineHeight, chatCodeLineHeight)
 		}
-		if dst.Font != spec.UI.Font {
-			t.Errorf("%s: Font = %q, want %q", spec.Name, dst.Font, spec.UI.Font)
+		if dst.Font != platformChatFont() {
+			t.Errorf("%s: Font = %q, want %q", spec.Name, dst.Font, platformChatFont())
 		}
 		if dst.CodeFont != "" {
 			t.Errorf("%s: CodeFont = %q, want empty so MyGo default monospace applies", spec.Name, dst.CodeFont)
@@ -47,8 +48,8 @@ func TestSyncChatMarkdownThemeAcrossAllThemes(t *testing.T) {
 		if dst.LinkWeight != s.Medium {
 			t.Errorf("%s: LinkWeight = %v, want %v", spec.Name, dst.LinkWeight, s.Medium)
 		}
-		if dst.Strong != spec.UI.Text || dst.StrongWeight != s.Bold {
-			t.Errorf("%s: Strong=%+v StrongWeight=%v, want Text and Bold (%v)", spec.Name, dst.Strong, dst.StrongWeight, s.Bold)
+		if dst.Strong != spec.UI.Text || dst.StrongWeight != s.Semibold {
+			t.Errorf("%s: Strong=%+v StrongWeight=%v, want Text and Semibold (%v)", spec.Name, dst.Strong, dst.StrongWeight, s.Semibold)
 		}
 		if math.Abs(float64(dst.BlockSpacing-0.72)) > 1e-4 ||
 			math.Abs(float64(dst.ItemSpacing-0.28)) > 1e-4 ||
@@ -85,8 +86,8 @@ func TestSyncChatMarkdownThemeAcrossAllThemes(t *testing.T) {
 		if dst.Code != spec.UI.Text || dst.CodeBackground != spec.UI.Text.Alpha(0.09) {
 			t.Errorf("%s: inline code mismatch: Code=%+v Bg=%+v", spec.Name, dst.Code, dst.CodeBackground)
 		}
-		if math.Abs(float64(dst.CodeSize-0.86)) > 1e-4 || math.Abs(float64(dst.InlineCodeSize-0.86)) > 1e-4 {
-			t.Errorf("%s: CodeSize=%v InlineCodeSize=%v, want 0.86", spec.Name, dst.CodeSize, dst.InlineCodeSize)
+		if math.Abs(float64(dst.CodeSize-chatCodeSizeRatio)) > 1e-4 || math.Abs(float64(dst.InlineCodeSize-chatCodeSizeRatio)) > 1e-4 {
+			t.Errorf("%s: CodeSize=%v InlineCodeSize=%v, want %v", spec.Name, dst.CodeSize, dst.InlineCodeSize, chatCodeSizeRatio)
 		}
 
 		// Blockquotes & Alerts
@@ -156,8 +157,20 @@ func TestSyncThoughtMarkdownThemeHarmonized(t *testing.T) {
 	dst := &markdown.Theme{}
 	for _, spec := range BuiltinThemes() {
 		syncThoughtMarkdownTheme(dst, spec.UI, spec)
-		if math.Abs(float64(dst.LineHeight-1.5)) > 1e-4 {
-			t.Errorf("%s: thought LineHeight = %v, want 1.5", spec.Name, dst.LineHeight)
+		if dst.FontSize != chatThoughtFontSize {
+			t.Errorf("%s: thought FontSize = %v, want %v", spec.Name, dst.FontSize, chatThoughtFontSize)
+		}
+		if dst.Font != platformChatFont() {
+			t.Errorf("%s: thought Font = %q, want %q", spec.Name, dst.Font, platformChatFont())
+		}
+		if math.Abs(float64(dst.LineHeight-chatThoughtLineHeight)) > 1e-4 {
+			t.Errorf("%s: thought LineHeight = %v, want %v", spec.Name, dst.LineHeight, chatThoughtLineHeight)
+		}
+		if math.Abs(float64(dst.CodeLineHeight-chatCodeLineHeight)) > 1e-4 {
+			t.Errorf("%s: thought CodeLineHeight = %v, want %v", spec.Name, dst.CodeLineHeight, chatCodeLineHeight)
+		}
+		if math.Abs(float64(dst.CodeSize-0.86)) > 1e-4 || math.Abs(float64(dst.InlineCodeSize-0.86)) > 1e-4 {
+			t.Errorf("%s: thought CodeSize=%v InlineCodeSize=%v, want 0.86", spec.Name, dst.CodeSize, dst.InlineCodeSize)
 		}
 		if dst.QuoteBarWidth != 2 || dst.QuoteBar != spec.UI.TextMuted.Alpha(0.35) {
 			t.Errorf("%s: thought QuoteBar=%+v Width=%v, want TextMuted@0.35 / 2", spec.Name, dst.QuoteBar, dst.QuoteBarWidth)
@@ -268,8 +281,23 @@ func TestHeadlessMarkdownUnifiedCodeRenderingAndThemeSwitching(t *testing.T) {
 	if app.thoughtMdOpts.Theme == nil || app.thoughtMdOpts.CodeBlock == nil {
 		t.Fatalf("expected thoughtMdOpts.Theme and thoughtMdOpts.CodeBlock initialized on New()")
 	}
-	if math.Abs(float64(app.mdOpts.Theme.LineHeight-1.62)) > 1e-4 {
-		t.Fatalf("initial mdOpts.Theme.LineHeight = %v, want 1.62", app.mdOpts.Theme.LineHeight)
+	if app.mdOpts.Theme.FontSize != chatBodyFontSize {
+		t.Fatalf("initial mdOpts.Theme.FontSize = %v, want %v", app.mdOpts.Theme.FontSize, chatBodyFontSize)
+	}
+	if app.mdOpts.Theme.Font != platformChatFont() {
+		t.Fatalf("initial mdOpts.Theme.Font = %q, want %q", app.mdOpts.Theme.Font, platformChatFont())
+	}
+	if app.mdOpts.Theme.StrongWeight != s.Semibold {
+		t.Fatalf("initial mdOpts.Theme.StrongWeight = %v, want %v", app.mdOpts.Theme.StrongWeight, s.Semibold)
+	}
+	if math.Abs(float64(app.mdOpts.Theme.LineHeight-chatBodyLineHeight)) > 1e-4 {
+		t.Fatalf("initial mdOpts.Theme.LineHeight = %v, want %v", app.mdOpts.Theme.LineHeight, chatBodyLineHeight)
+	}
+	if app.thoughtMdOpts.Theme.FontSize != chatThoughtFontSize {
+		t.Fatalf("initial thoughtMdOpts.Theme.FontSize = %v, want %v", app.thoughtMdOpts.Theme.FontSize, chatThoughtFontSize)
+	}
+	if math.Abs(float64(app.thoughtMdOpts.Theme.LineHeight-chatThoughtLineHeight)) > 1e-4 {
+		t.Fatalf("initial thoughtMdOpts.Theme.LineHeight = %v, want %v", app.thoughtMdOpts.Theme.LineHeight, chatThoughtLineHeight)
 	}
 
 	sampleMD := strings.Join([]string{
@@ -350,4 +378,58 @@ func TestHeadlessMarkdownUnifiedCodeRenderingAndThemeSwitching(t *testing.T) {
 	}
 
 	assertZeroReactiveHygiene(t, tt, "skein-markdown-render-and-theme-switch")
+}
+
+func TestPlatformChatFontSeparationAndVimEditorDefaults(t *testing.T) {
+	chatFont := strings.TrimSpace(platformChatFont())
+	if chatFont == "" {
+		t.Fatal("platformChatFont() must be non-empty")
+	}
+	if strings.HasPrefix(strings.ToLower(chatFont), "geist") {
+		t.Fatalf("platformChatFont() = %q, must use native OS sans rather than bundled Geist chrome font", chatFont)
+	}
+	if primaryFontFamily(platformDefaultUIFont()) != GeneratedMetrics().Typography.UIFontFamily {
+		t.Fatalf("platformDefaultUIFont() = %q, must keep chrome on %q", platformDefaultUIFont(), GeneratedMetrics().Typography.UIFontFamily)
+	}
+
+	wantFont := editor.Font{Family: platformChatFont(), Size: chatBodyFontSize}
+	for _, readOnly := range []bool{false, true} {
+		ctrl := newVimEditorController(nil, "hello world", readOnly)
+		if ctrl.state.Font != wantFont {
+			t.Errorf("newVimEditorController(readOnly=%v).state.Font = %+v, want %+v", readOnly, ctrl.state.Font, wantFont)
+		}
+		if math.Abs(float64(ctrl.state.LineHeight-chatComposerLineHeight)) > 1e-4 {
+			t.Errorf("newVimEditorController(readOnly=%v).state.LineHeight = %v, want %v", readOnly, ctrl.state.LineHeight, chatComposerLineHeight)
+		}
+	}
+
+	// Verify sync helpers restore native chat font + line height across standard, Vim, and timeline visual builds.
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+	spec := app.currentTheme()
+
+	for _, vimOn := range []bool{false, true} {
+		app.vimEnabled = vimOn
+		ctrl := newVimEditorController(app, "draft", false)
+		ctrl.state.Font = editor.Font{}
+		ctrl.state.LineHeight = 0
+		ctrl.syncBeforeComposerBuild(spec, "placeholder", "Composer")
+		if ctrl.state.Font != wantFont {
+			t.Errorf("syncBeforeComposerBuild(vimEnabled=%v) Font = %+v, want %+v", vimOn, ctrl.state.Font, wantFont)
+		}
+		if math.Abs(float64(ctrl.state.LineHeight-chatComposerLineHeight)) > 1e-4 {
+			t.Errorf("syncBeforeComposerBuild(vimEnabled=%v) LineHeight = %v, want %v", vimOn, ctrl.state.LineHeight, chatComposerLineHeight)
+		}
+	}
+
+	visCtrl := newVimEditorController(app, "message", true)
+	visCtrl.state.Font = editor.Font{}
+	visCtrl.state.LineHeight = 0
+	visCtrl.syncBeforeTimelineVisualBuild(spec, "message", "Message")
+	if visCtrl.state.Font != wantFont {
+		t.Errorf("syncBeforeTimelineVisualBuild Font = %+v, want %+v", visCtrl.state.Font, wantFont)
+	}
+	if math.Abs(float64(visCtrl.state.LineHeight-chatComposerLineHeight)) > 1e-4 {
+		t.Errorf("syncBeforeTimelineVisualBuild LineHeight = %v, want %v", visCtrl.state.LineHeight, chatComposerLineHeight)
+	}
 }

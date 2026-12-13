@@ -61,6 +61,7 @@ import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
@@ -1146,7 +1147,7 @@ fun PeerCard(
                                             highlightFg = colors.text,
                                         ),
                                         color = colors.text,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = SkeinChatTypography.body,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     )
                                 }
@@ -1169,7 +1170,7 @@ fun PeerCard(
                             Text(
                                 text = skeinString(SkeinStr.peer_artifacts_label),
                                 color = colors.textMuted,
-                                style = SkeinTypographyTokens.monoSmall,
+                                style = SkeinChatTypography.metaMono,
                             )
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),

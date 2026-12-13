@@ -85,10 +85,15 @@ object IsoTimeParser {
         return iso.take(5)
     }
 
+    private const val MAX_ONE_DECIMAL_VALUE = 900_000_000_000_000_000.0
+
     fun formatOneDecimal(value: Double): String {
-        val scaled = (value * 10.0).roundToLong()
+        if (!value.isFinite()) return "0.0"
+        val clamped = value.coerceIn(-MAX_ONE_DECIMAL_VALUE, MAX_ONE_DECIMAL_VALUE)
+        val scaled = (clamped * 10.0).roundToLong()
+        if (scaled == 0L) return "0.0"
         val neg = scaled < 0L
-        val absVal = abs(scaled)
+        val absVal = if (scaled == Long.MIN_VALUE) Long.MAX_VALUE else abs(scaled)
         val whole = absVal / 10L
         val frac = absVal % 10L
         return if (neg) "-$whole.$frac" else "$whole.$frac"

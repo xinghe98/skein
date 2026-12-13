@@ -8,29 +8,13 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-// SetProjectProfileJSON updates projectID's workspace UX profile ("auto", "code", or "office")
-// on hostID and returns the updated protocol.Project JSON.
-func (b *Bridge) SetProjectProfileJSON(hostID, projectID, workspaceProfile string) (string, error) {
-	ctx, cancel := b.rpcContext()
-	defer cancel()
-	proj, err := b.pool.SetProjectProfile(
-		ctx,
-		hostID,
-		projectID,
-		protocol.WorkspaceProfile(strings.TrimSpace(workspaceProfile)),
-	)
-	if err != nil {
-		return "", err
-	}
-	return marshalJSONString(proj)
-}
-
 // ListWorkspaceArtifactsJSON lists and filters workspace files and office/document deliverables
 // on hostID, returning the serialized protocol.WorkspaceArtifactsResult JSON.
 func (b *Bridge) ListWorkspaceArtifactsJSON(
 	hostID, projectID, worktreeID, query, category string,
 	limit int,
-) (string, error) {
+) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListWorkspaceArtifactsJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	res, err := b.pool.ListWorkspaceArtifacts(ctx, hostID, protocol.WorkspaceArtifactsParams{
@@ -55,7 +39,8 @@ func (b *Bridge) ReadWorkspaceFileChunkJSON(
 	hostID, projectID, worktreeID, filePath string,
 	offset int64,
 	maxBytes int,
-) (string, error) {
+) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ReadWorkspaceFileChunkJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	res, err := b.pool.ReadWorkspaceFileChunk(ctx, hostID, protocol.WorkspaceReadFileParams{
@@ -76,7 +61,8 @@ func (b *Bridge) ReadWorkspaceFileChunkJSON(
 func (b *Bridge) PreviewWorkspaceTableJSON(
 	hostID, projectID, worktreeID, filePath, sheet string,
 	offsetRow, maxRows, maxCols int,
-) (string, error) {
+) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.PreviewWorkspaceTableJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	res, err := b.pool.PreviewWorkspaceTable(ctx, hostID, protocol.WorkspacePreviewTableParams{
@@ -98,7 +84,8 @@ func (b *Bridge) PreviewWorkspaceTableJSON(
 // on hostID and returns the serialized protocol.WorkspaceStageAttachmentResult JSON.
 func (b *Bridge) StageWorkspaceAttachmentJSON(
 	hostID, projectID, worktreeID, fileName, mimeType, dataBase64 string,
-) (string, error) {
+) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.StageWorkspaceAttachmentJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	res, err := b.pool.StageWorkspaceAttachment(ctx, hostID, protocol.WorkspaceStageAttachmentParams{
@@ -118,7 +105,8 @@ func (b *Bridge) StageWorkspaceAttachmentJSON(
 // on hostID and returns the serialized protocol.WorkspaceBackupsResult JSON.
 func (b *Bridge) ListWorkspaceBackupsJSON(
 	hostID, projectID, worktreeID, filePath string,
-) (string, error) {
+) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListWorkspaceBackupsJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	res, err := b.pool.ListWorkspaceBackups(ctx, hostID, protocol.WorkspaceBackupsParams{
@@ -139,7 +127,8 @@ func (b *Bridge) ListWorkspaceBackupsJSON(
 // the serialized protocol.WorkspaceRestoreBackupResult JSON.
 func (b *Bridge) RestoreWorkspaceBackupJSON(
 	hostID, projectID, worktreeID, backupID string,
-) (string, error) {
+) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.RestoreWorkspaceBackupJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	res, err := b.pool.RestoreWorkspaceBackup(ctx, hostID, protocol.WorkspaceRestoreBackupParams{
@@ -154,7 +143,8 @@ func (b *Bridge) RestoreWorkspaceBackupJSON(
 }
 
 // DeleteMemory deletes a persisted structured memory entry by project, scope, and key on hostID.
-func (b *Bridge) DeleteMemory(hostID, projectID, scope, key string) error {
+func (b *Bridge) DeleteMemory(hostID, projectID, scope, key string) (err error) {
+	defer recoverErr(&err, "Bridge.DeleteMemory")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.DeleteMemory(ctx, hostID, protocol.MemoryDeleteParams{
@@ -166,7 +156,8 @@ func (b *Bridge) DeleteMemory(hostID, projectID, scope, key string) error {
 
 // ProbeOfficeToolchainJSON probes host Python and office/document processing tools on hostID
 // and returns the serialized protocol.OfficeToolchainReport JSON.
-func (b *Bridge) ProbeOfficeToolchainJSON(hostID string, force bool) (string, error) {
+func (b *Bridge) ProbeOfficeToolchainJSON(hostID string, force bool) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ProbeOfficeToolchainJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	res, err := b.pool.ProbeOfficeToolchain(ctx, hostID, force)
@@ -183,20 +174,21 @@ func (b *Bridge) ProbeOfficeToolchainJSON(hostID string, force bool) (string, er
 // Layer 1 Stateless Office / Document Presenter Helpers
 // -----------------------------------------------------------------------------
 
-// OrderDiffFilesForProfileJSON orders a JSON array of protocol.DiffFileStat using
-// client.OrderDiffFilesForProfile (`mode`: "smart"|"alpha", `profile`: "auto"|"code"|"office")
+// OrderDiffFilesForWorkspaceJSON orders a JSON array of protocol.DiffFileStat using
+// client.OrderDiffFilesForWorkspace (`mode`: "smart"|"alpha", `workspaceKind`: "git"|"folder")
 // and returns a JSON array of protocol.OrderedDiffFile.
-func (b *Bridge) OrderDiffFilesForProfileJSON(filesJSON, mode, profile string) (string, error) {
+func (b *Bridge) OrderDiffFilesForWorkspaceJSON(filesJSON, mode, workspaceKind string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.OrderDiffFilesForWorkspaceJSON")
 	var files []protocol.DiffFileStat
 	if strings.TrimSpace(filesJSON) != "" {
 		if err := json.Unmarshal([]byte(filesJSON), &files); err != nil {
 			return "", err
 		}
 	}
-	ordered := client.OrderDiffFilesForProfile(
+	ordered := client.OrderDiffFilesForWorkspace(
 		files,
 		mode,
-		protocol.WorkspaceProfile(strings.TrimSpace(profile)),
+		protocol.WorkspaceKind(strings.ToLower(strings.TrimSpace(workspaceKind))),
 	)
 	if ordered == nil {
 		ordered = []protocol.OrderedDiffFile{}
@@ -206,7 +198,8 @@ func (b *Bridge) OrderDiffFilesForProfileJSON(filesJSON, mode, profile string) (
 
 // ExtractMarkdownTablesJSON extracts all GFM pipe tables outside fenced code blocks
 // and returns a JSON array of protocol.MarkdownTable.
-func (b *Bridge) ExtractMarkdownTablesJSON(markdown string) (string, error) {
+func (b *Bridge) ExtractMarkdownTablesJSON(markdown string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ExtractMarkdownTablesJSON")
 	tables := client.ExtractMarkdownTables(markdown)
 	if tables == nil {
 		tables = []protocol.MarkdownTable{}
@@ -216,7 +209,8 @@ func (b *Bridge) ExtractMarkdownTablesJSON(markdown string) (string, error) {
 
 // FormatMarkdownTableTSV unmarshals a protocol.MarkdownTable JSON object and formats it as
 // tab-separated text ready for direct paste into Excel, WPS, or Sheets.
-func (b *Bridge) FormatMarkdownTableTSV(tableJSON string) (string, error) {
+func (b *Bridge) FormatMarkdownTableTSV(tableJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.FormatMarkdownTableTSV")
 	var tbl protocol.MarkdownTable
 	if err := json.Unmarshal([]byte(tableJSON), &tbl); err != nil {
 		return "", err
@@ -226,7 +220,8 @@ func (b *Bridge) FormatMarkdownTableTSV(tableJSON string) (string, error) {
 
 // FormatMarkdownTableCSV unmarshals a protocol.MarkdownTable JSON object and formats it as
 // RFC 4180 CSV with an optional UTF-8 BOM for CJK compatibility in Windows Excel.
-func (b *Bridge) FormatMarkdownTableCSV(tableJSON string, withBOM bool) (string, error) {
+func (b *Bridge) FormatMarkdownTableCSV(tableJSON string, withBOM bool) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.FormatMarkdownTableCSV")
 	var tbl protocol.MarkdownTable
 	if err := json.Unmarshal([]byte(tableJSON), &tbl); err != nil {
 		return "", err
@@ -236,13 +231,15 @@ func (b *Bridge) FormatMarkdownTableCSV(tableJSON string, withBOM bool) (string,
 
 // StripMarkdownToPlainText converts Markdown into clean plain text suitable for pasting
 // into Word, Email, WeChat, or Feishu.
-func (b *Bridge) StripMarkdownToPlainText(markdown string) string {
+func (b *Bridge) StripMarkdownToPlainText(markdown string) (_ string) {
+	defer recoverSilent("Bridge.StripMarkdownToPlainText")
 	return client.StripMarkdownToPlainText(markdown)
 }
 
 // ExtractMarkdownOutlineJSON extracts H1–H6 headings outside code fences and returns a
 // JSON array of protocol.OutlineHeading.
-func (b *Bridge) ExtractMarkdownOutlineJSON(markdown string) (string, error) {
+func (b *Bridge) ExtractMarkdownOutlineJSON(markdown string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ExtractMarkdownOutlineJSON")
 	headings := client.ExtractMarkdownOutline(markdown)
 	if headings == nil {
 		headings = []protocol.OutlineHeading{}

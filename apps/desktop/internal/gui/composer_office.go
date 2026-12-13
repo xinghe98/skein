@@ -84,12 +84,6 @@ type pendingToolchainOutcome struct {
 	err    string
 }
 
-type pendingProfileUpdateOutcome struct {
-	projectID string
-	profile   protocol.WorkspaceProfile
-	err       string
-}
-
 type pendingRemoteFileActionOutcome struct {
 	openPath  string
 	savedPath string
@@ -108,7 +102,6 @@ type pendingOfficeBatch struct {
 	memoriesList      []pendingMemoriesListOutcome
 	memoryMutate      []pendingMemoryMutateOutcome
 	toolchain         *pendingToolchainOutcome
-	profileUpdate     *pendingProfileUpdateOutcome
 	remoteFileActions []pendingRemoteFileActionOutcome
 }
 
@@ -121,8 +114,6 @@ func (app *App) drainPendingOfficeResults() {
 	composerChanged := false
 	officeChanged := false
 	settingsChanged := false
-	sidebarChanged := false
-	shellChanged := false
 
 	if len(batch.pickedFiles) > 0 {
 		app.handleDroppedLocalFiles(batch.pickedFiles)
@@ -245,26 +236,6 @@ func (app *App) drainPendingOfficeResults() {
 		settingsChanged = true
 	}
 
-	if batch.profileUpdate != nil {
-		pu := batch.profileUpdate
-		if pu.err != "" {
-			app.showToastError(pu.err)
-		} else {
-			if pg := app.projectByID(pu.projectID); pg != nil {
-				pg.WorkspaceProfile = pu.profile
-				if pg.EffectiveProfile() == protocol.WorkspaceProfileOffice && app.activeProject() == pg {
-					app.rightTab = rightTabArtifacts
-					app.ensureArtifactsLoaded(false)
-				}
-			}
-			app.showToast(app.msgs().WorkspaceProfileUpdatedToast(app.localizedWorkspaceProfile(pu.profile)), false)
-			sidebarChanged = true
-			shellChanged = true
-			officeChanged = true
-			settingsChanged = true
-		}
-	}
-
 	for _, rfa := range batch.remoteFileActions {
 		if rfa.err != "" {
 			app.showToastError(app.msgs().MarkdownLinkSystemOpenFailed(rfa.name, rfa.err))
@@ -288,12 +259,6 @@ func (app *App) drainPendingOfficeResults() {
 	}
 	if settingsChanged {
 		app.notifySettings()
-	}
-	if sidebarChanged {
-		app.notifySidebar()
-	}
-	if shellChanged {
-		app.notifyShell()
 	}
 }
 

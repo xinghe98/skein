@@ -378,6 +378,18 @@ object ContextWindowFallback {
     }
 
     /**
+     * Formats the concise percentage-only readout rendered beside the composer
+     * top-edge context bar (e.g. `"0%"`, `"4.2%"`, `"24%"`, `"~62%"`, `"95%"`).
+     * Full token counts remain available in the expandable detail strip.
+     * Mirrors Go `FormatContextUsagePercentReadout` 1:1.
+     */
+    fun formatContextUsagePercentReadout(usage: ContextWindowUsage?): String {
+        if (usage == null || !usage.isValid) return ""
+        val prefix = if (usage.isEstimated && usage.usedTokens > 0L) "~" else ""
+        return "$prefix${formatContextUsagePercent(usage.percent)}"
+    }
+
+    /**
      * Formats the OMP-style compact context usage readout using locale-appropriate
      * token units (`万`/`亿` for `zh*`, `K`/`M`/`B` for `en*`):
      * e.g. `"24% · 4.82万/20万"` (`zh-CN`), `"24% · 48.2K/200K"` (`en-US`).

@@ -1338,12 +1338,6 @@ fun SettingsScreen(
                                                         accentColor = colors.textMuted,
                                                     )
                                                 }
-                                                if (proj.effectiveProfile == ProtocolConstants.WORKSPACE_PROFILE_OFFICE) {
-                                                    SkeinPill(
-                                                        label = skeinString(SkeinStr.workspace_profile_office),
-                                                        accentColor = colors.activeControlTint,
-                                                    )
-                                                }
                                             }
                                             val meta = listOfNotNull(
                                                 (hostNames[proj.hostId] ?: proj.hostId).takeIf { it.isNotBlank() },
@@ -1378,26 +1372,6 @@ fun SettingsScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-
-                                    // Workspace profile switcher (Auto / Code / Office)
-                                    val profileChoices = listOf(
-                                        ProtocolConstants.WORKSPACE_PROFILE_AUTO to skeinString(SkeinStr.workspace_profile_auto),
-                                        ProtocolConstants.WORKSPACE_PROFILE_CODE to skeinString(SkeinStr.workspace_profile_code),
-                                        ProtocolConstants.WORKSPACE_PROFILE_OFFICE to skeinString(SkeinStr.workspace_profile_office),
-                                    )
-                                    val curProfile = proj.workspaceProfile.ifBlank { ProtocolConstants.WORKSPACE_PROFILE_AUTO }
-                                    SkeinSlidingPillBar(
-                                        labels = profileChoices.map { it.second },
-                                        selectedIndex = profileChoices.indexOfFirst {
-                                            it.first.equals(curProfile, ignoreCase = true)
-                                        }.coerceAtLeast(0),
-                                        onSelect = { chosen ->
-                                            if (!isProjHostConnecting) {
-                                                actions.onSetProjectProfile(proj.hostId, proj.id, profileChoices[chosen].first)
-                                            }
-                                        },
-                                        height = 32.dp,
-                                    )
 
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),

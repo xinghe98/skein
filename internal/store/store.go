@@ -561,8 +561,7 @@ type ProjectIconState struct {
 
 // UpsertProject inserts or updates a tracked workspace project.
 // Existing cached project icon columns are preserved when the incoming Project
-// does not specify new icon fields. Existing workspace_profile is preserved on
-// conflict when the incoming Project leaves WorkspaceProfile empty.
+// does not specify new icon fields.
 func (s *Store) UpsertProject(ctx context.Context, p protocol.Project) error {
 	if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.RootPath) == "" {
 		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project id and root_path are required", nil)
@@ -572,14 +571,6 @@ func (s *Store) UpsertProject(ctx context.Context, p protocol.Project) error {
 		kind = protocol.WorkspaceKindGit
 	} else if !kind.Valid() {
 		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid workspace_kind %q", kind), map[string]any{"workspace_kind": string(kind)})
-	}
-	incomingProfile := p.WorkspaceProfile
-	if incomingProfile != "" && !incomingProfile.Valid() {
-		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, fmt.Sprintf("invalid workspace_profile %q", incomingProfile), map[string]any{"workspace_profile": string(incomingProfile)})
-	}
-	insertProfile := incomingProfile
-	if insertProfile == "" {
-		insertProfile = protocol.WorkspaceProfileAuto
 	}
 
 	now := time.Now().UTC()
@@ -599,60 +590,28 @@ func (s *Store) UpsertProject(ctx context.Context, p protocol.Project) error {
 	_, err := s.writeDB.ExecContext(ctx, `
 		INSERT INTO projects (
 			id, host_id, name, root_path, default_branch,
-			workspace_kind, workspace_profile,
+			workspace_kind,
 			icon_png_base64, icon_hash, icon_source,
 			created_at_ms, updated_at_ms
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
-			host_id           = excluded.host_id,
-			name              = excluded.name,
-			root_path         = excluded.root_path,
-			default_branch    = excluded.default_branch,
-			workspace_kind    = excluded.workspace_kind,
-			workspace_profile = CASE WHEN ? != '' THEN ? ELSE projects.workspace_profile END,
-			icon_png_base64   = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_png_base64 ELSE projects.icon_png_base64 END,
-			icon_hash         = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_hash ELSE projects.icon_hash END,
-			icon_source       = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_source ELSE projects.icon_source END,
-			updated_at_ms     = excluded.updated_at_ms
+			host_id         = excluded.host_id,
+			name            = excluded.name,
+			root_path       = excluded.root_path,
+			default_branch  = excluded.default_branch,
+			workspace_kind  = excluded.workspace_kind,
+			icon_png_base64 = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_png_base64 ELSE projects.icon_png_base64 END,
+			icon_hash       = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_hash ELSE projects.icon_hash END,
+			icon_source     = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_source ELSE projects.icon_source END,
+			updated_at_ms   = excluded.updated_at_ms
 	`, p.ID, p.HostID, p.Name, p.RootPath, branch,
-		string(kind), string(insertProfile),
-		p.IconPNGBase64, p.IconHash, p.IconSource, createdMs, updatedMs,
-		string(incomingProfile), string(incomingProfile))
+		string(kind),
+		p.IconPNGBase64, p.IconHash, p.IconSource, createdMs, updatedMs)
 	if err != nil {
 		return fmt.Errorf("store: upsert project %q: %w", p.ID, err)
 	}
 	return nil
-}
-
-// UpdateProjectProfile updates the persisted workspace UX profile (auto, code, or office)
-// for projectID without disturbing sidebar updated_at_ms ordering and returns the updated Project.
-func (s *Store) UpdateProjectProfile(ctx context.Context, projectID string, profile protocol.WorkspaceProfile) (protocol.Project, error) {
-	id := strings.TrimSpace(projectID)
-	if id == "" {
-		return protocol.Project{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project_id is required", nil)
-	}
-	if !profile.Valid() {
-		return protocol.Project{}, protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			fmt.Sprintf("invalid workspace_profile %q", profile),
-			map[string]any{"workspace_profile": string(profile)},
-		)
-	}
-	res, err := s.writeDB.ExecContext(ctx, `
-		UPDATE projects
-		SET workspace_profile = ?
-		WHERE id = ?
-	`, string(profile), id)
-	if err != nil {
-		return protocol.Project{}, fmt.Errorf("store: update project profile %q: %w", id, err)
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return protocol.Project{}, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "project not found", map[string]any{"project_id": id})
-	}
-	return s.GetProject(ctx, id)
 }
 
 // GetProjectIconState fetches the persisted icon payload and probe cache metadata for projectID.
@@ -700,15 +659,15 @@ func (s *Store) UpdateProjectIcon(ctx context.Context, projectID string, st Proj
 func (s *Store) GetProject(ctx context.Context, projectID string) (protocol.Project, error) {
 	var (
 		p                    protocol.Project
-		wsKind, wsProfile    string
+		wsKind               string
 		createdMs, updatedMs int64
 	)
 	err := s.readDB.QueryRowContext(ctx, `
-		SELECT id, host_id, name, root_path, default_branch, workspace_kind, workspace_profile,
+		SELECT id, host_id, name, root_path, default_branch, workspace_kind,
 		       icon_png_base64, icon_hash, icon_source, created_at_ms, updated_at_ms
 		FROM projects WHERE id = ?
 	`, projectID).Scan(
-		&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &wsKind, &wsProfile,
+		&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &wsKind,
 		&p.IconPNGBase64, &p.IconHash, &p.IconSource, &createdMs, &updatedMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -718,7 +677,6 @@ func (s *Store) GetProject(ctx context.Context, projectID string) (protocol.Proj
 		return p, fmt.Errorf("store: get project %q: %w", projectID, err)
 	}
 	p.WorkspaceKind = normalizeStoredWorkspaceKind(wsKind)
-	p.WorkspaceProfile = normalizeStoredWorkspaceProfile(wsProfile)
 	p.CreatedAt = time.UnixMilli(createdMs).UTC()
 	p.UpdatedAt = time.UnixMilli(updatedMs).UTC()
 	return p, nil
@@ -727,7 +685,7 @@ func (s *Store) GetProject(ctx context.Context, projectID string) (protocol.Proj
 // ListProjects lists all tracked projects ordered by most recently updated.
 func (s *Store) ListProjects(ctx context.Context) ([]protocol.Project, error) {
 	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT id, host_id, name, root_path, default_branch, workspace_kind, workspace_profile,
+		SELECT id, host_id, name, root_path, default_branch, workspace_kind,
 		       icon_png_base64, icon_hash, icon_source, created_at_ms, updated_at_ms
 		FROM projects
 		ORDER BY updated_at_ms DESC, name ASC
@@ -741,17 +699,16 @@ func (s *Store) ListProjects(ctx context.Context) ([]protocol.Project, error) {
 	for rows.Next() {
 		var (
 			p                    protocol.Project
-			wsKind, wsProfile    string
+			wsKind               string
 			createdMs, updatedMs int64
 		)
 		if err := rows.Scan(
-			&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &wsKind, &wsProfile,
+			&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &wsKind,
 			&p.IconPNGBase64, &p.IconHash, &p.IconSource, &createdMs, &updatedMs,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan project: %w", err)
 		}
 		p.WorkspaceKind = normalizeStoredWorkspaceKind(wsKind)
-		p.WorkspaceProfile = normalizeStoredWorkspaceProfile(wsProfile)
 		p.CreatedAt = time.UnixMilli(createdMs).UTC()
 		p.UpdatedAt = time.UnixMilli(updatedMs).UTC()
 		out = append(out, p)
@@ -768,14 +725,6 @@ func normalizeStoredWorkspaceKind(raw string) protocol.WorkspaceKind {
 		return k
 	}
 	return protocol.WorkspaceKindGit
-}
-
-func normalizeStoredWorkspaceProfile(raw string) protocol.WorkspaceProfile {
-	p := protocol.WorkspaceProfile(strings.TrimSpace(raw))
-	if p.Valid() {
-		return p
-	}
-	return protocol.WorkspaceProfileAuto
 }
 
 // DeleteProject removes a project (cascading to its worktrees, sessions, and events).
@@ -1335,6 +1284,7 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 		curSessionSeq       uint64
 		status              string
 		unreadApprovals     int
+		unread              int
 		additions           int
 		deletions           int
 		summary             string
@@ -1344,11 +1294,11 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 	)
 
 	err = tx.QueryRowContext(ctx, `
-		SELECT session_seq, status, unread_approvals, additions, deletions,
+		SELECT session_seq, status, unread_approvals, unread, additions, deletions,
 		       summary, active_tool, pending_approval_json, updated_at_ms
 		FROM sessions WHERE id = ?
 	`, sessionID).Scan(
-		&curSessionSeq, &status, &unreadApprovals, &additions, &deletions,
+		&curSessionSeq, &status, &unreadApprovals, &unread, &additions, &deletions,
 		&summary, &activeTool, &pendingApprovalJSON, &curUpdatedMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1400,10 +1350,22 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 
 	case protocol.EventTurnStarted:
 		status = string(protocol.SessionRunning)
+		unread = 0
 
 	case protocol.EventTurnCompleted:
 		status = string(protocol.SessionIdle)
 		activeTool = ""
+		var tc protocol.TurnCompletedPayload
+		if json.Unmarshal(payloadJSON, &tc) == nil {
+			sr := strings.ToLower(strings.TrimSpace(tc.StopReason))
+			if sr == "error" {
+				status = string(protocol.SessionError)
+			} else if sr != "cancelled" {
+				unread = 1
+			}
+		} else {
+			unread = 1
+		}
 
 	case protocol.EventToolCallStarted:
 		var tc protocol.ToolCallPayload
@@ -1461,6 +1423,7 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 			last_seq              = ?,
 			session_seq           = ?,
 			unread_approvals      = ?,
+			unread                = ?,
 			additions             = ?,
 			deletions             = ?,
 			summary               = ?,
@@ -1468,7 +1431,7 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 			pending_approval_json = ?,
 			updated_at_ms         = ?
 		WHERE id = ?
-	`, status, seq, nextSessionSeq, unreadApprovals, additions, deletions,
+	`, status, seq, nextSessionSeq, unreadApprovals, unread, additions, deletions,
 		summary, activeTool, pendingApprovalJSON, updatedMs, sessionID); err != nil {
 		return env, fmt.Errorf("store: update session digest %q: %w", sessionID, err)
 	}
@@ -1552,12 +1515,27 @@ func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsPa
 		maxBytes = defaultReplayMaxBytes
 	}
 
-	var (
-		rows *sql.Rows
-		err  error
-	)
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return protocol.ReplayEventsResult{}, fmt.Errorf("store: begin replay events tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Pin a single SQLite WAL read snapshot across both the global sequence watermark
+	// queries and the session_events scan so CurrentSeq never leaps ahead of the rows
+	// visible in this snapshot under concurrent writeDB commits.
+	var snapshotSeq uint64
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq), 0) FROM session_events").Scan(&snapshotSeq); err != nil {
+		return protocol.ReplayEventsResult{}, fmt.Errorf("store: query replay snapshot max(seq): %w", err)
+	}
+	var seqTableVal uint64
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(seq, 0) FROM sqlite_sequence WHERE name = 'session_events'").Scan(&seqTableVal); err == nil && seqTableVal > snapshotSeq {
+		snapshotSeq = seqTableVal
+	}
+
+	var rows *sql.Rows
 	if params.SessionID != "" {
-		rows, err = s.readDB.QueryContext(ctx, `
+		rows, err = tx.QueryContext(ctx, `
 			SELECT seq, session_seq, session_id, turn_id, event_type, payload_json, created_at_ms
 			FROM session_events
 			WHERE session_id = ? AND seq > ?
@@ -1565,7 +1543,7 @@ func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsPa
 			LIMIT ?
 		`, params.SessionID, params.AfterSeq, limit+1)
 	} else {
-		rows, err = s.readDB.QueryContext(ctx, `
+		rows, err = tx.QueryContext(ctx, `
 			SELECT seq, session_seq, session_id, turn_id, event_type, payload_json, created_at_ms
 			FROM session_events
 			WHERE seq > ?
@@ -1609,8 +1587,11 @@ func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsPa
 	if err := rows.Err(); err != nil {
 		return protocol.ReplayEventsResult{}, fmt.Errorf("store: iterate replay events: %w", err)
 	}
+	if err := rows.Close(); err != nil {
+		return protocol.ReplayEventsResult{}, fmt.Errorf("store: close replay events rows: %w", err)
+	}
 
-	curSeq := s.CurrentSeq()
+	curSeq := snapshotSeq
 	if len(events) > 0 && events[len(events)-1].Seq > curSeq {
 		curSeq = events[len(events)-1].Seq
 	}

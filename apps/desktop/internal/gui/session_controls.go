@@ -198,7 +198,7 @@ func (app *App) projectWorktreesForThread(th *threadItem) []protocol.WorktreeInf
 }
 
 func isThreadRunning(th *threadItem) bool {
-	return th != nil && (th.Status == protocol.SessionRunning || (len(th.Messages) > 0 && !th.Messages[len(th.Messages)-1].Done))
+	return isThreadRunningItem(th)
 }
 
 func (app *App) threadControlBlockedReason(th *threadItem) string {

@@ -828,6 +828,12 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	}
 
 	// Verify Office / Document / Spreadsheet workspace bilingual strings.
+	if got := en.WorkspaceKindGit(); got != "Git" || zh.WorkspaceKindGit() != "Git" {
+		t.Fatalf("WorkspaceKindGit unexpected: en=%q zh=%q", en.WorkspaceKindGit(), zh.WorkspaceKindGit())
+	}
+	if got := en.WorkspaceKindFolder(); got != "Folder" || zh.WorkspaceKindFolder() != "文件夹" {
+		t.Fatalf("WorkspaceKindFolder unexpected: en=%q zh=%q", en.WorkspaceKindFolder(), zh.WorkspaceKindFolder())
+	}
 	if got := en.ProjectModalTitle(); got != "Open Project or Folder" || zh.ProjectModalTitle() != "打开项目或文件夹" {
 		t.Fatalf("ProjectModalTitle unexpected: en=%q zh=%q", en.ProjectModalTitle(), zh.ProjectModalTitle())
 	}

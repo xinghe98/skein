@@ -19,7 +19,6 @@ type projectGroup struct {
 	RootPath         string
 	DefaultBranch    string
 	WorkspaceKind    protocol.WorkspaceKind
-	WorkspaceProfile protocol.WorkspaceProfile
 	IconPNGBase64    string
 	IconHash         string
 	Worktrees        []protocol.WorktreeInfo
@@ -39,20 +38,6 @@ func (pg *projectGroup) EffectiveWorkspaceKind() protocol.WorkspaceKind {
 		return protocol.WorkspaceKindFolder
 	}
 	return protocol.WorkspaceKindGit
-}
-
-func (pg *projectGroup) EffectiveProfile() protocol.WorkspaceProfile {
-	if pg == nil {
-		return protocol.WorkspaceProfileCode
-	}
-	if pg.WorkspaceProfile == protocol.WorkspaceProfileOffice {
-		return protocol.WorkspaceProfileOffice
-	}
-	if (pg.WorkspaceProfile == "" || pg.WorkspaceProfile == protocol.WorkspaceProfileAuto) &&
-		pg.EffectiveWorkspaceKind() == protocol.WorkspaceKindFolder {
-		return protocol.WorkspaceProfileOffice
-	}
-	return protocol.WorkspaceProfileCode
 }
 
 type threadItem struct {

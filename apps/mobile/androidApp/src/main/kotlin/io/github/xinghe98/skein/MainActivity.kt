@@ -32,16 +32,18 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
 
-        notificationPermissionPrompted = savedInstanceState?.getBoolean(
-            STATE_NOTIFICATION_PERMISSION_PROMPTED,
-            false,
-        ) ?: false
+        notificationPermissionPrompted = runCatching {
+            savedInstanceState?.getBoolean(
+                STATE_NOTIFICATION_PERMISSION_PROMPTED,
+                false,
+            )
+        }.getOrNull() ?: false
 
         val app = application as SkeinApplication
         val viewModel = app.appViewModel
-        intent?.dataString?.let { viewModel.handleDeepLink(it) }
+        runCatching { intent?.dataString }.getOrNull()?.let { viewModel.handleDeepLink(it) }
 
         maybeRequestNotificationPermission(app.appPreferences.isLiveUpdatesEnabled())
 
@@ -64,10 +66,12 @@ class MainActivity : AppCompatActivity() {
                         android.graphics.Color.TRANSPARENT,
                     )
                 }
-                enableEdgeToEdge(
-                    statusBarStyle = barStyle,
-                    navigationBarStyle = barStyle,
-                )
+                runCatching {
+                    enableEdgeToEdge(
+                        statusBarStyle = barStyle,
+                        navigationBarStyle = barStyle,
+                    )
+                }
             }
 
             SkeinAppRoot(viewModel = viewModel)
@@ -100,7 +104,7 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val viewModel = (application as SkeinApplication).appViewModel
-        intent.dataString?.let { viewModel.handleDeepLink(it) }
+        runCatching { intent.dataString }.getOrNull()?.let { viewModel.handleDeepLink(it) }
     }
 
     private fun maybeRequestNotificationPermission(liveUpdatesEnabled: Boolean) {
@@ -116,7 +120,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
         notificationPermissionPrompted = true
-        requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        runCatching {
+            requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }.onFailure {
+            notificationPermissionPrompted = false
+        }
     }
 
     companion object {

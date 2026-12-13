@@ -23,6 +23,7 @@ import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import kotlin.math.max
 import kotlin.math.min
 
@@ -396,16 +397,23 @@ object LocalPresenterRules {
         }
         // When a confirmed non-steered user turn is at tail and the session is running with no
         // assistant/thought/tool chunk yet, project an immediate streaming thinking placeholder.
-        if (isSessionRunning && timeline.lastError == null && merged.isNotEmpty()) {
+        if (isSessionRunning && timeline.lastError == null && timeline.optimistic.isEmpty() && merged.isNotEmpty()) {
             val last = merged.last()
             val lastMsg = last.message
             if (last.kind == ProtocolConstants.TIMELINE_KIND_USER && lastMsg != null && !lastMsg.steered) {
                 val turnId = lastMsg.turnId.trim()
                 val turnDone = turnId.isNotEmpty() && timeline.turns[turnId]?.completed == true
-                if (!turnDone) {
-                    val keySeed = turnId.ifBlank { last.key }
+                val keySeed = turnId.ifBlank { last.key }
+                val pendingKey = "asst-pending-${timeline.sessionId}-$keySeed"
+                val alreadyHasAssistantForTurn = merged.any { existing ->
+                    existing.key == pendingKey ||
+                        (turnId.isNotEmpty() &&
+                            existing.kind == ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN &&
+                            existing.turnId.trim() == turnId)
+                }
+                if (!turnDone && !alreadyHasAssistantForTurn) {
                     merged += TimelineRenderItemDto(
-                        key = "asst-pending-${timeline.sessionId}-$keySeed",
+                        key = pendingKey,
                         kind = ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN,
                         turnId = turnId,
                         harness = lastMsg.harness.ifBlank { sessionHarness },
@@ -422,7 +430,39 @@ object LocalPresenterRules {
                 sessionError = err,
             )
         }
-        return merged
+        return ensureUniqueTimelineRenderKeys(merged)
+    }
+
+    internal fun ensureUniqueTimelineRenderKeys(items: List<TimelineRenderItemDto>): List<TimelineRenderItemDto> {
+        if (items.isEmpty()) return items
+        val seen = HashSet<String>(items.size)
+        var hasBlankOrDuplicate = false
+        for (item in items) {
+            val k = item.key.trim()
+            if (k.isEmpty() || !seen.add(k)) {
+                hasBlankOrDuplicate = true
+                break
+            }
+        }
+        if (!hasBlankOrDuplicate) return items
+
+        val used = HashSet<String>(items.size)
+        val nextIndexByBase = HashMap<String, Int>()
+        return items.mapIndexed { idx, item ->
+            val base = item.key.trim().ifEmpty { "${item.kind.ifBlank { "item" }}-$idx" }
+            if (used.add(base)) {
+                if (base == item.key) item else item.copy(key = base)
+            } else {
+                var suffix = nextIndexByBase[base] ?: 2
+                var candidate = "$base#$suffix"
+                while (!used.add(candidate)) {
+                    suffix++
+                    candidate = "$base#$suffix"
+                }
+                nextIndexByBase[base] = suffix + 1
+                item.copy(key = candidate)
+            }
+        }
     }
 
     fun buildAttentionBuckets(
@@ -491,7 +531,7 @@ object LocalPresenterRules {
                         }.orEmpty(),
                     )
                 }
-                sess.status == ProtocolConstants.SESSION_RUNNING -> {
+                isSessionEffectivelyRunning(sess, tl) -> {
                     working += baseEntry
                 }
                 else -> {
@@ -637,9 +677,9 @@ object LocalPresenterRules {
                 }
                 continue
             }
-            when (sess.status) {
-                ProtocolConstants.SESSION_RUNNING -> runningSessions += sess
-                ProtocolConstants.SESSION_ERROR -> errorSessions += sess
+            when {
+                sess.status == ProtocolConstants.SESSION_ERROR -> errorSessions += sess
+                isSessionEffectivelyRunning(sess, snap.timelines[sess.id]) -> runningSessions += sess
                 else -> idleSessions += sess
             }
         }

@@ -2595,4 +2595,148 @@ class SkeinAppViewModelTest {
 
             vm.close()
         }
+
+    @Test
+    fun `turn completion auto-clears unread only when actively viewing thread and preserves background and manual unread`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = HostState(
+                host = HostInfo(id = "host-1", name = "dev-box", connected = true),
+                phase = ProtocolConstants.PHASE_LIVE,
+            )
+            val sessBgList = Session(
+                id = "sess-bg-list",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Background while on list",
+                status = ProtocolConstants.SESSION_RUNNING,
+                unread = false,
+            )
+            val sessBgOther = Session(
+                id = "sess-bg-other",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Background while on another thread",
+                status = ProtocolConstants.SESSION_RUNNING,
+                unread = false,
+            )
+            val sessViewed = Session(
+                id = "sess-viewed",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Currently viewed thread",
+                status = ProtocolConstants.SESSION_RUNNING,
+                unread = false,
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(host),
+                        sessions = linkedMapOf(
+                            sessBgList.id to sessBgList,
+                            sessBgOther.id to sessBgOther,
+                            sessViewed.id to sessViewed,
+                        ),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            // 1a. User is on Sessions list (detailRoute == null); background session finishes with unread = true.
+            //     It MUST stay unread = true until user opens it.
+            assertNull(vm.uiState.value.detailRoute)
+            client.updateState { cur ->
+                val target = cur.snapshot.sessions.getValue(sessBgList.id)
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        sessions = cur.snapshot.sessions + (
+                            target.id to target.copy(
+                                status = ProtocolConstants.SESSION_IDLE,
+                                unread = true,
+                            )
+                            ),
+                    ),
+                )
+            }
+            assertTrue(client.sessionStateUpdates.isEmpty())
+            assertTrue(vm.uiState.value.sessions.first { it.id == sessBgList.id }.unread)
+
+            // Tapping the unread session opens it and clears unread -> false.
+            vm.openThread(sessBgList.id)
+            assertEquals(DetailRoute.ThreadTimeline(sessBgList.id), vm.uiState.value.detailRoute)
+            assertEquals(listOf(Triple(sessBgList.id, false, null)), client.sessionStateUpdates)
+            assertFalse(vm.uiState.value.sessions.first { it.id == sessBgList.id }.unread)
+
+            // 1b. User is viewing sessBgList; a different session (sessBgOther) finishes with unread = true.
+            //     sessBgOther MUST stay unread = true until user opens it.
+            client.sessionStateUpdates.clear()
+            client.updateState { cur ->
+                val target = cur.snapshot.sessions.getValue(sessBgOther.id)
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        sessions = cur.snapshot.sessions + (
+                            target.id to target.copy(
+                                status = ProtocolConstants.SESSION_IDLE,
+                                unread = true,
+                            )
+                            ),
+                    ),
+                )
+            }
+            assertTrue(client.sessionStateUpdates.isEmpty())
+            assertTrue(vm.uiState.value.sessions.first { it.id == sessBgOther.id }.unread)
+
+            vm.openThread(sessBgOther.id)
+            assertEquals(listOf(Triple(sessBgOther.id, false, null)), client.sessionStateUpdates)
+            assertFalse(vm.uiState.value.sessions.first { it.id == sessBgOther.id }.unread)
+
+            // 2. User is actively viewing sessViewed while it runs; when it transitions RUNNING -> IDLE with unread = true,
+            //    ViewModel automatically clears unread -> false via setSessionState.
+            vm.openThread(sessViewed.id)
+            assertEquals(DetailRoute.ThreadTimeline(sessViewed.id), vm.uiState.value.detailRoute)
+            client.sessionStateUpdates.clear()
+
+            client.updateState { cur ->
+                val target = cur.snapshot.sessions.getValue(sessViewed.id)
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        sessions = cur.snapshot.sessions + (
+                            target.id to target.copy(
+                                status = ProtocolConstants.SESSION_IDLE,
+                                unread = true,
+                            )
+                            ),
+                    ),
+                )
+            }
+            assertEquals(listOf(Triple(sessViewed.id, false, null)), client.sessionStateUpdates)
+            assertFalse(vm.uiState.value.sessions.first { it.id == sessViewed.id }.unread)
+
+            // 3. Manual mark-as-unread on an already-idle currently viewed thread MUST NOT be auto-cleared
+            //    by subsequent snapshot updates.
+            client.sessionStateUpdates.clear()
+            vm.setSessionUnread(sessViewed.id, true)
+            assertEquals(listOf(Triple(sessViewed.id, true, null)), client.sessionStateUpdates)
+            assertTrue(vm.uiState.value.sessions.first { it.id == sessViewed.id }.unread)
+
+            // Emit another snapshot while still viewing sessViewed (remains SESSION_IDLE, unread = true).
+            client.updateState { cur ->
+                val target = cur.snapshot.sessions.getValue(sessViewed.id)
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        sessions = cur.snapshot.sessions + (
+                            target.id to target.copy(updatedAt = "2026-12-13T02:00:00Z")
+                            ),
+                    ),
+                )
+            }
+            assertEquals(listOf(Triple(sessViewed.id, true, null)), client.sessionStateUpdates)
+            assertTrue(vm.uiState.value.sessions.first { it.id == sessViewed.id }.unread)
+
+            vm.close()
+        }
 }

@@ -581,6 +581,9 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_SORT_BY_LABEL("sidebar_sort_by_label"),
     SIDEBAR_SORT_CREATED("sidebar_sort_created"),
     SIDEBAR_SORT_UPDATED("sidebar_sort_updated"),
+    SIDEBAR_STATUS_DOT_COMPLETED_UNREAD("sidebar_status_dot_completed_unread"),
+    SIDEBAR_STATUS_DOT_NEEDS_INPUT("sidebar_status_dot_needs_input"),
+    SIDEBAR_STATUS_DOT_WORKING("sidebar_status_dot_working"),
     SIDEBAR_SUBTITLE_APPROVAL("sidebar_subtitle_approval"),
     SIDEBAR_SUBTITLE_ERROR("sidebar_subtitle_error"),
     SIDEBAR_SUBTITLE_READY("sidebar_subtitle_ready"),
@@ -798,11 +801,6 @@ enum class SkeinStringKey(val id: String) {
     WHERE_SHEET_TITLE("where_sheet_title"),
     WORKSPACE_KIND_FOLDER_BADGE("workspace_kind_folder_badge"),
     WORKSPACE_KIND_GIT_BADGE("workspace_kind_git_badge"),
-    WORKSPACE_PROFILE_AUTO("workspace_profile_auto"),
-    WORKSPACE_PROFILE_CODE("workspace_profile_code"),
-    WORKSPACE_PROFILE_DESC("workspace_profile_desc"),
-    WORKSPACE_PROFILE_LABEL("workspace_profile_label"),
-    WORKSPACE_PROFILE_OFFICE("workspace_profile_office"),
     WORKSPACE_WIDE_READING_OFF("workspace_wide_reading_off"),
     WORKSPACE_WIDE_READING_ON("workspace_wide_reading_on");
 
@@ -1394,6 +1392,9 @@ object SkeinStr {
     const val sidebar_sort_by_label: String = "sidebar_sort_by_label"
     const val sidebar_sort_created: String = "sidebar_sort_created"
     const val sidebar_sort_updated: String = "sidebar_sort_updated"
+    const val sidebar_status_dot_completed_unread: String = "sidebar_status_dot_completed_unread"
+    const val sidebar_status_dot_needs_input: String = "sidebar_status_dot_needs_input"
+    const val sidebar_status_dot_working: String = "sidebar_status_dot_working"
     const val sidebar_subtitle_approval: String = "sidebar_subtitle_approval"
     const val sidebar_subtitle_error: String = "sidebar_subtitle_error"
     const val sidebar_subtitle_ready: String = "sidebar_subtitle_ready"
@@ -1611,11 +1612,6 @@ object SkeinStr {
     const val where_sheet_title: String = "where_sheet_title"
     const val workspace_kind_folder_badge: String = "workspace_kind_folder_badge"
     const val workspace_kind_git_badge: String = "workspace_kind_git_badge"
-    const val workspace_profile_auto: String = "workspace_profile_auto"
-    const val workspace_profile_code: String = "workspace_profile_code"
-    const val workspace_profile_desc: String = "workspace_profile_desc"
-    const val workspace_profile_label: String = "workspace_profile_label"
-    const val workspace_profile_office: String = "workspace_profile_office"
     const val workspace_wide_reading_off: String = "workspace_wide_reading_off"
     const val workspace_wide_reading_on: String = "workspace_wide_reading_on"
 }
@@ -1708,7 +1704,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(801) {
+    private fun buildEnUs(): Map<String, String> = buildMap(799) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2286,6 +2282,9 @@ object SkeinStringCatalog {
         put("sidebar_sort_by_label", "Sort by")
         put("sidebar_sort_created", "Created")
         put("sidebar_sort_updated", "Last updated")
+        put("sidebar_status_dot_completed_unread", "Completed (unread)")
+        put("sidebar_status_dot_needs_input", "Needs input")
+        put("sidebar_status_dot_working", "Working")
         put("sidebar_subtitle_approval", "Approval: %1\$s")
         put("sidebar_subtitle_error", "Error: %1\$s")
         put("sidebar_subtitle_ready", "%1\$s · %2\$s")
@@ -2503,16 +2502,11 @@ object SkeinStringCatalog {
         put("where_sheet_title", "Work in")
         put("workspace_kind_folder_badge", "Folder")
         put("workspace_kind_git_badge", "Git")
-        put("workspace_profile_auto", "Auto")
-        put("workspace_profile_code", "Code")
-        put("workspace_profile_desc", "Choose how review tabs and file ranking prioritize code or office deliverables.")
-        put("workspace_profile_label", "Workspace Profile")
-        put("workspace_profile_office", "Office")
         put("workspace_wide_reading_off", "Standard width")
         put("workspace_wide_reading_on", "Wide reading")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(801) {
+    private fun buildZhCn(): Map<String, String> = buildMap(799) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3090,6 +3084,9 @@ object SkeinStringCatalog {
         put("sidebar_sort_by_label", "排序方式")
         put("sidebar_sort_created", "创建时间")
         put("sidebar_sort_updated", "最近更新")
+        put("sidebar_status_dot_completed_unread", "完成未读")
+        put("sidebar_status_dot_needs_input", "待输入")
+        put("sidebar_status_dot_working", "工作中")
         put("sidebar_subtitle_approval", "等待审批: %1\$s")
         put("sidebar_subtitle_error", "错误: %1\$s")
         put("sidebar_subtitle_ready", "%1\$s · %2\$s")
@@ -3307,11 +3304,6 @@ object SkeinStringCatalog {
         put("where_sheet_title", "工作位置")
         put("workspace_kind_folder_badge", "文件夹")
         put("workspace_kind_git_badge", "Git")
-        put("workspace_profile_auto", "自动")
-        put("workspace_profile_code", "代码")
-        put("workspace_profile_desc", "选择审阅标签与文件排序偏向代码开发还是办公文档产物。")
-        put("workspace_profile_label", "工作区模式")
-        put("workspace_profile_office", "办公")
         put("workspace_wide_reading_off", "标准宽度")
         put("workspace_wide_reading_on", "宽屏阅读")
     }

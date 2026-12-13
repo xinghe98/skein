@@ -9,7 +9,7 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-func TestWorkspaceKindProfileAndProjectHelpers(t *testing.T) {
+func TestWorkspaceKindAndProjectHelpers(t *testing.T) {
 	for _, k := range []protocol.WorkspaceKind{protocol.WorkspaceKindGit, protocol.WorkspaceKindFolder} {
 		if !k.Valid() {
 			t.Fatalf("expected WorkspaceKind %q to be valid", k)
@@ -19,67 +19,29 @@ func TestWorkspaceKindProfileAndProjectHelpers(t *testing.T) {
 		t.Fatal("expected unknown/empty WorkspaceKind to be invalid")
 	}
 
-	for _, p := range []protocol.WorkspaceProfile{
-		protocol.WorkspaceProfileAuto,
-		protocol.WorkspaceProfileCode,
-		protocol.WorkspaceProfileOffice,
-	} {
-		if !p.Valid() {
-			t.Fatalf("expected WorkspaceProfile %q to be valid", p)
-		}
-	}
-	if protocol.WorkspaceProfile("hybrid").Valid() || protocol.WorkspaceProfile("").Valid() {
-		t.Fatal("expected unknown/empty WorkspaceProfile to be invalid")
-	}
-
 	cases := []struct {
-		name        string
-		proj        protocol.Project
-		wantGit     bool
-		wantKind    protocol.WorkspaceKind
-		wantProfile protocol.WorkspaceProfile
+		name     string
+		proj     protocol.Project
+		wantGit  bool
+		wantKind protocol.WorkspaceKind
 	}{
 		{
-			name:        "legacy empty defaults to git + code",
-			proj:        protocol.Project{ID: "p1"},
-			wantGit:     true,
-			wantKind:    protocol.WorkspaceKindGit,
-			wantProfile: protocol.WorkspaceProfileCode,
+			name:     "legacy empty defaults to git",
+			proj:     protocol.Project{ID: "p1"},
+			wantGit:  true,
+			wantKind: protocol.WorkspaceKindGit,
 		},
 		{
-			name:        "explicit git auto defaults to code",
-			proj:        protocol.Project{ID: "p2", WorkspaceKind: protocol.WorkspaceKindGit, WorkspaceProfile: protocol.WorkspaceProfileAuto},
-			wantGit:     true,
-			wantKind:    protocol.WorkspaceKindGit,
-			wantProfile: protocol.WorkspaceProfileCode,
+			name:     "explicit git workspace",
+			proj:     protocol.Project{ID: "p2", WorkspaceKind: protocol.WorkspaceKindGit},
+			wantGit:  true,
+			wantKind: protocol.WorkspaceKindGit,
 		},
 		{
-			name:        "explicit git overridden to office",
-			proj:        protocol.Project{ID: "p3", WorkspaceKind: protocol.WorkspaceKindGit, WorkspaceProfile: protocol.WorkspaceProfileOffice},
-			wantGit:     true,
-			wantKind:    protocol.WorkspaceKindGit,
-			wantProfile: protocol.WorkspaceProfileOffice,
-		},
-		{
-			name:        "folder with empty profile resolves to office",
-			proj:        protocol.Project{ID: "p4", WorkspaceKind: protocol.WorkspaceKindFolder},
-			wantGit:     false,
-			wantKind:    protocol.WorkspaceKindFolder,
-			wantProfile: protocol.WorkspaceProfileOffice,
-		},
-		{
-			name:        "folder with auto profile resolves to office",
-			proj:        protocol.Project{ID: "p5", WorkspaceKind: protocol.WorkspaceKindFolder, WorkspaceProfile: protocol.WorkspaceProfileAuto},
-			wantGit:     false,
-			wantKind:    protocol.WorkspaceKindFolder,
-			wantProfile: protocol.WorkspaceProfileOffice,
-		},
-		{
-			name:        "folder explicitly overridden to code",
-			proj:        protocol.Project{ID: "p6", WorkspaceKind: protocol.WorkspaceKindFolder, WorkspaceProfile: protocol.WorkspaceProfileCode},
-			wantGit:     false,
-			wantKind:    protocol.WorkspaceKindFolder,
-			wantProfile: protocol.WorkspaceProfileCode,
+			name:     "plain folder workspace",
+			proj:     protocol.Project{ID: "p3", WorkspaceKind: protocol.WorkspaceKindFolder},
+			wantGit:  false,
+			wantKind: protocol.WorkspaceKindFolder,
 		},
 	}
 
@@ -91,9 +53,6 @@ func TestWorkspaceKindProfileAndProjectHelpers(t *testing.T) {
 			if got := tc.proj.EffectiveWorkspaceKind(); got != tc.wantKind {
 				t.Fatalf("EffectiveWorkspaceKind() = %q, want %q", got, tc.wantKind)
 			}
-			if got := tc.proj.EffectiveProfile(); got != tc.wantProfile {
-				t.Fatalf("EffectiveProfile() = %q, want %q", got, tc.wantProfile)
-			}
 		})
 	}
 
@@ -103,8 +62,8 @@ func TestWorkspaceKindProfileAndProjectHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal legacy Project: %v", err)
 	}
-	if strings.Contains(string(rawProj), "workspace_kind") || strings.Contains(string(rawProj), "workspace_profile") {
-		t.Fatalf("expected workspace_kind/workspace_profile omitted when empty: %s", rawProj)
+	if strings.Contains(string(rawProj), "workspace_kind") {
+		t.Fatalf("expected workspace_kind omitted when empty: %s", rawProj)
 	}
 
 	plainStat := protocol.DiffFileStat{Path: "a.go", Status: "M", Additions: 1, Deletions: 0}
@@ -145,7 +104,6 @@ func TestWorkspaceKindProfileAndProjectHelpers(t *testing.T) {
 
 func TestOfficeMethodConstantsAndDTOsRoundTrip(t *testing.T) {
 	checks := map[string]string{
-		"project.set_profile":        protocol.MethodProjectSetProfile,
 		"workspace.artifacts":        protocol.MethodWorkspaceArtifacts,
 		"workspace.read_file":        protocol.MethodWorkspaceReadFile,
 		"workspace.preview_table":    protocol.MethodWorkspacePreviewTable,
@@ -163,10 +121,6 @@ func TestOfficeMethodConstantsAndDTOsRoundTrip(t *testing.T) {
 
 	now := time.Date(2026, 12, 12, 20, 0, 0, 0, time.UTC)
 
-	assertJSONRoundTrip(t, protocol.ProjectSetProfileParams{
-		ProjectID:        "proj_1",
-		WorkspaceProfile: protocol.WorkspaceProfileOffice,
-	})
 	assertJSONRoundTrip(t, protocol.MemoryDeleteParams{
 		ProjectID: "proj_1",
 		Scope:     "project",
@@ -507,5 +461,103 @@ func TestHTMLTableAndTSVToMarkdown(t *testing.T) {
 	}
 	if _, ok := protocol.TSVToMarkdownTable("plain text\nno tabs"); ok {
 		t.Fatal("expected non-tab text to return false")
+	}
+}
+
+func TestUTF8CaseFoldingByteLengthSafetyInOfficeHelpers(t *testing.T) {
+	// Runes whose Unicode strings.ToLower changes UTF-8 byte length:
+	//   Ω (U+2126, 3B -> ω 2B)
+	//   K (U+212A, 3B -> k 1B)
+	//   İ (U+0130, 2B -> i 1B)
+	//   ẞ (U+1E9E, 3B -> ß 2B)
+	//   Ⱥ (U+023A, 2B -> ⱥ 3B)
+	//   Ⱦ (U+023E, 2B -> ⱦ 3B)
+	hazardPrefix := "10 kΩ 300 K İstanbul GROẞ Ⱥ Ⱦ"
+
+	tbl := protocol.MarkdownTable{
+		Headers: []string{
+			hazardPrefix + "<BR>Header",
+			"Unit<br/>Check<BR />Done",
+		},
+		Rows: [][]string{
+			{
+				"ΩKİẞ<BR>row1<br/>" + hazardPrefix,
+				"ȺȾȺȾ<Br/>expanded<BR>" + strings.Repeat("KΩİẞ", 8),
+			},
+			{
+				strings.Repeat("ȺȾ", 12) + "<BR />tail",
+				"unclosed<br attr=\"ΩKİẞ\">" + hazardPrefix,
+			},
+		},
+	}
+
+	tsv := protocol.FormatTableTSV(tbl)
+	if !strings.Contains(tsv, "10 kΩ 300 K İstanbul GROẞ Ⱥ Ⱦ\nHeader") {
+		t.Fatalf("FormatTableTSV lost UTF-8 hazard runes or failed <BR> replacement:\n%s", tsv)
+	}
+	if !strings.Contains(tsv, "ΩKİẞ\nrow1\n"+hazardPrefix) {
+		t.Fatalf("FormatTableTSV corrupted row 0 col 0:\n%s", tsv)
+	}
+	if !strings.Contains(tsv, "ȺȾȺȾ\nexpanded\n") {
+		t.Fatalf("FormatTableTSV corrupted expanding runes:\n%s", tsv)
+	}
+
+	csvOut := protocol.FormatTableCSV(tbl, true)
+	if !strings.HasPrefix(csvOut, "\xEF\xBB\xBF") || !strings.Contains(csvOut, "İstanbul GROẞ Ⱥ Ⱦ") {
+		t.Fatalf("FormatTableCSV corrupted UTF-8 hazard runes:\n%s", csvOut)
+	}
+
+	mdDoc := strings.Join([]string{
+		"# " + hazardPrefix,
+		"",
+		"| 传感器 (" + hazardPrefix + ") | 读数 |",
+		"| --- | --- |",
+		"| **R1** | 10 kΩ<BR>300 K<br/>İstanbul<BR />GROẞ Ⱥ Ⱦ |",
+		"| **R2** | " + strings.Repeat("ȺȾ", 10) + "<BR>ok |",
+	}, "\n")
+	plain := protocol.StripMarkdownToPlainText(mdDoc)
+	for _, want := range []string{
+		hazardPrefix,
+		"10 kΩ",
+		"300 K",
+		"İstanbul",
+		"GROẞ Ⱥ Ⱦ",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("StripMarkdownToPlainText missing %q in:\n%s", want, plain)
+		}
+	}
+
+	rawHTML := `<div>` + hazardPrefix + strings.Repeat("ΩKİẞȺȾ", 6) +
+		`<STYLE>/* ` + hazardPrefix + ` */ td { color: red; }</STYLE>` +
+		`<TABLE CLASS="GRID" DATA-LABEL="` + hazardPrefix + `">` +
+		`<STYLE>/* inner ` + strings.Repeat("KΩ", 10) + ` */</STYLE>` +
+		`<SCRIPT>var s = "` + strings.Repeat("ȺȾ", 10) + `";</SCRIPT>` +
+		`<TR><TH>` + hazardPrefix + `</TH><TH>Value<BR/>Unit</TH></TR>` +
+		`<TR><TD COLSPAN="1">10 kΩ<BR>300 K</TD><TD>İstanbul<br/>GROẞ Ⱥ Ⱦ</TD></TR>` +
+		`</TABLE>` + hazardPrefix + `</div>`
+
+	htmlMD, ok := protocol.HTMLTableToMarkdown(rawHTML)
+	if !ok {
+		t.Fatal("expected HTMLTableToMarkdown to succeed with UTF-8 case-folding hazard runes")
+	}
+	for _, want := range []string{
+		hazardPrefix,
+		"Value Unit",
+		"10 kΩ 300 K",
+		"İstanbul GROẞ Ⱥ Ⱦ",
+	} {
+		if !strings.Contains(htmlMD, want) {
+			t.Fatalf("HTMLTableToMarkdown missing %q in:\n%s", want, htmlMD)
+		}
+	}
+	if strings.Contains(htmlMD, "color: red") || strings.Contains(htmlMD, "var s =") {
+		t.Fatalf("HTMLTableToMarkdown leaked <STYLE> or <SCRIPT> content:\n%s", htmlMD)
+	}
+
+	// Also verify unclosed tags/tables with UTF-8 hazard runes never panic.
+	unclosedHTML := hazardPrefix + `<TABLE><TR><TD>` + hazardPrefix + `<STYLE>body{}`
+	if mdUnclosed, ok := protocol.HTMLTableToMarkdown(unclosedHTML); !ok || !strings.Contains(mdUnclosed, hazardPrefix) {
+		t.Fatalf("unexpected unclosed HTMLTableToMarkdown result: ok=%v md=%q", ok, mdUnclosed)
 	}
 }

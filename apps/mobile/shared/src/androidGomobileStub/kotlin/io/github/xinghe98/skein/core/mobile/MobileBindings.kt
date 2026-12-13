@@ -109,7 +109,6 @@ class Bridge internal constructor(
         val rootPath: String,
         val defaultBranch: String = "main",
         val workspaceKind: String = "git",
-        val workspaceProfile: String = "auto",
         val updatedAt: String = Instant.now().toString(),
     )
 
@@ -1534,24 +1533,6 @@ class Bridge internal constructor(
     }
 
     @Throws(Exception::class)
-    fun setProjectProfileJSON(hostID: String, projectID: String, workspaceProfile: String): String {
-        requireConnectedHost(hostID)
-        val trimmedProfile = workspaceProfile.trim().lowercase()
-        require(trimmedProfile in setOf("auto", "code", "office")) {
-            "ERR_INVALID_PARAMS: unsupported workspace_profile $workspaceProfile"
-        }
-        val existing = projects[projectID]
-            ?: throw IllegalStateException("ERR_PROJECT_NOT_FOUND: $projectID")
-        val updated = existing.copy(
-            workspaceProfile = trimmedProfile,
-            updatedAt = Instant.now().toString(),
-        )
-        projects[projectID] = updated
-        notifySnapshotUpdated(true)
-        return projectToJson(updated).toString()
-    }
-
-    @Throws(Exception::class)
     fun listWorkspaceArtifactsJSON(
         hostID: String,
         projectID: String,
@@ -1773,13 +1754,13 @@ class Bridge internal constructor(
     }
 
     @Throws(Exception::class)
-    fun orderDiffFilesForProfileJSON(filesJSON: String, mode: String, profile: String): String {
+    fun orderDiffFilesForWorkspaceJSON(filesJSON: String, mode: String, workspaceKind: String): String {
         val files = if (filesJSON.isBlank()) {
             emptyList()
         } else {
             ProtocolJson.decodeFromString<List<DiffFileStat>>(filesJSON)
         }
-        return ProtocolJson.encodeToString(LocalProtocolRules.orderDiffFilesForProfile(files, mode, profile))
+        return ProtocolJson.encodeToString(LocalProtocolRules.orderDiffFilesForWorkspace(files, mode, workspaceKind))
     }
 
     @Throws(Exception::class)
@@ -2212,7 +2193,6 @@ class Bridge internal constructor(
             put("root_path", JsonPrimitive(entry.rootPath))
             put("default_branch", JsonPrimitive(entry.defaultBranch))
             put("workspace_kind", JsonPrimitive(entry.workspaceKind))
-            put("workspace_profile", JsonPrimitive(entry.workspaceProfile))
             put("created_at", JsonPrimitive(entry.updatedAt))
             put("updated_at", JsonPrimitive(entry.updatedAt))
         }
@@ -2632,10 +2612,10 @@ class Bridge internal constructor(
                 val m = hunkRegex.find(line)
                 if (m != null) {
                     flushHunk()
-                    val os = m.groupValues[1].toInt()
-                    val ol = m.groupValues[2].ifEmpty { "1" }.toInt()
-                    val ns = m.groupValues[3].toInt()
-                    val nl = m.groupValues[4].ifEmpty { "1" }.toInt()
+                    val os = m.groupValues[1].toIntOrNull() ?: 0
+                    val ol = if (m.groupValues[2].isEmpty()) 1 else (m.groupValues[2].toIntOrNull() ?: 0)
+                    val ns = m.groupValues[3].toIntOrNull() ?: 0
+                    val nl = if (m.groupValues[4].isEmpty()) 1 else (m.groupValues[4].toIntOrNull() ?: 0)
                     curHunk = MutableHunk(cur!!.hunks.size, line, os, ol, ns, nl)
                     oldCur = os; newCur = ns; oldRem = ol; newRem = nl
                     continue

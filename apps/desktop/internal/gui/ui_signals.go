@@ -24,7 +24,6 @@ func (app *App) initSignals() {
 	app.commitPopoverOpen = ui.NewSignal(false)
 	app.sidebarGroupMenuOpen = ui.NewSignal(false)
 	app.attachMenuOpen = ui.NewSignal(false)
-	app.profilePopoverOpen = ui.NewSignal(false)
 	app.composerFileDragOver = ui.NewSignal(false)
 
 	// Layer C: persistent text input signals (never recreated in render callbacks)

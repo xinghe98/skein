@@ -512,17 +512,16 @@ func ExtractMarkdownOutline(md string) []OutlineHeading {
 // HTMLTableToMarkdown converts the first HTML <table>...</table> block (for example
 // pasted from Excel, WPS, Google Sheets, or a browser) into a clean GFM Markdown table.
 func HTMLTableToMarkdown(rawHTML string) (string, bool) {
-	lower := strings.ToLower(rawHTML)
-	start := strings.Index(lower, "<table")
+	start := asciiIndexFold(rawHTML, "<table")
 	if start < 0 {
 		return "", false
 	}
-	openEnd := strings.IndexByte(lower[start:], '>')
+	openEnd := strings.IndexByte(rawHTML[start:], '>')
 	if openEnd < 0 {
 		return "", false
 	}
 	bodyStart := start + openEnd + 1
-	endRel := strings.Index(lower[bodyStart:], "</table>")
+	endRel := asciiIndexFold(rawHTML[bodyStart:], "</table>")
 	var tableContent string
 	if endRel >= 0 {
 		tableContent = rawHTML[bodyStart : bodyStart+endRel]
@@ -755,15 +754,17 @@ func cleanTableCellForExport(cell string) string {
 }
 
 func replaceHTMLBreaks(s, repl string) string {
+	if strings.IndexByte(s, '<') < 0 {
+		return s
+	}
 	var b strings.Builder
 	b.Grow(len(s))
-	lower := strings.ToLower(s)
 	i := 0
 	for i < len(s) {
-		if strings.HasPrefix(lower[i:], "<br") {
-			end := strings.IndexByte(lower[i:], '>')
+		if s[i] == '<' && asciiHasPrefixFold(s[i:], "<br") {
+			end := strings.IndexByte(s[i:], '>')
 			if end >= 0 {
-				inner := strings.TrimSpace(lower[i+3 : i+end])
+				inner := strings.TrimSpace(s[i+3 : i+end])
 				if inner == "" || inner == "/" {
 					b.WriteString(repl)
 					i += end + 1
@@ -775,6 +776,60 @@ func replaceHTMLBreaks(s, repl string) string {
 		i++
 	}
 	return b.String()
+}
+
+func asciiLowerByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func asciiLower(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			buf := make([]byte, len(s))
+			copy(buf, s[:i])
+			for j := i; j < len(s); j++ {
+				buf[j] = asciiLowerByte(s[j])
+			}
+			return string(buf)
+		}
+	}
+	return s
+}
+
+func asciiHasPrefixFold(s, prefixLower string) bool {
+	if len(s) < len(prefixLower) {
+		return false
+	}
+	for i := 0; i < len(prefixLower); i++ {
+		if asciiLowerByte(s[i]) != prefixLower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiIndexFold(s, needleLower string) int {
+	n := len(needleLower)
+	if n == 0 {
+		return 0
+	}
+	if len(s) < n {
+		return -1
+	}
+	first := needleLower[0]
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		if asciiLowerByte(s[i]) != first {
+			continue
+		}
+		if asciiHasPrefixFold(s[i:], needleLower) {
+			return i
+		}
+	}
+	return -1
 }
 
 func stripInlineMarkdown(s string) string {
@@ -979,7 +1034,6 @@ func parseHTMLTableRows(content string) [][]string {
 	cellColspan := 1
 	var cellBuf strings.Builder
 
-	lower := strings.ToLower(content)
 	i := 0
 	for i < len(content) {
 		if content[i] == '<' {
@@ -991,7 +1045,7 @@ func parseHTMLTableRows(content string) [][]string {
 				break
 			}
 			tagRaw := content[i+1 : i+end]
-			tagLow := strings.TrimSpace(lower[i+1 : i+end])
+			tagLow := strings.TrimSpace(asciiLower(tagRaw))
 			i += end + 1
 
 			if strings.HasPrefix(tagLow, "!--") {
@@ -1053,9 +1107,9 @@ func parseHTMLTableRows(content string) [][]string {
 			case "style", "script":
 				if !closing {
 					closeTag := "</" + name
-					if cIdx := strings.Index(lower[i:], closeTag); cIdx >= 0 {
+					if cIdx := asciiIndexFold(content[i:], closeTag); cIdx >= 0 {
 						i += cIdx
-						if closeEnd := strings.IndexByte(lower[i:], '>'); closeEnd >= 0 {
+						if closeEnd := strings.IndexByte(content[i:], '>'); closeEnd >= 0 {
 							i += closeEnd + 1
 						}
 					}
@@ -1097,7 +1151,7 @@ func appendHTMLCell(row []string, raw string, colspan int) []string {
 }
 
 func parseHTMLColspan(tagRaw string) int {
-	low := strings.ToLower(tagRaw)
+	low := asciiLower(tagRaw)
 	idx := strings.Index(low, "colspan")
 	if idx < 0 {
 		return 1

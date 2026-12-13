@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.SystemClock
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
 import io.github.xinghe98.skein.audio.SkeinSoundPlayer
 import io.github.xinghe98.skein.bridge.AndroidFluidCloudNotifier
@@ -101,7 +102,9 @@ class SkeinApplication : Application() {
                     return
                 }
                 lastResumeElapsedMs = now
-                appViewModel.onNetworkAvailable()
+                ContextCompat.getMainExecutor(this@SkeinApplication).execute {
+                    appViewModel.onNetworkAvailable()
+                }
             }
         }
         try {
@@ -121,7 +124,7 @@ class SkeinApplication : Application() {
                 AppLanguage.EN_US -> LocaleListCompat.forLanguageTags("en-US")
                 AppLanguage.ZH_CN -> LocaleListCompat.forLanguageTags("zh-CN")
             }
-            AppCompatDelegate.setApplicationLocales(locales)
+            runCatching { AppCompatDelegate.setApplicationLocales(locales) }
         }
     }
 }

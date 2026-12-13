@@ -27,7 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -87,6 +87,7 @@ import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
+import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
@@ -119,7 +120,7 @@ fun DiffReviewPane(
     val project = remember(uiState.projects, session?.projectId) {
         uiState.projects.firstOrNull { it.id == session?.projectId }
     }
-    val effectiveProfile = project?.effectiveProfile ?: ProtocolConstants.WORKSPACE_PROFILE_CODE
+    val workspaceKind = project?.effectiveWorkspaceKind ?: ProtocolConstants.WORKSPACE_KIND_GIT
     val hostId = session?.hostId.orEmpty()
     val diff = uiState.diffForSession(sessionId)
     val worktreeId = diff?.worktreeId?.ifBlank { session?.worktreeId.orEmpty() }
@@ -130,7 +131,7 @@ fun DiffReviewPane(
         actions.parseUnifiedPatch(diff?.patch.orEmpty())
     }
 
-    val parsedFiles = remember(rawParsedFiles, diff?.files, uiState.diffOrder, effectiveProfile) {
+    val parsedFiles = remember(rawParsedFiles, diff?.files, uiState.diffOrder, workspaceKind) {
         val baseList = if (rawParsedFiles.isNotEmpty()) {
             rawParsedFiles
         } else {
@@ -149,7 +150,7 @@ fun DiffReviewPane(
         if (stats.isEmpty() || baseList.size <= 1) {
             baseList
         } else {
-            val orderedPaths = actions.onOrderDiffFilesForProfile(stats, uiState.diffOrder, effectiveProfile)
+            val orderedPaths = actions.onOrderDiffFilesForWorkspace(stats, uiState.diffOrder, workspaceKind)
                 .map { it.stat.path }
             if (orderedPaths.isEmpty()) {
                 baseList
@@ -175,6 +176,16 @@ fun DiffReviewPane(
     }
     val displayedFiles = remember(parsedFiles, activeSelectedPath) {
         if (activeSelectedPath == null) parsedFiles else parsedFiles.filter { it.path == activeSelectedPath }
+    }
+    val parsedFileKeys = remember(parsedFiles) {
+        buildUniqueLazyKeys(parsedFiles, reservedKeys = setOf("all-files")) { idx, file ->
+            file.path.ifBlank { file.newPath.ifBlank { file.oldPath.ifBlank { "diff-file-$idx" } } }
+        }
+    }
+    val displayedFileKeys = remember(displayedFiles) {
+        buildUniqueLazyKeys(displayedFiles) { idx, file ->
+            file.path.ifBlank { file.newPath.ifBlank { file.oldPath.ifBlank { "diff-file-$idx" } } }
+        }
     }
 
     val totalAdditions = diff?.totalAdditions?.takeIf { it > 0 } ?: parsedFiles.sumOf { it.additions }
@@ -284,7 +295,7 @@ fun DiffReviewPane(
                             onClick = { onSelectFilePath(null) },
                         )
                     }
-                    items(parsedFiles, key = { it.path }) { file ->
+                    itemsIndexed(parsedFiles, key = { idx, _ -> parsedFileKeys[idx] }) { _, file ->
                         val noteCount = annotationsByFile[file.path].orEmpty().size
                         DiffFileFilterPill(
                             label = fileBasename(file.path),
@@ -333,12 +344,13 @@ fun DiffReviewPane(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(displayedFiles, key = { it.path }) { file ->
-                    val expanded = collapsedFiles[file.path] != true
+                itemsIndexed(displayedFiles, key = { idx, _ -> displayedFileKeys[idx] }) { idx, file ->
+                    val fileKey = displayedFileKeys[idx]
+                    val expanded = collapsedFiles[fileKey] != true
                     DiffFileCard(
                         file = file,
                         expanded = expanded,
-                        onToggleExpanded = { collapsedFiles[file.path] = expanded },
+                        onToggleExpanded = { collapsedFiles[fileKey] = expanded },
                         canMutateWorktree = canMutateWorktree,
                         fileAnnotations = annotationsByFile[file.path].orEmpty(),
                         activeNoteTarget = activeNoteTarget?.takeIf { it.filePath == file.path },

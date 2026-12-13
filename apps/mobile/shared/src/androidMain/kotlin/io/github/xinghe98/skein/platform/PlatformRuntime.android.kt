@@ -88,23 +88,38 @@ actual object PlatformBuildInfo {
     actual val hasNativeGoCore: Boolean = BuildConfig.HAS_GOMOBILE_AAR
 }
 
+internal const val MAX_CLIPBOARD_CHARS: Int = 250_000
+
+internal fun clampClipboardText(text: String, maxChars: Int = MAX_CLIPBOARD_CHARS): String =
+    if (text.length > maxChars) text.take(maxChars) else text
+
 @Composable
 actual fun rememberPlatformClipboard(): PlatformClipboard {
     val context = LocalContext.current.applicationContext
     return remember(context) {
         object : PlatformClipboard {
             private val manager: ClipboardManager? =
-                context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                runCatching {
+                    context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                }.getOrNull()
 
             override fun copyText(label: String, text: String) {
-                manager?.setPrimaryClip(ClipData.newPlainText(label, text))
+                val safeText = clampClipboardText(text)
+                runCatching {
+                    manager?.setPrimaryClip(ClipData.newPlainText(label, safeText))
+                }
             }
 
-            override suspend fun pasteText(): String? {
-                val clip = manager?.primaryClip ?: return null
-                if (clip.itemCount <= 0) return null
-                return clip.getItemAt(0)?.coerceToText(context)?.toString()
-            }
+            override suspend fun pasteText(): String? = runCatching {
+                val clip = manager?.primaryClip ?: return@runCatching null
+                if (clip.itemCount <= 0) return@runCatching null
+                val item = clip.getItemAt(0) ?: return@runCatching null
+                if (item.text != null) {
+                    item.text?.toString()
+                } else {
+                    runCatching { item.coerceToText(context)?.toString() }.getOrNull()
+                }
+            }.getOrNull()
         }
     }
 }
@@ -152,7 +167,8 @@ private fun readAndroidLiveUpdatesStatus(context: Context): PlatformLiveUpdatesS
     val postNotifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
         PackageManager.PERMISSION_GRANTED
-    val notificationsEnabled = postNotifGranted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+    val notificationsEnabled = postNotifGranted &&
+        runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }.getOrDefault(false)
     val promotedSupported = Build.VERSION.SDK_INT >= 36
     val promotedEnabled = if (promotedSupported && nm != null) {
         runCatching { nm.canPostPromotedNotifications() }.getOrDefault(false)

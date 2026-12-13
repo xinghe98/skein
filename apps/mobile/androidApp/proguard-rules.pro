@@ -12,10 +12,10 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class io.github.xinghe98.skein.protocol.**$$serializer { *; }
--keepclassmembers class io.github.xinghe98.skein.protocol.** {
+-keep,includedescriptorclasses class io.github.xinghe98.skein.**$$serializer { *; }
+-keepclassmembers class io.github.xinghe98.skein.** {
     *** Companion;
 }
--keepclasseswithmembers class io.github.xinghe98.skein.protocol.** {
+-keepclasseswithmembers class io.github.xinghe98.skein.** {
     kotlinx.serialization.KSerializer serializer(...);
 }

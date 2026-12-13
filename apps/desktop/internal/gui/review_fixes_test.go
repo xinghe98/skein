@@ -625,6 +625,12 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 
 	// Click live running row -> expands activity panel and opens its detail drawer with tc-file pill & Copy button.
 	tt.ClickAt(ui.Point{X: liveRowBtn.Bounds.X + liveRowBtn.Bounds.W/2, Y: liveRowBtn.Bounds.Y + liveRowBtn.Bounds.H/2})
+	// At minimum 920x580 height with 15px session typography and Plan/Composer docks,
+	// FollowEnd can pin the expanded message below the summary bar; scroll up within the
+	// timeline log so the summary bar and expanded detail drawer are in-viewport for bounds auditing.
+	if logAcc, ok := tt.AccessByRole(ui.RoleLog, ""); ok && logAcc.Bounds.W > 0 && logAcc.Bounds.H > 0 {
+		tt.Scroll(ui.Point{X: logAcc.Bounds.X + logAcc.Bounds.W/2, Y: logAcc.Bounds.Y + logAcc.Bounds.H/2}, 0, -70)
+	}
 	expandedSummaryBtn := requireAccess(t, tt, ui.RoleButton, "Collapse activity details: Ran 1 command and used 1 tool")
 	assertRectInside(t, "expanded activity summary bar inside center at 920x580", expandedSummaryBtn.Bounds, centerRect)
 	expandedCmdRow := requireAccess(t, tt, ui.RoleButton, "go test -v ./apps/desktop/internal/gui/...")

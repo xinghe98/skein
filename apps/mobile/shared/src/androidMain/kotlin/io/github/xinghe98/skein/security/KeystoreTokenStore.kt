@@ -19,14 +19,24 @@ import javax.crypto.spec.GCMParameterSpec
  * Hardware-backed AES/GCM/NoPadding credential store using AndroidKeyStore + private SharedPreferences.
  * Persists both HostInfo descriptors and 256-bit bearer tokens encrypted at rest.
  */
-class KeystoreTokenStore(
-    context: Context,
-    prefsName: String = DEFAULT_PREFS_NAME,
-    private val keyAlias: String = DEFAULT_KEY_ALIAS,
+class KeystoreTokenStore internal constructor(
+    private val prefs: SharedPreferences,
+    private val keyAlias: String,
+    private val encryptOverride: ((String) -> String)? = null,
+    private val decryptOverride: ((String) -> String)? = null,
+    private val resetKeyOverride: (() -> Unit)? = null,
 ) : TokenStore {
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    constructor(
+        context: Context,
+        prefsName: String = DEFAULT_PREFS_NAME,
+        keyAlias: String = DEFAULT_KEY_ALIAS,
+    ) : this(
+        prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE),
+        keyAlias = keyAlias,
+    )
+
     private val lock = Any()
+    private var cachedRecords: List<StoredHostRecord>? = null
 
     override fun saveHost(host: HostInfo, token: String) {
         if (host.id.isBlank()) return
@@ -90,23 +100,61 @@ class KeystoreTokenStore(
     override fun removeHost(hostId: String) {
         if (hostId.isBlank()) return
         synchronized(lock) {
-            val remaining = loadRecordsLocked().filterNot { it.host.id == hostId }
+            val current = loadRecordsLocked()
+            val remaining = current.filterNot { it.host.id == hostId }
+            if (remaining.size == current.size) return
             persistRecordsLocked(remaining)
         }
     }
 
     private fun loadRecordsLocked(): List<StoredHostRecord> {
-        val blob = prefs.getString(KEY_ENCRYPTED_HOSTS, null) ?: return emptyList()
-        return runCatching {
-            val rawJson = decrypt(blob)
+        cachedRecords?.let { return it }
+        val blob = runCatching { prefs.getString(KEY_ENCRYPTED_HOSTS, null) }.getOrNull()
+        if (blob.isNullOrBlank()) {
+            cachedRecords = emptyList()
+            return emptyList()
+        }
+        val loaded = runCatching {
+            val rawJson = decryptPayload(blob)
             ProtocolJson.decodeFromString<List<StoredHostRecord>>(rawJson)
         }.getOrDefault(emptyList())
+        cachedRecords = loaded
+        return loaded
     }
 
     private fun persistRecordsLocked(records: List<StoredHostRecord>) {
-        val serialized = ProtocolJson.encodeToString(records)
-        val encrypted = encrypt(serialized)
-        prefs.edit().putString(KEY_ENCRYPTED_HOSTS, encrypted).apply()
+        val snapshot = records.toList()
+        cachedRecords = snapshot
+        try {
+            val serialized = ProtocolJson.encodeToString(snapshot)
+            val encrypted = try {
+                encryptPayload(serialized)
+            } catch (_: Throwable) {
+                resetKeyEntryBestEffort()
+                encryptPayload(serialized)
+            }
+            prefs.edit().putString(KEY_ENCRYPTED_HOSTS, encrypted).apply()
+        } catch (_: Throwable) {
+            // Swallow unrecoverable hardware Keystore / SharedPreferences errors after key-reset
+            // retry so credential writes never crash the app; cachedRecords remains valid in RAM.
+        }
+    }
+
+    private fun encryptPayload(plainText: String): String =
+        encryptOverride?.invoke(plainText) ?: encrypt(plainText)
+
+    private fun decryptPayload(payload: String): String =
+        decryptOverride?.invoke(payload) ?: decrypt(payload)
+
+    private fun resetKeyEntryBestEffort() {
+        val overrideFn = resetKeyOverride
+        if (overrideFn != null) {
+            runCatching { overrideFn.invoke() }
+            return
+        }
+        runCatching {
+            KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(keyAlias)
+        }
     }
 
     private fun getOrCreateKey(): SecretKey {

@@ -133,11 +133,25 @@ object ProjectIconBitmapCache {
  */
 object WorkspaceImageBitmapCache {
     internal const val MAX_ENTRIES: Int = 64
+    internal const val MAX_TOTAL_BYTES: Long = 48L * 1024L * 1024L
+    private const val BYTES_PER_PIXEL: Long = 4L
 
-    private class CachedBitmap(val bitmap: ImageBitmap?)
+    private class CachedBitmap(
+        val bitmap: ImageBitmap?,
+        val byteSize: Long,
+    )
 
     private val lock = PlatformLock()
     private val entries = LinkedHashMap<String, CachedBitmap>()
+    private var totalBytes: Long = 0L
+
+    internal fun estimateDimensionsBytes(width: Int, height: Int): Long {
+        if (width <= 0 || height <= 0) return 0L
+        return width.toLong() * height.toLong() * BYTES_PER_PIXEL
+    }
+
+    internal fun estimateBitmapBytes(bitmap: ImageBitmap?): Long =
+        if (bitmap == null) 0L else estimateDimensionsBytes(bitmap.width, bitmap.height)
 
     fun cacheKey(
         hostId: String,
@@ -156,27 +170,62 @@ object WorkspaceImageBitmapCache {
         if (cached != null) return cached.bitmap
 
         val decoded = if (bytes.isEmpty()) null else decodePngToImageBitmap(bytes)
+        val estimatedBytes = estimateBitmapBytes(decoded)
 
         return lock.withLock {
-            val existing = entries[key]
-            if (existing != null) {
-                existing.bitmap
-            } else {
-                while (entries.size >= MAX_ENTRIES) {
-                    val oldestKey = entries.keys.firstOrNull() ?: break
-                    entries.remove(oldestKey)
-                }
-                entries[key] = CachedBitmap(decoded)
-                decoded
+            insertLocked(key = key, bitmap = decoded, byteSize = estimatedBytes)
+        }
+    }
+
+    private fun insertLocked(
+        key: String,
+        bitmap: ImageBitmap?,
+        byteSize: Long,
+    ): ImageBitmap? {
+        val existing = entries[key]
+        if (existing != null) {
+            return existing.bitmap
+        }
+        val clampedBytes = byteSize.coerceAtLeast(0L)
+        if (clampedBytes > MAX_TOTAL_BYTES) {
+            return bitmap
+        }
+        while (
+            entries.isNotEmpty() &&
+            (entries.size >= MAX_ENTRIES || (clampedBytes > 0L && totalBytes + clampedBytes > MAX_TOTAL_BYTES))
+        ) {
+            val oldestKey = entries.keys.firstOrNull() ?: break
+            val removed = entries.remove(oldestKey)
+            if (removed != null) {
+                totalBytes = (totalBytes - removed.byteSize).coerceAtLeast(0L)
             }
+        }
+        entries[key] = CachedBitmap(bitmap = bitmap, byteSize = clampedBytes)
+        totalBytes += clampedBytes
+        return bitmap
+    }
+
+    internal fun putSizedEntryForTest(
+        key: String,
+        width: Int,
+        height: Int,
+        bitmap: ImageBitmap? = null,
+    ) {
+        if (key.isBlank()) return
+        val simulatedBytes = estimateDimensionsBytes(width, height)
+        lock.withLock {
+            insertLocked(key = key, bitmap = bitmap, byteSize = simulatedBytes)
         }
     }
 
     internal fun clearForTest() {
         lock.withLock {
             entries.clear()
+            totalBytes = 0L
         }
     }
 
     internal fun sizeForTest(): Int = lock.withLock { entries.size }
+
+    internal fun totalBytesForTest(): Long = lock.withLock { totalBytes }
 }

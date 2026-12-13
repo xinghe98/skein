@@ -335,6 +335,8 @@ class AnsiScreenBuffer(
             cursorCol = 0
             lineFeed()
         }
+        cursorRow = cursorRow.coerceIn(0, rows - 1)
+        cursorCol = cursorCol.coerceIn(0, cols - 1)
         val row = grid[cursorRow]
         row.chars[cursorCol] = ch
         row.styles[cursorCol] = currentStyle
@@ -383,30 +385,42 @@ class AnsiScreenBuffer(
 
         when (finalChar) {
             'A' -> {
-                cursorRow = (cursorRow - posParam(0, 1)).coerceAtLeast(0)
+                cursorRow = (cursorRow.toLong() - posParam(0, 1).toLong())
+                    .coerceIn(0L, (rows - 1).toLong())
+                    .toInt()
                 pendingWrap = false
             }
             'B' -> {
-                cursorRow = (cursorRow + posParam(0, 1)).coerceAtMost(rows - 1)
+                cursorRow = (cursorRow.toLong() + posParam(0, 1).toLong())
+                    .coerceIn(0L, (rows - 1).toLong())
+                    .toInt()
                 pendingWrap = false
             }
             'C' -> {
-                cursorCol = (cursorCol + posParam(0, 1)).coerceAtMost(cols - 1)
+                cursorCol = (cursorCol.toLong() + posParam(0, 1).toLong())
+                    .coerceIn(0L, (cols - 1).toLong())
+                    .toInt()
                 pendingWrap = false
             }
             'D' -> {
-                cursorCol = (cursorCol - posParam(0, 1)).coerceAtLeast(0)
+                cursorCol = (cursorCol.toLong() - posParam(0, 1).toLong())
+                    .coerceIn(0L, (cols - 1).toLong())
+                    .toInt()
                 pendingWrap = false
             }
             'G' -> {
-                cursorCol = (posParam(0, 1) - 1).coerceIn(0, cols - 1)
+                cursorCol = (posParam(0, 1).toLong() - 1L)
+                    .coerceIn(0L, (cols - 1).toLong())
+                    .toInt()
                 pendingWrap = false
             }
             'H', 'f' -> {
-                val targetRow = (posParam(0, 1) - 1).coerceIn(0, rows - 1)
-                val targetCol = (posParam(1, 1) - 1).coerceIn(0, cols - 1)
-                cursorRow = targetRow
-                cursorCol = targetCol
+                cursorRow = (posParam(0, 1).toLong() - 1L)
+                    .coerceIn(0L, (rows - 1).toLong())
+                    .toInt()
+                cursorCol = (posParam(1, 1).toLong() - 1L)
+                    .coerceIn(0L, (cols - 1).toLong())
+                    .toInt()
                 pendingWrap = false
             }
             'J' -> {
@@ -492,8 +506,13 @@ class AnsiScreenBuffer(
         val parts = raw.split(';')
         val out = ArrayList<Int>(parts.size)
         for (part in parts) {
-            val digitsOnly = part.filter { it in '0'..'9' }
-            out += if (digitsOnly.isEmpty()) 0 else digitsOnly.toIntOrNull() ?: 0
+            val digitsOnly = part.filter { it in '0'..'9' }.trimStart('0')
+            val parsedVal = when {
+                digitsOnly.isEmpty() -> 0
+                digitsOnly.length > 5 -> MAX_CSI_PARAM_VALUE
+                else -> (digitsOnly.toIntOrNull() ?: MAX_CSI_PARAM_VALUE).coerceIn(0, MAX_CSI_PARAM_VALUE)
+            }
+            out += parsedVal
         }
         return out
     }
@@ -502,5 +521,6 @@ class AnsiScreenBuffer(
         const val DEFAULT_MAX_SCROLLBACK: Int = 500
         private const val TAB_WIDTH: Int = 8
         private const val MAX_CSI_PARAM_LEN: Int = 128
+        private const val MAX_CSI_PARAM_VALUE: Int = 10_000
     }
 }

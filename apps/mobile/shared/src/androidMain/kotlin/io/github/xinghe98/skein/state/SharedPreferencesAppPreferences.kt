@@ -7,45 +7,72 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
 
-class SharedPreferencesAppPreferences(
-    context: Context,
+class SharedPreferencesAppPreferences internal constructor(
+    private val prefs: SharedPreferences,
 ) : AppPreferences {
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+    )
+
+    private fun readString(key: String, default: String? = null): String? =
+        runCatching { prefs.getString(key, default) }.getOrDefault(default)
+
+    private fun readBoolean(key: String, default: Boolean): Boolean =
+        runCatching { prefs.getBoolean(key, default) }.getOrDefault(default)
+
+    @Suppress("unused")
+    private fun readInt(key: String, default: Int): Int =
+        runCatching { prefs.getInt(key, default) }.getOrDefault(default)
+
+    private fun readStringSet(key: String): Set<String> =
+        runCatching {
+            (prefs.getStringSet(key, emptySet()) as? Set<*>)
+                ?.filterIsInstance<String>()
+                ?.toSet()
+                .orEmpty()
+        }.getOrDefault(emptySet())
+
+    private inline fun editSafely(block: SharedPreferences.Editor.() -> Unit) {
+        runCatching {
+            val editor = prefs.edit()
+            editor.block()
+            editor.apply()
+        }
+    }
 
     override fun getThemeId(): SkeinThemeId =
-        SkeinThemeId.fromId(prefs.getString(KEY_THEME, null))
+        SkeinThemeId.fromId(readString(KEY_THEME, null))
 
     override fun setThemeId(theme: SkeinThemeId) {
-        prefs.edit().putString(KEY_THEME, theme.id).apply()
+        editSafely { putString(KEY_THEME, theme.id) }
     }
 
     override fun getLanguage(): AppLanguage =
-        AppLanguage.fromTag(prefs.getString(KEY_LANGUAGE, null))
+        AppLanguage.fromTag(readString(KEY_LANGUAGE, null))
 
     override fun setLanguage(language: AppLanguage) {
-        prefs.edit().putString(KEY_LANGUAGE, language.tag).apply()
+        editSafely { putString(KEY_LANGUAGE, language.tag) }
     }
 
     override fun isDemoMode(): Boolean =
-        prefs.getBoolean(KEY_DEMO_MODE, false)
+        readBoolean(KEY_DEMO_MODE, false)
 
     override fun setDemoMode(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_DEMO_MODE, enabled).apply()
+        editSafely { putBoolean(KEY_DEMO_MODE, enabled) }
     }
 
     override fun getSessionGroupMode(): SessionGroupMode =
-        SessionGroupMode.fromWireValue(prefs.getString(KEY_SIDEBAR_VIEW, null))
+        SessionGroupMode.fromWireValue(readString(KEY_SIDEBAR_VIEW, null))
 
     override fun setSessionGroupMode(mode: SessionGroupMode) {
-        prefs.edit().putString(KEY_SIDEBAR_VIEW, mode.wireValue).apply()
+        editSafely { putString(KEY_SIDEBAR_VIEW, mode.wireValue) }
     }
 
     override fun getSessionSortOrder(): SessionSortOrder =
-        SessionSortOrder.fromWireValue(prefs.getString(KEY_SIDEBAR_SORT, null))
+        SessionSortOrder.fromWireValue(readString(KEY_SIDEBAR_SORT, null))
 
     override fun setSessionSortOrder(order: SessionSortOrder) {
-        prefs.edit().putString(KEY_SIDEBAR_SORT, order.wireValue).apply()
+        editSafely { putString(KEY_SIDEBAR_SORT, order.wireValue) }
     }
 
     override fun getSidebarView(): SidebarViewMode =
@@ -56,73 +83,73 @@ class SharedPreferencesAppPreferences(
     }
 
     override fun isInsetCards(): Boolean =
-        prefs.getBoolean(KEY_INSET_CARDS, true)
+        readBoolean(KEY_INSET_CARDS, true)
 
     override fun setInsetCards(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_INSET_CARDS, enabled).apply()
+        editSafely { putBoolean(KEY_INSET_CARDS, enabled) }
     }
 
     override fun getDiffOrder(): DiffOrderMode =
-        DiffOrderMode.fromId(prefs.getString(KEY_DIFF_ORDER, null))
+        DiffOrderMode.fromId(readString(KEY_DIFF_ORDER, null))
 
     override fun setDiffOrder(mode: DiffOrderMode) {
-        prefs.edit().putString(KEY_DIFF_ORDER, mode.id).apply()
+        editSafely { putString(KEY_DIFF_ORDER, mode.id) }
     }
 
     override fun getDefaultHarness(): String =
-        prefs.getString(KEY_DEFAULT_HARNESS, ProtocolConstants.HARNESS_CODEX)
+        readString(KEY_DEFAULT_HARNESS, ProtocolConstants.HARNESS_CODEX)
             ?.ifBlank { ProtocolConstants.HARNESS_CODEX }
             ?: ProtocolConstants.HARNESS_CODEX
 
     override fun setDefaultHarness(harness: String) {
-        prefs.edit().putString(KEY_DEFAULT_HARNESS, harness).apply()
+        editSafely { putString(KEY_DEFAULT_HARNESS, harness) }
     }
 
     override fun getDefaultAccessMode(): String =
-        prefs.getString(KEY_DEFAULT_ACCESS_MODE, ProtocolConstants.ACCESS_FULL_AUTO)
+        readString(KEY_DEFAULT_ACCESS_MODE, ProtocolConstants.ACCESS_FULL_AUTO)
             ?.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO }
             ?: ProtocolConstants.ACCESS_FULL_AUTO
 
     override fun setDefaultAccessMode(mode: String) {
-        prefs.edit().putString(KEY_DEFAULT_ACCESS_MODE, mode).apply()
+        editSafely { putString(KEY_DEFAULT_ACCESS_MODE, mode) }
     }
 
     override fun getApprovalPolicy(): ApprovalPolicyMode =
-        ApprovalPolicyMode.fromId(prefs.getString(KEY_APPROVAL_POLICY, null))
+        ApprovalPolicyMode.fromId(readString(KEY_APPROVAL_POLICY, null))
 
     override fun setApprovalPolicy(mode: ApprovalPolicyMode) {
-        prefs.edit().putString(KEY_APPROVAL_POLICY, mode.id).apply()
+        editSafely { putString(KEY_APPROVAL_POLICY, mode.id) }
     }
 
     override fun getStarredModels(): Set<String> =
-        prefs.getStringSet(KEY_STARRED_MODELS, emptySet())?.toSet().orEmpty()
+        readStringSet(KEY_STARRED_MODELS)
 
     override fun setStarredModels(models: Set<String>) {
-        prefs.edit().putStringSet(KEY_STARRED_MODELS, models.toSet()).apply()
+        editSafely { putStringSet(KEY_STARRED_MODELS, models.toSet()) }
     }
 
     override fun getSoundPrefs(): NotificationSoundPrefs =
         NotificationSoundPrefs(
-            enabled = prefs.getBoolean(KEY_SOUND_ENABLED, true),
-            onDone = prefs.getBoolean(KEY_SOUND_ON_DONE, true),
-            onInput = prefs.getBoolean(KEY_SOUND_ON_INPUT, true),
-            onAttention = prefs.getBoolean(KEY_SOUND_ON_ATTENTION, true),
+            enabled = readBoolean(KEY_SOUND_ENABLED, true),
+            onDone = readBoolean(KEY_SOUND_ON_DONE, true),
+            onInput = readBoolean(KEY_SOUND_ON_INPUT, true),
+            onAttention = readBoolean(KEY_SOUND_ON_ATTENTION, true),
         )
 
     override fun setSoundPrefs(prefs: NotificationSoundPrefs) {
-        this.prefs.edit()
-            .putBoolean(KEY_SOUND_ENABLED, prefs.enabled)
-            .putBoolean(KEY_SOUND_ON_DONE, prefs.onDone)
-            .putBoolean(KEY_SOUND_ON_INPUT, prefs.onInput)
-            .putBoolean(KEY_SOUND_ON_ATTENTION, prefs.onAttention)
-            .apply()
+        editSafely {
+            putBoolean(KEY_SOUND_ENABLED, prefs.enabled)
+            putBoolean(KEY_SOUND_ON_DONE, prefs.onDone)
+            putBoolean(KEY_SOUND_ON_INPUT, prefs.onInput)
+            putBoolean(KEY_SOUND_ON_ATTENTION, prefs.onAttention)
+        }
     }
 
     override fun isLiveUpdatesEnabled(): Boolean =
-        prefs.getBoolean(KEY_LIVE_UPDATES_ENABLED, true)
+        readBoolean(KEY_LIVE_UPDATES_ENABLED, true)
 
     override fun setLiveUpdatesEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_LIVE_UPDATES_ENABLED, enabled).apply()
+        editSafely { putBoolean(KEY_LIVE_UPDATES_ENABLED, enabled) }
     }
 
     companion object {

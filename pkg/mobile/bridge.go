@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -140,7 +141,8 @@ func (b *Bridge) Locale() string {
 // RegisterPairingJSON parses a scanned QR PairingBundle JSON payload (supporting
 // both direct Tailscale/LAN WSS and E2EE Relay fallback) and registers the host
 // in the client bridge, returning the normalized HostInfo JSON.
-func (b *Bridge) RegisterPairingJSON(pairingBundleJSON string) (string, error) {
+func (b *Bridge) RegisterPairingJSON(pairingBundleJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.RegisterPairingJSON")
 	var bundle protocol.PairingBundle
 	if err := json.Unmarshal([]byte(pairingBundleJSON), &bundle); err != nil {
 		return "", err
@@ -163,10 +165,14 @@ func (b *Bridge) RegisterPairingJSON(pairingBundleJSON string) (string, error) {
 	b.mu.RUnlock()
 
 	if phaseListener != nil {
-		phaseListener.OnConnectionPhase(host.ID, string(host.Mode), string(client.PhaseDisconnected), false, "", "")
+		callRecoverSilent("PhaseEventListener.OnConnectionPhase", func() {
+			phaseListener.OnConnectionPhase(host.ID, string(host.Mode), string(client.PhaseDisconnected), false, "", "")
+		})
 	}
 	if listener != nil {
-		listener.OnConnectionState(host.ID, string(host.Mode), false, "")
+		callRecoverSilent("EventListener.OnConnectionState", func() {
+			listener.OnConnectionState(host.ID, string(host.Mode), false, "")
+		})
 	}
 
 	out, err := json.Marshal(host)
@@ -191,7 +197,8 @@ type pairingPreview struct {
 
 // ParsePairingPreviewJSON parses and validates a PairingBundle JSON payload offline
 // without mutating Pool state, returning a normalized JSON preview object.
-func (b *Bridge) ParsePairingPreviewJSON(pairingBundleJSON string) (string, error) {
+func (b *Bridge) ParsePairingPreviewJSON(pairingBundleJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ParsePairingPreviewJSON")
 	trimmed := strings.TrimSpace(pairingBundleJSON)
 	if strings.HasPrefix(strings.ToUpper(trimmed), "SKN-") {
 		return "", protocol.NewRPCError(
@@ -270,7 +277,8 @@ func (b *Bridge) PendingPairingExpiresAtUnixMs(hostID string) int64 {
 
 // AddLocalOrSSHHostJSON registers a HostInfo JSON payload (e.g. local loopback, SSH tunnel,
 // direct WSS, or E2EE Relay) together with its bearer token in the underlying Pool.
-func (b *Bridge) AddLocalOrSSHHostJSON(hostJSON string, token string) error {
+func (b *Bridge) AddLocalOrSSHHostJSON(hostJSON string, token string) (err error) {
+	defer recoverErr(&err, "Bridge.AddLocalOrSSHHostJSON")
 	var host protocol.HostInfo
 	if err := json.Unmarshal([]byte(hostJSON), &host); err != nil {
 		return err
@@ -297,7 +305,8 @@ type registerHostSpec struct {
 // RegisterHostJSON unmarshals a host registration spec JSON (`host`, `token`, `initial_seq`,
 // optional pairing fields), registers it in the underlying Pool, and returns the normalized
 // protocol.HostInfo JSON.
-func (b *Bridge) RegisterHostJSON(specJSON string) (string, error) {
+func (b *Bridge) RegisterHostJSON(specJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.RegisterHostJSON")
 	var spec registerHostSpec
 	if err := json.Unmarshal([]byte(specJSON), &spec); err != nil {
 		return "", err
@@ -340,7 +349,8 @@ func (b *Bridge) RegisterHostJSON(specJSON string) (string, error) {
 // HydrateHostWorkspaceJSON concurrently hydrates projects, worktrees, branches, diffs,
 // active sessions, pending approvals, and peer collaboration state for hostID and
 // returns the latest immutable StateSnapshot JSON.
-func (b *Bridge) HydrateHostWorkspaceJSON(hostID string) (string, error) {
+func (b *Bridge) HydrateHostWorkspaceJSON(hostID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.HydrateHostWorkspaceJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	if err := b.pool.HydrateHostWorkspace(ctx, hostID); err != nil {
@@ -366,6 +376,7 @@ func (b *Bridge) DisconnectHost(hostID string) error {
 // runs a fast liveness ping on live hosts so stale half-open sockets recover promptly
 // after mobile background/foreground transitions or Wi-Fi/cellular switches.
 func (b *Bridge) ResumeConnections() {
+	defer recoverSilent("Bridge.ResumeConnections")
 	b.pool.ResumeConnections(b.ctx)
 }
 
@@ -375,7 +386,8 @@ func (b *Bridge) RemoveHost(hostID string) error {
 }
 
 // HostStateJSON returns the serialized client.HostState JSON for hostID.
-func (b *Bridge) HostStateJSON(hostID string) (string, error) {
+func (b *Bridge) HostStateJSON(hostID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.HostStateJSON")
 	st, ok := b.pool.HostState(hostID)
 	if !ok {
 		return "", errors.New("mobile: unknown host")
@@ -388,7 +400,8 @@ func (b *Bridge) HostStateJSON(hostID string) (string, error) {
 }
 
 // ListHostsJSON returns a JSON array of all registered HostInfo entries.
-func (b *Bridge) ListHostsJSON() (string, error) {
+func (b *Bridge) ListHostsJSON() (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListHostsJSON")
 	states := b.pool.Hosts()
 	list := make([]protocol.HostInfo, 0, len(states))
 	for _, st := range states {
@@ -894,7 +907,8 @@ func (b *Bridge) IsSyncing(hostID string) bool {
 }
 
 // SnapshotJSON returns the serialized immutable StateSnapshot JSON across all hosts and sessions.
-func (b *Bridge) SnapshotJSON() (string, error) {
+func (b *Bridge) SnapshotJSON() (_ string, err error) {
+	defer recoverErr(&err, "Bridge.SnapshotJSON")
 	snap := b.pool.Snapshot()
 	out, err := json.Marshal(snap)
 	if err != nil {
@@ -906,7 +920,8 @@ func (b *Bridge) SnapshotJSON() (string, error) {
 // SessionActivitySummaryJSON returns the serialized client.ActivitySummary JSON
 // for sessionID, merging and deduplicating its projected tool calls and worklog
 // entries into categorized command/tool/edited-file counts and detail items.
-func (b *Bridge) SessionActivitySummaryJSON(sessionID string) (string, error) {
+func (b *Bridge) SessionActivitySummaryJSON(sessionID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.SessionActivitySummaryJSON")
 	sid := strings.TrimSpace(sessionID)
 	snap := b.pool.Snapshot()
 	tl := snap.Timelines[sid]
@@ -923,7 +938,8 @@ func (b *Bridge) SessionActivitySummaryJSON(sessionID string) (string, error) {
 // entries classifying all projected sessions by groupMode ("projects" default,
 // "attention", "status", "host", "harness", "recent") and sortOrder ("updated"
 // default, "created"), optionally filtered by query.
-func (b *Bridge) GroupedSessionsJSON(groupMode, sortOrder, query string) (string, error) {
+func (b *Bridge) GroupedSessionsJSON(groupMode, sortOrder, query string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.GroupedSessionsJSON")
 	snap := b.pool.Snapshot()
 	groups := client.GroupSessions(
 		snap,
@@ -950,7 +966,8 @@ func (b *Bridge) ListApprovalsJSON(hostID, sessionID string) (string, error) {
 }
 
 // AllApprovalsJSON returns a JSON array of all pending ApprovalRequests sorted chronologically.
-func (b *Bridge) AllApprovalsJSON() (string, error) {
+func (b *Bridge) AllApprovalsJSON() (_ string, err error) {
+	defer recoverErr(&err, "Bridge.AllApprovalsJSON")
 	list := b.pool.Snapshot().AllApprovals()
 	if list == nil {
 		list = []protocol.ApprovalRequest{}
@@ -1273,7 +1290,8 @@ func (b *Bridge) RevokePairedClient(hostID, clientID string) error {
 
 // ClassifyApprovalBoundaryJSON classifies a protocol.ApprovalRequest JSON against
 // workspaceRoot using the shared protocol rule engine and returns `{"boundary":"..."}`.
-func (b *Bridge) ClassifyApprovalBoundaryJSON(reqJSON, workspaceRoot string) (string, error) {
+func (b *Bridge) ClassifyApprovalBoundaryJSON(reqJSON, workspaceRoot string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ClassifyApprovalBoundaryJSON")
 	var req protocol.ApprovalRequest
 	if err := json.Unmarshal([]byte(reqJSON), &req); err != nil {
 		return "", err
@@ -1284,7 +1302,8 @@ func (b *Bridge) ClassifyApprovalBoundaryJSON(reqJSON, workspaceRoot string) (st
 
 // OrderDiffFilesJSON orders a JSON array of protocol.DiffFileStat using protocol.OrderDiffFiles
 // (`"smart"` or `"alpha"`) and returns a JSON array of protocol.OrderedDiffFile.
-func (b *Bridge) OrderDiffFilesJSON(filesJSON, mode string) (string, error) {
+func (b *Bridge) OrderDiffFilesJSON(filesJSON, mode string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.OrderDiffFilesJSON")
 	var files []protocol.DiffFileStat
 	if err := json.Unmarshal([]byte(filesJSON), &files); err != nil {
 		return "", err
@@ -1298,7 +1317,8 @@ func (b *Bridge) OrderDiffFilesJSON(filesJSON, mode string) (string, error) {
 
 // ParseUnifiedPatchJSON parses a unified diff string via protocol.ParseUnifiedPatch
 // and returns a JSON array of protocol.ParsedDiffFile.
-func (b *Bridge) ParseUnifiedPatchJSON(patch string) (string, error) {
+func (b *Bridge) ParseUnifiedPatchJSON(patch string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ParseUnifiedPatchJSON")
 	parsed := protocol.ParseUnifiedPatch(patch)
 	if parsed == nil {
 		parsed = []protocol.ParsedDiffFile{}
@@ -1309,7 +1329,8 @@ func (b *Bridge) ParseUnifiedPatchJSON(patch string) (string, error) {
 // FormatSingleHunkPatchJSON unmarshals a protocol.ParsedDiffFile JSON object and formats
 // the standalone unified diff patch for hunkIndex via protocol.FormatSingleHunkPatch,
 // returning the raw unified patch string ready for ApplyHunk or RevertHunk.
-func (b *Bridge) FormatSingleHunkPatchJSON(filePatchJSON string, hunkIndex int) (string, error) {
+func (b *Bridge) FormatSingleHunkPatchJSON(filePatchJSON string, hunkIndex int) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.FormatSingleHunkPatchJSON")
 	var file protocol.ParsedDiffFile
 	if err := json.Unmarshal([]byte(filePatchJSON), &file); err != nil {
 		return "", err
@@ -1320,7 +1341,8 @@ func (b *Bridge) FormatSingleHunkPatchJSON(filePatchJSON string, hunkIndex int) 
 // BuildInterleavedTimelineJSON reads sessionID's projected timeline, session metadata,
 // and diff from the Bridge pool snapshot, runs client.BuildInterleavedTimeline, and
 // returns the serialized JSON array of client.TimelineRenderItem.
-func (b *Bridge) BuildInterleavedTimelineJSON(sessionID string) (string, error) {
+func (b *Bridge) BuildInterleavedTimelineJSON(sessionID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.BuildInterleavedTimelineJSON")
 	snap := b.pool.Snapshot()
 	sid := strings.TrimSpace(sessionID)
 	tl := snap.Timelines[sid]
@@ -1349,21 +1371,24 @@ func (b *Bridge) BuildInterleavedTimelineJSON(sessionID string) (string, error) 
 
 // BuildAttentionBucketsJSON classifies active sessions in the current Bridge pool
 // snapshot into prioritized AttentionBuckets JSON (needs_you, working, ready, settled).
-func (b *Bridge) BuildAttentionBucketsJSON() (string, error) {
+func (b *Bridge) BuildAttentionBucketsJSON() (_ string, err error) {
+	defer recoverErr(&err, "Bridge.BuildAttentionBucketsJSON")
 	buckets := client.BuildAttentionBuckets(b.pool.Snapshot())
 	return marshalJSONString(buckets)
 }
 
 // ValidateLinearMergeJSON validates linear merge commit-message guardrails and returns
 // client.MergeValidationResult JSON containing valid, error_code, and default_title.
-func (b *Bridge) ValidateLinearMergeJSON(strategy, commitMessage, projectName, sessionTitle string) (string, error) {
+func (b *Bridge) ValidateLinearMergeJSON(strategy, commitMessage, projectName, sessionTitle string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ValidateLinearMergeJSON")
 	res := client.ValidateLinearMerge(strategy, commitMessage, projectName, sessionTitle)
 	return marshalJSONString(res)
 }
 
 // RankWorktreeFilesJSON unmarshals filesJSON and modifiedJSON arrays, ranks candidates
 // via client.RankWorktreeFiles, and returns a JSON array of client.RankedFileCandidate.
-func (b *Bridge) RankWorktreeFilesJSON(filesJSON, modifiedJSON, query string, limit int) (string, error) {
+func (b *Bridge) RankWorktreeFilesJSON(filesJSON, modifiedJSON, query string, limit int) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.RankWorktreeFilesJSON")
 	var files []string
 	if strings.TrimSpace(filesJSON) != "" {
 		if err := json.Unmarshal([]byte(filesJSON), &files); err != nil {
@@ -1385,7 +1410,8 @@ func (b *Bridge) RankWorktreeFilesJSON(filesJSON, modifiedJSON, query string, li
 
 // WindowPlanStepsJSON unmarshals a protocol.PlanStep JSON array and returns the compact
 // centered window JSON produced by client.WindowPlanSteps.
-func (b *Bridge) WindowPlanStepsJSON(stepsJSON string, maxUnwindowed, windowSize int) (string, error) {
+func (b *Bridge) WindowPlanStepsJSON(stepsJSON string, maxUnwindowed, windowSize int) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.WindowPlanStepsJSON")
 	var steps []protocol.PlanStep
 	if strings.TrimSpace(stepsJSON) != "" {
 		if err := json.Unmarshal([]byte(stepsJSON), &steps); err != nil {
@@ -1401,7 +1427,8 @@ func (b *Bridge) WindowPlanStepsJSON(stepsJSON string, maxUnwindowed, windowSize
 
 // ComputeLiveActivityStateJSON computes the unified iOS ActivityKit / Android Live Updates
 // snapshot JSON from the current Bridge pool snapshot.
-func (b *Bridge) ComputeLiveActivityStateJSON() (string, error) {
+func (b *Bridge) ComputeLiveActivityStateJSON() (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ComputeLiveActivityStateJSON")
 	state := client.ComputeLiveActivityState(b.pool.Snapshot())
 	return marshalJSONString(state)
 }
@@ -1444,18 +1471,42 @@ func (b *Bridge) RespondQuestionJSON(hostID, sessionID, approvalID, answersJSON 
 }
 
 // Close shuts down active host connections, PTY streams, and the snapshot coalescer held by Bridge.
-func (b *Bridge) Close() error {
+func (b *Bridge) Close() (err error) {
+	defer recoverErr(&err, "Bridge.Close")
 	_ = b.closeAllPTYs()
 	b.cancel()
 	if b.unsubPool != nil {
 		b.unsubPool()
 	}
-	err := b.pool.Close()
+	err = b.pool.Close()
 	for _, st := range b.pool.Hosts() {
 		_ = b.pool.RemoveHost(st.Host.ID)
 	}
 	b.coalescer.Close()
 	return err
+}
+
+func recoverErr(errp *error, where string) {
+	if r := recover(); r != nil {
+		if errp != nil {
+			*errp = protocol.NewRPCError(
+				protocol.CodeInternalError,
+				protocol.ErrInternal,
+				fmt.Sprintf("mobile: panic in %s: %v", where, r),
+				nil,
+			)
+		}
+	}
+}
+
+func recoverSilent(where string) {
+	_ = where
+	_ = recover()
+}
+
+func callRecoverSilent(where string, fn func()) {
+	defer recoverSilent(where)
+	fn()
 }
 
 func (b *Bridge) rpcContext() (context.Context, context.CancelFunc) {
@@ -1478,6 +1529,7 @@ func marshalJSONString(v any) (string, error) {
 }
 
 func (b *Bridge) handlePoolEvent(hostID string, env protocol.EventEnvelope) {
+	defer recoverSilent("Bridge.handlePoolEvent")
 	b.coalescer.OnEvent(env.Type)
 
 	b.mu.RLock()
@@ -1494,6 +1546,7 @@ func (b *Bridge) handlePoolEvent(hostID string, env protocol.EventEnvelope) {
 }
 
 func (b *Bridge) handleTokenIssued(hostID, accessToken string) {
+	defer recoverSilent("Bridge.handleTokenIssued")
 	b.mu.RLock()
 	tokenListener := b.tokenListener
 	b.mu.RUnlock()
@@ -1503,6 +1556,7 @@ func (b *Bridge) handleTokenIssued(hostID, accessToken string) {
 }
 
 func (b *Bridge) handlePoolPhase(st client.HostState) {
+	defer recoverSilent("Bridge.handlePoolPhase")
 	b.coalescer.OnPhaseChange()
 
 	b.mu.RLock()
@@ -1532,12 +1586,18 @@ func (b *Bridge) handlePoolPhase(st client.HostState) {
 	}
 
 	if phaseListener != nil {
-		phaseListener.OnConnectionPhase(st.Host.ID, modeStr, string(st.Phase), connected, errCode, errArgsJSON)
+		callRecoverSilent("PhaseEventListener.OnConnectionPhase", func() {
+			phaseListener.OnConnectionPhase(st.Host.ID, modeStr, string(st.Phase), connected, errCode, errArgsJSON)
+		})
 	}
 	if syncListener != nil && (st.Phase == client.PhaseSyncingSeq || st.Phase == client.PhaseLive) {
-		syncListener.OnSyncProgress(st.Host.ID, int64(st.SyncLocalSeq), int64(st.SyncTargetSeq))
+		callRecoverSilent("SyncProgressListener.OnSyncProgress", func() {
+			syncListener.OnSyncProgress(st.Host.ID, int64(st.SyncLocalSeq), int64(st.SyncTargetSeq))
+		})
 	}
 	if listener != nil && (st.Phase == client.PhaseLive || st.Phase == client.PhaseDisconnected) {
-		listener.OnConnectionState(st.Host.ID, modeStr, connected, errCode)
+		callRecoverSilent("EventListener.OnConnectionState", func() {
+			listener.OnConnectionState(st.Host.ID, modeStr, connected, errCode)
+		})
 	}
 }

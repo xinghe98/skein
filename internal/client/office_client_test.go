@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -145,22 +144,6 @@ func (m *officeMockServer) dispatch(stream transport.Stream, method string, para
 		}
 		m.mu.Unlock()
 		return map[string]any{"projects": list}, nil
-	case protocol.MethodProjectSetProfile:
-		var p protocol.ProjectSetProfileParams
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, err.Error(), nil)
-		}
-		m.mu.Lock()
-		proj, ok := m.projects[p.ProjectID]
-		if !ok {
-			m.mu.Unlock()
-			return nil, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "project not found", nil)
-		}
-		proj.WorkspaceProfile = p.WorkspaceProfile
-		proj.UpdatedAt = time.Now().UTC()
-		m.projects[p.ProjectID] = proj
-		m.mu.Unlock()
-		return map[string]any{"project": proj}, nil
 	case protocol.MethodWorkspaceArtifacts:
 		var p protocol.WorkspaceArtifactsParams
 		_ = json.Unmarshal(params, &p)
@@ -339,12 +322,11 @@ func TestPoolOfficeRPCsAndProjection(t *testing.T) {
 
 	mock := newOfficeMockServer(token)
 	mock.projects["proj-folder"] = protocol.Project{
-		ID:               "proj-folder",
-		HostID:           "local",
-		Name:             "Q4 Finance",
-		RootPath:         "/workspace/q4-report",
-		WorkspaceKind:    protocol.WorkspaceKindFolder,
-		WorkspaceProfile: protocol.WorkspaceProfileAuto,
+		ID:            "proj-folder",
+		HostID:        "local",
+		Name:          "Q4 Finance",
+		RootPath:      "/workspace/q4-report",
+		WorkspaceKind: protocol.WorkspaceKindFolder,
 	}
 	payloadBytes := bytes.Repeat([]byte("ABCDEF0123"), 25) // 250 bytes
 	mock.files["charts/revenue.png"] = payloadBytes
@@ -372,18 +354,8 @@ func TestPoolOfficeRPCsAndProjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListProjects: %v", err)
 	}
-	if len(projects) != 1 || projects[0].WorkspaceKind != protocol.WorkspaceKindFolder || projects[0].WorkspaceProfile != protocol.WorkspaceProfileAuto {
+	if len(projects) != 1 || projects[0].WorkspaceKind != protocol.WorkspaceKindFolder || projects[0].IsGit() {
 		t.Fatalf("unexpected projects after ListProjects: %+v", projects)
-	}
-
-	// 1. SetProjectProfile validates invalid values and updates projected snapshot on success.
-	if _, err := pool.SetProjectProfile(ctx, hostID, "proj-folder", protocol.WorkspaceProfile("bogus")); err == nil {
-		t.Fatalf("expected invalid workspace_profile error")
-	} else {
-		var rpcErr *protocol.RPCError
-		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeInvalidParams {
-			t.Fatalf("expected CodeInvalidParams, got %T (%v)", err, err)
-		}
 	}
 
 	subCh := make(chan struct{}, 8)
@@ -395,19 +367,7 @@ func TestPoolOfficeRPCsAndProjection(t *testing.T) {
 	})
 	defer unsub()
 
-	updatedProj, err := pool.SetProjectProfile(ctx, hostID, "proj-folder", protocol.WorkspaceProfileOffice)
-	if err != nil {
-		t.Fatalf("SetProjectProfile: %v", err)
-	}
-	if updatedProj.WorkspaceProfile != protocol.WorkspaceProfileOffice || updatedProj.HostID != hostID {
-		t.Fatalf("unexpected updated project: %+v", updatedProj)
-	}
-	snap := pool.Snapshot()
-	if len(snap.Projects) != 1 || snap.Projects[0].WorkspaceProfile != protocol.WorkspaceProfileOffice || snap.Projects[0].WorkspaceKind != protocol.WorkspaceKindFolder {
-		t.Fatalf("SetProjectProfile did not update snapshot: %+v", snap.Projects)
-	}
-
-	// 2. NotifyProjectUpdated preserves WorkspaceKind/WorkspaceProfile on partial update and updates when explicit.
+	// 1. NotifyProjectUpdated preserves WorkspaceKind on partial update and updates when explicit.
 	mock.broadcastNotification(protocol.NotifyProjectUpdated, protocol.ProjectUpdatedPayload{
 		Project: protocol.Project{
 			ID:            "proj-folder",
@@ -422,7 +382,7 @@ func TestPoolOfficeRPCsAndProjection(t *testing.T) {
 	for {
 		s := pool.Snapshot()
 		if len(s.Projects) == 1 && s.Projects[0].IconHash == "icon-h1" {
-			if s.Projects[0].WorkspaceKind != protocol.WorkspaceKindFolder || s.Projects[0].WorkspaceProfile != protocol.WorkspaceProfileOffice {
+			if s.Projects[0].WorkspaceKind != protocol.WorkspaceKindFolder {
 				t.Fatalf("partial NotifyProjectUpdated clobbered workspace metadata: %+v", s.Projects[0])
 			}
 			break
@@ -436,24 +396,23 @@ func TestPoolOfficeRPCsAndProjection(t *testing.T) {
 
 	mock.broadcastNotification(protocol.NotifyProjectUpdated, protocol.ProjectUpdatedPayload{
 		Project: protocol.Project{
-			ID:               "proj-folder",
-			HostID:           "local",
-			Name:             "Q4 Finance",
-			RootPath:         "/workspace/q4-report",
-			WorkspaceKind:    protocol.WorkspaceKindFolder,
-			WorkspaceProfile: protocol.WorkspaceProfileCode,
+			ID:            "proj-folder",
+			HostID:        "local",
+			Name:          "Q4 Finance (Git)",
+			RootPath:      "/workspace/q4-report",
+			WorkspaceKind: protocol.WorkspaceKindGit,
 		},
 	})
 	deadline = time.After(3 * time.Second)
 	for {
 		s := pool.Snapshot()
-		if len(s.Projects) == 1 && s.Projects[0].WorkspaceProfile == protocol.WorkspaceProfileCode {
+		if len(s.Projects) == 1 && s.Projects[0].WorkspaceKind == protocol.WorkspaceKindGit {
 			break
 		}
 		select {
 		case <-subCh:
 		case <-deadline:
-			t.Fatalf("timed out waiting for explicit WorkspaceProfile NotifyProjectUpdated")
+			t.Fatalf("timed out waiting for explicit WorkspaceKind NotifyProjectUpdated")
 		}
 	}
 
@@ -654,7 +613,7 @@ func TestOfficeLayer1PresenterHelpers(t *testing.T) {
 		{Path: "reports/q4_summary.xlsx", Status: "M", Binary: true, SizeBytes: 4096},
 	}
 
-	ordered := client.OrderDiffFilesForProfile(files, protocol.DiffOrderSmart, protocol.WorkspaceProfileOffice)
+	ordered := client.OrderDiffFilesForWorkspace(files, protocol.DiffOrderSmart, protocol.WorkspaceKindFolder)
 	if len(ordered) != 3 {
 		t.Fatalf("expected 3 ordered files, got %d", len(ordered))
 	}
@@ -666,6 +625,11 @@ func TestOfficeLayer1PresenterHelpers(t *testing.T) {
 	}
 	if ordered[2].Stat.Path != "~$budget.xlsx" || ordered[2].Importance != protocol.DiffImportanceMuted {
 		t.Fatalf("expected office lockfile last as muted, got %+v", ordered[2])
+	}
+
+	gitOrdered := client.OrderDiffFilesForWorkspace(files, protocol.DiffOrderSmart, protocol.WorkspaceKindGit)
+	if len(gitOrdered) != 3 || gitOrdered[0].Stat.Path != "scripts/build.py" || gitOrdered[1].Stat.Path != "reports/q4_summary.xlsx" || gitOrdered[1].Importance == protocol.DiffImportanceCore {
+		t.Fatalf("expected standard git diff ordering (scripts/build.py first, xlsx not promoted to core), got %+v", gitOrdered)
 	}
 
 	md := "# 季度汇报\n\n## 收入概览\n\n| 地区 | 收入 |\n| :--- | ---: |\n| 华东 | **120万** |\n| 华南 | 85万 |\n"

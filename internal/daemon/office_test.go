@@ -18,7 +18,6 @@ import (
 	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/internal/daemon"
 	"github.com/xinghe98/skein/internal/office"
-	"github.com/xinghe98/skein/internal/transport"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -140,49 +139,6 @@ func buildOfficeTestDOCX(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// projectUpdatedCollector dials a separate local WS stream to observe server-pushed
-// project.updated notifications cleanly without altering shared testRPCClient.
-func startProjectUpdatedCollector(t *testing.T, ctx context.Context, srv *daemon.Server) <-chan protocol.Project {
-	t.Helper()
-	stream, err := transport.NewLocalDialer().Dial(ctx, transport.EndpointConfig{
-		HostID:      "local",
-		PrimaryMode: protocol.TransportLocal,
-		Address:     srv.LoopbackWSURL(),
-		Token:       srv.LocalToken(),
-	})
-	if err != nil {
-		t.Fatalf("dial project.updated collector: %v", err)
-	}
-	t.Cleanup(func() { _ = stream.Close() })
-
-	ch := make(chan protocol.Project, 16)
-	go func() {
-		for {
-			raw, err := stream.ReadFrame(context.Background())
-			if err != nil {
-				return
-			}
-			var frame struct {
-				Method string          `json:"method"`
-				Params json.RawMessage `json:"params"`
-			}
-			if json.Unmarshal(raw, &frame) != nil {
-				continue
-			}
-			if frame.Method == protocol.NotifyProjectUpdated {
-				var payload protocol.ProjectUpdatedPayload
-				if json.Unmarshal(frame.Params, &payload) == nil {
-					select {
-					case ch <- payload.Project:
-					default:
-					}
-				}
-			}
-		}
-	}()
-	return ch
-}
-
 func TestDaemonOfficeFolderWorkspaceLifecycleDiffAndArtifacts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -192,7 +148,6 @@ func TestDaemonOfficeFolderWorkspaceLifecycleDiffAndArtifacts(t *testing.T) {
 		Drivers: []adapter.Driver{drv},
 	})
 	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
-	projUpdates := startProjectUpdatedCollector(t, ctx, srv)
 
 	// Plain non-Git folder containing initial notes.
 	folder := t.TempDir()
@@ -214,50 +169,24 @@ func TestDaemonOfficeFolderWorkspaceLifecycleDiffAndArtifacts(t *testing.T) {
 	if opened.DefaultBranch != "" {
 		t.Fatalf("DefaultBranch = %q, want empty for folder workspace", opened.DefaultBranch)
 	}
-	if opened.WorkspaceProfile != protocol.WorkspaceProfileAuto {
-		t.Fatalf("WorkspaceProfile = %q, want %q", opened.WorkspaceProfile, protocol.WorkspaceProfileAuto)
+	if opened.IsGit() {
+		t.Fatalf("opened.IsGit() = true, want false for folder workspace")
 	}
-	if opened.EffectiveProfile() != protocol.WorkspaceProfileOffice {
-		t.Fatalf("EffectiveProfile() = %q, want %q", opened.EffectiveProfile(), protocol.WorkspaceProfileOffice)
+	if opened.EffectiveWorkspaceKind() != protocol.WorkspaceKindFolder {
+		t.Fatalf("EffectiveWorkspaceKind() = %q, want %q", opened.EffectiveWorkspaceKind(), protocol.WorkspaceKindFolder)
 	}
 	if len(opened.Worktrees) != 1 || !opened.Worktrees[0].IsMain || opened.Worktrees[0].Branch != "" {
 		t.Fatalf("unexpected synthetic main worktree: %+v", opened.Worktrees)
 	}
 	wt := opened.Worktrees[0]
 
-	// project.set_profile persists, broadcasts NotifyProjectUpdated, and survives project.open.
-	var updatedProj protocol.Project
-	if err := cli.Call(ctx, protocol.MethodProjectSetProfile, protocol.ProjectSetProfileParams{
-		ProjectID:        opened.ID,
-		WorkspaceProfile: protocol.WorkspaceProfileCode,
-	}, &updatedProj); err != nil {
-		t.Fatalf("project.set_profile(code): %v", err)
-	}
-	if updatedProj.WorkspaceProfile != protocol.WorkspaceProfileCode || updatedProj.EffectiveProfile() != protocol.WorkspaceProfileCode {
-		t.Fatalf("unexpected updated profile: %+v", updatedProj)
-	}
-	select {
-	case pushed := <-projUpdates:
-		if pushed.ID != opened.ID || pushed.WorkspaceProfile != protocol.WorkspaceProfileCode {
-			t.Fatalf("unexpected NotifyProjectUpdated payload: %+v", pushed)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for NotifyProjectUpdated after project.set_profile")
-	}
-
-	// Re-opening must preserve the user's explicit WorkspaceProfile.
+	// Re-opening must preserve WorkspaceKindFolder.
 	var reopened daemon.ProjectOpenResult
 	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: folder}, &reopened); err != nil {
 		t.Fatalf("reopen project.open: %v", err)
 	}
-	if reopened.WorkspaceProfile != protocol.WorkspaceProfileCode {
-		t.Fatalf("reopened WorkspaceProfile = %q, want preserved %q", reopened.WorkspaceProfile, protocol.WorkspaceProfileCode)
-	}
-	if err := cli.Call(ctx, protocol.MethodProjectSetProfile, protocol.ProjectSetProfileParams{
-		ProjectID:        opened.ID,
-		WorkspaceProfile: protocol.WorkspaceProfileOffice,
-	}, &updatedProj); err != nil {
-		t.Fatalf("project.set_profile(office): %v", err)
+	if reopened.WorkspaceKind != protocol.WorkspaceKindFolder || reopened.IsGit() {
+		t.Fatalf("reopened WorkspaceKind = %q, want %q", reopened.WorkspaceKind, protocol.WorkspaceKindFolder)
 	}
 
 	// worktree.list returns synthetic main worktree; worktree.branches returns empty cleanly.

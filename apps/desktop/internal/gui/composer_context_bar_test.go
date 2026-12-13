@@ -416,10 +416,13 @@ func TestComposerContextBarHeadlessRenderLevelsPixelsToggleAndHygiene(t *testing
 
 	tt := ui.NewTesterWith(app.View, 1380, 860, ui.TesterOptions{Now: baseNow})
 
-	// 1. Normal level (24%) renders cleanly with zero frame spin.
-	wantNormal := "24% · 48.2K/200K"
+	// 1. Normal level (24%) renders cleanly as percentage-only readout with zero frame spin.
+	wantNormal := "24%"
 	if !tt.HasText(wantNormal) {
 		t.Fatalf("expected normal context readout %q; texts=%v", wantNormal, tt.Texts())
+	}
+	if tt.HasText("48.2K/200K") {
+		t.Fatalf("expected percentage-only readout without compact token ratio; texts=%v", tt.Texts())
 	}
 	if tt.FrameRequested() {
 		t.Fatal("headless composer context bar must not schedule animation frames")
@@ -461,18 +464,21 @@ func TestComposerContextBarHeadlessRenderLevelsPixelsToggleAndHygiene(t *testing
 			app.Vim().Mode(), app.Vim().InputMethodEnabled())
 	}
 
-	// Switch to zh-CN while expanded -> readout & breakdown localize immediately.
+	// Switch to zh-CN while expanded -> percentage readout & localized breakdown update immediately.
 	app.localeOverride = "zh-CN"
 	app.notifyAll()
 	tt.Frame()
-	for _, want := range []string{"24% · 4.82万/20万", "已用 4.82万", "上限 20万", "剩余 15.2万"} {
+	for _, want := range []string{"24%", "已用 4.82万", "上限 20万", "剩余 15.2万"} {
 		if !tt.HasText(want) {
 			t.Fatalf("zh-CN context usage missing %q; texts=%v", want, tt.Texts())
 		}
 	}
+	if tt.HasText("4.82万/20万") {
+		t.Fatalf("expected zh-CN percentage-only readout without compact token ratio; texts=%v", tt.Texts())
+	}
 
 	// Collapse in zh-CN, return to en-US.
-	zhBtn, ok := tt.AccessByRole(ui.RoleButton, "上下文窗口 · 24% · 4.82万/20万")
+	zhBtn, ok := tt.AccessByRole(ui.RoleButton, "上下文窗口 · 24%")
 	if !ok {
 		t.Fatalf("missing zh-CN composer-context-usage button; access=%+v", tt.AccessAll())
 	}
@@ -488,8 +494,11 @@ func TestComposerContextBarHeadlessRenderLevelsPixelsToggleAndHygiene(t *testing
 	th.ContextUsage = client.BuildContextWindowUsage(156_000, 200_000, "anthropic/claude-opus-4-6", false, false)
 	app.notifyTimeline()
 	tt.Frame()
-	if !tt.HasText("78% · 156K/200K") {
-		t.Fatalf("expected warning readout 78%% · 156K/200K; texts=%v", tt.Texts())
+	if !tt.HasText("78%") || tt.HasText("156K/200K") {
+		t.Fatalf("expected warning percentage-only readout 78%%; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Context window · 78%"); !ok {
+		t.Fatalf("missing warning composer-context-usage button; access=%+v", tt.AccessAll())
 	}
 	warningTopEdgePx := cropImageRect(tt.Image(), topEdgeBand)
 	if diffs := bytesDiffCount(normalTopEdgePx, warningTopEdgePx); diffs == 0 {
@@ -499,23 +508,29 @@ func TestComposerContextBarHeadlessRenderLevelsPixelsToggleAndHygiene(t *testing
 	th.ContextUsage = client.BuildContextWindowUsage(190_000, 200_000, "anthropic/claude-opus-4-6", false, false)
 	app.notifyTimeline()
 	tt.Frame()
-	if !tt.HasText("95% · 190K/200K") {
-		t.Fatalf("expected critical readout 95%% · 190K/200K; texts=%v", tt.Texts())
+	if !tt.HasText("95%") || tt.HasText("190K/200K") {
+		t.Fatalf("expected critical percentage-only readout 95%%; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Context window · 95%"); !ok {
+		t.Fatalf("missing critical composer-context-usage button; access=%+v", tt.AccessAll())
 	}
 	criticalTopEdgePx := cropImageRect(tt.Image(), topEdgeBand)
 	if diffs := bytesDiffCount(warningTopEdgePx, criticalTopEdgePx); diffs == 0 {
 		t.Fatal("expected top-edge progress bar pixels to visibly update between 78% warning and 95% critical")
 	}
 
-	// 4. Draft mode (0% baseline): shows 0% · 0/400K and repaints unfilled top-edge rail.
+	// 4. Draft mode (0% baseline): shows percentage-only 0% and repaints unfilled top-edge rail.
 	app.draftProjectMode = true
 	app.activeThreadID = ""
 	app.preferredHarness = protocol.HarnessCodex
 	app.draftModel = "gpt-5.3-codex"
 	app.notifyWorkspace()
 	tt.Frame()
-	if !tt.HasText("0% · 0/400K") {
-		t.Fatalf("expected 0%% draft readout 0%% · 0/400K; texts=%v", tt.Texts())
+	if !tt.HasText("0%") || tt.HasText("0/400K") {
+		t.Fatalf("expected 0%% draft percentage-only readout; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Context window · 0%"); !ok {
+		t.Fatalf("missing draft composer-context-usage button; access=%+v", tt.AccessAll())
 	}
 	draftTopEdgePx := cropImageRect(tt.Image(), topEdgeBand)
 	if diffs := bytesDiffCount(criticalTopEdgePx, draftTopEdgePx); diffs == 0 {
@@ -526,8 +541,11 @@ func TestComposerContextBarHeadlessRenderLevelsPixelsToggleAndHygiene(t *testing
 	app.selectThemeByName("Dusk Light")
 	app.notifyAll()
 	tt.Frame()
-	if !tt.HasText("0% · 0/400K") {
+	if !tt.HasText("0%") {
 		t.Fatalf("expected 0%% draft readout after theme flip; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Context window · 0%"); !ok {
+		t.Fatalf("missing draft composer-context-usage button after theme flip; access=%+v", tt.AccessAll())
 	}
 
 	// 5. Zero reactive hygiene violations.
@@ -575,13 +593,24 @@ func TestComposerContextBarMinWindow920x580ZeroClipping(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing composer-input at 920x580; access=%+v", tt.AccessAll())
 	}
-	ctxBtn, ok := tt.AccessByRole(ui.RoleButton, "Context window · 92% · 184K/200K")
+	if tt.HasText("184K/200K") {
+		t.Fatalf("expected percentage-only context readout at 920x580; texts=%v", tt.Texts())
+	}
+	ctxBtn, ok := tt.AccessByRole(ui.RoleButton, "Context window · 92%")
 	if !ok {
 		t.Fatalf("missing composer-context-usage button at 920x580; access=%+v", tt.AccessAll())
 	}
 	steerBtn, ok := tt.AccessByRole(ui.RoleButton, "Steer")
 	if !ok {
 		t.Fatalf("missing Steer button at 920x580; access=%+v", tt.AccessAll())
+	}
+	accessBtn, ok := tt.AccessByRole(ui.RoleButton, "Full access")
+	if !ok {
+		t.Fatalf("missing composer-access-chip button at 920x580; access=%+v", tt.AccessAll())
+	}
+	whereBtn, ok := tt.AccessByRole(ui.RoleButton, "feat/wss")
+	if !ok {
+		t.Fatalf("missing composer-where-chip button at 920x580; access=%+v", tt.AccessAll())
 	}
 
 	minX := composerField.Bounds.X - 16
@@ -592,6 +621,8 @@ func TestComposerContextBarMinWindow920x580ZeroClipping(t *testing.T) {
 	}{
 		{"composer-context-usage", ctxBtn.Bounds},
 		{"btn-send-turn(Steer)", steerBtn.Bounds},
+		{"composer-access-chip", accessBtn.Bounds},
+		{"composer-where-chip", whereBtn.Bounds},
 	} {
 		if item.b.W <= 0 || item.b.H <= 0 {
 			t.Fatalf("%s has empty bounds: %+v", item.name, item.b)

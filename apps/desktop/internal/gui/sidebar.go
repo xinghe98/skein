@@ -927,33 +927,14 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 					KeepFocus().
 					Style(
 						s.NoShrink(true),
-						s.Gap(Space1),
 						s.Radius(RadiusMD),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Cursor(s.CursorPointer),
+						s.Width(28),
+						s.Height(28),
 						transitionInteractiveColors().attr(),
-						s.Dynamic(func() s.Attr {
-							app.archivedRev.Get()
-							app.shellRev.Get()
-							app.themeRev.Get()
-							rowHover, _ := app.effectiveSidebarRowStateBg(app.currentTheme())
-							if len(app.archivedThreads) > 0 {
-								return s.Of(
-									s.Height(28),
-									s.MinWidth(28),
-									s.Padding(s.Pad(0, SpaceTight)),
-									s.Hover(s.Background(rowHover)),
-									s.Pressed(s.Background(rowHover)),
-								)
-							}
-							return s.Of(
-								s.Width(28),
-								s.Height(28),
-								s.Hover(s.Background(rowHover)),
-								s.Pressed(s.Background(rowHover)),
-							)
-						}),
+						rowHoverStyle,
 					)
 				archivedBtn.Children(func() {
 					ui.Icon(iconArchive).Style(
@@ -962,28 +943,6 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 						s.TextColor(s.Palette.TextMuted),
 						s.GroupHover(s.TextColor(s.Palette.Text)),
 					)
-					ui.Show(func() bool {
-						app.archivedRev.Get()
-						return len(app.archivedThreads) > 0
-					}, func() {
-						ui.Text(func() string {
-							app.archivedRev.Get()
-							return fmt.Sprintf("%d", len(app.archivedThreads))
-						}).Key("sidebar-archived-count").
-							Style(
-								s.FontSize(10),
-								s.FontFeatures("tnum"),
-								s.SingleLine(true),
-								s.NoShrink(true),
-								s.TextColor(s.Palette.TextMuted),
-								s.Background(func() s.Color {
-									app.themeRev.Get()
-									return app.currentTheme().Tokens.TrayBg
-								}),
-								s.Padding(0, 4),
-								s.Radius(RadiusPill),
-							)
-					})
 				})
 				archivedBtn.OnClick(func() {
 					_ = reg.Execute(actionArchivedOpen, nil)
@@ -1196,6 +1155,54 @@ func (app *App) renderSidebarShortcutBadge(spec ThemeSpec, threadID string, slot
 		})
 }
 
+func (app *App) threadStatusDot(th *threadItem) client.SessionCardStatusDot {
+	if th == nil {
+		return client.SessionCardDotNone
+	}
+	return client.ResolveSessionCardStatusDot(
+		th.Status,
+		app.isThreadRunning(th),
+		th.PendingApproval != nil,
+		th.Unread,
+		false,
+	)
+}
+
+func (app *App) renderThreadStatusDot(spec ThemeSpec, keyPrefix string, th *threadItem, size float32) {
+	dot := app.threadStatusDot(th)
+	if dot == client.SessionCardDotNone {
+		return
+	}
+	m := app.msgs()
+	var col s.Color
+	var label string
+	switch dot {
+	case client.SessionCardDotNeedsInput:
+		col = spec.Tokens.StatusNeedsInput
+		label = m.SidebarStatusDotNeedsInput()
+	case client.SessionCardDotWorking:
+		col = spec.Tokens.StatusWorking
+		label = m.SidebarStatusDotWorking()
+	case client.SessionCardDotCompletedUnread:
+		col = spec.Tokens.StatusDone
+		label = m.SidebarStatusDotCompletedUnread()
+	default:
+		return
+	}
+	ui.Box().Key(keyPrefix+"-"+th.ID).
+		Role(ui.RoleStatus).
+		Label(label).
+		Tooltip(label).
+		Style(
+			s.Width(size),
+			s.Height(size),
+			s.Radius(RadiusPill),
+			s.NoShrink(true),
+			s.Background(col),
+			transitionInteractiveColors().attr(),
+		)
+}
+
 func (app *App) renderThreadRow(
 	spec ThemeSpec,
 	th *threadItem,
@@ -1220,7 +1227,7 @@ func (app *App) renderThreadRow(
 		bgStyle = s.Background(rowSelected)
 	}
 
-	row := ui.Column().Key("thread-"+th.ID).
+	row := ui.Row().Key("thread-"+th.ID).
 		Role(ui.RoleButton).
 		Label(th.Title).
 		KeepFocus().
@@ -1228,7 +1235,8 @@ func (app *App) renderThreadRow(
 		Style(
 			s.Width(s.Fill),
 			s.Padding(SpaceTight, Space2),
-			s.Gap(3),
+			s.Gap(SpaceTight),
+			s.Align(s.Center),
 			s.Radius(rowRadius),
 			s.Cursor(s.CursorPointer),
 			transitionInteractiveColors().attr(),
@@ -1292,92 +1300,86 @@ func (app *App) renderThreadRow(
 	}
 
 	row.Children(func() {
-		if omitProjectLine {
-			// Clean 2-line thread card inside a Project folder:
-			// Line 1: [1-9 shortcut badge] [unread dot?] Bold primary Thread Title + right-aligned Status or Age
-			ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-				app.renderSidebarShortcutBadge(spec, th.ID, shortcutSlot, isSelected)
-				if th.Unread {
-					ui.Box().Key("thread-unread-dot-"+th.ID).
-						Tooltip(m.SidebarBadgeUnread()).
-						Style(s.Width(6), s.Height(6), s.Radius(RadiusPill), s.NoShrink(true), s.Background(s.Palette.Accent))
-				}
-				renderThreadTitle(false)
-				if th.Muted {
-					ui.Icon(iconBellOff).
-						Tooltip(m.SidebarBadgeMuted()).
-						Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-				}
-				app.renderThreadLine1StatusOrAge(spec, th)
-			})
-		} else {
-			// Line 1: 2-char tinted project badge + Project Name + right-aligned Age or semantic status pill
-			ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-				projName := strings.TrimSpace(th.ProjectName)
-				if projName != "" {
-					iconHash, iconB64 := app.resolveThreadProjectIcon(th)
-					renderProjectBadge(spec, th.ProjectID, projName, iconHash, iconB64, 16, 16, 9, 1, 4)
-					ui.Text(projName).
-						Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted), s.Grow(1)).
-						TruncateMiddle()
-				} else {
-					ui.Text("◌").
-						Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-					ui.Text(m.SidebarNoProject()).
-						Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted), s.Grow(1)).
-						TruncateMiddle()
-				}
+		app.renderThreadStatusDot(spec, "thread-status-dot", th, 7)
 
-				app.renderThreadLine1StatusOrAge(spec, th)
-			})
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+			if omitProjectLine {
+				// Clean 2-line thread card inside a Project folder:
+				// Line 1: [1-9 shortcut badge] Bold primary Thread Title + right-aligned Status or Age
+				ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+					app.renderSidebarShortcutBadge(spec, th.ID, shortcutSlot, isSelected)
+					renderThreadTitle(false)
+					if th.Muted {
+						ui.Icon(iconBellOff).
+							Tooltip(m.SidebarBadgeMuted()).
+							Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+					}
+					app.renderThreadLine1StatusOrAge(spec, th)
+				})
+			} else {
+				// Line 1: 2-char tinted project badge + Project Name + right-aligned Age or semantic status pill
+				ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+					projName := strings.TrimSpace(th.ProjectName)
+					if projName != "" {
+						iconHash, iconB64 := app.resolveThreadProjectIcon(th)
+						renderProjectBadge(spec, th.ProjectID, projName, iconHash, iconB64, 16, 16, 9, 1, 4)
+						ui.Text(projName).
+							Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted), s.Grow(1)).
+							TruncateMiddle()
+					} else {
+						ui.Text("◌").
+							Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+						ui.Text(m.SidebarNoProject()).
+							Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted), s.Grow(1)).
+							TruncateMiddle()
+					}
 
-			// Line 2: [1-9 shortcut badge] [unread dot?] Bold primary Thread Title (with Flash jump highlight support)
-			ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-				app.renderSidebarShortcutBadge(spec, th.ID, shortcutSlot, isSelected)
-				if th.Unread {
-					ui.Box().Key("thread-unread-dot-"+th.ID).
-						Tooltip(m.SidebarBadgeUnread()).
-						Style(s.Width(6), s.Height(6), s.Radius(RadiusPill), s.NoShrink(true), s.Background(s.Palette.Accent))
-				}
-				renderThreadTitle(false)
-				if th.Muted {
-					ui.Icon(iconBellOff).
-						Tooltip(m.SidebarBadgeMuted()).
-						Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-				}
-			})
-		}
+					app.renderThreadLine1StatusOrAge(spec, th)
+				})
 
-		// Line 3: fixed 14px worktree icon slot + branch + optional +N -M + right-aligned harness mark.
-		// The slot keeps "main" and isolated branch names starting at the same x.
-		ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-			branch := th.SourceBranch()
-			if branch == "" {
-				branch = "main"
-			}
-			ui.Box().Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Icon(worktreeIcon(th.IsMainWorktree)).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
-			})
-			ui.Text(branch).
-				Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted), s.Grow(1)).
-				TruncateMiddle()
-
-			app.renderSidebarChildLineageBadge(spec, th)
-			app.renderSidebarOverlapPill(spec, th)
-
-			if th.Additions > 0 {
-				ui.Textf("+%d", th.Additions).
-					Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeAddition))
-			}
-			if th.Deletions > 0 {
-				ui.Textf("-%d", th.Deletions).
-					Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeDeletion))
+				// Line 2: [1-9 shortcut badge] Bold primary Thread Title (with Flash jump highlight support)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+					app.renderSidebarShortcutBadge(spec, th.ID, shortcutSlot, isSelected)
+					renderThreadTitle(false)
+					if th.Muted {
+						ui.Icon(iconBellOff).
+							Tooltip(m.SidebarBadgeMuted()).
+							Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+					}
+				})
 			}
 
-			_, shortName := harnessMarkAndShortName(th.Harness)
-			renderBrandLogo(protocol.ResolveHarnessBrand(th.Harness), 13).
-				Label(shortName).
-				Tooltip(shortName)
+			// Line 3: fixed 14px worktree icon slot + branch + optional +N -M + right-aligned harness mark.
+			// The slot keeps "main" and isolated branch names starting at the same x.
+			ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+				branch := th.SourceBranch()
+				if branch == "" {
+					branch = "main"
+				}
+				ui.Box().Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Icon(worktreeIcon(th.IsMainWorktree)).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+				})
+				ui.Text(branch).
+					Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted), s.Grow(1)).
+					TruncateMiddle()
+
+				app.renderSidebarChildLineageBadge(spec, th)
+				app.renderSidebarOverlapPill(spec, th)
+
+				if th.Additions > 0 {
+					ui.Textf("+%d", th.Additions).
+						Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeAddition))
+				}
+				if th.Deletions > 0 {
+					ui.Textf("-%d", th.Deletions).
+						Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeDeletion))
+				}
+
+				_, shortName := harnessMarkAndShortName(th.Harness)
+				renderBrandLogo(protocol.ResolveHarnessBrand(th.Harness), 13).
+					Label(shortName).
+					Tooltip(shortName)
+			})
 		})
 	})
 }
@@ -1489,12 +1491,8 @@ func (app *App) renderSettledCompactRow(
 	app.attachThreadContextMenu(row, th)
 	row.Children(func() {
 		m := app.msgs()
+		app.renderThreadStatusDot(spec, "settled-status-dot", th, 6)
 		app.renderSidebarShortcutBadge(spec, th.ID, shortcutSlot, isSelected)
-		if th.Unread {
-			ui.Box().Key("settled-unread-dot-"+th.ID).
-				Tooltip(m.SidebarBadgeUnread()).
-				Style(s.Width(6), s.Height(6), s.Radius(RadiusPill), s.NoShrink(true), s.Background(s.Palette.Accent))
-		}
 		projName := strings.TrimSpace(th.ProjectName)
 		if projName != "" {
 			iconHash, iconB64 := app.resolveThreadProjectIcon(th)

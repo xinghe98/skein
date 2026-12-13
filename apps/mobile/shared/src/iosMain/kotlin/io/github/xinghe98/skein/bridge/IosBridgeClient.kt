@@ -62,6 +62,7 @@ import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -78,13 +79,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * iOS ActivityKit Dynamic Island bridge forwarding serialized [LiveActivityPayload] JSON
@@ -96,7 +96,7 @@ class IosLiveActivityBridge(
     override fun sync(snapshot: LiveActivitySnapshotDto, themeId: String, locale: String) {
         if (driver == null) return
         if (!snapshot.active) {
-            driver.endLiveActivity()
+            runCatching { driver.endLiveActivity() }
             return
         }
         val payload = LiveActivityPayload(
@@ -104,11 +104,11 @@ class IosLiveActivityBridge(
             themeId = themeId,
             locale = locale,
         )
-        driver.syncLiveActivity(ProtocolJson.encodeToString(payload))
+        runCatching { driver.syncLiveActivity(ProtocolJson.encodeToString(payload)) }
     }
 
     override fun end() {
-        driver?.endLiveActivity()
+        runCatching { driver?.endLiveActivity() }
     }
 }
 
@@ -135,7 +135,9 @@ class IosBridgeClient(
     private val _ptyClosed = MutableSharedFlow<PtyClosedEvent>(extraBufferCapacity = 16)
     override val ptyClosed: Flow<PtyClosedEvent> = _ptyClosed.asSharedFlow()
 
-    private val clientScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val clientScope = CoroutineScope(
+        SupervisorJob() + ioDispatcher + CoroutineExceptionHandler { _, _ -> },
+    )
     private val hydrateLock = PlatformLock()
     private val hydratingHosts = HashSet<String>()
     private val hydratedHosts = HashSet<String>()
@@ -167,12 +169,12 @@ class IosBridgeClient(
         override fun onEventJSON(hostId: String, seq: Long, eventJson: String) = Unit
 
         override fun onPhaseEventJSON(hostId: String, phase: String, payloadJson: String) {
-            val payload = runCatching { ProtocolJson.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
-            val mode = payload?.get("mode")?.jsonPrimitive?.contentOrNull.orEmpty()
-            val connected = payload?.get("connected")?.jsonPrimitive?.booleanOrNull ?: (phase == ProtocolConstants.PHASE_LIVE)
-            val errCode = payload?.get("err_code")?.jsonPrimitive?.contentOrNull.orEmpty()
-            val expected = payload?.get("expected")?.jsonPrimitive?.contentOrNull.orEmpty()
-            val actual = payload?.get("actual")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val payload = runCatching { ProtocolJson.parseToJsonElement(payloadJson) as? JsonObject }.getOrNull()
+            val mode = (payload?.get("mode") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val connected = (payload?.get("connected") as? JsonPrimitive)?.booleanOrNull ?: (phase == ProtocolConstants.PHASE_LIVE)
+            val errCode = (payload?.get("err_code") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val expected = (payload?.get("expected") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val actual = (payload?.get("actual") as? JsonPrimitive)?.contentOrNull.orEmpty()
 
             _state.update { cur ->
                 val updatedHosts = cur.snapshot.hosts.map { hs ->
@@ -267,10 +269,12 @@ class IosBridgeClient(
 
     private fun invokeRaw(method: String, vararg args: JsonElement): JsonElement? {
         val argsJson = JsonArray(args.toList()).toString()
-        val envelope = ProtocolJson.parseToJsonElement(delegate.invoke(method, argsJson)).jsonObject
-        val ok = envelope["ok"]?.jsonPrimitive?.booleanOrNull == true
+        val envelope = ProtocolJson.parseToJsonElement(delegate.invoke(method, argsJson)) as? JsonObject
+            ?: throw IllegalStateException("Invalid iOS bridge envelope in $method")
+        val ok = (envelope["ok"] as? JsonPrimitive)?.booleanOrNull == true
         if (!ok) {
-            val errMsg = envelope["error"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "iOS bridge error in $method" }
+            val errMsg = (envelope["error"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                .ifBlank { "iOS bridge error in $method" }
             throw IllegalStateException(errMsg)
         }
         return envelope["result"]
@@ -447,17 +451,19 @@ class IosBridgeClient(
         sortOrder: SessionSortOrder,
         query: String,
     ): List<SidebarGroup> =
-        runCatching {
-            val raw = invokeString(
-                "GroupedSessionsJSON",
-                arg(groupMode.wireValue),
-                arg(sortOrder.wireValue),
-                arg(query),
-            )
-            ProtocolJson.decodeFromString<List<SidebarGroup>>(raw)
-        }.getOrElse {
-            SidebarGroupingFallback.groupSessions(state.value.snapshot, groupMode, sortOrder, query)
-        }
+        SidebarGroupingFallback.sanitizeGroups(
+            runCatching {
+                val raw = invokeString(
+                    "GroupedSessionsJSON",
+                    arg(groupMode.wireValue),
+                    arg(sortOrder.wireValue),
+                    arg(query),
+                )
+                ProtocolJson.decodeFromString<List<SidebarGroup>>(raw)
+            }.getOrElse {
+                SidebarGroupingFallback.groupSessions(state.value.snapshot, groupMode, sortOrder, query)
+            },
+        )
 
     override suspend fun groupedSessionsJSON(
         groupMode: String,
@@ -1102,20 +1108,6 @@ class IosBridgeClient(
             }
         }
 
-    override suspend fun setProjectProfile(
-        hostId: String,
-        projectId: String,
-        workspaceProfile: String,
-    ): Result<Project> =
-        withContext(ioDispatcher) {
-            runCatching {
-                val raw = invokeString("SetProjectProfileJSON", arg(hostId), arg(projectId), arg(workspaceProfile))
-                val proj = ProtocolJson.decodeFromString<Project>(raw)
-                refreshSnapshotInternal()
-                proj
-            }
-        }
-
     override suspend fun listWorkspaceArtifacts(
         hostId: String,
         projectId: String,
@@ -1338,7 +1330,8 @@ class IosBridgeClient(
     override fun classifyApprovalBoundary(req: ApprovalRequest, workspaceRoot: String): String =
         runCatching {
             val raw = invokeString("ClassifyApprovalBoundaryJSON", arg(ProtocolJson.encodeToString(req)), arg(workspaceRoot))
-            ProtocolJson.parseToJsonElement(raw).jsonObject["boundary"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val obj = ProtocolJson.parseToJsonElement(raw) as? JsonObject
+            (obj?.get("boundary") as? JsonPrimitive)?.contentOrNull.orEmpty()
         }.getOrElse { LocalProtocolRules.classifyApprovalBoundary(req, workspaceRoot) }
             .ifBlank { ProtocolConstants.BOUNDARY_COMMAND }
 
@@ -1349,21 +1342,21 @@ class IosBridgeClient(
             )
         }.getOrElse { LocalProtocolRules.orderDiffFiles(files, mode) }
 
-    override fun orderDiffFilesForProfile(
+    override fun orderDiffFilesForWorkspace(
         files: List<DiffFileStat>,
         mode: String,
-        profile: String,
+        workspaceKind: String,
     ): List<OrderedDiffFile> =
         runCatching {
             ProtocolJson.decodeFromString<List<OrderedDiffFile>>(
                 invokeString(
-                    "OrderDiffFilesForProfileJSON",
+                    "OrderDiffFilesForWorkspaceJSON",
                     arg(ProtocolJson.encodeToString(files)),
                     arg(mode),
-                    arg(profile),
+                    arg(workspaceKind),
                 ),
             )
-        }.getOrElse { LocalProtocolRules.orderDiffFilesForProfile(files, mode, profile) }
+        }.getOrElse { LocalProtocolRules.orderDiffFilesForWorkspace(files, mode, workspaceKind) }
 
     override fun extractMarkdownTables(markdown: String): List<MarkdownTableDto> =
         runCatching {
@@ -1410,9 +1403,11 @@ class IosBridgeClient(
 
     // Layer 1 Shared Go Presenter APIs
     override fun buildInterleavedTimeline(sessionId: String): List<TimelineRenderItemDto> =
-        runCatching {
-            ProtocolJson.decodeFromString<List<TimelineRenderItemDto>>(invokeString("BuildInterleavedTimelineJSON", arg(sessionId)))
-        }.getOrElse { LocalPresenterRules.buildInterleavedTimeline(state.value.snapshot, sessionId) }
+        LocalPresenterRules.ensureUniqueTimelineRenderKeys(
+            runCatching {
+                ProtocolJson.decodeFromString<List<TimelineRenderItemDto>>(invokeString("BuildInterleavedTimelineJSON", arg(sessionId)))
+            }.getOrElse { LocalPresenterRules.buildInterleavedTimeline(state.value.snapshot, sessionId) },
+        )
 
     override fun buildAttentionBuckets(): AttentionBucketsDto =
         runCatching {
@@ -1476,7 +1471,8 @@ class IosBridgeClient(
                     put("rows", JsonPrimitive(rows))
                 }.toString()
                 val raw = invokeString("OpenPTYJSON", arg(hostId), arg(params))
-                ProtocolJson.parseToJsonElement(raw).jsonObject["pty_id"]?.jsonPrimitive?.contentOrNull
+                val obj = ProtocolJson.parseToJsonElement(raw) as? JsonObject
+                (obj?.get("pty_id") as? JsonPrimitive)?.contentOrNull
                     ?.takeIf { it.isNotBlank() }
                     ?: error("mobile: opened pty returned empty pty_id")
             }

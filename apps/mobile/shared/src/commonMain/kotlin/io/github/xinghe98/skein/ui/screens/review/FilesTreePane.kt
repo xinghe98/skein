@@ -94,7 +94,7 @@ fun FilesTreePane(
     val project = remember(uiState.projects, session?.projectId) {
         uiState.projects.firstOrNull { it.id == session?.projectId }
     }
-    val effectiveProfile = project?.effectiveProfile ?: ProtocolConstants.WORKSPACE_PROFILE_CODE
+    val workspaceKind = project?.effectiveWorkspaceKind ?: ProtocolConstants.WORKSPACE_KIND_GIT
     val hostId = uiState.resolveHostId(session?.hostId.orEmpty())
     val projectId = session?.projectId.orEmpty()
     val diff = uiState.diffForSession(sessionId)
@@ -134,11 +134,11 @@ fun FilesTreePane(
         }
     }
 
-    val orderedFiles = remember(fileStats, uiState.diffOrder, effectiveProfile) {
+    val orderedFiles = remember(fileStats, uiState.diffOrder, workspaceKind) {
         if (fileStats.isEmpty()) {
             emptyList()
         } else {
-            val fromBridge = actions.onOrderDiffFilesForProfile(fileStats, uiState.diffOrder, effectiveProfile)
+            val fromBridge = actions.onOrderDiffFilesForWorkspace(fileStats, uiState.diffOrder, workspaceKind)
             if (fromBridge.isNotEmpty()) {
                 fromBridge
             } else {

@@ -397,7 +397,7 @@
     },
     {
       "id": "office_documents_spreadsheets_and_artifacts",
-      "summary": "Non-Git plain folder workspaces, Auto/Code/Office workspace profiles, binary office artifact tracking & pre-overwrite snapshots/restore, pure-stdlib XLSX/CSV/TSV/DOCX preview & chunked E2EE file transfer, attachment inbox staging & ACP binary/data-URI guard, quoted @\"...\" space-path mentions, desktop OS file drag-drop/clipboard image-table paste/default-app launch, mobile Android FileProvider & iOS UIActivityViewController file open/share, Markdown inline workspace images & table TSV/CSV export bar, assistant plain-text export & heading outline, project memories/templates CRUD with auto-injection, safe local office command approval boundary, wide reading layout, and office toolchain diagnostics",
+      "summary": "Non-Git plain folder workspaces with automatic Git vs folder layout and diff-importance adaptation, binary office artifact tracking & pre-overwrite snapshots/restore, pure-stdlib XLSX/CSV/TSV/DOCX preview & chunked E2EE file transfer, attachment inbox staging & ACP binary/data-URI guard, quoted @\"...\" space-path mentions, desktop OS file drag-drop/clipboard image-table paste/default-app launch, mobile Android FileProvider & iOS UIActivityViewController file open/share, Markdown inline workspace images & table TSV/CSV export bar, assistant plain-text export & heading outline, project memories/templates CRUD with auto-injection, safe local office command approval boundary, wide reading layout, and office toolchain diagnostics",
       "shared_go": [
         "pkg/protocol/entities.go",
         "pkg/protocol/events.go",

@@ -157,7 +157,7 @@ func TestOrderDiffFilesSmartAlphaAndJSON(t *testing.T) {
 	}
 }
 
-func TestClassifyAndOrderDiffFilesForOfficeProfile(t *testing.T) {
+func TestClassifyAndOrderDiffFilesForWorkspace(t *testing.T) {
 	cases := []struct {
 		path   string
 		want   protocol.DiffFileImportance
@@ -181,15 +181,17 @@ func TestClassifyAndOrderDiffFilesForOfficeProfile(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		got, reason := protocol.ClassifyDiffFileForProfile(tc.path, protocol.WorkspaceProfileOffice)
+		got, reason := protocol.ClassifyDiffFileForWorkspace(tc.path, protocol.WorkspaceKindFolder)
 		if got != tc.want || reason != tc.reason {
-			t.Errorf("ClassifyDiffFileForProfile(%q, office) = (%q, %q), want (%q, %q)", tc.path, got, reason, tc.want, tc.reason)
+			t.Errorf("ClassifyDiffFileForWorkspace(%q, folder) = (%q, %q), want (%q, %q)", tc.path, got, reason, tc.want, tc.reason)
 		}
 	}
 
-	// Code profile must remain 100% identical to ClassifyDiffFile.
-	if imp, reason := protocol.ClassifyDiffFileForProfile("internal/daemon/server.go", protocol.WorkspaceProfileCode); imp != protocol.DiffImportanceCore || reason != "source" {
-		t.Fatalf("code profile diverged from ClassifyDiffFile: (%q, %q)", imp, reason)
+	// Git and empty workspace kinds must remain 100% identical to ClassifyDiffFile.
+	for _, kind := range []protocol.WorkspaceKind{protocol.WorkspaceKindGit, ""} {
+		if imp, reason := protocol.ClassifyDiffFileForWorkspace("internal/daemon/server.go", kind); imp != protocol.DiffImportanceCore || reason != "source" {
+			t.Fatalf("workspace kind %q diverged from ClassifyDiffFile: (%q, %q)", kind, imp, reason)
+		}
 	}
 
 	input := []protocol.DiffFileStat{
@@ -201,7 +203,7 @@ func TestClassifyAndOrderDiffFilesForOfficeProfile(t *testing.T) {
 		{Path: "slides/deck.pptx", Status: "A", Binary: true, SizeBytes: 80000},
 	}
 
-	ordered := protocol.OrderDiffFilesForProfile(input, protocol.DiffOrderSmart, protocol.WorkspaceProfileOffice)
+	ordered := protocol.OrderDiffFilesForWorkspace(input, protocol.DiffOrderSmart, protocol.WorkspaceKindFolder)
 	wantOrder := []string{
 		"summary.md",          // Core with text magnitude 50
 		"slides/deck.pptx",    // Core binary, larger size 80000

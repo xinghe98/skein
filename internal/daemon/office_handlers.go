@@ -615,27 +615,6 @@ func (s *Server) computeWorkspaceDiff(ctx context.Context, proj *protocol.Projec
 	return diff, nil
 }
 
-func (s *Server) handleProjectSetProfile(ctx context.Context, params protocol.ProjectSetProfileParams) (protocol.Project, error) {
-	projectID := strings.TrimSpace(params.ProjectID)
-	if projectID == "" {
-		return protocol.Project{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project_id is required", nil)
-	}
-	if !params.WorkspaceProfile.Valid() {
-		return protocol.Project{}, protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			fmt.Sprintf("invalid workspace_profile %q", params.WorkspaceProfile),
-			map[string]any{"workspace_profile": string(params.WorkspaceProfile)},
-		)
-	}
-	updated, err := s.store.UpdateProjectProfile(ctx, projectID, params.WorkspaceProfile)
-	if err != nil {
-		return protocol.Project{}, err
-	}
-	s.broadcastProjectUpdated(updated)
-	return updated, nil
-}
-
 func (s *Server) handleWorkspaceArtifacts(ctx context.Context, params protocol.WorkspaceArtifactsParams) (protocol.WorkspaceArtifactsResult, error) {
 	proj, wtID, rootPath, err := s.resolveWorkspaceRoot(ctx, params.ProjectID, params.WorktreeID)
 	if err != nil {

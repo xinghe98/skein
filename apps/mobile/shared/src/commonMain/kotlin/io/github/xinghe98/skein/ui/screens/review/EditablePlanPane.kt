@@ -82,6 +82,91 @@ import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 
+internal data class EditablePlanStepRow(
+    val uid: Long,
+    val step: PlanStep,
+)
+
+internal data class EditablePlanRowsState(
+    val rows: List<EditablePlanStepRow> = emptyList(),
+    val nextUid: Long = 1L,
+) {
+    val steps: List<PlanStep>
+        get() = rows.map { it.step }
+
+    fun resetFrom(snapshotSteps: List<PlanStep>): EditablePlanRowsState {
+        var uidCounter = nextUid
+        val mapped = snapshotSteps.map { step ->
+            EditablePlanStepRow(uid = uidCounter++, step = step)
+        }
+        return EditablePlanRowsState(rows = mapped, nextUid = uidCounter)
+    }
+
+    fun cycleStatus(uid: Long): EditablePlanRowsState {
+        val curIdx = rows.indexOfFirst { it.uid == uid }
+        if (curIdx < 0) return this
+        val current = rows[curIdx]
+        val updated = current.copy(step = current.step.copy(status = nextPlanStatus(current.step.status)))
+        val next = rows.toMutableList().apply { this[curIdx] = updated }
+        return copy(rows = next)
+    }
+
+    fun updateTitle(uid: Long, updatedTitle: String): EditablePlanRowsState {
+        val curIdx = rows.indexOfFirst { it.uid == uid }
+        if (curIdx < 0) return this
+        val current = rows[curIdx]
+        if (current.step.title == updatedTitle) return this
+        val updated = current.copy(step = current.step.copy(title = updatedTitle))
+        val next = rows.toMutableList().apply { this[curIdx] = updated }
+        return copy(rows = next)
+    }
+
+    fun moveUp(uid: Long): EditablePlanRowsState {
+        val curIdx = rows.indexOfFirst { it.uid == uid }
+        if (curIdx <= 0) return this
+        val next = rows.toMutableList().apply {
+            val tmp = this[curIdx - 1]
+            this[curIdx - 1] = this[curIdx]
+            this[curIdx] = tmp
+        }
+        return copy(rows = next)
+    }
+
+    fun moveDown(uid: Long): EditablePlanRowsState {
+        val curIdx = rows.indexOfFirst { it.uid == uid }
+        if (curIdx < 0 || curIdx >= rows.lastIndex) return this
+        val next = rows.toMutableList().apply {
+            val tmp = this[curIdx + 1]
+            this[curIdx + 1] = this[curIdx]
+            this[curIdx] = tmp
+        }
+        return copy(rows = next)
+    }
+
+    fun delete(uid: Long): EditablePlanRowsState {
+        val curIdx = rows.indexOfFirst { it.uid == uid }
+        if (curIdx < 0) return this
+        val next = rows.toMutableList().apply { removeAt(curIdx) }
+        return copy(rows = next)
+    }
+
+    fun addStep(
+        title: String,
+        stepId: String = "step-${randomUuidString().take(8)}",
+    ): EditablePlanRowsState {
+        val newStep = PlanStep(
+            id = stepId,
+            title = title.trim(),
+            status = ProtocolConstants.PLAN_PENDING,
+        )
+        val newRow = EditablePlanStepRow(uid = nextUid, step = newStep)
+        return EditablePlanRowsState(
+            rows = rows + newRow,
+            nextUid = nextUid + 1L,
+        )
+    }
+}
+
 @Composable
 fun EditablePlanPane(
     sessionId: String,
@@ -96,15 +181,17 @@ fun EditablePlanPane(
 
     val snapshotSteps = uiState.plans[sessionId].orEmpty()
     var isEditing by rememberSaveable(sessionId) { mutableStateOf(false) }
-    var editedSteps by remember(sessionId) { mutableStateOf(snapshotSteps) }
+    var editState by remember(sessionId) { mutableStateOf(EditablePlanRowsState().resetFrom(snapshotSteps)) }
     var newStepTitle by rememberSaveable(sessionId) { mutableStateOf("") }
 
     LaunchedEffect(snapshotSteps, isEditing) {
         if (!isEditing) {
-            editedSteps = snapshotSteps
+            editState = editState.resetFrom(snapshotSteps)
         }
     }
 
+    val editedRows = editState.rows
+    val editedSteps = remember(editedRows) { editState.steps }
     val displayedSteps = if (isEditing) editedSteps else snapshotSteps
     val totalCount = displayedSteps.size
     val doneCount = displayedSteps.count { it.status == ProtocolConstants.PLAN_DONE }
@@ -122,9 +209,9 @@ fun EditablePlanPane(
     val isDirty = isEditing && (editedSteps != snapshotSteps || newStepTitle.isNotBlank())
 
     fun buildSanitizedSteps(): List<PlanStep> {
-        val base = editedSteps.mapNotNull { step ->
-            val trimmed = step.title.trim()
-            if (trimmed.isEmpty()) null else step.copy(title = trimmed)
+        val base = editedRows.mapNotNull { row ->
+            val trimmed = row.step.title.trim()
+            if (trimmed.isEmpty()) null else row.step.copy(title = trimmed)
         }
         val extra = newStepTitle.trim()
         return if (extra.isNotEmpty()) {
@@ -191,11 +278,11 @@ fun EditablePlanPane(
                     SkeinCompactSurface(
                         onClick = {
                             if (isEditing) {
-                                editedSteps = snapshotSteps
+                                editState = editState.resetFrom(snapshotSteps)
                                 newStepTitle = ""
                                 isEditing = false
                             } else {
-                                editedSteps = snapshotSteps
+                                editState = editState.resetFrom(snapshotSteps)
                                 isEditing = true
                             }
                         },
@@ -259,7 +346,7 @@ fun EditablePlanPane(
                     action = {
                         SkeinCompactSurface(
                             onClick = {
-                                editedSteps = snapshotSteps
+                                editState = editState.resetFrom(snapshotSteps)
                                 isEditing = true
                             },
                             shape = RoundedCornerShape(8.dp),
@@ -315,6 +402,7 @@ fun EditablePlanPane(
                                 step = step,
                                 shape = shape,
                                 onToggleStatus = {
+                                    if (idx !in snapshotSteps.indices) return@PlanStepReadRow
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val nextStatus = nextPlanStatus(step.status)
                                     val nextList = snapshotSteps.toMutableList().apply {
@@ -327,9 +415,10 @@ fun EditablePlanPane(
                     }
                 } else {
                     itemsIndexed(
-                        items = editedSteps,
-                        key = { idx, step -> step.id.ifBlank { "edit-step-$idx" } },
-                    ) { idx, step ->
+                        items = editedRows,
+                        key = { _, row -> row.uid },
+                    ) { idx, row ->
+                        val rowUid = row.uid
                         Box(
                             modifier = Modifier
                                 .animateItem()
@@ -337,44 +426,37 @@ fun EditablePlanPane(
                         ) {
                             PlanStepEditRow(
                                 index = idx,
-                                total = editedSteps.size,
-                                step = step,
+                                total = editedRows.size,
+                                step = row.step,
                                 onCycleStatus = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val nextStatus = nextPlanStatus(step.status)
-                                    editedSteps = editedSteps.toMutableList().apply {
-                                        this[idx] = step.copy(status = nextStatus)
+                                    val next = editState.cycleStatus(rowUid)
+                                    if (next !== editState) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        editState = next
                                     }
                                 },
                                 onTitleChanged = { updatedTitle ->
-                                    editedSteps = editedSteps.toMutableList().apply {
-                                        this[idx] = step.copy(title = updatedTitle)
-                                    }
+                                    editState = editState.updateTitle(rowUid, updatedTitle)
                                 },
                                 onMoveUp = {
-                                    if (idx > 0) {
+                                    val next = editState.moveUp(rowUid)
+                                    if (next !== editState) {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        editedSteps = editedSteps.toMutableList().apply {
-                                            val tmp = this[idx - 1]
-                                            this[idx - 1] = this[idx]
-                                            this[idx] = tmp
-                                        }
+                                        editState = next
                                     }
                                 },
                                 onMoveDown = {
-                                    if (idx < editedSteps.lastIndex) {
+                                    val next = editState.moveDown(rowUid)
+                                    if (next !== editState) {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        editedSteps = editedSteps.toMutableList().apply {
-                                            val tmp = this[idx + 1]
-                                            this[idx + 1] = this[idx]
-                                            this[idx] = tmp
-                                        }
+                                        editState = next
                                     }
                                 },
                                 onDelete = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    editedSteps = editedSteps.toMutableList().apply {
-                                        removeAt(idx)
+                                    val next = editState.delete(rowUid)
+                                    if (next !== editState) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        editState = next
                                     }
                                 },
                             )
@@ -438,12 +520,7 @@ fun EditablePlanPane(
                                     icon = Icons.Outlined.Add,
                                     contentDescription = skeinString(SkeinStr.plan_add_step_btn),
                                     onClick = {
-                                        val newStep = PlanStep(
-                                            id = "step-${randomUuidString().take(8)}",
-                                            title = newStepTitle.trim(),
-                                            status = ProtocolConstants.PLAN_PENDING,
-                                        )
-                                        editedSteps = editedSteps + newStep
+                                        editState = editState.addStep(newStepTitle)
                                         newStepTitle = ""
                                     },
                                     size = 28.dp,

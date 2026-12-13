@@ -55,18 +55,18 @@ func syncChatMarkdownTheme(dst *markdown.Theme, t *ui.Theme, spec ThemeSpec) {
 		ruleColor = t.TextMuted.Alpha(0.30)
 	}
 
-	// Prose base (14px, relaxed leading)
-	dst.FontSize = 14
-	dst.LineHeight = 1.62
-	dst.CodeLineHeight = 1.45
-	dst.Font = t.Font
+	// Prose base (15px native system sans, relaxed leading)
+	dst.FontSize = chatBodyFontSize
+	dst.LineHeight = chatBodyLineHeight
+	dst.CodeLineHeight = chatCodeLineHeight
+	dst.Font = platformChatFont()
 	dst.CodeFont = "" // leave empty so MyGo resolves its default monospace stack
 	dst.Text = t.Text
 	dst.Muted = t.TextMuted
 	dst.Link = t.Accent
 	dst.LinkWeight = s.Medium
 	dst.Strong = t.Text
-	dst.StrongWeight = s.Bold
+	dst.StrongWeight = s.Semibold
 
 	// Rhythm & list indentation
 	dst.BlockSpacing = 0.72
@@ -75,19 +75,19 @@ func syncChatMarkdownTheme(dst *markdown.Theme, t *ui.Theme, spec ThemeSpec) {
 
 	// Chat-proportional H1-H6 ladder: semibold, no bottom rules, H6 muted.
 	dst.Headings = [6]markdown.HeadingStyle{
-		{Size: 1.38, Weight: s.Semibold, Color: t.Text, Top: 1.35, Bottom: 0.48, Rule: false},
-		{Size: 1.22, Weight: s.Semibold, Color: t.Text, Top: 1.28, Bottom: 0.46, Rule: false},
-		{Size: 1.10, Weight: s.Semibold, Color: t.Text, Top: 1.18, Bottom: 0.42, Rule: false},
-		{Size: 1.00, Weight: s.Semibold, Color: t.Text, Top: 1.05, Bottom: 0.38, Rule: false},
-		{Size: 1.00, Weight: s.Semibold, Color: t.Text, Top: 1.00, Bottom: 0.36, Rule: false},
-		{Size: 1.00, Weight: s.Semibold, Color: t.TextMuted, Top: 1.00, Bottom: 0.36, Rule: false},
+		{Size: chatHeadingScale[0], Weight: s.Semibold, Color: t.Text, Top: 1.35, Bottom: 0.48, Rule: false},
+		{Size: chatHeadingScale[1], Weight: s.Semibold, Color: t.Text, Top: 1.28, Bottom: 0.46, Rule: false},
+		{Size: chatHeadingScale[2], Weight: s.Semibold, Color: t.Text, Top: 1.18, Bottom: 0.42, Rule: false},
+		{Size: chatHeadingScale[3], Weight: s.Semibold, Color: t.Text, Top: 1.05, Bottom: 0.38, Rule: false},
+		{Size: chatHeadingScale[4], Weight: s.Semibold, Color: t.Text, Top: 1.00, Bottom: 0.36, Rule: false},
+		{Size: chatHeadingScale[5], Weight: s.Semibold, Color: t.TextMuted, Top: 1.00, Bottom: 0.36, Rule: false},
 	}
 
-	// Inline code (foreground/9% pill, 0.86em)
+	// Inline code (foreground/9% pill, 13px at 15px prose)
 	dst.Code = t.Text
 	dst.CodeBackground = t.Text.Alpha(0.09)
-	dst.CodeSize = 0.86
-	dst.InlineCodeSize = 0.86
+	dst.CodeSize = chatCodeSizeRatio
+	dst.InlineCodeSize = chatCodeSizeRatio
 
 	// Editorial blockquotes & semantic GitHub alerts
 	dst.QuoteBar = t.Text.Alpha(0.32)
@@ -322,7 +322,7 @@ func (app *App) renderUnifiedCodeBlock(b *markdown.CodeBlockView) ui.Element {
 					ui.Text(title).
 						Style(
 							s.Font("monospace"),
-							s.FontSize(11),
+							s.FontSize(chatDetailFontSize),
 							s.SingleLine(true),
 							s.MinWidth(0),
 							s.TextColor(s.Palette.TextMuted),

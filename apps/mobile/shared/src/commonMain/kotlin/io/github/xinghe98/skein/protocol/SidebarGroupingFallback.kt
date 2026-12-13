@@ -6,6 +6,72 @@ private const val GO_ZERO_TIMESTAMP_PREFIX = "0001-01-01"
 private const val CANONICAL_HARNESS_ANTIGRAVITY = "antigravity"
 
 /**
+ * Semantic left-edge status dot rendered on a session card across desktop and mobile clients.
+ * Mirrors Go `internal/client/sidebar_group.go` (`SessionCardStatusDot`).
+ */
+enum class SessionCardStatusDot {
+    NONE,
+    NEEDS_INPUT,
+    WORKING,
+    COMPLETED_UNREAD,
+}
+
+/**
+ * Resolves the left status dot for a session card using deterministic cross-platform priority
+ * matching Go `client.ResolveSessionCardStatusDot`:
+ *  1. Needs input (pending approval / question / `waiting_approval`)
+ *  2. Working (actively running / streaming)
+ *  3. Completed unread (unread settled session; never mislabels errored sessions)
+ *  4. None (completed & read or archived cards stay unchanged with no left dot)
+ */
+fun resolveSessionCardStatusDot(
+    status: String,
+    isRunning: Boolean,
+    hasPendingApproval: Boolean,
+    unread: Boolean,
+    archived: Boolean,
+): SessionCardStatusDot {
+    if (archived) return SessionCardStatusDot.NONE
+    val normalized = status.trim().lowercase()
+    if (hasPendingApproval || normalized == ProtocolConstants.SESSION_WAITING_APPROVAL) {
+        return SessionCardStatusDot.NEEDS_INPUT
+    }
+    if (isRunning || normalized == ProtocolConstants.SESSION_RUNNING) {
+        return SessionCardStatusDot.WORKING
+    }
+    if (unread && normalized != ProtocolConstants.SESSION_ERROR) {
+        return SessionCardStatusDot.COMPLETED_UNREAD
+    }
+    return SessionCardStatusDot.NONE
+}
+
+/**
+ * Reports whether [session] should be presented as actively working across desktop and mobile
+ * session cards, status dots, filters, and composers. Mirrors Go `client.IsSessionEffectivelyRunning`:
+ * archived, waiting-approval, errored, and stopped sessions never report as running; otherwise
+ * either authoritative `running` status or an in-flight streaming message / uncompleted thought
+ * block in [timeline] qualifies as running.
+ */
+fun isSessionEffectivelyRunning(
+    session: Session?,
+    timeline: SessionTimeline?,
+): Boolean {
+    if (session == null || session.archived) return false
+    val normalized = session.status.trim().lowercase()
+    when (normalized) {
+        ProtocolConstants.SESSION_WAITING_APPROVAL,
+        ProtocolConstants.SESSION_ERROR,
+        ProtocolConstants.SESSION_STOPPED,
+        -> return false
+        ProtocolConstants.SESSION_RUNNING -> return true
+    }
+    if (timeline == null) return false
+    if (timeline.messages.any { it.streaming }) return true
+    if (timeline.thoughts.any { !it.completed }) return true
+    return false
+}
+
+/**
  * Pure Kotlin Multiplatform fallback mirror of Go `internal/client/sidebar_group.go`
  * (`GroupSessions`). Zero `java.*` or Android platform imports so both Android JVM
  * and iOS Kotlin/Native compile cleanly.
@@ -46,6 +112,23 @@ object SidebarGroupingFallback {
     }
 
     /**
+     * Resolves the effective status for [sessionStatusBucket], promoting sessions with in-flight
+     * streaming messages or uncompleted thought blocks to `running` unless they are already
+     * waiting for approval or errored (mirrors Go `internal/client/sidebar_group.go`).
+     */
+    internal fun effectiveStatusForBucket(sess: Session, timeline: SessionTimeline?): String {
+        val norm = sess.status.trim().lowercase()
+        return if (norm != ProtocolConstants.SESSION_WAITING_APPROVAL &&
+            norm != ProtocolConstants.SESSION_ERROR &&
+            isSessionEffectivelyRunning(sess, timeline)
+        ) {
+            ProtocolConstants.SESSION_RUNNING
+        } else {
+            sess.status
+        }
+    }
+
+    /**
      * Classifies a session into the three canonical attention/status tiers:
      * `"needs_you"`, `"working"`, or `"settled"`.
      */
@@ -75,29 +158,52 @@ object SidebarGroupingFallback {
     ): List<SidebarGroup> {
         val q = query.trim().lowercase()
         val projectById = HashMap<String, Project>(snap.projects.size).apply {
-            snap.projects.forEach { put(it.id, it) }
+            snap.projects.forEach { proj ->
+                val pid = proj.id.trim()
+                if (pid.isNotEmpty() && !containsKey(pid)) {
+                    put(pid, proj)
+                }
+            }
         }
         val hostById = HashMap<String, HostState>(snap.hosts.size).apply {
-            snap.hosts.forEach { put(it.host.id, it) }
+            snap.hosts.forEach { hs ->
+                val hid = hs.host.id.trim()
+                if (hid.isNotEmpty() && !containsKey(hid)) {
+                    put(hid, hs)
+                }
+            }
         }
 
+        val seenSessionIds = HashSet<String>(snap.sessions.size)
         val sessions = ArrayList<Session>(snap.sessions.size)
         for (sess in snap.sessions.values) {
-            if (q.isNotEmpty() && !sessionMatchesSidebarQuery(sess, projectById[sess.projectId], hostById[sess.hostId], q)) {
+            val sid = sess.id.trim()
+            if (sid.isEmpty() || !seenSessionIds.add(sid)) {
                 continue
             }
-            sessions.add(sess)
+            val normalizedSess = if (sid == sess.id) sess else sess.copy(id = sid)
+            if (q.isNotEmpty() &&
+                !sessionMatchesSidebarQuery(
+                    normalizedSess,
+                    projectById[normalizedSess.projectId.trim()],
+                    hostById[normalizedSess.hostId.trim()],
+                    q,
+                )
+            ) {
+                continue
+            }
+            sessions.add(normalizedSess)
         }
         sortSessionsForSidebar(sessions, sortOrder)
 
-        return when (mode) {
+        val rawGroups = when (mode) {
             SessionGroupMode.PROJECTS -> groupSessionsByProject(snap, sessions, projectById, hostById, q)
             SessionGroupMode.ATTENTION -> groupSessionsForAttention(snap, sessions)
             SessionGroupMode.STATUS -> groupSessionsByStatus(snap, sessions)
             SessionGroupMode.HOST -> groupSessionsByHost(sessions, hostById)
             SessionGroupMode.HARNESS -> groupSessionsByHarness(sessions)
             SessionGroupMode.RECENT -> {
-                val ids = sessions.map { it.id }
+                val ids = sessions.map { it.id }.distinct()
                 if (ids.isEmpty()) {
                     emptyList()
                 } else {
@@ -113,6 +219,40 @@ object SidebarGroupingFallback {
                 }
             }
         }
+        return sanitizeGroups(rawGroups)
+    }
+
+    fun sanitizeGroups(groups: List<SidebarGroup>): List<SidebarGroup> {
+        if (groups.isEmpty()) return emptyList()
+        val byKey = LinkedHashMap<String, SidebarGroup>(groups.size)
+        for (group in groups) {
+            val cleanKey = group.key.trim()
+            if (cleanKey.isEmpty()) continue
+            val cleanIds = group.sessionIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            val existing = byKey[cleanKey]
+            if (existing == null) {
+                byKey[cleanKey] = if (
+                    cleanKey == group.key &&
+                    cleanIds == group.sessionIds &&
+                    group.totalCount == cleanIds.size
+                ) {
+                    group
+                } else {
+                    group.copy(
+                        key = cleanKey,
+                        sessionIds = cleanIds,
+                        totalCount = cleanIds.size,
+                    )
+                }
+            } else {
+                val mergedIds = (existing.sessionIds + cleanIds).distinct()
+                byKey[cleanKey] = existing.copy(
+                    sessionIds = mergedIds,
+                    totalCount = mergedIds.size,
+                )
+            }
+        }
+        return ArrayList(byKey.values)
     }
 
     fun groupSessions(
@@ -144,20 +284,23 @@ object SidebarGroupingFallback {
         val seen = HashSet<String>(snap.projects.size)
 
         for (proj in snap.projects) {
-            seen.add(proj.id)
-            val list = byProj[proj.id].orEmpty()
+            val projId = proj.id.trim()
+            if (projId.isEmpty() || !seen.add(projId)) {
+                continue
+            }
+            val list = byProj[projId].orEmpty()
             if (query.isNotEmpty() && list.isEmpty()) {
                 continue
             }
-            val hostLabel = hostById[proj.hostId]?.host?.name?.trim()?.takeIf { it.isNotEmpty() } ?: proj.hostId
-            val ids = list.map { it.id }
+            val hostLabel = hostById[proj.hostId.trim()]?.host?.name?.trim()?.takeIf { it.isNotEmpty() } ?: proj.hostId
+            val ids = list.map { it.id }.distinct()
             out.add(
                 SidebarGroup(
-                    key = "project:${proj.id}",
+                    key = "project:$projId",
                     kind = "project",
-                    label = proj.name.trim().ifEmpty { proj.id },
+                    label = proj.name.trim().ifEmpty { projId },
                     subtitle = hostLabel,
-                    projectId = proj.id,
+                    projectId = projId,
                     hostId = proj.hostId,
                     sessionIds = ids,
                     totalCount = ids.size,
@@ -168,7 +311,7 @@ object SidebarGroupingFallback {
         val orphanIds = byProj.keys.filter { it !in seen }.sorted()
         for (pid in orphanIds) {
             val list = byProj[pid].orEmpty()
-            val ids = list.map { it.id }
+            val ids = list.map { it.id }.distinct()
             val label = projectById[pid]?.name?.trim()?.takeIf { it.isNotEmpty() } ?: pid
             out.add(
                 SidebarGroup(
@@ -193,7 +336,8 @@ object SidebarGroupingFallback {
         val settled = ArrayList<String>()
         for (sess in sessions) {
             val hasAppr = snap.approvals[sess.id].orEmpty().isNotEmpty() || sess.unreadApprovals > 0
-            when (sessionStatusBucket(sess.status, hasAppr)) {
+            val effStatus = effectiveStatusForBucket(sess, snap.timelines[sess.id])
+            when (sessionStatusBucket(effStatus, hasAppr)) {
                 ProtocolConstants.SIDEBAR_STATUS_NEEDS_YOU -> needsYou.add(sess.id)
                 ProtocolConstants.SIDEBAR_STATUS_WORKING -> working.add(sess.id)
                 else -> settled.add(sess.id)
@@ -227,7 +371,8 @@ object SidebarGroupingFallback {
         }
         for (sess in sessions) {
             val hasAppr = snap.approvals[sess.id].orEmpty().isNotEmpty() || sess.unreadApprovals > 0
-            val bucket = sessionStatusBucket(sess.status, hasAppr)
+            val effStatus = effectiveStatusForBucket(sess, snap.timelines[sess.id])
+            val bucket = sessionStatusBucket(effStatus, hasAppr)
             buckets.getValue(bucket).add(sess.id)
         }
 

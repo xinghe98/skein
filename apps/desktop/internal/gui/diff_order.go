@@ -41,8 +41,8 @@ func OrderDiffFiles(files []protocol.DiffFileStat, mode string) []OrderedDiffFil
 	return protocol.OrderDiffFiles(files, mode)
 }
 
-// OrderDiffFilesForProfile orders changed files using profile-aware importance rules
+// OrderDiffFilesForWorkspace orders changed files using workspace-kind-aware importance rules
 // shared identically across desktop and mobile clients.
-func OrderDiffFilesForProfile(files []protocol.DiffFileStat, mode string, profile protocol.WorkspaceProfile) []OrderedDiffFile {
-	return client.OrderDiffFilesForProfile(files, mode, profile)
+func OrderDiffFilesForWorkspace(files []protocol.DiffFileStat, mode string, kind protocol.WorkspaceKind) []OrderedDiffFile {
+	return client.OrderDiffFilesForWorkspace(files, mode, kind)
 }

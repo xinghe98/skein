@@ -71,7 +71,6 @@ type officeMockRPCServer struct {
 	toolchain     protocol.OfficeToolchainReport
 	stagedFiles   []string
 	restoredIDs   []string
-	profileSets   []protocol.WorkspaceProfile
 	sheetRequests []string
 }
 
@@ -138,15 +137,6 @@ func (s *officeMockRPCServer) serve(st *officeMockPipeStream) {
 			sendOK([]protocol.ApprovalRequest{})
 		case protocol.MethodWorktreeList:
 			sendOK([]protocol.WorktreeInfo{})
-		case protocol.MethodProjectSetProfile:
-			var p protocol.ProjectSetProfileParams
-			_ = json.Unmarshal(req.Params, &p)
-			s.mu.Lock()
-			s.project.WorkspaceProfile = p.WorkspaceProfile
-			s.profileSets = append(s.profileSets, p.WorkspaceProfile)
-			proj := s.project
-			s.mu.Unlock()
-			sendOK(proj)
 		case protocol.MethodWorkspaceArtifacts:
 			s.mu.Lock()
 			arts := append([]protocol.ArtifactInfo(nil), s.artifacts...)
@@ -309,8 +299,34 @@ func TestOfficePlainFolderOpenAdaptiveUIAndRightTabDefault(t *testing.T) {
 	defer app.Close()
 
 	tt := ui.NewTester(app.View, 1380, 860)
+
+	// Default Git repository uses Code defaults (Diff first) with zero manual profile toggle UI.
+	gitProj := app.activeProject()
+	if gitProj == nil || !gitProj.IsGit() || app.activeWorkspaceKind() != protocol.WorkspaceKindGit {
+		t.Fatalf("expected default active workspace to be Git, got proj=%v kind=%q", gitProj, app.activeWorkspaceKind())
+	}
+	gitTabs := app.rightPanelTabsForActiveWorkspace()
+	wantGitTabs := []int{rightTabDiff, rightTabFiles, rightTabPlan, rightTabArtifacts, rightTabOutline}
+	if len(gitTabs) != len(wantGitTabs) {
+		t.Fatalf("Git right panel tabs = %v, want %v", gitTabs, wantGitTabs)
+	}
+	for i := range wantGitTabs {
+		if gitTabs[i] != wantGitTabs[i] {
+			t.Fatalf("Git right panel tab[%d] = %d, want %d (all=%v)", i, gitTabs[i], wantGitTabs[i], gitTabs)
+		}
+	}
+	if tt.HasText("Workspace Profile") {
+		t.Fatalf("expected no manual Workspace Profile UI in header; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Wide Reading") {
+		t.Fatalf("expected quiet Wide Reading toggle preserved in header; texts=%v", tt.Texts())
+	}
+
 	app.openProjectModal(false)
 	tt.Frame()
+	if tt.HasText("Workspace Profile") {
+		t.Fatalf("expected no manual Workspace Profile selector in project modal; texts=%v", tt.Texts())
+	}
 
 	// Opening a non-Git plain folder succeeds without ProjectErrNotGitRepo!
 	app.submitOpenProject(folderDir)
@@ -326,13 +342,23 @@ func TestOfficePlainFolderOpenAdaptiveUIAndRightTabDefault(t *testing.T) {
 	if pg.WorkspaceKind != protocol.WorkspaceKindFolder || pg.IsGit() {
 		t.Fatalf("expected WorkspaceKindFolder, got kind=%q", pg.WorkspaceKind)
 	}
-	if pg.EffectiveProfile() != protocol.WorkspaceProfileOffice {
-		t.Fatalf("expected plain folder EffectiveProfile=office, got %q", pg.EffectiveProfile())
+	if pg.EffectiveWorkspaceKind() != protocol.WorkspaceKindFolder || app.activeWorkspaceKind() != protocol.WorkspaceKindFolder {
+		t.Fatalf("expected plain folder EffectiveWorkspaceKind=folder, got pg=%q app=%q", pg.EffectiveWorkspaceKind(), app.activeWorkspaceKind())
 	}
 
-	// Default right panel tab switches to Artifacts for Office profile.
+	// Default right panel tab switches to Artifacts for plain folder and hides empty Git Diff tab.
 	if app.rightTab != rightTabArtifacts {
-		t.Fatalf("expected rightTab=%d (Artifacts) for Office folder, got %d", rightTabArtifacts, app.rightTab)
+		t.Fatalf("expected rightTab=%d (Artifacts) for plain folder, got %d", rightTabArtifacts, app.rightTab)
+	}
+	folderTabs := app.rightPanelTabsForActiveWorkspace()
+	wantFolderTabs := []int{rightTabArtifacts, rightTabFiles, rightTabOutline, rightTabPlan}
+	if len(folderTabs) != len(wantFolderTabs) {
+		t.Fatalf("Folder right panel tabs = %v, want %v", folderTabs, wantFolderTabs)
+	}
+	for i := range wantFolderTabs {
+		if folderTabs[i] != wantFolderTabs[i] {
+			t.Fatalf("Folder right panel tab[%d] = %d, want %d (all=%v)", i, folderTabs[i], wantFolderTabs[i], folderTabs)
+		}
 	}
 
 	// Git Commit button must be hidden in non-Git Folder workspace even if a thread has diff stats.
@@ -347,17 +373,28 @@ func TestOfficePlainFolderOpenAdaptiveUIAndRightTabDefault(t *testing.T) {
 		t.Fatalf("expected Git Commit button hidden for non-Git folder workspace; texts=%v", tt.Texts())
 	}
 
-	// Opening Where popover on non-Git folder shows Folder Workspace menu without "+ New isolated worktree".
+	// Opening Where popover on non-Git folder shows Folder Workspace menu + read-only Folder badge without worktree creation or manual profile selector.
 	app.openWherePopover()
 	tt.Frame()
-	if !tt.HasText("Folder Workspace") {
-		t.Fatalf("expected Folder Workspace menu in Where popover; texts=%v", tt.Texts())
+	if !tt.HasText("Folder Workspace") || !tt.HasText("Folder") {
+		t.Fatalf("expected Folder Workspace menu and Folder badge in Where popover; texts=%v", tt.Texts())
 	}
 	if tt.HasText("New isolated worktree") {
 		t.Fatalf("expected Git worktree creation hidden for plain folder; texts=%v", tt.Texts())
 	}
+	if tt.HasText("Workspace Profile") {
+		t.Fatalf("expected no manual Workspace Profile selector in Where popover; texts=%v", tt.Texts())
+	}
 	app.closeWherePopover()
 	tt.Frame()
+
+	// Switching back to the Git project automatically restores Diff default tab and Code tab order.
+	app.focusProject(gitProj)
+	tt.Frame()
+	if app.activeWorkspaceKind() != protocol.WorkspaceKindGit || app.rightTab != rightTabDiff {
+		t.Fatalf("expected Git project switch to restore kind=git and rightTab=%d, got kind=%q tab=%d",
+			rightTabDiff, app.activeWorkspaceKind(), app.rightTab)
+	}
 }
 
 func TestOfficeQuotedMentionWithSpacesAndCJK(t *testing.T) {
@@ -484,12 +521,11 @@ func TestOfficeLivePoolArtifactsPreviewBackupsMemoriesToolchainAndHygiene(t *tes
 	srv := &officeMockRPCServer{
 		hostID: "host-local",
 		project: protocol.Project{
-			ID:               "proj-office",
-			HostID:           "host-local",
-			Name:             "Finance Q1",
-			RootPath:         wsDir,
-			WorkspaceKind:    protocol.WorkspaceKindFolder,
-			WorkspaceProfile: protocol.WorkspaceProfileOffice,
+			ID:            "proj-office",
+			HostID:        "host-local",
+			Name:          "Finance Q1",
+			RootPath:      wsDir,
+			WorkspaceKind: protocol.WorkspaceKindFolder,
 		},
 		session: protocol.Session{
 			ID:         "sess-office-1",
@@ -602,7 +638,10 @@ func TestOfficeLivePoolArtifactsPreviewBackupsMemoriesToolchainAndHygiene(t *tes
 		return len(app.projects) == 1 && app.activeThread() != nil
 	}, "live pool project and session sync")
 
-	// 1. Right panel opens to Artifacts tab and lists workspace deliverables.
+	// 1. Plain folder workspace automatically defaults to Artifacts tab and lists workspace deliverables.
+	if app.rightTab != rightTabArtifacts {
+		t.Fatalf("expected live pool plain folder project to default to rightTabArtifacts (%d), got %d", rightTabArtifacts, app.rightTab)
+	}
 	app.setRightTab(rightTabArtifacts)
 	waitOfficeCond(t, tt, 3*time.Second, func() bool {
 		return tt.HasText("Q1 财务报表.xlsx") && tt.HasText("summary.pdf")
@@ -679,9 +718,15 @@ func TestOfficeLivePoolArtifactsPreviewBackupsMemoriesToolchainAndHygiene(t *tes
 			app.wideReading, app.autoApproveSafeOfficeCommands, app.backupBeforeOfficeOverwrite)
 	}
 
-	// 5. Settings -> Projects: Workspace Profile switch + Memories CRUD.
+	// 5. Settings -> Projects: read-only Folder kind badge + Memories CRUD (no manual Workspace Profile control).
 	app.selectSettingsPage(settingsPageProjects)
 	tt.Frame()
+	if !tt.HasText("Folder") {
+		t.Fatalf("expected read-only Folder workspace kind badge on Settings -> Projects; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Workspace Profile") {
+		t.Fatalf("expected no manual Workspace Profile control on Settings -> Projects; texts=%v", tt.Texts())
+	}
 	if !tt.HasText("Memories & Templates") {
 		t.Fatalf("expected Memories & Templates button on Settings -> Projects; texts=%v", tt.Texts())
 	}
@@ -705,14 +750,6 @@ func TestOfficeLivePoolArtifactsPreviewBackupsMemoriesToolchainAndHygiene(t *tes
 		recs := app.projectMemories["proj-office"]
 		return len(recs) == 1 && recs[0].Key == "report-tone" && !tt.HasText("Always format RMB")
 	}, "project memory deleted")
-
-	// Also verify SetProjectProfile RPC from Settings -> Projects segmented control.
-	app.setProjectWorkspaceProfile(app.projects[0], protocol.WorkspaceProfileCode)
-	waitOfficeCond(t, tt, 3*time.Second, func() bool {
-		srv.mu.Lock()
-		defer srv.mu.Unlock()
-		return len(srv.profileSets) == 1 && srv.profileSets[0] == protocol.WorkspaceProfileCode
-	}, "SetProjectProfile RPC completed")
 
 	app.closeSettings()
 	tt.Frame()
@@ -838,14 +875,19 @@ func TestOfficeAssistantExportOutlineAndMarkdownLoadImage(t *testing.T) {
 		t.Fatal("expected outside-workspace absolute image path rejected")
 	}
 
-	// 3. Verify Office profile diff ordering puts deliverables ahead of code files.
-	ordered := OrderDiffFilesForProfile([]protocol.DiffFileStat{
-		{Path: "scripts/build.py", Status: "M"},
+	// 3. Verify workspace-kind-driven diff ordering: Folder ranks deliverables Core, Git ranks source files Core.
+	sampleFiles := []protocol.DiffFileStat{
+		{Path: "internal/daemon/server.go", Status: "M"},
 		{Path: "reports/Q1.xlsx", Status: "A"},
 		{Path: "reports/deck.pptx", Status: "M"},
-	}, string(DiffOrderSmart), protocol.WorkspaceProfileOffice)
-	if len(ordered) != 3 || ordered[0].Stat.Path != "reports/Q1.xlsx" {
-		t.Fatalf("expected XLSX deliverable ranked first in office profile, got %+v", ordered)
+	}
+	folderOrdered := OrderDiffFilesForWorkspace(sampleFiles, string(DiffOrderSmart), protocol.WorkspaceKindFolder)
+	if len(folderOrdered) != 3 || folderOrdered[0].Stat.Path != "reports/Q1.xlsx" || folderOrdered[0].Importance != DiffImportanceCore {
+		t.Fatalf("expected XLSX deliverable ranked Core first in folder workspace, got %+v", folderOrdered)
+	}
+	gitOrdered := OrderDiffFilesForWorkspace(sampleFiles, string(DiffOrderSmart), protocol.WorkspaceKindGit)
+	if len(gitOrdered) != 3 || gitOrdered[0].Stat.Path != "internal/daemon/server.go" || gitOrdered[0].Importance != DiffImportanceCore {
+		t.Fatalf("expected Go source file ranked Core first in Git workspace, got %+v", gitOrdered)
 	}
 
 	// Ensure base64 import stays verified on image data encoding path.

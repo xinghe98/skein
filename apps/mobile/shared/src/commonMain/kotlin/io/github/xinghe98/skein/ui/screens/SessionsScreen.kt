@@ -102,6 +102,8 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -118,11 +120,14 @@ import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.Session
+import io.github.xinghe98.skein.protocol.SessionCardStatusDot
 import io.github.xinghe98.skein.protocol.SessionDigest
 import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
+import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
+import io.github.xinghe98.skein.protocol.resolveSessionCardStatusDot
 import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SessionFilter
 import io.github.xinghe98.skein.state.SkeinThemeId
@@ -143,6 +148,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
+import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
@@ -315,15 +321,16 @@ fun SessionsScreen(
                 s.status == ProtocolConstants.SESSION_ERROR
         }
     }
-    val runningBadgeCount = remember(allUnarchived) {
-        allUnarchived.count { s -> s.status == ProtocolConstants.SESSION_RUNNING }
+    val runningBadgeCount = remember(allUnarchived, uiState.timelines) {
+        allUnarchived.count { s -> isSessionEffectivelyRunning(s, uiState.timelines[s.id]) }
     }
 
     fun matchesFilter(session: Session): Boolean =
-        matchesSessionFilter(session, uiState.sessionFilter)
+        matchesSessionFilter(session, uiState.sessionFilter, uiState.timelines[session.id])
 
     val rawGroups = remember(
         uiState.sessions,
+        uiState.timelines,
         uiState.projects,
         uiState.hosts,
         uiState.approvals,
@@ -356,7 +363,7 @@ fun SessionsScreen(
             if (!includeArchived && sess.archived) return@mapNotNull null
             if (!matchesFilter(sess)) return@mapNotNull null
             sess
-        }
+        }.distinctBy { it.id }
 
     val archivedSessions = remember(rawGroups, uiState.sessions, uiState.archivedSessions, uiState.sortOrder) {
         val merged = LinkedHashMap<String, Session>()
@@ -448,7 +455,6 @@ fun SessionsScreen(
                     icon = Icons.Outlined.Archive,
                     contentDescription = skeinString(SkeinStr.archived_sessions_open_cd),
                     onClick = actions.onOpenArchivedSessions,
-                    badgeCount = archivedSessions.size,
                     size = 32.dp,
                     iconSize = 16.dp,
                 )
@@ -517,18 +523,23 @@ fun SessionsScreen(
 
             when (uiState.groupMode) {
                 SessionGroupMode.ATTENTION -> {
-                    val orderedUnarchived = rawGroups.flatMap { resolveGroupSessions(it, includeArchived = false) }
+                    val orderedUnarchived = rawGroups
+                        .flatMap { resolveGroupSessions(it, includeArchived = false) }
+                        .distinctBy { it.id }
                     val needsYouList = orderedUnarchived.filter { s ->
                         val hasAppr = approvalsBySession[s.id].orEmpty().isNotEmpty() || s.unreadApprovals > 0
-                        SidebarGroupingFallback.sessionStatusBucket(s.status, hasAppr) == ProtocolConstants.SIDEBAR_STATUS_NEEDS_YOU
+                        val effStatus = SidebarGroupingFallback.effectiveStatusForBucket(s, uiState.timelines[s.id])
+                        SidebarGroupingFallback.sessionStatusBucket(effStatus, hasAppr) == ProtocolConstants.SIDEBAR_STATUS_NEEDS_YOU
                     }
                     val workingList = orderedUnarchived.filter { s ->
                         val hasAppr = approvalsBySession[s.id].orEmpty().isNotEmpty() || s.unreadApprovals > 0
-                        SidebarGroupingFallback.sessionStatusBucket(s.status, hasAppr) == ProtocolConstants.SIDEBAR_STATUS_WORKING
+                        val effStatus = SidebarGroupingFallback.effectiveStatusForBucket(s, uiState.timelines[s.id])
+                        SidebarGroupingFallback.sessionStatusBucket(effStatus, hasAppr) == ProtocolConstants.SIDEBAR_STATUS_WORKING
                     }
                     val readyList = orderedUnarchived.filter { s ->
                         val hasAppr = approvalsBySession[s.id].orEmpty().isNotEmpty() || s.unreadApprovals > 0
-                        SidebarGroupingFallback.sessionStatusBucket(s.status, hasAppr) == ProtocolConstants.SIDEBAR_STATUS_SETTLED
+                        val effStatus = SidebarGroupingFallback.effectiveStatusForBucket(s, uiState.timelines[s.id])
+                        SidebarGroupingFallback.sessionStatusBucket(effStatus, hasAppr) == ProtocolConstants.SIDEBAR_STATUS_SETTLED
                     }
 
                     if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && !uiState.projectModalDismissedEmpty) {
@@ -698,7 +709,6 @@ fun SessionsScreen(
                             item(key = "header-archived") {
                                 SkeinSectionHeader(
                                     title = skeinString(SkeinStr.sidebar_archived_badge),
-                                    count = archivedSessions.size,
                                     accentColor = tokens.statusMuted,
                                     collapsed = !uiState.showArchivedSessions,
                                     onToggle = { actions.onSetShowArchivedSessions(!uiState.showArchivedSessions) },
@@ -745,7 +755,7 @@ fun SessionsScreen(
                         } else {
                             null
                         }
-                    }
+                    }.distinctBy { it.first.key }
 
                     if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && !uiState.projectModalDismissedEmpty) {
                         item(key = "projects-empty") {
@@ -765,12 +775,13 @@ fun SessionsScreen(
                             )
                         }
                     } else {
-                        projectDisplayGroups.forEach { (group, groupSessions) ->
+                        projectDisplayGroups.forEachIndexed { groupIdx, (group, groupSessions) ->
+                            val groupKey = group.key.ifBlank { "idx-$groupIdx" }
                             val isCollapsed = group.key in uiState.collapsedGroupKeys
                             val registeredProject = projectMap[group.projectId]
 
                             if (registeredProject != null) {
-                                item(key = "proj-hdr:${group.key}") {
+                                item(key = "proj-hdr:$groupKey") {
                                     ProjectSectionHeader(
                                         project = registeredProject,
                                         sessionCount = groupSessions.size,
@@ -794,9 +805,6 @@ fun SessionsScreen(
                                                 )
                                             }
                                         },
-                                        onSetProfile = { profile ->
-                                            actions.onSetProjectProfile(registeredProject.hostId, registeredProject.id, profile)
-                                        },
                                         onRemoveProject = {
                                             actions.onRemoveProject(registeredProject.hostId, registeredProject.id)
                                         },
@@ -804,7 +812,7 @@ fun SessionsScreen(
                                     )
                                 }
                             } else {
-                                item(key = "proj-orphan-hdr:${group.key}") {
+                                item(key = "proj-orphan-hdr:$groupKey") {
                                     val orphanTitle = if (group.projectId.isBlank() || group.projectId == "unassigned") {
                                         skeinString(SkeinStr.sidebar_no_project)
                                     } else {
@@ -823,7 +831,7 @@ fun SessionsScreen(
 
                             if (!isCollapsed) {
                                 if (groupSessions.isEmpty() && registeredProject != null) {
-                                    item(key = "proj-empty:${group.key}") {
+                                    item(key = "proj-empty:$groupKey") {
                                         Box(
                                             modifier = Modifier
                                                 .animateItem()
@@ -864,7 +872,7 @@ fun SessionsScreen(
                                     }
                                 } else {
                                     skeinSessionBucketItems(
-                                        keyPrefix = "pj:${group.key}",
+                                        keyPrefix = "pj:$groupKey",
                                         sessions = groupSessions,
                                         uiState = uiState,
                                         actions = actions,
@@ -900,7 +908,7 @@ fun SessionsScreen(
                     val displayGroups = rawGroups.mapNotNull { group ->
                         val sessionsInGroup = resolveGroupSessions(group)
                         if (sessionsInGroup.isNotEmpty()) group to sessionsInGroup else null
-                    }
+                    }.distinctBy { it.first.key }
 
                     if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && !uiState.projectModalDismissedEmpty) {
                         item(key = "grouped-empty-onboarding") {
@@ -920,9 +928,10 @@ fun SessionsScreen(
                             )
                         }
                     } else {
-                        displayGroups.forEach { (group, groupSessions) ->
+                        displayGroups.forEachIndexed { groupIdx, (group, groupSessions) ->
+                            val groupKey = group.key.ifBlank { "idx-$groupIdx" }
                             val isCollapsed = group.key in uiState.collapsedGroupKeys
-                            item(key = "sec-hdr:${group.key}") {
+                            item(key = "sec-hdr:$groupKey") {
                                 when (uiState.groupMode) {
                                     SessionGroupMode.STATUS -> {
                                         val dotColor = when (group.label) {
@@ -997,7 +1006,7 @@ fun SessionsScreen(
 
                             if (!isCollapsed) {
                                 skeinSessionBucketItems(
-                                    keyPrefix = "grp:${group.key}",
+                                    keyPrefix = "grp:$groupKey",
                                     sessions = groupSessions,
                                     uiState = uiState,
                                     actions = actions,
@@ -1026,7 +1035,7 @@ fun SessionsScreen(
                 }
 
                 SessionGroupMode.RECENT -> {
-                    val recentSessions = rawGroups.flatMap { resolveGroupSessions(it) }
+                    val recentSessions = rawGroups.flatMap { resolveGroupSessions(it) }.distinctBy { it.id }
                     if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && !uiState.projectModalDismissedEmpty) {
                         item(key = "recent-empty-onboarding") {
                             Box(modifier = Modifier.padding(horizontal = horizontalPad, vertical = Space2)) {
@@ -1238,7 +1247,10 @@ private fun LazyListScope.skeinSessionBucketItems(
     onRequestRename: (Session) -> Unit,
     onRequestDelete: (Session) -> Unit,
 ) {
-    itemsIndexed(sessions, key = { _, s -> "$keyPrefix:${s.id}" }) { index, session ->
+    val bucketKeys = buildUniqueLazyKeys(sessions) { idx, s ->
+        "$keyPrefix:${s.id.ifBlank { "idx-$idx" }}"
+    }
+    itemsIndexed(sessions, key = { idx, _ -> bucketKeys[idx] }) { index, session ->
         val shape = skeinSegmentShape(index, sessions.size, outer = 12.dp, inner = 0.dp)
         val showDivider = index < sessions.lastIndex
         val pendingApprovals = approvalsBySession[session.id].orEmpty()
@@ -1306,6 +1318,7 @@ private fun LazyListScope.skeinSessionBucketItems(
                     showBottomDivider = showDivider,
                     selected = session.id == selectedSessionId,
                     showProjectBadge = showProjectBadge,
+                    isEffectivelyRunning = isSessionEffectivelyRunning(session, uiState.timelines[session.id]),
                     onClick = {
                         if (isSwipeRevealedOrOffset) {
                             onDismissSwipe()
@@ -2046,6 +2059,7 @@ internal fun SkeinSessionRow(
     showBottomDivider: Boolean,
     selected: Boolean,
     showProjectBadge: Boolean,
+    isEffectivelyRunning: Boolean = isSessionEffectivelyRunning(session, null),
     onClick: () -> Unit,
     onBeforeOpenMenu: () -> Unit = {},
     onRename: () -> Unit,
@@ -2057,6 +2071,7 @@ internal fun SkeinSessionRow(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
     val haptics = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -2064,8 +2079,15 @@ internal fun SkeinSessionRow(
         pendingApprovalCount > 0 ||
         pendingApproval != null
     val isError = session.status == ProtocolConstants.SESSION_ERROR
-    val isRunning = session.status == ProtocolConstants.SESSION_RUNNING
     val isSleeping = session.status == ProtocolConstants.SESSION_STOPPED
+    val isRunning = !isNeedsApproval && !isError && !isSleeping && !session.archived && isEffectivelyRunning
+    val statusDot = resolveSessionCardStatusDot(
+        status = session.status,
+        isRunning = isRunning,
+        hasPendingApproval = isNeedsApproval,
+        unread = session.unread,
+        archived = session.archived,
+    )
 
     val additions = digest?.additions ?: session.additions
     val deletions = digest?.deletions ?: session.deletions
@@ -2091,73 +2113,172 @@ internal fun SkeinSessionRow(
                 menuExpanded = true
             },
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!showProjectBadge) {
-                    // Compact 2-line thread row inside a Project folder (desktop sidebar parity):
-                    // Line 1: Session Title + right-aligned Status / Age
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (session.unread) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .background(colors.accent, CircleShape),
-                            )
-                        }
-                        Text(
-                            text = session.title.ifBlank { session.id },
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontSize = 13.5.sp,
-                                lineHeight = 18.sp,
-                            ),
-                            fontWeight = if (isNeedsApproval || isError || selected || session.unread) FontWeight.Bold else FontWeight.SemiBold,
-                            color = colors.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (session.muted) {
-                            Icon(
-                                imageVector = Icons.Outlined.NotificationsOff,
-                                contentDescription = skeinString(SkeinStr.sidebar_badge_muted),
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
-                        SessionStatusInline(
-                            isNeedsApproval = isNeedsApproval,
-                            pendingApprovalCount = pendingApprovalCount,
-                            isError = isError,
-                            isRunning = isRunning,
-                            isSleeping = isSleeping,
-                            timestampLabel = timestampLabel,
-                        )
+                if (statusDot != SessionCardStatusDot.NONE) {
+                    val targetDotColor = when (statusDot) {
+                        SessionCardStatusDot.NEEDS_INPUT -> tokens.statusNeedsInput
+                        SessionCardStatusDot.WORKING -> tokens.statusWorking
+                        SessionCardStatusDot.COMPLETED_UNREAD -> tokens.statusDone
+                        SessionCardStatusDot.NONE -> Color.Transparent
                     }
-                } else {
-                    // Compact 3-line thread row when grouped across projects:
-                    // Line 1: Project Tile (14.dp) + Project Name + right-aligned Status / Age
+                    val dotLabel = when (statusDot) {
+                        SessionCardStatusDot.NEEDS_INPUT -> skeinString(SkeinStr.sidebar_status_dot_needs_input)
+                        SessionCardStatusDot.WORKING -> skeinString(SkeinStr.sidebar_status_dot_working)
+                        SessionCardStatusDot.COMPLETED_UNREAD -> skeinString(SkeinStr.sidebar_status_dot_completed_unread)
+                        SessionCardStatusDot.NONE -> ""
+                    }
+                    val dotColor by animateColorAsState(
+                        targetValue = targetDotColor,
+                        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                        label = "session-card-status-dot",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                            .semantics { contentDescription = dotLabel },
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                ) {
+                    if (!showProjectBadge) {
+                        // Compact 2-line thread row inside a Project folder (desktop sidebar parity):
+                        // Line 1: Session Title + right-aligned Status / Age
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = session.title.ifBlank { session.id },
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 18.sp,
+                                ),
+                                fontWeight = if (isNeedsApproval || isError || selected || session.unread) FontWeight.Bold else FontWeight.SemiBold,
+                                color = colors.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (session.muted) {
+                                Icon(
+                                    imageVector = Icons.Outlined.NotificationsOff,
+                                    contentDescription = skeinString(SkeinStr.sidebar_badge_muted),
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                            SessionStatusInline(
+                                isNeedsApproval = isNeedsApproval,
+                                pendingApprovalCount = pendingApprovalCount,
+                                isError = isError,
+                                isRunning = isRunning,
+                                isSleeping = isSleeping,
+                                timestampLabel = timestampLabel,
+                            )
+                        }
+                    } else {
+                        // Compact 3-line thread row when grouped across projects:
+                        // Line 1: Project Tile (14.dp) + Project Name + right-aligned Status / Age
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            SkeinProjectTile(
+                                name = displayProjectName,
+                                size = 14.dp,
+                                iconPngBase64 = projectIconPngBase64,
+                                iconHash = projectIconHash,
+                            )
+                            Text(
+                                text = displayProjectName,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp,
+                                ),
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SessionStatusInline(
+                                isNeedsApproval = isNeedsApproval,
+                                pendingApprovalCount = pendingApprovalCount,
+                                isError = isError,
+                                isRunning = isRunning,
+                                isSleeping = isSleeping,
+                                timestampLabel = timestampLabel,
+                            )
+                        }
+
+                        // Line 2: Session Title
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = session.title.ifBlank { session.id },
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 18.sp,
+                                ),
+                                fontWeight = if (isNeedsApproval || isError || selected || session.unread) FontWeight.Bold else FontWeight.SemiBold,
+                                color = colors.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (session.muted) {
+                                Icon(
+                                    imageVector = Icons.Outlined.NotificationsOff,
+                                    contentDescription = skeinString(SkeinStr.sidebar_badge_muted),
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Bottom metadata line: optional lineage prefix + 12.dp branch icon + branch + optional overlap/diff stats + right-aligned 13.dp harness logo
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        SkeinProjectTile(
-                            name = displayProjectName,
-                            size = 14.dp,
-                            iconPngBase64 = projectIconPngBase64,
-                            iconHash = projectIconHash,
+                        if (session.parentSessionId.isNotBlank()) {
+                            Text(
+                                text = "↳",
+                                style = SkeinTypographyTokens.monoSmall.copy(
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp,
+                                ),
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Outlined.AccountTree,
+                            contentDescription = null,
+                            tint = colors.textMuted.copy(alpha = 0.78f),
+                            modifier = Modifier.size(12.dp),
                         )
                         Text(
-                            text = displayProjectName,
-                            style = MaterialTheme.typography.labelMedium.copy(
+                            text = displayBranch,
+                            style = MaterialTheme.typography.bodySmall.copy(
                                 fontSize = 11.5.sp,
                                 lineHeight = 15.sp,
                             ),
@@ -2166,118 +2287,38 @@ internal fun SkeinSessionRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        SessionStatusInline(
-                            isNeedsApproval = isNeedsApproval,
-                            pendingApprovalCount = pendingApprovalCount,
-                            isError = isError,
-                            isRunning = isRunning,
-                            isSleeping = isSleeping,
-                            timestampLabel = timestampLabel,
-                        )
-                    }
-
-                    // Line 2: Session Title
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (session.unread) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .background(colors.accent, CircleShape),
+                        if (overlapCount > 0) {
+                            Text(
+                                text = "⚠ $overlapCount",
+                                style = SkeinTypographyTokens.monoSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                                color = tokens.statusApproval,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
-                        Text(
-                            text = session.title.ifBlank { session.id },
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontSize = 13.5.sp,
-                                lineHeight = 18.sp,
-                            ),
-                            fontWeight = if (isNeedsApproval || isError || selected || session.unread) FontWeight.Bold else FontWeight.SemiBold,
-                            color = colors.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (session.muted) {
-                            Icon(
-                                imageVector = Icons.Outlined.NotificationsOff,
-                                contentDescription = skeinString(SkeinStr.sidebar_badge_muted),
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(13.dp),
+                        if (session.archived) {
+                            Text(
+                                text = skeinString(SkeinStr.sidebar_archived_badge),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 14.sp,
+                                ),
+                                color = tokens.statusMuted,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
-                    }
-                }
-
-                // Bottom metadata line: optional lineage prefix + 12.dp branch icon + branch + optional overlap/diff stats + right-aligned 13.dp harness logo
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    if (session.parentSessionId.isNotBlank()) {
-                        Text(
-                            text = "↳",
-                            style = SkeinTypographyTokens.monoSmall.copy(
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.sp,
-                            ),
-                            color = colors.textMuted,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Outlined.AccountTree,
-                        contentDescription = null,
-                        tint = colors.textMuted.copy(alpha = 0.78f),
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Text(
-                        text = displayBranch,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 11.5.sp,
-                            lineHeight = 15.sp,
-                        ),
-                        color = colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (overlapCount > 0) {
-                        Text(
-                            text = "⚠ $overlapCount",
-                            style = SkeinTypographyTokens.monoSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
-                            color = tokens.statusApproval,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    if (session.archived) {
-                        Text(
-                            text = skeinString(SkeinStr.sidebar_archived_badge),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                                fontSize = 10.5.sp,
-                                lineHeight = 14.sp,
-                            ),
-                            color = tokens.statusMuted,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    if (additions > 0 || deletions > 0) {
-                        DiffStatsText(additions = additions, deletions = deletions)
-                    }
-                    CompositionLocalProvider(LocalContentColor provides colors.textMuted) {
-                        BrandLogo(
-                            brand = resolveHarnessBrand(session.harness),
-                            size = 13.dp,
-                            contentDescription = harnessShortName(session.harness),
-                        )
+                        if (additions > 0 || deletions > 0) {
+                            DiffStatsText(additions = additions, deletions = deletions)
+                        }
+                        CompositionLocalProvider(LocalContentColor provides colors.textMuted) {
+                            BrandLogo(
+                                brand = resolveHarnessBrand(session.harness),
+                                size = 13.dp,
+                                contentDescription = harnessShortName(session.harness),
+                            )
+                        }
                     }
                 }
             }
@@ -2515,7 +2556,6 @@ private fun ProjectSectionHeader(
     onToggle: () -> Unit,
     onNewDraft: () -> Unit,
     onRefreshWorktrees: () -> Unit,
-    onSetProfile: (String) -> Unit,
     onRemoveProject: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2598,12 +2638,6 @@ private fun ProjectSectionHeader(
                     accentColor = colors.textMuted,
                 )
             }
-            if (project.effectiveProfile == ProtocolConstants.WORKSPACE_PROFILE_OFFICE) {
-                SkeinPill(
-                    label = skeinString(SkeinStr.workspace_profile_office),
-                    accentColor = colors.activeControlTint,
-                )
-            }
             GroupCountCapsule(count = sessionCount)
         }
 
@@ -2657,47 +2691,6 @@ private fun ProjectSectionHeader(
                             onRefreshWorktrees()
                         },
                     )
-                    HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
-                    Text(
-                        text = skeinString(SkeinStr.workspace_profile_label),
-                        color = colors.textMuted,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
-                    )
-                    val currentProfile = project.workspaceProfile.ifBlank { ProtocolConstants.WORKSPACE_PROFILE_AUTO }
-                    listOf(
-                        ProtocolConstants.WORKSPACE_PROFILE_AUTO to SkeinStr.workspace_profile_auto,
-                        ProtocolConstants.WORKSPACE_PROFILE_CODE to SkeinStr.workspace_profile_code,
-                        ProtocolConstants.WORKSPACE_PROFILE_OFFICE to SkeinStr.workspace_profile_office,
-                    ).forEach { (profileId, labelKey) ->
-                        val isSelectedProfile = currentProfile.equals(profileId, ignoreCase = true)
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = skeinString(labelKey),
-                                    color = colors.text,
-                                    fontWeight = if (isSelectedProfile) FontWeight.SemiBold else FontWeight.Normal,
-                                )
-                            },
-                            trailingIcon = if (isSelectedProfile) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Check,
-                                        contentDescription = null,
-                                        tint = colors.activeControlTint,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onSetProfile(profileId)
-                            },
-                        )
-                    }
                     HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
                     DropdownMenuItem(
                         leadingIcon = {
