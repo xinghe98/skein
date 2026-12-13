@@ -1034,12 +1034,74 @@
       "throws": true
     },
     {
+      "go_name": "HydrateHostWorkspace",
+      "kotlin_name": "hydrateHostWorkspace",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
       "go_name": "HydrateHostWorkspaceJSON",
       "kotlin_name": "hydrateHostWorkspaceJSON",
       "source_file": "pkg/mobile/bridge.go",
       "params": [
         {
           "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "HydrateSessionTimeline",
+      "kotlin_name": "hydrateSessionTimeline",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "HydrateSessionTimelineJSON",
+      "kotlin_name": "hydrateSessionTimelineJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "sessionID",
           "go_type": "string",
           "kotlin_type": "String"
         }

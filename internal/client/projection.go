@@ -137,17 +137,18 @@ type QueuedTurn struct {
 // SessionTimeline holds the projected transcript, thoughts, worklog, tool calls,
 // peer messages, queued follow-up prompts, and unconfirmed optimistic bubbles for a session.
 type SessionTimeline struct {
-	SessionID       string                        `json:"session_id"`
-	Messages        []TimelineMessage             `json:"messages"`
-	Thoughts        []ThoughtBlock                `json:"thoughts"`
-	WorkLog         []protocol.WorkLogPayload     `json:"work_log"`
-	ToolCalls       []ToolCallState               `json:"tool_calls"`
-	ActivitySummary *ActivitySummary              `json:"activity_summary,omitempty"`
-	PeerMessages    []protocol.PeerMessage        `json:"peer_messages,omitempty"`
-	QueuedTurns     []QueuedTurn                  `json:"queued_turns,omitempty"`
-	Optimistic      []OptimisticMessage           `json:"optimistic"`
-	Turns           map[string]TurnSummary        `json:"turns,omitempty"`
-	LastError       *protocol.SessionErrorPayload `json:"last_error,omitempty"`
+	SessionID          string                        `json:"session_id"`
+	TimelineIncomplete bool                          `json:"timeline_incomplete,omitempty"`
+	Messages           []TimelineMessage             `json:"messages"`
+	Thoughts           []ThoughtBlock                `json:"thoughts"`
+	WorkLog            []protocol.WorkLogPayload     `json:"work_log"`
+	ToolCalls          []ToolCallState               `json:"tool_calls"`
+	ActivitySummary    *ActivitySummary              `json:"activity_summary,omitempty"`
+	PeerMessages       []protocol.PeerMessage        `json:"peer_messages,omitempty"`
+	QueuedTurns        []QueuedTurn                  `json:"queued_turns,omitempty"`
+	Optimistic         []OptimisticMessage           `json:"optimistic"`
+	Turns              map[string]TurnSummary        `json:"turns,omitempty"`
+	LastError          *protocol.SessionErrorPayload `json:"last_error,omitempty"`
 }
 
 // StateSnapshot is an immutable, deep-copied projection across all hosts & sessions,
@@ -347,6 +348,7 @@ type projectionStore struct {
 	sessionAppliedFloor         map[string]uint64
 	sessionFirstSeq             map[string]seqFingerprint
 	sessionBackfilled           map[string]bool
+	sessionBackfillCursor       map[string]uint64
 	sessionSawCreate            map[string]bool
 	turnStreamTrack             map[string]*turnStreamTracker
 
@@ -407,6 +409,7 @@ func newProjectionStore() *projectionStore {
 		sessionAppliedFloor:         make(map[string]uint64),
 		sessionFirstSeq:             make(map[string]seqFingerprint),
 		sessionBackfilled:           make(map[string]bool),
+		sessionBackfillCursor:       make(map[string]uint64),
 		sessionSawCreate:            make(map[string]bool),
 		turnStreamTrack:             make(map[string]*turnStreamTracker),
 		sessionRev:                  make(map[string]uint64),
@@ -932,6 +935,7 @@ func (ps *projectionStore) checkAndRecordSessionSeqFP(sid string, seq, fp uint64
 			ps.bumpSessionRev(sid)
 		}
 		ps.sessionBackfilled[sid] = false
+		delete(ps.sessionBackfillCursor, sid)
 	}
 
 	applied[seq] = fp
@@ -996,6 +1000,7 @@ func (ps *projectionStore) evictSessionProjection(sessionID string) {
 	delete(ps.sessionAppliedFloor, targetID)
 	delete(ps.sessionFirstSeq, targetID)
 	delete(ps.sessionBackfilled, targetID)
+	delete(ps.sessionBackfillCursor, targetID)
 	delete(ps.sessionSawCreate, targetID)
 	delete(ps.sessionRev, targetID)
 	delete(ps.activityRev, targetID)
@@ -1042,7 +1047,8 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 	if sess.ID == "" {
 		return
 	}
-	ps.ensureTimeline(sess.ID)
+	tl := ps.ensureTimeline(sess.ID)
+	authLastSeq := sess.LastSeq
 
 	hasNewerLiveStatus := !forceStatus &&
 		ps.sessionStatusSeq[sess.ID] > sess.LastSeq &&
@@ -1064,6 +1070,11 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 			if sess.LastSeq > ps.sessionStatusSeq[sess.ID] {
 				ps.sessionStatusSeq[sess.ID] = sess.LastSeq
 			}
+		}
+		if sess.Status == protocol.SessionIdle && authLastSeq > 0 {
+			ps.clearTimelineStreamingUpToSeq(sess.ID, tl, authLastSeq)
+		} else if sess.Status == protocol.SessionStopped {
+			ps.clearTimelineStreamingUpToSeq(sess.ID, tl, 0)
 		}
 		if maxProj := ps.sessionLastProjectedSeq[sess.ID]; maxProj > sess.LastSeq {
 			sess.LastSeq = maxProj
@@ -1098,6 +1109,136 @@ func (ps *projectionStore) clearTimelineStreamingForSession(sid string, tl *Sess
 	ps.bumpSessionRev(sid)
 }
 
+func (ps *projectionStore) clearTimelineStreamingUpToSeq(sid string, tl *SessionTimeline, maxSeq uint64) {
+	if tl == nil {
+		return
+	}
+	changed := false
+	for i := range tl.Messages {
+		if tl.Messages[i].Streaming && (maxSeq == 0 || tl.Messages[i].Seq == 0 || tl.Messages[i].Seq <= maxSeq) {
+			ps.finalizeMessageDeltaBuf(sid, tl, i)
+			tl.Messages[i].Streaming = false
+			changed = true
+		}
+	}
+	for i := range tl.Thoughts {
+		if !tl.Thoughts[i].Completed && (maxSeq == 0 || tl.Thoughts[i].Seq == 0 || tl.Thoughts[i].Seq <= maxSeq) {
+			ps.finalizeThoughtDeltaBuf(sid, tl, i)
+			tl.Thoughts[i].Completed = true
+			changed = true
+		}
+	}
+	if changed {
+		ps.bumpSessionRev(sid)
+	}
+}
+
+func (ps *projectionStore) isSessionTimelineIncompleteLocked(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	sess, ok := ps.sessions[sid]
+	if !ok {
+		return false
+	}
+	if !ps.sessionBackfilled[sid] && ps.sessionBackfillCursor[sid] > 0 {
+		// Paginated backfill started (e.g. Page 1 applied) and aborted before !HasMore.
+		return true
+	}
+	projectedWatermark := max(ps.sessionLastProjectedSeq[sid], ps.sessionBackfillCursor[sid])
+	if sess.LastSeq > projectedWatermark {
+		return true
+	}
+	if !ps.sessionBackfilled[sid] && !ps.sessionSawCreate[sid] && sess.LastSeq > 0 {
+		tl := ps.timelines[sid]
+		hasTranscript := tl != nil &&
+			(len(tl.Messages) > 0 || len(tl.Thoughts) > 0 || len(tl.ToolCalls) > 0 || len(tl.WorkLog) > 0)
+		if !hasTranscript {
+			return true
+		}
+	}
+	return false
+}
+
+func (ps *projectionStore) isSessionEffectivelyRunningLocked(sid string, sess protocol.Session, tl *SessionTimeline) bool {
+	if sess.Archived {
+		return false
+	}
+	switch sess.Status {
+	case protocol.SessionWaitingApproval, protocol.SessionError, protocol.SessionStopped:
+		return false
+	case protocol.SessionRunning:
+		return true
+	}
+	if tl == nil || ps.isSessionTimelineIncompleteLocked(sid) {
+		return false
+	}
+	authNonRunningSeq := uint64(0)
+	if st := ps.sessionLatestStatus[sid]; st != "" && st != protocol.SessionRunning {
+		authNonRunningSeq = ps.sessionStatusSeq[sid]
+	}
+	for i := len(tl.Messages) - 1; i >= 0; i-- {
+		if !tl.Messages[i].Streaming {
+			continue
+		}
+		itemSeq := tl.Messages[i].Seq
+		if itemSeq > 0 && authNonRunningSeq > 0 && itemSeq <= authNonRunningSeq {
+			continue
+		}
+		return true
+	}
+	for i := len(tl.Thoughts) - 1; i >= 0; i-- {
+		if tl.Thoughts[i].Completed {
+			continue
+		}
+		itemSeq := tl.Thoughts[i].Seq
+		if itemSeq > 0 && authNonRunningSeq > 0 && itemSeq <= authNonRunningSeq {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func (ps *projectionStore) applyProjectedTimelineStateLocked(sid string, cp *SessionTimeline) {
+	if cp == nil {
+		return
+	}
+	incomplete := ps.isSessionTimelineIncompleteLocked(sid)
+	cp.TimelineIncomplete = incomplete
+	sess, ok := ps.sessions[sid]
+	if !ok || sess.Status == protocol.SessionRunning {
+		return
+	}
+	authNonRunningSeq := uint64(0)
+	if st := ps.sessionLatestStatus[sid]; st != "" && st != protocol.SessionRunning {
+		authNonRunningSeq = ps.sessionStatusSeq[sid]
+	}
+	if !incomplete && authNonRunningSeq == 0 {
+		return
+	}
+	isStale := func(itemSeq uint64) bool {
+		if incomplete {
+			return true
+		}
+		if itemSeq == 0 {
+			return false
+		}
+		return authNonRunningSeq > 0 && itemSeq <= authNonRunningSeq
+	}
+	for i := range cp.Messages {
+		if cp.Messages[i].Streaming && isStale(cp.Messages[i].Seq) {
+			cp.Messages[i].Streaming = false
+		}
+	}
+	for i := range cp.Thoughts {
+		if !cp.Thoughts[i].Completed && isStale(cp.Thoughts[i].Seq) {
+			cp.Thoughts[i].Completed = true
+		}
+	}
+}
+
 func (ps *projectionStore) needsSessionTimelineBackfill(sessionID string) bool {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
@@ -1107,7 +1248,12 @@ func (ps *projectionStore) needsSessionTimelineBackfill(sessionID string) bool {
 	if !ok {
 		return false
 	}
-	if sess.LastSeq > ps.sessionLastProjectedSeq[sid] {
+	if !ps.sessionBackfilled[sid] && ps.sessionBackfillCursor[sid] > 0 {
+		// Backfill previously started (e.g. Page 1 applied) and aborted before reaching !HasMore.
+		return true
+	}
+	projectedWatermark := max(ps.sessionLastProjectedSeq[sid], ps.sessionBackfillCursor[sid])
+	if sess.LastSeq > projectedWatermark {
 		return true
 	}
 	if ps.sessionBackfilled[sid] {
@@ -1312,6 +1458,9 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			if ev.Type == protocol.EventSessionUpdated && !isHistoricalBackfill {
 				if updatedStatus == protocol.SessionStopped || updatedStatus == protocol.SessionIdle {
 					tl.LastError = nil
+				}
+				if updatedStatus == protocol.SessionIdle {
+					ps.clearTimelineStreamingUpToSeq(sess.ID, tl, ev.Seq)
 				}
 				if updatedStatus == protocol.SessionStopped {
 					delete(ps.approvals, sess.ID)
@@ -1710,7 +1859,7 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			TurnID:     ev.TurnID,
 			Name:       p.Name,
 			Kind:       p.Kind,
-			Input:      boundProjectedToolInput(p.Input, maxProjectedToolInputBytes),
+			Input:      boundProjectedToolInputFor(p.Name, p.Kind, p.Input),
 			Locations:  slices.Clone(p.Locations),
 			Status:     p.Status,
 			Timestamp:  ev.Timestamp,
@@ -2695,7 +2844,7 @@ func (ps *projectionStore) lightweightSnapshotForGrouping(hosts []HostState, mod
 				sess.Archived {
 				continue
 			}
-			if IsSessionEffectivelyRunning(sess, ps.timelines[sid]) {
+			if ps.isSessionEffectivelyRunningLocked(sid, sess, ps.timelines[sid]) {
 				if timelines == nil {
 					timelines = make(map[string]*SessionTimeline)
 				}
@@ -2765,7 +2914,7 @@ func (ps *projectionStore) lightweightSnapshotForLiveActivity(hosts []HostState)
 		sess, hasSess := ps.sessions[sid]
 		needStreamSentinel := hasSess &&
 			sess.Status != protocol.SessionRunning &&
-			IsSessionEffectivelyRunning(sess, tl)
+			ps.isSessionEffectivelyRunningLocked(sid, sess, tl)
 
 		var activeTool *ToolCallState
 		for i := len(tl.ToolCalls) - 1; i >= 0; i-- {
@@ -2872,7 +3021,7 @@ func (ps *projectionStore) lightweightSnapshotForAttention(hosts []HostState) St
 		sess, hasSess := ps.sessions[sid]
 		needStreamSentinel := hasSess &&
 			sess.Status != protocol.SessionRunning &&
-			IsSessionEffectivelyRunning(sess, tl)
+			ps.isSessionEffectivelyRunningLocked(sid, sess, tl)
 		hasErr := tl.LastError != nil
 		if !needStreamSentinel && !hasErr {
 			continue
@@ -3153,7 +3302,9 @@ func (ps *projectionStore) cloneTimeline(sid string, tl *SessionTimeline) *Sessi
 	if tl == nil {
 		return nil
 	}
-	return cloneTimelineWithSummary(tl, ps.cachedActivitySummary(sid, tl), true)
+	cp := cloneTimelineWithSummary(tl, ps.cachedActivitySummary(sid, tl), true)
+	ps.applyProjectedTimelineStateLocked(sid, cp)
+	return cp
 }
 
 func cloneTimelineWithoutActivity(tl *SessionTimeline) *SessionTimeline {
@@ -3169,12 +3320,13 @@ func cloneTimelineWithSummary(tl *SessionTimeline, precomputedSummary *ActivityS
 		return nil
 	}
 	cp := &SessionTimeline{
-		SessionID:  tl.SessionID,
-		Messages:   make([]TimelineMessage, len(tl.Messages)),
-		Thoughts:   cloneNonNilSlice(tl.Thoughts),
-		WorkLog:    make([]protocol.WorkLogPayload, len(tl.WorkLog)),
-		ToolCalls:  make([]ToolCallState, len(tl.ToolCalls)),
-		Optimistic: make([]OptimisticMessage, len(tl.Optimistic)),
+		SessionID:          tl.SessionID,
+		TimelineIncomplete: tl.TimelineIncomplete,
+		Messages:           make([]TimelineMessage, len(tl.Messages)),
+		Thoughts:           cloneNonNilSlice(tl.Thoughts),
+		WorkLog:            make([]protocol.WorkLogPayload, len(tl.WorkLog)),
+		ToolCalls:          make([]ToolCallState, len(tl.ToolCalls)),
+		Optimistic:         make([]OptimisticMessage, len(tl.Optimistic)),
 	}
 	for i := range cp.Thoughts {
 		if !cp.Thoughts[i].Completed && cp.Thoughts[i].Content != "" {

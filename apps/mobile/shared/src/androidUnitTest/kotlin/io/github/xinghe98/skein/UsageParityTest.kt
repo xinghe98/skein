@@ -13,7 +13,9 @@ import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TokenUsage
 import io.github.xinghe98.skein.protocol.TurnCompletedPayload
 import io.github.xinghe98.skein.protocol.UsageSummaryParams
@@ -21,6 +23,7 @@ import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.UsageTotals
 import io.github.xinghe98.skein.security.InMemoryTokenStore
 import io.github.xinghe98.skein.security.StoredHostRecord
+import io.github.xinghe98.skein.state.DetailRoute
 import io.github.xinghe98.skein.state.InMemoryAppPreferences
 import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SkeinAppViewModel
@@ -41,7 +44,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
@@ -746,4 +752,382 @@ class UsageParityTest {
         val multiSelectedLive = multiPartialAll.copy(usageHostFilter = "host-live")
         assertFalse(multiSelectedLive.isUsageRefreshLocked)
     }
+
+    private class ControllableUsageClient(
+        initialState: ClientBridgeState = ClientBridgeState(),
+    ) : SkeinMobileClient {
+        private val _state = MutableStateFlow(initialState)
+        override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
+        private val _tokens = MutableSharedFlow<IssuedTokenEvent>()
+        override val issuedTokens: Flow<IssuedTokenEvent> = _tokens.asSharedFlow()
+        private val _alerts = MutableSharedFlow<SecurityAlertEvent>()
+        override val securityAlerts: Flow<SecurityAlertEvent> = _alerts.asSharedFlow()
+
+        val recordedCalls = mutableListOf<Pair<String, UsageSummaryParams>>()
+        var handler: suspend (String, UsageSummaryParams, Int) -> Result<UsageSummaryResult> = { hostId, params, callIndex ->
+            Result.success(
+                UsageSummaryResult(
+                    hostId = hostId,
+                    range = params.range,
+                    totals = UsageTotals(
+                        turns = callIndex.toLong(),
+                        totalTokens = callIndex.toLong() * 1_000L,
+                    ),
+                    pricingSource = ProtocolConstants.USAGE_PRICING_SOURCE_ONLINE,
+                ),
+            )
+        }
+
+        fun updateState(block: (ClientBridgeState) -> ClientBridgeState) {
+            _state.update(block)
+        }
+
+        override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
+        override suspend fun registerAndConnectPairing(bundleJson: String) = Result.failure<HostInfo>(UnsupportedOperationException())
+        override suspend fun connectHost(hostId: String) = Result.success(Unit)
+        override suspend fun disconnectHost(hostId: String) = Result.success(Unit)
+        override suspend fun removeHost(hostId: String) = Result.success(Unit)
+        override suspend fun refreshSnapshot() = Result.success(Unit)
+        override suspend fun fetchSessionDigest(hostId: String, sessionId: String) = Result.failure<SessionDigest>(UnsupportedOperationException())
+        override suspend fun startTurn(hostId: String, sessionId: String, prompt: String, clientMsgId: String) = Result.success("")
+        override suspend fun steerTurn(hostId: String, sessionId: String, turnId: String, instruction: String, clientMsgId: String) = Result.success("")
+        override suspend fun retryOptimistic(clientMsgId: String) = Result.success(Unit)
+        override suspend fun dismissOptimistic(clientMsgId: String) = false
+        override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String) = Result.success(Unit)
+        override suspend fun respondApproval(hostId: String, sessionId: String, approvalId: String, decision: String, note: String) = Result.success(Unit)
+        override fun setLocale(localeTag: String) = Unit
+        override fun parsePairingPreview(rawJson: String) = Result.failure<PairingBundle>(UnsupportedOperationException())
+        override fun close() = Unit
+
+        override suspend fun getUsageSummary(hostId: String, params: UsageSummaryParams): Result<UsageSummaryResult> {
+            recordedCalls += hostId to params
+            return handler(hostId, params, recordedCalls.size)
+        }
+    }
+
+    @Test
+    fun `usage auto-refresh default interval matches Go Layer 1 two-minute contract`() {
+        assertEquals(120_000L, SkeinAppViewModel.USAGE_AUTO_REFRESH_INTERVAL_MS)
+    }
+
+    @Test
+    fun `usage screen silently auto-refreshes every 2 minutes without flashing loading or transient errors`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val baseEpochMs = 1_750_000_000_000L
+            val client = ControllableUsageClient()
+            var silentGate: CompletableDeferred<Result<UsageSummaryResult>>? = null
+            var nextTurns = 0L
+            var shouldFailNext = false
+
+            client.handler = { hostId, params, callIndex ->
+                val gate = silentGate
+                if (gate != null) {
+                    silentGate = null
+                    gate.await()
+                } else if (shouldFailNext) {
+                    shouldFailNext = false
+                    Result.failure(IllegalStateException("transient timeout #$callIndex"))
+                } else {
+                    nextTurns += 1L
+                    Result.success(
+                        UsageSummaryResult(
+                            hostId = hostId,
+                            range = params.range,
+                            totals = UsageTotals(turns = nextTurns, totalTokens = nextTurns * 1_000L),
+                            pricingSource = ProtocolConstants.USAGE_PRICING_SOURCE_ONLINE,
+                        ),
+                    )
+                }
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(demoMode = false),
+                liveClientFactory = { client },
+                nowMsProvider = { baseEpochMs + testScheduler.currentTime },
+                scope = CoroutineScope(SupervisorJob() + dispatcher),
+            )
+
+            // 1. Opening Usage triggers initial fetch (turns=1, refreshPricing=false)
+            vm.openUsage()
+            assertEquals(1, client.recordedCalls.size)
+            assertFalse(client.recordedCalls[0].second.refreshPricing)
+            assertEquals(1L, vm.uiState.value.usageSummary?.totals?.turns)
+            assertFalse(vm.uiState.value.usageLoading)
+            assertNull(vm.uiState.value.usageError)
+
+            // 2. Advancing 119_999 ms triggers NO extra refresh
+            advanceTimeBy(119_999L)
+            runCurrent()
+            assertEquals(1, client.recordedCalls.size)
+
+            // 3. Advancing 1 ms (total 120s) fires silent refresh without flashing usageLoading=true
+            val gate = CompletableDeferred<Result<UsageSummaryResult>>()
+            silentGate = gate
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(2, client.recordedCalls.size)
+            assertFalse("Silent tick must keep refreshPricing=false", client.recordedCalls[1].second.refreshPricing)
+            assertFalse("Silent tick must NOT flash usageLoading=true while summary is present", vm.uiState.value.usageLoading)
+            assertEquals(1L, vm.uiState.value.usageSummary?.totals?.turns)
+
+            gate.complete(
+                Result.success(
+                    UsageSummaryResult(
+                        range = ProtocolConstants.USAGE_RANGE_30D,
+                        totals = UsageTotals(turns = 2L, totalTokens = 2_000L),
+                    ),
+                ),
+            )
+            nextTurns = 2L
+            assertEquals(2L, vm.uiState.value.usageSummary?.totals?.turns)
+            assertFalse(vm.uiState.value.usageLoading)
+            assertNull(vm.uiState.value.usageError)
+
+            // 4. Transient failure on silent tick preserves existing summary and suppresses error banner
+            shouldFailNext = true
+            advanceTimeBy(SkeinAppViewModel.USAGE_AUTO_REFRESH_INTERVAL_MS)
+            runCurrent()
+            assertEquals(3, client.recordedCalls.size)
+            assertFalse(client.recordedCalls[2].second.refreshPricing)
+            assertEquals(2L, vm.uiState.value.usageSummary?.totals?.turns)
+            assertFalse(vm.uiState.value.usageLoading)
+            assertNull("Silent failure with existing summary must not show transient error banner", vm.uiState.value.usageError)
+
+            // 5. Next 2-minute tick recovers cleanly to turns=3
+            advanceTimeBy(SkeinAppViewModel.USAGE_AUTO_REFRESH_INTERVAL_MS)
+            runCurrent()
+            assertEquals(4, client.recordedCalls.size)
+            assertFalse(client.recordedCalls[3].second.refreshPricing)
+            assertEquals(3L, vm.uiState.value.usageSummary?.totals?.turns)
+            assertNull(vm.uiState.value.usageError)
+
+            // 6. Manual refresh resets the 2-minute countdown
+            advanceTimeBy(60_000L)
+            runCurrent()
+            assertEquals(4, client.recordedCalls.size)
+            vm.refreshUsage(forcePricing = true)
+            assertEquals(5, client.recordedCalls.size)
+            assertTrue(client.recordedCalls[4].second.refreshPricing)
+            assertEquals(4L, vm.uiState.value.usageSummary?.totals?.turns)
+
+            advanceTimeBy(119_999L)
+            runCurrent()
+            assertEquals("Countdown must have reset on manual refresh", 5, client.recordedCalls.size)
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(6, client.recordedCalls.size)
+            assertFalse(client.recordedCalls[5].second.refreshPricing)
+            assertEquals(5L, vm.uiState.value.usageSummary?.totals?.turns)
+
+            vm.close()
+        }
+
+    @Test
+    fun `usage auto-refresh pauses on tab switch background and thread overlay and resumes cleanly`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val baseEpochMs = 1_750_000_000_000L
+            val liveHost = HostState(
+                host = HostInfo(id = "host-1", name = "dev", mode = ProtocolConstants.TRANSPORT_WSS, connected = true),
+                activeMode = ProtocolConstants.TRANSPORT_WSS,
+                phase = ProtocolConstants.PHASE_LIVE,
+            )
+            val session = Session(
+                id = "sess-1",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Fix billing",
+                status = ProtocolConstants.SESSION_IDLE,
+            )
+            val client = ControllableUsageClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(liveHost),
+                        sessions = mapOf(session.id to session),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(demoMode = false),
+                liveClientFactory = { client },
+                nowMsProvider = { baseEpochMs + testScheduler.currentTime },
+                scope = CoroutineScope(SupervisorJob() + dispatcher),
+            )
+
+            // Open Usage -> call #1
+            vm.openUsage()
+            assertEquals(1, client.recordedCalls.size)
+            assertEquals(1L, vm.uiState.value.usageSummary?.totals?.turns)
+
+            // 1. Switching away to Sessions stops periodic refreshes even after 10 minutes
+            vm.selectTab(MainTab.SESSIONS)
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals(1, client.recordedCalls.size)
+
+            // Return to Usage -> call #2
+            vm.openUsage()
+            assertEquals(2, client.recordedCalls.size)
+            assertEquals(2L, vm.uiState.value.usageSummary?.totals?.turns)
+
+            // 2. Backgrounding app while on Usage stops periodic refreshes even after 10 minutes
+            vm.setAppInForeground(false)
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals(2, client.recordedCalls.size)
+
+            // 3. Returning to foreground via onAppForeground immediately triggers silent refresh (call #3)
+            //    and resumes the 2-minute cadence (call #4 after 120s)
+            vm.onAppForeground()
+            assertEquals(3, client.recordedCalls.size)
+            assertFalse(client.recordedCalls[2].second.refreshPricing)
+            assertEquals(3L, vm.uiState.value.usageSummary?.totals?.turns)
+
+            advanceTimeBy(SkeinAppViewModel.USAGE_AUTO_REFRESH_INTERVAL_MS)
+            runCurrent()
+            assertEquals(4, client.recordedCalls.size)
+            assertEquals(4L, vm.uiState.value.usageSummary?.totals?.turns)
+
+            // 4. Opening a thread from Usage pauses periodic refreshes
+            vm.openThread(session.id)
+            assertEquals(DetailRoute.ThreadTimeline(session.id), vm.uiState.value.detailRoute)
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals(4, client.recordedCalls.size)
+
+            // Closing thread detail back to Usage immediately triggers silent refresh (call #5)
+            // and resumes the 2-minute cadence (call #6 after 120s)
+            vm.closeDetail()
+            assertNull(vm.uiState.value.detailRoute)
+            assertEquals(5, client.recordedCalls.size)
+            assertFalse(client.recordedCalls[4].second.refreshPricing)
+            assertEquals(5L, vm.uiState.value.usageSummary?.totals?.turns)
+
+            advanceTimeBy(SkeinAppViewModel.USAGE_AUTO_REFRESH_INTERVAL_MS)
+            runCurrent()
+            assertEquals(6, client.recordedCalls.size)
+            assertEquals(6L, vm.uiState.value.usageSummary?.totals?.turns)
+
+            // 5. Opening Approvals pauses ticker, and immediate closeDetail does NOT trigger an extra immediate RPC
+            vm.openApprovals()
+            assertEquals(DetailRoute.Approvals, vm.uiState.value.detailRoute)
+            vm.closeDetail()
+            assertEquals(6, client.recordedCalls.size)
+            // Resumed ticker still fires at 120s
+            advanceTimeBy(SkeinAppViewModel.USAGE_AUTO_REFRESH_INTERVAL_MS)
+            runCurrent()
+            assertEquals(7, client.recordedCalls.size)
+
+            vm.close()
+        }
+
+    @Test
+    fun `usage silent ticks skip when host refresh is locked or a request is already in flight`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val baseEpochMs = 1_750_000_000_000L
+            val liveHost = HostState(
+                host = HostInfo(id = "host-1", name = "dev", mode = ProtocolConstants.TRANSPORT_WSS, connected = true),
+                activeMode = ProtocolConstants.TRANSPORT_WSS,
+                phase = ProtocolConstants.PHASE_LIVE,
+            )
+            val client = ControllableUsageClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(hosts = listOf(liveHost)),
+                ),
+            )
+            var pendingGate: CompletableDeferred<Result<UsageSummaryResult>>? = null
+            client.handler = { hostId, params, callIndex ->
+                val gate = pendingGate
+                if (gate != null) {
+                    pendingGate = null
+                    gate.await()
+                } else {
+                    Result.success(
+                        UsageSummaryResult(
+                            hostId = hostId,
+                            range = params.range,
+                            totals = UsageTotals(turns = callIndex.toLong(), totalTokens = callIndex.toLong() * 1_000L),
+                        ),
+                    )
+                }
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(demoMode = false),
+                liveClientFactory = { client },
+                nowMsProvider = { baseEpochMs + testScheduler.currentTime },
+                scope = CoroutineScope(SupervisorJob() + dispatcher),
+            )
+
+            // Initial load -> call #1
+            vm.openUsage()
+            assertEquals(1, client.recordedCalls.size)
+
+            // 1. Slow silent tick in flight: next 2-minute tick must NOT overlap
+            val inFlightGate = CompletableDeferred<Result<UsageSummaryResult>>()
+            pendingGate = inFlightGate
+            advanceTimeBy(SkeinAppViewModel.USAGE_AUTO_REFRESH_INTERVAL_MS)
+            runCurrent()
+            assertEquals(2, client.recordedCalls.size)
+            assertFalse(vm.uiState.value.usageLoading)
+
+            // Another 2 minutes pass while call #2 is still in flight -> must skip
+            advanceTimeBy(SkeinAppViewModel.USAGE_AUTO_REFRESH_INTERVAL_MS)
+            runCurrent()
+            assertEquals("Must not overlap an already in-flight silent refresh", 2, client.recordedCalls.size)
+
+            // Complete call #2
+            inFlightGate.complete(
+                Result.success(
+                    UsageSummaryResult(
+                        range = ProtocolConstants.USAGE_RANGE_30D,
+                        totals = UsageTotals(turns = 20L, totalTokens = 20_000L),
+                    ),
+                ),
+            )
+            assertEquals(20L, vm.uiState.value.usageSummary?.totals?.turns)
+
+            // 2. Host enters PHASE_CONNECTING_WSS -> isUsageRefreshLocked becomes true -> silent ticks skip
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(
+                            liveHost.copy(
+                                host = liveHost.host.copy(connected = false),
+                                phase = ProtocolConstants.PHASE_CONNECTING_WSS,
+                            ),
+                        ),
+                    ),
+                )
+            }
+            assertTrue(vm.uiState.value.isUsageRefreshLocked)
+
+            advanceTimeBy(3 * SkeinAppViewModel.USAGE_AUTO_REFRESH_INTERVAL_MS)
+            runCurrent()
+            assertEquals("Must skip silent ticks while isUsageRefreshLocked is true", 2, client.recordedCalls.size)
+
+            // 3. Host returns to PHASE_LIVE -> applyBridgeState triggers silent refresh and resumes cadence
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(liveHost),
+                    ),
+                )
+            }
+            assertFalse(vm.uiState.value.isUsageRefreshLocked)
+            assertEquals(3, client.recordedCalls.size)
+            assertFalse(client.recordedCalls[2].second.refreshPricing)
+            assertFalse(vm.uiState.value.usageLoading)
+
+            advanceTimeBy(SkeinAppViewModel.USAGE_AUTO_REFRESH_INTERVAL_MS)
+            runCurrent()
+            assertEquals(4, client.recordedCalls.size)
+
+            vm.close()
+        }
 }

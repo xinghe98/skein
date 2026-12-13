@@ -906,6 +906,81 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := zh.SettingsUpdatesEmptyHint(); !strings.Contains(got, "scripts/publish-mobile-update.ps1") {
 		t.Fatalf("zh-CN SettingsUpdatesEmptyHint missing script hint: %q", got)
 	}
+
+	// Verify Colleague Collaboration bilingual strings, plurals, and placeholders.
+	if got := en.CollabSectionCount(1); got != "1 colleague" {
+		t.Fatalf("en-US CollabSectionCount(1) = %q", got)
+	}
+	if got := en.CollabSectionCount(3); got != "3 colleagues" {
+		t.Fatalf("en-US CollabSectionCount(3) = %q", got)
+	}
+	if got := zh.CollabSectionCount(3); got != "3 位协作者" {
+		t.Fatalf("zh-CN CollabSectionCount(3) = %q", got)
+	}
+	if got := en.CollabLeadName(); got != "Lead" || zh.CollabLeadName() != "主控" {
+		t.Fatalf("CollabLeadName unexpected: en=%q zh=%q", en.CollabLeadName(), zh.CollabLeadName())
+	}
+	if got := en.CollabLeadMonogram(); got != "L" || zh.CollabLeadMonogram() != "主" {
+		t.Fatalf("CollabLeadMonogram unexpected: en=%q zh=%q", en.CollabLeadMonogram(), zh.CollabLeadMonogram())
+	}
+	if got := en.CollabUnnamed(2); got != "Colleague 2" || zh.CollabUnnamed(2) != "协作者 2" {
+		t.Fatalf("CollabUnnamed unexpected: en=%q zh=%q", en.CollabUnnamed(2), zh.CollabUnnamed(2))
+	}
+	if got := en.CollabVerbAssigned("Reviewer"); got != "assigned to Reviewer" || zh.CollabVerbAssigned("Reviewer") != "交办给 Reviewer" {
+		t.Fatalf("CollabVerbAssigned unexpected: en=%q zh=%q", en.CollabVerbAssigned("Reviewer"), zh.CollabVerbAssigned("Reviewer"))
+	}
+	if got := en.CollabPhaseFailed(); got != "Didn't finish" || zh.CollabPhaseFailed() != "未完成" {
+		t.Fatalf("CollabPhaseFailed unexpected: en=%q zh=%q", en.CollabPhaseFailed(), zh.CollabPhaseFailed())
+	}
+	if got := en.CollabRulesFold(4); got != "Ground rules (4)" || zh.CollabRulesFold(4) != "工作约定（4 条）" {
+		t.Fatalf("CollabRulesFold unexpected: en=%q zh=%q", en.CollabRulesFold(4), zh.CollabRulesFold(4))
+	}
+	if got := en.CollabBriefTruncated("12 KB"); got != "This brief was truncated when recorded (original 12 KB)" || zh.CollabBriefTruncated("12 KB") != "分工说明在记录时被截断（原文 12 KB）" {
+		t.Fatalf("CollabBriefTruncated unexpected: en=%q zh=%q", en.CollabBriefTruncated("12 KB"), zh.CollabBriefTruncated("12 KB"))
+	}
+	if got := en.CollabMore(1); got != "1 more colleague" {
+		t.Fatalf("en-US CollabMore(1) = %q", got)
+	}
+	if got := en.CollabMore(4); got != "4 more colleagues" || zh.CollabMore(4) != "另有 4 位协作者" {
+		t.Fatalf("CollabMore(4) unexpected: en=%q zh=%q", en.CollabMore(4), zh.CollabMore(4))
+	}
+	if got := en.CollabSubtasksHeader(3); got != "Parallel tasks (3)" || zh.CollabSubtasksHeader(3) != "并行分工（3 项）" {
+		t.Fatalf("CollabSubtasksHeader unexpected: en=%q zh=%q", en.CollabSubtasksHeader(3), zh.CollabSubtasksHeader(3))
+	}
+	for _, pair := range [][2]string{
+		{en.CollabVerbFollowup(), zh.CollabVerbFollowup()},
+		{en.CollabVerbWorking(), zh.CollabVerbWorking()},
+		{en.CollabVerbDispatched(), zh.CollabVerbDispatched()},
+		{en.CollabVerbHandoff(), zh.CollabVerbHandoff()},
+		{en.CollabVerbBlocked(), zh.CollabVerbBlocked()},
+		{en.CollabPhasePending(), zh.CollabPhasePending()},
+		{en.CollabPhaseDispatched(), zh.CollabPhaseDispatched()},
+		{en.CollabPhaseWorking(), zh.CollabPhaseWorking()},
+		{en.CollabPhaseReported(), zh.CollabPhaseReported()},
+		{en.CollabWorkingPresence(), zh.CollabWorkingPresence()},
+		{en.CollabDispatchedPresence(), zh.CollabDispatchedPresence()},
+		{en.CollabRawToggle(), zh.CollabRawToggle()},
+		{en.CollabRawHide(), zh.CollabRawHide()},
+		{en.CollabLess(), zh.CollabLess()},
+		{en.CollabTypeGeneralist(), zh.CollabTypeGeneralist()},
+		{en.CollabTypeResearch(), zh.CollabTypeResearch()},
+		{en.CollabTypeImage(), zh.CollabTypeImage()},
+		{en.CollabTypeReviewer(), zh.CollabTypeReviewer()},
+		{en.CollabModelSame(), zh.CollabModelSame()},
+		{en.CollabWsShared(), zh.CollabWsShared()},
+		{en.CollabWsBranch(), zh.CollabWsBranch()},
+		{en.CollabWsCopy(), zh.CollabWsCopy()},
+		{en.CollabSectionContext(), zh.CollabSectionContext()},
+		{en.CollabSectionDeliverable(), zh.CollabSectionDeliverable()},
+		{en.CollabCopyTranscript(), zh.CollabCopyTranscript()},
+	} {
+		if pair[0] == "" || pair[1] == "" {
+			t.Fatalf("collab locale entry unexpectedly empty: en=%q zh=%q", pair[0], pair[1])
+		}
+		if strings.Contains(pair[0], "—") || strings.Contains(pair[1], "—") {
+			t.Fatalf("collab locale entry contains forbidden em-dash: en=%q zh=%q", pair[0], pair[1])
+		}
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

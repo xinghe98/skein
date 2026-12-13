@@ -49,8 +49,8 @@ fun resolveSessionCardStatusDot(
  * Reports whether [session] should be presented as actively working across desktop and mobile
  * session cards, status dots, filters, and composers. Mirrors Go `client.IsSessionEffectivelyRunning`:
  * archived, waiting-approval, errored, and stopped sessions never report as running; otherwise
- * either authoritative `running` status or an in-flight streaming message / uncompleted thought
- * block in [timeline] qualifies as running.
+ * either authoritative `running` status or a complete [timeline] containing an in-flight streaming
+ * message / uncompleted thought block qualifies as running.
  */
 fun isSessionEffectivelyRunning(
     session: Session?,
@@ -65,7 +65,7 @@ fun isSessionEffectivelyRunning(
         -> return false
         ProtocolConstants.SESSION_RUNNING -> return true
     }
-    if (timeline == null) return false
+    if (timeline == null || timeline.timelineIncomplete) return false
     if (timeline.messages.any { it.streaming }) return true
     if (timeline.thoughts.any { !it.completed }) return true
     return false

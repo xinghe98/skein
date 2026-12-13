@@ -1,0 +1,747 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "agy_self_branch_sections",
+      "description": "agy invoke_subagent self with Role, inherit model, branch workspace, rules and deliverable sections",
+      "tool_calls": [
+        {
+          "tool_call_id": "tc-agy-self-1",
+          "seq": 10,
+          "turn_id": "turn-1",
+          "name": "invoke_subagent",
+          "kind": "other",
+          "input": {
+            "TypeName": "self",
+            "Role": "Mobile Effort Slider Engineer",
+            "Model": "inherit",
+            "Workspace": "branch",
+            "Prompt": "You are Mobile Effort Slider Engineer.\n\nReplace the segmented effort buttons with a continuous slider across desktop and mobile.\n\nIMPORTANT WORKSPACE SAFETY RULES:\n- Never touch unrelated files.\n- Keep all existing tests green.\n\nDeliverables:\n- Updated desktop and mobile slider components\n- Unit test results"
+          },
+          "output": "",
+          "status": "running",
+          "timestamp": "2026-12-13T10:00:00Z",
+          "updated_at": "2026-12-13T10:00:05Z"
+        }
+      ],
+      "work_log": [],
+      "expected": {
+        "subagent_count": 1,
+        "tool_count": 0,
+        "total_count": 1,
+        "items": [
+          {
+            "id": "tc-agy-self-1",
+            "category": "subagent",
+            "title": "Mobile Effort Slider Engineer",
+            "collab": {
+              "kind": "assignment",
+              "display_name": "Mobile Effort Slider Engineer",
+              "name_source": "role",
+              "monogram": "ME",
+              "ordinal": 1,
+              "tone_index": 0,
+              "summary": "Replace the segmented effort buttons with a continuous slider across desktop and mobile.",
+              "brief": "You are Mobile Effort Slider Engineer.\n\nReplace the segmented effort buttons with a continuous slider across desktop and mobile.\n\nIMPORTANT WORKSPACE SAFETY RULES:\n- Never touch unrelated files.\n- Keep all existing tests green.\n\nDeliverables:\n- Updated desktop and mobile slider components\n- Unit test results",
+              "brief_sections": [
+                {
+                  "kind": "task",
+                  "body": "You are Mobile Effort Slider Engineer.\n\nReplace the segmented effort buttons with a continuous slider across desktop and mobile."
+                },
+                {
+                  "kind": "rules",
+                  "heading": "IMPORTANT WORKSPACE SAFETY RULES",
+                  "body": "- Never touch unrelated files.\n- Keep all existing tests green."
+                },
+                {
+                  "kind": "deliverable",
+                  "heading": "Deliverables",
+                  "body": "- Updated desktop and mobile slider components\n- Unit test results"
+                }
+              ],
+              "type_code": "generalist",
+              "model_code": "same",
+              "workspace_code": "branch",
+              "phase": "working"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "agy_research_cjk_dispatched_empty_output",
+      "description": "agy invoke_subagent research with CJK role and empty done output maps to dispatched phase",
+      "tool_calls": [
+        {
+          "tool_call_id": "tc-agy-cjk-1",
+          "seq": 20,
+          "turn_id": "turn-2",
+          "name": "invoke_subagent",
+          "kind": "other",
+          "input": {
+            "TypeName": "research",
+            "Role": "代码库调研员",
+            "Model": "inherit",
+            "Prompt": "你好！请梳理子代理事件从 ACP 到时间线的完整链路。重点关注 bridge.go 和 projection.go。"
+          },
+          "output": "",
+          "status": "done",
+          "timestamp": "2026-12-13T10:01:00Z",
+          "updated_at": "2026-12-13T10:01:01Z"
+        }
+      ],
+      "work_log": [],
+      "expected": {
+        "subagent_count": 1,
+        "tool_count": 0,
+        "total_count": 1,
+        "items": [
+          {
+            "id": "tc-agy-cjk-1",
+            "category": "subagent",
+            "title": "代码库调研员",
+            "collab": {
+              "kind": "assignment",
+              "display_name": "代码库调研员",
+              "name_source": "role",
+              "monogram": "代",
+              "ordinal": 1,
+              "tone_index": 0,
+              "summary": "请梳理子代理事件从 ACP 到时间线的完整链路。",
+              "brief": "你好！请梳理子代理事件从 ACP 到时间线的完整链路。重点关注 bridge.go 和 projection.go。",
+              "brief_sections": [
+                {
+                  "kind": "task",
+                  "body": "你好！请梳理子代理事件从 ACP 到时间线的完整链路。重点关注 bridge.go 和 projection.go。"
+                }
+              ],
+              "type_code": "research",
+              "model_code": "same",
+              "phase": "dispatched"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "agy_created_subagent_wrapper_stripped",
+      "description": "agy invoke_subagent Created wrapper extracts conversation_id, strips boilerplate, and resolves phase dispatched",
+      "tool_calls": [
+        {
+          "tool_call_id": "tc-agy-img-1",
+          "seq": 30,
+          "turn_id": "turn-3",
+          "name": "invoke_subagent",
+          "kind": "other",
+          "input": {
+            "TypeName": "image-generator",
+            "Role": "Icon Designer",
+            "Model": "pro",
+            "Prompt": "Generate the Skein app badge in monochrome indigo."
+          },
+          "output": "Created the following subagent: {\"conversationId\":\"conv-123\",\"role\":\"Icon Designer\"}\nThe subagent will send you a message when done.",
+          "status": "done",
+          "timestamp": "2026-12-13T10:02:00Z",
+          "updated_at": "2026-12-13T10:02:01Z"
+        }
+      ],
+      "work_log": [],
+      "expected": {
+        "subagent_count": 1,
+        "tool_count": 0,
+        "total_count": 1,
+        "items": [
+          {
+            "id": "tc-agy-img-1",
+            "category": "subagent",
+            "title": "Icon Designer",
+            "collab": {
+              "kind": "assignment",
+              "display_name": "Icon Designer",
+              "name_source": "role",
+              "monogram": "ID",
+              "ordinal": 1,
+              "tone_index": 0,
+              "summary": "Generate the Skein app badge in monochrome indigo.",
+              "brief": "Generate the Skein app badge in monochrome indigo.",
+              "brief_sections": [
+                {
+                  "kind": "task",
+                  "body": "Generate the Skein app badge in monochrome indigo."
+                }
+              ],
+              "type_code": "image",
+              "model_code": "pro",
+              "phase": "dispatched",
+              "conversation_id": "conv-123"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "send_message_linked_to_assignment",
+      "description": "send_message matching conversation_id folds into target follow_ups, sets linked_item_id, and is excluded from tool_count",
+      "tool_calls": [
+        {
+          "tool_call_id": "tc-assign-1",
+          "seq": 40,
+          "turn_id": "turn-4",
+          "name": "invoke_subagent",
+          "kind": "other",
+          "input": {
+            "TypeName": "self",
+            "Role": "Theme Engineer",
+            "Prompt": "Add colleague_1..4 tokens across all 6 themes."
+          },
+          "output": "Created the following subagent: {\"conversationId\":\"conv-123\"}",
+          "status": "done",
+          "timestamp": "2026-12-13T10:03:00Z",
+          "updated_at": "2026-12-13T10:03:01Z"
+        },
+        {
+          "tool_call_id": "tc-follow-1",
+          "seq": 41,
+          "turn_id": "turn-4",
+          "name": "send_message",
+          "kind": "other",
+          "input": {
+            "Recipient": "conv-123",
+            "Message": "Remember to sync iOS Widget palette tokens as well."
+          },
+          "output": "Message delivered.",
+          "status": "done",
+          "timestamp": "2026-12-13T10:04:00Z",
+          "updated_at": "2026-12-13T10:04:01Z"
+        }
+      ],
+      "work_log": [
+        {
+          "entry_id": "tc-follow-1",
+          "turn_id": "turn-4",
+          "kind": "command",
+          "title": "send_message",
+          "status": "done"
+        }
+      ],
+      "expected": {
+        "subagent_count": 1,
+        "tool_count": 0,
+        "total_count": 1,
+        "items": [
+          {
+            "id": "tc-assign-1",
+            "category": "subagent",
+            "title": "Theme Engineer",
+            "collab": {
+              "kind": "assignment",
+              "display_name": "Theme Engineer",
+              "name_source": "role",
+              "monogram": "TE",
+              "ordinal": 1,
+              "tone_index": 0,
+              "summary": "Add colleague_1..4 tokens across all 6 themes.",
+              "brief": "Add colleague_1..4 tokens across all 6 themes.",
+              "brief_sections": [
+                {
+                  "kind": "task",
+                  "body": "Add colleague_1..4 tokens across all 6 themes."
+                }
+              ],
+              "type_code": "generalist",
+              "phase": "dispatched",
+              "conversation_id": "conv-123",
+              "follow_ups": [
+                {
+                  "item_id": "tc-follow-1",
+                  "text": "Remember to sync iOS Widget palette tokens as well.",
+                  "at": "2026-12-13T10:04:00Z"
+                }
+              ]
+            }
+          },
+          {
+            "id": "tc-follow-1",
+            "category": "tool",
+            "title": "Remember to sync iOS Widget palette tokens as well.",
+            "collab": {
+              "kind": "followup",
+              "tone_index": 0,
+              "summary": "Remember to sync iOS Widget palette tokens as well.",
+              "brief": "Remember to sync iOS Widget palette tokens as well.",
+              "phase": "reported",
+              "handoff": "Message delivered.",
+              "recipient": "conv-123",
+              "linked_item_id": "tc-assign-1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "send_message_unlinked_stays_tool",
+      "description": "Unlinked send_message with unknown recipient stays a tool row with collab.kind=followup",
+      "tool_calls": [
+        {
+          "tool_call_id": "tc-msg-unlinked",
+          "seq": 50,
+          "turn_id": "turn-5",
+          "name": "send_message",
+          "kind": "other",
+          "input": {
+            "Recipient": "parent-session-999",
+            "Message": "Wave 1 complete; all tests pass."
+          },
+          "output": "Delivered.",
+          "status": "done",
+          "timestamp": "2026-12-13T10:05:00Z",
+          "updated_at": "2026-12-13T10:05:01Z"
+        }
+      ],
+      "work_log": [],
+      "expected": {
+        "subagent_count": 0,
+        "tool_count": 1,
+        "total_count": 1,
+        "items": [
+          {
+            "id": "tc-msg-unlinked",
+            "category": "tool",
+            "title": "Wave 1 complete; all tests pass.",
+            "collab": {
+              "kind": "followup",
+              "tone_index": 0,
+              "summary": "Wave 1 complete; all tests pass.",
+              "brief": "Wave 1 complete; all tests pass.",
+              "phase": "reported",
+              "handoff": "Delivered.",
+              "recipient": "parent-session-999"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "codex_spawn_agent_updates_and_handoff",
+      "description": "codex spawn_agent extracts progress updates, unwraps JSON handoff, and resolves phase reported",
+      "tool_calls": [
+        {
+          "tool_call_id": "tc-codex-1",
+          "seq": 60,
+          "turn_id": "turn-6",
+          "name": "spawn_agent",
+          "kind": "subagent",
+          "input": {
+            "role": "Reviewer",
+            "agent_type": "reviewer",
+            "model": "gpt-5.3-codex",
+            "workspace": "worktree",
+            "prompt": "## Goal\nAudit projection.go for race conditions.\n\n## Background\nRecent batching changes touched deltaBufs."
+          },
+          "output": "Running agent Reviewer...\nRunning background task go test -race ./internal/client/...\n{\"result\":\"No data races found across 42 tests.\"}",
+          "status": "done",
+          "timestamp": "2026-12-13T10:06:00Z",
+          "updated_at": "2026-12-13T10:06:20Z"
+        }
+      ],
+      "work_log": [],
+      "expected": {
+        "subagent_count": 1,
+        "tool_count": 0,
+        "total_count": 1,
+        "items": [
+          {
+            "id": "tc-codex-1",
+            "category": "subagent",
+            "title": "Reviewer",
+            "collab": {
+              "kind": "assignment",
+              "display_name": "Reviewer",
+              "name_source": "role",
+              "monogram": "R",
+              "ordinal": 1,
+              "tone_index": 0,
+              "summary": "Audit projection.go for race conditions.",
+              "brief": "## Goal\nAudit projection.go for race conditions.\n\n## Background\nRecent batching changes touched deltaBufs.",
+              "brief_sections": [
+                {
+                  "kind": "task",
+                  "heading": "Goal",
+                  "body": "Audit projection.go for race conditions."
+                },
+                {
+                  "kind": "context",
+                  "heading": "Background",
+                  "body": "Recent batching changes touched deltaBufs."
+                }
+              ],
+              "type_code": "reviewer",
+              "model_code": "custom",
+              "model_raw": "gpt-5.3-codex",
+              "workspace_code": "copy",
+              "phase": "reported",
+              "updates": [
+                {
+                  "text": "Running agent Reviewer...",
+                  "at": "2026-12-13T10:06:20Z"
+                },
+                {
+                  "text": "Running background task go test -race ./internal/client/...",
+                  "at": "2026-12-13T10:06:20Z"
+                }
+              ],
+              "handoff": "No data races found across 42 tests."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "omp_task_fanout_subtasks",
+      "description": "omp task with multiple reviewer subtasks populates sub_tasks, type_code, and concise fanout summary",
+      "tool_calls": [
+        {
+          "tool_call_id": "tc-omp-1",
+          "seq": 70,
+          "turn_id": "turn-7",
+          "name": "task",
+          "kind": "other",
+          "input": {
+            "context": "Review the recent usage and icon changes before release.",
+            "tasks": [
+              {
+                "name": "ReviewUsagePricing",
+                "agent": "reviewer",
+                "task": "Verify token pricing table"
+              },
+              {
+                "name": "ReviewProjectIcon",
+                "agent": "reviewer",
+                "task": "Check SVG fallback contrast"
+              },
+              {
+                "name": "ReviewMobileBridge",
+                "agent": "reviewer",
+                "task": "Inspect gomobile exports"
+              },
+              {
+                "name": "ReviewParityGate",
+                "agent": "reviewer",
+                "task": "Verify check-parity.ps1 rules"
+              }
+            ]
+          },
+          "output": "All 4 reviews completed with zero blockers.",
+          "status": "done",
+          "timestamp": "2026-12-13T10:07:00Z",
+          "updated_at": "2026-12-13T10:07:30Z"
+        }
+      ],
+      "work_log": [],
+      "expected": {
+        "subagent_count": 1,
+        "tool_count": 0,
+        "total_count": 1,
+        "items": [
+          {
+            "id": "tc-omp-1",
+            "category": "subagent",
+            "title": "ReviewUsagePricing, ReviewProjectIcon +2",
+            "collab": {
+              "kind": "assignment",
+              "name_source": "type",
+              "monogram": "C",
+              "ordinal": 1,
+              "tone_index": 0,
+              "summary": "ReviewUsagePricing, ReviewProjectIcon +2",
+              "brief": "## Context\nReview the recent usage and icon changes before release.\n\n## Task\n- **ReviewUsagePricing**: Verify token pricing table\n- **ReviewProjectIcon**: Check SVG fallback contrast\n- **ReviewMobileBridge**: Inspect gomobile exports\n- **ReviewParityGate**: Verify check-parity.ps1 rules",
+              "brief_sections": [
+                {
+                  "kind": "context",
+                  "heading": "Context",
+                  "body": "Review the recent usage and icon changes before release."
+                },
+                {
+                  "kind": "task",
+                  "heading": "Task",
+                  "body": "- **ReviewUsagePricing**: Verify token pricing table\n- **ReviewProjectIcon**: Check SVG fallback contrast\n- **ReviewMobileBridge**: Inspect gomobile exports\n- **ReviewParityGate**: Verify check-parity.ps1 rules"
+                }
+              ],
+              "sub_tasks": [
+                {
+                  "name": "ReviewUsagePricing",
+                  "agent": "reviewer",
+                  "task": "Verify token pricing table"
+                },
+                {
+                  "name": "ReviewProjectIcon",
+                  "agent": "reviewer",
+                  "task": "Check SVG fallback contrast"
+                },
+                {
+                  "name": "ReviewMobileBridge",
+                  "agent": "reviewer",
+                  "task": "Inspect gomobile exports"
+                },
+                {
+                  "name": "ReviewParityGate",
+                  "agent": "reviewer",
+                  "task": "Verify check-parity.ps1 rules"
+                }
+              ],
+              "type_code": "reviewer",
+              "phase": "reported",
+              "handoff": "All 4 reviews completed with zero blockers."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "historical_truncated_256b_prompt",
+      "description": "Historical _truncated 256B prompt preserves Role, Summary, brief_truncated, and brief_original_bytes",
+      "tool_calls": [
+        {
+          "tool_call_id": "tc-trunc-1",
+          "seq": 80,
+          "turn_id": "turn-8",
+          "name": "invoke_subagent",
+          "kind": "other",
+          "input": {
+            "Role": "Schema Auditor",
+            "TypeName": "research",
+            "Model": "flash",
+            "Prompt": "Audit SQLite migration tables and confirm backward compatibility with v1 snapshots…",
+            "_truncated": true,
+            "_original_bytes": 15543
+          },
+          "output": "",
+          "status": "done",
+          "timestamp": "2026-12-13T10:08:00Z",
+          "updated_at": "2026-12-13T10:08:02Z"
+        }
+      ],
+      "work_log": [],
+      "expected": {
+        "subagent_count": 1,
+        "tool_count": 0,
+        "total_count": 1,
+        "items": [
+          {
+            "id": "tc-trunc-1",
+            "category": "subagent",
+            "title": "Schema Auditor",
+            "collab": {
+              "kind": "assignment",
+              "display_name": "Schema Auditor",
+              "name_source": "role",
+              "monogram": "SA",
+              "ordinal": 1,
+              "tone_index": 0,
+              "summary": "Audit SQLite migration tables and confirm backward compatibility with v1 snapshots…",
+              "brief": "Audit SQLite migration tables and confirm backward compatibility with v1 snapshots…",
+              "brief_sections": [
+                {
+                  "kind": "task",
+                  "body": "Audit SQLite migration tables and confirm backward compatibility with v1 snapshots…"
+                }
+              ],
+              "brief_truncated": true,
+              "brief_original_bytes": 15543,
+              "type_code": "research",
+              "model_code": "flash",
+              "phase": "dispatched"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "missing_role_description_only",
+      "description": "Missing Role with description-only brief sets name_source=description, empty display_name, type-derived monogram, and never falls back to Run invoke_subagent",
+      "tool_calls": [
+        {
+          "tool_call_id": "tc-desc-only-1",
+          "seq": 90,
+          "turn_id": "turn-9",
+          "name": "invoke_subagent",
+          "kind": "other",
+          "input": {
+            "TypeName": "research",
+            "Model": "flash_lite",
+            "Workspace": "inherit",
+            "description": "Trace ACP tool call lifecycle from bridge.go to timeline",
+            "Prompt": "Inspect internal/adapter/acp/bridge.go and internal/client/projection.go."
+          },
+          "output": "",
+          "status": "running",
+          "timestamp": "2026-12-13T10:09:00Z"
+        }
+      ],
+      "work_log": [
+        {
+          "entry_id": "tc-desc-only-1",
+          "turn_id": "turn-9",
+          "kind": "subagent",
+          "title": "Run invoke_subagent",
+          "status": "running"
+        }
+      ],
+      "expected": {
+        "subagent_count": 1,
+        "tool_count": 0,
+        "total_count": 1,
+        "items": [
+          {
+            "id": "tc-desc-only-1",
+            "category": "subagent",
+            "title": "Trace ACP tool call lifecycle from bridge.go to timeline",
+            "collab": {
+              "kind": "assignment",
+              "name_source": "description",
+              "monogram": "R",
+              "ordinal": 1,
+              "tone_index": 0,
+              "summary": "Trace ACP tool call lifecycle from bridge.go to timeline",
+              "brief": "Inspect internal/adapter/acp/bridge.go and internal/client/projection.go.",
+              "brief_sections": [
+                {
+                  "kind": "task",
+                  "body": "Inspect internal/adapter/acp/bridge.go and internal/client/projection.go."
+                }
+              ],
+              "type_code": "research",
+              "model_code": "flash_lite",
+              "workspace_code": "shared",
+              "phase": "working"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "three_parallel_siblings_same_turn",
+      "description": "Three parallel siblings in one turn get stable 1-based ordinals, sequential tones 0..2, CJK prefix-stripped monogram, and ordinal fallback monogram",
+      "tool_calls": [
+        {
+          "tool_call_id": "tc-sib-1",
+          "seq": 100,
+          "turn_id": "turn-parallel",
+          "name": "invoke_subagent",
+          "kind": "other",
+          "input": {
+            "TypeName": "self",
+            "Role": "Core Protocol Engineer",
+            "Prompt": "Implement SubagentCollab structs."
+          },
+          "status": "running",
+          "timestamp": "2026-12-13T10:10:00Z"
+        },
+        {
+          "tool_call_id": "tc-sib-2",
+          "seq": 101,
+          "turn_id": "turn-parallel",
+          "name": "invoke_subagent",
+          "kind": "other",
+          "input": {
+            "TypeName": "reviewer",
+            "Role": "子代理审核",
+            "Prompt": "审核跨端数据契约一致性。"
+          },
+          "status": "pending",
+          "timestamp": "2026-12-13T10:10:01Z"
+        },
+        {
+          "tool_call_id": "tc-sib-3",
+          "seq": 102,
+          "turn_id": "turn-parallel",
+          "name": "spawn_agent",
+          "kind": "subagent",
+          "input": {
+            "prompt": "Run smoke tests and report failures."
+          },
+          "output": "exit status 1: test failed",
+          "status": "failed",
+          "timestamp": "2026-12-13T10:10:02Z",
+          "updated_at": "2026-12-13T10:10:15Z"
+        }
+      ],
+      "work_log": [],
+      "expected": {
+        "subagent_count": 3,
+        "tool_count": 0,
+        "total_count": 3,
+        "items": [
+          {
+            "id": "tc-sib-1",
+            "category": "subagent",
+            "title": "Core Protocol Engineer",
+            "collab": {
+              "kind": "assignment",
+              "display_name": "Core Protocol Engineer",
+              "name_source": "role",
+              "monogram": "CP",
+              "ordinal": 1,
+              "tone_index": 0,
+              "summary": "Implement SubagentCollab structs.",
+              "brief": "Implement SubagentCollab structs.",
+              "brief_sections": [
+                {
+                  "kind": "task",
+                  "body": "Implement SubagentCollab structs."
+                }
+              ],
+              "type_code": "generalist",
+              "phase": "working"
+            }
+          },
+          {
+            "id": "tc-sib-2",
+            "category": "subagent",
+            "title": "子代理审核",
+            "collab": {
+              "kind": "assignment",
+              "display_name": "子代理审核",
+              "name_source": "role",
+              "monogram": "审",
+              "ordinal": 2,
+              "tone_index": 1,
+              "summary": "审核跨端数据契约一致性。",
+              "brief": "审核跨端数据契约一致性。",
+              "brief_sections": [
+                {
+                  "kind": "task",
+                  "body": "审核跨端数据契约一致性。"
+                }
+              ],
+              "type_code": "reviewer",
+              "phase": "pending"
+            }
+          },
+          {
+            "id": "tc-sib-3",
+            "category": "subagent",
+            "title": "Run smoke tests and report failures.",
+            "collab": {
+              "kind": "assignment",
+              "name_source": "ordinal",
+              "monogram": "#3",
+              "ordinal": 3,
+              "tone_index": 2,
+              "summary": "Run smoke tests and report failures.",
+              "brief": "Run smoke tests and report failures.",
+              "brief_sections": [
+                {
+                  "kind": "task",
+                  "body": "Run smoke tests and report failures."
+                }
+              ],
+              "phase": "failed",
+              "handoff": "exit status 1: test failed"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

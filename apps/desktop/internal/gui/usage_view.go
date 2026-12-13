@@ -19,6 +19,18 @@ type pendingUsageOutcome struct {
 	seq     uint64
 	summary *protocol.UsageSummaryResult
 	errText string
+	silent  bool
+}
+
+func (app *App) isUsagePageVisible() bool {
+	return app != nil && app.settingsOpen && app.settingsPage == settingsPageUsage && app.securityAlert == nil
+}
+
+func (app *App) effectiveUsageRefreshInterval() time.Duration {
+	if app != nil && app.usageRefreshInterval > 0 {
+		return app.usageRefreshInterval
+	}
+	return client.UsageAutoRefreshInterval
 }
 
 func (app *App) effectiveUsageRange() protocol.UsageRange {
@@ -91,12 +103,26 @@ func (app *App) setUsageChartMetric(metric string) {
 // time range, harness filter, and host filter. In demo/offline mode without a
 // connected pool, it synthesizes a deterministic local sample summary.
 func (app *App) refreshUsageSummaryAsync() {
-	app.refreshUsageSummaryAsyncWithOptions(false)
+	app.refreshUsageSummaryAsyncInternal(false, false)
 }
 
 func (app *App) refreshUsageSummaryAsyncWithOptions(refreshPricing bool) {
+	app.refreshUsageSummaryAsyncInternal(refreshPricing, false)
+}
+
+func (app *App) refreshUsageSummarySilentAsync() {
+	app.refreshUsageSummaryAsyncInternal(false, true)
+}
+
+func (app *App) refreshUsageSummaryAsyncInternal(refreshPricing bool, silent bool) {
 	if app == nil {
 		return
+	}
+	if silent {
+		if app.usageLoading || app.usageRefreshInFlight || app.isUsageRefreshLocked() {
+			return
+		}
+		refreshPricing = false
 	}
 	rng := app.effectiveUsageRange()
 	app.usageRange = rng
@@ -116,8 +142,13 @@ func (app *App) refreshUsageSummaryAsyncWithOptions(refreshPricing bool) {
 		sample := buildSampleUsageSummary(rng, app.usageHarnessFilter, now, tzOffsetMin)
 		app.usageSummary = &sample
 		app.usageLoading = false
+		app.usageRefreshInFlight = false
 		app.usageErr = ""
+		app.usageLastRefreshedAt = now
 		app.notifyUsage()
+		if !silent && app.isUsagePageVisible() {
+			app.restartUsageAutoRefreshTicker()
+		}
 		return
 	}
 
@@ -127,12 +158,18 @@ func (app *App) refreshUsageSummaryAsyncWithOptions(refreshPricing bool) {
 	hostID := strings.TrimSpace(app.usageHostFilter)
 	msgs := app.msgs()
 
-	app.usageLoading = true
-	app.usageErr = ""
-	app.notifyUsage()
+	app.usageRefreshInFlight = true
+	if !silent || app.usageSummary == nil {
+		app.usageLoading = true
+		app.usageErr = ""
+		app.notifyUsage()
+	}
+	if !silent && app.isUsagePageVisible() {
+		app.restartUsageAutoRefreshTicker()
+	}
 
 	app.bgWG.Add(1)
-	go func(seq uint64, r protocol.UsageRange, h protocol.HarnessKind, hid string, tzMin int, forcePricing bool, m locales.Messages) {
+	go func(seq uint64, r protocol.UsageRange, h protocol.HarnessKind, hid string, tzMin int, forcePricing bool, isSilent bool, m locales.Messages) {
 		defer app.bgWG.Done()
 		ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
 		defer cancel()
@@ -153,7 +190,7 @@ func (app *App) refreshUsageSummaryAsyncWithOptions(refreshPricing bool) {
 			res, err = app.pool.GetAllHostsUsageSummary(ctx, params)
 		}
 
-		outcome := &pendingUsageOutcome{seq: seq}
+		outcome := &pendingUsageOutcome{seq: seq, silent: isSilent}
 		if err != nil {
 			if ctx.Err() != nil && app.bgCtx.Err() != nil {
 				return
@@ -164,11 +201,20 @@ func (app *App) refreshUsageSummaryAsyncWithOptions(refreshPricing bool) {
 			outcome.summary = &cp
 		}
 
-		app.usageMu.Lock()
-		app.pendingUsage = outcome
-		app.usageMu.Unlock()
+		app.storePendingUsageOutcome(outcome)
 		app.postUI(app.drainPendingUsageResult)
-	}(reqSeq, rng, harness, hostID, tzOffsetMin, refreshPricing, msgs)
+	}(reqSeq, rng, harness, hostID, tzOffsetMin, refreshPricing, silent, msgs)
+}
+
+func (app *App) storePendingUsageOutcome(outcome *pendingUsageOutcome) {
+	if app == nil || outcome == nil {
+		return
+	}
+	app.usageMu.Lock()
+	if app.pendingUsage == nil || outcome.seq >= app.pendingUsage.seq {
+		app.pendingUsage = outcome
+	}
+	app.usageMu.Unlock()
 }
 
 func (app *App) drainPendingUsageResult() {
@@ -185,14 +231,110 @@ func (app *App) drainPendingUsageResult() {
 	if out.seq != app.usageReqSeq {
 		return
 	}
+	app.usageRefreshInFlight = false
 	app.usageLoading = false
 	if out.errText != "" {
-		app.usageErr = out.errText
+		if !out.silent || app.usageSummary == nil {
+			app.usageErr = out.errText
+		}
 	} else {
 		app.usageErr = ""
 		app.usageSummary = out.summary
+		now := app.clockNow()
+		if now.IsZero() {
+			now = time.Now()
+		}
+		app.usageLastRefreshedAt = now
 	}
 	app.notifyUsage()
+}
+
+func (app *App) startUsageAutoRefreshTicker() {
+	if app == nil || !app.isUsagePageVisible() {
+		return
+	}
+	if app.headless && app.usageRefreshInterval <= 0 {
+		return
+	}
+	if app.bgCtx == nil {
+		return
+	}
+	app.usageTickMu.Lock()
+	if app.usageTickCancel != nil {
+		app.usageTickMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(app.bgCtx)
+	app.usageTickCancel = cancel
+	interval := app.effectiveUsageRefreshInterval()
+	app.usageTickMu.Unlock()
+
+	app.bgWG.Add(1)
+	go func() {
+		defer app.bgWG.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				app.postUI(func() {
+					if ctx.Err() != nil {
+						return
+					}
+					if !app.isUsagePageVisible() {
+						app.stopUsageAutoRefreshTicker()
+						return
+					}
+					app.refreshUsageSummarySilentAsync()
+				})
+			}
+		}
+	}()
+}
+
+func (app *App) stopUsageAutoRefreshTicker() {
+	if app == nil {
+		return
+	}
+	app.usageTickMu.Lock()
+	cancel := app.usageTickCancel
+	app.usageTickCancel = nil
+	app.usageTickMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (app *App) restartUsageAutoRefreshTicker() {
+	if app == nil {
+		return
+	}
+	if !app.isUsagePageVisible() {
+		app.stopUsageAutoRefreshTicker()
+		return
+	}
+	if app.headless && app.usageRefreshInterval <= 0 {
+		return
+	}
+	app.stopUsageAutoRefreshTicker()
+	app.startUsageAutoRefreshTicker()
+}
+
+func (app *App) refreshUsageIfStaleOnFocus() {
+	if !app.isUsagePageVisible() {
+		return
+	}
+	app.startUsageAutoRefreshTicker()
+	now := app.clockNow()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if app.usageLastRefreshedAt.IsZero() || now.Sub(app.usageLastRefreshedAt) >= app.effectiveUsageRefreshInterval() {
+		app.refreshUsageSummarySilentAsync()
+		app.restartUsageAutoRefreshTicker()
+	}
 }
 
 // -----------------------------------------------------------------------------

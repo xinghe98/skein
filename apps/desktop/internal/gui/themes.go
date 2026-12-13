@@ -583,6 +583,27 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	tok.EffortHigh = ensureContrastOnSurfaces(tok.EffortHigh, effortSurfaces, spec.Dark, wcagAAMinContrast, false)
 	tok.EffortMax = ensureContrastOnSurfaces(tok.EffortMax, effortSurfaces, spec.Dark, wcagAAMinContrast, false)
 
+	defaultColleaguePalette := mustGeneratedThemePalette("skein_light")
+	if spec.Dark {
+		defaultColleaguePalette = mustGeneratedThemePalette("skein_dark")
+	}
+	if tok.Colleague1.A == 0 {
+		tok.Colleague1 = style.Hex(defaultColleaguePalette.Colleague1)
+	}
+	if tok.Colleague2.A == 0 {
+		tok.Colleague2 = style.Hex(defaultColleaguePalette.Colleague2)
+	}
+	if tok.Colleague3.A == 0 {
+		tok.Colleague3 = style.Hex(defaultColleaguePalette.Colleague3)
+	}
+	if tok.Colleague4.A == 0 {
+		tok.Colleague4 = style.Hex(defaultColleaguePalette.Colleague4)
+	}
+	tok.Colleague1 = ensureContrastOnSurfaces(tok.Colleague1, surfaces, spec.Dark, wcagAAMinContrast, true)
+	tok.Colleague2 = ensureContrastOnSurfaces(tok.Colleague2, surfaces, spec.Dark, wcagAAMinContrast, true)
+	tok.Colleague3 = ensureContrastOnSurfaces(tok.Colleague3, surfaces, spec.Dark, wcagAAMinContrast, true)
+	tok.Colleague4 = ensureContrastOnSurfaces(tok.Colleague4, surfaces, spec.Dark, wcagAAMinContrast, true)
+
 	if tok.GlyphStroke <= 0 {
 		tok.GlyphStroke = GlyphStrokeWeight(spec.Dark)
 	}
@@ -706,6 +727,32 @@ func sidebarRowPressedBg(spec ThemeSpec, insetCards bool) style.Color {
 		return spec.Tokens.InsetSidebarPressedBg
 	}
 	return spec.Tokens.SidebarPressedBg
+}
+
+// colleagueToneColor returns one of the 4 theme-calibrated colleague identity
+// colors indexed by toneIndex (wrapping safely for any integer), falling back
+// to spec.Tokens.StatusPlan if the token is uninitialized.
+func colleagueToneColor(spec ThemeSpec, toneIndex int) style.Color {
+	var col style.Color
+	switch ((toneIndex % 4) + 4) % 4 {
+	case 0:
+		col = spec.Tokens.Colleague1
+	case 1:
+		col = spec.Tokens.Colleague2
+	case 2:
+		col = spec.Tokens.Colleague3
+	default:
+		col = spec.Tokens.Colleague4
+	}
+	if col.A == 0 {
+		return spec.Tokens.StatusPlan
+	}
+	return col
+}
+
+// ColleagueToneColor exposes colleagueToneColor for external tests and callers.
+func ColleagueToneColor(spec ThemeSpec, toneIndex int) style.Color {
+	return colleagueToneColor(spec, toneIndex)
 }
 
 // identityHues are six evenly spread categorical hues (rose, sand, sage,
@@ -888,6 +935,10 @@ func buildSkeinDark() ThemeSpec {
 			EffortMedium:   style.Hex(p.EffortMedium),
 			EffortHigh:     style.Hex(p.EffortHigh),
 			EffortMax:      style.Hex(p.EffortMax),
+			Colleague1:     style.Hex(p.Colleague1),
+			Colleague2:     style.Hex(p.Colleague2),
+			Colleague3:     style.Hex(p.Colleague3),
+			Colleague4:     style.Hex(p.Colleague4),
 		},
 		SidebarBg:         style.Hex(p.SurfaceInset),
 		HeaderBg:          style.Hex(p.HeaderBg),
@@ -927,6 +978,10 @@ func buildEverforest() ThemeSpec {
 			EffortMedium:   style.Hex(p.EffortMedium),
 			EffortHigh:     style.Hex(p.EffortHigh),
 			EffortMax:      style.Hex(p.EffortMax),
+			Colleague1:     style.Hex(p.Colleague1),
+			Colleague2:     style.Hex(p.Colleague2),
+			Colleague3:     style.Hex(p.Colleague3),
+			Colleague4:     style.Hex(p.Colleague4),
 		},
 		SidebarBg:         style.Hex(p.SurfaceInset),
 		HeaderBg:          style.Hex(p.HeaderBg),
@@ -966,6 +1021,10 @@ func buildGruvbox() ThemeSpec {
 			EffortMedium:   style.Hex(p.EffortMedium),
 			EffortHigh:     style.Hex(p.EffortHigh),
 			EffortMax:      style.Hex(p.EffortMax),
+			Colleague1:     style.Hex(p.Colleague1),
+			Colleague2:     style.Hex(p.Colleague2),
+			Colleague3:     style.Hex(p.Colleague3),
+			Colleague4:     style.Hex(p.Colleague4),
 		},
 		SidebarBg:         style.Hex(p.SurfaceInset),
 		HeaderBg:          style.Hex(p.HeaderBg),
@@ -1005,6 +1064,10 @@ func buildSkeinLight() ThemeSpec {
 			EffortMedium:   style.Hex(p.EffortMedium),
 			EffortHigh:     style.Hex(p.EffortHigh),
 			EffortMax:      style.Hex(p.EffortMax),
+			Colleague1:     style.Hex(p.Colleague1),
+			Colleague2:     style.Hex(p.Colleague2),
+			Colleague3:     style.Hex(p.Colleague3),
+			Colleague4:     style.Hex(p.Colleague4),
 		},
 		SidebarBg:         style.Hex(p.SurfaceInset),
 		HeaderBg:          style.Hex(p.HeaderBg),
@@ -1060,6 +1123,10 @@ func buildDuskDark() ThemeSpec {
 			EffortMedium:     style.Hex(p.EffortMedium),
 			EffortHigh:       style.Hex(p.EffortHigh),
 			EffortMax:        style.Hex(p.EffortMax),
+			Colleague1:       style.Hex(p.Colleague1),
+			Colleague2:       style.Hex(p.Colleague2),
+			Colleague3:       style.Hex(p.Colleague3),
+			Colleague4:       style.Hex(p.Colleague4),
 			GlyphStroke:      GlyphStrokeDark,
 		},
 		SidebarBg:         style.Hex(p.SurfaceInset),
@@ -1116,6 +1183,10 @@ func buildDuskLight() ThemeSpec {
 			EffortMedium:     style.Hex(p.EffortMedium),
 			EffortHigh:       style.Hex(p.EffortHigh),
 			EffortMax:        style.Hex(p.EffortMax),
+			Colleague1:       style.Hex(p.Colleague1),
+			Colleague2:       style.Hex(p.Colleague2),
+			Colleague3:       style.Hex(p.Colleague3),
+			Colleague4:       style.Hex(p.Colleague4),
 			GlyphStroke:      GlyphStrokeLight,
 		},
 		SidebarBg:         style.Hex(p.SurfaceInset),

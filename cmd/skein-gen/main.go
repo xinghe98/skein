@@ -188,6 +188,10 @@ type ThemeColorPalette struct {
 	EffortMedium  string `json:"effort_medium"`
 	EffortHigh    string `json:"effort_high"`
 	EffortMax     string `json:"effort_max"`
+	Colleague1    string `json:"colleague_1"`
+	Colleague2    string `json:"colleague_2"`
+	Colleague3    string `json:"colleague_3"`
+	Colleague4    string `json:"colleague_4"`
 }
 
 // MobileContract models protocol/mobile_contract_gen.json.
@@ -599,6 +603,10 @@ func normalizeAndValidatePalette(themeID string, p *ThemeColorPalette) error {
 		{"effort_medium", &p.EffortMedium},
 		{"effort_high", &p.EffortHigh},
 		{"effort_max", &p.EffortMax},
+		{"colleague_1", &p.Colleague1},
+		{"colleague_2", &p.Colleague2},
+		{"colleague_3", &p.Colleague3},
+		{"colleague_4", &p.Colleague4},
 	}
 	for _, f := range fields {
 		v := strings.TrimSpace(*f.ptr)
@@ -1138,7 +1146,7 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\tTypography GeneratedTypographyMetrics\n")
 	w("}\n\n")
 
-	w("// GeneratedThemePalette holds the canonical 26 hex color tokens for one built-in theme.\n")
+	w("// GeneratedThemePalette holds the canonical 30 hex color tokens for one built-in theme.\n")
 	w("type GeneratedThemePalette struct {\n")
 	w("\tID            string\n")
 	w("\tName          string\n")
@@ -1169,6 +1177,10 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\tEffortMedium  string\n")
 	w("\tEffortHigh    string\n")
 	w("\tEffortMax     string\n")
+	w("\tColleague1    string\n")
+	w("\tColleague2    string\n")
+	w("\tColleague3    string\n")
+	w("\tColleague4    string\n")
 	w("}\n\n")
 
 	w("// GeneratedDesignSpec is the read-only snapshot generated from design/tokens.json.\n")
@@ -1280,6 +1292,10 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 		w("\t\tEffortMedium:  %q,\n", c.EffortMedium)
 		w("\t\tEffortHigh:    %q,\n", c.EffortHigh)
 		w("\t\tEffortMax:     %q,\n", c.EffortMax)
+		w("\t\tColleague1:    %q,\n", c.Colleague1)
+		w("\t\tColleague2:    %q,\n", c.Colleague2)
+		w("\t\tColleague3:    %q,\n", c.Colleague3)
+		w("\t\tColleague4:    %q,\n", c.Colleague4)
 		w("\t},\n")
 	}
 	w("}\n\n")
@@ -1385,6 +1401,10 @@ func generateKotlinTokens(spec DesignTokensSpec) []byte {
 	w("    val effortMedium: Color,\n")
 	w("    val effortHigh: Color,\n")
 	w("    val effortMax: Color,\n")
+	w("    val colleague1: Color,\n")
+	w("    val colleague2: Color,\n")
+	w("    val colleague3: Color,\n")
+	w("    val colleague4: Color,\n")
 	w(")\n\n")
 
 	w("object SkeinGeneratedTokens {\n")
@@ -1488,6 +1508,10 @@ func generateKotlinTokens(spec DesignTokensSpec) []byte {
 		w("        effortMedium = %s,\n", hexToKotlinColor(c.EffortMedium))
 		w("        effortHigh = %s,\n", hexToKotlinColor(c.EffortHigh))
 		w("        effortMax = %s,\n", hexToKotlinColor(c.EffortMax))
+		w("        colleague1 = %s,\n", hexToKotlinColor(c.Colleague1))
+		w("        colleague2 = %s,\n", hexToKotlinColor(c.Colleague2))
+		w("        colleague3 = %s,\n", hexToKotlinColor(c.Colleague3))
+		w("        colleague4 = %s,\n", hexToKotlinColor(c.Colleague4))
 		w("    )\n\n")
 	}
 
@@ -1751,7 +1775,11 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("    public let effortLow: Color\n")
 	w("    public let effortMedium: Color\n")
 	w("    public let effortHigh: Color\n")
-	w("    public let effortMax: Color\n\n")
+	w("    public let effortMax: Color\n")
+	w("    public let colleague1: Color\n")
+	w("    public let colleague2: Color\n")
+	w("    public let colleague3: Color\n")
+	w("    public let colleague4: Color\n\n")
 
 	w("    public init(\n")
 	w("        id: String,\n")
@@ -1782,7 +1810,11 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("        effortLow: Color,\n")
 	w("        effortMedium: Color,\n")
 	w("        effortHigh: Color,\n")
-	w("        effortMax: Color\n")
+	w("        effortMax: Color,\n")
+	w("        colleague1: Color,\n")
+	w("        colleague2: Color,\n")
+	w("        colleague3: Color,\n")
+	w("        colleague4: Color\n")
 	w("    ) {\n")
 	w("        self.id = id\n")
 	w("        self.name = name\n")
@@ -1813,6 +1845,10 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("        self.effortMedium = effortMedium\n")
 	w("        self.effortHigh = effortHigh\n")
 	w("        self.effortMax = effortMax\n")
+	w("        self.colleague1 = colleague1\n")
+	w("        self.colleague2 = colleague2\n")
+	w("        self.colleague3 = colleague3\n")
+	w("        self.colleague4 = colleague4\n")
 	w("    }\n\n")
 
 	w("    fileprivate static func srgb(_ rgb: UInt32) -> Color {\n")
@@ -1857,7 +1893,11 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 		w("        effortLow: srgb(0x%s),\n", c.EffortLow[1:])
 		w("        effortMedium: srgb(0x%s),\n", c.EffortMedium[1:])
 		w("        effortHigh: srgb(0x%s),\n", c.EffortHigh[1:])
-		w("        effortMax: srgb(0x%s)\n", c.EffortMax[1:])
+		w("        effortMax: srgb(0x%s),\n", c.EffortMax[1:])
+		w("        colleague1: srgb(0x%s),\n", c.Colleague1[1:])
+		w("        colleague2: srgb(0x%s),\n", c.Colleague2[1:])
+		w("        colleague3: srgb(0x%s),\n", c.Colleague3[1:])
+		w("        colleague4: srgb(0x%s)\n", c.Colleague4[1:])
 		w("    )\n\n")
 	}
 

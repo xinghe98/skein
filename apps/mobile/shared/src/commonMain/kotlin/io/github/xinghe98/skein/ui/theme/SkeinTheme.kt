@@ -43,6 +43,10 @@ data class SkeinSurfaceTokens(
     val effortMedium: Color,
     val effortHigh: Color,
     val effortMax: Color,
+    val colleague1: Color,
+    val colleague2: Color,
+    val colleague3: Color,
+    val colleague4: Color,
     val glyphStroke: Float,
     val primaryBtnBg: Color,
     val primaryBtnHoverBg: Color,
@@ -57,6 +61,16 @@ data class SkeinSurfaceTokens(
     val insetSidebarSelectedBg: Color,
     val identityPalette: List<Color>,
 )
+
+fun SkeinSurfaceTokens.colleagueTone(toneIndex: Int): Color {
+    val color = when (((toneIndex % 4) + 4) % 4) {
+        0 -> colleague1
+        1 -> colleague2
+        2 -> colleague3
+        else -> colleague4
+    }
+    return if (color.alpha > 0f) color else statusPlan
+}
 
 @Immutable
 data class SkeinColors(
@@ -147,6 +161,10 @@ private fun deriveSurfaceTokens(
     effortMedium: Color? = null,
     effortHigh: Color? = null,
     effortMax: Color? = null,
+    colleague1: Color? = null,
+    colleague2: Color? = null,
+    colleague3: Color? = null,
+    colleague4: Color? = null,
 ): SkeinSurfaceTokens {
     val lightInk = SkeinGeneratedTokens.SkeinLight.text
     val darkInk = SkeinGeneratedTokens.SkeinDark.accentText
@@ -284,6 +302,35 @@ private fun deriveSurfaceTokens(
         checkPill = false,
     )
 
+    val resolvedColleague1 = ensureContrastOnSurfaces(
+        colleague1 ?: defaultEffortPalette.colleague1,
+        allSurfaces,
+        isDark,
+        WcagAaMinContrast,
+        checkPill = true,
+    )
+    val resolvedColleague2 = ensureContrastOnSurfaces(
+        colleague2 ?: defaultEffortPalette.colleague2,
+        allSurfaces,
+        isDark,
+        WcagAaMinContrast,
+        checkPill = true,
+    )
+    val resolvedColleague3 = ensureContrastOnSurfaces(
+        colleague3 ?: defaultEffortPalette.colleague3,
+        allSurfaces,
+        isDark,
+        WcagAaMinContrast,
+        checkPill = true,
+    )
+    val resolvedColleague4 = ensureContrastOnSurfaces(
+        colleague4 ?: defaultEffortPalette.colleague4,
+        allSurfaces,
+        isDark,
+        WcagAaMinContrast,
+        checkPill = true,
+    )
+
     val (sidebarHoverBg, sidebarSelectedBg) = deriveSidebarRowState(surfaceInset, text)
     val (insetSidebarHoverBg, insetSidebarSelectedBg) = deriveSidebarRowState(resolvedCard, text)
     val identityPalette = deriveIdentityPalette(
@@ -329,6 +376,10 @@ private fun deriveSurfaceTokens(
         effortMedium = resolvedEffortMedium,
         effortHigh = resolvedEffortHigh,
         effortMax = resolvedEffortMax,
+        colleague1 = resolvedColleague1,
+        colleague2 = resolvedColleague2,
+        colleague3 = resolvedColleague3,
+        colleague4 = resolvedColleague4,
         glyphStroke = glyphStrokeWeight(isDark),
         primaryBtnBg = primaryBtnBg,
         primaryBtnHoverBg = primaryBtnHoverBg,
@@ -412,6 +463,10 @@ private fun buildSkeinColors(
             effortMedium = gen.effortMedium,
             effortHigh = gen.effortHigh,
             effortMax = gen.effortMax,
+            colleague1 = gen.colleague1,
+            colleague2 = gen.colleague2,
+            colleague3 = gen.colleague3,
+            colleague4 = gen.colleague4,
         ),
     )
 }

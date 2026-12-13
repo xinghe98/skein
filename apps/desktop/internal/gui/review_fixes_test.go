@@ -611,11 +611,11 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	activitySummaryBtn := requireAccess(t, tt, ui.RoleButton, "Expand activity details: Ran 1 command and used 1 tool")
 	assertRectInside(t, "activity summary bar inside center at 920x580", activitySummaryBtn.Bounds, centerRect)
 
-	subagentChipRect, okChip := tt.Find("🤖 Agent · " + longSubagentTitle)
-	if !okChip {
-		t.Fatalf("expected long-titled subagent chip rendered at 920x580; texts=%v", tt.Texts())
+	colleagueCardBtn := requireAccess(t, tt, ui.RoleButton, "Deep Architecture Reviewer Examining Ex…")
+	assertRectInside(t, "long colleague card inside center at 920x580", colleagueCardBtn.Bounds, centerRect)
+	if tt.HasText("🤖") {
+		t.Fatalf("expected zero robot emoji in colleague card at 920x580; texts=%v", tt.Texts())
 	}
-	assertRectInside(t, "long subagent chip inside center at 920x580", subagentChipRect, centerRect)
 
 	liveRowBtn := requireAccess(t, tt, ui.RoleButton, "go test -v ./apps/desktop/internal/gui/... · Running")
 	assertRectInside(t, "live activity row inside center at 920x580", liveRowBtn.Bounds, centerRect)

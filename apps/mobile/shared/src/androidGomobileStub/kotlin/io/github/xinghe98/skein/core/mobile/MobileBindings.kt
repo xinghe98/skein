@@ -395,9 +395,27 @@ class Bridge internal constructor(
     }
 
     @Throws(Exception::class)
-    fun hydrateHostWorkspaceJSON(hostID: String): String {
+    fun hydrateHostWorkspace(hostID: String) {
         requireConnectedHost(hostID)
         notifySnapshotUpdated(true)
+    }
+
+    @Throws(Exception::class)
+    fun hydrateHostWorkspaceJSON(hostID: String): String {
+        hydrateHostWorkspace(hostID)
+        return snapshotJSON()
+    }
+
+    @Throws(Exception::class)
+    fun hydrateSessionTimeline(hostID: String, sessionID: String) {
+        requireConnectedHost(hostID)
+        require(sessionID.isNotBlank()) { "ERR_INVALID_PARAMS: session_id must not be empty" }
+        notifySnapshotUpdated(true)
+    }
+
+    @Throws(Exception::class)
+    fun hydrateSessionTimelineJSON(hostID: String, sessionID: String): String {
+        hydrateSessionTimeline(hostID, sessionID)
         return snapshotJSON()
     }
 

@@ -5218,7 +5218,11 @@ func (s *sessionEventSink) enrichTurnCompletedPayload(ctx context.Context, compl
 	completed.Model = model
 	if completed.Usage != nil {
 		u := *completed.Usage
-		costUSD, costSrc := protocol.EstimateUsageCost(harness, model, u)
+		var resolver protocol.PricingResolver
+		if s.orch != nil {
+			resolver = s.orch.pricingResolver
+		}
+		costUSD, costSrc := protocol.EstimateUsageCostWithResolver(harness, model, u, resolver)
 		u.CostUSD = costUSD
 		u.CostSource = costSrc
 		completed.Usage = &u
@@ -5235,13 +5239,18 @@ func (s *sessionEventSink) recordTurnCompletedUsage(ctx context.Context, env pro
 		return
 	}
 
+	// Detach from caller cancellation once turn.completed is already committed to
+	// session_events so a concurrent turn/session cancel never drops usage rows.
+	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
 	harness := completed.Harness
 	model := strings.TrimSpace(completed.Model)
 	sessionTitle := ""
 	projectID := s.ls.projectID
 	projectName := ""
 
-	if sess, err := s.orch.store.GetSession(ctx, s.ls.sessionID); err == nil {
+	if sess, err := s.orch.store.GetSession(recordCtx, s.ls.sessionID); err == nil {
 		sessionTitle = sess.Title
 		if projectID == "" {
 			projectID = sess.ProjectID
@@ -5254,7 +5263,7 @@ func (s *sessionEventSink) recordTurnCompletedUsage(ctx context.Context, env pro
 		}
 	}
 	if projectID != "" {
-		if proj, err := s.orch.store.GetProject(ctx, projectID); err == nil {
+		if proj, err := s.orch.store.GetProject(recordCtx, projectID); err == nil {
 			projectName = proj.Name
 		}
 	}
@@ -5290,7 +5299,7 @@ func (s *sessionEventSink) recordTurnCompletedUsage(ctx context.Context, env pro
 	} else {
 		rec.CostSource = protocol.UsageCostSourceUnknown
 	}
-	_ = s.orch.store.RecordUsage(ctx, rec)
+	_ = s.orch.store.RecordUsage(recordCtx, rec)
 }
 
 func withOptionalTurnHarness(payload any, harness protocol.HarnessKind) (any, error) {

@@ -80,6 +80,7 @@ class LongSessionPerfParityTest {
         override val securityAlerts: Flow<SecurityAlertEvent> = _alerts.asSharedFlow()
 
         val hydratedHosts = mutableListOf<String>()
+        val hydratedTimelines = mutableListOf<Pair<String, String>>()
         val unreadUpdates = mutableListOf<Pair<String, Boolean?>>()
 
         override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
@@ -103,6 +104,11 @@ class LongSessionPerfParityTest {
 
         override suspend fun hydrateHostWorkspace(hostId: String): Result<Unit> {
             hydratedHosts += hostId
+            return Result.success(Unit)
+        }
+
+        override suspend fun hydrateSessionTimeline(hostId: String, sessionId: String): Result<Unit> {
+            hydratedTimelines += hostId to sessionId
             return Result.success(Unit)
         }
 
@@ -803,17 +809,19 @@ class LongSessionPerfParityTest {
                 scope = this,
             )
 
-            // 1. Deep-link into already-hydrated session: navigates, clears unread, skips hydrateHost.
+            // 1. Deep-link into already-hydrated session: navigates, clears unread, skips hydration.
             vm.handleDeepLink("skein://session/${hydratedSession.id}?host=${host.id}")
             assertEquals(MainTab.SESSIONS, vm.uiState.value.currentTab)
             assertEquals(DetailRoute.ThreadTimeline(hydratedSession.id), vm.uiState.value.detailRoute)
             assertFalse(vm.uiState.value.sessions.first { it.id == hydratedSession.id }.unread)
             assertTrue("Expected zero hydrateHost calls for hydrated session", client.hydratedHosts.isEmpty())
+            assertTrue("Expected zero hydrateSessionTimeline calls for hydrated session", client.hydratedTimelines.isEmpty())
 
-            // 2. Deep-link into unhydrated session: triggers hydrateHost once.
+            // 2. Deep-link into unhydrated session: triggers targeted hydrateSessionTimeline once.
             vm.handleDeepLink("skein://session/${unhydratedSession.id}?host=${host.id}")
             assertEquals(DetailRoute.ThreadTimeline(unhydratedSession.id), vm.uiState.value.detailRoute)
-            assertEquals(listOf(host.id), client.hydratedHosts)
+            assertTrue("Expected zero full-workspace hydrateHost calls for known unhydrated session", client.hydratedHosts.isEmpty())
+            assertEquals(listOf(host.id to unhydratedSession.id), client.hydratedTimelines)
 
             vm.close()
         }

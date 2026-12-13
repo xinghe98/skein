@@ -94,6 +94,43 @@ enum class SkeinStringKey(val id: String) {
     BACKUPS_RESTORE_BTN("backups_restore_btn"),
     BACKUPS_RESTORED_TOAST("backups_restored_toast"),
     BACKUPS_SHEET_TITLE("backups_sheet_title"),
+    COLLAB_BRIEF_TRUNCATED("collab_brief_truncated"),
+    COLLAB_COPY_TRANSCRIPT("collab_copy_transcript"),
+    COLLAB_DISPATCHED_PRESENCE("collab_dispatched_presence"),
+    COLLAB_LEAD_MONOGRAM("collab_lead_monogram"),
+    COLLAB_LEAD_NAME("collab_lead_name"),
+    COLLAB_LESS("collab_less"),
+    COLLAB_MODEL_SAME("collab_model_same"),
+    COLLAB_MORE("collab_more"),
+    COLLAB_MORE_ONE("collab_more_one"),
+    COLLAB_PHASE_DISPATCHED("collab_phase_dispatched"),
+    COLLAB_PHASE_FAILED("collab_phase_failed"),
+    COLLAB_PHASE_PENDING("collab_phase_pending"),
+    COLLAB_PHASE_REPORTED("collab_phase_reported"),
+    COLLAB_PHASE_WORKING("collab_phase_working"),
+    COLLAB_RAW_HIDE("collab_raw_hide"),
+    COLLAB_RAW_TOGGLE("collab_raw_toggle"),
+    COLLAB_RULES_FOLD("collab_rules_fold"),
+    COLLAB_SECTION_CONTEXT("collab_section_context"),
+    COLLAB_SECTION_COUNT_ONE("collab_section_count_one"),
+    COLLAB_SECTION_COUNT_OTHER("collab_section_count_other"),
+    COLLAB_SECTION_DELIVERABLE("collab_section_deliverable"),
+    COLLAB_SUBTASKS_HEADER("collab_subtasks_header"),
+    COLLAB_TYPE_GENERALIST("collab_type_generalist"),
+    COLLAB_TYPE_IMAGE("collab_type_image"),
+    COLLAB_TYPE_RESEARCH("collab_type_research"),
+    COLLAB_TYPE_REVIEWER("collab_type_reviewer"),
+    COLLAB_UNNAMED("collab_unnamed"),
+    COLLAB_VERB_ASSIGNED("collab_verb_assigned"),
+    COLLAB_VERB_BLOCKED("collab_verb_blocked"),
+    COLLAB_VERB_DISPATCHED("collab_verb_dispatched"),
+    COLLAB_VERB_FOLLOWUP("collab_verb_followup"),
+    COLLAB_VERB_HANDOFF("collab_verb_handoff"),
+    COLLAB_VERB_WORKING("collab_verb_working"),
+    COLLAB_WORKING_PRESENCE("collab_working_presence"),
+    COLLAB_WS_BRANCH("collab_ws_branch"),
+    COLLAB_WS_COPY("collab_ws_copy"),
+    COLLAB_WS_SHARED("collab_ws_shared"),
     COMMIT_ACTION_CONFIRM("commit_action_confirm"),
     COMMIT_APPLIED_TOAST("commit_applied_toast"),
     COMMIT_MERGING("commit_merging"),
@@ -166,6 +203,11 @@ enum class SkeinStringKey(val id: String) {
     EFFORT_LOW("effort_low"),
     EFFORT_MAX("effort_max"),
     EFFORT_MEDIUM("effort_medium"),
+    EFFORT_MINIMAL("effort_minimal"),
+    EFFORT_NONE("effort_none"),
+    EFFORT_OFF("effort_off"),
+    EFFORT_ULTRA("effort_ultra"),
+    EFFORT_XHIGH("effort_xhigh"),
     ERR_ANTIGRAVITY_PRINT_BLOCKED("err_antigravity_print_blocked"),
     ERR_APPROVAL_EXPIRED("err_approval_expired"),
     ERR_APPROVAL_NOT_FOUND("err_approval_not_found"),
@@ -962,6 +1004,43 @@ object SkeinStr {
     const val backups_restore_btn: String = "backups_restore_btn"
     const val backups_restored_toast: String = "backups_restored_toast"
     const val backups_sheet_title: String = "backups_sheet_title"
+    const val collab_brief_truncated: String = "collab_brief_truncated"
+    const val collab_copy_transcript: String = "collab_copy_transcript"
+    const val collab_dispatched_presence: String = "collab_dispatched_presence"
+    const val collab_lead_monogram: String = "collab_lead_monogram"
+    const val collab_lead_name: String = "collab_lead_name"
+    const val collab_less: String = "collab_less"
+    const val collab_model_same: String = "collab_model_same"
+    const val collab_more: String = "collab_more"
+    const val collab_more_one: String = "collab_more_one"
+    const val collab_phase_dispatched: String = "collab_phase_dispatched"
+    const val collab_phase_failed: String = "collab_phase_failed"
+    const val collab_phase_pending: String = "collab_phase_pending"
+    const val collab_phase_reported: String = "collab_phase_reported"
+    const val collab_phase_working: String = "collab_phase_working"
+    const val collab_raw_hide: String = "collab_raw_hide"
+    const val collab_raw_toggle: String = "collab_raw_toggle"
+    const val collab_rules_fold: String = "collab_rules_fold"
+    const val collab_section_context: String = "collab_section_context"
+    const val collab_section_count_one: String = "collab_section_count_one"
+    const val collab_section_count_other: String = "collab_section_count_other"
+    const val collab_section_deliverable: String = "collab_section_deliverable"
+    const val collab_subtasks_header: String = "collab_subtasks_header"
+    const val collab_type_generalist: String = "collab_type_generalist"
+    const val collab_type_image: String = "collab_type_image"
+    const val collab_type_research: String = "collab_type_research"
+    const val collab_type_reviewer: String = "collab_type_reviewer"
+    const val collab_unnamed: String = "collab_unnamed"
+    const val collab_verb_assigned: String = "collab_verb_assigned"
+    const val collab_verb_blocked: String = "collab_verb_blocked"
+    const val collab_verb_dispatched: String = "collab_verb_dispatched"
+    const val collab_verb_followup: String = "collab_verb_followup"
+    const val collab_verb_handoff: String = "collab_verb_handoff"
+    const val collab_verb_working: String = "collab_verb_working"
+    const val collab_working_presence: String = "collab_working_presence"
+    const val collab_ws_branch: String = "collab_ws_branch"
+    const val collab_ws_copy: String = "collab_ws_copy"
+    const val collab_ws_shared: String = "collab_ws_shared"
     const val commit_action_confirm: String = "commit_action_confirm"
     const val commit_applied_toast: String = "commit_applied_toast"
     const val commit_merging: String = "commit_merging"
@@ -1034,6 +1113,11 @@ object SkeinStr {
     const val effort_low: String = "effort_low"
     const val effort_max: String = "effort_max"
     const val effort_medium: String = "effort_medium"
+    const val effort_minimal: String = "effort_minimal"
+    const val effort_none: String = "effort_none"
+    const val effort_off: String = "effort_off"
+    const val effort_ultra: String = "effort_ultra"
+    const val effort_xhigh: String = "effort_xhigh"
     const val err_antigravity_print_blocked: String = "err_antigravity_print_blocked"
     const val err_approval_expired: String = "err_approval_expired"
     const val err_approval_not_found: String = "err_approval_not_found"
@@ -1818,7 +1902,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(856) {
+    private fun buildEnUs(): Map<String, String> = buildMap(898) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1909,6 +1993,43 @@ object SkeinStringCatalog {
         put("backups_restore_btn", "Restore")
         put("backups_restored_toast", "Restored %1\$s from backup.")
         put("backups_sheet_title", "File Backups")
+        put("collab_brief_truncated", "This brief was truncated when recorded (original %1\$s)")
+        put("collab_copy_transcript", "Copy transcript")
+        put("collab_dispatched_presence", "Handed off to work independently")
+        put("collab_lead_monogram", "L")
+        put("collab_lead_name", "Lead")
+        put("collab_less", "Show fewer colleagues")
+        put("collab_model_same", "Same model")
+        put("collab_more", "%1\$d more colleagues")
+        put("collab_more_one", "1 more colleague")
+        put("collab_phase_dispatched", "Handed off")
+        put("collab_phase_failed", "Didn't finish")
+        put("collab_phase_pending", "Awaiting approval")
+        put("collab_phase_reported", "Reported back")
+        put("collab_phase_working", "Working")
+        put("collab_raw_hide", "Hide raw payload")
+        put("collab_raw_toggle", "View raw payload")
+        put("collab_rules_fold", "Ground rules (%1\$d)")
+        put("collab_section_context", "Context")
+        put("collab_section_count_one", "1 colleague")
+        put("collab_section_count_other", "%1\$d colleagues")
+        put("collab_section_deliverable", "Deliverable")
+        put("collab_subtasks_header", "Parallel tasks (%1\$d)")
+        put("collab_type_generalist", "Generalist")
+        put("collab_type_image", "Image generation")
+        put("collab_type_research", "Read-only research")
+        put("collab_type_reviewer", "Code review")
+        put("collab_unnamed", "Colleague %1\$d")
+        put("collab_verb_assigned", "assigned to %1\$s")
+        put("collab_verb_blocked", "hit a blocker")
+        put("collab_verb_dispatched", "picked this up")
+        put("collab_verb_followup", "follow-up")
+        put("collab_verb_handoff", "handoff")
+        put("collab_verb_working", "is working")
+        put("collab_working_presence", "Working independently. Results will return here when done…")
+        put("collab_ws_branch", "Own branch")
+        put("collab_ws_copy", "Own working copy")
+        put("collab_ws_shared", "Shared workspace")
         put("commit_action_confirm", "Linear Merge")
         put("commit_applied_toast", "Linear merge applied (%1\$s).")
         put("commit_merging", "Merging…")
@@ -1981,6 +2102,11 @@ object SkeinStringCatalog {
         put("effort_low", "Low")
         put("effort_max", "Max")
         put("effort_medium", "Medium")
+        put("effort_minimal", "Minimal")
+        put("effort_none", "None")
+        put("effort_off", "Off")
+        put("effort_ultra", "Ultra")
+        put("effort_xhigh", "XHigh")
         put("err_antigravity_print_blocked", "Policy guard: calling agy with -p or --print is forbidden.")
         put("err_approval_expired", "Approval request has already expired.")
         put("err_approval_not_found", "Approval request was not found.")
@@ -2677,7 +2803,7 @@ object SkeinStringCatalog {
         put("workspace_wide_reading_on", "Wide reading")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(856) {
+    private fun buildZhCn(): Map<String, String> = buildMap(898) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2768,6 +2894,43 @@ object SkeinStringCatalog {
         put("backups_restore_btn", "一键恢复")
         put("backups_restored_toast", "已从备份恢复 %1\$s。")
         put("backups_sheet_title", "文件备份快照")
+        put("collab_brief_truncated", "分工说明在记录时被截断（原文 %1\$s）")
+        put("collab_copy_transcript", "复制协作记录")
+        put("collab_dispatched_presence", "已交接给对方独立推进")
+        put("collab_lead_monogram", "主")
+        put("collab_lead_name", "主控")
+        put("collab_less", "收起其余协作者")
+        put("collab_model_same", "同款模型")
+        put("collab_more", "另有 %1\$d 位协作者")
+        put("collab_more_one", "另有 1 位协作者")
+        put("collab_phase_dispatched", "已交接")
+        put("collab_phase_failed", "未完成")
+        put("collab_phase_pending", "待批准")
+        put("collab_phase_reported", "已回传")
+        put("collab_phase_working", "推进中")
+        put("collab_raw_hide", "收起原始报文")
+        put("collab_raw_toggle", "查看原始报文")
+        put("collab_rules_fold", "工作约定（%1\$d 条）")
+        put("collab_section_context", "背景")
+        put("collab_section_count_one", "1 位协作者")
+        put("collab_section_count_other", "%1\$d 位协作者")
+        put("collab_section_deliverable", "需要回传")
+        put("collab_subtasks_header", "并行分工（%1\$d 项）")
+        put("collab_type_generalist", "全能协作者")
+        put("collab_type_image", "图像生成")
+        put("collab_type_research", "只读调研")
+        put("collab_type_reviewer", "代码审查")
+        put("collab_unnamed", "协作者 %1\$d")
+        put("collab_verb_assigned", "交办给 %1\$s")
+        put("collab_verb_blocked", "遇到阻碍")
+        put("collab_verb_dispatched", "已接手推进")
+        put("collab_verb_followup", "追加嘱咐")
+        put("collab_verb_handoff", "交接结论")
+        put("collab_verb_working", "正在推进")
+        put("collab_working_presence", "正在独立推进，完成后会自动回传结果…")
+        put("collab_ws_branch", "独立分支")
+        put("collab_ws_copy", "独立副本")
+        put("collab_ws_shared", "共享工作区")
         put("commit_action_confirm", "确认线性合入")
         put("commit_applied_toast", "已执行线性合入（%1\$s）。")
         put("commit_merging", "合入中…")
@@ -2840,6 +3003,11 @@ object SkeinStringCatalog {
         put("effort_low", "低")
         put("effort_max", "最大")
         put("effort_medium", "中")
+        put("effort_minimal", "极低")
+        put("effort_none", "无")
+        put("effort_off", "关闭")
+        put("effort_ultra", "极限")
+        put("effort_xhigh", "超高")
         put("err_antigravity_print_blocked", "合规守卫：严禁使用 -p 或 --print 调用 agy。")
         put("err_approval_expired", "该审批请求已过期。")
         put("err_approval_not_found", "未找到对应的审批请求。")

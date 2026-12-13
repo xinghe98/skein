@@ -39,6 +39,10 @@ data class GeneratedThemePalette(
     val effortMedium: Color,
     val effortHigh: Color,
     val effortMax: Color,
+    val colleague1: Color,
+    val colleague2: Color,
+    val colleague3: Color,
+    val colleague4: Color,
 )
 
 object SkeinGeneratedTokens {
@@ -139,6 +143,10 @@ object SkeinGeneratedTokens {
         effortMedium = Color(0xFF56B6E6),
         effortHigh = Color(0xFFF5B942),
         effortMax = Color(0xFFF07C65),
+        colleague1 = Color(0xFF7CB4FF),
+        colleague2 = Color(0xFF52D6B8),
+        colleague3 = Color(0xFFD698FF),
+        colleague4 = Color(0xFFF0B06A),
     )
 
     val Everforest: GeneratedThemePalette = GeneratedThemePalette(
@@ -171,6 +179,10 @@ object SkeinGeneratedTokens {
         effortMedium = Color(0xFF7FBBB3),
         effortHigh = Color(0xFFDBBC7F),
         effortMax = Color(0xFFE69875),
+        colleague1 = Color(0xFF92C5EB),
+        colleague2 = Color(0xFF8BD0A8),
+        colleague3 = Color(0xFFDEB0D4),
+        colleague4 = Color(0xFFE6BA82),
     )
 
     val Gruvbox: GeneratedThemePalette = GeneratedThemePalette(
@@ -203,6 +215,10 @@ object SkeinGeneratedTokens {
         effortMedium = Color(0xFF83A598),
         effortHigh = Color(0xFFFABD2F),
         effortMax = Color(0xFFFE8019),
+        colleague1 = Color(0xFF8EBCE0),
+        colleague2 = Color(0xFF8CC99E),
+        colleague3 = Color(0xFFE2A2C4),
+        colleague4 = Color(0xFFEBB46B),
     )
 
     val SkeinLight: GeneratedThemePalette = GeneratedThemePalette(
@@ -235,6 +251,10 @@ object SkeinGeneratedTokens {
         effortMedium = Color(0xFF0369A1),
         effortHigh = Color(0xFFA15207),
         effortMax = Color(0xFFB93829),
+        colleague1 = Color(0xFF2949B8),
+        colleague2 = Color(0xFF0E6359),
+        colleague3 = Color(0xFF7D2A82),
+        colleague4 = Color(0xFF824310),
     )
 
     val DuskDark: GeneratedThemePalette = GeneratedThemePalette(
@@ -267,6 +287,10 @@ object SkeinGeneratedTokens {
         effortMedium = Color(0xFF6DB4CF),
         effortHigh = Color(0xFFD4A84F),
         effortMax = Color(0xFFE08360),
+        colleague1 = Color(0xFF8FA8F0),
+        colleague2 = Color(0xFF78C7B6),
+        colleague3 = Color(0xFFD6A0CE),
+        colleague4 = Color(0xFFE0AE75),
     )
 
     val DuskLight: GeneratedThemePalette = GeneratedThemePalette(
@@ -299,6 +323,10 @@ object SkeinGeneratedTokens {
         effortMedium = Color(0xFF256B8A),
         effortHigh = Color(0xFF99620D),
         effortMax = Color(0xFFB44A22),
+        colleague1 = Color(0xFF334F9E),
+        colleague2 = Color(0xFF1B645C),
+        colleague3 = Color(0xFF7D3B78),
+        colleague4 = Color(0xFF7E4416),
     )
 
     val orderedThemeIds: List<String> = listOf(

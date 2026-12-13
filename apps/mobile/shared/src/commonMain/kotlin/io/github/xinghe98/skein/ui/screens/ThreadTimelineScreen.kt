@@ -5106,6 +5106,7 @@ private fun AssistantTurnCard(
                 onToggleExpanded = onToggleTools,
                 onToggleItem = onToggleActivityItem,
                 onInspectActiveItem = onInspectActivityItem,
+                turnActive = block.isStreaming,
             )
         }
 

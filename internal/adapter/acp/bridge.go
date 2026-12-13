@@ -179,14 +179,15 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		locations := mapACPLocations(tc.Locations)
 		filePaths := collectApprovalPaths(tc.Locations, diffs, extractRawInputPaths(tc.RawInput))
 
+		toolKind := mapToolCallKind(tc.Kind, name)
 		out = append(out, queuedEmit{
 			typ:    protocol.EventToolCallStarted,
 			turnID: turnID,
 			payload: protocol.ToolCallPayload{
 				ToolCallID: toolID,
 				Name:       name,
-				Kind:       mapToolCallKind(tc.Kind, name),
-				Input:      adapter.BoundToolInputJSON(tc.RawInput, adapter.MaxEmittedToolInputBytes),
+				Kind:       toolKind,
+				Input:      adapter.BoundToolInputJSONFor(name, toolKind, tc.RawInput),
 				Locations:  locations,
 				Status:     mapToolCallStatus(tc.Status, true),
 			},
@@ -196,7 +197,7 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 			turnID: turnID,
 			payload: protocol.WorkLogPayload{
 				EntryID:   toolID,
-				Kind:      mapWorkLogKind(tc.Kind),
+				Kind:      mapWorkLogKind(tc.Kind, name),
 				Title:     nonEmpty(title, toolID),
 				FilePaths: filePaths,
 				Additions: add,
@@ -286,7 +287,7 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 				turnID: turnID,
 				payload: protocol.WorkLogPayload{
 					EntryID:   toolID,
-					Kind:      mapWorkLogKind(tracked.acpKind),
+					Kind:      mapWorkLogKind(tracked.acpKind, nonEmpty(tracked.name, tracked.title)),
 					Title:     nonEmpty(tracked.title, tracked.name, toolID),
 					FilePaths: filePaths,
 					Additions: tracked.additions,
@@ -983,7 +984,13 @@ func mapToolCallKind(k acp.ToolKind, name string) string {
 	}
 }
 
-func mapWorkLogKind(k acp.ToolKind) string {
+func mapWorkLogKind(k acp.ToolKind, name string) string {
+	if adapter.IsCollabTool(name, string(k)) {
+		if adapter.IsCollabFollowUpOrMetaTool(name) {
+			return "tool"
+		}
+		return "subagent"
+	}
 	switch k {
 	case acp.ToolKindRead:
 		return "read"
@@ -994,7 +1001,17 @@ func mapWorkLogKind(k acp.ToolKind) string {
 	case acp.ToolKindExecute:
 		return "command"
 	default:
-		return "command"
+		base := strings.ToLower(strings.TrimSpace(name))
+		if idx := strings.LastIndexAny(base, ":/\\"); idx >= 0 && idx+1 < len(base) {
+			base = base[idx+1:]
+		}
+		switch base {
+		case "bash", "shell", "sh", "zsh", "pwsh", "powershell", "cmd",
+			"exec", "execute", "run_command", "run_shell_command", "terminal", "run_tests":
+			return "command"
+		default:
+			return "tool"
+		}
 	}
 }
 

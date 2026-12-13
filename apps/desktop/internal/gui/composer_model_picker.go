@@ -2160,6 +2160,12 @@ func (app *App) renderEffortSlider(desiredW, minW float32) {
 			app.composerRev.Get()
 			return app.harnessSwitchInFlight || app.sessionCreateInFlight
 		}
+		activeEffortCol := func(spec ThemeSpec, ef string) style.Color {
+			if col := effortLevelColor(spec, ef); col.IsSet() {
+				return col
+			}
+			return style.Palette.Accent
+		}
 		contentWVal := func() float32 {
 			innerW := modelPickerPopoverWidth(desiredW, minW) - 2*Space2
 			return max(float32(80), innerW-2*popoverEdgeInset)
@@ -2169,6 +2175,8 @@ func (app *App) renderEffortSlider(desiredW, minW float32) {
 		}
 
 		sliderSig := ui.NewSignal(float64(app.activeEffortIndexFor(efforts)))
+		hoverSig := ui.NewSignal(false)
+		pressSig := ui.NewSignal(false)
 		ui.Watch(func() int {
 			app.composerRev.Get()
 			app.overlayRev.Get()
@@ -2211,7 +2219,16 @@ func (app *App) renderEffortSlider(desiredW, minW float32) {
 						app.shellRev.Get()
 						app.themeRev.Get()
 						return app.effortDisplayName(efforts[curIdxFn()])
-					}).Style(style.FontSize(11), style.FontWeight(600), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.Text))
+					}).Style(
+						style.FontSize(11),
+						style.FontWeight(600),
+						style.SingleLine(true),
+						style.NoShrink(true),
+						style.TextColor(func() style.Color {
+							app.themeRev.Get()
+							return activeEffortCol(app.currentTheme(), efforts[curIdxFn()])
+						}),
+					)
 				})
 
 				slider := ui.SliderBase(sliderSig, 0, float64(stopCount-1), ui.SliderOptions{Step: 1}).Key("effort-slider").
@@ -2222,6 +2239,8 @@ func (app *App) renderEffortSlider(desiredW, minW float32) {
 						return app.msgs().ModelPickerReasoning()
 					}).
 					Disabled(disabledFn).
+					OnHover(func(in bool) { hoverSig.Set(in) }).
+					OnPress(func(down bool) { pressSig.Set(down) }).
 					Style(
 						style.Width(func() style.Length { return style.Px(contentWVal()) }),
 						style.Height(effortSliderTrackRowH),
@@ -2230,40 +2249,52 @@ func (app *App) renderEffortSlider(desiredW, minW float32) {
 					)
 				slider.Draw(func(p *ui.Painter, r ui.Rect) {
 					curSpec := app.currentTheme()
-					accent := style.Palette.Accent
 					trackBg := curSpec.Tokens.SliderTrackBg
 					notchIdle := curSpec.Tokens.HairlineBorder
 					knobCore := curSpec.Tokens.PopoverBg
 					activeIdx := max(0, min(stopCount-1, int(math.Round(sliderSig.Peek()))))
+					effortCol := activeEffortCol(curSpec, efforts[activeIdx])
 
 					half := r.W / float32(stopCount) / 2
 					trackX := r.X + half
 					trackW := max(float32(8), r.W-2*half)
-					trackH := float32(4)
+					trackH := float32(4.5)
 					trackY := r.Y + (r.H-trackH)/2
 					p.Fill(ui.Rect{X: trackX, Y: trackY, W: trackW, H: trackH}, trackBg, trackH/2)
 
 					frac := float32(activeIdx) / float32(stopCount-1)
 					if fillW := trackW * frac; fillW > 0 {
-						p.Fill(ui.Rect{X: trackX, Y: trackY, W: fillW, H: trackH}, accent, trackH/2)
+						p.Fill(ui.Rect{X: trackX, Y: trackY, W: fillW, H: trackH}, effortCol, trackH/2)
 					}
 					for i := 0; i < stopCount; i++ {
 						nx := trackX + trackW*float32(i)/float32(stopCount-1)
 						notchCol := notchIdle
 						if i <= activeIdx {
-							notchCol = knobCore.Alpha(0.8)
+							notchCol = knobCore.Alpha(0.85)
 						}
-						p.Fill(ui.Rect{X: nx - 1.5, Y: trackY + (trackH-3)/2, W: 3, H: 3}, notchCol, 1.5)
+						p.Fill(ui.Rect{X: nx - 1.75, Y: trackY + (trackH-3.5)/2, W: 3.5, H: 3.5}, notchCol, 1.75)
 					}
+					pressed := pressSig.Peek()
+					hovered := hoverSig.Peek()
+					disabled := app.harnessSwitchInFlight || app.sessionCreateInFlight
+					cx := trackX + trackW*frac
+					cy := r.Y + r.H/2
 					thumbD := float32(14)
-					tx := trackX + trackW*frac - thumbD/2
-					ty := r.Y + (r.H-thumbD)/2
-					p.Fill(ui.Rect{X: tx, Y: ty, W: thumbD, H: thumbD}, accent, thumbD/2)
+					if pressed && !disabled {
+						thumbD = 16
+					}
+					if (hovered || pressed) && !disabled {
+						haloD := thumbD + 6
+						p.Fill(ui.Rect{X: cx - haloD/2, Y: cy - haloD/2, W: haloD, H: haloD}, effortCol.Alpha(0.18), haloD/2)
+					}
+					p.Fill(ui.Rect{X: cx - thumbD/2, Y: cy - thumbD/2, W: thumbD, H: thumbD}, effortCol, thumbD/2)
 					innerD := float32(6)
-					p.Fill(ui.Rect{X: tx + (thumbD-innerD)/2, Y: ty + (thumbD-innerD)/2, W: innerD, H: innerD}, knobCore, innerD/2)
+					p.Fill(ui.Rect{X: cx - innerD/2, Y: cy - innerD/2, W: innerD, H: innerD}, knobCore, innerD/2)
 				})
 				ui.Effect(func() {
 					sliderSig.Get()
+					hoverSig.Get()
+					pressSig.Get()
 					app.themeRev.Get()
 					slider.Repaint()
 				})
@@ -2319,7 +2350,8 @@ func (app *App) renderEffortSlider(desiredW, minW float32) {
 									style.MinWidth(0),
 									style.TextColor(func() style.Color {
 										if isCurFn() {
-											return style.Palette.Text
+											app.themeRev.Get()
+											return activeEffortCol(app.currentTheme(), ef)
 										}
 										return style.Palette.TextMuted
 									}),

@@ -13955,3 +13955,423 @@ func NotifyBodyPeerAlertFallback() string {
 func (msgs Messages) NotifyBodyPeerAlertFallback() string {
 	return Catalog.Format(msgs.locale, "notifyBodyPeerAlertFallback", nil)
 }
+
+// CollabSectionCount says "{count, plural, one {# colleague} other {# colleagues}}"
+// in the language the app shows.
+func CollabSectionCount(count int) string {
+	return i18n.Say(func(l string) string { return In(l).CollabSectionCount(count) })
+}
+
+// CollabSectionCount says "{count, plural, one {# colleague} other {# colleagues}}"
+// in the language of msgs.
+func (msgs Messages) CollabSectionCount(count int) string {
+	return Catalog.Format(msgs.locale, "collabSectionCount", map[string]any{"count": count})
+}
+
+// CollabLeadName says "Lead"
+// in the language the app shows.
+func CollabLeadName() string {
+	return i18n.Say(func(l string) string { return In(l).CollabLeadName() })
+}
+
+// CollabLeadName says "Lead"
+// in the language of msgs.
+func (msgs Messages) CollabLeadName() string {
+	return Catalog.Format(msgs.locale, "collabLeadName", nil)
+}
+
+// CollabLeadMonogram says "L"
+// in the language the app shows.
+func CollabLeadMonogram() string {
+	return i18n.Say(func(l string) string { return In(l).CollabLeadMonogram() })
+}
+
+// CollabLeadMonogram says "L"
+// in the language of msgs.
+func (msgs Messages) CollabLeadMonogram() string {
+	return Catalog.Format(msgs.locale, "collabLeadMonogram", nil)
+}
+
+// CollabUnnamed says "Colleague {ordinal}"
+// in the language the app shows.
+func CollabUnnamed(ordinal int) string {
+	return i18n.Say(func(l string) string { return In(l).CollabUnnamed(ordinal) })
+}
+
+// CollabUnnamed says "Colleague {ordinal}"
+// in the language of msgs.
+func (msgs Messages) CollabUnnamed(ordinal int) string {
+	return Catalog.Format(msgs.locale, "collabUnnamed", map[string]any{"ordinal": ordinal})
+}
+
+// CollabVerbAssigned says "assigned to {name}"
+// in the language the app shows.
+func CollabVerbAssigned(name string) string {
+	return i18n.Say(func(l string) string { return In(l).CollabVerbAssigned(name) })
+}
+
+// CollabVerbAssigned says "assigned to {name}"
+// in the language of msgs.
+func (msgs Messages) CollabVerbAssigned(name string) string {
+	return Catalog.Format(msgs.locale, "collabVerbAssigned", map[string]any{"name": name})
+}
+
+// CollabVerbFollowup says "follow-up"
+// in the language the app shows.
+func CollabVerbFollowup() string {
+	return i18n.Say(func(l string) string { return In(l).CollabVerbFollowup() })
+}
+
+// CollabVerbFollowup says "follow-up"
+// in the language of msgs.
+func (msgs Messages) CollabVerbFollowup() string {
+	return Catalog.Format(msgs.locale, "collabVerbFollowup", nil)
+}
+
+// CollabVerbWorking says "is working"
+// in the language the app shows.
+func CollabVerbWorking() string {
+	return i18n.Say(func(l string) string { return In(l).CollabVerbWorking() })
+}
+
+// CollabVerbWorking says "is working"
+// in the language of msgs.
+func (msgs Messages) CollabVerbWorking() string {
+	return Catalog.Format(msgs.locale, "collabVerbWorking", nil)
+}
+
+// CollabVerbDispatched says "picked this up"
+// in the language the app shows.
+func CollabVerbDispatched() string {
+	return i18n.Say(func(l string) string { return In(l).CollabVerbDispatched() })
+}
+
+// CollabVerbDispatched says "picked this up"
+// in the language of msgs.
+func (msgs Messages) CollabVerbDispatched() string {
+	return Catalog.Format(msgs.locale, "collabVerbDispatched", nil)
+}
+
+// CollabVerbHandoff says "handoff"
+// in the language the app shows.
+func CollabVerbHandoff() string {
+	return i18n.Say(func(l string) string { return In(l).CollabVerbHandoff() })
+}
+
+// CollabVerbHandoff says "handoff"
+// in the language of msgs.
+func (msgs Messages) CollabVerbHandoff() string {
+	return Catalog.Format(msgs.locale, "collabVerbHandoff", nil)
+}
+
+// CollabVerbBlocked says "hit a blocker"
+// in the language the app shows.
+func CollabVerbBlocked() string {
+	return i18n.Say(func(l string) string { return In(l).CollabVerbBlocked() })
+}
+
+// CollabVerbBlocked says "hit a blocker"
+// in the language of msgs.
+func (msgs Messages) CollabVerbBlocked() string {
+	return Catalog.Format(msgs.locale, "collabVerbBlocked", nil)
+}
+
+// CollabPhasePending says "Awaiting approval"
+// in the language the app shows.
+func CollabPhasePending() string {
+	return i18n.Say(func(l string) string { return In(l).CollabPhasePending() })
+}
+
+// CollabPhasePending says "Awaiting approval"
+// in the language of msgs.
+func (msgs Messages) CollabPhasePending() string {
+	return Catalog.Format(msgs.locale, "collabPhasePending", nil)
+}
+
+// CollabPhaseDispatched says "Handed off"
+// in the language the app shows.
+func CollabPhaseDispatched() string {
+	return i18n.Say(func(l string) string { return In(l).CollabPhaseDispatched() })
+}
+
+// CollabPhaseDispatched says "Handed off"
+// in the language of msgs.
+func (msgs Messages) CollabPhaseDispatched() string {
+	return Catalog.Format(msgs.locale, "collabPhaseDispatched", nil)
+}
+
+// CollabPhaseWorking says "Working"
+// in the language the app shows.
+func CollabPhaseWorking() string {
+	return i18n.Say(func(l string) string { return In(l).CollabPhaseWorking() })
+}
+
+// CollabPhaseWorking says "Working"
+// in the language of msgs.
+func (msgs Messages) CollabPhaseWorking() string {
+	return Catalog.Format(msgs.locale, "collabPhaseWorking", nil)
+}
+
+// CollabPhaseReported says "Reported back"
+// in the language the app shows.
+func CollabPhaseReported() string {
+	return i18n.Say(func(l string) string { return In(l).CollabPhaseReported() })
+}
+
+// CollabPhaseReported says "Reported back"
+// in the language of msgs.
+func (msgs Messages) CollabPhaseReported() string {
+	return Catalog.Format(msgs.locale, "collabPhaseReported", nil)
+}
+
+// CollabPhaseFailed says "Didn't finish"
+// in the language the app shows.
+func CollabPhaseFailed() string {
+	return i18n.Say(func(l string) string { return In(l).CollabPhaseFailed() })
+}
+
+// CollabPhaseFailed says "Didn't finish"
+// in the language of msgs.
+func (msgs Messages) CollabPhaseFailed() string {
+	return Catalog.Format(msgs.locale, "collabPhaseFailed", nil)
+}
+
+// CollabWorkingPresence says "Working independently. Results will return here when done…"
+// in the language the app shows.
+func CollabWorkingPresence() string {
+	return i18n.Say(func(l string) string { return In(l).CollabWorkingPresence() })
+}
+
+// CollabWorkingPresence says "Working independently. Results will return here when done…"
+// in the language of msgs.
+func (msgs Messages) CollabWorkingPresence() string {
+	return Catalog.Format(msgs.locale, "collabWorkingPresence", nil)
+}
+
+// CollabDispatchedPresence says "Handed off to work independently"
+// in the language the app shows.
+func CollabDispatchedPresence() string {
+	return i18n.Say(func(l string) string { return In(l).CollabDispatchedPresence() })
+}
+
+// CollabDispatchedPresence says "Handed off to work independently"
+// in the language of msgs.
+func (msgs Messages) CollabDispatchedPresence() string {
+	return Catalog.Format(msgs.locale, "collabDispatchedPresence", nil)
+}
+
+// CollabRulesFold says "Ground rules ({count})"
+// in the language the app shows.
+func CollabRulesFold(count int) string {
+	return i18n.Say(func(l string) string { return In(l).CollabRulesFold(count) })
+}
+
+// CollabRulesFold says "Ground rules ({count})"
+// in the language of msgs.
+func (msgs Messages) CollabRulesFold(count int) string {
+	return Catalog.Format(msgs.locale, "collabRulesFold", map[string]any{"count": count})
+}
+
+// CollabRawToggle says "View raw payload"
+// in the language the app shows.
+func CollabRawToggle() string {
+	return i18n.Say(func(l string) string { return In(l).CollabRawToggle() })
+}
+
+// CollabRawToggle says "View raw payload"
+// in the language of msgs.
+func (msgs Messages) CollabRawToggle() string {
+	return Catalog.Format(msgs.locale, "collabRawToggle", nil)
+}
+
+// CollabRawHide says "Hide raw payload"
+// in the language the app shows.
+func CollabRawHide() string {
+	return i18n.Say(func(l string) string { return In(l).CollabRawHide() })
+}
+
+// CollabRawHide says "Hide raw payload"
+// in the language of msgs.
+func (msgs Messages) CollabRawHide() string {
+	return Catalog.Format(msgs.locale, "collabRawHide", nil)
+}
+
+// CollabBriefTruncated says "This brief was truncated when recorded (original {size})"
+// in the language the app shows.
+func CollabBriefTruncated(size string) string {
+	return i18n.Say(func(l string) string { return In(l).CollabBriefTruncated(size) })
+}
+
+// CollabBriefTruncated says "This brief was truncated when recorded (original {size})"
+// in the language of msgs.
+func (msgs Messages) CollabBriefTruncated(size string) string {
+	return Catalog.Format(msgs.locale, "collabBriefTruncated", map[string]any{"size": size})
+}
+
+// CollabMore says "{count, plural, one {# more colleague} other {# more colleagues}}"
+// in the language the app shows.
+func CollabMore(count int) string {
+	return i18n.Say(func(l string) string { return In(l).CollabMore(count) })
+}
+
+// CollabMore says "{count, plural, one {# more colleague} other {# more colleagues}}"
+// in the language of msgs.
+func (msgs Messages) CollabMore(count int) string {
+	return Catalog.Format(msgs.locale, "collabMore", map[string]any{"count": count})
+}
+
+// CollabLess says "Show fewer colleagues"
+// in the language the app shows.
+func CollabLess() string {
+	return i18n.Say(func(l string) string { return In(l).CollabLess() })
+}
+
+// CollabLess says "Show fewer colleagues"
+// in the language of msgs.
+func (msgs Messages) CollabLess() string {
+	return Catalog.Format(msgs.locale, "collabLess", nil)
+}
+
+// CollabSubtasksHeader says "Parallel tasks ({count})"
+// in the language the app shows.
+func CollabSubtasksHeader(count int) string {
+	return i18n.Say(func(l string) string { return In(l).CollabSubtasksHeader(count) })
+}
+
+// CollabSubtasksHeader says "Parallel tasks ({count})"
+// in the language of msgs.
+func (msgs Messages) CollabSubtasksHeader(count int) string {
+	return Catalog.Format(msgs.locale, "collabSubtasksHeader", map[string]any{"count": count})
+}
+
+// CollabTypeGeneralist says "Generalist"
+// in the language the app shows.
+func CollabTypeGeneralist() string {
+	return i18n.Say(func(l string) string { return In(l).CollabTypeGeneralist() })
+}
+
+// CollabTypeGeneralist says "Generalist"
+// in the language of msgs.
+func (msgs Messages) CollabTypeGeneralist() string {
+	return Catalog.Format(msgs.locale, "collabTypeGeneralist", nil)
+}
+
+// CollabTypeResearch says "Read-only research"
+// in the language the app shows.
+func CollabTypeResearch() string {
+	return i18n.Say(func(l string) string { return In(l).CollabTypeResearch() })
+}
+
+// CollabTypeResearch says "Read-only research"
+// in the language of msgs.
+func (msgs Messages) CollabTypeResearch() string {
+	return Catalog.Format(msgs.locale, "collabTypeResearch", nil)
+}
+
+// CollabTypeImage says "Image generation"
+// in the language the app shows.
+func CollabTypeImage() string {
+	return i18n.Say(func(l string) string { return In(l).CollabTypeImage() })
+}
+
+// CollabTypeImage says "Image generation"
+// in the language of msgs.
+func (msgs Messages) CollabTypeImage() string {
+	return Catalog.Format(msgs.locale, "collabTypeImage", nil)
+}
+
+// CollabTypeReviewer says "Code review"
+// in the language the app shows.
+func CollabTypeReviewer() string {
+	return i18n.Say(func(l string) string { return In(l).CollabTypeReviewer() })
+}
+
+// CollabTypeReviewer says "Code review"
+// in the language of msgs.
+func (msgs Messages) CollabTypeReviewer() string {
+	return Catalog.Format(msgs.locale, "collabTypeReviewer", nil)
+}
+
+// CollabModelSame says "Same model"
+// in the language the app shows.
+func CollabModelSame() string {
+	return i18n.Say(func(l string) string { return In(l).CollabModelSame() })
+}
+
+// CollabModelSame says "Same model"
+// in the language of msgs.
+func (msgs Messages) CollabModelSame() string {
+	return Catalog.Format(msgs.locale, "collabModelSame", nil)
+}
+
+// CollabWsShared says "Shared workspace"
+// in the language the app shows.
+func CollabWsShared() string {
+	return i18n.Say(func(l string) string { return In(l).CollabWsShared() })
+}
+
+// CollabWsShared says "Shared workspace"
+// in the language of msgs.
+func (msgs Messages) CollabWsShared() string {
+	return Catalog.Format(msgs.locale, "collabWsShared", nil)
+}
+
+// CollabWsBranch says "Own branch"
+// in the language the app shows.
+func CollabWsBranch() string {
+	return i18n.Say(func(l string) string { return In(l).CollabWsBranch() })
+}
+
+// CollabWsBranch says "Own branch"
+// in the language of msgs.
+func (msgs Messages) CollabWsBranch() string {
+	return Catalog.Format(msgs.locale, "collabWsBranch", nil)
+}
+
+// CollabWsCopy says "Own working copy"
+// in the language the app shows.
+func CollabWsCopy() string {
+	return i18n.Say(func(l string) string { return In(l).CollabWsCopy() })
+}
+
+// CollabWsCopy says "Own working copy"
+// in the language of msgs.
+func (msgs Messages) CollabWsCopy() string {
+	return Catalog.Format(msgs.locale, "collabWsCopy", nil)
+}
+
+// CollabSectionContext says "Context"
+// in the language the app shows.
+func CollabSectionContext() string {
+	return i18n.Say(func(l string) string { return In(l).CollabSectionContext() })
+}
+
+// CollabSectionContext says "Context"
+// in the language of msgs.
+func (msgs Messages) CollabSectionContext() string {
+	return Catalog.Format(msgs.locale, "collabSectionContext", nil)
+}
+
+// CollabSectionDeliverable says "Deliverable"
+// in the language the app shows.
+func CollabSectionDeliverable() string {
+	return i18n.Say(func(l string) string { return In(l).CollabSectionDeliverable() })
+}
+
+// CollabSectionDeliverable says "Deliverable"
+// in the language of msgs.
+func (msgs Messages) CollabSectionDeliverable() string {
+	return Catalog.Format(msgs.locale, "collabSectionDeliverable", nil)
+}
+
+// CollabCopyTranscript says "Copy transcript"
+// in the language the app shows.
+func CollabCopyTranscript() string {
+	return i18n.Say(func(l string) string { return In(l).CollabCopyTranscript() })
+}
+
+// CollabCopyTranscript says "Copy transcript"
+// in the language of msgs.
+func (msgs Messages) CollabCopyTranscript() string {
+	return Catalog.Format(msgs.locale, "collabCopyTranscript", nil)
+}

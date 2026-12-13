@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 const (
-	hydrateMaxConcurrency    = 6
-	hydratePeerMessagesLimit = 100
+	hydrateMaxConcurrency      = 6
+	hydrateTimelineConcurrency = 3
+	hydratePeerMessagesLimit   = 100
+	hydrateReplayPageTimeout   = 25 * time.Second
 )
 
 // HydrateHostWorkspace concurrently and fault-tolerantly hydrates projects,
@@ -129,10 +133,16 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 
 	// Phase 3: Best-effort optional fan-out for per-worktree diffs,
 	// project-level peer mailbox messages, and unhydrated session timelines.
+	type backfillTarget struct {
+		id        string
+		running   bool
+		updatedAt time.Time
+	}
 	var (
-		phase3WG           sync.WaitGroup
-		optSem             = make(chan struct{}, hydrateMaxConcurrency)
-		backfillSessionIDs []string
+		phase3WG        sync.WaitGroup
+		optSem          = make(chan struct{}, hydrateMaxConcurrency)
+		timelineSem     = make(chan struct{}, hydrateTimelineConcurrency)
+		backfillTargets []backfillTarget
 	)
 	p.mu.RLock()
 	for sid, sess := range p.proj.sessions {
@@ -140,10 +150,23 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 			continue
 		}
 		if p.proj.needsSessionTimelineBackfill(sid) {
-			backfillSessionIDs = append(backfillSessionIDs, sid)
+			backfillTargets = append(backfillTargets, backfillTarget{
+				id:        sid,
+				running:   sess.Status == protocol.SessionRunning,
+				updatedAt: sess.UpdatedAt,
+			})
 		}
 	}
 	p.mu.RUnlock()
+	sort.Slice(backfillTargets, func(i, j int) bool {
+		if backfillTargets[i].running != backfillTargets[j].running {
+			return backfillTargets[i].running
+		}
+		if !backfillTargets[i].updatedAt.Equal(backfillTargets[j].updatedAt) {
+			return backfillTargets[i].updatedAt.After(backfillTargets[j].updatedAt)
+		}
+		return backfillTargets[i].id < backfillTargets[j].id
+	})
 
 	seenWT := make(map[string]struct{}, len(allWorktrees))
 	for _, wt := range allWorktrees {
@@ -185,17 +208,19 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 			})
 		}(pid)
 	}
-	for _, sid := range backfillSessionIDs {
-		if ctx.Err() != nil {
-			break
+	for _, target := range backfillTargets {
+		select {
+		case <-ctx.Done():
+		case timelineSem <- struct{}{}:
+			phase3WG.Add(1)
+			go func(sessionID string) {
+				defer phase3WG.Done()
+				defer func() { <-timelineSem }()
+				_ = p.HydrateSessionTimeline(ctx, trimmedHostID, sessionID)
+			}(target.id)
+			continue
 		}
-		phase3WG.Add(1)
-		optSem <- struct{}{}
-		go func(sessionID string) {
-			defer phase3WG.Done()
-			defer func() { <-optSem }()
-			_ = p.HydrateSessionTimeline(ctx, trimmedHostID, sessionID)
-		}(sid)
+		break
 	}
 	phase3WG.Wait()
 
@@ -237,8 +262,9 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 }
 
 // HydrateSessionTimeline backfills historical conversation events for sessionID on hostID
-// via paginated session-scoped events.replay calls, projecting events idempotently into
-// StateSnapshot and notifying subscribers when new timeline state is projected.
+// via paginated session-scoped events.replay calls (excluding redundant diff.updated payloads),
+// deduplicating concurrent callers per (hostID, sessionID) and resuming from sessionBackfillCursor
+// if an earlier pagination pass aborted mid-stream.
 func (p *Pool) HydrateSessionTimeline(ctx context.Context, hostID, sessionID string) error {
 	trimmedHostID := strings.TrimSpace(hostID)
 	trimmedSID := strings.TrimSpace(sessionID)
@@ -253,10 +279,59 @@ func (p *Pool) HydrateSessionTimeline(ctx context.Context, hostID, sessionID str
 		ctx = context.Background()
 	}
 
+	flightKey := trimmedHostID + "\x00" + trimmedSID
+	for {
+		p.mu.Lock()
+		if p.hydratingSessions == nil {
+			p.hydratingSessions = make(map[string]*hydrateSessionFlight)
+		}
+		existing := p.hydratingSessions[flightKey]
+		if existing == nil {
+			flight := &hydrateSessionFlight{done: make(chan struct{})}
+			p.hydratingSessions[flightKey] = flight
+			p.mu.Unlock()
+
+			return func() (runErr error) {
+				defer func() {
+					flight.err = runErr
+					p.mu.Lock()
+					if p.hydratingSessions[flightKey] == flight {
+						delete(p.hydratingSessions, flightKey)
+					}
+					p.mu.Unlock()
+					close(flight.done)
+				}()
+				return p.hydrateSessionTimelineLeader(ctx, trimmedHostID, trimmedSID, conn)
+			}()
+		}
+		p.mu.Unlock()
+
+		select {
+		case <-existing.done:
+			if existing.err == nil {
+				return nil
+			}
+			if (errors.Is(existing.err, context.Canceled) || errors.Is(existing.err, context.DeadlineExceeded)) && ctx.Err() == nil {
+				conn, err = p.activeConn(trimmedHostID)
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			return existing.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, trimmedSID string, conn *RPCConn) error {
 	p.mu.RLock()
 	var afterSeq uint64
 	if p.proj.sessionBackfilled[trimmedSID] {
-		afterSeq = p.proj.sessionLastProjectedSeq[trimmedSID]
+		afterSeq = max(p.proj.sessionLastProjectedSeq[trimmedSID], p.proj.sessionBackfillCursor[trimmedSID])
+	} else {
+		afterSeq = p.proj.sessionBackfillCursor[trimmedSID]
 	}
 	p.mu.RUnlock()
 
@@ -279,20 +354,24 @@ func (p *Pool) HydrateSessionTimeline(ctx context.Context, hostID, sessionID str
 			}
 			return ctx.Err()
 		}
+		pageCtx, cancelPage := context.WithTimeout(ctx, hydrateReplayPageTimeout)
 		var page protocol.ReplayEventsResult
-		if err := conn.Call(ctx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
-			SessionID: trimmedSID,
-			AfterSeq:  afterSeq,
-			Limit:     replayPageLimit,
-		}, &page); err != nil {
+		callErr := conn.Call(pageCtx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
+			SessionID:    trimmedSID,
+			AfterSeq:     afterSeq,
+			Limit:        replayPageLimit,
+			ExcludeDiffs: true,
+		}, &page)
+		cancelPage()
+		if callErr != nil {
 			flushDeferredSort()
 			if anyChanged {
 				p.notifySubscribers()
 			}
-			if isMethodNotFound(err) {
+			if isMethodNotFound(callErr) {
 				return nil
 			}
-			return err
+			return callErr
 		}
 
 		var maxPageSeq uint64
@@ -303,12 +382,16 @@ func (p *Pool) HydrateSessionTimeline(ctx context.Context, hostID, sessionID str
 		}
 
 		p.mu.Lock()
+		wasIncomplete := p.proj.isSessionTimelineIncompleteLocked(trimmedSID)
 		changed, insertedOlder := p.proj.applySessionHistoryEventsCore(trimmedHostID, trimmedSID, page.Events, true)
 		if changed {
 			anyChanged = true
 		}
 		if insertedOlder {
 			anyInsertedOlder = true
+		}
+		if maxPageSeq > p.proj.sessionBackfillCursor[trimmedSID] {
+			p.proj.sessionBackfillCursor[trimmedSID] = maxPageSeq
 		}
 		reachedEnd := !page.HasMore || len(page.Events) == 0 || maxPageSeq <= afterSeq
 		if reachedEnd {
@@ -317,6 +400,21 @@ func (p *Pool) HydrateSessionTimeline(ctx context.Context, hostID, sessionID str
 				anyInsertedOlder = false
 			}
 			p.proj.sessionBackfilled[trimmedSID] = true
+			if !page.HasMore && page.CurrentSeq > p.proj.sessionBackfillCursor[trimmedSID] {
+				p.proj.sessionBackfillCursor[trimmedSID] = page.CurrentSeq
+			}
+			if sess, ok := p.proj.sessions[trimmedSID]; ok && sess.Status != protocol.SessionRunning {
+				if authStatus := p.proj.sessionLatestStatus[trimmedSID]; authStatus != "" && authStatus != protocol.SessionRunning {
+					if authSeq := p.proj.sessionStatusSeq[trimmedSID]; authSeq > 0 {
+						p.proj.clearTimelineStreamingUpToSeq(trimmedSID, p.proj.timelines[trimmedSID], authSeq)
+					}
+				}
+			}
+		}
+		nowIncomplete := p.proj.isSessionTimelineIncompleteLocked(trimmedSID)
+		if wasIncomplete != nowIncomplete {
+			p.proj.bumpSessionRev(trimmedSID)
+			anyChanged = true
 		}
 		p.mu.Unlock()
 

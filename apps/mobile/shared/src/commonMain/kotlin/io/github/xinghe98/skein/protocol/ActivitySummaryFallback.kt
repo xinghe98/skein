@@ -158,6 +158,8 @@ object ActivitySummaryFallback {
 
         val items = ArrayList<ActivityItem>(toolCalls.size + workLog.size)
         val indexById = HashMap<String, Int>(toolCalls.size + workLog.size)
+        val rawTCByIdx = HashMap<Int, ToolCallState>(toolCalls.size)
+        val rawWLsByIdx = HashMap<Int, MutableList<WorkLogPayload>>(workLog.size)
 
         toolCalls.forEachIndexed { idx, tc ->
             val id = tc.toolCallId.trim().ifEmpty { "tc-${tc.seq}-$idx" }
@@ -198,9 +200,21 @@ object ActivitySummaryFallback {
             val existingIdx = indexById[id]
             if (existingIdx != null) {
                 items[existingIdx] = mergeActivityItems(items[existingIdx], item)
+                val prevTC = rawTCByIdx[existingIdx] ?: ToolCallState()
+                val prevInputEmpty = prevTC.input == null || prevTC.input is JsonNull
+                val newInputPresent = tc.input != null && tc.input !is JsonNull
+                rawTCByIdx[existingIdx] = prevTC.copy(
+                    input = if (prevInputEmpty && newInputPresent) tc.input else prevTC.input,
+                    output = tc.output.ifEmpty { prevTC.output },
+                    name = prevTC.name.ifEmpty { tc.name },
+                    kind = prevTC.kind.ifEmpty { tc.kind },
+                    updatedAt = pickLaterTimestamp(prevTC.updatedAt, tc.updatedAt),
+                )
             } else {
-                indexById[id] = items.size
+                val itemIdx = items.size
+                indexById[id] = itemIdx
                 items.add(item)
+                rawTCByIdx[itemIdx] = tc
             }
         }
 
@@ -220,7 +234,9 @@ object ActivitySummaryFallback {
                     existing = existing.copy(turnId = wl.turnId.trim())
                 }
                 if (wlCat == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT ||
-                    (existing.category == ProtocolConstants.ACTIVITY_CATEGORY_TOOL && wlCat != ProtocolConstants.ACTIVITY_CATEGORY_TOOL)
+                    (existing.category == ProtocolConstants.ACTIVITY_CATEGORY_TOOL &&
+                        wlCat != ProtocolConstants.ACTIVITY_CATEGORY_TOOL &&
+                        !SubagentCollabFallback.isFollowUpToolName(existing.name))
                 ) {
                     existing = existing.copy(
                         category = wlCat,
@@ -252,6 +268,7 @@ object ActivitySummaryFallback {
                     status = mergedStatus,
                     active = isStatusActive(mergedStatus),
                 )
+                rawWLsByIdx.getOrPut(matchedIdx) { ArrayList() }.add(wl)
                 return@forEachIndexed
             }
 
@@ -283,21 +300,45 @@ object ActivitySummaryFallback {
                 status = wlStatus,
                 active = isStatusActive(wlStatus),
             )
+            val itemIdx = items.size
             if (rawId.isNotEmpty()) {
-                indexById[rawId] = items.size
+                indexById[rawId] = itemIdx
             }
             items.add(item)
+            rawWLsByIdx.getOrPut(itemIdx) { ArrayList() }.add(wl)
         }
 
-        return fromItems(items)
+        SubagentCollabFallback.finalizePostPass(items, rawTCByIdx, rawWLsByIdx)
+        return summarizeFromItems(items, runCollabFallbackIfMissing = false)
     }
 
-    fun fromItems(items: List<ActivityItem>): ActivitySummary {
+    fun fromItems(items: List<ActivityItem>): ActivitySummary =
+        summarizeFromItems(items, runCollabFallbackIfMissing = true)
+
+    private fun summarizeFromItems(
+        items: List<ActivityItem>,
+        runCollabFallbackIfMissing: Boolean,
+    ): ActivitySummary {
         if (items.isEmpty()) return ActivitySummary()
+
+        val resolvedItems = if (runCollabFallbackIfMissing &&
+            items.any {
+                it.collab == null &&
+                    (it.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT ||
+                        SubagentCollabFallback.isFollowUpToolName(it.name))
+            }
+        ) {
+            items.toMutableList().also { mutable ->
+                SubagentCollabFallback.finalizePostPass(mutable, preserveExisting = true)
+            }
+        } else {
+            items
+        }
 
         var commandCount = 0
         var toolCount = 0
         var subagentCount = 0
+        var totalCount = 0
         var activeCount = 0
         var activeCommandCount = 0
         var failedCount = 0
@@ -305,7 +346,13 @@ object ActivitySummaryFallback {
         val seenEdited = HashSet<String>()
         var unkeyedEdits = 0
 
-        for (it in items) {
+        for (it in resolvedItems) {
+            val isLinkedFollowUp = it.collab != null &&
+                it.collab.kind == ProtocolConstants.COLLAB_KIND_FOLLOWUP &&
+                it.collab.linkedItemId.isNotEmpty()
+            if (!isLinkedFollowUp) {
+                totalCount++
+            }
             if (it.active) {
                 activeCount++
                 if (it.category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
@@ -317,7 +364,11 @@ object ActivitySummaryFallback {
             }
             when (it.category) {
                 ProtocolConstants.ACTIVITY_CATEGORY_COMMAND -> commandCount++
-                ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT -> subagentCount++
+                ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT -> {
+                    if (it.collab == null || it.collab.kind != ProtocolConstants.COLLAB_KIND_FOLLOWUP) {
+                        subagentCount++
+                    }
+                }
                 ProtocolConstants.ACTIVITY_CATEGORY_EDIT -> {
                     var addedAnyPath = false
                     for (fp in it.filePaths) {
@@ -332,7 +383,11 @@ object ActivitySummaryFallback {
                         unkeyedEdits++
                     }
                 }
-                else -> toolCount++
+                else -> {
+                    if (!isLinkedFollowUp) {
+                        toolCount++
+                    }
+                }
             }
         }
 
@@ -341,12 +396,12 @@ object ActivitySummaryFallback {
             toolCount = toolCount,
             editedFileCount = editedFiles.size + unkeyedEdits,
             subagentCount = subagentCount,
-            totalCount = items.size,
+            totalCount = totalCount,
             activeCount = activeCount,
             activeCommandCount = activeCommandCount,
             failedCount = failedCount,
             editedFiles = editedFiles,
-            items = items,
+            items = resolvedItems,
         )
     }
 
@@ -368,8 +423,14 @@ object ActivitySummaryFallback {
             "multi_replace_file_content", "create_file", "delete_file", "remove_file",
             -> ProtocolConstants.ACTIVITY_CATEGORY_EDIT
 
-            "subagent", "invoke_subagent", "spawn_agent" -> ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT
-            else -> ProtocolConstants.ACTIVITY_CATEGORY_TOOL
+            "subagent", "invoke_subagent", "spawn_agent", "task", "agent", "sub_agent", "delegate", "dispatch_agent",
+            -> ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT
+
+            else -> if (SubagentCollabFallback.isSubagentSpawnToolName(name)) {
+                ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT
+            } else {
+                ProtocolConstants.ACTIVITY_CATEGORY_TOOL
+            }
         }
     }
 
@@ -394,7 +455,7 @@ object ActivitySummaryFallback {
         return IsoTimeParser.parseEpochMillis(trimmed)
     }
 
-    private fun normalizeToolBaseName(name: String): String {
+    internal fun normalizeToolBaseName(name: String): String {
         val s = name.trim().lowercase()
         val idx = s.lastIndexOfAny(charArrayOf(':', '/', '\\'))
         return if (idx >= 0 && idx + 1 < s.length) s.substring(idx + 1) else s
@@ -640,6 +701,7 @@ object ActivitySummaryFallback {
             startedAt = startedAt,
             updatedAt = updatedAt,
             durationMs = if (computedDur > 0L) computedDur else maxOf(base.durationMs, incoming.durationMs),
+            collab = SubagentCollabFallback.mergeCollab(base.collab, incoming.collab),
         )
     }
 

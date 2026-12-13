@@ -628,33 +628,36 @@ func TestTimelineFoldedSubagentChipExpandsOwnDetailWithoutOpeningToolList(t *tes
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	// Folded by default: summary bar + pinned subagent chip visible, completed command folded.
-	if !tt.HasText("Ran 1 command") || !tt.HasText("🤖 Agent · Subagent Reviewer") {
-		t.Fatalf("expected summary bar and folded subagent chip; texts=%v", tt.Texts())
+	// Folded by default: summary bar + colleague card visible (zero 🤖 / generic prefix), completed command folded.
+	if !tt.HasText("Ran 1 command") || !tt.HasText("1 colleague") || !tt.HasText("Mobile UI Auditor") || !tt.HasText("Audit subagent hit targets") {
+		t.Fatalf("expected summary bar and folded colleague card; texts=%v", tt.Texts())
+	}
+	if tt.HasText("🤖") {
+		t.Fatalf("expected zero robot emoji in colleague card; texts=%v", tt.Texts())
 	}
 	if tt.HasText("go test ./pkg/...") {
 		t.Fatalf("expected completed command folded before clicking summary bar; texts=%v", tt.Texts())
 	}
 
-	// Clicking the folded subagent chip opens ONLY its own detail drawer, NOT the tool list!
-	if err := tt.Click("🤖 Agent · Subagent Reviewer"); err != nil {
-		t.Fatalf("click folded subagent chip: %v", err)
+	// Clicking the folded colleague card opens ONLY its Collaboration Ledger inline, NOT the tool list!
+	if err := tt.Click("Mobile UI Auditor"); err != nil {
+		t.Fatalf("click folded colleague card: %v", err)
 	}
 	if app.isToolsExpanded(msg) {
-		t.Fatal("clicking folded subagent chip must NOT expand the main tool summary drawer")
+		t.Fatal("clicking folded colleague card must NOT expand the main tool summary drawer")
 	}
 	if tt.HasText("go test ./pkg/...") {
-		t.Fatalf("clicking folded subagent chip must keep completed commands folded; texts=%v", tt.Texts())
+		t.Fatalf("clicking folded colleague card must keep completed commands folded; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("Audit subagent hit targets") || !tt.HasText("Found click target hijack in folded subagent chip") {
-		t.Fatalf("expected folded subagent chip to expand its own input/output detail drawer inline; texts=%v", tt.Texts())
+	if !tt.HasText("assigned to Mobile UI Auditor") || !tt.HasText("Audit subagent hit targets") || !tt.HasText("Found click target hijack in folded subagent chip") || !tt.HasText("▸ View raw payload") {
+		t.Fatalf("expected folded colleague card to open Collaboration Ledger inline with raw payload collapsed; texts=%v", tt.Texts())
 	}
 
-	// Clicking the subagent chip again collapses its inline detail drawer.
-	if err := tt.Click("🤖 Agent · Subagent Reviewer"); err != nil {
-		t.Fatalf("collapse folded subagent chip: %v", err)
+	// Clicking the colleague card again collapses its inline Collaboration Ledger.
+	if err := tt.Click("Mobile UI Auditor"); err != nil {
+		t.Fatalf("collapse folded colleague card: %v", err)
 	}
 	if tt.HasText("Found click target hijack in folded subagent chip") {
-		t.Fatalf("expected subagent detail drawer collapsed on second click; texts=%v", tt.Texts())
+		t.Fatalf("expected Collaboration Ledger collapsed on second click; texts=%v", tt.Texts())
 	}
 }

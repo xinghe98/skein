@@ -93,7 +93,7 @@ type GeneratedTokenMetrics struct {
 	Typography GeneratedTypographyMetrics
 }
 
-// GeneratedThemePalette holds the canonical 26 hex color tokens for one built-in theme.
+// GeneratedThemePalette holds the canonical 30 hex color tokens for one built-in theme.
 type GeneratedThemePalette struct {
 	ID            string
 	Name          string
@@ -124,6 +124,10 @@ type GeneratedThemePalette struct {
 	EffortMedium  string
 	EffortHigh    string
 	EffortMax     string
+	Colleague1    string
+	Colleague2    string
+	Colleague3    string
+	Colleague4    string
 }
 
 // GeneratedDesignSpec is the read-only snapshot generated from design/tokens.json.
@@ -233,6 +237,10 @@ var generatedOrderedThemes = []GeneratedThemePalette{
 		EffortMedium:  "#56B6E6",
 		EffortHigh:    "#F5B942",
 		EffortMax:     "#F07C65",
+		Colleague1:    "#7CB4FF",
+		Colleague2:    "#52D6B8",
+		Colleague3:    "#D698FF",
+		Colleague4:    "#F0B06A",
 	},
 	{
 		ID:            "everforest",
@@ -264,6 +272,10 @@ var generatedOrderedThemes = []GeneratedThemePalette{
 		EffortMedium:  "#7FBBB3",
 		EffortHigh:    "#DBBC7F",
 		EffortMax:     "#E69875",
+		Colleague1:    "#92C5EB",
+		Colleague2:    "#8BD0A8",
+		Colleague3:    "#DEB0D4",
+		Colleague4:    "#E6BA82",
 	},
 	{
 		ID:            "gruvbox",
@@ -295,6 +307,10 @@ var generatedOrderedThemes = []GeneratedThemePalette{
 		EffortMedium:  "#83A598",
 		EffortHigh:    "#FABD2F",
 		EffortMax:     "#FE8019",
+		Colleague1:    "#8EBCE0",
+		Colleague2:    "#8CC99E",
+		Colleague3:    "#E2A2C4",
+		Colleague4:    "#EBB46B",
 	},
 	{
 		ID:            "skein_light",
@@ -326,6 +342,10 @@ var generatedOrderedThemes = []GeneratedThemePalette{
 		EffortMedium:  "#0369A1",
 		EffortHigh:    "#A15207",
 		EffortMax:     "#B93829",
+		Colleague1:    "#2949B8",
+		Colleague2:    "#0E6359",
+		Colleague3:    "#7D2A82",
+		Colleague4:    "#824310",
 	},
 	{
 		ID:            "dusk_dark",
@@ -357,6 +377,10 @@ var generatedOrderedThemes = []GeneratedThemePalette{
 		EffortMedium:  "#6DB4CF",
 		EffortHigh:    "#D4A84F",
 		EffortMax:     "#E08360",
+		Colleague1:    "#8FA8F0",
+		Colleague2:    "#78C7B6",
+		Colleague3:    "#D6A0CE",
+		Colleague4:    "#E0AE75",
 	},
 	{
 		ID:            "dusk_light",
@@ -388,6 +412,10 @@ var generatedOrderedThemes = []GeneratedThemePalette{
 		EffortMedium:  "#256B8A",
 		EffortHigh:    "#99620D",
 		EffortMax:     "#B44A22",
+		Colleague1:    "#334F9E",
+		Colleague2:    "#1B645C",
+		Colleague3:    "#7D3B78",
+		Colleague4:    "#7E4416",
 	},
 }
 

@@ -78,10 +78,6 @@ import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.delay
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 
 /**
  * Anti-flicker dwell window mirroring desktop `liveActivityDwell = 250ms`.
@@ -336,48 +332,12 @@ fun buildActivityItemCopyText(item: ActivityItem): String {
 }
 
 /**
- * Extracts a concise human-readable subtitle (such as subagent role or task prompt)
- * for a pinned subagent card so parallel `invoke_subagent` calls are distinguishable
- * even before expanding their full detail drawer.
- */
-fun extractSubagentSubtitle(item: ActivityItem, maxChars: Int = 90): String {
-    val cleanTitle = item.title.trim()
-    val cleanSummary = item.summary.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-    if (cleanSummary.isNotEmpty() && !cleanSummary.equals(cleanTitle, ignoreCase = true)) {
-        return if (maxChars > 0 && cleanSummary.length > maxChars) {
-            cleanSummary.take(maxChars).trimEnd() + "…"
-        } else {
-            cleanSummary
-        }
-    }
-    val rawInput = item.inputText.trim()
-    if (!rawInput.startsWith("{")) return ""
-    val obj = runCatching { Json.parseToJsonElement(rawInput) as? JsonObject }.getOrNull() ?: return ""
-    val preferredKeys = listOf("Role", "role", "description", "Description", "TypeName", "type_name", "Prompt", "prompt")
-    for (key in preferredKeys) {
-        val prim = obj[key] as? JsonPrimitive ?: continue
-        if (!prim.isString) continue
-        val line = prim.contentOrNull
-            ?.lineSequence()
-            ?.firstOrNull { it.isNotBlank() }
-            ?.trim()
-            .orEmpty()
-        if (line.isNotEmpty() && !line.equals(cleanTitle, ignoreCase = true)) {
-            return if (maxChars > 0 && line.length > maxChars) {
-                line.take(maxChars).trimEnd() + "…"
-            } else {
-                line
-            }
-        }
-    }
-    return ""
-}
-
-/**
  * Collapsible activity summary card shared across Android & iOS via KMP Compose:
  * - Sleek horizontal bordered summary bar ("横框") with wrench icon and categorized counts.
- * - Preserved subagent cards visible while folded with independent inline detail expansion
- *   (tapping a subagent card expands ONLY that subagent, never hijacking the tool summary drawer).
+ * - Preserved colleague collaboration cards stay surfaced while folded with responsive
+ *   side-by-side layout and full-width below-row Collaboration Ledger drawers
+ *   (tapping a colleague card toggles ONLY that colleague via [onToggleItem], never
+ *   hijacking the tool summary drawer).
  * - Steady 250ms dwell-filtered live running rows with independent inline detail expansion.
  * - Click-to-expand per-item command / summary / files / input / output detail drawer.
  * - Exact visual-to-touch bounds (`>= 46.dp` header rows) strictly using theme tokens.
@@ -391,6 +351,7 @@ fun ActivitySummaryCard(
     onToggleItem: (String) -> Unit,
     onInspectActiveItem: (String) -> Unit = {},
     modifier: Modifier = Modifier,
+    turnActive: Boolean = false,
     nowEpochMsProvider: () -> Long = ::currentEpochMillis,
 ) {
     if (!summary.hasActivity) return
@@ -424,6 +385,12 @@ fun ActivitySummaryCard(
     }
 
     val subagents = remember(summary) { summary.subagentItems() }
+    val drawerItems = remember(summary.items) {
+        summary.items.filterNot { item ->
+            item.collab?.kind == ProtocolConstants.COLLAB_KIND_FOLLOWUP &&
+                item.collab.linkedItemId.isNotEmpty()
+        }
+    }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
@@ -523,7 +490,7 @@ fun ActivitySummaryCard(
                 }
 
                 AnimatedVisibility(
-                    visible = expanded && summary.items.isNotEmpty(),
+                    visible = expanded && drawerItems.isNotEmpty(),
                     enter = SkeinMotion.expandEnter(reducedMotion),
                     exit = SkeinMotion.collapseExit(reducedMotion),
                 ) {
@@ -532,7 +499,8 @@ fun ActivitySummaryCard(
                             .fillMaxWidth()
                             .padding(bottom = Space1),
                     ) {
-                        summary.items.forEach { item ->
+                        var subagentOrdinal = 0
+                        drawerItems.forEach { item ->
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -540,35 +508,44 @@ fun ActivitySummaryCard(
                                     .height(0.5.dp)
                                     .background(subtleBorder),
                             )
-                            ActivityDetailRow(
-                                item = item,
-                                expanded = expandedItemIds[item.id] ?: false,
-                                onToggle = { onToggleItem(item.id) },
-                            )
+                            val isColleagueAssignment =
+                                item.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT &&
+                                    item.collab?.kind != ProtocolConstants.COLLAB_KIND_FOLLOWUP
+                            if (isColleagueAssignment) {
+                                subagentOrdinal++
+                                ColleagueExpandedDrawerItem(
+                                    item = item,
+                                    fallbackOrdinal = subagentOrdinal,
+                                    turnActive = turnActive,
+                                    expanded = expandedItemIds[item.id] ?: false,
+                                    onToggle = { onToggleItem(item.id) },
+                                )
+                            } else {
+                                ActivityDetailRow(
+                                    item = item,
+                                    expanded = expandedItemIds[item.id] ?: false,
+                                    onToggle = { onToggleItem(item.id) },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 2. Preserved subagent cards stay surfaced while folded and expand ONLY their own detail panel inline
+        // 2. Preserved colleague collaboration cards stay surfaced while folded and expand
+        // their full-width below-row Collaboration Ledger via onToggleItem only.
         AnimatedVisibility(
             visible = !expanded && subagents.isNotEmpty(),
             enter = SkeinMotion.expandEnter(reducedMotion),
             exit = SkeinMotion.collapseExit(reducedMotion),
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(Space1),
-            ) {
-                subagents.forEach { sa ->
-                    SubagentActivityCard(
-                        item = sa,
-                        expanded = expandedItemIds[sa.id] ?: false,
-                        onToggle = { onToggleItem(sa.id) },
-                    )
-                }
-            }
+            SubagentCollabSection(
+                subagents = subagents,
+                expandedItemIds = expandedItemIds,
+                turnActive = turnActive,
+                onToggleItem = onToggleItem,
+            )
         }
 
         // 3. Anti-flicker 250ms dwell-filtered live running rows when folded (expand inline without opening full tool drawer)
@@ -588,136 +565,6 @@ fun ActivitySummaryCard(
                         onToggle = { onToggleItem(activeItem.id) },
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SubagentActivityCard(
-    item: ActivityItem,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-) {
-    val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    val reducedMotion = rememberReducedMotion()
-    val headerInteraction = remember { MutableInteractionSource() }
-    val chevronDeg by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-        label = "subagent-card-chevron",
-    )
-    val normalizedStatus = ActivitySummaryFallback.normalizeStatus(item.status)
-    val statusTint = when {
-        normalizedStatus == "failed" -> tokens.statusFailed
-        normalizedStatus == "done" -> tokens.statusDone
-        normalizedStatus == "pending" -> tokens.statusApproval
-        item.active || normalizedStatus == "running" -> tokens.statusWorking
-        else -> tokens.statusPlan
-    }
-    val statusLabel = when {
-        normalizedStatus == "failed" -> skeinString(SkeinStr.timeline_tool_failed)
-        normalizedStatus == "done" -> skeinString(SkeinStr.timeline_tool_done)
-        normalizedStatus == "pending" -> skeinString(SkeinStr.timeline_tool_pending)
-        else -> skeinString(SkeinStr.timeline_activity_running_status)
-    }
-    val rawTitle = item.title.ifBlank { item.name }.ifBlank { item.kind }
-    val subtitle = remember(item.summary, item.inputText, rawTitle) {
-        extractSubagentSubtitle(item)
-    }
-    val cardBorder = tokens.statusPlan.copy(alpha = if (colors.isDark) 0.28f else 0.22f)
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = lerp(SkeinTheme.cardBg, tokens.statusPlan, 0.09f),
-        border = BorderStroke(0.5.dp, cardBorder),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-                    .defaultMinSize(minHeight = 46.dp)
-                    .skeinPressScale(headerInteraction, pressedScale = 0.99f)
-                    .clickable(
-                        interactionSource = headerInteraction,
-                        indication = null,
-                        role = Role.Button,
-                        onClick = onToggle,
-                    )
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(tokens.statusPlan.copy(alpha = 0.70f)),
-                )
-                if (item.active) {
-                    ActivityCategoryLoader(
-                        category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
-                        kind = item.kind,
-                        name = item.name,
-                        color = tokens.statusPlan,
-                        modifier = Modifier.size(16.dp),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.AccountTree,
-                        contentDescription = null,
-                        tint = tokens.statusPlan,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(SpaceHair),
-                ) {
-                    Text(
-                        text = "${skeinString(SkeinStr.thread_subagent_badge)} · $rawTitle",
-                        color = colors.text,
-                        style = SkeinChatTypography.activityRowTitle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (subtitle.isNotBlank()) {
-                        Text(
-                            text = subtitle,
-                            color = colors.textMuted,
-                            style = SkeinChatTypography.activityDetailMono,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                SkeinPill(
-                    label = statusLabel,
-                    accentColor = statusTint,
-                    monospace = true,
-                )
-                Icon(
-                    imageVector = Icons.Outlined.ExpandMore,
-                    contentDescription = skeinString(
-                        if (expanded) SkeinStr.timeline_activity_collapse_cd else SkeinStr.timeline_activity_expand_cd,
-                    ),
-                    tint = tokens.statusPlan,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .rotate(chevronDeg),
-                )
-            }
-
-            AnimatedVisibility(
-                visible = expanded,
-                enter = SkeinMotion.expandEnter(reducedMotion),
-                exit = SkeinMotion.collapseExit(reducedMotion),
-            ) {
-                ActivityItemDetailPanel(item = item, railTint = statusTint)
             }
         }
     }
@@ -946,13 +793,20 @@ private fun ActivityDetailRow(
             enter = SkeinMotion.expandEnter(reducedMotion),
             exit = SkeinMotion.collapseExit(reducedMotion),
         ) {
-            ActivityItemDetailPanel(item = item, railTint = statusTint)
+            val isUnlinkedFollowUp =
+                item.collab?.kind == ProtocolConstants.COLLAB_KIND_FOLLOWUP &&
+                    item.collab.linkedItemId.isEmpty()
+            if (isUnlinkedFollowUp) {
+                CollabFollowUpDetailPanel(item = item, railTint = statusTint)
+            } else {
+                ActivityItemDetailPanel(item = item, railTint = statusTint)
+            }
         }
     }
 }
 
 @Composable
-private fun ActivityItemDetailPanel(
+internal fun ActivityItemDetailPanel(
     item: ActivityItem,
     railTint: Color,
 ) {

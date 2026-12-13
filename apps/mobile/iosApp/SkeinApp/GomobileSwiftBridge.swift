@@ -217,7 +217,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (127/127 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (130/130 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -232,7 +232,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "TokenListener"
     ]
 
-    /// Complete registry of all 127 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    /// Complete registry of all 130 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
     public static let supportedBridgeMethods: Set<String> = [
         "AddLocalOrSSHHostJSON",
         "AllApprovalsJSON",
@@ -270,7 +270,10 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "GetUsageSummaryJSON",
         "GroupedSessionsJSON",
         "HostStateJSON",
+        "HydrateHostWorkspace",
         "HydrateHostWorkspaceJSON",
+        "HydrateSessionTimeline",
+        "HydrateSessionTimelineJSON",
         "IsSyncing",
         "ListApprovalsJSON",
         "ListBranchesJSON",
@@ -670,8 +673,27 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
             case "HostStateJSON":
                 return encodeResult(try bridge.hostStateJSON(stringArg(args, 0)))
 
+            case "HydrateHostWorkspace":
+                try bridge.hydrateHostWorkspace(stringArg(args, 0))
+                return encodeVoid()
+
             case "HydrateHostWorkspaceJSON":
                 return encodeResult(try bridge.hydrateHostWorkspaceJSON(stringArg(args, 0)))
+
+            case "HydrateSessionTimeline":
+                try bridge.hydrateSessionTimeline(
+                    stringArg(args, 0),
+                    sessionID: stringArg(args, 1)
+                )
+                return encodeVoid()
+
+            case "HydrateSessionTimelineJSON":
+                return encodeResult(
+                    try bridge.hydrateSessionTimelineJSON(
+                        stringArg(args, 0),
+                        sessionID: stringArg(args, 1)
+                    )
+                )
 
             case "IsSyncing":
                 return encodeResult(bridge.isSyncing(stringArg(args, 0)))

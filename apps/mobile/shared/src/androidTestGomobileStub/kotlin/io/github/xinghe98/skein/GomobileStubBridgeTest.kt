@@ -137,6 +137,24 @@ class GomobileStubBridgeTest {
                 m.parameterTypes.map { it.name } == listOf("java.lang.String", "java.lang.String", "java.lang.String")
         }
         assertNotNull("Missing Bridge.groupedSessionsJSON(String, String, String)", groupedSessionsMethod)
+
+        val hydrateHostMethod = Bridge::class.java.methods.firstOrNull { m ->
+            m.name == "hydrateHostWorkspace" &&
+                m.parameterTypes.map { it.name } == listOf("java.lang.String")
+        }
+        assertNotNull("Missing Bridge.hydrateHostWorkspace(String)", hydrateHostMethod)
+
+        val hydrateTimelineMethod = Bridge::class.java.methods.firstOrNull { m ->
+            m.name == "hydrateSessionTimeline" &&
+                m.parameterTypes.map { it.name } == listOf("java.lang.String", "java.lang.String")
+        }
+        assertNotNull("Missing Bridge.hydrateSessionTimeline(String, String)", hydrateTimelineMethod)
+
+        val hydrateTimelineJsonMethod = Bridge::class.java.methods.firstOrNull { m ->
+            m.name == "hydrateSessionTimelineJSON" &&
+                m.parameterTypes.map { it.name } == listOf("java.lang.String", "java.lang.String")
+        }
+        assertNotNull("Missing Bridge.hydrateSessionTimelineJSON(String, String)", hydrateTimelineJsonMethod)
     }
 
     @Test
@@ -544,6 +562,7 @@ class GomobileStubBridgeTest {
             ).getOrThrow()
             assertEquals("high", sess.reasoningEffort)
             assertEquals(sess.id, client.getSession(manualHost.id, sess.id).getOrThrow().id)
+            client.hydrateSessionTimeline(manualHost.id, sess.id).getOrThrow()
             assertTrue(client.listSessions(manualHost.id, proj.id, includeArchived = true).getOrThrow().any { it.id == sess.id })
 
             val switched = client.setSessionHarnessWithEffort(

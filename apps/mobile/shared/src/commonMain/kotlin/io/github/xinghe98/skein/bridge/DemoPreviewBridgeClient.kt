@@ -180,6 +180,8 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
 
     override suspend fun hydrateHostWorkspace(hostId: String): Result<Unit> = Result.success(Unit)
 
+    override suspend fun hydrateSessionTimeline(hostId: String, sessionId: String): Result<Unit> = Result.success(Unit)
+
     override suspend fun addHostManually(
         host: HostInfo,
         token: String,

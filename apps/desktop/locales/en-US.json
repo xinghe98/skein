@@ -2543,5 +2543,75 @@
       "target": { "type": "String" }
     }
   },
-  "notifyBodyPeerAlertFallback": "A sibling session sent a collaboration alert."
+  "notifyBodyPeerAlertFallback": "A sibling session sent a collaboration alert.",
+  "collabSectionCount": "{count, plural, one {# colleague} other {# colleagues}}",
+  "@collabSectionCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "collabLeadName": "Lead",
+  "collabLeadMonogram": "L",
+  "collabUnnamed": "Colleague {ordinal}",
+  "@collabUnnamed": {
+    "placeholders": {
+      "ordinal": { "type": "int" }
+    }
+  },
+  "collabVerbAssigned": "assigned to {name}",
+  "@collabVerbAssigned": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "collabVerbFollowup": "follow-up",
+  "collabVerbWorking": "is working",
+  "collabVerbDispatched": "picked this up",
+  "collabVerbHandoff": "handoff",
+  "collabVerbBlocked": "hit a blocker",
+  "collabPhasePending": "Awaiting approval",
+  "collabPhaseDispatched": "Handed off",
+  "collabPhaseWorking": "Working",
+  "collabPhaseReported": "Reported back",
+  "collabPhaseFailed": "Didn't finish",
+  "collabWorkingPresence": "Working independently. Results will return here when done…",
+  "collabDispatchedPresence": "Handed off to work independently",
+  "collabRulesFold": "Ground rules ({count})",
+  "@collabRulesFold": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "collabRawToggle": "View raw payload",
+  "collabRawHide": "Hide raw payload",
+  "collabBriefTruncated": "This brief was truncated when recorded (original {size})",
+  "@collabBriefTruncated": {
+    "placeholders": {
+      "size": { "type": "String" }
+    }
+  },
+  "collabMore": "{count, plural, one {# more colleague} other {# more colleagues}}",
+  "@collabMore": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "collabLess": "Show fewer colleagues",
+  "collabSubtasksHeader": "Parallel tasks ({count})",
+  "@collabSubtasksHeader": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "collabTypeGeneralist": "Generalist",
+  "collabTypeResearch": "Read-only research",
+  "collabTypeImage": "Image generation",
+  "collabTypeReviewer": "Code review",
+  "collabModelSame": "Same model",
+  "collabWsShared": "Shared workspace",
+  "collabWsBranch": "Own branch",
+  "collabWsCopy": "Own working copy",
+  "collabSectionContext": "Context",
+  "collabSectionDeliverable": "Deliverable",
+  "collabCopyTranscript": "Copy transcript"
 }

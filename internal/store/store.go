@@ -1535,13 +1535,23 @@ func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsPa
 
 	var rows *sql.Rows
 	if params.SessionID != "" {
-		rows, err = tx.QueryContext(ctx, `
-			SELECT seq, session_seq, session_id, turn_id, event_type, payload_json, created_at_ms
-			FROM session_events
-			WHERE session_id = ? AND seq > ?
-			ORDER BY seq ASC
-			LIMIT ?
-		`, params.SessionID, params.AfterSeq, limit+1)
+		if params.ExcludeDiffs {
+			rows, err = tx.QueryContext(ctx, `
+				SELECT seq, session_seq, session_id, turn_id, event_type, payload_json, created_at_ms
+				FROM session_events
+				WHERE session_id = ? AND seq > ? AND event_type != ?
+				ORDER BY seq ASC
+				LIMIT ?
+			`, params.SessionID, params.AfterSeq, string(protocol.EventDiffUpdated), limit+1)
+		} else {
+			rows, err = tx.QueryContext(ctx, `
+				SELECT seq, session_seq, session_id, turn_id, event_type, payload_json, created_at_ms
+				FROM session_events
+				WHERE session_id = ? AND seq > ?
+				ORDER BY seq ASC
+				LIMIT ?
+			`, params.SessionID, params.AfterSeq, limit+1)
+		}
 	} else {
 		// Host-level replay skips heavy historical events belonging to already-archived
 		// sessions across ALL replay pages, while preserving session.updated/session.deleted

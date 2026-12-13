@@ -6,8 +6,11 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -66,26 +69,36 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.UiMessageSpec
 import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -122,7 +135,7 @@ private val STRUCTURED_HARNESSES = listOf(
 private const val TAB_STARRED = "starred"
 private val WHERE_LIST_HEIGHT = 260.dp
 private val MODEL_LIST_HEIGHT = 280.dp
-private val EFFORT_SECTION_HEIGHT = 64.dp
+private val EFFORT_SECTION_HEIGHT = 86.dp
 
 internal fun <T> buildUniqueLazyKeys(
     items: List<T>,
@@ -1211,12 +1224,62 @@ internal fun effortLevelColor(level: String, tokens: SkeinSurfaceTokens): Color 
 @Composable
 internal fun localizedEffortLabel(level: String): String =
     when (level.trim().lowercase()) {
+        "none" -> skeinString(SkeinStr.effort_none)
+        "off" -> skeinString(SkeinStr.effort_off)
+        "minimal" -> skeinString(SkeinStr.effort_minimal)
         "low" -> skeinString(SkeinStr.effort_low)
         "medium" -> skeinString(SkeinStr.effort_medium)
         "high" -> skeinString(SkeinStr.effort_high)
+        "xhigh" -> skeinString(SkeinStr.effort_xhigh)
         "max" -> skeinString(SkeinStr.effort_max)
+        "ultra" -> skeinString(SkeinStr.effort_ultra)
         else -> level.trim().replaceFirstChar { it.uppercase() }
     }
+
+internal fun resolveEffortStopIndex(
+    efforts: List<String>,
+    selectedEffort: String,
+): Int {
+    if (efforts.isEmpty()) return 0
+    val idx = efforts.indexOfFirst { it.equals(selectedEffort.trim(), ignoreCase = true) }
+    return if (idx >= 0) idx else 0
+}
+
+internal fun resolveEffortSliderFraction(
+    index: Int,
+    stopCount: Int,
+): Float {
+    if (stopCount <= 1) return 0f
+    return index.coerceIn(0, stopCount - 1).toFloat() / (stopCount - 1).toFloat()
+}
+
+internal fun resolveEffortSliderPointerFraction(
+    pointerX: Float,
+    totalWidth: Float,
+    stopCount: Int,
+): Float {
+    if (stopCount <= 1 || totalWidth <= 0f) return 0f
+    val halfCell = totalWidth / (stopCount * 2f)
+    val trackWidth = (totalWidth - 2f * halfCell).coerceAtLeast(1f)
+    return ((pointerX - halfCell) / trackWidth).coerceIn(0f, 1f)
+}
+
+internal fun resolveEffortSliderIndexForFraction(
+    fraction: Float,
+    stopCount: Int,
+): Int {
+    if (stopCount <= 1) return 0
+    return kotlin.math.round(fraction.coerceIn(0f, 1f) * (stopCount - 1)).toInt().coerceIn(0, stopCount - 1)
+}
+
+internal fun resolveEffortSliderIndexForPointer(
+    pointerX: Float,
+    totalWidth: Float,
+    stopCount: Int,
+): Int = resolveEffortSliderIndexForFraction(
+    fraction = resolveEffortSliderPointerFraction(pointerX, totalWidth, stopCount),
+    stopCount = stopCount,
+)
 
 @Composable
 private fun localizedHarnessTabName(kind: String): String =
@@ -1909,7 +1972,7 @@ fun ModelEffortHarnessSheet(
                     }
                 }
 
-                // Fixed 74dp Effort slot: active slider or equal-height placeholder (zero jump across tabs!)
+                // Fixed 86dp Effort slot: active slider or equal-height placeholder (zero jump across tabs!)
                 val showActiveEffort = (selectedTab == normalizedHarness || selectedTab == TAB_STARRED) &&
                     activeEfforts.size > 1
                 if (showActiveEffort) {
@@ -2191,11 +2254,65 @@ private fun EffortSliderSection(
     onSelectEffort: (String) -> Unit,
     enabled: Boolean = true,
 ) {
+    if (efforts.size <= 1) {
+        Spacer(modifier = Modifier.height(EFFORT_SECTION_HEIGHT))
+        return
+    }
+
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val sheetBg = SkeinTheme.sheetBg
     val reducedMotion = rememberReducedMotion()
     val haptics = LocalHapticFeedback.current
-    val activeColor = effortLevelColor(selectedEffort, tokens)
+
+    val selectedIndex = resolveEffortStopIndex(efforts, selectedEffort)
+    val selectedFraction = resolveEffortSliderFraction(selectedIndex, efforts.size)
+
+    var isDragging by remember(efforts) { mutableStateOf(false) }
+    var dragFraction by remember(efforts) { mutableStateOf(selectedFraction) }
+    var lastHapticIndex by remember(efforts) { mutableStateOf(selectedIndex) }
+
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            isDragging = false
+        }
+    }
+
+    val currentEfforts by rememberUpdatedState(efforts)
+    val currentSelectedEffort by rememberUpdatedState(selectedEffort)
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentOnSelectEffort by rememberUpdatedState(onSelectEffort)
+
+    val activeIndex = if (isDragging) {
+        resolveEffortSliderIndexForFraction(dragFraction, efforts.size)
+    } else {
+        selectedIndex
+    }
+    val displayedEffort = efforts[activeIndex]
+    val reasoningLabel = skeinString(SkeinStr.model_reasoning_label)
+    val displayedLabel = localizedEffortLabel(displayedEffort)
+
+    val activeColor by animateColorAsState(
+        targetValue = effortLevelColor(displayedEffort, tokens),
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "effort-slider-color",
+    )
+    val animatedFraction by animateFloatAsState(
+        targetValue = if (isDragging) dragFraction else selectedFraction,
+        animationSpec = SkeinMotion.fastSpatialSpring(reducedMotion),
+        label = "effort-slider-fraction",
+    )
+    val visualFraction = if (isDragging) dragFraction else animatedFraction
+    val thumbRadiusDp by animateFloatAsState(
+        targetValue = if (isDragging) 10.5f else 9f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "effort-slider-thumb-radius",
+    )
+    val haloAlpha by animateFloatAsState(
+        targetValue = if (isDragging) 0.20f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "effort-slider-halo-alpha",
+    )
 
     Column(
         modifier = Modifier
@@ -2210,82 +2327,207 @@ private fun EffortSliderSection(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = skeinString(SkeinStr.model_reasoning_label),
+                text = reasoningLabel,
                 color = colors.textMuted,
                 style = MaterialTheme.typography.labelLarge,
             )
-            if (selectedEffort.isNotBlank()) {
-                SkeinPill(
-                    label = localizedEffortLabel(selectedEffort),
-                    accentColor = activeColor,
-                    monospace = true,
+            SkeinPill(
+                label = displayedLabel,
+                accentColor = activeColor,
+                monospace = true,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = reasoningLabel
+                    stateDescription = displayedLabel
+                    progressBarRangeInfo = ProgressBarRangeInfo(
+                        current = activeIndex.toFloat(),
+                        range = 0f..(efforts.size - 1).toFloat(),
+                        steps = (efforts.size - 2).coerceAtLeast(0),
+                    )
+                    if (enabled) {
+                        setProgress { target ->
+                            val nextIdx = kotlin.math.round(target).toInt().coerceIn(0, efforts.lastIndex)
+                            val nextEffort = efforts[nextIdx]
+                            if (!nextEffort.equals(selectedEffort, ignoreCase = true)) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectEffort(nextEffort)
+                            }
+                            true
+                        }
+                    }
+                }
+                .pointerInput(efforts.size, enabled) {
+                    if (!enabled) return@pointerInput
+                    detectTapGestures { offset ->
+                        val nextIdx = resolveEffortSliderIndexForPointer(
+                            pointerX = offset.x,
+                            totalWidth = size.width.toFloat(),
+                            stopCount = currentEfforts.size,
+                        )
+                        val nextEffort = currentEfforts.getOrNull(nextIdx) ?: return@detectTapGestures
+                        if (!nextEffort.equals(currentSelectedEffort, ignoreCase = true)) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentOnSelectEffort(nextEffort)
+                        }
+                    }
+                }
+                .pointerInput(efforts.size, enabled) {
+                    if (!enabled) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { startOffset ->
+                            if (!currentEnabled) return@detectHorizontalDragGestures
+                            val baseIdx = resolveEffortStopIndex(currentEfforts, currentSelectedEffort)
+                            isDragging = true
+                            val frac = resolveEffortSliderPointerFraction(
+                                pointerX = startOffset.x,
+                                totalWidth = size.width.toFloat(),
+                                stopCount = currentEfforts.size,
+                            )
+                            dragFraction = frac
+                            val idx = resolveEffortSliderIndexForFraction(frac, currentEfforts.size)
+                            lastHapticIndex = idx
+                            if (idx != baseIdx) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            if (!currentEnabled) return@detectHorizontalDragGestures
+                            change.consume()
+                            val frac = resolveEffortSliderPointerFraction(
+                                pointerX = change.position.x,
+                                totalWidth = size.width.toFloat(),
+                                stopCount = currentEfforts.size,
+                            )
+                            dragFraction = frac
+                            val idx = resolveEffortSliderIndexForFraction(frac, currentEfforts.size)
+                            if (idx != lastHapticIndex) {
+                                lastHapticIndex = idx
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        },
+                        onDragEnd = {
+                            val snappedIdx = resolveEffortSliderIndexForFraction(dragFraction, currentEfforts.size)
+                            isDragging = false
+                            val nextEffort = currentEfforts.getOrNull(snappedIdx) ?: return@detectHorizontalDragGestures
+                            if (!nextEffort.equals(currentSelectedEffort, ignoreCase = true)) {
+                                currentOnSelectEffort(nextEffort)
+                            }
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                        },
+                    )
+                },
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                if (size.width <= 0f || size.height <= 0f) return@Canvas
+                val stopCount = efforts.size
+                val halfCell = size.width / (stopCount * 2f)
+                val trackStart = halfCell
+                val trackWidth = (size.width - 2f * halfCell).coerceAtLeast(1f)
+                val centerY = size.height / 2f
+                val trackHeight = 5.dp.toPx()
+                val trackTop = centerY - trackHeight / 2f
+                val trackRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+
+                drawRoundRect(
+                    color = tokens.sliderTrackBg,
+                    topLeft = Offset(trackStart, trackTop),
+                    size = Size(trackWidth, trackHeight),
+                    cornerRadius = trackRadius,
+                )
+
+                val thumbX = trackStart + trackWidth * visualFraction.coerceIn(0f, 1f)
+                val activeFillWidth = (thumbX - trackStart).coerceAtLeast(0f)
+                if (activeFillWidth > 0f) {
+                    drawRoundRect(
+                        color = activeColor,
+                        topLeft = Offset(trackStart, trackTop),
+                        size = Size(activeFillWidth, trackHeight),
+                        cornerRadius = trackRadius,
+                    )
+                }
+
+                val notchRadius = 2.dp.toPx()
+                val passedNotchColor = sheetBg.copy(alpha = 0.85f)
+                val upcomingNotchColor = colors.textMuted.copy(alpha = 0.40f)
+                for (i in 0 until stopCount) {
+                    val nx = trackStart + trackWidth * resolveEffortSliderFraction(i, stopCount)
+                    drawCircle(
+                        color = if (nx <= thumbX) passedNotchColor else upcomingNotchColor,
+                        radius = notchRadius,
+                        center = Offset(nx, centerY),
+                    )
+                }
+
+                val thumbCenter = Offset(thumbX, centerY)
+                if (haloAlpha > 0.005f) {
+                    drawCircle(
+                        color = activeColor.copy(alpha = haloAlpha),
+                        radius = (thumbRadiusDp + 5f).dp.toPx(),
+                        center = thumbCenter,
+                    )
+                }
+                drawCircle(
+                    color = activeColor,
+                    radius = thumbRadiusDp.dp.toPx(),
+                    center = thumbCenter,
+                )
+                drawCircle(
+                    color = sheetBg,
+                    radius = 3.5.dp.toPx(),
+                    center = thumbCenter,
                 )
             }
         }
 
-        // iOS segmented effort control track (zero jump)
-        Surface(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(28.dp),
-            shape = RoundedCornerShape(8.dp),
-            color = tokens.sliderTrackBg,
+                .height(24.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(2.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                efforts.forEach { level ->
-                    val isSelected = level.equals(selectedEffort, ignoreCase = true)
-                    val levelTint = effortLevelColor(level, tokens)
-                    val segmentBg by animateColorAsState(
-                        targetValue = if (isSelected) {
-                            if (colors.isDark) colors.surfaceHover else colors.surface
-                        } else {
-                            Color.Transparent
-                        },
-                        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-                        label = "effort-seg-bg",
-                    )
-                    val segmentFg by animateColorAsState(
-                        targetValue = if (isSelected) levelTint else colors.textMuted,
-                        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-                        label = "effort-seg-fg",
-                    )
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(7.dp))
-                            .clickable(
-                                enabled = enabled,
-                                role = Role.RadioButton,
-                            ) {
+            efforts.forEachIndexed { idx, level ->
+                val isSelected = idx == activeIndex
+                val labelColor by animateColorAsState(
+                    targetValue = if (isSelected) activeColor else colors.textMuted,
+                    animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                    label = "effort-stop-label",
+                )
+                val stopInteraction = remember(level) { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(
+                            enabled = enabled,
+                            interactionSource = stopInteraction,
+                            indication = null,
+                            role = Role.Button,
+                        ) {
+                            if (!level.equals(selectedEffort, ignoreCase = true)) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelectEffort(level)
-                            },
-                        shape = RoundedCornerShape(7.dp),
-                        color = segmentBg,
-                        border = if (isSelected) BorderStroke(0.5.dp, tokens.hairlineBorder) else null,
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = localizedEffortLabel(level),
-                                color = segmentFg,
-                                style = SkeinTypographyTokens.monoSmall,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = localizedEffortLabel(level),
+                        color = labelColor,
+                        style = SkeinTypographyTokens.monoSmall,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

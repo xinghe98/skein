@@ -167,6 +167,20 @@ func activityItemIcon(cat client.ActivityCategory) *ui.SVG {
 }
 
 func activityItemHasDetails(item client.ActivityItem) bool {
+	if item.Collab != nil {
+		c := item.Collab
+		if strings.TrimSpace(c.Brief) != "" ||
+			strings.TrimSpace(c.Summary) != "" ||
+			strings.TrimSpace(c.Handoff) != "" ||
+			len(c.BriefSections) > 0 ||
+			len(c.SubTasks) > 0 ||
+			len(c.Updates) > 0 ||
+			len(c.FollowUps) > 0 ||
+			strings.TrimSpace(c.ConversationID) != "" ||
+			strings.TrimSpace(c.Phase) != "" {
+			return true
+		}
+	}
 	return strings.TrimSpace(item.Command) != "" ||
 		strings.TrimSpace(item.InputText) != "" ||
 		strings.TrimSpace(item.Output) != "" ||
@@ -381,7 +395,8 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 			}
 			liveCandidates := make([]client.ActivityItem, 0, sum.ActiveCount)
 			for _, it := range sum.Items {
-				if it.Active && it.Category != client.ActivityCategorySubagent {
+				if it.Active && it.Category != client.ActivityCategorySubagent &&
+					!(it.Collab != nil && it.Collab.Kind == client.CollabKindFollowUp && it.Collab.LinkedItemID != "") {
 					liveCandidates = append(liveCandidates, it)
 				}
 			}
@@ -581,175 +596,9 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 				}).Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 			})
 
-			// 2. Subagent chips remain visible while details are folded and toggle ONLY
-			// their own inline detail drawer without opening the full tool-use list.
-			ui.Show(func() bool {
-				app.timelineRev.Get()
-				if app.isToolsExpanded(msg) {
-					return false
-				}
-				return resolveMessageActivity(msg).SubagentCount > 0
-			}, func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Gap(SpaceTight), s.Wrap(true)).Children(func() {
-						ui.For(func() []indexedActivityItem {
-							app.timelineRev.Get()
-							if app.isToolsExpanded(msg) {
-								return nil
-							}
-							sum := resolveMessageActivity(msg)
-							if sum.SubagentCount == 0 {
-								return nil
-							}
-							subs := sum.SubagentItems()
-							out := make([]indexedActivityItem, len(subs))
-							for i, sa := range subs {
-								out[i] = indexedActivityItem{idx: i, item: sa}
-							}
-							return out
-						}, func(e indexedActivityItem) string {
-							return fmt.Sprintf("%d:%s", e.idx, e.item.ID)
-						}, func(e indexedActivityItem) {
-							si, sa := e.idx, e.item
-							hasDetails := activityItemHasDetails(sa)
-							detailKey := activityDetailKey(foldKey, sa.ID)
-							saExpandedFn := func() bool {
-								app.timelineRev.Get()
-								return hasDetails && app.isActivityItemExpanded(detailKey)
-							}
-							chipLabelFn := func() string {
-								app.themeRev.Get()
-								return "🤖 " + app.msgs().TimelineSubagentBadge() + " · " + sa.Title
-							}
-							chip := ui.Row().Key(fmt.Sprintf("subagent-chip-%d-%d", msg.ID, si)).
-								Style(
-									s.Padding(SpaceHair+1, Space2),
-									s.Gap(Space1),
-									s.Align(s.Center),
-									s.Radius(RadiusPill),
-									transitionInteractiveColors().attr(),
-									s.Dynamic(func() s.Attr {
-										app.themeRev.Get()
-										col := app.currentTheme().Tokens.StatusPlan
-										bgAlpha := float32(0.14)
-										borderAlpha := float32(0.35)
-										if saExpandedFn() {
-											bgAlpha = 0.22
-											borderAlpha = 0.55
-										}
-										base := s.Of(
-											s.Background(col.Alpha(bgAlpha)),
-											s.BorderWidth(1),
-											s.BorderColor(col.Alpha(borderAlpha)),
-										)
-										if !hasDetails {
-											return base
-										}
-										return s.Of(
-											base,
-											s.Hover(s.Background(col.Alpha(0.22)), s.BorderWidth(1), s.BorderColor(col.Alpha(0.55))),
-											s.Pressed(s.Background(col.Alpha(0.26)), s.BorderWidth(1), s.BorderColor(col.Alpha(0.65))),
-										)
-									}),
-								)
-							if hasDetails {
-								chip.Role(ui.RoleButton).
-									Expanded(saExpandedFn).
-									Label(chipLabelFn).
-									Focusable().
-									KeepFocus().
-									TabStop(false).
-									Style(s.Cursor(s.CursorPointer)).
-									OnClick(func() {
-										if app.activityItemExpanded == nil {
-											app.activityItemExpanded = make(map[string]bool)
-										}
-										app.activityItemExpanded[detailKey] = !app.activityItemExpanded[detailKey]
-										app.notifyTimeline()
-									})
-							}
-							chip.Children(func() {
-								if sa.Active {
-									type subLoaderKey struct {
-										themeRev     uint64
-										animate      bool
-										reduceMotion bool
-									}
-									ui.DynamicOn(func() subLoaderKey {
-										return subLoaderKey{
-											themeRev:     app.themeRev.Get(),
-											animate:      app.shouldAnimateThinkingIn(c),
-											reduceMotion: c.Preferences().ReduceMotion,
-										}
-									}, func(k subLoaderKey) {
-										spec := app.currentTheme()
-										subAccent := activityLoaderAccentColor(spec, activityLoaderSubagent)
-										subMuted := spec.UI.TextMuted
-										strokeW := GlyphStrokeWeight(spec.Dark)
-										ui.Box().Key(fmt.Sprintf("subagent-chip-loader-%d-%d", msg.ID, si)).
-											Style(s.Width(12), s.Height(12), s.NoShrink(true)).
-											Draw(func(p *ui.Painter, r ui.Rect) {
-												slowSub := !sa.StartedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(sa.StartedAt) > thinkingLoaderSlowAfter
-												drawSubagentRelayLoader(p, r, subAccent, subMuted, strokeW, k.animate, k.reduceMotion, slowSub)
-											})
-									})
-								}
-								ui.Text(chipLabelFn).Style(
-									s.Font(platformChatFont()),
-									s.FontSize(chatDetailFontSize),
-									s.FontWeight(s.Bold),
-									s.SingleLine(true),
-									s.MinWidth(0),
-									s.MaxWidth(220),
-									s.TextColor(func() s.Color {
-										app.themeRev.Get()
-										return app.currentTheme().Tokens.StatusPlan
-									}),
-								).TruncateMiddle()
-								if hasDetails {
-									ui.Text(func() string {
-										if saExpandedFn() {
-											return "▾"
-										}
-										return "▸"
-									}).Style(
-										s.FontSize(chatBadgeFontSize),
-										s.NoShrink(true),
-										s.TextColor(func() s.Color {
-											app.themeRev.Get()
-											return app.currentTheme().Tokens.StatusPlan
-										}),
-									)
-								}
-							})
-						})
-					})
-
-					// Inline detail drawers for any expanded folded subagent chips.
-					ui.For(func() []indexedActivityItem {
-						app.timelineRev.Get()
-						if app.isToolsExpanded(msg) {
-							return nil
-						}
-						sum := resolveMessageActivity(msg)
-						if sum.SubagentCount == 0 {
-							return nil
-						}
-						subs := sum.SubagentItems()
-						var expandedSubs []indexedActivityItem
-						for i, sa := range subs {
-							if activityItemHasDetails(sa) && app.isActivityItemExpanded(activityDetailKey(foldKey, sa.ID)) {
-								expandedSubs = append(expandedSubs, indexedActivityItem{idx: i, item: sa})
-							}
-						}
-						return expandedSubs
-					}, func(e indexedActivityItem) string {
-						return fmt.Sprintf("sub-detail:%d:%s", e.idx, e.item.ID)
-					}, func(e indexedActivityItem) {
-						app.renderActivityDetailDrawer(app.currentTheme(), msg.ID, 10000+e.idx, e.item)
-					})
-				})
-			})
+			// 2. Colleague cards remain visible while tool details are folded and open
+			// a full-width below-row Collaboration Ledger without opening the tool list.
+			app.renderFoldedSubagentSection(msg, foldKey)
 
 			// 3. Steady live running row(s) for active calls past dwell.
 			ui.For(func() []client.ActivityItem {
@@ -764,7 +613,8 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 				}
 				liveCandidates := make([]client.ActivityItem, 0, sum.ActiveCount)
 				for _, it := range sum.Items {
-					if it.Active && it.Category != client.ActivityCategorySubagent {
+					if it.Active && it.Category != client.ActivityCategorySubagent &&
+						!(it.Collab != nil && it.Collab.Kind == client.CollabKindFollowUp && it.Collab.LinkedItemID != "") {
 						liveCandidates = append(liveCandidates, it)
 					}
 				}
@@ -923,9 +773,14 @@ func (app *App) renderExpandedActivityPanel(
 			ui.For(func() []indexedActivityItem {
 				app.timelineRev.Get()
 				items := resolveMessageActivity(msg).Items
-				out := make([]indexedActivityItem, len(items))
+				out := make([]indexedActivityItem, 0, len(items))
 				for i, it := range items {
-					out[i] = indexedActivityItem{idx: i, item: it}
+					// Linked send_message follow-ups are already folded into their target
+					// colleague's Collaboration Ledger and must not clutter the tool list.
+					if it.Collab != nil && it.Collab.Kind == client.CollabKindFollowUp && it.Collab.LinkedItemID != "" {
+						continue
+					}
+					out = append(out, indexedActivityItem{idx: i, item: it})
 				}
 				return out
 			}, func(e indexedActivityItem) string {
@@ -940,119 +795,7 @@ func (app *App) renderExpandedActivityPanel(
 				}
 
 				if item.Category == client.ActivityCategorySubagent {
-					subRow := ui.Row().Key(fmt.Sprintf("tc-item-%d-%d", msg.ID, idx)).
-						Style(
-							s.Width(s.Fill),
-							s.Padding(Space1, Space2),
-							s.Gap(SpaceTight),
-							s.Align(s.Center),
-							s.Radius(NestedRadius(RadiusCard, Space2)),
-							s.Dynamic(func() s.Attr {
-								app.themeRev.Get()
-								col := app.currentTheme().Tokens.StatusPlan
-								return s.Of(
-									s.Background(col.Alpha(0.12)),
-									s.BorderWidth(1),
-									s.BorderColor(col.Alpha(0.30)),
-								)
-							}),
-						)
-					if hasDetails {
-						subRow.Role(ui.RoleButton).
-							Expanded(itemExpandedFn).
-							Label(item.Title).
-							Focusable().
-							KeepFocus().
-							TabStop(false).
-							Style(s.Cursor(s.CursorPointer)).
-							OnClick(func() {
-								if app.activityItemExpanded == nil {
-									app.activityItemExpanded = make(map[string]bool)
-								}
-								app.activityItemExpanded[detailKey] = !app.activityItemExpanded[detailKey]
-								app.notifyTimeline()
-							})
-					}
-					subRow.Children(func() {
-						if hasDetails {
-							ui.Text(func() string {
-								if itemExpandedFn() {
-									return "▾"
-								}
-								return "▸"
-							}).Style(
-								s.FontSize(chatBadgeFontSize),
-								s.NoShrink(true),
-								s.TextColor(func() s.Color {
-									app.themeRev.Get()
-									return app.currentTheme().Tokens.StatusPlan
-								}),
-							)
-						}
-						if item.Active {
-							type itemLoaderKey struct {
-								themeRev     uint64
-								animate      bool
-								reduceMotion bool
-							}
-							ui.DynamicOn(func() itemLoaderKey {
-								return itemLoaderKey{
-									themeRev:     app.themeRev.Get(),
-									animate:      app.shouldAnimateThinkingIn(c),
-									reduceMotion: c.Preferences().ReduceMotion,
-								}
-							}, func(k itemLoaderKey) {
-								spec := app.currentTheme()
-								subAccent := activityLoaderAccentColor(spec, activityLoaderSubagent)
-								subMuted := spec.UI.TextMuted
-								strokeW := GlyphStrokeWeight(spec.Dark)
-								ui.Box().Key(fmt.Sprintf("tc-subagent-loader-%d-%d", msg.ID, idx)).
-									Style(s.Width(12), s.Height(12), s.NoShrink(true)).
-									Draw(func(p *ui.Painter, r ui.Rect) {
-										slowItem := !item.StartedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(item.StartedAt) > thinkingLoaderSlowAfter
-										drawSubagentRelayLoader(p, r, subAccent, subMuted, strokeW, k.animate, k.reduceMotion, slowItem)
-									})
-							})
-						}
-						ui.Text(func() string {
-							app.themeRev.Get()
-							return "🤖 " + app.msgs().TimelineSubagentBadge()
-						}).Style(
-							s.FontSize(chatBadgeFontSize),
-							s.FontWeight(s.Bold),
-							s.SingleLine(true),
-							s.NoShrink(true),
-							s.TextColor(func() s.Color {
-								app.themeRev.Get()
-								return app.currentTheme().Tokens.StatusPlan
-							}),
-						)
-						ui.Text(item.Title).
-							Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
-							TruncateMiddle()
-
-						if item.Active {
-							ui.Text(func() string {
-								app.themeRev.Get()
-								return app.msgs().ToolCallRunning()
-							}).Style(
-								s.FontSize(chatBadgeFontSize),
-								s.FontWeight(s.Bold),
-								s.SingleLine(true),
-								s.NoShrink(true),
-								s.Padding(1, 5),
-								s.Radius(RadiusSM),
-								s.Dynamic(func() s.Attr {
-									app.themeRev.Get()
-									statusCol := app.currentTheme().Tokens.StatusWorking
-									return s.Of(s.TextColor(statusCol), s.Background(statusCol.Alpha(0.14)))
-								}),
-							)
-						}
-					})
-					ui.Show(itemExpandedFn, func() {
-						app.renderActivityDetailDrawer(app.currentTheme(), msg.ID, idx, item)
-					})
+					app.renderExpandedSubagentEntry(msg, foldKey, idx, item)
 					return
 				}
 
@@ -1199,6 +942,10 @@ func (app *App) renderExpandedActivityPanel(
 				})
 
 				ui.Show(itemExpandedFn, func() {
+					if item.Collab != nil && item.Collab.Kind == client.CollabKindFollowUp && item.Collab.LinkedItemID == "" {
+						app.renderUnlinkedFollowUpDrawer(msg, foldKey, idx, item)
+						return
+					}
 					app.renderActivityDetailDrawer(app.currentTheme(), msg.ID, idx, item)
 				})
 			})

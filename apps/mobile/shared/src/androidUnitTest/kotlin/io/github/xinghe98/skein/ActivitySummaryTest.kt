@@ -2,23 +2,36 @@ package io.github.xinghe98.skein
 
 import io.github.xinghe98.skein.protocol.ActivityItem
 import io.github.xinghe98.skein.protocol.ActivitySummary
+import io.github.xinghe98.skein.protocol.CollabBriefSection
+import io.github.xinghe98.skein.protocol.CollabFollowUp
+import io.github.xinghe98.skein.protocol.CollabSubTask
+import io.github.xinghe98.skein.protocol.CollabUpdate
 import io.github.xinghe98.skein.protocol.FileLocation
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.SessionTimeline
+import io.github.xinghe98.skein.protocol.SubagentCollab
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.ui.components.ACTIVITY_OUTPUT_PREVIEW_MAX_CHARS
+import io.github.xinghe98.skein.ui.components.CollabCardLayoutMode
 import io.github.xinghe98.skein.ui.components.LIVE_ACTIVITY_CLOCK_SKEW_TOLERANCE_MS
 import io.github.xinghe98.skein.ui.components.LIVE_ACTIVITY_DWELL_MS
 import io.github.xinghe98.skein.ui.components.buildActivityDetailFileLines
 import io.github.xinghe98.skein.ui.components.buildActivityDetailPreview
 import io.github.xinghe98.skein.ui.components.buildActivityItemCopyText
-import io.github.xinghe98.skein.ui.components.extractSubagentSubtitle
+import io.github.xinghe98.skein.ui.components.computeCollabRows
 import io.github.xinghe98.skein.ui.components.filterVisibleLiveActivityItems
 import io.github.xinghe98.skein.ui.components.formatActivityDuration
 import io.github.xinghe98.skein.ui.components.formatActivitySummaryText
+import io.github.xinghe98.skein.ui.components.formatCollabByteSize
+import io.github.xinghe98.skein.ui.components.formatCollabHumanTranscript
+import io.github.xinghe98.skein.ui.components.isCollabLive
+import io.github.xinghe98.skein.ui.components.resolveCollabDisplayName
+import io.github.xinghe98.skein.ui.components.resolveCollabMetaTags
+import io.github.xinghe98.skein.ui.components.resolveCollabSummary
+import io.github.xinghe98.skein.ui.components.toggleCollabRowSelection
 import io.github.xinghe98.skein.ui.components.truncateActivityOutput
 import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
 import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
@@ -747,6 +760,7 @@ class ActivitySummaryTest {
 
         val uiFiles = listOf(
             locateRepoFile("apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ActivitySummaryCard.kt"),
+            locateRepoFile("apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SubagentCollabCards.kt"),
             locateRepoFile("apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt"),
         )
         val rawColorRegex = Regex("""\bColor\(\s*0x[0-9A-Fa-f]+|\bColor\.(White|Black|Red|Green|Blue)\b""")
@@ -760,43 +774,244 @@ class ActivitySummaryTest {
     }
 
     @Test
-    fun `subagent subtitle extraction and inline toggle contract keep tool drawer folded`() {
-        val withRoleJson = ActivityItem(
-            id = "sa-1",
-            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
-            title = "Run invoke_subagent",
-            inputText = """{"Role":"Mobile UI Auditor","Prompt":"Check touch targets"}""",
-        )
-        assertEquals("Mobile UI Auditor", extractSubagentSubtitle(withRoleJson))
+    fun `colleague card responsive row chunking supports phone side-by-side tablet 3-col and accessibility fallback`() {
+        fun sampleSubagents(n: Int): List<ActivityItem> =
+            (1..n).map { idx ->
+                ActivityItem(
+                    id = "sa-$idx",
+                    turnId = "turn-1",
+                    category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                    name = "invoke_subagent",
+                    title = "Colleague $idx",
+                    status = "running",
+                    active = true,
+                    collab = SubagentCollab(
+                        kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                        displayName = "Engineer $idx",
+                        nameSource = "role",
+                        monogram = "E$idx",
+                        ordinal = idx,
+                        toneIndex = (idx - 1) % 4,
+                        phase = ProtocolConstants.COLLAB_PHASE_WORKING,
+                    ),
+                )
+            }
 
-        val withSummary = ActivityItem(
-            id = "sa-2",
-            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
-            title = "Run invoke_subagent",
-            summary = "Verifying parity gates\nsecond line",
-            inputText = """{"Role":"Ignored when summary exists"}""",
-        )
-        assertEquals("Verifying parity gates", extractSubagentSubtitle(withSummary))
+        // Phone (360dp): 1 -> 1 WIDE
+        val (phone1, hidden1) = computeCollabRows(sampleSubagents(1), maxWidthDp = 360f, fontScale = 1.0f, showAll = false)
+        assertEquals(0, hidden1)
+        assertEquals(1, phone1.size)
+        assertEquals(CollabCardLayoutMode.WIDE, phone1[0].mode)
+        assertEquals(1, phone1[0].items.size)
 
-        val duplicateTitle = ActivityItem(
-            id = "sa-3",
+        // Phone (360dp): 2 -> 1 side-by-side COMPACT pair
+        val (phone2, hidden2) = computeCollabRows(sampleSubagents(2), maxWidthDp = 360f, fontScale = 1.0f, showAll = false)
+        assertEquals(0, hidden2)
+        assertEquals(1, phone2.size)
+        assertEquals(CollabCardLayoutMode.COMPACT, phone2[0].mode)
+        assertEquals(listOf("sa-1", "sa-2"), phone2[0].items.map { it.id })
+
+        // Phone (360dp): 3 -> 1 COMPACT pair + 1 trailing WIDE
+        val (phone3, hidden3) = computeCollabRows(sampleSubagents(3), maxWidthDp = 360f, fontScale = 1.0f, showAll = false)
+        assertEquals(0, hidden3)
+        assertEquals(2, phone3.size)
+        assertEquals(CollabCardLayoutMode.COMPACT, phone3[0].mode)
+        assertEquals(2, phone3[0].items.size)
+        assertEquals(CollabCardLayoutMode.WIDE, phone3[1].mode)
+        assertEquals(listOf("sa-3"), phone3[1].items.map { it.id })
+
+        // Phone (360dp): 5 -> first 4 as 2 COMPACT pairs + 1 hidden; showAll reveals trailing WIDE
+        val (phone5Folded, hidden5) = computeCollabRows(sampleSubagents(5), maxWidthDp = 360f, fontScale = 1.0f, showAll = false)
+        assertEquals(1, hidden5)
+        assertEquals(2, phone5Folded.size)
+        assertTrue(phone5Folded.all { it.mode == CollabCardLayoutMode.COMPACT && it.items.size == 2 })
+
+        val (phone5All, hidden5All) = computeCollabRows(sampleSubagents(5), maxWidthDp = 360f, fontScale = 1.0f, showAll = true)
+        assertEquals(0, hidden5All)
+        assertEquals(3, phone5All.size)
+        assertEquals(CollabCardLayoutMode.WIDE, phone5All[2].mode)
+
+        // Accessibility fallback: fontScale >= 1.3f stacks as single-item WIDE rows
+        val (a11yRows, a11yHidden) = computeCollabRows(sampleSubagents(3), maxWidthDp = 412f, fontScale = 1.3f, showAll = false)
+        assertEquals(0, a11yHidden)
+        assertEquals(3, a11yRows.size)
+        assertTrue(a11yRows.all { it.mode == CollabCardLayoutMode.WIDE && it.items.size == 1 })
+
+        // Narrow fallback: width < 300dp stacks as single-item WIDE rows
+        val (narrowRows, _) = computeCollabRows(sampleSubagents(2), maxWidthDp = 280f, fontScale = 1.0f, showAll = false)
+        assertEquals(2, narrowRows.size)
+        assertTrue(narrowRows.all { it.mode == CollabCardLayoutMode.WIDE && it.items.size == 1 })
+
+        // Tablet (>= 600dp): 3-column COMPACT chunks, trailing single WIDE, initial cap 6
+        val (tab3, tabHidden3) = computeCollabRows(sampleSubagents(3), maxWidthDp = 720f, fontScale = 1.0f, showAll = false)
+        assertEquals(0, tabHidden3)
+        assertEquals(1, tab3.size)
+        assertEquals(CollabCardLayoutMode.COMPACT, tab3[0].mode)
+        assertEquals(3, tab3[0].items.size)
+
+        val (tab7, tabHidden7) = computeCollabRows(sampleSubagents(7), maxWidthDp = 720f, fontScale = 1.0f, showAll = false)
+        assertEquals(1, tabHidden7)
+        assertEquals(2, tab7.size)
+        assertTrue(tab7.all { it.mode == CollabCardLayoutMode.COMPACT && it.items.size == 3 })
+
+        val (tab7All, tabHidden7All) = computeCollabRows(sampleSubagents(7), maxWidthDp = 720f, fontScale = 1.0f, showAll = true)
+        assertEquals(0, tabHidden7All)
+        assertEquals(3, tab7All.size)
+        assertEquals(CollabCardLayoutMode.WIDE, tab7All[2].mode)
+    }
+
+    @Test
+    fun `colleague live presence naming meta priority transcript and inline toggle contract`() {
+        val dispatchedItem = ActivityItem(
+            id = "sa-async",
             category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
-            title = "Mobile UI Auditor",
-            summary = "Mobile UI Auditor",
-            inputText = """{"Role":"Mobile UI Auditor","Prompt":"Inspect diff view"}""",
+            name = "invoke_subagent",
+            title = "Run invoke_subagent",
+            status = "done",
+            active = false,
+            collab = SubagentCollab(
+                kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                displayName = "",
+                nameSource = "description",
+                monogram = "R",
+                ordinal = 2,
+                toneIndex = 1,
+                typeCode = "research",
+                modelCode = "same",
+                workspaceCode = "branch",
+                phase = ProtocolConstants.COLLAB_PHASE_DISPATCHED,
+                summary = "Trace ACP event pipeline",
+            ),
         )
-        assertEquals("Inspect diff view", extractSubagentSubtitle(duplicateTitle))
+        assertTrue("Dispatched colleague must animate live while parent turn is active", isCollabLive(dispatchedItem, turnActive = true))
+        assertFalse("Dispatched colleague must settle calmly once parent turn completes", isCollabLive(dispatchedItem, turnActive = false))
+
+        val reportedItem = dispatchedItem.copy(
+            collab = dispatchedItem.collab!!.copy(phase = ProtocolConstants.COLLAB_PHASE_REPORTED),
+        )
+        assertFalse("Reported colleague is never live", isCollabLive(reportedItem, turnActive = true))
+
+        val failedItem = dispatchedItem.copy(
+            collab = dispatchedItem.collab!!.copy(phase = ProtocolConstants.COLLAB_PHASE_FAILED),
+        )
+        assertFalse("Failed colleague is never live", isCollabLive(failedItem, turnActive = true))
+
+        // DisplayName never leaks raw tool names ("Run invoke_subagent" / "invoke_subagent")
+        val researchNameZh = resolveCollabDisplayName(dispatchedItem, "zh-CN", fallbackOrdinal = 2)
+        assertEquals("只读调研", researchNameZh)
+        assertFalse(researchNameZh.contains("invoke_subagent", ignoreCase = true))
+
+        val unnamedGeneralist = ActivityItem(
+            id = "sa-unnamed",
+            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+            name = "invoke_subagent",
+            title = "Run invoke_subagent",
+            collab = SubagentCollab(
+                kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                displayName = "",
+                nameSource = "ordinal",
+                ordinal = 3,
+                typeCode = "generalist",
+            ),
+        )
+        assertEquals("协作者 3", resolveCollabDisplayName(unnamedGeneralist, "zh-CN", fallbackOrdinal = 3))
+        assertEquals("Colleague 3", resolveCollabDisplayName(unnamedGeneralist, "en-US", fallbackOrdinal = 3))
+
+        // Meta tag priority: isolated workspace -> specialized type -> model -> baseline defaults
+        val metaZh = resolveCollabMetaTags(dispatchedItem.collab, "zh-CN")
+        assertEquals(listOf("独立分支", "只读调研", "同款模型"), metaZh)
+        assertEquals("Trace ACP event pipeline", resolveCollabSummary(dispatchedItem, researchNameZh))
+        assertEquals("15.2 KB", formatCollabByteSize(15_565))
+
+        // Human transcript contains Lead assignment, follow-up, and handoff prose (zero raw JSON)
+        val fullCollabItem = ActivityItem(
+            id = "sa-ledger",
+            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+            name = "invoke_subagent",
+            title = "Mobile UI Engineer",
+            inputText = """{"Role":"Mobile UI Engineer","TypeName":"self","Prompt":"Implement side-by-side cards"}""",
+            status = "done",
+            active = false,
+            collab = SubagentCollab(
+                kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                displayName = "Mobile UI Engineer",
+                nameSource = "role",
+                monogram = "MU",
+                ordinal = 1,
+                toneIndex = 0,
+                summary = "Implement side-by-side cards",
+                brief = "Implement side-by-side cards.",
+                briefSections = listOf(
+                    CollabBriefSection(kind = "task", heading = "Task", body = "Implement side-by-side cards."),
+                    CollabBriefSection(kind = "deliverable", heading = "Deliverable", body = "Unit tests passing."),
+                ),
+                subTasks = listOf(CollabSubTask(name = "Layout", agent = "self", task = "Build 2-column row")),
+                typeCode = "generalist",
+                modelCode = "pro",
+                workspaceCode = "branch",
+                phase = ProtocolConstants.COLLAB_PHASE_REPORTED,
+                updates = listOf(CollabUpdate(text = "Running Gradle tests...")),
+                handoff = "Implemented pair-row cards and Collaboration Ledger.",
+                followUps = listOf(CollabFollowUp(itemId = "fu-1", text = "Verify fontScale 1.3 fallback.")),
+            ),
+        )
+        val transcriptEn = formatCollabHumanTranscript(fullCollabItem, "en-US", turnActive = false, fallbackOrdinal = 1)
+        assertTrue(transcriptEn.contains("Lead assigned to Mobile UI Engineer"))
+        assertTrue(transcriptEn.contains("Implement side-by-side cards."))
+        assertTrue(transcriptEn.contains("Lead follow-up"))
+        assertTrue(transcriptEn.contains("Verify fontScale 1.3 fallback."))
+        assertTrue(transcriptEn.contains("Mobile UI Engineer handoff"))
+        assertTrue(transcriptEn.contains("Implemented pair-row cards and Collaboration Ledger."))
+        assertFalse("Transcript must not leak raw JSON keys", transcriptEn.contains("\"TypeName\""))
+
+        // Row-level mutual exclusion via onToggleItem
+        val rowItems = listOf(dispatchedItem, fullCollabItem)
+        val expanded = mutableMapOf<String, Boolean>()
+        val toggle: (String) -> Unit = { id -> expanded[id] = !(expanded[id] ?: false) }
+
+        toggleCollabRowSelection(rowItems, expanded, "sa-async", toggle)
+        assertEquals(true, expanded["sa-async"])
+        assertFalse(expanded["sa-ledger"] == true)
+
+        toggleCollabRowSelection(rowItems, expanded, "sa-ledger", toggle)
+        assertFalse("Opening sibling card must close previously open card in the same row", expanded["sa-async"] == true)
+        assertEquals(true, expanded["sa-ledger"])
+
+        toggleCollabRowSelection(rowItems, expanded, "sa-ledger", toggle)
+        assertFalse("Tapping the open card again must close it", expanded["sa-ledger"] == true)
+
+        // Source contracts: SubagentCollabCards + ActivitySummaryCard toggle via onToggleItem,
+        // NEVER invoke onInspectActiveItem, NEVER use robot emoji or legacy extractSubagentSubtitle.
+        val collabSrc = locateRepoFile(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SubagentCollabCards.kt",
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "SubagentCollabCards.kt must toggle via onToggleItem",
+            collabSrc.contains("onToggleItem(tappedId)") && collabSrc.contains("onToggleItem = onToggleItem"),
+        )
+        assertFalse(
+            "SubagentCollabCards.kt must never call onInspectActiveItem",
+            collabSrc.contains("onInspectActiveItem"),
+        )
+        assertFalse(
+            "SubagentCollabCards.kt must never render robot emoji",
+            collabSrc.contains("🤖"),
+        )
 
         val cardSrc = locateRepoFile(
             "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ActivitySummaryCard.kt",
         ).readText(Charsets.UTF_8)
         assertTrue(
-            "SubagentActivityCard must toggle its own item via onToggleItem",
-            cardSrc.contains("onToggle = { onToggleItem(sa.id) }"),
+            "ActivitySummaryCard.kt must delegate folded subagents to SubagentCollabSection",
+            cardSrc.contains("SubagentCollabSection("),
         )
         assertFalse(
-            "SubagentActivityCard must not call onInspectActiveItem (which expands the tool-use drawer)",
-            cardSrc.contains("onInspectActiveItem(sa.id)"),
+            "ActivitySummaryCard.kt must remove legacy extractSubagentSubtitle JSON parser",
+            cardSrc.contains("fun extractSubagentSubtitle"),
+        )
+        assertFalse(
+            "ActivitySummaryCard.kt must never call onInspectActiveItem for subagents",
+            cardSrc.contains("onInspectActiveItem("),
         )
     }
 }

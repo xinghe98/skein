@@ -112,9 +112,10 @@ type SubscribeEventsParams struct {
 
 // ReplayEventsParams fetches historical canonical events in ascending Seq order.
 type ReplayEventsParams struct {
-	SessionID string `json:"session_id,omitempty"`
-	AfterSeq  uint64 `json:"after_seq"`
-	Limit     int    `json:"limit,omitempty"`
+	SessionID    string `json:"session_id,omitempty"`
+	AfterSeq     uint64 `json:"after_seq"`
+	Limit        int    `json:"limit,omitempty"`
+	ExcludeDiffs bool   `json:"exclude_diffs,omitempty"`
 }
 
 // ReplayEventsResult returns a page of events and whether additional pages remain.

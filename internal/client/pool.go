@@ -121,8 +121,14 @@ type hostEntry struct {
 	harnessesUpdatedOnConn bool
 	catchingUp             bool
 	backfilling            bool
+	lastEventAt            time.Time
 	catchupQueue           []protocol.EventEnvelope
 	ptys                   map[string]*PTYConn
+}
+
+type hydrateSessionFlight struct {
+	done chan struct{}
+	err  error
 }
 
 type wireStartTurnParams struct {
@@ -145,10 +151,11 @@ type Pool struct {
 	wssDialer   transport.Dialer
 	relayDialer transport.Dialer
 
-	mu        sync.RWMutex
-	hostOrder []string
-	hosts     map[string]*hostEntry
-	proj      *projectionStore
+	mu                sync.RWMutex
+	hostOrder         []string
+	hosts             map[string]*hostEntry
+	proj              *projectionStore
+	hydratingSessions map[string]*hydrateSessionFlight
 
 	subMu       sync.RWMutex
 	nextSubID   atomic.Uint64
@@ -205,9 +212,10 @@ func NewPool(opts PoolOptions) *Pool {
 		sshDialer:   sshD,
 		wssDialer:   wssD,
 		relayDialer: relayD,
-		hosts:       make(map[string]*hostEntry),
-		proj:        newProjectionStore(),
-		subscribers: make(map[uint64]func()),
+		hosts:             make(map[string]*hostEntry),
+		proj:              newProjectionStore(),
+		hydratingSessions: make(map[string]*hydrateSessionFlight),
+		subscribers:       make(map[uint64]func()),
 		bgCtx:       bgCtx,
 		bgCancel:    bgCancel,
 	}
@@ -508,7 +516,7 @@ func (p *Pool) WorktreeSessionCounts(worktreeID string) (total int, running int)
 			continue
 		}
 		total++
-		if IsSessionEffectivelyRunning(sess, p.proj.timelines[sid]) {
+		if p.proj.isSessionEffectivelyRunningLocked(sid, sess, p.proj.timelines[sid]) {
 			running++
 		}
 	}
@@ -548,7 +556,7 @@ func (p *Pool) ProjectWorktreeSessionCounts(projectID, worktreeID string) (total
 		}
 		if canonicalPoolWorktreeKey(sessProjID, sess.WorktreeID, wts) == targetKey {
 			total++
-			if IsSessionEffectivelyRunning(sess, p.proj.timelines[sid]) {
+			if p.proj.isSessionEffectivelyRunningLocked(sid, sess, p.proj.timelines[sid]) {
 				running++
 			}
 		}
@@ -632,6 +640,7 @@ func (p *Pool) BuildInterleavedTimeline(sessionID string) []TimelineRenderItem {
 		return []TimelineRenderItem{}
 	}
 	tlCopy := cloneTimelineWithoutActivity(tl)
+	p.proj.applyProjectedTimelineStateLocked(sid, tlCopy)
 	sess, hasSess := p.proj.sessions[sid]
 	var diffPtr *protocol.DiffUpdatedPayload
 	if d, ok := p.proj.diffs[sid]; ok {
@@ -771,6 +780,46 @@ func (p *Pool) IsSyncing(hostID string) bool {
 	syncing := ok && entry.state.Phase == PhaseSyncingSeq
 	p.mu.RUnlock()
 	return syncing
+}
+
+// NeedsSessionTimelineBackfill reports whether sessionID requires historical or
+// incremental events.replay hydration to project a complete timeline.
+func (p *Pool) NeedsSessionTimelineBackfill(sessionID string) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.proj == nil {
+		return false
+	}
+	return p.proj.needsSessionTimelineBackfill(sessionID)
+}
+
+// HasIncompleteSessionTimelines reports whether any non-archived session on hostID
+// currently has an incomplete projected timeline.
+func (p *Pool) HasIncompleteSessionTimelines(hostID string) bool {
+	if p == nil {
+		return false
+	}
+	trimmedHostID := strings.TrimSpace(hostID)
+	if trimmedHostID == "" {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.proj == nil {
+		return false
+	}
+	for sid, sess := range p.proj.sessions {
+		if sess.HostID != trimmedHostID || sess.Archived {
+			continue
+		}
+		if p.proj.isSessionTimelineIncompleteLocked(sid) {
+			return true
+		}
+	}
+	return false
 }
 
 // PendingOneTimeCode returns any unredeemed pairing code stored for hostID.
@@ -985,6 +1034,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	entry.immediateNextReconnect = false
 	entry.catchingUp = false
 	entry.backfilling = false
+	entry.lastEventAt = time.Time{}
 	entry.catchupQueue = nil
 
 	host := entry.state.Host
@@ -1103,6 +1153,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			e.localLastSeq = 0
 			e.catchupQueue = nil
 			e.backfilling = false
+			e.lastEventAt = time.Time{}
 			for sid, sess := range p.proj.sessions {
 				if sess.HostID != hostID {
 					continue
@@ -1114,10 +1165,19 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 					delete(p.proj.sessionStatusSeq, sid)
 					delete(p.proj.sessionLatestStatus, sid)
 					delete(p.proj.sessionSyntheticPlaceholder, sid)
+					delete(p.proj.sessionBackfillCursor, sid)
+					delete(p.proj.sessionBackfilled, sid)
 				} else if p.proj.sessionStatusSeq[sid] > hsResp.CurrentSeq {
 					delete(p.proj.sessionStatusSeq, sid)
 					delete(p.proj.sessionLatestStatus, sid)
 					delete(p.proj.sessionSyntheticPlaceholder, sid)
+					delete(p.proj.sessionBackfillCursor, sid)
+					delete(p.proj.sessionBackfilled, sid)
+					p.proj.bumpSessionRev(sid)
+				} else if p.proj.sessionBackfillCursor[sid] > hsResp.CurrentSeq {
+					delete(p.proj.sessionBackfillCursor, sid)
+					delete(p.proj.sessionBackfilled, sid)
+					p.proj.bumpSessionRev(sid)
 				}
 			}
 		}
@@ -1555,6 +1615,7 @@ func (p *Pool) failHostConnection(hostID string, expectedConn *RPCConn, rpcErr *
 			e.immediateNextReconnect = false
 			e.catchingUp = false
 			e.backfilling = false
+			e.lastEventAt = time.Time{}
 			e.catchupQueue = nil
 			e.state.Phase = PhaseDisconnected
 			e.state.Host.Connected = false
@@ -1593,6 +1654,7 @@ func (p *Pool) handleUnexpectedDisconnect(hostID string, conn *RPCConn, err erro
 		e.conn = nil
 		e.catchingUp = false
 		e.backfilling = false
+		e.lastEventAt = time.Time{}
 		e.catchupQueue = nil
 		e.state.Phase = PhaseDisconnected
 		e.state.Host.Connected = false
@@ -1699,10 +1761,76 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 		go func(hostID string, conn *RPCConn) {
 			defer p.probeWG.Done()
 			pingCtx, cancel := context.WithTimeout(p.bgCtx, pingTimeout)
-			var pong json.RawMessage
+			var pong struct {
+				CurrentSeq uint64 `json:"current_seq"`
+			}
 			err := conn.Call(pingCtx, protocol.MethodDaemonPing, map[string]any{}, &pong)
 			cancel()
 			if err == nil {
+				if p.closed.Load() || p.bgCtx.Err() != nil {
+					return
+				}
+				type incompleteTarget struct {
+					id        string
+					running   bool
+					updatedAt time.Time
+				}
+				var (
+					needBackfill bool
+					syncState    HostState
+					incomplete   []incompleteTarget
+				)
+				p.mu.Lock()
+				if e, ok := p.hosts[hostID]; ok && e.conn == conn && !p.closed.Load() {
+					if !e.catchingUp && !e.backfilling && pong.CurrentSeq > e.localLastSeq {
+						if pong.CurrentSeq > e.state.SyncTargetSeq {
+							e.state.SyncTargetSeq = pong.CurrentSeq
+						}
+						e.catchingUp = true
+						e.state.Phase = PhaseSyncingSeq
+						e.backfilling = true
+						needBackfill = true
+						p.backfillWG.Add(1)
+						syncState = cloneHostState(e.state)
+					}
+					for sid, sess := range p.proj.sessions {
+						if sess.HostID != hostID || sess.Archived {
+							continue
+						}
+						if p.proj.isSessionTimelineIncompleteLocked(sid) {
+							incomplete = append(incomplete, incompleteTarget{
+								id:        sid,
+								running:   sess.Status == protocol.SessionRunning,
+								updatedAt: sess.UpdatedAt,
+							})
+						}
+					}
+				}
+				p.mu.Unlock()
+
+				if needBackfill {
+					p.emitPhaseAndSubscribers(syncState)
+					go p.backfillGap(hostID, conn)
+				}
+				if len(incomplete) > 0 {
+					sort.Slice(incomplete, func(i, j int) bool {
+						if incomplete[i].running != incomplete[j].running {
+							return incomplete[i].running
+						}
+						if !incomplete[i].updatedAt.Equal(incomplete[j].updatedAt) {
+							return incomplete[i].updatedAt.After(incomplete[j].updatedAt)
+						}
+						return incomplete[i].id < incomplete[j].id
+					})
+					catchupCtx, cancelCatchup := context.WithTimeout(p.bgCtx, 45*time.Second)
+					defer cancelCatchup()
+					for _, t := range incomplete {
+						if catchupCtx.Err() != nil || p.closed.Load() {
+							return
+						}
+						_ = p.HydrateSessionTimeline(catchupCtx, hostID, t.id)
+					}
+				}
 				return
 			}
 			var rpcErr *protocol.RPCError
@@ -1938,7 +2066,40 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 		}
 
 	case protocol.NotifyHeartbeat:
-		// Heartbeat observed; transport stream remains healthy.
+		var hb struct {
+			CurrentSeq uint64 `json:"current_seq"`
+			Reason     string `json:"reason"`
+		}
+		if len(params) > 0 {
+			_ = json.Unmarshal(params, &hb)
+		}
+		if hb.CurrentSeq == 0 {
+			return
+		}
+		const heartbeatQuietLagWindow = 2 * time.Second
+		var (
+			needBackfill bool
+			syncState    HostState
+		)
+		p.mu.Lock()
+		if e, ok := p.hosts[hostID]; ok && e.conn == conn && !e.catchingUp && !e.backfilling && !p.closed.Load() && hb.CurrentSeq > e.localLastSeq {
+			if hb.Reason == "dropped" || e.lastEventAt.IsZero() || time.Since(e.lastEventAt) >= heartbeatQuietLagWindow {
+				if hb.CurrentSeq > e.state.SyncTargetSeq {
+					e.state.SyncTargetSeq = hb.CurrentSeq
+				}
+				e.catchingUp = true
+				e.state.Phase = PhaseSyncingSeq
+				e.backfilling = true
+				needBackfill = true
+				p.backfillWG.Add(1)
+				syncState = cloneHostState(e.state)
+			}
+		}
+		p.mu.Unlock()
+		if needBackfill {
+			p.emitPhaseAndSubscribers(syncState)
+			go p.backfillGap(hostID, conn)
+		}
 	}
 }
 
@@ -1980,6 +2141,9 @@ func (p *Pool) applyContiguousLocked(
 		}
 		delivered = append(delivered, ev)
 	}
+	if len(delivered) > 0 {
+		e.lastEventAt = time.Now()
+	}
 	return delivered, remainder, gapDetected
 }
 
@@ -2014,6 +2178,9 @@ func (p *Pool) applyAuthoritativeReplayLocked(
 			e.state.SyncTargetSeq = ev.Seq
 		}
 		delivered = append(delivered, ev)
+	}
+	if len(delivered) > 0 {
+		e.lastEventAt = time.Now()
 	}
 	return delivered
 }
@@ -2216,6 +2383,7 @@ func (p *Pool) DisconnectHost(hostID string) error {
 	e.harnessesUpdatedOnConn = false
 	e.catchingUp = false
 	e.backfilling = false
+	e.lastEventAt = time.Time{}
 	e.catchupQueue = nil
 	e.state.Phase = PhaseDisconnected
 	e.state.Host.Connected = false

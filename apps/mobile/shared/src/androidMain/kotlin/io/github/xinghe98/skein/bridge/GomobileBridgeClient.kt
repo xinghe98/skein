@@ -305,6 +305,16 @@ class GomobileBridgeClient(
         }
     }
 
+    private fun hasIncompleteTimelinesForHost(hostId: String): Boolean {
+        val trimmed = hostId.trim()
+        val snap = _state.value.snapshot
+        return snap.sessions.values.any { sess ->
+            !sess.archived &&
+                sess.hostId.trim() == trimmed &&
+                snap.timelines[sess.id]?.timelineIncomplete == true
+        }
+    }
+
     private fun triggerAutoHydrateOnce(hostId: String) {
         if (hostId.isBlank()) return
         if (hydratedHosts.containsKey(hostId)) return
@@ -312,7 +322,7 @@ class GomobileBridgeClient(
         clientScope.launch(ioDispatcher) {
             try {
                 val res = hydrateHostWorkspace(hostId)
-                if (res.isSuccess) {
+                if (res.isSuccess && !hasIncompleteTimelinesForHost(hostId)) {
                     hydratedHosts[hostId] = true
                 }
             } finally {
@@ -348,13 +358,20 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 if (closed.get()) return@runCatching
-                // Serialize snapshot fetch + decode through snapshotExecutor so hydrateHostWorkspace
-                // can never overlap with refreshSnapshotInternal and double-allocate StateSnapshot JSON.
-                snapshotExecutor.runExclusive {
-                    if (closed.get()) return@runExclusive
-                    val raw = bridge.hydrateHostWorkspaceJSON(hostId)
-                    applySnapshotJson(raw)
-                }
+                // Perform network hydration OUTSIDE snapshotExecutor so live SnapshotListener
+                // refreshes are never starved while 5G/relay replay runs, and zero SnapshotJSON
+                // string is allocated during the network call.
+                bridge.hydrateHostWorkspace(hostId)
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun hydrateSessionTimeline(hostId: String, sessionId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                if (closed.get()) return@runCatching
+                bridge.hydrateSessionTimeline(hostId, sessionId)
+                refreshSnapshotInternal()
             }
         }
 

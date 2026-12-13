@@ -101,6 +101,7 @@ interface SkeinMobileClient {
     suspend fun restoreHosts(records: List<StoredHostRecord>)
     suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo>
     suspend fun hydrateHostWorkspace(hostId: String): Result<Unit> = Result.success(Unit)
+    suspend fun hydrateSessionTimeline(hostId: String, sessionId: String): Result<Unit> = Result.success(Unit)
     suspend fun addHostManually(host: HostInfo, token: String, initialSeq: Long = 0L): Result<HostInfo> =
         Result.failure(UnsupportedOperationException("addHostManually is not implemented"))
     suspend fun connectHost(hostId: String): Result<Unit>

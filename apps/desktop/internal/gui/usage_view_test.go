@@ -1,12 +1,16 @@
 package gui
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +18,7 @@ import (
 	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/daemon"
+	"github.com/xinghe98/skein/internal/transport"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -643,4 +648,653 @@ func TestUsageViewLiveDaemonIntegration(t *testing.T) {
 		t.Fatalf("unexpected usageErr = %q", app.usageErr)
 	}
 	assertUsageReactiveHygieneClean(t, tt)
+}
+
+func (app *App) hasActiveUsageTickerForTest() bool {
+	app.usageTickMu.Lock()
+	defer app.usageTickMu.Unlock()
+	return app.usageTickCancel != nil
+}
+
+func TestUsageViewAutoRefreshLiveDaemonAndLifecycle(t *testing.T) {
+	// 1. Default effective interval matches shared Layer 1 constant (2 minutes),
+	// and headless apps without an explicit interval override spawn no background ticker.
+	defaultApp := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer defaultApp.Close()
+	if got := defaultApp.effectiveUsageRefreshInterval(); got != client.UsageAutoRefreshInterval {
+		t.Fatalf("effectiveUsageRefreshInterval() = %v, want %v", got, client.UsageAutoRefreshInterval)
+	}
+	if client.UsageAutoRefreshInterval != 2*time.Minute {
+		t.Fatalf("client.UsageAutoRefreshInterval = %v, want 2m", client.UsageAutoRefreshInterval)
+	}
+	defaultApp.openSettings(settingsPageUsage)
+	if defaultApp.hasActiveUsageTickerForTest() {
+		t.Fatalf("expected no background usage ticker when Headless=true and UsageAutoRefreshInterval=0")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	repoRoot := initUsageTestGitRepo(t)
+	homeDir := filepath.Join(t.TempDir(), "daemon-usage-autorefresh-home")
+
+	codexDrv := &usageTestMockDriver{
+		kind:         protocol.HarnessCodex,
+		defaultModel: "gpt-5.3-codex",
+		usage: protocol.TokenUsage{
+			InputTokens:  10_000,
+			OutputTokens: 2_000,
+			CachedTokens: 4_000,
+		},
+	}
+
+	srv, err := daemon.NewServer(ctx, daemon.Config{
+		HomeDir:        homeDir,
+		HostID:         "host-usage-auto",
+		HostName:       "usage-auto-box",
+		LoopbackListen: "127.0.0.1:0",
+		WriteEndpoint:  true,
+		Drivers:        []adapter.Driver{codexDrv},
+	})
+	if err != nil {
+		t.Fatalf("daemon.NewServer: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() {
+		shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shCancel()
+		_ = srv.Shutdown(shCtx)
+	}()
+
+	pool := client.NewPool(client.PoolOptions{HomeDir: homeDir})
+	defer pool.Close()
+
+	hs, err := pool.ConnectLocal(ctx, homeDir, false, nil)
+	if err != nil {
+		t.Fatalf("ConnectLocal: %v", err)
+	}
+
+	proj, err := pool.OpenProject(ctx, hs.Host.ID, repoRoot, "usage-auto-proj")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+
+	sess, err := pool.CreateSession(ctx, hs.Host.ID, protocol.CreateSessionParams{
+		ProjectID: proj.ID,
+		Title:     "Auto Refresh Codex Thread",
+		Harness:   protocol.HarnessCodex,
+		Model:     "gpt-5.3-codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	waitDaemonTurns := func(want int64) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			sum, sumErr := pool.GetUsageSummary(ctx, hs.Host.ID, protocol.UsageSummaryParams{Range: protocol.UsageRange30D})
+			if sumErr == nil && sum.Totals.Turns >= want {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for daemon usage turns >= %d", want)
+	}
+
+	if _, err := pool.StartTurn(ctx, hs.Host.ID, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "First turn",
+	}, "cmsg_auto_1"); err != nil {
+		t.Fatalf("StartTurn #1: %v", err)
+	}
+	waitDaemonTurns(1)
+
+	app := New(Options{
+		Headless:                 true,
+		InitialLocale:            "en-US",
+		Pool:                     pool,
+		UsageAutoRefreshInterval: 35 * time.Millisecond,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 1200)
+	usageTestWaitFor(t, tt, 5*time.Second, func() bool {
+		return app.findThreadByID(sess.ID) != nil
+	}, "live session projected into GUI")
+
+	// 1. Open Usage page -> loads initial 1 turn and starts auto-refresh ticker.
+	app.openSettings(settingsPageUsage)
+	usageTestWaitFor(t, tt, 5*time.Second, func() bool {
+		return !app.usageLoading &&
+			!app.usageRefreshInFlight &&
+			app.usageSummary != nil &&
+			app.usageSummary.Totals.Turns == 1 &&
+			tt.HasText("1 turn")
+	}, "initial 1 turn loaded on Usage page")
+	if !app.hasActiveUsageTickerForTest() {
+		t.Fatalf("expected active usage auto-refresh ticker while Usage page is visible")
+	}
+	if app.usageLastRefreshedAt.IsZero() {
+		t.Fatalf("expected usageLastRefreshedAt to be stamped after initial load")
+	}
+
+	// 2. Complete a 2nd turn on the daemon WITHOUT closing/reopening Usage or clicking Refresh.
+	if _, err := pool.StartTurn(ctx, hs.Host.ID, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "Second turn",
+	}, "cmsg_auto_2"); err != nil {
+		t.Fatalf("StartTurn #2: %v", err)
+	}
+	waitDaemonTurns(2)
+
+	usageTestWaitFor(t, tt, 5*time.Second, func() bool {
+		return !app.usageLoading &&
+			!app.usageRefreshInFlight &&
+			app.usageSummary != nil &&
+			app.usageSummary.Totals.Turns == 2 &&
+			tt.HasText("2 turns")
+	}, "automatic periodic tick updated Usage page to 2 turns")
+	if app.usageErr != "" {
+		t.Fatalf("unexpected usageErr after automatic tick: %q", app.usageErr)
+	}
+
+	// 3. Switch away from Usage page -> ticker stops and no further refreshes run.
+	app.selectSettingsPage(settingsPageGeneral)
+	tt.Frame()
+	if app.hasActiveUsageTickerForTest() {
+		t.Fatalf("expected usage auto-refresh ticker to stop after switching to General page")
+	}
+	usageTestWaitFor(t, tt, 2*time.Second, func() bool {
+		return !app.usageRefreshInFlight && !app.usageLoading
+	}, "any in-flight usage request settled after leaving Usage page")
+	seqAfterLeave := app.usageReqSeq
+	for range 5 {
+		time.Sleep(30 * time.Millisecond)
+		tt.Frame()
+	}
+	if app.usageReqSeq != seqAfterLeave {
+		t.Fatalf("usageReqSeq advanced after leaving Usage page: before=%d after=%d", seqAfterLeave, app.usageReqSeq)
+	}
+
+	// Record a 3rd turn while away so reopening Usage verifies immediate refresh.
+	if _, err := pool.StartTurn(ctx, hs.Host.ID, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "Third turn while away",
+	}, "cmsg_auto_3"); err != nil {
+		t.Fatalf("StartTurn #3: %v", err)
+	}
+	waitDaemonTurns(3)
+
+	// 4. Reopen Usage page -> immediate refresh picks up 3 turns and ticker resumes.
+	app.selectSettingsPage(settingsPageUsage)
+	usageTestWaitFor(t, tt, 5*time.Second, func() bool {
+		return !app.usageLoading &&
+			!app.usageRefreshInFlight &&
+			app.usageSummary != nil &&
+			app.usageSummary.Totals.Turns == 3 &&
+			tt.HasText("3 turns")
+	}, "immediate refresh on reopening Usage page")
+	if !app.hasActiveUsageTickerForTest() {
+		t.Fatalf("expected usage auto-refresh ticker to resume after reopening Usage page")
+	}
+
+	// Complete a 4th turn to confirm resumed ticker continues updating reactively.
+	if _, err := pool.StartTurn(ctx, hs.Host.ID, protocol.StartTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "Fourth turn after resume",
+	}, "cmsg_auto_4"); err != nil {
+		t.Fatalf("StartTurn #4: %v", err)
+	}
+	waitDaemonTurns(4)
+
+	usageTestWaitFor(t, tt, 5*time.Second, func() bool {
+		return !app.usageLoading &&
+			!app.usageRefreshInFlight &&
+			app.usageSummary != nil &&
+			app.usageSummary.Totals.Turns == 4 &&
+			tt.HasText("4 turns")
+	}, "resumed periodic ticker updated Usage page to 4 turns")
+
+	// Closing Settings also stops the ticker cleanly.
+	app.closeSettings()
+	tt.Frame()
+	if app.hasActiveUsageTickerForTest() {
+		t.Fatalf("expected usage auto-refresh ticker to stop after closeSettings()")
+	}
+	usageTestWaitFor(t, tt, 2*time.Second, func() bool {
+		return !app.usageRefreshInFlight && !app.usageLoading
+	}, "in-flight usage request settled after closeSettings")
+	seqAfterClose := app.usageReqSeq
+	for range 5 {
+		time.Sleep(30 * time.Millisecond)
+		tt.Frame()
+	}
+	if app.usageReqSeq != seqAfterClose {
+		t.Fatalf("usageReqSeq advanced after closeSettings(): before=%d after=%d", seqAfterClose, app.usageReqSeq)
+	}
+	if app.usageErr != "" {
+		t.Fatalf("unexpected usageErr = %q", app.usageErr)
+	}
+	assertUsageReactiveHygieneClean(t, tt)
+}
+
+type usageAutoRefreshMockServer struct {
+	mu         sync.Mutex
+	hostID     string
+	hostName   string
+	usage      protocol.UsageSummaryResult
+	usageErr   *protocol.RPCError
+	usageCalls []protocol.UsageSummaryParams
+	usageGate  chan struct{}
+	seq        atomic.Uint64
+}
+
+func newUsageAutoRefreshMockServer() *usageAutoRefreshMockServer {
+	s := &usageAutoRefreshMockServer{
+		hostID:   "host-usage-mock",
+		hostName: "usage-mock-box",
+	}
+	s.seq.Store(1)
+	return s
+}
+
+func (m *usageAutoRefreshMockServer) Mode() protocol.TransportMode { return protocol.TransportLocal }
+
+func (m *usageAutoRefreshMockServer) Dial(_ context.Context, _ transport.EndpointConfig) (transport.Stream, error) {
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	cli := &railPipeStream{r: bufio.NewReader(s2cR), rc: s2cR, w: c2sW}
+	srv := &railPipeStream{r: bufio.NewReader(c2sR), rc: c2sR, w: s2cW}
+	go m.serve(srv)
+	return cli, nil
+}
+
+func (m *usageAutoRefreshMockServer) recordedUsageCalls() []protocol.UsageSummaryParams {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]protocol.UsageSummaryParams(nil), m.usageCalls...)
+}
+
+func (m *usageAutoRefreshMockServer) setUsageSummary(u protocol.UsageSummaryResult, rpcErr *protocol.RPCError) {
+	m.mu.Lock()
+	m.usage = u
+	m.usageErr = rpcErr
+	m.mu.Unlock()
+}
+
+func (m *usageAutoRefreshMockServer) serve(st *railPipeStream) {
+	defer st.Close()
+	sendOK := func(reqID json.RawMessage, res any) {
+		resp, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      reqID,
+			"result":  res,
+		})
+		_ = st.WriteFrame(context.Background(), resp)
+	}
+	sendErr := func(reqID json.RawMessage, rpcErr *protocol.RPCError) {
+		resp, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      reqID,
+			"error":   rpcErr,
+		})
+		_ = st.WriteFrame(context.Background(), resp)
+	}
+	for {
+		raw, err := st.ReadFrame(context.Background())
+		if err != nil {
+			return
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			continue
+		}
+		reqID := append(json.RawMessage(nil), req.ID...)
+		switch req.Method {
+		case protocol.MethodAuthHandshake:
+			sendOK(reqID, protocol.AuthHandshakeResponse{
+				SchemaVersion: protocol.SchemaVersion,
+				DaemonVersion: "0.1.0-usage-mock",
+				HostID:        m.hostID,
+				HostName:      m.hostName,
+				CurrentSeq:    m.seq.Load(),
+				ZeroTelemetry: true,
+			})
+		case protocol.MethodEventsReplay:
+			sendOK(reqID, protocol.ReplayEventsResult{
+				Events:     nil,
+				CurrentSeq: m.seq.Load(),
+				HasMore:    false,
+			})
+		case protocol.MethodEventsSubscribe:
+			sendOK(reqID, map[string]any{"subscribed": true})
+		case protocol.MethodProjectList:
+			sendOK(reqID, []protocol.Project{})
+		case protocol.MethodSessionList:
+			sendOK(reqID, []protocol.Session{})
+		case protocol.MethodApprovalList:
+			sendOK(reqID, []protocol.ApprovalRequest{})
+		case protocol.MethodPeerList:
+			sendOK(reqID, protocol.PeerListResult{})
+		case protocol.MethodPeerPolicyGet:
+			sendOK(reqID, protocol.DefaultPeerPolicy())
+		case protocol.MethodUsageSummary:
+			var params protocol.UsageSummaryParams
+			_ = json.Unmarshal(req.Params, &params)
+			m.mu.Lock()
+			m.usageCalls = append(m.usageCalls, params)
+			gate := m.usageGate
+			u := m.usage
+			rpcErr := m.usageErr
+			m.mu.Unlock()
+			if gate != nil {
+				<-gate
+			}
+			if rpcErr != nil {
+				sendErr(reqID, rpcErr)
+			} else {
+				sendOK(reqID, u)
+			}
+		default:
+			sendOK(reqID, map[string]any{})
+		}
+	}
+}
+
+func makeMockUsageSummary(now time.Time, turns int64) protocol.UsageSummaryResult {
+	from := now.AddDate(0, 0, -29)
+	return protocol.UsageSummaryResult{
+		Range:         protocol.UsageRange30D,
+		From:          &from,
+		To:            now,
+		PricingSource: protocol.UsagePricingSourceBuiltin,
+		Totals: protocol.UsageTotals{
+			Sessions:     1,
+			Turns:        turns,
+			InputTokens:  turns * 5_000,
+			OutputTokens: turns * 1_000,
+			TotalTokens:  turns * 6_000,
+			CostUSD:      float64(turns) * 0.10,
+		},
+		ByModel: []protocol.UsageModelBreakdown{
+			{
+				Model:        "gpt-5.3-codex",
+				DisplayName:  "GPT-5.3 Codex",
+				Harness:      protocol.HarnessCodex,
+				Turns:        turns,
+				Sessions:     1,
+				InputTokens:  turns * 5_000,
+				OutputTokens: turns * 1_000,
+				TotalTokens:  turns * 6_000,
+				TokenShare:   1.0,
+				CostUSD:      float64(turns) * 0.10,
+				CostShare:    1.0,
+				CostSource:   protocol.UsageCostSourceEstimated,
+				LastUsedAt:   now,
+			},
+		},
+	}
+}
+
+func TestUsageAutoRefreshRPCParamsFocusAndHostLive(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	baseNow := time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC)
+	srv := newUsageAutoRefreshMockServer()
+	srv.setUsageSummary(makeMockUsageSummary(baseNow, 1), nil)
+
+	pool := client.NewPool(client.PoolOptions{
+		LocalDialer:          srv,
+		DisableAutoReconnect: true,
+	})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      srv.hostID,
+		Name:    srv.hostName,
+		Mode:    protocol.TransportLocal,
+		Address: "mock://usage-box",
+	}, "usage-token"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, srv.hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// Part A: Periodic ticker sends RefreshPricing=false, does not flash error on silent tick failure,
+	// and stops sending RPCs completely once the user leaves the Usage page.
+	app := New(Options{
+		Headless:                 true,
+		InitialLocale:            "en-US",
+		Pool:                     pool,
+		UsageAutoRefreshInterval: 35 * time.Millisecond,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 1100)
+	tt.Frame()
+
+	app.openSettings(settingsPageUsage)
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		return !app.usageLoading && !app.usageRefreshInFlight && app.usageSummary != nil && app.usageSummary.Totals.Turns == 1
+	}, "initial mock usage load")
+
+	// Update server to 2 turns and wait for silent periodic tick.
+	srv.setUsageSummary(makeMockUsageSummary(baseNow.Add(time.Minute), 2), nil)
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		return app.usageSummary != nil && app.usageSummary.Totals.Turns == 2 && !app.usageRefreshInFlight
+	}, "silent periodic tick updated turns to 2")
+
+	// All automatic calls so far must have RefreshPricing == false.
+	calls := srv.recordedUsageCalls()
+	if len(calls) < 2 {
+		t.Fatalf("expected at least 2 usage.summary calls, got %d", len(calls))
+	}
+	for i, p := range calls {
+		if p.RefreshPricing {
+			t.Fatalf("call[%d] had RefreshPricing=true on automatic load/tick, want false", i)
+		}
+	}
+
+	// Transient RPC failure during a silent periodic tick keeps existing summary intact with no error banner.
+	callsBeforeErr := len(calls)
+	srv.setUsageSummary(protocol.UsageSummaryResult{}, protocol.NewRPCError(-32603, protocol.ErrInternal, "transient backend hiccup", nil))
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		return len(srv.recordedUsageCalls()) > callsBeforeErr && !app.usageRefreshInFlight
+	}, "silent periodic tick observed transient RPC error")
+	if app.usageErr != "" {
+		t.Fatalf("silent tick error should not flash usageErr banner when summary exists, got %q", app.usageErr)
+	}
+	if app.usageSummary == nil || app.usageSummary.Totals.Turns != 2 {
+		t.Fatalf("silent tick error should preserve existing summary (turns=2), got %+v", app.usageSummary)
+	}
+
+	// Clicking Refresh sends RefreshPricing=true and recovers cleanly.
+	srv.setUsageSummary(makeMockUsageSummary(baseNow.Add(2*time.Minute), 3), nil)
+	callsBeforeManual := len(srv.recordedUsageCalls())
+	usageTestClickRole(t, tt, ui.RoleButton, "Refresh")
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		return !app.usageLoading && !app.usageRefreshInFlight && app.usageSummary != nil && app.usageSummary.Totals.Turns == 3
+	}, "manual Refresh button reload")
+	callsAfterManual := srv.recordedUsageCalls()
+	sawPricingRefresh := false
+	for _, p := range callsAfterManual[callsBeforeManual:] {
+		if p.RefreshPricing {
+			sawPricingRefresh = true
+			break
+		}
+	}
+	if !sawPricingRefresh {
+		t.Fatalf("expected manual Refresh click to send RefreshPricing=true; calls=%+v", callsAfterManual[callsBeforeManual:])
+	}
+
+	// Leaving Usage stops ticker: zero further usage.summary RPC calls arrive at server.
+	app.selectSettingsPage(settingsPageGeneral)
+	tt.Frame()
+	usageTestWaitFor(t, tt, 2*time.Second, func() bool {
+		return !app.usageRefreshInFlight && !app.usageLoading
+	}, "in-flight settled after leaving Usage")
+	callsAfterLeave := len(srv.recordedUsageCalls())
+	for range 5 {
+		time.Sleep(30 * time.Millisecond)
+		tt.Frame()
+	}
+	if got := len(srv.recordedUsageCalls()); got != callsAfterLeave {
+		t.Fatalf("expected zero usage.summary calls after leaving Usage page: before=%d after=%d", callsAfterLeave, got)
+	}
+	assertUsageReactiveHygieneClean(t, tt)
+
+	// Part B: Window refocus stale refresh (SetHeadlessWindowBlurredForTest) and host becoming live.
+	srv.setUsageSummary(makeMockUsageSummary(baseNow, 1), nil)
+	focusApp := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer focusApp.Close()
+
+	ftt := ui.NewTesterWith(focusApp.View, 1380, 1100, ui.TesterOptions{Now: baseNow})
+	ftt.Frame()
+
+	focusApp.openSettings(settingsPageUsage)
+	usageTestWaitFor(t, ftt, 3*time.Second, func() bool {
+		return !focusApp.usageLoading && !focusApp.usageRefreshInFlight && focusApp.usageSummary != nil && focusApp.usageSummary.Totals.Turns == 1
+	}, "initial load on focusApp")
+
+	// Refocusing BEFORE the 2-minute interval elapses must NOT fire an unnecessary RPC.
+	callsBeforeFreshFocus := len(srv.recordedUsageCalls())
+	srv.setUsageSummary(makeMockUsageSummary(baseNow.Add(30*time.Second), 5), nil)
+	focusApp.SetHeadlessWindowBlurredForTest(true)
+	ftt.Advance(30 * time.Second)
+	focusApp.SetHeadlessWindowBlurredForTest(false)
+	ftt.Frame()
+	time.Sleep(50 * time.Millisecond)
+	ftt.Frame()
+	if got := len(srv.recordedUsageCalls()); got != callsBeforeFreshFocus {
+		t.Fatalf("refocus before interval elapsed should not trigger refresh: before=%d after=%d", callsBeforeFreshFocus, got)
+	}
+
+	// Refocusing AFTER >= 2 minutes elapsed triggers a silent refresh (RefreshPricing=false).
+	callsBeforeStaleFocus := len(srv.recordedUsageCalls())
+	focusApp.SetHeadlessWindowBlurredForTest(true)
+	ftt.Advance(client.UsageAutoRefreshInterval)
+	focusApp.SetHeadlessWindowBlurredForTest(false)
+	usageTestWaitFor(t, ftt, 3*time.Second, func() bool {
+		return !focusApp.usageRefreshInFlight && focusApp.usageSummary != nil && focusApp.usageSummary.Totals.Turns == 5
+	}, "stale window refocus triggered silent usage refresh")
+	for _, p := range srv.recordedUsageCalls()[callsBeforeStaleFocus:] {
+		if p.RefreshPricing {
+			t.Fatalf("stale refocus refresh should use RefreshPricing=false")
+		}
+	}
+
+	// Host transition from non-live -> PhaseLive while Usage page is visible triggers silent refresh.
+	callsBeforeHostLive := len(srv.recordedUsageCalls())
+	srv.setUsageSummary(makeMockUsageSummary(baseNow.Add(5*time.Minute), 9), nil)
+	focusApp.hosts = []client.HostState{
+		{
+			Host:  protocol.HostInfo{ID: srv.hostID, Name: srv.hostName, Mode: protocol.TransportLocal},
+			Phase: client.PhaseConnectingLocal,
+		},
+	}
+	focusApp.SyncFromPool()
+	usageTestWaitFor(t, ftt, 3*time.Second, func() bool {
+		return !focusApp.usageRefreshInFlight && focusApp.usageSummary != nil && focusApp.usageSummary.Totals.Turns == 9
+	}, "host transitioning to PhaseLive triggered silent usage refresh")
+	if len(srv.recordedUsageCalls()) <= callsBeforeHostLive {
+		t.Fatalf("expected usage.summary RPC when host transitioned to PhaseLive")
+	}
+	for _, p := range srv.recordedUsageCalls()[callsBeforeHostLive:] {
+		if p.RefreshPricing {
+			t.Fatalf("newly-live host refresh should use RefreshPricing=false")
+		}
+	}
+	assertUsageReactiveHygieneClean(t, ftt)
+}
+
+func TestUsagePendingOutcomeSequenceGuard(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	newer := makeMockUsageSummary(now, 7)
+	older := makeMockUsageSummary(now, 1)
+
+	// 1. Newer outcome (seq=2) is queued first; slower older outcome (seq=1) must NOT overwrite it.
+	app.usageReqSeq = 2
+	app.usageLoading = true
+	app.usageRefreshInFlight = true
+	app.storePendingUsageOutcome(&pendingUsageOutcome{seq: 2, summary: &newer, silent: false})
+	app.storePendingUsageOutcome(&pendingUsageOutcome{seq: 1, summary: &older, silent: false})
+
+	app.usageMu.Lock()
+	queued := app.pendingUsage
+	app.usageMu.Unlock()
+	if queued == nil || queued.seq != 2 {
+		t.Fatalf("pendingUsage overwritten by older outcome: got %+v, want seq=2", queued)
+	}
+
+	app.drainPendingUsageResult()
+	if app.usageLoading || app.usageRefreshInFlight {
+		t.Fatalf("expected loading/inFlight cleared after draining seq=2; loading=%v inFlight=%v", app.usageLoading, app.usageRefreshInFlight)
+	}
+	if app.usageSummary == nil || app.usageSummary.Totals.Turns != 7 {
+		t.Fatalf("usageSummary turns = %+v, want 7", app.usageSummary)
+	}
+	if app.usageLastRefreshedAt.IsZero() {
+		t.Fatalf("expected usageLastRefreshedAt updated after successful drain")
+	}
+
+	// 2. Stale outcome (seq=2) arriving while seq=3 is active must be ignored without clearing in-flight state.
+	app.usageReqSeq = 3
+	app.usageLoading = true
+	app.usageRefreshInFlight = true
+	app.storePendingUsageOutcome(&pendingUsageOutcome{seq: 2, summary: &older, silent: false})
+	app.drainPendingUsageResult()
+	if !app.usageLoading || !app.usageRefreshInFlight {
+		t.Fatalf("stale seq=2 outcome prematurely cleared loading/inFlight for seq=3")
+	}
+	if app.usageSummary.Totals.Turns != 7 {
+		t.Fatalf("stale seq=2 outcome clobbered usageSummary turns=%d, want 7", app.usageSummary.Totals.Turns)
+	}
+
+	// 3. Silent error while summary exists clears loading/inFlight without setting usageErr.
+	app.storePendingUsageOutcome(&pendingUsageOutcome{seq: 3, errText: "temporary timeout", silent: true})
+	app.drainPendingUsageResult()
+	if app.usageLoading || app.usageRefreshInFlight {
+		t.Fatalf("expected loading/inFlight cleared after silent error drain")
+	}
+	if app.usageErr != "" {
+		t.Fatalf("silent error should not populate usageErr when summary exists, got %q", app.usageErr)
+	}
+
+	// 4. Non-silent error sets usageErr even when summary exists.
+	app.usageReqSeq = 4
+	app.usageLoading = true
+	app.usageRefreshInFlight = true
+	app.storePendingUsageOutcome(&pendingUsageOutcome{seq: 4, errText: "rpc failed", silent: false})
+	app.drainPendingUsageResult()
+	if app.usageErr != "rpc failed" {
+		t.Fatalf("non-silent error usageErr = %q, want %q", app.usageErr, "rpc failed")
+	}
+
+	// 5. Silent error when summary is nil DOES surface usageErr.
+	app.usageSummary = nil
+	app.usageErr = ""
+	app.usageReqSeq = 5
+	app.usageLoading = true
+	app.usageRefreshInFlight = true
+	app.storePendingUsageOutcome(&pendingUsageOutcome{seq: 5, errText: "offline", silent: true})
+	app.drainPendingUsageResult()
+	if app.usageErr != "offline" {
+		t.Fatalf("silent error with nil summary usageErr = %q, want %q", app.usageErr, "offline")
+	}
 }

@@ -73,6 +73,13 @@ type SurfaceTokens struct {
 	EffortMedium     s.Color
 	EffortHigh       s.Color
 	EffortMax        s.Color
+	// Colleague1..4 form a 4-hue identity quartet for colleague/subagent cards
+	// and monograms, deliberately decoupled from alarm/error hues and calibrated
+	// for WCAG AA (>= 4.5:1) over surfaces and 0.14-alpha pill fills.
+	Colleague1       s.Color
+	Colleague2       s.Color
+	Colleague3       s.Color
+	Colleague4       s.Color
 	GlyphStroke      float32
 
 	// Monochrome primary & secondary button tokens (single-source from design/tokens.json):

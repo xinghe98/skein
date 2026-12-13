@@ -4741,3 +4741,131 @@ func TestACPIdleDisconnectTransitionsToStoppedWithoutError(t *testing.T) {
 		}
 	})
 }
+
+func TestACPMapWorkLogKindAndCollabInputBounds(t *testing.T) {
+	cases := []struct {
+		kind acp.ToolKind
+		name string
+		want string
+	}{
+		{acp.ToolKindOther, "invoke_subagent", "subagent"},
+		{"", "default_api:invoke_subagent", "subagent"},
+		{acp.ToolKindOther, "spawn_agent", "subagent"},
+		{acp.ToolKindOther, "task", "subagent"},
+		{acp.ToolKindOther, "agent", "subagent"},
+		{acp.ToolKindOther, "send_message", "tool"},
+		{acp.ToolKindOther, "define_subagent", "tool"},
+		{acp.ToolKindOther, "manage_subagents", "tool"},
+		{acp.ToolKindOther, "manage_task", "tool"},
+		{acp.ToolKindOther, "update_steps", "tool"},
+		{acp.ToolKindOther, "wait", "tool"},
+		{acp.ToolKindOther, "ask_question", "tool"},
+		{acp.ToolKindOther, "search_web", "tool"},
+		{"", "update_steps", "tool"},
+		{acp.ToolKindExecute, "bash", "command"},
+		{acp.ToolKindExecute, "run_command", "command"},
+		{acp.ToolKindOther, "run_command", "command"},
+		{acp.ToolKindRead, "read_file", "read"},
+		{acp.ToolKindEdit, "edit_file", "edit"},
+		{acp.ToolKindSearch, "grep", "search"},
+	}
+	for _, tc := range cases {
+		if got := mapWorkLogKind(tc.kind, tc.name); got != tc.want {
+			t.Errorf("mapWorkLogKind(%q, %q) = %q, want %q", tc.kind, tc.name, got, tc.want)
+		}
+	}
+
+	// Verify bridge ToolCall uses BoundToolInputJSONFor (24 KiB budget for invoke_subagent)
+	// and emits canonical WorkLog kinds for invoke_subagent ("subagent") and send_message ("tool").
+	sink := newRecordingSink()
+	sh := &sessionHandle{
+		cfg: adapter.SessionConfig{
+			SessionID: "sess-acp-collab-bridge",
+			Sink:      sink,
+		},
+		tools: make(map[string]*trackedToolCall),
+		diffs: newDiffTracker(t.TempDir()),
+	}
+	bridge := &acpClientBridge{session: sh}
+
+	brief14K := strings.Repeat("Architecture brief paragraph for colleague.\n", 320) // ~14 KiB > 8 KiB standard cap
+	subInput, err := json.Marshal(map[string]any{
+		"TypeName":  "self",
+		"Role":      "Core Engineer",
+		"Model":     "inherit",
+		"Workspace": "branch",
+		"Prompt":    brief14K,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	invokeName := "invoke_subagent"
+	if err := bridge.SessionUpdate(context.Background(), acp.SessionNotification{
+		SessionId: "ses_1",
+		Update: acp.SessionUpdate{
+			ToolCall: &acp.SessionUpdateToolCall{
+				SessionUpdate: "tool_call",
+				ToolCallId:    "call-sub-1",
+				Title:         "Run invoke_subagent",
+				Name:          &invokeName,
+				Kind:          acp.ToolKindOther,
+				Status:        acp.ToolCallStatusInProgress,
+				RawInput:      subInput,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SessionUpdate(invoke_subagent): %v", err)
+	}
+
+	msgName := "send_message"
+	if err := bridge.SessionUpdate(context.Background(), acp.SessionNotification{
+		SessionId: "ses_1",
+		Update: acp.SessionUpdate{
+			ToolCall: &acp.SessionUpdateToolCall{
+				SessionUpdate: "tool_call",
+				ToolCallId:    "call-msg-1",
+				Title:         "Run send_message",
+				Name:          &msgName,
+				Kind:          acp.ToolKindOther,
+				Status:        acp.ToolCallStatusCompleted,
+				RawInput:      json.RawMessage(`{"Recipient":"conv-1","Message":"Sync tokens."}`),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SessionUpdate(send_message): %v", err)
+	}
+
+	evs := sink.snapshot()
+	var subTC *protocol.ToolCallPayload
+	var subWL, msgWL *protocol.WorkLogPayload
+	for _, ev := range evs {
+		switch ev.typ {
+		case protocol.EventToolCallStarted:
+			p := ev.payload.(protocol.ToolCallPayload)
+			if p.ToolCallID == "call-sub-1" {
+				cp := p
+				subTC = &cp
+			}
+		case protocol.EventWorkLogEntry:
+			p := ev.payload.(protocol.WorkLogPayload)
+			if p.EntryID == "call-sub-1" {
+				cp := p
+				subWL = &cp
+			}
+			if p.EntryID == "call-msg-1" {
+				cp := p
+				msgWL = &cp
+			}
+		}
+	}
+	if subTC == nil || string(subTC.Input) != string(subInput) {
+		t.Fatalf("expected 14 KiB invoke_subagent input preserved verbatim (got len=%d want len=%d)",
+			len(subTC.Input), len(subInput))
+	}
+	if subWL == nil || subWL.Kind != "subagent" {
+		t.Fatalf("expected invoke_subagent WorkLog Kind='subagent', got %+v", subWL)
+	}
+	if msgWL == nil || msgWL.Kind != "tool" {
+		t.Fatalf("expected send_message WorkLog Kind='tool', got %+v", msgWL)
+	}
+}

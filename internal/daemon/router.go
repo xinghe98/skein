@@ -327,6 +327,7 @@ func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.Subscribe
 	c.closeSubscription()
 
 	sub, cancel := c.srv.hub.Subscribe(params.SessionIDs)
+	lastDropped := sub.Dropped()
 	curSeq := c.srv.store.CurrentSeq()
 	done := make(chan struct{})
 
@@ -415,6 +416,26 @@ func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.Subscribe
 			return true
 		}
 
+		writeDroppedHeartbeat := func() bool {
+			notif, err := protocol.NewNotification(protocol.NotifyHeartbeat, map[string]any{
+				"ts":          time.Now().UTC(),
+				"current_seq": c.srv.store.CurrentSeq(),
+				"reason":      "dropped",
+			})
+			if err != nil {
+				return true
+			}
+			raw, err := json.Marshal(notif)
+			if err != nil {
+				return true
+			}
+			if err := c.writeRaw(ctx, raw); err != nil {
+				_ = c.stream.Close()
+				return false
+			}
+			return true
+		}
+
 		for _, ev := range backlog {
 			if ev.Seq > 0 && ev.Seq <= backlogCutoff {
 				continue
@@ -426,12 +447,23 @@ func (c *rpcConn) subscribeEvents(ctx context.Context, params protocol.Subscribe
 		// Live EventHub events may arrive slightly out of commit seq order across
 		// concurrent sessions; only suppress events already covered by <= liveFloor
 		// so out-of-order live events > liveFloor are never silently dropped.
+		// When EventHub sheds events on a slow subscriber and the bounded channel
+		// subsequently drains, emit a daemon.heartbeat carrying current_seq and
+		// reason="dropped" so the client immediately backfills any dropped tail
+		// rather than waiting for the next periodic heartbeat or future event.
 		for env := range sub.Events() {
-			if env.Seq > 0 && env.Seq <= liveFloor {
-				continue
+			if !(env.Seq > 0 && env.Seq <= liveFloor) {
+				if !writeEnv(env) {
+					return
+				}
 			}
-			if !writeEnv(env) {
-				return
+			if len(sub.Events()) == 0 {
+				if curDropped := sub.Dropped(); curDropped > lastDropped {
+					lastDropped = curDropped
+					if !writeDroppedHeartbeat() {
+						return
+					}
+				}
 			}
 		}
 	}()
@@ -478,7 +510,8 @@ func (s *Server) serveRPCStream(parentCtx context.Context, stream transport.Stre
 					continue
 				}
 				notif, err := protocol.NewNotification(protocol.NotifyHeartbeat, map[string]any{
-					"ts": time.Now().UTC(),
+					"ts":          time.Now().UTC(),
+					"current_seq": s.store.CurrentSeq(),
 				})
 				if err != nil {
 					continue

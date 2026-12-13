@@ -530,11 +530,14 @@ func TestArchivedSessionsMockDaemonListFilterReactivateAndArchive(t *testing.T) 
 		return false
 	}, "session.archive(archived=true) RPC for sess-active")
 
-	for _, th := range app.flatThreads {
-		if th.ID == "sess-active" {
-			t.Fatal("sess-active must be removed from active flatThreads after archive")
+	waitUntilGUI(t, tt, 5*time.Second, func() bool {
+		for _, th := range app.flatThreads {
+			if th.ID == "sess-active" {
+				return false
+			}
 		}
-	}
+		return true
+	}, "sess-active removed from active flatThreads after archive")
 
 	app.openArchivedModal()
 	waitUntilGUI(t, tt, 5*time.Second, func() bool {

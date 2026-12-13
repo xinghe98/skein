@@ -24,6 +24,9 @@ import (
 
 const (
 	defaultMobileRPCTimeout = 30 * time.Second
+	// hydrateHostRPCTimeout accommodates multi-project workspace hydration and paginated
+	// session timeline replays over higher-latency cellular/WSS/E2EE Relay links.
+	hydrateHostRPCTimeout = 90 * time.Second
 	// refreshModelsRPCTimeout exceeds Antigravity's 90s ACP model discovery timeout plus
 	// driver probe and network RTT headroom so live catalog refreshes never abort prematurely.
 	refreshModelsRPCTimeout = 100 * time.Second
@@ -371,14 +374,42 @@ func (b *Bridge) RegisterHostJSON(specJSON string) (_ string, err error) {
 	return marshalJSONString(st.Host)
 }
 
+// HydrateHostWorkspace concurrently hydrates projects, worktrees, branches, diffs,
+// active sessions, pending approvals, peer collaboration state, and session timelines
+// for hostID without marshaling SnapshotJSON (subscribers are notified automatically).
+func (b *Bridge) HydrateHostWorkspace(hostID string) (err error) {
+	defer recoverErr(&err, "Bridge.HydrateHostWorkspace")
+	ctx, cancel := b.rpcContextWithTimeout(hydrateHostRPCTimeout)
+	defer cancel()
+	return b.pool.HydrateHostWorkspace(ctx, hostID)
+}
+
 // HydrateHostWorkspaceJSON concurrently hydrates projects, worktrees, branches, diffs,
 // active sessions, pending approvals, and peer collaboration state for hostID and
 // returns the latest immutable StateSnapshot JSON.
 func (b *Bridge) HydrateHostWorkspaceJSON(hostID string) (_ string, err error) {
 	defer recoverErr(&err, "Bridge.HydrateHostWorkspaceJSON")
-	ctx, cancel := b.rpcContext()
+	if err := b.HydrateHostWorkspace(hostID); err != nil {
+		return "", err
+	}
+	return b.SnapshotJSON()
+}
+
+// HydrateSessionTimeline backfills historical or incremental timeline events for sessionID
+// on hostID via paginated events.replay (excluding redundant diffs) without marshaling
+// SnapshotJSON (subscribers are notified automatically when timeline state updates).
+func (b *Bridge) HydrateSessionTimeline(hostID, sessionID string) (err error) {
+	defer recoverErr(&err, "Bridge.HydrateSessionTimeline")
+	ctx, cancel := b.rpcContextWithTimeout(defaultMobileRPCTimeout)
 	defer cancel()
-	if err := b.pool.HydrateHostWorkspace(ctx, hostID); err != nil {
+	return b.pool.HydrateSessionTimeline(ctx, hostID, sessionID)
+}
+
+// HydrateSessionTimelineJSON backfills historical or incremental timeline events for
+// sessionID on hostID and returns the latest immutable StateSnapshot JSON.
+func (b *Bridge) HydrateSessionTimelineJSON(hostID, sessionID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.HydrateSessionTimelineJSON")
+	if err := b.HydrateSessionTimeline(hostID, sessionID); err != nil {
 		return "", err
 	}
 	return b.SnapshotJSON()

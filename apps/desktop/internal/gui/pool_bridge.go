@@ -404,6 +404,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 		app.projectModalDismissedEmpty = false
 		if app.settingsOpen {
 			app.settingsOpen = false
+			app.stopUsageAutoRefreshTicker()
 		}
 		if openProjID != "" {
 			app.selectedProjectID = openProjID
@@ -768,12 +769,43 @@ func (app *App) refreshHostWorkspace(ctx context.Context, hostID string) {
 	if app.pool == nil || strings.TrimSpace(hostID) == "" {
 		return
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
 	_ = app.pool.HydrateHostWorkspace(callCtx, hostID)
 	app.poolDirty.Store(true)
 	app.invalidateUI()
+}
+
+func (app *App) ensureThreadTimelineHydrated(th *threadItem) {
+	if app.pool == nil || th == nil || app.bgCtx == nil || app.bgCtx.Err() != nil {
+		return
+	}
+	sid := strings.TrimSpace(th.ID)
+	if sid == "" {
+		return
+	}
+	hid := strings.TrimSpace(th.HostID)
+	if hid == "" {
+		if pg := app.projectByID(th.ProjectID); pg != nil {
+			hid = strings.TrimSpace(pg.HostID)
+		}
+	}
+	if hid == "" {
+		return
+	}
+	if !th.TimelineIncomplete && !app.pool.NeedsSessionTimelineBackfill(sid) {
+		return
+	}
+	app.bgWG.Add(1)
+	go func() {
+		defer app.bgWG.Done()
+		callCtx, cancel := context.WithTimeout(app.bgCtx, 30*time.Second)
+		defer cancel()
+		_ = app.pool.HydrateSessionTimeline(callCtx, hid, sid)
+		app.poolDirty.Store(true)
+		app.invalidateUI()
+	}()
 }
 
 func (app *App) syncFromPoolIfNeeded() {
@@ -1224,13 +1256,22 @@ func (app *App) syncFromPool() {
 	snap, currentRevs := app.pool.SnapshotDelta(app.syncedSessionRevs)
 	hostsChanged := hostsStateChanged(prevHosts, snap.Hosts)
 
+	prevHostPhase := make(map[string]client.ConnectionPhase, len(prevHosts))
+	for _, hs := range prevHosts {
+		prevHostPhase[hs.Host.ID] = hs.Phase
+	}
+
 	hostMap := make(map[string]client.HostState, len(snap.Hosts))
 	anyLive := false
+	newlyLiveHost := false
 	securityAlertOpened := false
 	for _, hs := range snap.Hosts {
 		hostMap[hs.Host.ID] = hs
 		if hs.Phase == client.PhaseLive {
 			anyLive = true
+			if prevPhase, existed := prevHostPhase[hs.Host.ID]; !existed || prevPhase != client.PhaseLive {
+				newlyLiveHost = true
+			}
 		}
 		if hs.Phase == client.PhaseDisconnected && hs.LastError != nil &&
 			(hs.LastError.ErrorCode == protocol.ErrCertFingerprintMismatch ||
@@ -1239,6 +1280,7 @@ func (app *App) syncFromPool() {
 			if alert.Signature != app.dismissedSecSig {
 				app.dismissAllTransientOverlays(true)
 				app.securityAlert = alert
+				app.stopUsageAutoRefreshTicker()
 				app.vim.SetMode(vim.ModeOverlay)
 				app.vim.SetContext(vim.CtxOverlay)
 				if alert.Signature != prevSecSig {
@@ -1307,6 +1349,10 @@ func (app *App) syncFromPool() {
 		app.notifyOverlay()
 		if hostsChanged {
 			app.notifySettings()
+		}
+		if newlyLiveHost && app.isUsagePageVisible() {
+			app.refreshUsageSummarySilentAsync()
+			app.restartUsageAutoRefreshTicker()
 		}
 		return
 	}
@@ -1699,6 +1745,7 @@ func (app *App) syncFromPool() {
 			ReasoningEffort:     sess.ReasoningEffort,
 			AccessMode:          sess.AccessMode,
 			Status:              sess.Status,
+			TimelineIncomplete:  tl != nil && tl.TimelineIncomplete,
 			Unread:              sess.Unread,
 			Muted:               sess.Muted,
 			Capabilities:        sess.Capabilities,
@@ -1880,6 +1927,10 @@ func (app *App) syncFromPool() {
 		app.notifyWorkspace()
 		app.notifySettings()
 		app.notifyOverlay()
+		if newlyLiveHost && app.isUsagePageVisible() {
+			app.refreshUsageSummarySilentAsync()
+			app.restartUsageAutoRefreshTicker()
+		}
 		return
 	}
 
@@ -1922,6 +1973,10 @@ func (app *App) syncFromPool() {
 		(autocompleteOpen && (activeSessionChanged || sidebarChanged)) ||
 		app.hasComposerNonModalPopoverOpen() || app.pickerOpen.Peek() || app.remoteModalOpen.Peek() {
 		bumpRev(app.overlayRev)
+	}
+	if newlyLiveHost && app.isUsagePageVisible() {
+		app.refreshUsageSummarySilentAsync()
+		app.restartUsageAutoRefreshTicker()
 	}
 }
 
@@ -4014,6 +4069,7 @@ func (app *App) TriggerSecurityMismatch(hostID string, rpcErr *protocol.RPCError
 	app.dismissAllTransientOverlays(true)
 	app.dismissedSecSig = ""
 	app.securityAlert = buildSecurityAlert(hs)
+	app.stopUsageAutoRefreshTicker()
 	if app.vim != nil {
 		app.vim.SetMode(vim.ModeOverlay)
 		app.vim.SetContext(vim.CtxOverlay)
@@ -4647,6 +4703,7 @@ func (app *App) JumpToThread(hostID, sessionID string) bool {
 		app.settingsOpen = false
 		ensureString(&app.settingsQuery).Set("")
 		app.stopPairingTicker()
+		app.stopUsageAutoRefreshTicker()
 	}
 	app.dismissAllTransientOverlays(true)
 	if matchedProj != nil {

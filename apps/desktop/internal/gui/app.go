@@ -70,9 +70,10 @@ type Options struct {
 	DirectoryPicker    DirectoryPickerFunc
 	SystemOpenLauncher func(path string) error
 	RevealLauncher     func(path string) error
-	SaveCopyFunc       func(srcPath, defaultName string) (string, error)
-	SaveBytesFunc      func(defaultName string, data []byte) (string, error)
-	FilePickerFunc     func(ctx context.Context, opts mygo.OpenDialogOptions) ([]string, error)
+	SaveCopyFunc             func(srcPath, defaultName string) (string, error)
+	SaveBytesFunc            func(defaultName string, data []byte) (string, error)
+	FilePickerFunc           func(ctx context.Context, opts mygo.OpenDialogOptions) ([]string, error)
+	UsageAutoRefreshInterval time.Duration
 }
 
 type pendingPlanResult struct {
@@ -306,16 +307,21 @@ type App struct {
 	updatesReqSeq         uint64
 
 	// Local Usage Statistics page state
-	usageSummary       *protocol.UsageSummaryResult
-	usageRange         protocol.UsageRange
-	usageHarnessFilter protocol.HarnessKind
-	usageHostFilter    string
-	usageChartMetric   string // "tokens" | "cost"
-	usageLoading       bool
-	usageErr           string
-	usageReqSeq        uint64
-	usageMu            sync.Mutex
-	pendingUsage       *pendingUsageOutcome
+	usageSummary         *protocol.UsageSummaryResult
+	usageRange           protocol.UsageRange
+	usageHarnessFilter   protocol.HarnessKind
+	usageHostFilter      string
+	usageChartMetric     string // "tokens" | "cost"
+	usageLoading         bool
+	usageRefreshInFlight bool
+	usageErr             string
+	usageReqSeq          uint64
+	usageMu              sync.Mutex
+	pendingUsage         *pendingUsageOutcome
+	usageTickMu          sync.Mutex
+	usageTickCancel      context.CancelFunc
+	usageRefreshInterval time.Duration
+	usageLastRefreshedAt time.Time
 
 	// Fine-grained retained-signals layers (Layer A splits + Layer C persistent drafts + Layer D domain revisions)
 	sidebarWidthSig        *ui.Signal[float32]
@@ -726,6 +732,7 @@ func New(opts Options) *App {
 		settingsPage:               settingsPageGeneral,
 		usageRange:                 protocol.UsageRange30D,
 		usageChartMetric:           "tokens",
+		usageRefreshInterval:       opts.UsageAutoRefreshInterval,
 		bgCtx:                      bgCtx,
 		bgCancel:                   bgCancel,
 		hostMap:                    make(map[string]client.HostState),
@@ -988,6 +995,7 @@ func (app *App) BindWindow(win *mygo.Window) {
 			win.OnFocus(func() {
 				app.windowFocused.Store(true)
 				app.clearAutoUnreadOnFocusedActiveThread()
+				app.refreshUsageIfStaleOnFocus()
 				syncNativeWindowChrome(win, app.currentTheme(), true)
 			}),
 			win.OnBlur(func() {
@@ -1035,6 +1043,7 @@ func (app *App) SetHeadlessWindowBlurredForTest(blurred bool) {
 	app.headlessWindowBlurred = blurred
 	if wasBlurred && !blurred {
 		app.clearAutoUnreadOnFocusedActiveThread()
+		app.refreshUsageIfStaleOnFocus()
 	}
 }
 
@@ -1045,6 +1054,7 @@ func (app *App) Close() {
 	app.cancelWhichKeyTimer()
 	app.cancelTimeoutTimer()
 	app.stopPairingTicker()
+	app.stopUsageAutoRefreshTicker()
 	app.stopPairCopyTimer()
 	app.stopToastTimer()
 	if app.pluginMgr != nil {
@@ -1625,6 +1635,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 	}
 	app.vim.SetActiveTarget(th.ID)
 	app.syncActiveThreadPanelsFromPool(th)
+	app.ensureThreadTimelineHydrated(th)
 	if switching {
 		app.focusStandardComposerIfReady()
 	}
@@ -1818,6 +1829,9 @@ func isThreadRunningItem(th *threadItem) bool {
 		return false
 	case protocol.SessionRunning:
 		return true
+	}
+	if th.TimelineIncomplete {
+		return false
 	}
 	for i := len(th.Messages) - 1; i >= 0; i-- {
 		m := th.Messages[i]

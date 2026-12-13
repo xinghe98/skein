@@ -4436,3 +4436,232 @@ func TestMobileBridgePushDeviceRegistrationStatusAndUnregister(t *testing.T) {
 		t.Fatalf("expected 0 devices after UnregisterPushDevice, got %+v", statusAfter)
 	}
 }
+
+func TestMobileBridgeHydrateWorkspaceAndSessionTimeline(t *testing.T) {
+	relaySrv, relayID := newMockRelayServer(t)
+	now := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
+
+	const (
+		hostID         = "host-mobile-hyd"
+		sid            = "sess-mobile-hyd"
+		page1MaxSeq    = uint64(500)
+		sessionLastSeq = uint64(600)
+	)
+
+	var (
+		failPage2 atomic.Bool
+		reqMu     sync.Mutex
+		replays   []protocol.ReplayEventsParams
+	)
+	failPage2.Store(true)
+
+	mkEnv := func(seq uint64, turnID string, typ protocol.EventType, payload any) protocol.EventEnvelope {
+		env, err := protocol.NewEventEnvelope(seq, seq, sid, turnID, now, typ, payload)
+		if err != nil {
+			t.Fatalf("NewEventEnvelope: %v", err)
+		}
+		return *env
+	}
+	sessRecord := protocol.Session{
+		ID:        sid,
+		ProjectID: "proj-mob-hyd",
+		HostID:    hostID,
+		Title:     "Mobile Hydration Session",
+		Harness:   protocol.HarnessAntigravity,
+		Status:    protocol.SessionIdle,
+		LastSeq:   sessionLastSeq,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        hostID,
+					HostName:      "mobile-hyd-box",
+					DaemonVersion: "0.1.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    sessionLastSeq,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"subscribed": true})
+			case protocol.MethodProjectList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.Project{{
+					ID:        "proj-mob-hyd",
+					HostID:    hostID,
+					Name:      "skein-mobile",
+					RootPath:  "/repo/skein",
+					CreatedAt: now,
+					UpdatedAt: now,
+				}})
+			case protocol.MethodWorktreeList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.WorktreeInfo{})
+			case protocol.MethodSessionList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.Session{sessRecord})
+			case protocol.MethodApprovalList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.ApprovalRequest{})
+			case protocol.MethodEventsReplay:
+				var p protocol.ReplayEventsParams
+				_ = json.Unmarshal(req.Params, &p)
+				if p.SessionID == "" {
+					resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+						CurrentSeq: sessionLastSeq,
+						Events:     []protocol.EventEnvelope{},
+						HasMore:    false,
+					})
+				} else {
+					reqMu.Lock()
+					replays = append(replays, p)
+					reqMu.Unlock()
+					if p.AfterSeq == 0 {
+						resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+							CurrentSeq: sessionLastSeq,
+							HasMore:    true,
+							Events: []protocol.EventEnvelope{
+								mkEnv(10, "", protocol.EventSessionCreated, sessRecord),
+								mkEnv(11, "turn-1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+									TurnID:  "turn-1",
+									Prompt:  "Hydrate over relay",
+									Harness: protocol.HarnessAntigravity,
+								}),
+								mkEnv(page1MaxSeq, "turn-1", protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+									ThoughtID: "th-mob-1",
+									Delta:     "Partial thought on page 1...",
+									Completed: false,
+								}),
+							},
+						})
+					} else if failPage2.Load() {
+						resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "page 2 relay timeout", nil))
+					} else {
+						resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+							CurrentSeq: sessionLastSeq,
+							HasMore:    false,
+							Events: []protocol.EventEnvelope{
+								mkEnv(page1MaxSeq+1, "turn-1", protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+									ThoughtID: "th-mob-1",
+									Delta:     " finished.",
+									Completed: true,
+								}),
+								mkEnv(page1MaxSeq+2, "turn-1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+									MessageID: "msg-mob-1",
+									Role:      protocol.RoleAssistant,
+									Content:   "Mobile timeline complete",
+								}),
+								mkEnv(page1MaxSeq+3, "turn-1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+									TurnID:     "turn-1",
+									StopReason: "end_turn",
+								}),
+							},
+						})
+					}
+				}
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+
+	startMockRelayHost(t, relaySrv, relayID, serveHostStream)
+
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+
+	specBytes, _ := json.Marshal(map[string]any{
+		"host": protocol.HostInfo{
+			ID:                  hostID,
+			Name:                "mobile-hyd-box",
+			Mode:                protocol.TransportRelay,
+			Address:             relaySrv.URL(),
+			RelayURL:            relaySrv.URL(),
+			RelayRouteID:        relayID.RouteID,
+			HostPublicKeyX25519: relayID.PublicKeyX25519,
+		},
+		"token":       "tok-hyd",
+		"initial_seq": sessionLastSeq,
+	})
+	if _, err := bridge.RegisterHostJSON(string(specBytes)); err != nil {
+		t.Fatalf("RegisterHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost(hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// 1. HydrateHostWorkspace (no SnapshotJSON marshaling) hydrates projects/sessions + Page 1 (Page 2 fails).
+	if err := bridge.HydrateHostWorkspace(hostID); err != nil {
+		t.Fatalf("HydrateHostWorkspace: %v", err)
+	}
+	snap1JSON, err := bridge.SnapshotJSON()
+	if err != nil {
+		t.Fatalf("SnapshotJSON(after partial hydrate): %v", err)
+	}
+	var snap1 client.StateSnapshot
+	if err := json.Unmarshal([]byte(snap1JSON), &snap1); err != nil {
+		t.Fatalf("unmarshal snap1: %v", err)
+	}
+	tl1 := snap1.Timelines[sid]
+	if tl1 == nil || !tl1.TimelineIncomplete {
+		t.Fatalf("expected mobile SnapshotJSON TimelineIncomplete=true after Page 2 failure, got %+v", tl1)
+	}
+	if len(tl1.Thoughts) != 1 || !tl1.Thoughts[0].Completed {
+		t.Fatalf("expected mobile SnapshotJSON thought normalized to Completed=true, got %+v", tl1.Thoughts)
+	}
+
+	// 2. HydrateSessionTimeline returns error cleanly while Page 2 is still failing.
+	if err := bridge.HydrateSessionTimeline(hostID, sid); err == nil {
+		t.Fatal("expected error from HydrateSessionTimeline while Page 2 fails")
+	}
+
+	// 3. Unblock Page 2 and call HydrateSessionTimelineJSON: resumes from page1MaxSeq with ExcludeDiffs=true
+	// and returns updated compacted Snapshot JSON with TimelineIncomplete=false.
+	failPage2.Store(false)
+	snap2JSON, err := bridge.HydrateSessionTimelineJSON(hostID, sid)
+	if err != nil {
+		t.Fatalf("HydrateSessionTimelineJSON: %v", err)
+	}
+	var snap2 client.StateSnapshot
+	if err := json.Unmarshal([]byte(snap2JSON), &snap2); err != nil {
+		t.Fatalf("unmarshal snap2: %v", err)
+	}
+	tl2 := snap2.Timelines[sid]
+	if tl2 == nil || tl2.TimelineIncomplete {
+		t.Fatalf("expected TimelineIncomplete=false after HydrateSessionTimelineJSON, got %+v", tl2)
+	}
+	if len(tl2.Messages) != 2 || tl2.Messages[1].Content != "Mobile timeline complete" {
+		t.Fatalf("expected completed reply in HydrateSessionTimelineJSON, got %+v", tl2.Messages)
+	}
+
+	// 4. Subsequent HydrateSessionTimeline (no-JSON variant) succeeds cleanly as a no-op incremental check.
+	if err := bridge.HydrateSessionTimeline(hostID, sid); err != nil {
+		t.Fatalf("HydrateSessionTimeline(completed): %v", err)
+	}
+
+	reqMu.Lock()
+	gotReplays := append([]protocol.ReplayEventsParams(nil), replays...)
+	reqMu.Unlock()
+	if len(gotReplays) < 4 {
+		t.Fatalf("expected at least 4 session replay calls, got %d: %+v", len(gotReplays), gotReplays)
+	}
+	for i, r := range gotReplays {
+		if !r.ExcludeDiffs {
+			t.Fatalf("mobile replay[%d] missing ExcludeDiffs=true: %+v", i, r)
+		}
+	}
+	if gotReplays[0].AfterSeq != 0 || gotReplays[1].AfterSeq != page1MaxSeq || gotReplays[2].AfterSeq != page1MaxSeq || gotReplays[3].AfterSeq != page1MaxSeq {
+		t.Fatalf("unexpected mobile replay after_seq progression: %+v", gotReplays)
+	}
+}

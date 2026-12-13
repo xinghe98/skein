@@ -87,6 +87,10 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
     public let effortMedium: Color
     public let effortHigh: Color
     public let effortMax: Color
+    public let colleague1: Color
+    public let colleague2: Color
+    public let colleague3: Color
+    public let colleague4: Color
 
     public init(
         id: String,
@@ -117,7 +121,11 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         effortLow: Color,
         effortMedium: Color,
         effortHigh: Color,
-        effortMax: Color
+        effortMax: Color,
+        colleague1: Color,
+        colleague2: Color,
+        colleague3: Color,
+        colleague4: Color
     ) {
         self.id = id
         self.name = name
@@ -148,6 +156,10 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         self.effortMedium = effortMedium
         self.effortHigh = effortHigh
         self.effortMax = effortMax
+        self.colleague1 = colleague1
+        self.colleague2 = colleague2
+        self.colleague3 = colleague3
+        self.colleague4 = colleague4
     }
 
     fileprivate static func srgb(_ rgb: UInt32) -> Color {
@@ -189,7 +201,11 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         effortLow: srgb(0x8C9BB0),
         effortMedium: srgb(0x56B6E6),
         effortHigh: srgb(0xF5B942),
-        effortMax: srgb(0xF07C65)
+        effortMax: srgb(0xF07C65),
+        colleague1: srgb(0x7CB4FF),
+        colleague2: srgb(0x52D6B8),
+        colleague3: srgb(0xD698FF),
+        colleague4: srgb(0xF0B06A)
     )
 
     public static let everforest = SkeinWidgetPalette(
@@ -221,7 +237,11 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         effortLow: srgb(0x9DA9A0),
         effortMedium: srgb(0x7FBBB3),
         effortHigh: srgb(0xDBBC7F),
-        effortMax: srgb(0xE69875)
+        effortMax: srgb(0xE69875),
+        colleague1: srgb(0x92C5EB),
+        colleague2: srgb(0x8BD0A8),
+        colleague3: srgb(0xDEB0D4),
+        colleague4: srgb(0xE6BA82)
     )
 
     public static let gruvbox = SkeinWidgetPalette(
@@ -253,7 +273,11 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         effortLow: srgb(0xA89984),
         effortMedium: srgb(0x83A598),
         effortHigh: srgb(0xFABD2F),
-        effortMax: srgb(0xFE8019)
+        effortMax: srgb(0xFE8019),
+        colleague1: srgb(0x8EBCE0),
+        colleague2: srgb(0x8CC99E),
+        colleague3: srgb(0xE2A2C4),
+        colleague4: srgb(0xEBB46B)
     )
 
     public static let skeinLight = SkeinWidgetPalette(
@@ -285,7 +309,11 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         effortLow: srgb(0x475569),
         effortMedium: srgb(0x0369A1),
         effortHigh: srgb(0xA15207),
-        effortMax: srgb(0xB93829)
+        effortMax: srgb(0xB93829),
+        colleague1: srgb(0x2949B8),
+        colleague2: srgb(0x0E6359),
+        colleague3: srgb(0x7D2A82),
+        colleague4: srgb(0x824310)
     )
 
     public static let duskDark = SkeinWidgetPalette(
@@ -317,7 +345,11 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         effortLow: srgb(0x88A0B8),
         effortMedium: srgb(0x6DB4CF),
         effortHigh: srgb(0xD4A84F),
-        effortMax: srgb(0xE08360)
+        effortMax: srgb(0xE08360),
+        colleague1: srgb(0x8FA8F0),
+        colleague2: srgb(0x78C7B6),
+        colleague3: srgb(0xD6A0CE),
+        colleague4: srgb(0xE0AE75)
     )
 
     public static let duskLight = SkeinWidgetPalette(
@@ -349,7 +381,11 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         effortLow: srgb(0x466280),
         effortMedium: srgb(0x256B8A),
         effortHigh: srgb(0x99620D),
-        effortMax: srgb(0xB44A22)
+        effortMax: srgb(0xB44A22),
+        colleague1: srgb(0x334F9E),
+        colleague2: srgb(0x1B645C),
+        colleague3: srgb(0x7D3B78),
+        colleague4: srgb(0x7E4416)
     )
 
     public static let orderedThemeIds: [String] = [

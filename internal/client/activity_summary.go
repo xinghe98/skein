@@ -55,6 +55,7 @@ type ActivityItem struct {
 	StartedAt  time.Time               `json:"started_at,omitempty"`
 	UpdatedAt  time.Time               `json:"updated_at,omitempty"`
 	DurationMs int64                   `json:"duration_ms,omitempty"`
+	Collab     *SubagentCollab         `json:"collab,omitempty"`
 }
 
 // ActivitySummary aggregates deduplicated tool calls and worklog entries into
@@ -87,14 +88,14 @@ func (s ActivitySummary) ActiveItems() []ActivityItem {
 	return out
 }
 
-// SubagentItems returns the subset of items representing subagent executions.
+// SubagentItems returns the subset of items representing subagent assignments.
 func (s ActivitySummary) SubagentItems() []ActivityItem {
 	if s.SubagentCount == 0 || len(s.Items) == 0 {
 		return nil
 	}
 	out := make([]ActivityItem, 0, s.SubagentCount)
 	for _, it := range s.Items {
-		if it.Category == ActivityCategorySubagent {
+		if it.Category == ActivityCategorySubagent && (it.Collab == nil || it.Collab.Kind != CollabKindFollowUp) {
 			out = append(out, it)
 		}
 	}
@@ -158,9 +159,12 @@ func ClassifyActivityCategory(kind, name string) ActivityCategory {
 		"apply_patch", "patch", "str_replace", "replace_file_content",
 		"multi_replace_file_content", "create_file", "delete_file", "remove_file":
 		return ActivityCategoryEdit
-	case "subagent", "invoke_subagent", "spawn_agent":
+	case "subagent", "invoke_subagent", "spawn_agent", "task", "agent", "sub_agent", "delegate", "dispatch_agent":
 		return ActivityCategorySubagent
 	default:
+		if isSubagentSpawnToolName(name) {
+			return ActivityCategorySubagent
+		}
 		return ActivityCategoryTool
 	}
 }
@@ -176,6 +180,8 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 
 	items := make([]ActivityItem, 0, len(toolCalls)+len(workLog))
 	indexByID := make(map[string]int, len(toolCalls)+len(workLog))
+	rawTCByIdx := make(map[int]ToolCallState, len(toolCalls))
+	rawWLsByIdx := make(map[int][]protocol.WorkLogPayload, len(workLog))
 
 	for i, tc := range toolCalls {
 		id := strings.TrimSpace(tc.ToolCallID)
@@ -220,9 +226,28 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 
 		if existingIdx, ok := indexByID[id]; ok {
 			items[existingIdx] = mergeActivityItems(items[existingIdx], item)
+			prevTC := rawTCByIdx[existingIdx]
+			if len(bytes.TrimSpace(prevTC.Input)) == 0 && len(bytes.TrimSpace(tc.Input)) > 0 {
+				prevTC.Input = tc.Input
+			}
+			if tc.Output != "" {
+				prevTC.Output = tc.Output
+			}
+			if prevTC.Name == "" && tc.Name != "" {
+				prevTC.Name = tc.Name
+			}
+			if prevTC.Kind == "" && tc.Kind != "" {
+				prevTC.Kind = tc.Kind
+			}
+			if tc.UpdatedAt.After(prevTC.UpdatedAt) {
+				prevTC.UpdatedAt = tc.UpdatedAt
+			}
+			rawTCByIdx[existingIdx] = prevTC
 		} else {
-			indexByID[id] = len(items)
+			idx := len(items)
+			indexByID[id] = idx
 			items = append(items, item)
+			rawTCByIdx[idx] = tc
 		}
 	}
 
@@ -248,8 +273,11 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 				existing.TurnID = strings.TrimSpace(wl.TurnID)
 			}
 			// Preserve specific categories (e.g. subagent, command, edit) when the
-			// WorkLog carries a more specific classification than a generic tool call.
-			if wlCat == ActivityCategorySubagent || (existing.Category == ActivityCategoryTool && wlCat != ActivityCategoryTool) {
+			// WorkLog carries a more specific classification than a generic tool call,
+			// while keeping send_message follow-ups from being misclassified by legacy
+			// "command" worklog defaults.
+			if wlCat == ActivityCategorySubagent ||
+				(existing.Category == ActivityCategoryTool && wlCat != ActivityCategoryTool && !isFollowUpToolName(existing.Name)) {
 				existing.Category = wlCat
 				existing.Kind = normalizeActivityKind(wl.Kind, wlCat)
 			}
@@ -272,6 +300,7 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 			existing.Status = mergeActivityStatus(existing.Status, wlStatus)
 			existing.Active = IsActivityStatusActive(existing.Status)
 			items[matchedIdx] = existing
+			rawWLsByIdx[matchedIdx] = append(rawWLsByIdx[matchedIdx], wl)
 			continue
 		}
 
@@ -303,20 +332,27 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 			Status:    wlStatus,
 			Active:    IsActivityStatusActive(wlStatus),
 		}
+		idx := len(items)
 		if id != "" {
-			indexByID[id] = len(items)
+			indexByID[id] = idx
 		}
 		items = append(items, item)
+		rawWLsByIdx[idx] = append(rawWLsByIdx[idx], wl)
 	}
 
+	finalizeCollabPostPass(items, rawTCByIdx, rawWLsByIdx)
+
 	summary := ActivitySummary{
-		TotalCount: len(items),
-		Items:      items,
+		Items: items,
 	}
 
 	seenEdited := make(map[string]bool)
 	unkeyedEdits := 0
 	for _, it := range items {
+		isLinkedFollowUp := it.Collab != nil && it.Collab.Kind == CollabKindFollowUp && it.Collab.LinkedItemID != ""
+		if !isLinkedFollowUp {
+			summary.TotalCount++
+		}
 		if it.Active {
 			summary.ActiveCount++
 			if it.Category == ActivityCategoryCommand {
@@ -330,7 +366,9 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 		case ActivityCategoryCommand:
 			summary.CommandCount++
 		case ActivityCategorySubagent:
-			summary.SubagentCount++
+			if it.Collab == nil || it.Collab.Kind != CollabKindFollowUp {
+				summary.SubagentCount++
+			}
 		case ActivityCategoryEdit:
 			addedAnyPath := false
 			for _, fp := range it.FilePaths {
@@ -348,7 +386,9 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 				unkeyedEdits++
 			}
 		default:
-			summary.ToolCount++
+			if !isLinkedFollowUp {
+				summary.ToolCount++
+			}
 		}
 	}
 	summary.EditedFileCount = len(summary.EditedFiles) + unkeyedEdits
@@ -420,6 +460,7 @@ func cloneActivitySummary(in *ActivitySummary) *ActivitySummary {
 			itCopy := it
 			itCopy.Locations = slices.Clone(it.Locations)
 			itCopy.FilePaths = slices.Clone(it.FilePaths)
+			itCopy.Collab = cloneSubagentCollab(it.Collab)
 			cp.Items[i] = itCopy
 		}
 	}
@@ -691,6 +732,7 @@ func mergeActivityItems(base, incoming ActivityItem) ActivityItem {
 	if !out.StartedAt.IsZero() && !out.UpdatedAt.IsZero() && out.UpdatedAt.After(out.StartedAt) {
 		out.DurationMs = out.UpdatedAt.Sub(out.StartedAt).Milliseconds()
 	}
+	out.Collab = mergeSubagentCollab(out.Collab, incoming.Collab)
 	return out
 }
 

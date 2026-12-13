@@ -983,3 +983,110 @@ func TestModelPickerSelectionEffortSettlement(t *testing.T) {
 		}
 	})
 }
+
+func TestModelPickerEffortSliderDirectInteractionAndHygiene(t *testing.T) {
+	srv := newWorkbenchUXMockServer()
+	srv.sessions[0].Harness = protocol.HarnessCodex
+	srv.sessions[0].Model = "gpt-5.3-codex"
+	srv.sessions[0].ReasoningEffort = "medium"
+
+	app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
+	if err := tt.Click("Alpha root session"); err != nil {
+		t.Fatalf("select Alpha root session: %v", err)
+	}
+
+	// Open Stage 1 ModelPicker showing the stepped REASONING slider.
+	accModelChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "GPT-5.3 Codex")
+	if !ok {
+		t.Fatalf("missing ModelPicker chip; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(ui.Point{X: accModelChip.Bounds.X + accModelChip.Bounds.W/2, Y: accModelChip.Bounds.Y + accModelChip.Bounds.H/2})
+	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
+		t.Fatalf("expected ModelPicker open in Stage 1; open=%v expanded=%v", app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+	}
+
+	slider, ok := tt.AccessByRole(ui.RoleSlider, "REASONING")
+	if !ok {
+		t.Fatalf("missing REASONING RoleSlider in Stage 1; access=%+v", tt.AccessAll())
+	}
+
+	// 1. Hover and press/release near the far-right stop ("xhigh") on the slider track directly.
+	//    GPT-5.3 Codex has 4 stops ("low", "medium", "high", "xhigh"); the last stop center sits at 7/8 of width.
+	farRight := ui.Point{
+		X: slider.Bounds.X + slider.Bounds.W*7/8,
+		Y: slider.Bounds.Y + slider.Bounds.H/2,
+	}
+	tt.MoveTo(farRight)
+	tt.Frame()
+	tt.Press(farRight, 0)
+	tt.Frame()
+	tt.Release(farRight)
+	tt.Frame()
+
+	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
+		t.Fatalf("interacting directly with RoleSlider should keep ModelPicker open in Stage 1; open=%v expanded=%v",
+			app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+	}
+	if app.ActiveThreadEffort() != "xhigh" {
+		t.Fatalf("expected ActiveThreadEffort=xhigh after clicking far-right slider stop, got %q", app.ActiveThreadEffort())
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return len(srv.setModelCalls) >= 1 && srv.setModelCalls[len(srv.setModelCalls)-1].ReasoningEffort == "xhigh"
+	}, "SetSessionModelWithEffort(xhigh) RPC from direct RoleSlider interaction")
+
+	// 2. Click near the far-left stop ("low") and step right via keyboard arrow on the focused slider.
+	farLeft := ui.Point{
+		X: slider.Bounds.X + slider.Bounds.W/8,
+		Y: slider.Bounds.Y + slider.Bounds.H/2,
+	}
+	tt.ClickAt(farLeft)
+	tt.Frame()
+	if app.ActiveThreadEffort() != "low" {
+		t.Fatalf("expected ActiveThreadEffort=low after clicking far-left slider stop, got %q", app.ActiveThreadEffort())
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return len(srv.setModelCalls) >= 2 && srv.setModelCalls[len(srv.setModelCalls)-1].ReasoningEffort == "low"
+	}, "SetSessionModelWithEffort(low) RPC from direct RoleSlider click")
+
+	// Step one notch right via keyboard Right arrow while the slider has focus ("low" -> "medium").
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if !app.IsModelPickerOpen() || app.IsModelPickerExpanded() {
+		t.Fatalf("keyboard stepping on RoleSlider should keep ModelPicker open in Stage 1; open=%v expanded=%v",
+			app.IsModelPickerOpen(), app.IsModelPickerExpanded())
+	}
+	if app.ActiveThreadEffort() != "medium" {
+		t.Fatalf("expected ActiveThreadEffort=medium after KeyRight on focused slider, got %q", app.ActiveThreadEffort())
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return len(srv.setModelCalls) >= 3 && srv.setModelCalls[len(srv.setModelCalls)-1].ReasoningEffort == "medium"
+	}, "SetSessionModelWithEffort(medium) RPC from keyboard Right arrow on RoleSlider")
+
+	// Move pointer away to exercise hover-exit repaint path, then check theme switch reactivity while open.
+	tt.MoveTo(ui.Point{X: 1, Y: 1})
+	tt.Frame()
+	if err := app.Vim().Registry().Execute(vim.ActionCycleTheme, nil); err != nil {
+		t.Fatalf("cycle theme while effort slider open: %v", err)
+	}
+	tt.Frame()
+
+	// 3. Zero reactive hygiene warnings across hover, press, click, RPC settlement, and theme switch.
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("effort-slider: unexpected untracked reads (%d): %v", len(got), got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("effort-slider: unexpected owned writes (%d): %v", len(got), got)
+	}
+	if got := tt.StaticEffects(); len(got) > 0 {
+		t.Errorf("effort-slider: unexpected static effects (%d): %v", len(got), got)
+	}
+	if got := tt.StoreWrites(); len(got) > 0 {
+		t.Errorf("effort-slider: unexpected store writes (%d): %v", len(got), got)
+	}
+}

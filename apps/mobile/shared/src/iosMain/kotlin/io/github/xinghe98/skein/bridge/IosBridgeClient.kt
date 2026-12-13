@@ -437,6 +437,16 @@ class IosBridgeClient(
         }
     }
 
+    private fun hasIncompleteTimelinesForHost(hostId: String): Boolean {
+        val trimmed = hostId.trim()
+        val snap = _state.value.snapshot
+        return snap.sessions.values.any { sess ->
+            !sess.archived &&
+                sess.hostId.trim() == trimmed &&
+                snap.timelines[sess.id]?.timelineIncomplete == true
+        }
+    }
+
     private fun triggerAutoHydrateOnce(hostId: String) {
         if (hostId.isBlank()) return
         val shouldStart = hydrateLock.withLock {
@@ -451,7 +461,7 @@ class IosBridgeClient(
         clientScope.launch {
             try {
                 val res = hydrateHostWorkspace(hostId)
-                if (res.isSuccess) {
+                if (res.isSuccess && !hasIncompleteTimelinesForHost(hostId)) {
                     hydrateLock.withLock { hydratedHosts.add(hostId) }
                 }
             } finally {
@@ -482,9 +492,19 @@ class IosBridgeClient(
     override suspend fun hydrateHostWorkspace(hostId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                snapshotExecutor.runExclusive {
-                    applySnapshotJson(invokeString("HydrateHostWorkspaceJSON", arg(hostId)))
-                }
+                // Perform network hydration OUTSIDE snapshotExecutor so live snapshot refreshes
+                // are never starved while 5G/relay replay runs, and zero SnapshotJSON string
+                // is allocated during the network call.
+                invokeUnit("HydrateHostWorkspace", arg(hostId))
+                refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun hydrateSessionTimeline(hostId: String, sessionId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                invokeUnit("HydrateSessionTimeline", arg(hostId), arg(sessionId))
+                refreshSnapshotInternal()
             }
         }
 

@@ -812,8 +812,11 @@ func TestFoldedToolsSubagentChipsAndTurnMinimapRail(t *testing.T) {
 	//    while the subagent chip remains visible!
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return tt.HasText("Second assistant response with folded tools.") &&
-			tt.HasText("🤖 Agent · Code Reviewer")
-	}, "folded worklog summary and visible subagent chip")
+			tt.HasText("1 colleague") &&
+			tt.HasText("Code Reviewer") &&
+			tt.HasText("Reported back") &&
+			!tt.HasText("🤖")
+	}, "folded worklog summary and visible colleague card")
 
 	if tt.HasText("ripgrep_search") {
 		t.Fatal("completed tool call 'ripgrep_search' must be collapsed by default")

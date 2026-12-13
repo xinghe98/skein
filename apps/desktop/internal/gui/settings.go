@@ -78,6 +78,9 @@ func (app *App) openSettings(page string) {
 	}
 	if app.settingsPage == settingsPageUsage {
 		app.refreshUsageSummaryAsync()
+		app.startUsageAutoRefreshTicker()
+	} else {
+		app.stopUsageAutoRefreshTicker()
 	}
 	if app.settingsPage == settingsPageGeneral {
 		app.refreshOfficeToolchainAsync(false)
@@ -102,6 +105,7 @@ func (app *App) closeSettings() {
 	app.settingsOpen = false
 	ensureString(&app.settingsQuery).Set("")
 	app.stopPairingTicker()
+	app.stopUsageAutoRefreshTicker()
 	app.notifyShell()
 	app.notifySettings()
 	app.notifyOverlay()
@@ -143,6 +147,9 @@ func (app *App) selectSettingsPage(page string) {
 	}
 	if page == settingsPageUsage {
 		app.refreshUsageSummaryAsync()
+		app.startUsageAutoRefreshTicker()
+	} else {
+		app.stopUsageAutoRefreshTicker()
 	}
 	if page == settingsPageGeneral {
 		app.refreshOfficeToolchainAsync(false)

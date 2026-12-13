@@ -452,8 +452,11 @@ func TestTimelineActivityDiverseLoadersDeterministicHeadlessReduceMotionAndLive(
 		if tt.FrameRequested() {
 			t.Fatal("expected headless collapsed activity loaders to have FramePending() == false")
 		}
-		if !tt.HasText("5 running") || !tt.HasText("Running") || !tt.HasText("🤖 Agent · Audit loader motion") {
-			t.Fatalf("expected existing running/subagent labels preserved; texts=%v", tt.Texts())
+		if !tt.HasText("5 running") || !tt.HasText("Running") || !tt.HasText("1 colleague") || !tt.HasText("Audit loader motion") || !tt.HasText("Working") {
+			t.Fatalf("expected existing running/colleague labels preserved; texts=%v", tt.Texts())
+		}
+		if tt.HasText("🤖") {
+			t.Fatalf("expected zero robot emoji in colleague card; texts=%v", tt.Texts())
 		}
 		colA := cloneRGBA(tt.Image())
 		tt.Advance(500 * time.Millisecond)
@@ -471,8 +474,11 @@ func TestTimelineActivityDiverseLoadersDeterministicHeadlessReduceMotionAndLive(
 		if tt.FrameRequested() {
 			t.Fatal("expected headless expanded activity loaders to have FramePending() == false")
 		}
-		if !tt.HasText("🤖 Agent") || !tt.HasText("Audit loader motion") || !tt.HasText("running") {
-			t.Fatalf("expected expanded subagent and running status labels preserved; texts=%v", tt.Texts())
+		if !tt.HasText("Audit loader motion") || !tt.HasText("Working") || !tt.HasText("running") {
+			t.Fatalf("expected expanded colleague and running status labels preserved; texts=%v", tt.Texts())
+		}
+		if tt.HasText("🤖") {
+			t.Fatalf("expected zero robot emoji in expanded colleague card; texts=%v", tt.Texts())
 		}
 		expA := cloneRGBA(tt.Image())
 		tt.Advance(500 * time.Millisecond)

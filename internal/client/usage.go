@@ -15,6 +15,10 @@ import (
 )
 
 const (
+	// UsageAutoRefreshInterval is the canonical periodic auto-refresh interval
+	// for visible Usage statistics screens across Desktop and Mobile frontends.
+	UsageAutoRefreshInterval = 2 * time.Minute
+
 	maxUsageSummaryConcurrency = 8
 	maxUsageRecentSessions     = 20
 )

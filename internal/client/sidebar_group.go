@@ -108,8 +108,8 @@ func NormalizeSidebarSortOrder(raw string) SidebarSortOrder {
 // IsSessionEffectivelyRunning reports whether sess should be presented as actively
 // working across desktop and mobile session cards, status dots, filters, and composers.
 // Archived, waiting-approval, errored, and stopped sessions never report as running;
-// otherwise either authoritative SessionRunning or an in-flight streaming message /
-// uncompleted thought block in tl qualifies as running.
+// otherwise either authoritative SessionRunning or a complete timeline containing an
+// in-flight streaming message / uncompleted thought block qualifies as running.
 func IsSessionEffectivelyRunning(sess protocol.Session, tl *SessionTimeline) bool {
 	if sess.Archived {
 		return false
@@ -120,7 +120,7 @@ func IsSessionEffectivelyRunning(sess protocol.Session, tl *SessionTimeline) boo
 	case protocol.SessionRunning:
 		return true
 	}
-	if tl == nil {
+	if tl == nil || tl.TimelineIncomplete {
 		return false
 	}
 	for i := len(tl.Messages) - 1; i >= 0; i-- {

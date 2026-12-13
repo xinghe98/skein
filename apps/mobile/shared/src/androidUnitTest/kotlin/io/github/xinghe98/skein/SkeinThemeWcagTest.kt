@@ -38,6 +38,7 @@ import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.StandardMs
 import io.github.xinghe98.skein.ui.theme.blendOver
 import io.github.xinghe98.skein.ui.theme.borderEmphasisWidth
+import io.github.xinghe98.skein.ui.theme.colleagueTone
 import io.github.xinghe98.skein.ui.theme.contrastInk
 import io.github.xinghe98.skein.ui.theme.contrastRatio
 import io.github.xinghe98.skein.ui.theme.controlTrayWidth
@@ -132,6 +133,10 @@ class SkeinThemeWcagTest {
             "effortMedium" to tok.effortMedium,
             "effortHigh" to tok.effortHigh,
             "effortMax" to tok.effortMax,
+            "colleague1" to tok.colleague1,
+            "colleague2" to tok.colleague2,
+            "colleague3" to tok.colleague3,
+            "colleague4" to tok.colleague4,
             "primaryBtnBg" to tok.primaryBtnBg,
             "primaryBtnHoverBg" to tok.primaryBtnHoverBg,
             "primaryBtnActiveBg" to tok.primaryBtnActiveBg,
@@ -373,6 +378,30 @@ class SkeinThemeWcagTest {
             assertContrastAtLeast("$name $label/sliderTrackBg", fg, tok.sliderTrackBg, 4.5)
         }
 
+        val colleagueTokens = listOf(
+            "colleague1" to tok.colleague1,
+            "colleague2" to tok.colleague2,
+            "colleague3" to tok.colleague3,
+            "colleague4" to tok.colleague4,
+        )
+        val seenColleagueHex = mutableSetOf<String>()
+        colleagueTokens.forEachIndexed { idx, (label, fg) ->
+            assertEquals("$name $label must be opaque", 1f, fg.alpha, 1e-4f)
+            val hex = toHex(fg)
+            assertTrue("$name $label duplicates another colleague swatch $hex", seenColleagueHex.add(hex))
+            assertNotEquals("$name $label must not collide with badgeDeletion", toHex(colors.badgeDeletion), hex)
+            assertNotEquals("$name $label must not collide with statusFailed", toHex(tok.statusFailed), hex)
+            assertEquals("$name colleagueTone($idx)", fg, tok.colleagueTone(idx))
+            assertEquals("$name colleagueTone(${idx + 4})", fg, tok.colleagueTone(idx + 4))
+            assertContrastAtLeast("$name $label/background", fg, colors.background, 4.5)
+            assertContrastAtLeast("$name $label/surface", fg, colors.surface, 4.5)
+            assertContrastAtLeast("$name $label/cardBg", fg, tok.cardBg, 4.5)
+            assertContrastAtLeast("$name $label/trayBg", fg, tok.trayBg, 4.5)
+            assertContrastAtLeast("$name $label/cardPill14Lerp", fg, lerp(tok.cardBg, fg, 0.14f), 4.5)
+            assertContrastAtLeast("$name $label/surfacePill14Blend", fg, blendOver(fg.copy(alpha = 0.14f), colors.surface), 4.5)
+        }
+        assertEquals("$name colleagueTone(-1)", tok.colleague4, tok.colleagueTone(-1))
+
         val selectedChipBg = lerp(colors.surface, colors.accent, 0.14f)
         assertContrastAtLeast("$name selectedChip accent", colors.accent, selectedChipBg, 4.5)
         val lockoutBannerBg = lerp(colors.surfaceInset, colors.badgeWarning, 0.12f)
@@ -542,7 +571,7 @@ class SkeinThemeWcagTest {
     }
 
     @Test
-    fun `generated SkeinWidgetColorsGen swift palettes match all 6 KMP themes across all 26 tokens`() {
+    fun `generated SkeinWidgetColorsGen swift palettes match all 6 KMP themes across all 30 tokens`() {
         val swiftWidgetFile = locateRepoFile("apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift")
         val swiftSource = swiftWidgetFile.readText(Charsets.UTF_8)
 
@@ -597,9 +626,13 @@ class SkeinThemeWcagTest {
                 "effortMedium" to gen.effortMedium,
                 "effortHigh" to gen.effortHigh,
                 "effortMax" to gen.effortMax,
+                "colleague1" to gen.colleague1,
+                "colleague2" to gen.colleague2,
+                "colleague3" to gen.colleague3,
+                "colleague4" to gen.colleague4,
             )
 
-            assertEquals("Expected 26 color tokens in $swiftProp", 26, expectedPairs.size)
+            assertEquals("Expected 30 color tokens in $swiftProp", 30, expectedPairs.size)
             expectedPairs.forEach { (key, kmpColor) ->
                 val swiftColor = parsed[key]
                 assertNotNull("Missing token '$key' in SkeinWidgetColorsGen.$swiftProp", swiftColor)
@@ -613,7 +646,7 @@ class SkeinThemeWcagTest {
     }
 
     @Test
-    fun `design tokens JSON single source stays in 1 to 1 parity with all 6 KMP themes across all 26 tokens`() {
+    fun `design tokens JSON single source stays in 1 to 1 parity with all 6 KMP themes across all 30 tokens`() {
         val tokensFile = locateRepoFile("design/tokens.json")
         val root = Json.parseToJsonElement(tokensFile.readText(Charsets.UTF_8)).jsonObject
         val themesArray = root.getValue("themes").jsonArray
@@ -656,8 +689,12 @@ class SkeinThemeWcagTest {
                 "effort_medium" to gen.effortMedium,
                 "effort_high" to gen.effortHigh,
                 "effort_max" to gen.effortMax,
+                "colleague_1" to gen.colleague1,
+                "colleague_2" to gen.colleague2,
+                "colleague_3" to gen.colleague3,
+                "colleague_4" to gen.colleague4,
             )
-            assertEquals("Expected 26 tokens for $id", 26, kmpByJsonKey.size)
+            assertEquals("Expected 30 tokens for $id", 30, kmpByJsonKey.size)
             kmpByJsonKey.forEach { (jsonKey, kmpColor) ->
                 val jsonHex = colorsObj.getValue(jsonKey).jsonPrimitive.content.uppercase()
                 assertEquals(
@@ -713,8 +750,12 @@ class SkeinThemeWcagTest {
                 "EffortMedium" to gen.effortMedium,
                 "EffortHigh" to gen.effortHigh,
                 "EffortMax" to gen.effortMax,
+                "Colleague1" to gen.colleague1,
+                "Colleague2" to gen.colleague2,
+                "Colleague3" to gen.colleague3,
+                "Colleague4" to gen.colleague4,
             )
-            assertEquals("Expected 26 Go tokens for ${themeId.id}", 26, expectedPairs.size)
+            assertEquals("Expected 30 Go tokens for ${themeId.id}", 30, expectedPairs.size)
             expectedPairs.forEach { (goField, kmpColor) ->
                 assertEquals(
                     "Desktop Go tokens_gen.go <-> KMP drift for ${themeId.id}.$goField",

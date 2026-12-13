@@ -163,6 +163,16 @@ object ProtocolConstants {
     const val ACTIVITY_CATEGORY_TOOL = "tool"
     const val ACTIVITY_CATEGORY_SUBAGENT = "subagent"
 
+    // Subagent collaboration kinds & phases (internal/client/subagent_collab.go)
+    const val COLLAB_KIND_ASSIGNMENT = "assignment"
+    const val COLLAB_KIND_FOLLOWUP = "followup"
+
+    const val COLLAB_PHASE_PENDING = "pending"
+    const val COLLAB_PHASE_DISPATCHED = "dispatched"
+    const val COLLAB_PHASE_WORKING = "working"
+    const val COLLAB_PHASE_REPORTED = "reported"
+    const val COLLAB_PHASE_FAILED = "failed"
+
     // Layer 1 Shared Presenter constants (internal/client/presenter.go)
     const val TIMELINE_KIND_USER = "user"
     const val TIMELINE_KIND_ASSISTANT_TURN = "assistant_turn"
@@ -647,6 +657,61 @@ data class ToolCallState(
 )
 
 @Serializable
+data class CollabBriefSection(
+    val kind: String = "",
+    val heading: String = "",
+    val body: String = "",
+)
+
+@Serializable
+data class CollabSubTask(
+    val name: String = "",
+    val agent: String = "",
+    val task: String = "",
+)
+
+@Serializable
+data class CollabUpdate(
+    val text: String = "",
+    val at: String = "",
+)
+
+@Serializable
+data class CollabFollowUp(
+    @SerialName("item_id") val itemId: String = "",
+    val text: String = "",
+    val at: String = "",
+)
+
+@Serializable
+data class SubagentCollab(
+    val kind: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("name_source") val nameSource: String = "",
+    val monogram: String = "",
+    val ordinal: Int = 0,
+    @SerialName("tone_index") val toneIndex: Int = 0,
+    val summary: String = "",
+    val brief: String = "",
+    @SerialName("brief_sections") val briefSections: List<CollabBriefSection> = emptyList(),
+    @SerialName("brief_truncated") val briefTruncated: Boolean = false,
+    @SerialName("brief_original_bytes") val briefOriginalBytes: Int = 0,
+    @SerialName("sub_tasks") val subTasks: List<CollabSubTask> = emptyList(),
+    @SerialName("type_code") val typeCode: String = "",
+    @SerialName("type_raw") val typeRaw: String = "",
+    @SerialName("model_code") val modelCode: String = "",
+    @SerialName("model_raw") val modelRaw: String = "",
+    @SerialName("workspace_code") val workspaceCode: String = "",
+    val phase: String = "",
+    @SerialName("conversation_id") val conversationId: String = "",
+    val updates: List<CollabUpdate> = emptyList(),
+    val handoff: String = "",
+    @SerialName("follow_ups") val followUps: List<CollabFollowUp> = emptyList(),
+    val recipient: String = "",
+    @SerialName("linked_item_id") val linkedItemId: String = "",
+)
+
+@Serializable
 data class ActivityItem(
     val id: String = "",
     @SerialName("turn_id") val turnId: String = "",
@@ -668,6 +733,7 @@ data class ActivityItem(
     @SerialName("started_at") val startedAt: String = "",
     @SerialName("updated_at") val updatedAt: String = "",
     @SerialName("duration_ms") val durationMs: Long = 0L,
+    val collab: SubagentCollab? = null,
 )
 
 @Serializable
@@ -693,7 +759,10 @@ data class ActivitySummary(
         if (subagentCount == 0 || items.isEmpty()) {
             emptyList()
         } else {
-            items.filter { it.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT }
+            items.filter {
+                it.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT &&
+                    it.collab?.kind != ProtocolConstants.COLLAB_KIND_FOLLOWUP
+            }
         }
 }
 
@@ -1254,6 +1323,7 @@ data class SessionTimeline(
     @SerialName("last_error") val lastError: SessionErrorPayload? = null,
     @SerialName("peer_messages") val peerMessages: List<PeerMessage> = emptyList(),
     @SerialName("queued_turns") val queuedTurns: List<QueuedTurn> = emptyList(),
+    @SerialName("timeline_incomplete") val timelineIncomplete: Boolean = false,
 ) {
     fun resolvedActivitySummary(): ActivitySummary =
         ActivitySummaryFallback.resolve(this)

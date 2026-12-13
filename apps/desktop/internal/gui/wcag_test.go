@@ -43,7 +43,11 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			spec.BadgeSuccess != style.Hex(gp.BadgeSuccess) ||
 			spec.BadgeWarning != style.Hex(gp.BadgeWarning) ||
 			spec.BadgeAddition != style.Hex(gp.BadgeAddition) ||
-			spec.BadgeDeletion != style.Hex(gp.BadgeDeletion) {
+			spec.BadgeDeletion != style.Hex(gp.BadgeDeletion) ||
+			spec.Tokens.Colleague1 != style.Hex(gp.Colleague1) ||
+			spec.Tokens.Colleague2 != style.Hex(gp.Colleague2) ||
+			spec.Tokens.Colleague3 != style.Hex(gp.Colleague3) ||
+			spec.Tokens.Colleague4 != style.Hex(gp.Colleague4) {
 			t.Errorf("theme %q base colors drifted from design/tokens.json (%s)", spec.Name, gp.ID)
 		}
 	}
@@ -225,6 +229,31 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"MarkdownBlockquote/Text", u.Text, u.Background},
 			{"MarkdownBlockquote/EditorialText", u.Text.Alpha(0.88), u.Background},
 			{"MarkdownLink/Background", u.Accent, u.Background},
+			// Colleague identity quartet (WCAG 2.1 AA >= 4.5:1 over surfaces + 0.14 alpha pills)
+			{"Colleague1/Background", tok.Colleague1, u.Background},
+			{"Colleague1/Surface", tok.Colleague1, u.Surface},
+			{"Colleague1/CardBg", tok.Colleague1, tok.CardBg},
+			{"Colleague1/TrayBg", tok.Colleague1, tok.TrayBg},
+			{"Colleague1/SurfacePill", tok.Colleague1, gui.BlendOver(tok.Colleague1.Alpha(0.14), u.Surface)},
+			{"Colleague1/CardPill", tok.Colleague1, gui.BlendOver(tok.Colleague1.Alpha(0.14), tok.CardBg)},
+			{"Colleague2/Background", tok.Colleague2, u.Background},
+			{"Colleague2/Surface", tok.Colleague2, u.Surface},
+			{"Colleague2/CardBg", tok.Colleague2, tok.CardBg},
+			{"Colleague2/TrayBg", tok.Colleague2, tok.TrayBg},
+			{"Colleague2/SurfacePill", tok.Colleague2, gui.BlendOver(tok.Colleague2.Alpha(0.14), u.Surface)},
+			{"Colleague2/CardPill", tok.Colleague2, gui.BlendOver(tok.Colleague2.Alpha(0.14), tok.CardBg)},
+			{"Colleague3/Background", tok.Colleague3, u.Background},
+			{"Colleague3/Surface", tok.Colleague3, u.Surface},
+			{"Colleague3/CardBg", tok.Colleague3, tok.CardBg},
+			{"Colleague3/TrayBg", tok.Colleague3, tok.TrayBg},
+			{"Colleague3/SurfacePill", tok.Colleague3, gui.BlendOver(tok.Colleague3.Alpha(0.14), u.Surface)},
+			{"Colleague3/CardPill", tok.Colleague3, gui.BlendOver(tok.Colleague3.Alpha(0.14), tok.CardBg)},
+			{"Colleague4/Background", tok.Colleague4, u.Background},
+			{"Colleague4/Surface", tok.Colleague4, u.Surface},
+			{"Colleague4/CardBg", tok.Colleague4, tok.CardBg},
+			{"Colleague4/TrayBg", tok.Colleague4, tok.TrayBg},
+			{"Colleague4/SurfacePill", tok.Colleague4, gui.BlendOver(tok.Colleague4.Alpha(0.14), u.Surface)},
+			{"Colleague4/CardPill", tok.Colleague4, gui.BlendOver(tok.Colleague4.Alpha(0.14), tok.CardBg)},
 		}
 
 		for idx, chk := range checks {
@@ -318,6 +347,34 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 		}
 		if spec.Transparent != style.RGBA(0, 0, 0, 0) {
 			t.Errorf("theme %q Transparent = %+v, want RGBA(0,0,0,0)", spec.Name, spec.Transparent)
+		}
+		// Colleague identity quartet distinctness, non-error separation, and tone-index wrap.
+		colleagues := []style.Color{tok.Colleague1, tok.Colleague2, tok.Colleague3, tok.Colleague4}
+		for i, c := range colleagues {
+			if c.A != 255 {
+				t.Errorf("theme %q Colleague%d must be opaque, got A=%d", spec.Name, i+1, c.A)
+			}
+			if c == spec.BadgeDeletion || c == tok.StatusFailed {
+				t.Errorf("theme %q Colleague%d (%+v) collides with error hue", spec.Name, i+1, c)
+			}
+			for j := i + 1; j < len(colleagues); j++ {
+				if c == colleagues[j] {
+					t.Errorf("theme %q Colleague%d duplicates Colleague%d (%+v)", spec.Name, i+1, j+1, c)
+				}
+			}
+			if got := gui.ColleagueToneColor(spec, i); got != c {
+				t.Errorf("theme %q ColleagueToneColor(%d) = %+v, want %+v", spec.Name, i, got, c)
+			}
+			if got := gui.ColleagueToneColor(spec, i+4); got != c {
+				t.Errorf("theme %q ColleagueToneColor(%d) = %+v, want %+v", spec.Name, i+4, got, c)
+			}
+		}
+		if got := gui.ColleagueToneColor(spec, -1); got != tok.Colleague4 {
+			t.Errorf("theme %q ColleagueToneColor(-1) = %+v, want Colleague4 (%+v)", spec.Name, got, tok.Colleague4)
+		}
+		emptySpec := gui.ThemeSpec{Tokens: gui.SurfaceTokens{StatusPlan: tok.StatusPlan}}
+		if got := gui.ColleagueToneColor(emptySpec, 0); got != tok.StatusPlan {
+			t.Errorf("empty ColleagueToneColor(0) = %+v, want fallback StatusPlan (%+v)", got, tok.StatusPlan)
 		}
 		// Verify MyGo PrimaryButton AccentText meets AA as well.
 		if ratio := gui.ContrastRatio(u.AccentText, u.Accent); ratio < minAA {
@@ -422,6 +479,14 @@ text = "#eceff4"
 		{"PeerSlipKindAlert/SurfacePill", tok.StatusApproval, gui.BlendOver(tok.StatusApproval.Alpha(0.14), u.Surface)},
 		{"PeerSlipKindInfo/BackgroundPill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), u.Background)},
 		{"PeerSlipKindInfo/SurfacePill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), u.Surface)},
+		{"Colleague1/Background", tok.Colleague1, u.Background},
+		{"Colleague1/SurfacePill", tok.Colleague1, gui.BlendOver(tok.Colleague1.Alpha(0.14), u.Surface)},
+		{"Colleague2/Background", tok.Colleague2, u.Background},
+		{"Colleague2/SurfacePill", tok.Colleague2, gui.BlendOver(tok.Colleague2.Alpha(0.14), u.Surface)},
+		{"Colleague3/Background", tok.Colleague3, u.Background},
+		{"Colleague3/SurfacePill", tok.Colleague3, gui.BlendOver(tok.Colleague3.Alpha(0.14), u.Surface)},
+		{"Colleague4/Background", tok.Colleague4, u.Background},
+		{"Colleague4/SurfacePill", tok.Colleague4, gui.BlendOver(tok.Colleague4.Alpha(0.14), u.Surface)},
 	} {
 		if r := gui.ContrastRatio(chk.fg, chk.bg); r < 4.5 {
 			t.Errorf("custom theme %s failed WCAG AA: %.2f:1 < 4.5:1", chk.name, r)

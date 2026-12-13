@@ -323,6 +323,9 @@ func (m *mockDaemonServer) dispatch(
 			if p.SessionID != "" && ev.SessionID != p.SessionID {
 				continue
 			}
+			if p.ExcludeDiffs && ev.Type == protocol.EventDiffUpdated {
+				continue
+			}
 			if len(page) == limit {
 				hasMore = true
 				break

@@ -65,6 +65,7 @@ type threadItem struct {
 	ReasoningEffort     string
 	AccessMode          protocol.AccessMode
 	Status              protocol.SessionStatus
+	TimelineIncomplete  bool
 	Unread              bool
 	Muted               bool
 	Capabilities        protocol.Capabilities

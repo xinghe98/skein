@@ -91,6 +91,8 @@ class SkeinAppViewModelTest {
         val connectedHosts = mutableListOf<String>()
         val disconnectedHosts = mutableListOf<String>()
         val hydratedHosts = mutableListOf<String>()
+        val hydratedTimelines = mutableListOf<Pair<String, String>>()
+        var resumeConnectionsCalls = 0
         val startedTurns = mutableListOf<Pair<String, String>>()
         val steeredTurns = mutableListOf<Pair<String, String>>()
         val queuedTurns = mutableListOf<Pair<String, String>>()
@@ -123,6 +125,7 @@ class SkeinAppViewModelTest {
         var connectHostHandler: (suspend (String) -> Result<Unit>)? = null
         var createSessionHandler: (suspend (String, String, String) -> Result<Session>)? = null
         var startTurnWithAttachmentsHandler: (suspend (String, String, String, List<ContextAttachment>) -> Result<String>)? = null
+        var hydrateSessionTimelineHandler: (suspend (String, String) -> Result<Unit>)? = null
 
         fun updateState(block: (ClientBridgeState) -> ClientBridgeState) {
             _state.update(block)
@@ -163,6 +166,17 @@ class SkeinAppViewModelTest {
 
         override suspend fun hydrateHostWorkspace(hostId: String): Result<Unit> {
             hydratedHosts += hostId
+            return Result.success(Unit)
+        }
+
+        override suspend fun hydrateSessionTimeline(hostId: String, sessionId: String): Result<Unit> {
+            hydratedTimelines += hostId to sessionId
+            hydrateSessionTimelineHandler?.let { return it(hostId, sessionId) }
+            return Result.success(Unit)
+        }
+
+        override suspend fun resumeConnections(): Result<Unit> {
+            resumeConnectionsCalls += 1
             return Result.success(Unit)
         }
 
@@ -1458,11 +1472,12 @@ class SkeinAppViewModelTest {
                 scope = this,
             )
 
-            // 1. Open existing hydrated thread -> no redundant hydrateHost call
+            // 1. Open existing hydrated thread -> no redundant hydrateHost or hydrateSessionTimeline call
             vm.openThread(sess1.id)
             assertEquals(DetailRoute.ThreadTimeline(sess1.id), vm.uiState.value.detailRoute)
             assertEquals(2, vm.uiState.value.timelines[sess1.id]?.messages?.size)
             assertTrue(client.hydratedHosts.isEmpty())
+            assertTrue(client.hydratedTimelines.isEmpty())
 
             // 2. Host disconnects (with empty timelines in snapshot) and user exits detail screen
             val disconnectedHostState = liveHostState.copy(
@@ -1493,10 +1508,11 @@ class SkeinAppViewModelTest {
             )
             assertEquals(listOf("host-1"), client.connectedHosts)
 
-            // 4. Opening an unhydrated thread while disconnected reconnects, and transitioning to LIVE triggers hydrateHost
+            // 4. Opening an unhydrated thread while disconnected reconnects, and transitioning to LIVE triggers targeted hydrateSessionTimeline
             vm.openThread(sess2.id)
             assertEquals(listOf("host-1", "host-1"), client.connectedHosts)
             assertTrue(client.hydratedHosts.isEmpty())
+            assertTrue(client.hydratedTimelines.isEmpty())
 
             client.updateState { cur ->
                 cur.copy(
@@ -1505,12 +1521,14 @@ class SkeinAppViewModelTest {
                     ),
                 )
             }
-            assertEquals(listOf("host-1"), client.hydratedHosts)
+            assertTrue(client.hydratedHosts.isEmpty())
+            assertEquals(listOf("host-1" to sess2.id), client.hydratedTimelines)
 
-            // 5. Opening an unhydrated thread while already LIVE immediately triggers hydrateHost
+            // 5. Opening an unhydrated thread while already LIVE immediately triggers targeted hydrateSessionTimeline
             vm.closeDetail()
             vm.openThread(sess2.id)
-            assertEquals(listOf("host-1", "host-1"), client.hydratedHosts)
+            assertTrue(client.hydratedHosts.isEmpty())
+            assertEquals(listOf("host-1" to sess2.id, "host-1" to sess2.id), client.hydratedTimelines)
 
             vm.close()
         }

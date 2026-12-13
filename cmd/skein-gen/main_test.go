@@ -561,6 +561,8 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 		"object SkeinGeneratedTokens",
 		"val orderedThemeIds: List<String>",
 		"val palettesById: Map<String, GeneratedThemePalette>",
+		"val colleague1: Color,",
+		"val colleague4: Color,",
 		"Color(0xFF161616)",
 		"Color(0xFF0A0A0A)",
 	} {
@@ -599,6 +601,8 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 		generatedBanner,
 		"import SwiftUI",
 		"public struct SkeinWidgetPalette: Sendable",
+		"public let colleague1: Color",
+		"public let colleague4: Color",
 		"public static let skeinDark = SkeinWidgetPalette(",
 		"public static let everforest = SkeinWidgetPalette(",
 		"public static let gruvbox = SkeinWidgetPalette(",
