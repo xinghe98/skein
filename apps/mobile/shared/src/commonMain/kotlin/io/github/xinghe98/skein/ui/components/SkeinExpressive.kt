@@ -3,6 +3,8 @@ package io.github.xinghe98.skein.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -52,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -640,31 +643,37 @@ fun SkeinSegmentedRow(
     dividerStartIndent: Dp = 16.dp,
     content: @Composable () -> Unit,
 ) {
+    val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val targetBg = when {
         selected -> selectedContainerColor
-        pressed && (onClick != null || onLongClick != null) -> tokens.insetSidebarHoverBg
+        pressed && (onClick != null || onLongClick != null) -> tokens.insetSidebarSelectedBg.copy(alpha = 0.72f)
         else -> containerColor
     }
     val bg by animateColorAsState(
         targetValue = targetBg,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        animationSpec = when {
+            reducedMotion -> snap()
+            pressed -> tween(durationMillis = 45)
+            else -> SkeinMotion.fastEffectsSpec(false)
+        },
         label = "seg-row-bg",
     )
+    val pressIndication = ripple(color = colors.text.copy(alpha = 0.12f))
 
     val clickableMod = when {
         onClick != null && onLongClick != null -> Modifier.combinedClickable(
             interactionSource = interactionSource,
-            indication = null,
+            indication = pressIndication,
             onClick = onClick,
             onLongClick = onLongClick,
         )
         onClick != null -> Modifier.clickable(
             interactionSource = interactionSource,
-            indication = null,
+            indication = pressIndication,
             onClick = onClick,
         )
         else -> Modifier
@@ -675,7 +684,7 @@ fun SkeinSegmentedRow(
             .fillMaxWidth()
             .then(
                 if (onClick != null || onLongClick != null) {
-                    Modifier.skeinPressScale(interactionSource, pressedScale = 0.996f)
+                    Modifier.skeinPressScale(interactionSource, pressedScale = 0.98f)
                 } else {
                     Modifier
                 },

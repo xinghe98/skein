@@ -471,6 +471,7 @@ type App struct {
 	flatThreads       []*threadItem
 	activeIdx         int
 	activeThreadID    string
+	activeThreadIDSig *ui.Signal[string]
 	focusedMsgIdx     int
 	focusedCodeMsgIdx int
 	focusedCodeIdx    int
@@ -527,6 +528,7 @@ type App struct {
 	// Right panel Diff / Files / Plan & Settings scroll/inspector state
 	diffFiles               []protocol.DiffFileStat
 	parsedPatches           []editor.FilePatch
+	diffPatchParsed         bool
 	activeFileIdx           int
 	activeHunkIdx           int
 	diffState               *editor.DiffState
@@ -788,6 +790,7 @@ func New(opts Options) *App {
 		projects:                   projects,
 		diffFiles:                  diffFiles,
 		parsedPatches:              patches,
+		diffPatchParsed:            true,
 		activeFileIdx:              0,
 		planSteps:                  planSteps,
 		nextMsgID:                  100,
@@ -834,6 +837,7 @@ func New(opts Options) *App {
 	}
 	if th := app.activeThread(); th != nil {
 		app.activeThreadID = th.ID
+		app.syncActiveThreadIDSig()
 		app.vim.SetActiveTarget(th.ID)
 		if len(th.Messages) > 0 {
 			app.focusedMsgIdx = len(th.Messages) - 1
@@ -1463,6 +1467,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 	if th == nil {
 		return
 	}
+	wasDraftProjectMode := app.draftProjectMode
 	app.draftProjectMode = false
 	switching := th.ID != app.activeThreadID
 	if app.sessionCreateInFlight && th.ID != app.draftPendingSessionID && th.ID != app.awaitingNewThreadID {
@@ -1479,6 +1484,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 		}
 	}
 	app.activeThreadID = th.ID
+	app.syncActiveThreadIDSig()
 	delete(app.autoUnreadThreads, th.ID)
 	if th.Unread {
 		app.setThreadUnread(th, false)
@@ -1504,6 +1510,9 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.timelineVisualMsgIdx = -1
 		app.timelineVisualCtrl = nil
 		app.resetTimelineViewportForSwitch(false)
+		if len(th.Messages) > 0 {
+			app.timelineList.ScrollToEnd()
+		}
 		app.commitPopoverOpen.Set(false)
 		app.commitMsgDraft.Set("")
 		app.mergeConflict = nil
@@ -1541,11 +1550,11 @@ func (app *App) selectActiveThread(th *threadItem) {
 		}
 	}
 	app.vim.SetActiveTarget(th.ID)
-	app.syncActiveThreadPanels(th, app.poolSnapshotOrEmpty())
+	app.syncActiveThreadPanelsFromPool(th)
 	if switching {
 		app.focusStandardComposerIfReady()
 	}
-	app.notifyWorkspace()
+	app.notifyThreadSwitch(wasDraftProjectMode)
 	app.notifyOverlay()
 }
 
@@ -2230,6 +2239,46 @@ func (app *App) activeThread() *threadItem {
 	return app.flatThreads[idx]
 }
 
+func (app *App) currentActiveThreadID() string {
+	if th := app.activeThread(); th != nil {
+		return th.ID
+	}
+	return ""
+}
+
+func (app *App) syncActiveThreadIDSig() {
+	if app == nil {
+		return
+	}
+	id := app.currentActiveThreadID()
+	sig := ensureString(&app.activeThreadIDSig)
+	if sig.Peek() != id {
+		sig.Set(id)
+	}
+}
+
+func (app *App) threadByID(threadID string) *threadItem {
+	if threadID == "" {
+		return nil
+	}
+	for _, th := range app.flatThreads {
+		if th != nil && th.ID == threadID {
+			return th
+		}
+	}
+	for _, pg := range app.projects {
+		if pg == nil {
+			continue
+		}
+		for _, th := range pg.Threads {
+			if th != nil && th.ID == threadID {
+				return th
+			}
+		}
+	}
+	return nil
+}
+
 func (app *App) activeProject() *projectGroup {
 	if len(app.projects) == 0 {
 		return nil
@@ -2316,6 +2365,7 @@ func (app *App) selectProject(projIdx int) {
 		app.applyDefaultRightTabForProject(pg)
 		app.diffFiles = nil
 		app.parsedPatches = nil
+		app.diffPatchParsed = true
 		app.planSteps = nil
 		app.lastSyncedThreadID = ""
 		app.lastSyncedPatch = ""
@@ -2587,6 +2637,7 @@ func (app *App) initDiffView() {
 }
 
 func (app *App) selectDiffFile(idx int) {
+	app.ensureActiveDiffPatchParsedOnly()
 	if len(app.parsedPatches) == 0 {
 		return
 	}
@@ -2730,6 +2781,7 @@ func (app *App) handleDiffHunkAction(hunkIdx int, revert bool) {
 	if app.diffState == nil {
 		return
 	}
+	app.ensureActiveDiffPatchParsedOnly()
 	var patchText string
 	if app.activeFileIdx >= 0 && app.activeFileIdx < len(app.parsedPatches) {
 		fp := app.parsedPatches[app.activeFileIdx]
@@ -3472,6 +3524,9 @@ func (app *App) registerActions() {
 
 	reg.Register(vim.ActionToggleRightPanel, "Toggle right review drawer", func(map[string]string) error {
 		app.rightPanelOpen = !app.rightPanelOpen
+		if app.rightPanelOpen && app.rightTab == rightTabDiff {
+			app.ensureActiveDiffPatchParsed()
+		}
 		app.notifyShell()
 		if !app.rightPanelOpen && app.vim.Context() == vim.CtxDiff {
 			app.returnToNormalFocus(vim.CtxTimeline)
@@ -3828,6 +3883,7 @@ func (app *App) registerActions() {
 			}
 			app.rightPanelOpen = true
 			app.rightTab = rightTabDiff
+			app.ensureActiveDiffPatchParsed()
 			app.notifyShell()
 			app.notifyDiff()
 			app.notifyVim()
@@ -3845,6 +3901,7 @@ func (app *App) registerActions() {
 	reg.Register(vim.ActionDiffAddNote, "Add inline review note to active diff hunk", func(map[string]string) error {
 		app.rightPanelOpen = true
 		app.rightTab = rightTabDiff
+		app.ensureActiveDiffPatchParsed()
 		app.notifyShell()
 		app.notifyDiff()
 		targetLine := 0

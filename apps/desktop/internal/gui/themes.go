@@ -621,17 +621,28 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	if flatSidebar.A == 0 {
 		flatSidebar = u.Background
 	}
-	flatHover, flatSelected := deriveSidebarRowState(flatSidebar, u.Text)
+	flatHover, flatPressed, flatSelected := deriveSidebarRowState(flatSidebar, u.Text)
+	hasFlatOverride := tok.SidebarHoverBg.A != 0 || tok.SidebarSelectedBg.A != 0
 	if tok.SidebarHoverBg.A == 0 {
 		tok.SidebarHoverBg = flatHover
 	}
 	if tok.SidebarSelectedBg.A == 0 {
 		tok.SidebarSelectedBg = flatSelected
 	}
-	if tok.InsetSidebarHoverBg.A == 0 || tok.InsetSidebarSelectedBg.A == 0 {
-		insetHover, insetSelected := deriveSidebarRowState(tok.CardBg, u.Text)
+	if tok.SidebarPressedBg.A == 0 {
+		if hasFlatOverride {
+			tok.SidebarPressedBg = tok.SidebarHoverBg.MixOklab(tok.SidebarSelectedBg, 0.5).SRGB().Alpha(1.0)
+		} else {
+			tok.SidebarPressedBg = flatPressed
+		}
+	}
+	if tok.InsetSidebarHoverBg.A == 0 || tok.InsetSidebarPressedBg.A == 0 || tok.InsetSidebarSelectedBg.A == 0 {
+		insetHover, insetPressed, insetSelected := deriveSidebarRowState(tok.CardBg, u.Text)
 		if tok.InsetSidebarHoverBg.A == 0 {
 			tok.InsetSidebarHoverBg = insetHover
+		}
+		if tok.InsetSidebarPressedBg.A == 0 {
+			tok.InsetSidebarPressedBg = insetPressed
 		}
 		if tok.InsetSidebarSelectedBg.A == 0 {
 			tok.InsetSidebarSelectedBg = insetSelected
@@ -658,12 +669,13 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 
 // deriveSidebarRowState pushes the actual sidebar surface toward Text in Oklab
 // until each step reaches its WCAG contrast target. Light themes therefore
-// darken and dark themes lighten, both steps in the same direction.
-func deriveSidebarRowState(surface, text style.Color) (hover, selected style.Color) {
+// darken and dark themes lighten, all steps in the same direction.
+func deriveSidebarRowState(surface, text style.Color) (hover, pressed, selected style.Color) {
 	base := surface.SRGB().Alpha(1.0)
 	hover = mixTowardContrast(base, text, sidebarHoverContrastTarget)
+	pressed = mixTowardContrast(base, text, sidebarPressedContrastTarget)
 	selected = mixTowardContrast(base, text, sidebarSelectedContrastTarget)
-	return hover, selected
+	return hover, pressed, selected
 }
 
 func mixTowardContrast(base, toward style.Color, target float64) style.Color {
@@ -685,6 +697,15 @@ func sidebarRowStateBg(spec ThemeSpec, insetCards bool) (hover, selected style.C
 		return spec.Tokens.InsetSidebarHoverBg, spec.Tokens.InsetSidebarSelectedBg
 	}
 	return spec.Tokens.SidebarHoverBg, spec.Tokens.SidebarSelectedBg
+}
+
+// sidebarRowPressedBg returns the tactile pressed background for the sidebar
+// layout currently in use.
+func sidebarRowPressedBg(spec ThemeSpec, insetCards bool) style.Color {
+	if insetCards {
+		return spec.Tokens.InsetSidebarPressedBg
+	}
+	return spec.Tokens.SidebarPressedBg
 }
 
 // identityHues are six evenly spread categorical hues (rose, sand, sage,

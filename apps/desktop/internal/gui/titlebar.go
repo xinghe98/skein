@@ -83,6 +83,17 @@ func (app *App) effectiveSidebarRowStateBg(spec ThemeSpec) (hover, selected styl
 	return sidebarRowStateBg(spec, inset)
 }
 
+func (app *App) effectiveSidebarRowPressedBg(spec ThemeSpec) style.Color {
+	app.uiCtxMu.Lock()
+	c := app.uiCtx
+	app.uiCtxMu.Unlock()
+	inset := app.insetCards
+	if c != nil {
+		inset = app.usesInsetCardChrome(computeTitleBarClearance(c.TitleBar().Get()))
+	}
+	return sidebarRowPressedBg(spec, inset)
+}
+
 // shellOuterInsets returns the outer padding around skein-shell-stage.
 // On Windows with integrated chrome, all four edges sit flush with the native
 // DWM window frame. On macOS/Linux left-control integrated chrome, the top

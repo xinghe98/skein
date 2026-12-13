@@ -460,8 +460,13 @@ func TestDesktopSessionCardStatusDotsAllStatesLayoutsAndBilingual(t *testing.T) 
 					if !ok || card.Bounds.W <= 0 || card.Bounds.H <= 0 {
 						t.Fatalf("missing card button %q; access=%+v", title, tt.AccessAll())
 					}
-					if cnt := countExactTexts(tt.Texts(), wantLabel); cnt != 1 {
-						t.Fatalf("card %q expected exactly 1 %q status dot label in tree, got %d; texts=%v", title, wantLabel, cnt, tt.Texts())
+					wantCount := 1
+					if wantLabel == lc.workingLabel && app.msgs().SidebarBadgeWorking() == wantLabel {
+						// When dot label and animated working badge share the same localized text (en-US "Working"), both appear in Texts().
+						wantCount = 2
+					}
+					if cnt := countExactTexts(tt.Texts(), wantLabel); cnt != wantCount {
+						t.Fatalf("card %q expected %d %q status label(s) in tree, got %d; texts=%v", title, wantCount, wantLabel, cnt, tt.Texts())
 					}
 					dotRect, okDot := tt.Find(wantLabel)
 					if !okDot {

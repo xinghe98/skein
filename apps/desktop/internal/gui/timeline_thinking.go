@@ -387,8 +387,11 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 								}
 							}
 						}
-						if curMsg != nil && !curMsg.Done && strings.TrimSpace(curMsg.Content) != "" {
-							return metaSlotKey{mode: 3, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
+						if curMsg != nil && !curMsg.Done {
+							if strings.TrimSpace(curMsg.Content) != "" {
+								return metaSlotKey{mode: 3, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
+							}
+							return metaSlotKey{mode: 1, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
 						}
 						return metaSlotKey{mode: 0, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
 					}, func(k metaSlotKey) {
@@ -399,10 +402,11 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 							accent := spec.UI.Accent
 							muted := spec.UI.TextMuted
 							strokeW := GlyphStrokeWeight(spec.Dark)
-							ui.Box().Style(s.Width(assistantMetaSlot), s.Height(assistantMetaSlot)).
+							ui.Box().Key(fmt.Sprintf("asst-meta-thinking-loader-%d", msgID)).
+								Style(s.Width(assistantMetaSlot), s.Height(assistantMetaSlot)).
 								Draw(func(p *ui.Painter, r ui.Rect) {
 									_, curMsg := resolve()
-									slow := curMsg != nil && !curMsg.ThoughtStartedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(curMsg.ThoughtStartedAt) > thinkingLoaderSlowAfter
+									slow := curMsg != nil && curMsg.ThoughtStreaming && !curMsg.ThoughtStartedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(curMsg.ThoughtStartedAt) > thinkingLoaderSlowAfter
 									drawThinkingWeaveLoader(p, r, accent, muted, strokeW, k.animate, k.reduceMotion, slow)
 								})
 						case 2:

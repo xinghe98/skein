@@ -1074,6 +1074,7 @@ func (app *App) renderPickerPreview(spec ThemeSpec, it pickerItem) {
 
 		case pickerCatFiles:
 			ui.Text(it.Subtitle).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			app.ensureActiveDiffPatchParsedOnly()
 			var preview string
 			if it.FileIdx >= 0 && it.FileIdx < len(app.parsedPatches) {
 				preview = editor.FormatPatch([]editor.FilePatch{app.parsedPatches[it.FileIdx]})

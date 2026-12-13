@@ -135,6 +135,7 @@ func (app *App) renderTimelineDiffSummaryChip(th *threadItem, msg *timelineMessa
 	btn.OnClick(func() {
 		app.rightPanelOpen = true
 		app.rightTab = rightTabDiff
+		app.ensureActiveDiffPatchParsed()
 		app.notifyShell()
 		app.notifyDiff()
 	})

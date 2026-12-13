@@ -761,10 +761,22 @@ func (app *App) syncFromPool() {
 		return
 	}
 	app.syncPeerPolicyFromSnapshot(snap)
+	prevActiveSessionIDs := make(map[string]struct{}, len(app.flatThreads))
+	for _, pg := range app.projects {
+		if pg == nil {
+			continue
+		}
+		for _, th := range pg.Threads {
+			if th != nil && th.ID != "" {
+				prevActiveSessionIDs[th.ID] = struct{}{}
+			}
+		}
+	}
 	if len(snap.Projects) == 0 && len(snap.Sessions) == 0 {
 		app.projects = nil
 		app.flatThreads = nil
 		app.activeThreadID = ""
+		app.syncActiveThreadIDSig()
 		app.focusedMsgIdx = -1
 		app.syncFocusToViewport = false
 		app.timelineVisualMsgIdx = -1
@@ -772,11 +784,15 @@ func (app *App) syncFromPool() {
 		app.resetTimelineViewportForSwitch(false)
 		app.diffFiles = nil
 		app.parsedPatches = nil
+		app.diffPatchParsed = true
+		app.lastSyncedPatch = ""
+		app.lastSyncedThreadID = ""
 		app.planSteps = nil
 		if app.diffState != nil {
 			app.diffState.SetPatch(editor.FilePatch{})
 			app.diffState.Refresh()
 		}
+		app.syncArchivedModalWithActiveSessions(prevActiveSessionIDs, snap.Sessions)
 		app.poolMu.Lock()
 		connecting := app.bootConnecting
 		app.poolMu.Unlock()
@@ -1214,11 +1230,47 @@ func (app *App) syncFromPool() {
 	if switchedAwaiting {
 		app.focusStandardComposerIfReady()
 	}
+	app.syncArchivedModalWithActiveSessions(prevActiveSessionIDs, snap.Sessions)
 	app.syncPeerPolicyFromSnapshot(snap)
 	app.emitLifecycleHooksFromSnapshot(snap)
 	app.notifyWorkspace()
 	app.notifySettings()
 	app.notifyOverlay()
+}
+
+func (app *App) syncArchivedModalWithActiveSessions(prevActiveIDs map[string]struct{}, activeSessions map[string]protocol.Session) {
+	if app == nil {
+		return
+	}
+	pruned := false
+	if len(app.archivedThreads) > 0 && len(activeSessions) > 0 {
+		kept := app.archivedThreads[:0]
+		for _, th := range app.archivedThreads {
+			if th != nil {
+				if _, isNowActive := activeSessions[th.ID]; isNowActive {
+					pruned = true
+					continue
+				}
+			}
+			kept = append(kept, th)
+		}
+		app.archivedThreads = kept
+	}
+	activeSetChanged := len(prevActiveIDs) != len(activeSessions)
+	if !activeSetChanged {
+		for id := range activeSessions {
+			if _, ok := prevActiveIDs[id]; !ok {
+				activeSetChanged = true
+				break
+			}
+		}
+	}
+	if pruned {
+		app.notifyArchived()
+	}
+	if app.IsArchivedModalOpen() && activeSetChanged {
+		app.refreshArchivedThreads()
+	}
 }
 
 func (app *App) syncPeerPolicyFromSnapshot(snap client.StateSnapshot) {
@@ -2449,6 +2501,14 @@ func (app *App) resolvePoolHostID(candidate string) string {
 	return candidate
 }
 
+func (app *App) syncActiveThreadPanelsFromPool(th *threadItem) {
+	if th == nil || !app.usingLivePool || app.pool == nil {
+		return
+	}
+	diffPayload, _, planSteps, hasPlan := app.pool.SessionPanelState(th.ID, th.WorktreeID)
+	app.applyActiveThreadPanelData(th, diffPayload, planSteps, hasPlan)
+}
+
 func (app *App) syncActiveThreadPanels(th *threadItem, snap client.StateSnapshot) {
 	if th == nil || !app.usingLivePool {
 		return
@@ -2461,26 +2521,31 @@ func (app *App) syncActiveThreadPanels(th *threadItem, snap client.StateSnapshot
 			diffPayload = d
 		}
 	}
+	planSteps, hasPlan := snap.Plans[th.ID]
+	app.applyActiveThreadPanelData(th, diffPayload, planSteps, hasPlan)
+}
 
+func (app *App) applyActiveThreadPanelData(
+	th *threadItem,
+	diffPayload protocol.DiffUpdatedPayload,
+	planSteps []protocol.PlanStep,
+	hasPlan bool,
+) {
+	if th == nil || !app.usingLivePool {
+		return
+	}
 	threadSwitched := th.ID != app.lastSyncedThreadID
 	if diffPayload.Patch != app.lastSyncedPatch || threadSwitched {
 		app.lastSyncedPatch = diffPayload.Patch
 		app.lastSyncedThreadID = th.ID
 		app.diffFiles = append([]protocol.DiffFileStat(nil), diffPayload.Files...)
-		if strings.TrimSpace(diffPayload.Patch) != "" {
-			if parsed, err := editor.ParsePatch(diffPayload.Patch); err == nil {
-				app.parsedPatches = parsed
-			} else {
-				app.parsedPatches = nil
-			}
-		} else {
-			app.parsedPatches = nil
-		}
+		app.parsedPatches = nil
+		app.diffPatchParsed = false
 		if app.activeFileIdx >= len(app.diffFiles) {
 			app.activeFileIdx = max(0, len(app.diffFiles)-1)
 		}
-		if len(app.parsedPatches) > 0 {
-			app.selectDiffFile(app.activeFileIdx)
+		if app.rightPanelOpen && app.rightTab == rightTabDiff {
+			app.ensureActiveDiffPatchParsed()
 		} else if app.diffState != nil {
 			app.diffState.SetPatch(editor.FilePatch{})
 		}
@@ -2493,11 +2558,42 @@ func (app *App) syncActiveThreadPanels(th *threadItem, snap client.StateSnapshot
 		ensureString(&app.planNewStepDraft).Set("")
 	}
 	if !app.planDirty && !app.planEditMode {
-		if steps, ok := snap.Plans[th.ID]; ok {
-			app.planSteps = append([]protocol.PlanStep(nil), steps...)
+		if hasPlan {
+			app.planSteps = append([]protocol.PlanStep(nil), planSteps...)
 		} else {
 			app.planSteps = nil
 		}
+	}
+}
+
+func (app *App) ensureActiveDiffPatchParsedOnly() bool {
+	if app == nil || app.diffPatchParsed {
+		return false
+	}
+	app.diffPatchParsed = true
+	if strings.TrimSpace(app.lastSyncedPatch) != "" {
+		if parsed, err := editor.ParsePatch(app.lastSyncedPatch); err == nil {
+			app.parsedPatches = parsed
+		} else {
+			app.parsedPatches = nil
+		}
+	} else {
+		app.parsedPatches = nil
+	}
+	if app.activeFileIdx >= len(app.parsedPatches) {
+		app.activeFileIdx = max(0, len(app.parsedPatches)-1)
+	}
+	return true
+}
+
+func (app *App) ensureActiveDiffPatchParsed() {
+	if !app.ensureActiveDiffPatchParsedOnly() {
+		return
+	}
+	if len(app.parsedPatches) > 0 {
+		app.selectDiffFile(app.activeFileIdx)
+	} else if app.diffState != nil {
+		app.diffState.SetPatch(editor.FilePatch{})
 	}
 }
 

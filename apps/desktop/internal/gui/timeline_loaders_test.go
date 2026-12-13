@@ -831,3 +831,86 @@ func TestPendingDraftUserMessageHandoffAndIsolation(t *testing.T) {
 		t.Fatalf("expected nil for blank draftPendingPrompt, got %+v", got)
 	}
 }
+
+func TestSidebarWorkingBadgeLoaderLiveAndReduceMotion(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	// 1. Real desktop mode (Headless: false): sidebar Working badge mounts animated GPU
+	//    loader (no static "◌ Working" glyph), schedules frames while running, and
+	//    settles idle as soon as the thread stops running.
+	app := New(Options{Headless: false, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	th.PendingApproval = nil
+	th.Status = protocol.SessionRunning
+	th.Messages = nil // No timeline loaders; only sidebar working badge & dot animate.
+	app.planSteps = nil
+	app.notifySidebar()
+
+	tt := ui.NewTesterWith(app.View, 1280, 760, ui.TesterOptions{Now: baseNow})
+	if !tt.HasText("Working") || tt.HasText("◌ Working") {
+		t.Fatalf("expected animated Working badge without static '◌ Working'; texts=%v", tt.Texts())
+	}
+	if !tt.FrameRequested() && tt.Timers() == 0 {
+		t.Fatal("expected sidebar working loader to schedule GPU animation frames in live mode")
+	}
+	imgA := cloneRGBA(tt.Image())
+	tt.Advance(250 * time.Millisecond)
+	imgB := cloneRGBA(tt.Image())
+	if imageRGBAEqual(imgA, imgB) {
+		t.Fatal("expected sidebar working loader pixels to progress across Advance")
+	}
+
+	// Stopping the thread settles animation completely idle.
+	th.Status = protocol.SessionIdle
+	app.notifySidebar()
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	if tt.FrameRequested() || tt.Timers() > 0 {
+		t.Fatalf("expected sidebar working loader to settle idle once SessionIdle; frameReq=%v timers=%d",
+			tt.FrameRequested(), tt.Timers())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned-scope signal writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("outside store writes: %v", sw)
+	}
+
+	// 2. ReduceMotion (even with Headless: false): zero frames scheduled and pixel-identical across Advance.
+	appRM := New(Options{Headless: false, InitialLocale: "zh-CN"})
+	defer appRM.Close()
+	thRM := appRM.activeThread()
+	thRM.PendingApproval = nil
+	thRM.Status = protocol.SessionRunning
+	thRM.Messages = nil
+	appRM.planSteps = nil
+	appRM.notifySidebar()
+
+	ttRM := ui.NewTesterWith(appRM.View, 1280, 760, ui.TesterOptions{
+		Now:          baseNow,
+		ReduceMotion: true,
+		Preferences:  ui.Preferences{ReduceMotion: true},
+	})
+	if !ttRM.HasText("运行中") || ttRM.HasText("◌ 运行中") {
+		t.Fatalf("expected localized zh-CN animated badge '运行中' without static '◌ 运行中'; texts=%v", ttRM.Texts())
+	}
+	ttRM.Advance(300 * time.Millisecond)
+	if ttRM.FrameRequested() || ttRM.Timers() > 0 {
+		t.Fatalf("expected 0 frames/timers for sidebar working loader under ReduceMotion; frameReq=%v timers=%d",
+			ttRM.FrameRequested(), ttRM.Timers())
+	}
+	rmA := cloneRGBA(ttRM.Image())
+	ttRM.Advance(400 * time.Millisecond)
+	ttRM.Frame()
+	if !imageRGBAEqual(rmA, ttRM.Image()) {
+		t.Fatal("expected sidebar working loader pixels to stay static under ReduceMotion")
+	}
+}

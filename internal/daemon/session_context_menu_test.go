@@ -369,3 +369,233 @@ func TestSleepSessionDuringWaitingApprovalRaceStaysStopped(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionArchiveBroadcastsAndReplaysEventSessionUpdated(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "skein-archive.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if err := st.UpsertProject(ctx, protocol.Project{
+		ID:            "proj-arch",
+		Name:          "proj-arch",
+		RootPath:      t.TempDir(),
+		DefaultBranch: "main",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	if err := st.CreateSession(ctx, protocol.Session{
+		ID:              "sess-arch-1",
+		ProjectID:       "proj-arch",
+		Title:           "Archive Sync Session",
+		Harness:         protocol.HarnessCodex,
+		AccessMode:      protocol.AccessFullAuto,
+		Status:          protocol.SessionRunning,
+		UnreadApprovals: 2,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Seed an initial event so AfterSeq > 0 replay is exercised.
+	seedEnv, err := st.AppendEvent(ctx, "sess-arch-1", "", protocol.EventSessionCreated, protocol.Session{
+		ID:        "sess-arch-1",
+		ProjectID: "proj-arch",
+		Title:     "Archive Sync Session",
+		Harness:   protocol.HarnessCodex,
+		Status:    protocol.SessionRunning,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("seed AppendEvent: %v", err)
+	}
+
+	hub := NewEventHub(32)
+	approvals := NewApprovalQueue(st, hub)
+	defer approvals.Close()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:     st,
+		Hub:       hub,
+		Approvals: approvals,
+	})
+	defer orch.Close()
+
+	srv := &Server{
+		store: st,
+		hub:   hub,
+		orch:  orch,
+	}
+	adminConn := &rpcConn{principal: authPrincipal{role: authRoleAdmin}}
+
+	// Validate invalid/missing params errors.
+	if _, err := orch.ArchiveSession(ctx, "   ", true); err == nil {
+		t.Fatal("expected invalid params error for blank session_id")
+	} else {
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeInvalidParams || rpcErr.ErrorCode != protocol.ErrInvalidParams {
+			t.Fatalf("expected CodeInvalidParams/ErrInvalidParams, got %v", err)
+		}
+	}
+	if _, err := orch.ArchiveSession(ctx, "sess-missing", true); err == nil {
+		t.Fatal("expected not found error for missing session_id")
+	} else {
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeNotFound || rpcErr.ErrorCode != protocol.ErrSessionNotFound {
+			t.Fatalf("expected CodeNotFound/ErrSessionNotFound, got %v", err)
+		}
+	}
+
+	sub, unsub := hub.Subscribe(nil)
+	defer unsub()
+
+	// 1. Archive via MethodSessionArchive RPC (archived=true).
+	archTrue := true
+	rawArchive, err := json.Marshal(SessionArchiveParams{
+		SessionID: "sess-arch-1",
+		Archived:  &archTrue,
+	})
+	if err != nil {
+		t.Fatalf("marshal archive params: %v", err)
+	}
+	res, err := srv.routeMethod(ctx, adminConn, protocol.MethodSessionArchive, rawArchive)
+	if err != nil {
+		t.Fatalf("MethodSessionArchive(true): %v", err)
+	}
+	if okMap, ok := res.(map[string]bool); !ok || !okMap["ok"] {
+		t.Fatalf("expected map[string]bool{ok:true}, got %#v", res)
+	}
+
+	// Verify broadcast on EventHub.
+	var archiveEnv protocol.EventEnvelope
+	select {
+	case archiveEnv = <-sub.Events():
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for EventSessionUpdated on archive")
+	}
+	if archiveEnv.Type != protocol.EventSessionUpdated || archiveEnv.SessionID != "sess-arch-1" {
+		t.Fatalf("unexpected archive event envelope: type=%s session=%s", archiveEnv.Type, archiveEnv.SessionID)
+	}
+	if archiveEnv.Seq <= seedEnv.Seq {
+		t.Fatalf("expected archive event seq > %d, got %d", seedEnv.Seq, archiveEnv.Seq)
+	}
+	var archivedPayload protocol.Session
+	if err := json.Unmarshal(archiveEnv.Payload, &archivedPayload); err != nil {
+		t.Fatalf("unmarshal archived payload: %v", err)
+	}
+	if !archivedPayload.Archived {
+		t.Fatalf("expected Archived=true in broadcast payload, got %+v", archivedPayload)
+	}
+	if archivedPayload.ProjectID != "proj-arch" {
+		t.Fatalf("expected ProjectID=proj-arch in broadcast payload, got %q", archivedPayload.ProjectID)
+	}
+	if archivedPayload.Status == protocol.SessionRunning || archivedPayload.Status != protocol.SessionStopped {
+		t.Fatalf("expected archived status to transition to stopped, got %q", archivedPayload.Status)
+	}
+	if archivedPayload.UnreadApprovals != 0 {
+		t.Fatalf("expected UnreadApprovals=0 in archived payload, got %d", archivedPayload.UnreadApprovals)
+	}
+
+	// Verify SQLite persistence and ReplayEvents(AfterSeq > 0).
+	persisted, err := st.GetSession(ctx, "sess-arch-1")
+	if err != nil {
+		t.Fatalf("GetSession after archive: %v", err)
+	}
+	if !persisted.Archived || persisted.Status != protocol.SessionStopped || persisted.UnreadApprovals != 0 {
+		t.Fatalf("unexpected persisted session after archive: %+v", persisted)
+	}
+
+	replayRes, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+		AfterSeq: seedEnv.Seq,
+		Limit:    50,
+	})
+	if err != nil {
+		t.Fatalf("ReplayEvents after archive: %v", err)
+	}
+	var sawReplayArchived bool
+	for _, ev := range replayRes.Events {
+		if ev.Seq == archiveEnv.Seq && ev.Type == protocol.EventSessionUpdated {
+			var p protocol.Session
+			if err := json.Unmarshal(ev.Payload, &p); err == nil && p.Archived && p.ProjectID == "proj-arch" && p.Status == protocol.SessionStopped {
+				sawReplayArchived = true
+			}
+		}
+	}
+	if !sawReplayArchived {
+		t.Fatalf("expected archive EventSessionUpdated in ReplayEvents(after=%d), got %+v", seedEnv.Seq, replayRes.Events)
+	}
+
+	// 2. Unarchive via MethodSessionArchive RPC (archived=false).
+	archFalse := false
+	rawUnarchive, err := json.Marshal(SessionArchiveParams{
+		SessionID: "sess-arch-1",
+		Archived:  &archFalse,
+	})
+	if err != nil {
+		t.Fatalf("marshal unarchive params: %v", err)
+	}
+	res, err = srv.routeMethod(ctx, adminConn, protocol.MethodSessionArchive, rawUnarchive)
+	if err != nil {
+		t.Fatalf("MethodSessionArchive(false): %v", err)
+	}
+	if okMap, ok := res.(map[string]bool); !ok || !okMap["ok"] {
+		t.Fatalf("expected map[string]bool{ok:true} on unarchive, got %#v", res)
+	}
+
+	var unarchiveEnv protocol.EventEnvelope
+	select {
+	case unarchiveEnv = <-sub.Events():
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for EventSessionUpdated on unarchive")
+	}
+	if unarchiveEnv.Type != protocol.EventSessionUpdated || unarchiveEnv.SessionID != "sess-arch-1" {
+		t.Fatalf("unexpected unarchive event envelope: type=%s session=%s", unarchiveEnv.Type, unarchiveEnv.SessionID)
+	}
+	if unarchiveEnv.Seq <= archiveEnv.Seq {
+		t.Fatalf("expected unarchive seq > %d, got %d", archiveEnv.Seq, unarchiveEnv.Seq)
+	}
+	var unarchivedPayload protocol.Session
+	if err := json.Unmarshal(unarchiveEnv.Payload, &unarchivedPayload); err != nil {
+		t.Fatalf("unmarshal unarchived payload: %v", err)
+	}
+	if unarchivedPayload.Archived {
+		t.Fatalf("expected Archived=false in broadcast payload, got %+v", unarchivedPayload)
+	}
+	if unarchivedPayload.ProjectID != "proj-arch" {
+		t.Fatalf("expected ProjectID=proj-arch in unarchive broadcast payload, got %q", unarchivedPayload.ProjectID)
+	}
+
+	persistedAfterUnarchive, err := st.GetSession(ctx, "sess-arch-1")
+	if err != nil {
+		t.Fatalf("GetSession after unarchive: %v", err)
+	}
+	if persistedAfterUnarchive.Archived {
+		t.Fatalf("expected Archived=false in store after unarchive, got %+v", persistedAfterUnarchive)
+	}
+
+	replayUnarchive, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+		AfterSeq: archiveEnv.Seq,
+		Limit:    50,
+	})
+	if err != nil {
+		t.Fatalf("ReplayEvents after unarchive: %v", err)
+	}
+	var sawReplayUnarchived bool
+	for _, ev := range replayUnarchive.Events {
+		if ev.Seq == unarchiveEnv.Seq && ev.Type == protocol.EventSessionUpdated {
+			var p protocol.Session
+			if err := json.Unmarshal(ev.Payload, &p); err == nil && !p.Archived && p.ProjectID == "proj-arch" {
+				sawReplayUnarchived = true
+			}
+		}
+	}
+	if !sawReplayUnarchived {
+		t.Fatalf("expected unarchive EventSessionUpdated in ReplayEvents(after=%d), got %+v", archiveEnv.Seq, replayUnarchive.Events)
+	}
+}

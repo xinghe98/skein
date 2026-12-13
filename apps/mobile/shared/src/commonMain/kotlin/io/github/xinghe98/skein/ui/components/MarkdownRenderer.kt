@@ -92,6 +92,7 @@ import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.i18n.skeinString
+import io.github.xinghe98.skein.platform.PlatformLock
 import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.protocol.MarkdownTableDto
@@ -271,13 +272,60 @@ private val ESCAPED_PUNCT_REGEX = Regex("\\\\([\\\\`*_{}\\[\\]()#+\\-.!|~<>])")
 private val WHITESPACE_REGEX = Regex("\\s+")
 
 /**
+ * KMP-safe, non-reentrant-lock-safe bounded LRU cache (`commonMain` Android + iOS).
+ * Lock is held strictly for map lookups/mutations, never across caller computation.
+ */
+internal class BoundedLruCache<K : Any, V : Any>(
+    val maxEntries: Int,
+) {
+    private val lock = PlatformLock()
+    private val map = LinkedHashMap<K, V>()
+
+    fun get(key: K): V? = lock.withLock {
+        val existing = map.remove(key) ?: return@withLock null
+        map[key] = existing
+        existing
+    }
+
+    fun put(key: K, value: V) {
+        if (maxEntries <= 0) return
+        lock.withLock {
+            map.remove(key)
+            map[key] = value
+            while (map.size > maxEntries) {
+                val oldestKey = map.keys.firstOrNull() ?: break
+                map.remove(oldestKey)
+            }
+        }
+    }
+
+    fun size(): Int = lock.withLock { map.size }
+
+    fun clear() = lock.withLock { map.clear() }
+}
+
+/**
  * Full-featured Markdown block parser for agent responses and reasoning blocks:
  * headings H1–H6, nested bullet/ordered/task lists with continuation lines, fenced code/diff blocks
  * (3+ backticks or tildes), blockquotes & GitHub Alerts, horizontal rules, GFM tables, and paragraphs
  * with hard line breaks.
  */
 object MarkdownParser {
+    internal const val PARSE_CACHE_MAX_ENTRIES: Int = 160
+    private val parseCache = BoundedLruCache<String, List<MarkdownBlock>>(PARSE_CACHE_MAX_ENTRIES)
+
+    internal fun parseCacheSize(): Int = parseCache.size()
+    internal fun clearParseCache() = parseCache.clear()
+
     fun parse(markdown: String): List<MarkdownBlock> {
+        if (markdown.isBlank()) return emptyList()
+        parseCache.get(markdown)?.let { return it }
+        val parsed = parseUncached(markdown)
+        parseCache.put(markdown, parsed)
+        return parsed
+    }
+
+    private fun parseUncached(markdown: String): List<MarkdownBlock> {
         if (markdown.isBlank()) return emptyList()
         val blocks = mutableListOf<MarkdownBlock>()
         val lines = markdown.replace("\r\n", "\n").replace("\r", "\n").lines()
@@ -387,7 +435,7 @@ object MarkdownParser {
                 } else {
                     quoteLines
                 }
-                val innerBlocks = if (innerLines.isEmpty()) emptyList() else parse(innerLines.joinToString("\n"))
+                val innerBlocks = if (innerLines.isEmpty()) emptyList() else parseUncached(innerLines.joinToString("\n"))
                 blocks += MarkdownBlock.Blockquote(alertKind = alertKind, blocks = innerBlocks)
                 continue
             }
@@ -1921,6 +1969,42 @@ private data class ParsedLinkSyntax(
     val nextIndex: Int,
 )
 
+private data class InlineMarkdownCacheKey(
+    val input: String,
+    val colors: SkeinColors,
+    val linkContext: MarkdownLinkContext,
+    val baseTextColor: Color,
+    val inlineCodeFontSize: TextUnit,
+)
+
+private class InlineLinkedCacheKey(
+    val base: InlineMarkdownCacheKey,
+    val onLinkClick: (MarkdownLinkTarget) -> Unit,
+) {
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is InlineLinkedCacheKey && base == other.base && onLinkClick === other.onLinkClick)
+
+    // Hash strictly by immutable `base`: bound function references on mutable receivers
+    // (e.g. `mutableList::add`) have unstable hashCodes and value-based equality.
+    override fun hashCode(): Int = base.hashCode()
+}
+
+internal const val INLINE_PLAIN_CACHE_MAX_ENTRIES: Int = 256
+internal const val INLINE_LINKED_CACHE_MAX_ENTRIES: Int = 64
+
+private val inlinePlainMarkdownCache =
+    BoundedLruCache<InlineMarkdownCacheKey, AnnotatedString>(INLINE_PLAIN_CACHE_MAX_ENTRIES)
+private val inlineLinkedMarkdownCache =
+    BoundedLruCache<InlineLinkedCacheKey, AnnotatedString>(INLINE_LINKED_CACHE_MAX_ENTRIES)
+
+internal fun inlineMarkdownCacheSize(): Int =
+    inlinePlainMarkdownCache.size() + inlineLinkedMarkdownCache.size()
+
+internal fun clearInlineMarkdownCache() {
+    inlinePlainMarkdownCache.clear()
+    inlineLinkedMarkdownCache.clear()
+}
+
 internal fun buildInlineMarkdownAnnotated(
     input: String,
     colors: SkeinColors,
@@ -1928,15 +2012,35 @@ internal fun buildInlineMarkdownAnnotated(
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     baseTextColor: Color = colors.text,
     inlineCodeFontSize: TextUnit = SkeinChatTypography.inlineCodeSize,
-): AnnotatedString = buildAnnotatedString {
-    val env = InlineStyleEnv(
+): AnnotatedString {
+    if (input.isEmpty()) return AnnotatedString("")
+    val baseKey = InlineMarkdownCacheKey(
+        input = input,
         colors = colors,
         linkContext = linkContext,
-        onLinkClick = onLinkClick,
         baseTextColor = baseTextColor,
         inlineCodeFontSize = inlineCodeFontSize,
     )
-    appendInlineMarkdown(input = input, env = env, insideLink = false, depth = 0)
+    inlinePlainMarkdownCache.get(baseKey)?.let { return it }
+    val linkedKey = InlineLinkedCacheKey(base = baseKey, onLinkClick = onLinkClick)
+    inlineLinkedMarkdownCache.get(linkedKey)?.let { return it }
+
+    val built = buildAnnotatedString {
+        val env = InlineStyleEnv(
+            colors = colors,
+            linkContext = linkContext,
+            onLinkClick = onLinkClick,
+            baseTextColor = baseTextColor,
+            inlineCodeFontSize = inlineCodeFontSize,
+        )
+        appendInlineMarkdown(input = input, env = env, insideLink = false, depth = 0)
+    }
+    if (built.getLinkAnnotations(0, built.length).isEmpty()) {
+        inlinePlainMarkdownCache.put(baseKey, built)
+    } else {
+        inlineLinkedMarkdownCache.put(linkedKey, built)
+    }
+    return built
 }
 
 private fun AnnotatedString.Builder.appendInlineMarkdown(

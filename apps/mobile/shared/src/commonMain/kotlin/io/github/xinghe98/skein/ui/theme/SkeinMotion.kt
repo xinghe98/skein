@@ -240,7 +240,11 @@ fun Modifier.skeinPressScale(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && !reducedMotion) pressedScale else 1f,
-        animationSpec = SkeinMotion.fastSpatialSpring(reducedMotion),
+        animationSpec = when {
+            reducedMotion -> snap()
+            pressed -> spring(dampingRatio = 0.85f, stiffness = 950f)
+            else -> spring(dampingRatio = 0.88f, stiffness = 520f)
+        },
         label = "skein-press-scale",
     )
     this.graphicsLayer {

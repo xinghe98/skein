@@ -56,6 +56,7 @@ func (app *App) initSignals() {
 	app.planStepDrafts = make(map[int]*ui.Signal[string])
 
 	// Layer D: fine-grained domain revision signals
+	app.activeThreadIDSig = ui.NewSignal("")
 	app.shellRev = ui.NewSignal(uint64(0))
 	app.themeRev = ui.NewSignal(uint64(0))
 	app.vimRev = ui.NewSignal(uint64(0))
@@ -103,7 +104,10 @@ func (app *App) bumpDomainRev(sig *ui.Signal[uint64]) {
 func (app *App) notifyShell()       { app.bumpDomainRev(app.shellRev) }
 func (app *App) notifyTheme()       { app.bumpDomainRev(app.themeRev) }
 func (app *App) notifyVim()         { app.bumpDomainRev(app.vimRev) }
-func (app *App) notifySidebar()     { app.bumpDomainRev(app.sidebarRev) }
+func (app *App) notifySidebar() {
+	app.syncActiveThreadIDSig()
+	app.bumpDomainRev(app.sidebarRev)
+}
 func (app *App) notifyTimeline()    { app.bumpDomainRev(app.timelineRev) }
 func (app *App) notifyComposer()    { app.bumpDomainRev(app.composerRev) }
 func (app *App) notifyDiff()        { app.bumpDomainRev(app.diffRev) }
@@ -116,11 +120,29 @@ func (app *App) notifyUsage()       { app.bumpDomainRev(app.usageRev) }
 func (app *App) notifyArchived()    { app.bumpDomainRev(app.archivedRev) }
 func (app *App) notifyOffice()      { app.bumpDomainRev(app.officeRev) }
 
+func (app *App) notifyThreadSwitch(sidebarChanged bool) {
+	if app == nil {
+		return
+	}
+	app.disableAnimationsIfHeadless()
+	app.syncActiveThreadIDSig()
+	if sidebarChanged {
+		bumpRev(app.sidebarRev)
+	}
+	bumpRev(app.timelineRev)
+	bumpRev(app.composerRev)
+	bumpRev(app.diffRev)
+	bumpRev(app.planRev)
+	bumpRev(app.officeRev)
+	bumpRev(app.vimRev)
+}
+
 func (app *App) notifyWorkspace() {
 	if app == nil {
 		return
 	}
 	app.disableAnimationsIfHeadless()
+	app.syncActiveThreadIDSig()
 	bumpRev(app.shellRev)
 	bumpRev(app.sidebarRev)
 	bumpRev(app.timelineRev)
@@ -136,6 +158,7 @@ func (app *App) notifyAll() {
 		return
 	}
 	app.disableAnimationsIfHeadless()
+	app.syncActiveThreadIDSig()
 	bumpRev(app.shellRev)
 	bumpRev(app.themeRev)
 	bumpRev(app.vimRev)

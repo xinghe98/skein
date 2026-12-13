@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -49,6 +50,7 @@ import io.github.xinghe98.skein.protocol.ThroughputTier
 import io.github.xinghe98.skein.protocol.TurnMetrics
 import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.ui.screens.formatCompactTokens
+import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
 import io.github.xinghe98.skein.ui.theme.EaseInOutStandard
 import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
@@ -315,21 +317,39 @@ fun TurnMetricsFooter(
                 }
 
                 if (metrics.isLive) {
-                    Text(
-                        text = "·",
-                        color = colors.textMuted.copy(alpha = 0.72f),
-                        style = tabularMono,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    Text(
-                        text = skeinString(SkeinStr.timeline_turn_metrics_live),
-                        color = tokens.statusWorking,
-                        style = tabularMono,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                    if (speedText.isNotEmpty() || totalText.isNotEmpty()) {
+                        Text(
+                            text = "·",
+                            color = colors.textMuted.copy(alpha = 0.72f),
+                            style = tabularMono,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = tokens.statusWorking.copy(alpha = 0.14f),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BraidedThinkingIndicator(
+                                color = tokens.statusWorking,
+                                mutedColor = tokens.statusWorking.copy(alpha = 0.45f),
+                                modifier = Modifier.size(width = 14.dp, height = 10.dp),
+                            )
+                            Text(
+                                text = skeinString(SkeinStr.timeline_turn_metrics_live),
+                                color = tokens.statusWorking,
+                                style = tabularMono,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
 
                 if (hasDetails) {

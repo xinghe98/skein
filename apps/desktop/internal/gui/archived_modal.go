@@ -662,13 +662,12 @@ func (app *App) renderArchivedSessionRow(spec ThemeSpec, th *threadItem) {
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Text(th.Title).
 					Style(
-						style.FontSize(13),
-						style.FontWeight(style.Bold),
+						style.FontSize(14),
+						style.FontWeight(GeneratedMetrics().Typography.VFWeightMedium),
 						style.SingleLine(true),
 						style.MinWidth(0),
 						style.TextColor(style.Palette.Text),
-					).
-					TruncateMiddle()
+					)
 
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
 					if projName != "" {

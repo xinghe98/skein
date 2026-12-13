@@ -689,3 +689,122 @@ func TestBuildTimelineFromSnapshotPreservesPerTurnHarnessAndFallsBackToSession(t
 		t.Fatalf("tool-only turn card should preserve %q, got %+v", protocol.HarnessOMP, toolMsgs)
 	}
 }
+
+func TestAssistantHeaderMetaSlotStaysAnimatedInDeadZoneBeforeProse(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	// 1. Live mode (Headless: false): when !Done and both thinking and tools finished
+	//    while prose Content is still empty, the header slot MUST stay animated
+	//    (never dropping to the static harness brand logo) and settle once Done=true.
+	app := New(Options{Headless: false, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	th.PendingApproval = nil
+	th.Status = protocol.SessionIdle
+	deadZoneMsg := &timelineMessage{
+		ID:               961,
+		MsgKey:           "asst-dead-zone",
+		Role:             protocol.RoleAssistant,
+		Harness:          protocol.HarnessAntigravity,
+		ThoughtStreaming: false,
+		ThoughtSec:       "1.2",
+		ThoughtText:      "Completed reasoning before emitting prose.",
+		ToolCalls: []client.ToolCallState{
+			{
+				ToolCallID: "tc-dz-1",
+				Seq:        1,
+				Name:       "read_file",
+				Kind:       "read",
+				Status:     "done",
+				Timestamp:  baseNow.Add(-time.Second),
+			},
+		},
+		Content: "",
+		Done:    false,
+	}
+	populateMessageActivity(deadZoneMsg)
+	th.Messages = []*timelineMessage{
+		{ID: 960, MsgKey: "u-dz", Role: protocol.RoleUser, Content: "Inspect and reply", Done: true},
+		deadZoneMsg,
+	}
+	app.planSteps = nil
+
+	tt := ui.NewTesterWith(app.View, 1280, 760, ui.TesterOptions{Now: baseNow})
+	metaHasStaticBrandLogo := func(tester *ui.Tester) bool {
+		_, ok := tester.AccessByRole(ui.RoleImage, "Antigravity")
+		return ok
+	}
+
+	if metaHasStaticBrandLogo(tt) {
+		t.Fatal("assistant header meta-slot must NOT fall back to static brand logo while !Done and awaiting prose")
+	}
+	if !tt.FrameRequested() && tt.Timers() == 0 {
+		t.Fatal("expected assistant header meta-slot to animate in dead-zone (!Done, ThoughtStreaming=false, ActiveCount=0, Content==\"\")")
+	}
+	imgA := cloneRGBA(tt.Image())
+	tt.Advance(250 * time.Millisecond)
+	imgB := cloneRGBA(tt.Image())
+	if imageRGBAEqual(imgA, imgB) {
+		t.Fatal("expected assistant header meta-slot loader pixels to progress across Advance in dead-zone")
+	}
+
+	// Once prose begins streaming (still !Done), slot transitions to streaming cursor and stays animated.
+	deadZoneMsg.Content = "Emitting final prose…"
+	app.notifyTimeline()
+	tt.Frame()
+	if metaHasStaticBrandLogo(tt) {
+		t.Fatal("assistant header meta-slot must NOT show static brand logo while streaming prose")
+	}
+	if !tt.FrameRequested() && tt.Timers() == 0 {
+		t.Fatal("expected assistant header meta-slot to stay animated while streaming prose")
+	}
+
+	// Once Done=true, static brand logo returns and all animation frames settle idle.
+	deadZoneMsg.Done = true
+	app.notifyTimeline()
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	if !metaHasStaticBrandLogo(tt) {
+		t.Fatalf("expected static brand logo restored in assistant header once Done=true; access=%+v", tt.AccessAll())
+	}
+	if tt.FrameRequested() || tt.Timers() > 0 {
+		t.Fatalf("expected assistant header animation to settle idle once Done=true; frameReq=%v timers=%d",
+			tt.FrameRequested(), tt.Timers())
+	}
+
+	// 2. ReduceMotion: dead-zone still renders loader (not static brand logo) with 0 scheduled frames.
+	appRM := New(Options{Headless: false, InitialLocale: "en-US"})
+	defer appRM.Close()
+	thRM := appRM.activeThread()
+	thRM.PendingApproval = nil
+	thRM.Status = protocol.SessionIdle
+	thRM.Messages = []*timelineMessage{
+		{ID: 970, MsgKey: "u-dz-rm", Role: protocol.RoleUser, Content: "ReduceMotion dead-zone", Done: true},
+		{
+			ID:               971,
+			MsgKey:           "asst-dz-rm",
+			Role:             protocol.RoleAssistant,
+			Harness:          protocol.HarnessAntigravity,
+			ThoughtStreaming: false,
+			ThoughtSec:       "1.2",
+			ThoughtText:      "Done thinking.",
+			Content:          "",
+			Done:             false,
+		},
+	}
+	appRM.planSteps = nil
+	ttRM := ui.NewTesterWith(appRM.View, 1280, 760, ui.TesterOptions{
+		Now:          baseNow,
+		ReduceMotion: true,
+		Preferences:  ui.Preferences{ReduceMotion: true},
+	})
+	if metaHasStaticBrandLogo(ttRM) {
+		t.Fatal("ReduceMotion dead-zone must still render loader slot rather than static brand logo while !Done")
+	}
+	ttRM.Advance(300 * time.Millisecond)
+	if ttRM.FrameRequested() || ttRM.Timers() > 0 {
+		t.Fatalf("expected 0 frames/timers in ReduceMotion dead-zone; frameReq=%v timers=%d",
+			ttRM.FrameRequested(), ttRM.Timers())
+	}
+}

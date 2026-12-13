@@ -106,6 +106,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -193,6 +194,7 @@ import io.github.xinghe98.skein.ui.components.AccessAndPlanSheet
 import io.github.xinghe98.skein.ui.components.ActivitySummaryCard
 import io.github.xinghe98.skein.ui.components.AutocompleteKind
 import io.github.xinghe98.skein.ui.components.AutocompleteTrigger
+import io.github.xinghe98.skein.ui.components.BoundedLruCache
 import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.ComposerAttachSheet
 import io.github.xinghe98.skein.ui.components.ComposerAutocompleteTray
@@ -253,6 +255,7 @@ import io.github.xinghe98.skein.ui.screens.review.DiffReviewPane
 import io.github.xinghe98.skein.ui.screens.review.EditablePlanPane
 import io.github.xinghe98.skein.ui.screens.review.FilesTreePane
 import io.github.xinghe98.skein.ui.screens.review.WorkspaceArtifactPreviewModal
+import io.github.xinghe98.skein.ui.theme.ActivityCategoryLoader
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
 import io.github.xinghe98.skein.ui.theme.GentleEllipsisIndicator
 import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
@@ -269,13 +272,51 @@ import io.github.xinghe98.skein.ui.theme.peerRelayStitchColor
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
 // -----------------------------------------------------------------------------
 // Pure Interleaved Timeline Model & Builder (Desktop 4-Invariant Parity)
 // -----------------------------------------------------------------------------
+
+internal sealed class AssistantHeaderVisual {
+    data object Brand : AssistantHeaderVisual()
+    data object BraidedThinking : AssistantHeaderVisual()
+    data class ActiveActivity(
+        val category: String,
+        val kind: String,
+        val name: String,
+    ) : AssistantHeaderVisual()
+}
+
+internal fun resolveAssistantHeaderVisual(
+    block: TimelineDisplayItem.AssistantTurnBlock,
+): AssistantHeaderVisual {
+    val activeActivity = block.activitySummary.items.lastOrNull { it.active }
+    if (activeActivity != null) {
+        return AssistantHeaderVisual.ActiveActivity(
+            category = activeActivity.category,
+            kind = activeActivity.kind,
+            name = activeActivity.name,
+        )
+    }
+    val activeTool = block.activeToolCalls.lastOrNull()
+    if (activeTool != null) {
+        return AssistantHeaderVisual.ActiveActivity(
+            category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+            kind = activeTool.kind,
+            name = activeTool.name,
+        )
+    }
+    val anyThoughtStreaming = block.thoughts.any { !it.completed }
+    val isLive = block.isStreaming ||
+        anyThoughtStreaming ||
+        (block.isSyntheticPlaceholder && block.message == null)
+    return if (isLive) AssistantHeaderVisual.BraidedThinking else AssistantHeaderVisual.Brand
+}
 
 internal sealed class TimelineDisplayItem {
     abstract val key: String
@@ -1395,7 +1436,13 @@ private fun rememberTimelineAutoScrollController(
     LaunchedEffect(sessionKey, isChatPaneActive, items.isNotEmpty()) {
         if (isChatPaneActive && items.isNotEmpty() && !hasInitialScrolled) {
             val targetIdx = currentItemCount
-            listState.scrollToItem(targetIdx)
+            val anchorVisible = listState.layoutInfo.visibleItemsInfo
+                .lastOrNull()?.key == TIMELINE_BOTTOM_ANCHOR_KEY
+            val alreadyAtTail = listState.firstVisibleItemIndex >= targetIdx ||
+                (anchorVisible && !listState.canScrollForward)
+            if (!alreadyAtTail) {
+                listState.scrollToItem(targetIdx)
+            }
             hasInitialScrolled = true
             autoFollow = true
             prevUserTurnCount = currentSig.userAndOptimisticCount
@@ -1515,6 +1562,171 @@ private enum class ActiveSessionModal {
     MEMORIES,
 }
 
+private val markdownOutlineCache = BoundedLruCache<String, List<OutlineHeadingDto>>(128)
+private val unifiedPatchStatsCache = BoundedLruCache<String, List<DiffFileStat>>(32)
+
+private data class ApprovalBoundaryCacheKey(
+    val approvalId: String,
+    val sessionId: String,
+    val kind: String,
+    val command: String,
+    val cwd: String,
+    val filePath: String,
+    val filePaths: List<String>,
+    val rootPath: String,
+)
+
+private val approvalBoundaryCache = BoundedLruCache<ApprovalBoundaryCacheKey, String>(64)
+
+private data class ScopedPeerSessionSummary(
+    val id: String,
+    val parentSessionId: String,
+    val title: String,
+    val harness: String,
+    val branch: String,
+)
+
+private data class ScopedPeerPresenceSummary(
+    val sessionId: String,
+    val title: String,
+    val harness: String,
+    val branch: String,
+)
+
+private data class TimelineDiffSummary(
+    val filesCount: Int,
+    val additions: Int,
+    val deletions: Int,
+)
+
+private data class TimelineProjectionFingerprint(
+    val sessionId: String,
+    val sessionHarness: String,
+    val isSessionRunning: Boolean,
+    val peerFallbackLabel: String,
+    val messageCount: Int,
+    val lastMessageKey: String,
+    val lastMessageLen: Int,
+    val lastMessageStreaming: Boolean,
+    val thoughtCount: Int,
+    val lastThoughtLen: Int,
+    val lastThoughtCompleted: Boolean,
+    val toolCount: Int,
+    val activeToolCount: Int,
+    val lastToolStatus: String,
+    val workLogCount: Int,
+    val activeWorkLogCount: Int,
+    val activitySummaryTotal: Int,
+    val activitySummaryActive: Int,
+    val optimisticCount: Int,
+    val lastOptimisticState: String,
+    val turnsCount: Int,
+    val completedTurnsCount: Int,
+    val lastErrorKey: String,
+    val peerMessagesCount: Int,
+    val lastPeerMessageId: String,
+    val diffSummary: TimelineDiffSummary?,
+    val peerSessionSummaries: List<ScopedPeerSessionSummary>,
+    val peerPresenceSummaries: List<ScopedPeerPresenceSummary>,
+)
+
+private data class TimelineProjectionCacheEntry(
+    val fingerprint: TimelineProjectionFingerprint,
+    val timeline: SessionTimeline,
+    val items: List<TimelineDisplayItem>,
+)
+
+private val timelineProjectionCache = BoundedLruCache<String, TimelineProjectionCacheEntry>(8)
+
+private fun computeTimelineDiffSummary(diff: DiffUpdatedPayload?): TimelineDiffSummary? {
+    if (diff == null || diff.files.isEmpty()) return null
+    val addTotal = diff.files.sumOf { it.additions.coerceAtLeast(0) }
+        .takeIf { it > 0 } ?: diff.totalAdditions
+    val delTotal = diff.files.sumOf { it.deletions.coerceAtLeast(0) }
+        .takeIf { it > 0 } ?: diff.totalDeletions
+    return TimelineDiffSummary(
+        filesCount = diff.files.size,
+        additions = addTotal,
+        deletions = delTotal,
+    )
+}
+
+private fun resolveCachedInterleavedTimelineItems(
+    timeline: SessionTimeline,
+    sessionId: String,
+    sessionHarness: String,
+    diff: DiffUpdatedPayload?,
+    diffSummary: TimelineDiffSummary?,
+    isSessionRunning: Boolean,
+    scopedPeerSessions: List<Session>,
+    scopedPeerPresences: Map<String, PeerPresence>,
+    peerSessionSummaries: List<ScopedPeerSessionSummary>,
+    peerPresenceSummaries: List<ScopedPeerPresenceSummary>,
+    peerFallbackLabel: String,
+): List<TimelineDisplayItem> {
+    val lastMsg = timeline.messages.lastOrNull()
+    val lastThought = timeline.thoughts.lastOrNull()
+    val lastTool = timeline.toolCalls.lastOrNull()
+    val lastOpt = timeline.optimistic.lastOrNull()
+    val err = timeline.lastError?.error
+    val fingerprint = TimelineProjectionFingerprint(
+        sessionId = sessionId,
+        sessionHarness = sessionHarness,
+        isSessionRunning = isSessionRunning,
+        peerFallbackLabel = peerFallbackLabel,
+        messageCount = timeline.messages.size,
+        lastMessageKey = lastMsg?.id.orEmpty().ifBlank { lastMsg?.seq?.toString().orEmpty() },
+        lastMessageLen = lastMsg?.content?.length ?: 0,
+        lastMessageStreaming = lastMsg?.streaming == true,
+        thoughtCount = timeline.thoughts.size,
+        lastThoughtLen = lastThought?.content?.length ?: 0,
+        lastThoughtCompleted = lastThought?.completed == true,
+        toolCount = timeline.toolCalls.size,
+        activeToolCount = timeline.toolCalls.count { isToolCallActive(it.status) },
+        lastToolStatus = lastTool?.status.orEmpty(),
+        workLogCount = timeline.workLog.size,
+        activeWorkLogCount = timeline.workLog.count { isToolCallActive(it.status) },
+        activitySummaryTotal = timeline.activitySummary?.totalCount ?: 0,
+        activitySummaryActive = timeline.activitySummary?.activeCount ?: 0,
+        optimisticCount = timeline.optimistic.size,
+        lastOptimisticState = "${lastOpt?.clientMsgId.orEmpty()}:${lastOpt?.deliveryFailed == true}",
+        turnsCount = timeline.turns.size,
+        completedTurnsCount = timeline.turns.values.count { it.completed },
+        lastErrorKey = if (err != null) "${err.errorCode}:${err.message}" else "",
+        peerMessagesCount = timeline.peerMessages.size,
+        lastPeerMessageId = timeline.peerMessages.lastOrNull()?.id.orEmpty(),
+        diffSummary = diffSummary,
+        peerSessionSummaries = peerSessionSummaries,
+        peerPresenceSummaries = peerPresenceSummaries,
+    )
+    if (sessionId.isNotBlank()) {
+        val cached = timelineProjectionCache.get(sessionId)
+        if (cached != null && cached.fingerprint == fingerprint && cached.timeline == timeline) {
+            return cached.items
+        }
+    }
+    val built = buildInterleavedTimelineItems(
+        timeline = timeline,
+        sessionHarness = sessionHarness,
+        diff = diff,
+        isSessionRunning = isSessionRunning,
+        peerPresences = scopedPeerPresences,
+        sessions = scopedPeerSessions,
+        peerFallbackLabel = peerFallbackLabel,
+    )
+    if (sessionId.isNotBlank()) {
+        timelineProjectionCache.put(
+            sessionId,
+            TimelineProjectionCacheEntry(
+                fingerprint = fingerprint,
+                timeline = timeline,
+                items = built,
+            ),
+        )
+    }
+    return built
+}
+
 // -----------------------------------------------------------------------------
 // Primary Thread Workspace Screen (Cross-Slice Contract with 3A & 3C)
 // -----------------------------------------------------------------------------
@@ -1586,31 +1798,71 @@ fun ThreadWorkspaceScreen(
         resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" }
     } ?: resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" }
 
+    // Pane & review navigation state (hoisted before link-context diff parsing so Chat pane skips patch FFI)
+    var activePane by rememberSaveable(session?.id) { mutableStateOf(ThreadPane.CHAT) }
+    var selectedDiffFile by rememberSaveable(session?.id) { mutableStateOf<String?>(null) }
+    val effectivePane = if (showReviewTabs) {
+        if (activePane in visiblePanes) activePane else ThreadPane.CHAT
+    } else {
+        ThreadPane.CHAT
+    }
+
     val timeline = if (session != null) uiState.timelines[session.id] else null
     val sessionDiff = if (session != null) uiState.diffForSession(session.id) else null
     val effectiveWorktreeFiles = uiState.worktreeFiles[currentWorktreeId].orEmpty()
     val planSteps = if (session != null) uiState.plans[session.id].orEmpty() else emptyList()
     val uriHandler = LocalUriHandler.current
     var inspectedFileLink by remember(session?.id) { mutableStateOf<ParsedFileLink?>(null) }
+
+    val rawDiffPatchForStats = sessionDiff?.takeIf { it.files.isEmpty() }?.patch.orEmpty()
+    val cachedPatchStats = remember(rawDiffPatchForStats) {
+        if (rawDiffPatchForStats.isBlank()) emptyList() else unifiedPatchStatsCache.get(rawDiffPatchForStats)
+    }
+    val isDiffPaneActive = effectivePane == ThreadPane.DIFF
+    val parsedPatchStats by produceState<List<DiffFileStat>>(
+        initialValue = cachedPatchStats.orEmpty(),
+        key1 = rawDiffPatchForStats,
+        key2 = isDiffPaneActive,
+    ) {
+        if (rawDiffPatchForStats.isBlank()) {
+            value = emptyList()
+            return@produceState
+        }
+        if (cachedPatchStats != null) {
+            value = cachedPatchStats
+            return@produceState
+        }
+        if (!isDiffPaneActive) {
+            return@produceState
+        }
+        val parsed = withContext(Dispatchers.Default) {
+            runCatching {
+                actions.parseUnifiedPatch(rawDiffPatchForStats).map { entry ->
+                    DiffFileStat(
+                        path = entry.path.ifBlank { entry.newPath.ifBlank { entry.oldPath } },
+                        oldPath = entry.oldPath,
+                        status = entry.status,
+                        additions = entry.additions,
+                        deletions = entry.deletions,
+                    )
+                }
+            }.getOrDefault(emptyList())
+        }
+        unifiedPatchStatsCache.put(rawDiffPatchForStats, parsed)
+        value = parsed
+    }
+
     val markdownLinkContext = remember(
         activeWorktree?.path,
         resolvedProject?.rootPath,
-        sessionDiff,
+        sessionDiff?.files,
+        parsedPatchStats,
         effectiveWorktreeFiles,
     ) {
         val diffStats = when {
             sessionDiff == null -> emptyList()
             sessionDiff.files.isNotEmpty() -> sessionDiff.files
-            sessionDiff.patch.isNotBlank() -> actions.parseUnifiedPatch(sessionDiff.patch).map { parsed ->
-                DiffFileStat(
-                    path = parsed.path.ifBlank { parsed.newPath.ifBlank { parsed.oldPath } },
-                    oldPath = parsed.oldPath,
-                    status = parsed.status,
-                    additions = parsed.additions,
-                    deletions = parsed.deletions,
-                )
-            }
-            else -> emptyList()
+            else -> parsedPatchStats
         }
         MarkdownLinkContext(
             worktreeRootPath = activeWorktree?.path.orEmpty(),
@@ -1640,12 +1892,45 @@ fun ThreadWorkspaceScreen(
         else uiState.approvals.filter { it.sessionId == session.id }
     }
     val pendingApproval = pendingApprovals.firstOrNull()
-    val approvalBoundary = remember(pendingApproval, activeWorktree?.path, resolvedProject?.rootPath) {
-        if (pendingApproval == null) ""
-        else actions.classifyApprovalBoundary(
-            pendingApproval,
-            activeWorktree?.path?.ifBlank { resolvedProject?.rootPath.orEmpty() }.orEmpty(),
-        )
+    val approvalRootPath = activeWorktree?.path?.ifBlank { resolvedProject?.rootPath.orEmpty() }.orEmpty()
+    val approvalBoundaryKey = remember(pendingApproval, approvalRootPath) {
+        pendingApproval?.let { req ->
+            ApprovalBoundaryCacheKey(
+                approvalId = req.approvalId,
+                sessionId = req.sessionId,
+                kind = req.kind,
+                command = req.command,
+                cwd = req.cwd,
+                filePath = req.filePath,
+                filePaths = req.filePaths,
+                rootPath = approvalRootPath,
+            )
+        }
+    }
+    val cachedApprovalBoundary = remember(approvalBoundaryKey) {
+        approvalBoundaryKey?.let { approvalBoundaryCache.get(it) }
+    }
+    val approvalBoundary by produceState(
+        initialValue = cachedApprovalBoundary.orEmpty(),
+        key1 = approvalBoundaryKey,
+    ) {
+        val req = pendingApproval
+        val cacheKey = approvalBoundaryKey
+        if (req == null || cacheKey == null) {
+            value = ""
+            return@produceState
+        }
+        if (cachedApprovalBoundary != null) {
+            value = cachedApprovalBoundary
+            return@produceState
+        }
+        val classified = withContext(Dispatchers.Default) {
+            runCatching {
+                actions.classifyApprovalBoundary(req, approvalRootPath)
+            }.getOrDefault("")
+        }
+        approvalBoundaryCache.put(cacheKey, classified)
+        value = classified
     }
 
     val isHostSyncing = if (session != null) {
@@ -1661,10 +1946,6 @@ fun ThreadWorkspaceScreen(
             null
         }
     }
-
-    // Pane & review navigation state
-    var activePane by rememberSaveable(session?.id) { mutableStateOf(ThreadPane.CHAT) }
-    var selectedDiffFile by rememberSaveable(session?.id) { mutableStateOf<String?>(null) }
 
     // Header search, inline rename, overflow menu & sheets/modals
     var searchOpen by rememberSaveable(session?.id) { mutableStateOf(false) }
@@ -1700,16 +1981,22 @@ fun ThreadWorkspaceScreen(
         },
     )
 
-    // Hydrate commands, worktrees, branches & worktree files once per session/worktree
+    // Defer non-critical metadata refreshes until after the 260ms push transition completes
+    // so snapshot decode storms never stutter the screen-push animation.
+    val latestUiState by rememberUpdatedState(uiState)
     LaunchedEffect(session?.id, currentWorktreeId, resolvedHostId, resolvedProjectId) {
-        if (session != null && uiState.sessionCommands[session.id] == null) {
+        if (!reducedMotion) {
+            delay(280L)
+        }
+        val stateNow = latestUiState
+        if (session != null && stateNow.sessionCommands[session.id] == null) {
             actions.onRefreshSessionCommands(session.id)
         }
         if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
-            if (uiState.worktrees[resolvedProjectId] == null) {
+            if (stateNow.worktrees[resolvedProjectId] == null) {
                 actions.onRefreshWorktrees(resolvedHostId, resolvedProjectId)
             }
-            if (isGitProject && uiState.branches[resolvedProjectId] == null) {
+            if (isGitProject && stateNow.branches[resolvedProjectId] == null) {
                 actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
             }
             if (!isGitProject) {
@@ -1718,7 +2005,7 @@ fun ThreadWorkspaceScreen(
             actions.onRefreshPeers(resolvedHostId, resolvedProjectId)
         }
         if (resolvedHostId.isNotBlank() && currentWorktreeId.isNotBlank() &&
-            uiState.worktreeFiles[currentWorktreeId] == null
+            stateNow.worktreeFiles[currentWorktreeId] == null
         ) {
             actions.onRefreshWorktreeFiles(resolvedHostId, currentWorktreeId, "")
         }
@@ -1734,23 +2021,99 @@ fun ThreadWorkspaceScreen(
     val isRunning = isSessionEffectivelyRunning(session, timeline)
     val isTurnActive = isRunning || session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
     val peerFallbackLabel = skeinString(SkeinStr.peer_sender_fallback)
+    val activeSessionId = session?.id.orEmpty()
+    val activeParentSessionId = session?.parentSessionId.orEmpty()
+    val activeSessionHarness = session?.harness.orEmpty()
+    val diffSummaryForTimeline = remember(sessionDiff?.files, sessionDiff?.totalAdditions, sessionDiff?.totalDeletions) {
+        computeTimelineDiffSummary(sessionDiff)
+    }
+    val hasPeerMessagesInTimeline = remember(timeline) {
+        if (timeline == null) {
+            false
+        } else {
+            timeline.peerMessages.isNotEmpty() ||
+                timeline.messages.any {
+                    it.role == ProtocolConstants.ROLE_USER &&
+                        (it.content.contains("<skein_peer_message") || it.content.contains("[skein peer overlap]"))
+                }
+        }
+    }
+    val scopedPeerSessions = if (session == null) {
+        emptyList()
+    } else if (hasPeerMessagesInTimeline) {
+        uiState.sessions.filter { candidate ->
+            candidate.id == activeSessionId ||
+                candidate.parentSessionId == activeSessionId ||
+                (activeParentSessionId.isNotBlank() && candidate.id == activeParentSessionId) ||
+                (resolvedProjectId.isNotBlank() && candidate.projectId == resolvedProjectId)
+        }
+    } else {
+        uiState.sessions.filter { candidate ->
+            candidate.id == activeSessionId ||
+                candidate.parentSessionId == activeSessionId ||
+                (activeParentSessionId.isNotBlank() && candidate.id == activeParentSessionId)
+        }
+    }
+    val scopedPeerSessionSummaries = scopedPeerSessions.map { candidate ->
+        ScopedPeerSessionSummary(
+            id = candidate.id,
+            parentSessionId = candidate.parentSessionId,
+            title = candidate.title,
+            harness = candidate.harness,
+            branch = candidate.sourceContext?.branch.orEmpty(),
+        )
+    }
+    val scopedPeerIdSet = if (session == null || !hasPeerMessagesInTimeline) {
+        emptySet()
+    } else {
+        buildSet {
+            add(activeSessionId)
+            if (activeParentSessionId.isNotBlank()) add(activeParentSessionId)
+            scopedPeerSessions.forEach { add(it.id) }
+            timeline?.peerMessages?.forEach { pm ->
+                if (pm.fromSessionId.isNotBlank()) add(pm.fromSessionId)
+                if (pm.toSessionId.isNotBlank()) add(pm.toSessionId)
+            }
+        }
+    }
+    val scopedPeerPresences = if (scopedPeerIdSet.isEmpty()) {
+        emptyMap()
+    } else {
+        uiState.peerPresences.filterKeys { it in scopedPeerIdSet }
+    }
+    val scopedPeerPresenceSummaries = scopedPeerPresences.entries
+        .sortedBy { it.key }
+        .map { (sidKey, presence) ->
+            ScopedPeerPresenceSummary(
+                sessionId = sidKey,
+                title = presence.title,
+                harness = presence.harness,
+                branch = presence.branch,
+            )
+        }
     val timelineItems = remember(
         timeline,
-        session?.harness,
-        sessionDiff,
+        activeSessionId,
+        activeParentSessionId,
+        activeSessionHarness,
+        diffSummaryForTimeline,
         isRunning,
-        uiState.peerPresences,
-        uiState.sessions,
+        scopedPeerSessionSummaries,
+        scopedPeerPresenceSummaries,
         peerFallbackLabel,
     ) {
-        if (timeline == null || session == null) emptyList()
-        else buildInterleavedTimelineItems(
+        if (timeline == null || activeSessionId.isBlank()) emptyList()
+        else resolveCachedInterleavedTimelineItems(
             timeline = timeline,
-            sessionHarness = session.harness,
+            sessionId = activeSessionId,
+            sessionHarness = activeSessionHarness,
             diff = sessionDiff,
+            diffSummary = diffSummaryForTimeline,
             isSessionRunning = isRunning,
-            peerPresences = uiState.peerPresences,
-            sessions = uiState.sessions,
+            scopedPeerSessions = scopedPeerSessions,
+            scopedPeerPresences = scopedPeerPresences,
+            peerSessionSummaries = scopedPeerSessionSummaries,
+            peerPresenceSummaries = scopedPeerPresenceSummaries,
             peerFallbackLabel = peerFallbackLabel,
         )
     }
@@ -1767,15 +2130,13 @@ fun ThreadWorkspaceScreen(
         }
     }
     val activeSessionKey = session?.id.orEmpty()
-    val listState = key(activeSessionKey) { rememberLazyListState() }
+    val initialTailIndex = if (renderableTimelineItems.isNotEmpty()) renderableTimelineItems.size else 0
+    val listState = key(activeSessionKey) {
+        rememberLazyListState(initialFirstVisibleItemIndex = initialTailIndex)
+    }
     val coroutineScope = rememberCoroutineScope()
     val density = LocalDensity.current
     var composerDockHeight by remember(activeSessionKey) { mutableStateOf(132.dp) }
-    val effectivePane = if (showReviewTabs) {
-        if (activePane in visiblePanes) activePane else ThreadPane.CHAT
-    } else {
-        ThreadPane.CHAT
-    }
 
     val autoScrollController = rememberTimelineAutoScrollController(
         sessionKey = activeSessionKey,
@@ -4061,8 +4422,7 @@ private fun AssistantTurnCard(
         !block.activitySummary.hasActivity &&
         block.toolCalls.isEmpty()
     val isThinkingActive = anyThoughtStreaming || isAwaitingFirstContent
-    val showBraidedLoader = isThinkingActive ||
-        (block.isSyntheticPlaceholder && block.isStreaming && block.message == null)
+    val headerVisual = resolveAssistantHeaderVisual(block)
     val hasExpandableThought = block.thoughts.any { it.content.isNotBlank() }
 
     val fallbackStartMs = remember(block.key) { currentEpochMillis() }
@@ -4162,16 +4522,28 @@ private fun AssistantTurnCard(
                             .background(SkeinTheme.chipBg),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (showBraidedLoader) {
-                            BraidedThinkingIndicator(
-                                color = if (colors.isDark) colors.accent else colors.text,
-                                modifier = Modifier.size(width = 16.dp, height = 12.dp),
-                            )
-                        } else {
-                            BrandLogo(
-                                brand = resolveHarnessBrand(block.harness),
-                                size = 14.dp,
-                            )
+                        when (headerVisual) {
+                            is AssistantHeaderVisual.ActiveActivity -> {
+                                ActivityCategoryLoader(
+                                    category = headerVisual.category,
+                                    kind = headerVisual.kind,
+                                    name = headerVisual.name,
+                                    color = tokens.statusWorking,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                            AssistantHeaderVisual.BraidedThinking -> {
+                                BraidedThinkingIndicator(
+                                    color = if (colors.isDark) colors.accent else colors.text,
+                                    modifier = Modifier.size(width = 16.dp, height = 12.dp),
+                                )
+                            }
+                            AssistantHeaderVisual.Brand -> {
+                                BrandLogo(
+                                    brand = resolveHarnessBrand(block.harness),
+                                    size = 14.dp,
+                                )
+                            }
                         }
                     }
 
@@ -4241,10 +4613,30 @@ private fun AssistantTurnCard(
             }
 
             if (block.isStreaming && !isAwaitingFirstContent) {
-                SkeinPill(
-                    label = skeinString(SkeinStr.timeline_streaming_badge),
-                    accentColor = tokens.statusWorking,
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = tokens.statusWorking.copy(alpha = 0.14f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BraidedThinkingIndicator(
+                            color = tokens.statusWorking,
+                            mutedColor = tokens.statusWorking.copy(alpha = 0.45f),
+                            modifier = Modifier.size(width = 14.dp, height = 10.dp),
+                        )
+                        Text(
+                            text = skeinString(SkeinStr.timeline_streaming_badge),
+                            color = tokens.statusWorking,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             } else if (!block.isStreaming && block.message != null && block.message.content.isNotBlank()) {
                 IconButton(
                     onClick = {
@@ -4359,8 +4751,28 @@ private fun AssistantTurnCard(
 
             // 3a. Office document export & outline action bar on completed assistant turns
             if (!block.isStreaming) {
-                val outlineHeadings = remember(content, extractMarkdownOutline) {
-                    extractMarkdownOutline?.invoke(content).orEmpty()
+                val cachedOutline = remember(content, extractMarkdownOutline) {
+                    if (extractMarkdownOutline == null || !content.contains('#')) {
+                        emptyList()
+                    } else {
+                        markdownOutlineCache.get(content)
+                    }
+                }
+                val outlineHeadings by produceState(
+                    initialValue = cachedOutline.orEmpty(),
+                    key1 = content,
+                    key2 = extractMarkdownOutline,
+                ) {
+                    if (cachedOutline != null) {
+                        value = cachedOutline
+                        return@produceState
+                    }
+                    val extractor = extractMarkdownOutline ?: return@produceState
+                    val computed = withContext(Dispatchers.Default) {
+                        runCatching { extractor(content) }.getOrDefault(emptyList())
+                    }
+                    markdownOutlineCache.put(content, computed)
+                    value = computed
                 }
                 Row(
                     modifier = Modifier

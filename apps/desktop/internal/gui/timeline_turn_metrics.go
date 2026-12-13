@@ -16,6 +16,7 @@ const (
 	turnMetricsBarCount       = 5
 	turnMetricsGaugeW         = float32(22)
 	turnMetricsGaugeH         = float32(10)
+	turnMetricsLiveLoaderSize = float32(10)
 	turnMetricsLiveFPS        = 15
 	turnMetricsPulsePeriodSec = 1.35
 )
@@ -561,18 +562,37 @@ func (app *App) renderTimelineTurnMetricsChip(
 
 			if metrics.IsLive {
 				liveCol := spec.Tokens.StatusWorking
-				ui.Text(msgs.TimelineTurnMetricsLive()).
-					Key(fmt.Sprintf("turn-metrics-live-%d", msgID)).
+				anim := k.animate
+				rm := k.reduceMotion
+				ui.Row().Key(fmt.Sprintf("turn-metrics-live-%d", msgID)).
 					Style(
-						style.FontSize(chatBadgeFontSize),
-						style.FontWeight(style.Medium),
-						style.SingleLine(true),
-						style.NoShrink(true),
-						style.TextColor(liveCol),
+						style.Align(style.Center),
+						style.Gap(Space1),
 						style.Background(liveCol.Alpha(0.14)),
 						style.Padding(SpaceHair, SpaceTight),
 						style.Radius(RadiusPill),
-					)
+						style.NoShrink(true),
+					).
+					Children(func() {
+						ui.Box().Key(fmt.Sprintf("turn-metrics-live-loader-%d", msgID)).
+							AccessHidden(true).
+							Style(
+								style.Width(turnMetricsLiveLoaderSize),
+								style.Height(turnMetricsLiveLoaderSize),
+								style.NoShrink(true),
+							).
+							Draw(func(p *ui.Painter, r ui.Rect) {
+								drawBootSpinnerLoader(p, r, liveCol, liveCol, anim, rm)
+							})
+						ui.Text(msgs.TimelineTurnMetricsLive()).
+							Style(
+								style.FontSize(chatBadgeFontSize),
+								style.FontWeight(style.Medium),
+								style.SingleLine(true),
+								style.NoShrink(true),
+								style.TextColor(liveCol),
+							)
+					})
 			} else if metrics.IsEstimated {
 				ui.Text(msgs.TimelineTurnMetricsEstimated()).
 					Key(fmt.Sprintf("turn-metrics-est-%d", msgID)).

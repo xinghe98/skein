@@ -655,3 +655,121 @@ func TestTimelineTurnMetricsWCAGAAContrastAllBuiltinThemes(t *testing.T) {
 		}
 	}
 }
+
+func TestTimelineTurnMetricsLivePillSpinnerWhenTokensPerSecZero(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	// 1. Live mode (Headless: false) with TokensPerSec == 0 (so throughput equalizer
+	//    bars are NOT mounted): the "生成中" pill MUST still animate its 10x10 micro
+	//    spinner and stop cleanly when IsLive flips to false.
+	app := New(Options{Headless: false, InitialLocale: "zh-CN"})
+	defer app.Close()
+	th := app.activeThread()
+	th.PendingApproval = nil
+	th.Status = protocol.SessionIdle
+	liveMsg := &timelineMessage{
+		ID:      451,
+		MsgKey:  "tm-zero-tps",
+		TurnID:  "turn-zero-tps",
+		Role:    protocol.RoleAssistant,
+		Harness: protocol.HarnessOMP,
+		Content: "正在流式输出首块内容。",
+		Done:    true, // Keep assistant header idle so only turn-metrics-live-loader animates.
+		TurnMetrics: &client.TurnMetrics{
+			TokensPerSec: 0,
+			TotalTokens:  128,
+			OutputTokens: 128,
+			IsLive:       true,
+			IsEstimated:  true,
+		},
+	}
+	th.Messages = []*timelineMessage{
+		{ID: 450, MsgKey: "tm-zero-tps-u", Role: protocol.RoleUser, Content: "测试生成中微调动画", Done: true},
+		liveMsg,
+	}
+	app.planSteps = nil
+
+	tt := ui.NewTesterWith(app.View, 1280, 760, ui.TesterOptions{Now: baseNow})
+	if !tt.HasText("生成中") {
+		t.Fatalf("expected '生成中' live pill rendered; texts=%v", tt.Texts())
+	}
+	if tt.HasText("tok/s") {
+		t.Fatalf("expected no tok/s readout when TokensPerSec==0; texts=%v", tt.Texts())
+	}
+	if !tt.FrameRequested() && tt.Timers() == 0 {
+		t.Fatal("expected turn-metrics-live-loader to schedule animation frames even when TokensPerSec==0")
+	}
+	imgA := cloneRGBA(tt.Image())
+	tt.Advance(250 * time.Millisecond)
+	imgB := cloneRGBA(tt.Image())
+	if imageRGBAEqual(imgA, imgB) {
+		t.Fatal("expected turn-metrics-live-loader spinner pixels to progress across Advance when TokensPerSec==0")
+	}
+
+	// Completing the turn unmounts the live pill loader and settles completely idle.
+	liveMsg.TurnMetrics.IsLive = false
+	app.notifyTimeline()
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	if tt.FrameRequested() || tt.Timers() > 0 {
+		t.Fatalf("expected turn-metrics-live-loader to stop scheduling frames once IsLive=false; frameReq=%v timers=%d",
+			tt.FrameRequested(), tt.Timers())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned-scope signal writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("outside store writes: %v", sw)
+	}
+
+	// 2. ReduceMotion (even with Headless: false): zero frames scheduled and deterministic static pixels.
+	appRM := New(Options{Headless: false, InitialLocale: "zh-CN"})
+	defer appRM.Close()
+	thRM := appRM.activeThread()
+	thRM.PendingApproval = nil
+	thRM.Status = protocol.SessionIdle
+	thRM.Messages = []*timelineMessage{
+		{ID: 460, MsgKey: "tm-zero-tps-rm-u", Role: protocol.RoleUser, Content: "ReduceMotion check", Done: true},
+		{
+			ID:      461,
+			MsgKey:  "tm-zero-tps-rm-a",
+			TurnID:  "turn-zero-tps-rm",
+			Role:    protocol.RoleAssistant,
+			Harness: protocol.HarnessOMP,
+			Content: "低动效模式生成中。",
+			Done:    true,
+			TurnMetrics: &client.TurnMetrics{
+				TokensPerSec: 0,
+				TotalTokens:  128,
+				OutputTokens: 128,
+				IsLive:       true,
+				IsEstimated:  true,
+			},
+		},
+	}
+	appRM.planSteps = nil
+	ttRM := ui.NewTesterWith(appRM.View, 1280, 760, ui.TesterOptions{
+		Now:          baseNow,
+		ReduceMotion: true,
+		Preferences:  ui.Preferences{ReduceMotion: true},
+	})
+	if !ttRM.HasText("生成中") {
+		t.Fatalf("expected '生成中' pill under ReduceMotion; texts=%v", ttRM.Texts())
+	}
+	ttRM.Advance(300 * time.Millisecond)
+	if ttRM.FrameRequested() || ttRM.Timers() > 0 {
+		t.Fatalf("expected 0 frames/timers under ReduceMotion; frameReq=%v timers=%d", ttRM.FrameRequested(), ttRM.Timers())
+	}
+	rmImgA := cloneRGBA(ttRM.Image())
+	ttRM.Advance(350 * time.Millisecond)
+	ttRM.Frame()
+	if !imageRGBAEqual(rmImgA, ttRM.Image()) {
+		t.Fatal("expected static deterministic spinner under ReduceMotion")
+	}
+}

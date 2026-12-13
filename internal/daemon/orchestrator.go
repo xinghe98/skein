@@ -3412,6 +3412,44 @@ func (o *Orchestrator) RenameSession(ctx context.Context, sessionID, title strin
 	return sess, nil
 }
 
+// ArchiveSession marks sessionID archived or unarchived, closes any live harness subprocess
+// and normalizes active/approval status when archiving, and appends + broadcasts
+// EventSessionUpdated so all connected clients converge immediately.
+func (o *Orchestrator) ArchiveSession(ctx context.Context, sessionID string, archived bool) (protocol.Session, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return protocol.Session{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
+	}
+	if _, err := o.store.GetSession(ctx, sessionID); err != nil {
+		return protocol.Session{}, err
+	}
+	if archived {
+		_ = o.CloseSession(sessionID)
+	}
+	if err := o.store.ArchiveSession(ctx, sessionID, archived); err != nil {
+		return protocol.Session{}, err
+	}
+	sess, err := o.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	if archived && (sess.Status == protocol.SessionRunning || sess.Status == protocol.SessionWaitingApproval || sess.UnreadApprovals > 0) {
+		sess.Status = protocol.SessionStopped
+		sess.UnreadApprovals = 0
+		if err := o.store.UpdateSession(ctx, sess); err != nil {
+			return protocol.Session{}, err
+		}
+	}
+	sess.Archived = archived
+	if env, err := o.store.AppendEvent(ctx, sess.ID, "", protocol.EventSessionUpdated, sess); err == nil {
+		sess.LastSeq = env.Seq
+		if o.hub != nil {
+			o.hub.Publish(env)
+		}
+	}
+	return sess, nil
+}
+
 // SleepSession stops the active harness subprocess and pending approvals for sessionID
 // while preserving its transcript and resume token, transitioning status to SessionStopped.
 func (o *Orchestrator) SleepSession(ctx context.Context, sessionID string) (protocol.Session, error) {

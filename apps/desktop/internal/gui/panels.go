@@ -234,7 +234,9 @@ func (app *App) renderTabButton(idx int, labelFn func() string) {
 			}
 		}
 		app.rightTab = idx
-		if idx == rightTabArtifacts {
+		if idx == rightTabDiff {
+			app.ensureActiveDiffPatchParsed()
+		} else if idx == rightTabArtifacts {
 			app.ensureArtifactsLoaded(false)
 		}
 		app.notifyDiff()
@@ -261,7 +263,9 @@ func (app *App) stepRightTab(delta int) {
 		next += len(tabs)
 	}
 	app.rightTab = tabs[next]
-	if app.rightTab == rightTabArtifacts {
+	if app.rightTab == rightTabDiff {
+		app.ensureActiveDiffPatchParsed()
+	} else if app.rightTab == rightTabArtifacts {
 		app.ensureArtifactsLoaded(false)
 	}
 	app.notifyShell()
@@ -278,7 +282,9 @@ func (app *App) setRightTab(tab int) {
 		tab = rightTabOutline
 	}
 	app.rightTab = tab
-	if tab == rightTabArtifacts {
+	if tab == rightTabDiff {
+		app.ensureActiveDiffPatchParsed()
+	} else if tab == rightTabArtifacts {
 		app.ensureArtifactsLoaded(false)
 	}
 	app.notifyShell()
@@ -307,6 +313,7 @@ func (app *App) currentDiffHunkIndex() int {
 func (app *App) stepDiffHunk(delta int) {
 	app.rightPanelOpen = true
 	app.rightTab = rightTabDiff
+	app.ensureActiveDiffPatchParsed()
 	if app.diffState == nil {
 		app.notifyShell()
 		app.notifyDiff()
@@ -327,6 +334,15 @@ func (app *App) stepDiffHunk(delta int) {
 }
 
 func (app *App) renderDiffTab() {
+	ui.Watch(func() bool {
+		app.diffRev.Get()
+		app.shellRev.Get()
+		return app.rightPanelOpen && app.rightTab == rightTabDiff && !app.diffPatchParsed
+	}, func(needsParse, _ bool) {
+		if needsParse {
+			app.ensureActiveDiffPatchParsed()
+		}
+	})
 	ui.Show(func() bool {
 		app.diffRev.Get()
 		return len(app.diffFiles) == 0
@@ -1649,6 +1665,7 @@ func (app *App) renderTabline(_ ThemeSpec) {
 					Style(s.Padding(0, SpaceSnug), s.Gap(SpaceTight), s.Height(s.Fill), s.Align(s.Center)).
 					Children(func() {
 						ui.Dynamic(func() {
+							ensureString(&app.activeThreadIDSig).Get()
 							app.sidebarRev.Get()
 							app.shellRev.Get()
 							app.themeRev.Get()

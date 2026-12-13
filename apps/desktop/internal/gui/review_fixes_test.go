@@ -1200,8 +1200,17 @@ func TestUnifiedRunningStateMatchesStreamingMessageWithoutRunningStatus(t *testi
 		if snap.Sessions["sess-u-nosteer"].Status != protocol.SessionIdle {
 			t.Fatalf("precondition failed: expected transient Status=SessionIdle, got %s", snap.Sessions["sess-u-nosteer"].Status)
 		}
-		if !tt.HasText("Working") || !tt.HasText("◌ Working") {
-			t.Fatalf("expected sidebar Working section and ◌ Working badge to match unified running state; texts=%v", tt.Texts())
+		if !tt.HasText("Working") || tt.HasText("◌ Working") {
+			t.Fatalf("expected sidebar Working section and animated Working badge (without static ◌ glyph) to match unified running state; texts=%v", tt.Texts())
+		}
+		workingHits := 0
+		for _, txt := range tt.Texts() {
+			if txt == "Working" {
+				workingHits++
+			}
+		}
+		if workingHits < 2 {
+			t.Fatalf("expected card status dot + animated Working badge (>=2 hits), got %d; texts=%v", workingHits, tt.Texts())
 		}
 
 		// UI must reflect running state: empty draft shows circular Stop button; typing reveals primary Queue pill (and no Steer when !CanSteer).

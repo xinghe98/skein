@@ -447,6 +447,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 				} else {
 					app.rightPanelOpen = true
 					app.rightTab = rightTabDiff
+					app.ensureActiveDiffPatchParsed()
 					app.notifyShell()
 					app.notifyDiff()
 				}

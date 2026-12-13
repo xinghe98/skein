@@ -790,6 +790,7 @@ func (app *App) openDiffFileFromMarkdownLink(idx int) {
 	app.rightPanelOpen = true
 	app.rightTab = rightTabDiff
 	app.activeHunkIdx = 0
+	app.ensureActiveDiffPatchParsedOnly()
 	if len(app.parsedPatches) > 0 {
 		app.selectDiffFile(idx)
 	} else {

@@ -3845,6 +3845,12 @@ class SkeinAppViewModel(
         }
 
         val activeHostIds = snap.hosts.map { it.host.id }.filter { it.isNotBlank() }.toSet()
+        val liveOrConnectedHostIds = effectiveSnapHosts
+            .filter { it.isLive || it.host.connected }
+            .map { it.host.id }
+            .filter { it.isNotBlank() }
+            .toSet()
+        var shouldRefreshArchived = false
         _uiState.update { cur ->
             val resolvedHosts = if (effectiveSnapHosts.isEmpty() && inFlightConnectingIds.isNotEmpty()) {
                 cur.hosts
@@ -3855,11 +3861,37 @@ class SkeinAppViewModel(
             optKeys.forEach { key ->
                 cur.peerPolicies[key]?.let { mergedPeerPolicies[key] = it }
             }
+            val prevActiveIds = cur.sessions.map { it.id }.filter { it.isNotBlank() }.toSet()
+            val newActiveIds = effectiveOrderedSessions.map { it.id }.filter { it.isNotBlank() }.toSet()
+            val activeSetChanged = prevActiveIds != newActiveIds
+
             val activeDetailSid = (cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+            val prevActiveDetailSession = if (!activeDetailSid.isNullOrBlank()) {
+                cur.sessions.firstOrNull { it.id == activeDetailSid }
+            } else {
+                null
+            }
+            val detailSessionRemotelyRemoved = prevActiveDetailSession != null &&
+                activeDetailSid !in snap.sessions &&
+                (prevActiveDetailSession.hostId.isBlank() ||
+                    prevActiveDetailSession.hostId !in inFlightConnectingIds)
+            val nextDetailRoute = if (detailSessionRemotelyRemoved) null else cur.detailRoute
+            val effectiveDetailSid = (nextDetailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+
+            val nextArchivedSessions = if (cur.archivedSessions.isEmpty() || newActiveIds.isEmpty()) {
+                cur.archivedSessions
+            } else {
+                cur.archivedSessions.filterNot { it.id in newActiveIds }
+            }
+            shouldRefreshArchived = activeSetChanged &&
+                nextDetailRoute is DetailRoute.ArchivedSessions &&
+                !cur.archivedSessionsLoading &&
+                (cur.demoMode || liveOrConnectedHostIds.isNotEmpty())
+
             val mergedTimelines = snap.timelines.toMutableMap()
             cur.timelines.forEach { (sid, prevTl) ->
                 val keepOnDisconnectOrTransient = sid in snap.sessions ||
-                    (sid == activeDetailSid && cur.findSession(sid)?.let { prevSess ->
+                    (sid == effectiveDetailSid && cur.findSession(sid)?.let { prevSess ->
                         prevSess.hostId in activeHostIds || (prevSess.hostId.isBlank() && activeHostIds.isNotEmpty())
                     } == true)
                 if (keepOnDisconnectOrTransient && prevTl.hasConversationHistory()) {
@@ -3893,6 +3925,8 @@ class SkeinAppViewModel(
                 branches = snap.branches,
                 worktreeFiles = snap.worktreeFiles,
                 sessions = effectiveOrderedSessions,
+                archivedSessions = nextArchivedSessions,
+                detailRoute = nextDetailRoute,
                 groupedSessions = groupsForState,
                 sessionCommands = snap.sessionCommands,
                 timelines = mergedTimelines,
@@ -3923,6 +3957,8 @@ class SkeinAppViewModel(
             if (postState.currentTab == MainTab.USAGE) {
                 refreshUsage()
             }
+            refreshArchivedSessions()
+        } else if (shouldRefreshArchived) {
             refreshArchivedSessions()
         }
         forwardLiveActivity(liveSnap)

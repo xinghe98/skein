@@ -656,6 +656,7 @@ func (app *App) buildSidebarGroupsForMode(mode client.SidebarGroupMode) []sideba
 func (app *App) renderSidebarCollapsibleGroupByKey(
 	viewMode client.SidebarGroupMode,
 	collapseKey string,
+	shortcutSlots *ui.Memo[map[string]int],
 ) {
 	resolveGroup := func() (sidebarThreadGroup, bool) {
 		for _, g := range app.buildSidebarGroupsForMode(viewMode) {
@@ -856,22 +857,19 @@ func (app *App) renderSidebarCollapsibleGroupByKey(
 			ui.Column().Key("sgroup-threads-"+collapseKey).
 				Style(s.Width(s.Fill), s.Gap(Space1), transitionDisclosureBody().attr()).
 				Children(func() {
-					ui.Dynamic(func() {
+					ui.For(func() []string {
 						app.sidebarRev.Get()
-						app.themeRev.Get()
 						app.shellRev.Get()
 						ensureString(&app.sidebarQuery).Get()
 						g, ok := resolveGroup()
 						if !ok {
-							return
+							return nil
 						}
-						spec := app.currentTheme()
-						active := app.activeThread()
-						shortcutSlots := app.sidebarShortcutSlotMap()
-						for _, th := range g.Threads {
-							th := th
-							app.renderThreadRow(spec, th, active, false, false, shortcutSlots[th.ID])
-						}
+						return threadIDsOf(g.Threads)
+					}, func(id string) string {
+						return id
+					}, func(threadID string) {
+						app.renderThreadRowByID(threadID, false, false, shortcutSlots)
 					})
 				})
 		})

@@ -307,26 +307,51 @@ func (app *App) renderFlashTextLine(
 	baseColor style.Color,
 	bold bool,
 ) {
+	weight := GeneratedMetrics().Typography.VFWeightRegular
+	if bold {
+		weight = int(style.Bold)
+	}
+	app.renderFlashTextLineWeighted(spec, sourceID, text, fontSize, baseColor, weight, true)
+}
+
+func (app *App) renderFlashTextLineWeighted(
+	spec ThemeSpec,
+	sourceID string,
+	text string,
+	fontSize float32,
+	baseColor style.Color,
+	weight int,
+	truncateMiddle bool,
+) {
+	applyTruncate := func(el ui.Element) {
+		if truncateMiddle {
+			el.TruncateMiddle()
+		}
+	}
 	if !app.isFlashActive() || app.flashRuntime == nil || app.flashRuntime.Query() == "" {
 		attrs := []style.Attr{style.FontSize(fontSize), style.SingleLine(true), style.TextColor(baseColor)}
-		if bold {
-			attrs = append(attrs, style.FontWeight(style.Bold))
+		if weight > 0 {
+			attrs = append(attrs, style.FontWeight(weight))
 		}
-		ui.Text(text).Style(attrs...)
+		applyTruncate(ui.Text(text).Style(attrs...))
 		return
 	}
 	targets := app.flashTargetsForSource(sourceID)
 	if len(targets) == 0 {
 		attrs := []style.Attr{style.FontSize(fontSize), style.SingleLine(true), style.TextColor(baseColor.Alpha(0.45))}
-		if bold {
-			attrs = append(attrs, style.FontWeight(style.Bold))
+		if weight > 0 {
+			attrs = append(attrs, style.FontWeight(weight))
 		}
-		ui.Text(text).Style(attrs...).TruncateMiddle()
+		applyTruncate(ui.Text(text).Style(attrs...))
 		return
 	}
 
 	dimColor := baseColor.Alpha(0.45)
 	badgeFg := EffectiveFlashLabelFg(spec)
+	matchWeight := weight
+	if matchWeight < GeneratedMetrics().Typography.VFWeightMedium {
+		matchWeight = GeneratedMetrics().Typography.VFWeightMedium
+	}
 	ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Overflow(style.Clip), style.Gap(0), style.Align(style.Center)).Children(func() {
 		pos := 0
 		for i, tgt := range targets {
@@ -337,10 +362,10 @@ func (app *App) renderFlashTextLine(
 				if pr := []rune(pre); len(pr) > 18 {
 					pre = "…" + string(pr[len(pr)-14:])
 				}
-				ui.Text(pre).Style(style.FontSize(fontSize), style.SingleLine(true), style.TextColor(dimColor))
+				ui.Text(pre).Style(style.FontSize(fontSize), style.FontWeight(weight), style.SingleLine(true), style.TextColor(dimColor))
 			}
 			if end > start {
-				ui.Text(text[start:end]).Style(style.FontSize(fontSize), style.FontWeight(style.Bold), style.SingleLine(true), style.TextColor(baseColor))
+				ui.Text(text[start:end]).Style(style.FontSize(fontSize), style.FontWeight(matchWeight), style.SingleLine(true), style.TextColor(baseColor))
 			}
 			if tgt.Label != "" {
 				ui.Text("["+tgt.Label+"]").
@@ -350,7 +375,7 @@ func (app *App) renderFlashTextLine(
 			pos = end
 		}
 		if pos < len(text) {
-			ui.Text(text[pos:]).Style(style.FontSize(fontSize), style.SingleLine(true), style.MinWidth(0), style.TextColor(dimColor)).TruncateMiddle()
+			applyTruncate(ui.Text(text[pos:]).Style(style.FontSize(fontSize), style.FontWeight(weight), style.SingleLine(true), style.MinWidth(0), style.TextColor(dimColor)))
 		}
 	})
 }

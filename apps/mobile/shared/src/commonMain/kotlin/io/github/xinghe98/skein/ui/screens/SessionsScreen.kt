@@ -2,7 +2,12 @@ package io.github.xinghe98.skein.ui.screens
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -96,6 +101,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -157,6 +163,7 @@ import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
+import io.github.xinghe98.skein.ui.theme.EaseInOutStandard
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
@@ -2136,14 +2143,34 @@ internal fun SkeinSessionRow(
                         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
                         label = "session-card-status-dot",
                     )
+                    val workingDotAlpha = if (statusDot == SessionCardStatusDot.WORKING && !reducedMotion) {
+                        val infiniteTransition = rememberInfiniteTransition(label = "session-working-dot-pulse")
+                        val pulse by infiniteTransition.animateFloat(
+                            initialValue = 0.55f,
+                            targetValue = 1.0f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 1100, easing = EaseInOutStandard),
+                                repeatMode = RepeatMode.Reverse,
+                            ),
+                            label = "session-working-dot-alpha",
+                        )
+                        pulse
+                    } else {
+                        1f
+                    }
                     Box(
                         modifier = Modifier
                             .size(7.dp)
+                            .graphicsLayer { alpha = workingDotAlpha }
                             .clip(CircleShape)
                             .background(dotColor)
                             .semantics { contentDescription = dotLabel },
                     )
                 }
+
+                val isRecededTitle = !session.archived && !selected && !isNeedsApproval && !isError && !isRunning && !session.unread && isSleeping
+                val titleFontWeight = if (isRecededTitle) FontWeight.Normal else FontWeight.Medium
+                val titleColor = if (isRecededTitle) colors.text.copy(alpha = 0.75f) else colors.text
 
                 Column(
                     modifier = Modifier
@@ -2162,11 +2189,11 @@ internal fun SkeinSessionRow(
                             Text(
                                 text = session.title.ifBlank { session.id },
                                 style = MaterialTheme.typography.titleSmall.copy(
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 18.sp,
+                                    fontSize = 14.sp,
+                                    lineHeight = 19.sp,
                                 ),
-                                fontWeight = if (isNeedsApproval || isError || selected || session.unread) FontWeight.Bold else FontWeight.SemiBold,
-                                color = colors.text,
+                                fontWeight = titleFontWeight,
+                                color = titleColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
@@ -2205,9 +2232,10 @@ internal fun SkeinSessionRow(
                             Text(
                                 text = displayProjectName,
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 15.sp,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
                                 ),
+                                fontWeight = FontWeight.Normal,
                                 color = colors.textMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -2232,11 +2260,11 @@ internal fun SkeinSessionRow(
                             Text(
                                 text = session.title.ifBlank { session.id },
                                 style = MaterialTheme.typography.titleSmall.copy(
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 18.sp,
+                                    fontSize = 14.sp,
+                                    lineHeight = 19.sp,
                                 ),
-                                fontWeight = if (isNeedsApproval || isError || selected || session.unread) FontWeight.Bold else FontWeight.SemiBold,
-                                color = colors.text,
+                                fontWeight = titleFontWeight,
+                                color = titleColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
@@ -2262,8 +2290,8 @@ internal fun SkeinSessionRow(
                             Text(
                                 text = "↳",
                                 style = SkeinTypographyTokens.monoSmall.copy(
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 15.sp,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
                                 ),
                                 color = colors.textMuted,
                                 maxLines = 1,
@@ -2279,9 +2307,10 @@ internal fun SkeinSessionRow(
                         Text(
                             text = displayBranch,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.sp,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
                             ),
+                            fontWeight = FontWeight.Normal,
                             color = colors.textMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

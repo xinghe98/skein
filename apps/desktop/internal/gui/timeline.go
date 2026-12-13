@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -30,6 +31,7 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 		pending  bool
 	}
 	ui.Watch(func() titleSyncKey {
+		ensureString(&app.activeThreadIDSig).Get()
 		app.shellRev.Get()
 		app.sidebarRev.Get()
 		app.timelineRev.Get()
@@ -91,6 +93,7 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 
 	renderHostStatusPills := func(reconnectTimeout time.Duration) {
 		ui.Dynamic(func() {
+			ensureString(&app.activeThreadIDSig).Get()
 			app.shellRev.Get()
 			app.sidebarRev.Get()
 			app.timelineRev.Get()
@@ -268,6 +271,7 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 				projectID  string
 			}
 			ui.DynamicOn(func() headerTargetKey {
+				ensureString(&app.activeThreadIDSig).Get()
 				app.shellRev.Get()
 				app.sidebarRev.Get()
 				if cur := app.activeThread(); cur != nil {
@@ -616,6 +620,7 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 			})
 
 			ui.Show(func() bool {
+				ensureString(&app.activeThreadIDSig).Get()
 				app.shellRev.Get()
 				app.sidebarRev.Get()
 				return app.activeThread() != nil || app.activeProject() != nil
@@ -1143,6 +1148,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 	c := ui.Current()
 
 	listItems := ui.NewMemoFunc(func() []timelineRowItem {
+		ensureString(&app.activeThreadIDSig).Get()
 		app.timelineRev.Get()
 		app.sidebarRev.Get()
 		app.shellRev.Get()
@@ -5093,11 +5099,98 @@ func timelineShowsTurnRail(msgCount int, scrollMaxY float32) bool {
 	return msgCount >= timelineTurnRailMinMsgs && scrollMaxY > 0
 }
 
+const maxTurnRailTicks = 64
+
 type turnRailEntry struct {
 	idx      int
 	threadID string
 	msgID    int
 	role     protocol.MessageRole
+}
+
+// sampleTurnRailEntries caps long conversations to at most maxTicks uniform
+// ticks while guaranteeing the first message, the active message (if valid),
+// and the last message remain represented with their exact original indices.
+func sampleTurnRailEntries(items []timelineRowItem, activeIdx int, maxTicks int) []turnRailEntry {
+	n := len(items)
+	if n == 0 {
+		return nil
+	}
+	if maxTicks <= 0 || n <= maxTicks {
+		out := make([]turnRailEntry, n)
+		for i, it := range items {
+			out[i] = turnRailEntry{
+				idx:      i,
+				threadID: it.threadID,
+				msgID:    it.msgID,
+				role:     it.role,
+			}
+		}
+		return out
+	}
+	if maxTicks == 1 {
+		idx := 0
+		if activeIdx >= 0 && activeIdx < n {
+			idx = activeIdx
+		}
+		it := items[idx]
+		return []turnRailEntry{{
+			idx:      idx,
+			threadID: it.threadID,
+			msgID:    it.msgID,
+			role:     it.role,
+		}}
+	}
+
+	indices := make([]int, maxTicks)
+	for slot := 0; slot < maxTicks; slot++ {
+		indices[slot] = slot * (n - 1) / (maxTicks - 1)
+	}
+	indices[0] = 0
+	indices[maxTicks-1] = n - 1
+
+	if activeIdx > 0 && activeIdx < n-1 && maxTicks >= 3 {
+		found := false
+		nearestSlot := 1
+		nearestDist := n
+		for slot := 0; slot < maxTicks; slot++ {
+			if indices[slot] == activeIdx {
+				found = true
+				break
+			}
+			if slot > 0 && slot < maxTicks-1 {
+				d := indices[slot] - activeIdx
+				if d < 0 {
+					d = -d
+				}
+				if d < nearestDist {
+					nearestDist = d
+					nearestSlot = slot
+				}
+			}
+		}
+		if !found {
+			indices[nearestSlot] = activeIdx
+		}
+	}
+
+	sort.Ints(indices)
+	out := make([]turnRailEntry, 0, len(indices))
+	prev := -1
+	for _, idx := range indices {
+		if idx == prev || idx < 0 || idx >= n {
+			continue
+		}
+		prev = idx
+		it := items[idx]
+		out = append(out, turnRailEntry{
+			idx:      idx,
+			threadID: it.threadID,
+			msgID:    it.msgID,
+			role:     it.role,
+		})
+	}
+	return out
 }
 
 // renderTimelineTurnRail draws the long-conversation minimap on the right,
@@ -5133,17 +5226,13 @@ func (app *App) renderTimelineTurnRail(_ ThemeSpec, listItems *ui.Memo[[]timelin
 		).
 		Children(func() {
 			ui.For(func() []turnRailEntry {
+				app.timelineRev.Get()
 				items := listItems.Get()
-				out := make([]turnRailEntry, len(items))
-				for i, it := range items {
-					out[i] = turnRailEntry{
-						idx:      i,
-						threadID: it.threadID,
-						msgID:    it.msgID,
-						role:     it.role,
-					}
+				activeMsgIdx := app.focusedMsgIdx
+				if activeMsgIdx < 0 || activeMsgIdx >= len(items) {
+					activeMsgIdx = len(items) - 1
 				}
-				return out
+				return sampleTurnRailEntries(items, activeMsgIdx, maxTurnRailTicks)
 			}, func(e turnRailEntry) timelineRowKey {
 				return timelineRowKey{threadID: e.threadID, msgID: e.msgID}
 			}, func(e turnRailEntry) {

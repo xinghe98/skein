@@ -8,6 +8,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.state.SkeinThemeId
+import io.github.xinghe98.skein.ui.components.INLINE_LINKED_CACHE_MAX_ENTRIES
+import io.github.xinghe98.skein.ui.components.INLINE_PLAIN_CACHE_MAX_ENTRIES
 import io.github.xinghe98.skein.ui.components.MarkdownAlertKind
 import io.github.xinghe98.skein.ui.components.MarkdownBlock
 import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
@@ -15,8 +17,10 @@ import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.MarkdownParser
 import io.github.xinghe98.skein.ui.components.TableColumnAlign
 import io.github.xinghe98.skein.ui.components.buildInlineMarkdownAnnotated
+import io.github.xinghe98.skein.ui.components.clearInlineMarkdownCache
 import io.github.xinghe98.skein.ui.components.formatFileLinkDisplayLabel
 import io.github.xinghe98.skein.ui.components.formatFingerprintGrouped
+import io.github.xinghe98.skein.ui.components.inlineMarkdownCacheSize
 import io.github.xinghe98.skein.ui.components.parseMarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.percentDecodeUtf8
 import io.github.xinghe98.skein.ui.components.resolveInlineCodeFileLink
@@ -535,6 +539,73 @@ class MarkdownRendererTest {
                     it.item.color == lightColors.textMuted &&
                     it.item.background == lightColors.textMuted.copy(alpha = 0.09f)
             },
+        )
+    }
+
+    @Test
+    fun `MarkdownParser LRU cache returns consistent blocks and enforces upper bound`() {
+        MarkdownParser.clearParseCache()
+        val sample = """
+            ## Cache Verification
+
+            - First bullet with **bold**
+            - Second bullet with `code`
+        """.trimIndent()
+
+        val first = MarkdownParser.parse(sample)
+        val second = MarkdownParser.parse(sample)
+        assertEquals(first, second)
+        assertEquals(1, MarkdownParser.parseCacheSize())
+
+        val overflowCount = MarkdownParser.PARSE_CACHE_MAX_ENTRIES + 40
+        for (i in 0 until overflowCount) {
+            val md = "### Heading $i\n\nParagraph content for item **$i**."
+            val parsed = MarkdownParser.parse(md)
+            assertEquals(2, parsed.size)
+            assertEquals(MarkdownBlock.Heading(3, "Heading $i"), parsed[0])
+        }
+        assertEquals(MarkdownParser.PARSE_CACHE_MAX_ENTRIES, MarkdownParser.parseCacheSize())
+        // Re-parsing an evicted entry still produces identical blocks cleanly
+        assertEquals(first, MarkdownParser.parse(sample))
+        assertEquals(MarkdownParser.PARSE_CACHE_MAX_ENTRIES, MarkdownParser.parseCacheSize())
+    }
+
+    @Test
+    fun `inline markdown LRU cache stays bounded and isolates per-caller link click handlers`() {
+        clearInlineMarkdownCache()
+        val samplePlain = "Status: **ready** with `build_ok` token"
+        val plainA = buildInlineMarkdownAnnotated(samplePlain, darkColors)
+        val plainB = buildInlineMarkdownAnnotated(samplePlain, darkColors)
+        assertEquals(plainA, plainB)
+        assertEquals(1, inlineMarkdownCacheSize())
+
+        for (i in 0 until INLINE_PLAIN_CACHE_MAX_ENTRIES + 30) {
+            val ann = buildInlineMarkdownAnnotated("Item **$i** with `code_$i`", darkColors)
+            assertEquals("Item $i with code_$i", ann.text)
+        }
+        assertEquals(INLINE_PLAIN_CACHE_MAX_ENTRIES, inlineMarkdownCacheSize())
+
+        // Link-bearing inline markdown must never bleed stale onLinkClick handlers across callers
+        val clickedA = mutableListOf<MarkdownLinkTarget>()
+        val clickedB = mutableListOf<MarkdownLinkTarget>()
+        val linkedText = "See [Skein Docs](https://example.com/skein) for details"
+        val annA = buildInlineMarkdownAnnotated(linkedText, darkColors, onLinkClick = clickedA::add)
+        val annB = buildInlineMarkdownAnnotated(linkedText, darkColors, onLinkClick = clickedB::add)
+
+        val linkA = annA.getLinkAnnotations(0, annA.length).single().item as LinkAnnotation.Clickable
+        val linkB = annB.getLinkAnnotations(0, annB.length).single().item as LinkAnnotation.Clickable
+        linkA.linkInteractionListener?.onClick(linkA)
+        linkB.linkInteractionListener?.onClick(linkB)
+
+        assertEquals(listOf(MarkdownLinkTarget.WebUrl("https://example.com/skein")), clickedA)
+        assertEquals(listOf(MarkdownLinkTarget.WebUrl("https://example.com/skein")), clickedB)
+
+        for (i in 0 until INLINE_LINKED_CACHE_MAX_ENTRIES + 20) {
+            buildInlineMarkdownAnnotated("Link [$i](https://example.com/$i)", darkColors)
+        }
+        assertTrue(
+            "Inline markdown cache must stay bounded at plain + linked capacities",
+            inlineMarkdownCacheSize() <= INLINE_PLAIN_CACHE_MAX_ENTRIES + INLINE_LINKED_CACHE_MAX_ENTRIES,
         )
     }
 }

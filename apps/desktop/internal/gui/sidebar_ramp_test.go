@@ -22,10 +22,15 @@ func TestSidebarRowStateRampAllThemesBothLayouts(t *testing.T) {
 				mode = "inset"
 			}
 			hover, selected := sidebarRowStateBg(spec, inset)
+			pressed := sidebarRowPressedBg(spec, inset)
 			hr := ContrastRatio(hover, surface)
+			pr := ContrastRatio(pressed, surface)
 			sr := ContrastRatio(selected, surface)
 			if hr < 1.08 || hr > 1.15 {
 				t.Errorf("%s/%s hover contrast %.3f outside [1.08,1.15] (surface %v hover %v)", spec.Name, mode, hr, surface, hover)
+			}
+			if pr <= hr || pr >= sr {
+				t.Errorf("%s/%s pressed contrast %.3f must sit strictly between hover %.3f and selected %.3f", spec.Name, mode, pr, hr, sr)
 			}
 			if sr < 1.17 || sr > 1.35 {
 				t.Errorf("%s/%s selected contrast %.3f outside [1.17,1.35] (surface %v selected %v)", spec.Name, mode, sr, surface, selected)
@@ -33,13 +38,13 @@ func TestSidebarRowStateRampAllThemesBothLayouts(t *testing.T) {
 			if sr-hr < 0.07 {
 				t.Errorf("%s/%s selected-hover delta %.3f < 0.07", spec.Name, mode, sr-hr)
 			}
-			ls, lh, lsel := relativeLuminance(surface), relativeLuminance(hover), relativeLuminance(selected)
+			ls, lh, lp, lsel := relativeLuminance(surface), relativeLuminance(hover), relativeLuminance(pressed), relativeLuminance(selected)
 			if spec.Dark {
-				if !(ls < lh && lh < lsel) {
-					t.Errorf("%s/%s dark ramp must lighten monotonically: %f < %f < %f", spec.Name, mode, ls, lh, lsel)
+				if !(ls < lh && lh < lp && lp < lsel) {
+					t.Errorf("%s/%s dark ramp must lighten monotonically: %f < %f < %f < %f", spec.Name, mode, ls, lh, lp, lsel)
 				}
-			} else if !(ls > lh && lh > lsel) {
-				t.Errorf("%s/%s light ramp must darken monotonically: %f > %f > %f", spec.Name, mode, ls, lh, lsel)
+			} else if !(ls > lh && lh > lp && lp > lsel) {
+				t.Errorf("%s/%s light ramp must darken monotonically: %f > %f > %f > %f", spec.Name, mode, ls, lh, lp, lsel)
 			}
 		}
 	}

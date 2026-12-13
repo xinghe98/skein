@@ -100,8 +100,10 @@ func prepareRenderTheme(spec ThemeSpec) ThemeSpec {
 	tok.PrimaryBtnHoverBg = windowsGrayscaleSurface(tok.PrimaryBtnHoverBg)
 	tok.PrimaryBtnActiveBg = windowsGrayscaleSurface(tok.PrimaryBtnActiveBg)
 	tok.SidebarHoverBg = windowsGrayscaleSurface(tok.SidebarHoverBg)
+	tok.SidebarPressedBg = windowsGrayscaleSurface(tok.SidebarPressedBg)
 	tok.SidebarSelectedBg = windowsGrayscaleSurface(tok.SidebarSelectedBg)
 	tok.InsetSidebarHoverBg = windowsGrayscaleSurface(tok.InsetSidebarHoverBg)
+	tok.InsetSidebarPressedBg = windowsGrayscaleSurface(tok.InsetSidebarPressedBg)
 	tok.InsetSidebarSelectedBg = windowsGrayscaleSurface(tok.InsetSidebarSelectedBg)
 	out.Tokens = tok
 

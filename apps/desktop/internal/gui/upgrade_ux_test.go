@@ -448,10 +448,16 @@ sidebar_view = "attention"
 		t.Fatalf("expected default sidebar view 'attention', got %q", app.SidebarView())
 	}
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return tt.HasText("Working") &&
+		workingHits := 0
+		for _, txt := range tt.Texts() {
+			if txt == "Working" {
+				workingHits++
+			}
+		}
+		return workingHits >= 3 &&
+			!tt.HasText("◌ Working") &&
 			tt.HasText("2 need you") &&
 			tt.HasText("⚠ Approval") &&
-			tt.HasText("◌ Working") &&
 			tt.HasText("✕ Error") &&
 			tt.HasText("feat/live-worker") &&
 			tt.HasText("fix/err-branch")

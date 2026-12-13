@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -53,6 +54,7 @@ import io.github.xinghe98.skein.protocol.ContextWindowFallback
 import io.github.xinghe98.skein.protocol.ContextWindowUsage
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.ui.screens.formatCompactTokens
+import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinSurfaceTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -146,6 +148,7 @@ fun ComposerContextEdgeReadout(
         ContextUsageLevel.fromWireValue(usage.level)
     }
     val fillColor = contextUsageFillColor(level, tokens)
+    val isFramed = level != ContextUsageLevel.NORMAL || expanded
     val textColor = when {
         level != ContextUsageLevel.NORMAL -> fillColor
         expanded -> colors.text
@@ -154,13 +157,15 @@ fun ComposerContextEdgeReadout(
     val containerColor = when {
         level != ContextUsageLevel.NORMAL -> fillColor.copy(alpha = 0.13f)
         expanded -> SkeinTheme.chipBg
-        else -> SkeinTheme.chipBg.copy(alpha = 0.62f)
+        else -> Color.Transparent
     }
-    val borderColor = when {
-        level != ContextUsageLevel.NORMAL -> fillColor.copy(alpha = 0.36f)
-        expanded -> colors.borderControl
-        else -> tokens.hairlineBorder
+    val borderStroke = when {
+        level != ContextUsageLevel.NORMAL -> BorderStroke(0.5.dp, fillColor.copy(alpha = 0.36f))
+        expanded -> BorderStroke(0.5.dp, colors.borderControl)
+        else -> null
     }
+    val readoutShape = if (isFramed) RoundedCornerShape(7.dp) else RoundedCornerShape(6.dp)
+    val horizontalPad = if (isFramed) 6.dp else 4.dp
     val tabularMono = remember {
         SkeinTypographyTokens.monoSmall.copy(
             fontSize = 11.sp,
@@ -186,9 +191,10 @@ fun ComposerContextEdgeReadout(
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = 36.dp)
+            .clip(readoutShape)
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = ripple(color = colors.text.copy(alpha = 0.10f)),
                 role = Role.Button,
                 onClick = onToggleExpanded,
             )
@@ -199,15 +205,13 @@ fun ComposerContextEdgeReadout(
     ) {
         Surface(
             modifier = Modifier.skeinPressScale(interaction, pressedScale = 0.96f),
-            shape = RoundedCornerShape(8.dp),
+            shape = readoutShape,
             color = containerColor,
             contentColor = textColor,
-            border = BorderStroke(0.5.dp, borderColor),
+            border = borderStroke,
         ) {
             Row(
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 28.dp)
-                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = horizontalPad, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -312,12 +316,12 @@ internal fun allocateComposerMetaRowWidths(
 }
 
 /**
- * Redesigned single-row non-scrolling composer top metadata bar.
+ * Single-row non-scrolling composer top metadata bar.
  *
- * Renders the Access Mode (+ Plan) pill, the Branch / Worktree switcher pill (or quiet
- * Folder badge for non-Git workspaces), and the right-aligned percentage-only context
- * readout pill in one deterministic layout so the branch switcher is never hidden behind
- * horizontal scroll or clipped off narrow phone screens.
+ * Renders the Access Mode (+ Plan) borderless TextButton, the Branch / Worktree switcher
+ * borderless TextButton (or quiet Folder label for non-Git workspaces), and the right-aligned
+ * percentage-only context readout in one deterministic layout so the branch switcher is never
+ * hidden behind horizontal scroll or clipped off narrow phone screens.
  */
 @Composable
 fun ComposerTopMetaRow(
@@ -349,16 +353,6 @@ fun ComposerTopMetaRow(
     }
     val planShort = skeinString(SkeinStr.access_plan_short)
     val accessA11y = if (isPlanMode) "$accessTitle · $planShort" else accessTitle
-    val accessBg = if (isPlanMode) {
-        tokens.statusPlan.copy(alpha = 0.12f)
-    } else {
-        SkeinTheme.chipBg.copy(alpha = 0.62f)
-    }
-    val accessBorder = if (isPlanMode) {
-        tokens.statusPlan.copy(alpha = 0.34f)
-    } else {
-        tokens.hairlineBorder
-    }
     val accessInk = if (isPlanMode) tokens.statusPlan else colors.textMuted
 
     val branchDisplay = branchLabel.ifBlank { "main" }
@@ -372,18 +366,7 @@ fun ComposerTopMetaRow(
             append(newTag)
         }
     }
-    val branchBg = if (isNewWorktreeDraft) {
-        colors.activeControlTint.copy(alpha = 0.12f)
-    } else {
-        SkeinTheme.chipBg.copy(alpha = 0.62f)
-    }
-    val branchBorder = if (isNewWorktreeDraft) {
-        colors.activeControlTint.copy(alpha = 0.34f)
-    } else {
-        tokens.hairlineBorder
-    }
-    val branchTextInk = if (isNewWorktreeDraft) colors.activeControlTint else colors.text
-    val branchChromeInk = if (isNewWorktreeDraft) colors.activeControlTint else colors.textMuted
+    val branchInk = if (isNewWorktreeDraft) colors.activeControlTint else colors.textMuted
 
     val pillLabelStyle = MaterialTheme.typography.labelSmall.copy(
         fontSize = 11.5.sp,
@@ -400,14 +383,15 @@ fun ComposerTopMetaRow(
             .padding(horizontal = 14.dp)
             .padding(bottom = 2.dp),
         content = {
-            // Slot 0: Access Mode (+ Plan) interactive pill
+            // Slot 0: Access Mode (+ Plan) borderless TextButton
             val accessInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .defaultMinSize(minHeight = 36.dp)
+                    .clip(RoundedCornerShape(6.dp))
                     .clickable(
                         interactionSource = accessInteraction,
-                        indication = null,
+                        indication = ripple(color = colors.text.copy(alpha = 0.10f)),
                         role = Role.Button,
                         onClick = onOpenAccessSheet,
                     )
@@ -416,43 +400,98 @@ fun ComposerTopMetaRow(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Surface(
-                    modifier = Modifier.skeinPressScale(accessInteraction, pressedScale = 0.96f),
-                    shape = RoundedCornerShape(8.dp),
-                    color = accessBg,
-                    contentColor = accessInk,
-                    border = BorderStroke(0.5.dp, accessBorder),
+                Row(
+                    modifier = Modifier
+                        .skeinPressScale(accessInteraction, pressedScale = 0.96f)
+                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(
+                        imageVector = accessIcon,
+                        contentDescription = null,
+                        tint = accessInk,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = accessTitle,
+                        color = accessInk,
+                        style = pillLabelStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isPlanMode) {
+                        Text(
+                            text = "· $planShort",
+                            color = tokens.statusPlan,
+                            style = pillLabelStyle.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = accessInk,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+
+            // Slot 1: Branch / Worktree switcher borderless TextButton (Git) or quiet Folder label (non-Git)
+            if (isGitProject) {
+                val branchInteraction = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 36.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(
+                            interactionSource = branchInteraction,
+                            indication = ripple(color = colors.text.copy(alpha = 0.10f)),
+                            role = Role.Button,
+                            onClick = onOpenWhereSheet,
+                        )
+                        .semantics {
+                            contentDescription = branchA11y
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
                     Row(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 28.dp)
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                            .skeinPressScale(branchInteraction, pressedScale = 0.96f)
+                            .padding(horizontal = 4.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Icon(
-                            imageVector = accessIcon,
-                            contentDescription = null,
-                            tint = accessInk,
-                            modifier = Modifier.size(12.dp),
+                        Text(
+                            text = "⎇",
+                            color = branchInk,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
                         )
                         Text(
-                            text = accessTitle,
-                            color = accessInk,
+                            text = branchDisplay,
+                            color = branchInk,
                             style = pillLabelStyle,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (isPlanMode) {
+                        if (isNewWorktreeDraft) {
                             Surface(
                                 shape = RoundedCornerShape(5.dp),
-                                color = tokens.statusPlan.copy(alpha = 0.16f),
+                                color = colors.activeControlTint.copy(alpha = 0.16f),
                             ) {
                                 Text(
-                                    text = planShort,
-                                    color = tokens.statusPlan,
+                                    text = newTag,
+                                    color = colors.activeControlTint,
                                     style = microBadgeStyle,
                                     maxLines = 1,
                                     softWrap = false,
@@ -463,85 +502,9 @@ fun ComposerTopMetaRow(
                         Icon(
                             imageVector = Icons.Outlined.KeyboardArrowDown,
                             contentDescription = null,
-                            tint = accessInk,
+                            tint = branchInk,
                             modifier = Modifier.size(13.dp),
                         )
-                    }
-                }
-            }
-
-            // Slot 1: Branch / Worktree switcher pill (Git) or quiet Folder badge (non-Git)
-            if (isGitProject) {
-                val branchInteraction = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 36.dp)
-                        .clickable(
-                            interactionSource = branchInteraction,
-                            indication = null,
-                            role = Role.Button,
-                            onClick = onOpenWhereSheet,
-                        )
-                        .semantics {
-                            contentDescription = branchA11y
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        modifier = Modifier.skeinPressScale(branchInteraction, pressedScale = 0.96f),
-                        shape = RoundedCornerShape(8.dp),
-                        color = branchBg,
-                        contentColor = branchTextInk,
-                        border = BorderStroke(0.5.dp, branchBorder),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 28.dp)
-                                .padding(horizontal = 7.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "⎇",
-                                color = branchChromeInk,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                            Text(
-                                text = branchDisplay,
-                                color = branchTextInk,
-                                style = pillLabelStyle,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (isNewWorktreeDraft) {
-                                Surface(
-                                    shape = RoundedCornerShape(5.dp),
-                                    color = colors.activeControlTint.copy(alpha = 0.16f),
-                                ) {
-                                    Text(
-                                        text = newTag,
-                                        color = colors.activeControlTint,
-                                        style = microBadgeStyle,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                    )
-                                }
-                            }
-                            Icon(
-                                imageVector = Icons.Outlined.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = branchChromeInk,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
                     }
                 }
             } else {
@@ -549,35 +512,26 @@ fun ComposerTopMetaRow(
                     modifier = Modifier.defaultMinSize(minHeight = 36.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = SkeinTheme.chipBg.copy(alpha = 0.42f),
-                        contentColor = colors.textMuted,
-                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 28.dp)
-                                .padding(horizontal = 7.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.FolderOpen,
-                                contentDescription = null,
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = skeinString(SkeinStr.workspace_kind_folder_badge),
-                                color = colors.textMuted,
-                                style = pillLabelStyle,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Outlined.FolderOpen,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = skeinString(SkeinStr.workspace_kind_folder_badge),
+                            color = colors.textMuted,
+                            style = pillLabelStyle,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
                     }
                 }
             }
@@ -698,6 +652,7 @@ fun ComposerTopMetaRow(
 private data class ContextDetailChip(
     val label: String,
     val tint: Color,
+    val isLive: Boolean = false,
 )
 
 /**
@@ -769,6 +724,7 @@ fun ComposerContextDetailStrip(
                 ContextDetailChip(
                     label = skeinString(SkeinStr.timeline_turn_metrics_live),
                     tint = tokens.statusWorking,
+                    isLive = true,
                 ),
             )
         }
@@ -814,18 +770,45 @@ fun ComposerContextDetailStrip(
                 )
                 chips.forEach { chip ->
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = SkeinTheme.chipBg.copy(alpha = 0.65f),
+                        shape = if (chip.isLive) CircleShape else RoundedCornerShape(6.dp),
+                        color = if (chip.isLive) {
+                            chip.tint.copy(alpha = 0.14f)
+                        } else {
+                            SkeinTheme.chipBg.copy(alpha = 0.65f)
+                        },
                     ) {
-                        Text(
-                            text = chip.label,
-                            color = chip.tint,
-                            style = tabularMono,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                        )
+                        if (chip.isLive) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                BraidedThinkingIndicator(
+                                    color = chip.tint,
+                                    mutedColor = chip.tint.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(width = 14.dp, height = 10.dp),
+                                )
+                                Text(
+                                    text = chip.label,
+                                    color = chip.tint,
+                                    style = tabularMono,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = chip.label,
+                                color = chip.tint,
+                                style = tabularMono,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            )
+                        }
                     }
                 }
             }

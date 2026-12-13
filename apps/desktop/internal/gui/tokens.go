@@ -88,11 +88,13 @@ type SurfaceTokens struct {
 
 	// Sidebar row state ramp (signoff 1A). Derived from the sidebar surface the
 	// rows actually sit on: SidebarBg for the flat layout, CardBg for inset
-	// cards. Both steps move toward Text in the same direction so hover and
-	// selected never invert; selected rows carry no hard border.
+	// cards. All steps move toward Text in the same direction so hover, pressed,
+	// and selected never invert; selected rows carry no hard border.
 	SidebarHoverBg         s.Color
+	SidebarPressedBg       s.Color
 	SidebarSelectedBg      s.Color
 	InsetSidebarHoverBg    s.Color
+	InsetSidebarPressedBg  s.Color
 	InsetSidebarSelectedBg s.Color
 
 	// IdentityPalette is a six-hue low-chroma categorical palette for project
@@ -107,6 +109,7 @@ const identityPaletteSize = 6
 // Acceptance windows: hover 1.08–1.15, selected 1.17–1.35, selected-hover ≥ 0.07.
 const (
 	sidebarHoverContrastTarget    = 1.105
+	sidebarPressedContrastTarget  = 1.165
 	sidebarSelectedContrastTarget = 1.235
 )
 

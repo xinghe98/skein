@@ -852,24 +852,24 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		if params.Archived != nil {
 			archived = *params.Archived
 		}
-		if archived {
-			_ = s.orch.CloseSession(params.SessionID)
+		sessionID := strings.TrimSpace(params.SessionID)
+		if archived && sessionID != "" {
 			if s.peerAuth != nil {
-				s.peerAuth.RevokeSession(params.SessionID)
+				s.peerAuth.RevokeSession(sessionID)
 			}
-			s.closePeerConnsForSession(params.SessionID)
+			s.closePeerConnsForSession(sessionID)
 			if s.peerCoord != nil {
-				s.peerCoord.ClearSessionState(params.SessionID)
+				s.peerCoord.ClearSessionState(sessionID)
 			}
 		}
-		if err := s.store.ArchiveSession(ctx, params.SessionID, archived); err != nil {
+		if _, err := s.orch.ArchiveSession(ctx, sessionID, archived); err != nil {
 			return nil, err
 		}
 		if s.peerPresence != nil {
 			if archived {
-				s.peerPresence.NotifySessionRemoved(params.SessionID)
+				s.peerPresence.NotifySessionRemoved(sessionID)
 			} else {
-				s.peerPresence.RefreshSession(ctx, params.SessionID)
+				s.peerPresence.RefreshSession(ctx, sessionID)
 			}
 		}
 		return map[string]bool{"ok": true}, nil

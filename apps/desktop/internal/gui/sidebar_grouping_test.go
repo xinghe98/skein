@@ -230,10 +230,13 @@ func TestSidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 	}, "all mock sessions hydrated into sidebar")
 
 	// Verify semantic badges & colored harness brand logos for all 4 harnesses.
-	for _, want := range []string{"◌ Working", "✕ Error", "PO", "WO"} {
+	for _, want := range []string{"Working", "✕ Error", "PO", "WO"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing expected sidebar card element %q; texts=%v", want, tt.Texts())
 		}
+	}
+	if tt.HasText("◌ Working") {
+		t.Fatalf("static unicode '◌ Working' badge must be replaced by animated GPU loader + Working text; texts=%v", tt.Texts())
 	}
 	for _, brand := range []string{"Codex", "OMP", "OpenCode", "Antigravity"} {
 		if !tt.HasText(brand) {
@@ -246,24 +249,6 @@ func TestSidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 		}
 	}
 
-	// 1. Working section starts expanded with count 1 and card visible.
-	workingBtn := requireAccess(t, tt, ui.RoleButton, "Working")
-	if !tt.HasText("◌ Working") {
-		t.Fatalf("expected Working card expanded by default; texts=%v", tt.Texts())
-	}
-	// Click Working header -> collapses Working drawer (hides ◌ Working badge while keeping header visible).
-	tt.ClickAt(ui.Point{X: workingBtn.Bounds.X + workingBtn.Bounds.W/2, Y: workingBtn.Bounds.Y + workingBtn.Bounds.H/2})
-	if tt.HasText("◌ Working") {
-		t.Fatalf("expected Working drawer collapsed after clicking Working header; texts=%v", tt.Texts())
-	}
-	// Click Working header again -> expands back cleanly.
-	workingBtn = requireAccess(t, tt, ui.RoleButton, "Working")
-	tt.ClickAt(ui.Point{X: workingBtn.Bounds.X + workingBtn.Bounds.W/2, Y: workingBtn.Bounds.Y + workingBtn.Bounds.H/2})
-	if !tt.HasText("◌ Working") {
-		t.Fatalf("expected Working drawer re-expanded after second click; texts=%v", tt.Texts())
-	}
-
-	// 2. Settled section starts collapsed and contains ONLY overflow threads (not in main list!).
 	countButtonsNamed := func(name string) int {
 		n := 0
 		for _, a := range tt.AccessAll() {
@@ -273,6 +258,25 @@ func TestSidebarWorkingAndSettledCollapsibleSections(t *testing.T) {
 		}
 		return n
 	}
+
+	// 1. Working section starts expanded with count 1 and card visible.
+	workingBtn := requireAccess(t, tt, ui.RoleButton, "Working")
+	if n := countButtonsNamed("Add Expiring Draft Share Links"); n != 1 {
+		t.Fatalf("expected Working card expanded by default (count=1), got %d; texts=%v", n, tt.Texts())
+	}
+	// Click Working header -> collapses Working drawer (hides Working card & status badge while keeping header visible).
+	tt.ClickAt(ui.Point{X: workingBtn.Bounds.X + workingBtn.Bounds.W/2, Y: workingBtn.Bounds.Y + workingBtn.Bounds.H/2})
+	if n := countButtonsNamed("Add Expiring Draft Share Links"); n != 0 {
+		t.Fatalf("expected Working drawer collapsed after clicking Working header (count=0), got %d; texts=%v", n, tt.Texts())
+	}
+	// Click Working header again -> expands back cleanly.
+	workingBtn = requireAccess(t, tt, ui.RoleButton, "Working")
+	tt.ClickAt(ui.Point{X: workingBtn.Bounds.X + workingBtn.Bounds.W/2, Y: workingBtn.Bounds.Y + workingBtn.Bounds.H/2})
+	if n := countButtonsNamed("Add Expiring Draft Share Links"); n != 1 {
+		t.Fatalf("expected Working drawer re-expanded after second click (count=1), got %d; texts=%v", n, tt.Texts())
+	}
+
+	// 2. Settled section starts collapsed and contains ONLY overflow threads (not in main list!).
 	if n := countButtonsNamed("Built-in Screenshot Cropping"); n != 1 {
 		t.Fatalf("expected main settled thread rendered once, got %d", n)
 	}

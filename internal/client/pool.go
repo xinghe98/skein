@@ -267,6 +267,51 @@ func (p *Pool) Snapshot() StateSnapshot {
 	return snap
 }
 
+// SessionPanelState returns the latest diff and plan payloads for sessionID
+// (falling back to worktreeID for diffs) without deep-copying the full pool snapshot.
+func (p *Pool) SessionPanelState(sessionID, worktreeID string) (diff protocol.DiffUpdatedPayload, hasDiff bool, plan []protocol.PlanStep, hasPlan bool) {
+	if p == nil {
+		return protocol.DiffUpdatedPayload{}, false, nil, false
+	}
+	sid := strings.TrimSpace(sessionID)
+	wtID := strings.TrimSpace(worktreeID)
+
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	if p.proj == nil {
+		return protocol.DiffUpdatedPayload{}, false, nil, false
+	}
+
+	if sid != "" {
+		if d, ok := p.proj.diffs[sid]; ok {
+			diff = cloneDiffPayload(d)
+			hasDiff = true
+		}
+	}
+	if !hasDiff && wtID != "" {
+		if d, ok := p.proj.diffs[wtID]; ok {
+			diff = cloneDiffPayload(d)
+			hasDiff = true
+		} else {
+			for _, d := range p.proj.diffs {
+				if d.WorktreeID == wtID {
+					diff = cloneDiffPayload(d)
+					hasDiff = true
+					break
+				}
+			}
+		}
+	}
+	if sid != "" {
+		if steps, ok := p.proj.plans[sid]; ok {
+			plan = cloneNonNilSlice(steps)
+			hasPlan = true
+		}
+	}
+	return diff, hasDiff, plan, hasPlan
+}
+
 // Hosts returns the ordered slice of HostState entries currently registered.
 func (p *Pool) Hosts() []HostState {
 	p.mu.RLock()
@@ -2254,6 +2299,12 @@ func (p *Pool) ListSessions(ctx context.Context, hostID, projectID string, inclu
 	}
 
 	trimmedHostID := strings.TrimSpace(hostID)
+	trimmedProjectID := strings.TrimSpace(projectID)
+	var returnedIDs map[string]struct{}
+	if !includeArchived {
+		returnedIDs = make(map[string]struct{}, len(list))
+	}
+
 	p.mu.Lock()
 	for i := range list {
 		if trimmedHostID != "" {
@@ -2275,7 +2326,23 @@ func (p *Pool) ListSessions(ctx context.Context, hostID, projectID string, inclu
 			}
 			continue
 		}
+		if !includeArchived && list[i].ID != "" {
+			returnedIDs[list[i].ID] = struct{}{}
+		}
 		p.proj.upsertAuthoritativeSession(list[i], false)
+	}
+	if !includeArchived {
+		for sid, sess := range p.proj.sessions {
+			if strings.TrimSpace(sess.HostID) != trimmedHostID {
+				continue
+			}
+			if trimmedProjectID != "" && strings.TrimSpace(sess.ProjectID) != trimmedProjectID {
+				continue
+			}
+			if _, ok := returnedIDs[sid]; !ok {
+				p.proj.evictSessionProjection(sid)
+			}
+		}
 	}
 	p.mu.Unlock()
 	p.notifySubscribers()

@@ -3,8 +3,13 @@ package io.github.xinghe98.skein
 import androidx.compose.ui.graphics.vector.PathNode
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
+import io.github.xinghe98.skein.protocol.ActivityItem
+import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.Session
+import io.github.xinghe98.skein.protocol.ThoughtBlock
+import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.state.InMemoryAppPreferences
 import io.github.xinghe98.skein.state.SkeinUiState
@@ -20,6 +25,9 @@ import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.parseBrandPathNodes
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
+import io.github.xinghe98.skein.ui.screens.AssistantHeaderVisual
+import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
+import io.github.xinghe98.skein.ui.screens.resolveAssistantHeaderVisual
 import io.github.xinghe98.skein.ui.theme.ActivityLoaderKind
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.classifyActivityLoaderKind
@@ -281,5 +289,104 @@ class BrandAndMotionParityTest {
                 1e-5f,
             )
         }
+    }
+
+    @Test
+    fun `resolveAssistantHeaderVisual keeps loader animated during streaming prose and active work`() {
+        fun sampleBlock(
+            content: String = "",
+            isStreaming: Boolean = false,
+            isSyntheticPlaceholder: Boolean = false,
+            thoughts: List<ThoughtBlock> = emptyList(),
+            toolCalls: List<ToolCallState> = emptyList(),
+            activitySummary: ActivitySummary = ActivitySummary(),
+        ) = TimelineDisplayItem.AssistantTurnBlock(
+            key = "k-1",
+            turnId = "t-1",
+            harness = ProtocolConstants.HARNESS_OMP,
+            message = if (content.isNotEmpty()) {
+                TimelineMessage(
+                    id = "m-1",
+                    role = ProtocolConstants.ROLE_ASSISTANT,
+                    content = content,
+                    streaming = isStreaming,
+                )
+            } else {
+                null
+            },
+            thoughts = thoughts,
+            toolCalls = toolCalls,
+            pinnedSubagents = emptyList(),
+            regularWorkLogs = emptyList(),
+            activitySummary = activitySummary,
+            isStreaming = isStreaming,
+            isSyntheticPlaceholder = isSyntheticPlaceholder,
+            showDiffSummary = false,
+            diffFilesCount = 0,
+            diffAdditions = 0,
+            diffDeletions = 0,
+        )
+
+        // 1. Streaming prose must stay animated with BraidedThinking instead of reverting to static BrandLogo
+        assertEquals(
+            AssistantHeaderVisual.BraidedThinking,
+            resolveAssistantHeaderVisual(sampleBlock(content = "Streaming answer...", isStreaming = true)),
+        )
+
+        // 2. Dominant active activity takes precedence and routes to ActivityCategoryLoader
+        val activeCmd = ActivityItem(
+            id = "act-1",
+            category = ProtocolConstants.ACTIVITY_CATEGORY_COMMAND,
+            kind = "command",
+            name = "bash",
+            active = true,
+        )
+        assertEquals(
+            AssistantHeaderVisual.ActiveActivity(
+                category = ProtocolConstants.ACTIVITY_CATEGORY_COMMAND,
+                kind = "command",
+                name = "bash",
+            ),
+            resolveAssistantHeaderVisual(
+                sampleBlock(
+                    content = "Running tests...",
+                    isStreaming = true,
+                    activitySummary = ActivitySummary(activeCount = 1, totalCount = 1, items = listOf(activeCmd)),
+                ),
+            ),
+        )
+
+        // 3. Active legacy tool call routes to ActivityCategoryLoader
+        assertEquals(
+            AssistantHeaderVisual.ActiveActivity(
+                category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+                kind = "read",
+                name = "read_file",
+            ),
+            resolveAssistantHeaderVisual(
+                sampleBlock(
+                    isStreaming = true,
+                    toolCalls = listOf(ToolCallState(toolCallId = "tc-1", kind = "read", name = "read_file", status = "running")),
+                ),
+            ),
+        )
+
+        // 4. Synthetic placeholder before first chunk stays animated
+        assertEquals(
+            AssistantHeaderVisual.BraidedThinking,
+            resolveAssistantHeaderVisual(sampleBlock(isStreaming = true, isSyntheticPlaceholder = true)),
+        )
+
+        // 5. Completed turn with no active work returns static BrandLogo
+        assertEquals(
+            AssistantHeaderVisual.Brand,
+            resolveAssistantHeaderVisual(
+                sampleBlock(
+                    content = "Done.",
+                    isStreaming = false,
+                    thoughts = listOf(ThoughtBlock(thoughtId = "th-1", content = "thought", completed = true)),
+                ),
+            ),
+        )
     }
 }

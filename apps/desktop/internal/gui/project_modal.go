@@ -391,6 +391,8 @@ func (app *App) submitOpenProject(rawPath string) {
 	if !pg.IsGit() {
 		app.diffFiles = nil
 		app.parsedPatches = nil
+		app.diffPatchParsed = true
+		app.lastSyncedPatch = ""
 	}
 	app.applyDefaultRightTabForProject(pg)
 	ensureString(&app.openProjDraft).Set("")

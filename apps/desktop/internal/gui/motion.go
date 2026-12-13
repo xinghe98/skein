@@ -77,6 +77,22 @@ func transitionInteractiveColors() motionTransition {
 	}
 }
 
+// transitionCardInteractive smoothly interpolates card background/border colors
+// in Oklab space alongside paint-only GPU pose transforms (such as tactile press
+// scale detents). MyGo automatically disables spatial pose under OS ReduceMotion
+// while keeping Oklab color fades intact.
+func transitionCardInteractive() motionTransition {
+	return motionTransition{
+		Colors: true,
+		Pose:   true,
+		Animation: ui.Animation{
+			Duration: MotionDurationMicro,
+			Ease:     ui.EaseOut,
+			Oklab:    true,
+		},
+	}
+}
+
 // transitionModalBackdrop fades a modal scrim (and its ghost snapshot on close)
 // cleanly while preserving immediate pointer/focus pass-through during exit.
 func transitionModalBackdrop() motionTransition {

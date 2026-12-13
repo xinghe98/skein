@@ -149,6 +149,25 @@ class ArchivedSessionsTest {
             }
             return Result.success(Unit)
         }
+
+        fun simulateRemoteArchive(sessionId: String) {
+            val active = _state.value.snapshot.sessions[sessionId] ?: return
+            archivedStore[sessionId] = active.copy(archived = true)
+            _state.update { cur ->
+                cur.copy(snapshot = cur.snapshot.copy(sessions = cur.snapshot.sessions - sessionId))
+            }
+        }
+
+        fun simulateRemoteUnarchive(sessionId: String) {
+            val restored = archivedStore.remove(sessionId)?.copy(archived = false) ?: return
+            _state.update { cur ->
+                cur.copy(snapshot = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to restored)))
+            }
+        }
+
+        fun emitSnapshotUpdate(transform: (StateSnapshot) -> StateSnapshot) {
+            _state.update { cur -> cur.copy(snapshot = transform(cur.snapshot)) }
+        }
     }
 
     @Test
@@ -301,4 +320,168 @@ class ArchivedSessionsTest {
         assertEquals("激活", SkeinStringCatalog.resolve("zh-CN", SkeinStr.thread_swipe_reactivate))
         assertEquals("重新激活", SkeinStringCatalog.resolve("zh-CN", SkeinStr.thread_action_reactivate))
     }
+
+    @Test
+    fun `remote archive exits open active ThreadTimeline while preserving open archived ThreadTimeline`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val activeA = Session(
+                id = "sess-active-a",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Active A",
+                updatedAt = "2026-12-13T10:00:00Z",
+                archived = false,
+            )
+            val activeB = Session(
+                id = "sess-active-b",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Active B",
+                updatedAt = "2026-12-13T09:00:00Z",
+                archived = false,
+            )
+            val archived1 = Session(
+                id = "sess-arch-1",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Archived One",
+                updatedAt = "2026-12-12T08:00:00Z",
+                archived = true,
+            )
+            val client = FakeArchivedClient(
+                initialSnapshot = StateSnapshot(
+                    hosts = listOf(
+                        HostState(
+                            host = HostInfo(id = "host-1", name = "devbox", connected = true),
+                            phase = ProtocolConstants.PHASE_LIVE,
+                        ),
+                    ),
+                    sessions = mapOf(activeA.id to activeA, activeB.id to activeB),
+                ),
+                initialArchived = listOf(archived1),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+
+            // Open active thread -> desktop archives it remotely -> mobile exits cleanly
+            actions.onOpenThread(activeA.id)
+            assertEquals(DetailRoute.ThreadTimeline(activeA.id), vm.uiState.value.detailRoute)
+
+            client.simulateRemoteArchive(activeA.id)
+            assertNull(
+                "Remotely archived open active thread must exit DetailRoute.ThreadTimeline",
+                vm.uiState.value.detailRoute,
+            )
+            assertFalse(vm.uiState.value.sessions.any { it.id == activeA.id })
+
+            // Open an archived thread -> unrelated active snapshot update must NOT exit the archived thread
+            actions.onOpenArchivedSessions()
+            actions.onOpenThread(archived1.id)
+            assertEquals(DetailRoute.ThreadTimeline(archived1.id), vm.uiState.value.detailRoute)
+
+            client.emitSnapshotUpdate { snap ->
+                snap.copy(
+                    sessions = snap.sessions + (activeB.id to activeB.copy(title = "Active B Updated")),
+                )
+            }
+            assertEquals(
+                DetailRoute.ThreadTimeline(archived1.id),
+                vm.uiState.value.detailRoute,
+            )
+
+            vm.close()
+        }
+
+    @Test
+    fun `remote unarchive prunes archivedSessions and active set change refreshes ArchivedSessions screen`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val active1 = Session(
+                id = "sess-active-1",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Active Thread",
+                updatedAt = "2026-12-13T10:00:00Z",
+                archived = false,
+            )
+            val archived1 = Session(
+                id = "sess-arch-1",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Archived One",
+                updatedAt = "2026-12-12T10:00:00Z",
+                archived = true,
+            )
+            val archived2 = Session(
+                id = "sess-arch-2",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Archived Two",
+                updatedAt = "2026-12-11T10:00:00Z",
+                archived = true,
+            )
+            val client = FakeArchivedClient(
+                initialSnapshot = StateSnapshot(
+                    hosts = listOf(
+                        HostState(
+                            host = HostInfo(id = "host-1", name = "devbox", connected = true),
+                            phase = ProtocolConstants.PHASE_LIVE,
+                        ),
+                    ),
+                    sessions = mapOf(active1.id to active1),
+                ),
+                initialArchived = listOf(archived1, archived2),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+
+            // Navigate to ArchivedSessions so archivedSessions is populated
+            actions.onOpenArchivedSessions()
+            assertEquals(DetailRoute.ArchivedSessions, vm.uiState.value.detailRoute)
+            assertEquals(listOf("sess-arch-1", "sess-arch-2"), vm.uiState.value.archivedSessions.map { it.id })
+            client.listSessionsCalls.clear()
+
+            // Desktop reactivates archived1 -> pruned from archivedSessions & active set change refreshes ArchivedSessions
+            client.simulateRemoteUnarchive(archived1.id)
+            assertFalse(
+                "Reactivated session must be pruned from archivedSessions",
+                vm.uiState.value.archivedSessions.any { it.id == archived1.id },
+            )
+            assertTrue(vm.uiState.value.sessions.any { it.id == archived1.id })
+            assertTrue(
+                "Active set change on DetailRoute.ArchivedSessions must trigger archived sessions refresh",
+                client.listSessionsCalls.any { it.first == "host-1" && it.third },
+            )
+
+            // Desktop archives active1 while Mobile stays on DetailRoute.ArchivedSessions -> auto-refreshes & shows active1
+            client.listSessionsCalls.clear()
+            client.simulateRemoteArchive(active1.id)
+            assertTrue(
+                "Remote archive while on DetailRoute.ArchivedSessions must refresh archived list",
+                client.listSessionsCalls.any { it.first == "host-1" && it.third },
+            )
+            assertTrue(vm.uiState.value.archivedSessions.any { it.id == active1.id && it.archived })
+
+            // Even when NOT on ArchivedSessions screen, remote unarchive still prunes stale archivedSessions entry
+            actions.onCloseDetail()
+            assertNull(vm.uiState.value.detailRoute)
+            client.listSessionsCalls.clear()
+            client.simulateRemoteUnarchive(archived2.id)
+            assertFalse(vm.uiState.value.archivedSessions.any { it.id == archived2.id })
+            assertTrue(
+                "Off-screen active set change should not trigger unnecessary archived sessions RPC",
+                client.listSessionsCalls.isEmpty(),
+            )
+
+            vm.close()
+        }
 }

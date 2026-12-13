@@ -696,8 +696,10 @@ func TestBuiltinThemesHaveAchromaticBaseSurfaces(t *testing.T) {
 			col  style.Color
 		}{
 			{"Tokens.SidebarHoverBg", tok.SidebarHoverBg},
+			{"Tokens.SidebarPressedBg", tok.SidebarPressedBg},
 			{"Tokens.SidebarSelectedBg", tok.SidebarSelectedBg},
 			{"Tokens.InsetSidebarHoverBg", tok.InsetSidebarHoverBg},
+			{"Tokens.InsetSidebarPressedBg", tok.InsetSidebarPressedBg},
 			{"Tokens.InsetSidebarSelectedBg", tok.InsetSidebarSelectedBg},
 			{"Tokens.MutedFileText", tok.MutedFileText},
 			{"Tokens.StatusMuted", tok.StatusMuted},

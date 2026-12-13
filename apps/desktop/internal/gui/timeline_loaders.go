@@ -277,8 +277,12 @@ func drawBootSpinnerLoader(
 
 	cx := r.X + r.W*0.5
 	cy := r.Y + r.H*0.5
-	strokeW := clampFloat32(min(r.W, r.H)*0.085, 1.8, 2.6)
-	rad := min(r.W, r.H)*0.5 - strokeW*0.75
+	dim := min(r.W, r.H)
+	strokeW := clampFloat32(dim*0.085, 1.8, 2.6)
+	if dim <= 16 {
+		strokeW = clampFloat32(dim*0.14, 1.2, 1.6)
+	}
+	rad := dim*0.5 - strokeW*0.75
 	if rad <= 2 {
 		return
 	}
