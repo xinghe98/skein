@@ -33,7 +33,10 @@
       "pkg/protocol/pricing_catalog.go",
       "pkg/protocol/office.go",
       "internal/client/office_client.go",
-      "pkg/mobile/office_bridge.go"
+      "pkg/mobile/office_bridge.go",
+      "pkg/protocol/update.go",
+      "internal/client/updates.go",
+      "pkg/mobile/update_bridge.go"
     ],
     "generator": "cmd/skein-gen",
     "generated_artifacts": [
@@ -465,6 +468,51 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionModals.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/OfficeParityTest.kt"
+      ]
+    },
+    {
+      "id": "app_self_update",
+      "summary": "Self-hosted daemon direct app update distribution (pluggable UpdateProvider, real-time app.update_available push, chunked disk-streaming SHA-256 verified downloads, signed Android Release publishing, and Desktop/Mobile Settings parity)",
+      "shared_go": [
+        "pkg/protocol/update.go",
+        "pkg/protocol/methods.go",
+        "pkg/protocol/errors.go",
+        "internal/config/config.go",
+        "internal/daemon/updates.go",
+        "internal/client/updates.go",
+        "pkg/mobile/update_bridge.go",
+        "cmd/skeind/updates_cmd.go"
+      ],
+      "desktop": [
+        "apps/desktop/internal/gui/app.go",
+        "apps/desktop/internal/gui/pool_bridge.go",
+        "apps/desktop/internal/gui/settings.go",
+        "apps/desktop/internal/gui/updates_test.go",
+        "apps/desktop/locales/en-US.json",
+        "apps/desktop/locales/zh-CN.json",
+        "apps/desktop/locales/catalog_gen.go"
+      ],
+      "mobile": [
+        "apps/mobile/androidApp/build.gradle.kts",
+        "apps/mobile/shared/build.gradle.kts",
+        "apps/mobile/androidApp/src/main/AndroidManifest.xml",
+        "apps/mobile/androidApp/src/main/res/xml/file_paths.xml",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ProtocolModels.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.android.kt",
+        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.ios.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/SkeinMobileClient.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/GomobileBridgeClient.kt",
+        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/bridge/IosBridgeClient.kt",
+        "apps/mobile/shared/src/androidGomobileStub/kotlin/io/github/xinghe98/skein/core/mobile/MobileBindings.kt",
+        "apps/mobile/iosApp/SkeinApp/GomobileSwiftBridge.swift",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinUiActions.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/SkeinAppRoot.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/AppUpdateParityTest.kt",
+        "scripts/publish-mobile-update.ps1"
       ]
     }
   ],

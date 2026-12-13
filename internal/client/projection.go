@@ -37,13 +37,15 @@ const (
 // HostState represents the projected connection, sync cursor, error, and capability
 // snapshot for a single registered skeind host.
 type HostState struct {
-	Host          protocol.HostInfo      `json:"host"`
-	ActiveMode    protocol.TransportMode `json:"active_mode"`
-	Phase         ConnectionPhase        `json:"phase"`
-	SyncLocalSeq  uint64                 `json:"sync_local_seq"`
-	SyncTargetSeq uint64                 `json:"sync_target_seq"`
-	LastError     *protocol.RPCError     `json:"last_error,omitempty"`
-	Harnesses     []protocol.HarnessInfo `json:"harnesses,omitempty"`
+	Host          protocol.HostInfo           `json:"host"`
+	ActiveMode    protocol.TransportMode      `json:"active_mode"`
+	Phase         ConnectionPhase             `json:"phase"`
+	SyncLocalSeq  uint64                      `json:"sync_local_seq"`
+	SyncTargetSeq uint64                      `json:"sync_target_seq"`
+	LastError     *protocol.RPCError          `json:"last_error,omitempty"`
+	Harnesses     []protocol.HarnessInfo      `json:"harnesses,omitempty"`
+	HostedUpdates []protocol.AppUpdateRelease `json:"hosted_updates,omitempty"`
+	UpdatesDir    string                      `json:"updates_dir,omitempty"`
 }
 
 // OptimisticMessage represents a locally submitted prompt or mid-turn steer bubble
@@ -2936,10 +2938,18 @@ func cloneHarnesses(in []protocol.HarnessInfo) []protocol.HarnessInfo {
 	return out
 }
 
+func cloneAppUpdateReleases(in []protocol.AppUpdateRelease) []protocol.AppUpdateRelease {
+	if len(in) == 0 {
+		return nil
+	}
+	return slices.Clone(in)
+}
+
 func cloneHostState(hs HostState) HostState {
 	cp := hs
 	cp.LastError = cloneRPCError(hs.LastError)
 	cp.Harnesses = cloneHarnesses(hs.Harnesses)
+	cp.HostedUpdates = cloneAppUpdateReleases(hs.HostedUpdates)
 	return cp
 }
 

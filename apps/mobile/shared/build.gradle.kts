@@ -11,6 +11,25 @@ plugins {
 val gomobileAar = rootProject.file("libs/skein-mobile.aar")
 val hasGomobileAar = gomobileAar.exists()
 
+fun resolveGradleOrEnv(propName: String, envName: String): String? =
+    providers.gradleProperty(propName).orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: providers.environmentVariable(envName).orNull?.trim()?.takeIf { it.isNotEmpty() }
+
+val resolvedVersionCode: Long =
+    resolveGradleOrEnv("skein.versionCode", "SKEIN_ANDROID_VERSION_CODE")
+        ?.toIntOrNull()
+        ?.takeIf { it > 0 }
+        ?.toLong()
+        ?: 1L
+
+val resolvedVersionName: String =
+    resolveGradleOrEnv("skein.versionName", "SKEIN_ANDROID_VERSION_NAME")
+        ?: "0.1.0"
+
+val escapedVersionName: String = resolvedVersionName
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 kotlin {
     applyDefaultHierarchyTemplate()
 
@@ -92,7 +111,8 @@ android {
     defaultConfig {
         minSdk = 26
         buildConfigField("boolean", "HAS_GOMOBILE_AAR", hasGomobileAar.toString())
-        buildConfigField("String", "APP_VERSION_NAME", "\"0.1.0\"")
+        buildConfigField("long", "APP_VERSION_CODE", "${resolvedVersionCode}L")
+        buildConfigField("String", "APP_VERSION_NAME", "\"${escapedVersionName}\"")
     }
 
     buildFeatures {

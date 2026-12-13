@@ -72,8 +72,8 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 	}()
 	phase1WG.Wait()
 
-	// Phase 2: Hydrate pending approvals, host/project peers, and per-project
-	// worktrees + branches concurrently.
+	// Phase 2: Hydrate pending approvals, host/project peers, hosted app updates,
+	// and per-project worktrees + branches concurrently.
 	var (
 		wtMu         sync.Mutex
 		allWorktrees []protocol.WorktreeInfo
@@ -81,7 +81,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 		projSem      = make(chan struct{}, hydrateMaxConcurrency)
 	)
 
-	phase2WG.Add(2)
+	phase2WG.Add(3)
 	go func() {
 		defer phase2WG.Done()
 		if _, err := p.ListApprovals(ctx, trimmedHostID, ""); err != nil {
@@ -91,6 +91,10 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 	go func() {
 		defer phase2WG.Done()
 		p.RefreshHostPeers(ctx, trimmedHostID)
+	}()
+	go func() {
+		defer phase2WG.Done()
+		_, _ = p.CheckAppUpdate(ctx, trimmedHostID, protocol.AppUpdateCheckParams{})
 	}()
 
 	for _, proj := range projects {

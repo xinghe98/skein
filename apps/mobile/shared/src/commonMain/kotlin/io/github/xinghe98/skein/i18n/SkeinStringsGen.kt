@@ -187,6 +187,9 @@ enum class SkeinStringKey(val id: String) {
     ERR_SESSION_BUSY("err_session_busy"),
     ERR_SESSION_NOT_FOUND("err_session_not_found"),
     ERR_UNAUTHORIZED("err_unauthorized"),
+    ERR_UPDATE_CHECKSUM_MISMATCH("err_update_checksum_mismatch"),
+    ERR_UPDATE_INVALID_MANIFEST("err_update_invalid_manifest"),
+    ERR_UPDATE_NOT_AVAILABLE("err_update_not_available"),
     ERR_WORKTREE_CONFLICT("err_worktree_conflict"),
     ERR_WORKTREE_DIRTY("err_worktree_dirty"),
     ERR_WORKTREE_NOT_FOUND("err_worktree_not_found"),
@@ -735,6 +738,30 @@ enum class SkeinStringKey(val id: String) {
     TURN_ACTION_COPY_PLAIN("turn_action_copy_plain"),
     TURN_ACTION_OUTLINE("turn_action_outline"),
     TURN_ACTION_SHARE_MD("turn_action_share_md"),
+    UPDATE_ACTION_ALLOW_INSTALL("update_action_allow_install"),
+    UPDATE_ACTION_CANCEL("update_action_cancel"),
+    UPDATE_ACTION_CHECK("update_action_check"),
+    UPDATE_ACTION_DOWNLOAD("update_action_download"),
+    UPDATE_ACTION_INSTALL("update_action_install"),
+    UPDATE_ACTION_OPEN_LINK("update_action_open_link"),
+    UPDATE_ACTION_RETRY("update_action_retry"),
+    UPDATE_AVAILABLE_SUMMARY("update_available_summary"),
+    UPDATE_BANNER_DOWNLOADING("update_banner_downloading"),
+    UPDATE_BANNER_FAILED("update_banner_failed"),
+    UPDATE_BANNER_PERMISSION_NEEDED("update_banner_permission_needed"),
+    UPDATE_BANNER_READY("update_banner_ready"),
+    UPDATE_BANNER_TITLE("update_banner_title"),
+    UPDATE_BANNER_VERIFYING("update_banner_verifying"),
+    UPDATE_CHECKING("update_checking"),
+    UPDATE_CURRENT_BUILD_LABEL("update_current_build_label"),
+    UPDATE_HOST_SOURCE_LABEL("update_host_source_label"),
+    UPDATE_INSTALL_FAILED("update_install_failed"),
+    UPDATE_IOS_EXTERNAL_HINT("update_ios_external_hint"),
+    UPDATE_LATEST_BUILD_LABEL("update_latest_build_label"),
+    UPDATE_NO_PACKAGE_HOSTED("update_no_package_hosted"),
+    UPDATE_SECTION_TITLE("update_section_title"),
+    UPDATE_SIGNING_MISMATCH_WARNING("update_signing_mismatch_warning"),
+    UPDATE_UP_TO_DATE("update_up_to_date"),
     USAGE_ACTION_OPEN_CD("usage_action_open_cd"),
     USAGE_ACTION_REFRESH("usage_action_refresh"),
     USAGE_CHART_METRIC_COST("usage_chart_metric_cost"),
@@ -998,6 +1025,9 @@ object SkeinStr {
     const val err_session_busy: String = "err_session_busy"
     const val err_session_not_found: String = "err_session_not_found"
     const val err_unauthorized: String = "err_unauthorized"
+    const val err_update_checksum_mismatch: String = "err_update_checksum_mismatch"
+    const val err_update_invalid_manifest: String = "err_update_invalid_manifest"
+    const val err_update_not_available: String = "err_update_not_available"
     const val err_worktree_conflict: String = "err_worktree_conflict"
     const val err_worktree_dirty: String = "err_worktree_dirty"
     const val err_worktree_not_found: String = "err_worktree_not_found"
@@ -1546,6 +1576,30 @@ object SkeinStr {
     const val turn_action_copy_plain: String = "turn_action_copy_plain"
     const val turn_action_outline: String = "turn_action_outline"
     const val turn_action_share_md: String = "turn_action_share_md"
+    const val update_action_allow_install: String = "update_action_allow_install"
+    const val update_action_cancel: String = "update_action_cancel"
+    const val update_action_check: String = "update_action_check"
+    const val update_action_download: String = "update_action_download"
+    const val update_action_install: String = "update_action_install"
+    const val update_action_open_link: String = "update_action_open_link"
+    const val update_action_retry: String = "update_action_retry"
+    const val update_available_summary: String = "update_available_summary"
+    const val update_banner_downloading: String = "update_banner_downloading"
+    const val update_banner_failed: String = "update_banner_failed"
+    const val update_banner_permission_needed: String = "update_banner_permission_needed"
+    const val update_banner_ready: String = "update_banner_ready"
+    const val update_banner_title: String = "update_banner_title"
+    const val update_banner_verifying: String = "update_banner_verifying"
+    const val update_checking: String = "update_checking"
+    const val update_current_build_label: String = "update_current_build_label"
+    const val update_host_source_label: String = "update_host_source_label"
+    const val update_install_failed: String = "update_install_failed"
+    const val update_ios_external_hint: String = "update_ios_external_hint"
+    const val update_latest_build_label: String = "update_latest_build_label"
+    const val update_no_package_hosted: String = "update_no_package_hosted"
+    const val update_section_title: String = "update_section_title"
+    const val update_signing_mismatch_warning: String = "update_signing_mismatch_warning"
+    const val update_up_to_date: String = "update_up_to_date"
     const val usage_action_open_cd: String = "usage_action_open_cd"
     const val usage_action_refresh: String = "usage_action_refresh"
     const val usage_chart_metric_cost: String = "usage_chart_metric_cost"
@@ -1704,7 +1758,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(799) {
+    private fun buildEnUs(): Map<String, String> = buildMap(826) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -1888,6 +1942,9 @@ object SkeinStringCatalog {
         put("err_session_busy", "Session is busy. Wait for the turn to finish or steer if supported.")
         put("err_session_not_found", "Session %1\$s was not found.")
         put("err_unauthorized", "Authentication failed or token expired.")
+        put("err_update_checksum_mismatch", "Downloaded update failed SHA-256 verification. Please retry.")
+        put("err_update_invalid_manifest", "Host update manifest is invalid or corrupted.")
+        put("err_update_not_available", "No app update package is currently hosted for this platform.")
         put("err_worktree_conflict", "Linear merge conflict on %1\$s; target branch cleanly rolled back.")
         put("err_worktree_dirty", "Worktree %1\$s has uncommitted changes.")
         put("err_worktree_not_found", "Worktree %1\$s was not found.")
@@ -2436,6 +2493,30 @@ object SkeinStringCatalog {
         put("turn_action_copy_plain", "Copy Plain Text")
         put("turn_action_outline", "Outline")
         put("turn_action_share_md", "Share .md")
+        put("update_action_allow_install", "Allow Install")
+        put("update_action_cancel", "Cancel")
+        put("update_action_check", "Check Updates")
+        put("update_action_download", "Update")
+        put("update_action_install", "Install")
+        put("update_action_open_link", "Open Link")
+        put("update_action_retry", "Retry")
+        put("update_available_summary", "v%1\$s (#%2\$s) available from %3\$s")
+        put("update_banner_downloading", "Downloading update… %1\$d%%")
+        put("update_banner_failed", "Update failed: %1\$s")
+        put("update_banner_permission_needed", "Allow app installs from Skein in system settings to finish updating.")
+        put("update_banner_ready", "Update ready to install")
+        put("update_banner_title", "Update Available")
+        put("update_banner_verifying", "Verifying SHA-256 checksum…")
+        put("update_checking", "Checking for updates…")
+        put("update_current_build_label", "Installed build")
+        put("update_host_source_label", "Source host")
+        put("update_install_failed", "Could not launch installer: %1\$s")
+        put("update_ios_external_hint", "iOS updates open an external distribution link or TestFlight.")
+        put("update_latest_build_label", "Available build")
+        put("update_no_package_hosted", "No newer build hosted on connected hosts.")
+        put("update_section_title", "App Updates")
+        put("update_signing_mismatch_warning", "Signing certificate differs from the installed build; Android may require uninstalling first.")
+        put("update_up_to_date", "You're on the latest build.")
         put("usage_action_open_cd", "Open usage statistics")
         put("usage_action_refresh", "Refresh")
         put("usage_chart_metric_cost", "Cost")
@@ -2506,7 +2587,7 @@ object SkeinStringCatalog {
         put("workspace_wide_reading_on", "Wide reading")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(799) {
+    private fun buildZhCn(): Map<String, String> = buildMap(826) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2690,6 +2771,9 @@ object SkeinStringCatalog {
         put("err_session_busy", "当前会话正在执行中，请等待完成或使用中途引导。")
         put("err_session_not_found", "未找到会话 %1\$s。")
         put("err_unauthorized", "鉴权失败或令牌已失效。")
+        put("err_update_checksum_mismatch", "已下载的更新包未能通过 SHA-256 校验，请重试。")
+        put("err_update_invalid_manifest", "主机的更新清单无效或已损坏。")
+        put("err_update_not_available", "当前主机未托管适用于此平台的应用更新包。")
         put("err_worktree_conflict", "分支 %1\$s 线性合入发生冲突，已自动回滚目标分支。")
         put("err_worktree_dirty", "工作树 %1\$s 存在未提交改动。")
         put("err_worktree_not_found", "未找到工作树 %1\$s。")
@@ -3238,6 +3322,30 @@ object SkeinStringCatalog {
         put("turn_action_copy_plain", "复制纯文本")
         put("turn_action_outline", "大纲")
         put("turn_action_share_md", "分享 .md")
+        put("update_action_allow_install", "前往授权")
+        put("update_action_cancel", "取消")
+        put("update_action_check", "检查更新")
+        put("update_action_download", "立即更新")
+        put("update_action_install", "立即安装")
+        put("update_action_open_link", "打开链接")
+        put("update_action_retry", "重试")
+        put("update_available_summary", "来自 %3\$s 的新版本 v%1\$s (#%2\$s)")
+        put("update_banner_downloading", "正在下载更新… %1\$d%%")
+        put("update_banner_failed", "更新失败：%1\$s")
+        put("update_banner_permission_needed", "请在系统设置中允许 Skein 安装未知应用，然后继续安装。")
+        put("update_banner_ready", "更新已就绪，可立即安装")
+        put("update_banner_title", "发现新版本")
+        put("update_banner_verifying", "正在校验 SHA-256 摘要…")
+        put("update_checking", "正在检查更新…")
+        put("update_current_build_label", "当前版本")
+        put("update_host_source_label", "更新来源")
+        put("update_install_failed", "无法启动安装程序：%1\$s")
+        put("update_ios_external_hint", "iOS 更新将通过外部安装链接或 TestFlight 打开。")
+        put("update_latest_build_label", "可用版本")
+        put("update_no_package_hosted", "已连接主机上暂无更新的安装包。")
+        put("update_section_title", "应用更新")
+        put("update_signing_mismatch_warning", "安装包签名证书与当前已安装版本不一致，Android 可能需要先卸载旧版本再安装。")
+        put("update_up_to_date", "当前已是最新版本。")
         put("usage_action_open_cd", "打开用量统计")
         put("usage_action_refresh", "刷新")
         put("usage_chart_metric_cost", "花费")

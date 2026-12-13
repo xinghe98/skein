@@ -42,6 +42,7 @@ func TestSkeindFlagsAndVersion(t *testing.T) {
 		"-wss-public-url", "wss://home.example.com:49280/ws",
 		"-relay-url", "https://relay.example.net",
 		"-relay-key", "reg-secret-123",
+		"-updates-dir", "/tmp/skein-updates",
 		"-version",
 	}, &errBuf)
 	if err != nil {
@@ -53,6 +54,7 @@ func TestSkeindFlagsAndVersion(t *testing.T) {
 		opts.WSSPublicURL != "wss://home.example.com:49280/ws" ||
 		opts.RelayURL != "https://relay.example.net" ||
 		opts.RelayKey != "reg-secret-123" ||
+		opts.UpdatesDir != "/tmp/skein-updates" ||
 		!opts.ShowVersion {
 		t.Fatalf("unexpected parsed options: %+v", opts)
 	}

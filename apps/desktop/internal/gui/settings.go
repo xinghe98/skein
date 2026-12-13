@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/apps/desktop/locales"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -80,6 +82,9 @@ func (app *App) openSettings(page string) {
 	if app.settingsPage == settingsPageGeneral {
 		app.refreshOfficeToolchainAsync(false)
 	}
+	if app.settingsPage == settingsPageAbout {
+		app.checkHostUpdatesQuietAsync("")
+	}
 	app.notifyShell()
 	app.notifySettings()
 	app.notifyOverlay()
@@ -141,6 +146,9 @@ func (app *App) selectSettingsPage(page string) {
 	}
 	if page == settingsPageGeneral {
 		app.refreshOfficeToolchainAsync(false)
+	}
+	if page == settingsPageAbout {
+		app.checkHostUpdatesQuietAsync("")
 	}
 	app.notifySettings()
 }
@@ -909,6 +917,24 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Render: func(spec ThemeSpec) {
 				renderSettingsRow("search-about", m.SettingsAboutApp(), "v"+desktopAppVersion+" · "+protocol.SchemaVersion, func() {
 					ui.Button(m.SettingsPageAbout() + " →").Key("btn-search-goto-about").Style(s.Padding(5, 12)).
+						OnClick(func() {
+							app.selectSettingsPage(settingsPageAbout)
+						})
+				})
+			},
+		},
+		{
+			ID:       "about-updates",
+			Page:     m.SettingsPageAbout(),
+			Keywords: m.SettingsPageAbout() + " " + m.SettingsSecUpdates() + " " + m.SettingsSecUpdatesHint() + " update updates release apk android ios mobile distribution rescan push 更新 升级 分发 安装包 推送",
+			Render: func(spec ThemeSpec) {
+				_, _, rels := app.activeHostedUpdates()
+				desc := m.SettingsUpdatesStatusNone()
+				if len(rels) > 0 {
+					desc = m.SettingsUpdatesStatusHosted(len(rels))
+				}
+				renderSettingsRow("search-about-updates", m.SettingsSecUpdates(), desc, func() {
+					ui.Button(m.SettingsPageAbout() + " →").Key("btn-search-goto-updates").Style(s.Padding(5, 12)).
 						OnClick(func() {
 							app.selectSettingsPage(settingsPageAbout)
 						})
@@ -2349,4 +2375,310 @@ func (app *App) renderSettingsAboutPage(_ ThemeSpec) {
 			})
 		})
 	})
+
+	renderSettingsSection("about-updates", m.SettingsSecUpdates(), m.SettingsSecUpdatesHint(), func() {
+		renderSettingsGroup("about-updates", func() {
+			// Action & status row
+			ui.Column().Key("settings-row-about-updates-actions").
+				Style(s.Width(s.Fill), s.Padding(12, 16), s.Gap(8)).
+				Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
+						ui.Row().Style(s.Grow(1), s.MinWidth(200), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+							ui.Text(m.SettingsUpdatesStatusLabel()).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+							ui.Dynamic(func() {
+								app.settingsRev.Get()
+								app.shellRev.Get()
+								app.themeRev.Get()
+								curSpec := app.currentTheme()
+								hid, _, rels := app.activeHostedUpdates()
+								connected := hid != "" && (app.hasLivePoolHost(hid) || len(rels) > 0)
+								var pillText string
+								pillFg := s.Palette.TextMuted
+								pillBg := curSpec.SidebarBg
+								switch {
+								case len(rels) > 0:
+									pillText = m.SettingsUpdatesStatusHosted(len(rels))
+									pillFg = curSpec.BadgeSuccess
+									pillBg = curSpec.BadgeSuccess.Alpha(0.14)
+								case !connected && app.pool != nil:
+									pillText = m.SettingsUpdatesStatusOffline()
+								default:
+									pillText = m.SettingsUpdatesStatusNone()
+								}
+								ui.Text(pillText).Key("about-updates-status-pill").Style(
+									s.FontSize(11), s.FontWeight(s.Bold),
+									s.TextColor(pillFg), s.Background(pillBg),
+									s.Padding(2, 8), s.Radius(RadiusPill),
+								)
+							})
+						})
+
+						ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+							actionsDisabled := func() bool {
+								app.settingsRev.Get()
+								app.shellRev.Get()
+								return app.updatesBusy || !app.canQueryHostUpdates()
+							}
+							ui.Button(func() string {
+								app.settingsRev.Get()
+								if app.updatesBusy && app.updatesAction == "check" {
+									return m.SettingsUpdatesChecking()
+								}
+								return m.SettingsUpdatesCheck()
+							}).Key("btn-about-updates-check").
+								Disabled(actionsDisabled).
+								KeepFocus().
+								Style(s.Padding(4, 10)).
+								OnClick(func() {
+									app.checkHostUpdatesAsync("")
+								})
+
+							ui.PrimaryButton(func() string {
+								app.settingsRev.Get()
+								if app.updatesBusy && app.updatesAction == "rescan" {
+									return m.SettingsUpdatesRescanning()
+								}
+								return m.SettingsUpdatesRescan()
+							}).Key("btn-about-updates-rescan").
+								Disabled(actionsDisabled).
+								KeepFocus().
+								Style(s.Padding(4, 10)).
+								OnClick(func() {
+									app.refreshHostUpdatesAsync("")
+								})
+						})
+					})
+
+					ui.Show(func() bool {
+						app.settingsRev.Get()
+						return app.updatesErrText != "" || app.updatesStatusText != ""
+					}, func() {
+						ui.Dynamic(func() {
+							app.settingsRev.Get()
+							app.themeRev.Get()
+							curSpec := app.currentTheme()
+							if app.updatesErrText != "" {
+								ui.Text(app.updatesErrText).
+									Key("about-updates-err").
+									Role(ui.RoleAlert).
+									Style(s.FontSize(12), s.TextColor(curSpec.BadgeDeletion))
+								return
+							}
+							if app.updatesStatusText != "" {
+								ui.Text(app.updatesStatusText).
+									Key("about-updates-status").
+									Style(s.FontSize(12), s.TextColor(curSpec.BadgeSuccess))
+							}
+						})
+					})
+				})
+
+			// Updates directory row (shown when daemon reports updates_dir)
+			ui.Show(func() bool {
+				app.settingsRev.Get()
+				app.shellRev.Get()
+				_, dir, _ := app.activeHostedUpdates()
+				return dir != ""
+			}, func() {
+				renderSettingsRule()
+				ui.Row().Key("settings-row-about-updates-dir").
+					Style(s.Width(s.Fill), s.MinHeight(52), s.Padding(12, 16), s.Gap(16), s.Align(s.Center), s.Wrap(true)).
+					Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(160), s.Gap(2)).Children(func() {
+							ui.Text(m.SettingsUpdatesDirLabel()).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+						})
+						ui.Row().Style(s.NoShrink(true), s.MaxWidth(380), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+							ui.Dynamic(func() {
+								app.settingsRev.Get()
+								app.shellRev.Get()
+								_, dir, _ := app.activeHostedUpdates()
+								ui.Text(dir).
+									Style(s.FontSize(12), s.SingleLine(true), s.MaxWidth(240), s.TextColor(s.Palette.TextMuted)).TruncateMiddle().
+									Tooltip(dir)
+							})
+
+							ui.Button(func() string {
+								app.settingsRev.Get()
+								app.overlayRev.Get()
+								if app.pairCopyTarget == "about-updates-dir" && c.Now().Before(app.pairCopyUntil) {
+									return m.CopiedFeedback()
+								}
+								return m.SettingsAboutCopyPath()
+							}).Key("btn-about-updates-copy-dir").
+								KeepFocus().Style(s.Padding(4, 10)).
+								OnClick(func() {
+									_, dir, _ := app.activeHostedUpdates()
+									if dir != "" {
+										app.writeClipboardText(dir)
+										app.markCopiedFeedback("about-updates-dir")
+									}
+								})
+						})
+					})
+			})
+
+			// Hosted releases list or empty-state guidance
+			renderSettingsRule()
+			ui.Dynamic(func() {
+				app.settingsRev.Get()
+				app.shellRev.Get()
+				app.themeRev.Get()
+				_, _, rels := app.activeHostedUpdates()
+				if len(rels) == 0 {
+					ui.Column().Key("settings-row-about-updates-empty").
+						Style(s.Width(s.Fill), s.Padding(12, 16), s.Gap(4)).
+						Children(func() {
+							ui.Text(m.SettingsUpdatesEmptyHint()).
+								Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+						})
+					return
+				}
+
+				sorted := sortedAppUpdateReleases(rels)
+				for i, rel := range sorted {
+					rel := rel
+					if i > 0 {
+						renderSettingsRule()
+					}
+					ui.Column().Key("settings-row-about-update-"+rel.Target+"-"+rel.ReleaseID).
+						Style(s.Width(s.Fill), s.Padding(12, 16), s.Gap(4)).
+						Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+								ui.Text(localizedUpdateTargetLabel(m, rel.Target)).
+									Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+								ui.Text(formatUpdateVersionLabel(rel)).
+									Style(
+										s.FontSize(11), s.FontWeight(s.Bold),
+										s.TextColor(s.Palette.Accent),
+										s.Background(s.Palette.Accent.Alpha(0.14)),
+										s.Padding(2, 6), s.Radius(RadiusSM),
+									)
+								if fname := strings.TrimSpace(rel.FileName); fname != "" {
+									ui.Text(fname).
+										Style(s.Font("monospace"), s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).TruncateMiddle().
+										Tooltip(fname)
+								}
+							})
+							ui.Text(formatUpdateReleaseMeta(m, rel)).
+								Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+							if notes := strings.TrimSpace(rel.Notes); notes != "" {
+								ui.Text(notes).
+									Style(s.FontSize(12), s.TextColor(s.Palette.Text))
+							}
+						})
+				}
+			})
+		})
+	})
+}
+
+func formatUpdateBytes(size int64) string {
+	if size <= 0 {
+		return "0 B"
+	}
+	const (
+		kb = 1024
+		mb = 1024 * kb
+		gb = 1024 * mb
+	)
+	switch {
+	case size < kb:
+		return fmt.Sprintf("%d B", size)
+	case size < mb:
+		return fmt.Sprintf("%.1f KB", float64(size)/float64(kb))
+	case size < gb:
+		return fmt.Sprintf("%.1f MB", float64(size)/float64(mb))
+	default:
+		return fmt.Sprintf("%.2f GB", float64(size)/float64(gb))
+	}
+}
+
+func shortUpdateCommit(commit string) string {
+	s := strings.TrimSpace(commit)
+	if s == "" {
+		return "—"
+	}
+	if len(s) > 8 {
+		return s[:8]
+	}
+	return s
+}
+
+func shortUpdateSHA256(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 7 && strings.EqualFold(s[:7], "sha256:") {
+		s = strings.TrimSpace(s[7:])
+	}
+	if s == "" {
+		return "—"
+	}
+	if len(s) > 12 {
+		return s[:12] + "…"
+	}
+	return s
+}
+
+func formatUpdateVersionLabel(rel protocol.AppUpdateRelease) string {
+	ver := strings.TrimSpace(rel.VersionName)
+	if ver == "" {
+		ver = "v0.0.0"
+	} else if !strings.HasPrefix(ver, "v") && !strings.HasPrefix(ver, "V") {
+		ver = "v" + ver
+	}
+	if rel.VersionCode > 0 {
+		return fmt.Sprintf("%s (#%d)", ver, rel.VersionCode)
+	}
+	return ver
+}
+
+func localizedUpdateTargetLabel(m locales.Messages, target string) string {
+	switch protocol.NormalizeUpdateTarget(target) {
+	case protocol.UpdateTargetAndroid:
+		return m.SettingsUpdatesTargetAndroid()
+	case protocol.UpdateTargetIOS:
+		return m.SettingsUpdatesTargetIos()
+	default:
+		trimmed := strings.TrimSpace(target)
+		if trimmed == "" {
+			trimmed = "Client"
+		}
+		return m.SettingsUpdatesTargetGeneric(trimmed)
+	}
+}
+
+func formatUpdateReleaseMeta(m locales.Messages, rel protocol.AppUpdateRelease) string {
+	summary := m.SettingsUpdatesMetaSummary(
+		formatUpdateBytes(rel.SizeBytes),
+		shortUpdateCommit(rel.GitCommit),
+		shortUpdateSHA256(rel.SHA256),
+	)
+	if !rel.BuiltAt.IsZero() {
+		summary += " · " + m.SettingsUpdatesBuiltLabel(rel.BuiltAt.Local().Format("2006-01-02 15:04"))
+	}
+	return summary
+}
+
+func sortedAppUpdateReleases(rels []protocol.AppUpdateRelease) []protocol.AppUpdateRelease {
+	out := append([]protocol.AppUpdateRelease(nil), rels...)
+	targetRank := func(target string) int {
+		switch protocol.NormalizeUpdateTarget(target) {
+		case protocol.UpdateTargetAndroid:
+			return 0
+		case protocol.UpdateTargetIOS:
+			return 1
+		default:
+			return 2
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ri, rj := targetRank(out[i].Target), targetRank(out[j].Target)
+		if ri != rj {
+			return ri < rj
+		}
+		if out[i].Target != out[j].Target {
+			return out[i].Target < out[j].Target
+		}
+		return out[i].ReleaseID < out[j].ReleaseID
+	})
+	return out
 }

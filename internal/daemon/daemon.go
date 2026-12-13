@@ -70,6 +70,9 @@ type Config struct {
 	SkipCatalogPrewarm  bool
 	EnableOnlinePricing bool
 	PricingManager      *pricing.Manager
+	UpdatesDir          string
+	UpdateProvider      UpdateProvider
+	UpdatePollInterval  time.Duration
 }
 
 // Server hosts skeind's orchestration engine across loopback WS, optional TLS 1.3 WSS,
@@ -98,6 +101,7 @@ type Server struct {
 	peerCoord     *PeerCoordinator
 	projectIcons  *projectIconManager
 	folderTracker *office.FolderTracker
+	updateMgr     *updateManager
 
 	folderBaseMu    sync.Mutex
 	folderBaselines map[string]bool
@@ -259,6 +263,13 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	}
 
 	defaultPeerPolicy := resolveDefaultPeerPolicy(homeDir, cfg.PeerPolicy)
+	updatesDir := strings.TrimSpace(cfg.UpdatesDir)
+	if updatesDir == "" {
+		updatesDir = filepath.Join(homeDir, "updates")
+	} else {
+		updatesDir = filepath.Clean(updatesDir)
+	}
+	updateMgr := newUpdateManager(cfg.UpdateProvider, updatesDir, cfg.UpdatePollInterval)
 
 	srv := &Server{
 		homeDir:            homeDir,
@@ -278,6 +289,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		ptyMgr:             ptyMgr,
 		orch:               orch,
 		folderTracker:      folderTracker,
+		updateMgr:          updateMgr,
 		folderBaselines:    make(map[string]bool),
 		loopbackListenCfg:  loopbackListen,
 		wssListenCfg:       strings.TrimSpace(cfg.WSSListen),
@@ -441,6 +453,9 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	if s.pricingMgr != nil {
 		s.pricingMgr.Prewarm()
+	}
+	if s.updateMgr != nil {
+		s.updateMgr.StartWatcher(s.shutdownCh, &s.bgWG, s.broadcastAppUpdateAvailable)
 	}
 
 	return nil
@@ -760,6 +775,14 @@ func (s *Server) PeerCoordinator() *PeerCoordinator { return s.peerCoord }
 
 // FolderTracker returns the non-Git folder snapshot & artifact tracker.
 func (s *Server) FolderTracker() *office.FolderTracker { return s.folderTracker }
+
+// UpdatesDir returns the active self-hosted application updates directory.
+func (s *Server) UpdatesDir() string {
+	if s.updateMgr == nil {
+		return ""
+	}
+	return s.updateMgr.UpdatesDir()
+}
 
 // Shutdown gracefully stops all listeners, active RPC streams, harness subprocesses,
 // PTY sessions, and removes <HomeDir>/daemon.json if written by this Server.
@@ -1092,6 +1115,42 @@ func (s *Server) broadcastProjectUpdated(proj protocol.Project) {
 	notif, err := protocol.NewNotification(
 		protocol.NotifyProjectUpdated,
 		protocol.ProjectUpdatedPayload{Project: proj},
+	)
+	if err != nil {
+		return
+	}
+	raw, err := json.Marshal(notif)
+	if err != nil {
+		return
+	}
+	s.broadcastNotification(raw)
+}
+
+func (s *Server) broadcastAppUpdateAvailable(releases []protocol.AppUpdateRelease, updatesDir string) {
+	select {
+	case <-s.shutdownCh:
+		return
+	default:
+	}
+	source := protocol.UpdateSourceDaemon
+	if s.updateMgr != nil {
+		source = s.updateMgr.Kind()
+		if updatesDir == "" {
+			updatesDir = s.updateMgr.UpdatesDir()
+		}
+	}
+	list := make([]protocol.AppUpdateRelease, len(releases))
+	copy(list, releases)
+	notif, err := protocol.NewNotification(
+		protocol.NotifyAppUpdateAvailable,
+		protocol.AppUpdateAvailablePayload{
+			HostID:     s.hostID,
+			HostName:   s.hostName,
+			Source:     source,
+			Releases:   list,
+			UpdatesDir: updatesDir,
+			UpdatedAt:  time.Now().UTC(),
+		},
 	)
 	if err != nil {
 		return

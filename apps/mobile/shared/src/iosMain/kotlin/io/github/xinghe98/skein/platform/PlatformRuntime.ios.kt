@@ -29,6 +29,7 @@ import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -102,9 +103,46 @@ actual fun platformDefaultLocale(): String {
 actual fun platformIoDispatcher(): CoroutineDispatcher = Dispatchers.Default
 
 actual object PlatformBuildInfo {
+    actual val versionCode: Long = 1L
     actual val versionName: String = "0.1.0"
+    actual val targetPlatform: String = ProtocolConstants.UPDATE_TARGET_IOS
     actual val hasNativeGoCore: Boolean
         get() = IosRuntimeBridgeHolder.delegate?.isLinked == true
+}
+
+@Composable
+actual fun rememberPlatformAppUpdater(
+    onInstallPermissionRefreshed: (Boolean) -> Unit,
+): PlatformAppUpdater = remember {
+    object : PlatformAppUpdater {
+        override val canSelfInstall: Boolean = false
+
+        override fun updatesCacheDirPath(): String = ""
+
+        override fun installedSigningCertSha256(): String = ""
+
+        override fun canRequestPackageInstalls(): Boolean = false
+
+        override fun openUnknownSourcesSettings(): Result<Unit> = Result.success(Unit)
+
+        override fun installApk(apkPath: String): PlatformInstallResult =
+            PlatformInstallResult.Failed("Self-install unsupported on iOS")
+
+        override fun openExternalUpdateUrl(url: String): Result<Unit> = runCatching {
+            val trimmed = url.trim()
+            require(
+                trimmed.startsWith("https://", ignoreCase = true) ||
+                    trimmed.startsWith("itms-services://", ignoreCase = true),
+            ) { "Unsupported iOS update URL scheme" }
+            val nsUrl = NSURL.URLWithString(trimmed)
+                ?: error("Invalid update URL")
+            UIApplication.sharedApplication.openURL(
+                url = nsUrl,
+                options = emptyMap<Any?, Any>(),
+                completionHandler = null,
+            )
+        }
+    }
 }
 
 @Composable

@@ -20,11 +20,15 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
@@ -37,13 +41,18 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,9 +64,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
@@ -65,6 +76,9 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.PlatformBackHandler
+import io.github.xinghe98.skein.platform.PlatformBuildInfo
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.state.AppUpdateUiState
 import io.github.xinghe98.skein.state.DetailRoute
 import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SkeinThemeId
@@ -75,9 +89,11 @@ import io.github.xinghe98.skein.ui.components.SkeinFloatingNavBar
 import io.github.xinghe98.skein.ui.components.SkeinFloatingNavItem
 import io.github.xinghe98.skein.ui.components.SkeinNavIconKind
 import io.github.xinghe98.skein.ui.components.SkeinNavTabGlyph
+import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinNavTabStyle
+import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.screens.pty.RemotePtySheet
 import io.github.xinghe98.skein.ui.screens.review.ReviewPanelContainer
@@ -85,6 +101,8 @@ import io.github.xinghe98.skein.ui.theme.RadiusCard
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
+import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
+import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
 import io.github.xinghe98.skein.ui.theme.Space4
@@ -146,6 +164,14 @@ fun SkeinAppScaffold(
     var lastBanner by remember { mutableStateOf(uiState.bannerMessage) }
     if (uiState.bannerMessage != null) {
         lastBanner = uiState.bannerMessage
+    }
+
+    val showUpdateBanner = uiState.appUpdate.shouldShowBanner &&
+        uiState.securityAlert == null &&
+        uiState.bannerMessage == null
+    var lastUpdateState by remember { mutableStateOf(uiState.appUpdate) }
+    if (showUpdateBanner) {
+        lastUpdateState = uiState.appUpdate
     }
 
     BoxWithConstraints(
@@ -220,6 +246,30 @@ fun SkeinAppScaffold(
                     }
                 }
             }
+        }
+
+        // Real-Time App Self-Update Banner (yields z-order to security & error banners)
+        AnimatedVisibility(
+            visible = showUpdateBanner,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = 640.dp)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(top = 64.dp, start = Space3, end = Space3),
+            enter = slideInVertically(
+                animationSpec = SkeinMotion.intOffsetSpatialSpec(reducedMotion),
+                initialOffsetY = { -it },
+            ) + fadeIn(SkeinMotion.fastEffectsSpec(reducedMotion)),
+            exit = slideOutVertically(
+                animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                targetOffsetY = { -it },
+            ) + fadeOut(SkeinMotion.fastEffectsSpec(reducedMotion)),
+        ) {
+            AppUpdateFloatingBanner(
+                updateState = lastUpdateState,
+                actions = actions,
+            )
         }
 
         // Global Quick Picker Search Overlay (smooth scale + fade transition)
@@ -960,6 +1010,350 @@ private fun ExpandedEmptyWorkspace(
             },
         )
     }
+}
+
+@Composable
+private fun AppUpdateFloatingBanner(
+    updateState: AppUpdateUiState,
+    actions: SkeinUiActions,
+) {
+    val release = updateState.availableRelease ?: return
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val isIosTarget = PlatformBuildInfo.targetPlatform == ProtocolConstants.UPDATE_TARGET_IOS ||
+        (release.externalUrl.isNotBlank() && release.fileName.isBlank())
+
+    val titleText = when {
+        updateState.download.phase == ProtocolConstants.UPDATE_PHASE_VERIFYING ->
+            skeinString(SkeinStr.update_banner_verifying)
+        updateState.download.phase == ProtocolConstants.UPDATE_PHASE_DOWNLOADING -> {
+            val pct = ((updateState.downloadProgressFraction ?: 0f) * 100f).toInt().coerceIn(0, 100)
+            skeinString(SkeinStr.update_banner_downloading, pct)
+        }
+        updateState.isDownloadReady ->
+            skeinString(SkeinStr.update_banner_ready)
+        else ->
+            skeinString(SkeinStr.update_banner_title)
+    }
+
+    val metaParts = buildList {
+        val hostLabel = updateState.availableHostName.ifBlank { updateState.availableHostId }
+        if (hostLabel.isNotBlank()) add(hostLabel)
+        val sizeStr = formatAppUpdateBytes(release.sizeBytes)
+        if (sizeStr.isNotBlank()) add(sizeStr)
+        val shortCommit = release.gitCommit.trim().take(7)
+        if (shortCommit.isNotBlank()) add(shortCommit)
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(RadiusCard),
+        color = SkeinTheme.cardBg,
+        border = BorderStroke(1.dp, tokens.hairlineBorder),
+        shadowElevation = 3.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(Space2),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(lerp(colors.surfaceInset, colors.accent, 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SystemUpdate,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Space2),
+                    ) {
+                        Text(
+                            text = titleText,
+                            color = colors.text,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        val versionTag = if (release.versionCode > 0L) {
+                            "v${release.versionName} · #${release.versionCode}"
+                        } else {
+                            "v${release.versionName}"
+                        }
+                        SkeinPill(
+                            label = versionTag,
+                            accentColor = colors.accent,
+                            monospace = true,
+                        )
+                    }
+                    if (metaParts.isNotEmpty()) {
+                        Text(
+                            text = metaParts.joinToString(" · "),
+                            color = colors.textMuted,
+                            style = SkeinTypographyTokens.monoSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (release.notes.isNotBlank() && !updateState.isDownloadingOrVerifying) {
+                        Text(
+                            text = release.notes.trim(),
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (!updateState.isDownloadingOrVerifying) {
+                    SkeinTonalCircleButton(
+                        icon = Icons.Outlined.Close,
+                        contentDescription = skeinString(SkeinStr.common_dismiss),
+                        onClick = actions.onDismissAppUpdateBanner,
+                        size = 44.dp,
+                        iconSize = 16.dp,
+                        containerColor = Color.Transparent,
+                        contentColor = colors.textMuted,
+                    )
+                }
+            }
+
+            if (updateState.signingCertMismatch) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = lerp(colors.surfaceInset, tokens.statusApproval, 0.14f),
+                    border = BorderStroke(0.5.dp, tokens.statusApproval.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(Space2),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = tokens.statusApproval,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = skeinString(SkeinStr.update_signing_mismatch_warning),
+                            color = colors.text,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+
+            if (updateState.isDownloadingOrVerifying) {
+                val fraction = updateState.downloadProgressFraction
+                if (updateState.download.phase == ProtocolConstants.UPDATE_PHASE_DOWNLOADING && fraction != null) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(CircleShape),
+                        color = colors.accent,
+                        trackColor = tokens.sliderTrackBg,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(CircleShape),
+                        color = colors.accent,
+                        trackColor = tokens.sliderTrackBg,
+                    )
+                }
+                val dl = updateState.download
+                if (dl.downloadedBytes > 0L || dl.totalBytes > 0L) {
+                    val dlStr = formatAppUpdateBytes(dl.downloadedBytes).ifBlank { "0 B" }
+                    val totalStr = formatAppUpdateBytes(dl.totalBytes)
+                    val progressLabel = if (totalStr.isNotBlank()) "$dlStr / $totalStr" else dlStr
+                    Text(
+                        text = progressLabel,
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                    )
+                }
+            }
+
+            if (updateState.needsInstallPermission) {
+                Text(
+                    text = skeinString(SkeinStr.update_banner_permission_needed),
+                    color = tokens.statusApproval,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            val errSpec = updateState.errorMessage
+            if (errSpec != null) {
+                Text(
+                    text = skeinString(SkeinStr.update_banner_failed, errSpec.resolve()),
+                    color = tokens.statusFailed,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            if (isIosTarget && release.externalUrl.isBlank()) {
+                Text(
+                    text = skeinString(SkeinStr.update_ios_external_hint),
+                    color = colors.textMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Space2),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                when {
+                    updateState.isDownloadingOrVerifying -> {
+                        OutlinedButton(
+                            onClick = actions.onCancelAppUpdateDownload,
+                            modifier = Modifier.heightIn(min = 44.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, tokens.hairlineBorder),
+                            colors = skeinOutlinedButtonColors(),
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.update_action_cancel),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    updateState.needsInstallPermission -> {
+                        Button(
+                            onClick = actions.onAllowUnknownAppInstalls,
+                            modifier = Modifier.heightIn(min = 44.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = skeinPrimaryButtonColors(),
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.update_action_allow_install),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        if (updateState.isDownloadReady) {
+                            OutlinedButton(
+                                onClick = actions.onInstallDownloadedAppUpdate,
+                                modifier = Modifier.heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, tokens.hairlineBorder),
+                                colors = skeinOutlinedButtonColors(),
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.update_action_install),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+
+                    updateState.isDownloadReady -> {
+                        Button(
+                            onClick = actions.onInstallDownloadedAppUpdate,
+                            modifier = Modifier.heightIn(min = 44.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = skeinPrimaryButtonColors(),
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.update_action_install),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    isIosTarget -> {
+                        if (release.externalUrl.isNotBlank()) {
+                            Button(
+                                onClick = { actions.onOpenExternalAppUpdateUrl(release.externalUrl) },
+                                modifier = Modifier.heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = skeinPrimaryButtonColors(),
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.update_action_open_link),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        val actionLabel = if (
+                            updateState.download.phase == ProtocolConstants.UPDATE_PHASE_FAILED ||
+                            updateState.errorMessage != null
+                        ) {
+                            skeinString(SkeinStr.update_action_retry)
+                        } else {
+                            skeinString(SkeinStr.update_action_download)
+                        }
+                        Button(
+                            onClick = actions.onStartAppUpdateDownload,
+                            modifier = Modifier.heightIn(min = 44.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = skeinPrimaryButtonColors(),
+                        ) {
+                            Text(
+                                text = actionLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun formatAppUpdateBytes(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    return when {
+        bytes >= gb -> "${formatOneDecimalPlace(bytes / gb)} GB"
+        bytes >= mb -> "${formatOneDecimalPlace(bytes / mb)} MB"
+        bytes >= kb -> "${formatOneDecimalPlace(bytes / kb)} KB"
+        else -> "$bytes B"
+    }
+}
+
+private fun formatOneDecimalPlace(value: Double): String {
+    val tenths = ((value * 10.0) + 0.5).toLong().coerceAtLeast(0L)
+    return "${tenths / 10}.${tenths % 10}"
 }
 
 @Preview

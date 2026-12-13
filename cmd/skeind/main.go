@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -35,12 +36,18 @@ type runOptions struct {
 	WSSPublicURL string
 	RelayURL     string
 	RelayKey     string
+	UpdatesDir   string
 	ShowVersion  bool
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "peer" {
-		os.Exit(runPeerCLI(os.Args[2:]))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "peer":
+			os.Exit(runPeerCLI(os.Args[2:]))
+		case "updates":
+			os.Exit(runUpdatesCLI(os.Args[2:]))
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -81,6 +88,7 @@ func parseFlags(args []string, errOut io.Writer) (runOptions, error) {
 	fs.StringVar(&opts.WSSPublicURL, "wss-public-url", "", "optional advertised wss:// URL for QR pairing (e.g. DDNS wss://home.example.com:49280/ws)")
 	fs.StringVar(&opts.RelayURL, "relay-url", "", "optional E2EE blind-forwarding relay URL (e.g. yetone/alma-relay https://relay.example.net)")
 	fs.StringVar(&opts.RelayKey, "relay-key", "", "optional relay registration key or JWT (falls back to SKEIN_RELAY_KEY env or daemon.relay_key)")
+	fs.StringVar(&opts.UpdatesDir, "updates-dir", "", "optional self-hosted app update directory (falls back to SKEIN_UPDATES_DIR env, daemon.updates_dir, or <home>/updates)")
 	fs.BoolVar(&opts.ShowVersion, "version", false, "print skeind version and exit")
 	if err := fs.Parse(args); err != nil {
 		return runOptions{}, err
@@ -151,6 +159,8 @@ func run(ctx context.Context, opts runOptions) error {
 		relayKey = strings.TrimSpace(cfg.Daemon.RelayKey)
 	}
 
+	updatesDir := resolveUpdatesDir(opts.UpdatesDir, os.Getenv("SKEIN_UPDATES_DIR"), cfg.Daemon.UpdatesDir, snap.HomeDir)
+
 	srv, err := daemon.NewServer(ctx, daemon.Config{
 		HomeDir:         snap.HomeDir,
 		HostID:          "local",
@@ -163,6 +173,7 @@ func run(ctx context.Context, opts runOptions) error {
 		RelayURL:        relayURL,
 		RelayKey:        relayKey,
 		RelayAutoBind:   relayAutoBind,
+		UpdatesDir:      updatesDir,
 		WriteEndpoint:       true,
 		EnableOnlinePricing: !envTruthy(os.Getenv("SKEIN_DISABLE_ONLINE_PRICING")),
 		Drivers:             builtinDrivers(cfg),
@@ -184,6 +195,7 @@ func run(ctx context.Context, opts runOptions) error {
 		"addr", srv.LoopbackAddr(),
 		"ws_url", srv.LoopbackWSURL(),
 		"wss_url", srv.WSSURL(),
+		"updates_dir", srv.UpdatesDir(),
 		"relay_auto_bind", relayAutoBind,
 		"version", daemonVersion,
 		"schema", protocol.SchemaVersion,
@@ -194,6 +206,18 @@ func run(ctx context.Context, opts runOptions) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+func resolveUpdatesDir(flagDir, envDir, cfgDir, homeDir string) string {
+	for _, candidate := range []string{flagDir, envDir, cfgDir} {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+			return filepath.Clean(trimmed)
+		}
+	}
+	if home := strings.TrimSpace(homeDir); home != "" {
+		return filepath.Join(filepath.Clean(home), "updates")
+	}
+	return "updates"
 }
 
 func envTruthy(raw string) bool {

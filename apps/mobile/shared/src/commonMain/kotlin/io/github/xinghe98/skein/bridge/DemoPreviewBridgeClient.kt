@@ -8,6 +8,8 @@ import io.github.xinghe98.skein.platform.decodeBase64Strict
 import io.github.xinghe98.skein.platform.randomUuidString
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
+import io.github.xinghe98.skein.protocol.AppUpdateCheckResult
+import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ArtifactInfo
 import io.github.xinghe98.skein.protocol.BranchRef
@@ -2015,6 +2017,39 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     ): Result<UsageSummaryResult> = runCatching {
         buildDemoUsageSummary(hostId = hostId, params = params)
     }
+
+    override suspend fun checkAppUpdate(
+        hostId: String,
+        target: String,
+        currentVersionCode: Long,
+        currentVersionName: String,
+    ): Result<AppUpdateCheckResult> = runCatching {
+        val hostName = _state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }?.host?.name.orEmpty()
+        AppUpdateCheckResult(
+            hostId = hostId,
+            hostName = hostName,
+            source = ProtocolConstants.UPDATE_SOURCE_DAEMON,
+            available = false,
+            releases = emptyList(),
+            checkedAt = currentIsoTimestamp(),
+        )
+    }
+
+    override suspend fun refreshAppUpdates(hostId: String): Result<AppUpdateCheckResult> =
+        checkAppUpdate(hostId = hostId, target = "", currentVersionCode = 0L, currentVersionName = "")
+
+    override suspend fun startAppUpdateDownload(
+        hostId: String,
+        target: String,
+        releaseId: String,
+        destDirOrPath: String,
+    ): Result<AppUpdateDownloadState> =
+        Result.failure(IllegalStateException(ProtocolConstants.ERR_UPDATE_NOT_AVAILABLE))
+
+    override suspend fun appUpdateDownloadState(): Result<AppUpdateDownloadState> =
+        Result.success(AppUpdateDownloadState(phase = ProtocolConstants.UPDATE_PHASE_IDLE))
+
+    override suspend fun cancelAppUpdateDownload(): Result<Unit> = Result.success(Unit)
 
     override fun parsePairingPreview(rawJson: String): Result<PairingBundle> = runCatching {
         val bundle = ProtocolJson.decodeFromString<PairingBundle>(rawJson)

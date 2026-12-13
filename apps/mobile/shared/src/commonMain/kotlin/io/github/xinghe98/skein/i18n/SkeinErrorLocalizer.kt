@@ -170,6 +170,12 @@ object SkeinErrorLocalizer {
                     SkeinStr.err_peer_target_not_working,
                     listOf(args["status"].orEmpty().ifBlank { "?" }),
                 )
+            ProtocolConstants.ERR_UPDATE_NOT_AVAILABLE ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_update_not_available)
+            ProtocolConstants.ERR_UPDATE_CHECKSUM_MISMATCH ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_update_checksum_mismatch)
+            ProtocolConstants.ERR_UPDATE_INVALID_MANIFEST ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_update_invalid_manifest)
             else -> {
                 if (errorCode.isNotBlank()) {
                     UiMessageSpec.StringKeySpec(
@@ -220,5 +226,8 @@ object SkeinErrorLocalizer {
         ProtocolConstants.ERR_PEER_RATE_LIMITED,
         ProtocolConstants.ERR_PEER_SCOPE_DENIED,
         ProtocolConstants.ERR_PEER_TARGET_NOT_WORKING,
+        ProtocolConstants.ERR_UPDATE_NOT_AVAILABLE,
+        ProtocolConstants.ERR_UPDATE_CHECKSUM_MISMATCH,
+        ProtocolConstants.ERR_UPDATE_INVALID_MANIFEST,
     )
 }

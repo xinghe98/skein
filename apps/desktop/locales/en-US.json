@@ -2436,5 +2436,59 @@
     "placeholders": {
       "key": { "type": "String" }
     }
-  }
+  },
+  "errUpdateNotAvailable": "No hosted update package is currently available for this target.",
+  "errUpdateChecksumMismatch": "Update package verification failed: SHA-256 checksum or size mismatch.",
+  "errUpdateInvalidManifest": "Hosted update manifest is invalid or corrupted.",
+  "settingsSecUpdates": "App Updates & Mobile Distribution",
+  "settingsSecUpdatesHint": "Inspect client builds hosted by the active daemon and push update notifications to connected mobile devices.",
+  "settingsUpdatesStatusLabel": "Hosted Packages",
+  "settingsUpdatesStatusNone": "No release packages hosted yet",
+  "settingsUpdatesStatusOffline": "Connect a daemon to inspect hosted updates",
+  "settingsUpdatesStatusHosted": "{count, plural, one {# package ready} other {# packages ready}}",
+  "@settingsUpdatesStatusHosted": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsUpdatesDirLabel": "Updates Directory",
+  "settingsUpdatesCheck": "Check Updates",
+  "settingsUpdatesChecking": "Checking…",
+  "settingsUpdatesRescan": "Rescan & Push",
+  "settingsUpdatesRescanning": "Rescanning…",
+  "settingsUpdatesCheckedOk": "{count, plural, =0 {Checked — no hosted packages found} one {Checked — # hosted package ready} other {Checked — # hosted packages ready}}",
+  "@settingsUpdatesCheckedOk": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsUpdatesPushedOk": "{count, plural, =0 {Rescanned — no hosted packages found} one {Rescanned and pushed # package to connected devices} other {Rescanned and pushed # packages to connected devices}}",
+  "@settingsUpdatesPushedOk": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsUpdatesTargetAndroid": "Android Release",
+  "settingsUpdatesTargetIos": "iOS Release",
+  "settingsUpdatesTargetGeneric": "{target} Release",
+  "@settingsUpdatesTargetGeneric": {
+    "placeholders": {
+      "target": { "type": "String" }
+    }
+  },
+  "settingsUpdatesMetaSummary": "Size {size} · Commit {commit} · SHA-256 {sha}",
+  "@settingsUpdatesMetaSummary": {
+    "placeholders": {
+      "size": { "type": "String" },
+      "commit": { "type": "String" },
+      "sha": { "type": "String" }
+    }
+  },
+  "settingsUpdatesBuiltLabel": "Built {time}",
+  "@settingsUpdatesBuiltLabel": {
+    "placeholders": {
+      "time": { "type": "String" }
+    }
+  },
+  "settingsUpdatesEmptyHint": "Build and publish a signed mobile release to this daemon with scripts/publish-mobile-update.ps1, then click Rescan & Push."
 }

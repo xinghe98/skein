@@ -7,6 +7,9 @@ const (
 	MethodDaemonPing            = "daemon.ping"
 	MethodDaemonInfo            = "daemon.info"
 	MethodDaemonOfficeToolchain = "daemon.office_toolchain"
+	MethodAppUpdateCheck        = "app.update_check"
+	MethodAppUpdateChunk        = "app.update_chunk"
+	MethodAppUpdateRefresh      = "app.update_refresh"
 	MethodAuthHandshake         = "auth.handshake"
 	MethodAuthPair              = "auth.pair"
 
@@ -92,8 +95,9 @@ const (
 	NotifyEvent            = "events.push"
 	NotifyPTYExit          = "pty.exit"
 	NotifyHeartbeat        = "daemon.heartbeat"
-	NotifyHarnessesUpdated = "harnesses.updated"
-	NotifyProjectUpdated   = "project.updated"
+	NotifyHarnessesUpdated   = "harnesses.updated"
+	NotifyProjectUpdated     = "project.updated"
+	NotifyAppUpdateAvailable = "app.update_available"
 )
 
 // SubscribeEventsParams subscribes the connection to canonical events with seq > AfterSeq.

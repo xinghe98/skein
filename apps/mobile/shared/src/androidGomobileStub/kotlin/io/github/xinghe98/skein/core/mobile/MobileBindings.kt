@@ -3,6 +3,8 @@ package io.github.xinghe98.skein.core.mobile
 import io.github.xinghe98.skein.bridge.LocalPresenterRules
 import io.github.xinghe98.skein.bridge.LocalProtocolRules
 import io.github.xinghe98.skein.protocol.ActivitySummary
+import io.github.xinghe98.skein.protocol.AppUpdateCheckResult
+import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.protocol.PlanStep
@@ -232,6 +234,9 @@ class Bridge internal constructor(
     private val revertedHunks = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
     private val ptys = ConcurrentHashMap<String, StubPty>()
     private val stagedFiles = ConcurrentHashMap<String, ByteArray>()
+    private val appUpdateDownloadState = AtomicReference(
+        AppUpdateDownloadState(phase = "idle"),
+    )
     private val idCounter = AtomicInteger(1)
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -2818,5 +2823,93 @@ class Bridge internal constructor(
             query = query,
         )
         return ProtocolJson.encodeToString(groups)
+    }
+
+    // -------------------------------------------------------------------------
+    // App Self-Update Bridge Methods (pkg/mobile/update_bridge.go)
+    // -------------------------------------------------------------------------
+
+    @Throws(Exception::class)
+    fun checkAppUpdateJSON(
+        hostID: String,
+        target: String,
+        currentVersionCode: Long,
+        currentVersionName: String,
+    ): String {
+        requireConnectedHost(hostID)
+        val entry = hosts[hostID]
+        val res = AppUpdateCheckResult(
+            hostId = hostID,
+            hostName = entry?.name.orEmpty(),
+            source = "daemon",
+            available = false,
+            releases = emptyList(),
+            checkedAt = Instant.now().toString(),
+        )
+        return ProtocolJson.encodeToString(res)
+    }
+
+    @Throws(Exception::class)
+    fun refreshAppUpdatesJSON(hostID: String): String {
+        requireConnectedHost(hostID)
+        val entry = hosts[hostID]
+        val res = AppUpdateCheckResult(
+            hostId = hostID,
+            hostName = entry?.name.orEmpty(),
+            source = "daemon",
+            available = false,
+            releases = emptyList(),
+            checkedAt = Instant.now().toString(),
+        )
+        return ProtocolJson.encodeToString(res)
+    }
+
+    @Throws(Exception::class)
+    fun startAppUpdateDownloadJSON(
+        hostID: String,
+        target: String,
+        releaseID: String,
+        destDirOrPath: String,
+    ): String {
+        val trimmedHost = hostID.trim()
+        val normTarget = target.trim().lowercase()
+        val trimmedDest = destDirOrPath.trim()
+        require(trimmedHost.isNotEmpty() && normTarget.isNotEmpty() && trimmedDest.isNotEmpty()) {
+            "ERR_INVALID_PARAMS: host_id, target, and dest_path must not be empty"
+        }
+        requireConnectedHost(trimmedHost)
+        val state = AppUpdateDownloadState(
+            hostId = trimmedHost,
+            target = normTarget,
+            releaseId = releaseID.trim(),
+            phase = "downloading",
+            downloadedBytes = 0L,
+            totalBytes = 0L,
+            updatedAt = Instant.now().toString(),
+        )
+        appUpdateDownloadState.set(state)
+        return ProtocolJson.encodeToString(state)
+    }
+
+    fun appUpdateDownloadStateJSON(): String {
+        val cur = appUpdateDownloadState.get() ?: AppUpdateDownloadState(phase = "idle")
+        val normalized = if (cur.phase.isBlank()) cur.copy(phase = "idle") else cur
+        return ProtocolJson.encodeToString(normalized)
+    }
+
+    fun cancelAppUpdateDownload() {
+        appUpdateDownloadState.updateAndGet { cur ->
+            val st = cur ?: AppUpdateDownloadState(phase = "idle")
+            if (st.phase == "downloading" || st.phase == "verifying") {
+                st.copy(
+                    phase = "cancelled",
+                    errorCode = "",
+                    errorMessage = "",
+                    updatedAt = Instant.now().toString(),
+                )
+            } else {
+                st
+            }
+        }
     }
 }

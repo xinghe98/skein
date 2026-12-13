@@ -277,6 +277,21 @@ object ProtocolConstants {
     const val ERR_PEER_RATE_LIMITED = "ERR_PEER_RATE_LIMITED"
     const val ERR_PEER_SCOPE_DENIED = "ERR_PEER_SCOPE_DENIED"
     const val ERR_PEER_TARGET_NOT_WORKING = "ERR_PEER_TARGET_NOT_WORKING"
+    const val ERR_UPDATE_NOT_AVAILABLE = "ERR_UPDATE_NOT_AVAILABLE"
+    const val ERR_UPDATE_CHECKSUM_MISMATCH = "ERR_UPDATE_CHECKSUM_MISMATCH"
+    const val ERR_UPDATE_INVALID_MANIFEST = "ERR_UPDATE_INVALID_MANIFEST"
+
+    // App self-update targets, sources, and download phases (pkg/protocol/update.go)
+    const val UPDATE_TARGET_ANDROID = "android"
+    const val UPDATE_TARGET_IOS = "ios"
+    const val UPDATE_SOURCE_DAEMON = "daemon"
+    const val UPDATE_SOURCE_EXTERNAL_MANIFEST = "external_manifest"
+    const val UPDATE_PHASE_IDLE = "idle"
+    const val UPDATE_PHASE_DOWNLOADING = "downloading"
+    const val UPDATE_PHASE_VERIFYING = "verifying"
+    const val UPDATE_PHASE_READY = "ready"
+    const val UPDATE_PHASE_CANCELLED = "cancelled"
+    const val UPDATE_PHASE_FAILED = "failed"
 }
 
 @Serializable
@@ -373,6 +388,8 @@ data class HostState(
     @SerialName("sync_target_seq") val syncTargetSeq: Long = 0L,
     @SerialName("last_error") val lastError: RPCError? = null,
     val harnesses: List<HarnessInfo> = emptyList(),
+    @SerialName("hosted_updates") val hostedUpdates: List<AppUpdateRelease> = emptyList(),
+    @SerialName("updates_dir") val updatesDir: String = "",
 ) {
     val effectiveMode: String get() = activeMode.ifBlank { host.mode }
     val isLive: Boolean get() = phase == ProtocolConstants.PHASE_LIVE
@@ -1636,6 +1653,131 @@ data class OutlineHeadingDto(
     val slug: String = "",
     val line: Int = 0,
 )
+
+// -----------------------------------------------------------------------------
+// App Self-Update DTOs & Pure Comparison Helpers (pkg/protocol/update.go)
+// -----------------------------------------------------------------------------
+
+@Serializable
+data class AppUpdateRelease(
+    val target: String = "",
+    val channel: String = "",
+    @SerialName("release_id") val releaseId: String = "",
+    @SerialName("version_name") val versionName: String = "",
+    @SerialName("version_code") val versionCode: Long = 0L,
+    @SerialName("min_android_sdk") val minAndroidSdk: Int = 0,
+    @SerialName("file_name") val fileName: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
+    val sha256: String = "",
+    @SerialName("signing_cert_sha256") val signingCertSha256: String = "",
+    @SerialName("git_commit") val gitCommit: String = "",
+    @SerialName("built_at") val builtAt: String = "",
+    val notes: String = "",
+    val source: String = "",
+    @SerialName("external_url") val externalUrl: String = "",
+)
+
+@Serializable
+data class AppUpdateCheckResult(
+    @SerialName("host_id") val hostId: String = "",
+    @SerialName("host_name") val hostName: String = "",
+    val source: String = "",
+    val available: Boolean = false,
+    val release: AppUpdateRelease? = null,
+    val releases: List<AppUpdateRelease> = emptyList(),
+    @SerialName("updates_dir") val updatesDir: String = "",
+    @SerialName("checked_at") val checkedAt: String = "",
+)
+
+@Serializable
+data class AppUpdateDownloadState(
+    @SerialName("host_id") val hostId: String = "",
+    val target: String = "",
+    @SerialName("release_id") val releaseId: String = "",
+    @SerialName("version_name") val versionName: String = "",
+    @SerialName("version_code") val versionCode: Long = 0L,
+    val phase: String = ProtocolConstants.UPDATE_PHASE_IDLE,
+    @SerialName("downloaded_bytes") val downloadedBytes: Long = 0L,
+    @SerialName("total_bytes") val totalBytes: Long = 0L,
+    @SerialName("local_path") val localPath: String = "",
+    val sha256: String = "",
+    @SerialName("error_code") val errorCode: String = "",
+    @SerialName("error_message") val errorMessage: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
+)
+
+/**
+ * Strips an optional `sha256:` prefix and `:` / `-` / space separators,
+ * returning a canonical 64-character lowercase hexadecimal digest or `""` if invalid.
+ * Mirrors `pkg/protocol.NormalizeSHA256Hex`.
+ */
+fun normalizeSha256Hex(raw: String): String {
+    var s = raw.trim()
+    if (s.length >= 7 && s.substring(0, 7).equals("sha256:", ignoreCase = true)) {
+        s = s.substring(7)
+    }
+    val out = StringBuilder(64)
+    for (ch in s) {
+        if (ch == ':' || ch == ' ' || ch == '-') continue
+        val lower = if (ch in 'A'..'F') (ch.code - 'A'.code + 'a'.code).toChar() else ch
+        if ((lower in '0'..'9') || (lower in 'a'..'f')) {
+            out.append(lower)
+        } else {
+            return ""
+        }
+    }
+    return if (out.length == 64) out.toString() else ""
+}
+
+/**
+ * Reports whether [release] is strictly newer than the installed
+ * ([currentVersionCode], [currentVersionName]) pair.
+ * Mirrors `pkg/protocol.IsNewerAppUpdate`.
+ */
+fun isNewerAppUpdate(
+    currentVersionCode: Long,
+    currentVersionName: String,
+    release: AppUpdateRelease,
+): Boolean {
+    if (release.releaseId.trim().isEmpty()) {
+        return false
+    }
+    if (release.versionCode > 0L && currentVersionCode > 0L) {
+        return release.versionCode > currentVersionCode
+    }
+    return compareAppSemverStrings(release.versionName, currentVersionName) > 0
+}
+
+internal fun compareAppSemverStrings(a: String, b: String): Int {
+    val pa = parseAppSemverTuple(a)
+    val pb = parseAppSemverTuple(b)
+    for (i in 0 until 3) {
+        if (pa[i] != pb[i]) {
+            return if (pa[i] > pb[i]) 1 else -1
+        }
+    }
+    return 0
+}
+
+private fun parseAppSemverTuple(raw: String): IntArray {
+    var s = raw.trim()
+    if (s.startsWith("v")) s = s.substring(1)
+    if (s.startsWith("V")) s = s.substring(1)
+    val metaIdx = s.indexOfAny(charArrayOf('+', '-'))
+    if (metaIdx >= 0) {
+        s = s.substring(0, metaIdx)
+    }
+    val out = IntArray(3)
+    val parts = s.split('.')
+    val limit = minOf(parts.size, 3)
+    for (i in 0 until limit) {
+        val n = parts[i].trim().toIntOrNull()
+        if (n != null && n > 0) {
+            out[i] = n
+        }
+    }
+    return out
+}
 
 // -----------------------------------------------------------------------------
 // Null-Tolerant Collection Serializers for Go nil-slice / nil-pointer Maps

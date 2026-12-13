@@ -51,6 +51,7 @@ import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.shared.BuildConfig
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +59,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
@@ -84,8 +86,156 @@ actual fun platformDefaultLocale(): String {
 actual fun platformIoDispatcher(): CoroutineDispatcher = Dispatchers.IO
 
 actual object PlatformBuildInfo {
+    actual val versionCode: Long = BuildConfig.APP_VERSION_CODE
     actual val versionName: String = BuildConfig.APP_VERSION_NAME
+    actual val targetPlatform: String = ProtocolConstants.UPDATE_TARGET_ANDROID
     actual val hasNativeGoCore: Boolean = BuildConfig.HAS_GOMOBILE_AAR
+}
+
+@Suppress("DEPRECATION")
+private fun readAndroidSigningCertSha256(context: Context): String = runCatching {
+    val pm = context.packageManager
+    val pkgName = context.packageName
+    val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val pkgInfo = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES)
+        val signingInfo = pkgInfo.signingInfo
+        val signers = if (signingInfo != null) {
+            if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory?.takeIf { it.isNotEmpty() }
+                    ?: signingInfo.apkContentsSigners
+            }
+        } else {
+            null
+        }
+        signers?.firstOrNull()?.toByteArray()
+    } else {
+        val pkgInfo = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES)
+        pkgInfo.signatures?.firstOrNull()?.toByteArray()
+    }
+    if (certBytes == null || certBytes.isEmpty()) {
+        return@runCatching ""
+    }
+    val digest = MessageDigest.getInstance("SHA-256").digest(certBytes)
+    digest.joinToString(separator = "") { b -> "%02x".format(Locale.US, b.toInt() and 0xff) }
+}.getOrDefault("")
+
+private fun readAndroidCanRequestPackageInstalls(context: Context): Boolean =
+    runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+
+@Composable
+actual fun rememberPlatformAppUpdater(
+    onInstallPermissionRefreshed: (Boolean) -> Unit,
+): PlatformAppUpdater {
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnPermissionRefreshed by rememberUpdatedState(onInstallPermissionRefreshed)
+
+    DisposableEffect(lifecycleOwner, appContext) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                currentOnPermissionRefreshed(readAndroidCanRequestPackageInstalls(appContext))
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    return remember(context, appContext) {
+        val cachedSigningCertSha256 = readAndroidSigningCertSha256(appContext)
+        object : PlatformAppUpdater {
+            override val canSelfInstall: Boolean = true
+
+            override fun updatesCacheDirPath(): String =
+                File(appContext.cacheDir, "skein_updates").apply { mkdirs() }.absolutePath
+
+            override fun installedSigningCertSha256(): String = cachedSigningCertSha256
+
+            override fun canRequestPackageInstalls(): Boolean =
+                readAndroidCanRequestPackageInstalls(appContext)
+
+            override fun openUnknownSourcesSettings(): Result<Unit> = runCatching {
+                val intents = listOf(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${appContext.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", appContext.packageName, null),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                var launched = false
+                var lastErr: Throwable? = null
+                for (intent in intents) {
+                    try {
+                        appContext.startActivity(intent)
+                        launched = true
+                        break
+                    } catch (e: Throwable) {
+                        lastErr = e
+                    }
+                }
+                if (!launched) {
+                    throw lastErr ?: IllegalStateException("Unable to open unknown app sources settings")
+                }
+            }
+
+            override fun installApk(apkPath: String): PlatformInstallResult {
+                val file = File(apkPath)
+                if (!file.isFile) {
+                    return PlatformInstallResult.Failed("Update package file not found")
+                }
+                if (!canRequestPackageInstalls()) {
+                    openUnknownSourcesSettings()
+                    return PlatformInstallResult.PermissionRequired
+                }
+                return runCatching {
+                    val uri = FileProvider.getUriForFile(
+                        appContext,
+                        "${appContext.packageName}.fileprovider",
+                        file,
+                    )
+                    val isActivityContext = context is android.app.Activity
+                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        clipData = ClipData.newRawUri(file.name, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        if (!isActivityContext) {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }
+                    context.startActivity(installIntent)
+                    PlatformInstallResult.Launched
+                }.getOrElse { err ->
+                    PlatformInstallResult.Failed(
+                        err.message?.takeIf { it.isNotBlank() }
+                            ?: err::class.simpleName
+                            ?: "Install failed",
+                    )
+                }
+            }
+
+            override fun openExternalUpdateUrl(url: String): Result<Unit> = runCatching {
+                val trimmed = url.trim()
+                require(
+                    trimmed.startsWith("https://", ignoreCase = true) ||
+                        trimmed.startsWith("http://", ignoreCase = true),
+                ) { "Unsupported update URL scheme" }
+                val isActivityContext = context is android.app.Activity
+                val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                    if (!isActivityContext) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                context.startActivity(viewIntent)
+            }
+        }
+    }
 }
 
 internal const val MAX_CLIPBOARD_CHARS: Int = 250_000

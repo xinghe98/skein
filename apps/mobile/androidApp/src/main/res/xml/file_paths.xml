@@ -3,4 +3,7 @@
     <cache-path
         name="skein_artifacts"
         path="skein_artifacts/" />
+    <cache-path
+        name="skein_updates"
+        path="skein_updates/" />
 </paths>

@@ -185,6 +185,12 @@ func localizeRPCErrorWith(m locales.Messages, err error) string {
 			return m.ErrPeerScopeDenied()
 		case protocol.ErrPeerTargetNotWorking:
 			return m.ErrPeerTargetNotWorking(extractRPCStringArg(rpcErr.Args, "status"))
+		case protocol.ErrUpdateNotAvailable:
+			return m.ErrUpdateNotAvailable()
+		case protocol.ErrUpdateChecksumMismatch:
+			return m.ErrUpdateChecksumMismatch()
+		case protocol.ErrUpdateInvalidManifest:
+			return m.ErrUpdateInvalidManifest()
 		}
 		if strings.TrimSpace(rpcErr.Message) != "" {
 			return rpcErr.Message
@@ -311,6 +317,8 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	app.pendingACFilesDone = nil
 	acCommandsDone := app.pendingACCommandsDone
 	app.pendingACCommandsDone = nil
+	updatesOutcome := app.pendingUpdatesOutcome
+	app.pendingUpdatesOutcome = nil
 	app.poolMu.Unlock()
 
 	hadAnyAsync := activeTID != "" ||
@@ -345,7 +353,8 @@ func (app *App) drainPendingAsyncStateCore() bool {
 		len(errs) > 0 ||
 		len(hooks) > 0 ||
 		len(acFilesDone) > 0 ||
-		len(acCommandsDone) > 0
+		len(acCommandsDone) > 0 ||
+		updatesOutcome != nil
 	if !hadAnyAsync {
 		return false
 	}
@@ -541,6 +550,22 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	}
 	if remoteErr != "" {
 		app.remoteModalErr = remoteErr
+	}
+	if updatesOutcome != nil && updatesOutcome.seq == app.updatesReqSeq {
+		app.updatesBusy = false
+		app.updatesAction = ""
+		if !updatesOutcome.checkedAt.IsZero() {
+			app.updatesLastCheckedAt = updatesOutcome.checkedAt
+		}
+		if updatesOutcome.errText != "" {
+			app.updatesErrText = updatesOutcome.errText
+			app.updatesStatusText = ""
+		} else {
+			app.updatesErrText = ""
+			if !updatesOutcome.quiet {
+				app.updatesStatusText = updatesOutcome.statusText
+			}
+		}
 	}
 	for _, pr := range planResults {
 		if app.planSavingSessionID == "" || app.planSavingSessionID == pr.sessionID {
@@ -1034,8 +1059,38 @@ func hostsStateChanged(prev, next []client.HostState) bool {
 				return true
 			}
 		}
+		if a.UpdatesDir != b.UpdatesDir || !appUpdateReleasesEqual(a.HostedUpdates, b.HostedUpdates) {
+			return true
+		}
 	}
 	return false
+}
+
+func appUpdateReleasesEqual(a, b []protocol.AppUpdateRelease) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		ra, rb := a[i], b[i]
+		if ra.Target != rb.Target ||
+			ra.Channel != rb.Channel ||
+			ra.ReleaseID != rb.ReleaseID ||
+			ra.VersionName != rb.VersionName ||
+			ra.VersionCode != rb.VersionCode ||
+			ra.MinAndroidSDK != rb.MinAndroidSDK ||
+			ra.FileName != rb.FileName ||
+			ra.SizeBytes != rb.SizeBytes ||
+			ra.SHA256 != rb.SHA256 ||
+			ra.SigningCertSHA256 != rb.SigningCertSHA256 ||
+			ra.GitCommit != rb.GitCommit ||
+			!ra.BuiltAt.Equal(rb.BuiltAt) ||
+			ra.Notes != rb.Notes ||
+			ra.Source != rb.Source ||
+			ra.ExternalURL != rb.ExternalURL {
+			return false
+		}
+	}
+	return true
 }
 
 func projectsListChanged(prev, next []*projectGroup) bool {
@@ -1250,6 +1305,9 @@ func (app *App) syncFromPool() {
 		}
 		app.notifyWorkspace()
 		app.notifyOverlay()
+		if hostsChanged {
+			app.notifySettings()
+		}
 		return
 	}
 
@@ -3959,6 +4017,147 @@ func extractStringSliceArg(args map[string]any, key string) []string {
 	default:
 		return nil
 	}
+}
+
+func (app *App) activeHostedUpdates() (hostID string, updatesDir string, releases []protocol.AppUpdateRelease) {
+	if app == nil {
+		return "", "", nil
+	}
+	hs, ok := app.activeHostState()
+	if !ok && len(app.hosts) > 0 {
+		hs = app.hosts[0]
+		ok = true
+	}
+	if !ok {
+		return "", "", nil
+	}
+	hostID = hs.Host.ID
+	updatesDir = strings.TrimSpace(hs.UpdatesDir)
+	if len(hs.HostedUpdates) > 0 {
+		releases = append([]protocol.AppUpdateRelease(nil), hs.HostedUpdates...)
+	}
+	return hostID, updatesDir, releases
+}
+
+func (app *App) resolveUpdatesHostID(hostID string) string {
+	if app == nil || app.pool == nil {
+		return ""
+	}
+	if hid := strings.TrimSpace(hostID); hid != "" {
+		resolved := app.resolvePoolHostID(hid)
+		if app.hasLivePoolHost(resolved) {
+			return resolved
+		}
+		return ""
+	}
+	if hid := app.activeHostID(); hid != "" && app.hasLivePoolHost(hid) {
+		return hid
+	}
+	if hid := app.bestPairingHostID(); hid != "" && app.hasLivePoolHost(hid) {
+		return app.resolvePoolHostID(hid)
+	}
+	for _, hs := range app.hosts {
+		if hs.Host.ID != "" && app.hasLivePoolHost(hs.Host.ID) {
+			return hs.Host.ID
+		}
+	}
+	return ""
+}
+
+func (app *App) canQueryHostUpdates() bool {
+	return app.resolveUpdatesHostID("") != ""
+}
+
+func (app *App) checkHostUpdatesAsync(hostID string) {
+	app.runHostUpdatesOpAsync(hostID, "check", false)
+}
+
+func (app *App) checkHostUpdatesQuietAsync(hostID string) {
+	app.runHostUpdatesOpAsync(hostID, "check", true)
+}
+
+func (app *App) refreshHostUpdatesAsync(hostID string) {
+	app.runHostUpdatesOpAsync(hostID, "rescan", false)
+}
+
+func (app *App) runHostUpdatesOpAsync(hostID, action string, quiet bool) {
+	if app == nil || app.pool == nil || app.updatesBusy {
+		return
+	}
+	resolvedHost := app.resolveUpdatesHostID(hostID)
+	if resolvedHost == "" {
+		return
+	}
+	if action != "rescan" {
+		action = "check"
+	}
+
+	app.updatesReqSeq++
+	seq := app.updatesReqSeq
+	app.updatesBusy = true
+	app.updatesAction = action
+	app.updatesErrText = ""
+	if !quiet {
+		app.updatesStatusText = ""
+	}
+	msgs := app.msgs()
+	app.notifySettings()
+
+	app.bgWG.Add(1)
+	go func(reqSeq uint64, hid, op string, isQuiet bool, m locales.Messages) {
+		defer app.bgWG.Done()
+		ctx, cancel := context.WithTimeout(app.bgCtx, 10*time.Second)
+		defer cancel()
+
+		var (
+			res protocol.AppUpdateCheckResult
+			err error
+		)
+		if op == "rescan" {
+			res, err = app.pool.RefreshAppUpdates(ctx, hid)
+		} else {
+			res, err = app.pool.CheckAppUpdate(ctx, hid, protocol.AppUpdateCheckParams{})
+		}
+
+		if err != nil && app.bgCtx != nil && app.bgCtx.Err() != nil {
+			return
+		}
+
+		outcome := &pendingAppUpdatesOutcome{
+			seq:    reqSeq,
+			action: op,
+			quiet:  isQuiet,
+		}
+		if err != nil {
+			if !(isQuiet && protocol.IsErrorCode(err, protocol.ErrMethodNotFound)) {
+				outcome.errText = localizeRPCErrorWith(m, err)
+			}
+		} else {
+			count := len(res.Releases)
+			if count == 0 && res.Release != nil {
+				count = 1
+			}
+			checkedAt := res.CheckedAt
+			if checkedAt.IsZero() {
+				checkedAt = time.Now().UTC()
+			}
+			outcome.count = count
+			outcome.checkedAt = checkedAt
+			if !isQuiet {
+				if op == "rescan" {
+					outcome.statusText = m.SettingsUpdatesPushedOk(count)
+				} else {
+					outcome.statusText = m.SettingsUpdatesCheckedOk(count)
+				}
+			}
+		}
+
+		app.poolMu.Lock()
+		app.pendingUpdatesOutcome = outcome
+		app.poolMu.Unlock()
+		app.poolDirty.Store(true)
+		app.invalidateUI()
+	}(seq, resolvedHost, action, quiet, msgs)
 }
 
 func (app *App) refreshPairedClientsAsync(hostID string) {

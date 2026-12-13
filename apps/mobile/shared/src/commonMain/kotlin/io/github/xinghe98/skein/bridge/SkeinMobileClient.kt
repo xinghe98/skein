@@ -4,6 +4,8 @@ import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.platform.decodeBase64Strict
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
+import io.github.xinghe98.skein.protocol.AppUpdateCheckResult
+import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
 import io.github.xinghe98.skein.protocol.BranchRef
@@ -776,6 +778,43 @@ interface SkeinMobileClient {
 
     suspend fun closePty(ptyId: String): Result<Unit> =
         Result.failure(UnsupportedOperationException("closePty is not implemented"))
+
+    // App Self-Update APIs (pkg/mobile/update_bridge.go)
+    suspend fun checkAppUpdate(
+        hostId: String,
+        target: String = "",
+        currentVersionCode: Long = 0L,
+        currentVersionName: String = "",
+    ): Result<AppUpdateCheckResult> =
+        Result.success(
+            AppUpdateCheckResult(
+                hostId = hostId,
+                source = ProtocolConstants.UPDATE_SOURCE_DAEMON,
+                available = false,
+            ),
+        )
+
+    suspend fun refreshAppUpdates(hostId: String): Result<AppUpdateCheckResult> =
+        Result.success(
+            AppUpdateCheckResult(
+                hostId = hostId,
+                source = ProtocolConstants.UPDATE_SOURCE_DAEMON,
+                available = false,
+            ),
+        )
+
+    suspend fun startAppUpdateDownload(
+        hostId: String,
+        target: String,
+        releaseId: String = "",
+        destDirOrPath: String,
+    ): Result<AppUpdateDownloadState> =
+        Result.failure(UnsupportedOperationException("startAppUpdateDownload is not implemented"))
+
+    suspend fun appUpdateDownloadState(): Result<AppUpdateDownloadState> =
+        Result.success(AppUpdateDownloadState(phase = ProtocolConstants.UPDATE_PHASE_IDLE))
+
+    suspend fun cancelAppUpdateDownload(): Result<Unit> = Result.success(Unit)
 
     fun setLocale(localeTag: String)
     fun parsePairingPreview(rawJson: String): Result<PairingBundle>

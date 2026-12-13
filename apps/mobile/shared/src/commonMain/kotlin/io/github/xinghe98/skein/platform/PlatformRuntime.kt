@@ -21,9 +21,32 @@ expect fun platformDefaultLocale(): String
 expect fun platformIoDispatcher(): CoroutineDispatcher
 
 expect object PlatformBuildInfo {
+    val versionCode: Long
     val versionName: String
+    val targetPlatform: String
     val hasNativeGoCore: Boolean
 }
+
+sealed class PlatformInstallResult {
+    data object Launched : PlatformInstallResult()
+    data object PermissionRequired : PlatformInstallResult()
+    data class Failed(val reason: String) : PlatformInstallResult()
+}
+
+interface PlatformAppUpdater {
+    val canSelfInstall: Boolean
+    fun updatesCacheDirPath(): String
+    fun installedSigningCertSha256(): String
+    fun canRequestPackageInstalls(): Boolean
+    fun openUnknownSourcesSettings(): Result<Unit>
+    fun installApk(apkPath: String): PlatformInstallResult
+    fun openExternalUpdateUrl(url: String): Result<Unit>
+}
+
+@Composable
+expect fun rememberPlatformAppUpdater(
+    onInstallPermissionRefreshed: (Boolean) -> Unit = {},
+): PlatformAppUpdater
 
 interface PlatformClipboard {
     fun copyText(label: String, text: String)

@@ -615,6 +615,41 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return s.handleDaemonOfficeToolchain(ctx, params), nil
 
+	case protocol.MethodAppUpdateCheck:
+		if s.updateMgr == nil {
+			return nil, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrUpdateNotAvailable, "app update manager is unavailable", nil)
+		}
+		var params protocol.AppUpdateCheckParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return s.updateMgr.Check(ctx, s.hostID, s.hostName, params)
+
+	case protocol.MethodAppUpdateChunk:
+		if s.updateMgr == nil {
+			return nil, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrUpdateNotAvailable, "app update manager is unavailable", nil)
+		}
+		var params protocol.AppUpdateChunkParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.updateMgr.ReadChunk(ctx, params.Target, params.ReleaseID, params.Offset, params.MaxBytes)
+
+	case protocol.MethodAppUpdateRefresh:
+		if s.updateMgr == nil {
+			return nil, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrUpdateNotAvailable, "app update manager is unavailable", nil)
+		}
+		var params struct{}
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		res, _, err := s.updateMgr.Refresh(ctx, s.hostID, s.hostName)
+		if err != nil {
+			return nil, err
+		}
+		s.broadcastAppUpdateAvailable(res.Releases, res.UpdatesDir)
+		return res, nil
+
 	case protocol.MethodAuthHandshake:
 		var params protocol.AuthHandshakeRequest
 		if err := decodeParams(rawParams, &params, false); err != nil {

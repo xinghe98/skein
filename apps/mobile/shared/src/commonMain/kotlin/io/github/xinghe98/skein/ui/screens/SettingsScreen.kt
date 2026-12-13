@@ -56,11 +56,13 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -84,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.audio.SkeinSoundCue
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.PlatformBuildInfo
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
@@ -92,6 +95,7 @@ import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
+import io.github.xinghe98.skein.protocol.normalizeSha256Hex
 import io.github.xinghe98.skein.state.AppLanguage
 import io.github.xinghe98.skein.state.ApprovalPolicyMode
 import io.github.xinghe98.skein.state.DiffOrderMode
@@ -1713,7 +1717,7 @@ fun SettingsScreen(
                 SkeinSectionHeader(title = skeinString(SkeinStr.settings_section_about))
             }
             item(key = "sec-about-group") {
-                SkeinSegmentedGroup(count = 3) { idx, shape ->
+                SkeinSegmentedGroup(count = 4) { idx, shape ->
                     when (idx) {
                         0 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1741,7 +1745,7 @@ fun SettingsScreen(
                                 ) {
                                     SettingsKeyValueRow(
                                         label = skeinString(SkeinStr.settings_about_app_version),
-                                        value = PlatformBuildInfo.versionName,
+                                        value = "v${PlatformBuildInfo.versionName} (#${PlatformBuildInfo.versionCode})",
                                         valueColor = colors.text,
                                     )
                                     SettingsKeyValueRow(
@@ -1754,6 +1758,286 @@ fun SettingsScreen(
                         }
 
                         1 -> SkeinSegmentedRow(shape = shape) {
+                            val appUpdate = uiState.appUpdate
+                            val release = appUpdate.availableRelease
+                            val isIosTarget = PlatformBuildInfo.targetPlatform == ProtocolConstants.UPDATE_TARGET_IOS ||
+                                (release != null && release.externalUrl.isNotBlank() && release.fileName.isBlank())
+                            val hostLabel = appUpdate.availableHostName.ifBlank { appUpdate.availableHostId }
+                            val subtitleText = when {
+                                appUpdate.checking -> skeinString(SkeinStr.update_checking)
+                                release != null -> skeinString(
+                                    SkeinStr.update_available_summary,
+                                    release.versionName,
+                                    release.versionCode.toString(),
+                                    hostLabel.ifBlank { "skeind" },
+                                )
+                                appUpdate.upToDateFeedback -> skeinString(SkeinStr.update_up_to_date)
+                                else -> skeinString(SkeinStr.update_no_package_hosted)
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    SkeinIconTile(
+                                        icon = Icons.Outlined.SystemUpdate,
+                                        tint = if (release != null) colors.accent else colors.activeControlTint,
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = skeinString(SkeinStr.update_section_title),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.text,
+                                        )
+                                        Text(
+                                            text = subtitleText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (appUpdate.upToDateFeedback) {
+                                                colors.badgeSuccess
+                                            } else {
+                                                colors.textMuted
+                                            },
+                                        )
+                                    }
+                                    if (appUpdate.checking) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.activeControlTint,
+                                        )
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.surfaceInset)
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    SettingsKeyValueRow(
+                                        label = skeinString(SkeinStr.update_current_build_label),
+                                        value = "v${PlatformBuildInfo.versionName} (#${PlatformBuildInfo.versionCode})",
+                                        valueColor = colors.text,
+                                    )
+                                    if (release != null) {
+                                        val latestParts = buildList {
+                                            val ver = if (release.versionCode > 0L) {
+                                                "v${release.versionName} (#${release.versionCode})"
+                                            } else {
+                                                "v${release.versionName}"
+                                            }
+                                            add(ver)
+                                            val sizeStr = formatAppUpdateBytes(release.sizeBytes)
+                                            if (sizeStr.isNotBlank()) add(sizeStr)
+                                            val shortCommit = release.gitCommit.trim().take(7)
+                                            if (shortCommit.isNotBlank()) add(shortCommit)
+                                        }
+                                        SettingsKeyValueRow(
+                                            label = skeinString(SkeinStr.update_latest_build_label),
+                                            value = latestParts.joinToString(" · "),
+                                            valueColor = colors.activeControlTint,
+                                        )
+                                        if (hostLabel.isNotBlank()) {
+                                            SettingsKeyValueRow(
+                                                label = skeinString(SkeinStr.update_host_source_label),
+                                                value = hostLabel,
+                                                valueColor = colors.text,
+                                            )
+                                        }
+                                        val normSha = normalizeSha256Hex(release.sha256).ifBlank { release.sha256.trim() }
+                                        if (normSha.isNotBlank()) {
+                                            SettingsKeyValueRow(
+                                                label = "SHA-256",
+                                                value = if (normSha.length > 16) "${normSha.take(16)}…" else normSha,
+                                                valueColor = colors.textMuted,
+                                            )
+                                        }
+                                        if (release.notes.isNotBlank()) {
+                                            Text(
+                                                text = release.notes.trim(),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textMuted,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (appUpdate.signingCertMismatch) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = lerp(colors.surfaceInset, tokens.statusApproval, 0.14f),
+                                        border = BorderStroke(0.5.dp, tokens.statusApproval.copy(alpha = 0.45f)),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.WarningAmber,
+                                                contentDescription = null,
+                                                tint = tokens.statusApproval,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = skeinString(SkeinStr.update_signing_mismatch_warning),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.text,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (appUpdate.isDownloadingOrVerifying) {
+                                    val fraction = appUpdate.downloadProgressFraction
+                                    val statusLine = if (appUpdate.download.phase == ProtocolConstants.UPDATE_PHASE_VERIFYING) {
+                                        skeinString(SkeinStr.update_banner_verifying)
+                                    } else {
+                                        val pct = ((fraction ?: 0f) * 100f).toInt().coerceIn(0, 100)
+                                        skeinString(SkeinStr.update_banner_downloading, pct)
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = statusLine,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.text,
+                                        )
+                                        if (appUpdate.download.phase == ProtocolConstants.UPDATE_PHASE_DOWNLOADING && fraction != null) {
+                                            LinearProgressIndicator(
+                                                progress = { fraction },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(5.dp)
+                                                    .clip(CircleShape),
+                                                color = colors.accent,
+                                                trackColor = tokens.sliderTrackBg,
+                                            )
+                                        } else {
+                                            LinearProgressIndicator(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(5.dp)
+                                                    .clip(CircleShape),
+                                                color = colors.accent,
+                                                trackColor = tokens.sliderTrackBg,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (appUpdate.needsInstallPermission) {
+                                    Text(
+                                        text = skeinString(SkeinStr.update_banner_permission_needed),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.statusApproval,
+                                    )
+                                }
+
+                                appUpdate.errorMessage?.let { errSpec ->
+                                    Text(
+                                        text = skeinString(SkeinStr.update_banner_failed, errSpec.resolve()),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.statusFailed,
+                                    )
+                                }
+
+                                if (isIosTarget && release != null && release.externalUrl.isBlank()) {
+                                    Text(
+                                        text = skeinString(SkeinStr.update_ios_external_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted,
+                                    )
+                                }
+
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    SettingsActionPill(
+                                        label = skeinString(SkeinStr.update_action_check),
+                                        containerColor = tokens.secondaryBtnBg,
+                                        contentColor = colors.activeControlTint,
+                                        enabled = !appUpdate.checking && !appUpdate.isDownloadingOrVerifying,
+                                        onClick = actions.onCheckAppUpdate,
+                                    )
+                                    if (release != null) {
+                                        when {
+                                            appUpdate.isDownloadingOrVerifying -> {
+                                                SettingsActionPill(
+                                                    label = skeinString(SkeinStr.update_action_cancel),
+                                                    containerColor = lerp(colors.surfaceInset, tokens.statusFailed, 0.14f),
+                                                    contentColor = tokens.statusFailed,
+                                                    onClick = actions.onCancelAppUpdateDownload,
+                                                )
+                                            }
+                                            appUpdate.needsInstallPermission -> {
+                                                SettingsActionPill(
+                                                    label = skeinString(SkeinStr.update_action_allow_install),
+                                                    containerColor = tokens.primaryBtnBg,
+                                                    contentColor = tokens.primaryBtnText,
+                                                    onClick = actions.onAllowUnknownAppInstalls,
+                                                )
+                                                if (appUpdate.isDownloadReady) {
+                                                    SettingsActionPill(
+                                                        label = skeinString(SkeinStr.update_action_install),
+                                                        containerColor = tokens.secondaryBtnBg,
+                                                        contentColor = colors.text,
+                                                        onClick = actions.onInstallDownloadedAppUpdate,
+                                                    )
+                                                }
+                                            }
+                                            appUpdate.isDownloadReady -> {
+                                                SettingsActionPill(
+                                                    label = skeinString(SkeinStr.update_action_install),
+                                                    containerColor = tokens.primaryBtnBg,
+                                                    contentColor = tokens.primaryBtnText,
+                                                    onClick = actions.onInstallDownloadedAppUpdate,
+                                                )
+                                            }
+                                            isIosTarget -> {
+                                                if (release.externalUrl.isNotBlank()) {
+                                                    SettingsActionPill(
+                                                        label = skeinString(SkeinStr.update_action_open_link),
+                                                        containerColor = tokens.primaryBtnBg,
+                                                        contentColor = tokens.primaryBtnText,
+                                                        onClick = { actions.onOpenExternalAppUpdateUrl(release.externalUrl) },
+                                                    )
+                                                }
+                                            }
+                                            else -> {
+                                                val btnLabel = if (
+                                                    appUpdate.download.phase == ProtocolConstants.UPDATE_PHASE_FAILED ||
+                                                    appUpdate.errorMessage != null
+                                                ) {
+                                                    skeinString(SkeinStr.update_action_retry)
+                                                } else {
+                                                    skeinString(SkeinStr.update_action_download)
+                                                }
+                                                SettingsActionPill(
+                                                    label = btnLabel,
+                                                    containerColor = tokens.primaryBtnBg,
+                                                    contentColor = tokens.primaryBtnText,
+                                                    onClick = actions.onStartAppUpdateDownload,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        2 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -2152,6 +2436,7 @@ private fun SettingsKeyValueRow(
 private fun buildRedactedDiagnosticsJson(uiState: SkeinUiState): String {
     val obj = buildJsonObject {
         put("app_version", JsonPrimitive(PlatformBuildInfo.versionName))
+        put("app_version_code", JsonPrimitive(PlatformBuildInfo.versionCode))
         put("schema_version", JsonPrimitive(uiState.schemaVersion))
         put("theme", JsonPrimitive(uiState.theme.id))
         put("language", JsonPrimitive(uiState.language.tag))

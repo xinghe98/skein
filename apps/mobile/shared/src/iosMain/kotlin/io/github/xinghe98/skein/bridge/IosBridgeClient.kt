@@ -6,6 +6,8 @@ import io.github.xinghe98.skein.IosNativeEventSink
 import io.github.xinghe98.skein.platform.PlatformLock
 import io.github.xinghe98.skein.platform.PureBase64
 import io.github.xinghe98.skein.protocol.ActivitySummary
+import io.github.xinghe98.skein.protocol.AppUpdateCheckResult
+import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
 import io.github.xinghe98.skein.protocol.BranchRef
@@ -1508,6 +1510,69 @@ class IosBridgeClient(
     override suspend fun closePty(ptyId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching { invokeUnit("ClosePTY", arg(ptyId)) }
+        }
+
+    override suspend fun checkAppUpdate(
+        hostId: String,
+        target: String,
+        currentVersionCode: Long,
+        currentVersionName: String,
+    ): Result<AppUpdateCheckResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString(
+                    "CheckAppUpdateJSON",
+                    arg(hostId),
+                    arg(target),
+                    arg(currentVersionCode),
+                    arg(currentVersionName),
+                )
+                val res = ProtocolJson.decodeFromString<AppUpdateCheckResult>(raw)
+                runCatching { refreshSnapshotInternal() }
+                res
+            }
+        }
+
+    override suspend fun refreshAppUpdates(hostId: String): Result<AppUpdateCheckResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString("RefreshAppUpdatesJSON", arg(hostId))
+                val res = ProtocolJson.decodeFromString<AppUpdateCheckResult>(raw)
+                runCatching { refreshSnapshotInternal() }
+                res
+            }
+        }
+
+    override suspend fun startAppUpdateDownload(
+        hostId: String,
+        target: String,
+        releaseId: String,
+        destDirOrPath: String,
+    ): Result<AppUpdateDownloadState> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString(
+                    "StartAppUpdateDownloadJSON",
+                    arg(hostId),
+                    arg(target),
+                    arg(releaseId),
+                    arg(destDirOrPath),
+                )
+                ProtocolJson.decodeFromString<AppUpdateDownloadState>(raw)
+            }
+        }
+
+    override suspend fun appUpdateDownloadState(): Result<AppUpdateDownloadState> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString("AppUpdateDownloadStateJSON")
+                ProtocolJson.decodeFromString<AppUpdateDownloadState>(raw)
+            }
+        }
+
+    override suspend fun cancelAppUpdateDownload(): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching { invokeUnit("CancelAppUpdateDownload") }
         }
 
     override fun setLocale(localeTag: String) {

@@ -9,6 +9,8 @@ import io.github.xinghe98.skein.core.mobile.SnapshotListener
 import io.github.xinghe98.skein.core.mobile.SyncProgressListener
 import io.github.xinghe98.skein.core.mobile.TokenListener
 import io.github.xinghe98.skein.protocol.ActivitySummary
+import io.github.xinghe98.skein.protocol.AppUpdateCheckResult
+import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
 import io.github.xinghe98.skein.protocol.BranchRef
@@ -1670,6 +1672,57 @@ class GomobileBridgeClient(
     override suspend fun closePty(ptyId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching { bridge.closePTY(ptyId) }
+        }
+
+    override suspend fun checkAppUpdate(
+        hostId: String,
+        target: String,
+        currentVersionCode: Long,
+        currentVersionName: String,
+    ): Result<AppUpdateCheckResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.checkAppUpdateJSON(hostId, target, currentVersionCode, currentVersionName)
+                val res = ProtocolJson.decodeFromString<AppUpdateCheckResult>(raw)
+                runCatching { refreshSnapshotInternal() }
+                res
+            }
+        }
+
+    override suspend fun refreshAppUpdates(hostId: String): Result<AppUpdateCheckResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.refreshAppUpdatesJSON(hostId)
+                val res = ProtocolJson.decodeFromString<AppUpdateCheckResult>(raw)
+                runCatching { refreshSnapshotInternal() }
+                res
+            }
+        }
+
+    override suspend fun startAppUpdateDownload(
+        hostId: String,
+        target: String,
+        releaseId: String,
+        destDirOrPath: String,
+    ): Result<AppUpdateDownloadState> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.startAppUpdateDownloadJSON(hostId, target, releaseId, destDirOrPath)
+                ProtocolJson.decodeFromString<AppUpdateDownloadState>(raw)
+            }
+        }
+
+    override suspend fun appUpdateDownloadState(): Result<AppUpdateDownloadState> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.appUpdateDownloadStateJSON()
+                ProtocolJson.decodeFromString<AppUpdateDownloadState>(raw)
+            }
+        }
+
+    override suspend fun cancelAppUpdateDownload(): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching { bridge.cancelAppUpdateDownload() }
         }
 
     override fun setLocale(localeTag: String) {

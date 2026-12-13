@@ -1920,6 +1920,23 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 			p.notifySubscribers()
 		}
 
+	case protocol.NotifyAppUpdateAvailable:
+		var payload protocol.AppUpdateAvailablePayload
+		if err := json.Unmarshal(params, &payload); err != nil {
+			return
+		}
+		updated := false
+		p.mu.Lock()
+		if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+			e.state.HostedUpdates = cloneAppUpdateReleases(payload.Releases)
+			e.state.UpdatesDir = strings.TrimSpace(payload.UpdatesDir)
+			updated = true
+		}
+		p.mu.Unlock()
+		if updated {
+			p.notifySubscribers()
+		}
+
 	case protocol.NotifyHeartbeat:
 		// Heartbeat observed; transport stream remains healthy.
 	}

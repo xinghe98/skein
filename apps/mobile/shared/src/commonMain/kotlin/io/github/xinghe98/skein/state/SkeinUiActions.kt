@@ -230,6 +230,15 @@ data class SkeinUiActions(
     val onSelectUsageHarness: (String) -> Unit = {},
     val onSelectUsageHost: (String) -> Unit = {},
     val onSelectUsageChartMetric: (String) -> Unit = {},
+
+    // App Self-Update
+    val onCheckAppUpdate: () -> Unit = {},
+    val onStartAppUpdateDownload: () -> Unit = {},
+    val onCancelAppUpdateDownload: () -> Unit = {},
+    val onInstallDownloadedAppUpdate: () -> Unit = {},
+    val onAllowUnknownAppInstalls: () -> Unit = {},
+    val onOpenExternalAppUpdateUrl: (String) -> Unit = {},
+    val onDismissAppUpdateBanner: () -> Unit = {},
 )
 
 /**
@@ -375,4 +384,7 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onSelectUsageHarness = ::selectUsageHarness,
         onSelectUsageHost = ::selectUsageHost,
         onSelectUsageChartMetric = ::selectUsageChartMetric,
+        onCheckAppUpdate = { checkAppUpdate(manual = true) },
+        onCancelAppUpdateDownload = ::cancelAppUpdateDownload,
+        onDismissAppUpdateBanner = ::dismissAppUpdateBanner,
     )

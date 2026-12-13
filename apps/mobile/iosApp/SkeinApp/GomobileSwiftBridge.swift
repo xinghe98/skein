@@ -217,7 +217,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (119/119 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (124/124 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -232,15 +232,18 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "TokenListener"
     ]
 
-    /// Complete registry of all 118 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    /// Complete registry of all 124 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
     public static let supportedBridgeMethods: Set<String> = [
         "AddLocalOrSSHHostJSON",
         "AllApprovalsJSON",
+        "AppUpdateDownloadStateJSON",
         "ApplyHunk",
         "ArchiveSession",
         "BuildAttentionBucketsJSON",
         "BuildInterleavedTimelineJSON",
+        "CancelAppUpdateDownload",
         "CancelTurn",
+        "CheckAppUpdateJSON",
         "ClassifyApprovalBoundaryJSON",
         "Close",
         "ClosePTY",
@@ -304,6 +307,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "QueueTurnJSON",
         "RankWorktreeFilesJSON",
         "ReadWorkspaceFileChunkJSON",
+        "RefreshAppUpdatesJSON",
         "RefreshHarnessModelsJSON",
         "RefreshHostPeers",
         "RegisterHostJSON",
@@ -340,6 +344,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "SleepSessionJSON",
         "SnapshotJSON",
         "StageWorkspaceAttachmentJSON",
+        "StartAppUpdateDownloadJSON",
         "StartTurn",
         "StartTurnParamsJSON",
         "StartTurnWithID",
@@ -449,6 +454,9 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
             case "AllApprovalsJSON":
                 return encodeResult(try bridge.allApprovalsJSON())
 
+            case "AppUpdateDownloadStateJSON":
+                return encodeResult(bridge.appUpdateDownloadStateJSON())
+
             case "ApplyHunk":
                 try bridge.applyHunk(
                     stringArg(args, 0),
@@ -471,6 +479,10 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
             case "BuildInterleavedTimelineJSON":
                 return encodeResult(try bridge.buildInterleavedTimelineJSON(stringArg(args, 0)))
 
+            case "CancelAppUpdateDownload":
+                bridge.cancelAppUpdateDownload()
+                return encodeVoid()
+
             case "CancelTurn":
                 try bridge.cancelTurn(
                     stringArg(args, 0),
@@ -478,6 +490,16 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     turnID: stringArg(args, 2)
                 )
                 return encodeVoid()
+
+            case "CheckAppUpdateJSON":
+                return encodeResult(
+                    try bridge.checkAppUpdateJSON(
+                        stringArg(args, 0),
+                        target: stringArg(args, 1),
+                        currentVersionCode: int64Arg(args, 2),
+                        currentVersionName: stringArg(args, 3)
+                    )
+                )
 
             case "ClassifyApprovalBoundaryJSON":
                 return encodeResult(
@@ -927,6 +949,9 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     )
                 )
 
+            case "RefreshAppUpdatesJSON":
+                return encodeResult(try bridge.refreshAppUpdatesJSON(stringArg(args, 0)))
+
             case "RefreshHarnessModelsJSON":
                 return encodeResult(
                     try bridge.refreshHarnessModelsJSON(
@@ -1154,6 +1179,16 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                         fileName: stringArg(args, 3),
                         mimeType: stringArg(args, 4),
                         dataBase64: stringArg(args, 5)
+                    )
+                )
+
+            case "StartAppUpdateDownloadJSON":
+                return encodeResult(
+                    try bridge.startAppUpdateDownloadJSON(
+                        stringArg(args, 0),
+                        target: stringArg(args, 1),
+                        releaseID: stringArg(args, 2),
+                        destDirOrPath: stringArg(args, 3)
                     )
                 )
 

@@ -66,6 +66,9 @@ const (
 	ErrPeerRateLimited         ErrorCode = "ERR_PEER_RATE_LIMITED"
 	ErrPeerScopeDenied         ErrorCode = "ERR_PEER_SCOPE_DENIED"
 	ErrPeerTargetNotWorking    ErrorCode = "ERR_PEER_TARGET_NOT_WORKING"
+	ErrUpdateNotAvailable      ErrorCode = "ERR_UPDATE_NOT_AVAILABLE"
+	ErrUpdateChecksumMismatch  ErrorCode = "ERR_UPDATE_CHECKSUM_MISMATCH"
+	ErrUpdateInvalidManifest   ErrorCode = "ERR_UPDATE_INVALID_MANIFEST"
 )
 
 // RPCError carries both JSON-RPC 2.0 standard fields and structured i18n metadata.

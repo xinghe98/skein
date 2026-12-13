@@ -78,6 +78,14 @@ type Bridge struct {
 	ptysClosed bool
 	ptys       map[string]*client.PTYConn
 	ptyWG      sync.WaitGroup
+
+	updateMu     sync.Mutex
+	updateClosed bool
+	updateGen    uint64
+	updateState  protocol.AppUpdateDownloadState
+	updateCancel context.CancelFunc
+	updateDone   chan struct{}
+	updateWG     sync.WaitGroup
 }
 
 // NewBridge creates a new mobile client Bridge with the given EventListener.
@@ -92,6 +100,7 @@ func NewBridge(listener EventListener) *Bridge {
 		ctx:             ctx,
 		cancel:          cancel,
 		ptys:            make(map[string]*client.PTYConn),
+		updateState:     protocol.AppUpdateDownloadState{Phase: protocol.UpdateDownloadPhaseIdle},
 	}
 	b.eventStreamEnabled.Store(true)
 	b.pool = client.NewPool(client.PoolOptions{
@@ -1465,6 +1474,7 @@ func (b *Bridge) RespondQuestionJSON(hostID, sessionID, approvalID, answersJSON 
 func (b *Bridge) Close() (err error) {
 	defer recoverErr(&err, "Bridge.Close")
 	_ = b.closeAllPTYs()
+	b.closeAppUpdateDownload()
 	b.cancel()
 	if b.unsubPool != nil {
 		b.unsubPool()

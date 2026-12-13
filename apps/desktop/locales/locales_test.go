@@ -849,6 +849,63 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := en.SettingsSecOfficeToolchain(); got != "Office Toolchain Diagnostics" || zh.SettingsSecOfficeToolchain() != "办公工具链诊断" {
 		t.Fatalf("SettingsSecOfficeToolchain unexpected: en=%q zh=%q", en.SettingsSecOfficeToolchain(), zh.SettingsSecOfficeToolchain())
 	}
+
+	// Verify App Updates & Mobile Distribution bilingual strings and error codes.
+	for _, pair := range [][2]string{
+		{en.ErrUpdateNotAvailable(), zh.ErrUpdateNotAvailable()},
+		{en.ErrUpdateChecksumMismatch(), zh.ErrUpdateChecksumMismatch()},
+		{en.ErrUpdateInvalidManifest(), zh.ErrUpdateInvalidManifest()},
+		{en.SettingsSecUpdates(), zh.SettingsSecUpdates()},
+		{en.SettingsSecUpdatesHint(), zh.SettingsSecUpdatesHint()},
+		{en.SettingsUpdatesStatusLabel(), zh.SettingsUpdatesStatusLabel()},
+		{en.SettingsUpdatesStatusNone(), zh.SettingsUpdatesStatusNone()},
+		{en.SettingsUpdatesStatusOffline(), zh.SettingsUpdatesStatusOffline()},
+		{en.SettingsUpdatesDirLabel(), zh.SettingsUpdatesDirLabel()},
+		{en.SettingsUpdatesCheck(), zh.SettingsUpdatesCheck()},
+		{en.SettingsUpdatesChecking(), zh.SettingsUpdatesChecking()},
+		{en.SettingsUpdatesRescan(), zh.SettingsUpdatesRescan()},
+		{en.SettingsUpdatesRescanning(), zh.SettingsUpdatesRescanning()},
+		{en.SettingsUpdatesTargetAndroid(), zh.SettingsUpdatesTargetAndroid()},
+		{en.SettingsUpdatesTargetIos(), zh.SettingsUpdatesTargetIos()},
+		{en.SettingsUpdatesEmptyHint(), zh.SettingsUpdatesEmptyHint()},
+	} {
+		if pair[0] == "" || pair[1] == "" {
+			t.Fatalf("update locale entry unexpectedly empty: en=%q zh=%q", pair[0], pair[1])
+		}
+	}
+	if got := en.SettingsUpdatesStatusHosted(1); got != "1 package ready" {
+		t.Fatalf("en-US SettingsUpdatesStatusHosted(1) = %q", got)
+	}
+	if got := en.SettingsUpdatesStatusHosted(2); got != "2 packages ready" {
+		t.Fatalf("en-US SettingsUpdatesStatusHosted(2) = %q", got)
+	}
+	if got := zh.SettingsUpdatesStatusHosted(2); got != "已就绪 2 个更新包" {
+		t.Fatalf("zh-CN SettingsUpdatesStatusHosted(2) = %q", got)
+	}
+	if got := en.SettingsUpdatesCheckedOk(1); !strings.Contains(got, "1 hosted package ready") {
+		t.Fatalf("en-US SettingsUpdatesCheckedOk(1) = %q", got)
+	}
+	if got := zh.SettingsUpdatesCheckedOk(1); !strings.Contains(got, "1 个托管更新包") {
+		t.Fatalf("zh-CN SettingsUpdatesCheckedOk(1) = %q", got)
+	}
+	if got := en.SettingsUpdatesPushedOk(1); !strings.Contains(got, "pushed 1 package") {
+		t.Fatalf("en-US SettingsUpdatesPushedOk(1) = %q", got)
+	}
+	if got := zh.SettingsUpdatesPushedOk(1); !strings.Contains(got, "推送 1 个更新包") {
+		t.Fatalf("zh-CN SettingsUpdatesPushedOk(1) = %q", got)
+	}
+	if got := en.SettingsUpdatesMetaSummary("24.6 MB", "a1b2c3d4", "deadbeef1234…"); !strings.Contains(got, "24.6 MB") || !strings.Contains(got, "a1b2c3d4") {
+		t.Fatalf("en-US SettingsUpdatesMetaSummary = %q", got)
+	}
+	if got := zh.SettingsUpdatesMetaSummary("24.6 MB", "a1b2c3d4", "deadbeef1234…"); !strings.Contains(got, "24.6 MB") || !strings.Contains(got, "a1b2c3d4") {
+		t.Fatalf("zh-CN SettingsUpdatesMetaSummary = %q", got)
+	}
+	if got := en.SettingsUpdatesEmptyHint(); !strings.Contains(got, "scripts/publish-mobile-update.ps1") {
+		t.Fatalf("en-US SettingsUpdatesEmptyHint missing script hint: %q", got)
+	}
+	if got := zh.SettingsUpdatesEmptyHint(); !strings.Contains(got, "scripts/publish-mobile-update.ps1") {
+		t.Fatalf("zh-CN SettingsUpdatesEmptyHint missing script hint: %q", got)
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

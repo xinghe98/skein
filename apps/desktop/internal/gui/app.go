@@ -85,6 +85,16 @@ type pendingACFetchDone struct {
 	ok  bool
 }
 
+type pendingAppUpdatesOutcome struct {
+	seq        uint64
+	action     string // "check" | "rescan"
+	quiet      bool
+	checkedAt  time.Time
+	count      int
+	statusText string
+	errText    string
+}
+
 // App holds thin presentation state for the Skein desktop shell.
 type App struct {
 	win                   atomic.Pointer[mygo.Window]
@@ -169,6 +179,7 @@ type App struct {
 	pendingHookEvents           []pendingHookEvent
 	pendingACFilesDone          []pendingACFetchDone
 	pendingACCommandsDone       []pendingACFetchDone
+	pendingUpdatesOutcome       *pendingAppUpdatesOutcome
 
 	pairedClients    []pairmodel.PairedClient
 	activePairBundle *protocol.PairingBundle
@@ -286,6 +297,12 @@ type App struct {
 	configWriteMu         sync.Mutex
 	configSaveNotice      string
 	disabledPlugins       []string
+	updatesBusy           bool
+	updatesAction         string
+	updatesStatusText     string
+	updatesErrText        string
+	updatesLastCheckedAt  time.Time
+	updatesReqSeq         uint64
 
 	// Local Usage Statistics page state
 	usageSummary       *protocol.UsageSummaryResult

@@ -15,12 +15,17 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.UiMessageSpec
 import io.github.xinghe98.skein.i18n.resolveEffectiveLocaleTag
 import io.github.xinghe98.skein.platform.IsoTimeParser
+import io.github.xinghe98.skein.platform.PlatformBuildInfo
+import io.github.xinghe98.skein.platform.PlatformInstallResult
 import io.github.xinghe98.skein.platform.PlatformLock
 import io.github.xinghe98.skein.platform.createPlatformLiveClient
 import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.platform.currentIsoTimestamp
 import io.github.xinghe98.skein.platform.currentTimezoneOffsetMinutes
 import io.github.xinghe98.skein.platform.randomUuidString
+import io.github.xinghe98.skein.protocol.AppUpdateCheckResult
+import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
+import io.github.xinghe98.skein.protocol.AppUpdateRelease
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
 import io.github.xinghe98.skein.protocol.BranchRef
@@ -67,7 +72,10 @@ import io.github.xinghe98.skein.protocol.WorkspaceBackupEntry
 import io.github.xinghe98.skein.protocol.WorkspaceReadFileResult
 import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.protocol.compareAppSemverStrings
+import io.github.xinghe98.skein.protocol.isNewerAppUpdate
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
+import io.github.xinghe98.skein.protocol.normalizeSha256Hex
 import io.github.xinghe98.skein.security.TokenStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -483,6 +491,54 @@ data class PairingDraftState(
     val isPairingInFlight: Boolean = false,
 )
 
+data class AppUpdateUiState(
+    val availableHostId: String = "",
+    val availableHostName: String = "",
+    val availableRelease: AppUpdateRelease? = null,
+    val hostedReleasesCount: Int = 0,
+    val updatesDir: String = "",
+    val checking: Boolean = false,
+    val upToDateFeedback: Boolean = false,
+    val dismissedReleaseId: String = "",
+    val download: AppUpdateDownloadState = AppUpdateDownloadState(),
+    val needsInstallPermission: Boolean = false,
+    val signingCertMismatch: Boolean = false,
+    val errorMessage: UiMessageSpec? = null,
+) {
+    val isUpdateAvailable: Boolean
+        get() = availableRelease != null
+
+    val isDownloadingOrVerifying: Boolean
+        get() = download.phase == ProtocolConstants.UPDATE_PHASE_DOWNLOADING ||
+            download.phase == ProtocolConstants.UPDATE_PHASE_VERIFYING
+
+    val isDownloadReady: Boolean
+        get() = download.phase == ProtocolConstants.UPDATE_PHASE_READY &&
+            download.localPath.isNotBlank() &&
+            (availableRelease == null || download.releaseId.isBlank() || download.releaseId == availableRelease.releaseId)
+
+    val downloadProgressFraction: Float?
+        get() = if (download.totalBytes > 0L) {
+            (download.downloadedBytes.toFloat() / download.totalBytes.toFloat()).coerceIn(0f, 1f)
+        } else {
+            null
+        }
+
+    val shouldShowBanner: Boolean
+        get() = availableRelease != null &&
+            (availableRelease.releaseId != dismissedReleaseId ||
+                download.phase in BANNER_PINNED_PHASES)
+
+    companion object {
+        private val BANNER_PINNED_PHASES = setOf(
+            ProtocolConstants.UPDATE_PHASE_DOWNLOADING,
+            ProtocolConstants.UPDATE_PHASE_VERIFYING,
+            ProtocolConstants.UPDATE_PHASE_READY,
+            ProtocolConstants.UPDATE_PHASE_FAILED,
+        )
+    }
+}
+
 data class SkeinUiState(
     val currentTab: MainTab = MainTab.SESSIONS,
     val detailRoute: DetailRoute? = null,
@@ -561,6 +617,7 @@ data class SkeinUiState(
     val officeToolchainByHost: Map<String, OfficeToolchainReport> = emptyMap(),
     val officeToolchainLoading: Boolean = false,
     val wideReadingMode: Boolean = false,
+    val appUpdate: AppUpdateUiState = AppUpdateUiState(),
 ) {
     val syncingHosts: List<HostState>
         get() = hosts.filter { it.isSyncing }
@@ -897,6 +954,11 @@ class SkeinAppViewModel(
         headlessMode = true,
     ),
     private val liveActivityBridge: LiveActivityBridge = NoOpLiveActivityBridge,
+    private val currentVersionCode: Long = PlatformBuildInfo.versionCode,
+    private val currentVersionName: String = PlatformBuildInfo.versionName,
+    private val targetPlatform: String = PlatformBuildInfo.targetPlatform,
+    private val installedSigningCertSha256Provider: () -> String = { "" },
+    private val updateDownloadPollIntervalMs: Long = APP_UPDATE_POLL_INTERVAL_MS,
 ) {
     private val _uiState = MutableStateFlow(
         SkeinUiState(
@@ -932,6 +994,7 @@ class SkeinAppViewModel(
     private var collectorJobs: List<Job> = emptyList()
     private var countdownJob: Job? = null
     private var inviteCountdownJob: Job? = null
+    private var updateDownloadJob: Job? = null
 
     private val mapLock = PlatformLock()
     private val connectingHostIds = HashSet<String>()
@@ -942,6 +1005,12 @@ class SkeinAppViewModel(
     private var usageRequestSeq = 0L
     private var archivedSessionsRequestSeq = 0L
     private var draftSubmissionSeq = 0L
+    private var updateCheckSeq = 0L
+    private var updateDownloadSeq = 0L
+    private var lastSnapshotUpdatesKey = ""
+
+    @kotlin.concurrent.Volatile
+    private var runtimeInstalledSigningCertSha256: String = ""
 
     private var hasBaselineSnapshot = false
     private var prevApprovalIds: Set<String> = emptySet()
@@ -1222,6 +1291,7 @@ class SkeinAppViewModel(
                 usageHostFilter = "",
                 usageLoading = false,
                 usageError = null,
+                appUpdate = AppUpdateUiState(),
             )
         }
         attachClient(demoMode = enabled, restorePersisted = !enabled)
@@ -1232,6 +1302,565 @@ class SkeinAppViewModel(
 
     fun dismissBanner() {
         _uiState.update { it.copy(bannerMessage = null) }
+    }
+
+    // =========================================================================
+    // App Self-Update Orchestration (Real-Time Detection, Download & Install)
+    // =========================================================================
+
+    fun setInstalledSigningCertSha256(certSha256: String) {
+        val normalized = normalizeSha256Hex(certSha256)
+        if (normalized == runtimeInstalledSigningCertSha256) return
+        runtimeInstalledSigningCertSha256 = normalized
+        _uiState.update { cur ->
+            val rel = cur.appUpdate.availableRelease
+            cur.copy(
+                appUpdate = cur.appUpdate.copy(
+                    signingCertMismatch = computeSigningCertMismatch(rel),
+                ),
+            )
+        }
+    }
+
+    fun checkAppUpdate(manual: Boolean = true) {
+        val client = activeClient ?: return
+        val state = _uiState.value
+        val activeSessionHostId = (state.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+            ?.let { sid -> state.findSession(sid)?.hostId }
+            .orEmpty()
+        val preferredHostId = activeSessionHostId.ifBlank {
+            state.settingsPeerTargetHost?.host?.id.orEmpty()
+        }
+        val liveHosts = state.hosts
+            .filter { it.isLive || it.host.connected }
+            .ifEmpty { if (state.demoMode) state.hosts else emptyList() }
+        val orderedHosts = if (preferredHostId.isNotBlank()) {
+            val preferred = liveHosts.filter { it.host.id == preferredHostId }
+            val others = liveHosts.filterNot { it.host.id == preferredHostId }
+            preferred + others
+        } else {
+            liveHosts
+        }.filter { it.host.id.isNotBlank() }
+
+        val reqSeq = mapLock.withLock {
+            updateCheckSeq += 1L
+            updateCheckSeq
+        }
+
+        if (orderedHosts.isEmpty()) {
+            _uiState.update { cur ->
+                cur.copy(
+                    appUpdate = cur.appUpdate.copy(
+                        checking = false,
+                        upToDateFeedback = false,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            return
+        }
+
+        _uiState.update { cur ->
+            cur.copy(
+                appUpdate = cur.appUpdate.copy(
+                    checking = true,
+                    upToDateFeedback = false,
+                    errorMessage = null,
+                ),
+            )
+        }
+
+        vmScope.launch {
+            val wantTarget = targetPlatform.trim().lowercase()
+            var bestHost: HostState? = null
+            var bestHostName = ""
+            var bestRelease: AppUpdateRelease? = null
+            var bestUpdatesDir = ""
+            var anySuccess = false
+            var totalHosted = 0
+            var fallbackDir = ""
+            var lastErr: Throwable? = null
+
+            for (hs in orderedHosts) {
+                val res = client.checkAppUpdate(
+                    hostId = hs.host.id,
+                    target = targetPlatform,
+                    currentVersionCode = currentVersionCode,
+                    currentVersionName = currentVersionName,
+                )
+                if (activeClient !== client) return@launch
+                res.onSuccess { checkResult ->
+                    anySuccess = true
+                    val hostedList = buildList {
+                        addAll(checkResult.releases)
+                        val primary = checkResult.release
+                        if (primary != null && none { it.releaseId == primary.releaseId && it.target == primary.target }) {
+                            add(primary)
+                        }
+                    }
+                    totalHosted += hostedList.size
+                    if (fallbackDir.isBlank() && checkResult.updatesDir.isNotBlank()) {
+                        fallbackDir = checkResult.updatesDir
+                    }
+                    val candidates = buildList {
+                        val primary = checkResult.release
+                        if (checkResult.available && primary != null) {
+                            add(primary)
+                        }
+                        addAll(checkResult.releases)
+                    }
+                    for (rel in candidates) {
+                        if (rel.target.trim().lowercase() != wantTarget) continue
+                        if (!isNewerAppUpdate(currentVersionCode, currentVersionName, rel)) continue
+                        if (bestRelease == null || isCandidateReleaseBetter(hs, rel, bestHost!!, bestRelease)) {
+                            bestHost = hs
+                            bestHostName = checkResult.hostName.ifBlank { hs.host.name.ifBlank { hs.host.id } }
+                            bestRelease = rel
+                            bestUpdatesDir = checkResult.updatesDir.ifBlank { hs.updatesDir }
+                        }
+                    }
+                }.onFailure { err ->
+                    lastErr = err
+                }
+            }
+
+            val isLatest = mapLock.withLock { reqSeq == updateCheckSeq }
+            if (!isLatest || activeClient !== client) return@launch
+
+            val winnerHost = bestHost
+            val winnerRelease = bestRelease
+            if (winnerHost != null && winnerRelease != null) {
+                _uiState.update { cur ->
+                    val prev = cur.appUpdate
+                    val resetReady = prev.download.phase == ProtocolConstants.UPDATE_PHASE_READY &&
+                        prev.download.releaseId.isNotBlank() &&
+                        prev.download.releaseId != winnerRelease.releaseId
+                    cur.copy(
+                        appUpdate = prev.copy(
+                            availableHostId = winnerHost.host.id,
+                            availableHostName = bestHostName.ifBlank { winnerHost.host.name.ifBlank { winnerHost.host.id } },
+                            availableRelease = winnerRelease,
+                            hostedReleasesCount = totalHosted.coerceAtLeast(1),
+                            updatesDir = bestUpdatesDir.ifBlank { fallbackDir.ifBlank { prev.updatesDir } },
+                            checking = false,
+                            upToDateFeedback = false,
+                            download = if (resetReady) AppUpdateDownloadState() else prev.download,
+                            needsInstallPermission = if (resetReady) false else prev.needsInstallPermission,
+                            signingCertMismatch = computeSigningCertMismatch(winnerRelease),
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            } else if (anySuccess) {
+                _uiState.update { cur ->
+                    val prev = cur.appUpdate
+                    val resetReady = prev.download.phase == ProtocolConstants.UPDATE_PHASE_READY
+                    cur.copy(
+                        appUpdate = prev.copy(
+                            availableHostId = "",
+                            availableHostName = "",
+                            availableRelease = null,
+                            hostedReleasesCount = totalHosted,
+                            updatesDir = fallbackDir.ifBlank { prev.updatesDir },
+                            checking = false,
+                            upToDateFeedback = manual,
+                            download = if (resetReady) AppUpdateDownloadState() else prev.download,
+                            needsInstallPermission = if (resetReady) false else prev.needsInstallPermission,
+                            signingCertMismatch = false,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            } else if (lastErr != null) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        appUpdate = cur.appUpdate.copy(
+                            checking = false,
+                            upToDateFeedback = false,
+                            errorMessage = SkeinErrorLocalizer.fromThrowable(lastErr!!),
+                        ),
+                    )
+                }
+            } else {
+                _uiState.update { cur ->
+                    cur.copy(
+                        appUpdate = cur.appUpdate.copy(
+                            checking = false,
+                            upToDateFeedback = false,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun startAppUpdateDownload(
+        destDir: String,
+        onReadyInstall: (String) -> Unit,
+    ) {
+        val client = activeClient ?: return
+        val curState = _uiState.value
+        val curUpdate = curState.appUpdate
+        val release = curUpdate.availableRelease ?: return
+        val hostId = curUpdate.availableHostId.ifBlank {
+            curState.settingsPeerTargetHost?.host?.id.orEmpty()
+        }
+        val trimmedDest = destDir.trim()
+        if (hostId.isBlank() || trimmedDest.isBlank()) {
+            _uiState.update { cur ->
+                cur.copy(
+                    appUpdate = cur.appUpdate.copy(
+                        errorMessage = UiMessageSpec.StringKeySpec(SkeinStr.err_update_not_available),
+                    ),
+                )
+            }
+            return
+        }
+
+        val resolvedTarget = release.target.trim().lowercase().ifBlank { targetPlatform }
+        val dlSeq = mapLock.withLock {
+            updateDownloadSeq += 1L
+            updateDownloadSeq
+        }
+        updateDownloadJob?.cancel()
+
+        val initialOptimistic = AppUpdateDownloadState(
+            hostId = hostId,
+            target = resolvedTarget,
+            releaseId = release.releaseId,
+            versionName = release.versionName,
+            versionCode = release.versionCode,
+            phase = ProtocolConstants.UPDATE_PHASE_DOWNLOADING,
+            downloadedBytes = 0L,
+            totalBytes = release.sizeBytes,
+        )
+        _uiState.update { cur ->
+            cur.copy(
+                appUpdate = cur.appUpdate.copy(
+                    download = initialOptimistic,
+                    needsInstallPermission = false,
+                    errorMessage = null,
+                ),
+            )
+        }
+
+        updateDownloadJob = vmScope.launch {
+            val startRes = client.startAppUpdateDownload(
+                hostId = hostId,
+                target = resolvedTarget,
+                releaseId = release.releaseId,
+                destDirOrPath = trimmedDest,
+            )
+            if (activeClient !== client || mapLock.withLock { dlSeq != updateDownloadSeq }) {
+                return@launch
+            }
+            if (startRes.isFailure) {
+                val err = startRes.exceptionOrNull() ?: IllegalStateException("Update download failed")
+                if (err is CancellationException) throw err
+                _uiState.update { cur ->
+                    cur.copy(
+                        appUpdate = cur.appUpdate.copy(
+                            download = cur.appUpdate.download.copy(
+                                phase = ProtocolConstants.UPDATE_PHASE_FAILED,
+                                errorMessage = err.message.orEmpty(),
+                            ),
+                            errorMessage = SkeinErrorLocalizer.fromThrowable(err),
+                        ),
+                    )
+                }
+                return@launch
+            }
+
+            fun applyDownloadSnapshot(rawState: AppUpdateDownloadState): Boolean {
+                val merged = mergeAppUpdateDownloadState(
+                    base = initialOptimistic,
+                    incoming = rawState,
+                )
+                return when (merged.phase) {
+                    ProtocolConstants.UPDATE_PHASE_READY -> {
+                        _uiState.update { cur ->
+                            cur.copy(
+                                appUpdate = cur.appUpdate.copy(
+                                    download = merged,
+                                    errorMessage = null,
+                                ),
+                            )
+                        }
+                        if (merged.localPath.isNotBlank()) {
+                            onReadyInstall(merged.localPath)
+                        }
+                        true
+                    }
+                    ProtocolConstants.UPDATE_PHASE_CANCELLED -> {
+                        _uiState.update { cur ->
+                            cur.copy(
+                                appUpdate = cur.appUpdate.copy(
+                                    download = merged,
+                                    needsInstallPermission = false,
+                                    errorMessage = null,
+                                ),
+                            )
+                        }
+                        true
+                    }
+                    ProtocolConstants.UPDATE_PHASE_FAILED -> {
+                        val errSpec = when {
+                            merged.errorCode.isNotBlank() ->
+                                SkeinErrorLocalizer.fromErrorCode(
+                                    errorCode = merged.errorCode,
+                                    fallbackMessage = merged.errorMessage,
+                                )
+                            merged.errorMessage.isNotBlank() ->
+                                SkeinErrorLocalizer.fromThrowable(IllegalStateException(merged.errorMessage))
+                            else ->
+                                UiMessageSpec.StringKeySpec(SkeinStr.err_update_not_available)
+                        }
+                        _uiState.update { cur ->
+                            cur.copy(
+                                appUpdate = cur.appUpdate.copy(
+                                    download = merged,
+                                    errorMessage = errSpec,
+                                ),
+                            )
+                        }
+                        true
+                    }
+                    else -> {
+                        _uiState.update { cur ->
+                            cur.copy(
+                                appUpdate = cur.appUpdate.copy(
+                                    download = merged,
+                                    errorMessage = null,
+                                ),
+                            )
+                        }
+                        false
+                    }
+                }
+            }
+
+            if (applyDownloadSnapshot(startRes.getOrThrow())) {
+                return@launch
+            }
+
+            val pollDelayMs = updateDownloadPollIntervalMs.coerceAtLeast(1L)
+            while (isActive && activeClient === client && mapLock.withLock { dlSeq == updateDownloadSeq }) {
+                delay(pollDelayMs)
+                if (!isActive || activeClient !== client || mapLock.withLock { dlSeq != updateDownloadSeq }) {
+                    break
+                }
+                val pollRes = client.appUpdateDownloadState()
+                if (activeClient !== client || mapLock.withLock { dlSeq != updateDownloadSeq }) {
+                    break
+                }
+                if (pollRes.isFailure) {
+                    val err = pollRes.exceptionOrNull() ?: IllegalStateException("Download poll failed")
+                    if (err is CancellationException) throw err
+                    _uiState.update { cur ->
+                        cur.copy(
+                            appUpdate = cur.appUpdate.copy(
+                                download = cur.appUpdate.download.copy(
+                                    phase = ProtocolConstants.UPDATE_PHASE_FAILED,
+                                    errorMessage = err.message.orEmpty(),
+                                ),
+                                errorMessage = SkeinErrorLocalizer.fromThrowable(err),
+                            ),
+                        )
+                    }
+                    break
+                }
+                if (applyDownloadSnapshot(pollRes.getOrThrow())) {
+                    break
+                }
+            }
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        mapLock.withLock { updateDownloadSeq += 1L }
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        val client = activeClient
+        if (client != null) {
+            vmScope.launch {
+                runCatching { client.cancelAppUpdateDownload() }
+            }
+        }
+        _uiState.update { cur ->
+            val u = cur.appUpdate
+            val nextDownload = if (
+                u.download.phase == ProtocolConstants.UPDATE_PHASE_DOWNLOADING ||
+                u.download.phase == ProtocolConstants.UPDATE_PHASE_VERIFYING
+            ) {
+                u.download.copy(
+                    phase = ProtocolConstants.UPDATE_PHASE_CANCELLED,
+                    errorCode = "",
+                    errorMessage = "",
+                )
+            } else {
+                u.download
+            }
+            cur.copy(
+                appUpdate = u.copy(
+                    download = nextDownload,
+                    needsInstallPermission = false,
+                    errorMessage = null,
+                ),
+            )
+        }
+    }
+
+    fun dismissAppUpdateBanner() {
+        _uiState.update { cur ->
+            val u = cur.appUpdate
+            val relId = u.availableRelease?.releaseId.orEmpty()
+            val nextDownload = if (
+                u.download.phase == ProtocolConstants.UPDATE_PHASE_FAILED ||
+                u.download.phase == ProtocolConstants.UPDATE_PHASE_CANCELLED ||
+                u.download.phase == ProtocolConstants.UPDATE_PHASE_READY
+            ) {
+                AppUpdateDownloadState()
+            } else {
+                u.download
+            }
+            cur.copy(
+                appUpdate = u.copy(
+                    dismissedReleaseId = relId.ifBlank { u.dismissedReleaseId },
+                    download = nextDownload,
+                    needsInstallPermission = false,
+                    errorMessage = null,
+                ),
+            )
+        }
+    }
+
+    fun onInstallOutcome(result: PlatformInstallResult) {
+        when (result) {
+            PlatformInstallResult.Launched -> {
+                _uiState.update { cur ->
+                    cur.copy(
+                        appUpdate = cur.appUpdate.copy(
+                            needsInstallPermission = false,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            }
+            PlatformInstallResult.PermissionRequired -> {
+                _uiState.update { cur ->
+                    cur.copy(
+                        appUpdate = cur.appUpdate.copy(
+                            needsInstallPermission = true,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+            }
+            is PlatformInstallResult.Failed -> {
+                _uiState.update { cur ->
+                    cur.copy(
+                        appUpdate = cur.appUpdate.copy(
+                            needsInstallPermission = false,
+                            errorMessage = UiMessageSpec.StringKeySpec(
+                                SkeinStr.update_install_failed,
+                                listOf(result.reason.ifBlank { "unknown error" }),
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun onInstallPermissionRefreshed(canInstall: Boolean) {
+        _uiState.update { cur ->
+            val u = cur.appUpdate
+            if (canInstall && u.needsInstallPermission) {
+                cur.copy(
+                    appUpdate = u.copy(
+                        needsInstallPermission = false,
+                        errorMessage = null,
+                    ),
+                )
+            } else {
+                cur
+            }
+        }
+    }
+
+    private fun effectiveInstalledSigningCertSha256(): String {
+        val injected = normalizeSha256Hex(installedSigningCertSha256Provider())
+        if (injected.isNotEmpty()) return injected
+        return runtimeInstalledSigningCertSha256
+    }
+
+    private fun computeSigningCertMismatch(release: AppUpdateRelease?): Boolean {
+        if (release == null) return false
+        val releaseCert = normalizeSha256Hex(release.signingCertSha256)
+        val installedCert = effectiveInstalledSigningCertSha256()
+        return releaseCert.isNotEmpty() && installedCert.isNotEmpty() && releaseCert != installedCert
+    }
+
+    private fun isCandidateReleaseBetter(
+        hostA: HostState,
+        releaseA: AppUpdateRelease,
+        hostB: HostState,
+        releaseB: AppUpdateRelease,
+    ): Boolean {
+        if (releaseA.versionCode != releaseB.versionCode) {
+            return releaseA.versionCode > releaseB.versionCode
+        }
+        val semverCmp = compareAppSemverStrings(releaseA.versionName, releaseB.versionName)
+        if (semverCmp != 0) {
+            return semverCmp > 0
+        }
+        val aLive = hostA.isLive || hostA.host.connected
+        val bLive = hostB.isLive || hostB.host.connected
+        if (aLive != bLive) {
+            return aLive
+        }
+        return releaseA.builtAt > releaseB.builtAt
+    }
+
+    private fun selectBestUpdateCandidate(hosts: List<HostState>): Pair<HostState, AppUpdateRelease>? {
+        val wantTarget = targetPlatform.trim().lowercase()
+        var bestHost: HostState? = null
+        var bestRelease: AppUpdateRelease? = null
+        for (hs in hosts) {
+            for (rel in hs.hostedUpdates) {
+                if (rel.target.trim().lowercase() != wantTarget) continue
+                if (!isNewerAppUpdate(currentVersionCode, currentVersionName, rel)) continue
+                if (bestRelease == null || isCandidateReleaseBetter(hs, rel, bestHost!!, bestRelease)) {
+                    bestHost = hs
+                    bestRelease = rel
+                }
+            }
+        }
+        return if (bestHost != null && bestRelease != null) bestHost to bestRelease else null
+    }
+
+    private fun buildSnapshotUpdatesKey(hosts: List<HostState>): String =
+        hosts.joinToString(separator = "|") { hs ->
+            val rels = hs.hostedUpdates.joinToString(separator = ",") { r ->
+                "${r.target}/${r.releaseId}/${r.versionCode}/${r.versionName}/${r.sha256}/${r.signingCertSha256}/${r.externalUrl}"
+            }
+            "${hs.host.id}:${hs.updatesDir}:$rels"
+        }
+
+    private fun mergeAppUpdateDownloadState(
+        base: AppUpdateDownloadState,
+        incoming: AppUpdateDownloadState,
+    ): AppUpdateDownloadState {
+        val phase = incoming.phase.trim().ifBlank { ProtocolConstants.UPDATE_PHASE_IDLE }
+        return incoming.copy(
+            hostId = incoming.hostId.ifBlank { base.hostId },
+            target = incoming.target.ifBlank { base.target },
+            releaseId = incoming.releaseId.ifBlank { base.releaseId },
+            versionName = incoming.versionName.ifBlank { base.versionName },
+            versionCode = if (incoming.versionCode > 0L) incoming.versionCode else base.versionCode,
+            phase = phase,
+            totalBytes = if (incoming.totalBytes > 0L) incoming.totalBytes else base.totalBytes,
+        )
     }
 
     fun onPairingInputChanged(raw: String) {
@@ -3553,12 +4182,16 @@ class SkeinAppViewModel(
         flushAllHostSeqs(force = true)
         countdownJob?.cancel()
         inviteCountdownJob?.cancel()
+        updateDownloadJob?.cancel()
         collectorJobs.forEach { it.cancel() }
         runCatching { activeClient?.close() }
         vmJob.cancel()
     }
 
     private fun attachClient(demoMode: Boolean, restorePersisted: Boolean) {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        lastSnapshotUpdatesKey = ""
         collectorJobs.forEach { it.cancel() }
         runCatching { activeClient?.close() }
         hasBaselineSnapshot = false
@@ -3863,11 +4496,60 @@ class SkeinAppViewModel(
             .filter { it.isNotBlank() }
             .toSet()
         var shouldRefreshArchived = false
+        val prevSnapshotUpdatesKey = lastSnapshotUpdatesKey
+        var latestSnapshotUpdatesKey = prevSnapshotUpdatesKey
         _uiState.update { cur ->
             val resolvedHosts = if (effectiveSnapHosts.isEmpty() && inFlightConnectingIds.isNotEmpty()) {
                 cur.hosts
             } else {
                 effectiveSnapHosts
+            }
+            latestSnapshotUpdatesKey = buildSnapshotUpdatesKey(resolvedHosts)
+            val bestUpdate = selectBestUpdateCandidate(resolvedHosts)
+            val totalHostedUpdates = resolvedHosts.sumOf { it.hostedUpdates.size }
+            val fallbackUpdatesDir = resolvedHosts.firstOrNull { it.updatesDir.isNotBlank() }?.updatesDir.orEmpty()
+            val snapshotUpdatesChanged = latestSnapshotUpdatesKey != prevSnapshotUpdatesKey
+            val prevUpdate = cur.appUpdate
+            val nextAppUpdate = if (bestUpdate != null) {
+                val (winnerHost, winnerRel) = bestUpdate
+                val resetReady = prevUpdate.download.phase == ProtocolConstants.UPDATE_PHASE_READY &&
+                    prevUpdate.download.releaseId.isNotBlank() &&
+                    prevUpdate.download.releaseId != winnerRel.releaseId
+                prevUpdate.copy(
+                    availableHostId = winnerHost.host.id,
+                    availableHostName = winnerHost.host.name.ifBlank { winnerHost.host.id },
+                    availableRelease = winnerRel,
+                    hostedReleasesCount = totalHostedUpdates,
+                    updatesDir = winnerHost.updatesDir.ifBlank { fallbackUpdatesDir.ifBlank { prevUpdate.updatesDir } },
+                    upToDateFeedback = false,
+                    download = if (resetReady) AppUpdateDownloadState() else prevUpdate.download,
+                    needsInstallPermission = if (resetReady) false else prevUpdate.needsInstallPermission,
+                    signingCertMismatch = computeSigningCertMismatch(winnerRel),
+                )
+            } else {
+                val ownerStillPresent = prevUpdate.availableHostId.isBlank() ||
+                    resolvedHosts.any { it.host.id == prevUpdate.availableHostId }
+                val shouldClear = prevUpdate.availableRelease != null &&
+                    (!ownerStillPresent || (snapshotUpdatesChanged && prevSnapshotUpdatesKey.isNotEmpty()))
+                if (shouldClear) {
+                    val resetReady = prevUpdate.download.phase == ProtocolConstants.UPDATE_PHASE_READY
+                    prevUpdate.copy(
+                        availableHostId = "",
+                        availableHostName = "",
+                        availableRelease = null,
+                        hostedReleasesCount = totalHostedUpdates,
+                        updatesDir = fallbackUpdatesDir.ifBlank { prevUpdate.updatesDir },
+                        download = if (resetReady) AppUpdateDownloadState() else prevUpdate.download,
+                        needsInstallPermission = if (resetReady) false else prevUpdate.needsInstallPermission,
+                        signingCertMismatch = false,
+                    )
+                } else {
+                    prevUpdate.copy(
+                        hostedReleasesCount = totalHostedUpdates,
+                        updatesDir = fallbackUpdatesDir.ifBlank { prevUpdate.updatesDir },
+                        signingCertMismatch = computeSigningCertMismatch(prevUpdate.availableRelease),
+                    )
+                }
             }
             val mergedPeerPolicies = snap.peerPolicies.toMutableMap()
             optKeys.forEach { key ->
@@ -3951,8 +4633,10 @@ class SkeinAppViewModel(
                 peerPolicies = mergedPeerPolicies,
                 schemaVersion = bridgeState.schemaVersion,
                 liveActivitySnapshot = liveSnap,
+                appUpdate = nextAppUpdate,
             )
         }
+        lastSnapshotUpdatesKey = latestSnapshotUpdatesKey
         autoClearUnreadSessionIds.forEach { sid ->
             setSessionUnread(sid, false)
         }
@@ -4090,6 +4774,7 @@ class SkeinAppViewModel(
     companion object {
         private const val SEQ_FLUSH_INTERVAL_MS = 5_000L
         private const val MAX_PTY_CHUNKS = 512
+        internal const val APP_UPDATE_POLL_INTERVAL_MS = 150L
 
         internal fun connectingPhaseForMode(mode: String): String = when (mode.trim().lowercase()) {
             ProtocolConstants.TRANSPORT_WSS -> ProtocolConstants.PHASE_CONNECTING_WSS

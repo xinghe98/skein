@@ -120,7 +120,8 @@ func (c PeerConfig) ToProtocol() protocol.PeerPolicy {
 	}
 }
 
-// DaemonConfig configures local loopback, optional direct WSS, and E2EE Relay.
+// DaemonConfig configures local loopback, optional direct WSS, E2EE Relay,
+// and optional self-hosted app update package distribution directory.
 type DaemonConfig struct {
 	LoopbackListen string `toml:"loopback_listen" json:"loopback_listen"`
 	WSSListen      string `toml:"wss_listen" json:"wss_listen"`
@@ -128,6 +129,7 @@ type DaemonConfig struct {
 	RelayURL       string `toml:"relay_url" json:"relay_url"`
 	RelayKey       string `toml:"relay_key" json:"relay_key,omitempty"`
 	RelayAutoBind  bool   `toml:"relay_auto_bind" json:"relay_auto_bind"`
+	UpdatesDir     string `toml:"updates_dir" json:"updates_dir,omitempty"`
 }
 
 // HarnessConfig holds per-harness binary path overrides.
