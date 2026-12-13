@@ -274,6 +274,10 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	if app.sound != nil {
 		app.sound.SetConfig(app.soundConfig)
 	}
+	app.desktopNotifyConfig = DesktopNotifyConfigFromAppConfig(cfg.Notifications)
+	if app.desktopNotifier != nil {
+		app.desktopNotifier.SetConfig(app.desktopNotifyConfig)
+	}
 
 	switch cfg.Approval.Mode {
 	case "boundary", "ask_all":
@@ -1142,6 +1146,72 @@ func (app *App) setSoundEnabledPreference(enabled bool) {
 	}
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "notifications", Key: "sound_enabled", Value: strconv.FormatBool(enabled)},
+	})
+	app.notifySettings()
+}
+
+func (app *App) setDesktopNotifyEnabledPreference(enabled bool) {
+	app.desktopNotifyConfig.Enabled = enabled
+	if app.desktopNotifier != nil {
+		app.desktopNotifier.SetConfig(app.desktopNotifyConfig)
+	}
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "notifications", Key: "desktop_enabled", Value: strconv.FormatBool(enabled)},
+	})
+	app.notifySettings()
+}
+
+func (app *App) setNotifyOnApprovalPreference(enabled bool) {
+	app.desktopNotifyConfig.OnApproval = enabled
+	if app.desktopNotifier != nil {
+		app.desktopNotifier.SetConfig(app.desktopNotifyConfig)
+	}
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "notifications", Key: "notify_on_approval", Value: strconv.FormatBool(enabled)},
+	})
+	app.notifySettings()
+}
+
+func (app *App) setNotifyOnInputPreference(enabled bool) {
+	app.desktopNotifyConfig.OnInput = enabled
+	if app.desktopNotifier != nil {
+		app.desktopNotifier.SetConfig(app.desktopNotifyConfig)
+	}
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "notifications", Key: "notify_on_input", Value: strconv.FormatBool(enabled)},
+	})
+	app.notifySettings()
+}
+
+func (app *App) setNotifyOnDonePreference(enabled bool) {
+	app.desktopNotifyConfig.OnDone = enabled
+	if app.desktopNotifier != nil {
+		app.desktopNotifier.SetConfig(app.desktopNotifyConfig)
+	}
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "notifications", Key: "notify_on_done", Value: strconv.FormatBool(enabled)},
+	})
+	app.notifySettings()
+}
+
+func (app *App) setNotifyOnErrorPreference(enabled bool) {
+	app.desktopNotifyConfig.OnError = enabled
+	if app.desktopNotifier != nil {
+		app.desktopNotifier.SetConfig(app.desktopNotifyConfig)
+	}
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "notifications", Key: "notify_on_error", Value: strconv.FormatBool(enabled)},
+	})
+	app.notifySettings()
+}
+
+func (app *App) setNotifyOnPeerAlertPreference(enabled bool) {
+	app.desktopNotifyConfig.OnPeerAlert = enabled
+	if app.desktopNotifier != nil {
+		app.desktopNotifier.SetConfig(app.desktopNotifyConfig)
+	}
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "notifications", Key: "notify_on_peer_alert", Value: strconv.FormatBool(enabled)},
 	})
 	app.notifySettings()
 }

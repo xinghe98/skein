@@ -682,10 +682,10 @@ VALUES ('sess_legacy', 'proj_mig', 'wt_mig', 'local', 'Legacy V1 Session', 'code
 		t.Fatalf("reopened GetSession mismatch: sess=%+v err=%v", gotReopened, err)
 	}
 
-	// Verify schema_migrations recorded versions [1, 2, 3, 4, 5, 6, 7, 8, 9].
+	// Verify schema_migrations recorded versions [1..10].
 	versions := readAppliedSchemaVersions(t, ctx, dbPath)
-	if len(versions) != 9 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 || versions[4] != 5 || versions[5] != 6 || versions[6] != 7 || versions[7] != 8 || versions[8] != 9 {
-		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9]", versions)
+	if len(versions) != 10 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 || versions[4] != 5 || versions[5] != 6 || versions[6] != 7 || versions[7] != 8 || versions[8] != 9 || versions[9] != 10 {
+		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9 10]", versions)
 	}
 }
 
@@ -873,8 +873,8 @@ VALUES ('sess_forked', 'proj_fork', 'wt_fork', 'local', 'sess_root', 'Existing F
 	}
 
 	versions := readAppliedSchemaVersions(t, ctx, dbPath)
-	if len(versions) != 9 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 || versions[4] != 5 || versions[5] != 6 || versions[6] != 7 || versions[7] != 8 || versions[8] != 9 {
-		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9]", versions)
+	if len(versions) != 10 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 || versions[4] != 5 || versions[5] != 6 || versions[6] != 7 || versions[7] != 8 || versions[8] != 9 || versions[9] != 10 {
+		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9 10]", versions)
 	}
 }
 
@@ -913,8 +913,8 @@ func TestStoreMigrateIdempotentWhenColumnAlreadyPresent(t *testing.T) {
 	}
 
 	versions := readAppliedSchemaVersions(t, ctx, dbPath)
-	if len(versions) != 9 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 || versions[4] != 5 || versions[5] != 6 || versions[6] != 7 || versions[7] != 8 || versions[8] != 9 {
-		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9]", versions)
+	if len(versions) != 10 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 || versions[4] != 5 || versions[5] != 6 || versions[6] != 7 || versions[7] != 8 || versions[8] != 9 || versions[9] != 10 {
+		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9 10]", versions)
 	}
 }
 
@@ -2487,5 +2487,147 @@ func TestReplayEventsConsistentSnapshotUnderConcurrentWrites(t *testing.T) {
 	if len(emptyRes.Events) != 0 || emptyRes.HasMore || emptyRes.CurrentSeq != watermark {
 		t.Fatalf("emptied ReplayEvents = (len=%d, hasMore=%v, currentSeq=%d), want (0, false, %d)",
 			len(emptyRes.Events), emptyRes.HasMore, emptyRes.CurrentSeq, watermark)
+	}
+}
+
+func TestPushDevicesCRUDTokenCleanupAndPairedClientRevocation(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	// Record a paired client and verify LookupPairedClientID.
+	rawTok := "paired-secret-token-xyz"
+	sum := sha256.Sum256([]byte(rawTok))
+	hashHex := hex.EncodeToString(sum[:])
+	if err := st.RecordPairedToken(ctx, "pc_mobile1", "iPhone 16", "ios", hashHex); err != nil {
+		t.Fatalf("RecordPairedToken: %v", err)
+	}
+	gotClientID, err := st.LookupPairedClientID(ctx, rawTok)
+	if err != nil || gotClientID != "pc_mobile1" {
+		t.Fatalf("LookupPairedClientID = (%q, %v), want pc_mobile1", gotClientID, err)
+	}
+	if badID, err := st.LookupPairedClientID(ctx, "wrong-token"); err != nil || badID != "" {
+		t.Fatalf("LookupPairedClientID(wrong) = (%q, %v), want empty", badID, err)
+	}
+
+	// Reject missing device_id, invalid platform, invalid env, or zero tokens.
+	if _, err := st.UpsertPushDevice(ctx, "pc_mobile1", protocol.RegisterPushDeviceParams{
+		Platform: protocol.PushPlatformAPNs,
+		Token:    "tok-1",
+	}); !protocol.IsErrorCode(err, protocol.ErrInvalidParams) {
+		t.Fatalf("expected ErrInvalidParams for empty device_id, got %v", err)
+	}
+	if _, err := st.UpsertPushDevice(ctx, "pc_mobile1", protocol.RegisterPushDeviceParams{
+		DeviceID: "dev-1",
+		Platform: "webpush",
+		Token:    "tok-1",
+	}); !protocol.IsErrorCode(err, protocol.ErrInvalidParams) {
+		t.Fatalf("expected ErrInvalidParams for invalid platform, got %v", err)
+	}
+	if _, err := st.UpsertPushDevice(ctx, "pc_mobile1", protocol.RegisterPushDeviceParams{
+		DeviceID: "dev-1",
+		Platform: protocol.PushPlatformAPNs,
+	}); !protocol.IsErrorCode(err, protocol.ErrInvalidParams) {
+		t.Fatalf("expected ErrInvalidParams for zero tokens, got %v", err)
+	}
+
+	// Register iOS device with alert + live activity start token.
+	rec, err := st.UpsertPushDevice(ctx, "pc_mobile1", protocol.RegisterPushDeviceParams{
+		DeviceID:               "dev-ios-1",
+		Platform:               protocol.PushPlatformAPNs,
+		Token:                  "apns-alert-1",
+		LiveActivityStartToken: "apns-start-1",
+		Environment:            protocol.PushEnvSandbox,
+		Topic:                  "dev.skein.mobile",
+		Locale:                 "zh-CN",
+	})
+	if err != nil {
+		t.Fatalf("UpsertPushDevice create: %v", err)
+	}
+	if rec.DeviceID != "dev-ios-1" || rec.PairedClientID != "pc_mobile1" ||
+		!rec.HasAlertToken || rec.HasLiveActivityToken || !rec.HasLiveActivityStartToken ||
+		rec.Environment != protocol.PushEnvSandbox || rec.Locale != "zh-CN" ||
+		!rec.Prefs.Enabled || !rec.Prefs.LiveActivityEnabled {
+		t.Fatalf("unexpected created PushDeviceRecord: %+v", rec)
+	}
+
+	// Partial update adds live_activity_token & custom prefs while preserving existing alert + start tokens.
+	customPrefs := protocol.DefaultPushPreferences()
+	customPrefs.OnDone = false
+	rec2, err := st.UpsertPushDevice(ctx, "pc_mobile1", protocol.RegisterPushDeviceParams{
+		DeviceID:          "dev-ios-1",
+		Platform:          protocol.PushPlatformAPNs,
+		LiveActivityToken: "apns-la-1",
+		Prefs:             &customPrefs,
+	})
+	if err != nil {
+		t.Fatalf("UpsertPushDevice partial update: %v", err)
+	}
+	if !rec2.HasAlertToken || !rec2.HasLiveActivityToken || !rec2.HasLiveActivityStartToken ||
+		rec2.Prefs.OnDone || rec2.Topic != "dev.skein.mobile" || rec2.Locale != "zh-CN" {
+		t.Fatalf("unexpected merged PushDeviceRecord: %+v", rec2)
+	}
+
+	// RecordPushDelivery success & error.
+	sentAt := time.Date(2026, 12, 13, 9, 30, 0, 0, time.UTC)
+	if err := st.RecordPushDelivery(ctx, "dev-ios-1", sentAt, ""); err != nil {
+		t.Fatalf("RecordPushDelivery success: %v", err)
+	}
+	list, err := st.ListPushDevices(ctx)
+	if err != nil || len(list) != 1 || list[0].LastPushAt == nil || !list[0].LastPushAt.Equal(sentAt) || list[0].LastError != "" {
+		t.Fatalf("ListPushDevices after success: list=%+v err=%v", list, err)
+	}
+
+	// ClearInvalidPushToken removes only the matching token; device remains enabled while other tokens exist.
+	if err := st.ClearInvalidPushToken(ctx, "dev-ios-1", "apns-la-1", "410 Unregistered"); err != nil {
+		t.Fatalf("ClearInvalidPushToken(la): %v", err)
+	}
+	list, err = st.ListPushDevices(ctx)
+	if err != nil || len(list) != 1 || list[0].LiveActivityToken != "" || list[0].AlertToken != "apns-alert-1" ||
+		list[0].Disabled || list[0].LastError != "410 Unregistered" {
+		t.Fatalf("unexpected state after clearing live_activity_token: %+v (err=%v)", list, err)
+	}
+
+	// Clearing all remaining tokens marks device disabled.
+	if err := st.ClearInvalidPushToken(ctx, "dev-ios-1", "apns-alert-1", "410 Unregistered"); err != nil {
+		t.Fatalf("ClearInvalidPushToken(alert): %v", err)
+	}
+	if err := st.ClearInvalidPushToken(ctx, "dev-ios-1", "apns-start-1", "410 Unregistered"); err != nil {
+		t.Fatalf("ClearInvalidPushToken(start): %v", err)
+	}
+	list, err = st.ListPushDevices(ctx)
+	if err != nil || len(list) != 1 || !list[0].Disabled || list[0].AlertToken != "" || list[0].LiveActivityStartToken != "" {
+		t.Fatalf("expected device disabled when all tokens cleared: %+v (err=%v)", list, err)
+	}
+
+	// Add second device bound to another client (or local), then revoke pc_mobile1 -> deletes only pc_mobile1's devices.
+	if _, err := st.UpsertPushDevice(ctx, "", protocol.RegisterPushDeviceParams{
+		DeviceID: "dev-android-local",
+		Platform: protocol.PushPlatformFCM,
+		Token:    "fcm-tok-1",
+	}); err != nil {
+		t.Fatalf("UpsertPushDevice android: %v", err)
+	}
+	if err := st.RevokePairedClient(ctx, "pc_mobile1"); err != nil {
+		t.Fatalf("RevokePairedClient: %v", err)
+	}
+	if revokedID, err := st.LookupPairedClientID(ctx, rawTok); err != nil || revokedID != "" {
+		t.Fatalf("expected revoked paired token lookup to return empty, got (%q, %v)", revokedID, err)
+	}
+	listAfterRevoke, err := st.ListPushDevices(ctx)
+	if err != nil || len(listAfterRevoke) != 1 || listAfterRevoke[0].DeviceID != "dev-android-local" {
+		t.Fatalf("expected RevokePairedClient to delete pc_mobile1 devices only, got %+v (err=%v)", listAfterRevoke, err)
+	}
+
+	// DeletePushDevice removes remaining device cleanly.
+	if err := st.DeletePushDevice(ctx, "dev-android-local"); err != nil {
+		t.Fatalf("DeletePushDevice: %v", err)
+	}
+	listEmpty, err := st.ListPushDevices(ctx)
+	if err != nil || len(listEmpty) != 0 {
+		t.Fatalf("expected 0 push devices after DeletePushDevice, got %+v (err=%v)", listEmpty, err)
 	}
 }

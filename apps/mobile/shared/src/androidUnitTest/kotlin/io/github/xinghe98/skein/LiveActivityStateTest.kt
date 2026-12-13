@@ -1,10 +1,17 @@
 package io.github.xinghe98.skein
 
+import io.github.xinghe98.skein.audio.SkeinSoundCue
+import io.github.xinghe98.skein.audio.SkeinSoundPlayer
 import io.github.xinghe98.skein.bridge.ClientBridgeState
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.bridge.IssuedTokenEvent
 import io.github.xinghe98.skein.bridge.LiveActivityBridge
 import io.github.xinghe98.skein.bridge.LocalPresenterRules
+import io.github.xinghe98.skein.bridge.MobileNotificationEvent
+import io.github.xinghe98.skein.bridge.MobileNotificationKind
+import io.github.xinghe98.skein.bridge.MobileNotificationPrefs
+import io.github.xinghe98.skein.bridge.MutablePushTokenSource
+import io.github.xinghe98.skein.bridge.NotificationBridge
 import io.github.xinghe98.skein.bridge.SecurityAlertEvent
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
 import io.github.xinghe98.skein.protocol.ApprovalRequest
@@ -14,11 +21,16 @@ import io.github.xinghe98.skein.protocol.LiveActivityPayload
 import io.github.xinghe98.skein.protocol.LiveActivityRowDto
 import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
 import io.github.xinghe98.skein.protocol.PairingBundle
+import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.PushDeviceRecordDto
+import io.github.xinghe98.skein.protocol.PushPreferencesDto
+import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.RPCError
+import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
 import io.github.xinghe98.skein.protocol.SessionErrorPayload
@@ -81,16 +93,91 @@ class LiveActivityStateTest {
         }
     }
 
+    private class RecordingNotificationBridge : NotificationBridge {
+        val events = mutableListOf<MobileNotificationEvent>()
+        val cancelledSessions = mutableListOf<String>()
+        var cancelApprovalsCount: Int = 0
+        val badgeCounts = mutableListOf<Int>()
+        val foregroundCalls = mutableListOf<Boolean>()
+
+        override fun notify(event: MobileNotificationEvent) {
+            events += event
+        }
+
+        override fun cancelForSession(sessionId: String) {
+            cancelledSessions += sessionId
+        }
+
+        override fun cancelApprovals() {
+            cancelApprovalsCount++
+        }
+
+        override fun updateBadgeCount(count: Int) {
+            badgeCounts += count
+        }
+
+        override fun setAppInForeground(inForeground: Boolean) {
+            foregroundCalls += inForeground
+        }
+    }
+
     private class StatefulStubClient(
         initialSnapshot: StateSnapshot,
     ) : SkeinMobileClient {
         private val _state = MutableStateFlow(ClientBridgeState(snapshot = initialSnapshot))
         override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
         override val issuedTokens: Flow<IssuedTokenEvent> = MutableSharedFlow<IssuedTokenEvent>().asSharedFlow()
-        override val securityAlerts: Flow<SecurityAlertEvent> = MutableSharedFlow<SecurityAlertEvent>().asSharedFlow()
+        private val _securityAlerts = MutableSharedFlow<SecurityAlertEvent>(extraBufferCapacity = 8)
+        override val securityAlerts: Flow<SecurityAlertEvent> = _securityAlerts.asSharedFlow()
+
+        val registeredPushCalls = mutableListOf<Pair<String, RegisterPushDeviceParamsDto>>()
+        val unregisteredPushCalls = mutableListOf<Pair<String, String>>()
+        private val devicesByHost = LinkedHashMap<String, MutableMap<String, PushDeviceRecordDto>>()
 
         fun setSnapshot(next: StateSnapshot) {
             _state.update { it.copy(snapshot = next) }
+        }
+
+        fun emitSecurityAlert(alert: SecurityAlertEvent) {
+            _securityAlerts.tryEmit(alert)
+        }
+
+        override suspend fun registerPushDevice(
+            hostId: String,
+            params: RegisterPushDeviceParamsDto,
+        ): Result<PushDeviceRecordDto> {
+            registeredPushCalls += hostId to params
+            val record = PushDeviceRecordDto(
+                deviceId = params.deviceId,
+                platform = params.platform,
+                environment = params.environment,
+                topic = params.topic,
+                locale = params.locale,
+                prefs = params.prefs ?: PushPreferencesDto(),
+                hasAlertToken = params.token.isNotBlank(),
+                hasLiveActivityToken = params.liveActivityToken.isNotBlank(),
+                hasLiveActivityStartToken = params.liveActivityStartToken.isNotBlank(),
+            )
+            devicesByHost.getOrPut(hostId) { LinkedHashMap() }[params.deviceId] = record
+            return Result.success(record)
+        }
+
+        override suspend fun unregisterPushDevice(hostId: String, deviceId: String): Result<Unit> {
+            unregisteredPushCalls += hostId to deviceId
+            devicesByHost[hostId]?.remove(deviceId)
+            return Result.success(Unit)
+        }
+
+        override suspend fun getPushStatus(hostId: String): Result<PushStatusResultDto> {
+            val devices = devicesByHost[hostId]?.values?.toList().orEmpty()
+            return Result.success(
+                PushStatusResultDto(
+                    relayConnected = true,
+                    pushSupported = true,
+                    registeredDevices = devices.size,
+                    devices = devices,
+                ),
+            )
         }
 
         override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
@@ -691,6 +778,400 @@ class LiveActivityStateTest {
             assertEquals(2, bridge.syncCalls.size)
             assertEquals("sess-live-b", bridge.syncCalls.last().snapshot.sessionId)
             assertEquals(SkeinThemeId.DUSK_DARK.id, bridge.syncCalls.last().themeId)
+            vm.close()
+        }
+
+    @Test
+    fun `LocalPresenterRules excludes muted sessions from Live Activity projection`() {
+        val host = HostState(
+            host = HostInfo(id = "h1", name = "studio", connected = true),
+            phase = ProtocolConstants.PHASE_LIVE,
+        )
+        val proj = Project(id = "p1", hostId = "h1", name = "skein")
+
+        val mutedApproval = Session(
+            id = "sess-muted-appr",
+            hostId = "h1",
+            projectId = "p1",
+            title = "Muted approval",
+            status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+            muted = true,
+            updatedAt = "2026-12-13T10:05:00Z",
+        )
+        val mutedRunning = Session(
+            id = "sess-muted-run",
+            hostId = "h1",
+            projectId = "p1",
+            title = "Muted worker",
+            status = ProtocolConstants.SESSION_RUNNING,
+            muted = true,
+            updatedAt = "2026-12-13T10:04:00Z",
+        )
+        val mutedError = Session(
+            id = "sess-muted-err",
+            hostId = "h1",
+            projectId = "p1",
+            title = "Muted error",
+            status = ProtocolConstants.SESSION_ERROR,
+            muted = true,
+            updatedAt = "2026-12-13T10:03:00Z",
+        )
+        val activeRunning = Session(
+            id = "sess-unmuted-run",
+            hostId = "h1",
+            projectId = "p1",
+            title = "Active unmuted worker",
+            status = ProtocolConstants.SESSION_RUNNING,
+            muted = false,
+            updatedAt = "2026-12-13T10:00:00Z",
+        )
+
+        val snapWithUnmuted = StateSnapshot(
+            hosts = listOf(host),
+            projects = listOf(proj),
+            sessions = listOf(mutedApproval, mutedRunning, mutedError, activeRunning).associateBy { it.id },
+            approvals = mapOf(
+                mutedApproval.id to listOf(
+                    ApprovalRequest(
+                        approvalId = "a-muted",
+                        sessionId = mutedApproval.id,
+                        command = "rm -rf /tmp/x",
+                    ),
+                ),
+            ),
+        )
+        val live1 = LocalPresenterRules.computeLiveActivityState(snapWithUnmuted)
+        assertTrue(live1.active)
+        assertEquals("sess-unmuted-run", live1.sessionId)
+        assertEquals(ProtocolConstants.LIVE_STATUS_RUNNING, live1.status)
+        assertEquals(1, live1.activeCount)
+        assertEquals(0, live1.attentionCount)
+        assertEquals(0, live1.pendingApprovalCount)
+        assertEquals(0, live1.failedCount)
+        assertEquals(listOf("sess-unmuted-run"), live1.rows.map { it.sessionId })
+
+        // When ALL active/approval/error sessions are muted, Live Activity stays inactive
+        val snapOnlyMuted = snapWithUnmuted.copy(
+            sessions = listOf(mutedApproval, mutedRunning, mutedError).associateBy { it.id },
+        )
+        val live2 = LocalPresenterRules.computeLiveActivityState(snapOnlyMuted)
+        assertFalse(live2.active)
+        assertEquals(ProtocolConstants.LIVE_STATUS_IDLE, live2.status)
+        assertTrue(live2.rows.isEmpty())
+    }
+
+    @Test
+    fun `SkeinAppViewModel per-host baseline prevents cold reconnect noise and fires real incremental alerts`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val notifBridge = RecordingNotificationBridge()
+            val soundPlayer = SkeinSoundPlayer(headlessMode = true)
+            val prefs = InMemoryAppPreferences(
+                notificationPrefs = MobileNotificationPrefs(onlyWhenBackground = false),
+            )
+            val proj = Project(id = "p1", hostId = "h1", name = "skein")
+
+            // Step 1: Cold reconnect (host still syncing) with pre-existing approval & error
+            val syncingHost = HostState(
+                host = HostInfo(id = "h1", name = "mac-studio", connected = false),
+                phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+            )
+            val preExistingSess = Session(
+                id = "sess-hist",
+                hostId = "h1",
+                projectId = "p1",
+                title = "Historical thread",
+                status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+            )
+            val preExistingAppr = ApprovalRequest(
+                approvalId = "apr-hist",
+                sessionId = preExistingSess.id,
+                kind = ProtocolConstants.APPROVAL_COMMAND,
+                command = "ls -la",
+            )
+            val client = StatefulStubClient(
+                StateSnapshot(
+                    hosts = listOf(syncingHost),
+                    projects = listOf(proj),
+                    sessions = mapOf(preExistingSess.id to preExistingSess),
+                    approvals = mapOf(preExistingSess.id to listOf(preExistingAppr)),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = prefs,
+                liveClientFactory = { client },
+                soundPlayer = soundPlayer,
+                notificationBridge = notifBridge,
+                scope = this,
+            )
+            vm.setAppInForeground(false)
+
+            // Cold start must NOT fire alerts or sounds
+            assertTrue(notifBridge.events.isEmpty())
+            assertTrue(soundPlayer.recentCues().isEmpty())
+
+            // Step 2: Host transitions to PHASE_LIVE with baseline state (still establishing baseline!)
+            val liveHost = syncingHost.copy(
+                host = syncingHost.host.copy(connected = true),
+                phase = ProtocolConstants.PHASE_LIVE,
+            )
+            val runningSess = Session(
+                id = "sess-run",
+                hostId = "h1",
+                projectId = "p1",
+                title = "Main build",
+                status = ProtocolConstants.SESSION_RUNNING,
+                lastSeq = 10L,
+            )
+            val liveBaselineSnap = StateSnapshot(
+                hosts = listOf(liveHost),
+                projects = listOf(proj),
+                sessions = mapOf(
+                    preExistingSess.id to preExistingSess,
+                    runningSess.id to runningSess,
+                ),
+                approvals = mapOf(preExistingSess.id to listOf(preExistingAppr)),
+            )
+            client.setSnapshot(liveBaselineSnap)
+
+            // First PHASE_LIVE snapshot establishes baseline without spurious alerts/sounds
+            assertTrue(notifBridge.events.isEmpty())
+            assertTrue(soundPlayer.recentCues().isEmpty())
+
+            // Step 3: Real incremental events after baseline
+            val newApproval = ApprovalRequest(
+                approvalId = "apr-live-cmd",
+                sessionId = runningSess.id,
+                kind = ProtocolConstants.APPROVAL_COMMAND,
+                command = "git push origin release",
+            )
+            val newQuestion = ApprovalRequest(
+                approvalId = "apr-live-q",
+                sessionId = "sess-q",
+                kind = ProtocolConstants.APPROVAL_QUESTION,
+                boundary = ProtocolConstants.BOUNDARY_QUESTION,
+                title = "Choose target env",
+            )
+            val questionSess = Session(
+                id = "sess-q",
+                hostId = "h1",
+                projectId = "p1",
+                title = "Release wizard",
+                status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+            )
+            val errorSess = Session(
+                id = "sess-err",
+                hostId = "h1",
+                projectId = "p1",
+                title = "Broken lint",
+                status = ProtocolConstants.SESSION_ERROR,
+                lastSeq = 20L,
+            )
+            val peerAlertMsg = PeerMessage(
+                id = "pm-alert-1",
+                projectId = "p1",
+                fromTitle = "Peer Worker",
+                kind = ProtocolConstants.PEER_MSG_ALERT,
+                body = "Detected merge conflict on API contract",
+            )
+            client.setSnapshot(
+                liveBaselineSnap.copy(
+                    sessions = mapOf(
+                        preExistingSess.id to preExistingSess,
+                        runningSess.id to runningSess.copy(status = ProtocolConstants.SESSION_IDLE, lastSeq = 11L),
+                        questionSess.id to questionSess,
+                        errorSess.id to errorSess,
+                    ),
+                    approvals = mapOf(
+                        preExistingSess.id to listOf(preExistingAppr),
+                        runningSess.id to listOf(newApproval),
+                        questionSess.id to listOf(newQuestion),
+                    ),
+                    timelines = mapOf(
+                        errorSess.id to SessionTimeline(
+                            sessionId = errorSess.id,
+                            lastError = SessionErrorPayload(error = RPCError(message = "build failed")),
+                            peerMessages = listOf(peerAlertMsg),
+                        ),
+                    ),
+                ),
+            )
+
+            // Step 4: Security alert event
+            client.emitSecurityAlert(
+                SecurityAlertEvent(
+                    hostId = "h1",
+                    hostName = "mac-studio",
+                    errorCode = ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH,
+                    expected = "aa:bb",
+                    actual = "cc:dd",
+                ),
+            )
+
+            val kinds = notifBridge.events.map { it.kind }.toSet()
+            assertTrue("Expected APPROVAL event", MobileNotificationKind.APPROVAL in kinds)
+            assertTrue("Expected INPUT event", MobileNotificationKind.INPUT in kinds)
+            assertTrue("Expected DONE event", MobileNotificationKind.DONE in kinds)
+            assertTrue("Expected ERROR event", MobileNotificationKind.ERROR in kinds)
+            assertTrue("Expected PEER_ALERT event", MobileNotificationKind.PEER_ALERT in kinds)
+            assertTrue("Expected SECURITY_ALERT event", MobileNotificationKind.SECURITY_ALERT in kinds)
+            assertFalse("Historical approval must not re-fire", notifBridge.events.any { it.id == "approval:apr-hist" })
+            assertTrue(SkeinSoundCue.NEEDS_INPUT in soundPlayer.recentCues())
+            assertTrue(SkeinSoundCue.DONE in soundPlayer.recentCues())
+            assertTrue(SkeinSoundCue.ATTENTION in soundPlayer.recentCues())
+            vm.close()
+        }
+
+    @Test
+    fun `SkeinAppViewModel suppresses foreground alerts per onlyWhenBackground and active session while always delivering security alerts`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val notifBridge = RecordingNotificationBridge()
+            val prefs = InMemoryAppPreferences(
+                notificationPrefs = MobileNotificationPrefs(onlyWhenBackground = true),
+            )
+            val liveHost = HostState(
+                host = HostInfo(id = "h1", name = "devbox", connected = true),
+                phase = ProtocolConstants.PHASE_LIVE,
+            )
+            val proj = Project(id = "p1", hostId = "h1", name = "skein")
+            val s1 = Session(id = "s-1", hostId = "h1", projectId = "p1", title = "Viewed", status = ProtocolConstants.SESSION_RUNNING, lastSeq = 1L)
+            val s2 = Session(id = "s-2", hostId = "h1", projectId = "p1", title = "Other", status = ProtocolConstants.SESSION_RUNNING, lastSeq = 1L)
+            val baseSnap = StateSnapshot(
+                hosts = listOf(liveHost),
+                projects = listOf(proj),
+                sessions = mapOf(s1.id to s1, s2.id to s2),
+            )
+            val client = StatefulStubClient(baseSnap)
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = prefs,
+                liveClientFactory = { client },
+                notificationBridge = notifBridge,
+                scope = this,
+            )
+
+            // Foreground + onlyWhenBackground=true: regular DONE is suppressed
+            vm.setAppInForeground(true)
+            client.setSnapshot(
+                baseSnap.copy(
+                    sessions = mapOf(
+                        s1.id to s1.copy(status = ProtocolConstants.SESSION_IDLE, lastSeq = 2L),
+                        s2.id to s2,
+                    ),
+                ),
+            )
+            assertTrue(notifBridge.events.isEmpty())
+
+            // Security alerts MUST fire even in foreground when onlyWhenBackground=true
+            client.emitSecurityAlert(
+                SecurityAlertEvent(
+                    hostId = "h1",
+                    hostName = "devbox",
+                    errorCode = ProtocolConstants.ERR_RELAY_E2EE_AUTH_FAILED,
+                    expected = "",
+                    actual = "",
+                ),
+            )
+            assertEquals(listOf(MobileNotificationKind.SECURITY_ALERT), notifBridge.events.map { it.kind })
+
+            // Foreground + onlyWhenBackground=false + viewing s-1: s-1 alerts suppressed, s-2 alerts delivered!
+            vm.setNotificationPrefs(MobileNotificationPrefs(onlyWhenBackground = false))
+            vm.openThread("s-1")
+            assertTrue("s-1" in notifBridge.cancelledSessions)
+
+            client.setSnapshot(
+                baseSnap.copy(
+                    sessions = mapOf(
+                        s1.id to s1.copy(status = ProtocolConstants.SESSION_RUNNING, lastSeq = 3L),
+                        s2.id to s2.copy(status = ProtocolConstants.SESSION_RUNNING, lastSeq = 3L),
+                    ),
+                ),
+            )
+            client.setSnapshot(
+                baseSnap.copy(
+                    sessions = mapOf(
+                        s1.id to s1.copy(status = ProtocolConstants.SESSION_IDLE, lastSeq = 4L),
+                        s2.id to s2.copy(status = ProtocolConstants.SESSION_IDLE, lastSeq = 4L),
+                    ),
+                ),
+            )
+            val doneEvents = notifBridge.events.filter { it.kind == MobileNotificationKind.DONE }
+            assertEquals(listOf("s-2"), doneEvents.map { it.sessionId })
+
+            // Background + onlyWhenBackground=true: even previously viewed s-1 now delivers alerts!
+            vm.setNotificationPrefs(MobileNotificationPrefs(onlyWhenBackground = true))
+            vm.setAppInForeground(false)
+            client.setSnapshot(
+                baseSnap.copy(
+                    sessions = mapOf(
+                        s1.id to s1.copy(status = ProtocolConstants.SESSION_RUNNING, lastSeq = 5L),
+                        s2.id to s2.copy(status = ProtocolConstants.SESSION_IDLE, lastSeq = 5L),
+                    ),
+                ),
+            )
+            client.setSnapshot(
+                baseSnap.copy(
+                    sessions = mapOf(
+                        s1.id to s1.copy(status = ProtocolConstants.SESSION_IDLE, lastSeq = 6L),
+                        s2.id to s2.copy(status = ProtocolConstants.SESSION_IDLE, lastSeq = 6L),
+                    ),
+                ),
+            )
+            assertEquals(listOf("s-2", "s-1"), notifBridge.events.filter { it.kind == MobileNotificationKind.DONE }.map { it.sessionId })
+            vm.close()
+        }
+
+    @Test
+    fun `SkeinAppViewModel automatically registers updates and unregisters push devices when tokens or prefs change`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val tokenSource = MutablePushTokenSource()
+            val prefs = InMemoryAppPreferences()
+            val liveHost = HostState(
+                host = HostInfo(id = "h1", name = "mac-studio", connected = true),
+                phase = ProtocolConstants.PHASE_LIVE,
+            )
+            val client = StatefulStubClient(StateSnapshot(hosts = listOf(liveHost)))
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = prefs,
+                liveClientFactory = { client },
+                pushTokenSource = tokenSource,
+                scope = this,
+            )
+
+            // No tokens yet -> no registerPushDevice calls
+            assertTrue(client.registeredPushCalls.isEmpty())
+
+            // Token arrives -> automatically registers device and refreshes pushStatusByHost
+            tokenSource.updateAlertToken(
+                platform = ProtocolConstants.PUSH_PLATFORM_FCM,
+                token = "fcm-token-1",
+                environment = ProtocolConstants.PUSH_ENV_PRODUCTION,
+                topic = "io.github.xinghe98.skein",
+            )
+            assertEquals(1, client.registeredPushCalls.size)
+            val (firstHostId, firstParams) = client.registeredPushCalls.last()
+            assertEquals("h1", firstHostId)
+            assertEquals(ProtocolConstants.PUSH_PLATFORM_FCM, firstParams.platform)
+            assertEquals("fcm-token-1", firstParams.token)
+            assertEquals(1, vm.uiState.value.pushStatusByHost["h1"]?.registeredDevices)
+
+            // Updating notification preferences re-registers with updated PushPreferencesDto
+            vm.setNotificationPrefs(MobileNotificationPrefs(onDone = false, remotePushEnabled = true))
+            assertEquals(2, client.registeredPushCalls.size)
+            assertEquals(false, client.registeredPushCalls.last().second.prefs?.onDone)
+
+            // Disabling remotePushEnabled automatically unregisters the device!
+            vm.setNotificationPrefs(MobileNotificationPrefs(onDone = false, remotePushEnabled = false))
+            assertEquals(1, client.unregisteredPushCalls.size)
+            assertEquals("h1", client.unregisteredPushCalls.last().first)
+            assertEquals(firstParams.deviceId, client.unregisteredPushCalls.last().second)
+            assertEquals(0, vm.uiState.value.pushStatusByHost["h1"]?.registeredDevices)
+
+            // Re-enabling remotePushEnabled automatically re-registers the device!
+            vm.setNotificationPrefs(MobileNotificationPrefs(onDone = false, remotePushEnabled = true))
+            assertEquals(3, client.registeredPushCalls.size)
+            assertEquals(1, vm.uiState.value.pushStatusByHost["h1"]?.registeredDevices)
             vm.close()
         }
 }

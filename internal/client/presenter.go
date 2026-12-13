@@ -1255,8 +1255,13 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 		if strings.TrimSpace(sess.ID) == "" {
 			continue
 		}
-		sessions = append(sessions, sess)
+		// Always mark known sessions present before checking Muted so approvals
+		// belonging to a muted session are never misclassified as orphan approvals.
 		sessionPresent[sess.ID] = true
+		if sess.Muted {
+			continue
+		}
+		sessions = append(sessions, sess)
 	}
 	sortSessionsByUpdatedDesc(sessions)
 

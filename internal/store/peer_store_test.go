@@ -30,8 +30,8 @@ func TestPeerBusMigrationIdempotentRerun(t *testing.T) {
 	}
 
 	versions := readAppliedSchemaVersions(t, ctx, dbPath)
-	if len(versions) != 9 || versions[8] != 9 {
-		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9]", versions)
+	if len(versions) != 10 || versions[9] != 10 {
+		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9 10]", versions)
 	}
 
 	// Simulate deleting version 5 from schema_migrations so 005_peer_bus.sql re-executes against existing tables/indexes.
@@ -58,8 +58,8 @@ func TestPeerBusMigrationIdempotentRerun(t *testing.T) {
 		t.Fatalf("GetPeerPolicy after idempotent migration = (%+v, %v, %v), want default", gotPolicy, ok, err)
 	}
 	versionsAfter := readAppliedSchemaVersions(t, ctx, dbPath)
-	if len(versionsAfter) != 9 || versionsAfter[8] != 9 {
-		t.Fatalf("schema_migrations versions after rerun = %v, want [1 2 3 4 5 6 7 8 9]", versionsAfter)
+	if len(versionsAfter) != 10 || versionsAfter[9] != 10 {
+		t.Fatalf("schema_migrations versions after rerun = %v, want [1 2 3 4 5 6 7 8 9 10]", versionsAfter)
 	}
 }
 

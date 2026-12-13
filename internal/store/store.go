@@ -1784,11 +1784,12 @@ func (s *Store) RecordPairedToken(ctx context.Context, id, clientName, platform,
 	return nil
 }
 
-// VerifyPairedToken hashes rawToken with SHA-256, compares against active non-revoked
-// paired_clients in constant time, and refreshes last_seen_at_ms on match.
-func (s *Store) VerifyPairedToken(ctx context.Context, rawToken string) (bool, error) {
+// LookupPairedClientID hashes rawToken with SHA-256, compares against active
+// non-revoked paired_clients in constant time, refreshes last_seen_at_ms on match,
+// and returns the matched paired client ID (or "" when no active client matches).
+func (s *Store) LookupPairedClientID(ctx context.Context, rawToken string) (string, error) {
 	if strings.TrimSpace(rawToken) == "" {
-		return false, nil
+		return "", nil
 	}
 	sum := sha256.Sum256([]byte(rawToken))
 	candidateHex := hex.EncodeToString(sum[:])
@@ -1798,7 +1799,7 @@ func (s *Store) VerifyPairedToken(ctx context.Context, rawToken string) (bool, e
 		FROM paired_clients
 	`)
 	if err != nil {
-		return false, fmt.Errorf("store: query paired tokens: %w", err)
+		return "", fmt.Errorf("store: query paired tokens: %w", err)
 	}
 
 	var matchedID string
@@ -1810,7 +1811,7 @@ func (s *Store) VerifyPairedToken(ctx context.Context, rawToken string) (bool, e
 		)
 		if scanErr := rows.Scan(&id, &hashHex, &revoked); scanErr != nil {
 			_ = rows.Close()
-			return false, fmt.Errorf("store: scan paired token: %w", scanErr)
+			return "", fmt.Errorf("store: scan paired token: %w", scanErr)
 		}
 		eq := subtle.ConstantTimeCompare([]byte(strings.ToLower(hashHex)), []byte(candidateHex))
 		if eq == 1 && revoked == 0 {
@@ -1819,18 +1820,28 @@ func (s *Store) VerifyPairedToken(ctx context.Context, rawToken string) (bool, e
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return false, fmt.Errorf("store: iterate paired tokens: %w", err)
+		return "", fmt.Errorf("store: iterate paired tokens: %w", err)
 	}
 	_ = rows.Close()
 
 	if matchedID == "" {
-		return false, nil
+		return "", nil
 	}
 
 	_, _ = s.writeDB.ExecContext(ctx, `
 		UPDATE paired_clients SET last_seen_at_ms = ? WHERE id = ?
 	`, time.Now().UTC().UnixMilli(), matchedID)
-	return true, nil
+	return matchedID, nil
+}
+
+// VerifyPairedToken hashes rawToken with SHA-256, compares against active non-revoked
+// paired_clients in constant time, and refreshes last_seen_at_ms on match.
+func (s *Store) VerifyPairedToken(ctx context.Context, rawToken string) (bool, error) {
+	matchedID, err := s.LookupPairedClientID(ctx, rawToken)
+	if err != nil {
+		return false, err
+	}
+	return matchedID != "", nil
 }
 
 // ListPairedClients returns all paired client device records ordered newest first.
@@ -1866,15 +1877,30 @@ func (s *Store) ListPairedClients(ctx context.Context) ([]PairedClient, error) {
 	return out, nil
 }
 
-// RevokePairedClient immediately revokes an issued remote client credential by ID.
+// RevokePairedClient immediately revokes an issued remote client credential by ID
+// and deletes any registered push devices bound to that paired client.
 func (s *Store) RevokePairedClient(ctx context.Context, id string) error {
-	res, err := s.writeDB.ExecContext(ctx, "UPDATE paired_clients SET revoked = 1 WHERE id = ?", id)
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin revoke paired client tx %q: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, "UPDATE paired_clients SET revoked = 1 WHERE id = ?", id)
 	if err != nil {
 		return fmt.Errorf("store: revoke paired client %q: %w", id, err)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrInvalidParams, "paired client not found", map[string]any{"client_id": id})
+	}
+	if trimmed := strings.TrimSpace(id); trimmed != "" {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM push_devices WHERE paired_client_id = ?", trimmed); err != nil {
+			return fmt.Errorf("store: delete push devices for revoked paired client %q: %w", id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit revoke paired client %q: %w", id, err)
 	}
 	return nil
 }

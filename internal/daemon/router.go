@@ -200,10 +200,11 @@ const (
 )
 
 type authPrincipal struct {
-	role      authRole
-	sessionID string
-	projectID string
-	token     string
+	role           authRole
+	sessionID      string
+	projectID      string
+	token          string
+	pairedClientID string
 }
 
 func (p authPrincipal) isAuthenticated() bool { return p.role != authRoleNone }
@@ -688,7 +689,13 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		if err != nil {
 			return nil, err
 		}
-		conn.setPrincipal(authPrincipal{role: authRoleAdmin})
+		pairedClientID := ""
+		if s.store != nil && strings.TrimSpace(resp.AccessToken) != "" {
+			if cid, lookupErr := s.store.LookupPairedClientID(ctx, resp.AccessToken); lookupErr == nil {
+				pairedClientID = cid
+			}
+		}
+		conn.setPrincipal(authPrincipal{role: authRoleAdmin, pairedClientID: pairedClientID})
 		return resp, nil
 
 	case MethodAuthPairInvite:
@@ -711,6 +718,9 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		if err := s.pairingMgr.RevokePairedClient(ctx, clientID); err != nil {
 			return nil, err
+		}
+		if s.store != nil {
+			_ = s.store.DeletePushDevicesByPairedClient(ctx, clientID)
 		}
 		return map[string]bool{"ok": true}, nil
 
@@ -1271,6 +1281,29 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 			return nil, err
 		}
 		return map[string]bool{"ok": true}, nil
+
+	case protocol.MethodPushRegister:
+		var params protocol.RegisterPushDeviceParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.store.UpsertPushDevice(ctx, principal.pairedClientID, params)
+
+	case protocol.MethodPushUnregister:
+		var params protocol.UnregisterPushDeviceParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		if err := s.store.DeletePushDevice(ctx, params.DeviceID); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case protocol.MethodPushStatus:
+		if s.pushDispatcher == nil {
+			return protocol.PushStatusResult{}, nil
+		}
+		return s.pushDispatcher.Status(ctx)
 
 	default:
 		return nil, protocol.NewRPCError(

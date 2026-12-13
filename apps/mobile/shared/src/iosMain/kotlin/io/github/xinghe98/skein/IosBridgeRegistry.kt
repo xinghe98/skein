@@ -27,7 +27,34 @@ interface IosTokenStoreDriver {
     fun remove(key: String)
 }
 
+interface IosPushTokenSink {
+    fun onAlertToken(tokenHex: String, environment: String, topic: String)
+    fun onLiveActivityToken(tokenHex: String, environment: String, topic: String)
+    fun onLiveActivityStartToken(tokenHex: String, environment: String, topic: String)
+}
+
 interface IosLiveActivityDriver {
     fun syncLiveActivity(payloadJson: String)
     fun endLiveActivity()
+    fun endLiveActivityWithTerminalPayload(payloadJson: String)
+    fun setPushTokenSink(sink: IosPushTokenSink?)
+}
+
+interface IosNotificationAuthCallback {
+    fun onResult(granted: Boolean)
+}
+
+interface IosNotificationStatusCallback {
+    fun onStatus(notificationsEnabled: Boolean, liveActivityAuthorized: Boolean)
+}
+
+interface IosNotificationDriver {
+    fun postNotification(eventJson: String)
+    fun cancelForSession(sessionId: String)
+    fun cancelApprovals()
+    fun updateBadgeCount(count: Int)
+    fun clearAll()
+    fun requestAuthorization(callback: IosNotificationAuthCallback)
+    fun queryAuthorizationStatus(callback: IosNotificationStatusCallback)
+    fun openSystemSettings()
 }

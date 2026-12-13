@@ -654,22 +654,22 @@ class AndroidLiveActivityPresentationTest {
         assertEquals(1, renderer.cancelCount)
         assertNull(bridge.currentCardModel.value)
 
-        // Subsequent updates within the same run stay suppressed
-        val snapRun1Approval = activeSnapshot(
+        // Subsequent non-escalating RUNNING updates within the same run stay suppressed
+        val snapRun1StillWorking = activeSnapshot(
             rows = listOf(
                 LiveActivityRowDto(
                     sessionId = "s-1",
                     projectName = "skein",
-                    title = "Initial run",
-                    phase = ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL,
+                    title = "Initial run (step 2)",
+                    phase = ProtocolConstants.LIVE_PHASE_RUNNING,
                 ),
             ),
         )
-        bridge.sync(snapRun1Approval, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        bridge.sync(snapRun1StillWorking, SkeinThemeId.DUSK_LIGHT.id, "en-US")
         assertEquals(1, renderer.renderedModels.size)
         assertNull(bridge.currentCardModel.value)
 
-        // Ending the dismissed run (even in background) does not show terminal card
+        // Ending the dismissed run cleanly (even in background) does not show Done terminal card
         bridge.end(idleTerminalSnapshot(), SkeinThemeId.DUSK_LIGHT.id, "en-US")
         assertEquals(1, renderer.renderedModels.size)
         assertEquals(2, renderer.cancelCount)
@@ -688,6 +688,265 @@ class AndroidLiveActivityPresentationTest {
         bridge.sync(snapRun2, SkeinThemeId.DUSK_LIGHT.id, "en-US")
         assertEquals(2, renderer.renderedModels.size)
         assertEquals("Fresh run", renderer.renderedModels.last().summary)
+    }
+
+    @Test
+    fun `bridge dismiss during RUNNING escalates and re-shows when APPROVAL or INPUT arrives`() {
+        val renderer = RecordingRenderer()
+        val bridge = AndroidLiveActivityBridge(
+            renderer = renderer,
+            isApi36OrHigher = { true },
+        )
+
+        val runningSnap = activeSnapshot(
+            rows = listOf(
+                LiveActivityRowDto(
+                    sessionId = "s-1",
+                    projectName = "skein",
+                    title = "Deploy service",
+                    phase = ProtocolConstants.LIVE_PHASE_RUNNING,
+                ),
+            ),
+        )
+        bridge.sync(runningSnap, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        assertEquals(1, renderer.renderedModels.size)
+
+        // Dismiss while running
+        bridge.handleDismiss()
+        assertEquals(1, renderer.cancelCount)
+        assertNull(bridge.currentCardModel.value)
+
+        // Escalates to APPROVAL -> clears dismiss and re-shows immediately!
+        val approvalSnap = activeSnapshot(
+            rows = listOf(
+                LiveActivityRowDto(
+                    sessionId = "s-1",
+                    projectName = "skein",
+                    title = "Deploy service",
+                    phase = ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL,
+                ),
+            ),
+        )
+        bridge.sync(approvalSnap, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        assertEquals(2, renderer.renderedModels.size)
+        assertEquals(AndroidLiveActivityPhase.APPROVAL, renderer.renderedModels.last().phase)
+        assertEquals("Approve", renderer.renderedModels.last().chip)
+
+        // Now return to RUNNING, dismiss again, then escalate to INPUT -> re-shows!
+        bridge.sync(runningSnap, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        bridge.handleDismiss()
+        assertNull(bridge.currentCardModel.value)
+
+        val inputSnap = activeSnapshot(
+            rows = listOf(
+                LiveActivityRowDto(
+                    sessionId = "s-1",
+                    projectName = "skein",
+                    title = "Deploy service",
+                    phase = ProtocolConstants.LIVE_PHASE_WAITING_INPUT,
+                ),
+            ),
+        )
+        bridge.sync(inputSnap, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        assertEquals(AndroidLiveActivityPhase.INPUT, renderer.renderedModels.last().phase)
+        assertEquals("Answer", renderer.renderedModels.last().chip)
+    }
+
+    @Test
+    fun `bridge dismiss during APPROVAL stays dismissed for same approval but re-shows when a NEW approval session arrives`() {
+        val renderer = RecordingRenderer()
+        val bridge = AndroidLiveActivityBridge(
+            renderer = renderer,
+            isApi36OrHigher = { true },
+        )
+
+        val approval1 = activeSnapshot(
+            rows = listOf(
+                LiveActivityRowDto(
+                    sessionId = "s-appr-1",
+                    projectName = "skein",
+                    title = "Push release tag",
+                    phase = ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL,
+                ),
+            ),
+        )
+        bridge.sync(approval1, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        assertEquals(1, renderer.renderedModels.size)
+
+        // User explicitly dismisses s-appr-1 approval
+        bridge.handleDismiss()
+        assertEquals(1, renderer.cancelCount)
+        assertNull(bridge.currentCardModel.value)
+
+        // Same approval + another RUNNING session stays dismissed
+        val sameApprovalPlusRunning = activeSnapshot(
+            rows = listOf(
+                LiveActivityRowDto(
+                    sessionId = "s-appr-1",
+                    projectName = "skein",
+                    title = "Push release tag",
+                    phase = ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL,
+                ),
+                LiveActivityRowDto(
+                    sessionId = "s-run-2",
+                    projectName = "skein",
+                    title = "Compile tests",
+                    phase = ProtocolConstants.LIVE_PHASE_RUNNING,
+                ),
+            ),
+        )
+        bridge.sync(sameApprovalPlusRunning, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        assertEquals(1, renderer.renderedModels.size)
+        assertNull(bridge.currentCardModel.value)
+
+        // A NEW approval session arrives -> re-shows!
+        val newApproval = activeSnapshot(
+            rows = listOf(
+                LiveActivityRowDto(
+                    sessionId = "s-appr-1",
+                    projectName = "skein",
+                    title = "Push release tag",
+                    phase = ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL,
+                ),
+                LiveActivityRowDto(
+                    sessionId = "s-appr-2",
+                    projectName = "infra",
+                    title = "Rotate cluster secret",
+                    phase = ProtocolConstants.LIVE_PHASE_WAITING_APPROVAL,
+                ),
+            ),
+        )
+        bridge.sync(newApproval, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        assertEquals(2, renderer.renderedModels.size)
+        assertEquals(AndroidLiveActivityPhase.APPROVAL, renderer.renderedModels.last().phase)
+        assertEquals("2 need you", renderer.renderedModels.last().summary)
+    }
+
+    @Test
+    fun `bridge dismiss during RUNNING still surfaces background FAILED terminal card without surfacing unrelated historical errors`() {
+        val renderer = RecordingRenderer()
+        val bridge = AndroidLiveActivityBridge(
+            renderer = renderer,
+            isApi36OrHigher = { true },
+        )
+        bridge.setAppInForeground(false)
+
+        val runningSnap = activeSnapshot(
+            rows = listOf(
+                LiveActivityRowDto(
+                    sessionId = "s-build",
+                    projectName = "skein",
+                    title = "Build release binary",
+                    phase = ProtocolConstants.LIVE_PHASE_RUNNING,
+                ),
+            ),
+        )
+        bridge.sync(runningSnap, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        bridge.handleDismiss()
+        assertEquals(1, renderer.renderedModels.size)
+        assertNull(bridge.currentCardModel.value)
+
+        // Run actually fails in background -> MUST surface FAILED terminal card even though dismissed!
+        val failedTerminal = LiveActivitySnapshotDto(
+            active = false,
+            sessionId = "s-build",
+            projectName = "skein",
+            title = "Build release binary",
+            status = ProtocolConstants.LIVE_STATUS_ERROR,
+            primaryPhase = ProtocolConstants.LIVE_PHASE_FAILED,
+            failedCount = 1,
+            rows = listOf(
+                LiveActivityRowDto(
+                    sessionId = "s-build",
+                    projectName = "skein",
+                    title = "Build release binary",
+                    phase = ProtocolConstants.LIVE_PHASE_FAILED,
+                ),
+            ),
+        )
+        bridge.end(failedTerminal, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        assertEquals(2, renderer.renderedModels.size)
+        val terminalCard = renderer.renderedModels.last()
+        assertFalse(terminalCard.active)
+        assertEquals(AndroidLiveActivityPhase.FAILED, terminalCard.phase)
+        assertEquals("Failed", terminalCard.chip)
+        assertEquals("Build release binary", terminalCard.summary)
+    }
+
+    @Test
+    fun `bridge onNotificationTapped clears retained terminal card while keeping active card intact`() {
+        val renderer = RecordingRenderer()
+        val bridge = AndroidLiveActivityBridge(
+            renderer = renderer,
+            isApi36OrHigher = { true },
+        )
+
+        val activeSnap = activeSnapshot(
+            rows = listOf(
+                LiveActivityRowDto(
+                    sessionId = "s-live",
+                    projectName = "skein",
+                    title = "Active job",
+                    phase = ProtocolConstants.LIVE_PHASE_RUNNING,
+                ),
+            ),
+        )
+        bridge.sync(activeSnap, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        assertEquals(1, renderer.renderedModels.size)
+
+        // Tapping while active MUST keep active card intact
+        bridge.onNotificationTapped()
+        assertEquals(0, renderer.cancelCount)
+        assertNotNull(bridge.currentCardModel.value)
+
+        // End in background to retain an Android 16 promoted terminal card
+        bridge.setAppInForeground(false)
+        bridge.end(idleTerminalSnapshot(), SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        assertEquals(2, renderer.renderedModels.size)
+        assertFalse(bridge.currentCardModel.value!!.active)
+
+        // Tapping the retained terminal card (even in split-screen / singleTop) immediately clears it
+        bridge.onNotificationTapped()
+        assertEquals(1, renderer.cancelCount)
+        assertNull(bridge.currentCardModel.value)
+    }
+
+    @Test
+    fun `bridge onForegroundServiceTimeout allows next resyncIfActive and identical sync to re-render`() {
+        val renderer = RecordingRenderer()
+        val bridge = AndroidLiveActivityBridge(
+            renderer = renderer,
+            isApi36OrHigher = { true },
+        )
+
+        val activeSnap = activeSnapshot(
+            rows = listOf(
+                LiveActivityRowDto(
+                    sessionId = "s-long",
+                    projectName = "skein",
+                    title = "Long running eval",
+                    phase = ProtocolConstants.LIVE_PHASE_RUNNING,
+                ),
+            ),
+        )
+        bridge.sync(activeSnap, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        assertEquals(1, renderer.renderedModels.size)
+
+        // Identical sync is normally deduplicated
+        bridge.sync(activeSnap, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        assertEquals(1, renderer.renderedModels.size)
+
+        // Android 15+ FGS timeout clears lastRenderedModel
+        bridge.onForegroundServiceTimeout()
+
+        // Next identical sync re-renders cleanly
+        bridge.sync(activeSnap, SkeinThemeId.DUSK_LIGHT.id, "en-US")
+        assertEquals(2, renderer.renderedModels.size)
+
+        // Another FGS timeout followed by foreground return resyncIfActive re-renders cleanly
+        bridge.onForegroundServiceTimeout()
+        bridge.resyncIfActive()
+        assertEquals(3, renderer.renderedModels.size)
     }
 
     @Test

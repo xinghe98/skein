@@ -262,6 +262,8 @@ class AndroidLiveActivityBridge(
     private var enabled: Boolean = true
     private var inForeground: Boolean = true
     private var dismissedForCurrentRun: Boolean = false
+    private val dismissedAttentionKeys = LinkedHashSet<String>()
+    private var dismissedAttentionSignature: String = ""
     private var wasActive: Boolean = false
     private var lastRenderedModel: AndroidLiveActivityCardModel? = null
     private var lastActivePayload: LiveActivityPayload? = null
@@ -282,13 +284,24 @@ class AndroidLiveActivityBridge(
             lastActivePayload = payload
 
             if (!wasActive) {
-                dismissedForCurrentRun = false
+                clearDismissLocked()
                 runRowsBySessionId.clear()
             }
             wasActive = true
 
             val incomingRows = extractSnapshotRows(snapshot)
             mergeActiveRunRowsLocked(incomingRows)
+
+            if (enabled && dismissedForCurrentRun) {
+                val incomingAttentionKeys = extractAttentionKeys(incomingRows)
+                val hasNewAttention = incomingAttentionKeys.any { it !in dismissedAttentionKeys }
+                if (hasNewAttention) {
+                    clearDismissLocked()
+                } else {
+                    dismissedAttentionKeys.retainAll(incomingAttentionKeys)
+                    dismissedAttentionSignature = dismissedAttentionKeys.sorted().joinToString("|")
+                }
+            }
 
             if (!enabled || dismissedForCurrentRun) {
                 if (lastRenderedModel != null) {
@@ -308,7 +321,7 @@ class AndroidLiveActivityBridge(
             _currentPayload.value = null
             lastActivePayload = null
             wasActive = false
-            dismissedForCurrentRun = false
+            clearDismissLocked()
             runRowsBySessionId.clear()
             lastRenderedModel = null
             _currentCardModel.value = null
@@ -323,8 +336,9 @@ class AndroidLiveActivityBridge(
             val hadActiveRun = wasActive
             val wasDismissed = dismissedForCurrentRun
             wasActive = false
+            clearDismissLocked()
 
-            if (!enabled || !hadActiveRun || wasDismissed || inForeground) {
+            if (!enabled || !hadActiveRun || inForeground) {
                 runRowsBySessionId.clear()
                 lastRenderedModel = null
                 _currentCardModel.value = null
@@ -334,6 +348,15 @@ class AndroidLiveActivityBridge(
 
             finalizeRunRowsForTerminalLocked(terminalSnapshot)
             val terminalRows = runRowsBySessionId.values.toList()
+            val hasRunFailure = terminalRows.any { it.phase == AndroidLiveActivityPhase.FAILED }
+            if (wasDismissed && !hasRunFailure) {
+                runRowsBySessionId.clear()
+                lastRenderedModel = null
+                _currentCardModel.value = null
+                renderer?.cancel()
+                return
+            }
+
             val terminalModel = buildAndroidLiveActivityCardModel(
                 inputRows = terminalRows,
                 active = false,
@@ -371,7 +394,7 @@ class AndroidLiveActivityBridge(
                 _currentCardModel.value = null
                 renderer?.cancel()
             } else {
-                dismissedForCurrentRun = false
+                clearDismissLocked()
                 val payload = lastActivePayload
                 if (wasActive && payload != null) {
                     val incomingRows = extractSnapshotRows(payload.snapshot)
@@ -384,12 +407,34 @@ class AndroidLiveActivityBridge(
     fun handleDismiss() {
         synchronized(lock) {
             dismissedForCurrentRun = true
+            dismissedAttentionKeys.clear()
+            dismissedAttentionKeys.addAll(extractAttentionKeys(runRowsBySessionId.values))
+            dismissedAttentionSignature = dismissedAttentionKeys.sorted().joinToString("|")
             lastRenderedModel = null
             _currentCardModel.value = null
             if (!wasActive) {
                 runRowsBySessionId.clear()
             }
             renderer?.cancel()
+        }
+    }
+
+    fun onNotificationTapped() {
+        synchronized(lock) {
+            if (!wasActive && lastRenderedModel != null) {
+                runRowsBySessionId.clear()
+                lastRenderedModel = null
+                _currentCardModel.value = null
+                renderer?.cancel()
+            }
+        }
+    }
+
+    fun onForegroundServiceTimeout() {
+        synchronized(lock) {
+            // FGS detached due to Android 15+ timeout; clear cached render state so the next
+            // foreground return or event sync re-elevates and re-renders cleanly.
+            lastRenderedModel = null
         }
     }
 
@@ -402,6 +447,18 @@ class AndroidLiveActivityBridge(
             }
         }
     }
+
+    private fun clearDismissLocked() {
+        dismissedForCurrentRun = false
+        dismissedAttentionKeys.clear()
+        dismissedAttentionSignature = ""
+    }
+
+    private fun extractAttentionKeys(rows: Collection<AndroidLiveActivityRow>): Set<String> =
+        rows.asSequence()
+            .filter { it.phase.needsUser }
+            .map { "${it.sessionId}:${it.phase.name}" }
+            .toSet()
 
     private fun renderActivePayloadLocked(
         payload: LiveActivityPayload,
@@ -602,6 +659,10 @@ class AndroidLiveActivityBridge(
             } else {
                 AndroidFluidCloudNotifier.cancelDirect(context)
             }
+        }
+
+        fun dispatchForegroundTimeout() {
+            activeInstance?.onForegroundServiceTimeout()
         }
     }
 }

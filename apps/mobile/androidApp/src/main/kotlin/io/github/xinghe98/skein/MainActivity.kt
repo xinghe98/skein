@@ -14,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import io.github.xinghe98.skein.platform.markAndroidNotificationPermissionRequested
 import io.github.xinghe98.skein.ui.SkeinAppRoot
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 
@@ -26,7 +27,9 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            (application as SkeinApplication).liveActivityBridge.resyncIfActive()
+            val app = application as SkeinApplication
+            app.liveActivityBridge.resyncIfActive()
+            app.appViewModel.refreshPushStatus()
         }
     }
 
@@ -45,14 +48,17 @@ class MainActivity : AppCompatActivity() {
         val viewModel = app.appViewModel
         runCatching { intent?.dataString }.getOrNull()?.let { viewModel.handleDeepLink(it) }
 
-        maybeRequestNotificationPermission(app.appPreferences.isLiveUpdatesEnabled())
+        maybeRequestNotificationPermission(
+            app.appPreferences.isLiveUpdatesEnabled() ||
+                app.appPreferences.getNotificationPrefs().enabled,
+        )
 
         setContent {
             val uiState by viewModel.uiState.collectAsState()
             val palette = skeinColorsFor(uiState.theme)
 
-            LaunchedEffect(uiState.liveUpdatesEnabled) {
-                if (uiState.liveUpdatesEnabled) {
+            LaunchedEffect(uiState.liveUpdatesEnabled, uiState.notificationPrefs.enabled) {
+                if (uiState.liveUpdatesEnabled || uiState.notificationPrefs.enabled) {
                     maybeRequestNotificationPermission(true)
                 }
             }
@@ -86,7 +92,8 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         val app = application as SkeinApplication
-        app.liveActivityBridge.setAppInForeground(true)
+        app.appViewModel.setAppInForeground(true)
+        app.liveActivityBridge.onNotificationTapped()
         app.liveActivityBridge.resyncIfActive()
         if (wasStopped) {
             wasStopped = false
@@ -96,19 +103,20 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         wasStopped = true
-        (application as SkeinApplication).liveActivityBridge.setAppInForeground(false)
+        (application as SkeinApplication).appViewModel.setAppInForeground(false)
         super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val viewModel = (application as SkeinApplication).appViewModel
-        runCatching { intent.dataString }.getOrNull()?.let { viewModel.handleDeepLink(it) }
+        val app = application as SkeinApplication
+        app.liveActivityBridge.onNotificationTapped()
+        runCatching { intent.dataString }.getOrNull()?.let { app.appViewModel.handleDeepLink(it) }
     }
 
-    private fun maybeRequestNotificationPermission(liveUpdatesEnabled: Boolean) {
-        if (!liveUpdatesEnabled || notificationPermissionPrompted) {
+    private fun maybeRequestNotificationPermission(notificationsOrLiveUpdatesEnabled: Boolean) {
+        if (!notificationsOrLiveUpdatesEnabled || notificationPermissionPrompted) {
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -120,6 +128,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         notificationPermissionPrompted = true
+        markAndroidNotificationPermissionRequested(this)
         runCatching {
             requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }.onFailure {

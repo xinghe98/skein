@@ -5,10 +5,11 @@ Thin native SwiftUI iOS host application and ActivityKit Widget Extension powere
 - **Go Client Core (`SkeinCore.xcframework`)**: Built from `pkg/mobile` via `gomobile bind`, owning multi-host transport (Local, SSH, Direct WSS, E2EE Relay), `after_seq` state projection, presenter computations, and remote PTY streaming.
 - **Kotlin Multiplatform Shared UI (`SkeinShared.xcframework`)**: Built from `apps/mobile/shared` (Compose Multiplatform `iosMain`), hosting the full cross-platform mobile UI and state orchestration.
 - **Native iOS Platform Services (`SkeinApp`)**:
-  - `GomobileSwiftBridge.swift`: Implements KMP's `IosNativeBridgeDelegate`, mapping all **94** Go `*Bridge` methods and **6** callback interfaces (`EventListener`, `PhaseEventListener`, `TokenListener`, `SyncProgressListener`, `SnapshotListener`, `PTYListener`) strictly from `protocol/mobile_contract_gen.json`.
+  - `GomobileSwiftBridge.swift`: Implements KMP's `IosNativeBridgeDelegate`, mapping all **122** Go `*Bridge` methods and **6** callback interfaces (`EventListener`, `PhaseEventListener`, `TokenListener`, `SyncProgressListener`, `SnapshotListener`, `PTYListener`) strictly from `protocol/mobile_contract_gen.json`.
   - `KeychainTokenStore.swift`: Hardware iOS Keychain Services implementation (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, non-iCloud) for `IosTokenStoreDriver`.
-  - `SwiftLiveActivityDriver.swift`: ActivityKit lifecycle coordinator for `IosLiveActivityDriver` (deduplication, `staleDate`, immediate dismissal when inactive).
-  - `SkeinApp.swift`: `@main` SwiftUI host embedding `MainViewControllerKt.SkeinRootViewController(...)` and forwarding `skein://` deep links via `.onOpenURL`.
+  - `SwiftNotificationDriver.swift`: Implements `IosNotificationDriver` (`UNUserNotificationCenter` local alerts, badge counts, session/approval cancellation, permission queries/requests), `SkeinAppDelegate` (APNs device token registration & background remote notification wakeups), and `SkeinNetworkMonitor` (`NWPathMonitor` interface change / reconnect recovery).
+  - `SwiftLiveActivityDriver.swift`: ActivityKit lifecycle coordinator for `IosLiveActivityDriver` (deduplication, `staleDate`, iOS 17.2+ `pushToStartTokenUpdates` & per-activity `pushTokenUpdates` with automatic local fallback when Push Notifications entitlements are absent, and 15-minute Lock Screen terminal summary retention when backgrounded).
+  - `SkeinApp.swift`: `@main` SwiftUI host wiring `@UIApplicationDelegateAdaptor(SkeinAppDelegate.self)`, embedding `MainViewControllerKt.SkeinRootViewController(...)`, forwarding `scenePhase` foreground/background transitions, and routing `skein://` deep links via `.onOpenURL`.
 - **Native Dynamic Island & Lock Screen Widget (`SkeinLiveActivityWidget`)**:
   - `SkeinAgentActivityAttributes.swift`: `ActivityAttributes` & `ContentState` mirroring `internal/client.LiveActivitySnapshot` + theme/locale metadata and `skein://` deep-link helpers.
   - `SkeinLiveActivityWidget.swift`: Native SwiftUI `ActivityConfiguration` rendering Compact Leading, Compact Trailing, Minimal, Expanded Dynamic Island, and Lock Screen / StandBy surfaces in `zh-CN` / `en-US`.
@@ -52,6 +53,15 @@ Thin native SwiftUI iOS host application and ActivityKit Widget Extension powere
    open Skein.xcodeproj
    ```
 
-5. **Deep Links Supported from Dynamic Island & Lock Screen:**
-   - `skein://approvals` — jumps straight into the Global Approval Queue when an agent is `waiting_approval`.
-   - `skein://session/<sessionId>` — opens the active session timeline directly.
+5. **Deep Links Supported from Notifications, Dynamic Island & Lock Screen:**
+   - `skein://approvals` — jumps straight into the Global Approval Queue when an agent is waiting for approval.
+   - `skein://session/<sessionId>` — opens the active session timeline directly (including when an agent is waiting for user input/answers).
+
+## Push Notifications (APNs) & Live Activity Push-to-Start
+
+- `SkeinApp/Info.plist` enables `UIBackgroundModes` with `remote-notification` so APNs wakeups can refresh host tunnels cleanly.
+- To enable remote APNs alerts and iOS 17.2+ Live Activity Push-to-Start on a signed device build:
+  1. Open the generated `Skein.xcodeproj` in Xcode, select the **Skein** target, and add the **Push Notifications** capability under **Signing & Capabilities**.
+  2. Ensure the signing team and bundle identifier (`io.github.xinghe98.skein` by default) match your APNs `.p8` key configuration on your self-hosted relay.
+  3. Debug builds automatically register tokens under the `sandbox` APNs environment, while Release builds register under `production`.
+- Local simulator or unsigned builds without the Push Notifications capability continue working cleanly: `SwiftLiveActivityDriver` automatically falls back from `pushType: .token` to local ActivityKit (`pushType: nil`), and APNs registration errors are logged non-fatally.

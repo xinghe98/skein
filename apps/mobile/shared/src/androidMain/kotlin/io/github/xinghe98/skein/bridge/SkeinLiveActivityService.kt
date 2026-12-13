@@ -67,31 +67,24 @@ class SkeinLiveActivityService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action
-        val forceStopAction = action == ACTION_STOP_REMOVE || action == ACTION_STOP_DETACH
         val ongoingNotification: Notification?
         val fallbackNotification: Notification?
         val pendingTerminal: Notification?
 
         synchronized(stateLock) {
             startForegroundPending = false
-            ongoingNotification = if (forceStopAction) null else latestOngoingNotification
+            ongoingNotification = latestOngoingNotification
             fallbackNotification = lastStartFallbackNotification
-            pendingTerminal = when {
-                action == ACTION_STOP_REMOVE -> {
-                    pendingTerminalAfterStop = null
-                    null
-                }
-                forceStopAction || ongoingNotification == null -> {
-                    val term = pendingTerminalAfterStop
-                    pendingTerminalAfterStop = null
-                    term
-                }
-                else -> null
+            pendingTerminal = if (ongoingNotification == null) {
+                val term = pendingTerminalAfterStop
+                pendingTerminalAfterStop = null
+                term
+            } else {
+                null
             }
         }
 
-        if (forceStopAction || ongoingNotification == null) {
+        if (ongoingNotification == null) {
             if (!isInForeground) {
                 // Android ActiveServices strictly requires startForeground() once
                 // startForegroundService() succeeds, even when stopping immediately.
@@ -102,11 +95,9 @@ class SkeinLiveActivityService : Service() {
                     activeService = null
                 }
             }
-            if (pendingTerminal != null && action != ACTION_STOP_REMOVE) {
+            if (pendingTerminal != null) {
                 stopForegroundAndRelease(removeNotification = false)
                 notifyDirect(this, pendingTerminal)
-            } else if (action == ACTION_STOP_DETACH && pendingTerminal == null) {
-                stopForegroundAndRelease(removeNotification = false)
             } else {
                 stopForegroundAndRelease(removeNotification = true)
                 cancelDirectNotifications(this)
@@ -182,6 +173,7 @@ class SkeinLiveActivityService : Service() {
             }
         }
         stopForegroundAndRelease(removeNotification = false)
+        AndroidLiveActivityBridge.dispatchForegroundTimeout()
         try {
             stopSelf(startId)
         } catch (_: Throwable) {
@@ -247,15 +239,22 @@ class SkeinLiveActivityService : Service() {
             if (manager != null && manager.getNotificationChannel(AndroidFluidCloudNotifier.CHANNEL_ID) == null) {
                 val isZh = isChineseLiveLocale(Locale.getDefault().toLanguageTag())
                 val channelName = if (isZh) "智能体实时活动" else "Agent live updates"
+                val channelDescription = if (isZh) {
+                    "展示正在运行或等待处理的智能体实时状态卡片。"
+                } else {
+                    "Shows live progress and attention cards for active agent runs."
+                }
                 val channel = NotificationChannel(
                     AndroidFluidCloudNotifier.CHANNEL_ID,
                     channelName,
-                    NotificationManager.IMPORTANCE_LOW,
+                    NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply {
+                    description = channelDescription
                     setSound(null, null)
                     enableVibration(false)
                     enableLights(false)
                     setShowBadge(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
                 manager.createNotificationChannel(channel)
             }
@@ -266,7 +265,7 @@ class SkeinLiveActivityService : Service() {
             .setSmallIcon(R.drawable.ic_stat_skein)
             .setOngoing(false)
             .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
     }
 
@@ -388,8 +387,6 @@ class SkeinLiveActivityService : Service() {
 
     companion object {
         private const val ACTION_START_OR_UPDATE = "io.github.xinghe98.skein.action.LIVE_FGS_START"
-        private const val ACTION_STOP_DETACH = "io.github.xinghe98.skein.action.LIVE_FGS_DETACH"
-        private const val ACTION_STOP_REMOVE = "io.github.xinghe98.skein.action.LIVE_FGS_REMOVE"
         private const val WIFI_LOCK_TAG = "skein:live-activity-wifi"
         private const val WAKE_LOCK_TAG = "skein:live-activity-cpu"
         // Bounded 30-minute safety cap refreshed on every live event, released immediately when idle.

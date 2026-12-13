@@ -91,6 +91,10 @@ const (
 	MethodPTYResize = "pty.resize"
 	MethodPTYClose  = "pty.close"
 
+	MethodPushRegister   = "push.register"
+	MethodPushUnregister = "push.unregister"
+	MethodPushStatus     = "push.status"
+
 	// Server-to-client push notifications
 	NotifyEvent            = "events.push"
 	NotifyPTYExit          = "pty.exit"

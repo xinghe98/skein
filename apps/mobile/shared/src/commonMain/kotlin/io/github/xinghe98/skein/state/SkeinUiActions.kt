@@ -3,6 +3,7 @@ package io.github.xinghe98.skein.state
 import io.github.xinghe98.skein.audio.NotificationSoundPrefs
 import io.github.xinghe98.skein.audio.SkeinSoundCue
 import io.github.xinghe98.skein.bridge.LocalProtocolRules
+import io.github.xinghe98.skein.bridge.MobileNotificationPrefs
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.DiffFileStat
@@ -222,6 +223,8 @@ data class SkeinUiActions(
     val onSetSoundPrefs: (NotificationSoundPrefs) -> Unit = {},
     val onPlayTestSoundCue: (SkeinSoundCue) -> Unit = {},
     val onSetLiveUpdatesEnabled: (Boolean) -> Unit = {},
+    val onSetNotificationPrefs: (MobileNotificationPrefs) -> Unit = {},
+    val onRefreshPushStatus: () -> Unit = {},
 
     // Local Usage Statistics
     val onOpenUsage: () -> Unit = {},
@@ -378,6 +381,8 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onSetSoundPrefs = ::setSoundPrefs,
         onPlayTestSoundCue = ::playTestSoundCue,
         onSetLiveUpdatesEnabled = ::setLiveUpdatesEnabled,
+        onSetNotificationPrefs = ::setNotificationPrefs,
+        onRefreshPushStatus = ::refreshPushStatus,
         onOpenUsage = ::openUsage,
         onRefreshUsage = { refreshUsage(forcePricing = true) },
         onSelectUsageRange = ::selectUsageRange,

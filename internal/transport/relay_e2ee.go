@@ -328,6 +328,52 @@ type RelayHostListener struct {
 	HandshakeTimeout time.Duration
 	OnConnected      func(RelayConnectionInfo)
 	OnStream         func(context.Context, Stream)
+
+	rawMu     sync.RWMutex
+	activeRaw RelayRawListener
+}
+
+var _ RelayPushSender = (*RelayHostListener)(nil)
+
+// HasActiveRaw reports whether Serve currently holds an active bound RelayRawListener.
+func (l *RelayHostListener) HasActiveRaw() bool {
+	if l == nil {
+		return false
+	}
+	l.rawMu.RLock()
+	active := l.activeRaw != nil
+	l.rawMu.RUnlock()
+	return active
+}
+
+// SendPush forwards push notifications through the active underlying RelayRawListener
+// when it implements RelayPushSender. Returns ERR_RELAY_UNREACHABLE if disconnected,
+// or (nil, true, nil) when the active relay provider does not support push delivery.
+func (l *RelayHostListener) SendPush(ctx context.Context, notifications []RelayPushNotification) ([]RelayPushResult, bool, error) {
+	if l == nil {
+		return nil, false, protocol.NewRPCError(
+			protocol.CodeRelayError,
+			protocol.ErrRelayUnreachable,
+			"relay host listener is nil",
+			nil,
+		)
+	}
+	l.rawMu.RLock()
+	rawLn := l.activeRaw
+	l.rawMu.RUnlock()
+	if rawLn == nil {
+		return nil, false, protocol.NewRPCError(
+			protocol.CodeRelayError,
+			protocol.ErrRelayUnreachable,
+			"relay host is not connected",
+			map[string]any{"relay_url": l.RelayURL},
+		)
+	}
+	sender, ok := rawLn.(RelayPushSender)
+	if !ok {
+		return nil, true, nil
+	}
+	return sender.SendPush(ctx, notifications)
 }
 
 // NewRelayHostListener constructs an outbound E2EE RelayHostListener backed by
@@ -399,9 +445,18 @@ func (l *RelayHostListener) Serve(ctx context.Context) error {
 		return err
 	}
 
+	l.rawMu.Lock()
+	l.activeRaw = rawLn
+	l.rawMu.Unlock()
+
 	streamCtx, cancelStreams := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer func() {
+		l.rawMu.Lock()
+		if l.activeRaw == rawLn {
+			l.activeRaw = nil
+		}
+		l.rawMu.Unlock()
 		cancelStreams()
 		_ = rawLn.Close()
 		wg.Wait()

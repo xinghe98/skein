@@ -8,7 +8,12 @@ import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.protocol.PlanStep
+import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.PushDeviceRecordDto
+import io.github.xinghe98.skein.protocol.PushPreferencesDto
+import io.github.xinghe98.skein.protocol.PushStatusResultDto
+import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import kotlinx.serialization.encodeToString
@@ -237,6 +242,7 @@ class Bridge internal constructor(
     private val appUpdateDownloadState = AtomicReference(
         AppUpdateDownloadState(phase = "idle"),
     )
+    private val pushDevicesByHost = ConcurrentHashMap<String, ConcurrentHashMap<String, PushDeviceRecordDto>>()
     private val idCounter = AtomicInteger(1)
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -399,6 +405,7 @@ class Bridge internal constructor(
     fun removeHost(hostID: String) {
         hosts.remove(hostID)
         pairedClients.remove(hostID)
+        pushDevicesByHost.remove(hostID)
         notifySnapshotUpdated(true)
     }
 
@@ -2911,5 +2918,56 @@ class Bridge internal constructor(
                 st
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Remote Push Device Registration & Status (pkg/mobile/bridge.go)
+    // -------------------------------------------------------------------------
+
+    @Throws(Exception::class)
+    fun registerPushDeviceJSON(hostID: String, paramsJSON: String): String {
+        requireConnectedHost(hostID)
+        val params = ProtocolJson.decodeFromString<RegisterPushDeviceParamsDto>(paramsJSON)
+        val deviceId = params.deviceId.trim()
+        require(deviceId.isNotEmpty()) { "mobile: device_id is required" }
+        val record = PushDeviceRecordDto(
+            deviceId = deviceId,
+            pairedClientId = "stub-client",
+            platform = params.platform.trim().lowercase(),
+            environment = params.environment.trim().lowercase().ifEmpty { ProtocolConstants.PUSH_ENV_PRODUCTION },
+            topic = params.topic.trim(),
+            locale = params.locale.trim().ifEmpty { currentLocale.get() },
+            prefs = params.prefs ?: PushPreferencesDto(),
+            hasAlertToken = params.token.isNotBlank(),
+            hasLiveActivityToken = params.liveActivityToken.isNotBlank(),
+            hasLiveActivityStartToken = params.liveActivityStartToken.isNotBlank(),
+            updatedAt = Instant.now().toString(),
+        )
+        pushDevicesByHost.computeIfAbsent(hostID) { ConcurrentHashMap() }[deviceId] = record
+        return ProtocolJson.encodeToString(record)
+    }
+
+    @Throws(Exception::class)
+    fun unregisterPushDevice(hostID: String, deviceID: String) {
+        requireConnectedHost(hostID)
+        val id = deviceID.trim()
+        if (id.isNotEmpty()) {
+            pushDevicesByHost[hostID]?.remove(id)
+        }
+    }
+
+    @Throws(Exception::class)
+    fun pushStatusJSON(hostID: String): String {
+        requireConnectedHost(hostID)
+        val host = hosts[hostID]
+        val devices = pushDevicesByHost[hostID]?.values?.sortedBy { it.deviceId }.orEmpty()
+        val status = PushStatusResultDto(
+            relayConnected = host?.relayUrl?.isNotBlank() == true,
+            pushSupported = true,
+            registeredDevices = devices.size,
+            unsupportedReason = "",
+            devices = devices,
+        )
+        return ProtocolJson.encodeToString(status)
     }
 }

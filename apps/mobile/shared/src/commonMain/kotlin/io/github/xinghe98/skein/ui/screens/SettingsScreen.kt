@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -150,6 +151,9 @@ fun SettingsScreen(
     val liveUpdatesController = rememberPlatformLiveUpdatesController { granted ->
         if (granted && uiState.liveUpdatesEnabled) {
             actions.onSetLiveUpdatesEnabled(true)
+        }
+        if (granted) {
+            actions.onRefreshPushStatus()
         }
     }
     var diagnosticsCopied by remember { mutableStateOf(false) }
@@ -345,7 +349,7 @@ fun SettingsScreen(
                     ),
                 )
 
-                SkeinSegmentedGroup(count = 9) { idx, shape ->
+                SkeinSegmentedGroup(count = 10) { idx, shape ->
                     when (idx) {
                         // 1A. Language (Sliding Pill Bar)
                         0 -> SkeinSegmentedRow(shape = shape) {
@@ -533,9 +537,308 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 1E. Agent Live Updates / Fluid Cloud
+                        // 1E. System Notifications (Master + Event Toggles + Remote Offline Push)
                         4 -> {
                             val liveStatus = liveUpdatesController.status
+                            val notifPrefs = uiState.notificationPrefs
+                            val liveHosts = uiState.hosts.filter {
+                                it.isLive || (it.host.connected && !it.isConnectingOrSyncing)
+                            }
+                            val livePushStatuses = liveHosts.mapNotNull { uiState.pushStatusByHost[it.host.id] }
+                            val anyPushSupported = livePushStatuses.any { it.pushSupported }
+                            val anyRegistered = livePushStatuses.any { it.registeredDevices > 0 }
+                            val anyExplicitlyUnsupported = livePushStatuses.isNotEmpty() &&
+                                livePushStatuses.none { it.pushSupported }
+                            val unsupportedReason = livePushStatuses
+                                .firstOrNull { it.unsupportedReason.isNotBlank() }
+                                ?.unsupportedReason
+                                .orEmpty()
+
+                            SkeinSegmentedRow(shape = shape) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        SkeinIconTile(
+                                            icon = Icons.Outlined.Notifications,
+                                            tint = colors.activeControlTint,
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = skeinString(SkeinStr.settings_notif_master),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = colors.text,
+                                            )
+                                            Text(
+                                                text = skeinString(SkeinStr.settings_notif_master_desc),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textMuted,
+                                            )
+                                        }
+                                        SkeinSwitch(
+                                            checked = notifPrefs.enabled,
+                                            onCheckedChange = { checked ->
+                                                actions.onSetNotificationPrefs(notifPrefs.copy(enabled = checked))
+                                                if (checked && !liveStatus.notificationsEnabled) {
+                                                    liveUpdatesController.requestNotificationPermission()
+                                                }
+                                            },
+                                        )
+                                    }
+
+                                    AnimatedVisibility(
+                                        visible = notifPrefs.enabled && !liveStatus.notificationsEnabled,
+                                        enter = SkeinMotion.expandEnter(reducedMotion),
+                                        exit = SkeinMotion.collapseExit(reducedMotion),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(colors.surfaceInset)
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = SkeinTheme.cardBg,
+                                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(6.dp)
+                                                            .clip(CircleShape)
+                                                            .background(tokens.statusFailed),
+                                                    )
+                                                    Text(
+                                                        text = skeinString(SkeinStr.settings_live_updates_status_notif_off),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = colors.text,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                            Spacer(Modifier.weight(1f))
+                                            SettingsActionPill(
+                                                label = skeinString(SkeinStr.settings_live_updates_allow_notifications),
+                                                containerColor = tokens.primaryBtnBg,
+                                                contentColor = tokens.primaryBtnText,
+                                                onClick = { liveUpdatesController.requestNotificationPermission() },
+                                            )
+                                        }
+                                    }
+
+                                    AnimatedVisibility(
+                                        visible = notifPrefs.enabled,
+                                        enter = SkeinMotion.expandEnter(reducedMotion),
+                                        exit = SkeinMotion.collapseExit(reducedMotion),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(colors.surfaceInset)
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            NotificationToggleRow(
+                                                label = skeinString(SkeinStr.settings_notif_on_approval),
+                                                checked = notifPrefs.onApproval,
+                                                enabled = notifPrefs.enabled,
+                                                onCheckedChange = { checked ->
+                                                    actions.onSetNotificationPrefs(notifPrefs.copy(onApproval = checked))
+                                                },
+                                            )
+                                            NotificationToggleRow(
+                                                label = skeinString(SkeinStr.settings_notif_on_input),
+                                                checked = notifPrefs.onInput,
+                                                enabled = notifPrefs.enabled,
+                                                onCheckedChange = { checked ->
+                                                    actions.onSetNotificationPrefs(notifPrefs.copy(onInput = checked))
+                                                },
+                                            )
+                                            NotificationToggleRow(
+                                                label = skeinString(SkeinStr.settings_notif_on_done),
+                                                checked = notifPrefs.onDone,
+                                                enabled = notifPrefs.enabled,
+                                                onCheckedChange = { checked ->
+                                                    actions.onSetNotificationPrefs(notifPrefs.copy(onDone = checked))
+                                                },
+                                            )
+                                            NotificationToggleRow(
+                                                label = skeinString(SkeinStr.settings_notif_on_error),
+                                                checked = notifPrefs.onError,
+                                                enabled = notifPrefs.enabled,
+                                                onCheckedChange = { checked ->
+                                                    actions.onSetNotificationPrefs(notifPrefs.copy(onError = checked))
+                                                },
+                                            )
+                                            NotificationToggleRow(
+                                                label = skeinString(SkeinStr.settings_notif_on_peer_alert),
+                                                checked = notifPrefs.onPeerAlert,
+                                                enabled = notifPrefs.enabled,
+                                                onCheckedChange = { checked ->
+                                                    actions.onSetNotificationPrefs(notifPrefs.copy(onPeerAlert = checked))
+                                                },
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 4.dp)
+                                                    .height(0.5.dp)
+                                                    .background(tokens.hairlineBorder),
+                                            )
+                                            NotificationToggleRow(
+                                                label = skeinString(SkeinStr.settings_notif_only_background),
+                                                checked = notifPrefs.onlyWhenBackground,
+                                                enabled = notifPrefs.enabled,
+                                                onCheckedChange = { checked ->
+                                                    actions.onSetNotificationPrefs(notifPrefs.copy(onlyWhenBackground = checked))
+                                                },
+                                            )
+                                            NotificationToggleRow(
+                                                label = skeinString(SkeinStr.settings_notif_vibrate),
+                                                checked = notifPrefs.vibrate,
+                                                enabled = notifPrefs.enabled,
+                                                onCheckedChange = { checked ->
+                                                    actions.onSetNotificationPrefs(notifPrefs.copy(vibrate = checked))
+                                                },
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 4.dp)
+                                                    .height(0.5.dp)
+                                                    .background(tokens.hairlineBorder),
+                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(Space2),
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                ) {
+                                                    Text(
+                                                        text = skeinString(SkeinStr.settings_notif_remote_push),
+                                                        color = colors.text,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                    )
+                                                    Text(
+                                                        text = skeinString(SkeinStr.settings_notif_remote_push_desc),
+                                                        color = colors.textMuted,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                    )
+                                                }
+                                                SkeinSwitch(
+                                                    checked = notifPrefs.remotePushEnabled,
+                                                    enabled = notifPrefs.enabled,
+                                                    onCheckedChange = { checked ->
+                                                        actions.onSetNotificationPrefs(
+                                                            notifPrefs.copy(remotePushEnabled = checked),
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                            if (notifPrefs.remotePushEnabled) {
+                                                val pushDotColor = when {
+                                                    liveHosts.isEmpty() -> colors.textMuted
+                                                    anyExplicitlyUnsupported -> tokens.statusApproval
+                                                    !uiState.pushTokens.hasAnyToken && !anyRegistered -> tokens.statusApproval
+                                                    anyPushSupported || anyRegistered -> colors.badgeSuccess
+                                                    else -> tokens.statusApproval
+                                                }
+                                                val pushStatusLabel = when {
+                                                    liveHosts.isEmpty() ->
+                                                        skeinString(SkeinStr.settings_notif_push_status_offline)
+                                                    anyExplicitlyUnsupported ->
+                                                        skeinString(SkeinStr.settings_notif_push_status_unsupported)
+                                                    !uiState.pushTokens.hasAnyToken && !anyRegistered ->
+                                                        skeinString(SkeinStr.settings_notif_push_status_waiting_token)
+                                                    anyPushSupported || anyRegistered ->
+                                                        skeinString(SkeinStr.settings_notif_push_status_ready)
+                                                    else ->
+                                                        skeinString(SkeinStr.settings_notif_push_status_waiting_token)
+                                                }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 2.dp, bottom = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = SkeinTheme.cardBg,
+                                                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(6.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(pushDotColor),
+                                                            )
+                                                            Text(
+                                                                text = pushStatusLabel,
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = colors.text,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                    Spacer(Modifier.weight(1f))
+                                                    if (liveHosts.isNotEmpty()) {
+                                                        SettingsActionPill(
+                                                            label = skeinString(SkeinStr.settings_notif_push_refresh),
+                                                            containerColor = tokens.secondaryBtnBg,
+                                                            contentColor = colors.text,
+                                                            onClick = actions.onRefreshPushStatus,
+                                                        )
+                                                    }
+                                                }
+                                                if (anyExplicitlyUnsupported && unsupportedReason.isNotBlank()) {
+                                                    Text(
+                                                        text = unsupportedReason,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.textMuted,
+                                                        modifier = Modifier.padding(bottom = 4.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 1F. Agent Live Updates / Fluid Cloud
+                        5 -> {
+                            val liveStatus = liveUpdatesController.status
+                            val needsBatteryOpt = liveStatus.batteryOptimizationSupported &&
+                                !liveStatus.ignoringBatteryOptimizations
                             SkeinSegmentedRow(shape = shape) {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(
@@ -575,7 +878,7 @@ fun SettingsScreen(
 
                                     AnimatedVisibility(
                                         visible = uiState.liveUpdatesEnabled &&
-                                            (liveStatus.promotedUpdatesSupported || !liveStatus.notificationsEnabled),
+                                            (liveStatus.promotedUpdatesSupported || !liveStatus.notificationsEnabled || needsBatteryOpt),
                                         enter = SkeinMotion.expandEnter(reducedMotion),
                                         exit = SkeinMotion.collapseExit(reducedMotion),
                                     ) {
@@ -636,7 +939,15 @@ fun SettingsScreen(
                                                 )
                                             }
 
-                                            if (!liveStatus.notificationsEnabled || liveStatus.promotedUpdatesSupported) {
+                                            if (needsBatteryOpt) {
+                                                Text(
+                                                    text = skeinString(SkeinStr.settings_live_updates_battery_opt_desc),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.textMuted,
+                                                )
+                                            }
+
+                                            if (!liveStatus.notificationsEnabled || liveStatus.promotedUpdatesSupported || needsBatteryOpt) {
                                                 FlowRow(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -668,6 +979,14 @@ fun SettingsScreen(
                                                             onClick = { liveUpdatesController.openLiveUpdateSettings() },
                                                         )
                                                     }
+                                                    if (needsBatteryOpt) {
+                                                        SettingsActionPill(
+                                                            label = skeinString(SkeinStr.settings_live_updates_battery_opt),
+                                                            containerColor = tokens.secondaryBtnBg,
+                                                            contentColor = colors.text,
+                                                            onClick = { liveUpdatesController.openBatteryOptimizationSettings() },
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -676,8 +995,8 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 1F. Approval Policy (Sliding Pill Bar)
-                        5 -> SkeinSegmentedRow(shape = shape) {
+                        // 1G. Approval Policy (Sliding Pill Bar)
+                        6 -> SkeinSegmentedRow(shape = shape) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.Top,
@@ -713,8 +1032,8 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 1G. Peer Collaboration Policy (4-way radio cards with detailed bilingual descriptions)
-                        6 -> {
+                        // 1H. Peer Collaboration Policy (4-way radio cards with detailed bilingual descriptions)
+                        7 -> {
                             val peerControlsEnabled = targetPeerHostId.isNotBlank() && !isPeerPolicyLocked
                             SkeinSegmentedRow(shape = shape) {
                                 Column(
@@ -836,8 +1155,8 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 1H. Sibling Context Updates Toggle
-                        7 -> {
+                        // 1I. Sibling Context Updates Toggle
+                        8 -> {
                             val ambientEnabled = targetPeerHostId.isNotBlank() && !isPeerPolicyLocked && !isPeerPolicyOff
                             val ambientChecked = currentPeerPolicy.ambient == ProtocolConstants.PEER_AMBIENT_DELTA
                             SkeinSegmentedRow(
@@ -911,7 +1230,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 1I. Conflict Auto-Steer Toggle
+                        // 1J. Conflict Auto-Steer Toggle
                         else -> {
                             val steerConflictEnabled = targetPeerHostId.isNotBlank() && !isPeerPolicyLocked && !isPeerPolicyOff
                             val steerConflictChecked = currentPeerPolicy.steerOnConflict
@@ -2225,6 +2544,36 @@ private fun SettingsActionPill(
 }
 
 @Composable
+private fun NotificationToggleRow(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = SkeinTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.5f)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space2),
+    ) {
+        Text(
+            text = label,
+            color = colors.text,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        SkeinSwitch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+        )
+    }
+}
+
+@Composable
 private fun SoundCueToggleRow(
     label: String,
     checked: Boolean,
@@ -2446,6 +2795,8 @@ private fun buildRedactedDiagnosticsJson(uiState: SkeinUiState): String {
         put("diff_order", JsonPrimitive(uiState.diffOrder.id))
         put("approval_policy", JsonPrimitive(uiState.approvalPolicy.id))
         put("live_updates_enabled", JsonPrimitive(uiState.liveUpdatesEnabled))
+        put("notifications_enabled", JsonPrimitive(uiState.notificationPrefs.enabled))
+        put("remote_push_enabled", JsonPrimitive(uiState.notificationPrefs.remotePushEnabled))
         put("default_harness", JsonPrimitive(uiState.defaultHarness))
         put("default_access_mode", JsonPrimitive(uiState.defaultAccessMode))
         put("demo_mode", JsonPrimitive(uiState.demoMode))

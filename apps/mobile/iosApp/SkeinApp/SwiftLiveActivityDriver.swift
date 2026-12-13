@@ -9,13 +9,23 @@ import OSLog
 import SkeinShared
 #endif
 
+/// Sendable wrapper for forwarding KMP `IosPushTokenSink` across Swift concurrency boundaries.
+private final class UncheckedPushTokenSinkBox: @unchecked Sendable {
+    let sink: IosPushTokenSink
+    init(_ sink: IosPushTokenSink) {
+        self.sink = sink
+    }
+}
+
 /// Native iOS ActivityKit driver implementing KMP `IosLiveActivityDriver`.
 /// Synchronizes Dynamic Island and Lock Screen Live Activities from the canonical
-/// `LiveActivitySnapshot` JSON emitted by Go's `ComputeLiveActivityStateJSON`.
+/// `LiveActivitySnapshot` JSON emitted by Go's `ComputeLiveActivityStateJSON`,
+/// observes APNs Live Activity push / push-to-start tokens, and retains terminal
+/// completed/failed summaries for 15 minutes when backgrounded.
 public final class SwiftLiveActivityDriver: NSObject, IosLiveActivityDriver, @unchecked Sendable {
     private static let staleIntervalSeconds: TimeInterval = 600
+    private static let terminalRetentionSeconds: TimeInterval = 900
 
-    private let decoder = JSONDecoder()
     #if canImport(OSLog)
     private let logger = Logger(subsystem: "io.github.xinghe98.skein", category: "LiveActivity")
     #endif
@@ -24,10 +34,28 @@ public final class SwiftLiveActivityDriver: NSObject, IosLiveActivityDriver, @un
     private let coordinatorBox: Any?
     #endif
 
-    public override init() {
+    public convenience override init() {
+        self.init(onLiveActivityToken: nil, onLiveActivityStartToken: nil)
+    }
+
+    public init(
+        onLiveActivityToken: (@Sendable (String, String, String) -> Void)?,
+        onLiveActivityStartToken: (@Sendable (String, String, String) -> Void)?
+    ) {
         #if canImport(ActivityKit)
         if #available(iOS 16.2, *) {
-            self.coordinatorBox = LiveActivityCoordinator(staleIntervalSeconds: Self.staleIntervalSeconds)
+            let coordinator = LiveActivityCoordinator(
+                staleIntervalSeconds: Self.staleIntervalSeconds,
+                terminalRetentionSeconds: Self.terminalRetentionSeconds,
+                onLiveActivityToken: onLiveActivityToken,
+                onLiveActivityStartToken: onLiveActivityStartToken
+            )
+            self.coordinatorBox = coordinator
+            super.init()
+            Task {
+                await coordinator.startObservingPushTokens()
+            }
+            return
         } else {
             self.coordinatorBox = nil
         }
@@ -36,15 +64,7 @@ public final class SwiftLiveActivityDriver: NSObject, IosLiveActivityDriver, @un
     }
 
     public func syncLiveActivity(payloadJson: String) {
-        guard let data = payloadJson.data(using: .utf8) else {
-            logWarning("Ignored Live Activity sync: payload is not valid UTF-8")
-            return
-        }
-        let payload: SkeinLiveActivityPayload
-        do {
-            payload = try decoder.decode(SkeinLiveActivityPayload.self, from: data)
-        } catch {
-            logWarning("Failed to decode LiveActivityPayload: \(error.localizedDescription)")
+        guard let payload = decodePayload(payloadJson) else {
             return
         }
 
@@ -71,6 +91,49 @@ public final class SwiftLiveActivityDriver: NSObject, IosLiveActivityDriver, @un
         #endif
     }
 
+    public func endLiveActivityWithTerminalPayload(payloadJson: String) {
+        guard let payload = decodePayload(payloadJson) else {
+            endLiveActivity()
+            return
+        }
+
+        #if canImport(ActivityKit)
+        guard #available(iOS 16.2, *),
+              let coordinator = coordinatorBox as? LiveActivityCoordinator else {
+            return
+        }
+        Task {
+            await coordinator.endWithTerminal(payload: payload)
+        }
+        #endif
+    }
+
+    public func setPushTokenSink(sink: IosPushTokenSink?) {
+        #if canImport(ActivityKit)
+        guard #available(iOS 16.2, *),
+              let coordinator = coordinatorBox as? LiveActivityCoordinator else {
+            return
+        }
+        let sinkBox = sink.map(UncheckedPushTokenSinkBox.init)
+        Task {
+            await coordinator.setPushTokenSink(sinkBox)
+        }
+        #endif
+    }
+
+    private func decodePayload(_ payloadJson: String) -> SkeinLiveActivityPayload? {
+        guard let data = payloadJson.data(using: .utf8) else {
+            logWarning("Ignored Live Activity payload: not valid UTF-8")
+            return nil
+        }
+        do {
+            return try JSONDecoder().decode(SkeinLiveActivityPayload.self, from: data)
+        } catch {
+            logWarning("Failed to decode LiveActivityPayload: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     private func logWarning(_ message: String) {
         #if canImport(OSLog)
         logger.warning("\(message, privacy: .public)")
@@ -80,15 +143,78 @@ public final class SwiftLiveActivityDriver: NSObject, IosLiveActivityDriver, @un
 
 #if canImport(ActivityKit)
 @available(iOS 16.2, *)
+private struct UncheckedActivityBox: @unchecked Sendable {
+    let activity: Activity<SkeinAgentActivityAttributes>
+}
+
+@available(iOS 16.2, *)
 private actor LiveActivityCoordinator {
     private let staleIntervalSeconds: TimeInterval
+    private let terminalRetentionSeconds: TimeInterval
+    private let onLiveActivityToken: (@Sendable (String, String, String) -> Void)?
+    private let onLiveActivityStartToken: (@Sendable (String, String, String) -> Void)?
+
+    private var tokenSinkBox: UncheckedPushTokenSinkBox?
     private var lastSyncedState: SkeinAgentActivityAttributes.ContentState?
+    private var pushToStartTask: Task<Void, Never>?
+    private var activityPushTokenTask: Task<Void, Never>?
+    private var observedActivityId: String?
+    private var latestActivityTokenHex: String?
+    private var latestStartTokenHex: String?
+
     #if canImport(OSLog)
     private let logger = Logger(subsystem: "io.github.xinghe98.skein", category: "LiveActivity")
     #endif
 
-    init(staleIntervalSeconds: TimeInterval) {
+    init(
+        staleIntervalSeconds: TimeInterval,
+        terminalRetentionSeconds: TimeInterval,
+        onLiveActivityToken: (@Sendable (String, String, String) -> Void)?,
+        onLiveActivityStartToken: (@Sendable (String, String, String) -> Void)?
+    ) {
         self.staleIntervalSeconds = staleIntervalSeconds
+        self.terminalRetentionSeconds = terminalRetentionSeconds
+        self.onLiveActivityToken = onLiveActivityToken
+        self.onLiveActivityStartToken = onLiveActivityStartToken
+    }
+
+    deinit {
+        pushToStartTask?.cancel()
+        activityPushTokenTask?.cancel()
+    }
+
+    func setPushTokenSink(_ sinkBox: UncheckedPushTokenSinkBox?) {
+        self.tokenSinkBox = sinkBox
+        guard let sink = sinkBox?.sink else { return }
+        let env = currentApnsEnvironment()
+        let topic = currentBundleTopic()
+        if let tokenHex = latestStartTokenHex, !tokenHex.isEmpty {
+            sink.onLiveActivityStartToken(tokenHex: tokenHex, environment: env, topic: topic)
+        }
+        if let tokenHex = latestActivityTokenHex, !tokenHex.isEmpty {
+            sink.onLiveActivityToken(tokenHex: tokenHex, environment: env, topic: topic)
+        }
+    }
+
+    func startObservingPushTokens() {
+        if #available(iOS 17.2, *), pushToStartTask == nil {
+            pushToStartTask = Task { [weak self] in
+                for await tokenData in Activity<SkeinAgentActivityAttributes>.pushToStartTokenUpdates {
+                    if Task.isCancelled { return }
+                    guard let self else { return }
+                    let hex = hexEncodeDeviceToken(tokenData)
+                    if !hex.isEmpty {
+                        await self.emitStartToken(hex)
+                    }
+                }
+            }
+        }
+
+        if let existing = Activity<SkeinAgentActivityAttributes>.activities.first(where: {
+            $0.activityState == .active || $0.activityState == .stale
+        }) {
+            observePushTokenUpdates(for: existing)
+        }
     }
 
     func sync(payload: SkeinLiveActivityPayload) async {
@@ -115,6 +241,7 @@ private actor LiveActivityCoordinator {
                     await extra.end(nil, dismissalPolicy: .immediate)
                 }
             }
+            observePushTokenUpdates(for: existing)
             if let lastSyncedState, lastSyncedState.isVisuallyEquivalent(to: nextState) {
                 return
             }
@@ -132,26 +259,108 @@ private actor LiveActivityCoordinator {
             state: nextState,
             staleDate: Date().addingTimeInterval(staleIntervalSeconds)
         )
+        let created: Activity<SkeinAgentActivityAttributes>
         do {
-            _ = try Activity.request(
+            created = try Activity.request(
                 attributes: attributes,
                 content: content,
-                pushType: nil
+                pushType: .token
             )
-            lastSyncedState = nextState
         } catch {
             #if canImport(OSLog)
-            logger.error("Activity.request failed: \(error.localizedDescription, privacy: .public)")
+            logger.debug("Activity.request(pushType: .token) unavailable (\(error.localizedDescription, privacy: .public)); falling back to local Live Activity")
             #endif
+            do {
+                created = try Activity.request(
+                    attributes: attributes,
+                    content: content,
+                    pushType: nil
+                )
+            } catch {
+                #if canImport(OSLog)
+                logger.error("Activity.request failed: \(error.localizedDescription, privacy: .public)")
+                #endif
+                return
+            }
         }
+        lastSyncedState = nextState
+        observePushTokenUpdates(for: created)
     }
 
     func endAll() async {
+        stopActivityPushTokenObserver()
         lastSyncedState = nil
         let activities = Activity<SkeinAgentActivityAttributes>.activities
         for activity in activities {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
+    }
+
+    func endWithTerminal(payload: SkeinLiveActivityPayload) async {
+        stopActivityPushTokenObserver()
+        lastSyncedState = nil
+
+        let activities = Activity<SkeinAgentActivityAttributes>.activities
+        guard let primary = activities.first else {
+            return
+        }
+        for extra in activities.dropFirst() {
+            await extra.end(nil, dismissalPolicy: .immediate)
+        }
+
+        let terminalState = SkeinAgentActivityAttributes.ContentState(payload: payload)
+        let content = ActivityContent(state: terminalState, staleDate: nil)
+        let dismissalDate = Date().addingTimeInterval(terminalRetentionSeconds)
+        await primary.end(content, dismissalPolicy: .after(dismissalDate))
+    }
+
+    private func observePushTokenUpdates(for activity: Activity<SkeinAgentActivityAttributes>) {
+        if observedActivityId == activity.id, activityPushTokenTask != nil {
+            return
+        }
+        stopActivityPushTokenObserver()
+        observedActivityId = activity.id
+
+        if let existingToken = activity.pushToken {
+            let hex = hexEncodeDeviceToken(existingToken)
+            if !hex.isEmpty {
+                emitActivityToken(hex)
+            }
+        }
+
+        let box = UncheckedActivityBox(activity: activity)
+        activityPushTokenTask = Task { [weak self] in
+            for await tokenData in box.activity.pushTokenUpdates {
+                if Task.isCancelled { return }
+                guard let self else { return }
+                let hex = hexEncodeDeviceToken(tokenData)
+                if !hex.isEmpty {
+                    await self.emitActivityToken(hex)
+                }
+            }
+        }
+    }
+
+    private func stopActivityPushTokenObserver() {
+        activityPushTokenTask?.cancel()
+        activityPushTokenTask = nil
+        observedActivityId = nil
+    }
+
+    private func emitActivityToken(_ tokenHex: String) {
+        latestActivityTokenHex = tokenHex
+        let env = currentApnsEnvironment()
+        let topic = currentBundleTopic()
+        onLiveActivityToken?(tokenHex, env, topic)
+        tokenSinkBox?.sink.onLiveActivityToken(tokenHex: tokenHex, environment: env, topic: topic)
+    }
+
+    private func emitStartToken(_ tokenHex: String) {
+        latestStartTokenHex = tokenHex
+        let env = currentApnsEnvironment()
+        let topic = currentBundleTopic()
+        onLiveActivityStartToken?(tokenHex, env, topic)
+        tokenSinkBox?.sink.onLiveActivityStartToken(tokenHex: tokenHex, environment: env, topic: topic)
     }
 }
 #endif

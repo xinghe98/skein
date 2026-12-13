@@ -1900,6 +1900,24 @@
       "throws": true
     },
     {
+      "go_name": "PushStatusJSON",
+      "kotlin_name": "pushStatusJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
       "go_name": "QueueTurnJSON",
       "kotlin_name": "queueTurnJSON",
       "source_file": "pkg/mobile/bridge.go",
@@ -2086,6 +2104,29 @@
       "params": [
         {
           "name": "pairingBundleJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "RegisterPushDeviceJSON",
+      "kotlin_name": "registerPushDeviceJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
           "go_type": "string",
           "kotlin_type": "String"
         }
@@ -3065,6 +3106,28 @@
         },
         {
           "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "error"
+      ],
+      "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "UnregisterPushDevice",
+      "kotlin_name": "unregisterPushDevice",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "deviceID",
           "go_type": "string",
           "kotlin_type": "String"
         }

@@ -1,9 +1,12 @@
 package io.github.xinghe98.skein.state
 
 import io.github.xinghe98.skein.audio.NotificationSoundPrefs
+import io.github.xinghe98.skein.bridge.MobileNotificationPrefs
+import io.github.xinghe98.skein.platform.PlatformLock
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
+import platform.Foundation.NSUUID
 import platform.Foundation.NSUserDefaults
 
 /**
@@ -12,6 +15,8 @@ import platform.Foundation.NSUserDefaults
 class IosAppPreferences(
     private val defaults: NSUserDefaults = NSUserDefaults.standardUserDefaults,
 ) : AppPreferences {
+
+    private val deviceIdLock = PlatformLock()
 
     private fun readBool(key: String, defaultValue: Boolean): Boolean =
         if (defaults.objectForKey(key) == null) defaultValue else defaults.boolForKey(key)
@@ -126,6 +131,41 @@ class IosAppPreferences(
         defaults.setBool(enabled, forKey = KEY_LIVE_UPDATES_ENABLED)
     }
 
+    override fun getNotificationPrefs(): MobileNotificationPrefs =
+        MobileNotificationPrefs(
+            enabled = readBool(KEY_NOTIF_ENABLED, true),
+            onApproval = readBool(KEY_NOTIF_ON_APPROVAL, true),
+            onInput = readBool(KEY_NOTIF_ON_INPUT, true),
+            onDone = readBool(KEY_NOTIF_ON_DONE, true),
+            onError = readBool(KEY_NOTIF_ON_ERROR, true),
+            onPeerAlert = readBool(KEY_NOTIF_ON_PEER_ALERT, true),
+            onlyWhenBackground = readBool(KEY_NOTIF_ONLY_WHEN_BG, true),
+            vibrate = readBool(KEY_NOTIF_VIBRATE, true),
+            remotePushEnabled = readBool(KEY_NOTIF_REMOTE_PUSH, true),
+        )
+
+    override fun setNotificationPrefs(prefs: MobileNotificationPrefs) {
+        defaults.setBool(prefs.enabled, forKey = KEY_NOTIF_ENABLED)
+        defaults.setBool(prefs.onApproval, forKey = KEY_NOTIF_ON_APPROVAL)
+        defaults.setBool(prefs.onInput, forKey = KEY_NOTIF_ON_INPUT)
+        defaults.setBool(prefs.onDone, forKey = KEY_NOTIF_ON_DONE)
+        defaults.setBool(prefs.onError, forKey = KEY_NOTIF_ON_ERROR)
+        defaults.setBool(prefs.onPeerAlert, forKey = KEY_NOTIF_ON_PEER_ALERT)
+        defaults.setBool(prefs.onlyWhenBackground, forKey = KEY_NOTIF_ONLY_WHEN_BG)
+        defaults.setBool(prefs.vibrate, forKey = KEY_NOTIF_VIBRATE)
+        defaults.setBool(prefs.remotePushEnabled, forKey = KEY_NOTIF_REMOTE_PUSH)
+    }
+
+    override fun getOrCreateDeviceId(): String = deviceIdLock.withLock {
+        val existing = defaults.stringForKey(KEY_PUSH_DEVICE_ID)?.trim().orEmpty()
+        if (existing.isNotEmpty()) {
+            return@withLock existing
+        }
+        val generated = NSUUID().UUIDString()
+        defaults.setObject(generated, forKey = KEY_PUSH_DEVICE_ID)
+        generated
+    }
+
     companion object {
         private const val KEY_THEME = "skein.ui.theme_id"
         private const val KEY_LANGUAGE = "skein.ui.language_tag"
@@ -143,5 +183,15 @@ class IosAppPreferences(
         private const val KEY_SOUND_ON_INPUT = "skein.ui.sound_on_input"
         private const val KEY_SOUND_ON_ATTENTION = "skein.ui.sound_on_attention"
         private const val KEY_LIVE_UPDATES_ENABLED = "skein.ui.live_updates_enabled"
+        private const val KEY_NOTIF_ENABLED = "skein.notif.enabled"
+        private const val KEY_NOTIF_ON_APPROVAL = "skein.notif.on_approval"
+        private const val KEY_NOTIF_ON_INPUT = "skein.notif.on_input"
+        private const val KEY_NOTIF_ON_DONE = "skein.notif.on_done"
+        private const val KEY_NOTIF_ON_ERROR = "skein.notif.on_error"
+        private const val KEY_NOTIF_ON_PEER_ALERT = "skein.notif.on_peer_alert"
+        private const val KEY_NOTIF_ONLY_WHEN_BG = "skein.notif.only_when_background"
+        private const val KEY_NOTIF_VIBRATE = "skein.notif.vibrate"
+        private const val KEY_NOTIF_REMOTE_PUSH = "skein.notif.remote_push_enabled"
+        private const val KEY_PUSH_DEVICE_ID = "skein.push.device_id"
     }
 }

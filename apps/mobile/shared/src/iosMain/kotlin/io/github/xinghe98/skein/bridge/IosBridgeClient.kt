@@ -3,6 +3,7 @@ package io.github.xinghe98.skein.bridge
 import io.github.xinghe98.skein.IosLiveActivityDriver
 import io.github.xinghe98.skein.IosNativeBridgeDelegate
 import io.github.xinghe98.skein.IosNativeEventSink
+import io.github.xinghe98.skein.IosNotificationDriver
 import io.github.xinghe98.skein.platform.PlatformLock
 import io.github.xinghe98.skein.platform.PureBase64
 import io.github.xinghe98.skein.protocol.ActivitySummary
@@ -39,8 +40,11 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.PtyClosedEvent
 import io.github.xinghe98.skein.protocol.PtyOutputEvent
+import io.github.xinghe98.skein.protocol.PushDeviceRecordDto
+import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.QueueTurnResult
+import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
 import io.github.xinghe98.skein.protocol.SendTurnResult
 import io.github.xinghe98.skein.protocol.RPCError
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
@@ -91,27 +95,134 @@ import kotlinx.serialization.json.encodeToJsonElement
 
 /**
  * iOS ActivityKit Dynamic Island bridge forwarding serialized [LiveActivityPayload] JSON
- * to Swift's [IosLiveActivityDriver].
+ * to Swift's [IosLiveActivityDriver], supporting foreground/background terminal summary
+ * retention matching Android Fluid Cloud.
  */
 class IosLiveActivityBridge(
     private val driver: IosLiveActivityDriver?,
 ) : LiveActivityBridge {
+    private val lock = PlatformLock()
+    private var enabled: Boolean = true
+    private var inForeground: Boolean = true
+    private var wasActive: Boolean = false
+
     override fun sync(snapshot: LiveActivitySnapshotDto, themeId: String, locale: String) {
-        if (driver == null) return
         if (!snapshot.active) {
-            runCatching { driver.endLiveActivity() }
+            end(snapshot, themeId, locale)
             return
         }
-        val payload = LiveActivityPayload(
-            snapshot = snapshot,
-            themeId = themeId,
-            locale = locale,
-        )
-        runCatching { driver.syncLiveActivity(ProtocolJson.encodeToString(payload)) }
+        val payloadJson = lock.withLock {
+            wasActive = true
+            if (!enabled) {
+                null
+            } else {
+                ProtocolJson.encodeToString(
+                    LiveActivityPayload(
+                        snapshot = snapshot,
+                        themeId = themeId,
+                        locale = locale,
+                    ),
+                )
+            }
+        }
+        if (driver == null || payloadJson == null) return
+        runCatching { driver.syncLiveActivity(payloadJson) }
     }
 
     override fun end() {
+        lock.withLock {
+            wasActive = false
+        }
         runCatching { driver?.endLiveActivity() }
+    }
+
+    override fun end(terminalSnapshot: LiveActivitySnapshotDto, themeId: String, locale: String) {
+        val terminalPayloadJson = lock.withLock {
+            wasActive = false
+            if (!enabled || inForeground || terminalSnapshot.active) {
+                null
+            } else {
+                ProtocolJson.encodeToString(
+                    LiveActivityPayload(
+                        snapshot = terminalSnapshot,
+                        themeId = themeId,
+                        locale = locale,
+                    ),
+                )
+            }
+        }
+        if (driver == null) return
+        if (terminalPayloadJson == null) {
+            runCatching { driver.endLiveActivity() }
+        } else {
+            runCatching { driver.endLiveActivityWithTerminalPayload(terminalPayloadJson) }
+        }
+    }
+
+    override fun setAppInForeground(inForeground: Boolean) {
+        val shouldClearTerminal = lock.withLock {
+            this.inForeground = inForeground
+            inForeground && !wasActive
+        }
+        if (shouldClearTerminal) {
+            runCatching { driver?.endLiveActivity() }
+        }
+    }
+
+    override fun setEnabled(enabled: Boolean) {
+        val shouldEnd = lock.withLock {
+            this.enabled = enabled
+            !enabled
+        }
+        if (shouldEnd) {
+            end()
+        }
+    }
+}
+
+/**
+ * iOS local notification bridge forwarding [MobileNotificationEvent] payloads and badge updates
+ * to Swift's [IosNotificationDriver] (`UNUserNotificationCenter`).
+ */
+class IosNotificationBridge(
+    private val driver: IosNotificationDriver?,
+) : NotificationBridge {
+    override fun notify(event: MobileNotificationEvent) {
+        if (driver == null) return
+        val payloadJson = buildJsonObject {
+            put("id", JsonPrimitive(event.id))
+            put("kind", JsonPrimitive(event.kind.name))
+            put("title", JsonPrimitive(event.title))
+            put("body", JsonPrimitive(event.body))
+            put("session_id", JsonPrimitive(event.sessionId))
+            put("host_id", JsonPrimitive(event.hostId))
+            put("host_name", JsonPrimitive(event.hostName))
+            put("project_name", JsonPrimitive(event.projectName))
+            put("boundary", JsonPrimitive(event.boundary))
+            put("deep_link", JsonPrimitive(event.deepLinkUri))
+            put("vibrate", JsonPrimitive(event.vibrate))
+            put("badge_count", JsonPrimitive(event.badgeCount))
+            put("locale", JsonPrimitive(event.locale))
+        }.toString()
+        runCatching { driver.postNotification(payloadJson) }
+    }
+
+    override fun cancelForSession(sessionId: String) {
+        val trimmed = sessionId.trim()
+        if (trimmed.isEmpty()) return
+        runCatching { driver?.cancelForSession(trimmed) }
+    }
+
+    override fun cancelApprovals() {
+        runCatching { driver?.cancelApprovals() }
+    }
+
+    override fun updateBadgeCount(count: Int) {
+        runCatching { driver?.updateBadgeCount(count.coerceAtLeast(0)) }
+    }
+
+    override fun clearAll() {
+        runCatching { driver?.clearAll() }
     }
 }
 
@@ -1332,6 +1443,34 @@ class IosBridgeClient(
     override suspend fun revokePairedClient(hostId: String, clientId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching { invokeUnit("RevokePairedClient", arg(hostId), arg(clientId)) }
+        }
+
+    override suspend fun registerPushDevice(
+        hostId: String,
+        params: RegisterPushDeviceParamsDto,
+    ): Result<PushDeviceRecordDto> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val paramsJson = ProtocolJson.encodeToString(params)
+                val raw = invokeString("RegisterPushDeviceJSON", arg(hostId), arg(paramsJson))
+                ProtocolJson.decodeFromString<PushDeviceRecordDto>(raw)
+            }
+        }
+
+    override suspend fun unregisterPushDevice(
+        hostId: String,
+        deviceId: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching { invokeUnit("UnregisterPushDevice", arg(hostId), arg(deviceId)) }
+        }
+
+    override suspend fun getPushStatus(hostId: String): Result<PushStatusResultDto> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString("PushStatusJSON", arg(hostId))
+                ProtocolJson.decodeFromString<PushStatusResultDto>(raw)
+            }
         }
 
     override suspend fun getUsageSummary(

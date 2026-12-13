@@ -2490,5 +2490,58 @@
       "time": { "type": "String" }
     }
   },
-  "settingsUpdatesEmptyHint": "Build and publish a signed mobile release to this daemon with scripts/publish-mobile-update.ps1, then click Rescan & Push."
+  "settingsUpdatesEmptyHint": "Build and publish a signed mobile release to this daemon with scripts/publish-mobile-update.ps1, then click Rescan & Push.",
+  "settingsRowDesktopNotify": "System Notifications",
+  "settingsRowDesktopNotifyDesc": "Deliver OS desktop notifications for approvals, questions, completed turns, errors, and peer alerts.",
+  "settingsRowNotifyOnApproval": "Approval Requests",
+  "settingsRowNotifyOnApprovalDesc": "Notify when an agent pauses for command, file, network, or secret boundary approval.",
+  "settingsRowNotifyOnInput": "Questions & Input",
+  "settingsRowNotifyOnInputDesc": "Notify when an agent asks an interactive question and waits for your reply.",
+  "settingsRowNotifyOnDone": "Turn Completed",
+  "settingsRowNotifyOnDoneDesc": "Notify when an active agent turn finishes running.",
+  "settingsRowNotifyOnError": "Errors & Disconnects",
+  "settingsRowNotifyOnErrorDesc": "Notify when a session fails or a connected host disconnects.",
+  "settingsRowNotifyOnPeerAlert": "Peer Alerts",
+  "settingsRowNotifyOnPeerAlertDesc": "Notify when a sibling session sends a collaboration alert.",
+  "notifyTitleApproval": "Approval needed · {target}",
+  "@notifyTitleApproval": {
+    "placeholders": {
+      "target": { "type": "String" }
+    }
+  },
+  "notifyBodyApprovalFallback": "An agent requested your approval to continue.",
+  "notifyTitleInput": "Input needed · {target}",
+  "@notifyTitleInput": {
+    "placeholders": {
+      "target": { "type": "String" }
+    }
+  },
+  "notifyBodyInputFallback": "An agent asked a question and is waiting for your reply.",
+  "notifyTitleDone": "Turn completed · {target}",
+  "@notifyTitleDone": {
+    "placeholders": {
+      "target": { "type": "String" }
+    }
+  },
+  "notifyBodyDoneFallback": "The agent finished its turn.",
+  "notifyTitleError": "Attention needed · {target}",
+  "@notifyTitleError": {
+    "placeholders": {
+      "target": { "type": "String" }
+    }
+  },
+  "notifyBodyErrorFallback": "The session encountered an error.",
+  "notifyTitleHostDisconnected": "Host disconnected · {target}",
+  "@notifyTitleHostDisconnected": {
+    "placeholders": {
+      "target": { "type": "String" }
+    }
+  },
+  "notifyTitlePeerAlert": "Peer alert · {target}",
+  "@notifyTitlePeerAlert": {
+    "placeholders": {
+      "target": { "type": "String" }
+    }
+  },
+  "notifyBodyPeerAlertFallback": "A sibling session sent a collaboration alert."
 }

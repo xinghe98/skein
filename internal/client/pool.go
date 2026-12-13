@@ -4249,6 +4249,46 @@ func (p *Pool) RevokePairedClient(ctx context.Context, hostID, clientID string) 
 	return err
 }
 
+// RegisterPushDevice registers or updates a mobile device's remote push tokens
+// and delivery preferences on hostID via MethodPushRegister (`push.register`).
+func (p *Pool) RegisterPushDevice(ctx context.Context, hostID string, params protocol.RegisterPushDeviceParams) (protocol.PushDeviceRecord, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.PushDeviceRecord{}, err
+	}
+	var rec protocol.PushDeviceRecord
+	if err := conn.Call(ctx, protocol.MethodPushRegister, params, &rec); err != nil {
+		return protocol.PushDeviceRecord{}, err
+	}
+	return rec, nil
+}
+
+// UnregisterPushDevice removes a registered mobile push device on hostID via
+// MethodPushUnregister (`push.unregister`).
+func (p *Pool) UnregisterPushDevice(ctx context.Context, hostID, deviceID string) error {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return err
+	}
+	return conn.Call(ctx, protocol.MethodPushUnregister, protocol.UnregisterPushDeviceParams{
+		DeviceID: deviceID,
+	}, nil)
+}
+
+// GetPushStatus queries hostID's relay push capability and sanitized registered
+// push devices via MethodPushStatus (`push.status`).
+func (p *Pool) GetPushStatus(ctx context.Context, hostID string) (protocol.PushStatusResult, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.PushStatusResult{}, err
+	}
+	var res protocol.PushStatusResult
+	if err := conn.Call(ctx, protocol.MethodPushStatus, map[string]any{}, &res); err != nil {
+		return protocol.PushStatusResult{}, err
+	}
+	return res, nil
+}
+
 // OpenPTY opens an escape-hatch PTY session on hostID and returns a *PTYConn
 // implementing io.ReadWriteCloser + Resize(cols, rows uint16) error.
 func (p *Pool) OpenPTY(ctx context.Context, hostID string, params protocol.PTYOpenParams) (*PTYConn, error) {

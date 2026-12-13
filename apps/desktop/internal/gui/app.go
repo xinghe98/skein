@@ -51,8 +51,9 @@ const (
 	actionSettingsClose    = "app.settings_close"
 	actionUsageOpen        = "app.usage_open"
 	actionArchivedOpen     = "app.archived_open"
-	actionPeerSetPolicy    = "peer.set_policy"
-	actionPeerJumpToThread = "peer.jump_to_thread"
+	actionPeerSetPolicy       = "peer.set_policy"
+	actionPeerJumpToThread    = "peer.jump_to_thread"
+	actionToggleDesktopNotify = "ui.toggle_desktop_notify"
 )
 
 // Options configures an App instance for either a real OS window or headless ui.Tester.
@@ -363,8 +364,10 @@ type App struct {
 	peerPolicyInFlight  bool
 	peerPolicySeq       uint64
 
-	soundConfig                SoundConfig
-	sound                      *SoundPlayer
+	soundConfig                   SoundConfig
+	sound                         *SoundPlayer
+	desktopNotifyConfig           DesktopNotifyConfig
+	desktopNotifier               *DesktopNotifier
 	approvalMode                  string
 	autoApproveWorkspaceWrites    bool
 	autoApproveSafeOfficeCommands bool
@@ -708,6 +711,7 @@ func New(opts Options) *App {
 	}
 
 	defaultSound := DefaultSoundConfig()
+	defaultDesktopNotify := DefaultDesktopNotifyConfig()
 	app := &App{
 		headless:                   opts.Headless,
 		motionEnabled:              !opts.Headless || opts.EnableMotion,
@@ -750,6 +754,8 @@ func New(opts Options) *App {
 		peerSteerOnConflict:        true,
 		soundConfig:                defaultSound,
 		sound:                      NewSoundPlayer(defaultSound, opts.Headless),
+		desktopNotifyConfig:        defaultDesktopNotify,
+		desktopNotifier:            NewDesktopNotifier(defaultDesktopNotify, opts.Headless),
 		approvalMode:                  "boundary",
 		autoApproveWorkspaceWrites:    true,
 		autoApproveSafeOfficeCommands: true,
@@ -2013,6 +2019,9 @@ func (app *App) IsSettingsOpen() bool { return app.settingsOpen }
 
 // SoundPlayer returns the notification sound cue player.
 func (app *App) SoundPlayer() *SoundPlayer { return app.sound }
+
+// DesktopNotifier returns the OS desktop system notification dispatcher.
+func (app *App) DesktopNotifier() *DesktopNotifier { return app.desktopNotifier }
 
 // SidebarView returns the active sidebar classification mode
 // ("projects", "attention", "status", "host", "harness", or "recent").
@@ -3744,6 +3753,11 @@ func (app *App) registerActions() {
 
 	reg.Register(vim.ActionToggleSound, "Toggle notification sound cues", func(map[string]string) error {
 		app.setSoundEnabledPreference(!app.soundConfig.Enabled)
+		return nil
+	})
+
+	reg.Register(actionToggleDesktopNotify, "Toggle desktop system notifications", func(map[string]string) error {
+		app.setDesktopNotifyEnabledPreference(!app.desktopNotifyConfig.Enabled)
 		return nil
 	})
 

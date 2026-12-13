@@ -301,6 +301,18 @@ enum class SkeinStringKey(val id: String) {
     NAV_SESSIONS("nav_sessions"),
     NAV_SETTINGS("nav_settings"),
     NAV_USAGE("nav_usage"),
+    NOTIF_BODY_APPROVAL_FALLBACK("notif_body_approval_fallback"),
+    NOTIF_BODY_DONE_FALLBACK("notif_body_done_fallback"),
+    NOTIF_BODY_ERROR_FALLBACK("notif_body_error_fallback"),
+    NOTIF_BODY_INPUT_FALLBACK("notif_body_input_fallback"),
+    NOTIF_BODY_PEER_ALERT_FALLBACK("notif_body_peer_alert_fallback"),
+    NOTIF_TITLE_APPROVAL("notif_title_approval"),
+    NOTIF_TITLE_DONE("notif_title_done"),
+    NOTIF_TITLE_ERROR("notif_title_error"),
+    NOTIF_TITLE_HOST_DISCONNECTED("notif_title_host_disconnected"),
+    NOTIF_TITLE_INPUT("notif_title_input"),
+    NOTIF_TITLE_PEER_ALERT("notif_title_peer_alert"),
+    NOTIF_TITLE_SECURITY_ALERT("notif_title_security_alert"),
     OUTLINE_SHEET_EMPTY("outline_sheet_empty"),
     OUTLINE_SHEET_TITLE("outline_sheet_title"),
     PAIRING_CAMERA_BODY("pairing_camera_body"),
@@ -488,6 +500,8 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_LANGUAGE_SECTION("settings_language_section"),
     SETTINGS_LANGUAGE_ZH("settings_language_zh"),
     SETTINGS_LIVE_UPDATES_ALLOW_NOTIFICATIONS("settings_live_updates_allow_notifications"),
+    SETTINGS_LIVE_UPDATES_BATTERY_OPT("settings_live_updates_battery_opt"),
+    SETTINGS_LIVE_UPDATES_BATTERY_OPT_DESC("settings_live_updates_battery_opt_desc"),
     SETTINGS_LIVE_UPDATES_DESC("settings_live_updates_desc"),
     SETTINGS_LIVE_UPDATES_LABEL("settings_live_updates_label"),
     SETTINGS_LIVE_UPDATES_OPEN_SETTINGS("settings_live_updates_open_settings"),
@@ -496,6 +510,22 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_LIVE_UPDATES_STATUS_PROMO_OFF("settings_live_updates_status_promo_off"),
     SETTINGS_LIVE_UPDATES_STATUS_READY("settings_live_updates_status_ready"),
     SETTINGS_MEMORIES_BTN("settings_memories_btn"),
+    SETTINGS_NOTIF_MASTER("settings_notif_master"),
+    SETTINGS_NOTIF_MASTER_DESC("settings_notif_master_desc"),
+    SETTINGS_NOTIF_ON_APPROVAL("settings_notif_on_approval"),
+    SETTINGS_NOTIF_ON_DONE("settings_notif_on_done"),
+    SETTINGS_NOTIF_ON_ERROR("settings_notif_on_error"),
+    SETTINGS_NOTIF_ON_INPUT("settings_notif_on_input"),
+    SETTINGS_NOTIF_ON_PEER_ALERT("settings_notif_on_peer_alert"),
+    SETTINGS_NOTIF_ONLY_BACKGROUND("settings_notif_only_background"),
+    SETTINGS_NOTIF_PUSH_REFRESH("settings_notif_push_refresh"),
+    SETTINGS_NOTIF_PUSH_STATUS_OFFLINE("settings_notif_push_status_offline"),
+    SETTINGS_NOTIF_PUSH_STATUS_READY("settings_notif_push_status_ready"),
+    SETTINGS_NOTIF_PUSH_STATUS_UNSUPPORTED("settings_notif_push_status_unsupported"),
+    SETTINGS_NOTIF_PUSH_STATUS_WAITING_TOKEN("settings_notif_push_status_waiting_token"),
+    SETTINGS_NOTIF_REMOTE_PUSH("settings_notif_remote_push"),
+    SETTINGS_NOTIF_REMOTE_PUSH_DESC("settings_notif_remote_push_desc"),
+    SETTINGS_NOTIF_VIBRATE("settings_notif_vibrate"),
     SETTINGS_OFFICE_TOOLCHAIN_DESC("settings_office_toolchain_desc"),
     SETTINGS_OFFICE_TOOLCHAIN_EMPTY("settings_office_toolchain_empty"),
     SETTINGS_OFFICE_TOOLCHAIN_MISSING_HINT("settings_office_toolchain_missing_hint"),
@@ -1139,6 +1169,18 @@ object SkeinStr {
     const val nav_sessions: String = "nav_sessions"
     const val nav_settings: String = "nav_settings"
     const val nav_usage: String = "nav_usage"
+    const val notif_body_approval_fallback: String = "notif_body_approval_fallback"
+    const val notif_body_done_fallback: String = "notif_body_done_fallback"
+    const val notif_body_error_fallback: String = "notif_body_error_fallback"
+    const val notif_body_input_fallback: String = "notif_body_input_fallback"
+    const val notif_body_peer_alert_fallback: String = "notif_body_peer_alert_fallback"
+    const val notif_title_approval: String = "notif_title_approval"
+    const val notif_title_done: String = "notif_title_done"
+    const val notif_title_error: String = "notif_title_error"
+    const val notif_title_host_disconnected: String = "notif_title_host_disconnected"
+    const val notif_title_input: String = "notif_title_input"
+    const val notif_title_peer_alert: String = "notif_title_peer_alert"
+    const val notif_title_security_alert: String = "notif_title_security_alert"
     const val outline_sheet_empty: String = "outline_sheet_empty"
     const val outline_sheet_title: String = "outline_sheet_title"
     const val pairing_camera_body: String = "pairing_camera_body"
@@ -1326,6 +1368,8 @@ object SkeinStr {
     const val settings_language_section: String = "settings_language_section"
     const val settings_language_zh: String = "settings_language_zh"
     const val settings_live_updates_allow_notifications: String = "settings_live_updates_allow_notifications"
+    const val settings_live_updates_battery_opt: String = "settings_live_updates_battery_opt"
+    const val settings_live_updates_battery_opt_desc: String = "settings_live_updates_battery_opt_desc"
     const val settings_live_updates_desc: String = "settings_live_updates_desc"
     const val settings_live_updates_label: String = "settings_live_updates_label"
     const val settings_live_updates_open_settings: String = "settings_live_updates_open_settings"
@@ -1334,6 +1378,22 @@ object SkeinStr {
     const val settings_live_updates_status_promo_off: String = "settings_live_updates_status_promo_off"
     const val settings_live_updates_status_ready: String = "settings_live_updates_status_ready"
     const val settings_memories_btn: String = "settings_memories_btn"
+    const val settings_notif_master: String = "settings_notif_master"
+    const val settings_notif_master_desc: String = "settings_notif_master_desc"
+    const val settings_notif_on_approval: String = "settings_notif_on_approval"
+    const val settings_notif_on_done: String = "settings_notif_on_done"
+    const val settings_notif_on_error: String = "settings_notif_on_error"
+    const val settings_notif_on_input: String = "settings_notif_on_input"
+    const val settings_notif_on_peer_alert: String = "settings_notif_on_peer_alert"
+    const val settings_notif_only_background: String = "settings_notif_only_background"
+    const val settings_notif_push_refresh: String = "settings_notif_push_refresh"
+    const val settings_notif_push_status_offline: String = "settings_notif_push_status_offline"
+    const val settings_notif_push_status_ready: String = "settings_notif_push_status_ready"
+    const val settings_notif_push_status_unsupported: String = "settings_notif_push_status_unsupported"
+    const val settings_notif_push_status_waiting_token: String = "settings_notif_push_status_waiting_token"
+    const val settings_notif_remote_push: String = "settings_notif_remote_push"
+    const val settings_notif_remote_push_desc: String = "settings_notif_remote_push_desc"
+    const val settings_notif_vibrate: String = "settings_notif_vibrate"
     const val settings_office_toolchain_desc: String = "settings_office_toolchain_desc"
     const val settings_office_toolchain_empty: String = "settings_office_toolchain_empty"
     const val settings_office_toolchain_missing_hint: String = "settings_office_toolchain_missing_hint"
@@ -1758,7 +1818,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(826) {
+    private fun buildEnUs(): Map<String, String> = buildMap(856) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2056,6 +2116,18 @@ object SkeinStringCatalog {
         put("nav_sessions", "Sessions")
         put("nav_settings", "Settings")
         put("nav_usage", "Usage")
+        put("notif_body_approval_fallback", "An agent requested your approval to continue.")
+        put("notif_body_done_fallback", "The agent finished its turn.")
+        put("notif_body_error_fallback", "The session encountered an error.")
+        put("notif_body_input_fallback", "An agent asked a question and is waiting for your reply.")
+        put("notif_body_peer_alert_fallback", "A sibling session sent a collaboration alert.")
+        put("notif_title_approval", "Approval needed · %1\$s")
+        put("notif_title_done", "Turn completed · %1\$s")
+        put("notif_title_error", "Attention needed · %1\$s")
+        put("notif_title_host_disconnected", "Host disconnected · %1\$s")
+        put("notif_title_input", "Input needed · %1\$s")
+        put("notif_title_peer_alert", "Peer alert · %1\$s")
+        put("notif_title_security_alert", "Security alert · %1\$s")
         put("outline_sheet_empty", "No headings found in this response.")
         put("outline_sheet_title", "Document Outline")
         put("pairing_camera_body", "Grant camera access to scan a PairingBundle QR code offline on your device. No frames leave your device.")
@@ -2243,6 +2315,8 @@ object SkeinStringCatalog {
         put("settings_language_section", "Language")
         put("settings_language_zh", "简体中文 (zh-CN)")
         put("settings_live_updates_allow_notifications", "Allow Notifications")
+        put("settings_live_updates_battery_opt", "Allow Background Running")
+        put("settings_live_updates_battery_opt_desc", "Disable battery restrictions so live session updates and notifications stay reliable in the background.")
         put("settings_live_updates_desc", "Show active working sessions and approval alerts in the status bar capsule and lock screen.")
         put("settings_live_updates_label", "Agent Live Updates")
         put("settings_live_updates_open_settings", "Live Update Settings")
@@ -2251,6 +2325,22 @@ object SkeinStringCatalog {
         put("settings_live_updates_status_promo_off", "Live updates off")
         put("settings_live_updates_status_ready", "Active")
         put("settings_memories_btn", "Memories")
+        put("settings_notif_master", "System Notifications")
+        put("settings_notif_master_desc", "Deliver system alerts for approvals, questions, completed turns, errors, and peer alerts.")
+        put("settings_notif_on_approval", "Approval Requests")
+        put("settings_notif_on_done", "Turn Completed")
+        put("settings_notif_on_error", "Errors & Disconnects")
+        put("settings_notif_on_input", "Questions & Input")
+        put("settings_notif_on_peer_alert", "Peer Alerts")
+        put("settings_notif_only_background", "Only When in Background")
+        put("settings_notif_push_refresh", "Sync Push")
+        put("settings_notif_push_status_offline", "Connect a host to sync")
+        put("settings_notif_push_status_ready", "Push ready")
+        put("settings_notif_push_status_unsupported", "Relay unsupported")
+        put("settings_notif_push_status_waiting_token", "Waiting for device token")
+        put("settings_notif_remote_push", "Remote Offline Push")
+        put("settings_notif_remote_push_desc", "Wake this device through your encrypted relay route when the app is closed.")
+        put("settings_notif_vibrate", "Vibration")
         put("settings_office_toolchain_desc", "Check Python packages, Pandoc, and LibreOffice readiness on connected hosts.")
         put("settings_office_toolchain_empty", "Connect a host and tap Check Tools to inspect office readiness.")
         put("settings_office_toolchain_missing_hint", "Install: %1\$s")
@@ -2587,7 +2677,7 @@ object SkeinStringCatalog {
         put("workspace_wide_reading_on", "Wide reading")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(826) {
+    private fun buildZhCn(): Map<String, String> = buildMap(856) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -2885,6 +2975,18 @@ object SkeinStringCatalog {
         put("nav_sessions", "会话")
         put("nav_settings", "设置")
         put("nav_usage", "统计")
+        put("notif_body_approval_fallback", "智能体正在等待你的审批以继续执行。")
+        put("notif_body_done_fallback", "智能体已完成本轮任务。")
+        put("notif_body_error_fallback", "当前会话遇到错误，请及时查看。")
+        put("notif_body_input_fallback", "智能体提出了问题，正在等待你的回复。")
+        put("notif_body_peer_alert_fallback", "同项目兄弟会话发来协同告警。")
+        put("notif_title_approval", "需要审批 · %1\$s")
+        put("notif_title_done", "轮次已完成 · %1\$s")
+        put("notif_title_error", "会话异常 · %1\$s")
+        put("notif_title_host_disconnected", "主机已断开 · %1\$s")
+        put("notif_title_input", "需要回复 · %1\$s")
+        put("notif_title_peer_alert", "同伴告警 · %1\$s")
+        put("notif_title_security_alert", "安全告警 · %1\$s")
         put("outline_sheet_empty", "该回复中未包含标题大纲。")
         put("outline_sheet_title", "文档大纲")
         put("pairing_camera_body", "授予相机权限以在本地离线扫描配对二维码，图像帧绝不离开设备。")
@@ -3072,6 +3174,8 @@ object SkeinStringCatalog {
         put("settings_language_section", "界面语言")
         put("settings_language_zh", "简体中文 (zh-CN)")
         put("settings_live_updates_allow_notifications", "开启通知权限")
+        put("settings_live_updates_battery_opt", "允许后台持续运行")
+        put("settings_live_updates_battery_opt_desc", "关闭电池优化限制，确保后台实时状态胶囊与事件通知稳定送达。")
         put("settings_live_updates_desc", "在状态栏胶囊（流体云 / 灵动岛）与锁屏实时监测运行中的会话与待审批提醒。")
         put("settings_live_updates_label", "灵动岛 / 流体云实时状态")
         put("settings_live_updates_open_settings", "流体云 / 实时通知设置")
@@ -3080,6 +3184,22 @@ object SkeinStringCatalog {
         put("settings_live_updates_status_promo_off", "流体云 / 实时通知未开启")
         put("settings_live_updates_status_ready", "已就绪")
         put("settings_memories_btn", "记忆与模板")
+        put("settings_notif_master", "系统事件通知")
+        put("settings_notif_master_desc", "在需要审批、提问、轮次完成、异常或同伴告警时推送系统通知。")
+        put("settings_notif_on_approval", "审批请求")
+        put("settings_notif_on_done", "轮次完成")
+        put("settings_notif_on_error", "错误与断连")
+        put("settings_notif_on_input", "提问与输入")
+        put("settings_notif_on_peer_alert", "同伴告警")
+        put("settings_notif_only_background", "仅在后台时推送")
+        put("settings_notif_push_refresh", "同步状态")
+        put("settings_notif_push_status_offline", "连接主机后同步")
+        put("settings_notif_push_status_ready", "推送已就绪")
+        put("settings_notif_push_status_unsupported", "中继未启用推送")
+        put("settings_notif_push_status_waiting_token", "等待设备令牌")
+        put("settings_notif_remote_push", "离线远端推送")
+        put("settings_notif_remote_push_desc", "应用被系统挂起或关闭时，经由加密中继通道唤醒本设备。")
+        put("settings_notif_vibrate", "振动提醒")
         put("settings_office_toolchain_desc", "检查已连接主机上的 Python 文档库、Pandoc 与 LibreOffice 就绪状态。")
         put("settings_office_toolchain_empty", "连接主机后点击检测工具即可查看办公工具链状态。")
         put("settings_office_toolchain_missing_hint", "安装提示：%1\$s")

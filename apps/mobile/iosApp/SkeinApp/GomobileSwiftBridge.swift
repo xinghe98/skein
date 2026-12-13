@@ -217,7 +217,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (124/124 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (127/127 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -232,7 +232,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "TokenListener"
     ]
 
-    /// Complete registry of all 124 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    /// Complete registry of all 127 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
     public static let supportedBridgeMethods: Set<String> = [
         "AddLocalOrSSHHostJSON",
         "AllApprovalsJSON",
@@ -304,6 +304,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "PreviewWorkspaceTableJSON",
         "ProbeOfficeToolchainJSON",
         "PromoteQueuedTurnJSON",
+        "PushStatusJSON",
         "QueueTurnJSON",
         "RankWorktreeFilesJSON",
         "ReadWorkspaceFileChunkJSON",
@@ -312,6 +313,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "RefreshHostPeers",
         "RegisterHostJSON",
         "RegisterPairingJSON",
+        "RegisterPushDeviceJSON",
         "RemoveHost",
         "RemoveProject",
         "RemoveWorktree",
@@ -353,6 +355,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "SteerTurnWithID",
         "StripMarkdownToPlainText",
         "SubmitAnnotationsJSON",
+        "UnregisterPushDevice",
         "UpdatePlanJSON",
         "UpsertMemoryJSON",
         "ValidateLinearMergeJSON",
@@ -919,6 +922,9 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     )
                 )
 
+            case "PushStatusJSON":
+                return encodeResult(try bridge.pushStatusJSON(stringArg(args, 0)))
+
             case "QueueTurnJSON":
                 return encodeResult(
                     try bridge.queueTurnJSON(
@@ -970,6 +976,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "RegisterPairingJSON":
                 return encodeResult(try bridge.registerPairingJSON(stringArg(args, 0)))
+
+            case "RegisterPushDeviceJSON":
+                return encodeResult(
+                    try bridge.registerPushDeviceJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
+                    )
+                )
 
             case "RemoveHost":
                 try bridge.removeHost(stringArg(args, 0))
@@ -1255,6 +1269,13 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 try bridge.submitAnnotationsJSON(
                     stringArg(args, 0),
                     paramsJSON: stringArg(args, 1)
+                )
+                return encodeVoid()
+
+            case "UnregisterPushDevice":
+                try bridge.unregisterPushDevice(
+                    stringArg(args, 0),
+                    deviceID: stringArg(args, 1)
                 )
                 return encodeVoid()
 

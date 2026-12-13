@@ -13,18 +13,25 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.IosNativeBridgeDelegate
+import io.github.xinghe98.skein.IosNotificationAuthCallback
+import io.github.xinghe98.skein.IosNotificationDriver
+import io.github.xinghe98.skein.IosNotificationStatusCallback
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.bridge.IosBridgeClient
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
+import io.github.xinghe98.skein.iosAppForegroundFlow
 import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
@@ -39,12 +46,20 @@ import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import platform.AVFAudio.AVAudioPlayer
+import platform.AVFAudio.AVAudioPlayerDelegateProtocol
+import platform.AVFAudio.AVAudioSession
+import platform.AVFAudio.AVAudioSessionCategoryAmbient
+import platform.AVFAudio.AVAudioSessionCategoryOptionMixWithOthers
 import platform.CoreGraphics.CGRectMake
 import platform.Foundation.NSData
 import platform.Foundation.NSDate
+import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSLocale
 import platform.Foundation.NSLock
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Foundation.NSUUID
@@ -58,6 +73,8 @@ import platform.Foundation.writeToURL
 import platform.UIKit.UIAccessibilityIsReduceMotionEnabled
 import platform.UIKit.UIActivityViewController
 import platform.UIKit.UIApplication
+import platform.UIKit.UIApplicationDidBecomeActiveNotification
+import platform.UIKit.UIApplicationOpenSettingsURLString
 import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
 import platform.UIKit.UIImage
@@ -70,11 +87,26 @@ import platform.UIKit.popoverPresentationController
 import platform.UniformTypeIdentifiers.UTType
 import platform.UniformTypeIdentifiers.UTTypeImage
 import platform.UniformTypeIdentifiers.UTTypeItem
+import platform.UserNotifications.UNAuthorizationOptionAlert
+import platform.UserNotifications.UNAuthorizationOptionBadge
+import platform.UserNotifications.UNAuthorizationOptionSound
+import platform.UserNotifications.UNAuthorizationStatusAuthorized
+import platform.UserNotifications.UNAuthorizationStatusDenied
+import platform.UserNotifications.UNAuthorizationStatusEphemeral
+import platform.UserNotifications.UNAuthorizationStatusProvisional
+import platform.UserNotifications.UNUserNotificationCenter
 import platform.darwin.NSObject
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
+import platform.darwin.dispatch_queue_create
 import platform.posix.memcpy
 
 internal object IosRuntimeBridgeHolder {
     var delegate: IosNativeBridgeDelegate? = null
+}
+
+internal object IosNotificationDriverHolder {
+    var driver: IosNotificationDriver? = null
 }
 
 actual class PlatformLock actual constructor() {
@@ -169,21 +201,174 @@ actual fun rememberPlatformReduceMotion(): Boolean = remember {
     UIAccessibilityIsReduceMotionEnabled()
 }
 
+@OptIn(ExperimentalForeignApi::class)
+private fun openIosAppSettings() {
+    dispatch_async(dispatch_get_main_queue()) {
+        runCatching {
+            val url = NSURL.URLWithString(UIApplicationOpenSettingsURLString) ?: return@runCatching
+            UIApplication.sharedApplication.openURL(
+                url,
+                options = emptyMap<Any?, Any>(),
+                completionHandler = null,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun queryIosAuthorizationStatus(
+    onResult: (notificationsEnabled: Boolean, liveActivityAuthorized: Boolean) -> Unit,
+) {
+    val driver = IosNotificationDriverHolder.driver
+    if (driver != null) {
+        runCatching {
+            driver.queryAuthorizationStatus(
+                object : IosNotificationStatusCallback {
+                    override fun onStatus(notificationsEnabled: Boolean, liveActivityAuthorized: Boolean) {
+                        dispatch_async(dispatch_get_main_queue()) {
+                            onResult(notificationsEnabled, liveActivityAuthorized)
+                        }
+                    }
+                },
+            )
+        }
+        return
+    }
+    runCatching {
+        UNUserNotificationCenter.currentNotificationCenter().getNotificationSettingsWithCompletionHandler { settings ->
+            val authStatus = settings?.authorizationStatus
+            val notificationsEnabled = authStatus == UNAuthorizationStatusAuthorized ||
+                authStatus == UNAuthorizationStatusProvisional ||
+                authStatus == UNAuthorizationStatusEphemeral
+            dispatch_async(dispatch_get_main_queue()) {
+                onResult(notificationsEnabled, true)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun requestIosNotificationPermission(
+    onResult: (Boolean) -> Unit,
+) {
+    val driver = IosNotificationDriverHolder.driver
+    if (driver != null) {
+        runCatching {
+            driver.requestAuthorization(
+                object : IosNotificationAuthCallback {
+                    override fun onResult(granted: Boolean) {
+                        dispatch_async(dispatch_get_main_queue()) {
+                            onResult(granted)
+                        }
+                    }
+                },
+            )
+        }
+        return
+    }
+    runCatching {
+        val center = UNUserNotificationCenter.currentNotificationCenter()
+        center.getNotificationSettingsWithCompletionHandler { settings ->
+            if (settings?.authorizationStatus == UNAuthorizationStatusDenied) {
+                openIosAppSettings()
+                dispatch_async(dispatch_get_main_queue()) {
+                    onResult(false)
+                }
+                return@getNotificationSettingsWithCompletionHandler
+            }
+            val options = UNAuthorizationOptionAlert or UNAuthorizationOptionSound or UNAuthorizationOptionBadge
+            center.requestAuthorizationWithOptions(options) { granted, _ ->
+                dispatch_async(dispatch_get_main_queue()) {
+                    if (granted) {
+                        runCatching { UIApplication.sharedApplication.registerForRemoteNotifications() }
+                    }
+                    onResult(granted)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 actual fun rememberPlatformLiveUpdatesController(
     onPermissionResult: (Boolean) -> Unit,
-): PlatformLiveUpdatesController = remember {
-    object : PlatformLiveUpdatesController {
-        override val status: PlatformLiveUpdatesStatus = PlatformLiveUpdatesStatus(
-            supported = true,
-            notificationsEnabled = true,
-            promotedUpdatesSupported = false,
-            promotedUpdatesEnabled = false,
+): PlatformLiveUpdatesController {
+    val currentOnPermissionResult by rememberUpdatedState(onPermissionResult)
+    var statusState by remember {
+        mutableStateOf(
+            PlatformLiveUpdatesStatus(
+                supported = true,
+                notificationsEnabled = true,
+                promotedUpdatesSupported = false,
+                promotedUpdatesEnabled = false,
+                batteryOptimizationSupported = false,
+                ignoringBatteryOptimizations = true,
+                liveActivityAuthorized = true,
+            ),
         )
+    }
 
-        override fun requestNotificationPermission() = Unit
-        override fun openLiveUpdateSettings() = Unit
-        override fun refreshStatus() = Unit
+    val refreshStatusInternal = remember {
+        {
+            queryIosAuthorizationStatus { notificationsEnabled, liveActivityAuthorized ->
+                statusState = PlatformLiveUpdatesStatus(
+                    supported = true,
+                    notificationsEnabled = notificationsEnabled,
+                    promotedUpdatesSupported = false,
+                    promotedUpdatesEnabled = false,
+                    batteryOptimizationSupported = false,
+                    ignoringBatteryOptimizations = true,
+                    liveActivityAuthorized = liveActivityAuthorized,
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshStatusInternal()
+        iosAppForegroundFlow.collect {
+            refreshStatusInternal()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        val observer = NSNotificationCenter.defaultCenter.addObserverForName(
+            UIApplicationDidBecomeActiveNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { _ ->
+            refreshStatusInternal()
+        }
+        onDispose {
+            NSNotificationCenter.defaultCenter.removeObserver(observer)
+        }
+    }
+
+    return remember {
+        object : PlatformLiveUpdatesController {
+            override val status: PlatformLiveUpdatesStatus
+                get() = statusState
+
+            override fun requestNotificationPermission() {
+                requestIosNotificationPermission { granted ->
+                    refreshStatusInternal()
+                    currentOnPermissionResult(granted)
+                }
+            }
+
+            override fun openLiveUpdateSettings() {
+                val driver = IosNotificationDriverHolder.driver
+                if (driver != null) {
+                    runCatching { driver.openSystemSettings() }
+                } else {
+                    openIosAppSettings()
+                }
+            }
+
+            override fun refreshStatus() {
+                refreshStatusInternal()
+            }
+        }
     }
 }
 
@@ -269,8 +454,118 @@ actual fun PlatformQrScannerView(
     }
 }
 
+private fun encodePcm16MonoWavBytes(samples: ShortArray, sampleRate: Int): ByteArray {
+    val bytesPerSample = 2
+    val numChannels = 1
+    val dataSize = samples.size * bytesPerSample * numChannels
+    val out = ByteArray(44 + dataSize)
+    var pos = 0
+
+    fun putAscii(text: String) {
+        for (ch in text) {
+            out[pos++] = ch.code.toByte()
+        }
+    }
+
+    fun putShortLe(v: Int) {
+        out[pos++] = (v and 0xFF).toByte()
+        out[pos++] = ((v ushr 8) and 0xFF).toByte()
+    }
+
+    fun putIntLe(v: Int) {
+        out[pos++] = (v and 0xFF).toByte()
+        out[pos++] = ((v ushr 8) and 0xFF).toByte()
+        out[pos++] = ((v ushr 16) and 0xFF).toByte()
+        out[pos++] = ((v ushr 24) and 0xFF).toByte()
+    }
+
+    putAscii("RIFF")
+    putIntLe(36 + dataSize)
+    putAscii("WAVE")
+
+    putAscii("fmt ")
+    putIntLe(16)
+    putShortLe(1) // PCM
+    putShortLe(numChannels)
+    putIntLe(sampleRate)
+    putIntLe(sampleRate * numChannels * bytesPerSample)
+    putShortLe(numChannels * bytesPerSample)
+    putShortLe(16)
+
+    putAscii("data")
+    putIntLe(dataSize)
+    for (sample in samples) {
+        putShortLe(sample.toInt())
+    }
+    return out
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private object IosCueAudioEngine {
+    private val queue = dispatch_queue_create("io.github.xinghe98.skein.audio", null)
+    private var sessionConfigured: Boolean = false
+    private var activePlayer: AVAudioPlayer? = null
+    private var activeDelegate: NSObject? = null
+
+    fun playPcm16Mono(pcm: ShortArray, sampleRate: Int) {
+        if (pcm.isEmpty() || sampleRate <= 0) return
+        val wavBytes = encodePcm16MonoWavBytes(pcm, sampleRate)
+        dispatch_async(queue) {
+            runCatching {
+                if (!sessionConfigured) {
+                    val session = AVAudioSession.sharedInstance()
+                    session.setCategory(
+                        AVAudioSessionCategoryAmbient,
+                        withOptions = AVAudioSessionCategoryOptionMixWithOthers,
+                        error = null,
+                    )
+                    session.setActive(true, error = null)
+                    sessionConfigured = true
+                }
+                activePlayer?.stop()
+                activePlayer?.delegate = null
+                activePlayer = null
+                activeDelegate = null
+
+                val wavData = wavBytes.toIosNSData()
+                val player = AVAudioPlayer(data = wavData, error = null)
+                val delegate = object : NSObject(), AVAudioPlayerDelegateProtocol {
+                    override fun audioPlayerDidFinishPlaying(player: AVAudioPlayer, successfully: Boolean) {
+                        dispatch_async(queue) {
+                            if (activePlayer === player) {
+                                activePlayer?.delegate = null
+                                activePlayer = null
+                                activeDelegate = null
+                            }
+                        }
+                    }
+
+                    override fun audioPlayerDecodeErrorDidOccur(player: AVAudioPlayer, error: NSError?) {
+                        dispatch_async(queue) {
+                            if (activePlayer === player) {
+                                activePlayer?.delegate = null
+                                activePlayer = null
+                                activeDelegate = null
+                            }
+                        }
+                    }
+                }
+                player.delegate = delegate
+                activePlayer = player
+                activeDelegate = delegate
+                player.prepareToPlay()
+                if (!player.play()) {
+                    player.delegate = null
+                    activePlayer = null
+                    activeDelegate = null
+                }
+            }
+        }
+    }
+}
+
 actual fun playPcm16MonoAsync(pcm: ShortArray, sampleRate: Int) {
-    // Non-blocking no-op hook on iOS; AVAudioEngine integration can attach here without touching commonMain.
+    IosCueAudioEngine.playPcm16Mono(pcm, sampleRate)
 }
 
 actual fun createPlatformLiveClient(): SkeinMobileClient {

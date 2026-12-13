@@ -56,9 +56,10 @@ type Config struct {
 	DisableAutoWSS     bool
 	RelayURL           string
 	RelayKey           string
-	RelayAutoBind      bool
-	RelayProvider      transport.RelayProvider
-	WriteEndpoint      bool
+	RelayAutoBind       bool
+	RelayProvider       transport.RelayProvider
+	PushSender          transport.RelayPushSender
+	WriteEndpoint       bool
 	Store              *store.Store
 	Drivers            []adapter.Driver
 	BinaryOverrides    map[string]string
@@ -99,9 +100,10 @@ type Server struct {
 	peerAuth      *PeerAuthManager
 	peerPresence  *PeerPresenceTracker
 	peerCoord     *PeerCoordinator
-	projectIcons  *projectIconManager
-	folderTracker *office.FolderTracker
-	updateMgr     *updateManager
+	projectIcons   *projectIconManager
+	pushDispatcher *PushDispatcher
+	folderTracker  *office.FolderTracker
+	updateMgr      *updateManager
 
 	folderBaseMu    sync.Mutex
 	folderBaselines map[string]bool
@@ -116,8 +118,11 @@ type Server struct {
 	disableAutoWSS    bool
 	relayURLCfg       string
 	relayKeyCfg       string
-	relayAutoBind     bool
-	relayProvider     transport.RelayProvider
+	relayAutoBind      bool
+	relayProvider      transport.RelayProvider
+	relayMu            sync.RWMutex
+	relayListener      *transport.RelayHostListener
+	pushSenderOverride transport.RelayPushSender
 
 	wssStartMu   sync.Mutex
 	shuttingDown bool
@@ -299,6 +304,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		relayKeyCfg:        strings.TrimSpace(cfg.RelayKey),
 		relayAutoBind:      cfg.RelayAutoBind,
 		relayProvider:      cfg.RelayProvider,
+		pushSenderOverride: cfg.PushSender,
 		conns:              make(map[*rpcConn]struct{}),
 		shutdownCh:         make(chan struct{}),
 	}
@@ -346,6 +352,16 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		srv.peerCoord.ClearSessionState(sessionID)
 	})
 	srv.projectIcons = newProjectIconManager(st, srv.broadcastProjectUpdated, srv.shutdownCh, &srv.bgWG)
+	srv.pushDispatcher = NewPushDispatcher(PushDispatcherConfig{
+		HostID:         hostID,
+		HostName:       hostName,
+		Store:          st,
+		Hub:            hub,
+		Approvals:      approvals,
+		SenderProvider: srv.activePushSender,
+		ShutdownCh:     srv.shutdownCh,
+		WG:             &srv.bgWG,
+	})
 	orch.SetOnHarnessesUpdated(srv.broadcastHarnessesUpdated)
 	orch.SetOnSessionTurnStarted(srv.projectIcons.ScheduleProbe)
 	return srv, nil
@@ -784,6 +800,33 @@ func (s *Server) UpdatesDir() string {
 	return s.updateMgr.UpdatesDir()
 }
 
+// PushDispatcher returns the daemon remote push dispatcher.
+func (s *Server) PushDispatcher() *PushDispatcher { return s.pushDispatcher }
+
+// SetPushSender configures an optional RelayPushSender override (primarily for tests).
+func (s *Server) SetPushSender(sender transport.RelayPushSender) {
+	s.relayMu.Lock()
+	s.pushSenderOverride = sender
+	s.relayMu.Unlock()
+	if s.pushDispatcher != nil {
+		s.pushDispatcher.OnRelayConnected()
+	}
+}
+
+func (s *Server) activePushSender() (transport.RelayPushSender, bool) {
+	s.relayMu.RLock()
+	override := s.pushSenderOverride
+	ln := s.relayListener
+	s.relayMu.RUnlock()
+	if override != nil {
+		return override, true
+	}
+	if ln != nil && ln.HasActiveRaw() {
+		return ln, true
+	}
+	return nil, false
+}
+
 // Shutdown gracefully stops all listeners, active RPC streams, harness subprocesses,
 // PTY sessions, and removes <HomeDir>/daemon.json if written by this Server.
 func (s *Server) Shutdown(ctx context.Context) error {
@@ -921,10 +964,25 @@ func (s *Server) serveOutboundRelayLoop(ctx context.Context) {
 		AuthKey:  s.relayKeyCfg,
 		Identity: s.relayIdentity,
 		Provider: s.relayProvider,
+		OnConnected: func(_ transport.RelayConnectionInfo) {
+			if s.pushDispatcher != nil {
+				s.pushDispatcher.OnRelayConnected()
+			}
+		},
 		OnStream: func(streamCtx context.Context, stream transport.Stream) {
 			s.serveRPCStream(streamCtx, stream, authPrincipal{})
 		},
 	}
+	s.relayMu.Lock()
+	s.relayListener = listener
+	s.relayMu.Unlock()
+	defer func() {
+		s.relayMu.Lock()
+		if s.relayListener == listener {
+			s.relayListener = nil
+		}
+		s.relayMu.Unlock()
+	}()
 	_ = listener.Serve(ctx)
 }
 
@@ -933,8 +991,8 @@ func (s *Server) verifyConnectionToken(ctx context.Context, mode protocol.Transp
 	if trimmed == "" {
 		return authPrincipal{}, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, "missing bearer token", nil)
 	}
-	if err := s.verifyBearerOrPairedToken(ctx, trimmed); err == nil {
-		return authPrincipal{role: authRoleAdmin}, nil
+	if pairedClientID, ok := s.verifyAdminToken(ctx, trimmed); ok {
+		return authPrincipal{role: authRoleAdmin, pairedClientID: pairedClientID}, nil
 	}
 	// Security invariant: SKEIN_PEER_TOKEN is strictly restricted to TransportLocal loopback.
 	// TransportWSS and TransportRelay MUST always reject peer tokens.
@@ -951,22 +1009,32 @@ func (s *Server) verifyConnectionToken(ctx context.Context, mode protocol.Transp
 	return authPrincipal{}, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, "invalid or revoked bearer token", nil)
 }
 
+func (s *Server) verifyAdminToken(ctx context.Context, trimmed string) (pairedClientID string, ok bool) {
+	if trimmed == "" {
+		return "", false
+	}
+	if transport.VerifyBearerToken(s.localToken, trimmed) {
+		return "", true
+	}
+	if s.store != nil {
+		if cid, err := s.store.LookupPairedClientID(ctx, trimmed); err == nil && cid != "" {
+			return cid, true
+		}
+	} else if s.pairingMgr != nil {
+		if valid, err := s.pairingMgr.VerifyToken(ctx, trimmed); err == nil && valid {
+			return "", true
+		}
+	}
+	return "", false
+}
+
 func (s *Server) verifyBearerOrPairedToken(ctx context.Context, candidate string) error {
 	trimmed := strings.TrimSpace(candidate)
 	if trimmed == "" {
 		return protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, "missing bearer token", nil)
 	}
-	if transport.VerifyBearerToken(s.localToken, trimmed) {
+	if _, ok := s.verifyAdminToken(ctx, trimmed); ok {
 		return nil
-	}
-	if s.pairingMgr != nil {
-		if ok, err := s.pairingMgr.VerifyToken(ctx, trimmed); err == nil && ok {
-			return nil
-		}
-	} else if s.store != nil {
-		if ok, err := s.store.VerifyPairedToken(ctx, trimmed); err == nil && ok {
-			return nil
-		}
 	}
 	return protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, "invalid or revoked bearer token", nil)
 }

@@ -1,11 +1,13 @@
 package io.github.xinghe98.skein.platform
 
 import android.Manifest
+import android.app.Activity
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
@@ -19,6 +21,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
@@ -35,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -312,6 +316,35 @@ actual fun rememberPlatformReduceMotion(): Boolean {
     return reduced
 }
 
+private const val PERMISSION_PREFS_NAME = "skein_permission_prefs"
+private const val KEY_POST_NOTIFICATIONS_REQUESTED = "post_notifications_requested"
+
+fun wasAndroidNotificationPermissionRequested(context: Context): Boolean =
+    runCatching {
+        context.applicationContext
+            .getSharedPreferences(PERMISSION_PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_POST_NOTIFICATIONS_REQUESTED, false)
+    }.getOrDefault(false)
+
+fun markAndroidNotificationPermissionRequested(context: Context) {
+    runCatching {
+        context.applicationContext
+            .getSharedPreferences(PERMISSION_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_POST_NOTIFICATIONS_REQUESTED, true)
+            .apply()
+    }
+}
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
+}
+
 private fun readAndroidLiveUpdatesStatus(context: Context): PlatformLiveUpdatesStatus {
     val nm = context.getSystemService(NotificationManager::class.java)
     val postNotifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -325,11 +358,19 @@ private fun readAndroidLiveUpdatesStatus(context: Context): PlatformLiveUpdatesS
     } else {
         false
     }
+    val powerManager = context.getSystemService(PowerManager::class.java)
+    val ignoringBatteryOptimizations = if (powerManager != null) {
+        runCatching { powerManager.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(true)
+    } else {
+        true
+    }
     return PlatformLiveUpdatesStatus(
         supported = true,
         notificationsEnabled = notificationsEnabled,
         promotedUpdatesSupported = promotedSupported,
         promotedUpdatesEnabled = promotedEnabled,
+        batteryOptimizationSupported = true,
+        ignoringBatteryOptimizations = ignoringBatteryOptimizations,
     )
 }
 
@@ -383,6 +424,19 @@ private fun openAndroidLiveUpdateSettings(context: Context) {
     launchFirstSettingsIntent(context = context, intents = intents)
 }
 
+private fun openAndroidBatteryOptimizationSettings(context: Context) {
+    launchFirstSettingsIntent(
+        context = context,
+        intents = listOf(
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.fromParts("package", context.packageName, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ),
+    )
+}
+
 @Composable
 actual fun rememberPlatformLiveUpdatesController(
     onPermissionResult: (Boolean) -> Unit,
@@ -401,6 +455,17 @@ actual fun rememberPlatformLiveUpdatesController(
             contract = ActivityResultContracts.RequestPermission(),
         ) { granted ->
             statusState = readAndroidLiveUpdatesStatus(appContext)
+            if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val activity = context.findActivity()
+                if (activity != null &&
+                    !ActivityCompat.shouldShowRequestPermissionRationale(
+                        activity,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    )
+                ) {
+                    openAndroidNotificationSettings(appContext)
+                }
+            }
             currentOnPermissionResult(granted)
         }
     } else {
@@ -419,7 +484,7 @@ actual fun rememberPlatformLiveUpdatesController(
         }
     }
 
-    return remember(appContext, permissionLauncher) {
+    return remember(context, appContext, permissionLauncher) {
         object : PlatformLiveUpdatesController {
             override val status: PlatformLiveUpdatesStatus
                 get() = statusState
@@ -430,11 +495,24 @@ actual fun rememberPlatformLiveUpdatesController(
                         appContext,
                         Manifest.permission.POST_NOTIFICATIONS,
                     ) == PackageManager.PERMISSION_GRANTED
-                    if (!postNotifGranted && permissionLauncher != null) {
-                        runCatching {
-                            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }.onFailure {
+                    if (!postNotifGranted) {
+                        val activity = context.findActivity()
+                        val alreadyRequested = wasAndroidNotificationPermissionRequested(appContext)
+                        val permanentlyDenied = alreadyRequested &&
+                            activity != null &&
+                            !ActivityCompat.shouldShowRequestPermissionRationale(
+                                activity,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            )
+                        if (permanentlyDenied || permissionLauncher == null) {
                             openAndroidNotificationSettings(appContext)
+                        } else {
+                            markAndroidNotificationPermissionRequested(appContext)
+                            runCatching {
+                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }.onFailure {
+                                openAndroidNotificationSettings(appContext)
+                            }
                         }
                     } else {
                         openAndroidNotificationSettings(appContext)
@@ -446,6 +524,10 @@ actual fun rememberPlatformLiveUpdatesController(
 
             override fun openLiveUpdateSettings() {
                 openAndroidLiveUpdateSettings(appContext)
+            }
+
+            override fun openBatteryOptimizationSettings() {
+                openAndroidBatteryOptimizationSettings(appContext)
             }
 
             override fun refreshStatus() {

@@ -715,6 +715,42 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Render:   app.renderSettingRowApprovalPolicy,
 		},
 		{
+			ID:       "desktop-notify",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsRowDesktopNotify() + " " + m.SettingsRowDesktopNotifyDesc() + " desktop system notification alert toast banner 系统 桌面 事件 通知 提醒",
+			Render:   app.renderSettingRowDesktopNotify,
+		},
+		{
+			ID:       "notify-on-approval",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsRowDesktopNotify() + " " + m.SettingsRowNotifyOnApproval() + " " + m.SettingsRowNotifyOnApprovalDesc() + " notification approval request boundary 通知 审批 请求",
+			Render:   app.renderSettingRowNotifyOnApproval,
+		},
+		{
+			ID:       "notify-on-input",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsRowDesktopNotify() + " " + m.SettingsRowNotifyOnInput() + " " + m.SettingsRowNotifyOnInputDesc() + " notification question input reply 通知 提问 输入 回复",
+			Render:   app.renderSettingRowNotifyOnInput,
+		},
+		{
+			ID:       "notify-on-done",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsRowDesktopNotify() + " " + m.SettingsRowNotifyOnDone() + " " + m.SettingsRowNotifyOnDoneDesc() + " notification turn done completed finished 通知 轮次 完成",
+			Render:   app.renderSettingRowNotifyOnDone,
+		},
+		{
+			ID:       "notify-on-error",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsRowDesktopNotify() + " " + m.SettingsRowNotifyOnError() + " " + m.SettingsRowNotifyOnErrorDesc() + " notification error failed disconnect host 通知 错误 异常 断连",
+			Render:   app.renderSettingRowNotifyOnError,
+		},
+		{
+			ID:       "notify-on-peer-alert",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsRowDesktopNotify() + " " + m.SettingsRowNotifyOnPeerAlert() + " " + m.SettingsRowNotifyOnPeerAlertDesc() + " notification peer alert sibling collaboration 通知 同伴 告警 协同",
+			Render:   app.renderSettingRowNotifyOnPeerAlert,
+		},
+		{
 			ID:       "peer-policy",
 			Page:     m.SettingsPageGeneral(),
 			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecPeerCollaboration() + " " + m.SettingsRowPeerPolicy() + " " + m.SettingsRowPeerPolicyDesc() + " peer collaboration policy off ambient read ask wake auto 多会话 协同 协作 策略 唤醒",
@@ -1036,6 +1072,23 @@ func (app *App) renderSettingsGeneralPage(spec ThemeSpec) {
 			app.renderSettingRowSoundEnabled(spec)
 			renderSettingsRule()
 			app.renderSettingRowApprovalPolicy(spec)
+			renderSettingsRule()
+			app.renderSettingRowDesktopNotify(spec)
+			ui.Show(func() bool {
+				app.settingsRev.Get()
+				return app.desktopNotifyConfig.Enabled
+			}, func() {
+				renderSettingsRule()
+				app.renderSettingRowNotifyOnApproval(spec)
+				renderSettingsRule()
+				app.renderSettingRowNotifyOnInput(spec)
+				renderSettingsRule()
+				app.renderSettingRowNotifyOnDone(spec)
+				renderSettingsRule()
+				app.renderSettingRowNotifyOnError(spec)
+				renderSettingsRule()
+				app.renderSettingRowNotifyOnPeerAlert(spec)
+			})
 		})
 	})
 
@@ -1258,6 +1311,129 @@ func (app *App) renderSettingRowSoundEnabled(_ ThemeSpec) {
 		ui.Switch(sig, "").Key("switch-settings-sound").
 			Label(m.SettingsRowSoundEnabled()).
 			OnChange(func() { app.setSoundEnabledPreference(sig.Peek()) })
+	})
+}
+
+func (app *App) renderSettingRowDesktopNotify(_ ThemeSpec) {
+	m := app.msgs()
+	sig := boundSwitchSignal(app.desktopNotifyConfig.Enabled, func() bool {
+		app.settingsRev.Get()
+		return app.desktopNotifyConfig.Enabled
+	})
+	renderSettingsRow("desktop-notify", m.SettingsRowDesktopNotify(), m.SettingsRowDesktopNotifyDesc(), func() {
+		ui.Switch(sig, "").Key("switch-settings-desktop-notify").
+			Label(m.SettingsRowDesktopNotify()).
+			OnChange(func() { app.setDesktopNotifyEnabledPreference(sig.Peek()) })
+	})
+}
+
+func (app *App) renderSettingRowNotifyOnApproval(_ ThemeSpec) {
+	m := app.msgs()
+	disabled := func() bool {
+		app.settingsRev.Get()
+		return !app.desktopNotifyConfig.Enabled
+	}
+	sig := boundSwitchSignal(app.desktopNotifyConfig.OnApproval, func() bool {
+		app.settingsRev.Get()
+		return app.desktopNotifyConfig.OnApproval
+	})
+	renderSettingsRow("notify-on-approval", m.SettingsRowNotifyOnApproval(), m.SettingsRowNotifyOnApprovalDesc(), func() {
+		ui.Switch(sig, "").Key("switch-settings-notify-approval").
+			Label(m.SettingsRowNotifyOnApproval()).
+			Disabled(disabled).
+			OnChange(func() {
+				if app.desktopNotifyConfig.Enabled {
+					app.setNotifyOnApprovalPreference(sig.Peek())
+				}
+			})
+	})
+}
+
+func (app *App) renderSettingRowNotifyOnInput(_ ThemeSpec) {
+	m := app.msgs()
+	disabled := func() bool {
+		app.settingsRev.Get()
+		return !app.desktopNotifyConfig.Enabled
+	}
+	sig := boundSwitchSignal(app.desktopNotifyConfig.OnInput, func() bool {
+		app.settingsRev.Get()
+		return app.desktopNotifyConfig.OnInput
+	})
+	renderSettingsRow("notify-on-input", m.SettingsRowNotifyOnInput(), m.SettingsRowNotifyOnInputDesc(), func() {
+		ui.Switch(sig, "").Key("switch-settings-notify-input").
+			Label(m.SettingsRowNotifyOnInput()).
+			Disabled(disabled).
+			OnChange(func() {
+				if app.desktopNotifyConfig.Enabled {
+					app.setNotifyOnInputPreference(sig.Peek())
+				}
+			})
+	})
+}
+
+func (app *App) renderSettingRowNotifyOnDone(_ ThemeSpec) {
+	m := app.msgs()
+	disabled := func() bool {
+		app.settingsRev.Get()
+		return !app.desktopNotifyConfig.Enabled
+	}
+	sig := boundSwitchSignal(app.desktopNotifyConfig.OnDone, func() bool {
+		app.settingsRev.Get()
+		return app.desktopNotifyConfig.OnDone
+	})
+	renderSettingsRow("notify-on-done", m.SettingsRowNotifyOnDone(), m.SettingsRowNotifyOnDoneDesc(), func() {
+		ui.Switch(sig, "").Key("switch-settings-notify-done").
+			Label(m.SettingsRowNotifyOnDone()).
+			Disabled(disabled).
+			OnChange(func() {
+				if app.desktopNotifyConfig.Enabled {
+					app.setNotifyOnDonePreference(sig.Peek())
+				}
+			})
+	})
+}
+
+func (app *App) renderSettingRowNotifyOnError(_ ThemeSpec) {
+	m := app.msgs()
+	disabled := func() bool {
+		app.settingsRev.Get()
+		return !app.desktopNotifyConfig.Enabled
+	}
+	sig := boundSwitchSignal(app.desktopNotifyConfig.OnError, func() bool {
+		app.settingsRev.Get()
+		return app.desktopNotifyConfig.OnError
+	})
+	renderSettingsRow("notify-on-error", m.SettingsRowNotifyOnError(), m.SettingsRowNotifyOnErrorDesc(), func() {
+		ui.Switch(sig, "").Key("switch-settings-notify-error").
+			Label(m.SettingsRowNotifyOnError()).
+			Disabled(disabled).
+			OnChange(func() {
+				if app.desktopNotifyConfig.Enabled {
+					app.setNotifyOnErrorPreference(sig.Peek())
+				}
+			})
+	})
+}
+
+func (app *App) renderSettingRowNotifyOnPeerAlert(_ ThemeSpec) {
+	m := app.msgs()
+	disabled := func() bool {
+		app.settingsRev.Get()
+		return !app.desktopNotifyConfig.Enabled
+	}
+	sig := boundSwitchSignal(app.desktopNotifyConfig.OnPeerAlert, func() bool {
+		app.settingsRev.Get()
+		return app.desktopNotifyConfig.OnPeerAlert
+	})
+	renderSettingsRow("notify-on-peer-alert", m.SettingsRowNotifyOnPeerAlert(), m.SettingsRowNotifyOnPeerAlertDesc(), func() {
+		ui.Switch(sig, "").Key("switch-settings-notify-peer-alert").
+			Label(m.SettingsRowNotifyOnPeerAlert()).
+			Disabled(disabled).
+			OnChange(func() {
+				if app.desktopNotifyConfig.Enabled {
+					app.setNotifyOnPeerAlertPreference(sig.Peek())
+				}
+			})
 	})
 }
 

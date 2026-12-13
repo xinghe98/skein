@@ -44,8 +44,12 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.PtyClosedEvent
 import io.github.xinghe98.skein.protocol.PtyOutputEvent
+import io.github.xinghe98.skein.protocol.PushDeviceRecordDto
+import io.github.xinghe98.skein.protocol.PushPreferencesDto
+import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.QueueTurnResult
+import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
 import io.github.xinghe98.skein.protocol.SendTurnResult
 import io.github.xinghe98.skein.protocol.QueuedTurn
 import io.github.xinghe98.skein.protocol.RPCError
@@ -152,6 +156,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     }
     private val demoPtys = LinkedHashMap<String, String>()
     private val demoStagedFiles = LinkedHashMap<String, Pair<ArtifactInfo, ByteArray>>()
+    private val demoPushDevicesByHost = LinkedHashMap<String, LinkedHashMap<String, PushDeviceRecordDto>>()
     private val demoBackups = mutableListOf(
         WorkspaceBackupEntry(
             id = "bak-demo-xlsx-01",
@@ -275,6 +280,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     }
 
     override suspend fun removeHost(hostId: String): Result<Unit> = runCatching {
+        stateLock.withLock { demoPushDevicesByHost.remove(hostId) }
         _state.update { cur ->
             cur.copy(
                 snapshot = cur.snapshot.copy(
@@ -2051,6 +2057,57 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
 
     override suspend fun cancelAppUpdateDownload(): Result<Unit> = Result.success(Unit)
 
+    override suspend fun registerPushDevice(
+        hostId: String,
+        params: RegisterPushDeviceParamsDto,
+    ): Result<PushDeviceRecordDto> = runCatching {
+        val resolvedHostId = hostId.trim().ifEmpty { "host-devbox" }
+        val resolvedDeviceId = params.deviceId.trim().ifEmpty { "demo-device-1" }
+        val record = PushDeviceRecordDto(
+            deviceId = resolvedDeviceId,
+            pairedClientId = "client-demo-mobile",
+            platform = params.platform.trim().lowercase().ifEmpty { ProtocolConstants.PUSH_PLATFORM_FCM },
+            environment = params.environment.trim().lowercase().ifEmpty { ProtocolConstants.PUSH_ENV_PRODUCTION },
+            topic = params.topic.trim(),
+            locale = params.locale.trim().ifEmpty { activeLocale },
+            prefs = params.prefs ?: PushPreferencesDto(),
+            hasAlertToken = params.token.isNotBlank(),
+            hasLiveActivityToken = params.liveActivityToken.isNotBlank(),
+            hasLiveActivityStartToken = params.liveActivityStartToken.isNotBlank(),
+            updatedAt = currentIsoTimestamp(),
+        )
+        stateLock.withLock {
+            demoPushDevicesByHost.getOrPut(resolvedHostId) { LinkedHashMap() }[resolvedDeviceId] = record
+        }
+        record
+    }
+
+    override suspend fun unregisterPushDevice(
+        hostId: String,
+        deviceId: String,
+    ): Result<Unit> = runCatching {
+        val resolvedHostId = hostId.trim()
+        val resolvedDeviceId = deviceId.trim()
+        if (resolvedHostId.isNotEmpty() && resolvedDeviceId.isNotEmpty()) {
+            stateLock.withLock {
+                demoPushDevicesByHost[resolvedHostId]?.remove(resolvedDeviceId)
+            }
+        }
+    }
+
+    override suspend fun getPushStatus(hostId: String): Result<PushStatusResultDto> = runCatching {
+        val resolvedHostId = hostId.trim()
+        val devices = stateLock.withLock {
+            demoPushDevicesByHost[resolvedHostId]?.values?.toList().orEmpty()
+        }
+        PushStatusResultDto(
+            relayConnected = true,
+            pushSupported = true,
+            registeredDevices = devices.size,
+            unsupportedReason = "",
+            devices = devices,
+        )
+    }
     override fun parsePairingPreview(rawJson: String): Result<PairingBundle> = runCatching {
         val bundle = ProtocolJson.decodeFromString<PairingBundle>(rawJson)
         require(bundle.schemaVersion == ProtocolConstants.SCHEMA_VERSION) {

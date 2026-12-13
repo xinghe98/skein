@@ -49,6 +49,18 @@
             android:name="io.github.xinghe98.skein.bridge.SkeinLiveActivityDismissReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name="io.github.xinghe98.skein.bridge.SkeinPushReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="io.github.xinghe98.skein.action.PUSH_TOKEN_UPDATED" />
+                <action android:name="io.github.xinghe98.skein.action.PUSH_MESSAGE" />
+                <action android:name="org.unifiedpush.android.connector.NEW_ENDPOINT" />
+                <action android:name="org.unifiedpush.android.connector.MESSAGE" />
+                <action android:name="org.unifiedpush.android.connector.UNREGISTERED" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

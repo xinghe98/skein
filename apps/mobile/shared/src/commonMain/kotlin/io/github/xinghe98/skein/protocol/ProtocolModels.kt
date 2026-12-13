@@ -206,6 +206,17 @@ object ProtocolConstants {
     const val LIVE_PHASE_COMPLETED = "completed"
     const val LIVE_PHASE_FAILED = "failed"
 
+    // Remote push device platforms, environments, and event kinds (pkg/protocol/push.go)
+    const val PUSH_PLATFORM_APNS = "apns"
+    const val PUSH_PLATFORM_FCM = "fcm"
+    const val PUSH_ENV_PRODUCTION = "production"
+    const val PUSH_ENV_SANDBOX = "sandbox"
+    const val PUSH_EVENT_APPROVAL = "approval"
+    const val PUSH_EVENT_INPUT = "input"
+    const val PUSH_EVENT_DONE = "done"
+    const val PUSH_EVENT_ERROR = "error"
+    const val PUSH_EVENT_PEER_ALERT = "peer_alert"
+
     // Local usage statistics RPC method, ranges, cost sources, and pricing sources (pkg/protocol/usage.go + methods.go)
     const val METHOD_USAGE_SUMMARY = "usage.summary"
 
@@ -1778,6 +1789,60 @@ private fun parseAppSemverTuple(raw: String): IntArray {
     }
     return out
 }
+
+// -----------------------------------------------------------------------------
+// Remote Push Device Registration & Status DTOs (pkg/protocol/push.go)
+// -----------------------------------------------------------------------------
+
+@Serializable
+data class PushPreferencesDto(
+    val enabled: Boolean = true,
+    @SerialName("on_approval") val onApproval: Boolean = true,
+    @SerialName("on_input") val onInput: Boolean = true,
+    @SerialName("on_done") val onDone: Boolean = true,
+    @SerialName("on_error") val onError: Boolean = true,
+    @SerialName("on_peer_alert") val onPeerAlert: Boolean = true,
+    @SerialName("live_activity_enabled") val liveActivityEnabled: Boolean = true,
+)
+
+@Serializable
+data class RegisterPushDeviceParamsDto(
+    @SerialName("device_id") val deviceId: String = "",
+    val platform: String = "",
+    val token: String = "",
+    @SerialName("live_activity_token") val liveActivityToken: String = "",
+    @SerialName("live_activity_start_token") val liveActivityStartToken: String = "",
+    val environment: String = ProtocolConstants.PUSH_ENV_PRODUCTION,
+    val topic: String = "",
+    val locale: String = "",
+    val prefs: PushPreferencesDto? = null,
+)
+
+@Serializable
+data class PushDeviceRecordDto(
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("paired_client_id") val pairedClientId: String = "",
+    val platform: String = "",
+    val environment: String = "",
+    val topic: String = "",
+    val locale: String = "",
+    val prefs: PushPreferencesDto = PushPreferencesDto(),
+    @SerialName("has_alert_token") val hasAlertToken: Boolean = false,
+    @SerialName("has_live_activity_token") val hasLiveActivityToken: Boolean = false,
+    @SerialName("has_live_activity_start_token") val hasLiveActivityStartToken: Boolean = false,
+    @SerialName("updated_at") val updatedAt: String = "",
+    @SerialName("last_push_at") val lastPushAt: String = "",
+    @SerialName("last_error") val lastError: String = "",
+)
+
+@Serializable
+data class PushStatusResultDto(
+    @SerialName("relay_connected") val relayConnected: Boolean = false,
+    @SerialName("push_supported") val pushSupported: Boolean = false,
+    @SerialName("registered_devices") val registeredDevices: Int = 0,
+    @SerialName("unsupported_reason") val unsupportedReason: String = "",
+    val devices: List<PushDeviceRecordDto> = emptyList(),
+)
 
 // -----------------------------------------------------------------------------
 // Null-Tolerant Collection Serializers for Go nil-slice / nil-pointer Maps

@@ -33,9 +33,36 @@ public protocol IosTokenStoreDriver: AnyObject {
     func remove(key: String)
 }
 
+public protocol IosPushTokenSink: AnyObject {
+    func onAlertToken(tokenHex: String, environment: String, topic: String)
+    func onLiveActivityToken(tokenHex: String, environment: String, topic: String)
+    func onLiveActivityStartToken(tokenHex: String, environment: String, topic: String)
+}
+
 public protocol IosLiveActivityDriver: AnyObject {
     func syncLiveActivity(payloadJson: String)
     func endLiveActivity()
+    func endLiveActivityWithTerminalPayload(payloadJson: String)
+    func setPushTokenSink(sink: IosPushTokenSink?)
+}
+
+public protocol IosNotificationAuthCallback: AnyObject {
+    func onResult(granted: Bool)
+}
+
+public protocol IosNotificationStatusCallback: AnyObject {
+    func onStatus(notificationsEnabled: Bool, liveActivityAuthorized: Bool)
+}
+
+public protocol IosNotificationDriver: AnyObject {
+    func postNotification(eventJson: String)
+    func cancelForSession(sessionId: String)
+    func cancelApprovals()
+    func updateBadgeCount(count: Int32)
+    func clearAll()
+    func requestAuthorization(callback: IosNotificationAuthCallback)
+    func queryAuthorizationStatus(callback: IosNotificationStatusCallback)
+    func openSystemSettings()
 }
 #endif
 
@@ -43,9 +70,15 @@ public protocol IosLiveActivityDriver: AnyObject {
 
 @main
 public struct SkeinApp: App {
+    #if canImport(UIKit)
+    @UIApplicationDelegateAdaptor(SkeinAppDelegate.self) private var appDelegate
+    #endif
+
     private let bridge: GomobileSwiftBridge
     private let tokenStore: KeychainTokenStore
+    private let notificationDriver: SwiftNotificationDriver
     private let liveActivityDriver: SwiftLiveActivityDriver
+    private let networkMonitor: SkeinNetworkMonitor
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var latestDeepLink: String?
@@ -54,7 +87,38 @@ public struct SkeinApp: App {
     public init() {
         self.bridge = GomobileSwiftBridge()
         self.tokenStore = KeychainTokenStore()
-        self.liveActivityDriver = SwiftLiveActivityDriver()
+        self.notificationDriver = SwiftNotificationDriver { rawURL in
+            #if canImport(SkeinShared)
+            MainViewControllerKt.handleSkeinDeepLink(url: rawURL)
+            #endif
+        }
+        self.liveActivityDriver = SwiftLiveActivityDriver(
+            onLiveActivityToken: { tokenHex, environment, topic in
+                #if canImport(SkeinShared)
+                MainViewControllerKt.updateSkeinLiveActivityToken(
+                    tokenHex: tokenHex,
+                    environment: environment,
+                    topic: topic
+                )
+                #endif
+            },
+            onLiveActivityStartToken: { tokenHex, environment, topic in
+                #if canImport(SkeinShared)
+                MainViewControllerKt.updateSkeinLiveActivityStartToken(
+                    tokenHex: tokenHex,
+                    environment: environment,
+                    topic: topic
+                )
+                #endif
+            }
+        )
+        let monitor = SkeinNetworkMonitor {
+            #if canImport(SkeinShared)
+            MainViewControllerKt.notifySkeinNetworkAvailable()
+            #endif
+        }
+        monitor.start()
+        self.networkMonitor = monitor
     }
 
     public var body: some Scene {
@@ -63,6 +127,7 @@ public struct SkeinApp: App {
                 bridge: bridge,
                 tokenStore: tokenStore,
                 liveActivityDriver: liveActivityDriver,
+                notificationDriver: notificationDriver,
                 deepLink: latestDeepLink
             )
             .ignoresSafeArea()
@@ -73,6 +138,9 @@ public struct SkeinApp: App {
                 switch newPhase {
                 case .background:
                     wasBackgrounded = true
+                    #if canImport(SkeinShared)
+                    MainViewControllerKt.notifySkeinAppBackground()
+                    #endif
                 case .active:
                     if wasBackgrounded {
                         wasBackgrounded = false
@@ -106,6 +174,7 @@ private struct ComposeRootView: UIViewControllerRepresentable {
     let bridge: GomobileSwiftBridge
     let tokenStore: KeychainTokenStore
     let liveActivityDriver: SwiftLiveActivityDriver
+    let notificationDriver: SwiftNotificationDriver
     let deepLink: String?
 
     final class Coordinator {
@@ -122,6 +191,7 @@ private struct ComposeRootView: UIViewControllerRepresentable {
             bridgeDelegate: bridge,
             tokenStoreDriver: tokenStore,
             liveActivityDriver: liveActivityDriver,
+            notificationDriver: notificationDriver,
             initialDeepLink: deepLink
         )
     }
@@ -141,6 +211,7 @@ private struct ComposeRootView: View {
     let bridge: GomobileSwiftBridge
     let tokenStore: KeychainTokenStore
     let liveActivityDriver: SwiftLiveActivityDriver
+    let notificationDriver: SwiftNotificationDriver
     let deepLink: String?
 
     private let palette = SkeinWidgetPalette.skeinDark
@@ -172,6 +243,11 @@ private struct ComposeRootView: View {
                 )
                 statusRow(
                     label: "Keychain Token Store",
+                    value: "Ready",
+                    accent: palette.badgeSuccess
+                )
+                statusRow(
+                    label: "Notifications & APNs",
                     value: "Ready",
                     accent: palette.badgeSuccess
                 )

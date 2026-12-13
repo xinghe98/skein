@@ -1020,6 +1020,8 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.SettingsRowInsetCards()
 	case vim.ActionToggleSound:
 		return m.SettingsRowSoundEnabled()
+	case actionToggleDesktopNotify:
+		return m.SettingsRowDesktopNotify()
 	}
 	if fallback != "" {
 		return fallback

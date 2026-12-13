@@ -12,6 +12,10 @@ import androidx.core.os.LocaleListCompat
 import io.github.xinghe98.skein.audio.SkeinSoundPlayer
 import io.github.xinghe98.skein.bridge.AndroidFluidCloudNotifier
 import io.github.xinghe98.skein.bridge.AndroidLiveActivityBridge
+import io.github.xinghe98.skein.bridge.AndroidNotificationBridge
+import io.github.xinghe98.skein.bridge.AndroidPushTokenStore
+import io.github.xinghe98.skein.bridge.MutablePushTokenSource
+import io.github.xinghe98.skein.bridge.SkeinPushReceiver
 import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
 import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.security.KeystoreTokenStore
@@ -31,6 +35,12 @@ class SkeinApplication : Application() {
     lateinit var liveActivityBridge: AndroidLiveActivityBridge
         private set
 
+    lateinit var notificationBridge: AndroidNotificationBridge
+        private set
+
+    lateinit var pushTokenSource: MutablePushTokenSource
+        private set
+
     lateinit var appViewModel: SkeinAppViewModel
         private set
 
@@ -45,6 +55,18 @@ class SkeinApplication : Application() {
         )
         AndroidLiveActivityBridge.setActiveInstance(liveActivityBridge)
         liveActivityBridge.setEnabled(appPreferences.isLiveUpdatesEnabled())
+        notificationBridge = AndroidNotificationBridge(this)
+        AndroidNotificationBridge.setActiveInstance(notificationBridge)
+        val pushTokenStore = AndroidPushTokenStore(this)
+        pushTokenSource = MutablePushTokenSource(
+            initial = pushTokenStore.load(),
+            onRefreshRequested = {
+                val stored = pushTokenStore.load()
+                if (stored.hasAnyToken) {
+                    pushTokenSource.update { stored }
+                }
+            },
+        )
         applyAppLocale(appPreferences.getLanguage())
         appViewModel = SkeinAppViewModel(
             tokenStore = tokenStore,
@@ -55,6 +77,17 @@ class SkeinApplication : Application() {
                 headlessMode = false,
             ),
             liveActivityBridge = liveActivityBridge,
+            notificationBridge = notificationBridge,
+            pushTokenSource = pushTokenSource,
+        )
+        SkeinPushReceiver.registerActiveRuntime(
+            notificationBridge = notificationBridge,
+            pushTokenSource = pushTokenSource,
+            onWakeNetwork = {
+                ContextCompat.getMainExecutor(this@SkeinApplication).execute {
+                    appViewModel.onNetworkAvailable()
+                }
+            },
         )
         registerNetworkMonitor()
     }

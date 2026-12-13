@@ -82,12 +82,19 @@ type LayoutConfig struct {
 	DiffOrder       string  `toml:"diff_order" json:"diff_order"`
 }
 
-// NotificationsConfig configures audio cues for attention, input, and completion events.
+// NotificationsConfig configures audio cues and desktop OS notifications for
+// attention, approval, input, completion, error, and peer alert events.
 type NotificationsConfig struct {
-	SoundEnabled     bool `toml:"sound_enabled" json:"sound_enabled"`
-	SoundOnDone      bool `toml:"sound_on_done" json:"sound_on_done"`
-	SoundOnInput     bool `toml:"sound_on_input" json:"sound_on_input"`
-	SoundOnAttention bool `toml:"sound_on_attention" json:"sound_on_attention"`
+	SoundEnabled      bool `toml:"sound_enabled" json:"sound_enabled"`
+	SoundOnDone       bool `toml:"sound_on_done" json:"sound_on_done"`
+	SoundOnInput      bool `toml:"sound_on_input" json:"sound_on_input"`
+	SoundOnAttention  bool `toml:"sound_on_attention" json:"sound_on_attention"`
+	DesktopEnabled    bool `toml:"desktop_enabled" json:"desktop_enabled"`
+	NotifyOnApproval  bool `toml:"notify_on_approval" json:"notify_on_approval"`
+	NotifyOnInput     bool `toml:"notify_on_input" json:"notify_on_input"`
+	NotifyOnDone      bool `toml:"notify_on_done" json:"notify_on_done"`
+	NotifyOnError     bool `toml:"notify_on_error" json:"notify_on_error"`
+	NotifyOnPeerAlert bool `toml:"notify_on_peer_alert" json:"notify_on_peer_alert"`
 }
 
 // ApprovalConfig configures risk-boundary approval handling.
@@ -173,10 +180,16 @@ func DefaultConfig() AppConfig {
 			RelayAutoBind:  false,
 		},
 		Notifications: NotificationsConfig{
-			SoundEnabled:     true,
-			SoundOnDone:      true,
-			SoundOnInput:     true,
-			SoundOnAttention: true,
+			SoundEnabled:      true,
+			SoundOnDone:       true,
+			SoundOnInput:      true,
+			SoundOnAttention:  true,
+			DesktopEnabled:    true,
+			NotifyOnApproval:  true,
+			NotifyOnInput:     true,
+			NotifyOnDone:      true,
+			NotifyOnError:     true,
+			NotifyOnPeerAlert: true,
 		},
 		Approval: ApprovalConfig{
 			Mode:                          "boundary",

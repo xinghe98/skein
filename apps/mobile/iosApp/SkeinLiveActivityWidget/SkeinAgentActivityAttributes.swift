@@ -300,8 +300,23 @@ public enum SkeinLiveActivityDeepLink: Sendable {
     public static let approvalsURL = URL(string: "skein://approvals")!
     public static let sessionsURL = URL(string: "skein://sessions")!
 
-    public static func url(status: String, sessionId: String) -> URL {
-        if status == "waiting_approval" {
+    public static func url(status: String, primaryPhase: String = "", sessionId: String) -> URL {
+        let normalizedPhase = primaryPhase
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let normalizedStatus = status
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let isWaitingInput = normalizedPhase == "waiting_input"
+            || normalizedPhase == "waiting_for_input"
+            || normalizedPhase == "input"
+            || normalizedPhase == "question"
+        if !isWaitingInput && (
+            normalizedStatus == "waiting_approval"
+            || normalizedPhase == "waiting_approval"
+            || normalizedPhase == "waiting_for_approval"
+            || normalizedPhase == "approval"
+        ) {
             return approvalsURL
         }
         let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -509,7 +524,20 @@ public struct SkeinAgentActivityAttributes: ActivityAttributes, Sendable {
     }
 
     public static func deepLinkURL(for state: ContentState) -> URL {
-        SkeinLiveActivityDeepLink.url(status: state.status, sessionId: state.sessionId)
+        let trimmedPhase = state.primaryPhase.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectivePhase: String
+        if !trimmedPhase.isEmpty {
+            effectivePhase = trimmedPhase
+        } else if state.topApprovalBoundary.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "question" {
+            effectivePhase = "waiting_for_input"
+        } else {
+            effectivePhase = ""
+        }
+        return SkeinLiveActivityDeepLink.url(
+            status: state.status,
+            primaryPhase: effectivePhase,
+            sessionId: state.sessionId
+        )
     }
 }
 #endif

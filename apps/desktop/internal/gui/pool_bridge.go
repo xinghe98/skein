@@ -2029,6 +2029,7 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 		nextHostDisc[hs.Host.ID] = isDisc
 		if initialized && isDisc && !app.hookHostDisconnected[hs.Host.ID] {
 			app.sound.Play(SoundCueAttention)
+			app.notifyDesktopHostDisconnected(hs)
 		}
 	}
 
@@ -2056,6 +2057,7 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 				_ = app.vim.EmitHook(vim.HookTurnCompleted, meta)
 				if !sess.Muted {
 					app.sound.Play(SoundCueDone)
+					app.notifyDesktopTurnCompleted(sess, snap)
 				}
 				if sess.Unread {
 					if app.isViewingThread(sess.ID) {
@@ -2076,17 +2078,22 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 		nextErrors[sess.ID] = isErr
 		if initialized && isErr && !app.hookSessionError[sess.ID] && !sess.Muted {
 			app.sound.Play(SoundCueAttention)
+			app.notifyDesktopSessionError(sess, snap)
 		}
 
+		var pendingReq *protocol.ApprovalRequest
 		apprID := ""
 		if list := snap.Approvals[sess.ID]; len(list) > 0 {
-			apprID = list[0].ApprovalID
+			cp := list[0]
+			pendingReq = &cp
+			apprID = cp.ApprovalID
 		}
 		nextApprovals[sess.ID] = apprID
 		if initialized && apprID != "" && app.hookSeenApprovals[sess.ID] != apprID {
 			_ = app.vim.EmitHook(vim.HookApprovalRequested, meta)
 			if !sess.Muted {
 				app.sound.Play(SoundCueNeedsInput)
+				app.notifyDesktopApprovalRequested(sess, pendingReq, snap)
 			}
 		}
 
@@ -2237,6 +2244,9 @@ func (app *App) emitPeerLifecycleHooks(snap client.StateSnapshot, initialized bo
 			"kind":            string(pm.Kind),
 		}
 		_ = app.vim.EmitHook(vim.HookPeerMessageReceived, meta)
+		if pm.Kind == protocol.PeerMsgAlert {
+			app.notifyDesktopPeerAlert(pm, targetSID, snap)
+		}
 	}
 
 	// 2. FileOverlapDetected: edge-triggered via hookSeenOverlaps; fires only when a
@@ -2284,6 +2294,198 @@ func (app *App) emitPeerLifecycleHooks(snap client.StateSnapshot, initialized bo
 		}
 	}
 	app.hookSeenOverlaps = nextOverlaps
+}
+
+func sessionNotificationLabel(sess protocol.Session) string {
+	if title := strings.TrimSpace(sess.Title); title != "" {
+		return title
+	}
+	if id := strings.TrimSpace(sess.ID); id != "" {
+		return id
+	}
+	return "Skein"
+}
+
+func sessionWorkspaceRootFromSnapshot(sess protocol.Session, snap client.StateSnapshot) string {
+	for _, wt := range snap.Worktrees[sess.ProjectID] {
+		if wt.ID == sess.WorktreeID || (sess.WorktreeID == "" && wt.IsMain) {
+			if p := strings.TrimSpace(wt.Path); p != "" {
+				return p
+			}
+		}
+	}
+	if sess.SourceContext != nil {
+		if p := strings.TrimSpace(sess.SourceContext.WorktreePath); p != "" {
+			return p
+		}
+	}
+	for _, proj := range snap.Projects {
+		if proj.ID == sess.ProjectID {
+			if p := strings.TrimSpace(proj.RootPath); p != "" {
+				return p
+			}
+			break
+		}
+	}
+	return ""
+}
+
+func (app *App) notifyDesktopHostDisconnected(hs client.HostState) {
+	if app.desktopNotifier == nil {
+		return
+	}
+	m := app.msgs()
+	hostLabel := firstNonEmptyString(hs.Host.Name, hs.Host.ID, "local")
+	body := ""
+	if hs.LastError != nil {
+		body = localizeRPCErrorWith(m, hs.LastError)
+	}
+	if strings.TrimSpace(body) == "" {
+		body = m.NotifyBodyErrorFallback()
+	}
+	app.desktopNotifier.Notify(DesktopNotification{
+		Kind:   DesktopNotifyError,
+		Title:  m.NotifyTitleHostDisconnected(hostLabel),
+		Body:   body,
+		HostID: hs.Host.ID,
+	})
+}
+
+func (app *App) notifyDesktopTurnCompleted(sess protocol.Session, snap client.StateSnapshot) {
+	if app.desktopNotifier == nil {
+		return
+	}
+	m := app.msgs()
+	body := ""
+	if tl := snap.Timelines[sess.ID]; tl != nil {
+		for i := len(tl.Messages) - 1; i >= 0; i-- {
+			if tl.Messages[i].Role == protocol.RoleAssistant {
+				if content := strings.TrimSpace(tl.Messages[i].Content); content != "" {
+					body = content
+					break
+				}
+			}
+		}
+	}
+	if body == "" {
+		if th := app.findThread(sess.HostID, sess.ID); th != nil {
+			for i := len(th.Messages) - 1; i >= 0; i-- {
+				if th.Messages[i] != nil && th.Messages[i].Role == protocol.RoleAssistant {
+					if content := strings.TrimSpace(th.Messages[i].Content); content != "" {
+						body = content
+						break
+					}
+				}
+			}
+		}
+	}
+	if body == "" {
+		body = m.NotifyBodyDoneFallback()
+	}
+	app.desktopNotifier.Notify(DesktopNotification{
+		Kind:      DesktopNotifyDone,
+		Title:     m.NotifyTitleDone(sessionNotificationLabel(sess)),
+		Body:      body,
+		SessionID: sess.ID,
+		HostID:    sess.HostID,
+	})
+}
+
+func (app *App) notifyDesktopSessionError(sess protocol.Session, snap client.StateSnapshot) {
+	if app.desktopNotifier == nil {
+		return
+	}
+	m := app.msgs()
+	body := ""
+	if tl := snap.Timelines[sess.ID]; tl != nil && tl.LastError != nil {
+		body = localizeRPCErrorWith(m, &tl.LastError.Error)
+	}
+	if strings.TrimSpace(body) == "" {
+		if th := app.findThread(sess.HostID, sess.ID); th != nil && th.LastError != nil {
+			body = localizeRPCErrorWith(m, &th.LastError.Error)
+		}
+	}
+	if strings.TrimSpace(body) == "" {
+		body = m.NotifyBodyErrorFallback()
+	}
+	app.desktopNotifier.Notify(DesktopNotification{
+		Kind:      DesktopNotifyError,
+		Title:     m.NotifyTitleError(sessionNotificationLabel(sess)),
+		Body:      body,
+		SessionID: sess.ID,
+		HostID:    sess.HostID,
+	})
+}
+
+func (app *App) notifyDesktopApprovalRequested(sess protocol.Session, req *protocol.ApprovalRequest, snap client.StateSnapshot) {
+	if app.desktopNotifier == nil || req == nil {
+		return
+	}
+	m := app.msgs()
+	label := sessionNotificationLabel(sess)
+	workspaceRoot := sessionWorkspaceRootFromSnapshot(sess, snap)
+	boundary := protocol.ClassifyApprovalBoundary(*req, workspaceRoot)
+	isInput := isQuestionApproval(req) || boundary == protocol.BoundaryQuestion
+
+	if isInput {
+		firstQuestion := ""
+		if len(req.Questions) > 0 {
+			firstQuestion = req.Questions[0].Question
+		}
+		body := firstNonEmptyString(
+			firstQuestion,
+			req.Message,
+			req.Title,
+			approvalRequestSummary(req),
+			m.NotifyBodyInputFallback(),
+		)
+		app.desktopNotifier.Notify(DesktopNotification{
+			Kind:      DesktopNotifyInput,
+			Title:     m.NotifyTitleInput(label),
+			Body:      body,
+			SessionID: sess.ID,
+			HostID:    sess.HostID,
+			Boundary:  string(boundary),
+		})
+		return
+	}
+
+	body := firstNonEmptyString(
+		approvalRequestSummary(req),
+		req.Message,
+		m.NotifyBodyApprovalFallback(),
+	)
+	app.desktopNotifier.Notify(DesktopNotification{
+		Kind:      DesktopNotifyApproval,
+		Title:     m.NotifyTitleApproval(label),
+		Body:      body,
+		SessionID: sess.ID,
+		HostID:    sess.HostID,
+		Boundary:  string(boundary),
+	})
+}
+
+func (app *App) notifyDesktopPeerAlert(pm protocol.PeerMessage, targetSID string, snap client.StateSnapshot) {
+	if app.desktopNotifier == nil {
+		return
+	}
+	hostID := ""
+	if sess, ok := snap.Sessions[targetSID]; ok {
+		if sess.Muted {
+			return
+		}
+		hostID = sess.HostID
+	}
+	m := app.msgs()
+	sender := firstNonEmptyString(pm.FromTitle, pm.FromBranch, pm.FromSessionID, m.PeerSenderFallback())
+	body := firstNonEmptyString(pm.Body, m.NotifyBodyPeerAlertFallback())
+	app.desktopNotifier.Notify(DesktopNotification{
+		Kind:      DesktopNotifyPeerAlert,
+		Title:     m.NotifyTitlePeerAlert(sender),
+		Body:      body,
+		SessionID: targetSID,
+		HostID:    hostID,
+	})
 }
 
 type timelineBuildEntry struct {

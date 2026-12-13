@@ -1679,3 +1679,93 @@ func TestResolveSessionDiffCountsPrefersLiveCleanDiff(t *testing.T) {
 		}
 	}
 }
+
+func TestComputeLiveActivityState_ExcludesMutedSessionsPreservesOrphans(t *testing.T) {
+	base := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+
+	// 1. Only muted sessions (waiting_approval, waiting_input, running, error, idle) -> completely inactive idle.
+	mutedOnly := client.StateSnapshot{
+		Hosts:    []client.HostState{{Host: protocol.HostInfo{ID: "h1", Name: "dev-host"}}},
+		Projects: []protocol.Project{{ID: "p1", HostID: "h1", Name: "skein"}},
+		Sessions: map[string]protocol.Session{
+			"s-muted-appr": {
+				ID: "s-muted-appr", HostID: "h1", ProjectID: "p1", Title: "Muted approval",
+				Harness: protocol.HarnessCodex, Status: protocol.SessionWaitingApproval,
+				UnreadApprovals: 2, Muted: true, UpdatedAt: base.Add(5 * time.Minute),
+			},
+			"s-muted-input": {
+				ID: "s-muted-input", HostID: "h1", ProjectID: "p1", Title: "Muted question",
+				Harness: protocol.HarnessOMP, Status: protocol.SessionWaitingApproval,
+				UnreadApprovals: 1, Muted: true, UpdatedAt: base.Add(4 * time.Minute),
+			},
+			"s-muted-run": {
+				ID: "s-muted-run", HostID: "h1", ProjectID: "p1", Title: "Muted runner",
+				Harness: protocol.HarnessAntigravity, Status: protocol.SessionRunning,
+				Muted: true, UpdatedAt: base.Add(3 * time.Minute),
+			},
+			"s-muted-err": {
+				ID: "s-muted-err", HostID: "h1", ProjectID: "p1", Title: "Muted error",
+				Harness: protocol.HarnessOpenCode, Status: protocol.SessionError,
+				Muted: true, UpdatedAt: base.Add(2 * time.Minute),
+			},
+			"s-muted-idle": {
+				ID: "s-muted-idle", HostID: "h1", ProjectID: "p1", Title: "Muted idle",
+				Harness: protocol.HarnessDroid, Status: protocol.SessionIdle,
+				Muted: true, UpdatedAt: base.Add(1 * time.Minute),
+			},
+		},
+		Approvals: map[string][]protocol.ApprovalRequest{
+			"s-muted-appr": {
+				{ApprovalID: "ap-m1", SessionID: "s-muted-appr", Kind: protocol.ApprovalCommand, Command: "rm -rf /tmp/x", CreatedAt: base.Add(5 * time.Minute)},
+			},
+			"s-muted-input": {
+				{ApprovalID: "ap-m2", SessionID: "s-muted-input", Kind: protocol.ApprovalQuestion, Questions: []protocol.QuestionPrompt{{ID: "q1", Question: "Pick?"}}, CreatedAt: base.Add(4 * time.Minute)},
+			},
+		},
+	}
+	gotMutedOnly := client.ComputeLiveActivityState(mutedOnly)
+	if gotMutedOnly.Active || gotMutedOnly.Status != client.LiveStatusIdle ||
+		gotMutedOnly.SessionID != "" || gotMutedOnly.PendingApprovalCount != 0 ||
+		gotMutedOnly.RunningSessionCount != 0 || gotMutedOnly.ActiveCount != 0 ||
+		gotMutedOnly.AttentionCount != 0 || gotMutedOnly.FailedCount != 0 ||
+		len(gotMutedOnly.Rows) != 0 {
+		t.Fatalf("expected muted-only sessions to be completely excluded from LiveActivity, got %+v", gotMutedOnly)
+	}
+
+	// 2. Muted waiting_approval + muted error + unmuted running sibling -> only unmuted sibling surfaces.
+	mixed := mutedOnly
+	mixed.Sessions = map[string]protocol.Session{
+		"s-muted-appr":  mutedOnly.Sessions["s-muted-appr"],
+		"s-muted-input": mutedOnly.Sessions["s-muted-input"],
+		"s-muted-err":   mutedOnly.Sessions["s-muted-err"],
+		"s-unmuted-run": {
+			ID: "s-unmuted-run", HostID: "h1", ProjectID: "p1", Title: "Active unmuted task",
+			Harness: protocol.HarnessCodex, Status: protocol.SessionRunning,
+			Muted: false, UpdatedAt: base.Add(1 * time.Minute),
+		},
+	}
+	gotMixed := client.ComputeLiveActivityState(mixed)
+	if !gotMixed.Active || gotMixed.Status != client.LiveStatusRunning ||
+		gotMixed.SessionID != "s-unmuted-run" || gotMixed.PendingApprovalCount != 0 ||
+		gotMixed.RunningSessionCount != 1 || gotMixed.AttentionCount != 0 ||
+		gotMixed.ActiveCount != 1 || len(gotMixed.Rows) != 1 ||
+		gotMixed.Rows[0].SessionID != "s-unmuted-run" {
+		t.Fatalf("expected only unmuted sibling to project, got %+v", gotMixed)
+	}
+
+	// 3. True orphan approval (session ID absent from snap.Sessions) stays intact alongside muted sessions.
+	withOrphan := mutedOnly
+	withOrphan.Approvals = map[string][]protocol.ApprovalRequest{
+		"s-muted-appr": mutedOnly.Approvals["s-muted-appr"],
+		"s-orphan-live": {
+			{ApprovalID: "ap-orph", SessionID: "s-orphan-live", Kind: protocol.ApprovalCommand, Command: "git push --force", CreatedAt: base.Add(6 * time.Minute)},
+		},
+	}
+	gotOrphan := client.ComputeLiveActivityState(withOrphan)
+	if !gotOrphan.Active || gotOrphan.Status != client.LiveStatusWaitingApproval ||
+		gotOrphan.SessionID != "s-orphan-live" || gotOrphan.PendingApprovalCount != 1 ||
+		gotOrphan.AttentionCount != 1 || len(gotOrphan.Rows) != 1 ||
+		gotOrphan.Rows[0].SessionID != "s-orphan-live" {
+		t.Fatalf("expected orphan approval to remain intact while muted session stays excluded, got %+v", gotOrphan)
+	}
+}

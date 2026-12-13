@@ -97,6 +97,42 @@
       ]
     },
     {
+      "id": "system_notifications_and_remote_push",
+      "summary": "Cross-platform event notifications (approval/input/done/error/peer_alert/security) with per-event toggles, muted-session filtering, per-host hydration baseline, desktop OS toasts, Android high-priority multi-channel alerts, iOS UNUserNotificationCenter + APNs + Live Activity Push-to-Start, and sanitized E2EE Relay remote push dispatch",
+      "shared_go": [
+        "pkg/protocol/push.go",
+        "internal/config/config.go",
+        "internal/transport/relay_e2ee.go",
+        "internal/store/migrations/010_push_devices.sql",
+        "internal/store/push_devices.go",
+        "internal/daemon/push_dispatcher.go",
+        "internal/daemon/push_dispatcher_test.go",
+        "internal/client/presenter.go",
+        "internal/client/pool.go",
+        "pkg/mobile/bridge.go"
+      ],
+      "desktop": [
+        "apps/desktop/internal/gui/desktop_notify.go",
+        "apps/desktop/internal/gui/desktop_notify_windows.go",
+        "apps/desktop/internal/gui/desktop_notify_other.go",
+        "apps/desktop/internal/gui/desktop_notify_test.go",
+        "apps/desktop/internal/gui/settings.go",
+        "apps/desktop/internal/gui/config_bridge.go",
+        "apps/desktop/internal/gui/pool_bridge.go"
+      ],
+      "mobile": [
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/NotificationBridge.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/PushTokenBridge.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/AndroidNotificationBridge.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/AndroidPushReceiver.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/AndroidNotificationBridgeTest.kt",
+        "apps/mobile/iosApp/SkeinApp/SwiftNotificationDriver.swift",
+        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/IosBridgeRegistry.kt",
+        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/MainViewController.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt"
+      ]
+    },
+    {
       "id": "bilingual_i18n_and_errors",
       "summary": "en-US and zh-CN catalogs, structured error code localization, zero telemetry marketing copy, and core library/framework copy guard",
       "shared_go": [
@@ -592,6 +628,7 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/LiveActivityBridge.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/AndroidLiveActivityPresentation.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/AndroidLiveActivityBridge.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/SkeinLiveActivityService.kt",
         "apps/mobile/shared/src/androidMain/res/values/live_activity_colors.xml",
         "apps/mobile/shared/src/androidMain/res/values-night/live_activity_colors.xml",
         "apps/mobile/shared/src/androidMain/res/drawable/ic_stat_skein.xml",

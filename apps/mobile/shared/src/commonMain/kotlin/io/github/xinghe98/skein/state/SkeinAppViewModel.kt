@@ -8,10 +8,19 @@ import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.bridge.LiveActivityBridge
 import io.github.xinghe98.skein.bridge.LocalPresenterRules
 import io.github.xinghe98.skein.bridge.LocalProtocolRules
+import io.github.xinghe98.skein.bridge.MobileNotificationEvent
+import io.github.xinghe98.skein.bridge.MobileNotificationKind
+import io.github.xinghe98.skein.bridge.MobileNotificationPrefs
 import io.github.xinghe98.skein.bridge.NoOpLiveActivityBridge
+import io.github.xinghe98.skein.bridge.NoOpNotificationBridge
+import io.github.xinghe98.skein.bridge.NoOpPushTokenSource
+import io.github.xinghe98.skein.bridge.NotificationBridge
+import io.github.xinghe98.skein.bridge.PlatformPushTokens
+import io.github.xinghe98.skein.bridge.PushTokenSource
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
 import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.i18n.UiMessageSpec
 import io.github.xinghe98.skein.i18n.resolveEffectiveLocaleTag
 import io.github.xinghe98.skein.platform.IsoTimeParser
@@ -47,14 +56,17 @@ import io.github.xinghe98.skein.protocol.OutlineHeadingDto
 import io.github.xinghe98.skein.protocol.PairedClient
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.ParsedDiffFile
+import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PeerPolicy
 import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
+import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
 import io.github.xinghe98.skein.protocol.SessionGroupMode
@@ -591,6 +603,9 @@ data class SkeinUiState(
     val starredModels: Set<String> = emptySet(),
     val soundPrefs: NotificationSoundPrefs = NotificationSoundPrefs(),
     val liveUpdatesEnabled: Boolean = true,
+    val notificationPrefs: MobileNotificationPrefs = MobileNotificationPrefs(),
+    val pushTokens: PlatformPushTokens = PlatformPushTokens(),
+    val pushStatusByHost: Map<String, PushStatusResultDto> = emptyMap(),
     val commitConflictFiles: List<String> = emptyList(),
     val handoffPreview: ContextHandoffPacket? = null,
     val memoriesByProject: Map<String, List<MemoryRecord>> = emptyMap(),
@@ -843,6 +858,9 @@ interface AppPreferences {
     fun setSoundPrefs(prefs: NotificationSoundPrefs) = Unit
     fun isLiveUpdatesEnabled(): Boolean = true
     fun setLiveUpdatesEnabled(enabled: Boolean) = Unit
+    fun getNotificationPrefs(): MobileNotificationPrefs = MobileNotificationPrefs()
+    fun setNotificationPrefs(prefs: MobileNotificationPrefs) = Unit
+    fun getOrCreateDeviceId(): String = "skein-mobile-default"
 }
 
 class InMemoryAppPreferences(
@@ -860,6 +878,8 @@ class InMemoryAppPreferences(
     private var starredModels: Set<String> = emptySet(),
     private var soundPrefs: NotificationSoundPrefs = NotificationSoundPrefs(),
     private var liveUpdatesEnabled: Boolean = true,
+    private var notificationPrefs: MobileNotificationPrefs = MobileNotificationPrefs(),
+    private var deviceId: String = "",
 ) : AppPreferences {
     override fun getThemeId(): SkeinThemeId = theme
     override fun setThemeId(theme: SkeinThemeId) {
@@ -932,6 +952,18 @@ class InMemoryAppPreferences(
     override fun setLiveUpdatesEnabled(enabled: Boolean) {
         this.liveUpdatesEnabled = enabled
     }
+
+    override fun getNotificationPrefs(): MobileNotificationPrefs = notificationPrefs
+    override fun setNotificationPrefs(prefs: MobileNotificationPrefs) {
+        this.notificationPrefs = prefs
+    }
+
+    override fun getOrCreateDeviceId(): String {
+        if (deviceId.isBlank()) {
+            deviceId = "skein-dev-${randomUuidString()}"
+        }
+        return deviceId
+    }
 }
 
 typealias SkeinAppStore = SkeinAppViewModel
@@ -959,6 +991,8 @@ class SkeinAppViewModel(
     private val targetPlatform: String = PlatformBuildInfo.targetPlatform,
     private val installedSigningCertSha256Provider: () -> String = { "" },
     private val updateDownloadPollIntervalMs: Long = APP_UPDATE_POLL_INTERVAL_MS,
+    private val notificationBridge: NotificationBridge = NoOpNotificationBridge,
+    private val pushTokenSource: PushTokenSource = NoOpPushTokenSource,
 ) {
     private val _uiState = MutableStateFlow(
         SkeinUiState(
@@ -976,6 +1010,8 @@ class SkeinAppViewModel(
             starredModels = preferences.getStarredModels(),
             soundPrefs = preferences.getSoundPrefs(),
             liveUpdatesEnabled = preferences.isLiveUpdatesEnabled(),
+            notificationPrefs = preferences.getNotificationPrefs(),
+            pushTokens = pushTokenSource.tokens.value,
         ),
     )
     val uiState: StateFlow<SkeinUiState> = _uiState.asStateFlow()
@@ -1012,17 +1048,34 @@ class SkeinAppViewModel(
     @kotlin.concurrent.Volatile
     private var runtimeInstalledSigningCertSha256: String = ""
 
-    private var hasBaselineSnapshot = false
+    private var hasSeenInitialSnapshot = false
+    private val hydratedBaselineHosts = HashSet<String>()
     private var prevApprovalIds: Set<String> = emptySet()
     private var prevSessionStatusById: Map<String, String> = emptyMap()
     private var prevSessionErrorKeyById: Map<String, String> = emptyMap()
     private var prevHostPhaseById: Map<String, String> = emptyMap()
+    private var prevPeerAlertIds: Set<String> = emptySet()
     private var wasLiveActivityActive = false
+    private var lastBadgeCount: Int = -1
+
+    @kotlin.concurrent.Volatile
+    private var appInForeground: Boolean = true
+    private val lastRegisteredPushSignatureByHost = HashMap<String, String>()
+    private val inFlightPushSignatureByHost = HashMap<String, String>()
+    private var pushTokenJob: Job? = null
 
     init {
         soundPlayer.setPrefs(preferences.getSoundPrefs())
         runCatching { liveActivityBridge.setEnabled(preferences.isLiveUpdatesEnabled()) }
+        runCatching { liveActivityBridge.setAppInForeground(appInForeground) }
+        runCatching { notificationBridge.setAppInForeground(appInForeground) }
         attachClient(demoMode = preferences.isDemoMode(), restorePersisted = true)
+        pushTokenJob = vmScope.launch {
+            pushTokenSource.tokens.collect { tokens ->
+                _uiState.update { it.copy(pushTokens = tokens) }
+                syncPushRegistrationAllHosts()
+            }
+        }
     }
 
     fun selectTab(tab: MainTab) {
@@ -1039,6 +1092,7 @@ class SkeinAppViewModel(
                 detailRoute = DetailRoute.ThreadTimeline(sessionId),
             )
         }
+        runCatching { notificationBridge.cancelForSession(sessionId) }
         val state = _uiState.value
         val sess = state.findSession(sessionId)
         if (sess != null && sess.unread) {
@@ -1064,6 +1118,7 @@ class SkeinAppViewModel(
 
     fun openApprovals() {
         _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.Approvals) }
+        runCatching { notificationBridge.cancelApprovals() }
     }
 
     fun openArchivedSessions() {
@@ -1226,6 +1281,7 @@ class SkeinAppViewModel(
                             detailRoute = DetailRoute.ThreadTimeline(sid),
                         )
                     }
+                    runCatching { notificationBridge.cancelForSession(sid) }
                     val state = _uiState.value
                     val sess = state.findSession(sid)
                     if (sess != null && sess.unread) {
@@ -1271,6 +1327,7 @@ class SkeinAppViewModel(
         _uiState.update { it.copy(language = language) }
         onLocaleApplied(language)
         forwardLiveActivity(_uiState.value.liveActivitySnapshot)
+        syncPushRegistrationAllHosts()
     }
 
     fun setDemoMode(enabled: Boolean) {
@@ -2034,10 +2091,24 @@ class SkeinAppViewModel(
      * pings so stale half-open sockets recover immediately without waiting for backoff.
      */
     fun onAppForeground() {
+        setAppInForeground(true)
         vmScope.launch {
             if (_uiState.value.demoMode) return@launch
             val client = activeClient ?: return@launch
             client.resumeConnections()
+        }
+    }
+
+    fun setAppInForeground(inForeground: Boolean) {
+        appInForeground = inForeground
+        runCatching { liveActivityBridge.setAppInForeground(inForeground) }
+        runCatching { notificationBridge.setAppInForeground(inForeground) }
+        if (inForeground) {
+            when (val route = _uiState.value.detailRoute) {
+                is DetailRoute.ThreadTimeline -> runCatching { notificationBridge.cancelForSession(route.sessionId) }
+                is DetailRoute.Approvals -> runCatching { notificationBridge.cancelApprovals() }
+                else -> Unit
+            }
         }
     }
 
@@ -2074,12 +2145,16 @@ class SkeinAppViewModel(
                     artifactsByWorkspace = cur.artifactsByWorkspace.filterKeys { !it.startsWith(hostPrefix) },
                     backupsByWorkspace = cur.backupsByWorkspace.filterKeys { !it.startsWith(hostPrefix) },
                     memoriesByProject = cur.memoriesByProject.filterKeys { it !in removedProjectIds },
+                    pushStatusByHost = cur.pushStatusByHost - hostId,
                 )
             }
+            hydratedBaselineHosts.remove(hostId)
             mapLock.withLock {
                 connectingHostIds.remove(hostId)
                 lastPersistedSeqByHost.remove(hostId)
                 lastSeqFlushMsByHost.remove(hostId)
+                lastRegisteredPushSignatureByHost.remove(hostId)
+                inFlightPushSignatureByHost.remove(hostId)
             }
         }
     }
@@ -2320,6 +2395,19 @@ class SkeinAppViewModel(
         } else {
             wasLiveActivityActive = false
         }
+        syncPushRegistrationAllHosts()
+    }
+
+    fun setNotificationPrefs(prefs: MobileNotificationPrefs) {
+        val prevRemote = _uiState.value.notificationPrefs.remotePushEnabled
+        preferences.setNotificationPrefs(prefs)
+        _uiState.update { it.copy(notificationPrefs = prefs) }
+        syncPushRegistrationAllHosts(unregisterWhenDisabled = prevRemote && !prefs.remotePushEnabled)
+    }
+
+    fun refreshPushStatus() {
+        runCatching { pushTokenSource.requestRefresh() }
+        syncPushRegistrationAllHosts(forceStatusRefresh = true)
     }
 
     fun openQuickPicker() {
@@ -4183,7 +4271,9 @@ class SkeinAppViewModel(
         countdownJob?.cancel()
         inviteCountdownJob?.cancel()
         updateDownloadJob?.cancel()
+        pushTokenJob?.cancel()
         collectorJobs.forEach { it.cancel() }
+        runCatching { liveActivityBridge.end() }
         runCatching { activeClient?.close() }
         vmJob.cancel()
     }
@@ -4194,14 +4284,20 @@ class SkeinAppViewModel(
         lastSnapshotUpdatesKey = ""
         collectorJobs.forEach { it.cancel() }
         runCatching { activeClient?.close() }
-        hasBaselineSnapshot = false
+        hasSeenInitialSnapshot = false
+        hydratedBaselineHosts.clear()
         prevApprovalIds = emptySet()
         prevSessionStatusById = emptyMap()
         prevSessionErrorKeyById = emptyMap()
         prevHostPhaseById = emptyMap()
+        prevPeerAlertIds = emptySet()
+        lastBadgeCount = -1
         mapLock.withLock {
             connectingHostIds.clear()
+            lastRegisteredPushSignatureByHost.clear()
+            inFlightPushSignatureByHost.clear()
         }
+        _uiState.update { it.copy(pushStatusByHost = emptyMap()) }
 
         val client = if (demoMode) demoClientFactory() else liveClientFactory()
         activeClient = client
@@ -4264,6 +4360,31 @@ class SkeinAppViewModel(
                         ),
                     )
                 }
+                val curState = _uiState.value
+                val effLocale = resolveEffectiveLocaleTag(curState.language.tag)
+                val hostLabel = alert.hostName.ifBlank { alert.hostId }
+                val title = SkeinStringCatalog.resolve(
+                    effLocale,
+                    SkeinStr.notif_title_security_alert,
+                    hostLabel,
+                )
+                val body = SkeinErrorLocalizer.fromErrorCode(alert.errorCode).resolve(effLocale)
+                val viewedSid = (curState.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+                dispatchSystemNotification(
+                    event = MobileNotificationEvent(
+                        id = "security:${alert.hostId}:${alert.errorCode}",
+                        kind = MobileNotificationKind.SECURITY_ALERT,
+                        title = title,
+                        body = body,
+                        hostId = alert.hostId,
+                        hostName = hostLabel,
+                        deepLinkUri = "skein://hosts",
+                        vibrate = curState.notificationPrefs.vibrate,
+                        badgeCount = lastBadgeCount.coerceAtLeast(1),
+                        locale = effLocale,
+                    ),
+                    viewedSessionId = viewedSid,
+                )
             }
         }
         val ptyOutJob = vmScope.launch {
@@ -4351,62 +4472,259 @@ class SkeinAppViewModel(
             if (err != null) "${err.errorCode}:${err.message}" else ""
         }
         val currentHostPhases = snap.hosts.associate { it.host.id to it.phase }
+        val currentPeerAlerts = LinkedHashMap<String, Pair<String, PeerMessage>>()
+        snap.timelines.forEach { (sid, tl) ->
+            tl.peerMessages.forEach { pm ->
+                if (pm.kind == ProtocolConstants.PEER_MSG_ALERT) {
+                    val key = pm.id.ifBlank { "$sid:${pm.deliveredSeq}:${pm.createdAt}" }
+                    currentPeerAlerts[key] = sid to pm
+                }
+            }
+        }
+        val currentPeerAlertIds = currentPeerAlerts.keys.toSet()
+
+        val curUiState = _uiState.value
+        val isDemo = curUiState.demoMode
+        val viewedSessionId = (curUiState.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+        val effectiveLocale = resolveEffectiveLocaleTag(curUiState.language.tag)
+        val notifPrefs = curUiState.notificationPrefs
+        val hostNameById = snap.hosts.associate { it.host.id to it.host.name.ifBlank { it.host.id } }
+        val projectNameById = snap.projects.associate { it.id to it.name }
+
+        val unmutedApprovalSessionIds = HashSet<String>()
+        var unmutedApprovalCount = 0
+        for (req in allApprovals) {
+            val sess = snap.sessions[req.sessionId]
+            if (sess?.muted == true || sess?.archived == true) continue
+            unmutedApprovalCount++
+            if (req.sessionId.isNotBlank()) unmutedApprovalSessionIds.add(req.sessionId)
+        }
+        var unmutedExtraBadgeCount = 0
+        for (sess in snap.sessions.values) {
+            if (sess.archived || sess.muted) continue
+            if (sess.id in unmutedApprovalSessionIds) continue
+            if (sess.status == ProtocolConstants.SESSION_ERROR || sess.unread) {
+                unmutedExtraBadgeCount++
+            }
+        }
+        val badgeCount = unmutedApprovalCount + unmutedExtraBadgeCount
+        if (badgeCount != lastBadgeCount) {
+            lastBadgeCount = badgeCount
+            runCatching { notificationBridge.updateBadgeCount(badgeCount) }
+        }
+
+        fun isHostBaselined(hostId: String): Boolean {
+            val hid = hostId.trim()
+            if (hid.isNotEmpty()) {
+                return hid in hydratedBaselineHosts
+            }
+            if (snap.hosts.size == 1) {
+                return snap.hosts.first().host.id.trim() in hydratedBaselineHosts
+            }
+            return "" in hydratedBaselineHosts || (isDemo && hydratedBaselineHosts.isNotEmpty())
+        }
 
         val hostsWithTurnCompletion = mutableSetOf<String>()
         val autoClearUnreadSessionIds = mutableListOf<String>()
-        if (hasBaselineSnapshot) {
-            val unmutedApprovalAdded = allApprovals.any { req ->
-                req.approvalId !in prevApprovalIds && snap.sessions[req.sessionId]?.muted != true
+        val pendingNotifications = mutableListOf<MobileNotificationEvent>()
+
+        var unmutedApprovalAdded = false
+        var sawDone = false
+        var sawAttention = false
+
+        for (req in allApprovals) {
+            if (req.approvalId in prevApprovalIds) continue
+            val sess = snap.sessions[req.sessionId]
+            if (sess?.muted == true || sess?.archived == true) continue
+            if (!isHostBaselined(sess?.hostId.orEmpty())) continue
+            unmutedApprovalAdded = true
+
+            val isInput = req.isQuestion || req.boundary == ProtocolConstants.BOUNDARY_QUESTION
+            val kind = if (isInput) MobileNotificationKind.INPUT else MobileNotificationKind.APPROVAL
+            val hostId = sess?.hostId.orEmpty()
+            val hostName = hostNameById[hostId].orEmpty()
+            val projectName = sess?.projectId?.let { projectNameById[it] }.orEmpty()
+            val sessionLabel = sess?.title?.trim().orEmpty()
+                .ifBlank { projectName }
+                .ifBlank { hostName }
+                .ifBlank { "Skein" }
+            val boundary = req.boundary.ifBlank { LocalProtocolRules.classifyApprovalBoundary(req, "") }
+            val summary = summarizeApprovalForNotification(req)
+            val titleKey = if (isInput) SkeinStr.notif_title_input else SkeinStr.notif_title_approval
+            val fallbackBodyKey = if (isInput) SkeinStr.notif_body_input_fallback else SkeinStr.notif_body_approval_fallback
+            val deepLink = if (isInput && req.sessionId.isNotBlank()) {
+                "skein://session/${req.sessionId}"
+            } else {
+                "skein://approvals"
             }
-            if (unmutedApprovalAdded) {
-                soundPlayer.play(SkeinSoundCue.NEEDS_INPUT)
-            }
-            var sawDone = false
-            var sawAttention = false
-            val viewedSessionId = (_uiState.value.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
-            snap.sessions.forEach { (sid, sess) ->
-                val prevStatus = prevSessionStatusById[sid]
-                if (prevStatus == ProtocolConstants.SESSION_RUNNING &&
-                    sess.status == ProtocolConstants.SESSION_IDLE
-                ) {
-                    if (!sess.muted) {
-                        sawDone = true
-                    }
-                    hostsWithTurnCompletion += sess.hostId
-                    val currentlyViewing = viewedSessionId == sid
-                    if (sess.unread && currentlyViewing) {
-                        autoClearUnreadSessionIds += sid
-                    }
+            pendingNotifications += MobileNotificationEvent(
+                id = "approval:${req.approvalId}",
+                kind = kind,
+                title = SkeinStringCatalog.resolve(effectiveLocale, titleKey, sessionLabel),
+                body = summary.ifBlank { SkeinStringCatalog.resolve(effectiveLocale, fallbackBodyKey) },
+                sessionId = req.sessionId,
+                hostId = hostId,
+                hostName = hostName,
+                projectName = projectName,
+                boundary = boundary,
+                deepLinkUri = deepLink,
+                vibrate = notifPrefs.vibrate,
+                badgeCount = badgeCount,
+                locale = effectiveLocale,
+            )
+        }
+
+        snap.sessions.forEach { (sid, sess) ->
+            if (!isHostBaselined(sess.hostId)) return@forEach
+            val prevStatus = prevSessionStatusById[sid]
+            val hostName = hostNameById[sess.hostId].orEmpty()
+            val projectName = projectNameById[sess.projectId].orEmpty()
+            val sessionLabel = sess.title.trim()
+                .ifBlank { projectName }
+                .ifBlank { hostName }
+                .ifBlank { sid }
+
+            if (prevStatus == ProtocolConstants.SESSION_RUNNING &&
+                sess.status == ProtocolConstants.SESSION_IDLE
+            ) {
+                hostsWithTurnCompletion += sess.hostId
+                val currentlyViewing = viewedSessionId == sid
+                if (sess.unread && currentlyViewing) {
+                    autoClearUnreadSessionIds += sid
                 }
-                if (prevStatus != ProtocolConstants.SESSION_ERROR &&
-                    sess.status == ProtocolConstants.SESSION_ERROR
-                ) {
-                    if (!sess.muted) {
-                        sawAttention = true
-                    }
-                    hostsWithTurnCompletion += sess.hostId
+                if (!sess.muted && !sess.archived) {
+                    sawDone = true
+                    val lastAssistantSnippet = snap.timelines[sid]?.messages
+                        ?.lastOrNull { it.role == ProtocolConstants.ROLE_ASSISTANT && it.content.isNotBlank() }
+                        ?.content
+                        ?.let(::summarizeTextSnippet)
+                        .orEmpty()
+                    pendingNotifications += MobileNotificationEvent(
+                        id = "done:$sid:${sess.lastSeq}",
+                        kind = MobileNotificationKind.DONE,
+                        title = SkeinStringCatalog.resolve(effectiveLocale, SkeinStr.notif_title_done, sessionLabel),
+                        body = lastAssistantSnippet.ifBlank {
+                            SkeinStringCatalog.resolve(effectiveLocale, SkeinStr.notif_body_done_fallback)
+                        },
+                        sessionId = sid,
+                        hostId = sess.hostId,
+                        hostName = hostName,
+                        projectName = projectName,
+                        deepLinkUri = "skein://session/$sid",
+                        vibrate = notifPrefs.vibrate,
+                        badgeCount = badgeCount,
+                        locale = effectiveLocale,
+                    )
                 }
-                val newErr = currentSessionErrors[sid].orEmpty()
-                val oldErr = prevSessionErrorKeyById[sid].orEmpty()
-                if (newErr.isNotEmpty() && newErr != oldErr && !sess.muted) {
-                    sawAttention = true
-                }
             }
-            snap.hosts.forEach { hs ->
-                val prevPhase = prevHostPhaseById[hs.host.id]
-                if (prevPhase == ProtocolConstants.PHASE_LIVE &&
-                    hs.phase == ProtocolConstants.PHASE_DISCONNECTED &&
-                    hs.lastError != null
-                ) {
-                    sawAttention = true
-                }
+
+            val transitionedToError = prevStatus != ProtocolConstants.SESSION_ERROR &&
+                sess.status == ProtocolConstants.SESSION_ERROR
+            if (transitionedToError) {
+                hostsWithTurnCompletion += sess.hostId
             }
-            if (sawDone) {
-                soundPlayer.play(SkeinSoundCue.DONE)
+            val newErr = currentSessionErrors[sid].orEmpty()
+            val oldErr = prevSessionErrorKeyById[sid].orEmpty()
+            val newErrorAdded = newErr.isNotEmpty() && newErr != oldErr
+            if ((transitionedToError || newErrorAdded) && !sess.muted && !sess.archived) {
+                sawAttention = true
+                val errBody = snap.timelines[sid]?.lastError?.error?.let { rpcErr ->
+                    SkeinErrorLocalizer.fromRpcError(rpcErr).resolve(effectiveLocale)
+                }?.let(::summarizeTextSnippet).orEmpty()
+                pendingNotifications += MobileNotificationEvent(
+                    id = "error:$sid:${newErr.ifBlank { sess.lastSeq.toString() }}",
+                    kind = MobileNotificationKind.ERROR,
+                    title = SkeinStringCatalog.resolve(effectiveLocale, SkeinStr.notif_title_error, sessionLabel),
+                    body = errBody.ifBlank {
+                        SkeinStringCatalog.resolve(effectiveLocale, SkeinStr.notif_body_error_fallback)
+                    },
+                    sessionId = sid,
+                    hostId = sess.hostId,
+                    hostName = hostName,
+                    projectName = projectName,
+                    deepLinkUri = "skein://session/$sid",
+                    vibrate = notifPrefs.vibrate,
+                    badgeCount = badgeCount,
+                    locale = effectiveLocale,
+                )
             }
-            if (sawAttention) {
-                soundPlayer.play(SkeinSoundCue.ATTENTION)
+        }
+
+        snap.hosts.forEach { hs ->
+            val hid = hs.host.id.trim()
+            if (hid.isEmpty() || hid !in hydratedBaselineHosts) return@forEach
+            val prevPhase = prevHostPhaseById[hid]
+            val lastErr = hs.lastError
+            if (prevPhase == ProtocolConstants.PHASE_LIVE &&
+                hs.phase == ProtocolConstants.PHASE_DISCONNECTED &&
+                lastErr != null
+            ) {
+                sawAttention = true
+                val hostLabel = hs.host.name.ifBlank { hid }
+                val errBody = SkeinErrorLocalizer.fromRpcError(lastErr).resolve(effectiveLocale)
+                    .let(::summarizeTextSnippet)
+                pendingNotifications += MobileNotificationEvent(
+                    id = "host-err:$hid:${lastErr.errorCode.ifBlank { "disconnected" }}",
+                    kind = MobileNotificationKind.ERROR,
+                    title = SkeinStringCatalog.resolve(effectiveLocale, SkeinStr.notif_title_host_disconnected, hostLabel),
+                    body = errBody.ifBlank {
+                        SkeinStringCatalog.resolve(effectiveLocale, SkeinStr.notif_body_error_fallback)
+                    },
+                    hostId = hid,
+                    hostName = hostLabel,
+                    deepLinkUri = "skein://hosts",
+                    vibrate = notifPrefs.vibrate,
+                    badgeCount = badgeCount,
+                    locale = effectiveLocale,
+                )
             }
+        }
+
+        currentPeerAlerts.forEach { (key, pair) ->
+            if (key in prevPeerAlertIds) return@forEach
+            val (sid, pm) = pair
+            val sess = snap.sessions[sid]
+            if (sess?.muted == true || sess?.archived == true) return@forEach
+            if (!isHostBaselined(sess?.hostId.orEmpty())) return@forEach
+            sawAttention = true
+            val hostId = sess?.hostId.orEmpty()
+            val hostName = hostNameById[hostId].orEmpty()
+            val projectName = sess?.projectId?.let { projectNameById[it] }.orEmpty()
+            val label = sess?.title?.trim().orEmpty()
+                .ifBlank { pm.fromTitle.trim() }
+                .ifBlank { projectName }
+                .ifBlank { hostName }
+                .ifBlank { "Skein" }
+            val body = summarizeTextSnippet(pm.body).ifBlank {
+                SkeinStringCatalog.resolve(effectiveLocale, SkeinStr.notif_body_peer_alert_fallback)
+            }
+            pendingNotifications += MobileNotificationEvent(
+                id = "peer-alert:$key",
+                kind = MobileNotificationKind.PEER_ALERT,
+                title = SkeinStringCatalog.resolve(effectiveLocale, SkeinStr.notif_title_peer_alert, label),
+                body = body,
+                sessionId = sid,
+                hostId = hostId,
+                hostName = hostName,
+                projectName = projectName,
+                deepLinkUri = if (sid.isNotBlank()) "skein://session/$sid" else "skein://sessions",
+                vibrate = notifPrefs.vibrate,
+                badgeCount = badgeCount,
+                locale = effectiveLocale,
+            )
+        }
+
+        if (unmutedApprovalAdded) {
+            soundPlayer.play(SkeinSoundCue.NEEDS_INPUT)
+        }
+        if (sawDone) {
+            soundPlayer.play(SkeinSoundCue.DONE)
+        }
+        if (sawAttention) {
+            soundPlayer.play(SkeinSoundCue.ATTENTION)
+        }
+        pendingNotifications.forEach { ev ->
+            dispatchSystemNotification(ev, viewedSessionId)
         }
 
         val nowMs = nowMsProvider()
@@ -4440,24 +4758,32 @@ class SkeinAppViewModel(
             }
         }
 
-        val newlyLiveHostIds = if (hasBaselineSnapshot) {
-            snap.hosts
-                .filter { hs ->
-                    hs.host.id.isNotBlank() &&
-                        hs.phase == ProtocolConstants.PHASE_LIVE &&
-                        prevHostPhaseById[hs.host.id] != ProtocolConstants.PHASE_LIVE
-                }
-                .map { it.host.id }
-                .toSet()
-        } else {
-            emptySet()
-        }
+        val enteredLiveHostIds = snap.hosts
+            .filter { hs ->
+                hs.host.id.isNotBlank() &&
+                    hs.phase == ProtocolConstants.PHASE_LIVE &&
+                    prevHostPhaseById[hs.host.id] != ProtocolConstants.PHASE_LIVE
+            }
+            .map { it.host.id }
+            .toSet()
 
-        hasBaselineSnapshot = true
+        val newlyLiveHostIds = if (hasSeenInitialSnapshot) enteredLiveHostIds else emptySet()
+
+        hasSeenInitialSnapshot = true
+        snap.hosts.forEach { hs ->
+            val hid = hs.host.id.trim()
+            if (hid.isNotEmpty() && (hs.phase == ProtocolConstants.PHASE_LIVE || isDemo)) {
+                hydratedBaselineHosts.add(hid)
+            }
+        }
+        if (snap.hosts.isEmpty() && snap.sessions.isNotEmpty()) {
+            hydratedBaselineHosts.add("")
+        }
         prevApprovalIds = currentApprovalIds
         prevSessionStatusById = currentSessionStatuses
         prevSessionErrorKeyById = currentSessionErrors
         prevHostPhaseById = currentHostPhases
+        prevPeerAlertIds = currentPeerAlertIds
 
         val liveSnap = activeClient?.computeLiveActivityState()
             ?: LocalPresenterRules.computeLiveActivityState(snap)
@@ -4657,7 +4983,185 @@ class SkeinAppViewModel(
         } else if (shouldRefreshArchived) {
             refreshArchivedSessions()
         }
+        if (enteredLiveHostIds.isNotEmpty()) {
+            mapLock.withLock {
+                enteredLiveHostIds.forEach { hid ->
+                    lastRegisteredPushSignatureByHost.remove(hid)
+                }
+            }
+            enteredLiveHostIds.forEach { hid ->
+                syncPushRegistrationForHost(hid, forceStatusRefresh = true)
+            }
+        }
         forwardLiveActivity(liveSnap)
+    }
+
+    private fun dispatchSystemNotification(
+        event: MobileNotificationEvent,
+        viewedSessionId: String?,
+    ) {
+        val prefs = _uiState.value.notificationPrefs
+        if (!prefs.isEnabledFor(event.kind)) return
+        if (event.kind != MobileNotificationKind.SECURITY_ALERT) {
+            if (appInForeground && prefs.onlyWhenBackground) return
+            if (appInForeground &&
+                event.sessionId.isNotBlank() &&
+                viewedSessionId != null &&
+                viewedSessionId == event.sessionId
+            ) {
+                return
+            }
+        }
+        runCatching { notificationBridge.notify(event) }
+    }
+
+    private fun syncPushRegistrationAllHosts(
+        unregisterWhenDisabled: Boolean = false,
+        forceStatusRefresh: Boolean = false,
+    ) {
+        val liveHostIds = _uiState.value.hosts
+            .filter { it.isLive && it.host.id.isNotBlank() }
+            .map { it.host.id }
+            .distinct()
+        liveHostIds.forEach { hid ->
+            syncPushRegistrationForHost(
+                hostId = hid,
+                unregisterWhenDisabled = unregisterWhenDisabled,
+                forceStatusRefresh = forceStatusRefresh,
+            )
+        }
+    }
+
+    private fun syncPushRegistrationForHost(
+        hostId: String,
+        unregisterWhenDisabled: Boolean = false,
+        forceStatusRefresh: Boolean = false,
+    ) {
+        val trimmedHostId = hostId.trim()
+        if (trimmedHostId.isEmpty()) return
+        val client = activeClient ?: return
+        val state = _uiState.value
+        val hostLive = state.hosts.any { it.host.id == trimmedHostId && it.isLive }
+        if (!hostLive) return
+
+        val prefs = state.notificationPrefs
+        val tokens = state.pushTokens
+
+        if (!prefs.remotePushEnabled) {
+            val hadRegistration = mapLock.withLock {
+                inFlightPushSignatureByHost.remove(trimmedHostId)
+                lastRegisteredPushSignatureByHost.remove(trimmedHostId) != null
+            }
+            if (unregisterWhenDisabled || hadRegistration) {
+                val deviceId = preferences.getOrCreateDeviceId()
+                vmScope.launch {
+                    runCatching { client.unregisterPushDevice(trimmedHostId, deviceId) }
+                    if (activeClient === client) {
+                        fetchPushStatusForHost(client, trimmedHostId)
+                    }
+                }
+            } else if (forceStatusRefresh) {
+                vmScope.launch {
+                    fetchPushStatusForHost(client, trimmedHostId)
+                }
+            }
+            return
+        }
+
+        val platform = tokens.platform.trim().lowercase()
+        if (!tokens.hasAnyToken || platform.isEmpty()) {
+            if (forceStatusRefresh) {
+                vmScope.launch {
+                    fetchPushStatusForHost(client, trimmedHostId)
+                }
+            }
+            return
+        }
+
+        val effectiveLocale = resolveEffectiveLocaleTag(state.language.tag)
+        val params = RegisterPushDeviceParamsDto(
+            deviceId = preferences.getOrCreateDeviceId(),
+            platform = platform,
+            token = tokens.alertToken.trim(),
+            liveActivityToken = tokens.liveActivityToken.trim(),
+            liveActivityStartToken = tokens.liveActivityStartToken.trim(),
+            environment = tokens.environment.trim().lowercase().ifEmpty { ProtocolConstants.PUSH_ENV_PRODUCTION },
+            topic = tokens.topic.trim(),
+            locale = effectiveLocale,
+            prefs = prefs.toPushPreferences(state.liveUpdatesEnabled),
+        )
+        val signature = ProtocolJson.encodeToString(RegisterPushDeviceParamsDto.serializer(), params)
+        val shouldRegister = mapLock.withLock {
+            if (lastRegisteredPushSignatureByHost[trimmedHostId] == signature ||
+                inFlightPushSignatureByHost[trimmedHostId] == signature
+            ) {
+                false
+            } else {
+                inFlightPushSignatureByHost[trimmedHostId] = signature
+                true
+            }
+        }
+        if (!shouldRegister) {
+            if (forceStatusRefresh) {
+                vmScope.launch {
+                    fetchPushStatusForHost(client, trimmedHostId)
+                }
+            }
+            return
+        }
+
+        vmScope.launch {
+            try {
+                val res = client.registerPushDevice(trimmedHostId, params)
+                if (activeClient !== client) return@launch
+                res.onSuccess {
+                    mapLock.withLock {
+                        lastRegisteredPushSignatureByHost[trimmedHostId] = signature
+                    }
+                    fetchPushStatusForHost(client, trimmedHostId)
+                }.onFailure {
+                    if (forceStatusRefresh) {
+                        fetchPushStatusForHost(client, trimmedHostId)
+                    }
+                }
+            } finally {
+                mapLock.withLock {
+                    if (inFlightPushSignatureByHost[trimmedHostId] == signature) {
+                        inFlightPushSignatureByHost.remove(trimmedHostId)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchPushStatusForHost(client: SkeinMobileClient, hostId: String) {
+        if (activeClient !== client || hostId.isBlank()) return
+        client.getPushStatus(hostId).onSuccess { status ->
+            if (activeClient !== client) return@onSuccess
+            _uiState.update { cur ->
+                cur.copy(pushStatusByHost = cur.pushStatusByHost + (hostId to status))
+            }
+        }
+    }
+
+    private fun summarizeApprovalForNotification(req: ApprovalRequest): String {
+        val raw = req.questions.firstOrNull()?.question?.trim().orEmpty()
+            .ifBlank { req.title.trim() }
+            .ifBlank { req.command.trim() }
+            .ifBlank { req.filePath.trim() }
+            .ifBlank { req.message.trim() }
+        return summarizeTextSnippet(raw, maxChars = 120)
+    }
+
+    private fun summarizeTextSnippet(raw: String, maxChars: Int = 140): String {
+        val cleaned = raw.replace("\r\n", "\n")
+            .lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() }
+            ?.replace(autoTitleWhitespaceRegex, " ")
+            .orEmpty()
+        if (cleaned.length <= maxChars) return cleaned
+        return cleaned.take((maxChars - 1).coerceAtLeast(1)).trimEnd() + "…"
     }
 
     private fun forwardLiveActivity(snapshot: LiveActivitySnapshotDto) {

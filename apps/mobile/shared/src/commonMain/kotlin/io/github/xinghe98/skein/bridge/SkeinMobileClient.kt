@@ -37,8 +37,11 @@ import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.PtyClosedEvent
 import io.github.xinghe98.skein.protocol.PtyOutputEvent
+import io.github.xinghe98.skein.protocol.PushDeviceRecordDto
+import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.QueueTurnResult
+import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
 import io.github.xinghe98.skein.protocol.SendTurnResult
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
 import io.github.xinghe98.skein.protocol.Session
@@ -693,6 +696,21 @@ interface SkeinMobileClient {
 
     suspend fun revokePairedClient(hostId: String, clientId: String): Result<Unit> =
         Result.failure(UnsupportedOperationException("revokePairedClient is not implemented"))
+
+    suspend fun registerPushDevice(
+        hostId: String,
+        params: RegisterPushDeviceParamsDto,
+    ): Result<PushDeviceRecordDto> =
+        Result.failure(UnsupportedOperationException("Push registration unavailable"))
+
+    suspend fun unregisterPushDevice(
+        hostId: String,
+        deviceId: String,
+    ): Result<Unit> =
+        Result.success(Unit)
+
+    suspend fun getPushStatus(hostId: String): Result<PushStatusResultDto> =
+        Result.success(PushStatusResultDto())
 
     fun classifyApprovalBoundary(req: ApprovalRequest, workspaceRoot: String): String =
         LocalProtocolRules.classifyApprovalBoundary(req, workspaceRoot)

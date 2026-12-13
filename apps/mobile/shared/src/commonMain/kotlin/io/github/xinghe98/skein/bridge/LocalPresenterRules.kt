@@ -642,7 +642,7 @@ object LocalPresenterRules {
             .toSet()
 
         val sessions = snap.sessions.values
-            .filter { it.id.isNotBlank() && !it.archived }
+            .filter { it.id.isNotBlank() && !it.archived && !it.muted }
             .sortedWith(
                 compareByDescending<Session> { IsoTimeParser.parseEpochMillis(it.updatedAt) ?: 0L }
                     .thenBy { it.id },

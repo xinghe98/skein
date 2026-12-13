@@ -3,13 +3,20 @@ package io.github.xinghe98.skein.state
 import android.content.Context
 import android.content.SharedPreferences
 import io.github.xinghe98.skein.audio.NotificationSoundPrefs
+import io.github.xinghe98.skein.bridge.MobileNotificationPrefs
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
+import java.util.UUID
 
 class SharedPreferencesAppPreferences internal constructor(
     private val prefs: SharedPreferences,
 ) : AppPreferences {
+    private val deviceIdLock = Any()
+
+    @Volatile
+    private var cachedDeviceId: String? = null
+
     constructor(context: Context) : this(
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
     )
@@ -152,6 +159,56 @@ class SharedPreferencesAppPreferences internal constructor(
         editSafely { putBoolean(KEY_LIVE_UPDATES_ENABLED, enabled) }
     }
 
+    override fun getNotificationPrefs(): MobileNotificationPrefs =
+        MobileNotificationPrefs(
+            enabled = readBoolean(KEY_NOTIF_ENABLED, true),
+            onApproval = readBoolean(KEY_NOTIF_ON_APPROVAL, true),
+            onInput = readBoolean(KEY_NOTIF_ON_INPUT, true),
+            onDone = readBoolean(KEY_NOTIF_ON_DONE, true),
+            onError = readBoolean(KEY_NOTIF_ON_ERROR, true),
+            onPeerAlert = readBoolean(KEY_NOTIF_ON_PEER_ALERT, true),
+            onlyWhenBackground = readBoolean(KEY_NOTIF_ONLY_WHEN_BACKGROUND, true),
+            vibrate = readBoolean(KEY_NOTIF_VIBRATE, true),
+            remotePushEnabled = readBoolean(KEY_NOTIF_REMOTE_PUSH_ENABLED, true),
+        )
+
+    override fun setNotificationPrefs(prefs: MobileNotificationPrefs) {
+        editSafely {
+            putBoolean(KEY_NOTIF_ENABLED, prefs.enabled)
+            putBoolean(KEY_NOTIF_ON_APPROVAL, prefs.onApproval)
+            putBoolean(KEY_NOTIF_ON_INPUT, prefs.onInput)
+            putBoolean(KEY_NOTIF_ON_DONE, prefs.onDone)
+            putBoolean(KEY_NOTIF_ON_ERROR, prefs.onError)
+            putBoolean(KEY_NOTIF_ON_PEER_ALERT, prefs.onPeerAlert)
+            putBoolean(KEY_NOTIF_ONLY_WHEN_BACKGROUND, prefs.onlyWhenBackground)
+            putBoolean(KEY_NOTIF_VIBRATE, prefs.vibrate)
+            putBoolean(KEY_NOTIF_REMOTE_PUSH_ENABLED, prefs.remotePushEnabled)
+        }
+    }
+
+    override fun getOrCreateDeviceId(): String {
+        val persisted = readString(KEY_PUSH_DEVICE_ID, null)?.trim()
+        if (!persisted.isNullOrEmpty()) {
+            cachedDeviceId = persisted
+            return persisted
+        }
+        return synchronized(deviceIdLock) {
+            val rechecked = readString(KEY_PUSH_DEVICE_ID, null)?.trim()
+            if (!rechecked.isNullOrEmpty()) {
+                cachedDeviceId = rechecked
+                return@synchronized rechecked
+            }
+            val existingCached = cachedDeviceId?.trim()
+            if (!existingCached.isNullOrEmpty()) {
+                return@synchronized existingCached
+            }
+            val generated = UUID.randomUUID().toString()
+            cachedDeviceId = generated
+            editSafely { putString(KEY_PUSH_DEVICE_ID, generated) }
+            generated
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "skein_ui_prefs"
         private const val KEY_THEME = "theme_id"
@@ -170,5 +227,15 @@ class SharedPreferencesAppPreferences internal constructor(
         private const val KEY_SOUND_ON_INPUT = "sound_on_input"
         private const val KEY_SOUND_ON_ATTENTION = "sound_on_attention"
         private const val KEY_LIVE_UPDATES_ENABLED = "live_updates_enabled"
+        private const val KEY_NOTIF_ENABLED = "notif_enabled"
+        private const val KEY_NOTIF_ON_APPROVAL = "notif_on_approval"
+        private const val KEY_NOTIF_ON_INPUT = "notif_on_input"
+        private const val KEY_NOTIF_ON_DONE = "notif_on_done"
+        private const val KEY_NOTIF_ON_ERROR = "notif_on_error"
+        private const val KEY_NOTIF_ON_PEER_ALERT = "notif_on_peer_alert"
+        private const val KEY_NOTIF_ONLY_WHEN_BACKGROUND = "notif_only_when_background"
+        private const val KEY_NOTIF_VIBRATE = "notif_vibrate"
+        private const val KEY_NOTIF_REMOTE_PUSH_ENABLED = "notif_remote_push_enabled"
+        private const val KEY_PUSH_DEVICE_ID = "push_device_id"
     }
 }

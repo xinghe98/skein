@@ -70,12 +70,16 @@ data class PlatformLiveUpdatesStatus(
     val notificationsEnabled: Boolean = true,
     val promotedUpdatesSupported: Boolean = false,
     val promotedUpdatesEnabled: Boolean = false,
+    val batteryOptimizationSupported: Boolean = false,
+    val ignoringBatteryOptimizations: Boolean = true,
+    val liveActivityAuthorized: Boolean = true,
 )
 
 interface PlatformLiveUpdatesController {
     val status: PlatformLiveUpdatesStatus
     fun requestNotificationPermission()
     fun openLiveUpdateSettings()
+    fun openBatteryOptimizationSettings() = Unit
     fun refreshStatus()
 }
 

@@ -46,6 +46,9 @@ targets:
     dependencies:
       - target: SkeinLiveActivityWidget
         embed: true
+      - sdk: UserNotifications.framework
+      - sdk: AVFoundation.framework
+      - sdk: Network.framework
       # Go client core XCFramework built via:
       #   gomobile bind -target=ios,iossimulator -o apps/mobile/libs/SkeinCore.xcframework ./pkg/mobile
       - framework: ../libs/SkeinCore.xcframework

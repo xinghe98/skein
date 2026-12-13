@@ -929,6 +929,85 @@ func TestOfficeLayoutAndApprovalConfigRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDesktopNotificationsConfigDefaultsBackwardCompatAndOverrides(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, config.ConfigFileName)
+
+	mgr, diags, err := config.NewManager(home)
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("NewManager default: err=%v diags=%+v", err, diags)
+	}
+
+	def := mgr.Current().Config.Notifications
+	if !def.DesktopEnabled ||
+		!def.NotifyOnApproval ||
+		!def.NotifyOnInput ||
+		!def.NotifyOnDone ||
+		!def.NotifyOnError ||
+		!def.NotifyOnPeerAlert {
+		t.Fatalf("expected all desktop notification defaults to be true, got %+v", def)
+	}
+
+	// Legacy [notifications] omitting desktop_* / notify_on_* keys loads cleanly with defaults preserved.
+	legacyTOML := `[notifications]
+sound_enabled = false
+sound_on_done = true
+`
+	if err := os.WriteFile(cfgPath, []byte(legacyTOML), 0o600); err != nil {
+		t.Fatalf("write legacy notifications config: %v", err)
+	}
+	snapLegacy, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload legacy notifications config failed: err=%v diags=%+v", err, diags)
+	}
+	if snapLegacy.Config.Notifications.SoundEnabled ||
+		!snapLegacy.Config.Notifications.DesktopEnabled ||
+		!snapLegacy.Config.Notifications.NotifyOnApproval ||
+		!snapLegacy.Config.Notifications.NotifyOnInput ||
+		!snapLegacy.Config.Notifications.NotifyOnDone ||
+		!snapLegacy.Config.Notifications.NotifyOnError ||
+		!snapLegacy.Config.Notifications.NotifyOnPeerAlert {
+		t.Fatalf("legacy notifications config lost defaults: %+v", snapLegacy.Config.Notifications)
+	}
+
+	// Explicit overrides & TOML encode/reload round-trip with 0 unknown-key diagnostics.
+	customTOML := `[notifications]
+sound_enabled = true
+desktop_enabled = false
+notify_on_approval = true
+notify_on_input = false
+notify_on_done = false
+notify_on_error = true
+notify_on_peer_alert = false
+`
+	if err := os.WriteFile(cfgPath, []byte(customTOML), 0o600); err != nil {
+		t.Fatalf("write custom notifications config: %v", err)
+	}
+	snapCustom, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload custom notifications config failed: err=%v diags=%+v", err, diags)
+	}
+	got := snapCustom.Config.Notifications
+	if got.DesktopEnabled || !got.NotifyOnApproval || got.NotifyOnInput || got.NotifyOnDone || !got.NotifyOnError || got.NotifyOnPeerAlert {
+		t.Fatalf("unexpected custom notifications config: %+v", got)
+	}
+
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(snapCustom.Config); err != nil {
+		t.Fatalf("encode TOML: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, buf.Bytes(), 0o600); err != nil {
+		t.Fatalf("rewrite encoded TOML: %v", err)
+	}
+	snapRT, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("round-trip Reload failed: err=%v diags=%+v", err, diags)
+	}
+	if snapRT.Config.Notifications != got {
+		t.Fatalf("notifications round-trip mismatch: got %+v, want %+v", snapRT.Config.Notifications, got)
+	}
+}
+
 func containsAll(haystack string, needles ...string) bool {
 	for _, n := range needles {
 		found := false

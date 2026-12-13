@@ -4252,3 +4252,187 @@ func TestMobileBridgeUTF8CaseFoldingAndPanicRecoveryBoundaries(t *testing.T) {
 		t.Fatal("snapshotCoalescer.run() died after first listener panic instead of recovering")
 	}
 }
+
+func TestMobileBridgePushDeviceRegistrationStatusAndUnregister(t *testing.T) {
+	relaySrv, relayID := newMockRelayServer(t)
+	relayURL := relaySrv.URL()
+
+	var (
+		mu             sync.Mutex
+		devices        = make(map[string]protocol.PushDeviceRecord)
+		lastLocaleSeen string
+	)
+
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        "host-push-mob",
+					HostName:      "push-mob",
+					DaemonVersion: "0.1.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    0,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+
+			case protocol.MethodPushRegister:
+				var p protocol.RegisterPushDeviceParams
+				if err := json.Unmarshal(req.Params, &p); err != nil {
+					resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, err.Error(), nil))
+				} else {
+					prefs := protocol.DefaultPushPreferences()
+					if p.Prefs != nil {
+						prefs = *p.Prefs
+					}
+					rec := protocol.PushDeviceRecord{
+						DeviceID:                  p.DeviceID,
+						Platform:                  p.Platform,
+						Environment:               p.Environment,
+						Topic:                     p.Topic,
+						Locale:                    p.Locale,
+						Prefs:                     prefs,
+						HasAlertToken:             strings.TrimSpace(p.Token) != "",
+						HasLiveActivityToken:      strings.TrimSpace(p.LiveActivityToken) != "",
+						HasLiveActivityStartToken: strings.TrimSpace(p.LiveActivityStartToken) != "",
+						UpdatedAt:                 time.Now().UTC().Truncate(time.Millisecond),
+					}
+					mu.Lock()
+					devices[p.DeviceID] = rec
+					lastLocaleSeen = p.Locale
+					mu.Unlock()
+					resp, _ = protocol.NewResponse(*req.ID, rec)
+				}
+
+			case protocol.MethodPushUnregister:
+				var p protocol.UnregisterPushDeviceParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				delete(devices, p.DeviceID)
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]bool{"ok": true})
+
+			case protocol.MethodPushStatus:
+				mu.Lock()
+				list := make([]protocol.PushDeviceRecord, 0, len(devices))
+				for _, rec := range devices {
+					list = append(list, rec)
+				}
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PushStatusResult{
+					RelayConnected:    true,
+					PushSupported:     true,
+					RegisteredDevices: len(list),
+					Devices:           list,
+				})
+
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+
+	startMockRelayHost(t, relaySrv, relayID, serveHostStream)
+
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+	bridge.SetLocale("zh-CN")
+
+	host := protocol.HostInfo{
+		ID:                  "host-push-mob",
+		Name:                "push-mob",
+		Mode:                protocol.TransportRelay,
+		Address:             relayURL,
+		RelayURL:            relayURL,
+		RelayRouteID:        relayID.RouteID,
+		HostPublicKeyX25519: relayID.PublicKeyX25519,
+	}
+	hostBytes, _ := json.Marshal(host)
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok-push"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost(host.ID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// 1. RegisterPushDeviceJSON (omitting locale defaults to bridge.Locale() == "zh-CN").
+	prefs := protocol.DefaultPushPreferences()
+	prefs.OnDone = false
+	paramsJSON, _ := json.Marshal(protocol.RegisterPushDeviceParams{
+		DeviceID:               "dev-mob-ios-1",
+		Platform:               protocol.PushPlatformAPNs,
+		Token:                  "apns-secret-1",
+		LiveActivityStartToken: "apns-start-1",
+		Environment:            protocol.PushEnvSandbox,
+		Topic:                  "dev.skein.mobile",
+		Prefs:                  &prefs,
+	})
+	recJSON, err := bridge.RegisterPushDeviceJSON(host.ID, string(paramsJSON))
+	if err != nil {
+		t.Fatalf("RegisterPushDeviceJSON: %v", err)
+	}
+	var rec protocol.PushDeviceRecord
+	if err := json.Unmarshal([]byte(recJSON), &rec); err != nil {
+		t.Fatalf("unmarshal RegisterPushDeviceJSON: %v", err)
+	}
+	if rec.DeviceID != "dev-mob-ios-1" || !rec.HasAlertToken || !rec.HasLiveActivityStartToken ||
+		rec.Locale != "zh-CN" || rec.Prefs.OnDone {
+		t.Fatalf("unexpected PushDeviceRecord: %+v", rec)
+	}
+	mu.Lock()
+	gotLocale := lastLocaleSeen
+	mu.Unlock()
+	if gotLocale != "zh-CN" {
+		t.Fatalf("expected bridge locale zh-CN propagated, got %q", gotLocale)
+	}
+
+	// Invalid JSON returns error cleanly.
+	if _, err := bridge.RegisterPushDeviceJSON(host.ID, "{bad-json"); err == nil {
+		t.Fatal("expected error for malformed RegisterPushDeviceJSON payload")
+	}
+
+	// 2. PushStatusJSON returns relay status & sanitized device list.
+	statusJSON, err := bridge.PushStatusJSON(host.ID)
+	if err != nil {
+		t.Fatalf("PushStatusJSON: %v", err)
+	}
+	if strings.Contains(statusJSON, "apns-secret-1") {
+		t.Fatalf("PushStatusJSON must not contain raw tokens: %s", statusJSON)
+	}
+	var status protocol.PushStatusResult
+	if err := json.Unmarshal([]byte(statusJSON), &status); err != nil {
+		t.Fatalf("unmarshal PushStatusJSON: %v", err)
+	}
+	if !status.RelayConnected || !status.PushSupported || status.RegisteredDevices != 1 || len(status.Devices) != 1 {
+		t.Fatalf("unexpected PushStatusResult: %+v", status)
+	}
+
+	// 3. UnregisterPushDevice removes device cleanly.
+	if err := bridge.UnregisterPushDevice(host.ID, "dev-mob-ios-1"); err != nil {
+		t.Fatalf("UnregisterPushDevice: %v", err)
+	}
+	statusAfterJSON, err := bridge.PushStatusJSON(host.ID)
+	if err != nil {
+		t.Fatalf("PushStatusJSON after unregister: %v", err)
+	}
+	var statusAfter protocol.PushStatusResult
+	if err := json.Unmarshal([]byte(statusAfterJSON), &statusAfter); err != nil {
+		t.Fatalf("unmarshal PushStatusJSON after unregister: %v", err)
+	}
+	if statusAfter.RegisteredDevices != 0 || len(statusAfter.Devices) != 0 {
+		t.Fatalf("expected 0 devices after UnregisterPushDevice, got %+v", statusAfter)
+	}
+}

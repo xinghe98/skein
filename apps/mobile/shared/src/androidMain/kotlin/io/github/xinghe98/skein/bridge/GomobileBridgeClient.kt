@@ -41,8 +41,11 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.PtyClosedEvent
 import io.github.xinghe98.skein.protocol.PtyOutputEvent
+import io.github.xinghe98.skein.protocol.PushDeviceRecordDto
+import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.QueueTurnResult
+import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
 import io.github.xinghe98.skein.protocol.SendTurnResult
 import io.github.xinghe98.skein.protocol.RPCError
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
@@ -1472,6 +1475,36 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 bridge.revokePairedClient(hostId, clientId)
+            }
+        }
+
+    override suspend fun registerPushDevice(
+        hostId: String,
+        params: RegisterPushDeviceParamsDto,
+    ): Result<PushDeviceRecordDto> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val paramsJson = ProtocolJson.encodeToString(params)
+                val raw = bridge.registerPushDeviceJSON(hostId, paramsJson)
+                ProtocolJson.decodeFromString<PushDeviceRecordDto>(raw)
+            }
+        }
+
+    override suspend fun unregisterPushDevice(
+        hostId: String,
+        deviceId: String,
+    ): Result<Unit> =
+        withContext(ioDispatcher) {
+            runCatching {
+                bridge.unregisterPushDevice(hostId, deviceId)
+            }
+        }
+
+    override suspend fun getPushStatus(hostId: String): Result<PushStatusResultDto> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.pushStatusJSON(hostId)
+                ProtocolJson.decodeFromString<PushStatusResultDto>(raw)
             }
         }
 

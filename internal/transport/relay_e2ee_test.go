@@ -511,3 +511,119 @@ func TestRelayDecoupledCustomProviderAndInvalidConfig(t *testing.T) {
 		t.Fatalf("expected nil on listener cancel, got %v", sErr)
 	}
 }
+
+func TestRelayHostListenerSendPushEndToEndAndUnsupported(t *testing.T) {
+	hostID, err := transport.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity: %v", err)
+	}
+
+	// 1. Disconnected listener returns ERR_RELAY_UNREACHABLE and HasActiveRaw() == false.
+	unstarted := transport.NewRelayHostListener("https://relay.example.invalid", hostID, nil)
+	if unstarted.HasActiveRaw() {
+		t.Fatal("expected unstarted RelayHostListener.HasActiveRaw() == false")
+	}
+	_, _, err = unstarted.SendPush(context.Background(), []transport.RelayPushNotification{{Token: "tok-1"}})
+	if !protocol.IsErrorCode(err, protocol.ErrRelayUnreachable) {
+		t.Fatalf("expected ErrRelayUnreachable on disconnected listener, got %v", err)
+	}
+
+	// 2. End-to-end SendPush through yetone/alma-relay (relaytest) with PushHandler.
+	var (
+		mu       sync.Mutex
+		received []transport.RelayPushNotification
+	)
+	relaySrv := relaytest.New(relaytest.Options{
+		PushHandler: func(notifications []transport.RelayPushNotification) ([]transport.RelayPushResult, bool) {
+			mu.Lock()
+			received = append(received, notifications...)
+			mu.Unlock()
+			out := make([]transport.RelayPushResult, 0, len(notifications))
+			for _, n := range notifications {
+				out = append(out, transport.RelayPushResult{
+					Token:  n.Token,
+					Status: 200,
+				})
+			}
+			return out, false
+		},
+	})
+	defer relaySrv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	listenerCtx, stopListener := context.WithCancel(ctx)
+	listener := transport.NewRelayHostListener(relaySrv.URL(), hostID, nil)
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- listener.Serve(listenerCtx) }()
+
+	if !relaySrv.WaitForAgent(3 * time.Second) {
+		t.Fatal("timed out waiting for relay host registration")
+	}
+	if !listener.HasActiveRaw() {
+		t.Fatal("expected HasActiveRaw() == true while Serve is active")
+	}
+
+	results, unsupported, err := listener.SendPush(ctx, []transport.RelayPushNotification{
+		{
+			Platform:    "apns",
+			Token:       "apns-tok-e2e",
+			Environment: "production",
+			PushType:    "alert",
+			Topic:       "dev.skein.mobile",
+			Payload:     map[string]any{"aps": map[string]any{"alert": map[string]any{"title": "Skein"}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SendPush: %v", err)
+	}
+	if unsupported {
+		t.Fatal("expected unsupported=false when relay PushHandler supports push")
+	}
+	if len(results) != 1 || results[0].Token != "apns-tok-e2e" || results[0].Status != 200 {
+		t.Fatalf("unexpected SendPush results: %+v", results)
+	}
+	mu.Lock()
+	recLen := len(received)
+	mu.Unlock()
+	if recLen != 1 {
+		t.Fatalf("expected 1 push delivered to relaytest, got %d", recLen)
+	}
+
+	stopListener()
+	if sErr := <-serveDone; sErr != nil {
+		t.Fatalf("Serve exit err: %v", sErr)
+	}
+	if listener.HasActiveRaw() {
+		t.Fatal("expected HasActiveRaw() == false after Serve exits")
+	}
+	_, _, err = listener.SendPush(ctx, []transport.RelayPushNotification{{Token: "tok-after-stop"}})
+	if !protocol.IsErrorCode(err, protocol.ErrRelayUnreachable) {
+		t.Fatalf("expected ErrRelayUnreachable after stop, got %v", err)
+	}
+
+	// 3. Active RawListener that does not implement RelayPushSender returns (nil, true, nil).
+	customProvider := newStubMemoryRelayProvider()
+	customCtx, stopCustom := context.WithCancel(ctx)
+	customListener := transport.NewRelayHostListener("https://custom.relay.invalid", hostID, nil)
+	customListener.Provider = customProvider
+	customDone := make(chan error, 1)
+	go func() { customDone <- customListener.Serve(customCtx) }()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !customListener.HasActiveRaw() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !customListener.HasActiveRaw() {
+		t.Fatal("timed out waiting for custom RelayHostListener.HasActiveRaw()")
+	}
+	customRes, customUnsupported, customErr := customListener.SendPush(ctx, []transport.RelayPushNotification{{Token: "tok-custom"}})
+	if customErr != nil || !customUnsupported || customRes != nil {
+		t.Fatalf("expected (nil, true, nil) for non-PushSender RawListener, got (%+v, %v, %v)", customRes, customUnsupported, customErr)
+	}
+	stopCustom()
+	if sErr := <-customDone; sErr != nil {
+		t.Fatalf("custom Serve exit err: %v", sErr)
+	}
+}

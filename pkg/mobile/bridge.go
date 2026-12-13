@@ -1307,6 +1307,48 @@ func (b *Bridge) RevokePairedClient(hostID, clientID string) error {
 	return b.pool.RevokePairedClient(ctx, hostID, clientID)
 }
 
+// RegisterPushDeviceJSON registers or updates a mobile push device on hostID from a
+// JSON-encoded protocol.RegisterPushDeviceParams payload and returns the sanitized
+// protocol.PushDeviceRecord JSON.
+func (b *Bridge) RegisterPushDeviceJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.RegisterPushDeviceJSON")
+	var params protocol.RegisterPushDeviceParams
+	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(params.Locale) == "" {
+		params.Locale = b.Locale()
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	rec, err := b.pool.RegisterPushDevice(ctx, hostID, params)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(rec)
+}
+
+// UnregisterPushDevice removes a registered push device by deviceID on hostID.
+func (b *Bridge) UnregisterPushDevice(hostID, deviceID string) (err error) {
+	defer recoverErr(&err, "Bridge.UnregisterPushDevice")
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	return b.pool.UnregisterPushDevice(ctx, hostID, deviceID)
+}
+
+// PushStatusJSON queries hostID's remote push relay status and sanitized registered
+// devices, returning a JSON-encoded protocol.PushStatusResult.
+func (b *Bridge) PushStatusJSON(hostID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.PushStatusJSON")
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	status, err := b.pool.GetPushStatus(ctx, hostID)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(status)
+}
+
 // ClassifyApprovalBoundaryJSON classifies a protocol.ApprovalRequest JSON against
 // workspaceRoot using the shared protocol rule engine and returns `{"boundary":"..."}`.
 func (b *Bridge) ClassifyApprovalBoundaryJSON(reqJSON, workspaceRoot string) (_ string, err error) {

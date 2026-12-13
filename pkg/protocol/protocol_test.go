@@ -950,3 +950,105 @@ func TestTurnStartedPayloadHarnessBackwardCompatibility(t *testing.T) {
 		t.Fatalf("round-trip mismatch: %+v", decodedWith)
 	}
 }
+
+func TestPushProtocolContractsAndPreferencesRoundTrip(t *testing.T) {
+	if protocol.MethodPushRegister != "push.register" ||
+		protocol.MethodPushUnregister != "push.unregister" ||
+		protocol.MethodPushStatus != "push.status" {
+		t.Fatalf("unexpected push method names: %q %q %q",
+			protocol.MethodPushRegister, protocol.MethodPushUnregister, protocol.MethodPushStatus)
+	}
+
+	if !protocol.PushPlatformAPNs.Valid() || !protocol.PushPlatformFCM.Valid() || protocol.PushPlatform("web").Valid() {
+		t.Fatal("unexpected PushPlatform.Valid() results")
+	}
+	if !protocol.PushEnvProduction.Valid() || !protocol.PushEnvSandbox.Valid() || protocol.PushEnvironment("staging").Valid() {
+		t.Fatal("unexpected PushEnvironment.Valid() results")
+	}
+	for _, kind := range []protocol.PushEventKind{
+		protocol.PushEventApproval,
+		protocol.PushEventInput,
+		protocol.PushEventDone,
+		protocol.PushEventError,
+		protocol.PushEventPeerAlert,
+	} {
+		if !kind.Valid() {
+			t.Fatalf("expected PushEventKind %q to be valid", kind)
+		}
+		if !protocol.DefaultPushPreferences().AllowsEvent(kind) {
+			t.Fatalf("expected DefaultPushPreferences to allow %q", kind)
+		}
+	}
+	if protocol.PushEventKind("unknown").Valid() {
+		t.Fatal("expected unknown PushEventKind to be invalid")
+	}
+
+	disabled := protocol.DefaultPushPreferences()
+	disabled.Enabled = false
+	if disabled.AllowsEvent(protocol.PushEventApproval) {
+		t.Fatal("expected Enabled=false to suppress all push events")
+	}
+
+	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	prefs := protocol.DefaultPushPreferences()
+	prefs.OnDone = false
+	reg := protocol.RegisterPushDeviceParams{
+		DeviceID:               "dev-ios-1",
+		Platform:               protocol.PushPlatformAPNs,
+		Token:                  "apns-alert-secret",
+		LiveActivityToken:      "apns-la-secret",
+		LiveActivityStartToken: "apns-la-start-secret",
+		Environment:            protocol.PushEnvSandbox,
+		Topic:                  "dev.skein.mobile",
+		Locale:                 "zh-CN",
+		Prefs:                  &prefs,
+	}
+	rawReg, err := json.Marshal(reg)
+	if err != nil {
+		t.Fatalf("marshal RegisterPushDeviceParams: %v", err)
+	}
+	var decReg protocol.RegisterPushDeviceParams
+	if err := json.Unmarshal(rawReg, &decReg); err != nil {
+		t.Fatalf("unmarshal RegisterPushDeviceParams: %v", err)
+	}
+	if decReg.DeviceID != reg.DeviceID || decReg.Platform != protocol.PushPlatformAPNs ||
+		decReg.LiveActivityStartToken != reg.LiveActivityStartToken || decReg.Prefs == nil || decReg.Prefs.OnDone {
+		t.Fatalf("RegisterPushDeviceParams roundtrip mismatch: %+v", decReg)
+	}
+
+	status := protocol.PushStatusResult{
+		RelayConnected:    true,
+		PushSupported:     true,
+		RegisteredDevices: 1,
+		Devices: []protocol.PushDeviceRecord{{
+			DeviceID:                  "dev-ios-1",
+			PairedClientID:            "pc_1234",
+			Platform:                  protocol.PushPlatformAPNs,
+			Environment:               protocol.PushEnvSandbox,
+			Topic:                     "dev.skein.mobile",
+			Locale:                    "zh-CN",
+			Prefs:                     prefs,
+			HasAlertToken:             true,
+			HasLiveActivityToken:      true,
+			HasLiveActivityStartToken: true,
+			UpdatedAt:                 now,
+			LastPushAt:                &now,
+		}},
+	}
+	rawStatus, err := json.Marshal(status)
+	if err != nil {
+		t.Fatalf("marshal PushStatusResult: %v", err)
+	}
+	if strings.Contains(string(rawStatus), "apns-alert-secret") || strings.Contains(string(rawStatus), `"token"`) {
+		t.Fatalf("PushStatusResult must never serialize raw tokens: %s", string(rawStatus))
+	}
+	var decStatus protocol.PushStatusResult
+	if err := json.Unmarshal(rawStatus, &decStatus); err != nil {
+		t.Fatalf("unmarshal PushStatusResult: %v", err)
+	}
+	if !decStatus.RelayConnected || !decStatus.PushSupported || decStatus.RegisteredDevices != 1 ||
+		len(decStatus.Devices) != 1 || !decStatus.Devices[0].HasLiveActivityStartToken ||
+		decStatus.Devices[0].LastPushAt == nil || !decStatus.Devices[0].LastPushAt.Equal(now) {
+		t.Fatalf("PushStatusResult roundtrip mismatch: %+v", decStatus)
+	}
+}
