@@ -107,7 +107,9 @@ type App struct {
 
 	poolMu               sync.Mutex
 	poolDirty            atomic.Bool
+	uiSyncScheduled      atomic.Bool
 	poolEverSynced       bool
+	syncedSessionRevs    map[string]uint64
 	usingLivePool        bool
 	localConnectInFlight bool
 	localConnectErr      string
@@ -121,6 +123,7 @@ type App struct {
 	peerCardExpanded     map[string]bool
 
 	pendingMergeResult          *mergeActionOutcome
+	pendingDiffParse            *pendingDiffParseOutcome
 	mergeConflict               *mergeConflictState
 	mergeErrText                string
 	pendingPairedClients        []pairmodel.PairedClient
@@ -309,6 +312,8 @@ type App struct {
 	vimRev             *ui.Signal[uint64]
 	sidebarRev         *ui.Signal[uint64]
 	timelineRev        *ui.Signal[uint64]
+	timelineListRev    *ui.Signal[uint64]
+	focusedMsgIdxSig   *ui.Signal[int]
 	composerRev        *ui.Signal[uint64]
 	diffRev            *ui.Signal[uint64]
 	planRev            *ui.Signal[uint64]
@@ -496,10 +501,14 @@ type App struct {
 	composerCtrl               *vimEditorController
 	composerPendingEntry       string
 	mdOpts                     markdown.Options
+	mdPlainOpts                markdown.Options
 	thoughtMdOpts              markdown.Options
 	mdTableInnerOpts           markdown.Options
 	mdPreviewOpts              markdown.Options
 	mdImageCache               *markdownImageCache
+	mdLinkIdx                  *markdownLinkIndex
+	mdTableCache               *markdownTableBlockCache
+	mdMetaCache                *markdownMetaCache
 	activeMarkdownViews        map[int]*markdown.ViewElement
 	composerDraft              string
 	composerACKind             composerACKind
@@ -527,8 +536,10 @@ type App struct {
 
 	// Right panel Diff / Files / Plan & Settings scroll/inspector state
 	diffFiles               []protocol.DiffFileStat
+	diffFilesRev            uint64
 	parsedPatches           []editor.FilePatch
 	diffPatchParsed         bool
+	diffParseSeq            atomic.Uint64
 	activeFileIdx           int
 	activeHunkIdx           int
 	diffState               *editor.DiffState
@@ -789,6 +800,7 @@ func New(opts Options) *App {
 		commitStrategy:             "squash",
 		projects:                   projects,
 		diffFiles:                  diffFiles,
+		diffFilesRev:               1,
 		parsedPatches:              patches,
 		diffPatchParsed:            true,
 		activeFileIdx:              0,
@@ -840,7 +852,9 @@ func New(opts Options) *App {
 		app.syncActiveThreadIDSig()
 		app.vim.SetActiveTarget(th.ID)
 		if len(th.Messages) > 0 {
-			app.focusedMsgIdx = len(th.Messages) - 1
+			app.setFocusedMsgIdx(len(th.Messages) - 1)
+		} else {
+			app.setFocusedMsgIdx(-1)
 		}
 	}
 	app.initDiffView()
@@ -1061,9 +1075,18 @@ func (app *App) readClipboardText() string {
 }
 
 func (app *App) invalidateUI() {
-	app.postUI(func() {
+	if app == nil {
+		return
+	}
+	if !app.uiSyncScheduled.CompareAndSwap(false, true) {
+		return
+	}
+	if !app.postUIScheduled(func() {
+		app.uiSyncScheduled.Store(false)
 		app.drainAllAsyncAndSync()
-	})
+	}) {
+		app.uiSyncScheduled.Store(false)
+	}
 }
 
 func normalizeWorkspacePaneContext(ctx vim.Context) vim.Context {
@@ -1336,6 +1359,31 @@ func (app *App) returnToNormalFocus(ctx vim.Context) {
 	}
 }
 
+// prepareStandardModeThreadClick clears conflicting transient focus/editing states
+// before selectActiveThread handles the single composer focus transition in Standard mode,
+// avoiding the redundant old-thread enterComposerInsert cycle triggered by returnToNormalFocus.
+func (app *App) prepareStandardModeThreadClick() {
+	if app == nil || app.vimEnabled {
+		return
+	}
+	app.cancelComposerFocusPending()
+	app.cancelPTYEscapeTimer()
+	app.cancelWhichKeyTimer()
+	app.cancelTimeoutTimer()
+	app.titleEditActive = false
+	app.flashActive = false
+	app.planInputWasFocused = false
+	if app.timelineSearchOpen {
+		app.timelineSearchOpen = false
+		app.timelineSearchFocusPending = false
+		app.timelineSearchWasFocused = false
+	}
+	if app.vim != nil && (app.vim.Mode() != vim.ModeInsert || app.vim.Context() == vim.CtxOverlay) {
+		app.vim.SetMode(vim.ModeNormal)
+		app.vim.SetContext(vim.CtxSidebar)
+	}
+}
+
 func (app *App) returnFocusFromComposerPopover() {
 	if app.hasComposerNonModalPopoverOpen() {
 		app.cancelComposerFocusPending()
@@ -1499,9 +1547,9 @@ func (app *App) selectActiveThread(th *threadItem) {
 		}
 	}
 	if len(th.Messages) > 0 {
-		app.focusedMsgIdx = len(th.Messages) - 1
+		app.setFocusedMsgIdx(len(th.Messages) - 1)
 	} else {
-		app.focusedMsgIdx = -1
+		app.setFocusedMsgIdx(-1)
 	}
 	app.syncFocusToViewport = false
 	app.focusedCodeMsgIdx = -1
@@ -1510,9 +1558,12 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.timelineVisualMsgIdx = -1
 		app.timelineVisualCtrl = nil
 		app.resetTimelineViewportForSwitch(false)
-		if len(th.Messages) > 0 {
-			app.timelineList.ScrollToEnd()
-		}
+		app.timelineSearchOpen = false
+		app.timelineSearchFocusPending = false
+		app.timelineSearchWasFocused = false
+		app.timelineSearchConfirmed = ""
+		app.timelineSearchMatchIdx = 0
+		ensureString(&app.timelineSearchQuery).Set("")
 		app.commitPopoverOpen.Set(false)
 		app.commitMsgDraft.Set("")
 		app.mergeConflict = nil
@@ -1574,7 +1625,7 @@ func (app *App) scrollTimelineToLatestOnSend() {
 	app.syncFocusToViewport = false
 	app.timelineProgrammaticScroll = true
 	if msgs := app.activeTimelineMessages(); len(msgs) > 0 {
-		app.focusedMsgIdx = len(msgs) - 1
+		app.setFocusedMsgIdx(len(msgs) - 1)
 	}
 	if !app.timelineList.AtEnd() || app.timelineScrollDetached || (app.timelineScroll.MaxY() > 0 && app.timelineScroll.Y() < app.timelineScroll.MaxY()-2) {
 		app.timelineList.ScrollToEnd()
@@ -1785,6 +1836,7 @@ func (app *App) dismissOptimisticMessage(clientMsgID string) {
 			kept = append(kept, msg)
 		}
 		th.Messages = kept
+		app.notifyTimelineList()
 		app.notifyTimeline()
 	}
 }
@@ -2333,11 +2385,17 @@ func (app *App) selectProject(projIdx int) {
 	} else {
 		app.draftProjectMode = true
 		app.activeThreadID = ""
-		app.focusedMsgIdx = -1
+		app.setFocusedMsgIdx(-1)
 		app.syncFocusToViewport = false
 		app.timelineVisualMsgIdx = -1
 		app.timelineVisualCtrl = nil
 		app.resetTimelineViewportForSwitch(false)
+		app.timelineSearchOpen = false
+		app.timelineSearchFocusPending = false
+		app.timelineSearchWasFocused = false
+		app.timelineSearchConfirmed = ""
+		app.timelineSearchMatchIdx = 0
+		ensureString(&app.timelineSearchQuery).Set("")
 		app.commitPopoverOpen.Set(false)
 		app.accessPopoverOpen.Set(false)
 		app.sidebarGroupMenuOpen.Set(false)
@@ -2363,7 +2421,9 @@ func (app *App) selectProject(projIdx int) {
 		app.clearComposerAttachments()
 		app.resetOfficePanelForSwitch()
 		app.applyDefaultRightTabForProject(pg)
+		app.invalidatePendingDiffParse()
 		app.diffFiles = nil
+		app.diffFilesRev++
 		app.parsedPatches = nil
 		app.diffPatchParsed = true
 		app.planSteps = nil
@@ -2914,17 +2974,18 @@ func (app *App) moveNav(delta int) {
 		if app.timelineScroll.MaxY() <= 0 || app.timelineScroll.Y() == prevY {
 			th := app.activeThread()
 			if th != nil && len(th.Messages) > 0 {
-				if app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(th.Messages) {
-					app.focusedMsgIdx = len(th.Messages) - 1
+				nextIdx := app.focusedMsgIdx
+				if nextIdx < 0 || nextIdx >= len(th.Messages) {
+					nextIdx = len(th.Messages) - 1
 				}
-				app.focusedMsgIdx = max(0, min(len(th.Messages)-1, app.focusedMsgIdx+delta))
+				nextIdx = max(0, min(len(th.Messages)-1, nextIdx+delta))
+				app.setFocusedMsgIdx(nextIdx)
 				app.syncFocusToViewport = false
 				app.timelinePinToLatest = false
 				app.timelineProgrammaticScroll = true
 				app.timelineScrollDetached = true
 				app.timelineList.HoldPlace()
 				app.timelineList.ScrollIntoView(app.focusedMsgIdx)
-				app.notifyTimeline()
 			}
 		}
 	}
@@ -2970,17 +3031,16 @@ func (app *App) jumpNavExtreme(top bool, count int) {
 		if th != nil && len(th.Messages) > 0 {
 			if count > 0 {
 				idx := max(0, min(len(th.Messages)-1, count-1))
-				app.focusedMsgIdx = idx
+				app.setFocusedMsgIdx(idx)
 				app.timelinePinToLatest = false
 				app.timelineProgrammaticScroll = true
 				app.timelineScrollDetached = true
 				app.timelineList.HoldPlace()
 				app.timelineList.ScrollIntoView(idx)
-				app.notifyTimeline()
 				return
 			}
 			if top {
-				app.focusedMsgIdx = 0
+				app.setFocusedMsgIdx(0)
 				app.timelinePinToLatest = false
 				app.timelineProgrammaticScroll = true
 				app.timelineScrollDetached = true
@@ -2988,14 +3048,13 @@ func (app *App) jumpNavExtreme(top bool, count int) {
 				app.timelineList.HoldPlace()
 				app.timelineList.ScrollTo(0, style.Start)
 			} else {
-				app.focusedMsgIdx = len(th.Messages) - 1
+				app.setFocusedMsgIdx(len(th.Messages) - 1)
 				app.timelinePinToLatest = false
 				app.timelineProgrammaticScroll = true
 				app.timelineScrollDetached = false
 				app.timelineScroll.ScrollTo(app.timelineScroll.X(), max(0, app.timelineScroll.MaxY()))
 				app.timelineList.ScrollToEnd()
 			}
-			app.notifyTimeline()
 		}
 	}
 }
@@ -3261,6 +3320,7 @@ func (app *App) submitRevisedPlan() {
 	app.showToast(app.msgs().PlanRevisedToast(), false)
 	app.returnToNormalFocus(vim.CtxDiff)
 	app.notifyPlan()
+	app.notifyTimelineList()
 	app.notifyTimeline()
 }
 
@@ -4524,6 +4584,7 @@ func (app *App) resolveApproval(decision protocol.ApprovalDecision) {
 		app.returnToNormalFocus(vim.CtxTimeline)
 	}
 	app.notifySidebar()
+	app.notifyTimelineList()
 	app.notifyTimeline()
 	app.notifyComposer()
 }
@@ -4578,9 +4639,9 @@ func (app *App) setThreadUnread(th *threadItem, unread bool) {
 				Unread:    &u,
 			}); err != nil {
 				app.enqueueActionError(err)
+				app.poolDirty.Store(true)
+				app.invalidateUI()
 			}
-			app.poolDirty.Store(true)
-			app.invalidateUI()
 		}()
 	}
 }
@@ -4633,6 +4694,7 @@ func (app *App) archiveThread(th *threadItem, archived bool) {
 			}
 		}
 		app.upsertArchivedThreadLocal(th)
+		delete(app.syncedSessionRevs, sessionID)
 		app.archivedFetchSeq.Add(1)
 		app.rebuildFlatThreads()
 		if wasActive {
@@ -4652,6 +4714,7 @@ func (app *App) archiveThread(th *threadItem, archived bool) {
 			}
 		}
 		app.notifySidebar()
+		app.notifyTimelineList()
 		app.notifyTimeline()
 		app.notifyComposer()
 		app.notifyShell()
@@ -4717,6 +4780,7 @@ func (app *App) archiveThread(th *threadItem, archived bool) {
 		}
 		app.rebuildFlatThreads()
 		app.notifySidebar()
+		app.notifyTimelineList()
 		app.notifyTimeline()
 		app.notifyComposer()
 		app.notifyShell()
@@ -4772,6 +4836,7 @@ func (app *App) deleteThread(th *threadItem) {
 			}
 		}
 	}
+	delete(app.syncedSessionRevs, sessionID)
 	if app.removeArchivedThreadLocal(sessionID) {
 		app.archivedFetchSeq.Add(1)
 		app.notifyArchived()
@@ -4795,6 +4860,7 @@ func (app *App) deleteThread(th *threadItem) {
 		}
 	}
 	app.notifySidebar()
+	app.notifyTimelineList()
 	app.notifyTimeline()
 	app.notifyComposer()
 	app.notifyShell()
@@ -4857,6 +4923,7 @@ func (app *App) applyLinearMerge() {
 	})
 	app.commitPopoverOpen.Set(false)
 	app.returnToNormalFocus(vim.CtxChat)
+	app.notifyTimelineList()
 	app.notifyTimeline()
 	app.notifyDiff()
 	app.notifyOverlay()
@@ -5569,6 +5636,7 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 		}
 		app.drainNextQueuedTurn(th)
 		app.notifySidebar()
+		app.notifyTimelineList()
 		app.notifyTimeline()
 		app.notifyComposer()
 		return
@@ -5576,6 +5644,7 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 
 	th.Status = protocol.SessionRunning
 	app.notifySidebar()
+	app.notifyTimelineList()
 	app.notifyTimeline()
 	app.notifyComposer()
 	app.bgWG.Add(1)
@@ -5651,6 +5720,7 @@ func (app *App) View() {
 		app.uiCtxMu.Lock()
 		if app.uiCtx == c {
 			app.uiCtx = nil
+			app.uiSyncScheduled.Store(false)
 		}
 		app.uiCtxMu.Unlock()
 	})

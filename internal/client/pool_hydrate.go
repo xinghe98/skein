@@ -209,6 +209,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 				sess.Status = latestStatus
 			}
 			p.proj.sessions[sid] = sess
+			p.proj.bumpSessionRev(sid)
 		}
 		if wtID := strings.TrimSpace(sess.WorktreeID); wtID != "" {
 			if diff, ok := p.proj.diffs[wtID]; ok {
@@ -217,6 +218,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 				sess.Additions = add
 				sess.Deletions = del
 				p.proj.sessions[sid] = sess
+				p.proj.bumpSessionRev(sid)
 			}
 		}
 		p.proj.syncSessionApprovalState(sid)
@@ -255,8 +257,19 @@ func (p *Pool) HydrateSessionTimeline(ctx context.Context, hostID, sessionID str
 	p.mu.RUnlock()
 
 	anyChanged := false
+	anyInsertedOlder := false
+	flushDeferredSort := func() {
+		if !anyInsertedOlder {
+			return
+		}
+		p.mu.Lock()
+		p.proj.sortSessionTimelineBySeq(trimmedSID)
+		p.mu.Unlock()
+		anyInsertedOlder = false
+	}
 	for {
 		if ctx.Err() != nil {
+			flushDeferredSort()
 			if anyChanged {
 				p.notifySubscribers()
 			}
@@ -268,6 +281,7 @@ func (p *Pool) HydrateSessionTimeline(ctx context.Context, hostID, sessionID str
 			AfterSeq:  afterSeq,
 			Limit:     replayPageLimit,
 		}, &page); err != nil {
+			flushDeferredSort()
 			if anyChanged {
 				p.notifySubscribers()
 			}
@@ -285,11 +299,19 @@ func (p *Pool) HydrateSessionTimeline(ctx context.Context, hostID, sessionID str
 		}
 
 		p.mu.Lock()
-		if p.proj.applySessionHistoryEvents(trimmedHostID, trimmedSID, page.Events) {
+		changed, insertedOlder := p.proj.applySessionHistoryEventsCore(trimmedHostID, trimmedSID, page.Events, true)
+		if changed {
 			anyChanged = true
+		}
+		if insertedOlder {
+			anyInsertedOlder = true
 		}
 		reachedEnd := !page.HasMore || len(page.Events) == 0 || maxPageSeq <= afterSeq
 		if reachedEnd {
+			if anyInsertedOlder {
+				p.proj.sortSessionTimelineBySeq(trimmedSID)
+				anyInsertedOlder = false
+			}
 			p.proj.sessionBackfilled[trimmedSID] = true
 		}
 		p.mu.Unlock()

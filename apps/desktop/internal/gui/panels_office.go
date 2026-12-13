@@ -1204,40 +1204,46 @@ func (app *App) renderNativeSpreadsheetGrid(spec ThemeSpec, tbl *protocol.Worksp
 // Right Panel: Document Outline Tab
 // -----------------------------------------------------------------------------
 
-func (app *App) resolveOutlineTarget() (title, markdownSrc string, targetMsgID, targetMsgIdx int) {
+func (app *App) resolveOutlineTarget() (title string, headings []protocol.OutlineHeading, targetMsgID, targetMsgIdx int) {
 	if app.previewOpen && app.previewTable != nil && strings.TrimSpace(app.previewTable.TextPreview) != "" {
 		ext := strings.ToLower(path.Ext(app.previewPath))
 		if ext == ".md" || ext == ".markdown" || strings.EqualFold(app.previewTable.Format, "md") {
-			return app.previewName, app.previewTable.TextPreview, -1, -1
+			meta := app.cachedMarkdownMeta(app.previewTable.TextPreview, false)
+			return app.previewName, meta.outline, -1, -1
 		}
 	}
 	th := app.activeThread()
 	if th == nil || len(th.Messages) == 0 {
-		return "", "", -1, -1
+		return "", nil, -1, -1
 	}
 
 	if app.outlineTargetMsgID > 0 {
 		for idx, msg := range th.Messages {
 			if msg != nil && msg.ID == app.outlineTargetMsgID && strings.TrimSpace(msg.Content) != "" {
-				return th.Title, msg.Content, msg.ID, idx
+				meta := app.cachedMarkdownMeta(msg.Content, false)
+				return th.Title, meta.outline, msg.ID, idx
 			}
 		}
 	}
 
 	if app.focusedMsgIdx >= 0 && app.focusedMsgIdx < len(th.Messages) {
 		msg := th.Messages[app.focusedMsgIdx]
-		if msg != nil && msg.Role == protocol.RoleAssistant && len(client.ExtractMarkdownOutline(msg.Content)) > 0 {
-			return th.Title, msg.Content, msg.ID, app.focusedMsgIdx
+		if msg != nil && msg.Role == protocol.RoleAssistant {
+			if meta := app.cachedMarkdownMeta(msg.Content, false); len(meta.outline) > 0 {
+				return th.Title, meta.outline, msg.ID, app.focusedMsgIdx
+			}
 		}
 	}
 
 	for idx := len(th.Messages) - 1; idx >= 0; idx-- {
 		msg := th.Messages[idx]
-		if msg != nil && msg.Role == protocol.RoleAssistant && len(client.ExtractMarkdownOutline(msg.Content)) > 0 {
-			return th.Title, msg.Content, msg.ID, idx
+		if msg != nil && msg.Role == protocol.RoleAssistant {
+			if meta := app.cachedMarkdownMeta(msg.Content, false); len(meta.outline) > 0 {
+				return th.Title, meta.outline, msg.ID, idx
+			}
 		}
 	}
-	return th.Title, "", -1, -1
+	return th.Title, nil, -1, -1
 }
 
 func (app *App) renderOutlineTab() {
@@ -1248,12 +1254,12 @@ func (app *App) renderOutlineTab() {
 			ui.Dynamic(func() {
 				app.officeRev.Get()
 				app.timelineRev.Get()
+				ensureInt(&app.focusedMsgIdxSig).Get()
 				app.shellRev.Get()
 				app.themeRev.Get()
 				m := app.msgs()
 
-				docTitle, mdSrc, targetMsgID, targetMsgIdx := app.resolveOutlineTarget()
-				headings := client.ExtractMarkdownOutline(mdSrc)
+				docTitle, headings, targetMsgID, targetMsgIdx := app.resolveOutlineTarget()
 
 				ui.Column().Key("outline-body").
 					Style(s.Width(s.Fill), s.Padding(Space3, SpaceSnug), s.Gap(Space1)).
@@ -1311,8 +1317,9 @@ func (app *App) renderOutlineTab() {
 							})
 							row.OnClick(func() {
 								if targetMsgIdx >= 0 {
-									app.focusedMsgIdx = targetMsgIdx
-									app.timelineList.ScrollTo(targetMsgIdx, s.Start)
+									targetRow := app.timelineRowForOutlineHeading(targetMsgIdx, h)
+									app.setFocusedMsgIdx(targetMsgIdx)
+									app.timelineList.ScrollTo(targetRow, s.Start)
 								}
 								if targetMsgID > 0 && app.activeMarkdownViews != nil {
 									if mv := app.activeMarkdownViews[targetMsgID]; mv != nil {
@@ -1320,7 +1327,6 @@ func (app *App) renderOutlineTab() {
 									}
 								}
 								app.showToast(app.msgs().OutlineJumpToast(h.Title), false)
-								app.notifyTimeline()
 							})
 						}
 					})

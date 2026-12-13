@@ -746,6 +746,7 @@ func (app *App) sendAnnotationToAgent(n diffNote) {
 	})
 	app.scrollTimelineToLatestOnSend()
 	app.removeInlineNote(n.ID)
+	app.notifyTimelineList()
 	app.notifyTimeline()
 	app.notifyDiff()
 }
@@ -833,11 +834,38 @@ func (app *App) renderFilesTab() {
 					app.renderDiffOrderToggleBtn()
 				})
 
+			type filesTabListKey struct {
+				diffFilesRev  uint64
+				diffCount     int
+				firstPath     string
+				lastPath      string
+				activeFileIdx int
+				orderMode     string
+				wsKind        protocol.WorkspaceKind
+				themeRev      uint64
+				locale        string
+			}
 			ui.ScrollView().Key("right-files-scroll").TrackScroll(app.filesListScroll).Style(s.Grow(1), s.Width(s.Fill), s.Padding(SpaceSnug, Space3)).Children(func() {
-				ui.Dynamic(func() {
+				ui.DynamicOn(func() filesTabListKey {
 					app.diffRev.Get()
-					app.themeRev.Get()
-					app.shellRev.Get()
+					themeRev := app.themeRev.Get()
+					var firstPath, lastPath string
+					if n := len(app.diffFiles); n > 0 {
+						firstPath = app.diffFiles[0].Path
+						lastPath = app.diffFiles[n-1].Path
+					}
+					return filesTabListKey{
+						diffFilesRev:  app.diffFilesRev,
+						diffCount:     len(app.diffFiles),
+						firstPath:     firstPath,
+						lastPath:      lastPath,
+						activeFileIdx: app.activeFileIdx,
+						orderMode:     app.diffOrderMode,
+						wsKind:        app.activeWorkspaceKind(),
+						themeRev:      themeRev,
+						locale:        app.effectiveLocale(),
+					}
+				}, func(_ filesTabListKey) {
 					spec := app.currentTheme()
 					m := app.msgs()
 					ordered := app.orderedDiffFiles()

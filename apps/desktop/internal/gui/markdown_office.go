@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -18,9 +19,146 @@ import (
 )
 
 const (
-	markdownImageCacheMaxEntries = 32
-	markdownMaxImageBytes        = 8 * 1024 * 1024 // 8 MiB
+	markdownImageCacheMaxEntries      = 32
+	markdownMaxImageBytes             = 8 * 1024 * 1024 // 8 MiB
+	markdownTableBlockCacheMaxEntries = 128
 )
+
+type markdownTextCacheKey struct {
+	length int
+	hash   uint64
+}
+
+type markdownPtrKey struct {
+	ptr    *byte
+	length int
+}
+
+func hashMarkdownTextKey(src string) markdownTextCacheKey {
+	var h uint64 = 14695981039346656037 // FNV-1a 64-bit offset basis
+	for i := 0; i < len(src); i++ {
+		h ^= uint64(src[i])
+		h *= 1099511628211
+	}
+	return markdownTextCacheKey{length: len(src), hash: h}
+}
+
+func makeMarkdownPtrKey(src string) markdownPtrKey {
+	return markdownPtrKey{ptr: unsafe.StringData(src), length: len(src)}
+}
+
+type markdownTableBlockCacheEntry struct {
+	ptrKey markdownPtrKey
+	src    string
+	tables []protocol.MarkdownTable
+}
+
+// markdownTableBlockCache memoizes GFM table extraction for custom table blocks
+// so reactive redraws never re-parse unchanged Markdown tables.
+type markdownTableBlockCache struct {
+	mu         sync.Mutex
+	maxEntries int
+	entries    map[markdownTextCacheKey]*markdownTableBlockCacheEntry
+	byPtr      map[markdownPtrKey]*markdownTableBlockCacheEntry
+	order      []markdownTextCacheKey
+	hits       uint64
+	misses     uint64
+}
+
+func newMarkdownTableBlockCache(maxEntries int) *markdownTableBlockCache {
+	if maxEntries <= 0 {
+		maxEntries = markdownTableBlockCacheMaxEntries
+	}
+	return &markdownTableBlockCache{
+		maxEntries: maxEntries,
+		entries:    make(map[markdownTextCacheKey]*markdownTableBlockCacheEntry, maxEntries),
+		byPtr:      make(map[markdownPtrKey]*markdownTableBlockCacheEntry, maxEntries),
+		order:      make([]markdownTextCacheKey, 0, maxEntries),
+	}
+}
+
+func (c *markdownTableBlockCache) GetOrExtract(src string) []protocol.MarkdownTable {
+	if src == "" {
+		return nil
+	}
+	if c == nil {
+		return client.ExtractMarkdownTables(src)
+	}
+	pk := makeMarkdownPtrKey(src)
+
+	c.mu.Lock()
+	if e := c.byPtr[pk]; e != nil {
+		c.hits++
+		tables := e.tables
+		c.mu.Unlock()
+		return tables
+	}
+	c.mu.Unlock()
+
+	key := hashMarkdownTextKey(src)
+
+	c.mu.Lock()
+	if e := c.entries[key]; e != nil && e.src == src {
+		c.hits++
+		tables := e.tables
+		c.mu.Unlock()
+		return tables
+	}
+	c.mu.Unlock()
+
+	tables := client.ExtractMarkdownTables(src)
+	entry := &markdownTableBlockCacheEntry{
+		ptrKey: pk,
+		src:    src,
+		tables: tables,
+	}
+
+	c.mu.Lock()
+	c.misses++
+	maxN := c.maxEntries
+	if maxN <= 0 {
+		maxN = markdownTableBlockCacheMaxEntries
+	}
+	if prev, exists := c.entries[key]; exists {
+		if prev != nil && c.byPtr[prev.ptrKey] == prev {
+			delete(c.byPtr, prev.ptrKey)
+		}
+		c.entries[key] = entry
+		c.byPtr[pk] = entry
+	} else {
+		for len(c.entries) >= maxN && len(c.order) > 0 {
+			evictKey := c.order[0]
+			c.order = c.order[1:]
+			if evicted, ok := c.entries[evictKey]; ok {
+				if evicted != nil && c.byPtr[evicted.ptrKey] == evicted {
+					delete(c.byPtr, evicted.ptrKey)
+				}
+				delete(c.entries, evictKey)
+			}
+		}
+		if cap(c.order) > 4*maxN && len(c.order) <= maxN {
+			c.order = append([]markdownTextCacheKey(nil), c.order...)
+		}
+		c.entries[key] = entry
+		c.byPtr[pk] = entry
+		c.order = append(c.order, key)
+	}
+	c.mu.Unlock()
+	return tables
+}
+
+func (app *App) cachedMarkdownTables(tableSrc string) []protocol.MarkdownTable {
+	if tableSrc == "" {
+		return nil
+	}
+	if app == nil {
+		return client.ExtractMarkdownTables(tableSrc)
+	}
+	if app.mdTableCache == nil {
+		app.mdTableCache = newMarkdownTableBlockCache(markdownTableBlockCacheMaxEntries)
+	}
+	return app.mdTableCache.GetOrExtract(tableSrc)
+}
 
 type markdownImageCacheEntry struct {
 	key string
@@ -216,7 +354,7 @@ func (app *App) renderMarkdownCustomBlock(d *parser.Document, i int) bool {
 		return false
 	}
 	tableSrc := fullSrc[b.Start:b.End]
-	tables := client.ExtractMarkdownTables(tableSrc)
+	tables := app.cachedMarkdownTables(tableSrc)
 	if len(tables) == 0 {
 		return false
 	}
@@ -421,7 +559,7 @@ func (app *App) renderAssistantOfficeExportPills(threadID string, msgID int, msg
 					if curMsg == nil {
 						return
 					}
-					tables := client.ExtractMarkdownTables(curMsg.Content)
+					tables := app.cachedMarkdownTables(curMsg.Content)
 					if len(tables) == 0 {
 						return
 					}

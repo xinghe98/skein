@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -1050,16 +1052,619 @@ func planStepGlyphAndColor(spec ThemeSpec, status string, threadRunning bool) (s
 	}
 }
 
+const (
+	markdownMetaCacheMaxEntries   = 256
+	largeMarkdownChunkThreshold   = 6144
+	largeMarkdownChunkTargetBytes = 3584
+	largeMarkdownMinTailBytes     = 256
+)
+
+type markdownContentMeta struct {
+	content    string
+	hasTables  bool
+	hasOutline bool
+	outline    []protocol.OutlineHeading
+	chunks     []string
+}
+
+var emptyMarkdownContentMeta = markdownContentMeta{
+	chunks: []string{""},
+}
+
+type markdownMetaCacheEntry struct {
+	ptrKey  markdownPtrKey
+	base    markdownContentMeta
+	chunked *markdownContentMeta
+}
+
+// markdownMetaCache caches expensive Markdown structural inspections (tables,
+// heading outlines, and safe block-level chunk splits for huge messages) with
+// an O(1) string-header fast path and exact content verification on hash hit.
+type markdownMetaCache struct {
+	mu         sync.Mutex
+	maxEntries int
+	entries    map[markdownTextCacheKey]*markdownMetaCacheEntry
+	byPtr      map[markdownPtrKey]*markdownMetaCacheEntry
+	order      []markdownTextCacheKey
+	hits       uint64
+	misses     uint64
+}
+
+func newMarkdownMetaCache(maxEntries int) *markdownMetaCache {
+	if maxEntries <= 0 {
+		maxEntries = markdownMetaCacheMaxEntries
+	}
+	return &markdownMetaCache{
+		maxEntries: maxEntries,
+		entries:    make(map[markdownTextCacheKey]*markdownMetaCacheEntry, maxEntries),
+		byPtr:      make(map[markdownPtrKey]*markdownMetaCacheEntry, maxEntries),
+		order:      make([]markdownTextCacheKey, 0, maxEntries),
+	}
+}
+
+func (app *App) cachedMarkdownMeta(content string, allowChunking bool) *markdownContentMeta {
+	if content == "" {
+		return &emptyMarkdownContentMeta
+	}
+	if app == nil {
+		return buildStandaloneMarkdownMeta(content, allowChunking)
+	}
+	if app.mdMetaCache == nil {
+		app.mdMetaCache = newMarkdownMetaCache(markdownMetaCacheMaxEntries)
+	}
+	return app.mdMetaCache.GetOrCompute(content, allowChunking)
+}
+
+func buildStandaloneMarkdownMeta(content string, allowChunking bool) *markdownContentMeta {
+	hasTables := false
+	if strings.Contains(content, "|") {
+		hasTables = len(client.ExtractMarkdownTables(content)) > 0
+	}
+	var outline []protocol.OutlineHeading
+	if strings.Contains(content, "#") {
+		outline = client.ExtractMarkdownOutline(content)
+	}
+	chunks := []string{content}
+	if allowChunking && len(content) > largeMarkdownChunkThreshold {
+		chunks = splitMarkdownIntoSafeBlocks(content, largeMarkdownChunkTargetBytes)
+	}
+	return &markdownContentMeta{
+		content:    content,
+		hasTables:  hasTables,
+		hasOutline: len(outline) >= 2,
+		outline:    outline,
+		chunks:     chunks,
+	}
+}
+
+func (c *markdownMetaCache) resultForEntry(entry *markdownMetaCacheEntry, preloaded *markdownContentMeta, allowChunking bool) *markdownContentMeta {
+	if !allowChunking || len(entry.base.content) <= largeMarkdownChunkThreshold {
+		return &entry.base
+	}
+	if preloaded != nil {
+		return preloaded
+	}
+	c.mu.Lock()
+	res := entry.chunked
+	c.mu.Unlock()
+	if res != nil {
+		return res
+	}
+	chunks := splitMarkdownIntoSafeBlocks(entry.base.content, largeMarkdownChunkTargetBytes)
+	c.mu.Lock()
+	if entry.chunked == nil {
+		if len(chunks) <= 1 {
+			entry.chunked = &entry.base
+		} else {
+			cp := entry.base
+			cp.chunks = chunks
+			entry.chunked = &cp
+		}
+	}
+	res = entry.chunked
+	c.mu.Unlock()
+	return res
+}
+
+func (c *markdownMetaCache) GetOrCompute(content string, allowChunking bool) *markdownContentMeta {
+	if content == "" {
+		return &emptyMarkdownContentMeta
+	}
+	if c == nil {
+		return buildStandaloneMarkdownMeta(content, allowChunking)
+	}
+	pk := makeMarkdownPtrKey(content)
+
+	c.mu.Lock()
+	if e := c.byPtr[pk]; e != nil {
+		c.hits++
+		preloaded := e.chunked
+		c.mu.Unlock()
+		return c.resultForEntry(e, preloaded, allowChunking)
+	}
+	c.mu.Unlock()
+
+	key := hashMarkdownTextKey(content)
+
+	c.mu.Lock()
+	if e := c.entries[key]; e != nil && e.base.content == content {
+		c.hits++
+		preloaded := e.chunked
+		c.mu.Unlock()
+		return c.resultForEntry(e, preloaded, allowChunking)
+	}
+	c.mu.Unlock()
+
+	hasTables := false
+	if strings.Contains(content, "|") {
+		hasTables = len(client.ExtractMarkdownTables(content)) > 0
+	}
+	var outline []protocol.OutlineHeading
+	if strings.Contains(content, "#") {
+		outline = client.ExtractMarkdownOutline(content)
+	}
+
+	entry := &markdownMetaCacheEntry{
+		ptrKey: pk,
+		base: markdownContentMeta{
+			content:    content,
+			hasTables:  hasTables,
+			hasOutline: len(outline) >= 2,
+			outline:    outline,
+			chunks:     []string{content},
+		},
+	}
+	if allowChunking && len(content) > largeMarkdownChunkThreshold {
+		chunks := splitMarkdownIntoSafeBlocks(content, largeMarkdownChunkTargetBytes)
+		if len(chunks) <= 1 {
+			entry.chunked = &entry.base
+		} else {
+			cp := entry.base
+			cp.chunks = chunks
+			entry.chunked = &cp
+		}
+	}
+	preloaded := entry.chunked
+
+	c.mu.Lock()
+	c.misses++
+	maxN := c.maxEntries
+	if maxN <= 0 {
+		maxN = markdownMetaCacheMaxEntries
+	}
+	if prev, exists := c.entries[key]; exists {
+		if prev != nil && c.byPtr[prev.ptrKey] == prev {
+			delete(c.byPtr, prev.ptrKey)
+		}
+		c.entries[key] = entry
+		c.byPtr[pk] = entry
+	} else {
+		for len(c.entries) >= maxN && len(c.order) > 0 {
+			evictKey := c.order[0]
+			c.order = c.order[1:]
+			if evicted, ok := c.entries[evictKey]; ok {
+				if evicted != nil && c.byPtr[evicted.ptrKey] == evicted {
+					delete(c.byPtr, evicted.ptrKey)
+				}
+				delete(c.entries, evictKey)
+			}
+		}
+		if cap(c.order) > 4*maxN && len(c.order) <= maxN {
+			c.order = append([]markdownTextCacheKey(nil), c.order...)
+		}
+		c.entries[key] = entry
+		c.byPtr[pk] = entry
+		c.order = append(c.order, key)
+	}
+	c.mu.Unlock()
+
+	return c.resultForEntry(entry, preloaded, allowChunking)
+}
+
+func isBlankMarkdownLine(line string) bool {
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case ' ', '\t', '\r':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isATXHeadingLine(line string) bool {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	if i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		return false
+	}
+	hashes := 0
+	for i < len(line) && line[i] == '#' {
+		hashes++
+		i++
+	}
+	if hashes == 0 || hashes > 6 {
+		return false
+	}
+	if i >= len(line) {
+		return true
+	}
+	return line[i] == ' ' || line[i] == '\t' || line[i] == '\r'
+}
+
+func parseMarkdownFenceOpen(line string) (fenceChar byte, fenceLen int, ok bool) {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	if i >= len(line) {
+		return 0, 0, false
+	}
+	ch := line[i]
+	if ch != '`' && ch != '~' {
+		return 0, 0, false
+	}
+	n := 0
+	for i+n < len(line) && line[i+n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, false
+	}
+	if ch == '`' && strings.IndexByte(line[i+n:], '`') >= 0 {
+		return 0, 0, false
+	}
+	return ch, n, true
+}
+
+func isMarkdownFenceClose(line string, fenceChar byte, fenceLen int) bool {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	if i >= len(line) || line[i] != fenceChar {
+		return false
+	}
+	n := 0
+	for i+n < len(line) && line[i+n] == fenceChar {
+		n++
+	}
+	if n < fenceLen {
+		return false
+	}
+	for j := i + n; j < len(line); j++ {
+		if line[j] != ' ' && line[j] != '\t' && line[j] != '\r' {
+			return false
+		}
+	}
+	return true
+}
+
+// splitMarkdownIntoSafeBlocks splits a large completed Markdown document into
+// virtualizable block-level chunks (~targetBytes each) strictly at top-level
+// blank lines or before ATX headings outside fenced code blocks and GFM pipe
+// tables, so fences and tables are never split in half.
+func splitMarkdownIntoSafeBlocks(content string, targetBytes int) []string {
+	if targetBytes <= 0 {
+		targetBytes = largeMarkdownChunkTargetBytes
+	}
+	if len(content) <= targetBytes {
+		return []string{content}
+	}
+
+	est := len(content)/targetBytes + 2
+	chunks := make([]string, 0, est)
+	chunkStarts := make([]int, 0, est)
+
+	chunkStart := 0
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+	inTable := false
+	skippingBlanks := false
+
+	for pos := 0; pos < len(content); {
+		lineStart := pos
+		nl := strings.IndexByte(content[pos:], '\n')
+		var lineEnd, nextPos int
+		if nl < 0 {
+			lineEnd = len(content)
+			nextPos = len(content)
+		} else {
+			lineEnd = pos + nl
+			nextPos = lineEnd + 1
+		}
+		line := content[lineStart:lineEnd]
+
+		if skippingBlanks {
+			if isBlankMarkdownLine(line) {
+				chunkStart = nextPos
+				pos = nextPos
+				continue
+			}
+			skippingBlanks = false
+			chunkStart = lineStart
+		}
+
+		if inFence {
+			if isMarkdownFenceClose(line, fenceChar, fenceLen) {
+				inFence = false
+				fenceChar = 0
+				fenceLen = 0
+			}
+			pos = nextPos
+			continue
+		}
+
+		if isBlankMarkdownLine(line) {
+			inTable = false
+			if lineStart > chunkStart && lineStart-chunkStart >= targetBytes {
+				chunk := strings.TrimRight(content[chunkStart:lineStart], "\r\n")
+				if chunk != "" {
+					chunks = append(chunks, chunk)
+					chunkStarts = append(chunkStarts, chunkStart)
+				}
+				chunkStart = nextPos
+				skippingBlanks = true
+			}
+			pos = nextPos
+			continue
+		}
+
+		if ch, n, ok := parseMarkdownFenceOpen(line); ok {
+			inFence = true
+			fenceChar = ch
+			fenceLen = n
+			inTable = false
+			pos = nextPos
+			continue
+		}
+
+		if !inTable && isATXHeadingLine(line) {
+			if lineStart > chunkStart && lineStart-chunkStart >= targetBytes {
+				chunk := strings.TrimRight(content[chunkStart:lineStart], "\r\n")
+				if chunk != "" {
+					chunks = append(chunks, chunk)
+					chunkStarts = append(chunkStarts, chunkStart)
+				}
+				chunkStart = lineStart
+			}
+			pos = nextPos
+			continue
+		}
+
+		if strings.IndexByte(line, '|') >= 0 {
+			inTable = true
+		} else {
+			inTable = false
+		}
+		pos = nextPos
+	}
+
+	if len(chunks) == 0 {
+		return []string{content}
+	}
+	if chunkStart < len(content) {
+		tail := strings.TrimRight(content[chunkStart:], "\r\n")
+		if tail != "" {
+			if len(tail) < largeMarkdownMinTailBytes && len(chunkStarts) > 0 {
+				lastStart := chunkStarts[len(chunkStarts)-1]
+				chunks[len(chunks)-1] = strings.TrimRight(content[lastStart:], "\r\n")
+			} else {
+				chunks = append(chunks, tail)
+			}
+		}
+	}
+	if len(chunks) <= 1 {
+		return []string{content}
+	}
+	return chunks
+}
+
+func (app *App) markdownOptsFor(withTableBlock bool) *markdown.Options {
+	if app.mdOpts.Theme == nil || app.mdPlainOpts.Theme == nil {
+		app.configureMarkdownOptions()
+	}
+	if withTableBlock {
+		return &app.mdOpts
+	}
+	return &app.mdPlainOpts
+}
+
 type timelineRowItem struct {
 	threadID   string
 	msgID      int
 	role       protocol.MessageRole
 	isPeerCard bool
+	chunkIdx   int
+	chunkCount int
 }
 
 type timelineRowKey struct {
 	threadID string
 	msgID    int
+	chunkIdx int
+}
+
+func logicalTimelineRowCount(items []timelineRowItem) int {
+	n := 0
+	for _, it := range items {
+		if it.chunkIdx == 0 {
+			n++
+		}
+	}
+	return n
+}
+
+func logicalTimelineRowItems(items []timelineRowItem) []timelineRowItem {
+	hasChunks := false
+	for _, it := range items {
+		if it.chunkIdx > 0 {
+			hasChunks = true
+			break
+		}
+	}
+	if !hasChunks {
+		return items
+	}
+	out := make([]timelineRowItem, 0, len(items))
+	for _, it := range items {
+		if it.chunkIdx == 0 {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func timelineRowToMsgIdx(items []timelineRowItem, rowIdx int) int {
+	if len(items) == 0 || rowIdx < 0 {
+		return -1
+	}
+	if rowIdx >= len(items) {
+		rowIdx = len(items) - 1
+	}
+	msgIdx := -1
+	for i := 0; i <= rowIdx; i++ {
+		if items[i].chunkIdx == 0 {
+			msgIdx++
+		}
+	}
+	if msgIdx < 0 {
+		return 0
+	}
+	return msgIdx
+}
+
+func timelineMsgToFirstRowIdx(items []timelineRowItem, msgIdx int) int {
+	if len(items) == 0 || msgIdx < 0 {
+		return -1
+	}
+	curMsg := -1
+	for i, it := range items {
+		if it.chunkIdx == 0 {
+			curMsg++
+			if curMsg == msgIdx {
+				return i
+			}
+		}
+	}
+	return len(items) - 1
+}
+
+func timelineMsgToLastRowIdx(items []timelineRowItem, msgIdx int) int {
+	first := timelineMsgToFirstRowIdx(items, msgIdx)
+	if first < 0 || first >= len(items) {
+		return first
+	}
+	cnt := items[first].chunkCount
+	if cnt <= 1 {
+		return first
+	}
+	last := first + cnt - 1
+	if last >= len(items) {
+		last = len(items) - 1
+	}
+	return last
+}
+
+func (app *App) buildTimelineRowItems() []timelineRowItem {
+	th := app.activeThread()
+	if th == nil || len(th.Messages) == 0 {
+		if dm := app.pendingDraftUserMessage(th); dm != nil {
+			return []timelineRowItem{{
+				threadID:   draftPendingThreadID,
+				msgID:      dm.ID,
+				role:       dm.Role,
+				isPeerCard: false,
+				chunkIdx:   0,
+				chunkCount: 1,
+			}}
+		}
+		return nil
+	}
+	out := make([]timelineRowItem, 0, len(th.Messages))
+	for _, msg := range th.Messages {
+		if msg == nil {
+			continue
+		}
+		chunkCount := 1
+		if msg.Role == protocol.RoleAssistant && msg.PeerCard == nil && msg.Done && len(msg.Content) > largeMarkdownChunkThreshold {
+			meta := app.cachedMarkdownMeta(msg.Content, true)
+			if len(meta.chunks) > 1 {
+				chunkCount = len(meta.chunks)
+			}
+		}
+		for ci := 0; ci < chunkCount; ci++ {
+			out = append(out, timelineRowItem{
+				threadID:   th.ID,
+				msgID:      msg.ID,
+				role:       msg.Role,
+				isPeerCard: msg.PeerCard != nil,
+				chunkIdx:   ci,
+				chunkCount: chunkCount,
+			})
+		}
+	}
+	return out
+}
+
+func (app *App) timelineFirstRowForMsgIdx(msgIdx int) int {
+	if msgIdx < 0 {
+		return 0
+	}
+	items := app.buildTimelineRowItems()
+	row := timelineMsgToFirstRowIdx(items, msgIdx)
+	if row < 0 {
+		return 0
+	}
+	return row
+}
+
+func (app *App) timelineRowRangeToMsgRange(firstRow, lastRow int) (firstMsg, lastMsg int, ok bool) {
+	items := app.buildTimelineRowItems()
+	if len(items) == 0 || lastRow < firstRow || firstRow < 0 || firstRow >= len(items) {
+		return 0, 0, false
+	}
+	if lastRow >= len(items) {
+		lastRow = len(items) - 1
+	}
+	firstMsg = timelineRowToMsgIdx(items, firstRow)
+	lastMsg = timelineRowToMsgIdx(items, lastRow)
+	if firstMsg < 0 || lastMsg < firstMsg {
+		return 0, 0, false
+	}
+	return firstMsg, lastMsg, true
+}
+
+func (app *App) timelineRowForOutlineHeading(msgIdx int, heading protocol.OutlineHeading) int {
+	items := app.buildTimelineRowItems()
+	firstRow := timelineMsgToFirstRowIdx(items, msgIdx)
+	if firstRow < 0 {
+		return 0
+	}
+	if firstRow >= len(items) || items[firstRow].chunkCount <= 1 {
+		return firstRow
+	}
+	msgs := app.activeTimelineMessages()
+	if msgIdx < 0 || msgIdx >= len(msgs) || msgs[msgIdx] == nil {
+		return firstRow
+	}
+	meta := app.cachedMarkdownMeta(msgs[msgIdx].Content, true)
+	for ci, chunk := range meta.chunks {
+		chunkMeta := app.cachedMarkdownMeta(chunk, false)
+		for _, ch := range chunkMeta.outline {
+			if (heading.Slug != "" && ch.Slug == heading.Slug) || (heading.Title != "" && ch.Title == heading.Title && ch.Level == heading.Level) {
+				target := firstRow + ci
+				if target < len(items) {
+					return target
+				}
+				return firstRow
+			}
+		}
+	}
+	return firstRow
 }
 
 const (
@@ -1149,35 +1754,12 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 
 	listItems := ui.NewMemoFunc(func() []timelineRowItem {
 		ensureString(&app.activeThreadIDSig).Get()
+		if app.timelineListRev != nil {
+			app.timelineListRev.Get()
+		}
 		app.timelineRev.Get()
-		app.sidebarRev.Get()
-		app.shellRev.Get()
-		th := app.activeThread()
-		if th == nil || len(th.Messages) == 0 {
-			if dm := app.pendingDraftUserMessage(th); dm != nil {
-				return []timelineRowItem{{
-					threadID:   draftPendingThreadID,
-					msgID:      dm.ID,
-					role:       dm.Role,
-					isPeerCard: false,
-				}}
-			}
-			return nil
-		}
-		out := make([]timelineRowItem, 0, len(th.Messages))
-		for _, msg := range th.Messages {
-			if msg == nil {
-				continue
-			}
-			out = append(out, timelineRowItem{
-				threadID:   th.ID,
-				msgID:      msg.ID,
-				role:       msg.Role,
-				isPeerCard: msg.PeerCard != nil,
-			})
-		}
-		return out
-	}, nil)
+		return app.buildTimelineRowItems()
+	}, slices.Equal)
 
 	ui.Column().Key("chat-pane").
 		Style(style.Width(style.Fill), style.Height(style.Fill)).
@@ -1222,11 +1804,14 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 				Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).
 				Children(func() {
 					listEl := bindList(&app.timelineList, ui.List(listItems, func(it timelineRowItem) timelineRowKey {
-						return timelineRowKey{threadID: it.threadID, msgID: it.msgID}
+						return timelineRowKey{threadID: it.threadID, msgID: it.msgID, chunkIdx: it.chunkIdx}
 					}, func(it timelineRowItem, r ui.ListRow) {
-						app.renderTimelineMessage(app.currentTheme(), it, r.Index)
+						logicalIdxFn := func() int {
+							return timelineRowToMsgIdx(listItems.Get(), r.Index())
+						}
+						app.renderTimelineMessage(app.currentTheme(), it, logicalIdxFn)
 					}))
-					listEl = listEl.FollowEnd()
+					listEl = listEl.EstimatedRowHeight(140).FollowEnd()
 					if app.motionEnabled {
 						listEl = listEl.FollowAnimation(ui.Smooth)
 					}
@@ -1321,12 +1906,10 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 			// so ui.List's internal bindItems watch (registered first on listItems)
 			// always updates the virtual list count before this watch calls ScrollToEnd.
 			type timelineScrollSyncSnap struct {
-				timelineRev  uint64
-				sidebarRev   uint64
-				shellRev     uint64
 				threadID     string
-				msgCount     int
+				rowCount     int
 				tailID       int
+				tailChunk    int
 				scrollY      float32
 				scrollMaxY   float32
 				atEnd        bool
@@ -1341,19 +1924,19 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 				tid := ""
 				cnt := len(items)
 				tailID := 0
+				tailChunk := 0
 				if cnt > 0 {
 					tid = items[0].threadID
 					tailID = items[cnt-1].msgID
+					tailChunk = items[cnt-1].chunkIdx
 				} else if th := app.activeThread(); th != nil {
 					tid = th.ID
 				}
 				return timelineScrollSyncSnap{
-					timelineRev:  app.timelineRev.Peek(),
-					sidebarRev:   app.sidebarRev.Peek(),
-					shellRev:     app.shellRev.Peek(),
 					threadID:     tid,
-					msgCount:     cnt,
+					rowCount:     cnt,
 					tailID:       tailID,
+					tailChunk:    tailChunk,
 					scrollY:      sy,
 					scrollMaxY:   sMaxY,
 					atEnd:        atEnd,
@@ -1362,7 +1945,9 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 				}
 			}, func(cur, _ timelineScrollSyncSnap) {
 				prevFocused := app.focusedMsgIdx
+				nextFocused := prevFocused
 				prevVisual := app.timelineVisualMsgIdx
+				items := listItems.Peek()
 				msgs := app.activeTimelineMessages()
 				if app.timelineVisualMsgIdx >= len(msgs) {
 					app.timelineVisualMsgIdx = -1
@@ -1377,6 +1962,28 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 					}
 				}
 
+				clampFocusedToVisible := func() bool {
+					firstRow, lastRow := app.timelineList.Visible()
+					if lastRow < firstRow || firstRow < 0 || firstRow >= len(items) {
+						return false
+					}
+					if lastRow >= len(items) {
+						lastRow = len(items) - 1
+					}
+					firstMsg := timelineRowToMsgIdx(items, firstRow)
+					lastMsg := timelineRowToMsgIdx(items, lastRow)
+					if firstMsg < 0 || lastMsg < firstMsg || lastMsg >= len(msgs) {
+						return false
+					}
+					if nextFocused < firstMsg {
+						nextFocused = firstMsg
+					}
+					if nextFocused > lastMsg {
+						nextFocused = lastMsg
+					}
+					return true
+				}
+
 				scrollChangedThisFrame := false
 				if cur.threadID != app.lastTimelineThreadID {
 					if app.lastTimelineThreadID != "" {
@@ -1389,8 +1996,8 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 						app.timelineProgrammaticScroll = true
 						app.timelinePinToLatest = true
 					}
-					if len(msgs) > 0 && (app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(msgs) || app.timelinePinToLatest) {
-						app.focusedMsgIdx = len(msgs) - 1
+					if len(msgs) > 0 && (nextFocused < 0 || nextFocused >= len(msgs) || app.timelinePinToLatest) {
+						nextFocused = len(msgs) - 1
 					}
 					app.lastTimelineThreadID = cur.threadID
 					app.lastTimelineMsgCount = len(msgs)
@@ -1418,7 +2025,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 						app.timelineScrollDetached = true
 					}
 					if app.timelinePinToLatest {
-						app.focusedMsgIdx = len(msgs) - 1
+						nextFocused = len(msgs) - 1
 						needJump := !cur.atEnd || (cur.scrollMaxY > 0 && cur.scrollY < cur.scrollMaxY-2)
 						if needJump {
 							app.timelineList.ScrollToEnd()
@@ -1430,33 +2037,26 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 							app.timelinePinToLatest = false
 						}
 					} else if msgsAdvanced {
-						wasFollowing := cur.atEnd || (app.lastTimelineMsgCount > 0 && app.focusedMsgIdx >= app.lastTimelineMsgCount-1)
+						wasFollowing := cur.atEnd || (app.lastTimelineMsgCount > 0 && nextFocused >= app.lastTimelineMsgCount-1)
 						if wasFollowing && app.timelineVisualMsgIdx < 0 {
-							app.focusedMsgIdx = len(msgs) - 1
+							nextFocused = len(msgs) - 1
 						}
 					} else if scrollChangedThisFrame && !wasProgrammatic && cur.scrollMaxY > 0 {
 						if cur.scrollY >= cur.scrollMaxY-4 || (scrollDelta > 0 && cur.atEnd) {
-							app.focusedMsgIdx = len(msgs) - 1
+							nextFocused = len(msgs) - 1
 							app.syncFocusToViewport = false
 							app.timelineScrollDetached = false
 							if !cur.atEnd {
 								app.timelineList.ScrollToEnd()
 							}
 						} else if cur.scrollY <= 1 {
-							app.focusedMsgIdx = 0
+							nextFocused = 0
 							app.syncFocusToViewport = false
 							app.timelineScrollDetached = true
 						} else {
 							app.timelineScrollDetached = true
 							app.syncFocusToViewport = true
-							if first, last := app.timelineList.Visible(); last >= first && first >= 0 && last < len(msgs) {
-								if app.focusedMsgIdx < first {
-									app.focusedMsgIdx = first
-								}
-								if app.focusedMsgIdx > last {
-									app.focusedMsgIdx = last
-								}
-							}
+							clampFocusedToVisible()
 						}
 					}
 					app.lastTimelineMsgCount = len(msgs)
@@ -1470,25 +2070,22 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 
 				if app.syncFocusToViewport && len(msgs) > 0 {
 					if cur.scrollMaxY > 0 && cur.scrollY >= cur.scrollMaxY-2 {
-						app.focusedMsgIdx = len(msgs) - 1
+						nextFocused = len(msgs) - 1
 						app.syncFocusToViewport = false
 					} else if cur.scrollMaxY > 0 && cur.scrollY <= 1 {
-						app.focusedMsgIdx = 0
+						nextFocused = 0
 						app.syncFocusToViewport = false
-					} else if first, last := app.timelineList.Visible(); last >= first && first >= 0 && last < len(msgs) {
-						if app.focusedMsgIdx < first {
-							app.focusedMsgIdx = first
-						}
-						if app.focusedMsgIdx > last {
-							app.focusedMsgIdx = last
-						}
-						if !scrollChangedThisFrame {
-							app.syncFocusToViewport = false
-						}
+					} else if clampFocusedToVisible() && !scrollChangedThisFrame {
+						app.syncFocusToViewport = false
 					}
 				}
 
-				if app.focusedMsgIdx != prevFocused || app.timelineVisualMsgIdx != prevVisual {
+				if nextFocused != prevFocused {
+					app.setFocusedMsgIdx(nextFocused)
+				} else if app.focusedMsgIdxSig != nil && app.focusedMsgIdxSig.Peek() != nextFocused {
+					app.focusedMsgIdxSig.Set(nextFocused)
+				}
+				if app.timelineVisualMsgIdx != prevVisual {
 					app.notifyTimeline()
 				}
 			})
@@ -1496,7 +2093,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 			// Long-conversation turn rail: right side, hugging the scrollbar track,
 			// only when the conversation is long enough to scroll (signoff D8-B).
 			ui.Show(func() bool {
-				return timelineShowsTurnRail(len(listItems.Get()), app.timelineScroll.MaxY())
+				return timelineShowsTurnRail(logicalTimelineRowCount(listItems.Get()), app.timelineScroll.MaxY())
 			}, func() {
 				app.renderTimelineTurnRail(app.currentTheme(), listItems)
 			})
@@ -1793,6 +2390,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 	// (Normal / Visual / OpPending in CtxTimeline); CtxChat and the composer
 	// never show it (signoff 5.2).
 	isFocusedFn := func() bool {
+		ensureInt(&app.focusedMsgIdxSig).Get()
 		app.timelineRev.Get()
 		app.vimRev.Get()
 		if !app.vimEnabled {
@@ -1833,7 +2431,15 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 		// with the message's first line, instead of a full-height left border
 		// (which ran parallel to the expanded thinking rail).
 		tickY := timelineFocusTickOffset(item.role)
-		col := ui.Column().Key(fmt.Sprintf("timeline-msg-col-%d", msgID)).
+		colKey := fmt.Sprintf("timeline-msg-col-%d", msgID)
+		if item.chunkIdx > 0 {
+			colKey = fmt.Sprintf("timeline-msg-col-%d-c%d", msgID, item.chunkIdx)
+		}
+		colGap := float32(8)
+		if item.chunkCount > 1 && item.chunkIdx > 0 && item.chunkIdx < item.chunkCount-1 {
+			colGap = 0
+		}
+		col := ui.Column().Key(colKey).
 			Style(
 				style.Grow(1),
 				style.MaxWidth(func() style.Length {
@@ -1844,33 +2450,39 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 					}
 					return style.Px(760)
 				}),
-				style.Gap(8),
+				style.Gap(colGap),
 				style.Padding(0, 0, 0, timelineFocusSlotW),
 			)
 
-		tickFocused := false
-		tickCol := style.Transparent
-		ui.Effect(func() {
-			app.themeRev.Get()
-			focused := isFocusedFn()
-			visual := isVisualFn()
-			spec := app.currentTheme()
-			tickFocused = focused
-			if !focused {
-				tickCol = spec.Transparent
-			} else if visual {
-				tickCol = spec.StatusVisual.Alpha(0.8)
-			} else {
-				tickCol = style.Palette.Accent.Alpha(0.6)
-			}
-			col.Repaint()
-		})
-		col.Draw(func(p *ui.Painter, r ui.Rect) {
-			if !tickFocused {
-				return
-			}
-			p.Fill(ui.Rect{X: r.X, Y: r.Y + tickY, W: timelineFocusTickW, H: timelineFocusTickH}, tickCol, timelineFocusTickW/2)
-		})
+		if item.chunkIdx == 0 {
+			tickFocused := false
+			tickCol := style.Transparent
+			ui.Effect(func() {
+				app.themeRev.Get()
+				focused := isFocusedFn()
+				visual := isVisualFn()
+				spec := app.currentTheme()
+				nextCol := spec.Transparent
+				if focused {
+					if visual {
+						nextCol = spec.StatusVisual.Alpha(0.8)
+					} else {
+						nextCol = style.Palette.Accent.Alpha(0.6)
+					}
+				}
+				if focused != tickFocused || nextCol != tickCol {
+					tickFocused = focused
+					tickCol = nextCol
+					col.Repaint()
+				}
+			})
+			col.Draw(func(p *ui.Painter, r ui.Rect) {
+				if !tickFocused {
+					return
+				}
+				p.Fill(ui.Rect{X: r.X, Y: r.Y + tickY, W: timelineFocusTickW, H: timelineFocusTickH}, tickCol, timelineFocusTickW/2)
+			})
+		}
 
 		col.Children(func() {
 			if item.isPeerCard {
@@ -2086,23 +2698,49 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 			}
 
 			// Assistant: Harness provenance + Thinking disclosure + Activity summary & details + Content + Files Changed Chip
-			app.renderAssistantHarnessAndThought(app.currentTheme(), threadID, msgID, msgIdxFn)
-			ui.DynamicOn(func() *timelineMessage {
-				app.timelineRev.Get()
-				app.sidebarRev.Get()
-				app.shellRev.Get()
-				_, curMsg := resolve()
-				return curMsg
-			}, func(curMsg *timelineMessage) {
+			isFirstChunk := item.chunkIdx == 0
+			isLastChunk := item.chunkCount <= 1 || item.chunkIdx >= item.chunkCount-1
+			isChunked := item.chunkCount > 1
+
+			if isFirstChunk {
+				app.renderAssistantHarnessAndThought(app.currentTheme(), threadID, msgID, msgIdxFn)
+				ui.DynamicOn(func() *timelineMessage {
+					app.timelineRev.Get()
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					_, curMsg := resolve()
+					return curMsg
+				}, func(curMsg *timelineMessage) {
+					if curMsg == nil {
+						return
+					}
+					app.renderTimelineActivitySection(app.currentTheme(), curMsg)
+				})
+			}
+
+			chunkTextFor := func(curMsg *timelineMessage) string {
 				if curMsg == nil {
-					return
+					return ""
 				}
-				app.renderTimelineActivitySection(app.currentTheme(), curMsg)
-			})
+				if !isChunked {
+					return curMsg.Content
+				}
+				meta := app.cachedMarkdownMeta(curMsg.Content, true)
+				if item.chunkIdx >= 0 && item.chunkIdx < len(meta.chunks) {
+					return meta.chunks[item.chunkIdx]
+				}
+				if isFirstChunk {
+					return curMsg.Content
+				}
+				return ""
+			}
 
 			type asstBodyKey struct {
 				isVisual         bool
 				hasFocusedCode   bool
+				useTableOpts     bool
+				chunkIdx         int
+				chunkCount       int
 				flashQuery       string
 				searchQuery      string
 				highlightContent string
@@ -2114,17 +2752,31 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 				fq := flashQueryFn()
 				sq := app.activeTimelineSearchQuery()
 				hc := ""
-				if fq != "" || sq != "" {
-					if _, curMsg := resolve(); curMsg != nil {
+				useTableOpts := false
+				if _, curMsg := resolve(); curMsg != nil {
+					if isFirstChunk && (fq != "" || sq != "") {
 						hc = curMsg.Content
 						if sq != "" && curMsg.ThoughtOpen && curMsg.ThoughtText != "" {
 							hc += "\x00" + curMsg.ThoughtText
 						}
 					}
+					if isChunked {
+						ct := chunkTextFor(curMsg)
+						if strings.Contains(ct, "|") {
+							useTableOpts = app.cachedMarkdownMeta(ct, false).hasTables
+						}
+					} else if curMsg.Done {
+						useTableOpts = app.cachedMarkdownMeta(curMsg.Content, false).hasTables
+					} else {
+						useTableOpts = strings.Contains(curMsg.Content, "|") && strings.Contains(curMsg.Content, "-")
+					}
 				}
 				return asstBodyKey{
 					isVisual:         isVisualFn(),
-					hasFocusedCode:   hasFocusedCodeFn(),
+					hasFocusedCode:   isFirstChunk && hasFocusedCodeFn(),
+					useTableOpts:     useTableOpts,
+					chunkIdx:         item.chunkIdx,
+					chunkCount:       item.chunkCount,
 					flashQuery:       fq,
 					searchQuery:      sq,
 					highlightContent: hc,
@@ -2133,6 +2785,9 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 			}, func(k asstBodyKey) {
 				spec := app.currentTheme()
 				if k.isVisual {
+					if !isFirstChunk {
+						return
+					}
 					ui.Column().Key(fmt.Sprintf("timeline-visual-card-%d", msgID)).
 						Style(
 							style.Width(style.Fill),
@@ -2152,6 +2807,9 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 					app.renderTimelineCodeFocusedPill(msgID)
 				}
 				if k.flashQuery != "" {
+					if !isFirstChunk {
+						return
+					}
 					idx := ui.Untrack(msgIdxFn)
 					if _, curMsg := resolve(); curMsg != nil {
 						if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), curMsg.Content, style.Palette.Text) {
@@ -2159,37 +2817,59 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 						}
 					}
 				}
-				if k.searchQuery != "" {
+				if isFirstChunk && k.searchQuery != "" {
 					if _, curMsg := resolve(); curMsg != nil {
 						app.renderAssistantSearchSnippetPill(spec, curMsg, k.searchQuery)
 					}
 				}
-				mv := markdown.Stream(
-					func() string {
-						app.timelineRev.Get()
-						_, curMsg := resolve()
-						if curMsg == nil {
-							return ""
-						}
-						return curMsg.Content
-					},
-					func() bool {
-						app.timelineRev.Get()
-						_, curMsg := resolve()
-						if curMsg == nil {
-							return true
-						}
-						return curMsg.Done || !app.shouldAnimateThinkingIn(c)
-					},
-					&app.mdOpts,
-				)
-				if app.activeMarkdownViews == nil {
-					app.activeMarkdownViews = make(map[int]*markdown.ViewElement)
+				mdOpts := app.markdownOptsFor(k.useTableOpts)
+				var mv *markdown.ViewElement
+				if isChunked {
+					mv = markdown.View(
+						func() string {
+							app.timelineRev.Get()
+							_, curMsg := resolve()
+							return chunkTextFor(curMsg)
+						},
+						mdOpts,
+					)
+				} else {
+					mv = markdown.Stream(
+						func() string {
+							app.timelineRev.Get()
+							_, curMsg := resolve()
+							if curMsg == nil {
+								return ""
+							}
+							return curMsg.Content
+						},
+						func() bool {
+							app.timelineRev.Get()
+							_, curMsg := resolve()
+							if curMsg == nil {
+								return true
+							}
+							return curMsg.Done || !app.shouldAnimateThinkingIn(c)
+						},
+						mdOpts,
+					)
 				}
-				app.activeMarkdownViews[msgID] = mv
+				if isFirstChunk {
+					if app.activeMarkdownViews == nil {
+						app.activeMarkdownViews = make(map[int]*markdown.ViewElement)
+					}
+					app.activeMarkdownViews[msgID] = mv
+					ui.OnCleanup(func() {
+						if app.activeMarkdownViews != nil && app.activeMarkdownViews[msgID] == mv {
+							delete(app.activeMarkdownViews, msgID)
+						}
+					})
+				}
 			})
 
-			app.renderTimelineAssistantFooter(threadID, msgID, msgIdxFn)
+			if isLastChunk {
+				app.renderTimelineAssistantFooter(threadID, msgID, msgIdxFn)
+			}
 		})
 	})
 }
@@ -2477,7 +3157,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 					})
 
 					headerRow.OnClick(func() {
-						app.focusedMsgIdx = ui.Untrack(msgIdxFn)
+						app.setFocusedMsgIdx(ui.Untrack(msgIdxFn))
 						_, curMsg, _ := resolvePeer()
 						if curMsg == nil {
 							return
@@ -2872,6 +3552,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 								// 3. Markdown body (preserving Visual / Flash / Search highlight branches).
 								type peerBodyKey struct {
 									isVisual      bool
+									useTableOpts  bool
 									flashQuery    string
 									searchQuery   string
 									highlightBody string
@@ -2887,13 +3568,16 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 									}
 									sq := app.activeTimelineSearchQuery()
 									hb := ""
-									if fq != "" || sq != "" {
-										if _, _, pc := resolvePeer(); pc != nil {
+									useTableOpts := false
+									if _, _, pc := resolvePeer(); pc != nil {
+										if fq != "" || sq != "" {
 											hb = pc.Body
 										}
+										useTableOpts = app.cachedMarkdownMeta(pc.Body, false).hasTables
 									}
 									return peerBodyKey{
 										isVisual:      isVisualFn(),
+										useTableOpts:  useTableOpts,
 										flashQuery:    fq,
 										searchQuery:   sq,
 										highlightBody: hb,
@@ -2935,7 +3619,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 												return pc.Body
 											},
 											func() bool { return true },
-											&app.mdOpts,
+											app.markdownOptsFor(k.useTableOpts),
 										)
 									})
 								})
@@ -5220,26 +5904,27 @@ func (app *App) renderTimelineTurnRail(_ ThemeSpec, listItems *ui.Memo[[]timelin
 			style.Align(style.Center),
 			style.Justify(style.Center),
 			style.Gap(func() float32 {
-				gap, _, _, _ := railMetrics(len(listItems.Get()))
+				gap, _, _, _ := railMetrics(logicalTimelineRowCount(listItems.Get()))
 				return gap
 			}),
 		).
 		Children(func() {
 			ui.For(func() []turnRailEntry {
+				ensureInt(&app.focusedMsgIdxSig).Get()
 				app.timelineRev.Get()
-				items := listItems.Get()
+				logicalItems := logicalTimelineRowItems(listItems.Get())
 				activeMsgIdx := app.focusedMsgIdx
-				if activeMsgIdx < 0 || activeMsgIdx >= len(items) {
-					activeMsgIdx = len(items) - 1
+				if activeMsgIdx < 0 || activeMsgIdx >= len(logicalItems) {
+					activeMsgIdx = len(logicalItems) - 1
 				}
-				return sampleTurnRailEntries(items, activeMsgIdx, maxTurnRailTicks)
+				return sampleTurnRailEntries(logicalItems, activeMsgIdx, maxTurnRailTicks)
 			}, func(e turnRailEntry) timelineRowKey {
 				return timelineRowKey{threadID: e.threadID, msgID: e.msgID}
 			}, func(e turnRailEntry) {
 				i := e.idx
 				lblFn := func() string {
 					app.themeRev.Get()
-					total := len(listItems.Get())
+					total := logicalTimelineRowCount(listItems.Get())
 					return app.msgs().TimelineTurnRailLabel(i+1, total)
 				}
 				tick := ui.Box().Key(fmt.Sprintf("turn-rail-tick-%d", i)).
@@ -5252,8 +5937,9 @@ func (app *App) renderTimelineTurnRail(_ ThemeSpec, listItems *ui.Memo[[]timelin
 						style.Radius(RadiusPill),
 						style.Cursor(style.CursorPointer),
 						style.Dynamic(func() style.Attr {
+							ensureInt(&app.focusedMsgIdxSig).Get()
 							app.timelineRev.Get()
-							total := len(listItems.Get())
+							total := logicalTimelineRowCount(listItems.Get())
 							_, baseTickH, asstTickH, curTickH := railMetrics(total)
 							activeMsgIdx := app.focusedMsgIdx
 							if activeMsgIdx < 0 || activeMsgIdx >= total {
@@ -5279,25 +5965,26 @@ func (app *App) renderTimelineTurnRail(_ ThemeSpec, listItems *ui.Memo[[]timelin
 						}),
 					)
 				tick.OnClick(func() {
-					total := len(listItems.Peek())
-					app.focusedMsgIdx = i
+					items := listItems.Peek()
+					total := logicalTimelineRowCount(items)
+					app.setFocusedMsgIdx(i)
 					app.syncFocusToViewport = false
 					app.timelinePinToLatest = false
 					app.timelineProgrammaticScroll = true
-					if i == total-1 {
+					if i >= total-1 {
 						app.timelineScrollDetached = false
 						app.timelineList.ScrollToEnd()
 					} else {
+						targetRow := timelineMsgToFirstRowIdx(items, i)
 						app.timelineScrollDetached = true
 						app.timelineList.HoldPlace()
-						app.timelineList.ScrollIntoView(i)
+						app.timelineList.ScrollIntoView(targetRow)
 					}
 					if !app.vimEnabled {
 						app.blurWorkspaceRootFocus(vim.CtxTimeline)
 					} else {
 						app.returnToNormalFocus(vim.CtxTimeline)
 					}
-					app.notifyTimeline()
 				})
 			})
 		})

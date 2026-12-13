@@ -57,11 +57,13 @@ func (app *App) initSignals() {
 
 	// Layer D: fine-grained domain revision signals
 	app.activeThreadIDSig = ui.NewSignal("")
+	app.focusedMsgIdxSig = ui.NewSignal(0)
 	app.shellRev = ui.NewSignal(uint64(0))
 	app.themeRev = ui.NewSignal(uint64(0))
 	app.vimRev = ui.NewSignal(uint64(0))
 	app.sidebarRev = ui.NewSignal(uint64(0))
 	app.timelineRev = ui.NewSignal(uint64(0))
+	app.timelineListRev = ui.NewSignal(uint64(0))
 	app.composerRev = ui.NewSignal(uint64(0))
 	app.diffRev = ui.NewSignal(uint64(0))
 	app.planRev = ui.NewSignal(uint64(0))
@@ -108,8 +110,9 @@ func (app *App) notifySidebar() {
 	app.syncActiveThreadIDSig()
 	app.bumpDomainRev(app.sidebarRev)
 }
-func (app *App) notifyTimeline()    { app.bumpDomainRev(app.timelineRev) }
-func (app *App) notifyComposer()    { app.bumpDomainRev(app.composerRev) }
+func (app *App) notifyTimeline()     { app.bumpDomainRev(app.timelineRev) }
+func (app *App) notifyTimelineList() { app.bumpDomainRev(app.timelineListRev) }
+func (app *App) notifyComposer()     { app.bumpDomainRev(app.composerRev) }
 func (app *App) notifyDiff()        { app.bumpDomainRev(app.diffRev) }
 func (app *App) notifyPlan()        { app.bumpDomainRev(app.planRev) }
 func (app *App) notifySettings()    { app.bumpDomainRev(app.settingsRev) }
@@ -130,6 +133,7 @@ func (app *App) notifyThreadSwitch(sidebarChanged bool) {
 		bumpRev(app.sidebarRev)
 	}
 	bumpRev(app.timelineRev)
+	bumpRev(app.timelineListRev)
 	bumpRev(app.composerRev)
 	bumpRev(app.diffRev)
 	bumpRev(app.planRev)
@@ -146,6 +150,7 @@ func (app *App) notifyWorkspace() {
 	bumpRev(app.shellRev)
 	bumpRev(app.sidebarRev)
 	bumpRev(app.timelineRev)
+	bumpRev(app.timelineListRev)
 	bumpRev(app.composerRev)
 	bumpRev(app.diffRev)
 	bumpRev(app.planRev)
@@ -164,6 +169,7 @@ func (app *App) notifyAll() {
 	bumpRev(app.vimRev)
 	bumpRev(app.sidebarRev)
 	bumpRev(app.timelineRev)
+	bumpRev(app.timelineListRev)
 	bumpRev(app.composerRev)
 	bumpRev(app.diffRev)
 	bumpRev(app.planRev)
@@ -205,19 +211,27 @@ func (app *App) planStepDraft(idx int, initial string) *ui.Signal[string] {
 // postUI schedules fn on the UI goroutine, using win.Update for live windows
 // and uiCtx.Post for headless ui.Tester instances.
 func (app *App) postUI(fn func()) {
+	_ = app.postUIScheduled(fn)
+}
+
+// postUIScheduled schedules fn on the UI goroutine and reports whether a live
+// window or mounted headless ui.Context accepted the callback.
+func (app *App) postUIScheduled(fn func()) bool {
 	if app == nil || fn == nil {
-		return
+		return false
 	}
 	if win := app.window(); win != nil {
 		win.Update(fn)
-		return
+		return true
 	}
 	app.uiCtxMu.Lock()
 	c := app.uiCtx
 	app.uiCtxMu.Unlock()
 	if c != nil {
 		c.Post(fn)
+		return true
 	}
+	return false
 }
 
 // drainAllAsyncAndSync drains queued background outcomes on the UI goroutine
@@ -237,6 +251,7 @@ func (app *App) drainAllAsyncAndSync() {
 		app.poolDirty.Store(true)
 	}
 	app.syncFromPoolIfNeeded()
+	app.drainPendingDiffParse()
 	if harnessSucceeded {
 		app.settleAsyncModelPickerSuccess()
 	}
@@ -252,7 +267,7 @@ func (app *App) ensureStandardComposerFocusReady() {
 	}
 	if th := app.activeThread(); th != nil && len(th.Messages) > 0 {
 		if app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(th.Messages) {
-			app.focusedMsgIdx = len(th.Messages) - 1
+			app.setFocusedMsgIdx(len(th.Messages) - 1)
 		}
 	}
 }
@@ -296,4 +311,24 @@ func ensureFloat32(p **ui.Signal[float32]) *ui.Signal[float32] {
 		*p = ui.NewSignal(float32(0))
 	}
 	return *p
+}
+
+func ensureInt(p **ui.Signal[int]) *ui.Signal[int] {
+	if *p == nil {
+		*p = ui.NewSignal(0)
+	}
+	return *p
+}
+
+// setFocusedMsgIdx updates focusedMsgIdx and its dedicated fine-grained signal
+// without bumping timelineRev so focus movement never invalidates message rows.
+func (app *App) setFocusedMsgIdx(idx int) {
+	if app == nil {
+		return
+	}
+	app.focusedMsgIdx = idx
+	sig := ensureInt(&app.focusedMsgIdxSig)
+	if sig.Peek() != idx {
+		sig.Set(idx)
+	}
 }

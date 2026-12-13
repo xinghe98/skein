@@ -389,8 +389,9 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 		hasTables := false
 		hasOutline := false
 		if canExport {
-			hasTables = len(client.ExtractMarkdownTables(curMsg.Content)) > 0
-			hasOutline = len(client.ExtractMarkdownOutline(curMsg.Content)) >= 2
+			meta := app.cachedMarkdownMeta(curMsg.Content, false)
+			hasTables = meta.hasTables
+			hasOutline = meta.hasOutline
 		}
 		return assistantFooterKey{
 			hasMetrics: curMsg.TurnMetrics.HasDisplayData(),

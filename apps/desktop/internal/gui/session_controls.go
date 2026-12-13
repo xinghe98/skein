@@ -217,29 +217,9 @@ func (app *App) worktreeSessionCount(projectID, worktreeID string) int {
 		return 0
 	}
 	if app.pool != nil {
-		snap := app.pool.Snapshot()
-		if app.usingLivePool || len(snap.Sessions) > 0 {
-			wts := snap.Worktrees[projectID]
-			if len(wts) == 0 {
-				if pg := app.projectByID(projectID); pg != nil {
-					wts = pg.Worktrees
-				}
-			}
-			targetKey := canonicalWorktreeKey(projectID, trimmedWT, wts)
-			count := 0
-			for _, sess := range snap.Sessions {
-				sessProjID := sess.ProjectID
-				if sessProjID == "" {
-					sessProjID = "proj-" + sess.HostID
-				}
-				if projectID != "" && sessProjID != projectID {
-					continue
-				}
-				if canonicalWorktreeKey(sessProjID, sess.WorktreeID, wts) == targetKey {
-					count++
-				}
-			}
-			return count
+		total, _, hasSessions := app.pool.ProjectWorktreeSessionCounts(projectID, trimmedWT)
+		if app.usingLivePool || hasSessions {
+			return total
 		}
 	}
 	pg := app.projectByID(projectID)

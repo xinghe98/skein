@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -58,6 +59,15 @@ type mergeConflictState struct {
 type pendingHookEvent struct {
 	Event vim.HookEvent
 	Meta  map[string]string
+}
+
+const asyncDiffParseThresholdBytes = 128 * 1024
+
+type pendingDiffParseOutcome struct {
+	seq      uint64
+	threadID string
+	patch    string
+	parsed   []editor.FilePatch
 }
 
 // canonicalWorktreeKey normalizes a session or worktree membership within a project
@@ -302,6 +312,43 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	acCommandsDone := app.pendingACCommandsDone
 	app.pendingACCommandsDone = nil
 	app.poolMu.Unlock()
+
+	hadAnyAsync := activeTID != "" ||
+		clearNotes ||
+		len(removedIDs) > 0 ||
+		sendingDone ||
+		approvalDone ||
+		openProjDone ||
+		openProjSucceeded ||
+		clearProjDraft ||
+		openProjID != "" ||
+		openProjErr != "" ||
+		draftSessDone ||
+		draftCreatedSessID != "" ||
+		draftRestoreText != "" ||
+		len(draftRestoreFiles) > 0 ||
+		draftRestoreWorktree ||
+		browseDirDone ||
+		browseDirPath != "" ||
+		browseDirErr != nil ||
+		harnessDone ||
+		harnessSucceeded ||
+		harnessErr != "" ||
+		worktreeDone ||
+		worktreeSucceeded ||
+		worktreeErr != "" ||
+		refreshModelsDone ||
+		len(peerPolicyResults) > 0 ||
+		len(toasts) > 0 ||
+		remoteErr != "" ||
+		len(planResults) > 0 ||
+		len(errs) > 0 ||
+		len(hooks) > 0 ||
+		len(acFilesDone) > 0 ||
+		len(acCommandsDone) > 0
+	if !hadAnyAsync {
+		return false
+	}
 
 	for _, d := range acFilesDone {
 		delete(app.composerACFilesInFlight, d.key)
@@ -642,8 +689,7 @@ func (app *App) refreshOpenedProjectAsync(hostID, projectID string) {
 		// when OpenProject already populated them) and fetch per-worktree diffs best-effort.
 		go func() {
 			defer wg.Done()
-			snap := app.pool.Snapshot()
-			wts := snap.Worktrees[pid]
+			wts := app.pool.ProjectWorktrees(pid)
 			if len(wts) == 0 {
 				var err error
 				wts, err = app.pool.ListWorktrees(callCtx, hid, pid)
@@ -651,7 +697,7 @@ func (app *App) refreshOpenedProjectAsync(hostID, projectID string) {
 					return
 				}
 			}
-			if _, hasBranches := app.pool.Snapshot().Branches[pid]; !hasBranches && callCtx.Err() == nil {
+			if _, hasBranches := app.pool.ProjectBranches(pid); !hasBranches && callCtx.Err() == nil {
 				_, _ = app.pool.ListBranches(callCtx, hid, pid)
 			}
 			sem := make(chan struct{}, 6)
@@ -720,15 +766,412 @@ func (app *App) SyncFromPool() {
 	app.syncFromPool()
 }
 
+type sidebarThreadMeta struct {
+	projectID           string
+	projectName         string
+	iconHash            string
+	hostID              string
+	hostCapsule         string
+	parentSessionID     string
+	worktreeID          string
+	branch              string
+	isMainWT            bool
+	sharedWorktreeCount int
+	title               string
+	age                 string
+	status              protocol.SessionStatus
+	running             bool
+	unread              bool
+	muted               bool
+	additions           int
+	deletions           int
+	hasPendingAppr      bool
+	apprID              string
+	apprSummary         string
+	hasLastErr          bool
+	lastErrCode         protocol.ErrorCode
+	lastErrMsg          string
+	overlapCount        int
+	harness             protocol.HarnessKind
+	modelLabel          string
+	effort              string
+	accessMode          protocol.AccessMode
+}
+
+type activeThreadHeaderMeta struct {
+	projectID       string
+	projectName     string
+	hostID          string
+	hostCapsule     string
+	parentSessionID string
+	title           string
+	additions       int
+	deletions       int
+	branch          string
+	worktreeID      string
+}
+
+type activeThreadComposerMeta struct {
+	status              protocol.SessionStatus
+	running             bool
+	capabilities        protocol.Capabilities
+	harness             protocol.HarnessKind
+	modelLabel          string
+	effort              string
+	accessMode          protocol.AccessMode
+	worktreeID          string
+	branch              string
+	sharedWorktreeCount int
+	queuedCount         int
+	hasPendingAppr      bool
+	apprID              string
+	hasLastErr          bool
+	overlapCount        int
+	ctxValid            bool
+	ctxUsedTokens       int64
+	ctxMaxTokens        int64
+	ctxLevel            client.ContextUsageLevel
+	ctxIsLive           bool
+}
+
+type activeThreadTimelineMeta struct {
+	status         protocol.SessionStatus
+	running        bool
+	queuedCount    int
+	hasPendingAppr bool
+	apprID         string
+	apprSummary    string
+	hasLastErr     bool
+	lastErrCode    protocol.ErrorCode
+	lastErrMsg     string
+	overlapCount   int
+	title          string
+	harness        protocol.HarnessKind
+	modelLabel     string
+	effort         string
+	accessMode     protocol.AccessMode
+	branch         string
+	additions      int
+	deletions      int
+	presenceTool   string
+	presenceFiles  int
+}
+
+type activeThreadMetaSnapshot struct {
+	header   activeThreadHeaderMeta
+	composer activeThreadComposerMeta
+	timeline activeThreadTimelineMeta
+}
+
+func captureSidebarThreadMeta(th *threadItem) sidebarThreadMeta {
+	if th == nil {
+		return sidebarThreadMeta{}
+	}
+	meta := sidebarThreadMeta{
+		projectID:           th.ProjectID,
+		projectName:         th.ProjectName,
+		iconHash:            th.IconHash,
+		hostID:              th.HostID,
+		hostCapsule:         th.HostCapsule,
+		parentSessionID:     th.ParentSessionID,
+		worktreeID:          th.WorktreeID,
+		branch:              th.SourceBranch(),
+		isMainWT:            th.IsMainWorktree,
+		sharedWorktreeCount: th.SharedWorktreeCount,
+		title:               th.Title,
+		age:                 th.Age,
+		status:              th.Status,
+		running:             isThreadRunningItem(th),
+		unread:              th.Unread,
+		muted:               th.Muted,
+		additions:           th.Additions,
+		deletions:           th.Deletions,
+		hasPendingAppr:      th.PendingApproval != nil,
+		hasLastErr:          th.LastError != nil,
+		overlapCount:        th.OverlapCount,
+		harness:             th.Harness,
+		modelLabel:          th.ModelLabel,
+		effort:              th.ReasoningEffort,
+		accessMode:          th.AccessMode,
+	}
+	if th.PendingApproval != nil {
+		meta.apprID = th.PendingApproval.ApprovalID
+		meta.apprSummary = approvalRequestSummary(th.PendingApproval)
+	}
+	if th.LastError != nil {
+		meta.lastErrCode = th.LastError.Error.ErrorCode
+		meta.lastErrMsg = th.LastError.Error.Message
+	}
+	return meta
+}
+
+func captureActiveThreadMeta(th *threadItem) activeThreadMetaSnapshot {
+	if th == nil {
+		return activeThreadMetaSnapshot{}
+	}
+	running := isThreadRunningItem(th)
+	branch := th.SourceBranch()
+	apprID := ""
+	apprSummary := ""
+	if th.PendingApproval != nil {
+		apprID = th.PendingApproval.ApprovalID
+		apprSummary = approvalRequestSummary(th.PendingApproval)
+	}
+	var lastErrCode protocol.ErrorCode
+	lastErrMsg := ""
+	if th.LastError != nil {
+		lastErrCode = th.LastError.Error.ErrorCode
+		lastErrMsg = th.LastError.Error.Message
+	}
+	var ctxValid, ctxIsLive bool
+	var ctxUsed, ctxMax int64
+	var ctxLevel client.ContextUsageLevel
+	if th.ContextUsage != nil && th.ContextUsage.Valid() {
+		ctxValid = true
+		ctxUsed = th.ContextUsage.UsedTokens
+		ctxMax = th.ContextUsage.MaxTokens
+		ctxLevel = th.ContextUsage.Level
+		ctxIsLive = th.ContextUsage.IsLive
+	}
+	presenceTool := ""
+	presenceFiles := 0
+	if th.PeerPresence != nil {
+		presenceTool = th.PeerPresence.ActiveTool
+		presenceFiles = len(th.PeerPresence.TouchedFiles)
+	}
+	return activeThreadMetaSnapshot{
+		header: activeThreadHeaderMeta{
+			projectID:       th.ProjectID,
+			projectName:     th.ProjectName,
+			hostID:          th.HostID,
+			hostCapsule:     th.HostCapsule,
+			parentSessionID: th.ParentSessionID,
+			title:           th.Title,
+			additions:       th.Additions,
+			deletions:       th.Deletions,
+			branch:          branch,
+			worktreeID:      th.WorktreeID,
+		},
+		composer: activeThreadComposerMeta{
+			status:              th.Status,
+			running:             running,
+			capabilities:        th.Capabilities,
+			harness:             th.Harness,
+			modelLabel:          th.ModelLabel,
+			effort:              th.ReasoningEffort,
+			accessMode:          th.AccessMode,
+			worktreeID:          th.WorktreeID,
+			branch:              branch,
+			sharedWorktreeCount: th.SharedWorktreeCount,
+			queuedCount:         len(th.QueuedTurns),
+			hasPendingAppr:      th.PendingApproval != nil,
+			apprID:              apprID,
+			hasLastErr:          th.LastError != nil,
+			overlapCount:        th.OverlapCount,
+			ctxValid:            ctxValid,
+			ctxUsedTokens:       ctxUsed,
+			ctxMaxTokens:        ctxMax,
+			ctxLevel:            ctxLevel,
+			ctxIsLive:           ctxIsLive,
+		},
+		timeline: activeThreadTimelineMeta{
+			status:         th.Status,
+			running:        running,
+			queuedCount:    len(th.QueuedTurns),
+			hasPendingAppr: th.PendingApproval != nil,
+			apprID:         apprID,
+			apprSummary:    apprSummary,
+			hasLastErr:     th.LastError != nil,
+			lastErrCode:    lastErrCode,
+			lastErrMsg:     lastErrMsg,
+			overlapCount:   th.OverlapCount,
+			title:          th.Title,
+			harness:        th.Harness,
+			modelLabel:     th.ModelLabel,
+			effort:         th.ReasoningEffort,
+			accessMode:     th.AccessMode,
+			branch:         branch,
+			additions:      th.Additions,
+			deletions:      th.Deletions,
+			presenceTool:   presenceTool,
+			presenceFiles:  presenceFiles,
+		},
+	}
+}
+
+func hostsStateChanged(prev, next []client.HostState) bool {
+	if len(prev) != len(next) {
+		return true
+	}
+	for i := range prev {
+		a, b := prev[i], next[i]
+		if a.Host.ID != b.Host.ID ||
+			a.Host.Name != b.Host.Name ||
+			a.Host.Mode != b.Host.Mode ||
+			a.Host.Address != b.Host.Address ||
+			a.Host.Connected != b.Host.Connected ||
+			a.Host.DaemonVersion != b.Host.DaemonVersion ||
+			a.ActiveMode != b.ActiveMode ||
+			a.Phase != b.Phase {
+			return true
+		}
+		if (a.Phase == client.PhaseSyncingSeq || b.Phase == client.PhaseSyncingSeq) &&
+			(a.SyncLocalSeq != b.SyncLocalSeq || a.SyncTargetSeq != b.SyncTargetSeq) {
+			return true
+		}
+		if (a.LastError == nil) != (b.LastError == nil) {
+			return true
+		}
+		if a.LastError != nil && (a.LastError.ErrorCode != b.LastError.ErrorCode || a.LastError.Message != b.LastError.Message) {
+			return true
+		}
+		if len(a.Harnesses) != len(b.Harnesses) {
+			return true
+		}
+		for j := range a.Harnesses {
+			ha, hb := a.Harnesses[j], b.Harnesses[j]
+			if ha.Kind != hb.Kind || ha.Available != hb.Available || ha.DisplayName != hb.DisplayName || len(ha.Models) != len(hb.Models) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func projectsListChanged(prev, next []*projectGroup) bool {
+	if len(prev) != len(next) {
+		return true
+	}
+	for i := range prev {
+		a, b := prev[i], next[i]
+		if a == nil || b == nil {
+			if a != b {
+				return true
+			}
+			continue
+		}
+		if a.ID != b.ID ||
+			a.HostID != b.HostID ||
+			a.Name != b.Name ||
+			a.HostCapsule != b.HostCapsule ||
+			a.RootPath != b.RootPath ||
+			a.DefaultBranch != b.DefaultBranch ||
+			a.WorkspaceKind != b.WorkspaceKind ||
+			a.IconHash != b.IconHash ||
+			len(a.Worktrees) != len(b.Worktrees) ||
+			len(a.Branches) != len(b.Branches) {
+			return true
+		}
+		for j := range a.Worktrees {
+			wa, wb := a.Worktrees[j], b.Worktrees[j]
+			if wa.ID != wb.ID || wa.Name != wb.Name || wa.Path != wb.Path || wa.Branch != wb.Branch ||
+				wa.BaseBranch != wb.BaseBranch || wa.IsMain != wb.IsMain || wa.Dirty != wb.Dirty ||
+				wa.Additions != wb.Additions || wa.Deletions != wb.Deletions || wa.ChangedFiles != wb.ChangedFiles {
+				return true
+			}
+		}
+		for j := range a.Branches {
+			if a.Branches[j].Name != b.Branches[j].Name || a.Branches[j].WorktreeID != b.Branches[j].WorktreeID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func collectThreadIDs(list []*threadItem) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]string, len(list))
+	for i, th := range list {
+		if th != nil {
+			out[i] = th.ID
+		}
+	}
+	return out
+}
+
+func threadIDOrderEqual(prev []string, next []*threadItem) bool {
+	if len(prev) != len(next) {
+		return false
+	}
+	for i, id := range prev {
+		if next[i] == nil || next[i].ID != id {
+			return false
+		}
+	}
+	return true
+}
+
+func timelineMessageIDsMatch(prevIDs []int, next []*timelineMessage) bool {
+	if len(prevIDs) != len(next) {
+		return false
+	}
+	for i, id := range prevIDs {
+		if next[i] == nil || next[i].ID != id {
+			return false
+		}
+	}
+	return true
+}
+
+func diffFileStatsEqual(a, b []protocol.DiffFileStat) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Path != b[i].Path ||
+			a[i].OldPath != b[i].OldPath ||
+			a[i].Status != b[i].Status ||
+			a[i].Additions != b[i].Additions ||
+			a[i].Deletions != b[i].Deletions ||
+			a[i].Binary != b[i].Binary ||
+			a[i].SizeBytes != b[i].SizeBytes ||
+			a[i].Category != b[i].Category ||
+			a[i].BackupID != b[i].BackupID {
+			return false
+		}
+	}
+	return true
+}
+
+func planStepsEqual(a, b []protocol.PlanStep) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func (app *App) syncFromPool() {
 	if app.pool == nil {
 		return
 	}
+	wasSynced := app.poolEverSynced
+	wasUsingLivePool := app.usingLivePool
+	prevHosts := app.hosts
+	prevProjects := app.projects
+	prevFlatOrder := collectThreadIDs(app.flatThreads)
+	prevPeerPolicyMode := app.peerPolicyMode
+	prevPeerAmbientMode := app.peerAmbientMode
+	prevPeerSteer := app.peerSteerOnConflict
+	prevSecSig := ""
+	if app.securityAlert != nil {
+		prevSecSig = app.securityAlert.Signature
+	}
+
 	app.poolEverSynced = true
-	snap := app.pool.Snapshot()
+	snap, currentRevs := app.pool.SnapshotDelta(app.syncedSessionRevs)
+	hostsChanged := hostsStateChanged(prevHosts, snap.Hosts)
 
 	hostMap := make(map[string]client.HostState, len(snap.Hosts))
 	anyLive := false
+	securityAlertOpened := false
 	for _, hs := range snap.Hosts {
 		hostMap[hs.Host.ID] = hs
 		if hs.Phase == client.PhaseLive {
@@ -743,6 +1186,9 @@ func (app *App) syncFromPool() {
 				app.securityAlert = alert
 				app.vim.SetMode(vim.ModeOverlay)
 				app.vim.SetContext(vim.CtxOverlay)
+				if alert.Signature != prevSecSig {
+					securityAlertOpened = true
+				}
 			}
 		}
 	}
@@ -773,16 +1219,19 @@ func (app *App) syncFromPool() {
 		}
 	}
 	if len(snap.Projects) == 0 && len(snap.Sessions) == 0 {
+		app.syncedSessionRevs = nil
 		app.projects = nil
 		app.flatThreads = nil
 		app.activeThreadID = ""
 		app.syncActiveThreadIDSig()
-		app.focusedMsgIdx = -1
+		app.setFocusedMsgIdx(-1)
 		app.syncFocusToViewport = false
 		app.timelineVisualMsgIdx = -1
 		app.timelineVisualCtrl = nil
 		app.resetTimelineViewportForSwitch(false)
+		app.invalidatePendingDiffParse()
 		app.diffFiles = nil
+		app.diffFilesRev++
 		app.parsedPatches = nil
 		app.diffPatchParsed = true
 		app.lastSyncedPatch = ""
@@ -823,6 +1272,19 @@ func (app *App) syncFromPool() {
 			}
 		}
 	}
+
+	var prevActiveMsgIDs []int
+	var prevActiveMeta activeThreadMetaSnapshot
+	if prevActive := prevThreadsByID[prevActiveID]; prevActive != nil {
+		prevActiveMeta = captureActiveThreadMeta(prevActive)
+		prevActiveMsgIDs = make([]int, len(prevActive.Messages))
+		for i, m := range prevActive.Messages {
+			if m != nil {
+				prevActiveMsgIDs[i] = m.ID
+			}
+		}
+	}
+
 	groupsByProj := make(map[string]*projectGroup, len(snap.Projects))
 	var groups []*projectGroup
 
@@ -836,17 +1298,17 @@ func (app *App) syncFromPool() {
 			capsule = "local"
 		}
 		pg := &projectGroup{
-			ID:               proj.ID,
-			HostID:           resolvedHostID,
-			Name:             proj.Name,
-			HostCapsule:      capsule,
-			RootPath:         proj.RootPath,
-			DefaultBranch:    proj.DefaultBranch,
-			WorkspaceKind:    proj.WorkspaceKind,
-			IconPNGBase64:    proj.IconPNGBase64,
-			IconHash:         proj.IconHash,
-			Worktrees:        append([]protocol.WorktreeInfo(nil), snap.Worktrees[proj.ID]...),
-			Branches:         append([]protocol.BranchRef(nil), snap.Branches[proj.ID]...),
+			ID:            proj.ID,
+			HostID:        resolvedHostID,
+			Name:          proj.Name,
+			HostCapsule:   capsule,
+			RootPath:      proj.RootPath,
+			DefaultBranch: proj.DefaultBranch,
+			WorkspaceKind: proj.WorkspaceKind,
+			IconPNGBase64: proj.IconPNGBase64,
+			IconHash:      proj.IconHash,
+			Worktrees:     append([]protocol.WorktreeInfo(nil), snap.Worktrees[proj.ID]...),
+			Branches:      append([]protocol.BranchRef(nil), snap.Branches[proj.ID]...),
 		}
 		groupsByProj[proj.ID] = pg
 		groups = append(groups, pg)
@@ -876,6 +1338,11 @@ func (app *App) syncFromPool() {
 		key := canonicalWorktreeKey(projID, sess.WorktreeID, snap.Worktrees[sess.ProjectID])
 		worktreeBucketCounts[key]++
 	}
+
+	pendingExpandedByKey := indexPendingActivityExpanded(app.activityItemExpanded)
+	fullSnapshot := app.syncedSessionRevs == nil
+	changedSessions := make(map[string]bool)
+	sidebarChanged := false
 
 	for _, sess := range sessionList {
 		pg := groupsByProj[sess.ProjectID]
@@ -961,40 +1428,6 @@ func (app *App) syncFromPool() {
 			}
 		}
 
-		additions := sess.Additions
-		deletions := sess.Deletions
-		if hasDiffPayload {
-			additions = 0
-			deletions = 0
-			for _, f := range diffPayload.Files {
-				if f.Additions > 0 {
-					additions += f.Additions
-				}
-				if f.Deletions > 0 {
-					deletions += f.Deletions
-				}
-			}
-			if additions == 0 && diffPayload.TotalAdditions > 0 {
-				additions = diffPayload.TotalAdditions
-			}
-			if deletions == 0 && diffPayload.TotalDeletions > 0 {
-				deletions = diffPayload.TotalDeletions
-			}
-		}
-
-		tl := snap.Timelines[sess.ID]
-		var lastErr *protocol.SessionErrorPayload
-		var queuedTurns []client.QueuedTurn
-		if tl != nil {
-			if tl.LastError != nil {
-				cpErr := *tl.LastError
-				lastErr = &cpErr
-			}
-			if len(tl.QueuedTurns) > 0 {
-				queuedTurns = append([]client.QueuedTurn(nil), tl.QueuedTurns...)
-			}
-		}
-
 		var srcCtx *protocol.SessionSourceContext
 		if sess.SourceContext != nil {
 			cpCtx := *sess.SourceContext
@@ -1024,6 +1457,125 @@ func (app *App) syncFromPool() {
 			presence = &cpPres
 		}
 
+		title := sess.Title
+		if app.titleEditActive && app.activeThreadID == sess.ID {
+			if cur := app.activeThread(); cur != nil && cur.ID == sess.ID && strings.TrimSpace(cur.Title) != "" {
+				title = cur.Title
+			}
+		}
+
+		var prevTh *threadItem
+		var beforeSide sidebarThreadMeta
+		if existing, ok := prevThreadsByID[sess.ID]; ok && existing != nil {
+			prevTh = existing
+			delete(prevThreadsByID, sess.ID)
+			beforeSide = captureSidebarThreadMeta(prevTh)
+		} else {
+			sidebarChanged = true
+		}
+
+		tl := snap.Timelines[sess.ID]
+		curRev := currentRevs[sess.ID]
+		prevRev, hadPrevRev := app.syncedSessionRevs[sess.ID]
+		sessionChanged := !hadPrevRev || prevRev == 0 || prevRev != curRev || prevTh == nil || tl != nil
+
+		if !sessionChanged {
+			// Incremental fast path: session revision is unchanged and timeline was omitted by
+			// SnapshotDelta. Reuse prevTh, prevTh.Messages, prevTh.ContextUsage, LastError, and
+			// QueuedTurns intact without re-running ComputeSessionContextUsage or timeline projection.
+			prevTh.ProjectID = pg.ID
+			prevTh.ProjectName = pg.Name
+			prevTh.IconPNGBase64 = pg.IconPNGBase64
+			prevTh.IconHash = pg.IconHash
+			prevTh.HostID = pg.HostID
+			prevTh.HostCapsule = pg.HostCapsule
+			prevTh.ParentSessionID = strings.TrimSpace(sess.ParentSessionID)
+			prevTh.WorktreeID = sess.WorktreeID
+			prevTh.WorktreeName = wtName
+			prevTh.WorktreePath = wtPath
+			prevTh.BranchName = branchName
+			prevTh.BaseBranch = baseBranch
+			prevTh.IsMainWorktree = isMainWT
+			prevTh.SharedWorktreeCount = sharedCount
+			prevTh.Title = title
+			prevTh.Age = formatRelativeAge(sess.UpdatedAt)
+			prevTh.CreatedAt = sess.CreatedAt
+			prevTh.UpdatedAt = sess.UpdatedAt
+			prevTh.Harness = sess.Harness
+			prevTh.ModelLabel = modelLabel
+			prevTh.ReasoningEffort = sess.ReasoningEffort
+			prevTh.AccessMode = sess.AccessMode
+			prevTh.Status = sess.Status
+			prevTh.Unread = sess.Unread
+			prevTh.Muted = sess.Muted
+			prevTh.Capabilities = sess.Capabilities
+			prevTh.SourceContext = srcCtx
+			prevTh.PendingApproval = pendingAppr
+			prevTh.OverlapCount = len(overlaps)
+			prevTh.PeerOverlaps = overlaps
+			prevTh.PeerPresence = presence
+			if hasDiffPayload {
+				additions, deletions := 0, 0
+				for _, f := range diffPayload.Files {
+					if f.Additions > 0 {
+						additions += f.Additions
+					}
+					if f.Deletions > 0 {
+						deletions += f.Deletions
+					}
+				}
+				if additions == 0 && diffPayload.TotalAdditions > 0 {
+					additions = diffPayload.TotalAdditions
+				}
+				if deletions == 0 && diffPayload.TotalDeletions > 0 {
+					deletions = diffPayload.TotalDeletions
+				}
+				prevTh.Additions = additions
+				prevTh.Deletions = deletions
+				prevTh.RawPatch = diffPayload.Patch
+			}
+			if captureSidebarThreadMeta(prevTh) != beforeSide {
+				sidebarChanged = true
+			}
+			pg.Threads = append(pg.Threads, prevTh)
+			continue
+		}
+
+		changedSessions[sess.ID] = true
+
+		additions := sess.Additions
+		deletions := sess.Deletions
+		if hasDiffPayload {
+			additions = 0
+			deletions = 0
+			for _, f := range diffPayload.Files {
+				if f.Additions > 0 {
+					additions += f.Additions
+				}
+				if f.Deletions > 0 {
+					deletions += f.Deletions
+				}
+			}
+			if additions == 0 && diffPayload.TotalAdditions > 0 {
+				additions = diffPayload.TotalAdditions
+			}
+			if deletions == 0 && diffPayload.TotalDeletions > 0 {
+				deletions = diffPayload.TotalDeletions
+			}
+		}
+
+		var lastErr *protocol.SessionErrorPayload
+		var queuedTurns []client.QueuedTurn
+		if tl != nil {
+			if tl.LastError != nil {
+				cpErr := *tl.LastError
+				lastErr = &cpErr
+			}
+			if len(tl.QueuedTurns) > 0 {
+				queuedTurns = append([]client.QueuedTurn(nil), tl.QueuedTurns...)
+			}
+		}
+
 		var hostHarnesses []protocol.HarnessInfo
 		if hs, ok := snap.HostByID(sess.HostID); ok {
 			hostHarnesses = hs.Harnesses
@@ -1042,36 +1594,25 @@ func (app *App) syncFromPool() {
 			sess.Status == protocol.SessionRunning,
 		)
 
-		msgs := app.buildTimelineFromSnapshotWithState(sess, tl, diffPayload, snap)
-		title := sess.Title
-		if app.titleEditActive && app.activeThreadID == sess.ID {
-			if cur := app.activeThread(); cur != nil && cur.ID == sess.ID && strings.TrimSpace(cur.Title) != "" {
-				title = cur.Title
-			}
-		}
-		var prevTh *threadItem
-		if existing, ok := prevThreadsByID[sess.ID]; ok && existing != nil {
-			prevTh = existing
-			delete(prevThreadsByID, sess.ID)
-			if len(prevTh.Messages) > 0 && len(msgs) > 0 {
-				prevMsgsByID := make(map[int]*timelineMessage, len(prevTh.Messages))
-				for _, pm := range prevTh.Messages {
-					if pm != nil {
-						if _, exists := prevMsgsByID[pm.ID]; !exists {
-							prevMsgsByID[pm.ID] = pm
-						}
+		msgs := app.buildTimelineFromSnapshotIndexed(sess, tl, diffPayload, snap, pendingExpandedByKey)
+		if prevTh != nil && len(prevTh.Messages) > 0 && len(msgs) > 0 {
+			prevMsgsByID := make(map[int]*timelineMessage, len(prevTh.Messages))
+			for _, pm := range prevTh.Messages {
+				if pm != nil {
+					if _, exists := prevMsgsByID[pm.ID]; !exists {
+						prevMsgsByID[pm.ID] = pm
 					}
 				}
-				for i, nm := range msgs {
-					if nm == nil {
-						continue
-					}
-					if pm, ok := prevMsgsByID[nm.ID]; ok && pm != nil &&
-						pm.Role == nm.Role && (pm.PeerCard != nil) == (nm.PeerCard != nil) {
-						*pm = *nm
-						msgs[i] = pm
-						delete(prevMsgsByID, nm.ID)
-					}
+			}
+			for i, nm := range msgs {
+				if nm == nil {
+					continue
+				}
+				if pm, ok := prevMsgsByID[nm.ID]; ok && pm != nil &&
+					pm.Role == nm.Role && (pm.PeerCard != nil) == (nm.PeerCard != nil) {
+					*pm = *nm
+					msgs[i] = pm
+					delete(prevMsgsByID, nm.ID)
 				}
 			}
 		}
@@ -1120,10 +1661,17 @@ func (app *App) syncFromPool() {
 		if prevTh != nil {
 			*prevTh = nextTh
 			th = prevTh
+			if captureSidebarThreadMeta(th) != beforeSide {
+				sidebarChanged = true
+			}
 		} else {
 			th = &nextTh
 		}
 		pg.Threads = append(pg.Threads, th)
+	}
+
+	if len(prevThreadsByID) > 0 {
+		sidebarChanged = true
 	}
 
 	sort.Slice(groups, func(i, j int) bool {
@@ -1133,6 +1681,7 @@ func (app *App) syncFromPool() {
 		return groups[i].ID < groups[j].ID
 	})
 
+	projectsChanged := projectsListChanged(prevProjects, groups)
 	app.projects = groups
 	if len(groups) > 0 {
 		app.projectModalDismissedEmpty = false
@@ -1205,37 +1754,117 @@ func (app *App) syncFromPool() {
 		}
 	}
 	if switchedAwaiting {
-		app.focusedMsgIdx = -1
+		app.setFocusedMsgIdx(-1)
 		app.syncFocusToViewport = false
 		app.timelineVisualMsgIdx = -1
 		app.timelineVisualCtrl = nil
 		app.resetTimelineViewportForSwitch(true)
+		app.timelineSearchOpen = false
+		app.timelineSearchFocusPending = false
+		app.timelineSearchWasFocused = false
+		app.timelineSearchConfirmed = ""
+		app.timelineSearchMatchIdx = 0
+		ensureString(&app.timelineSearchQuery).Set("")
 		ensureBool(&app.commitPopoverOpen).Set(false)
 		ensureString(&app.commitMsgDraft).Set("")
 		app.mergeConflict = nil
 		app.mergeErrText = ""
 	}
+	origActiveID := app.activeThreadID
 	app.activeThreadID = prevActiveID
 	app.rebuildFlatThreads()
-	if th := app.activeThread(); th != nil {
-		app.activeThreadID = th.ID
-		app.vim.SetActiveTarget(th.ID)
-		if pg := app.projectByID(th.ProjectID); pg != nil {
+	if !threadIDOrderEqual(prevFlatOrder, app.flatThreads) {
+		sidebarChanged = true
+	}
+
+	var diffChanged, planChanged bool
+	activeTh := app.activeThread()
+	activeThreadSwitched := switchedAwaiting ||
+		(activeTh == nil && origActiveID != "") ||
+		(activeTh != nil && activeTh.ID != origActiveID)
+	if activeTh != nil {
+		app.activeThreadID = activeTh.ID
+		app.vim.SetActiveTarget(activeTh.ID)
+		if pg := app.projectByID(activeTh.ProjectID); pg != nil {
 			app.applyDefaultRightTabForProject(pg)
 		}
-		app.syncActiveThreadPanels(th, snap)
+		diffChanged, planChanged = app.syncActiveThreadPanelsDelta(activeTh, snap, fullSnapshot || changedSessions[activeTh.ID])
 	} else if pg := app.activeProject(); pg != nil {
 		app.applyDefaultRightTabForProject(pg)
 	}
 	if switchedAwaiting {
 		app.focusStandardComposerIfReady()
 	}
+
+	app.syncedSessionRevs = currentRevs
+
+	activeSessionChanged := activeTh != nil && changedSessions[activeTh.ID]
+	activeTimelineStructChanged := activeThreadSwitched
+	var activeHeaderChanged, activeComposerChanged, activeTimelineMetaChanged bool
+	if activeTh != nil && !activeThreadSwitched {
+		if activeSessionChanged {
+			activeTimelineStructChanged = !timelineMessageIDsMatch(prevActiveMsgIDs, activeTh.Messages)
+		}
+		curMeta := captureActiveThreadMeta(activeTh)
+		activeHeaderChanged = curMeta.header != prevActiveMeta.header
+		activeComposerChanged = curMeta.composer != prevActiveMeta.composer
+		activeTimelineMetaChanged = curMeta.timeline != prevActiveMeta.timeline
+	}
+
 	app.syncArchivedModalWithActiveSessions(prevActiveSessionIDs, snap.Sessions)
 	app.syncPeerPolicyFromSnapshot(snap)
-	app.emitLifecycleHooksFromSnapshot(snap)
-	app.notifyWorkspace()
-	app.notifySettings()
-	app.notifyOverlay()
+	peerPolicyChanged := app.peerPolicyMode != prevPeerPolicyMode ||
+		app.peerAmbientMode != prevPeerAmbientMode ||
+		app.peerSteerOnConflict != prevPeerSteer
+	app.emitLifecycleHooksFromSnapshotDelta(snap, changedSessions, fullSnapshot)
+
+	if !wasSynced || !wasUsingLivePool {
+		app.notifyWorkspace()
+		app.notifySettings()
+		app.notifyOverlay()
+		return
+	}
+
+	app.disableAnimationsIfHeadless()
+	app.syncActiveThreadIDSig()
+
+	if hostsChanged || projectsChanged || activeThreadSwitched || activeHeaderChanged || diffChanged {
+		bumpRev(app.shellRev)
+	}
+	if hostsChanged || projectsChanged || sidebarChanged || activeThreadSwitched {
+		bumpRev(app.sidebarRev)
+	}
+	if activeThreadSwitched || activeSessionChanged || activeTimelineMetaChanged || hostsChanged {
+		bumpRev(app.timelineRev)
+	}
+	if activeThreadSwitched || activeTimelineStructChanged {
+		bumpRev(app.timelineListRev)
+	}
+	autocompleteOpen := app.composerACKind != composerACNone
+	if hostsChanged || projectsChanged || activeThreadSwitched || activeComposerChanged ||
+		(autocompleteOpen && (activeSessionChanged || sidebarChanged)) {
+		bumpRev(app.composerRev)
+	}
+	if activeThreadSwitched || diffChanged {
+		bumpRev(app.diffRev)
+	}
+	if activeThreadSwitched || planChanged {
+		bumpRev(app.planRev)
+	}
+	if activeThreadSwitched || activeTimelineStructChanged || diffChanged || projectsChanged {
+		bumpRev(app.officeRev)
+	}
+	if activeThreadSwitched || securityAlertOpened || hostsChanged || activeComposerChanged {
+		bumpRev(app.vimRev)
+	}
+	if hostsChanged || peerPolicyChanged || projectsChanged {
+		bumpRev(app.settingsRev)
+	}
+	if securityAlertOpened || hostsChanged || projectsChanged || diffChanged ||
+		(autocompleteOpen && (activeSessionChanged || sidebarChanged)) ||
+		app.hasComposerNonModalPopoverOpen() || app.pickerOpen.Peek() || app.remoteModalOpen.Peek() {
+		bumpRev(app.overlayRev)
+	}
 }
 
 func (app *App) syncArchivedModalWithActiveSessions(prevActiveIDs map[string]struct{}, activeSessions map[string]protocol.Session) {
@@ -1316,6 +1945,14 @@ func (app *App) syncPeerPolicyFromSnapshot(snap client.StateSnapshot) {
 }
 
 func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
+	app.emitLifecycleHooksFromSnapshotDelta(snap, nil, true)
+}
+
+func (app *App) emitLifecycleHooksFromSnapshotDelta(
+	snap client.StateSnapshot,
+	changedSessions map[string]bool,
+	fullSnapshot bool,
+) {
 	if app.vim == nil {
 		return
 	}
@@ -1396,12 +2033,18 @@ func (app *App) emitLifecycleHooksFromSnapshot(snap client.StateSnapshot) {
 		}
 
 		var patch string
+		hasPatchInSnap := false
 		if d, ok := snap.Diffs[sess.ID]; ok {
 			patch = d.Patch
+			hasPatchInSnap = true
 		} else if sess.WorktreeID != "" {
 			if d, ok := snap.DiffForWorktree(sess.WorktreeID); ok {
 				patch = d.Patch
+				hasPatchInSnap = true
 			}
+		}
+		if !hasPatchInSnap && !fullSnapshot && changedSessions != nil && !changedSessions[sess.ID] {
+			patch = app.hookDiffPatches[sess.ID]
 		}
 		nextPatches[sess.ID] = patch
 		if initialized && patch != "" && app.hookDiffPatches[sess.ID] != patch {
@@ -1755,6 +2398,117 @@ func hasActiveToolCall(tcs []client.ToolCallState) bool {
 	return false
 }
 
+func indexPendingActivityExpanded(expanded map[string]bool) map[string][]string {
+	if len(expanded) == 0 {
+		return nil
+	}
+	var byPendingKey map[string][]string
+	for detailKey, open := range expanded {
+		if !open || !strings.HasPrefix(detailKey, "turn-pending-") {
+			continue
+		}
+		sep := strings.IndexByte(detailKey, '|')
+		if sep <= 0 || sep+1 >= len(detailKey) {
+			continue
+		}
+		prefix := detailKey[:sep]
+		itemID := detailKey[sep+1:]
+		if byPendingKey == nil {
+			byPendingKey = make(map[string][]string)
+		}
+		byPendingKey[prefix] = append(byPendingKey[prefix], itemID)
+	}
+	return byPendingKey
+}
+
+func normalizePoolActivityPathKey(p string) string {
+	clean := strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+	if clean == "" {
+		return ""
+	}
+	clean = path.Clean(clean)
+	if clean == "." || clean == "/" {
+		return ""
+	}
+	return strings.TrimPrefix(clean, "./")
+}
+
+func buildActivitySummaryFromItems(items []client.ActivityItem) client.ActivitySummary {
+	if len(items) == 0 {
+		return client.ActivitySummary{}
+	}
+	summary := client.ActivitySummary{
+		TotalCount: len(items),
+		Items:      items,
+	}
+	seenEdited := make(map[string]bool)
+	unkeyedEdits := 0
+	for _, it := range items {
+		if it.Active {
+			summary.ActiveCount++
+			if it.Category == client.ActivityCategoryCommand {
+				summary.ActiveCommandCount++
+			}
+		}
+		if it.Status == "failed" {
+			summary.FailedCount++
+		}
+		switch it.Category {
+		case client.ActivityCategoryCommand:
+			summary.CommandCount++
+		case client.ActivityCategorySubagent:
+			summary.SubagentCount++
+		case client.ActivityCategoryEdit:
+			addedAnyPath := false
+			for _, fp := range it.FilePaths {
+				norm := normalizePoolActivityPathKey(fp)
+				if norm == "" {
+					continue
+				}
+				addedAnyPath = true
+				if !seenEdited[norm] {
+					seenEdited[norm] = true
+					summary.EditedFiles = append(summary.EditedFiles, fp)
+				}
+			}
+			if !addedAnyPath {
+				unkeyedEdits++
+			}
+		default:
+			summary.ToolCount++
+		}
+	}
+	summary.EditedFileCount = len(summary.EditedFiles) + unkeyedEdits
+	return summary
+}
+
+func applyPrecomputedMessageActivity(tm *timelineMessage, sum client.ActivitySummary) {
+	if tm == nil {
+		return
+	}
+	tm.Activity = sum
+	if len(tm.Activity.EditedFiles) > 0 {
+		bases := make([]string, 0, len(tm.Activity.EditedFiles))
+		for _, fp := range tm.Activity.EditedFiles {
+			if base := activityPathBase(fp); base != "" {
+				bases = append(bases, base)
+			}
+		}
+		if len(bases) > 0 {
+			tm.WorkLogFiles = strings.Join(bases, ", ")
+		}
+	} else if len(tm.WorkLogEntries) > 0 && tm.WorkLogFiles == "" {
+		tm.WorkLogFiles = tm.WorkLogEntries[len(tm.WorkLogEntries)-1].Title
+	}
+	addSum, delSum := 0, 0
+	for _, it := range tm.Activity.Items {
+		addSum += it.Additions
+		delSum += it.Deletions
+	}
+	tm.WorkLogAdd = addSum
+	tm.WorkLogDel = delSum
+}
+
 func (app *App) buildTimelineFromSnapshot(
 	sess protocol.Session,
 	tl *client.SessionTimeline,
@@ -1769,10 +2523,39 @@ func (app *App) buildTimelineFromSnapshotWithState(
 	diff protocol.DiffUpdatedPayload,
 	snap client.StateSnapshot,
 ) []*timelineMessage {
+	return app.buildTimelineFromSnapshotIndexed(
+		sess,
+		tl,
+		diff,
+		snap,
+		indexPendingActivityExpanded(app.activityItemExpanded),
+	)
+}
+
+func (app *App) buildTimelineFromSnapshotIndexed(
+	sess protocol.Session,
+	tl *client.SessionTimeline,
+	diff protocol.DiffUpdatedPayload,
+	snap client.StateSnapshot,
+	pendingExpandedByKey map[string][]string,
+) []*timelineMessage {
 	if tl == nil {
 		return nil
 	}
 	var normalEntries []timelineBuildEntry
+
+	// Pre-group cached ActivitySummary items by TurnID once in O(A) so per-turn
+	// assistant messages reuse the pool's already-deduplicated summary instead of
+	// running client.SummarizeActivity a second time on every sync.
+	var activityItemsByTurn map[string][]client.ActivityItem
+	if tl.ActivitySummary != nil && len(tl.ActivitySummary.Items) > 0 {
+		activityItemsByTurn = make(map[string][]client.ActivityItem)
+		for _, it := range tl.ActivitySummary.Items {
+			if tid := strings.TrimSpace(it.TurnID); tid != "" {
+				activityItemsByTurn[tid] = append(activityItemsByTurn[tid], it)
+			}
+		}
+	}
 
 	// Aggregate all thought blocks per turnID in chronological order so multi-segment
 	// reasoning (e.g., think -> tool -> think -> answer) is preserved verbatim.
@@ -1932,18 +2715,15 @@ func (app *App) buildTimelineFromSnapshotWithState(
 					app.toolsExpanded[key] = open
 				}
 			}
-			pendingPrefix := pendingKey + "|"
-			var migratedDetails []string
-			for detailKey, open := range app.activityItemExpanded {
-				if open && strings.HasPrefix(detailKey, pendingPrefix) {
-					nextDetailKey := key + "|" + strings.TrimPrefix(detailKey, pendingPrefix)
-					if _, exists := app.activityItemExpanded[nextDetailKey]; !exists {
-						migratedDetails = append(migratedDetails, nextDetailKey)
+			if len(pendingExpandedByKey) > 0 {
+				if itemIDs := pendingExpandedByKey[pendingKey]; len(itemIDs) > 0 {
+					for _, itemID := range itemIDs {
+						nextDetailKey := key + "|" + itemID
+						if _, exists := app.activityItemExpanded[nextDetailKey]; !exists {
+							app.activityItemExpanded[nextDetailKey] = true
+						}
 					}
 				}
-			}
-			for _, nextDetailKey := range migratedDetails {
-				app.activityItemExpanded[nextDetailKey] = true
 			}
 		}
 
@@ -2085,6 +2865,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 		})
 	}
 
+	var unkeyedCard *timelineMessage
 	if unkeyedThought.hasAny || len(unkeyedTools) > 0 {
 		key := fmt.Sprintf("turn-pending-%s-%d", sess.ID, len(normalEntries))
 		if unkeyedThought.firstThoughtID != "" {
@@ -2100,6 +2881,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 			ThoughtOpen: app.thoughtExpanded[key],
 			ToolCalls:   append([]client.ToolCallState(nil), unkeyedTools...),
 		}
+		unkeyedCard = pendingCard
 		if lastUserTurnID != "" && !assistantTurnSeen[lastUserTurnID] {
 			pendingCard.TurnID = lastUserTurnID
 			pendingCard.PeerTrigger = clonePeerTrigger(peerTriggerByTurn[lastUserTurnID])
@@ -2169,8 +2951,21 @@ func (app *App) buildTimelineFromSnapshotWithState(
 		if entry.msg == nil || entry.msg.Role != protocol.RoleAssistant {
 			continue
 		}
-		populateMessageActivity(entry.msg)
-		if tid := strings.TrimSpace(entry.msg.TurnID); tid != "" {
+		tm := entry.msg
+		tid := strings.TrimSpace(tm.TurnID)
+		if len(tm.ToolCalls) > 0 || len(tm.WorkLogEntries) > 0 {
+			hasUnkeyed := (tm == unkeyedCard) || (tm == lastAssistant && len(unkeyedWorkLogs) > 0)
+			if tid != "" && !hasUnkeyed && len(activityItemsByTurn) > 0 {
+				if turnItems := activityItemsByTurn[tid]; len(turnItems) > 0 {
+					applyPrecomputedMessageActivity(tm, buildActivitySummaryFromItems(turnItems))
+				} else {
+					populateMessageActivity(tm)
+				}
+			} else {
+				populateMessageActivity(tm)
+			}
+		}
+		if tid != "" {
 			lastAssistantIdxByTurn[tid] = i
 		}
 	}
@@ -2223,6 +3018,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 	// Build collapsible peer collaboration cards from tl.PeerMessages plus any
 	// synthesized trigger notices, then interleave chronologically / by sequence
 	// with normal timeline messages.
+	peerReplyIndex := client.IndexPeerMessagesByID(allPeerMsgs)
 	var peerEntries []timelineBuildEntry
 	for idx, pm := range allPeerMsgs {
 		fromHarness := pm.FromHarness
@@ -2282,7 +3078,7 @@ func (app *App) buildTimelineFromSnapshotWithState(
 		}
 
 		cp := client.ResolvePeerCounterpart(sess.ID, pm, snap.PeerPresences, snap.Sessions)
-		replyCtx, hasReply := client.ResolvePeerReplyContext(pm, allPeerMsgs, snap.PeerPresences, snap.Sessions)
+		replyCtx, hasReply := client.ResolvePeerReplyContextWithIndex(pm, peerReplyIndex, snap.PeerPresences, snap.Sessions)
 
 		pmID := strings.TrimSpace(pm.ID)
 		key := "peer-" + pmID
@@ -2501,28 +3297,57 @@ func (app *App) resolvePoolHostID(candidate string) string {
 	return candidate
 }
 
-func (app *App) syncActiveThreadPanelsFromPool(th *threadItem) {
-	if th == nil || !app.usingLivePool || app.pool == nil {
+func (app *App) invalidatePendingDiffParse() {
+	if app == nil {
 		return
 	}
+	app.diffParseSeq.Add(1)
+	app.poolMu.Lock()
+	app.pendingDiffParse = nil
+	app.poolMu.Unlock()
+}
+
+func (app *App) syncActiveThreadPanelsFromPool(th *threadItem) {
+	_, _ = app.syncActiveThreadPanelsFromPoolResult(th)
+}
+
+func (app *App) syncActiveThreadPanelsFromPoolResult(th *threadItem) (diffChanged bool, planChanged bool) {
+	if th == nil || !app.usingLivePool || app.pool == nil {
+		return false, false
+	}
 	diffPayload, _, planSteps, hasPlan := app.pool.SessionPanelState(th.ID, th.WorktreeID)
-	app.applyActiveThreadPanelData(th, diffPayload, planSteps, hasPlan)
+	return app.applyActiveThreadPanelDataResult(th, diffPayload, true, planSteps, hasPlan)
 }
 
 func (app *App) syncActiveThreadPanels(th *threadItem, snap client.StateSnapshot) {
+	_, _ = app.syncActiveThreadPanelsDelta(th, snap, true)
+}
+
+func (app *App) syncActiveThreadPanelsDelta(
+	th *threadItem,
+	snap client.StateSnapshot,
+	diffAuthoritative bool,
+) (diffChanged bool, planChanged bool) {
 	if th == nil || !app.usingLivePool {
-		return
+		return false, false
+	}
+	threadSwitched := th.ID != app.lastSyncedThreadID
+	if !diffAuthoritative && threadSwitched && app.pool != nil {
+		return app.syncActiveThreadPanelsFromPoolResult(th)
 	}
 	var diffPayload protocol.DiffUpdatedPayload
+	hasDiffInSnap := false
 	if d, ok := snap.Diffs[th.ID]; ok {
 		diffPayload = d
+		hasDiffInSnap = true
 	} else if th.WorktreeID != "" {
 		if d, ok := snap.DiffForWorktree(th.WorktreeID); ok {
 			diffPayload = d
+			hasDiffInSnap = true
 		}
 	}
 	planSteps, hasPlan := snap.Plans[th.ID]
-	app.applyActiveThreadPanelData(th, diffPayload, planSteps, hasPlan)
+	return app.applyActiveThreadPanelDataResult(th, diffPayload, diffAuthoritative || hasDiffInSnap, planSteps, hasPlan)
 }
 
 func (app *App) applyActiveThreadPanelData(
@@ -2531,14 +3356,27 @@ func (app *App) applyActiveThreadPanelData(
 	planSteps []protocol.PlanStep,
 	hasPlan bool,
 ) {
+	_, _ = app.applyActiveThreadPanelDataResult(th, diffPayload, true, planSteps, hasPlan)
+}
+
+func (app *App) applyActiveThreadPanelDataResult(
+	th *threadItem,
+	diffPayload protocol.DiffUpdatedPayload,
+	applyDiff bool,
+	planSteps []protocol.PlanStep,
+	hasPlan bool,
+) (diffChanged bool, planChanged bool) {
 	if th == nil || !app.usingLivePool {
-		return
+		return false, false
 	}
 	threadSwitched := th.ID != app.lastSyncedThreadID
-	if diffPayload.Patch != app.lastSyncedPatch || threadSwitched {
+	if applyDiff && (diffPayload.Patch != app.lastSyncedPatch || threadSwitched || !diffFileStatsEqual(app.diffFiles, diffPayload.Files)) {
+		diffChanged = true
+		app.invalidatePendingDiffParse()
 		app.lastSyncedPatch = diffPayload.Patch
 		app.lastSyncedThreadID = th.ID
 		app.diffFiles = append([]protocol.DiffFileStat(nil), diffPayload.Files...)
+		app.diffFilesRev++
 		app.parsedPatches = nil
 		app.diffPatchParsed = false
 		if app.activeFileIdx >= len(app.diffFiles) {
@@ -2558,12 +3396,16 @@ func (app *App) applyActiveThreadPanelData(
 		ensureString(&app.planNewStepDraft).Set("")
 	}
 	if !app.planDirty && !app.planEditMode {
+		var nextSteps []protocol.PlanStep
 		if hasPlan {
-			app.planSteps = append([]protocol.PlanStep(nil), planSteps...)
-		} else {
-			app.planSteps = nil
+			nextSteps = append([]protocol.PlanStep(nil), planSteps...)
+		}
+		if threadSwitched || !planStepsEqual(app.planSteps, nextSteps) {
+			app.planSteps = nextSteps
+			planChanged = true
 		}
 	}
+	return diffChanged, planChanged
 }
 
 func (app *App) ensureActiveDiffPatchParsedOnly() bool {
@@ -2586,7 +3428,84 @@ func (app *App) ensureActiveDiffPatchParsedOnly() bool {
 	return true
 }
 
+func (app *App) startAsyncDiffPatchParse(threadID, patch string) {
+	if app == nil {
+		return
+	}
+	app.diffPatchParsed = true
+	app.parsedPatches = nil
+	if app.diffState != nil {
+		app.diffState.SetPatch(editor.FilePatch{})
+	}
+	seq := app.diffParseSeq.Add(1)
+	app.bgWG.Add(1)
+	go func() {
+		defer app.bgWG.Done()
+		if app.bgCtx != nil && app.bgCtx.Err() != nil {
+			return
+		}
+		var parsed []editor.FilePatch
+		if strings.TrimSpace(patch) != "" {
+			if p, err := editor.ParsePatch(patch); err == nil {
+				parsed = p
+			}
+		}
+		if app.diffParseSeq.Load() != seq {
+			return
+		}
+		app.poolMu.Lock()
+		if app.diffParseSeq.Load() == seq {
+			app.pendingDiffParse = &pendingDiffParseOutcome{
+				seq:      seq,
+				threadID: threadID,
+				patch:    patch,
+				parsed:   parsed,
+			}
+		}
+		app.poolMu.Unlock()
+		app.invalidateUI()
+	}()
+}
+
+func (app *App) drainPendingDiffParse() {
+	if app == nil {
+		return
+	}
+	app.poolMu.Lock()
+	outcome := app.pendingDiffParse
+	app.pendingDiffParse = nil
+	app.poolMu.Unlock()
+	if outcome == nil {
+		return
+	}
+	if outcome.seq != app.diffParseSeq.Load() ||
+		outcome.threadID != app.lastSyncedThreadID ||
+		outcome.patch != app.lastSyncedPatch {
+		return
+	}
+	app.parsedPatches = outcome.parsed
+	app.diffPatchParsed = true
+	if app.activeFileIdx >= len(app.parsedPatches) {
+		app.activeFileIdx = max(0, len(app.parsedPatches)-1)
+	}
+	if len(app.parsedPatches) > 0 {
+		app.selectDiffFile(app.activeFileIdx)
+	} else if app.diffState != nil {
+		app.diffState.SetPatch(editor.FilePatch{})
+		app.notifyDiff()
+	} else {
+		app.notifyDiff()
+	}
+}
+
 func (app *App) ensureActiveDiffPatchParsed() {
+	if app == nil || app.diffPatchParsed {
+		return
+	}
+	if !app.headless && len(app.lastSyncedPatch) > asyncDiffParseThresholdBytes {
+		app.startAsyncDiffPatchParse(app.lastSyncedThreadID, app.lastSyncedPatch)
+		return
+	}
 	if !app.ensureActiveDiffPatchParsedOnly() {
 		return
 	}

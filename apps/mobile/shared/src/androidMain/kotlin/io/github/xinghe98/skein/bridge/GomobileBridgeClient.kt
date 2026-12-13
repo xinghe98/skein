@@ -780,7 +780,33 @@ class GomobileBridgeClient(
                 }.toString()
                 val raw = bridge.setSessionStateParamsJSON(hostId, paramsJson)
                 val sess = ProtocolJson.decodeFromString<Session>(raw)
-                refreshSnapshotInternal()
+                val resolvedId = sess.id.ifBlank { sessionId }
+                if (resolvedId.isNotBlank()) {
+                    _state.update { cur ->
+                        val existing = cur.snapshot.sessions[resolvedId]
+                        val patched = when {
+                            sess.id.isNotBlank() -> if (sess.hostId.isBlank() && existing != null && existing.hostId.isNotBlank()) {
+                                sess.copy(hostId = existing.hostId)
+                            } else {
+                                sess
+                            }
+                            existing != null -> existing.copy(
+                                unread = unread ?: existing.unread,
+                                muted = muted ?: existing.muted,
+                            )
+                            else -> return@update cur
+                        }
+                        if (existing == patched) return@update cur
+                        cur.copy(
+                            snapshot = cur.snapshot.copy(
+                                sessions = cur.snapshot.sessions + (resolvedId to patched),
+                            ),
+                        )
+                    }
+                }
+                // Coalesce with Go Pool.SetSessionState -> notifySubscribers() -> snapshotListener
+                // instead of forcing a redundant synchronous full StateSnapshot decode.
+                snapshotSignals.trySend(-1L)
                 sess
             }
         }

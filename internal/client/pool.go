@@ -267,6 +267,433 @@ func (p *Pool) Snapshot() StateSnapshot {
 	return snap
 }
 
+// SnapshotDelta returns a race-free StateSnapshot together with the current monotonic
+// per-session revision map. When knownSessionRevs is nil, the returned StateSnapshot is
+// identical to Snapshot(). When knownSessionRevs is non-nil, unchanged sessions skip deep
+// timeline and session-diff cloning (and WorktreeFiles / SessionCommands are omitted so
+// callers fetch them via WorktreeFilesForKeys / SessionCommands on demand).
+func (p *Pool) SnapshotDelta(knownSessionRevs map[string]uint64) (StateSnapshot, map[string]uint64) {
+	if p == nil {
+		return StateSnapshot{}, map[string]uint64{}
+	}
+	p.mu.RLock()
+	hosts := p.collectHostStatesLocked()
+	snap, revs := p.proj.snapshotDelta(hosts, knownSessionRevs)
+	p.mu.RUnlock()
+	return snap, revs
+}
+
+// WorktreeFilesVersion returns the monotonic revision counter incremented whenever
+// projected WorktreeFiles entries are added, replaced, or removed.
+func (p *Pool) WorktreeFilesVersion() uint64 {
+	if p == nil {
+		return 0
+	}
+	p.mu.RLock()
+	var rev uint64
+	if p.proj != nil {
+		rev = p.proj.worktreeFilesRev
+	}
+	p.mu.RUnlock()
+	return rev
+}
+
+// WorktreeFilesForKeys returns a deduplicated fresh slice of projected file paths
+// across the given worktree/project cache keys without cloning timelines or diffs.
+func (p *Pool) WorktreeFilesForKeys(keys ...string) []string {
+	if p == nil || len(keys) == 0 {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.proj == nil || len(p.proj.worktreeFiles) == 0 {
+		return nil
+	}
+
+	seenKey := make(map[string]struct{}, len(keys))
+	totalEst := 0
+	lists := make([][]string, 0, len(keys))
+	for _, raw := range keys {
+		k := strings.TrimSpace(raw)
+		if k == "" {
+			continue
+		}
+		if _, dup := seenKey[k]; dup {
+			continue
+		}
+		seenKey[k] = struct{}{}
+		if files := p.proj.worktreeFiles[k]; len(files) > 0 {
+			lists = append(lists, files)
+			totalEst += len(files)
+		}
+	}
+	if totalEst == 0 {
+		return nil
+	}
+	seenFile := make(map[string]struct{}, totalEst)
+	out := make([]string, 0, totalEst)
+	for _, files := range lists {
+		for _, fp := range files {
+			if _, dup := seenFile[fp]; dup {
+				continue
+			}
+			seenFile[fp] = struct{}{}
+			out = append(out, fp)
+		}
+	}
+	return out
+}
+
+// SessionCommands returns cloned slash commands projected for sessionID without
+// cloning any other pool state.
+func (p *Pool) SessionCommands(sessionID string) []protocol.SlashCommand {
+	if p == nil {
+		return nil
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.proj == nil {
+		return nil
+	}
+	cmds, ok := p.proj.sessionCommands[sid]
+	if !ok {
+		return nil
+	}
+	return cloneSlashCommands(cmds)
+}
+
+// ProjectSessions returns cloned projected sessions matching projectID (or all
+// projected sessions when projectID is empty), ordered by UpdatedAt desc.
+func (p *Pool) ProjectSessions(projectID string) []protocol.Session {
+	if p == nil {
+		return nil
+	}
+	pid := strings.TrimSpace(projectID)
+	p.mu.RLock()
+	if p.proj == nil || len(p.proj.sessions) == 0 {
+		p.mu.RUnlock()
+		return nil
+	}
+	out := make([]protocol.Session, 0, len(p.proj.sessions))
+	for _, sess := range p.proj.sessions {
+		if pid != "" && strings.TrimSpace(sess.ProjectID) != pid {
+			continue
+		}
+		out = append(out, cloneSession(sess))
+	}
+	p.mu.RUnlock()
+	sortSessionsByUpdatedDesc(out)
+	return out
+}
+
+// ProjectWorktrees returns cloned projected worktrees for projectID (or across all
+// projects when projectID is empty) without cloning timelines or diffs.
+func (p *Pool) ProjectWorktrees(projectID string) []protocol.WorktreeInfo {
+	if p == nil {
+		return nil
+	}
+	pid := strings.TrimSpace(projectID)
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.proj == nil || len(p.proj.worktrees) == 0 {
+		return nil
+	}
+	if pid != "" {
+		list, ok := p.proj.worktrees[pid]
+		if !ok {
+			return nil
+		}
+		return cloneNonNilSlice(list)
+	}
+	var out []protocol.WorktreeInfo
+	for _, list := range p.proj.worktrees {
+		out = append(out, list...)
+	}
+	return out
+}
+
+// ProjectBranches returns cloned projected Git branches for projectID and whether
+// branches have been hydrated for that project.
+func (p *Pool) ProjectBranches(projectID string) ([]protocol.BranchRef, bool) {
+	if p == nil {
+		return nil, false
+	}
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return nil, false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.proj == nil {
+		return nil, false
+	}
+	list, ok := p.proj.branches[pid]
+	if !ok {
+		return nil, false
+	}
+	return cloneNonNilSlice(list), true
+}
+
+// PeerPresences returns a cloned map of projected PeerPresence entries without
+// cloning timelines or diffs.
+func (p *Pool) PeerPresences() map[string]protocol.PeerPresence {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.proj == nil || len(p.proj.peerPresences) == 0 {
+		return map[string]protocol.PeerPresence{}
+	}
+	out := make(map[string]protocol.PeerPresence, len(p.proj.peerPresences))
+	for sid, pres := range p.proj.peerPresences {
+		out[sid] = clonePeerPresence(pres)
+	}
+	return out
+}
+
+func canonicalPoolWorktreeKey(projectID, worktreeID string, wts []protocol.WorktreeInfo) string {
+	trimmed := strings.TrimSpace(worktreeID)
+	if trimmed == "" {
+		return "main:" + projectID
+	}
+	for _, wt := range wts {
+		if wt.ID == trimmed && wt.IsMain {
+			return "main:" + projectID
+		}
+	}
+	return "wt:" + trimmed
+}
+
+// WorktreeSessionCounts counts non-archived sessions bound to worktreeID (and how many
+// are effectively running) under a read lock without cloning any pool state. When
+// worktreeID is registered as a project's main worktree, sessions on that project with
+// an empty WorktreeID (default main checkout) are included in the canonical count.
+func (p *Pool) WorktreeSessionCounts(worktreeID string) (total int, running int) {
+	if p == nil {
+		return 0, 0
+	}
+	wtID := strings.TrimSpace(worktreeID)
+	if wtID == "" {
+		return 0, 0
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.proj == nil || len(p.proj.sessions) == 0 {
+		return 0, 0
+	}
+	mainProjID := ""
+	for projID, list := range p.proj.worktrees {
+		for _, wt := range list {
+			if wt.ID == wtID && wt.IsMain {
+				mainProjID = strings.TrimSpace(projID)
+				break
+			}
+		}
+		if mainProjID != "" {
+			break
+		}
+	}
+	for sid, sess := range p.proj.sessions {
+		if sess.Archived {
+			continue
+		}
+		sessWT := strings.TrimSpace(sess.WorktreeID)
+		matches := sessWT == wtID || (mainProjID != "" && sessWT == "" && strings.TrimSpace(sess.ProjectID) == mainProjID)
+		if !matches {
+			continue
+		}
+		total++
+		if IsSessionEffectivelyRunning(sess, p.proj.timelines[sid]) {
+			running++
+		}
+	}
+	return total, running
+}
+
+// ProjectWorktreeSessionCounts counts non-archived sessions within projectID sharing the
+// canonical checkout bucket of worktreeID (unifying empty WorktreeID and the project's
+// IsMain worktree) and reports whether the pool currently holds any projected sessions.
+func (p *Pool) ProjectWorktreeSessionCounts(projectID, worktreeID string) (total int, running int, hasSessions bool) {
+	if p == nil {
+		return 0, 0, false
+	}
+	pid := strings.TrimSpace(projectID)
+	wtID := strings.TrimSpace(worktreeID)
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.proj == nil || len(p.proj.sessions) == 0 {
+		return 0, 0, false
+	}
+	hasSessions = true
+	if pid == "" && wtID == "" {
+		return 0, 0, hasSessions
+	}
+	wts := p.proj.worktrees[pid]
+	targetKey := canonicalPoolWorktreeKey(pid, wtID, wts)
+	for sid, sess := range p.proj.sessions {
+		if sess.Archived {
+			continue
+		}
+		sessProjID := sess.ProjectID
+		if sessProjID == "" {
+			sessProjID = "proj-" + sess.HostID
+		}
+		if pid != "" && sessProjID != pid {
+			continue
+		}
+		if canonicalPoolWorktreeKey(sessProjID, sess.WorktreeID, wts) == targetKey {
+			total++
+			if IsSessionEffectivelyRunning(sess, p.proj.timelines[sid]) {
+				running++
+			}
+		}
+	}
+	return total, running, hasSessions
+}
+
+// AllApprovals returns a flattened, chronologically ordered slice of all pending
+// ApprovalRequest entries without cloning timelines, diffs, or session transcripts.
+func (p *Pool) AllApprovals() []protocol.ApprovalRequest {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	if p.proj == nil || len(p.proj.approvals) == 0 {
+		p.mu.RUnlock()
+		return nil
+	}
+	var all []protocol.ApprovalRequest
+	for _, list := range p.proj.approvals {
+		for _, req := range list {
+			all = append(all, cloneApprovalRequest(req))
+		}
+	}
+	p.mu.RUnlock()
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].CreatedAt.Equal(all[j].CreatedAt) {
+			return all[i].ApprovalID < all[j].ApprovalID
+		}
+		return all[i].CreatedAt.Before(all[j].CreatedAt)
+	})
+	return all
+}
+
+// SessionActivitySummary returns the cached, cloned ActivitySummary for sessionID
+// without cloning any other session's timeline or diffs.
+func (p *Pool) SessionActivitySummary(sessionID string) ActivitySummary {
+	if p == nil {
+		return ActivitySummary{}
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return ActivitySummary{}
+	}
+	p.mu.RLock()
+	if p.proj == nil {
+		p.mu.RUnlock()
+		return ActivitySummary{}
+	}
+	tl := p.proj.timelines[sid]
+	if tl == nil {
+		p.mu.RUnlock()
+		return ActivitySummary{}
+	}
+	sum := p.proj.cachedActivitySummary(sid, tl)
+	p.mu.RUnlock()
+	if sum == nil {
+		return ActivitySummary{}
+	}
+	return *sum
+}
+
+// BuildInterleavedTimeline builds the canonical TimelineRenderItem list for sessionID
+// by cloning only that session's timeline, metadata, and diff under a short read lock.
+func (p *Pool) BuildInterleavedTimeline(sessionID string) []TimelineRenderItem {
+	if p == nil {
+		return []TimelineRenderItem{}
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return []TimelineRenderItem{}
+	}
+	p.mu.RLock()
+	if p.proj == nil {
+		p.mu.RUnlock()
+		return []TimelineRenderItem{}
+	}
+	tl := p.proj.timelines[sid]
+	if tl == nil {
+		p.mu.RUnlock()
+		return []TimelineRenderItem{}
+	}
+	tlCopy := cloneTimelineWithoutActivity(tl)
+	sess, hasSess := p.proj.sessions[sid]
+	var diffPtr *protocol.DiffUpdatedPayload
+	if d, ok := p.proj.diffs[sid]; ok {
+		cp := cloneDiffPayload(d)
+		diffPtr = &cp
+	} else if hasSess && strings.TrimSpace(sess.WorktreeID) != "" {
+		if d, ok := p.proj.diffForWorktreeLocked(sess.WorktreeID); ok {
+			cp := cloneDiffPayload(d)
+			diffPtr = &cp
+		}
+	}
+	p.mu.RUnlock()
+
+	return BuildInterleavedTimeline(
+		tlCopy,
+		sess.Harness,
+		diffPtr,
+		hasSess && sess.Status == protocol.SessionRunning,
+	)
+}
+
+// GroupedSessions classifies projected sessions using a lightweight metadata-only
+// projection without cloning full message/thought/diff payloads.
+func (p *Pool) GroupedSessions(mode SidebarGroupMode, sortOrder SidebarSortOrder, query string) []SidebarGroup {
+	normMode := NormalizeSidebarGroupMode(string(mode))
+	normSort := NormalizeSidebarSortOrder(string(sortOrder))
+	if p == nil {
+		return GroupSessions(StateSnapshot{}, normMode, normSort, query)
+	}
+	p.mu.RLock()
+	hosts := p.collectHostStatesLocked()
+	lightSnap := p.proj.lightweightSnapshotForGrouping(hosts, normMode)
+	p.mu.RUnlock()
+	return GroupSessions(lightSnap, normMode, normSort, query)
+}
+
+// ComputeLiveActivityState computes the unified iOS ActivityKit / Android Live Updates
+// snapshot from a lightweight projection without cloning idle timelines or diffs.
+func (p *Pool) ComputeLiveActivityState() LiveActivitySnapshot {
+	if p == nil {
+		return ComputeLiveActivityState(StateSnapshot{})
+	}
+	p.mu.RLock()
+	hosts := p.collectHostStatesLocked()
+	lightSnap := p.proj.lightweightSnapshotForLiveActivity(hosts)
+	p.mu.RUnlock()
+	return ComputeLiveActivityState(lightSnap)
+}
+
+// BuildAttentionBuckets classifies active sessions into attention buckets from a
+// lightweight projection without cloning timelines or unified diff patches.
+func (p *Pool) BuildAttentionBuckets() AttentionBuckets {
+	if p == nil {
+		return BuildAttentionBuckets(StateSnapshot{})
+	}
+	p.mu.RLock()
+	hosts := p.collectHostStatesLocked()
+	lightSnap := p.proj.lightweightSnapshotForAttention(hosts)
+	p.mu.RUnlock()
+	return BuildAttentionBuckets(lightSnap)
+}
+
 // SessionPanelState returns the latest diff and plan payloads for sessionID
 // (falling back to worktreeID for diffs) without deep-copying the full pool snapshot.
 func (p *Pool) SessionPanelState(sessionID, worktreeID string) (diff protocol.DiffUpdatedPayload, hasDiff bool, plan []protocol.PlanStep, hasPlan bool) {
@@ -683,6 +1110,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 				if sess.LastSeq > hsResp.CurrentSeq {
 					sess.LastSeq = 0
 					p.proj.sessions[sid] = sess
+					p.proj.bumpSessionRev(sid)
 					delete(p.proj.sessionStatusSeq, sid)
 					delete(p.proj.sessionLatestStatus, sid)
 					delete(p.proj.sessionSyntheticPlaceholder, sid)
@@ -1506,6 +1934,8 @@ func (p *Pool) applyContiguousLocked(
 		return nil, nil, false
 	}
 	sorted := sortEventsBySeq(events)
+	p.proj.beginEventBatch()
+	defer p.proj.endEventBatch()
 	for i, ev := range sorted {
 		if ev.Seq == 0 {
 			p.proj.applyEvent(hostID, ev)
@@ -1549,6 +1979,8 @@ func (p *Pool) applyAuthoritativeReplayLocked(
 	}
 	sorted := sortEventsBySeq(events)
 	delivered := make([]protocol.EventEnvelope, 0, len(sorted))
+	p.proj.beginEventBatch()
+	defer p.proj.endEventBatch()
 	for _, ev := range sorted {
 		if ev.Seq == 0 {
 			p.proj.applyEvent(hostID, ev)
@@ -1999,6 +2431,7 @@ func (p *Pool) RemoveProject(ctx context.Context, hostID, projectID string) erro
 		}
 	}
 	delete(p.proj.worktreeFiles, worktreeFilesCacheKey(projectID, ""))
+	p.proj.bumpWorktreeFilesRev()
 	delete(p.proj.worktrees, projectID)
 	delete(p.proj.branches, projectID)
 	p.proj.cleanupProjectPeerState(projectID)
@@ -2183,8 +2616,10 @@ func (p *Pool) DiffWorktree(ctx context.Context, hostID, worktreeID string) (pro
 			sess.Additions = add
 			sess.Deletions = del
 			p.proj.sessions[sid] = sess
+			p.proj.bumpSessionRev(sid)
 		}
 	}
+	p.proj.bumpWorktreeSessionsRev(worktreeID)
 	for projID, list := range p.proj.worktrees {
 		for i := range list {
 			if list[i].ID == worktreeID {
@@ -2274,6 +2709,8 @@ func (p *Pool) RemoveWorktree(ctx context.Context, hostID, projectID, worktreeID
 	}
 	delete(p.proj.diffs, worktreeID)
 	delete(p.proj.worktreeFiles, worktreeID)
+	p.proj.bumpWorktreeFilesRev()
+	p.proj.bumpWorktreeSessionsRev(worktreeID)
 	p.mu.Unlock()
 	p.notifySubscribers()
 	p.syncBranchesBestEffort(ctx, hostID, projectID)
@@ -2323,6 +2760,7 @@ func (p *Pool) ListSessions(ctx context.Context, hostID, projectID string, inclu
 				delete(p.proj.sessionStatusSeq, list[i].ID)
 				delete(p.proj.sessionLatestStatus, list[i].ID)
 				delete(p.proj.sessionSyntheticPlaceholder, list[i].ID)
+				p.proj.bumpSessionRev(list[i].ID)
 			}
 			continue
 		}
@@ -2374,6 +2812,7 @@ func (p *Pool) CreateSession(ctx context.Context, hostID string, params protocol
 			delete(p.proj.sessionLatestStatus, sess.ID)
 			delete(p.proj.sessionSyntheticPlaceholder, sess.ID)
 			p.proj.ensureTimeline(sess.ID)
+			p.proj.bumpSessionRev(sess.ID)
 		} else {
 			p.proj.upsertAuthoritativeSession(sess, true)
 		}
@@ -2411,6 +2850,7 @@ func (p *Pool) GetSession(ctx context.Context, hostID, sessionID string) (protoc
 			delete(p.proj.sessionLatestStatus, sess.ID)
 			delete(p.proj.sessionSyntheticPlaceholder, sess.ID)
 			p.proj.ensureTimeline(sess.ID)
+			p.proj.bumpSessionRev(sess.ID)
 		} else {
 			p.proj.upsertAuthoritativeSession(sess, false)
 		}
@@ -2464,6 +2904,7 @@ func (p *Pool) RenameSession(ctx context.Context, hostID, sessionID, title strin
 	} else if existing, ok := p.proj.sessions[sessionID]; ok {
 		existing.Title = title
 		p.proj.sessions[sessionID] = existing
+		p.proj.bumpSessionRev(sessionID)
 		sess = cloneSession(existing)
 	}
 	p.mu.Unlock()
@@ -2524,7 +2965,7 @@ func (p *Pool) SleepSession(ctx context.Context, hostID, sessionID string) (prot
 		delete(p.proj.approvals, sess.ID)
 		delete(p.proj.approvalHosts, sess.ID)
 		if tl, ok := p.proj.timelines[sess.ID]; ok {
-			clearTimelineStreaming(tl)
+			p.proj.clearTimelineStreamingForSession(sess.ID, tl)
 		}
 		p.mu.Unlock()
 		p.notifySubscribers()
@@ -2693,6 +3134,7 @@ func (p *Pool) SetSessionHarnessWithEffort(
 			existing.ReasoningEffort = trimmedEffort
 		}
 		p.proj.sessions[sessionID] = cloneSession(existing)
+		p.proj.bumpSessionRev(sessionID)
 		sess = cloneSession(existing)
 		updated = true
 	}
@@ -2728,6 +3170,7 @@ func (p *Pool) MoveSessionWorktree(ctx context.Context, hostID string, params pr
 	} else if existing, ok := p.proj.sessions[params.SessionID]; ok && params.WorktreeID != "" {
 		existing.WorktreeID = params.WorktreeID
 		p.proj.sessions[params.SessionID] = cloneSession(existing)
+		p.proj.bumpSessionRev(params.SessionID)
 		sess = cloneSession(existing)
 		updated = true
 	}
@@ -2836,9 +3279,7 @@ func (p *Pool) ListPeerMessages(ctx context.Context, hostID string, params proto
 
 	if len(res.Messages) > 0 {
 		p.mu.Lock()
-		for _, msg := range res.Messages {
-			p.proj.projectPeerMessage(params.SessionID, msg)
-		}
+		p.proj.projectPeerMessagesBatch(params.SessionID, res.Messages)
 		p.mu.Unlock()
 		p.notifySubscribers()
 	}
@@ -3050,6 +3491,7 @@ func (p *Pool) SetSessionModelWithEffort(ctx context.Context, hostID, sessionID,
 			s.ReasoningEffort = trimmedEffort
 		}
 		p.proj.sessions[sessionID] = cloneSession(s)
+		p.proj.bumpSessionRev(sessionID)
 	}
 	p.mu.Unlock()
 	p.notifySubscribers()
@@ -3072,6 +3514,7 @@ func (p *Pool) SetSessionAccessMode(ctx context.Context, hostID, sessionID strin
 	if s, ok := p.proj.sessions[sessionID]; ok {
 		s.AccessMode = mode
 		p.proj.sessions[sessionID] = s
+		p.proj.bumpSessionRev(sessionID)
 	}
 	p.mu.Unlock()
 	p.notifySubscribers()
@@ -3624,6 +4067,7 @@ func (p *Pool) DequeueTurn(ctx context.Context, hostID, sessionID, queueID strin
 			return q.QueueID == queueID
 		}); idx >= 0 {
 			tl.QueuedTurns = slices.Delete(tl.QueuedTurns, idx, idx+1)
+			p.proj.bumpSessionRev(sessionID)
 		}
 	}
 	p.mu.Unlock()
@@ -3649,6 +4093,7 @@ func (p *Pool) UpdatePlan(ctx context.Context, hostID string, params protocol.Up
 	if strings.TrimSpace(params.SessionID) != "" {
 		p.mu.Lock()
 		p.proj.plans[params.SessionID] = steps
+		p.proj.bumpSessionRev(params.SessionID)
 		p.mu.Unlock()
 		p.notifySubscribers()
 	}
@@ -3851,6 +4296,9 @@ func (p *Pool) OpenPTY(ctx context.Context, hostID string, params protocol.PTYOp
 func sortEventsBySeq(events []protocol.EventEnvelope) []protocol.EventEnvelope {
 	if len(events) == 0 {
 		return nil
+	}
+	if len(events) == 1 {
+		return events
 	}
 	sorted := make([]protocol.EventEnvelope, len(events))
 	copy(sorted, events)

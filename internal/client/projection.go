@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -303,6 +304,21 @@ type optimisticRecord struct {
 	sendParams  *protocol.SendTurnParams
 }
 
+type cachedActivityEntry struct {
+	rev     uint64
+	summary *ActivitySummary
+}
+
+type deltaBufEntry struct {
+	b   strings.Builder
+	idx int
+}
+
+type sessionDeltaBuffers struct {
+	msg     map[string]*deltaBufEntry
+	thought map[string]*deltaBufEntry
+}
+
 type projectionStore struct {
 	projects           map[string]protocol.Project
 	projectHosts       map[string]string
@@ -331,6 +347,19 @@ type projectionStore struct {
 	sessionBackfilled           map[string]bool
 	sessionSawCreate            map[string]bool
 	turnStreamTrack             map[string]*turnStreamTracker
+
+	// Per-session revision counters & lazy ActivitySummary cache.
+	// Lock ordering invariant: Pool.mu -> activityCacheMu (never reverse).
+	sessionRev       map[string]uint64
+	worktreeFilesRev uint64
+	activityRev      map[string]uint64
+	activityCacheMu  sync.Mutex
+	activityCache    map[string]cachedActivityEntry
+
+	// Amortized O(N) streaming/replay delta buffers (only mutated under Pool.mu.Lock).
+	batchDepth         int
+	deltaBufs          map[string]*sessionDeltaBuffers
+	dirtyDeltaSessions map[string]struct{}
 }
 
 type seqFingerprint struct {
@@ -378,7 +407,279 @@ func newProjectionStore() *projectionStore {
 		sessionBackfilled:           make(map[string]bool),
 		sessionSawCreate:            make(map[string]bool),
 		turnStreamTrack:             make(map[string]*turnStreamTracker),
+		sessionRev:                  make(map[string]uint64),
+		activityRev:                 make(map[string]uint64),
+		activityCache:               make(map[string]cachedActivityEntry),
+		deltaBufs:                   make(map[string]*sessionDeltaBuffers),
+		dirtyDeltaSessions:          make(map[string]struct{}),
 	}
+}
+
+func (ps *projectionStore) bumpSessionRev(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	ps.sessionRev[sid]++
+}
+
+func (ps *projectionStore) bumpActivityRev(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	ps.activityRev[sid]++
+	ps.sessionRev[sid]++
+}
+
+func (ps *projectionStore) bumpWorktreeFilesRev() {
+	ps.worktreeFilesRev++
+}
+
+func (ps *projectionStore) bumpProjectSessionsRev(projectID string) {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return
+	}
+	for sid, sess := range ps.sessions {
+		if strings.TrimSpace(sess.ProjectID) == pid {
+			ps.sessionRev[sid]++
+		}
+	}
+}
+
+func (ps *projectionStore) bumpWorktreeSessionsRev(worktreeID string) {
+	wtID := strings.TrimSpace(worktreeID)
+	if wtID == "" {
+		return
+	}
+	for sid, sess := range ps.sessions {
+		if strings.TrimSpace(sess.WorktreeID) == wtID {
+			ps.sessionRev[sid]++
+		}
+	}
+}
+
+func (ps *projectionStore) cachedActivitySummary(sid string, tl *SessionTimeline) *ActivitySummary {
+	if tl == nil {
+		return nil
+	}
+	if len(tl.ToolCalls) == 0 && len(tl.WorkLog) == 0 {
+		if tl.ActivitySummary != nil {
+			return cloneActivitySummary(tl.ActivitySummary)
+		}
+		return nil
+	}
+	curRev := ps.activityRev[sid]
+	if curRev > 0 {
+		ps.activityCacheMu.Lock()
+		if entry, ok := ps.activityCache[sid]; ok && entry.rev == curRev && entry.summary != nil {
+			cached := entry.summary
+			ps.activityCacheMu.Unlock()
+			return cloneActivitySummary(cached)
+		}
+		ps.activityCacheMu.Unlock()
+	}
+
+	sum := SummarizeActivity(tl.ToolCalls, tl.WorkLog)
+	if curRev > 0 {
+		ps.activityCacheMu.Lock()
+		if existing, ok := ps.activityCache[sid]; !ok || existing.rev != curRev {
+			ps.activityCache[sid] = cachedActivityEntry{rev: curRev, summary: &sum}
+		}
+		ps.activityCacheMu.Unlock()
+		return cloneActivitySummary(&sum)
+	}
+	return &sum
+}
+
+func (ps *projectionStore) beginEventBatch() {
+	ps.batchDepth++
+}
+
+func (ps *projectionStore) endEventBatch() {
+	if ps.batchDepth <= 0 {
+		return
+	}
+	ps.batchDepth--
+	if ps.batchDepth > 0 || len(ps.dirtyDeltaSessions) == 0 {
+		return
+	}
+	for sid := range ps.dirtyDeltaSessions {
+		ps.flushSessionDeltaBufs(sid)
+		delete(ps.dirtyDeltaSessions, sid)
+	}
+}
+
+func (ps *projectionStore) ensureDeltaBufs(sid string) *sessionDeltaBuffers {
+	bufs := ps.deltaBufs[sid]
+	if bufs == nil {
+		bufs = &sessionDeltaBuffers{}
+		ps.deltaBufs[sid] = bufs
+	}
+	return bufs
+}
+
+func (ps *projectionStore) appendMessageDelta(sid string, tl *SessionTimeline, idx int, delta string) {
+	if delta == "" {
+		return
+	}
+	msgID := tl.Messages[idx].ID
+	bufs := ps.ensureDeltaBufs(sid)
+	if bufs.msg == nil {
+		bufs.msg = make(map[string]*deltaBufEntry, 2)
+	}
+	entry := bufs.msg[msgID]
+	if entry == nil {
+		entry = &deltaBufEntry{idx: idx}
+		if existing := tl.Messages[idx].Content; existing != "" {
+			entry.b.Grow(len(existing) + len(delta))
+			entry.b.WriteString(existing)
+		}
+		bufs.msg[msgID] = entry
+	} else {
+		entry.idx = idx
+	}
+	entry.b.WriteString(delta)
+	if ps.batchDepth == 0 {
+		tl.Messages[idx].Content = entry.b.String()
+	} else {
+		ps.dirtyDeltaSessions[sid] = struct{}{}
+	}
+}
+
+func (ps *projectionStore) appendThoughtDelta(sid string, tl *SessionTimeline, idx int, delta string) {
+	if delta == "" {
+		return
+	}
+	thID := tl.Thoughts[idx].ThoughtID
+	bufs := ps.ensureDeltaBufs(sid)
+	if bufs.thought == nil {
+		bufs.thought = make(map[string]*deltaBufEntry, 2)
+	}
+	entry := bufs.thought[thID]
+	if entry == nil {
+		entry = &deltaBufEntry{idx: idx}
+		if existing := tl.Thoughts[idx].Content; existing != "" {
+			entry.b.Grow(len(existing) + len(delta))
+			entry.b.WriteString(existing)
+		}
+		bufs.thought[thID] = entry
+	} else {
+		entry.idx = idx
+	}
+	entry.b.WriteString(delta)
+	if ps.batchDepth == 0 {
+		tl.Thoughts[idx].Content = entry.b.String()
+	} else {
+		ps.dirtyDeltaSessions[sid] = struct{}{}
+	}
+}
+
+func (ps *projectionStore) dropMessageDeltaBuf(sid, msgID string) {
+	if bufs := ps.deltaBufs[sid]; bufs != nil && bufs.msg != nil {
+		delete(bufs.msg, msgID)
+		if len(bufs.msg) == 0 && len(bufs.thought) == 0 {
+			delete(ps.deltaBufs, sid)
+		}
+	}
+}
+
+func (ps *projectionStore) finalizeMessageDeltaBuf(sid string, tl *SessionTimeline, idx int) {
+	bufs := ps.deltaBufs[sid]
+	if bufs == nil || bufs.msg == nil {
+		return
+	}
+	msgID := tl.Messages[idx].ID
+	if entry := bufs.msg[msgID]; entry != nil {
+		tl.Messages[idx].Content = entry.b.String()
+		delete(bufs.msg, msgID)
+		if len(bufs.msg) == 0 && len(bufs.thought) == 0 {
+			delete(ps.deltaBufs, sid)
+		}
+	}
+}
+
+func (ps *projectionStore) finalizeThoughtDeltaBuf(sid string, tl *SessionTimeline, idx int) {
+	bufs := ps.deltaBufs[sid]
+	if bufs == nil || bufs.thought == nil {
+		return
+	}
+	thID := tl.Thoughts[idx].ThoughtID
+	if entry := bufs.thought[thID]; entry != nil {
+		tl.Thoughts[idx].Content = entry.b.String()
+		delete(bufs.thought, thID)
+		if len(bufs.msg) == 0 && len(bufs.thought) == 0 {
+			delete(ps.deltaBufs, sid)
+		}
+	}
+}
+
+func (ps *projectionStore) flushSessionDeltaBufs(sid string) {
+	bufs := ps.deltaBufs[sid]
+	if bufs == nil {
+		return
+	}
+	tl := ps.timelines[sid]
+	if tl == nil {
+		delete(ps.deltaBufs, sid)
+		return
+	}
+	for msgID, entry := range bufs.msg {
+		idx := -1
+		if entry.idx >= 0 && entry.idx < len(tl.Messages) && tl.Messages[entry.idx].ID == msgID {
+			idx = entry.idx
+		} else {
+			for i := len(tl.Messages) - 1; i >= 0; i-- {
+				if tl.Messages[i].ID == msgID {
+					idx = i
+					entry.idx = i
+					break
+				}
+			}
+		}
+		if idx >= 0 {
+			tl.Messages[idx].Content = entry.b.String()
+			if !tl.Messages[idx].Streaming {
+				delete(bufs.msg, msgID)
+			}
+		} else {
+			delete(bufs.msg, msgID)
+		}
+	}
+	for thID, entry := range bufs.thought {
+		idx := -1
+		if entry.idx >= 0 && entry.idx < len(tl.Thoughts) && tl.Thoughts[entry.idx].ThoughtID == thID {
+			idx = entry.idx
+		} else {
+			for i := len(tl.Thoughts) - 1; i >= 0; i-- {
+				if tl.Thoughts[i].ThoughtID == thID {
+					idx = i
+					entry.idx = i
+					break
+				}
+			}
+		}
+		if idx >= 0 {
+			tl.Thoughts[idx].Content = entry.b.String()
+			if tl.Thoughts[idx].Completed {
+				delete(bufs.thought, thID)
+			}
+		} else {
+			delete(bufs.thought, thID)
+		}
+	}
+	if len(bufs.msg) == 0 && len(bufs.thought) == 0 {
+		delete(ps.deltaBufs, sid)
+	}
+}
+
+func (ps *projectionStore) finalizeAllSessionDeltaBufs(sid string, tl *SessionTimeline) {
+	if tl != nil {
+		ps.flushSessionDeltaBufs(sid)
+	}
+	delete(ps.deltaBufs, sid)
+	delete(ps.dirtyDeltaSessions, sid)
 }
 
 func (ps *projectionStore) SetWorktreeFiles(key string, files []string) {
@@ -388,9 +689,11 @@ func (ps *projectionStore) SetWorktreeFiles(key string, files []string) {
 	}
 	if files == nil {
 		ps.worktreeFiles[key] = []string{}
+		ps.bumpWorktreeFilesRev()
 		return
 	}
 	ps.worktreeFiles[key] = slices.Clone(files)
+	ps.bumpWorktreeFilesRev()
 }
 
 func (ps *projectionStore) SetSessionCommands(sessionID string, cmds []protocol.SlashCommand) {
@@ -399,6 +702,7 @@ func (ps *projectionStore) SetSessionCommands(sessionID string, cmds []protocol.
 		return
 	}
 	ps.sessionCommands[sessionID] = cloneSlashCommands(cmds)
+	ps.bumpSessionRev(sessionID)
 }
 
 func (ps *projectionStore) ensureTimeline(sessionID string) *SessionTimeline {
@@ -409,6 +713,9 @@ func (ps *projectionStore) ensureTimeline(sessionID string) *SessionTimeline {
 			Turns:     make(map[string]TurnSummary),
 		}
 		ps.timelines[sessionID] = tl
+		if ps.sessionRev[sessionID] == 0 {
+			ps.sessionRev[sessionID] = 1
+		}
 	}
 	return tl
 }
@@ -419,10 +726,12 @@ func (ps *projectionStore) putOptimistic(rec *optimisticRecord) {
 	for i := range tl.Optimistic {
 		if tl.Optimistic[i].ClientMsgID == rec.msg.ClientMsgID {
 			tl.Optimistic[i] = rec.msg
+			ps.bumpSessionRev(rec.msg.SessionID)
 			return
 		}
 	}
 	tl.Optimistic = append(tl.Optimistic, rec.msg)
+	ps.bumpSessionRev(rec.msg.SessionID)
 }
 
 func (ps *projectionStore) removeOptimistic(sessionID, clientMsgID string) bool {
@@ -442,16 +751,18 @@ func (ps *projectionStore) removeOptimistic(sessionID, clientMsgID string) bool 
 		})
 		if idx >= 0 {
 			tl.Optimistic = slices.Delete(tl.Optimistic, idx, idx+1)
+			ps.bumpSessionRev(targetSession)
 			return true
 		}
 	}
 	// Also sweep other timelines if sessionID differed.
-	for _, tl := range ps.timelines {
+	for sid, tl := range ps.timelines {
 		idx := slices.IndexFunc(tl.Optimistic, func(m OptimisticMessage) bool {
 			return m.ClientMsgID == clientMsgID
 		})
 		if idx >= 0 {
 			tl.Optimistic = slices.Delete(tl.Optimistic, idx, idx+1)
+			ps.bumpSessionRev(sid)
 			return true
 		}
 	}
@@ -475,6 +786,7 @@ func (ps *projectionStore) setOptimisticFailed(clientMsgID string, failed bool) 
 			}
 		}
 	}
+	ps.bumpSessionRev(rec.msg.SessionID)
 	return true
 }
 
@@ -530,16 +842,22 @@ func (ps *projectionStore) isDuplicateSessionEvent(sessionID string, ev protocol
 	if sid == "" || ev.Seq == 0 {
 		return false
 	}
-	fp := eventEnvelopeFingerprint(ev)
-	if first, ok := ps.sessionFirstSeq[sid]; ok && ev.Seq == first.seq {
+	return ps.isDuplicateSessionEventFP(sid, ev.Seq, eventEnvelopeFingerprint(ev))
+}
+
+func (ps *projectionStore) isDuplicateSessionEventFP(sid string, seq, fp uint64) bool {
+	if sid == "" || seq == 0 {
+		return false
+	}
+	if first, ok := ps.sessionFirstSeq[sid]; ok && seq == first.seq {
 		return first.fp == fp
 	}
 	if applied := ps.sessionAppliedSeqs[sid]; applied != nil {
-		if prevFP, exists := applied[ev.Seq]; exists {
+		if prevFP, exists := applied[seq]; exists {
 			return prevFP == fp
 		}
 	}
-	if floor := ps.sessionAppliedFloor[sid]; floor > 0 && ev.Seq <= floor {
+	if floor := ps.sessionAppliedFloor[sid]; floor > 0 && seq <= floor {
 		return true
 	}
 	return false
@@ -550,7 +868,13 @@ func (ps *projectionStore) checkAndRecordSessionSeq(sessionID string, ev protoco
 	if sid == "" || ev.Seq == 0 {
 		return false
 	}
-	fp := eventEnvelopeFingerprint(ev)
+	return ps.checkAndRecordSessionSeqFP(sid, ev.Seq, eventEnvelopeFingerprint(ev))
+}
+
+func (ps *projectionStore) checkAndRecordSessionSeqFP(sid string, seq, fp uint64) bool {
+	if sid == "" || seq == 0 {
+		return false
+	}
 	applied := ps.sessionAppliedSeqs[sid]
 	if applied == nil {
 		applied = make(map[uint64]uint64)
@@ -558,34 +882,34 @@ func (ps *projectionStore) checkAndRecordSessionSeq(sessionID string, ev protoco
 	}
 	first, hasFirst := ps.sessionFirstSeq[sid]
 	resetDetected := false
-	if hasFirst && ev.Seq == first.seq {
+	if hasFirst && seq == first.seq {
 		if first.fp == fp {
 			return true
 		}
 		resetDetected = true
-	} else if prevFP, exists := applied[ev.Seq]; exists {
+	} else if prevFP, exists := applied[seq]; exists {
 		if prevFP == fp {
 			return true
 		}
 		resetDetected = true
-	} else if floor := ps.sessionAppliedFloor[sid]; floor > 0 && ev.Seq <= floor {
+	} else if floor := ps.sessionAppliedFloor[sid]; floor > 0 && seq <= floor {
 		return true
 	}
 
 	if resetDetected {
 		// Sequence reused by a distinct event envelope (remote daemon store wiped/rebuilt):
-		// purge stale applied sequence markers >= ev.Seq and recompute high-water mark.
+		// purge stale applied sequence markers >= seq and recompute high-water mark.
 		var recomputedMax uint64
-		for seq := range applied {
-			if seq >= ev.Seq {
-				delete(applied, seq)
-			} else if seq > recomputedMax {
-				recomputedMax = seq
+		for s := range applied {
+			if s >= seq {
+				delete(applied, s)
+			} else if s > recomputedMax {
+				recomputedMax = s
 			}
 		}
-		if ps.sessionAppliedFloor[sid] >= ev.Seq {
-			if ev.Seq > 1 {
-				ps.sessionAppliedFloor[sid] = ev.Seq - 1
+		if ps.sessionAppliedFloor[sid] >= seq {
+			if seq > 1 {
+				ps.sessionAppliedFloor[sid] = seq - 1
 			} else {
 				delete(ps.sessionAppliedFloor, sid)
 			}
@@ -593,29 +917,30 @@ func (ps *projectionStore) checkAndRecordSessionSeq(sessionID string, ev protoco
 		if ps.sessionAppliedFloor[sid] > recomputedMax {
 			recomputedMax = ps.sessionAppliedFloor[sid]
 		}
-		if hasFirst && first.seq >= ev.Seq {
+		if hasFirst && first.seq >= seq {
 			delete(ps.sessionFirstSeq, sid)
 		}
 		ps.sessionLastProjectedSeq[sid] = recomputedMax
 		delete(ps.sessionLatestStatus, sid)
 		delete(ps.sessionStatusSeq, sid)
 		delete(ps.sessionSyntheticPlaceholder, sid)
-		if sess, ok := ps.sessions[sid]; ok && sess.LastSeq >= ev.Seq {
+		if sess, ok := ps.sessions[sid]; ok && sess.LastSeq >= seq {
 			sess.LastSeq = recomputedMax
 			ps.sessions[sid] = sess
+			ps.bumpSessionRev(sid)
 		}
 		ps.sessionBackfilled[sid] = false
 	}
 
-	applied[ev.Seq] = fp
-	if curFirst, ok := ps.sessionFirstSeq[sid]; !ok || ev.Seq < curFirst.seq {
-		ps.sessionFirstSeq[sid] = seqFingerprint{seq: ev.Seq, fp: fp}
+	applied[seq] = fp
+	if curFirst, ok := ps.sessionFirstSeq[sid]; !ok || seq < curFirst.seq {
+		ps.sessionFirstSeq[sid] = seqFingerprint{seq: seq, fp: fp}
 	}
 	if len(applied) > maxSessionAppliedSeqWindow {
 		ps.compactSessionAppliedSeqs(sid, applied)
 	}
-	if ev.Seq > ps.sessionLastProjectedSeq[sid] {
-		ps.sessionLastProjectedSeq[sid] = ev.Seq
+	if seq > ps.sessionLastProjectedSeq[sid] {
+		ps.sessionLastProjectedSeq[sid] = seq
 	}
 	return false
 }
@@ -670,6 +995,13 @@ func (ps *projectionStore) evictSessionProjection(sessionID string) {
 	delete(ps.sessionFirstSeq, targetID)
 	delete(ps.sessionBackfilled, targetID)
 	delete(ps.sessionSawCreate, targetID)
+	delete(ps.sessionRev, targetID)
+	delete(ps.activityRev, targetID)
+	delete(ps.deltaBufs, targetID)
+	delete(ps.dirtyDeltaSessions, targetID)
+	ps.activityCacheMu.Lock()
+	delete(ps.activityCache, targetID)
+	ps.activityCacheMu.Unlock()
 	ps.cleanupSessionTurnTrackers(targetID)
 	ps.cleanupSessionPeerState(targetID)
 }
@@ -736,6 +1068,7 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 		}
 	}
 	ps.sessions[sess.ID] = sess
+	ps.bumpSessionRev(sess.ID)
 }
 
 func clearTimelineStreaming(tl *SessionTimeline) {
@@ -752,6 +1085,15 @@ func clearTimelineStreaming(tl *SessionTimeline) {
 			tl.Thoughts[i].Completed = true
 		}
 	}
+}
+
+func (ps *projectionStore) clearTimelineStreamingForSession(sid string, tl *SessionTimeline) {
+	if tl == nil {
+		return
+	}
+	ps.finalizeAllSessionDeltaBufs(sid, tl)
+	clearTimelineStreaming(tl)
+	ps.bumpSessionRev(sid)
 }
 
 func (ps *projectionStore) needsSessionTimelineBackfill(sessionID string) bool {
@@ -779,9 +1121,54 @@ func (ps *projectionStore) applySessionHistoryEvents(
 	hostID, sessionID string,
 	events []protocol.EventEnvelope,
 ) bool {
+	changed, needsSort := ps.applySessionHistoryEventsCore(hostID, sessionID, events, false)
+	_ = needsSort
+	return changed
+}
+
+func (ps *projectionStore) sortSessionTimelineBySeq(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	tl, ok := ps.timelines[sid]
+	if !ok || tl == nil {
+		return
+	}
+	ps.flushSessionDeltaBufs(sid)
+	seqOrderKey := func(seq uint64) uint64 {
+		if seq == 0 {
+			return ^uint64(0)
+		}
+		return seq
+	}
+	if len(tl.Messages) > 1 {
+		sort.SliceStable(tl.Messages, func(i, j int) bool {
+			return seqOrderKey(tl.Messages[i].Seq) < seqOrderKey(tl.Messages[j].Seq)
+		})
+	}
+	if len(tl.Thoughts) > 1 {
+		sort.SliceStable(tl.Thoughts, func(i, j int) bool {
+			return seqOrderKey(tl.Thoughts[i].Seq) < seqOrderKey(tl.Thoughts[j].Seq)
+		})
+	}
+	if len(tl.ToolCalls) > 1 {
+		sort.SliceStable(tl.ToolCalls, func(i, j int) bool {
+			return seqOrderKey(tl.ToolCalls[i].Seq) < seqOrderKey(tl.ToolCalls[j].Seq)
+		})
+		ps.bumpActivityRev(sid)
+	}
+	ps.bumpSessionRev(sid)
+}
+
+func (ps *projectionStore) applySessionHistoryEventsCore(
+	hostID, sessionID string,
+	events []protocol.EventEnvelope,
+	deferSort bool,
+) (changed bool, insertedOlder bool) {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" || len(events) == 0 {
-		return false
+		return false, false
 	}
 	sorted := sortEventsBySeq(events)
 	prevMaxSeq := ps.sessionLastProjectedSeq[sid]
@@ -790,8 +1177,7 @@ func (ps *projectionStore) applySessionHistoryEvents(
 	authoritativeSeq := prevSess.LastSeq
 	sawNewerThanAuthoritative := false
 
-	changed := false
-	insertedOlder := false
+	ps.beginEventBatch()
 	for _, ev := range sorted {
 		evSID := strings.TrimSpace(ev.SessionID)
 		if evSID == "" {
@@ -800,8 +1186,12 @@ func (ps *projectionStore) applySessionHistoryEvents(
 		} else if evSID != sid {
 			continue
 		}
-		if ps.isDuplicateSessionEvent(evSID, ev) {
-			continue
+		var fp uint64
+		if ev.Seq > 0 {
+			fp = eventEnvelopeFingerprint(ev)
+			if ps.isDuplicateSessionEventFP(evSID, ev.Seq, fp) {
+				continue
+			}
 		}
 		if prevMaxSeq > 0 && ev.Seq > 0 && ev.Seq < prevMaxSeq {
 			insertedOlder = true
@@ -809,9 +1199,10 @@ func (ps *projectionStore) applySessionHistoryEvents(
 		if hadPrevSess && !prevWasPlaceholder && authoritativeSeq > 0 && ev.Seq > authoritativeSeq {
 			sawNewerThanAuthoritative = true
 		}
-		ps.applyEvent(hostID, ev)
+		ps.applyEventWithFP(hostID, ev, fp)
 		changed = true
 	}
+	ps.endEventBatch()
 
 	if hadPrevSess && !prevWasPlaceholder && authoritativeSeq > 0 && !sawNewerThanAuthoritative {
 		if curSess, ok := ps.sessions[sid]; ok {
@@ -821,31 +1212,19 @@ func (ps *projectionStore) applySessionHistoryEvents(
 				curSess.LastSeq = prevSess.LastSeq
 			}
 			ps.sessions[sid] = curSess
+			ps.bumpSessionRev(sid)
 		}
 	} else if hadPrevSess && prevWasPlaceholder {
 		if curSess, ok := ps.sessions[sid]; ok && prevMaxSeq > curSess.LastSeq {
 			curSess.LastSeq = prevMaxSeq
 			ps.sessions[sid] = curSess
+			ps.bumpSessionRev(sid)
 		}
 	}
 
 	if insertedOlder {
-		seqOrderKey := func(seq uint64) uint64 {
-			if seq == 0 {
-				return ^uint64(0)
-			}
-			return seq
-		}
-		if tl, ok := ps.timelines[sid]; ok && tl != nil {
-			sort.SliceStable(tl.Messages, func(i, j int) bool {
-				return seqOrderKey(tl.Messages[i].Seq) < seqOrderKey(tl.Messages[j].Seq)
-			})
-			sort.SliceStable(tl.Thoughts, func(i, j int) bool {
-				return seqOrderKey(tl.Thoughts[i].Seq) < seqOrderKey(tl.Thoughts[j].Seq)
-			})
-			sort.SliceStable(tl.ToolCalls, func(i, j int) bool {
-				return seqOrderKey(tl.ToolCalls[i].Seq) < seqOrderKey(tl.ToolCalls[j].Seq)
-			})
+		if !deferSort {
+			ps.sortSessionTimelineBySeq(sid)
 		}
 		if hadPrevSess && ps.sessionLastProjectedSeq[sid] == prevMaxSeq {
 			if curSess, ok := ps.sessions[sid]; ok {
@@ -855,17 +1234,26 @@ func (ps *projectionStore) applySessionHistoryEvents(
 					curSess.Status = prevSess.Status
 				}
 				ps.sessions[sid] = curSess
+				ps.bumpSessionRev(sid)
 			}
 		}
 	}
-	return changed
+	return changed, insertedOlder
 }
 
 // applyEvent projects one of the canonical protocol.EventType envelopes into ps.
 func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) {
+	ps.applyEventWithFP(hostID, ev, 0)
+}
+
+func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnvelope, precomputedFP uint64) {
 	sid := strings.TrimSpace(ev.SessionID)
 	if sid != "" && ev.Seq > 0 {
-		if ps.checkAndRecordSessionSeq(sid, ev) {
+		fp := precomputedFP
+		if fp == 0 {
+			fp = eventEnvelopeFingerprint(ev)
+		}
+		if ps.checkAndRecordSessionSeqFP(sid, ev.Seq, fp) {
 			return
 		}
 	}
@@ -878,7 +1266,11 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		var sess protocol.Session
 		if decodeSingleOrWrapped(ev.Payload, "session", &sess) == nil && sess.ID != "" {
 			if sid == "" && ev.Seq > 0 {
-				if ps.checkAndRecordSessionSeq(sess.ID, ev) {
+				fp := precomputedFP
+				if fp == 0 {
+					fp = eventEnvelopeFingerprint(ev)
+				}
+				if ps.checkAndRecordSessionSeqFP(sess.ID, ev.Seq, fp) {
 					return
 				}
 			}
@@ -907,6 +1299,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				break
 			}
 			ps.sessions[sess.ID] = cloneSession(sess)
+			ps.bumpSessionRev(sess.ID)
 			if !isHistoricalBackfill {
 				delete(ps.sessionSyntheticPlaceholder, sess.ID)
 				if sess.Status != "" {
@@ -924,7 +1317,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 					cur := ps.sessions[sess.ID]
 					cur.UnreadApprovals = 0
 					ps.sessions[sess.ID] = cur
-					clearTimelineStreaming(tl)
+					ps.clearTimelineStreamingForSession(sess.ID, tl)
 				}
 			}
 		}
@@ -1075,13 +1468,15 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		}
 		if sid != "" {
 			tl := ps.ensureTimeline(sid)
-			for i := range tl.Messages {
-				if (turnID == "" || tl.Messages[i].TurnID == turnID) && tl.Messages[i].Streaming {
+			for i := len(tl.Messages) - 1; i >= 0; i-- {
+				if tl.Messages[i].Streaming && (turnID == "" || tl.Messages[i].TurnID == turnID) {
+					ps.finalizeMessageDeltaBuf(sid, tl, i)
 					tl.Messages[i].Streaming = false
 				}
 			}
-			for i := range tl.Thoughts {
-				if (turnID == "" || tl.Thoughts[i].TurnID == turnID) && !tl.Thoughts[i].Completed {
+			for i := len(tl.Thoughts) - 1; i >= 0; i-- {
+				if !tl.Thoughts[i].Completed && (turnID == "" || tl.Thoughts[i].TurnID == turnID) {
+					ps.finalizeThoughtDeltaBuf(sid, tl, i)
 					tl.Thoughts[i].Completed = true
 				}
 			}
@@ -1146,7 +1541,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		idx, resolvedID := findOrScopeTimelineMessage(tl.Messages, ev.TurnID, msgID)
 		effectiveTurnID := ev.TurnID
 		if idx >= 0 {
-			tl.Messages[idx].Content += p.Delta
+			ps.appendMessageDelta(sid, tl, idx, p.Delta)
 			tl.Messages[idx].Streaming = true
 			if effectiveTurnID == "" {
 				effectiveTurnID = tl.Messages[idx].TurnID
@@ -1201,7 +1596,10 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		idx, resolvedID := findOrScopeTimelineMessage(tl.Messages, ev.TurnID, msgID)
 		if idx >= 0 {
 			if p.Content != "" {
+				ps.dropMessageDeltaBuf(sid, tl.Messages[idx].ID)
 				tl.Messages[idx].Content = p.Content
+			} else {
+				ps.finalizeMessageDeltaBuf(sid, tl, idx)
 			}
 			tl.Messages[idx].Streaming = false
 			if tl.Messages[idx].Role == protocol.RoleAssistant && tl.Messages[idx].Harness == "" {
@@ -1242,7 +1640,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		idx, resolvedID := findOrScopeThoughtBlock(tl.Thoughts, ev.TurnID, thID)
 		effectiveTurnID := ev.TurnID
 		if idx >= 0 {
-			tl.Thoughts[idx].Content += p.Delta
+			ps.appendThoughtDelta(sid, tl, idx, p.Delta)
 			if effectiveTurnID == "" {
 				effectiveTurnID = tl.Thoughts[idx].TurnID
 			}
@@ -1250,6 +1648,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				tl.Thoughts[idx].DurationMs = p.DurationMs
 			}
 			if p.Completed {
+				ps.finalizeThoughtDeltaBuf(sid, tl, idx)
 				tl.Thoughts[idx].Completed = true
 			}
 		} else {
@@ -1282,19 +1681,19 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		p.FilePaths = slices.Clone(p.FilePaths)
 		tl := ps.ensureTimeline(sid)
 		if p.EntryID != "" {
-			idx := slices.IndexFunc(tl.WorkLog, func(w protocol.WorkLogPayload) bool {
-				return w.EntryID == p.EntryID
-			})
+			idx := findWorkLogIndexReverse(tl.WorkLog, p.EntryID)
 			if idx >= 0 {
 				if p.TurnID == "" {
 					p.TurnID = tl.WorkLog[idx].TurnID
 				}
 				tl.WorkLog[idx] = p
+				ps.bumpActivityRev(sid)
 				ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 				return
 			}
 		}
 		tl.WorkLog = append(tl.WorkLog, p)
+		ps.bumpActivityRev(sid)
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 
 	case protocol.EventToolCallStarted:
@@ -1314,14 +1713,13 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			Status:     p.Status,
 			Timestamp:  ev.Timestamp,
 		}
-		idx := slices.IndexFunc(tl.ToolCalls, func(existing ToolCallState) bool {
-			return p.ToolCallID != "" && existing.ToolCallID == p.ToolCallID
-		})
+		idx := findToolCallIndexReverse(tl.ToolCalls, p.ToolCallID)
 		if idx >= 0 {
 			tl.ToolCalls[idx] = tc
 		} else {
 			tl.ToolCalls = append(tl.ToolCalls, tc)
 		}
+		ps.bumpActivityRev(sid)
 		ps.recordTurnToolActivity(sid, ev.TurnID, ev.Timestamp)
 		isFreshLive := IsActivityStatusActive(p.Status) && (ev.Seq == 0 || ps.sessionSyntheticPlaceholder[sid] || (ps.sessionStatusSeq[sid] > 0 && ev.Seq > ps.sessionStatusSeq[sid]))
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
@@ -1336,9 +1734,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 			return
 		}
 		tl := ps.ensureTimeline(sid)
-		idx := slices.IndexFunc(tl.ToolCalls, func(existing ToolCallState) bool {
-			return p.ToolCallID != "" && existing.ToolCallID == p.ToolCallID
-		})
+		idx := findToolCallIndexReverse(tl.ToolCalls, p.ToolCallID)
 		if idx >= 0 {
 			tl.ToolCalls[idx].Output = appendBoundedToolOutput(tl.ToolCalls[idx].Output, p.OutputDelta, maxProjectedToolOutputRunes)
 			if p.Status != "" {
@@ -1370,6 +1766,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 				UpdatedAt:  ev.Timestamp,
 			})
 		}
+		ps.bumpActivityRev(sid)
 		toolTurnID := ev.TurnID
 		if toolTurnID == "" && idx >= 0 {
 			toolTurnID = tl.ToolCalls[idx].TurnID
@@ -1390,6 +1787,7 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 		}
 		if wtID != "" {
 			ps.diffs[wtID] = cloneDiffPayload(p)
+			ps.bumpWorktreeSessionsRev(wtID)
 		}
 		if sid != "" {
 			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
@@ -1559,6 +1957,30 @@ func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) 
 }
 
 func (ps *projectionStore) projectPeerMessage(envelopeSessionID string, msg protocol.PeerMessage) {
+	ps.projectPeerMessageCore(envelopeSessionID, msg, true, nil)
+}
+
+func (ps *projectionStore) projectPeerMessagesBatch(envelopeSessionID string, msgs []protocol.PeerMessage) {
+	if len(msgs) == 0 {
+		return
+	}
+	affected := make(map[string]struct{}, 8)
+	for _, msg := range msgs {
+		ps.projectPeerMessageCore(envelopeSessionID, msg, false, affected)
+	}
+	for sid := range affected {
+		if tl := ps.timelines[sid]; tl != nil {
+			sortPeerMessages(tl.PeerMessages)
+		}
+	}
+}
+
+func (ps *projectionStore) projectPeerMessageCore(
+	envelopeSessionID string,
+	msg protocol.PeerMessage,
+	sortNow bool,
+	affected map[string]struct{},
+) {
 	cp := clonePeerMessage(msg)
 	cp.ID = strings.TrimSpace(cp.ID)
 	cp.ProjectID = strings.TrimSpace(cp.ProjectID)
@@ -1592,23 +2014,42 @@ func (ps *projectionStore) projectPeerMessage(envelopeSessionID string, msg prot
 
 	for targetSID := range targets {
 		tl := ps.ensureTimeline(targetSID)
-		upsertPeerMessage(tl, cp)
+		upsertPeerMessage(tl, cp, sortNow)
+		ps.bumpSessionRev(targetSID)
+		if affected != nil {
+			affected[targetSID] = struct{}{}
+		}
 	}
 }
 
-func upsertPeerMessage(tl *SessionTimeline, msg protocol.PeerMessage) {
+func peerMessageLess(a, b protocol.PeerMessage) bool {
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.Before(b.CreatedAt)
+	}
+	if a.DeliveredSeq != b.DeliveredSeq {
+		return a.DeliveredSeq < b.DeliveredSeq
+	}
+	return a.ID < b.ID
+}
+
+func upsertPeerMessage(tl *SessionTimeline, msg protocol.PeerMessage, sortNow bool) {
 	cp := clonePeerMessage(msg)
 	if cp.ID != "" {
-		if idx := slices.IndexFunc(tl.PeerMessages, func(existing protocol.PeerMessage) bool {
-			return existing.ID == cp.ID
-		}); idx >= 0 {
-			tl.PeerMessages[idx] = cp
-			sortPeerMessages(tl.PeerMessages)
-			return
+		for i := len(tl.PeerMessages) - 1; i >= 0; i-- {
+			if tl.PeerMessages[i].ID == cp.ID {
+				tl.PeerMessages[i] = cp
+				if sortNow {
+					sortPeerMessages(tl.PeerMessages)
+				}
+				return
+			}
 		}
 	}
+	n := len(tl.PeerMessages)
 	tl.PeerMessages = append(tl.PeerMessages, cp)
-	sortPeerMessages(tl.PeerMessages)
+	if sortNow && n > 0 && peerMessageLess(cp, tl.PeerMessages[n-1]) {
+		sortPeerMessages(tl.PeerMessages)
+	}
 }
 
 func sortPeerMessages(list []protocol.PeerMessage) {
@@ -1616,13 +2057,7 @@ func sortPeerMessages(list []protocol.PeerMessage) {
 		return
 	}
 	sort.SliceStable(list, func(i, j int) bool {
-		if !list[i].CreatedAt.Equal(list[j].CreatedAt) {
-			return list[i].CreatedAt.Before(list[j].CreatedAt)
-		}
-		if list[i].DeliveredSeq != list[j].DeliveredSeq {
-			return list[i].DeliveredSeq < list[j].DeliveredSeq
-		}
-		return list[i].ID < list[j].ID
+		return peerMessageLess(list[i], list[j])
 	})
 }
 
@@ -1632,6 +2067,7 @@ func (ps *projectionStore) setPeerPresences(projectID string, peers []protocol.P
 		for sid, existing := range ps.peerPresences {
 			if strings.TrimSpace(existing.ProjectID) == projID {
 				delete(ps.peerPresences, sid)
+				ps.bumpSessionRev(sid)
 			}
 		}
 	}
@@ -1646,6 +2082,10 @@ func (ps *projectionStore) setPeerPresences(projectID string, peers []protocol.P
 			cp.ProjectID = projID
 		}
 		ps.peerPresences[psid] = cp
+		ps.bumpSessionRev(psid)
+	}
+	if projID != "" {
+		ps.bumpProjectSessionsRev(projID)
 	}
 }
 
@@ -1654,8 +2094,14 @@ func (ps *projectionStore) setPeerOverlaps(projectID string, overlaps []protocol
 	if projID == "" {
 		return
 	}
+	for _, prev := range ps.peerOverlaps[projID] {
+		for _, sid := range prev.SessionIDs {
+			ps.bumpSessionRev(sid)
+		}
+	}
 	if len(overlaps) == 0 {
 		delete(ps.peerOverlaps, projID)
+		ps.bumpProjectSessionsRev(projID)
 		return
 	}
 	cloned := make([]protocol.FileOverlap, len(overlaps))
@@ -1664,10 +2110,14 @@ func (ps *projectionStore) setPeerOverlaps(projectID string, overlaps []protocol
 		if strings.TrimSpace(cp.ProjectID) == "" {
 			cp.ProjectID = projID
 		}
+		for _, sid := range cp.SessionIDs {
+			ps.bumpSessionRev(sid)
+		}
 		cloned[i] = cp
 	}
 	sortFileOverlaps(cloned)
 	ps.peerOverlaps[projID] = cloned
+	ps.bumpProjectSessionsRev(projID)
 }
 
 func (ps *projectionStore) projectBelongsToHost(projectID, hostID string) bool {
@@ -1749,8 +2199,10 @@ func (ps *projectionStore) cleanupProjectPeerState(projectID string) {
 	for sid, pres := range ps.peerPresences {
 		if strings.TrimSpace(pres.ProjectID) == projID {
 			delete(ps.peerPresences, sid)
+			ps.bumpSessionRev(sid)
 		}
 	}
+	ps.bumpProjectSessionsRev(projID)
 }
 
 func (ps *projectionStore) cleanupSessionPeerState(sessionID string) {
@@ -1778,6 +2230,9 @@ func (ps *projectionStore) cleanupSessionPeerState(sessionID string) {
 			if len(cp.Branches) == origLen && idx < len(cp.Branches) {
 				cp.Branches = slices.Delete(cp.Branches, idx, idx+1)
 			}
+			for _, remSID := range cp.SessionIDs {
+				ps.bumpSessionRev(remSID)
+			}
 			if len(cp.SessionIDs) >= 2 {
 				updated = append(updated, cp)
 			}
@@ -1791,6 +2246,7 @@ func (ps *projectionStore) cleanupSessionPeerState(sessionID string) {
 			sortFileOverlaps(updated)
 			ps.peerOverlaps[projID] = updated
 		}
+		ps.bumpProjectSessionsRev(projID)
 	}
 }
 
@@ -1829,6 +2285,7 @@ func (ps *projectionStore) removeApprovalByID(sessionID, approvalID string) {
 				} else {
 					ps.approvals[sessionID] = list
 				}
+				ps.bumpSessionRev(sessionID)
 				return
 			}
 		}
@@ -1845,6 +2302,7 @@ func (ps *projectionStore) removeApprovalByID(sessionID, approvalID string) {
 			} else {
 				ps.approvals[sid] = list
 			}
+			ps.bumpSessionRev(sid)
 			return
 		}
 	}
@@ -1869,6 +2327,7 @@ func (ps *projectionStore) syncSessionApprovalState(sessionID string) {
 	if statusChanged && (ps.sessionLatestStatus[sessionID] != "" || count > 0) {
 		ps.sessionLatestStatus[sessionID] = s.Status
 	}
+	ps.bumpSessionRev(sessionID)
 }
 
 func (ps *projectionStore) replaceApprovalsForSession(hostID, sessionID string, list []protocol.ApprovalRequest) {
@@ -1894,6 +2353,7 @@ func (ps *projectionStore) replaceApprovalsForSession(hostID, sessionID string, 
 			ps.approvalHosts[sessionID] = sess.HostID
 		}
 	}
+	ps.bumpSessionRev(sessionID)
 	ps.syncSessionApprovalState(sessionID)
 }
 
@@ -1903,6 +2363,7 @@ func (ps *projectionStore) replaceApprovalsForHost(hostID string, list []protoco
 		if ps.approvalHosts[sid] == hostID || (hasSess && sess.HostID == hostID) {
 			delete(ps.approvals, sid)
 			delete(ps.approvalHosts, sid)
+			ps.bumpSessionRev(sid)
 		}
 	}
 	for sid, owner := range ps.approvalHosts {
@@ -1926,6 +2387,7 @@ func (ps *projectionStore) replaceApprovalsForHost(hostID string, list []protoco
 				if hostID != "" {
 					ps.approvalHosts[cp.SessionID] = hostID
 				}
+				ps.bumpSessionRev(cp.SessionID)
 				continue
 			}
 		}
@@ -1933,6 +2395,7 @@ func (ps *projectionStore) replaceApprovalsForHost(hostID string, list []protoco
 		if hostID != "" {
 			ps.approvalHosts[cp.SessionID] = hostID
 		}
+		ps.bumpSessionRev(cp.SessionID)
 	}
 
 	for sid, sess := range ps.sessions {
@@ -1978,14 +2441,26 @@ func (ps *projectionStore) touchSession(
 		mutate(&sess)
 	}
 	ps.sessions[sessionID] = sess
+	ps.bumpSessionRev(sessionID)
 }
 
-func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
-	clonedHosts := make([]HostState, len(hosts))
-	for i, hs := range hosts {
-		clonedHosts[i] = cloneHostState(hs)
+func (ps *projectionStore) diffForWorktreeLocked(worktreeID string) (protocol.DiffUpdatedPayload, bool) {
+	wtID := strings.TrimSpace(worktreeID)
+	if wtID == "" {
+		return protocol.DiffUpdatedPayload{}, false
 	}
+	if d, ok := ps.diffs[wtID]; ok {
+		return d, true
+	}
+	for _, d := range ps.diffs {
+		if d.WorktreeID == wtID {
+			return d, true
+		}
+	}
+	return protocol.DiffUpdatedPayload{}, false
+}
 
+func (ps *projectionStore) sortedProjectsLocked() []protocol.Project {
 	projects := make([]protocol.Project, 0, len(ps.projects))
 	for _, p := range ps.projects {
 		projects = append(projects, p)
@@ -1996,6 +2471,23 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 		}
 		return projects[i].ID < projects[j].ID
 	})
+	return projects
+}
+
+func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
+	snap, _ := ps.snapshotDelta(hosts, nil)
+	return snap
+}
+
+func (ps *projectionStore) snapshotDelta(hosts []HostState, knownSessionRevs map[string]uint64) (StateSnapshot, map[string]uint64) {
+	full := knownSessionRevs == nil
+
+	clonedHosts := make([]HostState, len(hosts))
+	for i, hs := range hosts {
+		clonedHosts[i] = cloneHostState(hs)
+	}
+
+	projects := ps.sortedProjectsLocked()
 
 	worktrees := make(map[string][]protocol.WorktreeInfo, len(ps.worktrees))
 	for pid, list := range ps.worktrees {
@@ -2007,9 +2499,14 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 		branches[pid] = cloneNonNilSlice(list)
 	}
 
-	worktreeFiles := make(map[string][]string, len(ps.worktreeFiles))
-	for k, files := range ps.worktreeFiles {
-		worktreeFiles[k] = cloneNonNilSlice(files)
+	var worktreeFiles map[string][]string
+	if full {
+		worktreeFiles = make(map[string][]string, len(ps.worktreeFiles))
+		for k, files := range ps.worktreeFiles {
+			worktreeFiles[k] = cloneNonNilSlice(files)
+		}
+	} else {
+		worktreeFiles = make(map[string][]string)
 	}
 
 	sessions := make(map[string]protocol.Session, len(ps.sessions))
@@ -2017,22 +2514,99 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 		sessions[sid] = cloneSession(s)
 	}
 
-	sessionCommands := make(map[string][]protocol.SlashCommand, len(ps.sessionCommands))
-	for sid, cmds := range ps.sessionCommands {
-		sessionCommands[sid] = cloneSlashCommands(cmds)
-	}
-
-	timelines := make(map[string]*SessionTimeline, len(ps.timelines))
-	for sid, tl := range ps.timelines {
-		if tl == nil {
-			continue
+	var sessionCommands map[string][]protocol.SlashCommand
+	if full {
+		sessionCommands = make(map[string][]protocol.SlashCommand, len(ps.sessionCommands))
+		for sid, cmds := range ps.sessionCommands {
+			sessionCommands[sid] = cloneSlashCommands(cmds)
 		}
-		timelines[sid] = cloneTimeline(tl)
+	} else {
+		sessionCommands = make(map[string][]protocol.SlashCommand)
 	}
 
-	diffs := make(map[string]protocol.DiffUpdatedPayload, len(ps.diffs))
-	for k, d := range ps.diffs {
-		diffs[k] = cloneDiffPayload(d)
+	currentRevs := make(map[string]uint64, max(len(ps.sessionRev), len(ps.timelines)))
+	for sid, rev := range ps.sessionRev {
+		if rev > 0 {
+			currentRevs[sid] = rev
+		}
+	}
+	for sid := range ps.sessions {
+		if currentRevs[sid] == 0 {
+			currentRevs[sid] = 1
+		}
+	}
+	for sid := range ps.timelines {
+		if currentRevs[sid] == 0 {
+			currentRevs[sid] = 1
+		}
+	}
+
+	var (
+		changedSessions  map[string]bool
+		changedWorktrees map[string]bool
+		sessionWorktrees map[string]bool
+	)
+	if !full {
+		changedSessions = make(map[string]bool, len(currentRevs))
+		changedWorktrees = make(map[string]bool)
+		sessionWorktrees = make(map[string]bool, len(ps.sessions))
+		for sid, rev := range currentRevs {
+			if knownSessionRevs[sid] != rev {
+				changedSessions[sid] = true
+			}
+		}
+		for sid, sess := range ps.sessions {
+			if wtID := strings.TrimSpace(sess.WorktreeID); wtID != "" {
+				sessionWorktrees[wtID] = true
+				if changedSessions[sid] {
+					changedWorktrees[wtID] = true
+				}
+			}
+		}
+	}
+
+	var timelines map[string]*SessionTimeline
+	if full {
+		timelines = make(map[string]*SessionTimeline, len(ps.timelines))
+		for sid, tl := range ps.timelines {
+			if tl == nil {
+				continue
+			}
+			timelines[sid] = ps.cloneTimeline(sid, tl)
+		}
+	} else {
+		timelines = make(map[string]*SessionTimeline, len(changedSessions))
+		for sid := range changedSessions {
+			tl := ps.timelines[sid]
+			if tl == nil {
+				continue
+			}
+			timelines[sid] = ps.cloneTimeline(sid, tl)
+		}
+	}
+
+	var diffs map[string]protocol.DiffUpdatedPayload
+	if full {
+		diffs = make(map[string]protocol.DiffUpdatedPayload, len(ps.diffs))
+		for k, d := range ps.diffs {
+			diffs[k] = cloneDiffPayload(d)
+		}
+	} else {
+		diffs = make(map[string]protocol.DiffUpdatedPayload, len(changedSessions)+len(changedWorktrees))
+		for k, d := range ps.diffs {
+			if changedSessions[k] {
+				diffs[k] = cloneDiffPayload(d)
+				continue
+			}
+			_, isSess := ps.sessions[k]
+			_, isTL := ps.timelines[k]
+			if (isSess || isTL) && d.WorktreeID != k {
+				continue
+			}
+			if changedWorktrees[k] || !sessionWorktrees[k] {
+				diffs[k] = cloneDiffPayload(d)
+			}
+		}
 	}
 
 	plans := make(map[string][]protocol.PlanStep, len(ps.plans))
@@ -2079,6 +2653,251 @@ func (ps *projectionStore) snapshot(hosts []HostState) StateSnapshot {
 		PeerOverlaps:    peerOverlaps,
 		PeerPresences:   peerPresences,
 		PeerPolicies:    peerPolicies,
+	}, currentRevs
+}
+
+func (ps *projectionStore) lightweightSnapshotForGrouping(hosts []HostState, mode SidebarGroupMode) StateSnapshot {
+	lightHosts := make([]HostState, len(hosts))
+	for i, hs := range hosts {
+		lightHosts[i] = HostState{
+			Host: protocol.HostInfo{
+				ID:   hs.Host.ID,
+				Name: hs.Host.Name,
+				Mode: hs.Host.Mode,
+			},
+			ActiveMode: hs.ActiveMode,
+		}
+	}
+	projects := ps.sortedProjectsLocked()
+	sessions := make(map[string]protocol.Session, len(ps.sessions))
+	for sid, s := range ps.sessions {
+		sessions[sid] = cloneSession(s)
+	}
+
+	var approvals map[string][]protocol.ApprovalRequest
+	var timelines map[string]*SessionTimeline
+	if mode == SidebarGroupAttention || mode == SidebarGroupStatus {
+		if len(ps.approvals) > 0 {
+			approvals = make(map[string][]protocol.ApprovalRequest, len(ps.approvals))
+			for sid, list := range ps.approvals {
+				if len(list) > 0 {
+					approvals[sid] = make([]protocol.ApprovalRequest, len(list))
+				}
+			}
+		}
+		for sid, sess := range ps.sessions {
+			if sess.Status == protocol.SessionRunning ||
+				sess.Status == protocol.SessionWaitingApproval ||
+				sess.Status == protocol.SessionError ||
+				sess.Status == protocol.SessionStopped ||
+				sess.Archived {
+				continue
+			}
+			if IsSessionEffectivelyRunning(sess, ps.timelines[sid]) {
+				if timelines == nil {
+					timelines = make(map[string]*SessionTimeline)
+				}
+				timelines[sid] = &SessionTimeline{
+					SessionID: sid,
+					Messages:  []TimelineMessage{{Streaming: true}},
+				}
+			}
+		}
+	}
+
+	return StateSnapshot{
+		Hosts:     lightHosts,
+		Projects:  projects,
+		Sessions:  sessions,
+		Approvals: approvals,
+		Timelines: timelines,
+	}
+}
+
+func (ps *projectionStore) lightweightSnapshotForLiveActivity(hosts []HostState) StateSnapshot {
+	lightHosts := make([]HostState, len(hosts))
+	for i, hs := range hosts {
+		lightHosts[i] = HostState{
+			Host: protocol.HostInfo{
+				ID:   hs.Host.ID,
+				Name: hs.Host.Name,
+			},
+		}
+	}
+	projects := ps.sortedProjectsLocked()
+	worktrees := make(map[string][]protocol.WorktreeInfo, len(ps.worktrees))
+	for pid, list := range ps.worktrees {
+		worktrees[pid] = cloneNonNilSlice(list)
+	}
+	sessions := make(map[string]protocol.Session, len(ps.sessions))
+	for sid, s := range ps.sessions {
+		sessions[sid] = cloneSession(s)
+	}
+	approvals := make(map[string][]protocol.ApprovalRequest, len(ps.approvals))
+	for sid, list := range ps.approvals {
+		cp := make([]protocol.ApprovalRequest, len(list))
+		for i, a := range list {
+			cp[i] = cloneApprovalRequest(a)
+		}
+		approvals[sid] = cp
+	}
+	plans := make(map[string][]protocol.PlanStep, len(ps.plans))
+	for sid, steps := range ps.plans {
+		plans[sid] = cloneNonNilSlice(steps)
+	}
+	var peerPresences map[string]protocol.PeerPresence
+	if len(ps.peerPresences) > 0 {
+		peerPresences = make(map[string]protocol.PeerPresence, len(ps.peerPresences))
+		for sid, pres := range ps.peerPresences {
+			if strings.TrimSpace(pres.ActiveTool) != "" {
+				peerPresences[sid] = protocol.PeerPresence{ActiveTool: pres.ActiveTool}
+			}
+		}
+	}
+
+	var timelines map[string]*SessionTimeline
+	for sid, tl := range ps.timelines {
+		if tl == nil {
+			continue
+		}
+		sess, hasSess := ps.sessions[sid]
+		needStreamSentinel := hasSess &&
+			sess.Status != protocol.SessionRunning &&
+			IsSessionEffectivelyRunning(sess, tl)
+
+		var activeTool *ToolCallState
+		for i := len(tl.ToolCalls) - 1; i >= 0; i-- {
+			tc := &tl.ToolCalls[i]
+			if IsToolCallActive(tc.Status) && (strings.TrimSpace(tc.Name) != "" || strings.TrimSpace(tc.Kind) != "") {
+				activeTool = &ToolCallState{Name: tc.Name, Kind: tc.Kind, Status: tc.Status}
+				break
+			}
+		}
+		var activeWL *protocol.WorkLogPayload
+		if activeTool == nil {
+			for i := len(tl.WorkLog) - 1; i >= 0; i-- {
+				wl := &tl.WorkLog[i]
+				if IsToolCallActive(wl.Status) && (strings.TrimSpace(wl.Title) != "" || strings.TrimSpace(wl.Kind) != "") {
+					activeWL = &protocol.WorkLogPayload{Title: wl.Title, Kind: wl.Kind, Status: wl.Status}
+					break
+				}
+			}
+		}
+		if !needStreamSentinel && activeTool == nil && activeWL == nil {
+			continue
+		}
+		if timelines == nil {
+			timelines = make(map[string]*SessionTimeline)
+		}
+		lightTL := &SessionTimeline{SessionID: sid}
+		if needStreamSentinel {
+			lightTL.Messages = []TimelineMessage{{Streaming: true}}
+		}
+		if activeTool != nil {
+			lightTL.ToolCalls = []ToolCallState{*activeTool}
+		}
+		if activeWL != nil {
+			lightTL.WorkLog = []protocol.WorkLogPayload{*activeWL}
+		}
+		timelines[sid] = lightTL
+	}
+
+	return StateSnapshot{
+		Hosts:         lightHosts,
+		Projects:      projects,
+		Worktrees:     worktrees,
+		Sessions:      sessions,
+		Approvals:     approvals,
+		Plans:         plans,
+		PeerPresences: peerPresences,
+		Timelines:     timelines,
+	}
+}
+
+func (ps *projectionStore) lightweightSnapshotForAttention(hosts []HostState) StateSnapshot {
+	lightHosts := make([]HostState, len(hosts))
+	for i, hs := range hosts {
+		lightHosts[i] = HostState{
+			Host: protocol.HostInfo{
+				ID:   hs.Host.ID,
+				Name: hs.Host.Name,
+			},
+		}
+	}
+	projects := ps.sortedProjectsLocked()
+	worktrees := make(map[string][]protocol.WorktreeInfo, len(ps.worktrees))
+	for pid, list := range ps.worktrees {
+		worktrees[pid] = cloneNonNilSlice(list)
+	}
+	sessions := make(map[string]protocol.Session, len(ps.sessions))
+	for sid, s := range ps.sessions {
+		sessions[sid] = cloneSession(s)
+	}
+	approvals := make(map[string][]protocol.ApprovalRequest, len(ps.approvals))
+	for sid, list := range ps.approvals {
+		cp := make([]protocol.ApprovalRequest, len(list))
+		for i, a := range list {
+			cp[i] = cloneApprovalRequest(a)
+		}
+		approvals[sid] = cp
+	}
+	peerOverlaps := make(map[string][]protocol.FileOverlap, len(ps.peerOverlaps))
+	for pid, list := range ps.peerOverlaps {
+		peerOverlaps[pid] = cloneFileOverlaps(list)
+	}
+	peerPresences := make(map[string]protocol.PeerPresence, len(ps.peerPresences))
+	for sid, pres := range ps.peerPresences {
+		peerPresences[sid] = protocol.PeerPresence{
+			ProjectID: pres.ProjectID,
+			Branch:    pres.Branch,
+		}
+	}
+	diffs := make(map[string]protocol.DiffUpdatedPayload, len(ps.diffs))
+	for k, d := range ps.diffs {
+		add, del := summarizeDiffTotals(d)
+		diffs[k] = protocol.DiffUpdatedPayload{
+			WorktreeID:     d.WorktreeID,
+			TotalAdditions: add,
+			TotalDeletions: del,
+		}
+	}
+
+	var timelines map[string]*SessionTimeline
+	for sid, tl := range ps.timelines {
+		if tl == nil {
+			continue
+		}
+		sess, hasSess := ps.sessions[sid]
+		needStreamSentinel := hasSess &&
+			sess.Status != protocol.SessionRunning &&
+			IsSessionEffectivelyRunning(sess, tl)
+		hasErr := tl.LastError != nil
+		if !needStreamSentinel && !hasErr {
+			continue
+		}
+		if timelines == nil {
+			timelines = make(map[string]*SessionTimeline)
+		}
+		lightTL := &SessionTimeline{SessionID: sid}
+		if needStreamSentinel {
+			lightTL.Messages = []TimelineMessage{{Streaming: true}}
+		}
+		if hasErr {
+			lightTL.LastError = cloneSessionError(tl.LastError)
+		}
+		timelines[sid] = lightTL
+	}
+
+	return StateSnapshot{
+		Hosts:         lightHosts,
+		Projects:      projects,
+		Worktrees:     worktrees,
+		Sessions:      sessions,
+		Approvals:     approvals,
+		PeerOverlaps:  peerOverlaps,
+		PeerPresences: peerPresences,
+		Diffs:         diffs,
+		Timelines:     timelines,
 	}
 }
 
@@ -2217,56 +3036,86 @@ func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
 	return merged
 }
 
+func findToolCallIndexReverse(toolCalls []ToolCallState, toolCallID string) int {
+	if toolCallID == "" {
+		return -1
+	}
+	for i := len(toolCalls) - 1; i >= 0; i-- {
+		if toolCalls[i].ToolCallID == toolCallID {
+			return i
+		}
+	}
+	return -1
+}
+
+func findWorkLogIndexReverse(workLog []protocol.WorkLogPayload, entryID string) int {
+	if entryID == "" {
+		return -1
+	}
+	for i := len(workLog) - 1; i >= 0; i-- {
+		if workLog[i].EntryID == entryID {
+			return i
+		}
+	}
+	return -1
+}
+
 func findOrScopeTimelineMessage(messages []TimelineMessage, turnID, msgID string) (int, string) {
 	if turnID == "" {
-		idx := slices.IndexFunc(messages, func(m TimelineMessage) bool {
-			return m.ID == msgID
-		})
-		return idx, msgID
+		for i := len(messages) - 1; i >= 0; i-- {
+			if messages[i].ID == msgID {
+				return i, msgID
+			}
+		}
+		return -1, msgID
 	}
 
 	scopedID := turnID + ":" + msgID
-	for i := range messages {
-		m := messages[i]
+	hasOtherTurnSameID := false
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := &messages[i]
 		if m.TurnID == turnID && (m.ID == msgID || m.ID == scopedID) {
 			return i, m.ID
 		}
 		if m.TurnID == "" && m.ID == msgID {
 			return i, m.ID
 		}
-	}
-	for i := range messages {
-		m := messages[i]
 		if m.ID == msgID && m.TurnID != "" && m.TurnID != turnID {
-			return -1, scopedID
+			hasOtherTurnSameID = true
 		}
+	}
+	if hasOtherTurnSameID {
+		return -1, scopedID
 	}
 	return -1, msgID
 }
 
 func findOrScopeThoughtBlock(thoughts []ThoughtBlock, turnID, thoughtID string) (int, string) {
 	if turnID == "" {
-		idx := slices.IndexFunc(thoughts, func(t ThoughtBlock) bool {
-			return t.ThoughtID == thoughtID
-		})
-		return idx, thoughtID
+		for i := len(thoughts) - 1; i >= 0; i-- {
+			if thoughts[i].ThoughtID == thoughtID {
+				return i, thoughtID
+			}
+		}
+		return -1, thoughtID
 	}
 
 	scopedID := turnID + ":" + thoughtID
-	for i := range thoughts {
-		t := thoughts[i]
+	hasOtherTurnSameID := false
+	for i := len(thoughts) - 1; i >= 0; i-- {
+		t := &thoughts[i]
 		if t.TurnID == turnID && (t.ThoughtID == thoughtID || t.ThoughtID == scopedID) {
 			return i, t.ThoughtID
 		}
 		if t.TurnID == "" && t.ThoughtID == thoughtID {
 			return i, t.ThoughtID
 		}
-	}
-	for i := range thoughts {
-		t := thoughts[i]
 		if t.ThoughtID == thoughtID && t.TurnID != "" && t.TurnID != turnID {
-			return -1, scopedID
+			hasOtherTurnSameID = true
 		}
+	}
+	if hasOtherTurnSameID {
+		return -1, scopedID
 	}
 	return -1, thoughtID
 }
@@ -2290,7 +3139,22 @@ func cloneNonNilSlice[S ~[]E, E any](s S) S {
 	return slices.Clone(s)
 }
 
+func (ps *projectionStore) cloneTimeline(sid string, tl *SessionTimeline) *SessionTimeline {
+	if tl == nil {
+		return nil
+	}
+	return cloneTimelineWithSummary(tl, ps.cachedActivitySummary(sid, tl), true)
+}
+
+func cloneTimelineWithoutActivity(tl *SessionTimeline) *SessionTimeline {
+	return cloneTimelineWithSummary(tl, nil, true)
+}
+
 func cloneTimeline(tl *SessionTimeline) *SessionTimeline {
+	return cloneTimelineWithSummary(tl, nil, false)
+}
+
+func cloneTimelineWithSummary(tl *SessionTimeline, precomputedSummary *ActivitySummary, usePrecomputed bool) *SessionTimeline {
 	if tl == nil {
 		return nil
 	}
@@ -2301,6 +3165,11 @@ func cloneTimeline(tl *SessionTimeline) *SessionTimeline {
 		WorkLog:    make([]protocol.WorkLogPayload, len(tl.WorkLog)),
 		ToolCalls:  make([]ToolCallState, len(tl.ToolCalls)),
 		Optimistic: make([]OptimisticMessage, len(tl.Optimistic)),
+	}
+	for i := range cp.Thoughts {
+		if !cp.Thoughts[i].Completed && cp.Thoughts[i].Content != "" {
+			cp.Thoughts[i].Content = strings.Clone(cp.Thoughts[i].Content)
+		}
 	}
 	for i, opt := range tl.Optimistic {
 		optCopy := opt
@@ -2324,6 +3193,9 @@ func cloneTimeline(tl *SessionTimeline) *SessionTimeline {
 	}
 	for i, m := range tl.Messages {
 		mCopy := m
+		if mCopy.Streaming && mCopy.Content != "" {
+			mCopy.Content = strings.Clone(mCopy.Content)
+		}
 		mCopy.Attachments = slices.Clone(m.Attachments)
 		mCopy.Annotations = slices.Clone(m.Annotations)
 		cp.Messages[i] = mCopy
@@ -2339,7 +3211,9 @@ func cloneTimeline(tl *SessionTimeline) *SessionTimeline {
 		tcCopy.Locations = slices.Clone(tc.Locations)
 		cp.ToolCalls[i] = tcCopy
 	}
-	if len(cp.ToolCalls) > 0 || len(cp.WorkLog) > 0 {
+	if usePrecomputed {
+		cp.ActivitySummary = precomputedSummary
+	} else if len(cp.ToolCalls) > 0 || len(cp.WorkLog) > 0 {
 		sum := SummarizeActivity(cp.ToolCalls, cp.WorkLog)
 		cp.ActivitySummary = &sum
 	} else if tl.ActivitySummary != nil {

@@ -410,16 +410,13 @@ func (app *App) candidateProjectSessions(th *threadItem) (
 	}
 
 	if app.pool != nil {
-		snap := app.pool.Snapshot()
+		projSessions := app.pool.ProjectSessions(projectID)
 		resolvedHost := ""
 		if hostID != "" {
 			resolvedHost = strings.TrimSpace(app.resolvePoolHostID(hostID))
 		}
-		sessions = make([]protocol.Session, 0, len(snap.Sessions))
-		for _, sess := range snap.Sessions {
-			if strings.TrimSpace(sess.ProjectID) != projectID {
-				continue
-			}
+		sessions = make([]protocol.Session, 0, len(projSessions))
+		for _, sess := range projSessions {
 			if resolvedHost != "" {
 				sessHost := strings.TrimSpace(sess.HostID)
 				if sessHost != "" && sessHost != resolvedHost && sessHost != hostID {
@@ -429,22 +426,16 @@ func (app *App) candidateProjectSessions(th *threadItem) (
 			sessions = append(sessions, sess)
 		}
 		worktrees = make(map[string]protocol.WorktreeInfo)
-		if projWTs := snap.Worktrees[projectID]; len(projWTs) > 0 {
-			for _, wt := range projWTs {
-				if wtID := strings.TrimSpace(wt.ID); wtID != "" {
-					worktrees[wtID] = wt
-				}
-			}
-		} else {
-			for _, wtList := range snap.Worktrees {
-				for _, wt := range wtList {
-					if wtID := strings.TrimSpace(wt.ID); wtID != "" {
-						worktrees[wtID] = wt
-					}
-				}
+		projWTs := app.pool.ProjectWorktrees(projectID)
+		if len(projWTs) == 0 {
+			projWTs = app.pool.ProjectWorktrees("")
+		}
+		for _, wt := range projWTs {
+			if wtID := strings.TrimSpace(wt.ID); wtID != "" {
+				worktrees[wtID] = wt
 			}
 		}
-		return sessions, snap.PeerPresences, worktrees, currentSessionID, projectID
+		return sessions, app.pool.PeerPresences(), worktrees, currentSessionID, projectID
 	}
 
 	var pg *projectGroup
@@ -642,14 +633,12 @@ func (app *App) candidateWorkspaceFiles(th *threadItem) ([]string, map[string]bo
 	if app.pool != nil {
 		_, projID, _, cacheKey, ok := app.composerFileScope(th)
 		if ok {
-			snap := app.pool.Snapshot()
-			for _, fp := range snap.WorktreeFiles[cacheKey] {
-				addFile(fp, false)
-			}
+			keys := []string{cacheKey}
 			if projID != "" && cacheKey != "project:"+projID {
-				for _, fp := range snap.WorktreeFiles["project:"+projID] {
-					addFile(fp, false)
-				}
+				keys = append(keys, "project:"+projID)
+			}
+			for _, fp := range app.pool.WorktreeFilesForKeys(keys...) {
+				addFile(fp, false)
 			}
 		}
 	} else if th != nil || app.activeProject() != nil {
@@ -732,8 +721,7 @@ func (app *App) buildFileACItems(th *threadItem, query string) []composerACItem 
 func (app *App) buildCommandACItems(th *threadItem, query string) []composerACItem {
 	var cmds []protocol.SlashCommand
 	if app.pool != nil && th != nil {
-		snap := app.pool.Snapshot()
-		cmds = snap.SessionCommands[th.ID]
+		cmds = app.pool.SessionCommands(th.ID)
 	} else if th != nil || app.activeProject() != nil {
 		var hk protocol.HarnessKind
 		if th != nil {

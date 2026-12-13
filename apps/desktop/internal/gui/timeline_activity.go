@@ -351,15 +351,26 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 
 		// Schedule anti-flicker dwell wakeups without spinning GPU frames.
 		type dwellKey struct {
+			activeCount int
 			timelineRev uint64
 			tick        uint64
 		}
 		ui.Watch(func() dwellKey {
-			return dwellKey{
-				timelineRev: app.timelineRev.Get(),
-				tick:        dwellTick.Get(),
+			rev := app.timelineRev.Get()
+			tick := dwellTick.Get()
+			sum := resolveMessageActivity(msg)
+			if sum.ActiveCount <= 0 {
+				return dwellKey{}
 			}
-		}, func(_, _ dwellKey) {
+			return dwellKey{
+				activeCount: sum.ActiveCount,
+				timelineRev: rev,
+				tick:        tick,
+			}
+		}, func(cur, _ dwellKey) {
+			if cur.activeCount <= 0 {
+				return
+			}
 			instant := app.headless || c.Instant()
 			if instant || app.isToolsExpanded(msg) || app.hasToolsExplicitToggle(msg) {
 				return
@@ -577,7 +588,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 				if app.isToolsExpanded(msg) {
 					return false
 				}
-				return len(resolveMessageActivity(msg).SubagentItems()) > 0
+				return resolveMessageActivity(msg).SubagentCount > 0
 			}, func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Gap(SpaceTight), s.Wrap(true)).Children(func() {
@@ -586,7 +597,11 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 							if app.isToolsExpanded(msg) {
 								return nil
 							}
-							subs := resolveMessageActivity(msg).SubagentItems()
+							sum := resolveMessageActivity(msg)
+							if sum.SubagentCount == 0 {
+								return nil
+							}
+							subs := sum.SubagentItems()
 							out := make([]indexedActivityItem, len(subs))
 							for i, sa := range subs {
 								out[i] = indexedActivityItem{idx: i, item: sa}
@@ -716,7 +731,11 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 						if app.isToolsExpanded(msg) {
 							return nil
 						}
-						subs := resolveMessageActivity(msg).SubagentItems()
+						sum := resolveMessageActivity(msg)
+						if sum.SubagentCount == 0 {
+							return nil
+						}
+						subs := sum.SubagentItems()
 						var expandedSubs []indexedActivityItem
 						for i, sa := range subs {
 							if activityItemHasDetails(sa) && app.isActivityItemExpanded(activityDetailKey(foldKey, sa.ID)) {

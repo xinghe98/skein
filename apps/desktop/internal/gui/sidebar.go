@@ -1377,14 +1377,22 @@ func (app *App) renderThreadRowByID(
 		if cur == nil {
 			return
 		}
-		app.returnToNormalFocus(vim.CtxSidebar)
+		if app.vimEnabled {
+			app.returnToNormalFocus(vim.CtxSidebar)
+		} else {
+			app.prepareStandardModeThreadClick()
+		}
 		for pi, pg := range app.projects {
 			if pg.ID == cur.ProjectID {
 				app.selectedProjIdx = pi
 				break
 			}
 		}
+		wasSame := cur.ID == app.activeThreadID
 		app.selectActiveThread(cur)
+		if !app.vimEnabled && wasSame && app.vim.Context() != vim.CtxComposer {
+			app.focusStandardComposerIfReady()
+		}
 	})
 	app.attachThreadContextMenuByID(row, threadID)
 
@@ -1787,14 +1795,22 @@ func (app *App) renderSettledCompactRowByID(
 		if cur == nil {
 			return
 		}
-		app.returnToNormalFocus(vim.CtxSidebar)
+		if app.vimEnabled {
+			app.returnToNormalFocus(vim.CtxSidebar)
+		} else {
+			app.prepareStandardModeThreadClick()
+		}
 		for pi, pg := range app.projects {
 			if pg.ID == cur.ProjectID {
 				app.selectedProjIdx = pi
 				break
 			}
 		}
+		wasSame := cur.ID == app.activeThreadID
 		app.selectActiveThread(cur)
+		if !app.vimEnabled && wasSame && app.vim.Context() != vim.CtxComposer {
+			app.focusStandardComposerIfReady()
+		}
 	})
 	app.attachThreadContextMenuByID(row, threadID)
 	row.Children(func() {

@@ -207,6 +207,7 @@ import io.github.xinghe98.skein.ui.components.MarkdownText
 import io.github.xinghe98.skein.ui.components.ModelEffortHarnessSheet
 import io.github.xinghe98.skein.ui.components.ParsedFileLink
 import io.github.xinghe98.skein.ui.components.PeerCard
+import io.github.xinghe98.skein.ui.components.PeerReplyContext
 import io.github.xinghe98.skein.ui.components.PeerTurnTrigger
 import io.github.xinghe98.skein.ui.components.SKEIN_PILL_TINT_ALPHA
 import io.github.xinghe98.skein.ui.components.SessionErrorTrayCard
@@ -1004,15 +1005,21 @@ internal fun buildInterleavedTimelineItems(
             )
         }
     } else {
+        val canonicalItemsByTurn = ActivitySummaryFallback.groupItemsByTurn(canonicalSummary)
         assistantIndices.forEach { idx ->
             val existingEntry = normalEntries[idx]
             val blk = existingEntry.item as TimelineDisplayItem.AssistantTurnBlock
-            val turnWorkLogs = blk.pinnedSubagents + blk.regularWorkLogs
-            val summary = ActivitySummaryFallback.resolveForTurn(
-                canonicalTimelineSummary = canonicalSummary,
+            val turnWorkLogs = when {
+                blk.pinnedSubagents.isEmpty() -> blk.regularWorkLogs
+                blk.regularWorkLogs.isEmpty() -> blk.pinnedSubagents
+                else -> blk.pinnedSubagents + blk.regularWorkLogs
+            }
+            val summary = ActivitySummaryFallback.resolveForTurnIndexed(
                 turnId = blk.turnId,
+                itemsByTurn = canonicalItemsByTurn,
                 turnToolCalls = blk.toolCalls,
                 turnWorkLogs = turnWorkLogs,
+                canonicalTimelineSummary = canonicalSummary,
                 isSoleActivityTurn = blocksWithRawActivity == 1 && (blk.toolCalls.isNotEmpty() || turnWorkLogs.isNotEmpty()),
             )
             if (summary.hasActivity) {
@@ -1086,23 +1093,54 @@ internal fun buildInterleavedTimelineItems(
         else -> timeline.peerMessages
     }
 
-    val allPeersForReply = ArrayList<PeerMessage>(orderedPeers.size + syntheticPeerEntries.size).apply {
-        addAll(orderedPeers)
-        syntheticPeerEntries.forEach { entry ->
-            (entry.item as? TimelineDisplayItem.PeerMessageItem)?.let { add(it.peerMessage) }
+    val peerById = if (orderedPeers.isEmpty() && syntheticPeerEntries.isEmpty()) {
+        emptyMap()
+    } else {
+        LinkedHashMap<String, PeerMessage>(orderedPeers.size + syntheticPeerEntries.size).apply {
+            orderedPeers.forEach { pm ->
+                val id = pm.id.trim()
+                if (id.isNotEmpty() && !containsKey(id)) {
+                    put(id, pm)
+                }
+            }
+            syntheticPeerEntries.forEach { entry ->
+                val pm = (entry.item as? TimelineDisplayItem.PeerMessageItem)?.peerMessage ?: return@forEach
+                val id = pm.id.trim()
+                if (id.isNotEmpty() && !containsKey(id)) {
+                    put(id, pm)
+                }
+            }
         }
+    }
+    val sessionById = if (peerById.isEmpty() || sessions.isEmpty()) {
+        emptyMap()
+    } else {
+        HashMap<String, Session>(sessions.size).apply {
+            sessions.forEach { sess ->
+                if (!containsKey(sess.id)) {
+                    put(sess.id, sess)
+                }
+            }
+        }
+    }
+    fun resolveReplyContextIndexed(message: PeerMessage): PeerReplyContext? {
+        val replyToId = message.replyToId.trim()
+        if (replyToId.isEmpty() || peerById.isEmpty()) return null
+        val parent = peerById[replyToId] ?: return null
+        val parentSession = parent.fromSessionId.trim().takeIf { it.isNotEmpty() }?.let { sessionById[it] }
+        return resolvePeerReplyContext(
+            message = message,
+            allPeerMessages = listOf(parent),
+            fallbackLabel = peerFallbackLabel,
+            presences = peerPresences,
+            sessions = if (parentSession != null) listOf(parentSession) else emptyList(),
+        )
     }
 
     val realPeerEntries = orderedPeers.mapIndexed { idx, pm ->
         val rawPeerId = pm.id.trim()
         val peerKey = "peer-${rawPeerId.ifBlank { "${timeline.sessionId}-${pm.deliveredSeq}-$idx" }}"
-        val replyCtx = resolvePeerReplyContext(
-            message = pm,
-            allPeerMessages = allPeersForReply,
-            fallbackLabel = peerFallbackLabel,
-            presences = peerPresences,
-            sessions = sessions,
-        )
+        val replyCtx = resolveReplyContextIndexed(pm)
         val entrySeq = pm.deliveredSeq.takeIf { it > 0L } ?: triggerSeqByPeerId[rawPeerId] ?: 0L
         val entryTsMs = parseTimelineTimestampMs(pm.createdAt).takeIf { it > 0L } ?: triggerTsByPeerId[rawPeerId] ?: 0L
         IndexedTimelineEntry(
@@ -1121,13 +1159,7 @@ internal fun buildInterleavedTimelineItems(
 
     val enrichedSyntheticPeerEntries = syntheticPeerEntries.map { entry ->
         val peerItem = entry.item as TimelineDisplayItem.PeerMessageItem
-        val replyCtx = resolvePeerReplyContext(
-            message = peerItem.peerMessage,
-            allPeerMessages = allPeersForReply,
-            fallbackLabel = peerFallbackLabel,
-            presences = peerPresences,
-            sessions = sessions,
-        )
+        val replyCtx = resolveReplyContextIndexed(peerItem.peerMessage)
         if (replyCtx != null) {
             entry.copy(
                 item = peerItem.copy(
@@ -1578,7 +1610,7 @@ private data class ApprovalBoundaryCacheKey(
 
 private val approvalBoundaryCache = BoundedLruCache<ApprovalBoundaryCacheKey, String>(64)
 
-private data class ScopedPeerSessionSummary(
+internal data class ScopedPeerSessionSummary(
     val id: String,
     val parentSessionId: String,
     val title: String,
@@ -1586,51 +1618,91 @@ private data class ScopedPeerSessionSummary(
     val branch: String,
 )
 
-private data class ScopedPeerPresenceSummary(
+internal data class ScopedPeerPresenceSummary(
     val sessionId: String,
     val title: String,
     val harness: String,
     val branch: String,
 )
 
-private data class TimelineDiffSummary(
+internal data class TimelineDiffSummary(
     val filesCount: Int,
     val additions: Int,
     val deletions: Int,
 )
 
-private data class TimelineProjectionFingerprint(
+internal data class TimelineContentFingerprint(
+    val timelineSessionId: String,
+    val messageCount: Int,
+    val streamingMessageCount: Int,
+    val totalMessageContentChars: Long,
+    val firstMessageMetaHash: Int,
+    val lastMessageKey: String,
+    val lastMessageSeq: Long,
+    val lastMessageLen: Int,
+    val lastMessageStreaming: Boolean,
+    val lastMessageContentHash: Int,
+    val messagesMetaHash: Int,
+    val tailAndStreamingMessageHash: Int,
+    val thoughtCount: Int,
+    val uncompletedThoughtCount: Int,
+    val totalThoughtContentChars: Long,
+    val lastThoughtLen: Int,
+    val lastThoughtCompleted: Boolean,
+    val thoughtsMetaHash: Int,
+    val tailAndActiveThoughtHash: Int,
+    val toolCount: Int,
+    val activeToolCount: Int,
+    val lastToolStatus: String,
+    val toolsMetaHash: Int,
+    val tailAndActiveToolHash: Int,
+    val workLogCount: Int,
+    val activeWorkLogCount: Int,
+    val workLogsMetaHash: Int,
+    val tailAndActiveWorkLogHash: Int,
+    val hasActivitySummary: Boolean,
+    val activitySummaryCommandCount: Int,
+    val activitySummaryToolCount: Int,
+    val activitySummaryEditedFileCount: Int,
+    val activitySummarySubagentCount: Int,
+    val activitySummaryTotal: Int,
+    val activitySummaryActive: Int,
+    val activitySummaryActiveCommandCount: Int,
+    val activitySummaryFailedCount: Int,
+    val activitySummaryEditedFilesCount: Int,
+    val activitySummaryItemsCount: Int,
+    val activitySummaryItemsMetaHash: Int,
+    val activitySummaryTailAndActiveHash: Int,
+    val optimisticCount: Int,
+    val optimisticHash: Int,
+    val turnsCount: Int,
+    val completedTurnsCount: Int,
+    val turnsHashXor: Long,
+    val turnsHashSum: Long,
+    val lastErrorKey: String,
+    val peerMessagesCount: Int,
+    val lastPeerMessageId: String,
+    val peerMessagesMetaHash: Int,
+    val tailPeerMessagesHash: Int,
+)
+
+private data class TimelineProjectionOuterKey(
     val sessionId: String,
     val sessionHarness: String,
     val isSessionRunning: Boolean,
     val peerFallbackLabel: String,
-    val messageCount: Int,
-    val lastMessageKey: String,
-    val lastMessageLen: Int,
-    val lastMessageStreaming: Boolean,
-    val thoughtCount: Int,
-    val lastThoughtLen: Int,
-    val lastThoughtCompleted: Boolean,
-    val toolCount: Int,
-    val activeToolCount: Int,
-    val lastToolStatus: String,
-    val workLogCount: Int,
-    val activeWorkLogCount: Int,
-    val activitySummaryTotal: Int,
-    val activitySummaryActive: Int,
-    val optimisticCount: Int,
-    val lastOptimisticState: String,
-    val turnsCount: Int,
-    val completedTurnsCount: Int,
-    val lastErrorKey: String,
-    val peerMessagesCount: Int,
-    val lastPeerMessageId: String,
     val diffSummary: TimelineDiffSummary?,
     val peerSessionSummaries: List<ScopedPeerSessionSummary>,
     val peerPresenceSummaries: List<ScopedPeerPresenceSummary>,
 )
 
+private data class TimelineProjectionFingerprint(
+    val outerKey: TimelineProjectionOuterKey,
+    val contentFingerprint: TimelineContentFingerprint,
+)
+
 private data class TimelineProjectionCacheEntry(
+    val outerKey: TimelineProjectionOuterKey,
     val fingerprint: TimelineProjectionFingerprint,
     val timeline: SessionTimeline,
     val items: List<TimelineDisplayItem>,
@@ -1638,7 +1710,345 @@ private data class TimelineProjectionCacheEntry(
 
 private val timelineProjectionCache = BoundedLruCache<String, TimelineProjectionCacheEntry>(8)
 
-private fun computeTimelineDiffSummary(diff: DiffUpdatedPayload?): TimelineDiffSummary? {
+private fun hashStringSlice(s: String, start: Int, end: Int): Int {
+    var h = 0
+    var i = start
+    while (i < end) {
+        h = 31 * h + s[i].code
+        i++
+    }
+    return h
+}
+
+private fun fastStringHash(s: String): Int {
+    val len = s.length
+    if (len == 0) return 0
+    if (len <= 4096) return s.hashCode()
+    var h = len
+    h = 31 * h + hashStringSlice(s, 0, 512)
+    val mid = (len - 512) / 2
+    h = 31 * h + hashStringSlice(s, mid, mid + 512)
+    h = 31 * h + hashStringSlice(s, len - 512, len)
+    return h
+}
+
+internal fun computeTimelineContentFingerprint(timeline: SessionTimeline): TimelineContentFingerprint {
+    val messages = timeline.messages
+    val msgCount = messages.size
+    val msgTailStart = (msgCount - 2).coerceAtLeast(0)
+    var streamingMessageCount = 0
+    var totalMessageContentChars = 0L
+    var messagesMetaHash = 1
+    var tailAndStreamingMessageHash = 1
+    for (idx in messages.indices) {
+        val m = messages[idx]
+        val contentLen = m.content.length
+        totalMessageContentChars += contentLen
+        if (m.streaming) streamingMessageCount++
+        messagesMetaHash = 31 * messagesMetaHash + m.id.hashCode()
+        messagesMetaHash = 31 * messagesMetaHash + m.seq.hashCode()
+        messagesMetaHash = 31 * messagesMetaHash + m.turnId.hashCode()
+        messagesMetaHash = 31 * messagesMetaHash + m.role.hashCode()
+        messagesMetaHash = 31 * messagesMetaHash + m.harness.hashCode()
+        messagesMetaHash = 31 * messagesMetaHash + contentLen
+        messagesMetaHash = 31 * messagesMetaHash + m.attachments.size
+        messagesMetaHash = 31 * messagesMetaHash + m.annotations.size
+        messagesMetaHash = 31 * messagesMetaHash + (if (m.steered) 1 else 0) + (if (m.streaming) 2 else 0)
+        if (m.streaming || idx >= msgTailStart) {
+            tailAndStreamingMessageHash = 31 * tailAndStreamingMessageHash + idx
+            tailAndStreamingMessageHash = 31 * tailAndStreamingMessageHash + m.id.hashCode()
+            tailAndStreamingMessageHash = 31 * tailAndStreamingMessageHash + fastStringHash(m.content)
+            tailAndStreamingMessageHash = 31 * tailAndStreamingMessageHash + m.timestamp.hashCode()
+            if (m.attachments.isNotEmpty()) {
+                tailAndStreamingMessageHash = 31 * tailAndStreamingMessageHash + m.attachments.hashCode()
+            }
+            if (m.annotations.isNotEmpty()) {
+                tailAndStreamingMessageHash = 31 * tailAndStreamingMessageHash + m.annotations.hashCode()
+            }
+        }
+    }
+    val firstMsg = messages.firstOrNull()
+    val firstMessageMetaHash = if (firstMsg == null) {
+        0
+    } else {
+        var h = firstMsg.id.hashCode()
+        h = 31 * h + firstMsg.seq.hashCode()
+        h = 31 * h + firstMsg.turnId.hashCode()
+        h = 31 * h + firstMsg.role.hashCode()
+        h = 31 * h + firstMsg.content.length
+        h = 31 * h + (if (firstMsg.streaming) 1 else 0)
+        h
+    }
+    val lastMsg = messages.lastOrNull()
+
+    val thoughts = timeline.thoughts
+    val thoughtTailStart = (thoughts.size - 2).coerceAtLeast(0)
+    var uncompletedThoughtCount = 0
+    var totalThoughtContentChars = 0L
+    var thoughtsMetaHash = 1
+    var tailAndActiveThoughtHash = 1
+    for (idx in thoughts.indices) {
+        val tb = thoughts[idx]
+        val contentLen = tb.content.length
+        totalThoughtContentChars += contentLen
+        if (!tb.completed) uncompletedThoughtCount++
+        thoughtsMetaHash = 31 * thoughtsMetaHash + tb.thoughtId.hashCode()
+        thoughtsMetaHash = 31 * thoughtsMetaHash + tb.seq.hashCode()
+        thoughtsMetaHash = 31 * thoughtsMetaHash + tb.turnId.hashCode()
+        thoughtsMetaHash = 31 * thoughtsMetaHash + contentLen
+        thoughtsMetaHash = 31 * thoughtsMetaHash + tb.durationMs.hashCode()
+        thoughtsMetaHash = 31 * thoughtsMetaHash + (if (tb.completed) 1 else 0)
+        if (!tb.completed || idx >= thoughtTailStart) {
+            tailAndActiveThoughtHash = 31 * tailAndActiveThoughtHash + idx
+            tailAndActiveThoughtHash = 31 * tailAndActiveThoughtHash + tb.thoughtId.hashCode()
+            tailAndActiveThoughtHash = 31 * tailAndActiveThoughtHash + fastStringHash(tb.content)
+            tailAndActiveThoughtHash = 31 * tailAndActiveThoughtHash + tb.timestamp.hashCode()
+        }
+    }
+    val lastThought = thoughts.lastOrNull()
+
+    val toolCalls = timeline.toolCalls
+    val toolTailStart = (toolCalls.size - 2).coerceAtLeast(0)
+    var activeToolCount = 0
+    var toolsMetaHash = 1
+    var tailAndActiveToolHash = 1
+    for (idx in toolCalls.indices) {
+        val tc = toolCalls[idx]
+        val active = isToolCallActive(tc.status)
+        if (active) activeToolCount++
+        toolsMetaHash = 31 * toolsMetaHash + tc.toolCallId.hashCode()
+        toolsMetaHash = 31 * toolsMetaHash + tc.seq.hashCode()
+        toolsMetaHash = 31 * toolsMetaHash + tc.turnId.hashCode()
+        toolsMetaHash = 31 * toolsMetaHash + tc.name.hashCode()
+        toolsMetaHash = 31 * toolsMetaHash + tc.kind.hashCode()
+        toolsMetaHash = 31 * toolsMetaHash + tc.status.hashCode()
+        toolsMetaHash = 31 * toolsMetaHash + tc.output.length
+        toolsMetaHash = 31 * toolsMetaHash + tc.locations.size
+        toolsMetaHash = 31 * toolsMetaHash + tc.additions
+        toolsMetaHash = 31 * toolsMetaHash + tc.deletions
+        toolsMetaHash = 31 * toolsMetaHash + tc.updatedAt.hashCode()
+        if (active || idx >= toolTailStart) {
+            tailAndActiveToolHash = 31 * tailAndActiveToolHash + idx
+            tailAndActiveToolHash = 31 * tailAndActiveToolHash + fastStringHash(tc.output)
+        }
+    }
+    val lastTool = toolCalls.lastOrNull()
+
+    val workLogs = timeline.workLog
+    val workLogTailStart = (workLogs.size - 2).coerceAtLeast(0)
+    var activeWorkLogCount = 0
+    var workLogsMetaHash = 1
+    var tailAndActiveWorkLogHash = 1
+    for (idx in workLogs.indices) {
+        val wl = workLogs[idx]
+        val active = isToolCallActive(wl.status)
+        if (active) activeWorkLogCount++
+        workLogsMetaHash = 31 * workLogsMetaHash + wl.entryId.hashCode()
+        workLogsMetaHash = 31 * workLogsMetaHash + wl.turnId.hashCode()
+        workLogsMetaHash = 31 * workLogsMetaHash + wl.kind.hashCode()
+        workLogsMetaHash = 31 * workLogsMetaHash + wl.status.hashCode()
+        workLogsMetaHash = 31 * workLogsMetaHash + wl.title.length
+        workLogsMetaHash = 31 * workLogsMetaHash + wl.summary.length
+        workLogsMetaHash = 31 * workLogsMetaHash + wl.filePaths.size
+        workLogsMetaHash = 31 * workLogsMetaHash + wl.additions
+        workLogsMetaHash = 31 * workLogsMetaHash + wl.deletions
+        if (active || idx >= workLogTailStart) {
+            tailAndActiveWorkLogHash = 31 * tailAndActiveWorkLogHash + idx
+            tailAndActiveWorkLogHash = 31 * tailAndActiveWorkLogHash + wl.title.hashCode()
+            tailAndActiveWorkLogHash = 31 * tailAndActiveWorkLogHash + wl.summary.hashCode()
+        }
+    }
+
+    val actSummary = timeline.activitySummary
+    var activitySummaryItemsMetaHash = 1
+    var activitySummaryTailAndActiveHash = 1
+    if (actSummary != null) {
+        val actItems = actSummary.items
+        val actTailStart = (actItems.size - 2).coerceAtLeast(0)
+        for (idx in actItems.indices) {
+            val item = actItems[idx]
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.id.hashCode()
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.turnId.hashCode()
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.seq.hashCode()
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.category.hashCode()
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.status.hashCode()
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + (if (item.active) 1 else 0)
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.title.length
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.summary.length
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.output.length
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.additions
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.deletions
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.durationMs.hashCode()
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.filePaths.size
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.updatedAt.hashCode()
+            if (item.active || idx >= actTailStart) {
+                activitySummaryTailAndActiveHash = 31 * activitySummaryTailAndActiveHash + idx
+                activitySummaryTailAndActiveHash = 31 * activitySummaryTailAndActiveHash + item.title.hashCode()
+                activitySummaryTailAndActiveHash = 31 * activitySummaryTailAndActiveHash + item.summary.hashCode()
+                activitySummaryTailAndActiveHash = 31 * activitySummaryTailAndActiveHash + item.command.hashCode()
+                activitySummaryTailAndActiveHash = 31 * activitySummaryTailAndActiveHash + fastStringHash(item.output)
+            }
+        }
+    }
+
+    var optimisticHash = 1
+    for (opt in timeline.optimistic) {
+        optimisticHash = 31 * optimisticHash + opt.clientMsgId.hashCode()
+        optimisticHash = 31 * optimisticHash + opt.kind.hashCode()
+        optimisticHash = 31 * optimisticHash + fastStringHash(opt.text)
+        optimisticHash = 31 * optimisticHash + opt.attachments.size
+        optimisticHash = 31 * optimisticHash + opt.annotations.size
+        optimisticHash = 31 * optimisticHash + (if (opt.deliveryFailed) 1 else 0)
+    }
+
+    var completedTurnsCount = 0
+    var turnsHashXor = 0L
+    var turnsHashSum = 0L
+    for ((tid, ts) in timeline.turns) {
+        if (ts.completed) completedTurnsCount++
+        var entryHash = tid.hashCode().toLong()
+        entryHash = 31L * entryHash + ts.turnId.hashCode()
+        entryHash = 31L * entryHash + ts.stopReason.hashCode()
+        entryHash = 31L * entryHash + ts.durationMs
+        entryHash = 31L * entryHash + (if (ts.completed) 1L else 0L)
+        entryHash = 31L * entryHash + ts.startedAt.hashCode()
+        entryHash = 31L * entryHash + ts.firstTokenAt.hashCode()
+        entryHash = 31L * entryHash + ts.lastTokenAt.hashCode()
+        entryHash = 31L * entryHash + ts.activeStreamMs
+        entryHash = 31L * entryHash + ts.streamedTokenUnits
+        entryHash = 31L * entryHash + ts.estimatedOutputTokens
+        entryHash = 31L * entryHash + ts.liveTokensPerSec.toBits()
+        entryHash = 31L * entryHash + ts.model.hashCode()
+        entryHash = 31L * entryHash + ts.completedSeq
+        val u = ts.usage
+        if (u != null) {
+            entryHash = 31L * entryHash + 1L
+            entryHash = 31L * entryHash + u.inputTokens
+            entryHash = 31L * entryHash + u.outputTokens
+            entryHash = 31L * entryHash + u.reasoningTokens
+            entryHash = 31L * entryHash + u.cachedTokens
+            entryHash = 31L * entryHash + u.cacheWriteTokens
+            entryHash = 31L * entryHash + u.costUsd.toBits()
+            entryHash = 31L * entryHash + u.costSource.hashCode()
+            entryHash = 31L * entryHash + u.contextTokens
+            entryHash = 31L * entryHash + u.contextWindow
+        }
+        turnsHashXor = turnsHashXor xor entryHash
+        turnsHashSum += entryHash
+    }
+
+    val peerMessages = timeline.peerMessages
+    val peerTailStart = (peerMessages.size - 2).coerceAtLeast(0)
+    var peerMessagesMetaHash = 1
+    var tailPeerMessagesHash = 1
+    for (idx in peerMessages.indices) {
+        val pm = peerMessages[idx]
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.id.hashCode()
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.deliveredSeq.hashCode()
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.kind.hashCode()
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.replyToId.hashCode()
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.fromSessionId.hashCode()
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.toSessionId.hashCode()
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.body.length
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.artifacts.size
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.hopDepth
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.createdAt.hashCode()
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + (pm.readAt?.hashCode() ?: 0)
+        if (idx >= peerTailStart) {
+            tailPeerMessagesHash = 31 * tailPeerMessagesHash + idx
+            tailPeerMessagesHash = 31 * tailPeerMessagesHash + fastStringHash(pm.body)
+            tailPeerMessagesHash = 31 * tailPeerMessagesHash + pm.fromTitle.hashCode()
+            tailPeerMessagesHash = 31 * tailPeerMessagesHash + pm.fromHarness.hashCode()
+            tailPeerMessagesHash = 31 * tailPeerMessagesHash + pm.fromBranch.hashCode()
+        }
+    }
+
+    val errPayload = timeline.lastError
+    val lastErrorKey = if (errPayload != null) {
+        "${errPayload.recoverable}:${errPayload.error.code}:${errPayload.error.errorCode}:${errPayload.error.message}"
+    } else {
+        ""
+    }
+
+    return TimelineContentFingerprint(
+        timelineSessionId = timeline.sessionId,
+        messageCount = msgCount,
+        streamingMessageCount = streamingMessageCount,
+        totalMessageContentChars = totalMessageContentChars,
+        firstMessageMetaHash = firstMessageMetaHash,
+        lastMessageKey = lastMsg?.id.orEmpty().ifBlank { lastMsg?.seq?.toString().orEmpty() },
+        lastMessageSeq = lastMsg?.seq ?: 0L,
+        lastMessageLen = lastMsg?.content?.length ?: 0,
+        lastMessageStreaming = lastMsg?.streaming == true,
+        lastMessageContentHash = lastMsg?.let { fastStringHash(it.content) } ?: 0,
+        messagesMetaHash = messagesMetaHash,
+        tailAndStreamingMessageHash = tailAndStreamingMessageHash,
+        thoughtCount = thoughts.size,
+        uncompletedThoughtCount = uncompletedThoughtCount,
+        totalThoughtContentChars = totalThoughtContentChars,
+        lastThoughtLen = lastThought?.content?.length ?: 0,
+        lastThoughtCompleted = lastThought?.completed == true,
+        thoughtsMetaHash = thoughtsMetaHash,
+        tailAndActiveThoughtHash = tailAndActiveThoughtHash,
+        toolCount = toolCalls.size,
+        activeToolCount = activeToolCount,
+        lastToolStatus = lastTool?.status.orEmpty(),
+        toolsMetaHash = toolsMetaHash,
+        tailAndActiveToolHash = tailAndActiveToolHash,
+        workLogCount = workLogs.size,
+        activeWorkLogCount = activeWorkLogCount,
+        workLogsMetaHash = workLogsMetaHash,
+        tailAndActiveWorkLogHash = tailAndActiveWorkLogHash,
+        hasActivitySummary = actSummary != null,
+        activitySummaryCommandCount = actSummary?.commandCount ?: 0,
+        activitySummaryToolCount = actSummary?.toolCount ?: 0,
+        activitySummaryEditedFileCount = actSummary?.editedFileCount ?: 0,
+        activitySummarySubagentCount = actSummary?.subagentCount ?: 0,
+        activitySummaryTotal = actSummary?.totalCount ?: 0,
+        activitySummaryActive = actSummary?.activeCount ?: 0,
+        activitySummaryActiveCommandCount = actSummary?.activeCommandCount ?: 0,
+        activitySummaryFailedCount = actSummary?.failedCount ?: 0,
+        activitySummaryEditedFilesCount = actSummary?.editedFiles?.size ?: 0,
+        activitySummaryItemsCount = actSummary?.items?.size ?: 0,
+        activitySummaryItemsMetaHash = activitySummaryItemsMetaHash,
+        activitySummaryTailAndActiveHash = activitySummaryTailAndActiveHash,
+        optimisticCount = timeline.optimistic.size,
+        optimisticHash = optimisticHash,
+        turnsCount = timeline.turns.size,
+        completedTurnsCount = completedTurnsCount,
+        turnsHashXor = turnsHashXor,
+        turnsHashSum = turnsHashSum,
+        lastErrorKey = lastErrorKey,
+        peerMessagesCount = peerMessages.size,
+        lastPeerMessageId = peerMessages.lastOrNull()?.id.orEmpty(),
+        peerMessagesMetaHash = peerMessagesMetaHash,
+        tailPeerMessagesHash = tailPeerMessagesHash,
+    )
+}
+
+@Composable
+private fun rememberTimelineContentFingerprint(timeline: SessionTimeline?): TimelineContentFingerprint? {
+    val holder = remember {
+        object {
+            var lastTimeline: SessionTimeline? = null
+            var lastFingerprint: TimelineContentFingerprint? = null
+        }
+    }
+    if (timeline == null) {
+        holder.lastTimeline = null
+        holder.lastFingerprint = null
+        return null
+    }
+    if (holder.lastTimeline === timeline && holder.lastFingerprint != null) {
+        return holder.lastFingerprint
+    }
+    val fp = computeTimelineContentFingerprint(timeline)
+    holder.lastTimeline = timeline
+    holder.lastFingerprint = fp
+    return fp
+}
+
+internal fun computeTimelineDiffSummary(diff: DiffUpdatedPayload?): TimelineDiffSummary? {
     if (diff == null || diff.files.isEmpty()) return null
     val addTotal = diff.files.sumOf { it.additions.coerceAtLeast(0) }
         .takeIf { it > 0 } ?: diff.totalAdditions
@@ -1651,59 +2061,40 @@ private fun computeTimelineDiffSummary(diff: DiffUpdatedPayload?): TimelineDiffS
     )
 }
 
-private fun resolveCachedInterleavedTimelineItems(
+internal fun resolveCachedInterleavedTimelineItems(
     timeline: SessionTimeline,
     sessionId: String,
     sessionHarness: String,
-    diff: DiffUpdatedPayload?,
-    diffSummary: TimelineDiffSummary?,
-    isSessionRunning: Boolean,
-    scopedPeerSessions: List<Session>,
-    scopedPeerPresences: Map<String, PeerPresence>,
-    peerSessionSummaries: List<ScopedPeerSessionSummary>,
-    peerPresenceSummaries: List<ScopedPeerPresenceSummary>,
-    peerFallbackLabel: String,
+    diff: DiffUpdatedPayload? = null,
+    diffSummary: TimelineDiffSummary? = computeTimelineDiffSummary(diff),
+    isSessionRunning: Boolean = false,
+    scopedPeerSessions: List<Session> = emptyList(),
+    scopedPeerPresences: Map<String, PeerPresence> = emptyMap(),
+    peerSessionSummaries: List<ScopedPeerSessionSummary> = emptyList(),
+    peerPresenceSummaries: List<ScopedPeerPresenceSummary> = emptyList(),
+    peerFallbackLabel: String = "",
+    precomputedContentFingerprint: TimelineContentFingerprint? = null,
 ): List<TimelineDisplayItem> {
-    val lastMsg = timeline.messages.lastOrNull()
-    val lastThought = timeline.thoughts.lastOrNull()
-    val lastTool = timeline.toolCalls.lastOrNull()
-    val lastOpt = timeline.optimistic.lastOrNull()
-    val err = timeline.lastError?.error
-    val fingerprint = TimelineProjectionFingerprint(
+    val outerKey = TimelineProjectionOuterKey(
         sessionId = sessionId,
         sessionHarness = sessionHarness,
         isSessionRunning = isSessionRunning,
         peerFallbackLabel = peerFallbackLabel,
-        messageCount = timeline.messages.size,
-        lastMessageKey = lastMsg?.id.orEmpty().ifBlank { lastMsg?.seq?.toString().orEmpty() },
-        lastMessageLen = lastMsg?.content?.length ?: 0,
-        lastMessageStreaming = lastMsg?.streaming == true,
-        thoughtCount = timeline.thoughts.size,
-        lastThoughtLen = lastThought?.content?.length ?: 0,
-        lastThoughtCompleted = lastThought?.completed == true,
-        toolCount = timeline.toolCalls.size,
-        activeToolCount = timeline.toolCalls.count { isToolCallActive(it.status) },
-        lastToolStatus = lastTool?.status.orEmpty(),
-        workLogCount = timeline.workLog.size,
-        activeWorkLogCount = timeline.workLog.count { isToolCallActive(it.status) },
-        activitySummaryTotal = timeline.activitySummary?.totalCount ?: 0,
-        activitySummaryActive = timeline.activitySummary?.activeCount ?: 0,
-        optimisticCount = timeline.optimistic.size,
-        lastOptimisticState = "${lastOpt?.clientMsgId.orEmpty()}:${lastOpt?.deliveryFailed == true}",
-        turnsCount = timeline.turns.size,
-        completedTurnsCount = timeline.turns.values.count { it.completed },
-        lastErrorKey = if (err != null) "${err.errorCode}:${err.message}" else "",
-        peerMessagesCount = timeline.peerMessages.size,
-        lastPeerMessageId = timeline.peerMessages.lastOrNull()?.id.orEmpty(),
         diffSummary = diffSummary,
         peerSessionSummaries = peerSessionSummaries,
         peerPresenceSummaries = peerPresenceSummaries,
     )
-    if (sessionId.isNotBlank()) {
-        val cached = timelineProjectionCache.get(sessionId)
-        if (cached != null && cached.fingerprint == fingerprint && cached.timeline == timeline) {
-            return cached.items
-        }
+    val cached = if (sessionId.isNotBlank()) timelineProjectionCache.get(sessionId) else null
+    if (cached != null && cached.timeline === timeline && cached.outerKey == outerKey) {
+        return cached.items
+    }
+    val contentFingerprint = precomputedContentFingerprint ?: computeTimelineContentFingerprint(timeline)
+    val fingerprint = TimelineProjectionFingerprint(
+        outerKey = outerKey,
+        contentFingerprint = contentFingerprint,
+    )
+    if (cached != null && cached.fingerprint == fingerprint) {
+        return cached.items
     }
     val built = buildInterleavedTimelineItems(
         timeline = timeline,
@@ -1718,6 +2109,7 @@ private fun resolveCachedInterleavedTimelineItems(
         timelineProjectionCache.put(
             sessionId,
             TimelineProjectionCacheEntry(
+                outerKey = outerKey,
                 fingerprint = fingerprint,
                 timeline = timeline,
                 items = built,
@@ -2027,7 +2419,8 @@ fun ThreadWorkspaceScreen(
     val diffSummaryForTimeline = remember(sessionDiff?.files, sessionDiff?.totalAdditions, sessionDiff?.totalDeletions) {
         computeTimelineDiffSummary(sessionDiff)
     }
-    val hasPeerMessagesInTimeline = remember(timeline) {
+    val timelineContentFingerprint = rememberTimelineContentFingerprint(timeline)
+    val hasPeerMessagesInTimeline = remember(timelineContentFingerprint) {
         if (timeline == null) {
             false
         } else {
@@ -2092,7 +2485,7 @@ fun ThreadWorkspaceScreen(
             )
         }
     val timelineItems = remember(
-        timeline,
+        timelineContentFingerprint,
         activeSessionId,
         activeParentSessionId,
         activeSessionHarness,
@@ -2115,6 +2508,7 @@ fun ThreadWorkspaceScreen(
             peerSessionSummaries = scopedPeerSessionSummaries,
             peerPresenceSummaries = scopedPeerPresenceSummaries,
             peerFallbackLabel = peerFallbackLabel,
+            precomputedContentFingerprint = timelineContentFingerprint,
         )
     }
 
@@ -2804,7 +3198,7 @@ fun ThreadWorkspaceScreen(
                                     session.harness,
                                     session.model,
                                     resolvedHostState?.harnesses,
-                                    timeline,
+                                    timelineContentFingerprint,
                                     isTurnActive,
                                 ) {
                                     ContextWindowFallback.computeSessionContextUsage(

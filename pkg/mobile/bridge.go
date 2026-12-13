@@ -943,16 +943,7 @@ func (b *Bridge) SnapshotJSON() (_ string, err error) {
 // entries into categorized command/tool/edited-file counts and detail items.
 func (b *Bridge) SessionActivitySummaryJSON(sessionID string) (_ string, err error) {
 	defer recoverErr(&err, "Bridge.SessionActivitySummaryJSON")
-	sid := strings.TrimSpace(sessionID)
-	snap := b.pool.Snapshot()
-	tl := snap.Timelines[sid]
-	if tl == nil {
-		return marshalJSONString(client.ActivitySummary{})
-	}
-	if tl.ActivitySummary != nil {
-		return marshalJSONString(tl.ActivitySummary)
-	}
-	return marshalJSONString(client.SummarizeActivity(tl.ToolCalls, tl.WorkLog))
+	return marshalJSONString(b.pool.SessionActivitySummary(sessionID))
 }
 
 // GroupedSessionsJSON returns a serialized JSON array of client.SidebarGroup
@@ -961,9 +952,7 @@ func (b *Bridge) SessionActivitySummaryJSON(sessionID string) (_ string, err err
 // default, "created"), optionally filtered by query.
 func (b *Bridge) GroupedSessionsJSON(groupMode, sortOrder, query string) (_ string, err error) {
 	defer recoverErr(&err, "Bridge.GroupedSessionsJSON")
-	snap := b.pool.Snapshot()
-	groups := client.GroupSessions(
-		snap,
+	groups := b.pool.GroupedSessions(
 		client.NormalizeSidebarGroupMode(groupMode),
 		client.NormalizeSidebarSortOrder(sortOrder),
 		query,
@@ -989,7 +978,7 @@ func (b *Bridge) ListApprovalsJSON(hostID, sessionID string) (string, error) {
 // AllApprovalsJSON returns a JSON array of all pending ApprovalRequests sorted chronologically.
 func (b *Bridge) AllApprovalsJSON() (_ string, err error) {
 	defer recoverErr(&err, "Bridge.AllApprovalsJSON")
-	list := b.pool.Snapshot().AllApprovals()
+	list := b.pool.AllApprovals()
 	if list == nil {
 		list = []protocol.ApprovalRequest{}
 	}
@@ -1360,30 +1349,11 @@ func (b *Bridge) FormatSingleHunkPatchJSON(filePatchJSON string, hunkIndex int) 
 }
 
 // BuildInterleavedTimelineJSON reads sessionID's projected timeline, session metadata,
-// and diff from the Bridge pool snapshot, runs client.BuildInterleavedTimeline, and
+// and diff from the Bridge pool, runs client.BuildInterleavedTimeline, and
 // returns the serialized JSON array of client.TimelineRenderItem.
 func (b *Bridge) BuildInterleavedTimelineJSON(sessionID string) (_ string, err error) {
 	defer recoverErr(&err, "Bridge.BuildInterleavedTimelineJSON")
-	snap := b.pool.Snapshot()
-	sid := strings.TrimSpace(sessionID)
-	tl := snap.Timelines[sid]
-	sess, hasSess := snap.Sessions[sid]
-
-	var diffPtr *protocol.DiffUpdatedPayload
-	if d, ok := snap.Diffs[sid]; ok {
-		diffPtr = &d
-	} else if hasSess && strings.TrimSpace(sess.WorktreeID) != "" {
-		if d, ok := snap.DiffForWorktree(sess.WorktreeID); ok {
-			diffPtr = &d
-		}
-	}
-
-	items := client.BuildInterleavedTimeline(
-		tl,
-		sess.Harness,
-		diffPtr,
-		hasSess && sess.Status == protocol.SessionRunning,
-	)
+	items := b.pool.BuildInterleavedTimeline(sessionID)
 	if items == nil {
 		items = []client.TimelineRenderItem{}
 	}
@@ -1391,10 +1361,10 @@ func (b *Bridge) BuildInterleavedTimelineJSON(sessionID string) (_ string, err e
 }
 
 // BuildAttentionBucketsJSON classifies active sessions in the current Bridge pool
-// snapshot into prioritized AttentionBuckets JSON (needs_you, working, ready, settled).
+// into prioritized AttentionBuckets JSON (needs_you, working, ready, settled).
 func (b *Bridge) BuildAttentionBucketsJSON() (_ string, err error) {
 	defer recoverErr(&err, "Bridge.BuildAttentionBucketsJSON")
-	buckets := client.BuildAttentionBuckets(b.pool.Snapshot())
+	buckets := b.pool.BuildAttentionBuckets()
 	return marshalJSONString(buckets)
 }
 
@@ -1447,10 +1417,10 @@ func (b *Bridge) WindowPlanStepsJSON(stepsJSON string, maxUnwindowed, windowSize
 }
 
 // ComputeLiveActivityStateJSON computes the unified iOS ActivityKit / Android Live Updates
-// snapshot JSON from the current Bridge pool snapshot.
+// snapshot JSON from the current Bridge pool.
 func (b *Bridge) ComputeLiveActivityStateJSON() (_ string, err error) {
 	defer recoverErr(&err, "Bridge.ComputeLiveActivityStateJSON")
-	state := client.ComputeLiveActivityState(b.pool.Snapshot())
+	state := b.pool.ComputeLiveActivityState()
 	return marshalJSONString(state)
 }
 

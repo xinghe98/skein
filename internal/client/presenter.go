@@ -653,11 +653,21 @@ func BuildInterleavedTimeline(
 
 	// Interleave PeerMessage entries chronologically / by delivered_seq via two-pointer merge.
 	orderedPeers := orderPeerMessagesForPresenter(tl.PeerMessages)
-	allPeersForReply := make([]protocol.PeerMessage, 0, len(orderedPeers)+len(syntheticPeerEntries))
-	allPeersForReply = append(allPeersForReply, orderedPeers...)
+	peersByID := make(map[string]protocol.PeerMessage, len(orderedPeers)+len(syntheticPeerEntries))
+	for _, pm := range orderedPeers {
+		if id := strings.TrimSpace(pm.ID); id != "" {
+			if _, exists := peersByID[id]; !exists {
+				peersByID[id] = pm
+			}
+		}
+	}
 	for _, entry := range syntheticPeerEntries {
 		if entry.item.PeerMessage != nil {
-			allPeersForReply = append(allPeersForReply, *entry.item.PeerMessage)
+			if id := strings.TrimSpace(entry.item.PeerMessage.ID); id != "" {
+				if _, exists := peersByID[id]; !exists {
+					peersByID[id] = *entry.item.PeerMessage
+				}
+			}
 		}
 	}
 
@@ -677,7 +687,7 @@ func BuildInterleavedTimeline(
 			PeerWokeTurn:    rawPeerID != "" && wokePeerIDs[rawPeerID],
 			PeerSteeredTurn: rawPeerID != "" && steeredPeerIDs[rawPeerID],
 		}
-		if replyCtx, ok := ResolvePeerReplyContext(pmCopy, allPeersForReply, nil, nil); ok {
+		if replyCtx, ok := ResolvePeerReplyContextWithIndex(pmCopy, peersByID, nil, nil); ok {
 			item.PeerReplySender = replyCtx.SenderTag
 			item.PeerReplyPreview = replyCtx.Preview
 		}
@@ -697,7 +707,7 @@ func BuildInterleavedTimeline(
 	}
 	for i := range syntheticPeerEntries {
 		if syntheticPeerEntries[i].item.PeerMessage != nil {
-			if replyCtx, ok := ResolvePeerReplyContext(*syntheticPeerEntries[i].item.PeerMessage, allPeersForReply, nil, nil); ok {
+			if replyCtx, ok := ResolvePeerReplyContextWithIndex(*syntheticPeerEntries[i].item.PeerMessage, peersByID, nil, nil); ok {
 				syntheticPeerEntries[i].item.PeerReplySender = replyCtx.SenderTag
 				syntheticPeerEntries[i].item.PeerReplyPreview = replyCtx.Preview
 			}

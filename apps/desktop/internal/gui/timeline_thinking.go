@@ -330,15 +330,18 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 		curTh, curMsg := resolve()
 		idx := resolveMessageIndex(curTh, curMsg, msgIdxFn())
 		coupling := peerCouplingFor(curTh, idx-1)
-		coupledAbove = coupling.Coupled
-		if coupledAbove && curTh != nil && idx-1 >= 0 && idx-1 < len(curTh.Messages) && curTh.Messages[idx-1] != nil && curTh.Messages[idx-1].PeerCard != nil {
+		nextCoupled := coupling.Coupled
+		nextBeadCol := s.Transparent
+		if nextCoupled && curTh != nil && idx-1 >= 0 && idx-1 < len(curTh.Messages) && curTh.Messages[idx-1] != nil && curTh.Messages[idx-1].PeerCard != nil {
 			spec := app.currentTheme()
 			_, kindFg, _, _ := app.peerKindBadge(spec, curTh.Messages[idx-1].PeerCard.Kind)
-			landingBeadCol = PeerRelayStitchColor(spec, kindFg)
-		} else {
-			landingBeadCol = s.Transparent
+			nextBeadCol = PeerRelayStitchColor(spec, kindFg)
 		}
-		metaRow.Repaint()
+		if nextCoupled != coupledAbove || nextBeadCol != landingBeadCol {
+			coupledAbove = nextCoupled
+			landingBeadCol = nextBeadCol
+			metaRow.Repaint()
+		}
 	})
 	metaRow.Draw(func(p *ui.Painter, r ui.Rect) {
 		if !coupledAbove || landingBeadCol.A == 0 || r.W < peerShuttleCX+2 || r.H < 4 {

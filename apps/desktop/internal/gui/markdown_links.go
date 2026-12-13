@@ -97,6 +97,231 @@ var recognizedMarkdownFileExtensions = map[string]bool{
 	".mp3": true, ".mp4": true, ".zip": true,
 }
 
+var knownBareMarkdownFilenames = map[string]bool{
+	"makefile": true, "gnumakefile": true, "dockerfile": true, "containerfile": true,
+	"readme": true, "license": true, "licence": true, "notice": true,
+	"changelog": true, "authors": true, "codeowners": true, "owners": true,
+	"copying": true, "patents": true, "install": true, "todo": true,
+	"justfile": true, "rakefile": true, "gemfile": true, "podfile": true,
+	"procfile": true, "vagrantfile": true, "brewfile": true, "jenkinsfile": true,
+	"taskfile": true, "earthfile": true, "tiltfile": true, "sconstruct": true,
+	"build": true, "workspace": true,
+	".gitignore": true, ".gitattributes": true, ".gitmodules": true,
+	".dockerignore": true, ".editorconfig": true, ".npmrc": true,
+	".prettierrc": true, ".eslintrc": true,
+}
+
+const (
+	markdownCodeLinkMaxBytes = 260
+	markdownCodeLinkCacheCap = 2048
+)
+
+type cachedCodeLinkResult struct {
+	dest string
+	ok   bool
+}
+
+type workspacePathEntry struct {
+	idx  int
+	norm string
+}
+
+// workspacePathLookupIndex pre-normalizes candidate repo-relative paths once so
+// exact, suffix, and unique-basename lookups run in O(1) without rescanning the
+// full worktree file list on every inline code span.
+type workspacePathLookupIndex struct {
+	normCands   []string
+	exactNorm   map[string]int
+	exactLower  map[string]int
+	byBase      map[string][]workspacePathEntry
+	byBaseLower map[string][]workspacePathEntry
+}
+
+func buildWorkspacePathLookupIndex(candidates []string) workspacePathLookupIndex {
+	if len(candidates) == 0 {
+		return workspacePathLookupIndex{}
+	}
+	ix := workspacePathLookupIndex{
+		normCands:   make([]string, len(candidates)),
+		exactNorm:   make(map[string]int, len(candidates)),
+		exactLower:  make(map[string]int, len(candidates)),
+		byBase:      make(map[string][]workspacePathEntry, len(candidates)),
+		byBaseLower: make(map[string][]workspacePathEntry, len(candidates)),
+	}
+	for i, raw := range candidates {
+		c := normalizeCandidatePath(raw)
+		ix.normCands[i] = c
+		if c == "" {
+			continue
+		}
+		if _, exists := ix.exactNorm[c]; !exists {
+			ix.exactNorm[c] = i
+		}
+		lower := strings.ToLower(c)
+		if _, exists := ix.exactLower[lower]; !exists {
+			ix.exactLower[lower] = i
+		}
+		base := path.Base(c)
+		if base != "" && base != "." && base != "/" {
+			entry := workspacePathEntry{idx: i, norm: c}
+			ix.byBase[base] = append(ix.byBase[base], entry)
+			baseLower := strings.ToLower(base)
+			ix.byBaseLower[baseLower] = append(ix.byBaseLower[baseLower], entry)
+		}
+	}
+	return ix
+}
+
+func (ix *workspacePathLookupIndex) match(decoded, rel string) (int, string) {
+	if ix == nil || len(ix.normCands) == 0 {
+		return -1, ""
+	}
+	relNorm := strings.TrimPrefix(rel, "./")
+	if relNorm == "" && !isSlashAbsPath(decoded) && !strings.HasPrefix(decoded, "../") {
+		relNorm = strings.TrimPrefix(decoded, "./")
+	}
+
+	// Tier 1: exact normalized match (case-sensitive first, then case-folded).
+	bestExact := -1
+	if relNorm != "" {
+		if idx, ok := ix.exactNorm[relNorm]; ok {
+			bestExact = idx
+		}
+	}
+	if idx, ok := ix.exactNorm[decoded]; ok && (bestExact < 0 || idx < bestExact) {
+		bestExact = idx
+	}
+	if bestExact >= 0 {
+		return bestExact, ix.normCands[bestExact]
+	}
+
+	bestFold := -1
+	if relNorm != "" {
+		if idx, ok := ix.exactLower[strings.ToLower(relNorm)]; ok {
+			bestFold = idx
+		}
+	}
+	if idx, ok := ix.exactLower[strings.ToLower(decoded)]; ok && (bestFold < 0 || idx < bestFold) {
+		bestFold = idx
+	}
+	if bestFold >= 0 {
+		return bestFold, ix.normCands[bestFold]
+	}
+
+	// Tier 2A: decoded/rel ends with "/<candidate>" (pick unique longest candidate).
+	// Since decoded/rel ends with "/<c>", path.Base(c) must match path.Base(decoded) or path.Base(relNorm).
+	decBase := path.Base(decoded)
+	relBase := ""
+	if relNorm != "" {
+		relBase = path.Base(relNorm)
+	}
+	checkTier2A := func(fold bool) (int, string, bool) {
+		var lists [2][]workspacePathEntry
+		listCount := 0
+		if fold {
+			dl := strings.ToLower(decBase)
+			if e := ix.byBaseLower[dl]; len(e) > 0 {
+				lists[listCount] = e
+				listCount++
+			}
+			if relBase != "" {
+				rl := strings.ToLower(relBase)
+				if rl != dl {
+					if e := ix.byBaseLower[rl]; len(e) > 0 {
+						lists[listCount] = e
+						listCount++
+					}
+				}
+			}
+		} else {
+			if e := ix.byBase[decBase]; len(e) > 0 {
+				lists[listCount] = e
+				listCount++
+			}
+			if relBase != "" && relBase != decBase {
+				if e := ix.byBase[relBase]; len(e) > 0 {
+					lists[listCount] = e
+					listCount++
+				}
+			}
+		}
+		bestIdx, bestLen, ties := -1, 0, 0
+		for li := 0; li < listCount; li++ {
+			for _, e := range lists[li] {
+				if hasPathSuffix(decoded, e.norm, fold) || (relNorm != "" && hasPathSuffix(relNorm, e.norm, fold)) {
+					switch {
+					case len(e.norm) > bestLen:
+						bestIdx, bestLen, ties = e.idx, len(e.norm), 1
+					case len(e.norm) == bestLen && e.idx != bestIdx:
+						ties++
+					}
+				}
+			}
+		}
+		if bestIdx >= 0 && ties == 1 {
+			return bestIdx, ix.normCands[bestIdx], true
+		}
+		return -1, "", false
+	}
+	if idx, norm, ok := checkTier2A(false); ok {
+		return idx, norm
+	}
+	if idx, norm, ok := checkTier2A(true); ok {
+		return idx, norm
+	}
+
+	// Tier 2B / Tier 3: relative path or bare basename uniquely matches suffix "/<relNorm>" of a candidate.
+	// Since candidate ends with "/<relNorm>", path.Base(candidate) must match path.Base(relNorm).
+	if relNorm != "" && !strings.HasPrefix(relNorm, "../") && relBase != "" && relBase != "." && relBase != "/" {
+		if entries := ix.byBase[relBase]; len(entries) > 0 {
+			matchedIdx, count := -1, 0
+			for _, e := range entries {
+				if hasPathSuffix(e.norm, relNorm, false) {
+					matchedIdx = e.idx
+					count++
+				}
+			}
+			if count == 1 {
+				return matchedIdx, ix.normCands[matchedIdx]
+			}
+		}
+		if entries := ix.byBaseLower[strings.ToLower(relBase)]; len(entries) > 0 {
+			matchedIdx, count := -1, 0
+			for _, e := range entries {
+				if hasPathSuffix(e.norm, relNorm, true) {
+					matchedIdx = e.idx
+					count++
+				}
+			}
+			if count == 1 {
+				return matchedIdx, ix.normCands[matchedIdx]
+			}
+		}
+	}
+
+	return -1, ""
+}
+
+// markdownLinkIndex caches normalized workspace/diff lookup tables and memoized
+// inline-code link resolutions for the active thread scope.
+type markdownLinkIndex struct {
+	worktreeRoot     string
+	projectRoot      string
+	cacheKey         string
+	projID           string
+	diffFilesRev     uint64
+	worktreeFilesRev uint64
+	diffFilesLen     int
+	diffFirstPath    string
+	diffLastPath     string
+
+	diffPaths     []string
+	worktreePaths []string
+	diffIdx       workspacePathLookupIndex
+	wtIdx         workspacePathLookupIndex
+	codeCache     map[string]cachedCodeLinkResult
+}
+
 var disallowedNonFileSchemes = map[string]bool{
 	"http": true, "https": true, "mailto": true, "skein": true,
 	"javascript": true, "data": true, "vbscript": true, "tel": true,
@@ -470,6 +695,23 @@ func hasRecognizedFileExtension(fileName string) bool {
 // ParseMarkdownFileLink parses a Markdown link destination into a structured
 // local/workspace file reference, matching against active diff and worktree files.
 func ParseMarkdownFileLink(dest, worktreeRoot, projectRoot string, diffPaths, worktreePaths []string) (ParsedMarkdownFileLink, bool) {
+	return parseMarkdownFileLinkCore(
+		dest,
+		worktreeRoot,
+		projectRoot,
+		func(decoded, rel string) (int, string) {
+			return matchWorkspacePathIndex(decoded, rel, diffPaths)
+		},
+		func(decoded, rel string) (int, string) {
+			return matchWorkspacePathIndex(decoded, rel, worktreePaths)
+		},
+	)
+}
+
+func parseMarkdownFileLinkCore(
+	dest, worktreeRoot, projectRoot string,
+	matchDiff, matchWT func(decoded, rel string) (int, string),
+) (ParsedMarkdownFileLink, bool) {
 	raw := strings.TrimSpace(dest)
 	if raw == "" || strings.HasPrefix(raw, "#") {
 		return ParsedMarkdownFileLink{}, false
@@ -552,8 +794,14 @@ func ParseMarkdownFileLink(dest, worktreeRoot, projectRoot string, diffPaths, wo
 		rel = r
 	}
 
-	matchedDiffIdx, matchedDiffPath := matchWorkspacePathIndex(decoded, rel, diffPaths)
-	_, matchedWTPath := matchWorkspacePathIndex(decoded, rel, worktreePaths)
+	matchedDiffIdx, matchedDiffPath := -1, ""
+	if matchDiff != nil {
+		matchedDiffIdx, matchedDiffPath = matchDiff(decoded, rel)
+	}
+	matchedWTPath := ""
+	if matchWT != nil {
+		_, matchedWTPath = matchWT(decoded, rel)
+	}
 
 	if matchedDiffPath != "" && (rel == "" || (!strings.Contains(rel, "/") && strings.Contains(matchedDiffPath, "/"))) {
 		rel = matchedDiffPath
@@ -596,6 +844,69 @@ func ParseMarkdownFileLink(dest, worktreeRoot, projectRoot string, diffPaths, wo
 	}, true
 }
 
+// looksLikeInlineCodeFileCandidate runs an allocation-free syntactic pre-filter
+// to reject obvious non-path inline code tokens (`nil`, `true`, `ctx`, `x = 1`,
+// `colors.accent`, flags, URLs, etc.) before touching the link index or pool locks.
+func looksLikeInlineCodeFileCandidate(raw string, maxBytes int) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || (maxBytes > 0 && len(s) > maxBytes) {
+		return "", false
+	}
+	first := s[0]
+	if first == '@' || first == '-' || first == '#' || first == '$' {
+		return "", false
+	}
+	var hasSlash, hasDot, hasColon, hasHash bool
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b <= 0x20 || b == 0x7f {
+			return "", false
+		}
+		switch b {
+		case '\'', '"', '`', '(', ')', '*', '?', '|', ';', '=', ',', '&', '!', '<', '>', '[', ']', '{', '}':
+			return "", false
+		case '/', '\\':
+			hasSlash = true
+		case '.':
+			hasDot = true
+		case ':':
+			hasColon = true
+		case '#':
+			hasHash = true
+		}
+	}
+	if hasColon && hasNonFileURIScheme(s) {
+		return "", false
+	}
+	if hasSlash {
+		if first == '/' && strings.Count(s, "/") == 1 && !hasRecognizedFileExtension(path.Base(s)) {
+			return "", false
+		}
+		return s, true
+	}
+
+	// Bare token without path separators: require a recognized extension or known bare filename.
+	namePart := s
+	if hasHash {
+		namePart, _, _ = strings.Cut(namePart, "#")
+	}
+	if hasColon {
+		if base, _, _, _, ok := stripColonLineSuffix(namePart); ok {
+			namePart = base
+		}
+	}
+	if namePart == "" {
+		return "", false
+	}
+	if hasDot && hasRecognizedFileExtension(namePart) {
+		return s, true
+	}
+	if knownBareMarkdownFilenames[strings.ToLower(namePart)] {
+		return s, true
+	}
+	return "", false
+}
+
 // ResolveInlineCodeFileLink strictly detects workspace or source file references
 // inside inline code spans (e.g. `DiffReviewPane.kt:717-757`, `apps/desktop/internal/gui/app.go:42`,
 // `ThreadTimelineScreen.kt#L1618`) and returns a canonical destination string.
@@ -618,8 +929,24 @@ func ResolveInlineCodeFileLink(code, worktreeRoot, projectRoot string, diffPaths
 	if strings.HasPrefix(s, "/") && strings.Count(s, "/") == 1 && !hasRecognizedFileExtension(path.Base(s)) {
 		return "", false
 	}
+	return resolveInlineCodeFileLinkCore(
+		s,
+		worktreeRoot,
+		projectRoot,
+		func(decoded, rel string) (int, string) {
+			return matchWorkspacePathIndex(decoded, rel, diffPaths)
+		},
+		func(decoded, rel string) (int, string) {
+			return matchWorkspacePathIndex(decoded, rel, worktreePaths)
+		},
+	)
+}
 
-	parsed, ok := ParseMarkdownFileLink(s, worktreeRoot, projectRoot, diffPaths, worktreePaths)
+func resolveInlineCodeFileLinkCore(
+	s, worktreeRoot, projectRoot string,
+	matchDiff, matchWT func(decoded, rel string) (int, string),
+) (string, bool) {
+	parsed, ok := parseMarkdownFileLinkCore(s, worktreeRoot, projectRoot, matchDiff, matchWT)
 	if !ok {
 		return "", false
 	}
@@ -695,6 +1022,18 @@ func (app *App) configureMarkdownOptions() {
 	app.mdOpts.LoadImage = loadImg
 	app.mdOpts.Block = customBlock
 
+	// mdPlainOpts mirrors mdOpts for table-free messages/chunks so MyGo skips
+	// per-block Dynamic+Show+Signal custom block hook overhead.
+	app.mdPlainOpts.Reveal = app.mdOpts.Reveal
+	app.mdPlainOpts.Theme = app.mdOpts.Theme
+	app.mdPlainOpts.OnLink = onLink
+	app.mdPlainOpts.CodeLink = codeLink
+	app.mdPlainOpts.LinkMenu = linkMenu
+	app.mdPlainOpts.Preview = preview
+	app.mdPlainOpts.CodeBlock = codeBlock
+	app.mdPlainOpts.LoadImage = loadImg
+	app.mdPlainOpts.Block = nil
+
 	app.thoughtMdOpts.OnLink = onLink
 	app.thoughtMdOpts.CodeLink = codeLink
 	app.thoughtMdOpts.LinkMenu = linkMenu
@@ -719,56 +1058,134 @@ func (app *App) configureMarkdownOptions() {
 	app.mdPreviewOpts.LoadImage = loadImg
 }
 
-func (app *App) markdownLinkContext() (worktreeRoot, projectRoot string, diffPaths, worktreePaths []string) {
+func (app *App) ensureMarkdownLinkIndex() *markdownLinkIndex {
+	if app == nil {
+		return nil
+	}
+	var wtRoot, projRoot, projID, cacheKey string
 	th := app.activeThread()
 	if th != nil {
-		worktreeRoot = strings.TrimSpace(th.WorktreePath)
-		if worktreeRoot == "" && th.SourceContext != nil {
-			worktreeRoot = strings.TrimSpace(th.SourceContext.WorktreePath)
+		wtRoot = strings.TrimSpace(th.WorktreePath)
+		if wtRoot == "" && th.SourceContext != nil {
+			wtRoot = strings.TrimSpace(th.SourceContext.WorktreePath)
 		}
 		if th.SourceContext != nil {
-			projectRoot = strings.TrimSpace(th.SourceContext.RepoRoot)
+			projRoot = strings.TrimSpace(th.SourceContext.RepoRoot)
 		}
 	}
 	if pg := app.activeProject(); pg != nil && strings.TrimSpace(pg.RootPath) != "" {
-		projectRoot = strings.TrimSpace(pg.RootPath)
+		projRoot = strings.TrimSpace(pg.RootPath)
 	}
-	if len(app.diffFiles) > 0 {
-		diffPaths = make([]string, len(app.diffFiles))
+	var wtRev uint64
+	if app.pool != nil {
+		wtRev = app.pool.WorktreeFilesVersion()
+		if _, pid, _, ck, ok := app.composerFileScope(th); ok {
+			projID = pid
+			cacheKey = ck
+		}
+	}
+
+	diffLen := len(app.diffFiles)
+	var diffFirst, diffLast string
+	if diffLen > 0 {
+		diffFirst = app.diffFiles[0].Path
+		diffLast = app.diffFiles[diffLen-1].Path
+	}
+
+	if cur := app.mdLinkIdx; cur != nil &&
+		cur.worktreeRoot == wtRoot &&
+		cur.projectRoot == projRoot &&
+		cur.cacheKey == cacheKey &&
+		cur.projID == projID &&
+		cur.diffFilesRev == app.diffFilesRev &&
+		cur.worktreeFilesRev == wtRev &&
+		cur.diffFilesLen == diffLen &&
+		cur.diffFirstPath == diffFirst &&
+		cur.diffLastPath == diffLast {
+		return cur
+	}
+
+	var diffPaths []string
+	if diffLen > 0 {
+		diffPaths = make([]string, diffLen)
 		for i, df := range app.diffFiles {
 			diffPaths[i] = df.Path
 		}
 	}
-	if app.pool != nil {
-		if _, projID, _, cacheKey, ok := app.composerFileScope(th); ok {
-			snap := app.pool.Snapshot()
-			seen := make(map[string]bool)
-			appendUnique := func(list []string) {
-				for _, fp := range list {
-					if fp == "" || seen[fp] {
-						continue
-					}
-					seen[fp] = true
-					worktreePaths = append(worktreePaths, fp)
-				}
-			}
-			appendUnique(snap.WorktreeFiles[cacheKey])
-			if projID != "" && cacheKey != "project:"+projID {
-				appendUnique(snap.WorktreeFiles["project:"+projID])
+
+	var worktreePaths []string
+	if app.pool != nil && (cacheKey != "" || projID != "") {
+		var keys [2]string
+		keyCount := 0
+		if cacheKey != "" {
+			keys[keyCount] = cacheKey
+			keyCount++
+		}
+		if projID != "" {
+			projKey := "project:" + projID
+			if projKey != cacheKey {
+				keys[keyCount] = projKey
+				keyCount++
 			}
 		}
+		if keyCount > 0 {
+			worktreePaths = app.pool.WorktreeFilesForKeys(keys[:keyCount]...)
+		}
 	}
-	return worktreeRoot, projectRoot, diffPaths, worktreePaths
+
+	next := &markdownLinkIndex{
+		worktreeRoot:     wtRoot,
+		projectRoot:      projRoot,
+		cacheKey:         cacheKey,
+		projID:           projID,
+		diffFilesRev:     app.diffFilesRev,
+		worktreeFilesRev: wtRev,
+		diffFilesLen:     diffLen,
+		diffFirstPath:    diffFirst,
+		diffLastPath:     diffLast,
+		diffPaths:        diffPaths,
+		worktreePaths:    worktreePaths,
+		diffIdx:          buildWorkspacePathLookupIndex(diffPaths),
+		wtIdx:            buildWorkspacePathLookupIndex(worktreePaths),
+		codeCache:        make(map[string]cachedCodeLinkResult, 64),
+	}
+	app.mdLinkIdx = next
+	return next
+}
+
+func (app *App) markdownLinkContext() (worktreeRoot, projectRoot string, diffPaths, worktreePaths []string) {
+	idx := app.ensureMarkdownLinkIndex()
+	if idx == nil {
+		return "", "", nil, nil
+	}
+	return idx.worktreeRoot, idx.projectRoot, idx.diffPaths, idx.worktreePaths
 }
 
 func (app *App) parseMarkdownFileLinkForActiveContext(dest string) (ParsedMarkdownFileLink, bool) {
-	wtRoot, projRoot, diffPaths, wtPaths := app.markdownLinkContext()
-	return ParseMarkdownFileLink(dest, wtRoot, projRoot, diffPaths, wtPaths)
+	idx := app.ensureMarkdownLinkIndex()
+	if idx == nil {
+		return ParseMarkdownFileLink(dest, "", "", nil, nil)
+	}
+	return parseMarkdownFileLinkCore(dest, idx.worktreeRoot, idx.projectRoot, idx.diffIdx.match, idx.wtIdx.match)
 }
 
 func (app *App) resolveMarkdownCodeLink(code string) (string, bool) {
-	wtRoot, projRoot, diffPaths, wtPaths := app.markdownLinkContext()
-	return ResolveInlineCodeFileLink(code, wtRoot, projRoot, diffPaths, wtPaths)
+	trimmed, candidate := looksLikeInlineCodeFileCandidate(code, markdownCodeLinkMaxBytes)
+	if !candidate {
+		return "", false
+	}
+	idx := app.ensureMarkdownLinkIndex()
+	if idx == nil {
+		return ResolveInlineCodeFileLink(trimmed, "", "", nil, nil)
+	}
+	if cached, hit := idx.codeCache[trimmed]; hit {
+		return cached.dest, cached.ok
+	}
+	dest, ok := resolveInlineCodeFileLinkCore(trimmed, idx.worktreeRoot, idx.projectRoot, idx.diffIdx.match, idx.wtIdx.match)
+	if len(idx.codeCache) < markdownCodeLinkCacheCap {
+		idx.codeCache[trimmed] = cachedCodeLinkResult{dest: dest, ok: ok}
+	}
+	return dest, ok
 }
 
 func (app *App) openExternalURL(dest string) {

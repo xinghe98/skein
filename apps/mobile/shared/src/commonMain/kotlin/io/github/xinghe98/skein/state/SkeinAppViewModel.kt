@@ -1169,7 +1169,7 @@ class SkeinAppViewModel(
                     if (hostState != null && hostState.host.id.isNotBlank()) {
                         if (hostState.phase == ProtocolConstants.PHASE_DISCONNECTED) {
                             connectHost(hostState.host.id)
-                        } else if (hostState.isLive) {
+                        } else if (hostState.isLive && state.timelines[sid]?.hasConversationHistory() != true) {
                             hydrateHost(hostState.host.id)
                         }
                     }
@@ -1735,11 +1735,23 @@ class SkeinAppViewModel(
                     } else {
                         cur.projects + proj
                     }
-                    cur.copy(
+                    val updatedState = cur.copy(
                         projects = mergedProjects,
                         projectOpenModalVisible = false,
                         projectModalDismissedEmpty = false,
                     )
+                    if (updatedState.groupMode == SessionGroupMode.PROJECTS) {
+                        updatedState.copy(
+                            groupedSessions = SidebarGroupingFallback.groupSessions(
+                                snap = updatedState.toGroupingSnapshot(),
+                                mode = updatedState.groupMode,
+                                sortOrder = updatedState.sortOrder,
+                                query = "",
+                            ),
+                        )
+                    } else {
+                        updatedState
+                    }
                 }
                 val currentState = _uiState.value
                 val bridgeSnap = client.state.value.snapshot

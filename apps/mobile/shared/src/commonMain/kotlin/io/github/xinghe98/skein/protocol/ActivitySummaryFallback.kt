@@ -33,6 +33,75 @@ object ActivitySummaryFallback {
         timeline.activitySummary ?: summarize(timeline.toolCalls, timeline.workLog)
 
     /**
+     * Indexes [ActivitySummary.items] by trimmed non-blank `turnId` in a single O(N) pass so
+     * multi-turn timeline builders can resolve per-turn summaries in O(1) lookup + O(turn_items)
+     * instead of rescanning all items on every turn.
+     */
+    fun groupItemsByTurn(summary: ActivitySummary?): Map<String, List<ActivityItem>> {
+        if (summary == null || summary.items.isEmpty()) return emptyMap()
+        val grouped = LinkedHashMap<String, MutableList<ActivityItem>>()
+        for (item in summary.items) {
+            val tid = item.turnId.trim()
+            if (tid.isNotEmpty()) {
+                grouped.getOrPut(tid) { ArrayList() }.add(item)
+            }
+        }
+        return grouped
+    }
+
+    /**
+     * Resolves a turn-scoped [ActivitySummary] using pre-indexed [itemsByTurn] (from
+     * [groupItemsByTurn]) in O(1) map lookup + O(turn_items), producing identical results to
+     * [resolveForTurn] without an O(Turns × ActivityItems) scan.
+     */
+    fun resolveForTurnIndexed(
+        turnId: String,
+        itemsByTurn: Map<String, List<ActivityItem>>,
+        turnToolCalls: List<ToolCallState>,
+        turnWorkLogs: List<WorkLogPayload>,
+        canonicalTimelineSummary: ActivitySummary? = null,
+        isSoleActivityTurn: Boolean = false,
+    ): ActivitySummary {
+        val cleanTurnId = turnId.trim()
+        val hasRaw = turnToolCalls.isNotEmpty() || turnWorkLogs.isNotEmpty()
+
+        if (isSoleActivityTurn && canonicalTimelineSummary != null && canonicalTimelineSummary.hasActivity) {
+            val otherTurnPresent = cleanTurnId.isNotEmpty() &&
+                (itemsByTurn.size > 1 || (itemsByTurn.size == 1 && cleanTurnId !in itemsByTurn))
+            if (!otherTurnPresent) {
+                return canonicalTimelineSummary
+            }
+        }
+
+        if (cleanTurnId.isNotEmpty()) {
+            val turnScopedItems = itemsByTurn[cleanTurnId]
+            if (!turnScopedItems.isNullOrEmpty()) {
+                val allCovered = if (!hasRaw) {
+                    true
+                } else {
+                    val coveredIds = turnScopedItems.mapTo(HashSet(turnScopedItems.size)) { it.id }
+                    turnToolCalls.all { tc ->
+                        val id = tc.toolCallId.trim()
+                        id.isEmpty() || id in coveredIds
+                    } && turnWorkLogs.all { wl ->
+                        val id = wl.entryId.trim()
+                        id.isEmpty() || id in coveredIds
+                    }
+                }
+                if (allCovered) {
+                    return fromItems(turnScopedItems)
+                }
+            }
+        }
+
+        return if (hasRaw) {
+            summarize(turnToolCalls, turnWorkLogs)
+        } else {
+            ActivitySummary()
+        }
+    }
+
+    /**
      * Resolves a turn-scoped [ActivitySummary] for an assistant turn block.
      *
      * Prefers Go's canonical [canonicalTimelineSummary] when it covers the turn (single

@@ -266,6 +266,37 @@ internal class DeleteSessionConfirmState {
     }
 }
 
+internal fun expectedSidebarGroupKind(mode: SessionGroupMode): String = when (mode) {
+    SessionGroupMode.PROJECTS -> "project"
+    SessionGroupMode.ATTENTION -> "attention"
+    SessionGroupMode.STATUS -> "status"
+    SessionGroupMode.HOST -> "host"
+    SessionGroupMode.HARNESS -> "harness"
+    SessionGroupMode.RECENT -> "recent"
+}
+
+internal fun hasPrecomputedSidebarGroupsForMode(uiState: SkeinUiState): Boolean =
+    uiState.groupedSessions.isNotEmpty() &&
+        uiState.groupedSessions.first().kind == expectedSidebarGroupKind(uiState.groupMode)
+
+internal fun resolvePrecomputedOrFallbackGroups(
+    uiState: SkeinUiState,
+    groupedSessionsProvider: ((SessionGroupMode, SessionSortOrder, String) -> List<SidebarGroup>)?,
+): List<SidebarGroup> {
+    if (hasPrecomputedSidebarGroupsForMode(uiState)) {
+        return uiState.groupedSessions
+    }
+    if (groupedSessionsProvider != null) {
+        return groupedSessionsProvider.invoke(uiState.groupMode, uiState.sortOrder, "")
+    }
+    return SidebarGroupingFallback.groupSessions(
+        snap = uiState.toGroupingSnapshot(),
+        mode = uiState.groupMode,
+        sortOrder = uiState.sortOrder,
+        query = "",
+    )
+}
+
 @Composable
 fun SessionsScreen(
     uiState: SkeinUiState,
@@ -328,36 +359,28 @@ fun SessionsScreen(
                 s.status == ProtocolConstants.SESSION_ERROR
         }
     }
-    val runningBadgeCount = remember(allUnarchived, uiState.timelines) {
-        allUnarchived.count { s -> isSessionEffectivelyRunning(s, uiState.timelines[s.id]) }
+    val runningBadgeCount = allUnarchived.count { s ->
+        isSessionEffectivelyRunning(s, uiState.timelines[s.id])
     }
 
     fun matchesFilter(session: Session): Boolean =
         matchesSessionFilter(session, uiState.sessionFilter, uiState.timelines[session.id])
 
-    val rawGroups = remember(
-        uiState.sessions,
-        uiState.timelines,
-        uiState.projects,
-        uiState.hosts,
-        uiState.approvals,
-        uiState.groupMode,
-        uiState.sortOrder,
-        uiState.groupedSessions,
-        actions.groupedSessions,
-    ) {
-        when {
-            actions.groupedSessions != null ->
-                actions.groupedSessions.invoke(uiState.groupMode, uiState.sortOrder, "")
-            uiState.groupedSessions.isNotEmpty() ->
-                uiState.groupedSessions
-            else ->
-                SidebarGroupingFallback.groupSessions(
-                    snap = uiState.toGroupingSnapshot(),
-                    mode = uiState.groupMode,
-                    sortOrder = uiState.sortOrder,
-                    query = "",
-                )
+    val hasPrecomputedGroups = hasPrecomputedSidebarGroupsForMode(uiState)
+    val rawGroups = if (hasPrecomputedGroups) {
+        uiState.groupedSessions
+    } else {
+        remember(
+            uiState.sessions,
+            uiState.projects,
+            uiState.hosts,
+            uiState.approvals,
+            uiState.groupMode,
+            uiState.sortOrder,
+            uiState.groupedSessions,
+            actions.groupedSessions,
+        ) {
+            resolvePrecomputedOrFallbackGroups(uiState, actions.groupedSessions)
         }
     }
 

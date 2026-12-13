@@ -144,6 +144,7 @@ func (app *App) syncMarkdownThemes() {
 	}
 	syncThoughtMarkdownTheme(app.thoughtMdOpts.Theme, spec.UI, spec)
 
+	app.mdPlainOpts.Theme = app.mdOpts.Theme
 	app.mdTableInnerOpts.Theme = app.mdOpts.Theme
 	app.mdPreviewOpts.Theme = app.mdOpts.Theme
 }

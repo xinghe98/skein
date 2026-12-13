@@ -316,9 +316,11 @@ func (app *App) timelineScrollBy(deltaDIP float32) {
 	app.timelineProgrammaticScroll = true
 	app.timelineScrollDetached = true
 	th := app.activeThread()
+	prevFocused := app.focusedMsgIdx
+	nextFocused := prevFocused
 	if th != nil && len(th.Messages) > 0 {
-		if app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(th.Messages) {
-			app.focusedMsgIdx = len(th.Messages) - 1
+		if nextFocused < 0 || nextFocused >= len(th.Messages) {
+			nextFocused = len(th.Messages) - 1
 		}
 	}
 	prevY := app.timelineScroll.Y()
@@ -341,20 +343,24 @@ func (app *App) timelineScrollBy(deltaDIP float32) {
 		app.syncFocusToViewport = true
 		if maxY > 0 && th != nil && len(th.Messages) > 1 {
 			if nextY <= 0 {
-				app.focusedMsgIdx = 0
+				nextFocused = 0
 			} else if nextY >= maxY {
-				app.focusedMsgIdx = len(th.Messages) - 1
-			} else if first, last := app.timelineList.Visible(); last >= first && first >= 0 && last < len(th.Messages) {
-				if app.focusedMsgIdx < first {
-					app.focusedMsgIdx = first
-				}
-				if app.focusedMsgIdx > last {
-					app.focusedMsgIdx = last
+				nextFocused = len(th.Messages) - 1
+			} else if first, last := app.timelineList.Visible(); last >= first && first >= 0 {
+				if firstMsg, lastMsg, ok := app.timelineRowRangeToMsgRange(first, last); ok && lastMsg < len(th.Messages) {
+					if nextFocused < firstMsg {
+						nextFocused = firstMsg
+					}
+					if nextFocused > lastMsg {
+						nextFocused = lastMsg
+					}
 				}
 			}
 		}
 	}
-	app.notifyTimeline()
+	if nextFocused != prevFocused {
+		app.setFocusedMsgIdx(nextFocused)
+	}
 }
 
 func (app *App) timelineScrollPage(fraction float32) {
@@ -370,8 +376,10 @@ func (app *App) timelineAlignView(mode string) {
 	if th == nil || len(th.Messages) == 0 {
 		return
 	}
-	if app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(th.Messages) {
-		app.focusedMsgIdx = len(th.Messages) - 1
+	idx := app.focusedMsgIdx
+	if idx < 0 || idx >= len(th.Messages) {
+		idx = len(th.Messages) - 1
+		app.setFocusedMsgIdx(idx)
 	}
 	align := s.Center
 	switch mode {
@@ -387,8 +395,7 @@ func (app *App) timelineAlignView(mode string) {
 	app.timelineProgrammaticScroll = true
 	app.timelineScrollDetached = true
 	app.timelineList.HoldPlace()
-	app.timelineList.ScrollTo(app.focusedMsgIdx, align)
-	app.notifyTimeline()
+	app.timelineList.ScrollTo(app.timelineFirstRowForMsgIdx(idx), align)
 }
 
 func (app *App) timelineStepMessage(delta int) {
@@ -396,6 +403,7 @@ func (app *App) timelineStepMessage(delta int) {
 	if th == nil || len(th.Messages) == 0 {
 		return
 	}
+	needsTimelineNotify := false
 	if app.timelineVisualMsgIdx >= 0 {
 		app.timelineVisualMsgIdx = -1
 		if app.timelineVisualCtrl != nil && app.timelineVisualCtrl.buf != nil {
@@ -405,13 +413,19 @@ func (app *App) timelineStepMessage(delta int) {
 		if app.vim.Mode() == vim.ModeVisual {
 			app.vim.SetMode(vim.ModeNormal)
 		}
+		needsTimelineNotify = true
 	}
-	if app.focusedMsgIdx < 0 || app.focusedMsgIdx >= len(th.Messages) {
-		app.focusedMsgIdx = len(th.Messages) - 1
+	cur := app.focusedMsgIdx
+	if cur < 0 || cur >= len(th.Messages) {
+		cur = len(th.Messages) - 1
 	}
 	app.syncFocusToViewport = false
-	app.focusedMsgIdx = max(0, min(len(th.Messages)-1, app.focusedMsgIdx+delta))
-	if app.focusedCodeMsgIdx != app.focusedMsgIdx {
+	next := max(0, min(len(th.Messages)-1, cur+delta))
+	app.setFocusedMsgIdx(next)
+	if app.focusedCodeMsgIdx != next {
+		if app.focusedCodeMsgIdx >= 0 || app.focusedCodeIdx >= 0 {
+			needsTimelineNotify = true
+		}
 		app.focusedCodeMsgIdx = -1
 		app.focusedCodeIdx = -1
 	}
@@ -419,8 +433,10 @@ func (app *App) timelineStepMessage(delta int) {
 	app.timelineProgrammaticScroll = true
 	app.timelineScrollDetached = true
 	app.timelineList.HoldPlace()
-	app.timelineList.ScrollIntoView(app.focusedMsgIdx)
-	app.notifyTimeline()
+	app.timelineList.ScrollIntoView(app.timelineFirstRowForMsgIdx(next))
+	if needsTimelineNotify {
+		app.notifyTimeline()
+	}
 	app.notifyVim()
 }
 
@@ -546,9 +562,9 @@ func (app *App) timelineStepCodeBlock(delta int) {
 	app.timelineScrollDetached = true
 	app.focusedCodeMsgIdx = chosen.msgIdx
 	app.focusedCodeIdx = chosen.codeIdx
-	app.focusedMsgIdx = chosen.msgIdx
+	app.setFocusedMsgIdx(chosen.msgIdx)
 	app.timelineList.HoldPlace()
-	app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+	app.timelineList.ScrollIntoView(app.timelineFirstRowForMsgIdx(chosen.msgIdx))
 	app.notifyTimeline()
 }
 
@@ -560,8 +576,7 @@ func (app *App) timelineYankMessage() {
 	idx := app.focusedMsgIdx
 	if idx < 0 || idx >= len(th.Messages) {
 		idx = len(th.Messages) - 1
-		app.focusedMsgIdx = idx
-		app.notifyTimeline()
+		app.setFocusedMsgIdx(idx)
 	}
 	content := th.Messages[idx].Content
 	app.writeClipboardText(content)
@@ -604,7 +619,7 @@ func (app *App) timelineYankCodeBlock() {
 		for mi := len(th.Messages) - 1; mi >= 0; mi-- {
 			blocks := extractFencedCodeBlocks(th.Messages[mi].Content)
 			if len(blocks) > 0 {
-				app.focusedMsgIdx = mi
+				app.setFocusedMsgIdx(mi)
 				app.focusedCodeMsgIdx = mi
 				app.focusedCodeIdx = len(blocks) - 1
 				chosen = blocks[len(blocks)-1]
@@ -645,7 +660,7 @@ func (app *App) timelineStartVisual(linewise bool) {
 	idx := app.focusedMsgIdx
 	if idx < 0 || idx >= len(th.Messages) {
 		idx = len(th.Messages) - 1
-		app.focusedMsgIdx = idx
+		app.setFocusedMsgIdx(idx)
 	}
 
 	msgText := th.Messages[idx].Content
@@ -672,7 +687,7 @@ func (app *App) timelineStartVisual(linewise bool) {
 	app.timelineProgrammaticScroll = true
 	app.timelineScrollDetached = true
 	app.timelineList.HoldPlace()
-	app.timelineList.ScrollIntoView(idx)
+	app.timelineList.ScrollIntoView(app.timelineFirstRowForMsgIdx(idx))
 	ctrl.Focus()
 	app.notifyTimeline()
 	app.notifyVim()
@@ -749,9 +764,9 @@ func (app *App) updateTimelineSearchLive() {
 	app.timelineProgrammaticScroll = true
 	app.timelineScrollDetached = true
 	app.timelineSearchMatchIdx = matchPos
-	app.focusedMsgIdx = matches[matchPos]
+	app.setFocusedMsgIdx(matches[matchPos])
 	app.timelineList.HoldPlace()
-	app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+	app.timelineList.ScrollIntoView(app.timelineFirstRowForMsgIdx(matches[matchPos]))
 	app.notifyTimeline()
 }
 
@@ -806,9 +821,10 @@ func (app *App) closeTimelineSearch(keepConfirmed bool) {
 		app.timelineProgrammaticScroll = true
 		app.timelineScrollDetached = true
 		app.timelineSearchMatchIdx = max(0, min(app.timelineSearchMatchIdx, len(matches)-1))
-		app.focusedMsgIdx = matches[app.timelineSearchMatchIdx]
+		targetMsg := matches[app.timelineSearchMatchIdx]
+		app.setFocusedMsgIdx(targetMsg)
 		app.timelineList.HoldPlace()
-		app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+		app.timelineList.ScrollIntoView(app.timelineFirstRowForMsgIdx(targetMsg))
 	} else {
 		app.timelineSearchMatchIdx = 0
 	}
@@ -841,8 +857,8 @@ func (app *App) stepTimelineSearch(reverse bool) {
 	app.timelineProgrammaticScroll = true
 	app.timelineScrollDetached = true
 	app.timelineSearchMatchIdx = next
-	app.focusedMsgIdx = matches[next]
+	app.setFocusedMsgIdx(matches[next])
 	app.timelineList.HoldPlace()
-	app.timelineList.ScrollIntoView(app.focusedMsgIdx)
+	app.timelineList.ScrollIntoView(app.timelineFirstRowForMsgIdx(matches[next]))
 	app.notifyTimeline()
 }

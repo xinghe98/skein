@@ -263,6 +263,44 @@ func SummarizePeerBody(body string, maxChars int) string {
 	return strings.TrimSpace(string(runes[:maxChars-1])) + "…"
 }
 
+// IndexPeerMessagesByID builds a lookup map from trimmed message ID to the first
+// matching protocol.PeerMessage (preserving ResolvePeerReplyContext's first-match
+// semantics) so resolving replies across P messages runs in O(P) instead of O(P^2).
+func IndexPeerMessagesByID(allPeerMsgs []protocol.PeerMessage) map[string]protocol.PeerMessage {
+	if len(allPeerMsgs) == 0 {
+		return nil
+	}
+	byID := make(map[string]protocol.PeerMessage, len(allPeerMsgs))
+	for _, candidate := range allPeerMsgs {
+		if id := strings.TrimSpace(candidate.ID); id != "" {
+			if _, exists := byID[id]; !exists {
+				byID[id] = candidate
+			}
+		}
+	}
+	return byID
+}
+
+// ResolvePeerReplyContextWithIndex looks up msg.ReplyToID inside a prebuilt byID
+// index (from IndexPeerMessagesByID) in O(1) and returns the same compact sender
+// tag and single-line body preview as ResolvePeerReplyContext.
+func ResolvePeerReplyContextWithIndex(
+	msg protocol.PeerMessage,
+	byID map[string]protocol.PeerMessage,
+	presences map[string]protocol.PeerPresence,
+	sessions map[string]protocol.Session,
+) (PeerReplyContext, bool) {
+	replyToID := strings.TrimSpace(msg.ReplyToID)
+	if replyToID == "" || len(byID) == 0 {
+		return PeerReplyContext{}, false
+	}
+	parent, found := byID[replyToID]
+	if !found {
+		return PeerReplyContext{}, false
+	}
+	return buildPeerReplyContext(replyToID, parent, presences, sessions), true
+}
+
 // ResolvePeerReplyContext looks up msg.ReplyToID inside allPeerMsgs and returns
 // a compact sender tag (`[harness · branch]` or fallback title/id) plus a
 // single-line body preview.
@@ -292,6 +330,15 @@ func ResolvePeerReplyContext(
 		return PeerReplyContext{}, false
 	}
 
+	return buildPeerReplyContext(replyToID, parent, presences, sessions), true
+}
+
+func buildPeerReplyContext(
+	replyToID string,
+	parent protocol.PeerMessage,
+	presences map[string]protocol.PeerPresence,
+	sessions map[string]protocol.Session,
+) PeerReplyContext {
 	sid, title, harness, branch := enrichPeerParticipant(
 		parent.FromSessionID,
 		parent.FromTitle,
@@ -306,7 +353,7 @@ func ResolvePeerReplyContext(
 		SenderSessionID: sid,
 		SenderTag:       formatCompactPeerSenderTag(harness, branch, title, sid),
 		Preview:         SummarizePeerBody(parent.Body, defaultPeerReplyPreviewMax),
-	}, true
+	}
 }
 
 // SynthesizePeerMessageFromTrigger constructs a clean protocol.PeerMessage when a
