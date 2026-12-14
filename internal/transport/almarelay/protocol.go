@@ -63,9 +63,10 @@ const (
 	defaultMaxBackoff           = 5 * time.Second
 	defaultMaxConcurrentStreams = 256
 	defaultPushTimeout          = 15 * time.Second
-	defaultPingInterval         = 25 * time.Second
-	defaultPingTimeout          = 10 * time.Second
+	defaultPingInterval         = 15 * time.Second
+	defaultPingTimeout          = 6 * time.Second
 	defaultPingMaxMiss          = 2
+	defaultPingFastRetry        = 1 * time.Second
 )
 
 // Options configures a Provider speaking the yetone/alma-relay wire protocol.
@@ -78,8 +79,8 @@ type Options struct {
 	MaxBackoff           time.Duration
 	MaxConcurrentStreams int
 	PushTimeout          time.Duration
-	PingInterval         time.Duration // 0 uses default (25s); negative disables WS ping keepalive
-	PingTimeout          time.Duration // <= 0 uses default (10s)
+	PingInterval         time.Duration // 0 uses default (15s); negative disables WS ping keepalive
+	PingTimeout          time.Duration // <= 0 uses default (6s)
 	PingMaxMiss          int           // <= 0 uses default (2)
 }
 

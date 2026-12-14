@@ -1564,6 +1564,26 @@ func (s *Store) ReplayEvents(ctx context.Context, params protocol.ReplayEventsPa
 				LIMIT ?
 			`, params.SessionID, params.AfterSeq, limit+1)
 		}
+	} else if params.ExcludeDiffs {
+		// Host-level replay skips heavy historical events belonging to already-archived
+		// sessions across ALL replay pages, while preserving session.updated/session.deleted
+		// lifecycle notices during incremental catch-up (AfterSeq > 0) so already-connected
+		// clients evict newly archived threads. When ExcludeDiffs is true, diff.updated
+		// events are also excluded in SQL to keep initial/remote replay payloads compact.
+		rows, err = tx.QueryContext(ctx, `
+			SELECT e.seq, e.session_seq, e.session_id, e.turn_id, e.event_type, e.payload_json, e.created_at_ms
+			FROM session_events e
+			LEFT JOIN sessions s ON s.id = e.session_id
+			WHERE e.seq > ?
+			  AND e.event_type != ?
+			  AND (
+			    s.archived IS NULL
+			    OR s.archived = 0
+			    OR (? > 0 AND e.event_type IN ('session.updated', 'session.deleted'))
+			  )
+			ORDER BY e.seq ASC
+			LIMIT ?
+		`, params.AfterSeq, string(protocol.EventDiffUpdated), params.AfterSeq, limit+1)
 	} else {
 		// Host-level replay skips heavy historical events belonging to already-archived
 		// sessions across ALL replay pages, while preserving session.updated/session.deleted

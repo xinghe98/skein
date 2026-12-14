@@ -740,6 +740,18 @@ func runWSPingLoop(
 	maxMiss int,
 	onDead func(),
 ) {
+	runWSPingLoopWithFastRetry(ctx, conn, interval, timeout, defaultPingFastRetry, maxMiss, onDead)
+}
+
+func runWSPingLoopWithFastRetry(
+	ctx context.Context,
+	conn *websocket.Conn,
+	interval time.Duration,
+	timeout time.Duration,
+	fastRetry time.Duration,
+	maxMiss int,
+	onDead func(),
+) {
 	if interval <= 0 || conn == nil {
 		return
 	}
@@ -749,16 +761,29 @@ func runWSPingLoop(
 	if maxMiss <= 0 {
 		maxMiss = defaultPingMaxMiss
 	}
+	if fastRetry <= 0 {
+		fastRetry = defaultPingFastRetry
+	}
+	if interval < fastRetry {
+		fastRetry = interval
+	}
 
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	timer := time.NewTimer(interval)
+	defer func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}()
 
 	misses := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 
 		pCtx, pCancel := context.WithTimeout(ctx, timeout)
@@ -770,18 +795,24 @@ func runWSPingLoop(
 		}
 		if err == nil {
 			misses = 0
-			continue
-		}
-		if errors.Is(err, net.ErrClosed) {
-			return
-		}
-		misses++
-		if misses >= maxMiss {
-			if onDead != nil {
-				onDead()
+		} else {
+			if errors.Is(err, net.ErrClosed) {
+				return
 			}
-			return
+			misses++
+			if misses >= maxMiss {
+				if onDead != nil {
+					onDead()
+				}
+				return
+			}
 		}
+
+		nextWait := interval
+		if misses > 0 {
+			nextWait = fastRetry
+		}
+		timer.Reset(nextWait)
 	}
 }
 

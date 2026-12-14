@@ -1369,7 +1369,7 @@ func (app *App) importPairingBundleJSON(rawJSON string) {
 	app.bgWG.Add(1)
 	go func() {
 		defer app.bgWG.Done()
-		ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+		ctx, cancel := context.WithTimeout(app.bgCtx, 60*time.Second)
 		defer cancel()
 		if err := app.pool.ConnectHost(ctx, host.ID); err != nil {
 			app.poolMu.Lock()
@@ -1518,7 +1518,7 @@ func (app *App) renderRemoteHostsModal(_ ThemeSpec) {
 															app.bgWG.Add(1)
 															go func(id string) {
 																defer app.bgWG.Done()
-																ctx, cancel := context.WithTimeout(app.bgCtx, 8*time.Second)
+																ctx, cancel := context.WithTimeout(app.bgCtx, 60*time.Second)
 																defer cancel()
 																if err := app.pool.ConnectHost(ctx, id); err != nil {
 																	app.poolMu.Lock()

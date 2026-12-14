@@ -70,5 +70,6 @@ type AuthHandshakeResponse struct {
 	SchemaVersion string        `json:"schema_version"`
 	CurrentSeq    uint64        `json:"current_seq"`
 	Harnesses     []HarnessInfo `json:"harnesses,omitempty"`
+	WSSCandidates []string      `json:"wss_candidates,omitempty"`
 	ZeroTelemetry bool          `json:"zero_telemetry"`
 }

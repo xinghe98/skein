@@ -24,6 +24,10 @@ import (
 
 const (
 	defaultMobileRPCTimeout = 30 * time.Second
+	// connectHostRPCTimeout accommodates initial pairing exchange + auth.handshake +
+	// cold-start paginated after_seq catch-up over VPN/cellular/Relay links so first-time
+	// pairing never aborts mid-replay after consuming the single-use pairing code.
+	connectHostRPCTimeout = 90 * time.Second
 	// hydrateHostRPCTimeout accommodates multi-project workspace hydration and paginated
 	// session timeline replays over higher-latency cellular/WSS/E2EE Relay links.
 	hydrateHostRPCTimeout = 90 * time.Second
@@ -418,7 +422,7 @@ func (b *Bridge) HydrateSessionTimelineJSON(hostID, sessionID string) (_ string,
 // ConnectHost connects hostID through the underlying Pool (handling pairing code exchange,
 // direct WSS -> E2EE Relay fallback with security gates, and after_seq catch-up).
 func (b *Bridge) ConnectHost(hostID string) error {
-	ctx, cancel := b.rpcContext()
+	ctx, cancel := b.rpcContextWithTimeout(connectHostRPCTimeout)
 	defer cancel()
 	return b.pool.ConnectHost(ctx, hostID)
 }

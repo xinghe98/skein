@@ -130,10 +130,13 @@ type App struct {
 	uiSyncScheduled      atomic.Bool
 	poolEverSynced       bool
 	syncedSessionRevs    map[string]uint64
-	usingLivePool        bool
-	localConnectInFlight bool
-	localConnectErr      string
-	hosts                []client.HostState
+	usingLivePool                  bool
+	localConnectInFlight           bool
+	localConnectErr                string
+	lastSyncedBootConnecting       bool
+	lastSyncedLocalConnectInFlight bool
+	lastSyncedLocalConnectErr      string
+	hosts                          []client.HostState
 	hostMap              map[string]client.HostState
 	lastSyncedPatch      string
 	lastSyncedThreadID   string
@@ -743,6 +746,7 @@ func New(opts Options) *App {
 		pool:                       opts.Pool,
 		autoConnectLocal:           opts.AutoConnectLocal,
 		bootConnecting:             bootConnecting,
+		lastSyncedBootConnecting:   bootConnecting,
 		usingLivePool:              bootConnecting,
 		directoryPicker:            opts.DirectoryPicker,
 		settingsPage:               settingsPageGeneral,

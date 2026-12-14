@@ -64,3 +64,10 @@ func (s *Server) ServeRPCStreamForTest(ctx context.Context, stream transport.Str
 func (m *PeerAuthManager) SetExePathFnForTest(fn func() (string, error)) {
 	m.setExePathFn(fn)
 }
+
+// SetLastProbedAtForTest overrides Orchestrator's probe cache timestamp for deterministic TTL tests.
+func (o *Orchestrator) SetLastProbedAtForTest(ts time.Time) {
+	o.probeMu.Lock()
+	o.lastProbedAt = ts
+	o.probeMu.Unlock()
+}

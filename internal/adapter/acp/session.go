@@ -658,6 +658,12 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 		if s.steeringTurn != nil && !s.closed {
 			promoted = s.steeringTurn
 			s.steeringTurn = nil
+			if promoted.msgSeq < cur.msgSeq {
+				promoted.msgSeq = cur.msgSeq
+			}
+			if promoted.thoughtSeq < cur.thoughtSeq {
+				promoted.thoughtSeq = cur.thoughtSeq
+			}
 			promoted.done = doneCh
 			s.activeTurn = promoted
 			cur.promptCancel()
@@ -887,6 +893,14 @@ func (s *sessionHandle) SteerTurn(ctx context.Context, req adapter.SteerRequest)
 				map[string]any{"session_id": s.cfg.SessionID, "turn_id": turnID, "outcome": res.Outcome},
 			)
 		}
+		var flushed []queuedEmit
+		s.mu.Lock()
+		flushed = append(flushed, s.flushActiveThoughtLocked(s.activeTurn)...)
+		flushed = append(flushed, s.flushActiveMessageLocked(s.activeTurn)...)
+		s.mu.Unlock()
+		for _, ev := range flushed {
+			s.emit(ctx, ev.typ, ev.turnID, ev.payload)
+		}
 		s.emit(ctx, protocol.EventTurnSteered, turnID, protocol.TurnSteeredPayload{
 			TurnID:      turnID,
 			Instruction: req.Instruction,
@@ -905,6 +919,7 @@ func (s *sessionHandle) SteerTurn(ctx context.Context, req adapter.SteerRequest)
 		promptCancel:   steerCancel,
 		steerSettledCh: make(chan struct{}),
 	}
+	var flushed []queuedEmit
 	s.mu.Lock()
 	if s.closed || s.activeTurn == nil || s.steeringTurn != nil || s.activeTurn.cancelRequested {
 		s.mu.Unlock()
@@ -916,9 +931,16 @@ func (s *sessionHandle) SteerTurn(ctx context.Context, req adapter.SteerRequest)
 			map[string]any{"session_id": s.cfg.SessionID, "turn_id": turnID},
 		)
 	}
+	steerTS.msgSeq = s.activeTurn.msgSeq
+	steerTS.thoughtSeq = s.activeTurn.thoughtSeq
+	flushed = append(flushed, s.flushActiveThoughtLocked(s.activeTurn)...)
+	flushed = append(flushed, s.flushActiveMessageLocked(s.activeTurn)...)
 	s.steeringTurn = steerTS
 	s.mu.Unlock()
 
+	for _, ev := range flushed {
+		s.emit(ctx, ev.typ, ev.turnID, ev.payload)
+	}
 	s.emit(ctx, protocol.EventTurnSteered, turnID, protocol.TurnSteeredPayload{
 		TurnID:      turnID,
 		Instruction: req.Instruction,
@@ -942,16 +964,31 @@ func (s *sessionHandle) SteerTurn(ctx context.Context, req adapter.SteerRequest)
 }
 
 func acpMetaSupportsSteering(meta any) bool {
-	m, ok := meta.(map[string]any)
-	if !ok || m == nil {
+	switch m := meta.(type) {
+	case acp.Meta:
+		if len(m) == 0 {
+			return false
+		}
+		var steering struct {
+			Supported bool `json:"supported"`
+		}
+		if err := m.Get("steering", &steering); err == nil {
+			return steering.Supported
+		}
+		return false
+	case map[string]any:
+		if m == nil {
+			return false
+		}
+		steering, ok := m["steering"].(map[string]any)
+		if !ok || steering == nil {
+			return false
+		}
+		supported, _ := steering["supported"].(bool)
+		return supported
+	default:
 		return false
 	}
-	steering, ok := m["steering"].(map[string]any)
-	if !ok || steering == nil {
-		return false
-	}
-	supported, _ := steering["supported"].(bool)
-	return supported
 }
 
 func formatACPSteerInstruction(instruction string, annotations []protocol.InlineAnnotation) string {

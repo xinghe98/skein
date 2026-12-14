@@ -3177,6 +3177,544 @@ func TestACPAntigravityPromptSteersMidTurn(t *testing.T) {
 	}
 }
 
+func TestACPAntigravityPromptSteerFlushesPreSteerAndAvoidsIDCollision(t *testing.T) {
+	t.Run("flushes_open_message_and_advances_ids_across_promotion", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		worktree := t.TempDir()
+		turn1Release := make(chan struct{})
+		steerReceived := make(chan string, 1)
+		steerAllowEmit := make(chan struct{})
+
+		agent := newMockACPAgent()
+		var promptCalls atomic.Int32
+		agent.promptHandler = func(pCtx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+			n := promptCalls.Add(1)
+			if n == 1 {
+				_ = a.conn.SessionUpdate(pCtx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentThoughtText("pre-steer thought"),
+				})
+				_ = a.conn.SessionUpdate(pCtx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentMessageText("pre-steer assistant text"),
+				})
+				<-turn1Release
+				return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+			}
+			var text string
+			for _, b := range params.Prompt {
+				if b.Text != nil {
+					text += b.Text.Text
+				}
+			}
+			steerReceived <- text
+			<-steerAllowEmit
+			_ = a.conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentThoughtText("post-steer thought"),
+			})
+			_ = a.conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("post-steer assistant text"),
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+
+		sink := newRecordingSink()
+		d := NewAntigravityDriver("").(*Driver)
+		d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+			return newPipeTransport(agent), nil
+		}
+
+		handle, err := d.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-agy-steer-ids",
+			WorktreePath: worktree,
+			Sink:         sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		const turnID = "turn-1"
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: turnID, Prompt: "Initial prompt"}); err != nil {
+			t.Fatalf("StartTurn: %v", err)
+		}
+
+		// Wait until pre-steer assistant chunk is recorded and still open.
+		sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+			for _, ev := range evs {
+				if ev.typ == protocol.EventMessageDelta {
+					if p, ok := ev.payload.(protocol.MessageDeltaPayload); ok && p.MessageID == turnID+"-msg-1" {
+						return true
+					}
+				}
+			}
+			return false
+		})
+
+		if err := handle.SteerTurn(ctx, adapter.SteerRequest{
+			TurnID:      turnID,
+			Instruction: "Pivot to unit tests",
+		}); err != nil {
+			t.Fatalf("SteerTurn: %v", err)
+		}
+
+		select {
+		case got := <-steerReceived:
+			if got != "Pivot to unit tests" {
+				t.Fatalf("unexpected steered prompt text: %q", got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for concurrent session/prompt steer")
+		}
+
+		// Release turn 1 and wait until runTurn has promoted steeringTurn to activeTurn.
+		close(turn1Release)
+		sh := handle.(*sessionHandle)
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			sh.mu.Lock()
+			promoted := sh.steeringTurn == nil && sh.activeTurn != nil
+			sh.mu.Unlock()
+			if promoted {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		close(steerAllowEmit)
+
+		evs := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+			for _, ev := range evs {
+				if ev.typ == protocol.EventTurnCompleted && ev.turnID == turnID {
+					return true
+				}
+			}
+			return false
+		})
+
+		idxTurnStarted := -1
+		idxThought1Delta := -1
+		idxMsg1Completed := -1
+		idxSteered := -1
+		idxThought2Delta := -1
+		idxMsg2Delta := -1
+		idxMsg2Completed := -1
+		idxTurnCompleted := -1
+
+		for i, ev := range evs {
+			switch ev.typ {
+			case protocol.EventTurnStarted:
+				idxTurnStarted = i
+			case protocol.EventThoughtDelta:
+				p := ev.payload.(protocol.ThoughtDeltaPayload)
+				if !p.Completed {
+					if p.ThoughtID == turnID+"-thought-1" {
+						if idxSteered >= 0 {
+							t.Fatalf("post-steer thought collided with pre-steer ThoughtID %q (events=%v)", p.ThoughtID, summarizeEvents(evs))
+						}
+						idxThought1Delta = i
+					} else if p.ThoughtID == turnID+"-thought-2" {
+						idxThought2Delta = i
+					}
+				}
+			case protocol.EventMessageDelta:
+				p := ev.payload.(protocol.MessageDeltaPayload)
+				if p.MessageID == turnID+"-msg-1" && idxSteered >= 0 {
+					t.Fatalf("post-steer message delta collided with pre-steer MessageID %q (events=%v)", p.MessageID, summarizeEvents(evs))
+				}
+				if p.MessageID == turnID+"-msg-2" {
+					idxMsg2Delta = i
+				}
+			case protocol.EventMessageCompleted:
+				p := ev.payload.(protocol.MessageCompletedPayload)
+				switch p.MessageID {
+				case turnID + "-msg-1":
+					if p.Content != "pre-steer assistant text" {
+						t.Fatalf("msg-1 content = %q, want %q", p.Content, "pre-steer assistant text")
+					}
+					idxMsg1Completed = i
+				case turnID + "-msg-2":
+					if p.Content != "post-steer assistant text" {
+						t.Fatalf("msg-2 content = %q, want %q", p.Content, "post-steer assistant text")
+					}
+					idxMsg2Completed = i
+				}
+			case protocol.EventTurnSteered:
+				idxSteered = i
+			case protocol.EventTurnCompleted:
+				idxTurnCompleted = i
+			}
+		}
+
+		if idxTurnStarted < 0 || idxThought1Delta < 0 || idxMsg1Completed < 0 || idxSteered < 0 ||
+			idxThought2Delta < 0 || idxMsg2Delta < 0 || idxMsg2Completed < 0 || idxTurnCompleted < 0 {
+			t.Fatalf("missing expected lifecycle events: started=%d thought1=%d msg1Done=%d steered=%d thought2=%d msg2Delta=%d msg2Done=%d completed=%d (all=%v)",
+				idxTurnStarted, idxThought1Delta, idxMsg1Completed, idxSteered, idxThought2Delta, idxMsg2Delta, idxMsg2Completed, idxTurnCompleted, summarizeEvents(evs))
+		}
+		if !(idxTurnStarted < idxThought1Delta &&
+			idxThought1Delta < idxMsg1Completed &&
+			idxMsg1Completed < idxSteered &&
+			idxSteered < idxThought2Delta &&
+			idxThought2Delta < idxMsg2Delta &&
+			idxMsg2Delta < idxMsg2Completed &&
+			idxMsg2Completed < idxTurnCompleted) {
+			t.Fatalf("unexpected event ordering: started=%d thought1=%d msg1Done=%d steered=%d thought2=%d msg2Delta=%d msg2Done=%d completed=%d (all=%v)",
+				idxTurnStarted, idxThought1Delta, idxMsg1Completed, idxSteered, idxThought2Delta, idxMsg2Delta, idxMsg2Completed, idxTurnCompleted, summarizeEvents(evs))
+		}
+	})
+
+	t.Run("carries_forward_high_water_counters_when_cur_emits_after_steer", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		turn1EmitMore := make(chan struct{})
+		turn1Finish := make(chan struct{})
+		steerReceived := make(chan struct{}, 1)
+		steerAllowEmit := make(chan struct{})
+
+		agent := newMockACPAgent()
+		var promptCalls atomic.Int32
+		agent.promptHandler = func(pCtx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+			n := promptCalls.Add(1)
+			if n == 1 {
+				_ = a.conn.SessionUpdate(pCtx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentMessageText("first segment"),
+				})
+				<-turn1EmitMore
+				// Emit an extra thought + message on cur AFTER SteerTurn returned, BEFORE cur exits.
+				// Use context.Background() because acp-go-sdk cancels pCtx on overlapping Prompt calls,
+				// whereas real ACP agents can still flush buffered chunks before replying to Prompt #1.
+				if err := a.conn.SessionUpdate(context.Background(), acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentThoughtText("late cur thought"),
+				}); err != nil {
+					return acp.PromptResponse{}, err
+				}
+				if err := a.conn.SessionUpdate(context.Background(), acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentMessageText("late cur segment"),
+				}); err != nil {
+					return acp.PromptResponse{}, err
+				}
+				<-turn1Finish
+				return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+			}
+			steerReceived <- struct{}{}
+			<-steerAllowEmit
+			_ = a.conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentThoughtText("promoted thought"),
+			})
+			_ = a.conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("promoted segment"),
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+
+		sink := newRecordingSink()
+		d := NewAntigravityDriver("").(*Driver)
+		d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+			return newPipeTransport(agent), nil
+		}
+
+		handle, err := d.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-agy-steer-hwm",
+			WorktreePath: t.TempDir(),
+			Sink:         sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		const turnID = "turn-hwm"
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: turnID, Prompt: "start"}); err != nil {
+			t.Fatalf("StartTurn: %v", err)
+		}
+		sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+			for _, ev := range evs {
+				if ev.typ == protocol.EventMessageDelta {
+					if p, ok := ev.payload.(protocol.MessageDeltaPayload); ok && p.MessageID == turnID+"-msg-1" {
+						return true
+					}
+				}
+			}
+			return false
+		})
+
+		if err := handle.SteerTurn(ctx, adapter.SteerRequest{TurnID: turnID, Instruction: "continue"}); err != nil {
+			t.Fatalf("SteerTurn: %v", err)
+		}
+		<-steerReceived
+
+		close(turn1EmitMore)
+		// Wait until cur's late thought & message have been processed on cur BEFORE turn 1 finishes.
+		sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+			hasThought1, hasMsg2 := false, false
+			for _, ev := range evs {
+				switch ev.typ {
+				case protocol.EventThoughtDelta:
+					if p, ok := ev.payload.(protocol.ThoughtDeltaPayload); ok && p.ThoughtID == turnID+"-thought-1" {
+						hasThought1 = true
+					}
+				case protocol.EventMessageDelta:
+					if p, ok := ev.payload.(protocol.MessageDeltaPayload); ok && p.MessageID == turnID+"-msg-2" {
+						hasMsg2 = true
+					}
+				}
+			}
+			return hasThought1 && hasMsg2
+		})
+
+		close(turn1Finish)
+		sh := handle.(*sessionHandle)
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			sh.mu.Lock()
+			promoted := sh.steeringTurn == nil && sh.activeTurn != nil
+			sh.mu.Unlock()
+			if promoted {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		close(steerAllowEmit)
+
+		evs := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+			for _, ev := range evs {
+				if ev.typ == protocol.EventTurnCompleted && ev.turnID == turnID {
+					return true
+				}
+			}
+			return false
+		})
+
+		var msgIDs []string
+		var thoughtIDs []string
+		for _, ev := range evs {
+			switch ev.typ {
+			case protocol.EventMessageCompleted:
+				msgIDs = append(msgIDs, ev.payload.(protocol.MessageCompletedPayload).MessageID)
+			case protocol.EventThoughtDelta:
+				p := ev.payload.(protocol.ThoughtDeltaPayload)
+				if !p.Completed {
+					thoughtIDs = append(thoughtIDs, p.ThoughtID)
+				}
+			}
+		}
+		wantMsgs := []string{turnID + "-msg-1", turnID + "-msg-2", turnID + "-msg-3"}
+		if !slices.Equal(msgIDs, wantMsgs) {
+			t.Fatalf("completed message IDs = %v, want %v", msgIDs, wantMsgs)
+		}
+		wantThoughts := []string{turnID + "-thought-1", turnID + "-thought-2"}
+		if !slices.Equal(thoughtIDs, wantThoughts) {
+			t.Fatalf("thought IDs = %v, want %v", thoughtIDs, wantThoughts)
+		}
+	})
+}
+
+func TestACPSessionSteeringExtensionFlushesAndAdvancesMessageID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	steerInjected := make(chan struct{})
+	postSteerAllow := make(chan struct{})
+	var rawTransport *rawACPPipeTransport
+
+	d := NewOpenCodeDriver("").(*Driver)
+	d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+		rawTransport = newRawACPPipeTransport(func(req rawRPCRequest, send func(any)) {
+			switch req.Method {
+			case "initialize":
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"protocolVersion": 1,
+						"_meta": map[string]any{
+							"steering": map[string]any{"supported": true},
+						},
+						"agentCapabilities": map[string]any{
+							"sessionCapabilities": map[string]any{"close": map[string]any{}},
+						},
+					},
+				})
+			case "session/new":
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"sessionId": "ses_ext_steer_1",
+					},
+				})
+			case "session/prompt":
+				reqID := req.ID
+				go func() {
+					rawTransport.sendNotification("session/update", acp.SessionNotification{
+						SessionId: "ses_ext_steer_1",
+						Update:    acp.UpdateAgentThoughtText("ext thought before steer"),
+					})
+					rawTransport.sendNotification("session/update", acp.SessionNotification{
+						SessionId: "ses_ext_steer_1",
+						Update:    acp.UpdateAgentMessageText("ext message before steer"),
+					})
+					<-postSteerAllow
+					rawTransport.sendNotification("session/update", acp.SessionNotification{
+						SessionId: "ses_ext_steer_1",
+						Update:    acp.UpdateAgentThoughtText("ext thought after steer"),
+					})
+					rawTransport.sendNotification("session/update", acp.SessionNotification{
+						SessionId: "ses_ext_steer_1",
+						Update:    acp.UpdateAgentMessageText("ext message after steer"),
+					})
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      reqID,
+						"result": map[string]any{
+							"stopReason": "end_turn",
+						},
+					})
+				}()
+			case "_session/steering":
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"outcome": "injected",
+					},
+				})
+				close(steerInjected)
+			case "session/close":
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{},
+				})
+			}
+		})
+		return rawTransport, nil
+	}
+
+	sink := newRecordingSink()
+	handle, err := d.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-ext-steer",
+		WorktreePath: t.TempDir(),
+		Sink:         sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+
+	if !handle.Capabilities().CanSteer {
+		t.Fatalf("expected CanSteer=true when _meta.steering.supported=true, got %+v", handle.Capabilities())
+	}
+
+	const turnID = "turn-ext-1"
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: turnID, Prompt: "Start work"}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+
+	sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, ev := range evs {
+			if ev.typ == protocol.EventMessageDelta {
+				if p, ok := ev.payload.(protocol.MessageDeltaPayload); ok && p.MessageID == turnID+"-msg-1" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+
+	if err := handle.SteerTurn(ctx, adapter.SteerRequest{
+		TurnID:      turnID,
+		Instruction: "Change course",
+	}); err != nil {
+		t.Fatalf("SteerTurn(_session/steering): %v", err)
+	}
+	<-steerInjected
+
+	// Wait until EventTurnSteered is recorded before emitting post-steer chunks.
+	sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, ev := range evs {
+			if ev.typ == protocol.EventTurnSteered && ev.turnID == turnID {
+				return true
+			}
+		}
+		return false
+	})
+	close(postSteerAllow)
+
+	evs := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, ev := range evs {
+			if ev.typ == protocol.EventTurnCompleted && ev.turnID == turnID {
+				return true
+			}
+		}
+		return false
+	})
+
+	idxMsg1Done := -1
+	idxSteered := -1
+	idxThought2 := -1
+	idxMsg2Delta := -1
+	idxMsg2Done := -1
+	idxTurnDone := -1
+
+	for i, ev := range evs {
+		switch ev.typ {
+		case protocol.EventThoughtDelta:
+			p := ev.payload.(protocol.ThoughtDeltaPayload)
+			if !p.Completed && p.ThoughtID == turnID+"-thought-2" {
+				idxThought2 = i
+			}
+			if !p.Completed && p.ThoughtID == turnID+"-thought-1" && idxSteered >= 0 {
+				t.Fatalf("post-steer thought reused %q", p.ThoughtID)
+			}
+		case protocol.EventMessageDelta:
+			p := ev.payload.(protocol.MessageDeltaPayload)
+			if p.MessageID == turnID+"-msg-1" && idxSteered >= 0 {
+				t.Fatalf("post-steer message chunk appended to pre-steer %q instead of starting msg-2", p.MessageID)
+			}
+			if p.MessageID == turnID+"-msg-2" {
+				idxMsg2Delta = i
+			}
+		case protocol.EventMessageCompleted:
+			p := ev.payload.(protocol.MessageCompletedPayload)
+			if p.MessageID == turnID+"-msg-1" {
+				if p.Content != "ext message before steer" {
+					t.Fatalf("msg-1 content = %q, want %q", p.Content, "ext message before steer")
+				}
+				idxMsg1Done = i
+			}
+			if p.MessageID == turnID+"-msg-2" {
+				if p.Content != "ext message after steer" {
+					t.Fatalf("msg-2 content = %q, want %q", p.Content, "ext message after steer")
+				}
+				idxMsg2Done = i
+			}
+		case protocol.EventTurnSteered:
+			idxSteered = i
+		case protocol.EventTurnCompleted:
+			idxTurnDone = i
+		}
+	}
+
+	if idxMsg1Done < 0 || idxSteered < 0 || idxThought2 < 0 || idxMsg2Delta < 0 || idxMsg2Done < 0 || idxTurnDone < 0 {
+		t.Fatalf("missing expected events: msg1Done=%d steered=%d thought2=%d msg2Delta=%d msg2Done=%d turnDone=%d (all=%v)",
+			idxMsg1Done, idxSteered, idxThought2, idxMsg2Delta, idxMsg2Done, idxTurnDone, summarizeEvents(evs))
+	}
+	if !(idxMsg1Done < idxSteered && idxSteered < idxThought2 && idxThought2 < idxMsg2Delta && idxMsg2Delta < idxMsg2Done && idxMsg2Done < idxTurnDone) {
+		t.Fatalf("unexpected ordering: msg1Done=%d steered=%d thought2=%d msg2Delta=%d msg2Done=%d turnDone=%d (all=%v)",
+			idxMsg1Done, idxSteered, idxThought2, idxMsg2Delta, idxMsg2Done, idxTurnDone, summarizeEvents(evs))
+	}
+}
+
 // --- 8. Factory Droid ACP Support (`droid exec --output-format acp --cwd <cwd>`) ---
 
 func TestDroidModelDiscovererFactoryModelsListAndFallback(t *testing.T) {

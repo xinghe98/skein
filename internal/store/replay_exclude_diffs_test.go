@@ -179,19 +179,59 @@ func TestReplayEventsExcludeDiffsSessionAndHostBehavior(t *testing.T) {
 		t.Fatalf("last event = (%d, %s), want (%d, %s)", lastEv.Seq, lastEv.Type, lastDiff.Seq, protocol.EventDiffUpdated)
 	}
 
-	// 3. Host-level replay (SessionID == "") ignores ExcludeDiffs so live incremental
-	// catch-up still delivers diff.updated updates.
-	resHost, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+	// 3. Host-level replay (SessionID == "") honors ExcludeDiffs: true to skip diff.updated
+	// while keeping CurrentSeq accurate, and ExcludeDiffs: false continues to include diff.updated.
+	resHostExcluded, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+		SessionID:    "",
+		AfterSeq:     0,
+		Limit:        100,
+		ExcludeDiffs: true,
+	})
+	if err != nil {
+		t.Fatalf("ReplayEvents(host-level, ExcludeDiffs=true): %v", err)
+	}
+	if resHostExcluded.CurrentSeq != lastDiff.Seq {
+		t.Fatalf("host-level ExcludeDiffs=true CurrentSeq = %d, want %d", resHostExcluded.CurrentSeq, lastDiff.Seq)
+	}
+	if len(resHostExcluded.Events) != len(wantNonDiffSeqs) {
+		t.Fatalf("host-level ExcludeDiffs=true len(Events) = %d, want %d", len(resHostExcluded.Events), len(wantNonDiffSeqs))
+	}
+	for i, ev := range resHostExcluded.Events {
+		if ev.Type == protocol.EventDiffUpdated {
+			t.Fatalf("host-level ExcludeDiffs=true unexpectedly returned diff.updated seq=%d", ev.Seq)
+		}
+		if ev.Seq != wantNonDiffSeqs[i] {
+			t.Fatalf("host-level ExcludeDiffs=true event[%d].Seq = %d, want %d", i, ev.Seq, wantNonDiffSeqs[i])
+		}
+	}
+
+	// Trailing diff-only catch-up with ExcludeDiffs=true returns 0 events but preserves CurrentSeq.
+	resHostTrailingExcluded, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
 		SessionID:    "",
 		AfterSeq:     ev6.Seq,
 		Limit:        100,
 		ExcludeDiffs: true,
 	})
 	if err != nil {
-		t.Fatalf("ReplayEvents(host-level): %v", err)
+		t.Fatalf("ReplayEvents(host-level trailing, ExcludeDiffs=true): %v", err)
 	}
-	if len(resHost.Events) != 1 || resHost.Events[0].Seq != lastDiff.Seq || resHost.Events[0].Type != protocol.EventDiffUpdated {
-		t.Fatalf("host-level replay should ignore ExcludeDiffs and return diff.updated seq=%d, got %+v", lastDiff.Seq, resHost.Events)
+	if len(resHostTrailingExcluded.Events) != 0 || resHostTrailingExcluded.CurrentSeq != lastDiff.Seq {
+		t.Fatalf("host-level trailing ExcludeDiffs=true = (len=%d, curSeq=%d), want (0, %d)",
+			len(resHostTrailingExcluded.Events), resHostTrailingExcluded.CurrentSeq, lastDiff.Seq)
+	}
+
+	// Host-level replay with ExcludeDiffs: false still includes diff.updated for live catch-up.
+	resHostIncluded, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+		SessionID:    "",
+		AfterSeq:     ev6.Seq,
+		Limit:        100,
+		ExcludeDiffs: false,
+	})
+	if err != nil {
+		t.Fatalf("ReplayEvents(host-level, ExcludeDiffs=false): %v", err)
+	}
+	if len(resHostIncluded.Events) != 1 || resHostIncluded.Events[0].Seq != lastDiff.Seq || resHostIncluded.Events[0].Type != protocol.EventDiffUpdated {
+		t.Fatalf("host-level replay with ExcludeDiffs=false should return diff.updated seq=%d, got %+v", lastDiff.Seq, resHostIncluded.Events)
 	}
 }
 
@@ -322,5 +362,96 @@ func TestReplayEventsExcludeDiffsMultiPagePaginationAndByteBudget(t *testing.T) 
 		if collected[i] != wantSeqs[i] {
 			t.Fatalf("byte-budget collected[%d] = %d, want %d", i, collected[i], wantSeqs[i])
 		}
+	}
+}
+
+func TestReplayEventsHostLevelExcludeDiffsWithArchivedSession(t *testing.T) {
+	ctx := context.Background()
+	st, activeSess := setupReplayDiffStore(t)
+
+	now := time.Now().UTC()
+	archSess := protocol.Session{
+		ID:        "sess-archived-diff",
+		ProjectID: activeSess.ProjectID,
+		HostID:    activeSess.HostID,
+		Title:     "Archived Session",
+		Harness:   protocol.HarnessCodex,
+		Status:    protocol.SessionIdle,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := st.CreateSession(ctx, archSess); err != nil {
+		t.Fatalf("CreateSession(archived): %v", err)
+	}
+
+	evActiveMsg, err := st.AppendEvent(ctx, activeSess.ID, "t1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "m-active",
+		Role:      protocol.RoleAssistant,
+		Content:   "active output",
+	})
+	if err != nil {
+		t.Fatalf("AppendEvent active msg: %v", err)
+	}
+	evActiveDiff, err := st.AppendEvent(ctx, activeSess.ID, "t1", protocol.EventDiffUpdated, makeLargeDiffPayload("active", 128*1024))
+	if err != nil {
+		t.Fatalf("AppendEvent active diff: %v", err)
+	}
+	if _, err := st.AppendEvent(ctx, archSess.ID, "t2", protocol.EventDiffUpdated, makeLargeDiffPayload("archived", 128*1024)); err != nil {
+		t.Fatalf("AppendEvent archived diff: %v", err)
+	}
+	if err := st.ArchiveSession(ctx, archSess.ID, true); err != nil {
+		t.Fatalf("ArchiveSession: %v", err)
+	}
+	archUpdated := archSess
+	archUpdated.Archived = true
+	evArchUpdated, err := st.AppendEvent(ctx, archSess.ID, "", protocol.EventSessionUpdated, archUpdated)
+	if err != nil {
+		t.Fatalf("AppendEvent archived session.updated: %v", err)
+	}
+
+	// Cold host-level replay with ExcludeDiffs=true skips both diff.updated and archived history.
+	coldExcl, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+		SessionID:    "",
+		AfterSeq:     0,
+		Limit:        100,
+		ExcludeDiffs: true,
+	})
+	if err != nil {
+		t.Fatalf("ReplayEvents(cold, ExcludeDiffs=true): %v", err)
+	}
+	if len(coldExcl.Events) != 1 || coldExcl.Events[0].Seq != evActiveMsg.Seq {
+		t.Fatalf("cold host ExcludeDiffs=true events = %+v, want only seq=%d", coldExcl.Events, evActiveMsg.Seq)
+	}
+	if coldExcl.CurrentSeq != evArchUpdated.Seq {
+		t.Fatalf("cold host ExcludeDiffs=true CurrentSeq = %d, want %d", coldExcl.CurrentSeq, evArchUpdated.Seq)
+	}
+
+	// Cold host-level replay with ExcludeDiffs=false includes active diff.updated (still skipping archived).
+	coldIncl, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+		SessionID:    "",
+		AfterSeq:     0,
+		Limit:        100,
+		ExcludeDiffs: false,
+	})
+	if err != nil {
+		t.Fatalf("ReplayEvents(cold, ExcludeDiffs=false): %v", err)
+	}
+	if len(coldIncl.Events) != 2 || coldIncl.Events[0].Seq != evActiveMsg.Seq || coldIncl.Events[1].Seq != evActiveDiff.Seq {
+		t.Fatalf("cold host ExcludeDiffs=false events = %+v, want seqs [%d, %d]", coldIncl.Events, evActiveMsg.Seq, evActiveDiff.Seq)
+	}
+
+	// Incremental host-level replay (AfterSeq > 0) with ExcludeDiffs=true skips diff.updated
+	// while still delivering archived session.updated eviction notices.
+	incExcl, err := st.ReplayEvents(ctx, protocol.ReplayEventsParams{
+		SessionID:    "",
+		AfterSeq:     evActiveMsg.Seq,
+		Limit:        100,
+		ExcludeDiffs: true,
+	})
+	if err != nil {
+		t.Fatalf("ReplayEvents(inc, ExcludeDiffs=true): %v", err)
+	}
+	if len(incExcl.Events) != 1 || incExcl.Events[0].Seq != evArchUpdated.Seq || incExcl.Events[0].Type != protocol.EventSessionUpdated {
+		t.Fatalf("incremental host ExcludeDiffs=true events = %+v, want only archived session.updated seq=%d", incExcl.Events, evArchUpdated.Seq)
 	}
 }

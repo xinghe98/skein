@@ -817,6 +817,7 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 			Message: persisted,
 		}); evErr == nil {
 			persisted.DeliveredSeq = env.Seq
+			_ = c.store.UpdatePeerMessageDeliveredSeq(ctx, persisted.ID, env.Seq)
 			c.hub.Publish(env)
 		}
 	}
@@ -1901,6 +1902,7 @@ func (c *PeerCoordinator) SpawnPeerSession(
 			}); evErr == nil {
 				persisted.DeliveredSeq = env.Seq
 				deliveredSeq = env.Seq
+				_ = c.store.UpdatePeerMessageDeliveredSeq(ctx, persisted.ID, env.Seq)
 				c.hub.Publish(env)
 			}
 		}

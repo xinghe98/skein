@@ -3719,3 +3719,140 @@ func TestPeerWorkingOnlyCollaborationAndReadOnlyNonWorking(t *testing.T) {
 		t.Fatalf("expected 0 overlaps after sessWorkB finished, got %+v", ovs)
 	}
 }
+
+func TestPeerMessageDeliveredSeqPersistedOnSendAndSpawn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	drv.SetModels([]protocol.ModelInfo{
+		{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", Efforts: []string{"low", "medium", "high"}, Default: true},
+	})
+	autoPol := protocol.DefaultPeerPolicy()
+	autoPol.Policy = protocol.PeerPolicyAutoCollaborate
+	autoPol.WakeCooldownSec = 0
+
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		PeerPolicy:         &autoPol,
+		SkipCatalogPrewarm: true,
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "delivered-seq-proj"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var sessA, sessB protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Worker-A", Harness: protocol.HarnessCodex,
+	}, &sessA); err != nil {
+		t.Fatalf("create sessA: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Worker-B", Harness: protocol.HarnessCodex,
+	}, &sessB); err != nil {
+		t.Fatalf("create sessB: %v", err)
+	}
+
+	hA := drv.HandleForSession(sessA.ID)
+	hB := drv.HandleForSession(sessB.ID)
+	peerA := dialLocalRPC(t, ctx, srv, hA.extraEnv["SKEIN_PEER_TOKEN"])
+
+	// Hold an active turn on sessB so direct peer.send succeeds.
+	hB.SetHoldTurns(true)
+	t.Cleanup(func() {
+		hB.SetHoldTurns(false)
+		hB.ReleaseAllTurns()
+	})
+	var tb daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sessB.ID, Prompt: "working"},
+	}, &tb); err != nil {
+		t.Fatalf("turn.start sessB: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	// 1. SendPeerMessage persists DeliveredSeq in SQLite (GetPeerMessage + ListPeerMessages).
+	var sendRes protocol.PeerSendResult
+	if err := peerA.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
+		ToSessionID: sessB.ID,
+		Kind:        protocol.PeerMsgInfo,
+		Body:        "sync contract update",
+	}, &sendRes); err != nil {
+		t.Fatalf("peer.send: %v", err)
+	}
+	if sendRes.Message.DeliveredSeq == 0 {
+		t.Fatalf("expected non-zero DeliveredSeq on PeerSendResult, got %+v", sendRes.Message)
+	}
+
+	gotSend, ok, err := srv.Store().GetPeerMessage(ctx, sendRes.Message.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetPeerMessage(send): ok=%v err=%v", ok, err)
+	}
+	if gotSend.DeliveredSeq != sendRes.Message.DeliveredSeq {
+		t.Fatalf("GetPeerMessage(send).DeliveredSeq = %d, want %d", gotSend.DeliveredSeq, sendRes.Message.DeliveredSeq)
+	}
+
+	var listB protocol.PeerMessagesResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerMessages, protocol.PeerMessagesParams{
+		ProjectID: proj.ID,
+		SessionID: sessB.ID,
+	}, &listB); err != nil {
+		t.Fatalf("peer.messages(sessB): %v", err)
+	}
+	foundSend := false
+	for _, m := range listB.Messages {
+		if m.ID == sendRes.Message.ID {
+			foundSend = true
+			if m.DeliveredSeq != sendRes.Message.DeliveredSeq {
+				t.Fatalf("ListPeerMessages(sessB) DeliveredSeq = %d, want %d", m.DeliveredSeq, sendRes.Message.DeliveredSeq)
+			}
+		}
+	}
+	if !foundSend {
+		t.Fatalf("expected send message %q in ListPeerMessages(sessB): %+v", sendRes.Message.ID, listB.Messages)
+	}
+
+	// 2. SpawnPeerSession persists DeliveredSeq in SQLite (GetPeerMessage + ListPeerMessages).
+	var spawnRes protocol.PeerSpawnResult
+	if err := peerA.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness: protocol.HarnessCodex,
+		Prompt:  "verify child delivered_seq persistence",
+	}, &spawnRes); err != nil {
+		t.Fatalf("peer.spawn: %v", err)
+	}
+	if spawnRes.DeliveredSeq == 0 || spawnRes.Message == nil || spawnRes.Message.DeliveredSeq != spawnRes.DeliveredSeq {
+		t.Fatalf("unexpected spawn DeliveredSeq metadata: res=%+v msg=%+v", spawnRes, spawnRes.Message)
+	}
+
+	gotSpawn, ok, err := srv.Store().GetPeerMessage(ctx, spawnRes.Message.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetPeerMessage(spawn): ok=%v err=%v", ok, err)
+	}
+	if gotSpawn.DeliveredSeq != spawnRes.DeliveredSeq {
+		t.Fatalf("GetPeerMessage(spawn).DeliveredSeq = %d, want %d", gotSpawn.DeliveredSeq, spawnRes.DeliveredSeq)
+	}
+
+	var listChild protocol.PeerMessagesResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerMessages, protocol.PeerMessagesParams{
+		ProjectID: proj.ID,
+		SessionID: spawnRes.Session.ID,
+	}, &listChild); err != nil {
+		t.Fatalf("peer.messages(child): %v", err)
+	}
+	foundSpawn := false
+	for _, m := range listChild.Messages {
+		if m.ID == spawnRes.Message.ID {
+			foundSpawn = true
+			if m.DeliveredSeq != spawnRes.DeliveredSeq {
+				t.Fatalf("ListPeerMessages(child) DeliveredSeq = %d, want %d", m.DeliveredSeq, spawnRes.DeliveredSeq)
+			}
+		}
+	}
+	if !foundSpawn {
+		t.Fatalf("expected spawn message %q in ListPeerMessages(child): %+v", spawnRes.Message.ID, listChild.Messages)
+	}
+}

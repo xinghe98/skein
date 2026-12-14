@@ -14,20 +14,22 @@ import (
 
 const (
 	defaultMaxWSFrameBytes = 32 << 20 // 32 MiB for large unified patches and replay pages
-	defaultWSPingInterval  = 20 * time.Second
-	defaultWSPingTimeout   = 10 * time.Second
+	defaultWSPingInterval  = 10 * time.Second
+	defaultWSPingTimeout   = 5 * time.Second
 	defaultWSPingMaxMiss   = 2
+	defaultWSPingFastRetry = 1 * time.Second
 )
 
 type wsStream struct {
-	conn       *websocket.Conn
-	mode       protocol.TransportMode
-	onClose    func() error
-	pingCtx    context.Context
-	pingCancel context.CancelFunc
-	pingDone   chan struct{}
-	closeOnce  sync.Once
-	closeErr   error
+	conn          *websocket.Conn
+	mode          protocol.TransportMode
+	onClose       func() error
+	pingFastRetry time.Duration
+	pingCtx       context.Context
+	pingCancel    context.CancelFunc
+	pingDone      chan struct{}
+	closeOnce     sync.Once
+	closeErr      error
 }
 
 // NewWSStream wraps a github.com/coder/websocket connection into a message-framed
@@ -52,11 +54,27 @@ func NewWSStreamWithKeepAlive(
 	maxMiss int,
 	onClose func() error,
 ) Stream {
+	return newWSStreamWithKeepAlive(conn, mode, interval, timeout, defaultWSPingFastRetry, maxMiss, onClose)
+}
+
+func newWSStreamWithKeepAlive(
+	conn *websocket.Conn,
+	mode protocol.TransportMode,
+	interval time.Duration,
+	timeout time.Duration,
+	fastRetry time.Duration,
+	maxMiss int,
+	onClose func() error,
+) Stream {
 	conn.SetReadLimit(defaultMaxWSFrameBytes)
+	if fastRetry <= 0 {
+		fastRetry = defaultWSPingFastRetry
+	}
 	s := &wsStream{
-		conn:    conn,
-		mode:    mode,
-		onClose: onClose,
+		conn:          conn,
+		mode:          mode,
+		onClose:       onClose,
+		pingFastRetry: fastRetry,
 	}
 	if interval > 0 {
 		if timeout <= 0 {
@@ -74,15 +92,31 @@ func NewWSStreamWithKeepAlive(
 
 func (s *wsStream) runPingLoop(interval, timeout time.Duration, maxMiss int) {
 	defer close(s.pingDone)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+
+	fastRetry := s.pingFastRetry
+	if fastRetry <= 0 {
+		fastRetry = defaultWSPingFastRetry
+	}
+	if interval < fastRetry {
+		fastRetry = interval
+	}
+
+	timer := time.NewTimer(interval)
+	defer func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}()
 
 	misses := 0
 	for {
 		select {
 		case <-s.pingCtx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 
 		pCtx, pCancel := context.WithTimeout(s.pingCtx, timeout)
@@ -94,16 +128,22 @@ func (s *wsStream) runPingLoop(interval, timeout time.Duration, maxMiss int) {
 		}
 		if err == nil {
 			misses = 0
-			continue
+		} else {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			misses++
+			if misses >= maxMiss {
+				_ = s.conn.CloseNow()
+				return
+			}
 		}
-		if errors.Is(err, net.ErrClosed) {
-			return
+
+		nextWait := interval
+		if misses > 0 {
+			nextWait = fastRetry
 		}
-		misses++
-		if misses >= maxMiss {
-			_ = s.conn.CloseNow()
-			return
-		}
+		timer.Reset(nextWait)
 	}
 }
 

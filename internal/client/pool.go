@@ -24,13 +24,17 @@ import (
 )
 
 const (
-	defaultClientName        = "skein-client"
-	defaultClientVersion     = "0.1.0"
-	defaultWSSDialTimeout    = 4 * time.Second
-	defaultResumePingTimeout = 4 * time.Second
-	replayPageLimit          = 500
-	backfillReplayLimit      = 500
-	maxSeqGapRetries         = 3
+	defaultClientName         = "skein-client"
+	defaultClientVersion      = "0.1.0"
+	defaultWSSDialTimeout     = 4 * time.Second
+	defaultResumePingTimeout  = 2 * time.Second
+	defaultWSSCandidateStagger = 150 * time.Millisecond
+	defaultRelayHeadStart     = 1200 * time.Millisecond
+	defaultRelayWarmHeadStart = 400 * time.Millisecond
+	staleDialCancelGrace      = 250 * time.Millisecond
+	replayPageLimit           = 500
+	backfillReplayLimit       = 500
+	maxSeqGapRetries          = 3
 
 	defaultLiveReorderGrace  = 200 * time.Millisecond
 	defaultResumeLagGrace    = 350 * time.Millisecond
@@ -115,23 +119,31 @@ type PoolOptions struct {
 }
 
 var defaultReconnectSchedule = []time.Duration{
+	300 * time.Millisecond,
 	1 * time.Second,
 	2 * time.Second,
 	4 * time.Second,
-	15 * time.Second,
+	8 * time.Second,
 }
 
 type hostEntry struct {
-	state            HostState
-	token            string
-	pendingPairCode  string
-	pairingExpiresAt time.Time
-	localLastSeq     uint64
-	liveEpoch        uint64
+	state                HostState
+	token                string
+	pendingPairCode      string
+	lastConsumedPairCode string
+	pairingExpiresAt     time.Time
+	localLastSeq         uint64
+	liveEpoch            uint64
+	lastGoodWSSAddr      string
+	lastLiveMode         protocol.TransportMode
 	manualDisconnect       bool
 	immediateNextReconnect bool
 	reconnSeq              uint64
 	reconnCancel           context.CancelFunc
+	activeDialID           uint64
+	activeDialCancel       context.CancelFunc
+	activeDialAborted      *atomic.Bool
+	activeDialStartedAt    time.Time
 
 	conn                   *RPCConn
 	harnessesUpdatedOnConn bool
@@ -896,6 +908,8 @@ func (p *Pool) RegisterHost(reg HostRegistration) error {
 	if strings.TrimSpace(host.Name) == "" {
 		host.Name = host.ID
 	}
+	host.Address = strings.TrimSpace(host.Address)
+	host.AddressCandidates = mergeAddressCandidates(host.Address, host.AddressCandidates)
 
 	p.mu.Lock()
 	entry, exists := p.hosts[host.ID]
@@ -920,20 +934,46 @@ func (p *Pool) RegisterHost(reg HostRegistration) error {
 		p.hostOrder = append(p.hostOrder, host.ID)
 	} else {
 		ensureDeliverMuLocked(entry)
-		host.Connected = entry.state.Host.Connected
+		prevHost := entry.state.Host
+		samePin := strings.EqualFold(strings.TrimSpace(host.CertFingerprintSHA256), strings.TrimSpace(prevHost.CertFingerprintSHA256))
+		host.Connected = prevHost.Connected
 		if host.DaemonVersion == "" {
-			host.DaemonVersion = entry.state.Host.DaemonVersion
+			host.DaemonVersion = prevHost.DaemonVersion
+		}
+		if len(host.AddressCandidates) == 0 && host.Mode == prevHost.Mode && samePin && len(prevHost.AddressCandidates) > 0 {
+			host.AddressCandidates = mergeAddressCandidates(host.Address, prevHost.AddressCandidates)
+		}
+		if !samePin || host.Mode != prevHost.Mode {
+			entry.lastGoodWSSAddr = ""
 		}
 		entry.state.Host = host
 		if entry.conn == nil {
 			entry.state.ActiveMode = host.Mode
 		}
-		if strings.TrimSpace(reg.Token) != "" {
-			entry.token = strings.TrimSpace(reg.Token)
+		incomingTok := strings.TrimSpace(reg.Token)
+		incomingCode := strings.TrimSpace(reg.PendingOneTimeCode)
+		if incomingTok != "" {
+			entry.token = incomingTok
+			if incomingCode == "" {
+				entry.pendingPairCode = ""
+				entry.pairingExpiresAt = time.Time{}
+			}
 		}
-		if strings.TrimSpace(reg.PendingOneTimeCode) != "" {
-			entry.pendingPairCode = strings.TrimSpace(reg.PendingOneTimeCode)
-			entry.pairingExpiresAt = reg.PairingExpiresAt
+		if incomingCode != "" {
+			if entry.lastConsumedPairCode != "" &&
+				strings.EqualFold(entry.lastConsumedPairCode, incomingCode) &&
+				entry.token != "" &&
+				samePin {
+				// This exact one-time code was already redeemed by this Pool (e.g. a
+				// transient sync/network failure occurred after auth.pair succeeded).
+				// Reuse the already-issued bearer token instead of re-sending the
+				// consumed single-use code (which would fail with ERR_PAIRING_EXPIRED).
+				entry.pendingPairCode = ""
+				entry.pairingExpiresAt = time.Time{}
+			} else {
+				entry.pendingPairCode = incomingCode
+				entry.pairingExpiresAt = reg.PairingExpiresAt
+			}
 		}
 		if reg.InitialSeq > entry.localLastSeq {
 			entry.localLastSeq = reg.InitialSeq
@@ -973,11 +1013,17 @@ func (p *Pool) RegisterPairingBundle(bundle protocol.PairingBundle) (protocol.Ho
 		addr = relayURL
 	}
 
+	var addrCandidates []string
+	if mode == protocol.TransportWSS {
+		addrCandidates = mergeAddressCandidates(addr, bundle.WSSCandidates)
+	}
+
 	host := protocol.HostInfo{
 		ID:                    "host-" + hostName,
 		Name:                  hostName,
 		Mode:                  mode,
 		Address:               addr,
+		AddressCandidates:     addrCandidates,
 		CertFingerprintSHA256: strings.TrimSpace(bundle.CertFingerprintSHA256),
 		ZeroTelemetry:         true,
 	}
@@ -1061,6 +1107,18 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	}
 	prevConn := entry.conn
 	entry.conn = nil
+	prevDialCancel := entry.activeDialCancel
+	prevDialAborted := entry.activeDialAborted
+	if prevDialAborted != nil {
+		prevDialAborted.Store(true)
+	}
+	dialCtx, dialCancel := context.WithCancel(ctx)
+	dialAborted := &atomic.Bool{}
+	entry.activeDialID++
+	dialID := entry.activeDialID
+	entry.activeDialCancel = dialCancel
+	entry.activeDialAborted = dialAborted
+	entry.activeDialStartedAt = time.Now()
 	entry.immediateNextReconnect = false
 	entry.catchingUp = false
 	entry.backfilling = false
@@ -1070,9 +1128,12 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	p.cancelResumeLagTimerLocked(entry)
 
 	host := entry.state.Host
+	host.AddressCandidates = slices.Clone(entry.state.Host.AddressCandidates)
 	token := entry.token
 	pendingCode := entry.pendingPairCode
 	localLastSeq := entry.localLastSeq
+	lastGoodWSSAddr := entry.lastGoodWSSAddr
+	lastLiveMode := entry.lastLiveMode
 
 	initialPhase := connectingPhaseForMode(host.Mode)
 	entry.state.ActiveMode = host.Mode
@@ -1082,14 +1143,46 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	initState := cloneHostState(entry.state)
 	p.mu.Unlock()
 
+	if prevDialCancel != nil {
+		prevDialCancel()
+	}
 	if prevConn != nil {
 		_ = prevConn.Close()
 	}
 
 	p.emitPhaseAndSubscribers(initState)
 
-	stream, activeMode, dialErr := p.dialWithSecurityGate(ctx, host, token)
+	// CRITICAL PAIRING FIX: When exchanging a one-time pairing code, NEVER send an
+	// existing/possibly-revoked bearer token in the HTTP Upgrade Authorization header
+	// (skeind rejects invalid Upgrade headers with HTTP 401 before auth.pair can run).
+	dialToken := token
+	if pendingCode != "" {
+		dialToken = ""
+	}
+	stream, activeMode, dialedAddr, dialErr := p.dialWithSecurityGate(dialCtx, host, dialToken, lastGoodWSSAddr, lastLiveMode)
+	dialCancel()
+
+	p.mu.Lock()
+	if cur, ok := p.hosts[hostID]; ok && cur.activeDialID == dialID {
+		cur.activeDialCancel = nil
+		cur.activeDialAborted = nil
+		cur.activeDialStartedAt = time.Time{}
+	}
+	p.mu.Unlock()
+
 	if dialErr != nil {
+		if dialAborted.Load() {
+			return context.Canceled
+		}
+		p.mu.RLock()
+		superseded := false
+		if cur, ok := p.hosts[hostID]; ok && (cur.activeDialID != dialID || cur.conn != nil) {
+			superseded = true
+		}
+		p.mu.RUnlock()
+		if superseded {
+			return dialErr
+		}
 		rpcErr := normalizeSecurityOrTransportError(host, dialErr)
 		p.failHostConnection(hostID, nil, rpcErr)
 		return dialErr
@@ -1143,6 +1236,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		p.mu.Lock()
 		if e, ok := p.hosts[hostID]; ok {
 			e.token = token
+			e.lastConsumedPairCode = pendingCode
 			e.pendingPairCode = ""
 			e.pairingExpiresAt = time.Time{}
 			if pairResp.DaemonVersion != "" {
@@ -1174,6 +1268,9 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	if e, ok := p.hosts[hostID]; ok && e.conn == rpcConn {
 		if hsResp.DaemonVersion != "" {
 			e.state.Host.DaemonVersion = hsResp.DaemonVersion
+		}
+		if len(hsResp.WSSCandidates) > 0 && (e.state.Host.Mode == protocol.TransportWSS || e.state.Host.Mode == protocol.TransportRelay) {
+			e.state.Host.AddressCandidates = mergeAddressCandidates(e.state.Host.Address, hsResp.WSSCandidates)
 		}
 		e.state.Host.ZeroTelemetry = hsResp.ZeroTelemetry
 		if !e.harnessesUpdatedOnConn || len(e.state.Harnesses) == 0 {
@@ -1406,6 +1503,10 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			e.state.Phase = PhaseLive
 			e.state.Host.Connected = true
 			e.state.ActiveMode = activeMode
+			e.lastLiveMode = activeMode
+			if activeMode == protocol.TransportWSS && strings.TrimSpace(dialedAddr) != "" {
+				e.lastGoodWSSAddr = strings.TrimSpace(dialedAddr)
+			}
 			e.state.SyncLocalSeq = localLastSeq
 			e.state.SyncTargetSeq = localLastSeq
 			e.state.LastError = nil
@@ -1514,6 +1615,10 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			e.state.Phase = PhaseLive
 			e.state.Host.Connected = true
 			e.state.ActiveMode = activeMode
+			e.lastLiveMode = activeMode
+			if activeMode == protocol.TransportWSS && strings.TrimSpace(dialedAddr) != "" {
+				e.lastGoodWSSAddr = strings.TrimSpace(dialedAddr)
+			}
 			e.state.SyncLocalSeq = localLastSeq
 			e.state.SyncTargetSeq = localLastSeq
 			e.state.LastError = nil
@@ -1572,11 +1677,224 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	}
 }
 
+func mergeAddressCandidates(primary string, lists ...[]string) []string {
+	primaryTrim := strings.TrimSpace(primary)
+	seen := make(map[string]struct{}, 4)
+	out := make([]string, 0, 4)
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	add(primaryTrim)
+	for _, list := range lists {
+		for _, item := range list {
+			add(item)
+		}
+	}
+	if len(out) == 0 || (len(out) == 1 && out[0] == primaryTrim) {
+		return nil
+	}
+	return out
+}
+
+func orderedWSSCandidates(host protocol.HostInfo, lastGood string) []string {
+	primary := strings.TrimSpace(host.Address)
+	lastGood = strings.TrimSpace(lastGood)
+	seen := make(map[string]struct{}, len(host.AddressCandidates)+1)
+	raw := make([]string, 0, len(host.AddressCandidates)+1)
+	add := func(addr string) {
+		a := strings.TrimSpace(addr)
+		if a == "" {
+			return
+		}
+		if _, dup := seen[a]; dup {
+			return
+		}
+		seen[a] = struct{}{}
+		raw = append(raw, a)
+	}
+	add(primary)
+	for _, cand := range host.AddressCandidates {
+		add(cand)
+	}
+	if len(raw) == 0 {
+		return []string{primary}
+	}
+	if lastGood != "" {
+		if _, ok := seen[lastGood]; ok && raw[0] != lastGood {
+			ordered := make([]string, 0, len(raw))
+			ordered = append(ordered, lastGood)
+			for _, a := range raw {
+				if a != lastGood {
+					ordered = append(ordered, a)
+				}
+			}
+			return ordered
+		}
+	}
+	return raw
+}
+
+func (p *Pool) transitionToFallbackRelay(hostID string) {
+	var fallbackState HostState
+	var hasHost bool
+	p.mu.Lock()
+	if e, ok := p.hosts[hostID]; ok {
+		e.state.ActiveMode = protocol.TransportRelay
+		e.state.Phase = PhaseFallbackRelay
+		e.state.Host.Connected = false
+		e.state.LastError = nil
+		fallbackState = cloneHostState(e.state)
+		hasHost = true
+	}
+	p.mu.Unlock()
+	if hasHost {
+		p.emitPhaseAndSubscribers(fallbackState)
+	}
+}
+
+func (p *Pool) dialWSSCandidates(
+	ctx context.Context,
+	baseCfg transport.EndpointConfig,
+	addrs []string,
+) (transport.Stream, string, error) {
+	if len(addrs) <= 1 {
+		cfg := baseCfg
+		if len(addrs) == 1 {
+			cfg.Address = addrs[0]
+		}
+		stream, err := p.wssDialer.Dial(ctx, cfg)
+		return stream, cfg.Address, err
+	}
+
+	raceCtx, cancelRace := context.WithCancel(ctx)
+	type wssAttempt struct {
+		stream transport.Stream
+		addr   string
+		err    error
+	}
+	resCh := make(chan wssAttempt, len(addrs))
+	var wg sync.WaitGroup
+	launch := func(addr string) {
+		wg.Add(1)
+		go func(target string) {
+			defer wg.Done()
+			c := baseCfg
+			c.Address = target
+			s, err := p.wssDialer.Dial(raceCtx, c)
+			resCh <- wssAttempt{stream: s, addr: target, err: err}
+		}(addr)
+	}
+
+	drainLosers := func() {
+		cancelRace()
+		go func() {
+			wg.Wait()
+			close(resCh)
+			for extra := range resCh {
+				if extra.stream != nil {
+					_ = extra.stream.Close()
+				}
+			}
+		}()
+	}
+
+	launch(addrs[0])
+	nextIdx := 1
+	launched := 1
+	completed := 0
+	var firstErr error
+
+	staggerTimer := time.NewTimer(defaultWSSCandidateStagger)
+	defer staggerTimer.Stop()
+
+	stopAndDrainTimer := func(t *time.Timer) {
+		if !t.Stop() {
+			select {
+			case <-t.C:
+			default:
+			}
+		}
+	}
+
+	for completed < len(addrs) {
+		if nextIdx < len(addrs) {
+			select {
+			case res := <-resCh:
+				completed++
+				if res.err == nil {
+					drainLosers()
+					return res.stream, res.addr, nil
+				}
+				if isNonFallbackSecurityError(res.err) {
+					drainLosers()
+					return nil, res.addr, res.err
+				}
+				if firstErr == nil {
+					firstErr = res.err
+				}
+				// Fast-advance immediately if all currently in-flight candidates already failed.
+				if completed == launched && nextIdx < len(addrs) {
+					stopAndDrainTimer(staggerTimer)
+					launch(addrs[nextIdx])
+					nextIdx++
+					launched++
+					if nextIdx < len(addrs) {
+						staggerTimer.Reset(defaultWSSCandidateStagger)
+					}
+				}
+			case <-staggerTimer.C:
+				launch(addrs[nextIdx])
+				nextIdx++
+				launched++
+				if nextIdx < len(addrs) {
+					staggerTimer.Reset(defaultWSSCandidateStagger)
+				}
+			case <-ctx.Done():
+				drainLosers()
+				return nil, "", ctx.Err()
+			}
+		} else {
+			select {
+			case res := <-resCh:
+				completed++
+				if res.err == nil {
+					drainLosers()
+					return res.stream, res.addr, nil
+				}
+				if isNonFallbackSecurityError(res.err) {
+					drainLosers()
+					return nil, res.addr, res.err
+				}
+				if firstErr == nil {
+					firstErr = res.err
+				}
+			case <-ctx.Done():
+				drainLosers()
+				return nil, "", ctx.Err()
+			}
+		}
+	}
+
+	cancelRace()
+	wg.Wait()
+	return nil, "", firstErr
+}
+
 func (p *Pool) dialWithSecurityGate(
 	ctx context.Context,
 	host protocol.HostInfo,
 	token string,
-) (transport.Stream, protocol.TransportMode, error) {
+	lastGoodWSSAddr string,
+	lastLiveMode protocol.TransportMode,
+) (transport.Stream, protocol.TransportMode, string, error) {
 	var relayEndpoint *protocol.RelayEndpoint
 	if strings.TrimSpace(host.RelayURL) != "" && strings.TrimSpace(host.RelayRouteID) != "" {
 		relayEndpoint = &protocol.RelayEndpoint{
@@ -1598,57 +1916,198 @@ func (p *Pool) dialWithSecurityGate(
 	switch host.Mode {
 	case protocol.TransportLocal:
 		stream, err := p.localDialer.Dial(ctx, cfg)
-		return stream, protocol.TransportLocal, err
+		return stream, protocol.TransportLocal, host.Address, err
 
 	case protocol.TransportSSH:
 		stream, err := p.sshDialer.Dial(ctx, cfg)
-		return stream, protocol.TransportSSH, err
+		return stream, protocol.TransportSSH, host.Address, err
 
 	case protocol.TransportRelay:
 		stream, err := p.relayDialer.Dial(ctx, cfg)
-		return stream, protocol.TransportRelay, err
+		return stream, protocol.TransportRelay, host.RelayURL, err
 
 	case protocol.TransportWSS:
-		wssCtx := ctx
-		var cancelWSS context.CancelFunc
-		if relayEndpoint != nil {
-			wssCtx, cancelWSS = context.WithTimeout(ctx, p.opts.WSSDialTimeout)
+		wssAddrs := orderedWSSCandidates(host, lastGoodWSSAddr)
+		if relayEndpoint == nil {
+			stream, dialedAddr, err := p.dialWSSCandidates(ctx, cfg, wssAddrs)
+			return stream, protocol.TransportWSS, dialedAddr, err
 		}
-		stream, err := p.wssDialer.Dial(wssCtx, cfg)
-		if cancelWSS != nil {
+
+		wssTimeout := p.opts.WSSDialTimeout
+		if wssTimeout <= 0 {
+			wssTimeout = defaultWSSDialTimeout
+		}
+		headStart := defaultRelayHeadStart
+		if lastLiveMode == protocol.TransportRelay {
+			headStart = defaultRelayWarmHeadStart
+		}
+		if headStart > wssTimeout {
+			headStart = wssTimeout
+		}
+
+		// When headStart covers the full WSS timeout (e.g. tight explicit WSSDialTimeout),
+		// run direct WSS first and fall back to Relay cleanly on non-security failures.
+		if headStart >= wssTimeout {
+			wssCtx, cancelWSS := context.WithTimeout(ctx, wssTimeout)
+			stream, dialedAddr, err := p.dialWSSCandidates(wssCtx, cfg, wssAddrs)
 			cancelWSS()
-		}
-		if err == nil {
-			return stream, protocol.TransportWSS, nil
+			if err == nil {
+				return stream, protocol.TransportWSS, dialedAddr, nil
+			}
+			// CRITICAL SECURITY GATE (P1-5):
+			// Certificate fingerprint mismatch MUST NEVER fall back to E2EE Relay.
+			if isNonFallbackSecurityError(err) || ctx.Err() != nil {
+				return nil, protocol.TransportWSS, dialedAddr, err
+			}
+			p.transitionToFallbackRelay(host.ID)
+			relayCfg := cfg
+			relayCfg.PrimaryMode = protocol.TransportRelay
+			relayStream, relayErr := p.relayDialer.Dial(ctx, relayCfg)
+			return relayStream, protocol.TransportRelay, host.RelayURL, relayErr
 		}
 
-		// CRITICAL SECURITY GATE (P1-5):
-		// Certificate fingerprint mismatch MUST NEVER fall back to E2EE Relay.
-		// Surface immediately so UI displays the High-Risk Fingerprint Mismatch Blocking Modal.
-		if isNonFallbackSecurityError(err) || relayEndpoint == nil || ctx.Err() != nil {
-			return nil, protocol.TransportWSS, err
+		// Staggered Happy Eyeballs WSS -> Relay racing:
+		// Direct WSS gets an exclusive head start (1.2s normal, 400ms when last active mode was Relay).
+		// Reachable VPN/LAN WSS wins during headStart with Relay untouched; reachable MITM fails
+		// TLS leaf pinning during headStart with Relay untouched; blackholed off-VPN IPs trigger
+		// concurrent Relay racing after headStart while keeping WSS alive until wssTimeout.
+		wssCtx, cancelWSS := context.WithTimeout(ctx, wssTimeout)
+		defer cancelWSS()
+		type wssRes struct {
+			stream transport.Stream
+			addr   string
+			err    error
+		}
+		wssCh := make(chan wssRes, 1)
+		go func() {
+			s, addr, err := p.dialWSSCandidates(wssCtx, cfg, wssAddrs)
+			wssCh <- wssRes{stream: s, addr: addr, err: err}
+		}()
+
+		headTimer := time.NewTimer(headStart)
+		var (
+			wssDone bool
+			wssErr  error
+		)
+		select {
+		case res := <-wssCh:
+			headTimer.Stop()
+			cancelWSS()
+			if res.err == nil {
+				return res.stream, protocol.TransportWSS, res.addr, nil
+			}
+			// CRITICAL SECURITY GATE (P1-5):
+			// Certificate fingerprint mismatch MUST NEVER fall back to E2EE Relay.
+			if isNonFallbackSecurityError(res.err) || ctx.Err() != nil {
+				return nil, protocol.TransportWSS, res.addr, res.err
+			}
+			wssDone = true
+			wssErr = res.err
+		case <-headTimer.C:
+			// Head start elapsed while WSS is still dialing; race Relay concurrently.
+		case <-ctx.Done():
+			headTimer.Stop()
+			cancelWSS()
+			go func() {
+				if res := <-wssCh; res.stream != nil {
+					_ = res.stream.Close()
+				}
+			}()
+			return nil, protocol.TransportWSS, "", ctx.Err()
 		}
 
-		// Direct WSS failed due to network/timeout/unreachable: transition to PhaseFallbackRelay.
-		var fallbackState HostState
-		p.mu.Lock()
-		if e, ok := p.hosts[host.ID]; ok {
-			e.state.ActiveMode = protocol.TransportRelay
-			e.state.Phase = PhaseFallbackRelay
-			e.state.Host.Connected = false
-			e.state.LastError = nil
-			fallbackState = cloneHostState(e.state)
-		}
-		p.mu.Unlock()
-		p.emitPhaseAndSubscribers(fallbackState)
-
+		p.transitionToFallbackRelay(host.ID)
 		relayCfg := cfg
 		relayCfg.PrimaryMode = protocol.TransportRelay
-		relayStream, relayErr := p.relayDialer.Dial(ctx, relayCfg)
-		return relayStream, protocol.TransportRelay, relayErr
+
+		if wssDone {
+			relayStream, relayErr := p.relayDialer.Dial(ctx, relayCfg)
+			return relayStream, protocol.TransportRelay, host.RelayURL, relayErr
+		}
+
+		relayCtx, cancelRelay := context.WithCancel(ctx)
+		defer cancelRelay()
+		type relayRes struct {
+			stream transport.Stream
+			err    error
+		}
+		relayCh := make(chan relayRes, 1)
+		go func() {
+			s, err := p.relayDialer.Dial(relayCtx, relayCfg)
+			relayCh <- relayRes{stream: s, err: err}
+		}()
+
+		drainWSS := func() {
+			cancelWSS()
+			go func() {
+				if r := <-wssCh; r.stream != nil {
+					_ = r.stream.Close()
+				}
+			}()
+		}
+		drainRelay := func() {
+			cancelRelay()
+			go func() {
+				if r := <-relayCh; r.stream != nil {
+					_ = r.stream.Close()
+				}
+			}()
+		}
+
+		var relayDone bool
+		var relayErr error
+		for !wssDone || !relayDone {
+			select {
+			case res := <-wssCh:
+				wssDone = true
+				if res.err == nil {
+					drainRelay()
+					cancelWSS()
+					return res.stream, protocol.TransportWSS, res.addr, nil
+				}
+				if isNonFallbackSecurityError(res.err) {
+					drainRelay()
+					cancelWSS()
+					return nil, protocol.TransportWSS, res.addr, res.err
+				}
+				wssErr = res.err
+				wssCh = nil
+			case res := <-relayCh:
+				relayDone = true
+				if res.err == nil {
+					if !wssDone {
+						drainWSS()
+					} else {
+						cancelWSS()
+					}
+					cancelRelay()
+					return res.stream, protocol.TransportRelay, host.RelayURL, nil
+				}
+				relayErr = res.err
+				relayCh = nil
+			case <-ctx.Done():
+				if !wssDone {
+					drainWSS()
+				} else {
+					cancelWSS()
+				}
+				if !relayDone {
+					drainRelay()
+				} else {
+					cancelRelay()
+				}
+				return nil, protocol.TransportRelay, "", ctx.Err()
+			}
+		}
+		cancelWSS()
+		cancelRelay()
+		if relayErr != nil {
+			return nil, protocol.TransportRelay, host.RelayURL, relayErr
+		}
+		return nil, protocol.TransportWSS, "", wssErr
 
 	default:
-		return nil, host.Mode, protocol.NewRPCError(
+		return nil, host.Mode, "", protocol.NewRPCError(
 			protocol.CodeInvalidParams,
 			protocol.ErrInvalidParams,
 			fmt.Sprintf("unsupported transport mode %q", host.Mode),
@@ -1834,12 +2293,14 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 		conn   *RPCConn
 	}
 	var liveTargets []liveProbeTarget
+	var staleDialCancels []context.CancelFunc
 
 	p.mu.Lock()
 	if p.closed.Load() {
 		p.mu.Unlock()
 		return
 	}
+	now := time.Now()
 	for _, hostID := range p.hostOrder {
 		e, ok := p.hosts[hostID]
 		if !ok || e.manualDisconnect {
@@ -1848,6 +2309,23 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 		switch e.state.Phase {
 		case PhaseDisconnected:
 			if e.conn == nil && !(e.state.LastError != nil && isNonFallbackSecurityError(e.state.LastError)) {
+				p.scheduleReconnectLocked(e, hostID, true)
+			}
+		case PhaseConnectingWSS, PhaseConnectingSSH, PhaseFallbackRelay:
+			// When VPN or Wi-Fi/5G comes up while a pre-VPN dial is still hanging on a
+			// dead socket (up to 45s timeout), cancel the stale in-flight dial immediately
+			// and re-dial fresh on the newly active route.
+			if !p.opts.DisableAutoReconnect &&
+				e.conn == nil &&
+				e.activeDialCancel != nil &&
+				now.Sub(e.activeDialStartedAt) >= staleDialCancelGrace {
+				if e.activeDialAborted != nil {
+					e.activeDialAborted.Store(true)
+				}
+				staleDialCancels = append(staleDialCancels, e.activeDialCancel)
+				e.activeDialCancel = nil
+				e.activeDialAborted = nil
+				e.activeDialStartedAt = time.Time{}
 				p.scheduleReconnectLocked(e, hostID, true)
 			}
 		case PhaseLive:
@@ -1861,6 +2339,10 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 		}
 	}
 	p.mu.Unlock()
+
+	for _, cancelDial := range staleDialCancels {
+		cancelDial()
+	}
 
 	pingTimeout := p.opts.ResumePingTimeout
 	if pingTimeout <= 0 {
@@ -2775,6 +3257,13 @@ func (p *Pool) DisconnectHost(hostID string) error {
 	p.cancelReconnectLocked(e)
 	p.cancelReorderTimerLocked(e)
 	p.cancelResumeLagTimerLocked(e)
+	activeDialCancel := e.activeDialCancel
+	if e.activeDialAborted != nil {
+		e.activeDialAborted.Store(true)
+	}
+	e.activeDialCancel = nil
+	e.activeDialAborted = nil
+	e.activeDialStartedAt = time.Time{}
 	conn := e.conn
 	e.conn = nil
 	e.harnessesUpdatedOnConn = false
@@ -2792,6 +3281,10 @@ func (p *Pool) DisconnectHost(hostID string) error {
 	}
 	clear(e.ptys)
 	p.mu.Unlock()
+
+	if activeDialCancel != nil {
+		activeDialCancel()
+	}
 
 	for _, pty := range ptys {
 		_ = pty.Close()

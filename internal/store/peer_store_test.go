@@ -418,3 +418,61 @@ func TestPeerStoreMessagesClaimsAndPoliciesCRUD(t *testing.T) {
 		t.Fatalf("expected ErrInvalidParams for invalid policy, got %v", err)
 	}
 }
+
+func TestPeerStoreUpdatePeerMessageDeliveredSeq(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "peer-delivered-seq.db")
+
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	inserted, err := st.InsertPeerMessage(ctx, protocol.PeerMessage{
+		ProjectID:     "proj_seq",
+		FromSessionID: "sess_from",
+		ToSessionID:   "sess_to",
+		Kind:          protocol.PeerMsgInfo,
+		Body:          "persisted delivered_seq test",
+	})
+	if err != nil {
+		t.Fatalf("InsertPeerMessage: %v", err)
+	}
+	if inserted.DeliveredSeq != 0 {
+		t.Fatalf("initial DeliveredSeq = %d, want 0", inserted.DeliveredSeq)
+	}
+
+	// Empty ID or zero seq are clean no-ops.
+	if err := st.UpdatePeerMessageDeliveredSeq(ctx, "", 10); err != nil {
+		t.Fatalf("UpdatePeerMessageDeliveredSeq empty id: %v", err)
+	}
+	if err := st.UpdatePeerMessageDeliveredSeq(ctx, inserted.ID, 0); err != nil {
+		t.Fatalf("UpdatePeerMessageDeliveredSeq zero seq: %v", err)
+	}
+
+	// First non-zero update persists delivered_seq.
+	if err := st.UpdatePeerMessageDeliveredSeq(ctx, inserted.ID, 42); err != nil {
+		t.Fatalf("UpdatePeerMessageDeliveredSeq(42): %v", err)
+	}
+	got, ok, err := st.GetPeerMessage(ctx, inserted.ID)
+	if err != nil || !ok || got.DeliveredSeq != 42 {
+		t.Fatalf("GetPeerMessage after update = (%+v, ok=%v, err=%v), want DeliveredSeq=42", got, ok, err)
+	}
+	listed, err := st.ListPeerMessages(ctx, store.PeerMessageFilter{
+		ProjectID: "proj_seq",
+		SessionID: "sess_to",
+	})
+	if err != nil || len(listed) != 1 || listed[0].DeliveredSeq != 42 {
+		t.Fatalf("ListPeerMessages after update = (%+v, err=%v), want 1 message with DeliveredSeq=42", listed, err)
+	}
+
+	// Subsequent update must NOT overwrite non-zero delivered_seq.
+	if err := st.UpdatePeerMessageDeliveredSeq(ctx, inserted.ID, 99); err != nil {
+		t.Fatalf("UpdatePeerMessageDeliveredSeq(99): %v", err)
+	}
+	got2, ok, err := st.GetPeerMessage(ctx, inserted.ID)
+	if err != nil || !ok || got2.DeliveredSeq != 42 {
+		t.Fatalf("GetPeerMessage after second update = (%+v, ok=%v, err=%v), want DeliveredSeq unchanged at 42", got2, ok, err)
+	}
+}

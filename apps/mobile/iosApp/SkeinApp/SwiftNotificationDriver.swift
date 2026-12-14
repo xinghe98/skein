@@ -509,6 +509,17 @@ public final class SkeinNetworkMonitor: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + Self.debounceIntervalSeconds, execute: workItem)
     }
 
+    private static func interfaceTypeTag(_ type: NWInterface.InterfaceType) -> String {
+        switch type {
+        case .wifi: return "wifi"
+        case .cellular: return "cellular"
+        case .wiredEthernet: return "ethernet"
+        case .loopback: return "loopback"
+        case .other: return "other"
+        @unknown default: return "unknown"
+        }
+    }
+
     private static func interfaceSignature(for path: NWPath) -> String {
         var tags: [String] = []
         if path.usesInterfaceType(.wifi) { tags.append("wifi") }
@@ -516,6 +527,10 @@ public final class SkeinNetworkMonitor: @unchecked Sendable {
         if path.usesInterfaceType(.wiredEthernet) { tags.append("ethernet") }
         if path.usesInterfaceType(.loopback) { tags.append("loopback") }
         if path.usesInterfaceType(.other) { tags.append("other") }
+        let activeInterfaces = path.availableInterfaces
+            .map { iface in "iface:\(interfaceTypeTag(iface.type)):\(iface.name)" }
+            .sorted()
+        tags.append(contentsOf: activeInterfaces)
         return tags.joined(separator: ",")
     }
     #endif

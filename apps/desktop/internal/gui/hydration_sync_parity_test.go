@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/transport"
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -442,4 +443,347 @@ func TestDesktopSelectActiveThreadResumesIncompleteTimelineBackfill(t *testing.T
 	if !resumedFromCursor {
 		t.Fatalf("expected resumed session replay with AfterSeq=3 and ExcludeDiffs=true, got %+v", calls)
 	}
+}
+
+func TestDesktopBootConnectingExitUnmountsLoaderWithoutPageSwitch(t *testing.T) {
+	now := time.Date(2026, 12, 14, 14, 0, 0, 0, time.UTC)
+
+	mustEv := func(seq, sseq uint64, sid, tid string, ts time.Time, typ protocol.EventType, payload any) protocol.EventEnvelope {
+		t.Helper()
+		ev, err := protocol.NewEventEnvelope(seq, sseq, sid, tid, ts, typ, payload)
+		if err != nil {
+			t.Fatalf("NewEventEnvelope(%s): %v", typ, err)
+		}
+		return *ev
+	}
+
+	sessPrimary := protocol.Session{
+		ID:         "sess-boot-primary",
+		ProjectID:  "proj-boot",
+		HostID:     "host-boot",
+		WorktreeID: "wt-boot",
+		Title:      "Primary Boot Session",
+		Harness:    protocol.HarnessCodex,
+		Status:     protocol.SessionIdle,
+		LastSeq:    4,
+		CreatedAt:  now.Add(10 * time.Minute),
+		UpdatedAt:  now.Add(10 * time.Minute),
+	}
+	sessSecondary := protocol.Session{
+		ID:         "sess-boot-secondary",
+		ProjectID:  "proj-boot",
+		HostID:     "host-boot",
+		WorktreeID: "wt-boot",
+		Title:      "Secondary Boot Session",
+		Harness:    protocol.HarnessCodex,
+		Status:     protocol.SessionIdle,
+		LastSeq:    1,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+
+	events := []protocol.EventEnvelope{
+		mustEv(1, 1, sessPrimary.ID, "", now, protocol.EventSessionCreated, sessPrimary),
+		mustEv(2, 2, sessPrimary.ID, "turn-1", now.Add(time.Second), protocol.EventTurnStarted, protocol.TurnStartedPayload{
+			TurnID:  "turn-1",
+			Prompt:  "Restore previous conversation on startup",
+			Harness: protocol.HarnessCodex,
+		}),
+		mustEv(3, 3, sessPrimary.ID, "turn-1", now.Add(2*time.Second), protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+			MessageID: "msg-boot-final",
+			Role:      protocol.RoleAssistant,
+			Content:   "Boot history reply restored immediately.",
+		}),
+		mustEv(4, 4, sessPrimary.ID, "turn-1", now.Add(3*time.Second), protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+			TurnID:     "turn-1",
+			StopReason: "end_turn",
+			DurationMs: 2000,
+		}),
+	}
+
+	mock := &partialHydrateMockDaemon{
+		hostID:   "host-boot",
+		hostName: "bootbox",
+		projects: []protocol.Project{
+			{ID: "proj-boot", HostID: "host-boot", Name: "skein", RootPath: "/ws/skein", DefaultBranch: "main"},
+		},
+		worktrees: map[string][]protocol.WorktreeInfo{
+			"proj-boot": {{ID: "wt-boot", ProjectID: "proj-boot", Name: "main", Path: "/ws/skein", Branch: "main", IsMain: true}},
+		},
+		sessions: []protocol.Session{sessPrimary, sessSecondary},
+		events:   events,
+	}
+	mock.seq.Store(4)
+
+	pool := client.NewPool(client.PoolOptions{
+		LocalDialer:          mock,
+		DisableAutoReconnect: true,
+	})
+	defer pool.Close()
+
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "zh-CN",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	// Enter the exact boot-connecting state created by AutoConnectLocal before ConnectLocal/Hydrate finish.
+	app.poolMu.Lock()
+	app.bootConnecting = true
+	app.localConnectInFlight = true
+	app.localConnectErr = ""
+	app.poolMu.Unlock()
+	app.lastSyncedBootConnecting = true
+	app.lastSyncedLocalConnectInFlight = true
+	app.lastSyncedLocalConnectErr = ""
+	app.usingLivePool = true
+	app.projects = nil
+	app.flatThreads = nil
+	app.activeIdx = 0
+	app.activeThreadID = ""
+	app.notifyWorkspace()
+
+	bootLabel := app.msgs().BootConnectingTitle()
+	tt := ui.NewTester(app.View, 1280, 800)
+	tt.Frame()
+
+	if _, ok := tt.AccessByRole(ui.RoleStatus, bootLabel); !ok {
+		t.Fatalf("expected boot loader %q mounted while bootConnecting=true", bootLabel)
+	}
+
+	// Simulate ConnectLocal + HydrateHostWorkspace completing and draining pool notifications
+	// into the UI BEFORE startLocalAutoConnect clears bootConnecting=false.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.RegisterHost(client.HostRegistration{
+		Host: protocol.HostInfo{
+			ID:            mock.hostID,
+			Name:          mock.hostName,
+			Mode:          protocol.TransportLocal,
+			Address:       "mock://bootbox",
+			ZeroTelemetry: true,
+		},
+		Token: "tok-boot",
+	}); err != nil {
+		t.Fatalf("RegisterHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, mock.hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	if err := pool.HydrateHostWorkspace(ctx, mock.hostID); err != nil {
+		t.Fatalf("HydrateHostWorkspace: %v", err)
+	}
+	tt.Frame()
+
+	if len(app.projects) != 1 || len(app.flatThreads) != 2 {
+		t.Fatalf("expected hydrated projects=1 threads=2 during boot, got projects=%d threads=%d", len(app.projects), len(app.flatThreads))
+	}
+	if cur := app.activeThread(); cur == nil || cur.ID != sessPrimary.ID || len(cur.Messages) < 2 {
+		t.Fatalf("expected active thread %q hydrated in memory before bootConnecting clears, got %+v", sessPrimary.ID, cur)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleStatus, bootLabel); !ok {
+		t.Fatalf("expected boot loader %q still visible while bootConnecting=true", bootLabel)
+	}
+	if tt.HasText("Boot history reply restored immediately.") {
+		t.Fatalf("timeline should remain hidden behind boot loader until bootConnecting clears")
+	}
+
+	// Execute the exact tail of startLocalAutoConnect() with ZERO further pool mutations.
+	app.poolMu.Lock()
+	app.localConnectInFlight = false
+	app.bootConnecting = false
+	app.poolMu.Unlock()
+	app.poolDirty.Store(true)
+	app.invalidateUI()
+	tt.Frame()
+
+	if _, ok := tt.AccessByRole(ui.RoleStatus, bootLabel); ok {
+		t.Fatalf("boot loader %q stayed stuck after bootConnecting cleared without switching pages", bootLabel)
+	}
+	if !tt.HasText("Boot history reply restored immediately.") {
+		t.Fatalf("expected active session history visible immediately after bootConnecting clears; texts=%v", tt.Texts())
+	}
+
+	// Steady-state no-op sync must not spuriously bump shellRev/sidebarRev.
+	shellBefore := app.shellRev.Peek()
+	sidebarBefore := app.sidebarRev.Peek()
+	overlayBefore := app.overlayRev.Peek()
+	app.SyncFromPool()
+	if app.shellRev.Peek() != shellBefore || app.sidebarRev.Peek() != sidebarBefore || app.overlayRev.Peek() != overlayBefore {
+		t.Fatalf("steady-state no-op SyncFromPool spuriously bumped revs: shell %d->%d sidebar %d->%d overlay %d->%d",
+			shellBefore, app.shellRev.Peek(), sidebarBefore, app.sidebarRev.Peek(), overlayBefore, app.overlayRev.Peek())
+	}
+
+	// Local connect error transitions with unchanged pool snapshot must notify shell and overlay.
+	app.poolMu.Lock()
+	app.localConnectErr = "dial tcp 127.0.0.1: refused"
+	app.poolMu.Unlock()
+	app.invalidateUI()
+	tt.Frame()
+	if app.shellRev.Peek() <= shellBefore || app.overlayRev.Peek() <= overlayBefore {
+		t.Fatalf("expected localConnectErr transition to bump shellRev & overlayRev: shell %d->%d overlay %d->%d",
+			shellBefore, app.shellRev.Peek(), overlayBefore, app.overlayRev.Peek())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned-scope signal writes: %v", w)
+	}
+	if s := tt.StaticEffects(); len(s) > 0 {
+		t.Errorf("unexpected static effects: %v", s)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("unexpected store writes: %v", sw)
+	}
+}
+
+func TestDesktopBootCompletionResumesIncompleteActiveTimeline(t *testing.T) {
+	now := time.Date(2026, 12, 14, 14, 10, 0, 0, time.UTC)
+
+	mustEv := func(seq, sseq uint64, sid, tid string, ts time.Time, typ protocol.EventType, payload any) protocol.EventEnvelope {
+		t.Helper()
+		ev, err := protocol.NewEventEnvelope(seq, sseq, sid, tid, ts, typ, payload)
+		if err != nil {
+			t.Fatalf("NewEventEnvelope(%s): %v", typ, err)
+		}
+		return *ev
+	}
+
+	sessActivePartial := protocol.Session{
+		ID:         "sess-boot-partial",
+		ProjectID:  "proj-bp",
+		HostID:     "host-bp",
+		WorktreeID: "wt-bp",
+		Title:      "Active Partial Boot Session",
+		Harness:    protocol.HarnessAntigravity,
+		Status:     protocol.SessionIdle,
+		LastSeq:    6,
+		CreatedAt:  now.Add(10 * time.Minute),
+		UpdatedAt:  now.Add(10 * time.Minute),
+	}
+	events := []protocol.EventEnvelope{
+		mustEv(1, 1, sessActivePartial.ID, "", now, protocol.EventSessionCreated, sessActivePartial),
+		mustEv(2, 2, sessActivePartial.ID, "turn-1", now.Add(time.Second), protocol.EventTurnStarted, protocol.TurnStartedPayload{
+			TurnID:  "turn-1",
+			Prompt:  "Resume incomplete active timeline after boot",
+			Harness: protocol.HarnessAntigravity,
+		}),
+		mustEv(3, 3, sessActivePartial.ID, "turn-1", now.Add(2*time.Second), protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+			ThoughtID: "th-bp",
+			Delta:     "Partial page 1...",
+			Completed: false,
+		}),
+		mustEv(4, 4, sessActivePartial.ID, "turn-1", now.Add(4*time.Second), protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+			ThoughtID:  "th-bp",
+			DurationMs: 2000,
+			Completed:  true,
+		}),
+		mustEv(5, 5, sessActivePartial.ID, "turn-1", now.Add(5*time.Second), protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+			MessageID: "msg-bp-final",
+			Role:      protocol.RoleAssistant,
+			Content:   "Boot active session page 2 recovered automatically.",
+		}),
+		mustEv(6, 6, sessActivePartial.ID, "turn-1", now.Add(6*time.Second), protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+			TurnID:     "turn-1",
+			StopReason: "end_turn",
+			DurationMs: 5000,
+		}),
+	}
+
+	mock := &partialHydrateMockDaemon{
+		hostID:   "host-bp",
+		hostName: "bootpartialbox",
+		projects: []protocol.Project{
+			{ID: "proj-bp", HostID: "host-bp", Name: "skein", RootPath: "/ws/skein", DefaultBranch: "main"},
+		},
+		worktrees: map[string][]protocol.WorktreeInfo{
+			"proj-bp": {{ID: "wt-bp", ProjectID: "proj-bp", Name: "main", Path: "/ws/skein", Branch: "main", IsMain: true}},
+		},
+		sessions: []protocol.Session{sessActivePartial},
+		events:   events,
+	}
+	mock.seq.Store(6)
+	mock.failPage2.Store(true)
+
+	pool := client.NewPool(client.PoolOptions{
+		LocalDialer:          mock,
+		DisableAutoReconnect: true,
+	})
+	defer pool.Close()
+
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "zh-CN",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	app.poolMu.Lock()
+	app.bootConnecting = true
+	app.localConnectInFlight = true
+	app.poolMu.Unlock()
+	app.lastSyncedBootConnecting = true
+	app.lastSyncedLocalConnectInFlight = true
+	app.usingLivePool = true
+	app.projects = nil
+	app.flatThreads = nil
+	app.activeIdx = 0
+	app.activeThreadID = ""
+	app.notifyWorkspace()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.RegisterHost(client.HostRegistration{
+		Host: protocol.HostInfo{
+			ID:            mock.hostID,
+			Name:          mock.hostName,
+			Mode:          protocol.TransportLocal,
+			Address:       "mock://bootpartialbox",
+			ZeroTelemetry: true,
+		},
+		Token:      "tok-bp",
+		InitialSeq: 6,
+	}); err != nil {
+		t.Fatalf("RegisterHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, mock.hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	if err := pool.HydrateHostWorkspace(ctx, mock.hostID); err != nil {
+		t.Fatalf("HydrateHostWorkspace: %v", err)
+	}
+
+	tt := ui.NewTester(app.View, 1280, 800)
+	tt.Frame()
+
+	cur := app.activeThread()
+	if cur == nil || cur.ID != sessActivePartial.ID || !cur.TimelineIncomplete {
+		t.Fatalf("expected active thread %q partially hydrated before boot completes, got %+v", sessActivePartial.ID, cur)
+	}
+
+	// Allow Page 2 to succeed and complete boot: syncFromPool must automatically resume
+	// backfill for the already-active session without switching away and back.
+	mock.failPage2.Store(false)
+	app.poolMu.Lock()
+	app.localConnectInFlight = false
+	app.bootConnecting = false
+	app.poolMu.Unlock()
+	app.poolDirty.Store(true)
+	app.invalidateUI()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("Boot active session page 2 recovered automatically.") {
+			if active := app.activeThread(); active != nil && !active.TimelineIncomplete {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	t.Fatalf("expected active session Page 2 to recover automatically when boot finished; active=%+v texts=%v", app.activeThread(), tt.Texts())
 }

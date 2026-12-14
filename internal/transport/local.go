@@ -161,9 +161,13 @@ func NewWSServerHandler(mode protocol.TransportMode, authFn func(*http.Request) 
 			}
 		}
 
-		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		acceptOpts := &websocket.AcceptOptions{
 			InsecureSkipVerify: true,
-		})
+		}
+		if mode == protocol.TransportWSS {
+			acceptOpts.CompressionMode = websocket.CompressionContextTakeover
+		}
+		conn, err := websocket.Accept(w, r, acceptOpts)
 		if err != nil {
 			return
 		}

@@ -1043,6 +1043,11 @@ class SkeinAppViewModel(
     private val optimisticPeerPolicyKeys = HashSet<String>()
     private val lastPersistedSeqByHost = HashMap<String, Long>()
     private val lastSeqFlushMsByHost = HashMap<String, Long>()
+    private val lastPersistedCandidatesByHost = HashMap<String, List<String>>()
+    @kotlin.concurrent.Volatile
+    private var pairedHostByConsumedCode: Pair<String, String>? = null
+    @kotlin.concurrent.Volatile
+    private var activePairingAttemptCode: String? = null
     private var usageRequestSeq = 0L
     private var usageRefreshInFlight: Boolean = false
     @kotlin.concurrent.Volatile
@@ -2022,6 +2027,8 @@ class SkeinAppViewModel(
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
             countdownJob?.cancel()
+            pairedHostByConsumedCode = null
+            activePairingAttemptCode = null
             _uiState.update {
                 it.copy(pairingDraft = PairingDraftState())
             }
@@ -2029,6 +2036,8 @@ class SkeinAppViewModel(
         }
         if (SkeinErrorLocalizer.isPairingShortCode(trimmed)) {
             countdownJob?.cancel()
+            pairedHostByConsumedCode = null
+            activePairingAttemptCode = null
             _uiState.update {
                 it.copy(
                     pairingDraft = PairingDraftState(
@@ -2043,6 +2052,13 @@ class SkeinAppViewModel(
         val parsed = activeClient?.parsePairingPreview(trimmed)
         if (parsed != null && parsed.isSuccess) {
             val bundle = parsed.getOrThrow()
+            val nextCode = bundle.oneTimeCode.trim()
+            if (pairedHostByConsumedCode?.first != nextCode) {
+                pairedHostByConsumedCode = null
+            }
+            if (activePairingAttemptCode != nextCode) {
+                activePairingAttemptCode = null
+            }
             val expMs = parseIsoEpochMs(bundle.expiresAt)
             val nowMs = nowMsProvider()
             val remSec = computeRemainingSeconds(expMs, nowMs)
@@ -2065,6 +2081,8 @@ class SkeinAppViewModel(
             }
         } else {
             countdownJob?.cancel()
+            pairedHostByConsumedCode = null
+            activePairingAttemptCode = null
             val errMsg = parsed?.exceptionOrNull()?.message.orEmpty()
             _uiState.update {
                 it.copy(
@@ -2086,7 +2104,96 @@ class SkeinAppViewModel(
 
     fun clearPairingDraft() {
         countdownJob?.cancel()
+        pairedHostByConsumedCode = null
+        activePairingAttemptCode = null
         _uiState.update { it.copy(pairingDraft = PairingDraftState()) }
+    }
+
+    private fun HostInfo.hasEndpointMetadata(): Boolean =
+        address.isNotBlank() || relayUrl.isNotBlank()
+
+    private fun pairingBundleCandidateHostIds(bundle: PairingBundle): List<String> {
+        val trimmedName = bundle.hostName.trim()
+        if (trimmedName.isEmpty()) return emptyList()
+        val exact = "host-$trimmedName"
+        val slug = "host-${trimmedName.lowercase().replace(Regex("[^a-z0-9-]"), "-")}"
+        return if (slug == exact) listOf(exact) else listOf(exact, slug)
+    }
+
+    private fun matchesPairingBundleHostId(bundle: PairingBundle, hostId: String): Boolean =
+        hostId.trim() in pairingBundleCandidateHostIds(bundle)
+
+    private fun buildHostInfoFromPairingBundle(hostId: String, bundle: PairingBundle): HostInfo {
+        val trimmedName = bundle.hostName.trim()
+        val mode = if (bundle.hasDirectWss) {
+            ProtocolConstants.TRANSPORT_WSS
+        } else {
+            ProtocolConstants.TRANSPORT_RELAY
+        }
+        return HostInfo(
+            id = hostId,
+            name = trimmedName,
+            mode = mode,
+            address = bundle.wssUrl.ifBlank { bundle.relay?.relayUrl.orEmpty() },
+            addressCandidates = bundle.wssCandidates,
+            relayUrl = bundle.relay?.relayUrl.orEmpty(),
+            relayRouteId = bundle.relay?.routeId.orEmpty(),
+            certFingerprintSha256 = bundle.certFingerprintSha256,
+            hostPublicKeyX25519 = bundle.relay?.hostPublicKeyX25519.orEmpty(),
+        )
+    }
+
+    private fun resolveHostInfoForTokenSave(hostId: String): HostInfo? {
+        val trimmedId = hostId.trim()
+        if (trimmedId.isEmpty()) return null
+        val draftBundle = _uiState.value.pairingDraft.previewBundle
+            ?.takeIf { matchesPairingBundleHostId(it, trimmedId) }
+
+        val snapHost = activeClient?.state?.value?.snapshot?.hosts
+            ?.firstOrNull { it.host.id == trimmedId }
+            ?.host
+        if (snapHost != null && snapHost.hasEndpointMetadata()) {
+            return if (snapHost.addressCandidates.isEmpty() && draftBundle != null && draftBundle.wssCandidates.isNotEmpty()) {
+                snapHost.copy(addressCandidates = draftBundle.wssCandidates)
+            } else {
+                snapHost
+            }
+        }
+
+        val uiHost = _uiState.value.hosts
+            .firstOrNull { it.host.id == trimmedId }
+            ?.host
+        if (uiHost != null && uiHost.hasEndpointMetadata()) {
+            return if (uiHost.addressCandidates.isEmpty() && draftBundle != null && draftBundle.wssCandidates.isNotEmpty()) {
+                uiHost.copy(addressCandidates = draftBundle.wssCandidates)
+            } else {
+                uiHost
+            }
+        }
+
+        if (draftBundle != null) {
+            val fromBundle = buildHostInfoFromPairingBundle(trimmedId, draftBundle)
+            if (fromBundle.hasEndpointMetadata()) {
+                return fromBundle
+            }
+        }
+        return null
+    }
+
+    private fun persistHostInfoIfLive(host: HostInfo, token: String = "") {
+        if (_uiState.value.demoMode || host.id.isBlank()) return
+        val saved = runCatching {
+            if (token.isNotBlank()) {
+                tokenStore.saveHost(host, token)
+            } else {
+                tokenStore.saveHost(host)
+            }
+        }.isSuccess
+        if (saved) {
+            mapLock.withLock {
+                lastPersistedCandidatesByHost[host.id] = host.addressCandidates
+            }
+        }
     }
 
     fun submitPairingAndConnect() {
@@ -2095,15 +2202,67 @@ class SkeinAppViewModel(
         if (draft.isPairingInFlight) return
         val client = activeClient ?: return
 
+        val oneTimeCode = bundle.oneTimeCode.trim()
+        val candidateHostIds = pairingBundleCandidateHostIds(bundle)
+        val reuseHostId = pairedHostByConsumedCode
+            ?.takeIf { oneTimeCode.isNotEmpty() && it.first == oneTimeCode }
+            ?.second
+
         _uiState.update {
             it.copy(pairingDraft = it.pairingDraft.copy(isPairingInFlight = true), bannerMessage = null)
         }
         vmScope.launch {
-            val result = client.registerAndConnectPairing(draft.rawInput.trim())
-            result.onSuccess { host ->
-                if (!_uiState.value.demoMode) {
-                    runCatching { tokenStore.saveHost(host) }
+            if (reuseHostId != null) {
+                val result = client.connectHost(reuseHostId)
+                if (activeClient !== client) return@launch
+                result.onSuccess {
+                    val updatedHost = resolveHostInfoForTokenSave(reuseHostId)
+                    if (updatedHost != null) {
+                        persistHostInfoIfLive(updatedHost)
+                    }
+                    pairedHostByConsumedCode = null
+                    activePairingAttemptCode = null
+                    countdownJob?.cancel()
+                    _uiState.update {
+                        it.copy(
+                            pairingDraft = PairingDraftState(),
+                            detailRoute = null,
+                            currentTab = MainTab.HOSTS,
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            pairingDraft = it.pairingDraft.copy(isPairingInFlight = false),
+                            bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
+                        )
+                    }
                 }
+                return@launch
+            }
+
+            val priorTokensByHostId = if (!_uiState.value.demoMode) {
+                candidateHostIds.associateWith { hid ->
+                    runCatching { tokenStore.getToken(hid) }.getOrNull()
+                }
+            } else {
+                emptyMap()
+            }
+
+            if (oneTimeCode.isNotEmpty()) {
+                activePairingAttemptCode = oneTimeCode
+            }
+            val result = client.registerAndConnectPairing(draft.rawInput.trim())
+            if (activeClient !== client) return@launch
+            result.onSuccess { host ->
+                val hostToPersist = if (host.addressCandidates.isEmpty() && bundle.wssCandidates.isNotEmpty()) {
+                    host.copy(addressCandidates = bundle.wssCandidates)
+                } else {
+                    host
+                }
+                persistHostInfoIfLive(hostToPersist)
+                pairedHostByConsumedCode = null
+                activePairingAttemptCode = null
                 countdownJob?.cancel()
                 _uiState.update {
                     it.copy(
@@ -2113,14 +2272,31 @@ class SkeinAppViewModel(
                     )
                 }
             }.onFailure { err ->
+                if (!_uiState.value.demoMode) {
+                    val issuedMatch = candidateHostIds.firstNotNullOfOrNull { hid ->
+                        val currentToken = runCatching { tokenStore.getToken(hid) }.getOrNull()
+                        val priorToken = priorTokensByHostId[hid]
+                        if (!currentToken.isNullOrBlank() && currentToken != priorToken) {
+                            hid to currentToken
+                        } else {
+                            null
+                        }
+                    }
+                    if (issuedMatch != null) {
+                        val (issuedHostId, currentToken) = issuedMatch
+                        val fullHost = resolveHostInfoForTokenSave(issuedHostId)
+                            ?: buildHostInfoFromPairingBundle(issuedHostId, bundle)
+                        persistHostInfoIfLive(fullHost, currentToken)
+                        if (oneTimeCode.isNotEmpty()) {
+                            pairedHostByConsumedCode = oneTimeCode to issuedHostId
+                        }
+                    }
+                }
                 _uiState.update {
                     it.copy(
                         pairingDraft = it.pairingDraft.copy(isPairingInFlight = false),
                         bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
                     )
-                }
-                if (bundle.hostName.isNotBlank()) {
-                    // Keep draft visible so user can inspect or retry.
                 }
             }
         }
@@ -2254,10 +2430,14 @@ class SkeinAppViewModel(
                 )
             }
             hydratedBaselineHosts.remove(hostId)
+            if (pairedHostByConsumedCode?.second == hostId) {
+                pairedHostByConsumedCode = null
+            }
             mapLock.withLock {
                 connectingHostIds.remove(hostId)
                 lastPersistedSeqByHost.remove(hostId)
                 lastSeqFlushMsByHost.remove(hostId)
+                lastPersistedCandidatesByHost.remove(hostId)
                 lastRegisteredPushSignatureByHost.remove(hostId)
                 inFlightPushSignatureByHost.remove(hostId)
             }
@@ -2332,9 +2512,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         vmScope.launch {
             client.addHostManually(host, token.trim(), 0L).onSuccess { registered ->
-                if (!_uiState.value.demoMode) {
-                    runCatching { tokenStore.saveHost(registered, token.trim()) }
-                }
+                persistHostInfoIfLive(registered, token.trim())
                 if (autoConnect) {
                     client.connectHost(registered.id)
                 }
@@ -4563,10 +4741,13 @@ class SkeinAppViewModel(
         prevHostPhaseById = emptyMap()
         prevPeerAlertIds = emptySet()
         lastBadgeCount = -1
+        pairedHostByConsumedCode = null
+        activePairingAttemptCode = null
         mapLock.withLock {
             usageRefreshInFlight = false
             connectingHostIds.clear()
             hydratingTimelineSessionIds.clear()
+            lastPersistedCandidatesByHost.clear()
             lastRegisteredPushSignatureByHost.clear()
             inFlightPushSignatureByHost.clear()
         }
@@ -4587,6 +4768,7 @@ class SkeinAppViewModel(
                 savedRecords.forEach { rec ->
                     if (rec.host.id.isNotBlank()) {
                         connectingHostIds.add(rec.host.id)
+                        lastPersistedCandidatesByHost[rec.host.id] = rec.host.addressCandidates
                     }
                     if (rec.lastSeq > 0L) {
                         lastPersistedSeqByHost[rec.host.id] = rec.lastSeq
@@ -4615,7 +4797,21 @@ class SkeinAppViewModel(
         val tokenJob = vmScope.launch {
             client.issuedTokens.collect { ev ->
                 if (!_uiState.value.demoMode) {
-                    runCatching { tokenStore.saveToken(ev.hostId, ev.accessToken) }
+                    val fullHost = resolveHostInfoForTokenSave(ev.hostId)
+                    if (fullHost != null) {
+                        persistHostInfoIfLive(fullHost, ev.accessToken)
+                    } else {
+                        runCatching { tokenStore.saveToken(ev.hostId, ev.accessToken) }
+                    }
+                    val draftBundle = _uiState.value.pairingDraft.previewBundle
+                    val draftCode = draftBundle?.oneTimeCode?.trim().orEmpty()
+                    if (draftBundle != null &&
+                        draftCode.isNotEmpty() &&
+                        activePairingAttemptCode == draftCode &&
+                        matchesPairingBundleHostId(draftBundle, ev.hostId)
+                    ) {
+                        pairedHostByConsumedCode = draftCode to ev.hostId
+                    }
                 }
             }
         }
@@ -5026,6 +5222,36 @@ class SkeinAppViewModel(
                     }
                     if (shouldFlush) {
                         runCatching { tokenStore.updateHostSeq(hid, seq) }
+                    }
+                }
+            }
+            val hostsNeedingCandidateCheck = snap.hosts.filter { hs ->
+                val hid = hs.host.id.trim()
+                hid.isNotEmpty() &&
+                    hs.host.addressCandidates.isNotEmpty() &&
+                    mapLock.withLock { lastPersistedCandidatesByHost[hid] != hs.host.addressCandidates }
+            }
+            if (hostsNeedingCandidateCheck.isNotEmpty()) {
+                val storedById = runCatching { tokenStore.getAllHosts() }
+                    .getOrDefault(emptyList())
+                    .associateBy { it.host.id }
+                hostsNeedingCandidateCheck.forEach { hs ->
+                    val hid = hs.host.id.trim()
+                    val incomingCandidates = hs.host.addressCandidates
+                    val existingRecord = storedById[hid] ?: return@forEach
+                    val saved = if (existingRecord.host.addressCandidates != incomingCandidates) {
+                        val updatedHost = existingRecord.host.copy(
+                            address = hs.host.address.ifBlank { existingRecord.host.address },
+                            addressCandidates = incomingCandidates,
+                        )
+                        runCatching { tokenStore.saveHost(updatedHost, existingRecord.token) }.isSuccess
+                    } else {
+                        true
+                    }
+                    if (saved) {
+                        mapLock.withLock {
+                            lastPersistedCandidatesByHost[hid] = incomingCandidates
+                        }
                     }
                 }
             }

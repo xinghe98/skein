@@ -66,6 +66,7 @@ type OptimisticMessage struct {
 type TimelineMessage struct {
 	ID          string                       `json:"id"`
 	Seq         uint64                       `json:"seq"`
+	LastSeq     uint64                       `json:"last_seq,omitempty"`
 	TurnID      string                       `json:"turn_id,omitempty"`
 	Role        protocol.MessageRole         `json:"role"`
 	Harness     protocol.HarnessKind         `json:"harness,omitempty"`
@@ -76,6 +77,7 @@ type TimelineMessage struct {
 	Streaming   bool                         `json:"streaming,omitempty"`
 	ClientMsgID string                       `json:"client_msg_id,omitempty"`
 	Timestamp   time.Time                    `json:"timestamp"`
+	UpdatedAt   time.Time                    `json:"updated_at,omitempty"`
 }
 
 // ThoughtBlock represents a collapsible reasoning block accumulated from EventThoughtDelta.
@@ -1627,6 +1629,9 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				if tl.Messages[i].Streaming && (turnID == "" || tl.Messages[i].TurnID == turnID) {
 					ps.finalizeMessageDeltaBuf(sid, tl, i)
 					tl.Messages[i].Streaming = false
+					if !hasUserBarrierBetween(tl.Messages, i, ev.Seq) {
+						advanceMessageProgress(&tl.Messages[i], ev.Seq, ev.Timestamp)
+					}
 				}
 			}
 			for i := len(tl.Thoughts) - 1; i >= 0; i-- {
@@ -1693,11 +1698,12 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			msgID = fmt.Sprintf("msg-%s", ev.TurnID)
 		}
 		tl := ps.ensureTimeline(sid)
-		idx, resolvedID := findOrScopeTimelineMessage(tl.Messages, ev.TurnID, msgID)
+		idx, resolvedID, preBarrierIdx := findOrScopeTimelineMessageForEvent(tl.Messages, ev.TurnID, msgID, ev.Seq)
 		effectiveTurnID := ev.TurnID
 		if idx >= 0 {
 			ps.appendMessageDelta(sid, tl, idx, p.Delta)
 			tl.Messages[idx].Streaming = true
+			advanceMessageProgress(&tl.Messages[idx], ev.Seq, ev.Timestamp)
 			if effectiveTurnID == "" {
 				effectiveTurnID = tl.Messages[idx].TurnID
 			}
@@ -1709,6 +1715,10 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				tl.Messages[idx].Harness = turnHarnessForTimeline(tl, tid)
 			}
 		} else {
+			if preBarrierIdx >= 0 && tl.Messages[preBarrierIdx].Streaming {
+				ps.finalizeMessageDeltaBuf(sid, tl, preBarrierIdx)
+				tl.Messages[preBarrierIdx].Streaming = false
+			}
 			var msgHarness protocol.HarnessKind
 			if role == protocol.RoleAssistant {
 				msgHarness = turnHarnessForTimeline(tl, ev.TurnID)
@@ -1748,21 +1758,65 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			msgID = fmt.Sprintf("msg-%d", ev.Seq)
 		}
 		tl := ps.ensureTimeline(sid)
-		idx, resolvedID := findOrScopeTimelineMessage(tl.Messages, ev.TurnID, msgID)
+		idx, resolvedID, preBarrierIdx := findOrScopeTimelineMessageForEvent(tl.Messages, ev.TurnID, msgID, ev.Seq)
 		if idx >= 0 {
 			if p.Content != "" {
+				ps.finalizeMessageDeltaBuf(sid, tl, idx)
+				finalContent := p.Content
+				// If a pre-steer message with the same base ID was split by a steer barrier
+				// and a legacy harness emitted combined (pre+post) text in EventMessageCompleted,
+				// preserve only the post-steer suffix on the post-steer segment.
+				if preBarrierIdx >= 0 && preBarrierIdx < idx {
+					preText := tl.Messages[preBarrierIdx].Content
+					curText := tl.Messages[idx].Content
+					if preText != "" && curText != "" &&
+						strings.HasPrefix(finalContent, preText) &&
+						strings.TrimPrefix(finalContent, preText) == curText {
+						finalContent = curText
+					}
+				}
 				ps.dropMessageDeltaBuf(sid, tl.Messages[idx].ID)
-				tl.Messages[idx].Content = p.Content
+				tl.Messages[idx].Content = finalContent
 			} else {
 				ps.finalizeMessageDeltaBuf(sid, tl, idx)
 			}
 			tl.Messages[idx].Streaming = false
+			advanceMessageProgress(&tl.Messages[idx], ev.Seq, ev.Timestamp)
 			if tl.Messages[idx].Role == protocol.RoleAssistant && tl.Messages[idx].Harness == "" {
 				tid := tl.Messages[idx].TurnID
 				if tid == "" {
 					tid = ev.TurnID
 				}
 				tl.Messages[idx].Harness = turnHarnessForTimeline(tl, tid)
+			}
+		} else if preBarrierIdx >= 0 && tl.Messages[preBarrierIdx].Streaming {
+			// A pre-steer streaming message had its completion flush arrive right after the
+			// steer event: finalize it cleanly without duplicating it below the steer barrier,
+			// and only start a new post-steer message if p.Content carries distinct post-steer text.
+			ps.finalizeMessageDeltaBuf(sid, tl, preBarrierIdx)
+			tl.Messages[preBarrierIdx].Streaming = false
+			existingContent := tl.Messages[preBarrierIdx].Content
+			if p.Content != "" && p.Content != existingContent {
+				postContent := p.Content
+				if existingContent != "" && strings.HasPrefix(p.Content, existingContent) {
+					postContent = p.Content[len(existingContent):]
+				}
+				if strings.TrimSpace(postContent) != "" {
+					var msgHarness protocol.HarnessKind
+					if role == protocol.RoleAssistant {
+						msgHarness = turnHarnessForTimeline(tl, ev.TurnID)
+					}
+					tl.Messages = append(tl.Messages, TimelineMessage{
+						ID:        resolvedID,
+						Seq:       ev.Seq,
+						TurnID:    ev.TurnID,
+						Role:      role,
+						Harness:   msgHarness,
+						Content:   postContent,
+						Streaming: false,
+						Timestamp: ev.Timestamp,
+					})
+				}
 			}
 		} else {
 			var msgHarness protocol.HarnessKind
@@ -1792,7 +1846,7 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			thID = fmt.Sprintf("th-%s", ev.TurnID)
 		}
 		tl := ps.ensureTimeline(sid)
-		idx, resolvedID := findOrScopeThoughtBlock(tl.Thoughts, ev.TurnID, thID)
+		idx, resolvedID := findOrScopeThoughtBlockForEvent(tl.Thoughts, tl.Messages, ev.TurnID, thID, ev.Seq, p.Delta != "")
 		effectiveTurnID := ev.TurnID
 		if idx >= 0 {
 			ps.appendThoughtDelta(sid, tl, idx, p.Delta)
@@ -2187,12 +2241,63 @@ func peerMessageLess(a, b protocol.PeerMessage) bool {
 	return a.ID < b.ID
 }
 
+func mergePeerMessageUpdate(existing, incoming protocol.PeerMessage) protocol.PeerMessage {
+	merged := clonePeerMessage(incoming)
+	if merged.DeliveredSeq == 0 && existing.DeliveredSeq > 0 {
+		merged.DeliveredSeq = existing.DeliveredSeq
+	}
+	if merged.CreatedAt.IsZero() && !existing.CreatedAt.IsZero() {
+		merged.CreatedAt = existing.CreatedAt
+	}
+	if strings.TrimSpace(merged.ProjectID) == "" {
+		merged.ProjectID = existing.ProjectID
+	}
+	if strings.TrimSpace(merged.FromSessionID) == "" {
+		merged.FromSessionID = existing.FromSessionID
+	}
+	if strings.TrimSpace(merged.FromTitle) == "" {
+		merged.FromTitle = existing.FromTitle
+	}
+	if merged.FromHarness == "" {
+		merged.FromHarness = existing.FromHarness
+	}
+	if strings.TrimSpace(merged.FromBranch) == "" {
+		merged.FromBranch = existing.FromBranch
+	}
+	if strings.TrimSpace(merged.ToSessionID) == "" {
+		merged.ToSessionID = existing.ToSessionID
+	}
+	if strings.TrimSpace(merged.ToTitle) == "" {
+		merged.ToTitle = existing.ToTitle
+	}
+	if !merged.Kind.Valid() && existing.Kind.Valid() {
+		merged.Kind = existing.Kind
+	}
+	if strings.TrimSpace(merged.ReplyToID) == "" {
+		merged.ReplyToID = existing.ReplyToID
+	}
+	if strings.TrimSpace(merged.Body) == "" {
+		merged.Body = existing.Body
+	}
+	if len(merged.Artifacts) == 0 && len(existing.Artifacts) > 0 {
+		merged.Artifacts = slices.Clone(existing.Artifacts)
+	}
+	if merged.HopDepth == 0 && existing.HopDepth > 0 {
+		merged.HopDepth = existing.HopDepth
+	}
+	if merged.ReadAt == nil && existing.ReadAt != nil {
+		ts := *existing.ReadAt
+		merged.ReadAt = &ts
+	}
+	return merged
+}
+
 func upsertPeerMessage(tl *SessionTimeline, msg protocol.PeerMessage, sortNow bool) {
 	cp := clonePeerMessage(msg)
 	if cp.ID != "" {
 		for i := len(tl.PeerMessages) - 1; i >= 0; i-- {
 			if tl.PeerMessages[i].ID == cp.ID {
-				tl.PeerMessages[i] = cp
+				tl.PeerMessages[i] = mergePeerMessageUpdate(tl.PeerMessages[i], cp)
 				if sortNow {
 					sortPeerMessages(tl.PeerMessages)
 				}
@@ -3100,6 +3205,7 @@ func cloneAppUpdateReleases(in []protocol.AppUpdateRelease) []protocol.AppUpdate
 
 func cloneHostState(hs HostState) HostState {
 	cp := hs
+	cp.Host.AddressCandidates = slices.Clone(hs.Host.AddressCandidates)
 	cp.LastError = cloneRPCError(hs.LastError)
 	cp.Harnesses = cloneHarnesses(hs.Harnesses)
 	cp.HostedUpdates = cloneAppUpdateReleases(hs.HostedUpdates)
@@ -3227,64 +3333,274 @@ func findWorkLogIndexReverse(workLog []protocol.WorkLogPayload, entryID string) 
 	return -1
 }
 
-func findOrScopeTimelineMessage(messages []TimelineMessage, turnID, msgID string) (int, string) {
-	if turnID == "" {
-		for i := len(messages) - 1; i >= 0; i-- {
-			if messages[i].ID == msgID {
-				return i, msgID
+const timelineSegmentSep = "::seg"
+
+func stripTimelineSegmentSuffix(id string) string {
+	idx := strings.LastIndex(id, timelineSegmentSep)
+	if idx < 0 {
+		return id
+	}
+	rest := id[idx+len(timelineSegmentSep):]
+	if len(rest) == 0 {
+		return id
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return id
+		}
+	}
+	return id[:idx]
+}
+
+func matchesScopedTimelineID(existingID, turnID, rawID string) bool {
+	base := stripTimelineSegmentSuffix(existingID)
+	if base == rawID {
+		return true
+	}
+	if turnID != "" && base == turnID+":"+rawID {
+		return true
+	}
+	return false
+}
+
+func advanceMessageProgress(msg *TimelineMessage, seq uint64, ts time.Time) {
+	if msg == nil {
+		return
+	}
+	if seq > 0 && seq > msg.LastSeq && seq > msg.Seq {
+		msg.LastSeq = seq
+	}
+	if !ts.IsZero() && ts.After(msg.UpdatedAt) && ts.After(msg.Timestamp) {
+		msg.UpdatedAt = ts
+	}
+}
+
+func hasUserBarrierBetween(messages []TimelineMessage, candidateIdx int, evSeq uint64) bool {
+	if candidateIdx < 0 || candidateIdx >= len(messages) {
+		return false
+	}
+	candSeq := messages[candidateIdx].Seq
+	if candSeq > 0 && evSeq > 0 {
+		lo, hi := candSeq, evSeq
+		if evSeq < candSeq {
+			lo, hi = evSeq, candSeq
+		}
+		for j := range messages {
+			if j == candidateIdx || messages[j].Role != protocol.RoleUser {
+				continue
+			}
+			if s := messages[j].Seq; s > lo && s < hi {
+				return true
 			}
 		}
-		return -1, msgID
+		return false
+	}
+	for j := candidateIdx + 1; j < len(messages); j++ {
+		if messages[j].Role == protocol.RoleUser {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUserBarrierBetweenSeqs(messages []TimelineMessage, candSeq, evSeq uint64) bool {
+	if candSeq == 0 || evSeq == 0 || len(messages) == 0 {
+		return false
+	}
+	lo, hi := candSeq, evSeq
+	if evSeq < candSeq {
+		lo, hi = evSeq, candSeq
+	}
+	for j := range messages {
+		if messages[j].Role != protocol.RoleUser {
+			continue
+		}
+		if s := messages[j].Seq; s > lo && s < hi {
+			return true
+		}
+	}
+	return false
+}
+
+func allocateUniqueTimelineMessageID(messages []TimelineMessage, baseID string) string {
+	exists := func(cand string) bool {
+		for i := range messages {
+			if messages[i].ID == cand {
+				return true
+			}
+		}
+		return false
+	}
+	if !exists(baseID) {
+		return baseID
+	}
+	for seg := 1; ; seg++ {
+		cand := fmt.Sprintf("%s%s%d", baseID, timelineSegmentSep, seg)
+		if !exists(cand) {
+			return cand
+		}
+	}
+}
+
+func allocateUniqueThoughtID(thoughts []ThoughtBlock, baseID string) string {
+	exists := func(cand string) bool {
+		for i := range thoughts {
+			if thoughts[i].ThoughtID == cand {
+				return true
+			}
+		}
+		return false
+	}
+	if !exists(baseID) {
+		return baseID
+	}
+	for seg := 1; ; seg++ {
+		cand := fmt.Sprintf("%s%s%d", baseID, timelineSegmentSep, seg)
+		if !exists(cand) {
+			return cand
+		}
+	}
+}
+
+func findOrScopeTimelineMessageForEvent(messages []TimelineMessage, turnID, msgID string, evSeq uint64) (idx int, resolvedID string, preBarrierIdx int) {
+	preBarrierIdx = -1
+	if turnID == "" {
+		matchedIdx := -1
+		matchedID := ""
+		for i := len(messages) - 1; i >= 0; i-- {
+			if matchesScopedTimelineID(messages[i].ID, "", msgID) {
+				if hasUserBarrierBetween(messages, i, evSeq) {
+					if preBarrierIdx < 0 {
+						preBarrierIdx = i
+					}
+					continue
+				}
+				if matchedIdx < 0 {
+					matchedIdx = i
+					matchedID = messages[i].ID
+				}
+			}
+		}
+		if matchedIdx >= 0 {
+			return matchedIdx, matchedID, preBarrierIdx
+		}
+		if preBarrierIdx >= 0 {
+			return -1, allocateUniqueTimelineMessageID(messages, msgID), preBarrierIdx
+		}
+		return -1, msgID, -1
 	}
 
 	scopedID := turnID + ":" + msgID
 	hasOtherTurnSameID := false
+	matchedIdx := -1
+	matchedID := ""
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := &messages[i]
-		if m.TurnID == turnID && (m.ID == msgID || m.ID == scopedID) {
-			return i, m.ID
+		sameTurnMatch := m.TurnID == turnID && matchesScopedTimelineID(m.ID, turnID, msgID)
+		unkeyedMatch := m.TurnID == "" && matchesScopedTimelineID(m.ID, "", msgID)
+		if sameTurnMatch || unkeyedMatch {
+			if hasUserBarrierBetween(messages, i, evSeq) {
+				if preBarrierIdx < 0 {
+					preBarrierIdx = i
+				}
+				continue
+			}
+			if matchedIdx < 0 {
+				matchedIdx = i
+				matchedID = m.ID
+			}
+			continue
 		}
-		if m.TurnID == "" && m.ID == msgID {
-			return i, m.ID
-		}
-		if m.ID == msgID && m.TurnID != "" && m.TurnID != turnID {
+		if m.TurnID != "" && m.TurnID != turnID && matchesScopedTimelineID(m.ID, "", msgID) {
 			hasOtherTurnSameID = true
 		}
 	}
-	if hasOtherTurnSameID {
-		return -1, scopedID
+	if matchedIdx >= 0 {
+		return matchedIdx, matchedID, preBarrierIdx
 	}
-	return -1, msgID
+	baseID := msgID
+	if hasOtherTurnSameID {
+		baseID = scopedID
+	}
+	if preBarrierIdx >= 0 {
+		return -1, allocateUniqueTimelineMessageID(messages, baseID), preBarrierIdx
+	}
+	return -1, baseID, -1
 }
 
-func findOrScopeThoughtBlock(thoughts []ThoughtBlock, turnID, thoughtID string) (int, string) {
+func findOrScopeThoughtBlockForEvent(
+	thoughts []ThoughtBlock,
+	messages []TimelineMessage,
+	turnID, thoughtID string,
+	evSeq uint64,
+	hasDelta bool,
+) (int, string) {
 	if turnID == "" {
+		openPreBarrierIdx := -1
+		hadCollision := false
 		for i := len(thoughts) - 1; i >= 0; i-- {
-			if thoughts[i].ThoughtID == thoughtID {
-				return i, thoughtID
+			if !matchesScopedTimelineID(thoughts[i].ThoughtID, "", thoughtID) {
+				continue
 			}
+			if hasUserBarrierBetweenSeqs(messages, thoughts[i].Seq, evSeq) {
+				hadCollision = true
+				if !hasDelta && !thoughts[i].Completed && openPreBarrierIdx < 0 {
+					openPreBarrierIdx = i
+				}
+				continue
+			}
+			if hasDelta && thoughts[i].Completed {
+				hadCollision = true
+				continue
+			}
+			return i, thoughts[i].ThoughtID
+		}
+		if openPreBarrierIdx >= 0 {
+			return openPreBarrierIdx, thoughts[openPreBarrierIdx].ThoughtID
+		}
+		if hadCollision {
+			return -1, allocateUniqueThoughtID(thoughts, thoughtID)
 		}
 		return -1, thoughtID
 	}
 
 	scopedID := turnID + ":" + thoughtID
 	hasOtherTurnSameID := false
+	openPreBarrierIdx := -1
+	hadCollision := false
 	for i := len(thoughts) - 1; i >= 0; i-- {
 		t := &thoughts[i]
-		if t.TurnID == turnID && (t.ThoughtID == thoughtID || t.ThoughtID == scopedID) {
+		sameTurnMatch := t.TurnID == turnID && matchesScopedTimelineID(t.ThoughtID, turnID, thoughtID)
+		unkeyedMatch := t.TurnID == "" && matchesScopedTimelineID(t.ThoughtID, "", thoughtID)
+		if sameTurnMatch || unkeyedMatch {
+			if hasUserBarrierBetweenSeqs(messages, t.Seq, evSeq) {
+				hadCollision = true
+				if !hasDelta && !t.Completed && openPreBarrierIdx < 0 {
+					openPreBarrierIdx = i
+				}
+				continue
+			}
+			if hasDelta && t.Completed {
+				hadCollision = true
+				continue
+			}
 			return i, t.ThoughtID
 		}
-		if t.TurnID == "" && t.ThoughtID == thoughtID {
-			return i, t.ThoughtID
-		}
-		if t.ThoughtID == thoughtID && t.TurnID != "" && t.TurnID != turnID {
+		if t.TurnID != "" && t.TurnID != turnID && matchesScopedTimelineID(t.ThoughtID, "", thoughtID) {
 			hasOtherTurnSameID = true
 		}
 	}
-	if hasOtherTurnSameID {
-		return -1, scopedID
+	if openPreBarrierIdx >= 0 {
+		return openPreBarrierIdx, thoughts[openPreBarrierIdx].ThoughtID
 	}
-	return -1, thoughtID
+	baseID := thoughtID
+	if hasOtherTurnSameID {
+		baseID = scopedID
+	}
+	if hadCollision {
+		return -1, allocateUniqueThoughtID(thoughts, baseID)
+	}
+	return -1, baseID
 }
 
 func turnHarnessForTimeline(tl *SessionTimeline, turnID string) protocol.HarnessKind {

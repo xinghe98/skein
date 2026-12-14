@@ -521,10 +521,11 @@ func BuildInterleavedTimeline(
 				PeerTrigger:            clonePeerTurnTrigger(peerTriggerByTurn[strings.TrimSpace(turnID)]),
 			}
 			lastAssistantIdx = len(normalEntries)
+			effSeq, effTS := effectiveMessageOrderAnchor(msg)
 			normalEntries = append(normalEntries, indexedTimelineEntry{
 				item: block,
-				seq:  msg.Seq,
-				ts:   msg.Timestamp,
+				seq:  effSeq,
+				ts:   effTS,
 			})
 		}
 	}
@@ -679,25 +680,37 @@ func BuildInterleavedTimeline(
 		if peerKeyID == "" {
 			peerKeyID = fmt.Sprintf("%s-%d-%d", tl.SessionID, pm.DeliveredSeq, idx)
 		}
+		isWoke := rawPeerID != "" && wokePeerIDs[rawPeerID]
+		isSteered := rawPeerID != "" && steeredPeerIDs[rawPeerID]
 		item := TimelineRenderItem{
 			Key:             "peer-" + peerKeyID,
 			Kind:            TimelineKindPeer,
 			PeerMessage:     &pmCopy,
 			PeerDirection:   ResolvePeerDirection(tl.SessionID, pmCopy),
-			PeerWokeTurn:    rawPeerID != "" && wokePeerIDs[rawPeerID],
-			PeerSteeredTurn: rawPeerID != "" && steeredPeerIDs[rawPeerID],
+			PeerWokeTurn:    isWoke,
+			PeerSteeredTurn: isSteered,
 		}
 		if replyCtx, ok := ResolvePeerReplyContextWithIndex(pmCopy, peersByID, nil, nil); ok {
 			item.PeerReplySender = replyCtx.SenderTag
 			item.PeerReplyPreview = replyCtx.Preview
 		}
+		var trigSeq uint64
+		var trigTS time.Time
+		if rawPeerID != "" {
+			trigSeq = triggerSeqByPeerID[rawPeerID]
+			trigTS = triggerTSByPeerID[rawPeerID]
+		}
 		entrySeq := pm.DeliveredSeq
-		if entrySeq == 0 && rawPeerID != "" {
-			entrySeq = triggerSeqByPeerID[rawPeerID]
+		if (isWoke || isSteered) && trigSeq > 0 {
+			entrySeq = trigSeq
+		} else if entrySeq == 0 {
+			entrySeq = trigSeq
 		}
 		entryTS := pm.CreatedAt
-		if entryTS.IsZero() && rawPeerID != "" {
-			entryTS = triggerTSByPeerID[rawPeerID]
+		if (isWoke || isSteered) && !trigTS.IsZero() {
+			entryTS = trigTS
+		} else if entryTS.IsZero() {
+			entryTS = trigTS
 		}
 		peerEntries = append(peerEntries, indexedTimelineEntry{
 			item: item,
@@ -722,7 +735,7 @@ func BuildInterleavedTimeline(
 	for ni < len(normalEntries) && pi < len(peerEntries) {
 		p := peerEntries[pi]
 		n := normalEntries[ni]
-		if peerBeforeNormal(p.seq, p.ts, n.seq, n.ts) {
+		if peerEntryBeforeNormalEntry(p, n) {
 			merged = append(merged, p.item)
 			pi++
 		} else {
@@ -1648,12 +1661,40 @@ func orderPeerMessagesForPresenter(in []protocol.PeerMessage) []protocol.PeerMes
 	return out
 }
 
+func effectiveMessageOrderAnchor(m TimelineMessage) (uint64, time.Time) {
+	seq := m.Seq
+	if m.LastSeq > seq {
+		seq = m.LastSeq
+	}
+	ts := m.Timestamp
+	if !m.UpdatedAt.IsZero() && (ts.IsZero() || m.UpdatedAt.After(ts)) {
+		ts = m.UpdatedAt
+	}
+	return seq, ts
+}
+
 func peerBeforeNormal(pSeq uint64, pTs time.Time, nSeq uint64, nTs time.Time) bool {
 	if !pTs.IsZero() && !nTs.IsZero() && !pTs.Equal(nTs) {
 		return pTs.Before(nTs)
 	}
 	if pSeq > 0 && nSeq > 0 && pSeq != nSeq {
 		return pSeq < nSeq
+	}
+	return false
+}
+
+func peerEntryBeforeNormalEntry(p, n indexedTimelineEntry) bool {
+	if !p.ts.IsZero() && !n.ts.IsZero() && !p.ts.Equal(n.ts) {
+		return p.ts.Before(n.ts)
+	}
+	if p.seq > 0 && n.seq > 0 && p.seq != n.seq {
+		return p.seq < n.seq
+	}
+	// When a peer-woken or peer-steered card shares the exact anchor timestamp/seq of an
+	// assistant block (e.g., synthetic worklog placeholder anchored on lastUserSeq/lastUserTS),
+	// place the triggering peer card directly before the assistant block.
+	if (p.item.PeerWokeTurn || p.item.PeerSteeredTurn) && n.item.Kind == TimelineKindAssistantTurn {
+		return true
 	}
 	return false
 }

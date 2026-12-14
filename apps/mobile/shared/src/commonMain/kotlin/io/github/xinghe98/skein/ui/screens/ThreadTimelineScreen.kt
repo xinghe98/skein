@@ -492,6 +492,20 @@ private fun peerBeforeNormal(pSeq: Long, pTsMs: Long, nSeq: Long, nTsMs: Long): 
     return false
 }
 
+private fun peerEntryBeforeNormalEntry(p: IndexedTimelineEntry, n: IndexedTimelineEntry): Boolean {
+    if (p.tsMs > 0L && n.tsMs > 0L && p.tsMs != n.tsMs) {
+        return p.tsMs < n.tsMs
+    }
+    if (p.seq > 0L && n.seq > 0L && p.seq != n.seq) {
+        return p.seq < n.seq
+    }
+    val peerItem = p.item as? TimelineDisplayItem.PeerMessageItem
+    if (peerItem != null && (peerItem.wokeTurn || peerItem.steeredTurn) && n.item is TimelineDisplayItem.AssistantTurnBlock) {
+        return true
+    }
+    return false
+}
+
 private fun orderIndexedTimelineEntries(entries: List<IndexedTimelineEntry>): List<IndexedTimelineEntry> {
     if (entries.size <= 1) return entries
     val allSeq = entries.all { it.seq > 0L }
@@ -878,8 +892,11 @@ internal fun buildInterleavedTimelineItems(
                     diffDeletions = 0,
                     peerTrigger = peerTriggerByTurn[trimmedTurnId],
                 )
+                val effectiveSeq = if (msg.lastSeq > msg.seq) msg.lastSeq else msg.seq
+                val updatedTsMs = parseTimelineTimestampMs(msg.updatedAt)
+                val effectiveTsMs = if (updatedTsMs > msgTsMs) updatedTsMs else msgTsMs
                 lastAssistantIdx = normalEntries.size
-                normalEntries.add(IndexedTimelineEntry(block, msg.seq, msgTsMs))
+                normalEntries.add(IndexedTimelineEntry(block, effectiveSeq, effectiveTsMs))
             }
         }
     }
@@ -1153,14 +1170,27 @@ internal fun buildInterleavedTimelineItems(
         val rawPeerId = pm.id.trim()
         val peerKey = "peer-${rawPeerId.ifBlank { "${timeline.sessionId}-${pm.deliveredSeq}-$idx" }}"
         val replyCtx = resolveReplyContextIndexed(pm)
-        val entrySeq = pm.deliveredSeq.takeIf { it > 0L } ?: triggerSeqByPeerId[rawPeerId] ?: 0L
-        val entryTsMs = parseTimelineTimestampMs(pm.createdAt).takeIf { it > 0L } ?: triggerTsByPeerId[rawPeerId] ?: 0L
+        val isWoke = rawPeerId.isNotEmpty() && rawPeerId in wokePeerIds
+        val isSteered = rawPeerId.isNotEmpty() && rawPeerId in steeredPeerIds
+        val trigSeq = triggerSeqByPeerId[rawPeerId] ?: 0L
+        val trigTsMs = triggerTsByPeerId[rawPeerId] ?: 0L
+        val pmTsMs = parseTimelineTimestampMs(pm.createdAt)
+        val entrySeq = if ((isWoke || isSteered) && trigSeq > 0L) {
+            trigSeq
+        } else {
+            pm.deliveredSeq.takeIf { it > 0L } ?: trigSeq
+        }
+        val entryTsMs = if ((isWoke || isSteered) && trigTsMs > 0L) {
+            trigTsMs
+        } else {
+            pmTsMs.takeIf { it > 0L } ?: trigTsMs
+        }
         IndexedTimelineEntry(
             item = TimelineDisplayItem.PeerMessageItem(
                 key = peerKey,
                 peerMessage = pm,
-                wokeTurn = rawPeerId.isNotEmpty() && rawPeerId in wokePeerIds,
-                steeredTurn = rawPeerId.isNotEmpty() && rawPeerId in steeredPeerIds,
+                wokeTurn = isWoke,
+                steeredTurn = isSteered,
                 replyToSender = replyCtx?.senderTag.orEmpty(),
                 replyToPreview = replyCtx?.preview.orEmpty(),
             ),
@@ -1197,7 +1227,7 @@ internal fun buildInterleavedTimelineItems(
     while (ni < normalEntries.size && pi < peerEntries.size) {
         val p = peerEntries[pi]
         val n = normalEntries[ni]
-        if (peerBeforeNormal(p.seq, p.tsMs, n.seq, n.tsMs)) {
+        if (peerEntryBeforeNormalEntry(p, n)) {
             merged.add(p.item)
             pi++
         } else {
@@ -1764,9 +1794,11 @@ internal fun computeTimelineContentFingerprint(timeline: SessionTimeline): Timel
         if (m.streaming) streamingMessageCount++
         messagesMetaHash = 31 * messagesMetaHash + m.id.hashCode()
         messagesMetaHash = 31 * messagesMetaHash + m.seq.hashCode()
+        messagesMetaHash = 31 * messagesMetaHash + m.lastSeq.hashCode()
         messagesMetaHash = 31 * messagesMetaHash + m.turnId.hashCode()
         messagesMetaHash = 31 * messagesMetaHash + m.role.hashCode()
         messagesMetaHash = 31 * messagesMetaHash + m.harness.hashCode()
+        messagesMetaHash = 31 * messagesMetaHash + m.updatedAt.hashCode()
         messagesMetaHash = 31 * messagesMetaHash + contentLen
         messagesMetaHash = 31 * messagesMetaHash + m.attachments.size
         messagesMetaHash = 31 * messagesMetaHash + m.annotations.size
@@ -1776,6 +1808,8 @@ internal fun computeTimelineContentFingerprint(timeline: SessionTimeline): Timel
             tailAndStreamingMessageHash = 31 * tailAndStreamingMessageHash + m.id.hashCode()
             tailAndStreamingMessageHash = 31 * tailAndStreamingMessageHash + fastStringHash(m.content)
             tailAndStreamingMessageHash = 31 * tailAndStreamingMessageHash + m.timestamp.hashCode()
+            tailAndStreamingMessageHash = 31 * tailAndStreamingMessageHash + m.lastSeq.hashCode()
+            tailAndStreamingMessageHash = 31 * tailAndStreamingMessageHash + m.updatedAt.hashCode()
             if (m.attachments.isNotEmpty()) {
                 tailAndStreamingMessageHash = 31 * tailAndStreamingMessageHash + m.attachments.hashCode()
             }

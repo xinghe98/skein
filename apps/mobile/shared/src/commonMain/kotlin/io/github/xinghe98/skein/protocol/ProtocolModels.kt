@@ -340,12 +340,15 @@ data class PairingBundle(
     val hasRelayFallback: Boolean get() = relay != null && relay.relayUrl.isNotBlank() && relay.routeId.isNotBlank()
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class HostInfo(
     val id: String = "",
     val name: String = "",
     val mode: String = ProtocolConstants.TRANSPORT_WSS,
     val address: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("address_candidates") val addressCandidates: List<String> = emptyList(),
     @SerialName("relay_url") val relayUrl: String = "",
     @SerialName("relay_route_id") val relayRouteId: String = "",
     @SerialName("cert_fingerprint_sha256") val certFingerprintSha256: String = "",
@@ -605,6 +608,8 @@ data class TimelineMessage(
     @SerialName("client_msg_id") val clientMsgId: String = "",
     val timestamp: String = "",
     val harness: String = "",
+    @SerialName("last_seq") val lastSeq: Long = 0L,
+    @SerialName("updated_at") val updatedAt: String = "",
 )
 
 @Serializable

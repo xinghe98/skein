@@ -167,12 +167,17 @@ func writeAtomicSecretFile(dir, dstPath string, content []byte) error {
 }
 
 // WSSDialer connects over TLS 1.3 (`wss://`) with mandatory Ed25519 leaf
-// certificate SHA-256 fingerprint pinning.
-type WSSDialer struct{}
+// certificate SHA-256 fingerprint pinning, TLS 1.3 session resumption, and
+// RFC 7692 permessage-deflate compression.
+type WSSDialer struct {
+	sessionCache tls.ClientSessionCache
+}
 
 // NewWSSDialer constructs a pinned TLS 1.3 WSS Dialer.
 func NewWSSDialer() *WSSDialer {
-	return &WSSDialer{}
+	return &WSSDialer{
+		sessionCache: tls.NewLRUClientSessionCache(64),
+	}
 }
 
 // Mode returns protocol.TransportWSS.
@@ -191,9 +196,15 @@ func (d *WSSDialer) Dial(ctx context.Context, cfg EndpointConfig) (Stream, error
 	normalizedExpected, expectedValid := normalizeCertPin(cfg.CertFingerprintSHA256)
 	var capturedPinErr *protocol.RPCError
 
+	var sessionCache tls.ClientSessionCache
+	if d != nil {
+		sessionCache = d.sessionCache
+	}
+
 	tlsCfg := &tls.Config{
 		MinVersion:         tls.VersionTLS13,
 		InsecureSkipVerify: true, // Standard CA chain bypassed strictly in favor of mandatory SHA-256 leaf pinning below.
+		ClientSessionCache: sessionCache,
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			actualFP := ""
 			if len(cs.PeerCertificates) > 0 {
@@ -218,7 +229,13 @@ func (d *WSSDialer) Dial(ctx context.Context, cfg EndpointConfig) (Stream, error
 	}
 
 	tr := &http.Transport{
-		TLSClientConfig: tlsCfg,
+		Proxy:               nil, // Never hijack private intranet/VPN IPs via system HTTP proxy
+		TLSClientConfig:     tlsCfg,
+		TLSHandshakeTimeout: 8 * time.Second,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 15 * time.Second,
+		}).DialContext,
 	}
 
 	hdr := make(http.Header)
@@ -227,8 +244,9 @@ func (d *WSSDialer) Dial(ctx context.Context, cfg EndpointConfig) (Stream, error
 	}
 
 	conn, resp, err := websocket.Dial(ctx, wssURL, &websocket.DialOptions{
-		HTTPClient: &http.Client{Transport: tr},
-		HTTPHeader: hdr,
+		HTTPClient:      &http.Client{Transport: tr},
+		HTTPHeader:      hdr,
+		CompressionMode: websocket.CompressionContextTakeover,
 	})
 	if err != nil {
 		tr.CloseIdleConnections()

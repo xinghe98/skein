@@ -825,12 +825,24 @@ func (app *App) ensureThreadTimelineHydrated(th *threadItem) {
 	}()
 }
 
+func (app *App) hasLocalConnectStateDrift() bool {
+	if app == nil {
+		return false
+	}
+	app.poolMu.Lock()
+	drift := app.bootConnecting != app.lastSyncedBootConnecting ||
+		app.localConnectInFlight != app.lastSyncedLocalConnectInFlight ||
+		app.localConnectErr != app.lastSyncedLocalConnectErr
+	app.poolMu.Unlock()
+	return drift
+}
+
 func (app *App) syncFromPoolIfNeeded() {
 	if app.pool == nil {
 		return
 	}
-	// Always sync when dirty or when optimistic/syncing transitions might occur.
-	if app.poolDirty.Swap(false) || !app.poolEverSynced {
+	// Always sync when dirty, unsynced, or when local boot/connect status transitioned.
+	if app.poolDirty.Swap(false) || !app.poolEverSynced || app.hasLocalConnectStateDrift() {
 		app.syncFromPool()
 	}
 }
@@ -1262,6 +1274,19 @@ func (app *App) syncFromPool() {
 	}
 	wasSynced := app.poolEverSynced
 	wasUsingLivePool := app.usingLivePool
+	app.poolMu.Lock()
+	curBootConnecting := app.bootConnecting
+	curLocalConnectInFlight := app.localConnectInFlight
+	curLocalConnectErr := app.localConnectErr
+	app.poolMu.Unlock()
+	bootConnectingChanged := curBootConnecting != app.lastSyncedBootConnecting
+	localConnectChanged := bootConnectingChanged ||
+		curLocalConnectInFlight != app.lastSyncedLocalConnectInFlight ||
+		curLocalConnectErr != app.lastSyncedLocalConnectErr
+	app.lastSyncedBootConnecting = curBootConnecting
+	app.lastSyncedLocalConnectInFlight = curLocalConnectInFlight
+	app.lastSyncedLocalConnectErr = curLocalConnectErr
+
 	prevHosts := app.hosts
 	prevProjects := app.projects
 	prevFlatOrder := collectThreadIDs(app.flatThreads)
@@ -1360,15 +1385,12 @@ func (app *App) syncFromPool() {
 			app.diffState.Refresh()
 		}
 		app.syncArchivedModalWithActiveSessions(prevActiveSessionIDs, snap.Sessions)
-		app.poolMu.Lock()
-		connecting := app.bootConnecting
-		app.poolMu.Unlock()
-		if !connecting {
+		if !curBootConnecting {
 			app.openProjectModal(true)
 		}
 		app.notifyWorkspace()
 		app.notifyOverlay()
-		if hostsChanged {
+		if hostsChanged || localConnectChanged {
 			app.notifySettings()
 		}
 		if newlyLiveHost && app.isUsagePageVisible() {
@@ -1917,6 +1939,9 @@ func (app *App) syncFromPool() {
 			app.applyDefaultRightTabForProject(pg)
 		}
 		diffChanged, planChanged = app.syncActiveThreadPanelsDelta(activeTh, snap, fullSnapshot || changedSessions[activeTh.ID])
+		if !curBootConnecting && (activeThreadSwitched || newlyLiveHost || bootConnectingChanged) {
+			app.ensureThreadTimelineHydrated(activeTh)
+		}
 	} else if pg := app.activeProject(); pg != nil {
 		app.applyDefaultRightTabForProject(pg)
 	}
@@ -1946,7 +1971,7 @@ func (app *App) syncFromPool() {
 		app.peerSteerOnConflict != prevPeerSteer
 	app.emitLifecycleHooksFromSnapshotDelta(snap, changedSessions, fullSnapshot)
 
-	if !wasSynced || !wasUsingLivePool {
+	if !wasSynced || !wasUsingLivePool || bootConnectingChanged {
 		app.notifyWorkspace()
 		app.notifySettings()
 		app.notifyOverlay()
@@ -1960,7 +1985,7 @@ func (app *App) syncFromPool() {
 	app.disableAnimationsIfHeadless()
 	app.syncActiveThreadIDSig()
 
-	if hostsChanged || projectsChanged || activeThreadSwitched || activeHeaderChanged || diffChanged {
+	if hostsChanged || projectsChanged || activeThreadSwitched || activeHeaderChanged || diffChanged || localConnectChanged {
 		bumpRev(app.shellRev)
 	}
 	if hostsChanged || projectsChanged || sidebarChanged || activeThreadSwitched {
@@ -1989,10 +2014,10 @@ func (app *App) syncFromPool() {
 	if activeThreadSwitched || securityAlertOpened || hostsChanged || activeComposerChanged {
 		bumpRev(app.vimRev)
 	}
-	if hostsChanged || peerPolicyChanged || projectsChanged {
+	if hostsChanged || peerPolicyChanged || projectsChanged || localConnectChanged {
 		bumpRev(app.settingsRev)
 	}
-	if securityAlertOpened || hostsChanged || projectsChanged || diffChanged ||
+	if securityAlertOpened || hostsChanged || projectsChanged || diffChanged || localConnectChanged ||
 		(autocompleteOpen && (activeSessionChanged || sidebarChanged)) ||
 		app.hasComposerNonModalPopoverOpen() || app.pickerOpen.Peek() || app.remoteModalOpen.Peek() {
 		bumpRev(app.overlayRev)
@@ -2582,6 +2607,90 @@ func peerBeforeNormal(pSeq uint64, pTS time.Time, nSeq uint64, nTS time.Time) bo
 	return false
 }
 
+func peerBuildEntryBeforeNormalEntry(p, n timelineBuildEntry) bool {
+	if !p.ts.IsZero() && !n.ts.IsZero() && !p.ts.Equal(n.ts) {
+		return p.ts.Before(n.ts)
+	}
+	if p.seq > 0 && n.seq > 0 && p.seq != n.seq {
+		return p.seq < n.seq
+	}
+	if p.msg != nil && p.msg.PeerCard != nil &&
+		(p.msg.PeerCard.WokeTurn || p.msg.PeerCard.SteeredTurn) &&
+		n.msg != nil && n.msg.Role == protocol.RoleAssistant {
+		return true
+	}
+	return false
+}
+
+func orderDesktopPeerEntries(entries []timelineBuildEntry) {
+	if len(entries) <= 1 {
+		return
+	}
+	allSeq := true
+	allTS := true
+	for _, e := range entries {
+		if e.seq == 0 {
+			allSeq = false
+		}
+		if e.ts.IsZero() {
+			allTS = false
+		}
+	}
+	switch {
+	case allTS:
+		sort.SliceStable(entries, func(i, j int) bool {
+			if !entries[i].ts.Equal(entries[j].ts) {
+				return entries[i].ts.Before(entries[j].ts)
+			}
+			if entries[i].seq > 0 && entries[j].seq > 0 && entries[i].seq != entries[j].seq {
+				return entries[i].seq < entries[j].seq
+			}
+			return false
+		})
+	case allSeq:
+		sort.SliceStable(entries, func(i, j int) bool {
+			return entries[i].seq < entries[j].seq
+		})
+	}
+}
+
+func orderDesktopTimelineMessages(in []client.TimelineMessage) []client.TimelineMessage {
+	if len(in) <= 1 {
+		return in
+	}
+	allSeq := true
+	alreadySorted := true
+	for i, m := range in {
+		if m.Seq == 0 {
+			allSeq = false
+			break
+		}
+		if i > 0 && m.Seq < in[i-1].Seq {
+			alreadySorted = false
+		}
+	}
+	if !allSeq || alreadySorted {
+		return in
+	}
+	out := slices.Clone(in)
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Seq < out[j].Seq
+	})
+	return out
+}
+
+func effectiveDesktopMessageAnchor(m client.TimelineMessage) (uint64, time.Time) {
+	seq := m.Seq
+	if m.LastSeq > seq {
+		seq = m.LastSeq
+	}
+	ts := m.Timestamp
+	if !m.UpdatedAt.IsZero() && (ts.IsZero() || m.UpdatedAt.After(ts)) {
+		ts = m.UpdatedAt
+	}
+	return seq, ts
+}
+
 func clonePeerTrigger(t *client.PeerTurnTrigger) *client.PeerTurnTrigger {
 	if t == nil {
 		return nil
@@ -2965,6 +3074,8 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 	peerTriggerByTurn := make(map[string]*client.PeerTurnTrigger)
 	wokePeerIDs := make(map[string]bool)
 	steeredPeerIDs := make(map[string]bool)
+	triggerSeqByPeerID := make(map[string]uint64)
+	triggerTSByPeerID := make(map[string]time.Time)
 
 	usedThoughtTurns := make(map[string]bool)
 	usedToolTurns := make(map[string]bool)
@@ -2975,11 +3086,91 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 	lastUserTurnID := ""
 	var lastUserTimestamp time.Time
 	var lastUserHarness protocol.HarnessKind
-	for _, m := range tl.Messages {
+	pendingUserTurnID := ""
+
+	emitPendingTurnCard := func(turnID string) {
+		var agg *aggregatedThought
+		if !usedThoughtTurns[turnID] {
+			agg = thoughtByTurn[turnID]
+		}
+		var tcs []client.ToolCallState
+		if !usedToolTurns[turnID] {
+			tcs = toolsByTurn[turnID]
+		}
+		var wls []protocol.WorkLogPayload
+		if !usedWorkLogTurns[turnID] {
+			wls = workLogByTurn[turnID]
+		}
+		if (agg == nil || !agg.hasAny) && len(tcs) == 0 && len(wls) == 0 {
+			return
+		}
+		if agg != nil && agg.hasAny {
+			usedThoughtTurns[turnID] = true
+		}
+		if len(tcs) > 0 {
+			usedToolTurns[turnID] = true
+		}
+		if len(wls) > 0 {
+			usedWorkLogTurns[turnID] = true
+		}
+		key := pendingTurnMsgKey(sess.ID, turnID)
+		assistantTurnSeen[turnID] = true
+		pendingCard := &timelineMessage{
+			ID:             stableIntID(key),
+			MsgKey:         key,
+			TurnID:         turnID,
+			Role:           protocol.RoleAssistant,
+			Harness:        resolveTimelineHarness(harnessByTurn[turnID], sess.Harness),
+			ThoughtOpen:    app.thoughtExpanded[key],
+			ToolCalls:      append([]client.ToolCallState(nil), tcs...),
+			WorkLogEntries: append([]protocol.WorkLogPayload(nil), wls...),
+			PeerTrigger:    clonePeerTrigger(peerTriggerByTurn[turnID]),
+		}
+		if agg != nil && agg.hasAny {
+			applyAggregatedThought(pendingCard, agg)
+			if pendingCard.ThoughtStreaming && pendingCard.ThoughtStartedAt.IsZero() {
+				if turnID == lastUserTurnID && !lastUserTimestamp.IsZero() {
+					pendingCard.ThoughtStartedAt = lastUserTimestamp
+				} else {
+					pendingCard.ThoughtStartedAt = sess.UpdatedAt
+				}
+			}
+		}
+		pendingCard.Done = !pendingCard.ThoughtStreaming && !hasActiveToolCall(pendingCard.ToolCalls) && sess.Status != protocol.SessionRunning
+		var pendingSeq uint64
+		var pendingTS time.Time
+		if rawTh := rawThoughtsByTurn[turnID]; len(rawTh) > 0 && rawTh[0].Seq > 0 {
+			pendingSeq = rawTh[0].Seq
+		}
+		if agg != nil && agg.hasAny && !agg.startedAt.IsZero() {
+			pendingTS = agg.startedAt
+		}
+		if len(tcs) > 0 {
+			if pendingSeq == 0 || (tcs[0].Seq > 0 && tcs[0].Seq < pendingSeq) {
+				pendingSeq = tcs[0].Seq
+			}
+			if pendingTS.IsZero() || (!tcs[0].Timestamp.IsZero() && tcs[0].Timestamp.Before(pendingTS)) {
+				pendingTS = tcs[0].Timestamp
+			}
+		}
+		lastAssistant = pendingCard
+		normalEntries = append(normalEntries, timelineBuildEntry{
+			msg: pendingCard,
+			seq: pendingSeq,
+			ts:  pendingTS,
+		})
+	}
+
+	orderedMessages := orderDesktopTimelineMessages(tl.Messages)
+	for _, m := range orderedMessages {
 		if m.TurnID != "" && m.Harness != "" {
 			harnessByTurn[m.TurnID] = m.Harness
 		}
 		if m.Role == protocol.RoleUser {
+			if strings.TrimSpace(pendingUserTurnID) != "" && pendingUserTurnID != m.TurnID {
+				emitPendingTurnCard(pendingUserTurnID)
+				pendingUserTurnID = ""
+			}
 			if trigger, ok := client.ParsePeerTurnPrompt(m.Content, m.Steered); ok && trigger != nil {
 				trigID := strings.TrimSpace(trigger.MessageID)
 				if trigID != "" {
@@ -2995,6 +3186,7 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 					}
 				}
 				if !m.Steered {
+					pendingUserTurnID = m.TurnID
 					lastUserTurnID = m.TurnID
 					lastUserTimestamp = m.Timestamp
 					lastUserHarness = m.Harness
@@ -3003,8 +3195,14 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 					if _, exists := peerMsgByID[trigID]; exists {
 						if m.Steered {
 							steeredPeerIDs[trigID] = true
-						} else {
+						} else if !trigger.OverlapNotice {
 							wokePeerIDs[trigID] = true
+						}
+						if m.Seq > 0 && triggerSeqByPeerID[trigID] == 0 {
+							triggerSeqByPeerID[trigID] = m.Seq
+						}
+						if !m.Timestamp.IsZero() && triggerTSByPeerID[trigID].IsZero() {
+							triggerTSByPeerID[trigID] = m.Timestamp
 						}
 						continue
 					}
@@ -3021,8 +3219,14 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 					}
 					if m.Steered {
 						steeredPeerIDs[synthID] = true
-					} else {
+					} else if !trigger.OverlapNotice {
 						wokePeerIDs[synthID] = true
+					}
+					if m.Seq > 0 && triggerSeqByPeerID[synthID] == 0 {
+						triggerSeqByPeerID[synthID] = m.Seq
+					}
+					if !m.Timestamp.IsZero() && triggerTSByPeerID[synthID].IsZero() {
+						triggerTSByPeerID[synthID] = m.Timestamp
 					}
 				} else {
 					allPeerMsgs = append(allPeerMsgs, synth)
@@ -3078,11 +3282,17 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 			Steered:        m.Steered,
 		}
 		if m.Role == protocol.RoleUser && !m.Steered {
+			pendingUserTurnID = m.TurnID
 			lastUserTurnID = m.TurnID
 			lastUserTimestamp = m.Timestamp
 			lastUserHarness = m.Harness
 		}
+		entrySeq := m.Seq
+		entryTS := m.Timestamp
 		if m.Role == protocol.RoleAssistant {
+			if strings.TrimSpace(m.TurnID) != "" && m.TurnID == pendingUserTurnID {
+				pendingUserTurnID = ""
+			}
 			tm.Harness = resolveTimelineHarness(m.Harness, sess.Harness)
 			if m.TurnID != "" {
 				assistantTurnSeen[m.TurnID] = true
@@ -3115,11 +3325,12 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 				}
 			}
 			lastAssistant = tm
+			entrySeq, entryTS = effectiveDesktopMessageAnchor(m)
 		}
 		normalEntries = append(normalEntries, timelineBuildEntry{
 			msg: tm,
-			seq: m.Seq,
-			ts:  m.Timestamp,
+			seq: entrySeq,
+			ts:  entryTS,
 		})
 	}
 
@@ -3146,62 +3357,7 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 		}
 	}
 	for _, turnID := range unattachedTurnOrder {
-		var agg *aggregatedThought
-		if !usedThoughtTurns[turnID] {
-			agg = thoughtByTurn[turnID]
-		}
-		var tcs []client.ToolCallState
-		if !usedToolTurns[turnID] {
-			tcs = toolsByTurn[turnID]
-		}
-		var wls []protocol.WorkLogPayload
-		if !usedWorkLogTurns[turnID] {
-			wls = workLogByTurn[turnID]
-			if len(wls) > 0 {
-				usedWorkLogTurns[turnID] = true
-			}
-		}
-		key := pendingTurnMsgKey(sess.ID, turnID)
-		assistantTurnSeen[turnID] = true
-		pendingCard := &timelineMessage{
-			ID:             stableIntID(key),
-			MsgKey:         key,
-			TurnID:         turnID,
-			Role:           protocol.RoleAssistant,
-			Harness:        resolveTimelineHarness(harnessByTurn[turnID], sess.Harness),
-			ThoughtOpen:    app.thoughtExpanded[key],
-			ToolCalls:      append([]client.ToolCallState(nil), tcs...),
-			WorkLogEntries: append([]protocol.WorkLogPayload(nil), wls...),
-			PeerTrigger:    clonePeerTrigger(peerTriggerByTurn[turnID]),
-		}
-		if agg != nil && agg.hasAny {
-			applyAggregatedThought(pendingCard, agg)
-			if pendingCard.ThoughtStreaming && pendingCard.ThoughtStartedAt.IsZero() {
-				if turnID == lastUserTurnID && !lastUserTimestamp.IsZero() {
-					pendingCard.ThoughtStartedAt = lastUserTimestamp
-				} else {
-					pendingCard.ThoughtStartedAt = sess.UpdatedAt
-				}
-			}
-		}
-		pendingCard.Done = !pendingCard.ThoughtStreaming && !hasActiveToolCall(pendingCard.ToolCalls) && sess.Status != protocol.SessionRunning
-		var pendingSeq uint64
-		var pendingTS time.Time
-		if agg != nil && agg.hasAny && !agg.startedAt.IsZero() {
-			pendingTS = agg.startedAt
-		}
-		if len(tcs) > 0 {
-			pendingSeq = tcs[0].Seq
-			if pendingTS.IsZero() {
-				pendingTS = tcs[0].Timestamp
-			}
-		}
-		lastAssistant = pendingCard
-		normalEntries = append(normalEntries, timelineBuildEntry{
-			msg: pendingCard,
-			seq: pendingSeq,
-			ts:  pendingTS,
-		})
+		emitPendingTurnCard(turnID)
 	}
 
 	var unkeyedCard *timelineMessage
@@ -3428,6 +3584,8 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 		if !kind.Valid() {
 			kind = protocol.PeerMsgInfo
 		}
+		isWoke := pmID != "" && wokePeerIDs[pmID]
+		isSteered := pmID != "" && steeredPeerIDs[pmID]
 		card := &timelinePeerCard{
 			MessageID:            pm.ID,
 			ProjectID:            pm.ProjectID,
@@ -3450,14 +3608,32 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 			Summary:              client.SummarizePeerBody(pm.Body, 96),
 			Artifacts:            append([]string(nil), pm.Artifacts...),
 			HopDepth:             pm.HopDepth,
-			WokeTurn:             pmID != "" && wokePeerIDs[pmID],
-			SteeredTurn:          pmID != "" && steeredPeerIDs[pmID],
+			WokeTurn:             isWoke,
+			SteeredTurn:          isSteered,
 			DeliveredSeq:         pm.DeliveredSeq,
 			CreatedAt:            pm.CreatedAt,
 		}
 		if hasReply {
 			card.ReplyToSender = replyCtx.SenderTag
 			card.ReplyToPreview = replyCtx.Preview
+		}
+		var trigSeq uint64
+		var trigTS time.Time
+		if pmID != "" {
+			trigSeq = triggerSeqByPeerID[pmID]
+			trigTS = triggerTSByPeerID[pmID]
+		}
+		entrySeq := pm.DeliveredSeq
+		if (isWoke || isSteered) && trigSeq > 0 {
+			entrySeq = trigSeq
+		} else if entrySeq == 0 {
+			entrySeq = trigSeq
+		}
+		entryTS := pm.CreatedAt
+		if (isWoke || isSteered) && !trigTS.IsZero() {
+			entryTS = trigTS
+		} else if entryTS.IsZero() {
+			entryTS = trigTS
 		}
 		peerEntries = append(peerEntries, timelineBuildEntry{
 			msg: &timelineMessage{
@@ -3468,20 +3644,16 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 				Content:  pm.Body,
 				Done:     true,
 			},
-			seq: pm.DeliveredSeq,
-			ts:  pm.CreatedAt,
+			seq: entrySeq,
+			ts:  entryTS,
 		})
 	}
-	if len(peerEntries) > 1 {
-		sort.SliceStable(peerEntries, func(i, j int) bool {
-			return peerBeforeNormal(peerEntries[i].seq, peerEntries[i].ts, peerEntries[j].seq, peerEntries[j].ts)
-		})
-	}
+	orderDesktopPeerEntries(peerEntries)
 
 	out := make([]*timelineMessage, 0, len(normalEntries)+len(peerEntries)+len(tl.Optimistic))
 	ni, pi := 0, 0
 	for ni < len(normalEntries) && pi < len(peerEntries) {
-		if peerBeforeNormal(peerEntries[pi].seq, peerEntries[pi].ts, normalEntries[ni].seq, normalEntries[ni].ts) {
+		if peerBuildEntryBeforeNormalEntry(peerEntries[pi], normalEntries[ni]) {
 			out = append(out, peerEntries[pi].msg)
 			pi++
 		} else {

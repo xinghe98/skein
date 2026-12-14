@@ -77,6 +77,7 @@ type mockDaemonServer struct {
 	createSessSeq      int
 
 	harnesses       []protocol.HarnessInfo
+	wssCandidates   []string
 	onRefreshModels func(protocol.RefreshHarnessModelsParams) ([]protocol.HarnessInfo, *protocol.RPCError)
 
 	onWorktreeFiles     func(protocol.ListWorktreeFilesParams) (protocol.ListWorktreeFilesResult, *protocol.RPCError)
@@ -252,6 +253,7 @@ func (m *mockDaemonServer) dispatch(
 		m.mu.Lock()
 		curSeq := m.nextSeq
 		harnesses := append([]protocol.HarnessInfo(nil), m.harnesses...)
+		wssCandidates := append([]string(nil), m.wssCandidates...)
 		m.mu.Unlock()
 		if len(harnesses) == 0 {
 			harnesses = []protocol.HarnessInfo{
@@ -275,6 +277,7 @@ func (m *mockDaemonServer) dispatch(
 			DaemonVersion: "0.1.0-mock",
 			SchemaVersion: protocol.SchemaVersion,
 			CurrentSeq:    curSeq,
+			WSSCandidates: wssCandidates,
 			ZeroTelemetry: true,
 			Harnesses:     harnesses,
 		}, nil, false

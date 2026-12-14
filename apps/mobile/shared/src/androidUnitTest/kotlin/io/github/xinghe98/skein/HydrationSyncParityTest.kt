@@ -472,6 +472,71 @@ class HydrationSyncParityTest {
         }
 
     @Test
+    fun `boot or reconnect transition to live clears isAppConnecting and resumes incomplete open thread timeline without route switch`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = HostInfo(id = "host-boot-m", name = "dev", mode = ProtocolConstants.TRANSPORT_WSS, connected = false)
+            val connectingHost = HostState(
+                host = host,
+                activeMode = host.mode,
+                phase = ProtocolConstants.PHASE_CONNECTING_WSS,
+            )
+            val liveHost = HostState(
+                host = host.copy(connected = true),
+                activeMode = host.mode,
+                phase = ProtocolConstants.PHASE_LIVE,
+            )
+            val partialSess = Session(
+                id = "sess-boot-open",
+                hostId = host.id,
+                projectId = "proj-boot-m",
+                title = "Open Session During Boot",
+                status = ProtocolConstants.SESSION_IDLE,
+            )
+            val partialTl = SessionTimeline(
+                sessionId = partialSess.id,
+                messages = listOf(TimelineMessage(id = "m-p1", seq = 1L, content = "Page 1 partial")),
+                timelineIncomplete = true,
+            )
+            val client = RecordingHydrationClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(connectingHost),
+                        projects = listOf(Project(id = "proj-boot-m", hostId = host.id, name = "skein")),
+                        sessions = mapOf(partialSess.id to partialSess),
+                        timelines = mapOf(partialSess.id to partialTl),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            vm.openThread(partialSess.id)
+            assertTrue("expected isAppConnecting=true while host is connecting", vm.uiState.value.isAppConnecting)
+            assertEquals(DetailRoute.ThreadTimeline(partialSess.id), vm.uiState.value.detailRoute)
+            assertTrue("connecting host must not trigger premature timeline hydration", client.hydratedTimelines.isEmpty())
+
+            // Host transitions to LIVE without leaving the open session route:
+            // isAppConnecting must clear immediately and incomplete open timeline must resume backfill.
+            client.updateState { prev ->
+                prev.copy(
+                    snapshot = prev.snapshot.copy(
+                        hosts = listOf(liveHost),
+                    ),
+                )
+            }
+
+            assertFalse("expected isAppConnecting=false immediately once host reaches PHASE_LIVE", vm.uiState.value.isAppConnecting)
+            assertEquals(DetailRoute.ThreadTimeline(partialSess.id), vm.uiState.value.detailRoute)
+            assertEquals(listOf(host.id to partialSess.id), client.hydratedTimelines)
+
+            vm.close()
+        }
+
+    @Test
     fun `GomobileSwiftBridge matches protocol mobile_contract_gen json 1 to 1 including hydration methods`() {
         val contractFile = locateRepoFile("protocol/mobile_contract_gen.json")
         val swiftFile = locateRepoFile("apps/mobile/iosApp/SkeinApp/GomobileSwiftBridge.swift")

@@ -198,39 +198,117 @@ func rankScore(c HostAddrCandidate, preferredLANIP string) int {
 func classifyInterfaceAddr(ifaceName string, addr netip.Addr) HostAddrKind {
 	name := strings.ToLower(strings.TrimSpace(ifaceName))
 
-	// Explicitly recognize WireGuard / Tailscale VPN adapters first (even when
-	// backed by Wintun on Windows or utun on macOS).
+	// 1. Always demote known proxy TUN adapters first (e.g. "Clash VPN" or
+	// "Mihomo Wintun") so they are never promoted to VPN or LAN.
+	if isProxyNoiseInterfaceName(name) {
+		return AddrKindVirtual
+	}
+
+	// 2. Explicitly recognize intranet / mesh / corporate VPN adapters (even when
+	// backed by Wintun on Windows or tun/tap on Unix) and CGNAT 100.64.0.0/10.
 	if isVPNInterfaceName(name) || prefixCGNAT.Contains(addr) {
 		return AddrKindVPN
 	}
 
-	// Exclude/demote local virtual hypervisor, container, and proxy TUN adapters
-	// that phones on the LAN/VPN cannot route to.
+	// 3. Exclude/demote local virtual hypervisor, container, and generic unnamed
+	// Wintun adapters that phones on the LAN/VPN cannot route to.
 	if isVirtualNoiseInterfaceName(name) {
 		return AddrKindVirtual
 	}
 
+	// 4. Classify remaining routable IPv4 addresses into RFC1918 LAN vs Public.
 	if prefixLAN192.Contains(addr) || prefixLAN10.Contains(addr) || prefixLAN172.Contains(addr) {
 		return AddrKindLAN
 	}
 	return AddrKindPublic
 }
 
+func isProxyNoiseInterfaceName(lowerName string) bool {
+	if lowerName == "" {
+		return false
+	}
+	proxyTokens := []string{
+		"mihomo",
+		"clash",
+		"flclash",
+		"sing-box",
+		"singbox",
+		"nekobox",
+		"v2ray",
+		"metacube",
+		"surge",
+	}
+	for _, tok := range proxyTokens {
+		if strings.Contains(lowerName, tok) {
+			return true
+		}
+	}
+	return false
+}
+
 func isVPNInterfaceName(lowerName string) bool {
 	if lowerName == "" {
 		return false
 	}
-	if strings.Contains(lowerName, "wireguard") ||
-		strings.Contains(lowerName, "tailscale") ||
-		strings.Contains(lowerName, "zerotier") ||
-		strings.Contains(lowerName, "headscale") {
+	vpnTokens := []string{
+		"wireguard",
+		"tailscale",
+		"zerotier",
+		"headscale",
+		"openvpn",
+		"easytier",
+		"netbird",
+		"nebula",
+		"softether",
+		"pritunl",
+		"anyconnect",
+		"globalprotect",
+		"pangp",
+		"forti",
+		"sangfor",
+		"ivanti",
+		"pulse secure",
+		"mullvad",
+		"nordlynx",
+		"tap-windows",
+	}
+	for _, tok := range vpnTokens {
+		if strings.Contains(lowerName, tok) {
+			return true
+		}
+	}
+	// Unix WireGuard interface naming: wg, wg0, wg1, wg-home, wg_corp, etc.
+	if strings.HasPrefix(lowerName, "wg") && (len(lowerName) == 2 || isASCIIDigit(lowerName[2]) || lowerName[2] == '-' || lowerName[2] == '_') {
 		return true
 	}
-	// Unix WireGuard interface naming: wg0, wg1, wg-home, etc.
-	if strings.HasPrefix(lowerName, "wg") && (len(lowerName) == 2 || (lowerName[2] >= '0' && lowerName[2] <= '9') || lowerName[2] == '-' || lowerName[2] == '_') {
+	// ZeroTier Unix interface naming: zt0, zt-home, zt_corp, ztkl1a2b3c, etc.
+	if strings.HasPrefix(lowerName, "zt") && len(lowerName) >= 3 && isAllInterfaceTokenChars(lowerName[2:]) {
+		return true
+	}
+	// NetBird interface naming: wt0, wt1, etc.
+	if strings.HasPrefix(lowerName, "wt") && len(lowerName) >= 3 && isASCIIDigit(lowerName[2]) {
+		return true
+	}
+	// Unix TUN/TAP VPN interface naming: tun0, tun1, tap0, tap1, etc.
+	if (strings.HasPrefix(lowerName, "tun") || strings.HasPrefix(lowerName, "tap")) && len(lowerName) >= 4 && isASCIIDigit(lowerName[3]) {
 		return true
 	}
 	return false
+}
+
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func isAllInterfaceTokenChars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' {
+			continue
+		}
+		return false
+	}
+	return len(s) > 0
 }
 
 func isVirtualNoiseInterfaceName(lowerName string) bool {
@@ -248,14 +326,6 @@ func isVirtualNoiseInterfaceName(lowerName string) bool {
 		"virtualbox",
 		"vmnet",
 		"vmware",
-		"mihomo",
-		"clash",
-		"flclash",
-		"sing-box",
-		"singbox",
-		"nekobox",
-		"v2ray",
-		"metacube",
 		"wintun",
 		"npcap",
 		"teredo",

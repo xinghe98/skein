@@ -231,6 +231,9 @@ object LocalPresenterRules {
                         (attachWorkLogs && hasActiveWorkLog)
 
                     val key = if (msg.id.isNotBlank()) "asst-${msg.id}" else "asst-$idx-${msg.seq}"
+                    val effectiveSeq = if (msg.lastSeq > msg.seq) msg.lastSeq else msg.seq
+                    val updatedTsMs = IsoTimeParser.parseEpochMillis(msg.updatedAt) ?: 0L
+                    val effectiveTsMs = if (updatedTsMs > ts) updatedTsMs else ts
                     entries += IndexedEntry(
                         item = TimelineRenderItemDto(
                             key = key,
@@ -246,8 +249,8 @@ object LocalPresenterRules {
                             regularWorkLogs = wlReg,
                             isStreaming = streaming,
                         ),
-                        seq = msg.seq,
-                        epochMs = ts,
+                        seq = effectiveSeq,
+                        epochMs = effectiveTsMs,
                     )
                 }
             }

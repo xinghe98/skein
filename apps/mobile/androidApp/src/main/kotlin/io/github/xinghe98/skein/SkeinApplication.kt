@@ -3,9 +3,13 @@ package io.github.xinghe98.skein
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.SystemClock
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
@@ -45,6 +49,8 @@ class SkeinApplication : Application() {
         private set
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var vpnNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private val lastNetworkResumeElapsedMs = AtomicLong(0L)
 
     override fun onCreate() {
         super.onCreate()
@@ -113,6 +119,22 @@ class SkeinApplication : Application() {
         ProjectIconBitmapCache.clear()
     }
 
+    private fun triggerNetworkResumeDebounced() {
+        while (true) {
+            val now = SystemClock.elapsedRealtime()
+            val prev = lastNetworkResumeElapsedMs.get()
+            if (prev != 0L && now - prev < NETWORK_RESUME_DEBOUNCE_MS) {
+                return
+            }
+            if (lastNetworkResumeElapsedMs.compareAndSet(prev, now)) {
+                ContextCompat.getMainExecutor(this@SkeinApplication).execute {
+                    appViewModel.onNetworkAvailable()
+                }
+                return
+            }
+        }
+    }
+
     private fun registerNetworkMonitor() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
@@ -123,7 +145,7 @@ class SkeinApplication : Application() {
             private var sawNetworkLoss: Boolean = false
 
             @Volatile
-            private var lastResumeElapsedMs: Long = 0L
+            private var lastHasVpn: Boolean? = null
 
             override fun onAvailable(network: Network) {
                 val handle = network.networkHandle
@@ -135,32 +157,30 @@ class SkeinApplication : Application() {
                 }
                 if (handle != prev || sawNetworkLoss) {
                     sawNetworkLoss = false
-                    triggerResumeDebounced()
+                    triggerNetworkResumeDebounced()
                 }
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val hasVpn = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                val prevVpn = lastHasVpn
+                lastHasVpn = hasVpn
+                if (prevVpn != null && prevVpn != hasVpn) {
+                    sawNetworkLoss = false
+                    lastNetworkHandle = network.networkHandle
+                    triggerNetworkResumeDebounced()
+                    return
+                }
                 if (sawNetworkLoss && networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
                     sawNetworkLoss = false
                     lastNetworkHandle = network.networkHandle
-                    triggerResumeDebounced()
+                    triggerNetworkResumeDebounced()
                 }
             }
 
             override fun onLost(network: Network) {
                 if (network.networkHandle == lastNetworkHandle) {
                     sawNetworkLoss = true
-                }
-            }
-
-            private fun triggerResumeDebounced() {
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastResumeElapsedMs < NETWORK_RESUME_DEBOUNCE_MS) {
-                    return
-                }
-                lastResumeElapsedMs = now
-                ContextCompat.getMainExecutor(this@SkeinApplication).execute {
-                    appViewModel.onNetworkAvailable()
                 }
             }
         }
@@ -170,10 +190,57 @@ class SkeinApplication : Application() {
         } catch (_: Throwable) {
             // Best-effort network monitor; foreground resume still triggers recovery.
         }
+
+        // Dedicated VPN monitor so split-tunnel intranet VPNs (which do NOT change Android's
+        // default network) immediately wake up reconnect/candidate racing on connect/disconnect.
+        val vpnRequest = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        val registeredAtMs = SystemClock.elapsedRealtime()
+        val vpnCb = object : ConnectivityManager.NetworkCallback() {
+            private val activeVpnHandles = ConcurrentHashMap.newKeySet<Long>()
+
+            override fun onAvailable(network: Network) {
+                val handle = network.networkHandle
+                val isColdStartInitial = SystemClock.elapsedRealtime() - registeredAtMs < VPN_INITIAL_GRACE_MS &&
+                    activeVpnHandles.isEmpty()
+                val added = activeVpnHandles.add(handle)
+                if (isColdStartInitial) {
+                    return
+                }
+                if (added) {
+                    triggerNetworkResumeDebounced()
+                }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val handle = network.networkHandle
+                val isColdStartInitial = SystemClock.elapsedRealtime() - registeredAtMs < VPN_INITIAL_GRACE_MS
+                activeVpnHandles.add(handle)
+                if (isColdStartInitial) {
+                    return
+                }
+                triggerNetworkResumeDebounced()
+            }
+
+            override fun onLost(network: Network) {
+                if (activeVpnHandles.remove(network.networkHandle)) {
+                    triggerNetworkResumeDebounced()
+                }
+            }
+        }
+        try {
+            cm.registerNetworkCallback(vpnRequest, vpnCb)
+            vpnNetworkCallback = vpnCb
+        } catch (_: Throwable) {
+            // Best-effort VPN monitor; default callback and foreground resume still trigger recovery.
+        }
     }
 
     companion object {
-        private const val NETWORK_RESUME_DEBOUNCE_MS = 1000L
+        private const val NETWORK_RESUME_DEBOUNCE_MS = 600L
+        private const val VPN_INITIAL_GRACE_MS = 500L
 
         fun applyAppLocale(language: AppLanguage) {
             val locales = when (language) {

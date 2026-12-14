@@ -199,8 +199,10 @@ type Orchestrator struct {
 	driverOrder []protocol.HarnessKind
 	drivers     map[protocol.HarnessKind]adapter.Driver
 
-	probeMu    sync.RWMutex
-	lastProbed map[protocol.HarnessKind]protocol.HarnessInfo
+	probeMu           sync.RWMutex
+	lastProbed        map[protocol.HarnessKind]protocol.HarnessInfo
+	lastProbedAt      time.Time
+	bgRefreshInFlight bool
 
 	onUpdatedMu          sync.RWMutex
 	onHarnessesUpdated   func([]protocol.HarnessInfo)
@@ -471,9 +473,16 @@ func (o *Orchestrator) RegisterDriver(d adapter.Driver) {
 	}
 	o.drivers[kind] = d
 	o.driversMu.Unlock()
+
+	o.probeMu.Lock()
+	delete(o.lastProbed, kind)
+	o.probeMu.Unlock()
 }
 
-const defaultDriverProbeTimeout = 3 * time.Second
+const (
+	defaultDriverProbeTimeout = 3 * time.Second
+	defaultProbeCacheTTL      = 60 * time.Second
+)
 
 func (o *Orchestrator) orderedDrivers() []adapter.Driver {
 	o.driversMu.RLock()
@@ -604,7 +613,157 @@ func (o *Orchestrator) ProbeAll(ctx context.Context) []protocol.HarnessInfo {
 		results[i] = cloneHarnessInfo(results[i])
 		o.enrichHarnessContextWindows(&results[i])
 	}
+	if ctx.Err() == nil {
+		o.probeMu.Lock()
+		o.lastProbedAt = time.Now()
+		o.probeMu.Unlock()
+	}
 	return results
+}
+
+// ProbeAllFast returns cached harness probe snapshots reconciled with current in-memory
+// model catalogs without re-spawning CLI `--version` subprocesses on every auth.handshake.
+// If any registered driver has not yet been probed, it falls through to a full ProbeAll.
+// When the probe cache TTL (60s) has elapsed, it returns the cached snapshot immediately
+// and triggers a single-flight background ProbeAll that broadcasts harnesses.updated if
+// any harness availability, version, capabilities, catalog status, or models changed.
+func (o *Orchestrator) ProbeAllFast(ctx context.Context) []protocol.HarnessInfo {
+	ordered := o.orderedDrivers()
+	if len(ordered) == 0 {
+		return []protocol.HarnessInfo{}
+	}
+
+	results := make([]protocol.HarnessInfo, len(ordered))
+	o.probeMu.RLock()
+	lastProbedAt := o.lastProbedAt
+	allCached := !lastProbedAt.IsZero()
+	if allCached {
+		for i, drv := range ordered {
+			info, ok := o.lastProbed[drv.Kind()]
+			if !ok {
+				allCached = false
+				break
+			}
+			results[i] = cloneHarnessInfo(info)
+		}
+	}
+	o.probeMu.RUnlock()
+
+	if !allCached {
+		return o.ProbeAll(ctx)
+	}
+
+	for i, drv := range ordered {
+		kind := drv.Kind()
+		if _, isDisc := drv.(adapter.ModelDiscoverer); isDisc {
+			if results[i].Available {
+				if snap, hasSnap := o.catalogs.CachedSnapshot(kind); hasSnap {
+					applyCatalogSnapshot(&results[i], snap)
+				} else {
+					results[i].Models = nil
+					results[i].CatalogStatus = ""
+					results[i].CatalogError = ""
+					results[i].ModelsFetchedAt = nil
+				}
+			} else {
+				results[i].Models = nil
+				results[i].CatalogStatus = ""
+				results[i].CatalogError = ""
+				results[i].ModelsFetchedAt = nil
+			}
+		} else {
+			if liveSnap, hasLive := o.catalogs.CachedSnapshot(kind); hasLive && len(liveSnap.Models) > 0 {
+				applyCatalogSnapshot(&results[i], liveSnap)
+			} else if len(results[i].Models) > 0 && results[i].CatalogStatus == "" {
+				results[i].CatalogStatus = CatalogStatusReady
+			}
+		}
+		results[i] = cloneHarnessInfo(results[i])
+		o.enrichHarnessContextWindows(&results[i])
+	}
+
+	if time.Since(lastProbedAt) >= defaultProbeCacheTTL {
+		o.triggerBgProbeRefresh(results)
+	}
+	return results
+}
+
+func (o *Orchestrator) triggerBgProbeRefresh(prev []protocol.HarnessInfo) {
+	o.probeMu.Lock()
+	if o.bgRefreshInFlight {
+		o.probeMu.Unlock()
+		return
+	}
+	o.bgRefreshInFlight = true
+	o.probeMu.Unlock()
+
+	prevSnapshot := make([]protocol.HarnessInfo, len(prev))
+	for i, h := range prev {
+		prevSnapshot[i] = cloneHarnessInfo(h)
+	}
+
+	started := o.goBg(func() {
+		defer func() {
+			o.probeMu.Lock()
+			o.bgRefreshInFlight = false
+			o.probeMu.Unlock()
+		}()
+		if o.bgCtx.Err() != nil {
+			return
+		}
+		updated := o.ProbeAll(o.bgCtx)
+		if o.bgCtx.Err() != nil {
+			return
+		}
+		if !harnessesInfoEqual(prevSnapshot, updated) {
+			o.emitHarnessesUpdated(updated)
+		}
+	})
+	if !started {
+		o.probeMu.Lock()
+		o.bgRefreshInFlight = false
+		o.probeMu.Unlock()
+	}
+}
+
+func harnessesInfoEqual(a, b []protocol.HarnessInfo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		if x.Kind != y.Kind ||
+			x.DisplayName != y.DisplayName ||
+			x.Available != y.Available ||
+			x.Version != y.Version ||
+			x.BinaryPath != y.BinaryPath ||
+			x.Capabilities != y.Capabilities ||
+			x.CatalogStatus != y.CatalogStatus ||
+			x.CatalogError != y.CatalogError ||
+			!modelInfosEqual(x.Models, y.Models) {
+			return false
+		}
+	}
+	return true
+}
+
+func modelInfosEqual(a, b []protocol.ModelInfo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		if x.ID != y.ID ||
+			x.DisplayName != y.DisplayName ||
+			x.Provider != y.Provider ||
+			x.ReasoningEffort != y.ReasoningEffort ||
+			x.Default != y.Default ||
+			x.ContextWindow != y.ContextWindow ||
+			!slices.Equal(x.Efforts, y.Efforts) {
+			return false
+		}
+	}
+	return true
 }
 
 func (o *Orchestrator) enrichHarnessContextWindows(info *protocol.HarnessInfo) {
@@ -678,6 +837,11 @@ func (o *Orchestrator) RefreshHarnessModels(
 		o.probeDrivers(ctx, toProbe)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if targetKind == "" && len(toProbe) == len(ordered) {
+			o.probeMu.Lock()
+			o.lastProbedAt = time.Now()
+			o.probeMu.Unlock()
 		}
 	}
 

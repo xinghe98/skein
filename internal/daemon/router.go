@@ -772,9 +772,13 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		} else if !principal.isAuthenticated() {
 			return nil, protocol.NewRPCError(protocol.CodeUnauthorized, protocol.ErrUnauthorized, "missing bearer token in auth.handshake", nil)
 		}
-		var harnesses []protocol.HarnessInfo
+		var (
+			harnesses     []protocol.HarnessInfo
+			wssCandidates []string
+		)
 		if principal.isAdmin() {
-			harnesses = s.orch.ProbeAll(ctx)
+			harnesses = s.orch.ProbeAllFast(ctx)
+			wssCandidates = s.currentWSSCandidates()
 		}
 		return protocol.AuthHandshakeResponse{
 			HostID:        s.hostID,
@@ -783,6 +787,7 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 			SchemaVersion: protocol.SchemaVersion,
 			CurrentSeq:    s.store.CurrentSeq(),
 			Harnesses:     harnesses,
+			WSSCandidates: wssCandidates,
 			ZeroTelemetry: true,
 		}, nil
 

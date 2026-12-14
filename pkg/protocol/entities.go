@@ -28,6 +28,7 @@ type HostInfo struct {
 	Name                  string        `json:"name"`
 	Mode                  TransportMode `json:"mode"`
 	Address               string        `json:"address"`
+	AddressCandidates     []string      `json:"address_candidates,omitempty"`
 	RelayURL              string        `json:"relay_url,omitempty"`
 	RelayRouteID          string        `json:"relay_route_id,omitempty"`
 	CertFingerprintSHA256 string        `json:"cert_fingerprint_sha256,omitempty"`

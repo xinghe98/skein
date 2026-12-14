@@ -104,6 +104,23 @@ func (s *Store) InsertPeerMessage(ctx context.Context, msg protocol.PeerMessage)
 	return msg, nil
 }
 
+// UpdatePeerMessageDeliveredSeq records the persisted EventPeerMessage sequence on a peer message row
+// when not yet set, so hydrated ListPeerMessages results retain exact timeline ordering parity.
+func (s *Store) UpdatePeerMessageDeliveredSeq(ctx context.Context, messageID string, deliveredSeq uint64) error {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" || deliveredSeq == 0 {
+		return nil
+	}
+	if _, err := s.writeDB.ExecContext(ctx, `
+		UPDATE peer_messages
+		SET delivered_seq = ?
+		WHERE id = ? AND delivered_seq = 0
+	`, deliveredSeq, messageID); err != nil {
+		return fmt.Errorf("store: update peer message delivered_seq %q: %w", messageID, err)
+	}
+	return nil
+}
+
 // GetPeerMessage fetches a single persisted peer message by ID via readDB.
 func (s *Store) GetPeerMessage(ctx context.Context, messageID string) (protocol.PeerMessage, bool, error) {
 	messageID = strings.TrimSpace(messageID)

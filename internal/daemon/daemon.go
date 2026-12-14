@@ -630,6 +630,34 @@ func (s *Server) refreshPairingEndpoint() {
 	}
 }
 
+func (s *Server) currentWSSCandidates() []string {
+	s.addrMu.RLock()
+	boundIP := append(net.IP(nil), s.wssBoundIP...)
+	boundPort := s.wssBoundPort
+	s.addrMu.RUnlock()
+	if boundPort <= 0 {
+		return nil
+	}
+	primary, candidates := transport.BuildWSSAdvertiseURLs(
+		boundPort,
+		s.wssPublicURLCfg,
+		boundIP,
+		transport.DiscoverReachableHostIPs(),
+	)
+	s.addrMu.Lock()
+	s.wssAdvertisedURL = primary
+	s.wssCandidates = append([]string(nil), candidates...)
+	s.addrMu.Unlock()
+
+	if len(candidates) > 0 {
+		return append([]string(nil), candidates...)
+	}
+	if boundIP != nil && boundIP.IsUnspecified() && primary != "" {
+		return []string{primary}
+	}
+	return nil
+}
+
 func (s *Server) hasActivePairedClients(ctx context.Context) bool {
 	if s.store == nil {
 		return false
@@ -943,9 +971,13 @@ func (s *Server) handleRPCWebSocket(w http.ResponseWriter, r *http.Request, mode
 		prePrincipal = p
 	}
 
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+	acceptOpts := &websocket.AcceptOptions{
 		InsecureSkipVerify: true,
-	})
+	}
+	if mode == protocol.TransportWSS {
+		acceptOpts.CompressionMode = websocket.CompressionContextTakeover
+	}
+	conn, err := websocket.Accept(w, r, acceptOpts)
 	if err != nil {
 		return
 	}
@@ -1040,6 +1072,10 @@ func (s *Server) verifyBearerOrPairedToken(ctx context.Context, candidate string
 }
 
 func (s *Server) hostInfoSnapshot(mode protocol.TransportMode) protocol.HostInfo {
+	var addrCandidates []string
+	if mode == protocol.TransportWSS || mode == protocol.TransportRelay {
+		addrCandidates = s.currentWSSCandidates()
+	}
 	addr := s.LoopbackWSURL()
 	if mode == protocol.TransportWSS {
 		if wssURL := s.WSSURL(); wssURL != "" {
@@ -1057,6 +1093,7 @@ func (s *Server) hostInfoSnapshot(mode protocol.TransportMode) protocol.HostInfo
 		Name:                  s.hostName,
 		Mode:                  mode,
 		Address:               addr,
+		AddressCandidates:     addrCandidates,
 		RelayURL:              relayURL,
 		RelayRouteID:          routeID,
 		CertFingerprintSHA256: s.CertFingerprintSHA256(),
