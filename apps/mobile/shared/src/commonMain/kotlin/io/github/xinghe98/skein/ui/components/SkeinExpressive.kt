@@ -2007,6 +2007,113 @@ fun SkeinEmptyState(
     }
 }
 
+/**
+ * Tree-branch connector rendered to the left of grouped child session rows.
+ * Draws a 1.dp hairline vertical stem aligned beneath the 20.dp project badge above,
+ * turning with a smooth quadratic-Bézier rounded elbow into the session row.
+ */
+@Composable
+fun SkeinTreeConnector(
+    isLast: Boolean,
+    elbowOffsetY: Dp = 18.dp,
+    modifier: Modifier = Modifier,
+) {
+    val strokeColor = SkeinTheme.tokens.hairlineBorder
+    Canvas(modifier = modifier) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
+        val strokePx = 1.dp.toPx()
+        val stemX = size.width * 0.48f
+        val elbowY = elbowOffsetY.toPx().coerceIn(strokePx, (size.height - strokePx).coerceAtLeast(strokePx))
+        val endX = (size.width - 2.dp.toPx()).coerceAtLeast(stemX)
+        val curveR = minOf(5.dp.toPx(), elbowY, (endX - stemX).coerceAtLeast(0f)).coerceAtLeast(0f)
+
+        val strokeStyle = Stroke(
+            width = strokePx,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+
+        if (!isLast) {
+            drawLine(
+                color = strokeColor,
+                start = Offset(stemX, 0f),
+                end = Offset(stemX, size.height),
+                strokeWidth = strokePx,
+                cap = StrokeCap.Butt,
+            )
+            val elbowPath = Path().apply {
+                moveTo(stemX, (elbowY - curveR).coerceAtLeast(0f))
+                quadraticTo(stemX, elbowY, (stemX + curveR).coerceAtMost(endX), elbowY)
+                lineTo(endX, elbowY)
+            }
+            drawPath(
+                path = elbowPath,
+                color = strokeColor,
+                style = strokeStyle,
+            )
+        } else {
+            val lPath = Path().apply {
+                moveTo(stemX, 0f)
+                lineTo(stemX, (elbowY - curveR).coerceAtLeast(0f))
+                quadraticTo(stemX, elbowY, (stemX + curveR).coerceAtMost(endX), elbowY)
+                lineTo(endX, elbowY)
+            }
+            drawPath(
+                path = lPath,
+                color = strokeColor,
+                style = strokeStyle,
+            )
+        }
+    }
+}
+
+/**
+ * Compact circular outline with an inner checkmark (`○✓`) indicating a settled/done session.
+ */
+@Composable
+fun SkeinDoneCheckCircle(
+    size: Dp = 16.dp,
+    color: Color = SkeinTheme.tokens.statusDone,
+    contentDescription: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val semanticsMod = if (!contentDescription.isNullOrBlank()) {
+        Modifier.semantics { this.contentDescription = contentDescription }
+    } else {
+        Modifier
+    }
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .then(semanticsMod),
+    ) {
+        val strokePx = 1.3.dp.toPx()
+        val radius = (this.size.minDimension - strokePx) / 2f
+        if (radius <= 0f) return@Canvas
+        val center = Offset(this.size.width / 2f, this.size.height / 2f)
+        drawCircle(
+            color = color,
+            radius = radius,
+            center = center,
+            style = Stroke(width = strokePx),
+        )
+        val checkPath = Path().apply {
+            moveTo(this@Canvas.size.width * 0.28f, this@Canvas.size.height * 0.52f)
+            lineTo(this@Canvas.size.width * 0.44f, this@Canvas.size.height * 0.67f)
+            lineTo(this@Canvas.size.width * 0.72f, this@Canvas.size.height * 0.36f)
+        }
+        drawPath(
+            path = checkPath,
+            color = color,
+            style = Stroke(
+                width = strokePx,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+    }
+}
+
 private fun stableIdentityHash(name: String, paletteSize: Int): Int {
     if (paletteSize <= 0) return 0
     val normalized = name.trim().lowercase()

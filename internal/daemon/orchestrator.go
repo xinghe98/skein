@@ -112,13 +112,21 @@ type steerState struct {
 }
 
 type queuedTurn struct {
-	queueID           string
-	prompt            string
-	attachments       []protocol.ContextAttachment
-	clientMsgID       string
-	interruptDispatch bool
-	hopDepth          int
-	createdAt         time.Time
+	queueID              string
+	prompt               string
+	attachments          []protocol.ContextAttachment
+	persistedAttachments []protocol.ContextAttachment
+	clientMsgID          string
+	interruptDispatch    bool
+	hopDepth             int
+	createdAt            time.Time
+}
+
+func (q queuedTurn) eventAttachments() []protocol.ContextAttachment {
+	if len(q.persistedAttachments) > 0 {
+		return slices.Clone(q.persistedAttachments)
+	}
+	return stripInlineBinaryAttachments(slices.Clone(q.attachments))
 }
 
 type liveSession struct {
@@ -1789,7 +1797,7 @@ func (o *Orchestrator) startTurnWithHop(ctx context.Context, params protocol.Sta
 	if err != nil {
 		return "", err
 	}
-	return o.startTurnOnLive(ctx, ls, params, clientMsgID, hopDepth, nil)
+	return o.startTurnOnLive(ctx, ls, params, clientMsgID, hopDepth, nil, nil)
 }
 
 // ActiveTurnHopDepth returns the peer hop depth of sessionID's active turn (0 for human turns or idle).
@@ -1861,6 +1869,7 @@ func (o *Orchestrator) startTurnOnLive(
 	params protocol.StartTurnParams,
 	clientMsgID string,
 	hopDepth int,
+	preStagedPersisted []protocol.ContextAttachment,
 	releaseDispatch func(),
 ) (string, error) {
 	sessionID := ls.sessionID
@@ -1918,7 +1927,18 @@ func (o *Orchestrator) startTurnOnLive(
 	ls.mu.Unlock()
 	o.liveMu.Unlock()
 
-	origAttachments, stagedAttachments, stagedForHarness := prepareTurnAttachments(ls.worktreePath, params.Attachments)
+	var (
+		origAttachments   []protocol.ContextAttachment
+		stagedAttachments []protocol.ContextAttachment
+		stagedForHarness  bool
+	)
+	if len(preStagedPersisted) > 0 {
+		origAttachments = slices.Clone(preStagedPersisted)
+		stagedAttachments = office.StageTurnAttachments(ls.worktreePath, params.Attachments)
+		stagedForHarness = !slices.Equal(stagedAttachments, origAttachments)
+	} else {
+		origAttachments, stagedAttachments, stagedForHarness = prepareTurnAttachments(ls.worktreePath, params.Attachments)
+	}
 	if len(origAttachments) > 0 {
 		ls.mu.Lock()
 		ts.attachments = origAttachments
@@ -2148,15 +2168,16 @@ func (o *Orchestrator) QueuePeerTurn(ctx context.Context, params protocol.QueueT
 		return protocol.QueueTurnResult{}, err
 	}
 
-	sanitizedQueuedAtts, _, _ := prepareTurnAttachments(ls.worktreePath, params.Attachments)
+	persistedQueuedAtts, harnessQueuedAtts, _ := prepareTurnAttachments(ls.worktreePath, params.Attachments)
 
 	enqueueLocked := func() (int, error) {
 		item := queuedTurn{
-			queueID:     queueID,
-			prompt:      params.Prompt,
-			attachments: slices.Clone(sanitizedQueuedAtts),
-			hopDepth:    hopDepth,
-			createdAt:   time.Now().UTC(),
+			queueID:              queueID,
+			prompt:               params.Prompt,
+			attachments:          slices.Clone(harnessQueuedAtts),
+			persistedAttachments: slices.Clone(persistedQueuedAtts),
+			hopDepth:             hopDepth,
+			createdAt:            time.Now().UTC(),
 		}
 		ls.queuedTurns = append(ls.queuedTurns, item)
 		pos := len(ls.queuedTurns)
@@ -2166,7 +2187,7 @@ func (o *Orchestrator) QueuePeerTurn(ctx context.Context, params protocol.QueueT
 			QueueID:     queueID,
 			SessionID:   sessionID,
 			Prompt:      item.prompt,
-			Attachments: stripInlineBinaryAttachments(slices.Clone(item.attachments)),
+			Attachments: item.eventAttachments(),
 			Action:      "queued",
 			Position:    pos,
 		})
@@ -2199,8 +2220,8 @@ func (o *Orchestrator) QueuePeerTurn(ctx context.Context, params protocol.QueueT
 	if _, startErr := o.startTurnOnLive(ctx, ls, protocol.StartTurnParams{
 		SessionID:   sessionID,
 		Prompt:      params.Prompt,
-		Attachments: sanitizedQueuedAtts,
-	}, "", hopDepth, nil); startErr != nil {
+		Attachments: harnessQueuedAtts,
+	}, "", hopDepth, persistedQueuedAtts, nil); startErr != nil {
 		var rpcErr *protocol.RPCError
 		if errors.As(startErr, &rpcErr) && rpcErr.ErrorCode == protocol.ErrSessionBusy {
 			ls.mu.Lock()
@@ -2262,7 +2283,7 @@ func (o *Orchestrator) QueuePeerTurnIfWorking(ctx context.Context, params protoc
 		return protocol.QueueTurnResult{}, err
 	}
 
-	sanitizedQueuedAtts, _, _ := prepareTurnAttachments(ls.worktreePath, params.Attachments)
+	persistedQueuedAtts, harnessQueuedAtts, _ := prepareTurnAttachments(ls.worktreePath, params.Attachments)
 
 	ls.mu.Lock()
 	if (ls.activeTurn == nil && ls.dispatchingCount == 0) || o.hasPendingApproval(sessionID) {
@@ -2270,11 +2291,12 @@ func (o *Orchestrator) QueuePeerTurnIfWorking(ctx context.Context, params protoc
 		return protocol.QueueTurnResult{}, protocol.NewPeerTargetNotWorkingError(sessionID, resolveStatus())
 	}
 	item := queuedTurn{
-		queueID:     queueID,
-		prompt:      params.Prompt,
-		attachments: slices.Clone(sanitizedQueuedAtts),
-		hopDepth:    hopDepth,
-		createdAt:   time.Now().UTC(),
+		queueID:              queueID,
+		prompt:               params.Prompt,
+		attachments:          slices.Clone(harnessQueuedAtts),
+		persistedAttachments: slices.Clone(persistedQueuedAtts),
+		hopDepth:             hopDepth,
+		createdAt:            time.Now().UTC(),
 	}
 	ls.queuedTurns = append(ls.queuedTurns, item)
 	pos := len(ls.queuedTurns)
@@ -2284,7 +2306,7 @@ func (o *Orchestrator) QueuePeerTurnIfWorking(ctx context.Context, params protoc
 		QueueID:     queueID,
 		SessionID:   sessionID,
 		Prompt:      item.prompt,
-		Attachments: stripInlineBinaryAttachments(slices.Clone(item.attachments)),
+		Attachments: item.eventAttachments(),
 		Action:      "queued",
 		Position:    pos,
 	})
@@ -2359,23 +2381,27 @@ func (o *Orchestrator) SendTurn(
 		caps = ls.handle.Capabilities()
 	}
 
-	// Stage any non-image base64 data-URI uploads once before start/steer/queue dispatch so
-	// persisted events never bloat with megabytes of raw base64 and steer fallback never double-stages.
-	baseAttachments, _, _ := prepareTurnAttachments(ls.worktreePath, params.Attachments)
+	// Stage non-image data-URI uploads and persisted image paths once before start/steer/queue
+	// dispatch so persisted events never bloat with raw base64, harness inputs retain full inline
+	// image payloads, and steer/queue fallbacks never double-stage files into .skein/inbox/.
+	persistedBaseAtts, harnessBaseAtts, _ := prepareTurnAttachments(ls.worktreePath, params.Attachments)
 
 	// Prepare start/queue payload (formatting any inline annotations into prompt + attachments).
 	fullPrompt := params.Prompt
-	fullAttachments := slices.Clone(baseAttachments)
+	fullHarnessAtts := slices.Clone(harnessBaseAtts)
+	fullPersistedAtts := slices.Clone(persistedBaseAtts)
 	if len(params.Annotations) > 0 {
 		fullPrompt = formatAnnotationsPrompt(params.Prompt, params.Annotations)
 		for _, ann := range params.Annotations {
-			fullAttachments = append(fullAttachments, protocol.ContextAttachment{
+			diffAtt := protocol.ContextAttachment{
 				Kind:      "diff_annotation",
 				Path:      ann.FilePath,
 				StartLine: ann.Line,
 				EndLine:   ann.Line,
 				Content:   ann.Comment,
-			})
+			}
+			fullHarnessAtts = append(fullHarnessAtts, diffAtt)
+			fullPersistedAtts = append(fullPersistedAtts, diffAtt)
 		}
 	}
 
@@ -2385,12 +2411,13 @@ func (o *Orchestrator) SendTurn(
 			return protocol.SendTurnResult{}, false, idErr
 		}
 		item := queuedTurn{
-			queueID:           queueID,
-			prompt:            fullPrompt,
-			attachments:       slices.Clone(fullAttachments),
-			clientMsgID:       msgID,
-			interruptDispatch: interrupt,
-			createdAt:         time.Now().UTC(),
+			queueID:              queueID,
+			prompt:               fullPrompt,
+			attachments:          slices.Clone(fullHarnessAtts),
+			persistedAttachments: slices.Clone(fullPersistedAtts),
+			clientMsgID:          msgID,
+			interruptDispatch:    interrupt,
+			createdAt:            time.Now().UTC(),
 		}
 
 		ls.mu.Lock()
@@ -2414,7 +2441,7 @@ func (o *Orchestrator) SendTurn(
 			QueueID:     queueID,
 			SessionID:   sessionID,
 			Prompt:      item.prompt,
-			Attachments: stripInlineBinaryAttachments(slices.Clone(item.attachments)),
+			Attachments: item.eventAttachments(),
 			Action:      "queued",
 			Position:    pos,
 			ClientMsgID: msgID,
@@ -2458,8 +2485,8 @@ func (o *Orchestrator) SendTurn(
 			turnID, startErr := o.startTurnOnLive(ctx, ls, protocol.StartTurnParams{
 				SessionID:   sessionID,
 				Prompt:      fullPrompt,
-				Attachments: fullAttachments,
-			}, msgID, 0, nil)
+				Attachments: fullHarnessAtts,
+			}, msgID, 0, fullPersistedAtts, nil)
 			if startErr == nil {
 				return protocol.SendTurnResult{
 					SessionID:   sessionID,
@@ -2502,9 +2529,9 @@ func (o *Orchestrator) SendTurn(
 					SessionID:   sessionID,
 					TurnID:      activeTurnID,
 					Instruction: params.Prompt,
-					Attachments: baseAttachments,
+					Attachments: harnessBaseAtts,
 					Annotations: params.Annotations,
-				}, msgID, 0)
+				}, msgID, 0, persistedBaseAtts)
 				if steerErr == nil {
 					return protocol.SendTurnResult{
 						SessionID:   sessionID,
@@ -2633,7 +2660,7 @@ func (o *Orchestrator) PromoteQueuedTurn(
 			QueueID:     item.queueID,
 			SessionID:   sessionID,
 			Prompt:      item.prompt,
-			Attachments: slices.Clone(item.attachments),
+			Attachments: item.eventAttachments(),
 			Action:      "queued",
 			Position:    pos,
 			Interrupt:   interrupt,
@@ -2649,7 +2676,7 @@ func (o *Orchestrator) PromoteQueuedTurn(
 			QueueID:     item.queueID,
 			SessionID:   sessionID,
 			Prompt:      item.prompt,
-			Attachments: slices.Clone(item.attachments),
+			Attachments: item.eventAttachments(),
 			Action:      "promoted",
 			Position:    0,
 		}); appErr == nil {
@@ -2663,7 +2690,7 @@ func (o *Orchestrator) PromoteQueuedTurn(
 			SessionID:   sessionID,
 			Prompt:      item.prompt,
 			Attachments: item.attachments,
-		}, "", item.hopDepth, nil)
+		}, "", item.hopDepth, item.persistedAttachments, nil)
 		if startErr == nil {
 			emitPromoted()
 			return protocol.SendTurnResult{
@@ -2693,7 +2720,7 @@ func (o *Orchestrator) PromoteQueuedTurn(
 			TurnID:      activeTurnID,
 			Instruction: item.prompt,
 			Attachments: item.attachments,
-		}, "", item.hopDepth)
+		}, "", item.hopDepth, item.persistedAttachments)
 		if steerErr == nil {
 			emitPromoted()
 			return protocol.SendTurnResult{
@@ -2712,7 +2739,7 @@ func (o *Orchestrator) PromoteQueuedTurn(
 					SessionID:   sessionID,
 					Prompt:      item.prompt,
 					Attachments: item.attachments,
-				}, "", item.hopDepth, nil)
+				}, "", item.hopDepth, item.persistedAttachments, nil)
 				if startErr == nil {
 					emitPromoted()
 					return protocol.SendTurnResult{
@@ -2862,7 +2889,7 @@ func (o *Orchestrator) DequeueTurn(ctx context.Context, sessionID, queueID strin
 		QueueID:     removed.queueID,
 		SessionID:   sessionID,
 		Prompt:      removed.prompt,
-		Attachments: slices.Clone(removed.attachments),
+		Attachments: removed.eventAttachments(),
 		Action:      "dequeued",
 		Position:    0,
 	})
@@ -2983,7 +3010,7 @@ func (o *Orchestrator) UpdatePlan(ctx context.Context, params protocol.UpdatePla
 // SteerTurn injects mid-turn instructions or diff review annotations into an active turn,
 // preserving clientMsgID verbatim in the persisted EventTurnSteered JSON payload.
 func (o *Orchestrator) SteerTurn(ctx context.Context, params protocol.SteerTurnParams, clientMsgID string) (string, error) {
-	return o.steerTurnWithHop(ctx, params, clientMsgID, 0)
+	return o.steerTurnWithHop(ctx, params, clientMsgID, 0, nil)
 }
 
 // SteerPeerTurn injects a peer-originated mid-turn steer and raises the active turn's hopDepth
@@ -3006,10 +3033,16 @@ func (o *Orchestrator) SteerPeerTurn(ctx context.Context, params protocol.SteerT
 		}
 		return "", protocol.NewPeerTargetNotWorkingError(sessionID, status)
 	}
-	return o.steerTurnWithHop(ctx, params, "", hopDepth)
+	return o.steerTurnWithHop(ctx, params, "", hopDepth, nil)
 }
 
-func (o *Orchestrator) steerTurnWithHop(ctx context.Context, params protocol.SteerTurnParams, clientMsgID string, minHopDepth int) (string, error) {
+func (o *Orchestrator) steerTurnWithHop(
+	ctx context.Context,
+	params protocol.SteerTurnParams,
+	clientMsgID string,
+	minHopDepth int,
+	preStagedPersisted []protocol.ContextAttachment,
+) (string, error) {
 	sessionID := strings.TrimSpace(params.SessionID)
 	if sessionID == "" {
 		return "", protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
@@ -3045,7 +3078,18 @@ func (o *Orchestrator) steerTurnWithHop(ctx context.Context, params protocol.Ste
 		)
 	}
 
-	origAttachments, stagedAttachments, stagedForHarness := prepareTurnAttachments(ls.worktreePath, params.Attachments)
+	var (
+		origAttachments   []protocol.ContextAttachment
+		stagedAttachments []protocol.ContextAttachment
+		stagedForHarness  bool
+	)
+	if len(preStagedPersisted) > 0 {
+		origAttachments = slices.Clone(preStagedPersisted)
+		stagedAttachments = office.StageTurnAttachments(ls.worktreePath, params.Attachments)
+		stagedForHarness = !slices.Equal(stagedAttachments, origAttachments)
+	} else {
+		origAttachments, stagedAttachments, stagedForHarness = prepareTurnAttachments(ls.worktreePath, params.Attachments)
+	}
 	projectID := ls.projectID
 	if projectID == "" {
 		projectID = sess.ProjectID
@@ -5480,7 +5524,7 @@ func (o *Orchestrator) triggerQueuedTurnDispatch(ls *liveSession, item queuedTur
 			QueueID:     item.queueID,
 			SessionID:   ls.sessionID,
 			Prompt:      item.prompt,
-			Attachments: slices.Clone(item.attachments),
+			Attachments: item.eventAttachments(),
 			Action:      "dispatched",
 			Position:    0,
 		})
@@ -5491,7 +5535,7 @@ func (o *Orchestrator) triggerQueuedTurnDispatch(ls *liveSession, item queuedTur
 			SessionID:   ls.sessionID,
 			Prompt:      item.prompt,
 			Attachments: item.attachments,
-		}, "", item.hopDepth, releaseOnce)
+		}, "", item.hopDepth, item.persistedAttachments, releaseOnce)
 		if startErr != nil && o.bgCtx.Err() == nil {
 			rpcErr, ok := toRPCError(startErr).(*protocol.RPCError)
 			if !ok || rpcErr == nil {

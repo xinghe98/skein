@@ -766,7 +766,7 @@ func (app *App) renderSidebarCollapsibleGroupByKey(
 		return sidebarThreadGroup{}, false
 	}
 
-	ui.Column().Key("sgroup-"+collapseKey).Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
+	ui.Column().Key("sgroup-"+collapseKey).Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
 		hdr := ui.ButtonBase().Key("sgroup-toggle-"+collapseKey).
 			Group().
 			Label(func() string {
@@ -969,7 +969,7 @@ func (app *App) renderSidebarCollapsibleGroupByKey(
 			return hasQuery || !app.collapsedGroups[collapseKey]
 		}, func() {
 			ui.Column().Key("sgroup-threads-"+collapseKey).
-				Style(s.Width(s.Fill), s.Gap(Space1), transitionDisclosureBody().attr()).
+				Style(s.Width(s.Fill), s.Gap(0), transitionDisclosureBody().attr()).
 				Children(func() {
 					ui.For(func() []string {
 						app.sidebarRev.Get()
@@ -983,7 +983,17 @@ func (app *App) renderSidebarCollapsibleGroupByKey(
 					}, func(id string) string {
 						return id
 					}, func(threadID string) {
-						app.renderThreadRowByID(threadID, false, false, shortcutSlots)
+						app.renderThreadRowByID(threadID, false, false, shortcutSlots, sidebarTreeLineSpec{
+							enabled: true,
+							isLastChild: func() bool {
+								g, ok := resolveGroup()
+								if !ok || len(g.Threads) == 0 {
+									return true
+								}
+								ids := threadIDsOf(g.Threads)
+								return len(ids) == 0 || ids[len(ids)-1] == threadID
+							},
+						})
 					})
 				})
 		})

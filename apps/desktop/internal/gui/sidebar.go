@@ -81,7 +81,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 	})
 
 	col.Children(func() {
-		// 1. Top Integrated Brand Header Bar (44px): [traffic lights] skein [panel-left]
+		// 1. Minimal Top Brand Header Bar (44px): [traffic lights] skein ... [panel-left]
 		ui.Row().Key("sidebar-header").
 			Style(
 				s.Width(s.Fill),
@@ -118,6 +118,8 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 					Style(s.FontSize(14), s.FontWeight(600), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.Text)).
 					TruncateMiddle()
 
+				ui.Spacer()
+
 				collapseBtn := ui.ButtonBase().Key("btn-collapse-sidebar").
 					Group().
 					Label(func() string {
@@ -149,12 +151,9 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 				collapseBtn.OnClick(func() {
 					_ = reg.Execute(vim.ActionToggleSidebar, nil)
 				})
-
-				ui.Spacer()
-				app.renderSidebarGroupMenuTriggerAndPopover(isCompact)
 			})
 
-		// 2. Search + 3 compact action icons row: [search] Search   [list-filter] [folder-plus] [square-pen]
+		// 2. Stacked Full-Width Navigation Action Rows: + New thread, Search (+ Picker), Open project
 		pickerShortcut := "Ctrl+P"
 		openProjShortcut := "Ctrl+O"
 		settingsKeyHint := "Ctrl+,"
@@ -164,32 +163,26 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 			settingsKeyHint = "⌘,"
 		}
 
-		ui.Row().Key("sidebar-search-row").
+		ui.Column().Key("sidebar-nav-actions").
 			Style(
 				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Dynamic(func() s.Attr {
-					searchRowPadH := SpaceSnug
-					searchRowGap := Space1
-					if isCompact() {
-						searchRowPadH = SpaceTight
-						searchRowGap = SpaceHair
-					}
-					return s.Of(
-						s.Padding(SpaceTight, searchRowPadH, SpaceTight, searchRowPadH),
-						s.Gap(searchRowGap),
-					)
-				}),
+				s.Padding(SpaceTight, Space2),
+				s.Gap(2),
 			).
 			Children(func() {
+				// 2a. New thread row (anchored to Global New Session Project Picker popover)
+				app.renderNewThreadProjectTriggerAndPopover(isCompact)
+
+				// 2b. Search row (flat full-width nav row + inline clear + Picker shortcut trigger)
 				searchBox := ui.Row().Key("sidebar-search-box").
 					Group().
 					Style(
-						s.Grow(1),
+						s.Width(s.Fill),
+						s.Height(30),
 						s.MinWidth(0),
 						s.Align(s.Center),
-						s.Gap(Space1),
-						s.Padding(SpaceHair, SpaceTight),
+						s.Gap(Space2),
+						s.Padding(0, Space2),
 						s.Radius(RadiusMD),
 						s.BorderWidth(1),
 						transitionInteractiveColors().attr(),
@@ -204,17 +197,18 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 								s.Hover(s.Background(rowHover)),
 								s.FocusWithin(
 									s.Background(rowHover),
-									s.BorderColor(s.Palette.Accent.Alpha(0.65)),
+									s.BorderColor(s.Palette.Accent.Alpha(0.55)),
 								),
 							)
 						}),
 					)
 				searchBox.Children(func() {
 					ui.Icon(iconSearch).Style(
-						s.Width(14),
-						s.Height(14),
+						s.Width(15),
+						s.Height(15),
 						s.NoShrink(true),
 						s.TextColor(s.Palette.TextMuted),
+						s.GroupHover(s.TextColor(s.Palette.Text)),
 						s.GroupFocusWithin(s.TextColor(s.Palette.Text)),
 					)
 
@@ -271,7 +265,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 							app.shellRev.Get()
 							return app.msgs().SidebarSearchPlaceholder()
 						}).
-						Style(s.FontSize(12), s.Grow(1), s.MinWidth(0), s.Padding(Space1, 0))
+						Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.Padding(0, 0))
 
 					search.OnPressInside(func() {
 						app.vim.SetMode(vim.ModePicker)
@@ -326,17 +320,21 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 							app.notifySidebar()
 						})
 					})
-				})
 
-				renderCompactActionIcon := func(key string, icon *ui.SVG, labelFn, tooltipFn func() string, disabledFn, canClick func() bool, onClick func()) {
-					btn := ui.ButtonBase().Key(key).
+					pickerBtn := ui.ButtonBase().Key("btn-open-picker").
 						Group().
-						Label(labelFn).
-						Tooltip(tooltipFn).
+						Label(func() string {
+							app.shellRev.Get()
+							return app.msgs().SidebarPickerButton()
+						}).
+						Tooltip(func() string {
+							app.shellRev.Get()
+							return app.msgs().SidebarPickerButton() + " (" + pickerShortcut + ")"
+						}).
 						KeepFocus().
 						Style(
 							s.NoShrink(true),
-							s.Radius(RadiusMD),
+							s.Radius(RadiusSM),
 							s.Align(s.Center),
 							s.Justify(s.Center),
 							s.Cursor(s.CursorPointer),
@@ -344,66 +342,115 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 							s.Dynamic(func() s.Attr {
 								app.themeRev.Get()
 								app.shellRev.Get()
-								iconBtnSize := float32(26)
-								if isCompact() {
-									iconBtnSize = 24
-								}
-								if disabledFn != nil && disabledFn() {
-									return s.Of(s.Width(iconBtnSize), s.Height(iconBtnSize))
-								}
 								rowHover, _ := app.effectiveSidebarRowStateBg(app.currentTheme())
-								return s.Of(
-									s.Width(iconBtnSize),
-									s.Height(iconBtnSize),
-									s.Hover(s.Background(rowHover)),
-									s.Pressed(s.Background(rowHover)),
-								)
-							}),
-						)
-					if disabledFn != nil {
-						btn.Disabled(disabledFn)
-					}
-					btn.Children(func() {
-						ui.Icon(icon).Style(
-							s.Width(15),
-							s.Height(15),
-							s.Dynamic(func() s.Attr {
-								if disabledFn != nil && disabledFn() {
-									return s.TextColor(s.Palette.TextMuted.Alpha(0.45))
+								if isCompact() {
+									return s.Of(s.Width(20), s.Height(20), s.Hover(s.Background(rowHover)), s.Pressed(s.Background(rowHover)))
 								}
-								return s.Of(
-									s.TextColor(s.Palette.TextMuted),
-									s.GroupHover(s.TextColor(s.Palette.Text)),
-								)
+								return s.Of(s.Height(20), s.Padding(0, 3), s.Hover(s.Background(rowHover)), s.Pressed(s.Background(rowHover)))
 							}),
 						)
+					pickerBtn.Children(func() {
+						ui.Show(isCompact, func() {
+							ui.Icon(iconListFilter).Style(
+								s.Width(13),
+								s.Height(13),
+								s.TextColor(s.Palette.TextMuted),
+								s.GroupHover(s.TextColor(s.Palette.Text)),
+							)
+						}, func() {
+							ui.Text(pickerShortcut).Style(
+								s.FontSize(11),
+								s.SingleLine(true),
+								s.NoShrink(true),
+								s.TextColor(s.Palette.TextMuted.Alpha(0.65)),
+								s.GroupHover(s.TextColor(s.Palette.Text)),
+							)
+						})
 					})
-					btn.OnClick(func() {
-						if canClick == nil || canClick() {
-							onClick()
-						}
+					pickerBtn.OnClick(func() {
+						_ = reg.Execute(vim.ActionPickerOpen, nil)
 					})
-				}
+				})
 
-				renderCompactActionIcon(
-					"btn-open-picker",
-					iconListFilter,
-					func() string { app.shellRev.Get(); return app.msgs().SidebarPickerButton() },
-					func() string { app.shellRev.Get(); return app.msgs().SidebarPickerButton() + " (" + pickerShortcut + ")" },
-					nil,
-					nil,
-					func() { _ = reg.Execute(vim.ActionPickerOpen, nil) },
-				)
-				renderCompactActionIcon(
-					"btn-sidebar-open-project",
-					iconFolderPlus,
-					func() string { app.shellRev.Get(); return app.msgs().SidebarOpenProject() },
-					func() string { app.shellRev.Get(); return app.msgs().SidebarOpenProject() + " (" + openProjShortcut + ")" },
-					nil,
-					nil,
-					func() { _ = reg.Execute(actionProjectOpenModal, nil) },
-				)
-				app.renderNewThreadProjectTriggerAndPopover(isCompact)
+				// 2c. Open project row
+				openProjBtn := ui.ButtonBase().Key("btn-sidebar-open-project").
+					Group().
+					Label(func() string {
+						app.shellRev.Get()
+						return app.msgs().SidebarOpenProject()
+					}).
+					Tooltip(func() string {
+						app.shellRev.Get()
+						return app.msgs().SidebarOpenProject() + " (" + openProjShortcut + ")"
+					}).
+					KeepFocus().
+					Style(
+						s.Width(s.Fill),
+						s.Height(30),
+						s.Padding(0, Space2),
+						s.Gap(Space2),
+						s.Radius(RadiusMD),
+						s.Align(s.Center),
+						s.Justify(s.Start),
+						s.Cursor(s.CursorPointer),
+						transitionInteractiveColors().attr(),
+						rowHoverStyle,
+					)
+				openProjBtn.Children(func() {
+					ui.Icon(iconFolderPlus).Style(
+						s.Width(15),
+						s.Height(15),
+						s.NoShrink(true),
+						s.TextColor(s.Palette.TextMuted),
+						s.GroupHover(s.TextColor(s.Palette.Text)),
+					)
+					ui.Text(func() string {
+						app.shellRev.Get()
+						return app.msgs().SidebarOpenProject()
+					}).Style(
+						s.FontSize(13),
+						s.FontWeight(GeneratedMetrics().Typography.VFWeightMedium),
+						s.SingleLine(true),
+						s.MinWidth(0),
+						s.Grow(1),
+						s.TextColor(s.Palette.Text),
+					).TruncateMiddle()
+					ui.Show(func() bool { return !isCompact() }, func() {
+						ui.Text(openProjShortcut).Style(
+							s.FontSize(11),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted.Alpha(0.65)),
+						)
+					})
+				})
+				openProjBtn.OnClick(func() {
+					_ = reg.Execute(actionProjectOpenModal, nil)
+				})
+			})
+
+		// 3. Quiet Section Header (Projects) + Group/Sort Popover Trigger
+		ui.Row().Key("sidebar-section-bar").
+			Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Padding(SpaceSnug, Space2, Space1, Space3),
+				s.Gap(Space1),
+			).
+			Children(func() {
+				ui.Text(func() string {
+					app.shellRev.Get()
+					return app.msgs().SettingsPageProjects()
+				}).Style(
+					s.FontSize(11),
+					s.FontWeight(500),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.TextColor(s.Palette.TextMuted),
+				).TruncateMiddle()
+
+				ui.Spacer()
+				app.renderSidebarGroupMenuTriggerAndPopover(isCompact)
 			})
 
 		renderEmptyThreadsCue := func() {
@@ -442,7 +489,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 			emptySearch   bool
 			viewMode      client.SidebarGroupMode
 		}
-		ui.ScrollView().Key("sidebar-scroll").Style(s.Grow(1), s.Width(s.Fill), s.Padding(Space1, SpaceTight)).Children(func() {
+		ui.ScrollView().Key("sidebar-scroll").Style(s.Grow(1), s.Width(s.Fill), s.Padding(Space1, Space2)).Children(func() {
 			ui.DynamicOn(func() sidebarStageKey {
 				app.sidebarRev.Get()
 				app.shellRev.Get()
@@ -485,7 +532,9 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 				}
 
 				gap := Space2
-				if stage.viewMode == client.SidebarGroupAttention || stage.viewMode == client.SidebarGroupRecent {
+				if stage.viewMode == client.SidebarGroupProjects {
+					gap = SpaceSnug
+				} else if stage.viewMode == client.SidebarGroupAttention || stage.viewMode == client.SidebarGroupRecent {
 					gap = Space1
 				}
 				ui.Column().Key("sidebar-view-"+string(stage.viewMode)).
@@ -587,7 +636,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 								}, func(id string) string {
 									return id
 								}, func(threadID string) {
-									app.renderThreadRowByID(threadID, false, false, shortcutSlotsMemo)
+									app.renderThreadRowByID(threadID, false, false, shortcutSlotsMemo, sidebarTreeLineSpec{})
 								})
 							})
 
@@ -608,7 +657,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 								}, func(id string) string {
 									return id
 								}, func(threadID string) {
-									app.renderThreadRowByID(threadID, false, false, shortcutSlotsMemo)
+									app.renderThreadRowByID(threadID, false, false, shortcutSlotsMemo, sidebarTreeLineSpec{})
 								})
 							})
 						}
@@ -700,7 +749,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 											}, func(id string) string {
 												return id
 											}, func(threadID string) {
-												app.renderThreadRowByID(threadID, true, false, shortcutSlotsMemo)
+												app.renderThreadRowByID(threadID, true, false, shortcutSlotsMemo, sidebarTreeLineSpec{})
 											})
 										})
 								})
@@ -1316,6 +1365,8 @@ type threadRowContentKey struct {
 	shortcutSlot    int
 	shortcutHint    string
 	omitProjectLine bool
+	hasTreeLine     bool
+	isLastChild     bool
 	themeRev        uint64
 	locale          string
 	animate         bool
@@ -1327,10 +1378,51 @@ func (app *App) renderThreadRowByID(
 	highlightedCard bool,
 	omitProjectLine bool,
 	shortcutSlots *ui.Memo[map[string]int],
+	tree sidebarTreeLineSpec,
 ) {
 	_ = highlightedCard
 	c := ui.Current()
-	rowRadius := NestedRadius(RadiusCard, SpaceTight)
+
+	rowLayoutAttrs := []s.Attr{
+		s.Width(s.Fill),
+		s.Radius(RadiusLG),
+		s.Cursor(s.CursorPointer),
+		transitionCardInteractive().attr(),
+	}
+	if tree.enabled {
+		rowLayoutAttrs = append(rowLayoutAttrs,
+			s.Padding(0, Space2, 0, 0),
+			s.Gap(0),
+			s.Align(s.Stretch),
+		)
+	} else {
+		rowLayoutAttrs = append(rowLayoutAttrs,
+			s.Padding(SpaceTight, Space2),
+			s.Gap(SpaceTight),
+			s.Align(s.Center),
+		)
+	}
+	rowLayoutAttrs = append(rowLayoutAttrs,
+		s.Dynamic(func() s.Attr {
+			activeID := ensureString(&app.activeThreadIDSig).Get()
+			app.themeRev.Get()
+			app.shellRev.Get()
+			spec := app.currentTheme()
+			rowHover, rowSelected := app.effectiveSidebarRowStateBg(spec)
+			rowPressed := app.effectiveSidebarRowPressedBg(spec)
+			if activeID != "" && activeID == threadID {
+				return s.Of(
+					s.Background(rowSelected),
+					s.Pressed(s.Scale(0.985)),
+				)
+			}
+			return s.Of(
+				s.Background(spec.Transparent),
+				s.Hover(s.Background(rowHover)),
+				s.Pressed(s.Background(rowPressed), s.Scale(0.985)),
+			)
+		}),
+	)
 
 	row := ui.Row().Key("thread-"+threadID).
 		Group().
@@ -1345,34 +1437,7 @@ func (app *App) renderThreadRowByID(
 		}).
 		KeepFocus().
 		TabStop(false).
-		Style(
-			s.Width(s.Fill),
-			s.Padding(SpaceTight, Space2),
-			s.Gap(SpaceTight),
-			s.Align(s.Center),
-			s.Radius(rowRadius),
-			s.Cursor(s.CursorPointer),
-			transitionCardInteractive().attr(),
-			s.Dynamic(func() s.Attr {
-				activeID := ensureString(&app.activeThreadIDSig).Get()
-				app.themeRev.Get()
-				app.shellRev.Get()
-				spec := app.currentTheme()
-				rowHover, rowSelected := app.effectiveSidebarRowStateBg(spec)
-				rowPressed := app.effectiveSidebarRowPressedBg(spec)
-				if activeID != "" && activeID == threadID {
-					return s.Of(
-						s.Background(rowSelected),
-						s.Pressed(s.Scale(0.985)),
-					)
-				}
-				return s.Of(
-					s.Background(spec.Transparent),
-					s.Hover(s.Background(rowHover)),
-					s.Pressed(s.Background(rowPressed), s.Scale(0.985)),
-				)
-			}),
-		)
+		Style(rowLayoutAttrs...)
 
 	row.OnClick(func() {
 		cur := app.threadByID(threadID)
@@ -1404,6 +1469,13 @@ func (app *App) renderThreadRowByID(
 			app.shellRev.Get()
 			themeRev := app.themeRev.Get()
 			app.settingsRev.Get()
+			isLast := false
+			if tree.enabled {
+				ensureString(&app.sidebarQuery).Get()
+				if tree.isLastChild != nil {
+					isLast = tree.isLastChild()
+				}
+			}
 			th := app.threadByID(threadID)
 			if th == nil {
 				return threadRowContentKey{}
@@ -1451,6 +1523,8 @@ func (app *App) renderThreadRowByID(
 				shortcutSlot:    slot,
 				shortcutHint:    hint,
 				omitProjectLine: omitProjectLine,
+				hasTreeLine:     tree.enabled,
+				isLastChild:     isLast,
 				themeRev:        themeRev,
 				locale:          app.effectiveLocale(),
 				animate:         app.shouldAnimateThinkingIn(c),
@@ -1464,6 +1538,15 @@ func (app *App) renderThreadRowByID(
 			spec := app.currentTheme()
 			m := app.msgs()
 			recededUnselected := isSidebarThreadReceded(app, th, false)
+			isSelFn := func() bool {
+				activeID := ensureString(&app.activeThreadIDSig).Get()
+				return activeID != "" && activeID == threadID
+			}
+			isIdleDone := th.PendingApproval == nil &&
+				th.Status != protocol.SessionWaitingApproval &&
+				th.Status != protocol.SessionError &&
+				!app.isThreadRunning(th) &&
+				th.Status != protocol.SessionStopped
 
 			renderThreadTitle := func(fillWidth bool) {
 				type threadFlashKey struct {
@@ -1508,141 +1591,181 @@ func (app *App) renderThreadRowByID(
 							s.MinWidth(0),
 							widthAttr,
 							s.Dynamic(func() s.Attr {
-								activeID := ensureString(&app.activeThreadIDSig).Get()
-								isSel := activeID != "" && activeID == threadID
-								if recededUnselected && !isSel {
+								if isSelFn() {
+									return s.Of(
+										s.FontWeight(sidebarTitleFontWeight(false)),
+										s.TextColor(s.Palette.Text),
+									)
+								}
+								if recededUnselected {
 									return s.Of(
 										s.FontWeight(sidebarTitleFontWeight(true)),
-										s.TextColor(s.Palette.Text.Alpha(0.75)),
+										s.TextColor(s.Palette.Text.Alpha(0.72)),
 										s.GroupHover(s.TextColor(s.Palette.Text)),
 									)
 								}
 								return s.Of(
 									s.FontWeight(sidebarTitleFontWeight(false)),
-									s.TextColor(s.Palette.Text),
+									s.TextColor(s.Palette.Text.Alpha(0.88)),
+									s.GroupHover(s.TextColor(s.Palette.Text)),
 								)
 							}),
 						)
 				})
 			}
 
-			app.renderThreadStatusDot(spec, "thread-status-dot", th, 7, k.animate, k.reduceMotion)
+			_, shortName := harnessMarkAndShortName(th.Harness)
 
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-				if omitProjectLine {
-					// Clean 2-line thread card inside a Project folder:
-					// Line 1: [1-9 shortcut badge] Medium primary Thread Title + right-aligned Status or Age
-					ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-						app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
-						renderThreadTitle(false)
-						if th.Pinned {
-							ui.Icon(iconPin).
-								Key("thread-pinned-icon-"+th.ID).
-								Tooltip(m.SidebarBadgePinned()).
-								Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.Accent))
-						}
-						if th.Muted {
-							ui.Icon(iconBellOff).
-								Tooltip(m.SidebarBadgeMuted()).
-								Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-						}
-						app.renderThreadLine1StatusOrAge(spec, th, k.animate, k.reduceMotion)
-					})
-				} else {
-					// Line 1: 2-char tinted project badge + Project Name + right-aligned Age or semantic status pill
-					ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-						projName := strings.TrimSpace(th.ProjectName)
-						if projName != "" {
-							iconHash, iconB64 := app.resolveThreadProjectIcon(th)
-							renderProjectBadge(spec, th.ProjectID, projName, iconHash, iconB64, 16, 16, 9, 1, 4)
-							ui.Text(projName).
-								Style(
-									s.FontSize(sidebarMetaFontSize),
-									s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
-									s.SingleLine(true),
-									s.MinWidth(0),
-									s.TextColor(s.Palette.TextMuted),
-									s.Grow(1),
-								)
-						} else {
-							ui.Text("◌").
-								Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-							ui.Text(m.SidebarNoProject()).
-								Style(
-									s.FontSize(sidebarMetaFontSize),
-									s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
-									s.SingleLine(true),
-									s.MinWidth(0),
-									s.TextColor(s.Palette.TextMuted),
-									s.Grow(1),
-								)
-						}
+			renderRowContent := func() {
+				app.renderThreadStatusDot(spec, "thread-status-dot", th, 7, k.animate, k.reduceMotion)
 
-						app.renderThreadLine1StatusOrAge(spec, th, k.animate, k.reduceMotion)
-					})
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					if omitProjectLine {
+						// Clean 2-line thread card inside a Project folder:
+						// Line 1: [15px harness brand logo] [1-9 shortcut badge] Title + right-aligned Status / ○✓ / Age
+						ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+							renderBrandLogo(protocol.ResolveHarnessBrand(th.Harness), 15).
+								Label(shortName).
+								Tooltip(shortName)
+							app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
+							renderThreadTitle(false)
+							if th.Pinned {
+								ui.Icon(iconPin).
+									Key("thread-pinned-icon-"+th.ID).
+									Tooltip(m.SidebarBadgePinned()).
+									Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.Accent))
+							}
+							if th.Muted {
+								ui.Icon(iconBellOff).
+									Tooltip(m.SidebarBadgeMuted()).
+									Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+							}
+							app.renderThreadLine1StatusOrAge(spec, th, isSelFn, k.animate, k.reduceMotion)
+						})
+					} else {
+						// Line 1: 2-char tinted project badge + Project Name + right-aligned Status / ○✓ / Age
+						ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+							projName := strings.TrimSpace(th.ProjectName)
+							if projName != "" {
+								iconHash, iconB64 := app.resolveThreadProjectIcon(th)
+								renderProjectBadge(spec, th.ProjectID, projName, iconHash, iconB64, 16, 16, 9, 1, 4)
+								ui.Text(projName).
+									Style(
+										s.FontSize(sidebarMetaFontSize),
+										s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+										s.SingleLine(true),
+										s.MinWidth(0),
+										s.TextColor(s.Palette.TextMuted),
+										s.Grow(1),
+									)
+							} else {
+								ui.Text("◌").
+									Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+								ui.Text(m.SidebarNoProject()).
+									Style(
+										s.FontSize(sidebarMetaFontSize),
+										s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+										s.SingleLine(true),
+										s.MinWidth(0),
+										s.TextColor(s.Palette.TextMuted),
+										s.Grow(1),
+									)
+							}
 
-					// Line 2: [1-9 shortcut badge] Medium primary Thread Title (with Flash jump highlight support)
-					ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-						app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
-						renderThreadTitle(false)
-						if th.Pinned {
-							ui.Icon(iconPin).
-								Key("thread-pinned-icon-"+th.ID).
-								Tooltip(m.SidebarBadgePinned()).
-								Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.Accent))
-						}
-						if th.Muted {
-							ui.Icon(iconBellOff).
-								Tooltip(m.SidebarBadgeMuted()).
-								Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-						}
-					})
-				}
+							app.renderThreadLine1StatusOrAge(spec, th, isSelFn, k.animate, k.reduceMotion)
+						})
 
-				// Line 3: fixed 14px worktree icon slot + branch + optional +N -M + right-aligned harness mark.
-				// The slot keeps "main" and isolated branch names starting at the same x.
-				ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-					branch := th.SourceBranch()
-					if branch == "" {
-						branch = "main"
-					}
-					ui.Box().Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-						ui.Icon(worktreeIcon(th.IsMainWorktree)).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
-					})
-					ui.Text(branch).
-						Style(
-							s.FontSize(sidebarMetaFontSize),
-							s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
-							s.SingleLine(true),
-							s.MinWidth(0),
-							s.TextColor(s.Palette.TextMuted),
-							s.Grow(1),
-						).
-						TruncateMiddle()
-
-					app.renderSidebarChildLineageBadge(spec, th)
-					app.renderSidebarOverlapPill(spec, th)
-
-					if th.Additions > 0 {
-						ui.Textf("+%d", th.Additions).
-							Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeAddition))
-					}
-					if th.Deletions > 0 {
-						ui.Textf("-%d", th.Deletions).
-							Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeDeletion))
+						// Line 2: [15px harness brand logo] [1-9 shortcut badge] Thread Title + Pin/Mute
+						ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+							renderBrandLogo(protocol.ResolveHarnessBrand(th.Harness), 15).
+								Label(shortName).
+								Tooltip(shortName)
+							app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
+							renderThreadTitle(false)
+							if th.Pinned {
+								ui.Icon(iconPin).
+									Key("thread-pinned-icon-"+th.ID).
+									Tooltip(m.SidebarBadgePinned()).
+									Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.Accent))
+							}
+							if th.Muted {
+								ui.Icon(iconBellOff).
+									Tooltip(m.SidebarBadgeMuted()).
+									Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+							}
+						})
 					}
 
-					_, shortName := harnessMarkAndShortName(th.Harness)
-					renderBrandLogo(protocol.ResolveHarnessBrand(th.Harness), 13).
-						Label(shortName).
-						Tooltip(shortName)
+					// Branch/Worktree line (indented 19px under title text): worktree icon + branch + lineage/overlap + diff stats + muted age when Line 1 shows ○✓.
+					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 19), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+						branch := th.SourceBranch()
+						if branch == "" {
+							branch = "main"
+						}
+						ui.Icon(worktreeIcon(th.IsMainWorktree)).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+						ui.Text(branch).
+							Style(
+								s.FontSize(sidebarMetaFontSize),
+								s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+								s.SingleLine(true),
+								s.MinWidth(0),
+								s.TextColor(s.Palette.TextMuted),
+								s.Grow(1),
+							).
+							TruncateMiddle()
+
+						app.renderSidebarChildLineageBadge(spec, th)
+						app.renderSidebarOverlapPill(spec, th)
+
+						if th.Additions > 0 {
+							ui.Textf("+%d", th.Additions).
+								Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeAddition))
+						}
+						if th.Deletions > 0 {
+							ui.Textf("-%d", th.Deletions).
+								Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeDeletion))
+						}
+						if age := strings.TrimSpace(th.Age); isIdleDone && age != "" {
+							ui.Show(func() bool { return !isSelFn() }, func() {
+								ui.Text(age).
+									Style(
+										s.FontSize(11),
+										s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+										s.FontFeatures("tnum"),
+										s.SingleLine(true),
+										s.NoShrink(true),
+										s.TextColor(s.Palette.TextMuted),
+									)
+							})
+						}
+					})
 				})
-			})
+			}
+
+			if k.hasTreeLine {
+				isLast := k.isLastChild
+				lineCol := spec.Tokens.HairlineBorder
+				ui.Box().Key("thread-tree-"+th.ID).
+					AccessHidden(true).
+					Style(s.Width(sidebarTreeConnectorW), s.Height(s.Fill), s.NoShrink(true)).
+					Draw(func(p *ui.Painter, r ui.Rect) {
+						drawSidebarTreeConnector(p, r, lineCol, isLast)
+					})
+				ui.Row().Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Align(s.Center),
+					s.Gap(SpaceTight),
+					s.Padding(SpaceTight, 0),
+				).Children(renderRowContent)
+			} else {
+				renderRowContent()
+			}
 		})
 	})
 }
 
-func (app *App) renderThreadLine1StatusOrAge(spec ThemeSpec, th *threadItem, animate, reduceMotion bool) {
+func (app *App) renderThreadLine1StatusOrAge(spec ThemeSpec, th *threadItem, isSelFn func() bool, animate, reduceMotion bool) {
 	m := app.msgs()
 
 	// Status labels are glyph + colored text only (no tinted pill background).
@@ -1723,19 +1846,48 @@ func (app *App) renderThreadLine1StatusOrAge(spec ThemeSpec, th *threadItem, ani
 					)
 			})
 	case th.Status == protocol.SessionStopped:
-		statusText("☾ "+m.SidebarBadgeSleeping(), m.SidebarBadgeSleeping(), s.Palette.TextMuted)
-	case strings.TrimSpace(th.Age) != "":
-		ui.Text(th.Age).
-			Style(
-				s.FontSize(sidebarMetaFontSize),
-				s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
-				s.FontFeatures("tnum"),
-				s.SingleLine(true),
-				s.NoShrink(true),
-				s.TextColor(s.Palette.TextMuted),
-			)
+		age := strings.TrimSpace(th.Age)
+		ui.Show(func() bool {
+			return age != "" && isSelFn != nil && isSelFn()
+		}, func() {
+			ui.Text(age).
+				Style(
+					s.FontSize(11),
+					s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+					s.FontFeatures("tnum"),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.TextColor(s.Palette.TextMuted),
+				)
+		}, func() {
+			statusText("☾ "+m.SidebarBadgeSleeping(), m.SidebarBadgeSleeping(), s.Palette.TextMuted)
+		})
 	default:
-		statusText("✓ "+m.SidebarBadgeDone(), "", spec.Tokens.StatusDone)
+		age := strings.TrimSpace(th.Age)
+		doneCol := spec.Tokens.StatusDone
+		doneTip := m.SidebarBadgeDone()
+		renderDoneCircle := func() {
+			ui.Box().Key("thread-done-circle-"+th.ID).
+				AccessHidden(true).
+				Tooltip(doneTip).
+				Style(s.Width(15), s.Height(15), s.NoShrink(true)).
+				Draw(func(p *ui.Painter, r ui.Rect) {
+					drawSidebarDoneCheckCircle(p, r, doneCol)
+				})
+		}
+		ui.Show(func() bool {
+			return age != "" && isSelFn != nil && isSelFn()
+		}, func() {
+			ui.Text(age).
+				Style(
+					s.FontSize(11),
+					s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+					s.FontFeatures("tnum"),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.TextColor(s.Palette.TextMuted),
+				)
+		}, renderDoneCircle)
 	}
 }
 
@@ -2047,8 +2199,29 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 		return pg != nil && app.activeThread() == nil && projIdx == app.activeProjectIndex()
 	}
 
-	ui.Column().Key("proj-"+projID).Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Padding(SpaceHair, Space1), s.Align(s.Center), s.Gap(Space1)).Children(func() {
+	visibleProjectThreadIDs := func() []string {
+		hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Peek()) != ""
+		_, pg := resolveProj()
+		if pg == nil {
+			return nil
+		}
+		unpinnedThreads := app.unpinnedThreadsForProject(pg)
+		ids := make([]string, 0, len(unpinnedThreads))
+		seen := make(map[string]bool, len(unpinnedThreads))
+		for _, th := range unpinnedThreads {
+			if th == nil || th.ID == "" || seen[th.ID] {
+				continue
+			}
+			if !hasQuery || app.indexOfThread(th.ID) >= 0 {
+				seen[th.ID] = true
+				ids = append(ids, th.ID)
+			}
+		}
+		return ids
+	}
+
+	ui.Column().Key("proj-"+projID).Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(SpaceHair, 0), s.Align(s.Center), s.Gap(Space1)).Children(func() {
 			hdrRow := ui.Row().Key("proj-toggle-"+projID).
 				Group().
 				Role(ui.RoleButton).
@@ -2065,9 +2238,9 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 				Style(
 					s.Grow(1),
 					s.MinWidth(0),
-					s.Padding(2, 4),
-					s.Gap(Space1),
-					s.Radius(RadiusSM),
+					s.Padding(3, Space1),
+					s.Gap(SpaceTight),
+					s.Radius(RadiusMD),
 					s.Align(s.Center),
 					s.Cursor(s.CursorPointer),
 					transitionInteractiveColors().attr(),
@@ -2105,7 +2278,7 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 				app.notifySidebar()
 			})
 			hdrRow.Children(func() {
-				app.renderReactiveProjectGroupBadge(projID, 20, 16, 9)
+				app.renderReactiveProjectGroupBadge(projID, 20, 20, 9)
 
 				ui.Text(func() string {
 					app.sidebarRev.Get()
@@ -2115,24 +2288,25 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 					if pg == nil {
 						return ""
 					}
-					foldGlyph := "▾ "
 					if !hasQuery && app.collapsedProjects[pg.ID] {
-						foldGlyph = "▸ "
+						return "▸ " + pg.Name
 					}
-					return foldGlyph + pg.Name
+					return pg.Name
 				}).Style(
 					s.FontSize(sidebarProjectHeaderSize),
-					s.FontWeight(GeneratedMetrics().Typography.VFWeightMedium),
+					s.FontWeight(GeneratedMetrics().Typography.VFWeightSemibold),
 					s.SingleLine(true),
 					s.MinWidth(0),
 					s.TextColor(func() s.Color {
 						ensureString(&app.activeThreadIDSig).Get()
 						app.sidebarRev.Get()
 						app.shellRev.Get()
-						if isSelectedProjFn() {
-							return s.Palette.Text
+						hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+						_, pg := resolveProj()
+						if pg != nil && !hasQuery && app.collapsedProjects[pg.ID] && !isSelectedProjFn() {
+							return s.Palette.TextMuted
 						}
-						return s.Palette.TextMuted
+						return s.Palette.Text
 					}),
 					s.GroupHover(s.TextColor(s.Palette.Text)),
 					s.Grow(1),
@@ -2224,7 +2398,7 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 			return hasQuery || !app.collapsedProjects[pg.ID]
 		}, func() {
 			ui.Column().Key("proj-threads-"+projID).
-				Style(s.Width(s.Fill), s.Gap(Space1), transitionDisclosureBody().attr()).
+				Style(s.Width(s.Fill), s.Gap(0), transitionDisclosureBody().attr()).
 				Children(func() {
 					ui.Show(func() bool {
 						app.sidebarRev.Get()
@@ -2237,7 +2411,7 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 						return pg != nil && len(app.unpinnedThreadsForProject(pg)) == 0
 					}, func() {
 						ui.Row().Key("proj-empty-"+projID).
-							Style(s.Width(s.Fill), s.Padding(SpaceTight, Space2), s.Gap(SpaceTight), s.Align(s.Center)).
+							Style(s.Width(s.Fill), s.Padding(SpaceTight, Space2, SpaceTight, sidebarTreeConnectorW), s.Gap(SpaceTight), s.Align(s.Center)).
 							Children(func() {
 								ui.Text(func() string {
 									app.shellRev.Get()
@@ -2249,28 +2423,18 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 						ui.For(func() []string {
 							app.sidebarRev.Get()
 							app.shellRev.Get()
-							hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
-							_, pg := resolveProj()
-							if pg == nil {
-								return nil
-							}
-							unpinnedThreads := app.unpinnedThreadsForProject(pg)
-							ids := make([]string, 0, len(unpinnedThreads))
-							seen := make(map[string]bool, len(unpinnedThreads))
-							for _, th := range unpinnedThreads {
-								if th == nil || th.ID == "" || seen[th.ID] {
-									continue
-								}
-								if !hasQuery || app.indexOfThread(th.ID) >= 0 {
-									seen[th.ID] = true
-									ids = append(ids, th.ID)
-								}
-							}
-							return ids
+							ensureString(&app.sidebarQuery).Get()
+							return visibleProjectThreadIDs()
 						}, func(id string) string {
 							return id
 						}, func(threadID string) {
-							app.renderThreadRowByID(threadID, false, true, shortcutSlots)
+							app.renderThreadRowByID(threadID, false, true, shortcutSlots, sidebarTreeLineSpec{
+								enabled: true,
+								isLastChild: func() bool {
+									ids := visibleProjectThreadIDs()
+									return len(ids) == 0 || ids[len(ids)-1] == threadID
+								},
+							})
 						})
 					})
 				})

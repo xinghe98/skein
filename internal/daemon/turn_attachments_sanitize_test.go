@@ -1,8 +1,12 @@
 package daemon_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,9 +26,10 @@ func TestDaemonStripsInlineBase64ImagesFromPersistedTurnEventsWhilePreservingHar
 	})
 	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
 
+	wsDir := t.TempDir()
 	var proj protocol.Project
 	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{
-		Path: t.TempDir(),
+		Path: wsDir,
 	}, &proj); err != nil {
 		t.Fatalf("project.open: %v", err)
 	}
@@ -40,8 +45,10 @@ func TestDaemonStripsInlineBase64ImagesFromPersistedTurnEventsWhilePreservingHar
 
 	// Simulate both a raw base64 mobile camera JPEG (no data: prefix, matching real state.db)
 	// and a data:image/png;base64,... URI.
-	rawB64JPEG := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\xff\xd8\xff\xe0JPEGDATA", 200)))
-	dataURIPNG := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x89PNGDATA", 200)))
+	jpegBytes := []byte(strings.Repeat("\xff\xd8\xff\xe0JPEGDATA", 200))
+	pngBytes := []byte(strings.Repeat("\x89PNGDATA", 200))
+	rawB64JPEG := base64.StdEncoding.EncodeToString(jpegBytes)
+	dataURIPNG := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
 
 	var turnRes daemon.StartTurnRPCResult
 	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
@@ -75,12 +82,16 @@ func TestDaemonStripsInlineBase64ImagesFromPersistedTurnEventsWhilePreservingHar
 			len(byPath["1000006830.jpg"]), len(byPath["screen.png"]), len(rawB64JPEG), len(dataURIPNG))
 	}
 
-	// 2. Persisted EventTurnStarted in SQLite MUST strip both base64 blobs while keeping filenames.
+	// 2. Persisted EventTurnStarted in SQLite MUST strip both base64 blobs, preserve filenames,
+	//    and rewrite Paths to staged .skein/inbox/ paths readable verbatim via workspace.read_file.
 	rep, err := srv.Store().ReplayEvents(ctx, protocol.ReplayEventsParams{SessionID: sess.ID, Limit: 50})
 	if err != nil {
 		t.Fatalf("ReplayEvents: %v", err)
 	}
-	var sawTurnStarted bool
+	var (
+		sawTurnStarted bool
+		startedPayload protocol.TurnStartedPayload
+	)
 	for _, ev := range rep.Events {
 		if ev.Type != protocol.EventTurnStarted {
 			continue
@@ -93,8 +104,97 @@ func TestDaemonStripsInlineBase64ImagesFromPersistedTurnEventsWhilePreservingHar
 		if !strings.Contains(body, "1000006830.jpg") || !strings.Contains(body, "screen.png") {
 			t.Fatalf("persisted EventTurnStarted must keep attachment filenames: %s", body)
 		}
+		if err := json.Unmarshal(ev.Payload, &startedPayload); err != nil {
+			t.Fatalf("unmarshal EventTurnStarted: %v", err)
+		}
 	}
 	if !sawTurnStarted {
 		t.Fatal("did not find persisted EventTurnStarted")
+	}
+	if len(startedPayload.Attachments) != 2 {
+		t.Fatalf("expected 2 persisted attachments, got %d: %+v", len(startedPayload.Attachments), startedPayload.Attachments)
+	}
+
+	wantBySuffix := map[string][]byte{
+		"_1000006830.jpg": jpegBytes,
+		"_screen.png":     pngBytes,
+	}
+	for _, att := range startedPayload.Attachments {
+		if !strings.HasPrefix(att.Path, ".skein/inbox/") {
+			t.Fatalf("expected staged .skein/inbox/ path, got %q", att.Path)
+		}
+		if att.Content != "" {
+			t.Fatalf("expected empty Content in persisted attachment %q, got len=%d", att.Path, len(att.Content))
+		}
+		var expectedBytes []byte
+		for suffix, want := range wantBySuffix {
+			if strings.HasSuffix(att.Path, suffix) {
+				expectedBytes = want
+				break
+			}
+		}
+		if expectedBytes == nil {
+			t.Fatalf("unexpected staged attachment path %q", att.Path)
+		}
+
+		var readRes protocol.WorkspaceReadFileResult
+		if err := cli.Call(ctx, protocol.MethodWorkspaceReadFile, protocol.WorkspaceReadFileParams{
+			ProjectID: proj.ID,
+			Path:      att.Path,
+		}, &readRes); err != nil {
+			t.Fatalf("workspace.read_file(%q): %v", att.Path, err)
+		}
+		gotBytes, err := base64.StdEncoding.DecodeString(readRes.DataBase64)
+		if err != nil {
+			t.Fatalf("decode read_file base64 for %q: %v", att.Path, err)
+		}
+		if !bytes.Equal(gotBytes, expectedBytes) {
+			t.Fatalf("workspace.read_file(%q) bytes mismatch: got %d bytes, want %d bytes", att.Path, len(gotBytes), len(expectedBytes))
+		}
+	}
+
+	// 3. SendTurn with an image attachment MUST also preserve full harness input and stage once.
+	sendPNGBytes := []byte(strings.Repeat("\x89PNGSEND", 128))
+	sendDataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(sendPNGBytes)
+	var sendRes protocol.SendTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "send follow-up image",
+		Attachments: []protocol.ContextAttachment{
+			{Kind: protocol.ContextAttachmentFile, Path: "followup.png", Content: sendDataURI},
+		},
+	}, &sendRes); err != nil {
+		t.Fatalf("turn.send: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, sess.ID, sendRes.TurnID)
+
+	reqs = drv.HandleForSession(sess.ID).TurnRequests()
+	if len(reqs) != 2 {
+		t.Fatalf("expected 2 harness TurnRequests after turn.send, got %d", len(reqs))
+	}
+	foundSendHarnessImg := false
+	for _, att := range reqs[1].Attachments {
+		if att.Path == "followup.png" && att.Content == sendDataURI {
+			foundSendHarnessImg = true
+			break
+		}
+	}
+	if !foundSendHarnessImg {
+		t.Fatalf("turn.send harness TurnRequest did not preserve intact followup.png data URI: %+v", reqs[1].Attachments)
+	}
+
+	// Ensure followup.png was staged exactly once (no double-staging in .skein/inbox/).
+	inboxEntries, err := os.ReadDir(filepath.Join(wsDir, ".skein", "inbox"))
+	if err != nil {
+		t.Fatalf("ReadDir .skein/inbox: %v", err)
+	}
+	followupCount := 0
+	for _, entry := range inboxEntries {
+		if strings.Contains(entry.Name(), "followup.png") {
+			followupCount++
+		}
+	}
+	if followupCount != 1 {
+		t.Fatalf("expected followup.png staged exactly once in .skein/inbox/, found %d", followupCount)
 	}
 }

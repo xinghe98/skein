@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -256,6 +257,7 @@ type App struct {
 	draftStartingHarness           protocol.HarnessKind
 	draftPendingPrompt          string
 	draftPendingAttachments     []string
+	draftPendingRawAttachments  []protocol.ContextAttachment
 	draftPendingSessionID       string
 	draftModel                  string
 	draftEffort                 string
@@ -5215,6 +5217,7 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 		app.draftStartingHarness = harness
 		app.draftPendingPrompt = trimmedPrompt
 		app.draftPendingAttachments = formatTimelineAttachmentChips(attsCopy, nil)
+		app.draftPendingRawAttachments = slices.Clone(attsCopy)
 		app.draftPendingSessionID = ""
 		app.notifySidebar()
 		app.notifyComposer()
@@ -5715,12 +5718,13 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 	steered := app.isThreadRunning(th) && th.Capabilities.CanSteer
 	app.nextMsgID++
 	th.Messages = append(th.Messages, &timelineMessage{
-		ID:          app.nextMsgID,
-		Role:        protocol.RoleUser,
-		Attachments: formatContextAttachmentChips(atts),
-		Content:     text,
-		Steered:     steered,
-		Done:        true,
+		ID:             app.nextMsgID,
+		Role:           protocol.RoleUser,
+		Attachments:    formatContextAttachmentChips(atts),
+		RawAttachments: slices.Clone(atts),
+		Content:        text,
+		Steered:        steered,
+		Done:           true,
 	})
 
 	app.nextMsgID++

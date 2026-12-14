@@ -1771,13 +1771,14 @@ func (app *App) pendingDraftUserMessage(th *threadItem) *timelineMessage {
 		return nil
 	}
 	return &timelineMessage{
-		ID:           draftPendingMsgID,
-		MsgKey:       "draft-pending-user",
-		Role:         protocol.RoleUser,
-		Content:      app.draftPendingPrompt,
-		Attachments:  app.draftPendingAttachments,
-		Done:         true,
-		IsOptimistic: true,
+		ID:             draftPendingMsgID,
+		MsgKey:         "draft-pending-user",
+		Role:           protocol.RoleUser,
+		Content:        app.draftPendingPrompt,
+		Attachments:    app.draftPendingAttachments,
+		RawAttachments: app.draftPendingRawAttachments,
+		Done:           true,
+		IsOptimistic:   true,
 	}
 }
 
@@ -2677,32 +2678,24 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 							})
 							ui.DynamicOn(func() string {
 								app.timelineRev.Get()
+								themeRev := app.themeRev.Get()
 								_, curMsg := resolve()
-								if curMsg == nil || len(curMsg.Attachments) == 0 {
-									return ""
-								}
-								return strings.Join(curMsg.Attachments, "\x00")
+								return userBubbleAttachmentsCacheKey(curMsg, themeRev)
 							}, func(attKey string) {
 								if attKey == "" {
 									return
 								}
-								ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-									for _, att := range strings.Split(attKey, "\x00") {
-										ui.Text(att).
-											Style(
-												style.FontSize(11),
-												style.TextColor(style.Palette.Accent),
-												style.Background(style.Palette.Accent.Alpha(0.14)),
-												style.Padding(2, 6),
-												style.Radius(4),
-											)
-									}
-								})
+								_, curMsg := resolve()
+								if curMsg == nil {
+									return
+								}
+								app.renderUserBubbleAttachments(app.currentTheme(), msgID, curMsg.RawAttachments, curMsg.Attachments)
 							})
 
 							type userBodyKey struct {
 								isVisual         bool
 								hasFocusedCode   bool
+								skipEmptyBody    bool
 								flashQuery       string
 								searchQuery      string
 								highlightContent string
@@ -2714,14 +2707,19 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 								fq := flashQueryFn()
 								sq := app.activeTimelineSearchQuery()
 								hc := ""
-								if fq != "" || sq != "" {
-									if _, curMsg := resolve(); curMsg != nil {
+								skipEmpty := false
+								if _, curMsg := resolve(); curMsg != nil {
+									if fq != "" || sq != "" {
 										hc = curMsg.Content
+									}
+									if strings.TrimSpace(curMsg.Content) == "" && (len(curMsg.RawAttachments) > 0 || len(curMsg.Attachments) > 0) {
+										skipEmpty = true
 									}
 								}
 								return userBodyKey{
 									isVisual:         isVisualFn(),
 									hasFocusedCode:   hasFocusedCodeFn(),
+									skipEmptyBody:    skipEmpty,
 									flashQuery:       fq,
 									searchQuery:      sq,
 									highlightContent: hc,
@@ -2735,6 +2733,9 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 								}
 								if k.hasFocusedCode {
 									app.renderTimelineCodeFocusedPill(msgID)
+								}
+								if k.skipEmptyBody && !k.hasFocusedCode && k.flashQuery == "" && k.searchQuery == "" {
+									return
 								}
 								if k.flashQuery != "" {
 									idx := ui.Untrack(msgIdxFn)

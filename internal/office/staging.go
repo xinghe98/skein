@@ -234,6 +234,107 @@ func stageSingleTurnAttachment(workspaceRoot string, att protocol.ContextAttachm
 	return att
 }
 
+// StagePersistedTurnImages extracts inline vision image attachments (both
+// data:image/*;base64,... URIs and raw base64 image uploads) so persisted turn
+// events reference a readable workspace-relative file path with empty Content
+// instead of storing raw base64 blobs in SQLite.
+//
+// If an image attachment's Path already resolves to an existing regular file
+// inside workspaceRoot, it is normalized to its workspace-relative path without
+// duplicating the file into .skein/inbox/. Otherwise, decoded image bytes are
+// staged into .skein/inbox/<stamp>_<sanitizedName>. Non-image attachments are
+// returned untouched.
+func StagePersistedTurnImages(workspaceRoot string, atts []protocol.ContextAttachment) []protocol.ContextAttachment {
+	if len(atts) == 0 {
+		return nil
+	}
+	root := strings.TrimSpace(workspaceRoot)
+	out := make([]protocol.ContextAttachment, len(atts))
+	copy(out, atts)
+
+	for i, att := range atts {
+		kind := strings.ToLower(strings.TrimSpace(att.Kind))
+		if kind != "" && kind != protocol.ContextAttachmentFile && kind != "image" {
+			continue
+		}
+		if strings.TrimSpace(att.Content) == "" {
+			continue
+		}
+
+		var (
+			decoded       []byte
+			mimeType      string
+			isInlineImage bool
+		)
+
+		// Case A: data:<mime>;base64,<b64> inline vision image.
+		if uriMime, b64Payload, isDataURI := parseBase64DataURI(att.Content); isDataURI {
+			if !isNativeVisionImageMime(uriMime) {
+				continue
+			}
+			isInlineImage = true
+			mimeType = uriMime
+			if rawBytes, err := decodeBase64Flexible(b64Payload); err == nil && len(rawBytes) > 0 {
+				decoded = rawBytes
+			}
+		} else if protocol.IsPreviewableImageExt(att.Path) || kind == "image" {
+			// Case B: Raw base64 image payload without a data: prefix (e.g. mobile camera/gallery uploads).
+			if rawBytes, err := decodeBase64Flexible(att.Content); err == nil && len(rawBytes) > 0 {
+				if detectedMime, ok := detectImageMagicMime(rawBytes); ok {
+					decoded = rawBytes
+					mimeType = detectedMime
+					isInlineImage = true
+				}
+			}
+		}
+
+		if !isInlineImage {
+			continue
+		}
+
+		// Never leak inline image base64 into persisted events, even if decoding or staging fails.
+		out[i].Content = ""
+		if len(decoded) == 0 || root == "" {
+			continue
+		}
+
+		// Reuse existing regular workspace file without duplicating into .skein/inbox/.
+		if strings.TrimSpace(att.Path) != "" {
+			if absPath, relSlash, err := ResolveWorkspacePath(root, att.Path); err == nil && relSlash != "" {
+				if info, statErr := os.Stat(absPath); statErr == nil && info.Mode().IsRegular() {
+					out[i].Path = relSlash
+					continue
+				}
+			}
+		}
+
+		fileName := strings.TrimSpace(att.Path)
+		if fileName == "" {
+			fileName = "image" + extForMimeType(mimeType)
+		}
+		if res, err := StageUploadedFile(root, fileName, mimeType, decoded); err == nil {
+			out[i].Path = res.RelativePath
+		}
+	}
+
+	return out
+}
+
+func detectImageMagicMime(data []byte) (string, bool) {
+	switch {
+	case bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G'}):
+		return "image/png", true
+	case bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
+		return "image/jpeg", true
+	case bytes.HasPrefix(data, []byte("GIF87a")), bytes.HasPrefix(data, []byte("GIF89a")):
+		return "image/gif", true
+	case len(data) >= 12 && bytes.HasPrefix(data, []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		return "image/webp", true
+	default:
+		return "", false
+	}
+}
+
 func parseBase64DataURI(raw string) (mimeType, b64 string, ok bool) {
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) < len("data:;base64,") || !strings.EqualFold(trimmed[:5], "data:") {
@@ -326,6 +427,14 @@ func extForMimeType(mimeType string) string {
 		return ".json"
 	case "application/zip":
 		return ".zip"
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
 	default:
 		return ""
 	}

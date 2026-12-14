@@ -520,8 +520,12 @@ func TestDesktopSessionCardStatusDotsAllStatesLayoutsAndBilingual(t *testing.T) 
 				if !okReadLead || !rectStrictlyInside(readLeadRect, readCard.Bounds) {
 					t.Fatalf("missing Completed Read Card title-line leading badge %q", statusDotSlotHint(4))
 				}
-				if wantX := readCard.Bounds.X + Space2; readLeadRect.X != wantX {
-					t.Fatalf("expected Completed Read Card title line flush-left at X=%.1f (card.X+Space2), got %.1f", wantX, readLeadRect.X)
+				wantX := readCard.Bounds.X + Space2 + 15 + Space1
+				if vm.view == client.SidebarGroupProjects {
+					wantX = readCard.Bounds.X + sidebarTreeConnectorW + 15 + Space1
+				}
+				if readLeadRect.X != wantX {
+					t.Fatalf("expected Completed Read Card title line flush-left at X=%.1f, got %.1f", wantX, readLeadRect.X)
 				}
 				if !(readLeadRect.X < unreadLeadRect.X) {
 					t.Fatalf("expected completed-read content flush left (X=%.1f) compared to dotted card (X=%.1f); cards read=%+v unread=%+v",

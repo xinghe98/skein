@@ -1,6 +1,8 @@
 package io.github.xinghe98.skein.platform
 
 import androidx.compose.ui.graphics.ImageBitmap
+import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.ProtocolConstants
 
 /**
  * Decodes raw encoded PNG bytes into a platform [ImageBitmap], returning `null`
@@ -245,4 +247,180 @@ object WorkspaceImageBitmapCache {
     internal fun sizeForTest(): Int = lock.withLock { entries.size }
 
     internal fun totalBytesForTest(): Long = lock.withLock { totalBytes }
+}
+
+private val INLINE_IMAGE_ATTACHMENT_EXTENSIONS = setOf(
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "gif",
+    "bmp",
+    "heic",
+    "heif",
+    "avif",
+)
+
+/**
+ * Reports whether [att] represents an image attachment suitable for inline thumbnail preview.
+ * Session mentions (`kind == "session"`) are never treated as images.
+ */
+internal fun isImageContextAttachment(att: ContextAttachment): Boolean {
+    if (att.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true)) return false
+    if (att.kind.equals("image", ignoreCase = true)) return true
+    if (att.content.trimStart().startsWith("data:image/", ignoreCase = true)) return true
+    val ext = att.path.substringAfterLast('.', "").lowercase()
+    return ext in INLINE_IMAGE_ATTACHMENT_EXTENSIONS
+}
+
+/**
+ * Splits a user message's attachments into `(imageAttachments, nonImageAttachments)` while
+ * preserving original order within each group.
+ */
+internal fun partitionUserBubbleAttachments(
+    attachments: List<ContextAttachment>,
+): Pair<List<ContextAttachment>, List<ContextAttachment>> {
+    if (attachments.isEmpty()) return emptyList<ContextAttachment>() to emptyList()
+    val images = mutableListOf<ContextAttachment>()
+    val others = mutableListOf<ContextAttachment>()
+    attachments.forEach { att ->
+        if (isImageContextAttachment(att)) {
+            images += att
+        } else {
+            others += att
+        }
+    }
+    return images to others
+}
+
+/**
+ * Decodes inline image bytes from either a `data:image/...;base64,...` URI or raw standard Base64
+ * encoding a recognized image format (PNG, JPEG, GIF, WebP, BMP, HEIC/HEIF/AVIF).
+ * Pure Kotlin Multiplatform implementation with zero `java.*` / `android.*` dependencies.
+ */
+internal fun decodeInlineAttachmentImageBytes(content: String): ByteArray? {
+    val trimmed = content.trim()
+    if (trimmed.isEmpty()) return null
+
+    if (trimmed.startsWith("data:", ignoreCase = true)) {
+        if (!trimmed.startsWith("data:image/", ignoreCase = true)) return null
+        val commaIdx = trimmed.indexOf(',')
+        if (commaIdx <= 0 || commaIdx >= trimmed.lastIndex) return null
+        val header = trimmed.substring(0, commaIdx)
+        if (!header.contains(";base64", ignoreCase = true)) return null
+        val payload = trimmed.substring(commaIdx + 1)
+        return decodeBase64Strict(payload)
+    }
+
+    val decoded = decodeBase64Strict(trimmed) ?: return null
+    return if (hasKnownImageMagicBytes(decoded)) decoded else null
+}
+
+private fun hasKnownImageMagicBytes(bytes: ByteArray): Boolean {
+    if (bytes.size < 2) return false
+    // PNG: 89 50 4E 47
+    if (bytes.size >= 4 &&
+        (bytes[0].toInt() and 0xFF) == 0x89 &&
+        (bytes[1].toInt() and 0xFF) == 0x50 &&
+        (bytes[2].toInt() and 0xFF) == 0x4E &&
+        (bytes[3].toInt() and 0xFF) == 0x47
+    ) {
+        return true
+    }
+    // JPEG: FF D8 FF
+    if (bytes.size >= 3 &&
+        (bytes[0].toInt() and 0xFF) == 0xFF &&
+        (bytes[1].toInt() and 0xFF) == 0xD8 &&
+        (bytes[2].toInt() and 0xFF) == 0xFF
+    ) {
+        return true
+    }
+    // GIF: GIF8
+    if (bytes.size >= 4 &&
+        (bytes[0].toInt() and 0xFF) == 0x47 &&
+        (bytes[1].toInt() and 0xFF) == 0x49 &&
+        (bytes[2].toInt() and 0xFF) == 0x46 &&
+        (bytes[3].toInt() and 0xFF) == 0x38
+    ) {
+        return true
+    }
+    // WebP: RIFF....WEBP
+    if (bytes.size >= 12 &&
+        (bytes[0].toInt() and 0xFF) == 0x52 &&
+        (bytes[1].toInt() and 0xFF) == 0x49 &&
+        (bytes[2].toInt() and 0xFF) == 0x46 &&
+        (bytes[3].toInt() and 0xFF) == 0x46 &&
+        (bytes[8].toInt() and 0xFF) == 0x57 &&
+        (bytes[9].toInt() and 0xFF) == 0x45 &&
+        (bytes[10].toInt() and 0xFF) == 0x42 &&
+        (bytes[11].toInt() and 0xFF) == 0x50
+    ) {
+        return true
+    }
+    // BMP: BM
+    if ((bytes[0].toInt() and 0xFF) == 0x42 && (bytes[1].toInt() and 0xFF) == 0x4D) {
+        return true
+    }
+    // HEIC / HEIF / AVIF (ISO BMFF): ....ftyp
+    if (bytes.size >= 12 &&
+        (bytes[4].toInt() and 0xFF) == 0x66 &&
+        (bytes[5].toInt() and 0xFF) == 0x74 &&
+        (bytes[6].toInt() and 0xFF) == 0x79 &&
+        (bytes[7].toInt() and 0xFF) == 0x70
+    ) {
+        return true
+    }
+    return false
+}
+
+internal fun optimisticImageCacheKey(path: String): String =
+    "optimistic|${path.trim()}"
+
+/**
+ * Pre-populates [WorkspaceImageBitmapCache] with decoded inline image bytes right when sending a
+ * turn so optimistic user bubbles render thumbnails immediately even after the Go bridge strips
+ * raw base64 payloads from mobile snapshots.
+ */
+internal fun preCacheOptimisticImageAttachments(
+    hostId: String,
+    projectId: String,
+    worktreeId: String,
+    attachments: List<ContextAttachment>,
+): Int {
+    if (attachments.isEmpty()) return 0
+    var cachedCount = 0
+    attachments.forEach { att ->
+        if (!isImageContextAttachment(att) || att.content.isBlank()) return@forEach
+        val bytes = decodeInlineAttachmentImageBytes(att.content) ?: return@forEach
+        val rawPath = att.path.trim()
+        val normalizedPath = rawPath.replace('\\', '/').removePrefix("./").trim()
+        if (rawPath.isNotEmpty()) {
+            WorkspaceImageBitmapCache.putAndDecode(
+                key = WorkspaceImageBitmapCache.cacheKey(hostId, projectId, worktreeId, rawPath),
+                bytes = bytes,
+            )
+            if (normalizedPath.isNotEmpty() && normalizedPath != rawPath) {
+                WorkspaceImageBitmapCache.putAndDecode(
+                    key = WorkspaceImageBitmapCache.cacheKey(hostId, projectId, worktreeId, normalizedPath),
+                    bytes = bytes,
+                )
+            }
+            WorkspaceImageBitmapCache.putAndDecode(
+                key = optimisticImageCacheKey(rawPath),
+                bytes = bytes,
+            )
+            if (normalizedPath.isNotEmpty() && normalizedPath != rawPath) {
+                WorkspaceImageBitmapCache.putAndDecode(
+                    key = optimisticImageCacheKey(normalizedPath),
+                    bytes = bytes,
+                )
+            }
+            cachedCount += 1
+        } else {
+            val inlineKey = "optimistic|inline-${att.content.hashCode()}-${att.content.length}"
+            WorkspaceImageBitmapCache.putAndDecode(key = inlineKey, bytes = bytes)
+            cachedCount += 1
+        }
+    }
+    return cachedCount
 }

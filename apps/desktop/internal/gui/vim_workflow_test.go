@@ -790,7 +790,7 @@ match_mode = "logical"
 		t.Fatalf("expected 'za' to fold active project api-srv; texts=%v", tt.Texts())
 	}
 	tt.Type("za")
-	if !tt.HasText("▾ api-srv") {
+	if tt.HasText("▸ api-srv") || !tt.HasText("api-srv") {
 		t.Fatalf("expected second 'za' to unfold api-srv; texts=%v", tt.Texts())
 	}
 
@@ -831,7 +831,7 @@ match_mode = "logical"
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Type("za")
-	if !tt.HasText("▾ api-srv") {
+	if tt.HasText("▸ api-srv") || !tt.HasText("api-srv") {
 		t.Fatalf("expected 'za' to unfold api-srv after selecting its thread; texts=%v", tt.Texts())
 	}
 

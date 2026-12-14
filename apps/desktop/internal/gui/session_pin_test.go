@@ -690,7 +690,7 @@ func TestSessionPinSidebarContextMenuPinnedSectionAndChatHeaderButton(t *testing
 			app.rebuildFlatThreads()
 			app.notifySidebar()
 			tt.Frame()
-			if tt.HasText("▾ api-srv") || tt.HasText("▸ api-srv") {
+			if _, hasEmptyProjHdr := tt.AccessByRole(ui.RoleButton, "api-srv"); hasEmptyProjHdr {
 				t.Fatalf("[%s] project whose only search match is pinned must not show empty project header; texts=%v", tc.locale, tt.Texts())
 			}
 			if _, okPinnedMatch := tt.AccessByRole(ui.RoleButton, origTitle); !okPinnedMatch {

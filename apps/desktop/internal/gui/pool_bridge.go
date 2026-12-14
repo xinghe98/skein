@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -435,6 +436,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 		app.draftStartingHarness = ""
 		app.draftPendingPrompt = ""
 		app.draftPendingAttachments = nil
+		app.draftPendingRawAttachments = nil
 		app.draftPendingSessionID = ""
 		if !createNavSuppressed {
 			if draftRestoreText != "" && strings.TrimSpace(app.composerDraft) == "" {
@@ -3064,15 +3066,16 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 		}
 
 		tm := &timelineMessage{
-			ID:          stableIntID(key),
-			MsgKey:      key,
-			TurnID:      m.TurnID,
-			Role:        m.Role,
-			Attachments: atts,
-			ThoughtOpen: thoughtOpen,
-			Content:     m.Content,
-			Done:        !m.Streaming,
-			Steered:     m.Steered,
+			ID:             stableIntID(key),
+			MsgKey:         key,
+			TurnID:         m.TurnID,
+			Role:           m.Role,
+			Attachments:    atts,
+			RawAttachments: slices.Clone(m.Attachments),
+			ThoughtOpen:    thoughtOpen,
+			Content:        m.Content,
+			Done:           !m.Streaming,
+			Steered:        m.Steered,
 		}
 		if m.Role == protocol.RoleUser && !m.Steered {
 			lastUserTurnID = m.TurnID
@@ -3502,6 +3505,7 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 			MsgKey:         key,
 			Role:           protocol.RoleUser,
 			Attachments:    formatTimelineAttachmentChips(opt.Attachments, opt.Annotations),
+			RawAttachments: slices.Clone(opt.Attachments),
 			Content:        opt.Text,
 			Done:           true,
 			IsOptimistic:   true,

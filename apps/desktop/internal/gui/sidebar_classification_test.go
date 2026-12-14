@@ -284,7 +284,7 @@ func TestSidebarAllSixModesSortOrdersCollapseSearchAndEmptyProjects(t *testing.T
 	//    - Inside proj-alpha: sess-a-old-created (-1m) precedes sess-a-new-created (-30m).
 	//    - Inside proj-beta: sess-b-settled (-5m) precedes sess-b-agy (-1h).
 	//    - Child cards omit redundant project badge "AL" (appears ONLY once on folder header, not 3 times!).
-	if !tt.HasText("▾ alpha") || !tt.HasText("▾ empty-lab") || !tt.HasText("No threads yet") || !tt.HasText("▾ beta") {
+	if !tt.HasText("alpha") || !tt.HasText("empty-lab") || !tt.HasText("No threads yet") || !tt.HasText("beta") {
 		t.Fatalf("projects view missing project folders or empty project retention; texts=%v", tt.Texts())
 	}
 	alBadgeCount := 0

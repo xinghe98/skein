@@ -423,7 +423,7 @@ func TestDesktopProjectLogoLiveNotifyAndAllSurfaces(t *testing.T) {
 	// 1. Before icon arrives: both projects show fallback letter badges ("NE", "OR"),
 	//    zero logo pixels in the sidebar group header, and zero RoleImage in Settings -> Projects.
 	waitFor("initial projects hydrated in sidebar", func() bool {
-		return tt.HasText("▾ nebula") && tt.HasText("▾ orbit")
+		return tt.HasText("nebula") && tt.HasText("orbit")
 	})
 	if !tt.HasText("NE") || !tt.HasText("OR") {
 		t.Fatalf("expected fallback monogram badges NE and OR before icon push; texts=%v", tt.Texts())

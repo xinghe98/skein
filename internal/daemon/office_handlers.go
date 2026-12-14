@@ -339,11 +339,24 @@ func isNonImageBase64DataURI(raw string) bool {
 	}
 }
 
+// preparePersistedEventAttachments stages inline image attachments (both data:image/* URIs
+// and raw base64 mobile uploads) into .skein/inbox/ (or normalizes existing workspace-relative
+// paths) and strips any remaining inline binary payloads so SQLite event rows and replay streams
+// never store raw base64 blobs while preserving readable workspace-relative image paths.
+func preparePersistedEventAttachments(worktreePath string, raw []protocol.ContextAttachment) []protocol.ContextAttachment {
+	if len(raw) == 0 {
+		return nil
+	}
+	stagedImages := office.StagePersistedTurnImages(worktreePath, raw)
+	return stripInlineBinaryAttachments(stagedImages)
+}
+
 // prepareTurnAttachments stages non-image base64 data-URI uploads into .skein/inbox/
 // and enriches binary office disk attachments with compact metadata summaries for the harness.
-// For non-image data-URI uploads, the persisted copy also adopts the staged path + compact summary
-// so megabytes of raw base64 never bloat SQLite or replay streams. For on-disk file mentions,
-// the persisted copy keeps the clean user attachment while forHarness gets the enriched summary.
+// For non-image data-URI uploads, the persisted copy adopts the staged path + compact summary;
+// for inline vision images (data:image/* URIs and raw base64 uploads), the persisted copy stages
+// the image to .skein/inbox/ (or normalizes an existing workspace-relative path) with empty Content
+// while forHarness keeps the full inline image payload untouched for multimodal harnesses.
 func prepareTurnAttachments(worktreePath string, raw []protocol.ContextAttachment) (persisted, forHarness []protocol.ContextAttachment, modifiedForHarness bool) {
 	if len(raw) == 0 {
 		return nil, nil, false
@@ -356,10 +369,9 @@ func prepareTurnAttachments(worktreePath string, raw []protocol.ContextAttachmen
 			continue
 		}
 		persisted[i] = raw[i]
-		if staged[i] != raw[i] {
-			modifiedForHarness = true
-		}
 	}
+	persisted = preparePersistedEventAttachments(worktreePath, persisted)
+	modifiedForHarness = !slices.Equal(staged, persisted)
 	return persisted, staged, modifiedForHarness
 }
 

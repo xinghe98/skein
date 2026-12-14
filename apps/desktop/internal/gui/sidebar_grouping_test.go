@@ -100,9 +100,9 @@ func TestSidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 			// 3. Default Projects view: collapsible project folders + clean 2-line child thread cards, no bottom Working/Settled drawers.
 			for _, want := range []string{
 				tc.wantProjectsLbl,
-				"SK", "▾ skein", "8m", "MyGo D3D11 120Hz smoke check", "main", "+64",
-				"TR", "▾ trainer", "1h", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3",
-				"AP", "▾ api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "feat/wss", "+138", "-7",
+				"SK", "skein", "8m", "MyGo D3D11 120Hz smoke check", "main", "+64",
+				"TR", "trainer", "1h", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3",
+				"AP", "api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "feat/wss", "+138", "-7",
 			} {
 				if !tt.HasText(want) {
 					t.Fatalf("[%s] default Projects sidebar missing %q; texts=%v", tc.locale, want, texts)
@@ -430,7 +430,7 @@ func TestSidebarZeroThreadsOpenedProjectMinimalEmptyState(t *testing.T) {
 			t.Fatalf("empty query must never render empty-search message; found %q in %v", txt, texts)
 		}
 	}
-	if !tt.HasText("▾ empty-demo-repo") || !tt.HasText("暂无会话") {
+	if !tt.HasText("empty-demo-repo") || !tt.HasText("暂无会话") {
 		t.Fatalf("expected empty opened project retained in default Projects view with 暂无会话 cue; texts=%v", texts)
 	}
 	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewAttention, nil); err != nil {

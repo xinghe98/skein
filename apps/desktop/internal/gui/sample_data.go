@@ -162,6 +162,7 @@ type timelineMessage struct {
 	Role             protocol.MessageRole
 	Harness          protocol.HarnessKind
 	Attachments      []string
+	RawAttachments   []protocol.ContextAttachment
 	ThoughtSec       string
 	ThoughtText      string
 	ThoughtOpen      bool

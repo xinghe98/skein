@@ -1,0 +1,487 @@
+package gui
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"path"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/pkg/protocol"
+)
+
+const (
+	userBubbleImageMaxInitial = 8
+	userBubbleSingleMaxW      = float32(260)
+	userBubbleSingleMaxH      = float32(200)
+	userBubbleSingleMinW      = float32(96)
+	userBubbleSingleMinH      = float32(72)
+	userBubbleGridTileW       = float32(116)
+	userBubbleGridTileH       = float32(88)
+)
+
+// isPreviewableImageAttachment reports whether a ContextAttachment represents an
+// image that should render as an inline thumbnail preview inside a user bubble.
+func isPreviewableImageAttachment(att protocol.ContextAttachment) bool {
+	kind := strings.ToLower(strings.TrimSpace(att.Kind))
+	if kind == protocol.ContextAttachmentSession {
+		return false
+	}
+	if kind == "image" {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.Content)), "data:image/") {
+		return true
+	}
+	return isMarkdownInlineImageExt(att.Path)
+}
+
+// decodeInlineAttachmentImage decodes either a data:image/...;base64,... URI or
+// a raw base64-encoded image payload into a scaled ui.ImageSource.
+func decodeInlineAttachmentImage(content, pathHint string) (ui.ImageSource, error) {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return nil, fmt.Errorf("empty inline image content")
+	}
+	if len(trimmed) > markdownMaxImageBytes*2 {
+		return nil, fmt.Errorf("inline image payload exceeds size limit")
+	}
+
+	b64 := trimmed
+	hint := strings.TrimSpace(pathHint)
+	if strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+		comma := strings.IndexByte(trimmed, ',')
+		if comma < 0 {
+			return nil, fmt.Errorf("malformed data URI")
+		}
+		header := strings.ToLower(trimmed[:comma])
+		if !strings.HasPrefix(header, "data:image/") {
+			return nil, fmt.Errorf("non-image data URI")
+		}
+		if !strings.Contains(header, ";base64") {
+			return nil, fmt.Errorf("unsupported non-base64 data URI")
+		}
+		if hint == "" {
+			if strings.Contains(header, "image/svg") {
+				hint = "inline.svg"
+			} else if strings.Contains(header, "image/png") {
+				hint = "inline.png"
+			} else if strings.Contains(header, "image/jpeg") || strings.Contains(header, "image/jpg") {
+				hint = "inline.jpg"
+			} else if strings.Contains(header, "image/webp") {
+				hint = "inline.webp"
+			}
+		}
+		b64 = trimmed[comma+1:]
+	}
+
+	cleanB64 := strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == ' ' || r == '\t' {
+			return -1
+		}
+		return r
+	}, b64)
+	if cleanB64 == "" {
+		return nil, fmt.Errorf("empty base64 image payload")
+	}
+
+	raw, err := base64.StdEncoding.DecodeString(cleanB64)
+	if err != nil {
+		raw, err = base64.RawStdEncoding.DecodeString(cleanB64)
+		if err != nil {
+			return nil, fmt.Errorf("decode inline image base64: %w", err)
+		}
+	}
+	if len(raw) == 0 || len(raw) > markdownMaxImageBytes {
+		return nil, fmt.Errorf("inline image decoded size out of bounds")
+	}
+	return decodeMarkdownImageBytes(raw, hint)
+}
+
+func (app *App) useAttachmentImage(att protocol.ContextAttachment) *ui.Signal[inlineImageLoadState] {
+	attPath := strings.TrimSpace(att.Path)
+	inlineContent := strings.TrimSpace(att.Content)
+	if inlineContent != "" {
+		if app.mdImageCache == nil {
+			app.mdImageCache = newMarkdownImageCache(markdownImageCacheMaxEntries)
+		}
+		sum := sha256.Sum256([]byte(inlineContent))
+		cacheKey := "inline:" + hex.EncodeToString(sum[:])
+		if cached, ok := app.mdImageCache.Get(cacheKey); ok {
+			return ui.NewSignal(inlineImageLoadState{
+				done:   true,
+				src:    cached,
+				target: markdownImageTarget{previewTarget: attPath},
+			})
+		}
+		if img, err := decodeInlineAttachmentImage(inlineContent, attPath); err == nil && img != nil {
+			app.mdImageCache.Put(cacheKey, img)
+			return ui.NewSignal(inlineImageLoadState{
+				done:   true,
+				src:    img,
+				target: markdownImageTarget{previewTarget: attPath},
+			})
+		} else if attPath == "" {
+			errMsg := "inline image unavailable"
+			if err != nil {
+				errMsg = err.Error()
+			}
+			return ui.NewSignal(inlineImageLoadState{done: true, err: errMsg})
+		}
+	}
+	return app.useMarkdownImage(attPath)
+}
+
+func attachmentDisplayName(att protocol.ContextAttachment) string {
+	p := strings.ReplaceAll(strings.TrimSpace(att.Path), `\`, "/")
+	if p != "" {
+		base := path.Base(p)
+		if base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	return "image"
+}
+
+func userBubbleAttachmentsCacheKey(msg *timelineMessage, themeRev uint64) string {
+	if msg == nil || (len(msg.RawAttachments) == 0 && len(msg.Attachments) == 0) {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "t:%d|", themeRev)
+	for _, a := range msg.RawAttachments {
+		b.WriteString(a.Kind)
+		b.WriteByte(':')
+		b.WriteString(a.Path)
+		if a.StartLine > 0 || a.EndLine > 0 {
+			fmt.Fprintf(&b, ":%d-%d", a.StartLine, a.EndLine)
+		}
+		if a.Content != "" {
+			sum := sha256.Sum256([]byte(a.Content))
+			fmt.Fprintf(&b, ":%d:%x", len(a.Content), sum[:8])
+		}
+		b.WriteByte('\x00')
+	}
+	b.WriteByte('|')
+	for _, c := range msg.Attachments {
+		b.WriteString(c)
+		b.WriteByte('\x00')
+	}
+	return b.String()
+}
+
+// drawAttachmentImageGlyph paints a crisp 12x12 image frame glyph for missing-file
+// attachment fallback pills without introducing unregistered SVG assets.
+func drawAttachmentImageGlyph(p *ui.Painter, r ui.Rect, col s.Color) {
+	if r.W < 6 || r.H < 6 {
+		return
+	}
+	resolved := resolvePainterColor(p, col)
+	if resolved.A == 0 {
+		return
+	}
+	x0, y0 := r.X+1, r.Y+1.5
+	w, h := r.W-2, r.H-3
+	var frame ui.Path
+	frame.MoveTo(x0, y0).LineTo(x0+w, y0).LineTo(x0+w, y0+h).LineTo(x0, y0+h).Close()
+	p.StrokePath(&frame, 1.1, resolved)
+
+	var peaks ui.Path
+	peaks.MoveTo(x0+1.2, y0+h-1.2).
+		LineTo(x0+w*0.38, y0+h*0.46).
+		LineTo(x0+w*0.62, y0+h*0.72).
+		LineTo(x0+w*0.80, y0+h*0.52).
+		LineTo(x0+w-1.2, y0+h-1.2)
+	p.StrokePath(&peaks, 1.0, resolved)
+}
+
+func (app *App) renderUserBubbleAttachments(
+	spec ThemeSpec,
+	msgID int,
+	rawAtts []protocol.ContextAttachment,
+	fallbackChips []string,
+) {
+	renderPills := func(chips []string) {
+		if len(chips) == 0 {
+			return
+		}
+		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			for _, chip := range chips {
+				ui.Text(chip).
+					Style(
+						s.FontSize(11),
+						s.TextColor(s.Palette.Accent),
+						s.Background(s.Palette.Accent.Alpha(0.14)),
+						s.Padding(2, 6),
+						s.Radius(RadiusSM),
+					)
+			}
+		})
+	}
+
+	if len(rawAtts) == 0 {
+		renderPills(fallbackChips)
+		return
+	}
+
+	var imageAtts []protocol.ContextAttachment
+	var otherAtts []protocol.ContextAttachment
+	for _, att := range rawAtts {
+		if isPreviewableImageAttachment(att) {
+			imageAtts = append(imageAtts, att)
+		} else {
+			otherAtts = append(otherAtts, att)
+		}
+	}
+
+	// Preserve any non-attachment chips present in fallbackChips (such as inline diff annotations).
+	otherChips := formatTimelineAttachmentChips(otherAtts, nil)
+	if len(fallbackChips) > 0 {
+		rawChipCounts := make(map[string]int, len(rawAtts))
+		for _, c := range formatTimelineAttachmentChips(rawAtts, nil) {
+			rawChipCounts[c]++
+		}
+		for _, c := range fallbackChips {
+			if rawChipCounts[c] > 0 {
+				rawChipCounts[c]--
+				continue
+			}
+			otherChips = append(otherChips, c)
+		}
+	}
+
+	if len(imageAtts) == 0 {
+		renderPills(otherChips)
+		return
+	}
+
+	sigs := make([]*ui.Signal[inlineImageLoadState], len(imageAtts))
+	for i, att := range imageAtts {
+		sigs[i] = app.useAttachmentImage(att)
+	}
+
+	renderFallbackPill := func(key, label, previewPath string) {
+		cursor := s.CursorDefault
+		if previewPath != "" {
+			cursor = s.CursorPointer
+		}
+		btn := ui.ButtonBase().Key(key).
+			Role(ui.RoleButton).
+			Label(label).
+			Tooltip(previewPath).
+			KeepFocus().
+			TabStop(false).
+			Style(
+				s.Align(s.Center),
+				s.Gap(Space1),
+				s.Padding(2, 6),
+				s.Radius(RadiusSM),
+				s.Background(s.Palette.Accent.Alpha(0.14)),
+				s.Cursor(cursor),
+			)
+		btn.Children(func() {
+			ui.Box().AccessHidden(true).
+				Style(s.Width(12), s.Height(12), s.NoShrink(true)).
+				Draw(func(p *ui.Painter, r ui.Rect) {
+					drawAttachmentImageGlyph(p, r, s.Palette.Accent)
+				})
+			ui.Text("@"+label).
+				Style(
+					s.FontSize(11),
+					s.SingleLine(true),
+					s.TextColor(s.Palette.Accent),
+				)
+		})
+		if previewPath != "" {
+			btn.OnClick(func() {
+				app.openArtifactPreview(previewPath, protocol.ArtifactCategoryImage)
+			})
+		}
+	}
+
+	renderThumb := func(idx int, att protocol.ContextAttachment, sig *ui.Signal[inlineImageLoadState], gridTile bool) {
+		label := attachmentDisplayName(att)
+		rawPath := strings.TrimSpace(att.Path)
+		key := fmt.Sprintf("user-att-img-%d-%d", msgID, idx)
+
+		ui.Dynamic(func() {
+			st := sig.Get()
+			app.themeRev.Get()
+			curSpec := app.currentTheme()
+			m := app.msgs()
+
+			previewPath := strings.TrimSpace(st.target.previewTarget)
+			if previewPath == "" {
+				previewPath = rawPath
+			}
+			tooltip := previewPath
+			if tooltip == "" {
+				tooltip = label
+			}
+
+			if st.src == nil {
+				if !st.done {
+					loadW, loadH := userBubbleSingleMinW, userBubbleSingleMinH
+					if gridTile {
+						loadW, loadH = userBubbleGridTileW, userBubbleGridTileH
+					}
+					ui.Box().Key(key+"-loading").
+						Role(ui.RoleImage).
+						Label(label).
+						Style(
+							s.Width(loadW),
+							s.Height(loadH),
+							s.Radius(RadiusMD),
+							s.BorderWidth(1),
+							s.BorderColor(curSpec.Tokens.HairlineBorder),
+							s.Background(curSpec.Tokens.TrayBg),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Padding(Space1),
+						).
+						Children(func() {
+							ui.Text(m.PreviewLoading()).
+								Style(s.FontSize(10), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).
+								TruncateMiddle()
+						})
+					return
+				}
+				renderFallbackPill(key+"-fallback", label, previewPath)
+				return
+			}
+
+			imgSrc := st.src
+			btnAttrs := []s.Attr{
+				s.Radius(RadiusMD),
+				s.BorderWidth(1),
+				s.BorderColor(curSpec.Tokens.HairlineBorder),
+				s.Background(curSpec.Tokens.TrayBg),
+				s.Overflow(s.Clip),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				transitionInteractiveColors().attr(),
+			}
+			if previewPath != "" {
+				btnAttrs = append(btnAttrs,
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.BorderColor(s.Palette.Accent.Alpha(0.55))),
+					s.Pressed(s.BorderColor(s.Palette.Accent)),
+				)
+			}
+
+			if gridTile {
+				btnAttrs = append(btnAttrs, s.Width(userBubbleGridTileW), s.Height(userBubbleGridTileH))
+			} else {
+				btnAttrs = append(btnAttrs,
+					s.MinWidth(userBubbleSingleMinW),
+					s.MinHeight(userBubbleSingleMinH),
+					s.MaxWidth(userBubbleSingleMaxW),
+					s.MaxHeight(userBubbleSingleMaxH),
+				)
+			}
+
+			btn := ui.ButtonBase().Key(key).
+				Role(ui.RoleButton).
+				Label(label).
+				Tooltip(tooltip).
+				KeepFocus().
+				TabStop(false).
+				Style(btnAttrs...)
+
+			btn.Children(func() {
+				if gridTile {
+					ui.Image(func() ui.ImageSource { return imgSrc }).
+						Fit(ui.Contain).
+						Label(label).
+						Style(s.Width(s.Fill), s.Height(s.Fill))
+					return
+				}
+				dispW, dispH := float32(200), float32(140)
+				if iw, ih := ui.ImageSize(imgSrc); iw > 0 && ih > 0 {
+					dispW, dispH = iw, ih
+					if dispW > userBubbleSingleMaxW {
+						dispH = dispH * (userBubbleSingleMaxW / dispW)
+						dispW = userBubbleSingleMaxW
+					}
+					if dispH > userBubbleSingleMaxH {
+						dispW = dispW * (userBubbleSingleMaxH / dispH)
+						dispH = userBubbleSingleMaxH
+					}
+					if dispW < userBubbleSingleMinW {
+						dispW = userBubbleSingleMinW
+					}
+					if dispH < userBubbleSingleMinH {
+						dispH = userBubbleSingleMinH
+					}
+				}
+				ui.Image(func() ui.ImageSource { return imgSrc }).
+					Fit(ui.Contain).
+					Label(label).
+					Style(
+						s.Width(dispW),
+						s.Height(dispH),
+						s.MaxWidth(userBubbleSingleMaxW),
+						s.MaxHeight(userBubbleSingleMaxH),
+					)
+			})
+			if previewPath != "" {
+				btn.OnClick(func() {
+					app.openArtifactPreview(previewPath, protocol.ArtifactCategoryImage)
+				})
+			}
+		})
+	}
+
+	ui.Column().Key(fmt.Sprintf("user-atts-%d", msgID)).Style(s.Gap(SpaceTight)).Children(func() {
+		if len(imageAtts) == 1 {
+			renderThumb(0, imageAtts[0], sigs[0], false)
+		} else {
+			expanded := ui.NewSignal(false)
+			ui.Dynamic(func() {
+				isExpanded := expanded.Get()
+				visible := len(imageAtts)
+				hidden := 0
+				if !isExpanded && visible > userBubbleImageMaxInitial {
+					hidden = visible - userBubbleImageMaxInitial
+					visible = userBubbleImageMaxInitial
+				}
+				ui.Row().Style(s.Gap(SpaceTight), s.Wrap(true), s.Align(s.Center)).Children(func() {
+					for i := 0; i < visible; i++ {
+						renderThumb(i, imageAtts[i], sigs[i], true)
+					}
+					if hidden > 0 {
+						moreLabel := fmt.Sprintf("+%d", hidden)
+						moreBtn := ui.ButtonBase().Key(fmt.Sprintf("user-att-img-more-%d", msgID)).
+							Role(ui.RoleButton).
+							Label(moreLabel).
+							KeepFocus().
+							TabStop(false).
+							Style(
+								s.Height(28),
+								s.Padding(0, Space2),
+								s.Radius(RadiusMD),
+								s.BorderWidth(1),
+								s.BorderColor(spec.Tokens.HairlineBorder),
+								s.Background(spec.Tokens.TrayBg),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.BorderColor(s.Palette.Accent.Alpha(0.55))),
+							)
+						moreBtn.Children(func() {
+							ui.Text(moreLabel).
+								Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
+						})
+						moreBtn.OnClick(func() {
+							expanded.Set(true)
+						})
+					}
+				})
+			})
+		}
+		renderPills(otherChips)
+	})
+}

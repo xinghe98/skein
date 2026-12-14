@@ -18,6 +18,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -146,6 +147,7 @@ import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.SkeinActionPill
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
+import io.github.xinghe98.skein.ui.components.SkeinDoneCheckCircle
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinBottomNavBarFootprint
 import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
@@ -156,6 +158,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
+import io.github.xinghe98.skein.ui.components.SkeinTreeConnector
 import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
@@ -941,40 +944,52 @@ fun SessionsScreen(
                             if (!isCollapsed) {
                                 if (groupSessions.isEmpty() && registeredProject != null) {
                                     item(key = "proj-empty:$groupKey") {
-                                        Box(
+                                        Row(
                                             modifier = Modifier
                                                 .animateItem()
-                                                .padding(horizontal = horizontalPad, vertical = 2.dp)
-                                                .skeinInsetGroupBorder(
-                                                    index = 0,
-                                                    count = 1,
-                                                    outerRadius = 12.dp,
-                                                    borderColor = tokens.hairlineBorder,
-                                                ),
+                                                .fillMaxWidth()
+                                                .padding(horizontal = horizontalPad)
+                                                .height(IntrinsicSize.Min),
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            SkeinSegmentedRow(
-                                                shape = skeinSegmentShape(0, 1),
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                                onClick = {
-                                                    actions.onStartDraftSession(registeredProject.hostId, registeredProject.id, "")
-                                                },
+                                            SkeinTreeConnector(
+                                                isLast = true,
+                                                elbowOffsetY = 20.dp,
+                                                modifier = Modifier
+                                                    .width(24.dp)
+                                                    .fillMaxHeight(),
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(vertical = 2.dp),
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                SkeinSegmentedRow(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    containerColor = Color.Transparent,
+                                                    selectedContainerColor = tokens.insetSidebarSelectedBg,
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                                    onClick = {
+                                                        actions.onStartDraftSession(registeredProject.hostId, registeredProject.id, "")
+                                                    },
                                                 ) {
-                                                    Text(
-                                                        text = skeinString(SkeinStr.sidebar_project_empty_threads),
-                                                        color = colors.textMuted,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                    )
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.Add,
-                                                        contentDescription = skeinString(SkeinStr.sidebar_new_thread),
-                                                        tint = colors.activeControlTint,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                    ) {
+                                                        Text(
+                                                            text = skeinString(SkeinStr.sidebar_project_empty_threads),
+                                                            color = colors.textMuted,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                        )
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.Add,
+                                                            contentDescription = skeinString(SkeinStr.sidebar_new_thread),
+                                                            tint = colors.activeControlTint,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1003,6 +1018,8 @@ fun SessionsScreen(
                                             openSwipeSessionId = null
                                             deleteConfirmState.request(it)
                                         },
+                                        treeConnected = true,
+                                        containerBg = containerBg,
                                     )
                                 }
                             }
@@ -1157,6 +1174,8 @@ fun SessionsScreen(
                                         openSwipeSessionId = null
                                         deleteConfirmState.request(it)
                                     },
+                                    treeConnected = true,
+                                    containerBg = containerBg,
                                 )
                             }
                         }
@@ -1375,13 +1394,19 @@ private fun LazyListScope.skeinSessionBucketItems(
     onOpenSwipeSessionChange: (String?) -> Unit,
     onRequestRename: (Session) -> Unit,
     onRequestDelete: (Session) -> Unit,
+    treeConnected: Boolean = false,
+    containerBg: Color = Color.Transparent,
 ) {
     val bucketKeys = buildUniqueLazyKeys(sessions) { idx, s ->
         "$keyPrefix:${s.id.ifBlank { "idx-$idx" }}"
     }
     itemsIndexed(sessions, key = { idx, _ -> bucketKeys[idx] }) { index, session ->
-        val shape = skeinSegmentShape(index, sessions.size, outer = 12.dp, inner = 0.dp)
-        val showDivider = index < sessions.lastIndex
+        val shape = if (treeConnected) {
+            RoundedCornerShape(8.dp)
+        } else {
+            skeinSegmentShape(index, sessions.size, outer = 12.dp, inner = 0.dp)
+        }
+        val showDivider = !treeConnected && index < sessions.lastIndex
         val pendingApprovals = approvalsBySession[session.id].orEmpty()
         val pendingApproval = pendingApprovals.firstOrNull()
             ?: uiState.digests[session.id]?.pendingApproval
@@ -1395,18 +1420,20 @@ private fun LazyListScope.skeinSessionBucketItems(
         )
         val canSwipeArchive = enableSwipeArchive && !session.archived
         val isRenameRevealed = openSwipeSessionId == session.id
+        val isSelected = session.id == selectedSessionId
+        val resolvedSwipeBg = if (treeConnected) {
+            if (isSelected) {
+                SkeinTheme.tokens.insetSidebarSelectedBg
+            } else if (containerBg.alpha > 0f) {
+                containerBg
+            } else {
+                SkeinTheme.colors.surfaceInset
+            }
+        } else {
+            SkeinTheme.cardBg
+        }
 
-        Box(
-            modifier = Modifier
-                .animateItem()
-                .padding(horizontal = horizontalPad)
-                .skeinInsetGroupBorder(
-                    index = index,
-                    count = sessions.size,
-                    outerRadius = 12.dp,
-                    borderColor = SkeinTheme.tokens.hairlineBorder,
-                ),
-        ) {
+        val rowContent: @Composable () -> Unit = {
             SwipeableSkeinSessionRow(
                 sessionId = session.id,
                 shape = shape,
@@ -1437,6 +1464,7 @@ private fun LazyListScope.skeinSessionBucketItems(
                     onOpenSwipeSessionChange(null)
                     actions.onSetSessionPinned(session.id, !session.pinned)
                 },
+                swipeForegroundBg = resolvedSwipeBg,
             ) { isSwipeRevealedOrOffset, isSwipeOffset, onDismissSwipe ->
                 SkeinSessionRow(
                     session = session,
@@ -1450,9 +1478,15 @@ private fun LazyListScope.skeinSessionBucketItems(
                     pendingApprovalCount = maxOf(pendingApprovals.size, session.unreadApprovals),
                     shape = if (isSwipeOffset) RectangleShape else shape,
                     showBottomDivider = showDivider,
-                    selected = session.id == selectedSessionId,
+                    selected = isSelected,
                     showProjectBadge = showProjectBadge,
                     isEffectivelyRunning = isSessionEffectivelyRunning(session, uiState.timelines[session.id]),
+                    containerColor = if (treeConnected) Color.Transparent else SkeinTheme.cardBg,
+                    selectedContainerColor = if (treeConnected) {
+                        if (compactPane) SkeinTheme.tokens.sidebarSelectedBg else SkeinTheme.tokens.insetSidebarSelectedBg
+                    } else {
+                        SkeinTheme.tokens.insetSidebarSelectedBg
+                    },
                     onClick = {
                         if (isSwipeRevealedOrOffset) {
                             onDismissSwipe()
@@ -1476,6 +1510,46 @@ private fun LazyListScope.skeinSessionBucketItems(
                     onToggleMute = { actions.onSetSessionMuted(session.id, !session.muted) },
                     onDelete = { onRequestDelete(session) },
                 )
+            }
+        }
+
+        if (treeConnected) {
+            Row(
+                modifier = Modifier
+                    .animateItem()
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalPad)
+                    .height(IntrinsicSize.Min),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SkeinTreeConnector(
+                    isLast = index == sessions.lastIndex,
+                    elbowOffsetY = 18.dp,
+                    modifier = Modifier
+                        .width(24.dp)
+                        .fillMaxHeight(),
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 1.dp),
+                ) {
+                    rowContent()
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .animateItem()
+                    .padding(horizontal = horizontalPad)
+                    .skeinInsetGroupBorder(
+                        index = index,
+                        count = sessions.size,
+                        outerRadius = 12.dp,
+                        borderColor = SkeinTheme.tokens.hairlineBorder,
+                    ),
+            ) {
+                rowContent()
             }
         }
     }
@@ -1928,6 +2002,7 @@ internal fun SwipeableSkeinSessionRow(
     onReactivate: () -> Unit = {},
     isPinned: Boolean = false,
     onTogglePin: () -> Unit = {},
+    swipeForegroundBg: Color = SkeinTheme.cardBg,
     content: @Composable (isSwipeRevealedOrOffset: Boolean, isSwipeOffset: Boolean, onDismissSwipe: () -> Unit) -> Unit,
 ) {
     val colors = SkeinTheme.colors
@@ -2279,7 +2354,7 @@ internal fun SwipeableSkeinSessionRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .background(if (abs(currentOffset) > 0.5f) SkeinTheme.cardBg else Color.Transparent),
+                .background(if (abs(currentOffset) > 0.5f) swipeForegroundBg else Color.Transparent),
         ) {
             content(isRenameRevealed || currentOffset > 1f, abs(currentOffset) > 0.5f, dismissSwipe)
         }
@@ -2302,6 +2377,8 @@ internal fun SkeinSessionRow(
     selected: Boolean,
     showProjectBadge: Boolean,
     isEffectivelyRunning: Boolean = isSessionEffectivelyRunning(session, null),
+    containerColor: Color = SkeinTheme.cardBg,
+    selectedContainerColor: Color = SkeinTheme.tokens.insetSidebarSelectedBg,
     onClick: () -> Unit,
     onBeforeOpenMenu: () -> Unit = {},
     onRename: () -> Unit,
@@ -2321,6 +2398,7 @@ internal fun SkeinSessionRow(
     val isNeedsApproval = session.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
         pendingApprovalCount > 0 ||
         pendingApproval != null
+    val isQuestionApproval = isNeedsApproval && (pendingApproval?.isQuestion == true)
     val isError = session.status == ProtocolConstants.SESSION_ERROR
     val isSleeping = session.status == ProtocolConstants.SESSION_STOPPED
     val isRunning = !isNeedsApproval && !isError && !isSleeping && !session.archived && isEffectivelyRunning
@@ -2331,6 +2409,12 @@ internal fun SkeinSessionRow(
         unread = session.unread,
         archived = session.archived,
     )
+    val showsDoneCheckCircle = !isNeedsApproval &&
+        !isError &&
+        !isRunning &&
+        !isSleeping &&
+        !session.archived &&
+        !selected
 
     val additions = digest?.additions ?: session.additions
     val deletions = digest?.deletions ?: session.deletions
@@ -2343,12 +2427,13 @@ internal fun SkeinSessionRow(
     Box {
         SkeinSegmentedRow(
             shape = shape,
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             selected = selected,
-            containerColor = SkeinTheme.cardBg,
-            selectedContainerColor = tokens.insetSidebarSelectedBg,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            containerColor = containerColor,
+            selectedContainerColor = selectedContainerColor,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
             showBottomDivider = showBottomDivider,
-            dividerStartIndent = 12.dp,
+            dividerStartIndent = 10.dp,
             onClick = onClick,
             onLongClick = {
                 onBeforeOpenMenu()
@@ -2359,7 +2444,7 @@ internal fun SkeinSessionRow(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 if (statusDot != SessionCardStatusDot.NONE) {
                     val targetDotColor = when (statusDot) {
@@ -2406,144 +2491,102 @@ internal fun SkeinSessionRow(
 
                 val isRecededTitle = !session.archived && !selected && !isNeedsApproval && !isError && !isRunning && !session.unread && isSleeping
                 val titleFontWeight = if (isRecededTitle) FontWeight.Normal else FontWeight.Medium
-                val titleColor = if (isRecededTitle) colors.text.copy(alpha = 0.75f) else colors.text
+                val titleColor = if (isRecededTitle) colors.text.copy(alpha = 0.72f) else colors.text
 
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                        .defaultMinSize(minHeight = 34.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
-                    if (!showProjectBadge) {
-                        // Compact 2-line thread row inside a Project folder (desktop sidebar parity):
-                        // Line 1: Session Title + right-aligned Status / Age
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    // Line 1: 15.dp Harness BrandLogo + single-line Session Title + optional Pin/Mute + right-aligned compact status indicator
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        CompositionLocalProvider(
+                            LocalContentColor provides if (selected) colors.text else colors.textMuted,
                         ) {
-                            Text(
-                                text = session.title.ifBlank { session.id },
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontSize = 14.sp,
-                                    lineHeight = 19.sp,
-                                ),
-                                fontWeight = titleFontWeight,
-                                color = titleColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (session.pinned && !session.archived) {
-                                Icon(
-                                    imageVector = Icons.Filled.PushPin,
-                                    contentDescription = skeinString(SkeinStr.sidebar_badge_pinned),
-                                    tint = colors.activeControlTint,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                            }
-                            if (session.muted) {
-                                Icon(
-                                    imageVector = Icons.Outlined.NotificationsOff,
-                                    contentDescription = skeinString(SkeinStr.sidebar_badge_muted),
-                                    tint = colors.textMuted,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                            }
-                            SessionStatusInline(
-                                isNeedsApproval = isNeedsApproval,
-                                pendingApprovalCount = pendingApprovalCount,
-                                isError = isError,
-                                isRunning = isRunning,
-                                isSleeping = isSleeping,
-                                timestampLabel = timestampLabel,
+                            BrandLogo(
+                                brand = resolveHarnessBrand(session.harness),
+                                size = 15.dp,
+                                contentDescription = harnessShortName(session.harness),
                             )
                         }
-                    } else {
-                        // Compact 3-line thread row when grouped across projects:
-                        // Line 1: Project Tile (14.dp) + Project Name + right-aligned Status / Age
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
+                        Text(
+                            text = session.title.ifBlank { session.id },
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp,
+                            ),
+                            fontWeight = titleFontWeight,
+                            color = titleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (session.pinned && !session.archived) {
+                            Icon(
+                                imageVector = Icons.Filled.PushPin,
+                                contentDescription = skeinString(SkeinStr.sidebar_badge_pinned),
+                                tint = colors.activeControlTint,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                        if (session.muted) {
+                            Icon(
+                                imageVector = Icons.Outlined.NotificationsOff,
+                                contentDescription = skeinString(SkeinStr.sidebar_badge_muted),
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        SessionStatusInline(
+                            isNeedsApproval = isNeedsApproval,
+                            isQuestionApproval = isQuestionApproval,
+                            pendingApprovalCount = pendingApprovalCount,
+                            isError = isError,
+                            isRunning = isRunning,
+                            isSleeping = isSleeping,
+                            isSelected = selected,
+                            showsDoneCheckCircle = showsDoneCheckCircle,
+                            timestampLabel = timestampLabel,
+                        )
+                    }
+
+                    // Line 2: subtle quiet branch/worktree line cleanly indented under the title
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 21.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (showProjectBadge) {
                             SkeinProjectTile(
                                 name = displayProjectName,
-                                size = 14.dp,
+                                size = 12.dp,
                                 iconPngBase64 = projectIconPngBase64,
                                 iconHash = projectIconHash,
                             )
                             Text(
-                                text = displayProjectName,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.sp,
+                                text = "$displayProjectName ·",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp,
                                 ),
-                                fontWeight = FontWeight.Normal,
                                 color = colors.textMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            SessionStatusInline(
-                                isNeedsApproval = isNeedsApproval,
-                                pendingApprovalCount = pendingApprovalCount,
-                                isError = isError,
-                                isRunning = isRunning,
-                                isSleeping = isSleeping,
-                                timestampLabel = timestampLabel,
                             )
                         }
-
-                        // Line 2: Session Title
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = session.title.ifBlank { session.id },
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontSize = 14.sp,
-                                    lineHeight = 19.sp,
-                                ),
-                                fontWeight = titleFontWeight,
-                                color = titleColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (session.pinned && !session.archived) {
-                                Icon(
-                                    imageVector = Icons.Filled.PushPin,
-                                    contentDescription = skeinString(SkeinStr.sidebar_badge_pinned),
-                                    tint = colors.activeControlTint,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                            }
-                            if (session.muted) {
-                                Icon(
-                                    imageVector = Icons.Outlined.NotificationsOff,
-                                    contentDescription = skeinString(SkeinStr.sidebar_badge_muted),
-                                    tint = colors.textMuted,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    // Bottom metadata line: optional lineage prefix + 12.dp branch icon + branch + optional overlap/diff stats + right-aligned 13.dp harness logo
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
                         if (session.parentSessionId.isNotBlank()) {
                             Text(
                                 text = "↳",
                                 style = SkeinTypographyTokens.monoSmall.copy(
                                     fontSize = 12.sp,
-                                    lineHeight = 16.sp,
+                                    lineHeight = 15.sp,
                                 ),
                                 color = colors.textMuted,
                                 maxLines = 1,
@@ -2560,7 +2603,7 @@ internal fun SkeinSessionRow(
                             text = displayBranch,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontSize = 12.sp,
-                                lineHeight = 16.sp,
+                                lineHeight = 15.sp,
                             ),
                             fontWeight = FontWeight.Normal,
                             color = colors.textMuted,
@@ -2593,11 +2636,18 @@ internal fun SkeinSessionRow(
                         if (additions > 0 || deletions > 0) {
                             DiffStatsText(additions = additions, deletions = deletions)
                         }
-                        CompositionLocalProvider(LocalContentColor provides colors.textMuted) {
-                            BrandLogo(
-                                brand = resolveHarnessBrand(session.harness),
-                                size = 13.dp,
-                                contentDescription = harnessShortName(session.harness),
+                        if (showsDoneCheckCircle && timestampLabel.isNotBlank()) {
+                            Text(
+                                text = timestampLabel,
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -2771,28 +2821,30 @@ internal fun SkeinSessionRow(
 @Composable
 private fun SessionStatusInline(
     isNeedsApproval: Boolean,
+    isQuestionApproval: Boolean = false,
     pendingApprovalCount: Int,
     isError: Boolean,
     isRunning: Boolean,
     isSleeping: Boolean = false,
+    isSelected: Boolean = false,
+    showsDoneCheckCircle: Boolean = false,
     timestampLabel: String,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     when {
         isNeedsApproval -> {
-            val badgeText = if (pendingApprovalCount > 1) {
-                "⚠ ${skeinString(SkeinStr.sidebar_badge_approval)} $pendingApprovalCount"
-            } else {
-                "⚠ ${skeinString(SkeinStr.sidebar_badge_approval)}"
-            }
+            val glyph = if (isQuestionApproval) "?" else "⚠"
+            val badgeText = if (pendingApprovalCount > 1) "$glyph $pendingApprovalCount" else glyph
+            val badgeColor = if (isQuestionApproval) tokens.statusPlan else tokens.statusApproval
             Text(
                 text = badgeText,
-                color = tokens.statusApproval,
+                color = badgeColor,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    fontFeatureSettings = "tnum",
                 ),
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -2802,12 +2854,12 @@ private fun SessionStatusInline(
 
         isError -> {
             Text(
-                text = "✕ ${skeinString(SkeinStr.sidebar_badge_error)}",
+                text = "✕",
                 color = tokens.statusFailed,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
                 ),
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -2822,14 +2874,37 @@ private fun SessionStatusInline(
             )
         }
 
-        isSleeping -> {
+        isSelected && timestampLabel.isNotBlank() -> {
             Text(
-                text = "☾ ${skeinString(SkeinStr.sidebar_badge_sleeping)}",
+                text = timestampLabel,
                 color = colors.textMuted,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
                     fontSize = 11.sp,
                     lineHeight = 14.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+
+        showsDoneCheckCircle -> {
+            SkeinDoneCheckCircle(
+                size = 16.dp,
+                color = tokens.statusDone,
+            )
+        }
+
+        isSleeping -> {
+            Text(
+                text = if (timestampLabel.isNotBlank()) "☾ $timestampLabel" else "☾",
+                color = colors.textMuted,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    fontFeatureSettings = "tnum",
                 ),
                 maxLines = 1,
                 softWrap = false,
@@ -2844,6 +2919,7 @@ private fun SessionStatusInline(
                     fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
                     fontSize = 11.sp,
                     lineHeight = 14.sp,
+                    fontFeatureSettings = "tnum",
                 ),
                 maxLines = 1,
                 softWrap = false,
@@ -2876,11 +2952,6 @@ private fun ProjectSectionHeader(
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "project-header-toggle-bg",
     )
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (collapsed) -90f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-        label = "project-chevron",
-    )
 
     Row(
         modifier = modifier
@@ -2889,16 +2960,16 @@ private fun ProjectSectionHeader(
                 start = horizontalPad,
                 end = horizontalPad,
                 top = 8.dp,
-                bottom = 4.dp,
+                bottom = 2.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Dedicated flexible disclosure zone ensures trailing actions always align flush to the right grid edge.
+        // 20.dp rounded-square project badge sits cleanly at the left edge directly above the tree stem.
         Row(
             modifier = Modifier
                 .weight(1f)
-                .defaultMinSize(minHeight = 38.dp)
+                .defaultMinSize(minHeight = 40.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(toggleBg)
                 .clickable(
@@ -2909,16 +2980,8 @@ private fun ProjectSectionHeader(
                 )
                 .padding(start = 2.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.ExpandMore,
-                contentDescription = null,
-                tint = colors.textMuted,
-                modifier = Modifier
-                    .size(16.dp)
-                    .rotate(chevronRotation),
-            )
             SkeinProjectTile(
                 name = displayName,
                 size = 20.dp,
@@ -2943,7 +3006,17 @@ private fun ProjectSectionHeader(
                     accentColor = colors.textMuted,
                 )
             }
-            GroupCountCapsule(count = sessionCount)
+            if (collapsed) {
+                if (sessionCount > 0) {
+                    GroupCountCapsule(count = sessionCount)
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.textMuted.copy(alpha = 0.72f),
+                    modifier = Modifier.size(15.dp),
+                )
+            }
         }
 
         // Fixed-column trailing actions aligned with top-bar action and session card right edge.

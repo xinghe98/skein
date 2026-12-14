@@ -157,6 +157,8 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.platform.currentEpochMillis
+import io.github.xinghe98.skein.platform.isImageContextAttachment
+import io.github.xinghe98.skein.platform.partitionUserBubbleAttachments
 import io.github.xinghe98.skein.platform.rememberPlatformAttachmentPicker
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.platform.rememberPlatformFileSharer
@@ -228,6 +230,7 @@ import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.TelescopingTraysStack
 import io.github.xinghe98.skein.ui.components.TimelineLiveStatusBar
 import io.github.xinghe98.skein.ui.components.TurnMetricsFooter
+import io.github.xinghe98.skein.ui.components.UserBubbleImageAttachmentStrip
 import io.github.xinghe98.skein.ui.components.WhereWorktreeSheet
 import io.github.xinghe98.skein.ui.components.buildSearchHighlightedText
 import io.github.xinghe98.skein.ui.components.collectRecentPreviewArtifactPaths
@@ -2996,6 +2999,11 @@ fun ThreadWorkspaceScreen(
                                             UserTurnBubbleCard(
                                                 message = item.message,
                                                 searchQuery = searchQuery,
+                                                hostId = resolvedHostId,
+                                                projectId = resolvedProjectId,
+                                                worktreeId = currentWorktreeId,
+                                                linkContext = markdownLinkContext,
+                                                onLoadWorkspaceImage = loadWorkspaceImage,
                                             )
                                         }
 
@@ -3093,6 +3101,11 @@ fun ThreadWorkspaceScreen(
                                                 onRetry = { actions.onRetryOptimistic(item.optimistic.clientMsgId) },
                                                 onDismiss = { actions.onDismissOptimistic(item.optimistic.clientMsgId) },
                                                 searchQuery = searchQuery,
+                                                hostId = resolvedHostId,
+                                                projectId = resolvedProjectId,
+                                                worktreeId = currentWorktreeId,
+                                                linkContext = markdownLinkContext,
+                                                onLoadWorkspaceImage = loadWorkspaceImage,
                                             )
                                         }
 
@@ -4694,6 +4707,11 @@ private fun UserChatBubbleSurface(
     attachments: List<ContextAttachment>,
     annotations: List<InlineAnnotation>,
     searchQuery: String = "",
+    hostId: String = "",
+    projectId: String = "",
+    worktreeId: String = "",
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     border: BorderStroke? = null,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -4708,6 +4726,9 @@ private fun UserChatBubbleSurface(
     val highlightBg = lerp(bubbleBg, colors.accent, 0.24f)
     val bubbleShape = RoundedCornerShape(18.dp)
     val effectiveBorder = border ?: BorderStroke(0.5.dp, tokens.hairlineBorder.copy(alpha = if (colors.isDark) 0.5f else 0.7f))
+    val (imageAttachments, nonImageAttachments) = remember(attachments) {
+        partitionUserBubbleAttachments(attachments)
+    }
 
     // Right-aligned crisp iOS chat bubble
     Surface(
@@ -4728,7 +4749,7 @@ private fun UserChatBubbleSurface(
             modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (steered || attachments.isNotEmpty() || annotations.isNotEmpty()) {
+            if (steered || nonImageAttachments.isNotEmpty() || annotations.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                     verticalArrangement = Arrangement.spacedBy(Space1),
@@ -4739,7 +4760,7 @@ private fun UserChatBubbleSurface(
                             accentColor = colors.statusSteer,
                         )
                     }
-                    attachments.forEach { att ->
+                    nonImageAttachments.forEach { att ->
                         if (att.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true)) {
                             val label = att.content.trim().ifEmpty { att.path }
                             SkeinPill(
@@ -4764,29 +4785,42 @@ private fun UserChatBubbleSurface(
                 }
             }
 
-            val styledText = if (searchQuery.isNotBlank()) {
-                buildSearchHighlightedText(
-                    text = text,
-                    query = searchQuery,
-                    highlightBg = highlightBg,
-                    highlightFg = colors.text,
+            if (imageAttachments.isNotEmpty()) {
+                UserBubbleImageAttachmentStrip(
+                    imageAttachments = imageAttachments,
+                    hostId = hostId,
+                    projectId = projectId,
+                    worktreeId = worktreeId,
+                    linkContext = linkContext,
+                    onLoadWorkspaceImage = onLoadWorkspaceImage,
                 )
-            } else {
-                AnnotatedString(text)
             }
-            if (onClick != null) {
-                Text(
-                    text = styledText,
-                    color = colors.text,
-                    style = SkeinChatTypography.body,
-                )
-            } else {
-                SelectionContainer {
+
+            if (text.isNotBlank() || (imageAttachments.isEmpty() && nonImageAttachments.isEmpty() && annotations.isEmpty())) {
+                val styledText = if (searchQuery.isNotBlank()) {
+                    buildSearchHighlightedText(
+                        text = text,
+                        query = searchQuery,
+                        highlightBg = highlightBg,
+                        highlightFg = colors.text,
+                    )
+                } else {
+                    AnnotatedString(text)
+                }
+                if (onClick != null) {
                     Text(
                         text = styledText,
                         color = colors.text,
                         style = SkeinChatTypography.body,
                     )
+                } else {
+                    SelectionContainer {
+                        Text(
+                            text = styledText,
+                            color = colors.text,
+                            style = SkeinChatTypography.body,
+                        )
+                    }
                 }
             }
         }
@@ -4800,6 +4834,11 @@ private fun UserChatBubbleCard(
     attachments: List<ContextAttachment>,
     annotations: List<InlineAnnotation>,
     searchQuery: String = "",
+    hostId: String = "",
+    projectId: String = "",
+    worktreeId: String = "",
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     isPending: Boolean = false,
     deliveryFailed: Boolean = false,
     onRetry: (() -> Unit)? = null,
@@ -4842,6 +4881,11 @@ private fun UserChatBubbleCard(
                 attachments = attachments,
                 annotations = annotations,
                 searchQuery = searchQuery,
+                hostId = hostId,
+                projectId = projectId,
+                worktreeId = worktreeId,
+                linkContext = linkContext,
+                onLoadWorkspaceImage = onLoadWorkspaceImage,
                 border = bubbleBorder,
                 onClick = if (deliveryFailed) onRetry else null,
                 modifier = Modifier.weight(1f, fill = false),
@@ -4896,6 +4940,11 @@ private fun UserChatBubbleCard(
 private fun UserTurnBubbleCard(
     message: TimelineMessage,
     searchQuery: String,
+    hostId: String = "",
+    projectId: String = "",
+    worktreeId: String = "",
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
 ) {
     UserChatBubbleCard(
         text = message.content,
@@ -4903,6 +4952,11 @@ private fun UserTurnBubbleCard(
         attachments = message.attachments,
         annotations = message.annotations,
         searchQuery = searchQuery,
+        hostId = hostId,
+        projectId = projectId,
+        worktreeId = worktreeId,
+        linkContext = linkContext,
+        onLoadWorkspaceImage = onLoadWorkspaceImage,
         isPending = false,
         deliveryFailed = false,
     )
@@ -5994,6 +6048,11 @@ private fun OptimisticBubbleCard(
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
     searchQuery: String = "",
+    hostId: String = "",
+    projectId: String = "",
+    worktreeId: String = "",
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
 ) {
     UserChatBubbleCard(
         text = message.text,
@@ -6001,6 +6060,11 @@ private fun OptimisticBubbleCard(
         attachments = message.attachments,
         annotations = message.annotations,
         searchQuery = searchQuery,
+        hostId = hostId,
+        projectId = projectId,
+        worktreeId = worktreeId,
+        linkContext = linkContext,
+        onLoadWorkspaceImage = onLoadWorkspaceImage,
         isPending = !message.deliveryFailed,
         deliveryFailed = message.deliveryFailed,
         onRetry = onRetry,
@@ -6097,6 +6161,9 @@ private fun DraftWorkspaceContent(
                         message = pendingDraftMessage,
                         onRetry = {},
                         onDismiss = {},
+                        hostId = draft?.hostId.orEmpty(),
+                        projectId = draft?.projectId.orEmpty(),
+                        worktreeId = draft?.worktreeId.orEmpty(),
                     )
                 }
                 item(key = TIMELINE_BOTTOM_ANCHOR_KEY) {
@@ -6374,15 +6441,6 @@ private enum class ComposerButtonVisual {
     STEER,
     INTERRUPT,
     SEND,
-}
-
-private val COMPOSER_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif")
-
-private fun isImageContextAttachment(att: ContextAttachment): Boolean {
-    if (att.kind.equals("image", ignoreCase = true)) return true
-    if (att.content.startsWith("data:image/", ignoreCase = true)) return true
-    val ext = att.path.substringAfterLast('.', "").lowercase()
-    return ext in COMPOSER_IMAGE_EXTENSIONS
 }
 
 @Composable

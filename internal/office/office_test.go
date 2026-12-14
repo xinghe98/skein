@@ -367,6 +367,116 @@ func TestStageTurnAttachments(t *testing.T) {
 	}
 }
 
+func TestStagePersistedTurnImages(t *testing.T) {
+	if got := office.StagePersistedTurnImages(t.TempDir(), nil); got != nil {
+		t.Fatalf("expected nil for empty attachments, got %+v", got)
+	}
+
+	wsRoot := t.TempDir()
+
+	// Create an existing image inside the workspace that MUST NOT be duplicated into .skein/inbox/.
+	existingPNGBytes := []byte("\x89PNG\r\n\x1a\nEXISTING-WORKSPACE-PNG")
+	existingAbs := filepath.Join(wsRoot, "docs", "arch.png")
+	if err := os.MkdirAll(filepath.Dir(existingAbs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existingAbs, existingPNGBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pngBytes := []byte("\x89PNG\r\n\x1a\nCLIPBOARD-SCREENSHOT-PAYLOAD")
+	jpegBytes := []byte(strings.Repeat("\xff\xd8\xff\xe0MOBILE-JPEG", 16))
+
+	pngDataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	rawB64JPEG := base64.StdEncoding.EncodeToString(jpegBytes)
+	existingDataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(existingPNGBytes)
+
+	atts := []protocol.ContextAttachment{
+		// (a) data:image/png;base64,... -> staged into .skein/inbox/
+		{
+			Kind:    protocol.ContextAttachmentFile,
+			Path:    "screen.png",
+			Content: pngDataURI,
+		},
+		// (b) raw base64 JPEG (no data: prefix) -> staged into .skein/inbox/
+		{
+			Kind:    protocol.ContextAttachmentFile,
+			Path:    "1000006830.jpg",
+			Content: rawB64JPEG,
+		},
+		// (c) image already existing inside workspace -> keeps workspace-relative path, no inbox duplicate
+		{
+			Kind:    protocol.ContextAttachmentFile,
+			Path:    "docs/arch.png",
+			Content: existingDataURI,
+		},
+		// (d) non-image text attachment -> left untouched
+		{
+			Kind:    protocol.ContextAttachmentFile,
+			Path:    "README.md",
+			Content: "# Project Notes",
+		},
+		// (e) non-file session attachment -> left untouched
+		{
+			Kind:    protocol.ContextAttachmentSession,
+			Path:    "sess_peer",
+			Content: "Peer Summary",
+		},
+	}
+
+	got := office.StagePersistedTurnImages(wsRoot, atts)
+	if len(got) != len(atts) {
+		t.Fatalf("len = %d, want %d", len(got), len(atts))
+	}
+
+	// (a) PNG data URI staged into .skein/inbox/ with empty Content and exact bytes.
+	if !strings.HasPrefix(got[0].Path, ".skein/inbox/") || !strings.HasSuffix(got[0].Path, "_screen.png") {
+		t.Fatalf("unexpected staged PNG path: %q", got[0].Path)
+	}
+	if got[0].Content != "" {
+		t.Fatalf("expected empty Content for staged PNG, got len=%d", len(got[0].Content))
+	}
+	if diskPNG, err := os.ReadFile(filepath.Join(wsRoot, filepath.FromSlash(got[0].Path))); err != nil || !bytes.Equal(diskPNG, pngBytes) {
+		t.Fatalf("staged PNG bytes mismatch: err=%v got=%q want=%q", err, diskPNG, pngBytes)
+	}
+
+	// (b) Raw base64 JPEG staged into .skein/inbox/ with empty Content and exact bytes.
+	if !strings.HasPrefix(got[1].Path, ".skein/inbox/") || !strings.HasSuffix(got[1].Path, "_1000006830.jpg") {
+		t.Fatalf("unexpected staged JPEG path: %q", got[1].Path)
+	}
+	if got[1].Content != "" {
+		t.Fatalf("expected empty Content for staged JPEG, got len=%d", len(got[1].Content))
+	}
+	if diskJPEG, err := os.ReadFile(filepath.Join(wsRoot, filepath.FromSlash(got[1].Path))); err != nil || !bytes.Equal(diskJPEG, jpegBytes) {
+		t.Fatalf("staged JPEG bytes mismatch: err=%v len=%d want=%d", err, len(diskJPEG), len(jpegBytes))
+	}
+
+	// (c) Existing workspace image keeps "docs/arch.png" and does NOT duplicate into .skein/inbox/.
+	if got[2].Path != "docs/arch.png" || got[2].Content != "" {
+		t.Fatalf("existing workspace image should normalize to docs/arch.png with empty Content, got %+v", got[2])
+	}
+	entries, err := os.ReadDir(filepath.Join(wsRoot, ".skein", "inbox"))
+	if err != nil {
+		t.Fatalf("ReadDir .skein/inbox: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected exactly 2 staged files in .skein/inbox (no duplicate for docs/arch.png), got %d", len(entries))
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), "arch.png") {
+			t.Fatalf("docs/arch.png must not be duplicated into .skein/inbox/, found %q", entry.Name())
+		}
+	}
+
+	// (d) & (e) Non-image attachments left untouched.
+	if got[3] != atts[3] {
+		t.Fatalf("expected text attachment untouched: got %+v, want %+v", got[3], atts[3])
+	}
+	if got[4] != atts[4] {
+		t.Fatalf("expected session attachment untouched: got %+v, want %+v", got[4], atts[4])
+	}
+}
+
 func TestBackupCreateListRestoreAndPrune(t *testing.T) {
 	wsRoot := t.TempDir()
 	rel := "docs/report.txt"

@@ -2,6 +2,7 @@ package gui
 
 import (
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -732,6 +733,11 @@ func (app *App) renderNewThreadProjectTriggerAndPopover(isCompact func() bool) {
 		return app.sessionCreateInFlight
 	}
 
+	newThreadShortcut := "Ctrl+N"
+	if runtime.GOOS == "darwin" {
+		newThreadShortcut = "⌘N"
+	}
+
 	trigger := ui.ButtonBase().Key("btn-sidebar-new-thread").
 		Group().
 		Label(func() string {
@@ -740,35 +746,32 @@ func (app *App) renderNewThreadProjectTriggerAndPopover(isCompact func() bool) {
 		}).
 		Tooltip(func() string {
 			app.shellRev.Get()
-			return app.msgs().SidebarNewThread() + " — " + app.msgs().NewThreadPickerTitle()
+			return app.msgs().SidebarNewThread() + " (" + newThreadShortcut + ") — " + app.msgs().NewThreadPickerTitle()
 		}).
 		Disabled(isDisabled).
 		KeepFocus().
 		Style(
-			s.NoShrink(true),
+			s.Width(s.Fill),
+			s.Height(30),
+			s.Padding(0, Space2),
+			s.Gap(Space2),
 			s.Radius(RadiusMD),
 			s.Align(s.Center),
-			s.Justify(s.Center),
+			s.Justify(s.Start),
 			s.Cursor(s.CursorPointer),
 			transitionInteractiveColors().attr(),
 			s.Dynamic(func() s.Attr {
 				app.themeRev.Get()
 				app.shellRev.Get()
-				iconBtnSize := float32(26)
-				if isCompact() {
-					iconBtnSize = 24
-				}
-				if isDisabled() {
-					return s.Of(s.Width(iconBtnSize), s.Height(iconBtnSize))
-				}
 				spec := app.currentTheme()
+				if isDisabled() {
+					return s.Background(spec.Transparent)
+				}
 				rowHover, _ := app.effectiveSidebarRowStateBg(spec)
 				if open.Get() {
-					return s.Of(s.Width(iconBtnSize), s.Height(iconBtnSize), s.Background(rowHover))
+					return s.Background(rowHover)
 				}
 				return s.Of(
-					s.Width(iconBtnSize),
-					s.Height(iconBtnSize),
 					s.Background(spec.Transparent),
 					s.Hover(s.Background(rowHover)),
 					s.Pressed(s.Background(rowHover)),
@@ -777,22 +780,41 @@ func (app *App) renderNewThreadProjectTriggerAndPopover(isCompact func() bool) {
 		)
 
 	trigger.Children(func() {
-		ui.Icon(iconSquarePen).Style(
-			s.Width(15),
-			s.Height(15),
+		ui.Box().AccessHidden(true).
+			Style(s.Width(15), s.Height(15), s.NoShrink(true)).
+			Draw(func(p *ui.Painter, r ui.Rect) {
+				col := s.Palette.TextMuted
+				if app.sessionCreateInFlight {
+					col = s.Palette.TextMuted.Alpha(0.45)
+				} else if open.Peek() {
+					col = s.Palette.Text
+				}
+				drawSidebarPlusIcon(p, r, col)
+			})
+		ui.Text(func() string {
+			app.shellRev.Get()
+			return app.msgs().SidebarNewThread()
+		}).Style(
+			s.FontSize(13),
+			s.FontWeight(GeneratedMetrics().Typography.VFWeightMedium),
+			s.SingleLine(true),
+			s.MinWidth(0),
+			s.Grow(1),
 			s.Dynamic(func() s.Attr {
 				if isDisabled() {
 					return s.TextColor(s.Palette.TextMuted.Alpha(0.45))
 				}
-				if open.Get() {
-					return s.TextColor(s.Palette.Text)
-				}
-				return s.Of(
-					s.TextColor(s.Palette.TextMuted),
-					s.GroupHover(s.TextColor(s.Palette.Text)),
-				)
+				return s.TextColor(s.Palette.Text)
 			}),
-		)
+		).TruncateMiddle()
+		ui.Show(func() bool { return !isCompact() }, func() {
+			ui.Text(newThreadShortcut).Style(
+				s.FontSize(11),
+				s.SingleLine(true),
+				s.NoShrink(true),
+				s.TextColor(s.Palette.TextMuted.Alpha(0.65)),
+			)
+		})
 	})
 
 	trigger.OnClick(func() {
@@ -989,5 +1011,5 @@ func (app *App) renderNewThreadProjectTriggerAndPopover(isCompact func() bool) {
 				})
 			})
 		})
-	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: SpaceTight, EdgeMargin: Space2})
+	}, ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: Space1, EdgeMargin: Space2})
 }

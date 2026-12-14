@@ -496,7 +496,7 @@ sidebar_view = "attention"
 			t.Fatalf("expected sidebarView %q after <Space>sv, got %q", want, app.SidebarView())
 		}
 		if want == "projects" {
-			if !tt.HasText("▾ alpha") || !tt.HasText("▾ beta") || slices.Contains(tt.Texts(), "Settled") {
+			if !tt.HasText("alpha") || !tt.HasText("beta") || slices.Contains(tt.Texts(), "Settled") {
 				t.Fatalf("expected project groups without bottom Working/Settled drawers in projects view; texts=%v", tt.Texts())
 			}
 			// Tabline order must remain identical in projects view.

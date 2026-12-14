@@ -1020,7 +1020,7 @@ func TestComposerAtSessionAutocompleteDraftModeAndChinese(t *testing.T) {
 
 	// 2. Enter Draft Mode (activeThread == nil) while keeping proj-ac selected:
 	//    collapse other-repo first, confirm proj-ac active, then collapse skein so flatThreads is empty.
-	if err := tt.Click("▾ other-repo"); err != nil {
+	if err := tt.Click("other-repo"); err != nil {
 		t.Fatalf("collapse other-repo: %v", err)
 	}
 	tt.Frame()
@@ -1028,9 +1028,11 @@ func TestComposerAtSessionAutocompleteDraftModeAndChinese(t *testing.T) {
 		t.Fatal("expected JumpToThread sess-ac-1 to keep proj-ac selected")
 	}
 	tt.Frame()
-	if err := tt.Click("▾ skein"); err != nil {
-		t.Fatalf("collapse skein to enter draft mode: %v", err)
+	skeinBtn, ok := tt.AccessByRole(ui.RoleButton, "skein")
+	if !ok {
+		t.Fatalf("missing skein project toggle button")
 	}
+	tt.ClickAt(ui.Point{X: skeinBtn.Bounds.X + skeinBtn.Bounds.W/2, Y: skeinBtn.Bounds.Y + skeinBtn.Bounds.H/2})
 	tt.Frame()
 	if app.ActiveThreadID() != "" {
 		t.Fatalf("expected Draft Mode (ActiveThreadID == \"\"), got %q", app.ActiveThreadID())

@@ -442,14 +442,18 @@ func TestSidebarViewSwitcherActiveStateAndAlignment(t *testing.T) {
 		t.Fatal("removed 按项目 RoleRadio must not appear in sidebar")
 	}
 
-	// Verify the 3 compact action icon buttons align cleanly on the same horizontal row.
+	// Verify the stacked full-width sidebar nav rows align cleanly in vertical order:
+	// New thread -> Search (+ Picker) -> Open project.
 	pickerBtn := requireAccess(t, tt, ui.RoleButton, "快速跳转")
 	openBtn := requireAccess(t, tt, ui.RoleButton, "打开项目")
 	newBtn := requireAccess(t, tt, ui.RoleButton, "新建会话")
-	if pickerBtn.Bounds.Y != openBtn.Bounds.Y || openBtn.Bounds.Y != newBtn.Bounds.Y ||
-		pickerBtn.Bounds.H != openBtn.Bounds.H || openBtn.Bounds.H != newBtn.Bounds.H {
-		t.Fatalf("expected identical Y/H for sidebar compact action icons; picker=%+v open=%+v new=%+v",
-			pickerBtn.Bounds, openBtn.Bounds, newBtn.Bounds)
+	if newBtn.Bounds.X != openBtn.Bounds.X || newBtn.Bounds.W != openBtn.Bounds.W || newBtn.Bounds.H != openBtn.Bounds.H {
+		t.Fatalf("expected identical X/W/H for stacked sidebar nav rows; new=%+v open=%+v",
+			newBtn.Bounds, openBtn.Bounds)
+	}
+	if !(newBtn.Bounds.Y < pickerBtn.Bounds.Y && pickerBtn.Bounds.Y < openBtn.Bounds.Y) {
+		t.Fatalf("expected stacked nav order New thread -> Search/Picker -> Open project; new=%+v picker=%+v open=%+v",
+			newBtn.Bounds, pickerBtn.Bounds, openBtn.Bounds)
 	}
 
 	// ActionSidebarCycleView (<Space>sv) defaults to projects and cycles cleanly across all 6 modes.

@@ -613,7 +613,7 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 	if tt.HasText("Projects (1)") || tt.HasText("已打开项目") {
 		t.Fatalf("sidebar must not render removed Projects overview section; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("▾ aurora-repo") || !tt.HasText("No threads yet") {
+	if !tt.HasText("aurora-repo") || !tt.HasText("No threads yet") {
 		t.Fatalf("expected project group header & empty cue in default Projects view; texts=%v", tt.Texts())
 	}
 	// Chat header must also display active project context instead of blank bar.
@@ -623,7 +623,7 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 	assertStrictNoTelemetryCopy(t, "sidebar-draft-en", tt.Texts())
 
 	// Collapsing the sole project must keep its header visible so user can re-expand it!
-	if err := tt.Click("▾ aurora-repo"); err != nil {
+	if err := tt.Click("aurora-repo"); err != nil {
 		t.Fatalf("collapse project header: %v", err)
 	}
 	if !tt.HasText("▸ aurora-repo") {
@@ -636,7 +636,7 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 	if err := tt.Click("▸ aurora-repo"); err != nil {
 		t.Fatalf("re-expand project header: %v", err)
 	}
-	if !tt.HasText("▾ aurora-repo") {
+	if !tt.HasText("aurora-repo") || tt.HasText("▸ aurora-repo") {
 		t.Fatalf("expected project header expanded again; texts=%v", tt.Texts())
 	}
 
@@ -666,7 +666,7 @@ func TestOpenProjectSidebarShowsProjectInfoNeverEmptySearch(t *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Key(0, ui.KeyBackspace)
 	tt.Key(0, ui.KeyEscape)
-	if !tt.HasText("▾ aurora-repo") {
+	if !tt.HasText("aurora-repo") {
 		t.Fatalf("expected project restored after clearing search query; texts=%v", tt.Texts())
 	}
 

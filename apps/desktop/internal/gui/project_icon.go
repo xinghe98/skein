@@ -187,18 +187,22 @@ func renderProjectBadge(
 		if lbl == "" {
 			lbl = strings.TrimSpace(projID)
 		}
+		badgeRadius := RadiusSM
+		if boxW >= 20 && boxH >= 20 {
+			badgeRadius = RadiusMD
+		}
 		ui.Box().Style(
 			s.Width(boxW),
 			s.Height(boxH),
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.Radius(RadiusSM),
+			s.Radius(badgeRadius),
 			s.Overflow(s.Clip),
 		).Children(func() {
 			img := ui.Image(bmp).
 				Fit(ui.Contain).
-				Style(s.Width(imgSide), s.Height(imgSide), s.Radius(RadiusSM), s.NoShrink(true)).
+				Style(s.Width(imgSide), s.Height(imgSide), s.Radius(badgeRadius), s.NoShrink(true)).
 				Role(ui.RoleImage)
 			if lbl != "" {
 				img.Label(lbl)
@@ -230,13 +234,17 @@ func renderProjectBadge(
 	if boxH <= 0 {
 		boxH = 16
 	}
+	badgeRadius := RadiusSM
+	if boxW >= 20 && boxH >= 20 {
+		badgeRadius = RadiusMD
+	}
 	ui.Box().Style(
 		s.Width(boxW),
 		s.Height(boxH),
 		s.NoShrink(true),
 		s.Align(s.Center),
 		s.Justify(s.Center),
-		s.Radius(RadiusSM),
+		s.Radius(badgeRadius),
 		s.Background(badgeBg),
 	).Children(func() {
 		ui.Text(badgeCode).Style(
