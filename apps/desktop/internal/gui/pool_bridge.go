@@ -311,6 +311,8 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	app.pendingPlanResults = nil
 	errs := app.pendingActionErrs
 	app.pendingActionErrs = nil
+	pinReverts := app.pendingPinReverts
+	app.pendingPinReverts = nil
 	hooks := app.pendingHookEvents
 	app.pendingHookEvents = nil
 	acFilesDone := app.pendingACFilesDone
@@ -351,6 +353,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 		remoteErr != "" ||
 		len(planResults) > 0 ||
 		len(errs) > 0 ||
+		len(pinReverts) > 0 ||
 		len(hooks) > 0 ||
 		len(acFilesDone) > 0 ||
 		len(acCommandsDone) > 0 ||
@@ -606,6 +609,18 @@ func (app *App) drainPendingAsyncStateCore() bool {
 			}
 		}
 	}
+	if len(pinReverts) > 0 {
+		pinReverted := false
+		for _, rev := range pinReverts {
+			if cur := app.threadByID(rev.sessionID); cur != nil && cur.Pinned == rev.expected {
+				cur.Pinned = rev.revertTo
+				pinReverted = true
+			}
+		}
+		if pinReverted {
+			app.rebuildFlatThreads()
+		}
+	}
 	if len(toasts) > 0 {
 		last := toasts[len(toasts)-1]
 		app.showToast(last.Text, last.IsError)
@@ -840,6 +855,7 @@ type sidebarThreadMeta struct {
 	running             bool
 	unread              bool
 	muted               bool
+	pinned              bool
 	additions           int
 	deletions           int
 	hasPendingAppr      bool
@@ -862,6 +878,7 @@ type activeThreadHeaderMeta struct {
 	hostCapsule     string
 	parentSessionID string
 	title           string
+	pinned          bool
 	additions       int
 	deletions       int
 	branch          string
@@ -941,6 +958,7 @@ func captureSidebarThreadMeta(th *threadItem) sidebarThreadMeta {
 		running:             isThreadRunningItem(th),
 		unread:              th.Unread,
 		muted:               th.Muted,
+		pinned:              th.Pinned,
 		additions:           th.Additions,
 		deletions:           th.Deletions,
 		hasPendingAppr:      th.PendingApproval != nil,
@@ -1004,6 +1022,7 @@ func captureActiveThreadMeta(th *threadItem) activeThreadMetaSnapshot {
 			hostCapsule:     th.HostCapsule,
 			parentSessionID: th.ParentSessionID,
 			title:           th.Title,
+			pinned:          th.Pinned,
 			additions:       th.Additions,
 			deletions:       th.Deletions,
 			branch:          branch,
@@ -1612,6 +1631,7 @@ func (app *App) syncFromPool() {
 			prevTh.Status = sess.Status
 			prevTh.Unread = sess.Unread
 			prevTh.Muted = sess.Muted
+			prevTh.Pinned = sess.Pinned
 			prevTh.Capabilities = sess.Capabilities
 			prevTh.SourceContext = srcCtx
 			prevTh.PendingApproval = pendingAppr
@@ -1748,6 +1768,7 @@ func (app *App) syncFromPool() {
 			TimelineIncomplete:  tl != nil && tl.TimelineIncomplete,
 			Unread:              sess.Unread,
 			Muted:               sess.Muted,
+			Pinned:              sess.Pinned,
 			Capabilities:        sess.Capabilities,
 			SourceContext:       srcCtx,
 			QueuedTurns:         queuedTurns,

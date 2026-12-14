@@ -197,11 +197,23 @@ object SidebarGroupingFallback {
         sortSessionsForSidebar(sessions, sortOrder)
 
         val rawGroups = when (mode) {
-            SessionGroupMode.PROJECTS -> groupSessionsByProject(snap, sessions, projectById, hostById, q)
+            SessionGroupMode.PROJECTS -> {
+                val (pinned, unpinned) = splitPinnedSessions(sessions)
+                prependPinnedGroup(pinned, groupSessionsByProject(snap, unpinned, projectById, hostById, q))
+            }
             SessionGroupMode.ATTENTION -> groupSessionsForAttention(snap, sessions)
-            SessionGroupMode.STATUS -> groupSessionsByStatus(snap, sessions)
-            SessionGroupMode.HOST -> groupSessionsByHost(sessions, hostById)
-            SessionGroupMode.HARNESS -> groupSessionsByHarness(sessions)
+            SessionGroupMode.STATUS -> {
+                val (pinned, unpinned) = splitPinnedSessions(sessions)
+                prependPinnedGroup(pinned, groupSessionsByStatus(snap, unpinned))
+            }
+            SessionGroupMode.HOST -> {
+                val (pinned, unpinned) = splitPinnedSessions(sessions)
+                prependPinnedGroup(pinned, groupSessionsByHost(unpinned, hostById))
+            }
+            SessionGroupMode.HARNESS -> {
+                val (pinned, unpinned) = splitPinnedSessions(sessions)
+                prependPinnedGroup(pinned, groupSessionsByHarness(unpinned))
+            }
             SessionGroupMode.RECENT -> {
                 val ids = sessions.map { it.id }.distinct()
                 if (ids.isEmpty()) {
@@ -267,6 +279,37 @@ object SidebarGroupingFallback {
         query = query,
     )
 
+    private fun splitPinnedSessions(sessions: List<Session>): Pair<List<Session>, List<Session>> {
+        val pinned = ArrayList<Session>()
+        val unpinned = ArrayList<Session>(sessions.size)
+        for (sess in sessions) {
+            if (sess.pinned && !sess.archived) {
+                pinned.add(sess)
+            } else {
+                unpinned.add(sess)
+            }
+        }
+        return pinned to unpinned
+    }
+
+    private fun prependPinnedGroup(pinned: List<Session>, groups: List<SidebarGroup>): List<SidebarGroup> {
+        if (pinned.isEmpty()) return groups
+        val ids = pinned.map { it.id }.distinct()
+        if (ids.isEmpty()) return groups
+        val out = ArrayList<SidebarGroup>(groups.size + 1)
+        out.add(
+            SidebarGroup(
+                key = ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED,
+                kind = ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED,
+                label = ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED,
+                sessionIds = ids,
+                totalCount = ids.size,
+            ),
+        )
+        out.addAll(groups)
+        return out
+    }
+
     private fun groupSessionsByProject(
         snap: StateSnapshot,
         sessions: List<Session>,
@@ -331,10 +374,15 @@ object SidebarGroupingFallback {
         snap: StateSnapshot,
         sessions: List<Session>,
     ): List<SidebarGroup> {
+        val pinned = ArrayList<String>()
         val needsYou = ArrayList<String>()
         val working = ArrayList<String>()
         val settled = ArrayList<String>()
         for (sess in sessions) {
+            if (sess.pinned && !sess.archived) {
+                pinned.add(sess.id)
+                continue
+            }
             val hasAppr = snap.approvals[sess.id].orEmpty().isNotEmpty() || sess.unreadApprovals > 0
             val effStatus = effectiveStatusForBucket(sess, snap.timelines[sess.id])
             when (sessionStatusBucket(effStatus, hasAppr)) {
@@ -344,6 +392,7 @@ object SidebarGroupingFallback {
             }
         }
         val ordered = ArrayList<String>(sessions.size).apply {
+            addAll(pinned)
             addAll(needsYou)
             addAll(working)
             addAll(settled)
@@ -484,6 +533,11 @@ object SidebarGroupingFallback {
     internal fun sortSessionsForSidebar(list: MutableList<Session>, order: SessionSortOrder) {
         list.sortWith(
             Comparator { a, b ->
+                val aPinned = a.pinned && !a.archived
+                val bPinned = b.pinned && !b.archived
+                if (aPinned != bPinned) {
+                    return@Comparator if (aPinned) -1 else 1
+                }
                 val ta = resolveSortEpochMillis(a, order)
                 val tb = resolveSortEpochMillis(b, order)
                 val timeCmp = compareEpochDesc(ta, tb)

@@ -105,6 +105,7 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		// Sidebar NORMAL bindings
 		{Mode: ModeNormal, Context: CtxSidebar, Sequence: "/", ActionID: ActionSidebarSearch, Description: "Search threads"},
 		{Mode: ModeNormal, Context: CtxSidebar, Sequence: "r", ActionID: ActionSidebarRename, Description: "Rename thread"},
+		{Mode: ModeNormal, Context: CtxSidebar, Sequence: "p", ActionID: ActionSessionTogglePin, Description: "Pin or unpin thread"},
 		{Mode: ModeNormal, Context: CtxSidebar, Sequence: "za", ActionID: ActionSidebarToggleFold, Description: "Toggle fold"},
 		{Mode: ModeNormal, Context: CtxSidebar, Sequence: "<Enter>", ActionID: ActionPaneTimeline, Description: "Focus timeline"},
 

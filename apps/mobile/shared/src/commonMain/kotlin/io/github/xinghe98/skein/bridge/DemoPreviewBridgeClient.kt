@@ -796,11 +796,11 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 archivedSessionIds += sessionId
                 val existing = _state.value.snapshot.sessions[sessionId] ?: archivedSessionsById[sessionId]
                 if (existing != null) {
-                    archivedSessionsById[sessionId] = existing.copy(archived = true)
+                    archivedSessionsById[sessionId] = existing.copy(archived = true, pinned = false)
                 }
             } else {
                 archivedSessionIds -= sessionId
-                restoredSession = archivedSessionsById.remove(sessionId)?.copy(archived = false)
+                restoredSession = archivedSessionsById.remove(sessionId)?.copy(archived = false, pinned = false)
             }
         }
         _state.update { cur ->
@@ -837,11 +837,13 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         sessionId: String,
         unread: Boolean?,
         muted: Boolean?,
+        pinned: Boolean?,
     ): Result<Session> = runCatching {
         val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
         val updated = existing.copy(
             unread = unread ?: existing.unread,
             muted = muted ?: existing.muted,
+            pinned = if (existing.archived) false else (pinned ?: existing.pinned),
         )
         _state.update { cur ->
             val nextSnap = cur.snapshot.copy(

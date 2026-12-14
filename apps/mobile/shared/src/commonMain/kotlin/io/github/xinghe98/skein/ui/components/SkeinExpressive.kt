@@ -523,6 +523,7 @@ fun SkeinSectionHeader(
     accentColor: Color = SkeinTheme.colors.textMuted,
     collapsed: Boolean? = null,
     onToggle: (() -> Unit)? = null,
+    leadingIcon: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
@@ -550,6 +551,9 @@ fun SkeinSectionHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            if (leadingIcon != null) {
+                leadingIcon()
+            }
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelMedium.copy(

@@ -170,6 +170,7 @@ type Session struct {
 	UnreadApprovals int                   `json:"unread_approvals"`
 	Unread          bool                  `json:"unread,omitempty"`
 	Muted           bool                  `json:"muted,omitempty"`
+	Pinned          bool                  `json:"pinned,omitempty"`
 	Archived        bool                  `json:"archived,omitempty"`
 	Additions       int                   `json:"additions"`
 	Deletions       int                   `json:"deletions"`

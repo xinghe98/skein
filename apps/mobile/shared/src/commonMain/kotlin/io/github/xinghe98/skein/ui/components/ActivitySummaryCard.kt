@@ -353,6 +353,10 @@ fun ActivitySummaryCard(
     modifier: Modifier = Modifier,
     turnActive: Boolean = false,
     nowEpochMsProvider: () -> Long = ::currentEpochMillis,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
 ) {
     if (!summary.hasActivity) return
 
@@ -519,12 +523,20 @@ fun ActivitySummaryCard(
                                     turnActive = turnActive,
                                     expanded = expandedItemIds[item.id] ?: false,
                                     onToggle = { onToggleItem(item.id) },
+                                    linkContext = linkContext,
+                                    onLinkClick = onLinkClick,
+                                    onLoadWorkspaceImage = onLoadWorkspaceImage,
+                                    imageCacheScopeKey = imageCacheScopeKey,
                                 )
                             } else {
                                 ActivityDetailRow(
                                     item = item,
                                     expanded = expandedItemIds[item.id] ?: false,
                                     onToggle = { onToggleItem(item.id) },
+                                    linkContext = linkContext,
+                                    onLinkClick = onLinkClick,
+                                    onLoadWorkspaceImage = onLoadWorkspaceImage,
+                                    imageCacheScopeKey = imageCacheScopeKey,
                                 )
                             }
                         }
@@ -545,6 +557,10 @@ fun ActivitySummaryCard(
                 expandedItemIds = expandedItemIds,
                 turnActive = turnActive,
                 onToggleItem = onToggleItem,
+                linkContext = linkContext,
+                onLinkClick = onLinkClick,
+                onLoadWorkspaceImage = onLoadWorkspaceImage,
+                imageCacheScopeKey = imageCacheScopeKey,
             )
         }
 
@@ -672,6 +688,10 @@ private fun ActivityDetailRow(
     item: ActivityItem,
     expanded: Boolean,
     onToggle: () -> Unit,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -797,7 +817,14 @@ private fun ActivityDetailRow(
                 item.collab?.kind == ProtocolConstants.COLLAB_KIND_FOLLOWUP &&
                     item.collab.linkedItemId.isEmpty()
             if (isUnlinkedFollowUp) {
-                CollabFollowUpDetailPanel(item = item, railTint = statusTint)
+                CollabFollowUpDetailPanel(
+                    item = item,
+                    railTint = statusTint,
+                    linkContext = linkContext,
+                    onLinkClick = onLinkClick,
+                    onLoadWorkspaceImage = onLoadWorkspaceImage,
+                    imageCacheScopeKey = imageCacheScopeKey,
+                )
             } else {
                 ActivityItemDetailPanel(item = item, railTint = statusTint)
             }

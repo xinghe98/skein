@@ -493,6 +493,19 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 					Children(func() {
 						switch stage.viewMode {
 						case client.SidebarGroupProjects:
+							ui.Show(func() bool {
+								app.sidebarRev.Get()
+								app.shellRev.Get()
+								ensureString(&app.sidebarQuery).Get()
+								for _, th := range app.collectSidebarMatchedThreads() {
+									if th != nil && th.Pinned {
+										return true
+									}
+								}
+								return false
+							}, func() {
+								app.renderSidebarCollapsibleGroupByKey(client.SidebarGroupProjects, client.SidebarGroupKindPinned, shortcutSlotsMemo)
+							})
 							ui.For(func() []string {
 								app.sidebarRev.Get()
 								app.shellRev.Get()
@@ -506,7 +519,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 									if hasQuery {
 										hasMatch := false
 										for _, th := range pg.Threads {
-											if app.indexOfThread(th.ID) >= 0 {
+											if th != nil && !th.Pinned && app.indexOfThread(th.ID) >= 0 {
 												hasMatch = true
 												break
 											}
@@ -968,6 +981,8 @@ func classifySidebarThreads(app *App, threads []*threadItem) (working, main, set
 	settledShown := 0
 	for _, th := range threads {
 		switch {
+		case th.Pinned:
+			main = append(main, th)
 		case isSidebarWorkingThread(app, th):
 			working = append(working, th)
 		case th.NeedsAttention():
@@ -1291,6 +1306,7 @@ type threadRowContentKey struct {
 	lastErrCode     string
 	unread          bool
 	muted           bool
+	pinned          bool
 	age             string
 	additions       int
 	deletions       int
@@ -1425,6 +1441,7 @@ func (app *App) renderThreadRowByID(
 				lastErrCode:     lastErrCode,
 				unread:          th.Unread,
 				muted:           th.Muted,
+				pinned:          th.Pinned,
 				age:             th.Age,
 				additions:       th.Additions,
 				deletions:       th.Deletions,
@@ -1518,6 +1535,12 @@ func (app *App) renderThreadRowByID(
 					ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
 						app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
 						renderThreadTitle(false)
+						if th.Pinned {
+							ui.Icon(iconPin).
+								Key("thread-pinned-icon-"+th.ID).
+								Tooltip(m.SidebarBadgePinned()).
+								Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.Accent))
+						}
 						if th.Muted {
 							ui.Icon(iconBellOff).
 								Tooltip(m.SidebarBadgeMuted()).
@@ -1562,6 +1585,12 @@ func (app *App) renderThreadRowByID(
 					ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
 						app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
 						renderThreadTitle(false)
+						if th.Pinned {
+							ui.Icon(iconPin).
+								Key("thread-pinned-icon-"+th.ID).
+								Tooltip(m.SidebarBadgePinned()).
+								Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.Accent))
+						}
 						if th.Muted {
 							ui.Icon(iconBellOff).
 								Tooltip(m.SidebarBadgeMuted()).
@@ -1720,6 +1749,7 @@ type settledRowContentKey struct {
 	running      bool
 	unread       bool
 	muted        bool
+	pinned       bool
 	age          string
 	shortcutSlot int
 	shortcutHint string
@@ -1827,6 +1857,7 @@ func (app *App) renderSettledCompactRowByID(
 				running:      app.isThreadRunning(th),
 				unread:       th.Unread,
 				muted:        th.Muted,
+				pinned:       th.Pinned,
 				age:          th.Age,
 				shortcutSlot: slot,
 				shortcutHint: hint,
@@ -1868,6 +1899,14 @@ func (app *App) renderSettledCompactRowByID(
 					}),
 				)
 
+			if th.Pinned {
+				ui.Icon(iconPin).
+					Key("settled-pinned-icon-"+th.ID).
+					Role(ui.RoleImage).
+					Label(m.SidebarBadgePinned()).
+					Tooltip(m.SidebarBadgePinned()).
+					Style(s.Width(10), s.Height(10), s.NoShrink(true), s.TextColor(s.Palette.Accent))
+			}
 			if th.Muted {
 				ui.Icon(iconBellOff).
 					Key("settled-muted-icon-"+th.ID).
@@ -1914,6 +1953,22 @@ func (app *App) attachThreadContextMenuByID(row ui.Element, threadID string) {
 				app.selectActiveThread(resolveLatest())
 				app.startInlineThreadRename()
 			})
+
+		pinLabel := m.SessionActionPin()
+		pinIcon := iconPin
+		if target.Pinned {
+			pinLabel = m.SessionActionUnpin()
+			pinIcon = iconPinOff
+		}
+		pinItem := menu.Item(pinLabel).
+			ID("ctx-session-pin").
+			OnClick(func() {
+				cur := resolveLatest()
+				app.setThreadPinned(cur, !cur.Pinned)
+			})
+		if ic := menuIconFor(pinIcon); ic != nil {
+			pinItem.Icon(ic)
+		}
 
 		sleepItem := menu.Item(m.SessionActionSleep()).
 			ID("ctx-session-sleep").
@@ -2091,12 +2146,12 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 					if pg == nil {
 						return "0"
 					}
-					if !hasQuery {
-						return fmt.Sprintf("%d", len(pg.Threads))
-					}
 					cnt := 0
 					for _, th := range pg.Threads {
-						if app.indexOfThread(th.ID) >= 0 {
+						if th == nil || th.Pinned {
+							continue
+						}
+						if !hasQuery || app.indexOfThread(th.ID) >= 0 {
 							cnt++
 						}
 					}
@@ -2179,7 +2234,7 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 							return false
 						}
 						_, pg := resolveProj()
-						return pg != nil && len(pg.Threads) == 0
+						return pg != nil && len(app.unpinnedThreadsForProject(pg)) == 0
 					}, func() {
 						ui.Row().Key("proj-empty-"+projID).
 							Style(s.Width(s.Fill), s.Padding(SpaceTight, Space2), s.Gap(SpaceTight), s.Align(s.Center)).
@@ -2199,10 +2254,10 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 							if pg == nil {
 								return nil
 							}
-							sortedThreads := app.sortedThreadsForProject(pg)
-							ids := make([]string, 0, len(sortedThreads))
-							seen := make(map[string]bool, len(sortedThreads))
-							for _, th := range sortedThreads {
+							unpinnedThreads := app.unpinnedThreadsForProject(pg)
+							ids := make([]string, 0, len(unpinnedThreads))
+							seen := make(map[string]bool, len(unpinnedThreads))
+							for _, th := range unpinnedThreads {
 								if th == nil || th.ID == "" || seen[th.ID] {
 									continue
 								}

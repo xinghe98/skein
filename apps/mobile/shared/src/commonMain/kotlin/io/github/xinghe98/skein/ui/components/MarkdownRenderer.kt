@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -100,6 +101,10 @@ import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 
 enum class MarkdownAlertKind {
@@ -138,6 +143,7 @@ sealed class MarkdownBlock {
 
     data object HorizontalRule : MarkdownBlock()
     data class Image(val alt: String, val url: String) : MarkdownBlock()
+    data class ImageGroup(val images: List<Image>) : MarkdownBlock()
     data class Table(
         val headers: List<String>,
         val alignments: List<TableColumnAlign>,
@@ -353,7 +359,7 @@ object MarkdownParser {
             val line = lines[idx]
             val trimmed = line.trimStart()
 
-            // 1. Fenced code block (``` or ~~~, 3+ fence chars)
+            // 1. Fenced code block (``` or ~~~, 3+ fence chars) and ````carousel image groups
             val fence = parseOpeningFence(trimmed)
             if (fence != null) {
                 flushParagraph()
@@ -363,11 +369,25 @@ object MarkdownParser {
                     codeLines += lines[idx]
                     idx++
                 }
-                blocks += MarkdownBlock.CodeBlock(
-                    language = fence.language,
-                    lines = codeLines,
-                    title = fence.title,
-                )
+                if (isCarouselFenceInfo(fence.language)) {
+                    val carouselImages = extractCarouselImages(codeLines.joinToString("\n"))
+                        .map { MarkdownBlock.Image(alt = it.alt, url = it.rawUrl) }
+                    when {
+                        carouselImages.size == 1 -> blocks += carouselImages[0]
+                        carouselImages.size > 1 -> blocks += MarkdownBlock.ImageGroup(carouselImages)
+                        else -> blocks += MarkdownBlock.CodeBlock(
+                            language = fence.language,
+                            lines = codeLines,
+                            title = fence.title,
+                        )
+                    }
+                } else {
+                    blocks += MarkdownBlock.CodeBlock(
+                        language = fence.language,
+                        lines = codeLines,
+                        title = fence.title,
+                    )
+                }
                 if (idx < lines.size) idx++
                 continue
             }
@@ -440,8 +460,8 @@ object MarkdownParser {
                 continue
             }
 
-            // 5b. Standalone Markdown Image line `![alt](url)`
-            val standaloneImage = parseStandaloneImageLine(trimmed)
+            // 5b. Standalone Markdown Image line `![alt](url)` (single or multi-image row)
+            val standaloneImage = parseStandaloneImageBlock(trimmed)
             if (standaloneImage != null) {
                 flushParagraph()
                 blocks += standaloneImage
@@ -609,11 +629,23 @@ object MarkdownParser {
 
     private fun isListItemStart(trimmed: String): Boolean = parseListItemStart(trimmed) != null
 
-    private fun parseStandaloneImageLine(trimmed: String): MarkdownBlock.Image? {
+    private fun parseStandaloneImageBlock(trimmed: String): MarkdownBlock? {
         if (!trimmed.startsWith("![")) return null
-        val parsed = parseLinkSyntax(trimmed, startBracket = 1) ?: return null
-        if (trimmed.substring(parsed.nextIndex).isNotBlank()) return null
-        return MarkdownBlock.Image(alt = parsed.label.trim(), url = parsed.dest.trim())
+        val images = mutableListOf<MarkdownBlock.Image>()
+        var pos = 0
+        while (pos < trimmed.length) {
+            while (pos < trimmed.length && (trimmed[pos] == ' ' || trimmed[pos] == '\t')) pos++
+            if (pos >= trimmed.length) break
+            if (pos + 1 >= trimmed.length || trimmed[pos] != '!' || trimmed[pos + 1] != '[') return null
+            val parsed = parseLinkSyntax(trimmed, startBracket = pos + 1) ?: return null
+            images += MarkdownBlock.Image(alt = parsed.label.trim(), url = parsed.dest.trim())
+            pos = parsed.nextIndex
+        }
+        return when {
+            images.isEmpty() -> null
+            images.size == 1 -> images[0]
+            else -> MarkdownBlock.ImageGroup(images)
+        }
     }
 
     private fun isStructuralBlockStart(line: String, nextLine: String?): Boolean {
@@ -623,7 +655,7 @@ object MarkdownParser {
         if (isHorizontalRuleLine(trimmed)) return true
         if (HEADING_LINE_REGEX.matches(trimmed)) return true
         if (trimmed.startsWith(">")) return true
-        if (parseStandaloneImageLine(trimmed) != null) return true
+        if (parseStandaloneImageBlock(trimmed) != null) return true
         if (isListItemStart(trimmed)) return true
         if (nextLine != null && trimmed.contains('|') && parseTableSeparatorRow(nextLine) != null) return true
         return false
@@ -772,18 +804,49 @@ fun MarkdownText(
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
     formatTableTSV: ((MarkdownTableDto) -> String)? = null,
+    showInlineGallery: Boolean = true,
 ) {
     val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
-    MarkdownBlockList(
-        blocks = blocks,
-        modifier = modifier,
-        linkContext = linkContext,
-        onLinkClick = onLinkClick,
-        compactMuted = compactMuted,
-        onLoadWorkspaceImage = onLoadWorkspaceImage,
-        imageCacheScopeKey = imageCacheScopeKey,
-        formatTableTSV = formatTableTSV,
-    )
+    val galleryRefs = remember(markdown, showInlineGallery, onLoadWorkspaceImage != null) {
+        if (showInlineGallery && onLoadWorkspaceImage != null) {
+            extractMarkdownGalleryImageRefs(markdown)
+        } else {
+            emptyList()
+        }
+    }
+    if (galleryRefs.isEmpty() || onLoadWorkspaceImage == null) {
+        MarkdownBlockList(
+            blocks = blocks,
+            modifier = modifier,
+            linkContext = linkContext,
+            onLinkClick = onLinkClick,
+            compactMuted = compactMuted,
+            onLoadWorkspaceImage = onLoadWorkspaceImage,
+            imageCacheScopeKey = imageCacheScopeKey,
+            formatTableTSV = formatTableTSV,
+        )
+    } else {
+        Column(modifier = modifier) {
+            MarkdownBlockList(
+                blocks = blocks,
+                modifier = Modifier.fillMaxWidth(),
+                linkContext = linkContext,
+                onLinkClick = onLinkClick,
+                compactMuted = compactMuted,
+                onLoadWorkspaceImage = onLoadWorkspaceImage,
+                imageCacheScopeKey = imageCacheScopeKey,
+                formatTableTSV = formatTableTSV,
+            )
+            MarkdownInlineImageGallery(
+                refs = galleryRefs,
+                linkContext = linkContext,
+                onLoadWorkspaceImage = onLoadWorkspaceImage,
+                imageCacheScopeKey = imageCacheScopeKey,
+                compactMuted = compactMuted,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
 }
 
 @Composable
@@ -825,6 +888,7 @@ private fun MarkdownBlockList(
                     prev is MarkdownBlock.CodeBlock || block is MarkdownBlock.CodeBlock ||
                         prev is MarkdownBlock.Table || block is MarkdownBlock.Table ||
                         prev is MarkdownBlock.Image || block is MarkdownBlock.Image ||
+                        prev is MarkdownBlock.ImageGroup || block is MarkdownBlock.ImageGroup ||
                         prev is MarkdownBlock.Blockquote || block is MarkdownBlock.Blockquote ->
                         if (compactMuted) 8.dp else 10.dp
                     else ->
@@ -985,6 +1049,16 @@ private fun MarkdownBlockList(
                 is MarkdownBlock.Image -> {
                     MarkdownImageBlock(
                         block = block,
+                        linkContext = linkContext,
+                        onLoadWorkspaceImage = onLoadWorkspaceImage,
+                        imageCacheScopeKey = imageCacheScopeKey,
+                    )
+                }
+
+                is MarkdownBlock.ImageGroup -> {
+                    MarkdownImageGroupBlock(
+                        block = block,
+                        linkContext = linkContext,
                         onLoadWorkspaceImage = onLoadWorkspaceImage,
                         imageCacheScopeKey = imageCacheScopeKey,
                     )
@@ -1123,55 +1197,391 @@ private fun resolveAlertVisual(kind: MarkdownAlertKind, colors: SkeinColors): Al
         MarkdownAlertKind.CAUTION -> AlertVisual(colors.badgeDeletion, Icons.Outlined.ErrorOutline, SkeinStr.markdown_alert_caution)
     }
 
+private const val IMAGE_GALLERY_INITIAL_VISIBLE_CAP = 8
+private const val IMAGE_GALLERY_MAX_PREFETCH = 24
+private const val IMAGE_GALLERY_FETCH_BATCH_SIZE = 4
+
+private enum class MarkdownImageLoadState {
+    LOADING,
+    LOADED,
+    FAILED,
+}
+
 @Composable
-private fun MarkdownImageBlock(
-    block: MarkdownBlock.Image,
+private fun MarkdownImageGroupBlock(
+    block: MarkdownBlock.ImageGroup,
+    linkContext: MarkdownLinkContext,
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)?,
     imageCacheScopeKey: String,
+    modifier: Modifier = Modifier,
+) {
+    if (block.images.isEmpty()) return
+    var showAll by remember(block.images) { mutableStateOf(false) }
+    val visibleImages = if (showAll || block.images.size <= IMAGE_GALLERY_INITIAL_VISIBLE_CAP) {
+        block.images
+    } else {
+        block.images.take(IMAGE_GALLERY_INITIAL_VISIBLE_CAP)
+    }
+    val remaining = (block.images.size - visibleImages.size).coerceAtLeast(0)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (visibleImages.size == 1) {
+            MarkdownImageBlock(
+                block = visibleImages[0],
+                linkContext = linkContext,
+                onLoadWorkspaceImage = onLoadWorkspaceImage,
+                imageCacheScopeKey = imageCacheScopeKey,
+                compact = false,
+                hideOnError = false,
+            )
+        } else {
+            visibleImages.chunked(2).forEach { rowPair ->
+                if (rowPair.size == 1) {
+                    MarkdownImageBlock(
+                        block = rowPair[0],
+                        linkContext = linkContext,
+                        onLoadWorkspaceImage = onLoadWorkspaceImage,
+                        imageCacheScopeKey = imageCacheScopeKey,
+                        compact = false,
+                        hideOnError = false,
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowPair.forEach { img ->
+                            MarkdownImageBlock(
+                                block = img,
+                                linkContext = linkContext,
+                                onLoadWorkspaceImage = onLoadWorkspaceImage,
+                                imageCacheScopeKey = imageCacheScopeKey,
+                                compact = true,
+                                hideOnError = false,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (remaining > 0) {
+            MarkdownImageGalleryExpandPill(
+                remainingCount = remaining,
+                onClick = { showAll = true },
+            )
+        }
+    }
+}
+
+private data class ResolvedGalleryEntry(
+    val ref: MarkdownImageRef,
+    val fetchPath: String?,
+    val cacheKey: String,
+    val entryKey: String,
+)
+
+@Composable
+private fun MarkdownInlineImageGallery(
+    refs: List<MarkdownImageRef>,
+    linkContext: MarkdownLinkContext,
+    onLoadWorkspaceImage: suspend (String) -> ByteArray?,
+    imageCacheScopeKey: String,
+    compactMuted: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val entries = remember(refs, linkContext, imageCacheScopeKey) {
+        refs.take(IMAGE_GALLERY_MAX_PREFETCH).mapIndexed { idx, ref ->
+            val fetchPath = resolveWorkspaceImageFetchPath(ref.rawUrl, linkContext)
+            val cacheKey = if (fetchPath != null) "$imageCacheScopeKey|$fetchPath" else ""
+            val entryKey = if (cacheKey.isNotEmpty()) "$idx|$cacheKey" else "$idx|${ref.normalizedPath}"
+            ResolvedGalleryEntry(
+                ref = ref,
+                fetchPath = fetchPath,
+                cacheKey = cacheKey,
+                entryKey = entryKey,
+            )
+        }
+    }
+
+    val bitmaps = remember(entries) {
+        mutableStateMapOf<String, ImageBitmap?>().apply {
+            entries.forEach { entry ->
+                if (entry.cacheKey.isNotEmpty()) {
+                    WorkspaceImageBitmapCache.get(entry.cacheKey)?.let { bmp ->
+                        put(entry.entryKey, bmp)
+                    }
+                }
+            }
+        }
+    }
+    val settled = remember(entries) {
+        mutableStateMapOf<String, Boolean>().apply {
+            entries.forEach { entry ->
+                when {
+                    entry.cacheKey.isNotEmpty() && WorkspaceImageBitmapCache.get(entry.cacheKey) != null ->
+                        put(entry.entryKey, true)
+                    entry.fetchPath == null ->
+                        put(entry.entryKey, true)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(entries, onLoadWorkspaceImage) {
+        val pending = entries.filter { entry ->
+            entry.fetchPath != null &&
+                entry.cacheKey.isNotEmpty() &&
+                bitmaps[entry.entryKey] == null &&
+                settled[entry.entryKey] != true
+        }
+        if (pending.isEmpty()) return@LaunchedEffect
+        for (batch in pending.chunked(IMAGE_GALLERY_FETCH_BATCH_SIZE)) {
+            coroutineScope {
+                batch.map { entry ->
+                    async {
+                        val decoded = try {
+                            val bytes = onLoadWorkspaceImage(entry.fetchPath!!)
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                WorkspaceImageBitmapCache.putAndDecode(entry.cacheKey, bytes)
+                            } else {
+                                null
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (decoded != null) {
+                            bitmaps[entry.entryKey] = decoded
+                        }
+                        settled[entry.entryKey] = true
+                    }
+                }.awaitAll()
+            }
+        }
+    }
+
+    // Only render explicit inline images and successfully loaded implicit images so missing/deleted
+    // mentions produce zero broken boxes, zero half-empty grid rows, and zero phantom spacing.
+    val displayEntries = entries.filter { entry ->
+        entry.ref.explicit || bitmaps[entry.entryKey] != null
+    }
+    if (displayEntries.isEmpty()) return
+
+    var showAll by remember(entries) { mutableStateOf(false) }
+    val visibleEntries = if (showAll || displayEntries.size <= IMAGE_GALLERY_INITIAL_VISIBLE_CAP) {
+        displayEntries
+    } else {
+        displayEntries.take(IMAGE_GALLERY_INITIAL_VISIBLE_CAP)
+    }
+    val remaining = (displayEntries.size - visibleEntries.size).coerceAtLeast(0)
+
+    Column(
+        modifier = modifier.padding(top = if (compactMuted) 8.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (visibleEntries.size == 1) {
+            val entry = visibleEntries[0]
+            val bmp = bitmaps[entry.entryKey]
+            val state = when {
+                bmp != null -> MarkdownImageLoadState.LOADED
+                settled[entry.entryKey] == true -> MarkdownImageLoadState.FAILED
+                else -> MarkdownImageLoadState.LOADING
+            }
+            MarkdownImageSurfaceCard(
+                caption = entry.ref.alt.ifBlank { entry.ref.normalizedPath.substringAfterLast('/') },
+                displayPath = entry.fetchPath ?: entry.ref.normalizedPath,
+                bitmap = bmp,
+                loadState = state,
+                compact = false,
+            )
+        } else {
+            visibleEntries.chunked(2).forEach { rowPair ->
+                if (rowPair.size == 1) {
+                    val entry = rowPair[0]
+                    val bmp = bitmaps[entry.entryKey]
+                    val state = when {
+                        bmp != null -> MarkdownImageLoadState.LOADED
+                        settled[entry.entryKey] == true -> MarkdownImageLoadState.FAILED
+                        else -> MarkdownImageLoadState.LOADING
+                    }
+                    MarkdownImageSurfaceCard(
+                        caption = entry.ref.alt.ifBlank { entry.ref.normalizedPath.substringAfterLast('/') },
+                        displayPath = entry.fetchPath ?: entry.ref.normalizedPath,
+                        bitmap = bmp,
+                        loadState = state,
+                        compact = false,
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowPair.forEach { entry ->
+                            val bmp = bitmaps[entry.entryKey]
+                            val state = when {
+                                bmp != null -> MarkdownImageLoadState.LOADED
+                                settled[entry.entryKey] == true -> MarkdownImageLoadState.FAILED
+                                else -> MarkdownImageLoadState.LOADING
+                            }
+                            MarkdownImageSurfaceCard(
+                                caption = entry.ref.alt.ifBlank { entry.ref.normalizedPath.substringAfterLast('/') },
+                                displayPath = entry.fetchPath ?: entry.ref.normalizedPath,
+                                bitmap = bmp,
+                                loadState = state,
+                                compact = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (remaining > 0) {
+            MarkdownImageGalleryExpandPill(
+                remainingCount = remaining,
+                onClick = { showAll = true },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MarkdownImageGalleryExpandPill(
+    remainingCount: Int,
+    onClick: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val normalizedPath = remember(block.url) {
-        val raw = block.url.trim().removePrefix("./")
-        if (raw.contains('%')) percentDecodeUtf8(raw) else raw
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = SkeinTheme.chipBg,
+        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 44.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Image,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "+$remainingCount ${skeinString(SkeinStr.artifacts_filter_image)}",
+                color = colors.accent,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
-    val isExternalUrl = remember(normalizedPath) {
-        normalizedPath.startsWith("http://", ignoreCase = true) ||
-            normalizedPath.startsWith("https://", ignoreCase = true)
-    }
-    val cacheKey = remember(imageCacheScopeKey, normalizedPath) {
-        "$imageCacheScopeKey|$normalizedPath"
-    }
-    var bitmap by remember(cacheKey) { mutableStateOf<ImageBitmap?>(WorkspaceImageBitmapCache.get(cacheKey)) }
-    var loading by remember(cacheKey) { mutableStateOf(false) }
-    var failed by remember(cacheKey) { mutableStateOf(false) }
-    var expanded by remember(cacheKey) { mutableStateOf(false) }
+}
 
-    LaunchedEffect(cacheKey, onLoadWorkspaceImage, isExternalUrl) {
-        if (bitmap != null || isExternalUrl || onLoadWorkspaceImage == null || normalizedPath.isBlank()) {
-            if (bitmap == null && (isExternalUrl || onLoadWorkspaceImage == null)) {
-                failed = true
-            }
+@Composable
+private fun MarkdownImageBlock(
+    block: MarkdownBlock.Image,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)?,
+    imageCacheScopeKey: String,
+    compact: Boolean = false,
+    hideOnError: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val fetchPath = remember(block.url, linkContext) {
+        resolveWorkspaceImageFetchPath(block.url, linkContext)
+    }
+    val displayPath = remember(block.url, fetchPath) {
+        fetchPath ?: normalizeImageReferenceUrl(block.url) ?: block.url.trim()
+    }
+    val cacheKey = remember(imageCacheScopeKey, fetchPath) {
+        if (fetchPath != null) "$imageCacheScopeKey|$fetchPath" else ""
+    }
+    var bitmap by remember(cacheKey) {
+        mutableStateOf<ImageBitmap?>(if (cacheKey.isNotEmpty()) WorkspaceImageBitmapCache.get(cacheKey) else null)
+    }
+    var loadState by remember(cacheKey, fetchPath, onLoadWorkspaceImage) {
+        mutableStateOf(
+            when {
+                bitmap != null -> MarkdownImageLoadState.LOADED
+                fetchPath == null || onLoadWorkspaceImage == null -> MarkdownImageLoadState.FAILED
+                else -> MarkdownImageLoadState.LOADING
+            },
+        )
+    }
+
+    LaunchedEffect(cacheKey, fetchPath, onLoadWorkspaceImage) {
+        if (bitmap != null) {
+            loadState = MarkdownImageLoadState.LOADED
             return@LaunchedEffect
         }
-        loading = true
-        failed = false
-        val decoded = runCatching {
-            val bytes = onLoadWorkspaceImage(normalizedPath)
+        if (fetchPath == null || onLoadWorkspaceImage == null) {
+            loadState = MarkdownImageLoadState.FAILED
+            return@LaunchedEffect
+        }
+        loadState = MarkdownImageLoadState.LOADING
+        val decoded = try {
+            val bytes = onLoadWorkspaceImage(fetchPath)
             if (bytes != null && bytes.isNotEmpty()) {
                 WorkspaceImageBitmapCache.putAndDecode(cacheKey, bytes)
             } else {
                 null
             }
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
         bitmap = decoded
-        loading = false
-        failed = decoded == null
+        loadState = if (decoded != null) MarkdownImageLoadState.LOADED else MarkdownImageLoadState.FAILED
     }
 
-    val caption = block.alt.ifBlank { normalizedPath.substringAfterLast('/') }
+    if (hideOnError && (loadState != MarkdownImageLoadState.LOADED || bitmap == null)) {
+        return
+    }
+
+    val caption = block.alt.ifBlank { displayPath.substringAfterLast('/').ifBlank { displayPath } }
+    MarkdownImageSurfaceCard(
+        caption = caption,
+        displayPath = displayPath,
+        bitmap = bitmap,
+        loadState = loadState,
+        compact = compact,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun MarkdownImageSurfaceCard(
+    caption: String,
+    displayPath: String,
+    bitmap: ImageBitmap?,
+    loadState: MarkdownImageLoadState,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    var expanded by remember(displayPath, bitmap) { mutableStateOf(false) }
+
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
         color = colors.surfaceInset,
         border = BorderStroke(0.5.dp, tokens.hairlineBorder),
@@ -1179,63 +1589,78 @@ private fun MarkdownImageBlock(
         Column(modifier = Modifier.fillMaxWidth()) {
             when {
                 bitmap != null -> {
-                    val img = bitmap!!
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(role = Role.Button) { expanded = true }
-                            .padding(6.dp),
-                        contentAlignment = Alignment.Center,
+                            .clickable(role = Role.Button) { expanded = true },
                     ) {
-                        Image(
-                            bitmap = img,
-                            contentDescription = caption,
-                            contentScale = ContentScale.Fit,
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 96.dp, max = 300.dp)
-                                .clip(RoundedCornerShape(8.dp)),
-                        )
-                    }
-                    if (caption.isNotBlank()) {
-                        HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                .then(if (compact) Modifier.height(156.dp) else Modifier)
+                                .padding(6.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Image,
-                                contentDescription = null,
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(14.dp),
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = caption.ifBlank { skeinString(SkeinStr.image_preview_title) },
+                                contentScale = ContentScale.Fit,
+                                modifier = if (compact) {
+                                    Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                } else {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 96.dp, max = 300.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                },
                             )
-                            Text(
-                                text = caption,
-                                color = colors.textMuted,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(
-                                imageVector = Icons.Outlined.OpenInFull,
-                                contentDescription = skeinString(SkeinStr.table_action_expand),
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(14.dp),
-                            )
+                        }
+                        if (caption.isNotBlank()) {
+                            HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = if (compact) 8.dp else 10.dp,
+                                        vertical = 6.dp,
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Image,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = caption,
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.OpenInFull,
+                                    contentDescription = skeinString(SkeinStr.table_action_expand),
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
                         }
                     }
                 }
-                loading -> {
+                loadState == MarkdownImageLoadState.LOADING -> {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(if (compact) Modifier.height(156.dp) else Modifier)
                             .padding(horizontal = 12.dp, vertical = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, if (compact) Alignment.CenterHorizontally else Alignment.Start),
                     ) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
@@ -1260,7 +1685,7 @@ private fun MarkdownImageBlock(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
-                            imageVector = if (failed) Icons.Outlined.BrokenImage else Icons.Outlined.Image,
+                            imageVector = Icons.Outlined.BrokenImage,
                             contentDescription = null,
                             tint = colors.textMuted,
                             modifier = Modifier.size(18.dp),
@@ -1277,9 +1702,9 @@ private fun MarkdownImageBlock(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (normalizedPath.isNotBlank() && normalizedPath != caption) {
+                            if (displayPath.isNotBlank() && displayPath != caption) {
                                 Text(
-                                    text = normalizedPath,
+                                    text = displayPath,
                                     color = colors.textMuted,
                                     style = SkeinTypographyTokens.monoSmall,
                                     maxLines = 1,
@@ -1295,7 +1720,7 @@ private fun MarkdownImageBlock(
 
     if (expanded && bitmap != null) {
         MarkdownZoomImageDialog(
-            bitmap = bitmap!!,
+            bitmap = bitmap,
             title = caption.ifBlank { skeinString(SkeinStr.image_preview_title) },
             onDismiss = { expanded = false },
         )

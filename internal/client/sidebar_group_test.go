@@ -284,3 +284,132 @@ func TestGroupSessionsGuardsDuplicateProjectsAndSessionIDs(t *testing.T) {
 		t.Fatalf("unexpected proj-other group: %+v", projGroups[1])
 	}
 }
+
+func TestGroupSessionsPinnedAlwaysOnTopAcrossAllModesAndOrders(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	snap := StateSnapshot{
+		Hosts: []HostState{
+			{Host: protocol.HostInfo{ID: "host-local", Name: "local", Mode: protocol.TransportLocal}},
+			{Host: protocol.HostInfo{ID: "host-dev", Name: "devbox", Mode: protocol.TransportSSH}},
+		},
+		Projects: []protocol.Project{
+			{ID: "proj-a", HostID: "host-local", Name: "alpha"},
+			{ID: "proj-b", HostID: "host-dev", Name: "beta"},
+		},
+		Sessions: map[string]protocol.Session{
+			// Unpinned urgent session updated most recently
+			"s-appr": {
+				ID: "s-appr", ProjectID: "proj-a", HostID: "host-local",
+				Title: "Urgent approval", Harness: protocol.HarnessCodex,
+				Status: protocol.SessionWaitingApproval, UnreadApprovals: 1,
+				CreatedAt: t0.Add(-5 * time.Minute), UpdatedAt: t0.Add(-1 * time.Minute),
+			},
+			// Pinned idle session from proj-b: created newer, updated older
+			"s-pin-b": {
+				ID: "s-pin-b", ProjectID: "proj-b", HostID: "host-dev",
+				Title: "Pinned older update", Harness: protocol.HarnessAntigravity,
+				Status: protocol.SessionIdle, Pinned: true,
+				CreatedAt: t0.Add(-20 * time.Minute), UpdatedAt: t0.Add(-40 * time.Minute),
+			},
+			// Pinned idle session from proj-a: created older, updated newer than s-pin-b
+			"s-pin-a": {
+				ID: "s-pin-a", ProjectID: "proj-a", HostID: "host-local",
+				Title: "Pinned newer update", Harness: protocol.HarnessOMP,
+				Status: protocol.SessionIdle, Pinned: true,
+				CreatedAt: t0.Add(-60 * time.Minute), UpdatedAt: t0.Add(-15 * time.Minute),
+			},
+			// Unpinned working session
+			"s-work": {
+				ID: "s-work", ProjectID: "proj-b", HostID: "host-dev",
+				Title: "Running job", Harness: protocol.HarnessCodex,
+				Status: protocol.SessionRunning,
+				CreatedAt: t0.Add(-10 * time.Minute), UpdatedAt: t0.Add(-2 * time.Minute),
+			},
+		},
+	}
+
+	// 1. Projects mode: pinned group hoisted to top; multiple pinned respect Updated vs Created; no duplicates.
+	projUpd := GroupSessions(snap, SidebarGroupProjects, SidebarSortUpdated, "")
+	if len(projUpd) != 3 || projUpd[0].Kind != SidebarGroupKindPinned || projUpd[0].Key != SidebarGroupKindPinned {
+		t.Fatalf("expected leading pinned group + 2 project groups, got %+v", projUpd)
+	}
+	if len(projUpd[0].SessionIDs) != 2 || projUpd[0].SessionIDs[0] != "s-pin-a" || projUpd[0].SessionIDs[1] != "s-pin-b" {
+		t.Fatalf("pinned(updated) order = %v, want [s-pin-a s-pin-b]", projUpd[0].SessionIDs)
+	}
+	if len(projUpd[1].SessionIDs) != 1 || projUpd[1].SessionIDs[0] != "s-appr" {
+		t.Fatalf("proj-a should only hold unpinned s-appr, got %+v", projUpd[1])
+	}
+	if len(projUpd[2].SessionIDs) != 1 || projUpd[2].SessionIDs[0] != "s-work" {
+		t.Fatalf("proj-b should only hold unpinned s-work, got %+v", projUpd[2])
+	}
+
+	projCrt := GroupSessions(snap, SidebarGroupProjects, SidebarSortCreated, "")
+	if len(projCrt[0].SessionIDs) != 2 || projCrt[0].SessionIDs[0] != "s-pin-b" || projCrt[0].SessionIDs[1] != "s-pin-a" {
+		t.Fatalf("pinned(created) order = %v, want [s-pin-b s-pin-a]", projCrt[0].SessionIDs)
+	}
+
+	// 2. Attention mode: pinned idle sessions appear BEFORE unpinned NeedsYou & Working.
+	attUpd := GroupSessions(snap, SidebarGroupAttention, SidebarSortUpdated, "")
+	if len(attUpd) != 1 || len(attUpd[0].SessionIDs) != 4 {
+		t.Fatalf("unexpected attention groups: %+v", attUpd)
+	}
+	wantAttUpd := []string{"s-pin-a", "s-pin-b", "s-appr", "s-work"}
+	for i, w := range wantAttUpd {
+		if attUpd[0].SessionIDs[i] != w {
+			t.Fatalf("attention(updated)[%d] = %q, want %q (all=%v)", i, attUpd[0].SessionIDs[i], w, attUpd[0].SessionIDs)
+		}
+	}
+	attCrt := GroupSessions(snap, SidebarGroupAttention, SidebarSortCreated, "")
+	if attCrt[0].SessionIDs[0] != "s-pin-b" || attCrt[0].SessionIDs[1] != "s-pin-a" {
+		t.Fatalf("attention(created) pinned order = %v, want [s-pin-b s-pin-a ...]", attCrt[0].SessionIDs)
+	}
+
+	// 3. Status, Host, Harness modes all prepend a top pinned group without duplicating sessions.
+	for _, mode := range []SidebarGroupMode{SidebarGroupStatus, SidebarGroupHost, SidebarGroupHarness} {
+		groups := GroupSessions(snap, mode, SidebarSortUpdated, "")
+		if len(groups) < 2 || groups[0].Kind != SidebarGroupKindPinned {
+			t.Fatalf("mode %q expected leading pinned group, got %+v", mode, groups)
+		}
+		if len(groups[0].SessionIDs) != 2 || groups[0].SessionIDs[0] != "s-pin-a" || groups[0].SessionIDs[1] != "s-pin-b" {
+			t.Fatalf("mode %q pinned order = %v, want [s-pin-a s-pin-b]", mode, groups[0].SessionIDs)
+		}
+		seen := make(map[string]bool)
+		for _, g := range groups {
+			for _, id := range g.SessionIDs {
+				if seen[id] {
+					t.Fatalf("mode %q duplicated session %q across groups: %+v", mode, id, groups)
+				}
+				seen[id] = true
+			}
+		}
+		if len(seen) != 4 {
+			t.Fatalf("mode %q total unique sessions = %d, want 4", mode, len(seen))
+		}
+	}
+
+	// 4. Recent mode: flat list with pinned first, then unpinned in sortOrder.
+	recentUpd := GroupSessions(snap, SidebarGroupRecent, SidebarSortUpdated, "")
+	wantRecUpd := []string{"s-pin-a", "s-pin-b", "s-appr", "s-work"}
+	for i, w := range wantRecUpd {
+		if recentUpd[0].SessionIDs[i] != w {
+			t.Fatalf("recent(updated)[%d] = %q, want %q (all=%v)", i, recentUpd[0].SessionIDs[i], w, recentUpd[0].SessionIDs)
+		}
+	}
+	recentCrt := GroupSessions(snap, SidebarGroupRecent, SidebarSortCreated, "")
+	wantRecCrt := []string{"s-pin-b", "s-pin-a", "s-appr", "s-work"}
+	for i, w := range wantRecCrt {
+		if recentCrt[0].SessionIDs[i] != w {
+			t.Fatalf("recent(created)[%d] = %q, want %q (all=%v)", i, recentCrt[0].SessionIDs[i], w, recentCrt[0].SessionIDs)
+		}
+	}
+
+	// 5. Query filtering hides pinned section when no pinned session matches, and hides empty projects.
+	filteredUnpinned := GroupSessions(snap, SidebarGroupProjects, SidebarSortUpdated, "running")
+	if len(filteredUnpinned) != 1 || filteredUnpinned[0].Kind != "project" || filteredUnpinned[0].ProjectID != "proj-b" {
+		t.Fatalf("expected only proj-b for query 'running', got %+v", filteredUnpinned)
+	}
+	filteredPinned := GroupSessions(snap, SidebarGroupProjects, SidebarSortUpdated, "pinned older")
+	if len(filteredPinned) != 1 || filteredPinned[0].Kind != SidebarGroupKindPinned || len(filteredPinned[0].SessionIDs) != 1 || filteredPinned[0].SessionIDs[0] != "s-pin-b" {
+		t.Fatalf("expected only pinned group with s-pin-b, got %+v", filteredPinned)
+	}
+}

@@ -627,6 +627,64 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 				app.sidebarRev.Get()
 				return app.activeThread() != nil || app.activeProject() != nil
 			}, func() {
+				ui.Show(func() bool {
+					ensureString(&app.activeThreadIDSig).Get()
+					app.shellRev.Get()
+					app.sidebarRev.Get()
+					return app.activeThread() != nil
+				}, func() {
+					ui.Button("").Key("btn-toggle-pin").
+						Label(func() string {
+							ensureString(&app.activeThreadIDSig).Get()
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							app.timelineRev.Get()
+							app.themeRev.Get()
+							if cur := app.activeThread(); cur != nil && cur.Pinned {
+								return app.msgs().SessionActionUnpin()
+							}
+							return app.msgs().SessionActionPin()
+						}).
+						Tooltip(func() string {
+							ensureString(&app.activeThreadIDSig).Get()
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							app.timelineRev.Get()
+							app.themeRev.Get()
+							if cur := app.activeThread(); cur != nil && cur.Pinned {
+								return app.msgs().SessionActionUnpin()
+							}
+							return app.msgs().SessionActionPin()
+						}).
+						KeepFocus().
+						Style(
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.Padding(func() style.Edges {
+								return style.Pad(Space1, headerBtnPadH())
+							}),
+						).
+						Children(func() {
+							ui.Icon(iconPin).Style(
+								style.Width(15),
+								style.Height(15),
+								style.TextColor(func() style.Color {
+									ensureString(&app.activeThreadIDSig).Get()
+									app.sidebarRev.Get()
+									app.shellRev.Get()
+									app.timelineRev.Get()
+									app.themeRev.Get()
+									if cur := app.activeThread(); cur != nil && cur.Pinned {
+										return style.Palette.Accent
+									}
+									return style.Palette.TextMuted
+								}),
+							)
+						}).
+						OnClick(func() {
+							_ = reg.Execute(vim.ActionSessionTogglePin, nil)
+						})
+				})
 				ui.Button("").Key("btn-toggle-terminal").
 					Label(func() string {
 						app.themeRev.Get()
@@ -1060,11 +1118,13 @@ const (
 )
 
 type markdownContentMeta struct {
-	content    string
-	hasTables  bool
-	hasOutline bool
-	outline    []protocol.OutlineHeading
-	chunks     []string
+	content       string
+	hasTables     bool
+	hasRichBlocks bool
+	hasOutline    bool
+	outline       []protocol.OutlineHeading
+	galleryImages []protocol.MarkdownImageRef
+	chunks        []string
 }
 
 var emptyMarkdownContentMeta = markdownContentMeta{
@@ -1115,26 +1175,38 @@ func (app *App) cachedMarkdownMeta(content string, allowChunking bool) *markdown
 	return app.mdMetaCache.GetOrCompute(content, allowChunking)
 }
 
-func buildStandaloneMarkdownMeta(content string, allowChunking bool) *markdownContentMeta {
+func computeMarkdownMetaBase(content string) markdownContentMeta {
 	hasTables := false
 	if strings.Contains(content, "|") {
 		hasTables = len(client.ExtractMarkdownTables(content)) > 0
 	}
+	hasInlineImg := strings.Contains(content, "![")
+	hasRichBlocks := hasTables || hasInlineImg || containsCarouselFence(content)
 	var outline []protocol.OutlineHeading
 	if strings.Contains(content, "#") {
 		outline = client.ExtractMarkdownOutline(content)
 	}
-	chunks := []string{content}
+	var galleryImages []protocol.MarkdownImageRef
+	if raw := protocol.ExtractMarkdownGalleryImageRefs(content); len(raw) > 0 {
+		galleryImages = filterDesktopGalleryImageRefs(content, raw)
+	}
+	return markdownContentMeta{
+		content:       content,
+		hasTables:     hasTables,
+		hasRichBlocks: hasRichBlocks,
+		hasOutline:    len(outline) >= 2,
+		outline:       outline,
+		galleryImages: galleryImages,
+		chunks:        []string{content},
+	}
+}
+
+func buildStandaloneMarkdownMeta(content string, allowChunking bool) *markdownContentMeta {
+	meta := computeMarkdownMetaBase(content)
 	if allowChunking && len(content) > largeMarkdownChunkThreshold {
-		chunks = splitMarkdownIntoSafeBlocks(content, largeMarkdownChunkTargetBytes)
+		meta.chunks = splitMarkdownIntoSafeBlocks(content, largeMarkdownChunkTargetBytes)
 	}
-	return &markdownContentMeta{
-		content:    content,
-		hasTables:  hasTables,
-		hasOutline: len(outline) >= 2,
-		outline:    outline,
-		chunks:     chunks,
-	}
+	return &meta
 }
 
 func (c *markdownMetaCache) resultForEntry(entry *markdownMetaCacheEntry, preloaded *markdownContentMeta, allowChunking bool) *markdownContentMeta {
@@ -1195,24 +1267,9 @@ func (c *markdownMetaCache) GetOrCompute(content string, allowChunking bool) *ma
 	}
 	c.mu.Unlock()
 
-	hasTables := false
-	if strings.Contains(content, "|") {
-		hasTables = len(client.ExtractMarkdownTables(content)) > 0
-	}
-	var outline []protocol.OutlineHeading
-	if strings.Contains(content, "#") {
-		outline = client.ExtractMarkdownOutline(content)
-	}
-
 	entry := &markdownMetaCacheEntry{
 		ptrKey: pk,
-		base: markdownContentMeta{
-			content:    content,
-			hasTables:  hasTables,
-			hasOutline: len(outline) >= 2,
-			outline:    outline,
-			chunks:     []string{content},
-		},
+		base:   computeMarkdownMetaBase(content),
 	}
 	if allowChunking && len(content) > largeMarkdownChunkThreshold {
 		chunks := splitMarkdownIntoSafeBlocks(content, largeMarkdownChunkTargetBytes)
@@ -2788,7 +2845,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 			type asstBodyKey struct {
 				isVisual         bool
 				hasFocusedCode   bool
-				useTableOpts     bool
+				useRichBlockOpts bool
 				chunkIdx         int
 				chunkCount       int
 				flashQuery       string
@@ -2802,7 +2859,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 				fq := flashQueryFn()
 				sq := app.activeTimelineSearchQuery()
 				hc := ""
-				useTableOpts := false
+				useRichBlockOpts := false
 				if _, curMsg := resolve(); curMsg != nil {
 					if isFirstChunk && (fq != "" || sq != "") {
 						hc = curMsg.Content
@@ -2812,19 +2869,21 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 					}
 					if isChunked {
 						ct := chunkTextFor(curMsg)
-						if strings.Contains(ct, "|") {
-							useTableOpts = app.cachedMarkdownMeta(ct, false).hasTables
+						if strings.Contains(ct, "|") || strings.Contains(ct, "![") || containsCarouselFence(ct) {
+							useRichBlockOpts = app.cachedMarkdownMeta(ct, false).hasRichBlocks
 						}
 					} else if curMsg.Done {
-						useTableOpts = app.cachedMarkdownMeta(curMsg.Content, false).hasTables
+						useRichBlockOpts = app.cachedMarkdownMeta(curMsg.Content, false).hasRichBlocks
 					} else {
-						useTableOpts = strings.Contains(curMsg.Content, "|") && strings.Contains(curMsg.Content, "-")
+						useRichBlockOpts = (strings.Contains(curMsg.Content, "|") && strings.Contains(curMsg.Content, "-")) ||
+							strings.Contains(curMsg.Content, "![") ||
+							containsCarouselFence(curMsg.Content)
 					}
 				}
 				return asstBodyKey{
 					isVisual:         isVisualFn(),
 					hasFocusedCode:   isFirstChunk && hasFocusedCodeFn(),
-					useTableOpts:     useTableOpts,
+					useRichBlockOpts: useRichBlockOpts,
 					chunkIdx:         item.chunkIdx,
 					chunkCount:       item.chunkCount,
 					flashQuery:       fq,
@@ -2872,7 +2931,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 						app.renderAssistantSearchSnippetPill(spec, curMsg, k.searchQuery)
 					}
 				}
-				mdOpts := app.markdownOptsFor(k.useTableOpts)
+				mdOpts := app.markdownOptsFor(k.useRichBlockOpts)
 				var mv *markdown.ViewElement
 				if isChunked {
 					mv = markdown.View(
@@ -2918,6 +2977,35 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 			})
 
 			if isLastChunk {
+				type asstGalleryKey struct {
+					show     bool
+					content  string
+					themeRev uint64
+				}
+				ui.DynamicOn(func() asstGalleryKey {
+					app.timelineRev.Get()
+					app.overlayRev.Get()
+					_, curMsg := resolve()
+					if curMsg == nil || !curMsg.Done || isVisualFn() {
+						return asstGalleryKey{}
+					}
+					meta := app.cachedMarkdownMeta(curMsg.Content, false)
+					if len(meta.galleryImages) == 0 {
+						return asstGalleryKey{}
+					}
+					return asstGalleryKey{
+						show:     true,
+						content:  curMsg.Content,
+						themeRev: app.themeRev.Get(),
+					}
+				}, func(gk asstGalleryKey) {
+					if !gk.show {
+						return
+					}
+					meta := app.cachedMarkdownMeta(gk.content, false)
+					app.renderInlineImageGalleryRefs(fmt.Sprintf("asst-gallery-%d", msgID), meta.galleryImages)
+				})
+
 				app.renderTimelineAssistantFooter(threadID, msgID, msgIdxFn)
 			}
 		})
@@ -3623,7 +3711,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 										if fq != "" || sq != "" {
 											hb = pc.Body
 										}
-										useTableOpts = app.cachedMarkdownMeta(pc.Body, false).hasTables
+										useTableOpts = app.cachedMarkdownMeta(pc.Body, false).hasRichBlocks
 									}
 									return peerBodyKey{
 										isVisual:      isVisualFn(),

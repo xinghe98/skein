@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
+	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -15,13 +16,18 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/internal/office"
 	"github.com/xinghe98/skein/pkg/protocol"
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/webp"
 )
 
 const (
 	markdownImageCacheMaxEntries      = 32
 	markdownMaxImageBytes             = 8 * 1024 * 1024 // 8 MiB
 	markdownTableBlockCacheMaxEntries = 128
+	markdownInlineImageMaxDecodeSide  = 1600
+	markdownInlineImageInitialCap     = 8
 )
 
 type markdownTextCacheKey struct {
@@ -165,10 +171,43 @@ type markdownImageCacheEntry struct {
 	img ui.ImageSource
 }
 
+type markdownImageScopeSnapshot struct {
+	valid            bool
+	hostID           string
+	resolvedPoolHost string
+	projID           string
+	wtID             string
+	scopeRoot        string
+	wtRoot           string
+	projRoot         string
+	isLocal          bool
+	linkIdx          *markdownLinkIndex
+}
+
 type markdownImageCache struct {
 	mu         sync.Mutex
 	maxEntries int
 	entries    []markdownImageCacheEntry
+	scope      markdownImageScopeSnapshot
+}
+
+func (c *markdownImageCache) SetScope(s markdownImageScopeSnapshot) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.scope = s
+	c.mu.Unlock()
+}
+
+func (c *markdownImageCache) Scope() (markdownImageScopeSnapshot, bool) {
+	if c == nil {
+		return markdownImageScopeSnapshot{}, false
+	}
+	c.mu.Lock()
+	s := c.scope
+	c.mu.Unlock()
+	return s, s.valid
 }
 
 func newMarkdownImageCache(maxEntries int) *markdownImageCache {
@@ -236,73 +275,339 @@ func (c *markdownImageCache) Clear() {
 	c.mu.Unlock()
 }
 
-// loadMarkdownImage resolves workspace-local and remote-workspace relative image
-// references for inline Markdown rendering while strictly blocking external HTTP
-// requests and workspace path traversal.
-func (app *App) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
+func (c *markdownImageCache) IsEmpty() bool {
+	if c == nil {
+		return true
+	}
+	c.mu.Lock()
+	empty := len(c.entries) == 0
+	c.mu.Unlock()
+	return empty
+}
+
+type markdownImageTarget struct {
+	hostID           string
+	resolvedPoolHost string
+	projID           string
+	wtID             string
+	fetchPath        string
+	previewTarget    string
+	isLocalFile      bool
+	localAbsPath     string
+	cacheKeyBase     string
+}
+
+func hasDotDotSegment(p string) bool {
+	for _, seg := range strings.Split(strings.ReplaceAll(p, `\`, "/"), "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func isMarkdownInlineImageExt(p string) bool {
+	if protocol.IsPreviewableImageExt(p) {
+		return true
+	}
+	ext := strings.ToLower(path.Ext(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")))
+	return ext == ".svg"
+}
+
+func desktopImageRefDedupKey(normPath string) string {
+	cleaned := strings.TrimPrefix(strings.TrimSpace(normPath), "./")
+	if len(cleaned) >= 2 && isASCIIAlpha(cleaned[0]) && cleaned[1] == ':' {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+func decodeMarkdownImageBytes(data []byte, pathHint string) (ui.ImageSource, error) {
+	if len(data) == 0 {
+		return nil, fmt.Errorf("empty image payload")
+	}
+	if strings.EqualFold(path.Ext(strings.ReplaceAll(strings.TrimSpace(pathHint), `\`, "/")), ".svg") {
+		if svg, err := ui.ParseSVG(data); err == nil && svg != nil {
+			if w, h := svg.Size(); w > 0 && h > 0 {
+				return svg, nil
+			}
+		}
+	}
+	if bmp, err := ui.DecodeBitmapScaled(data, markdownInlineImageMaxDecodeSide); err == nil && bmp != nil {
+		return bmp, nil
+	}
+	return ui.DecodeImage(data)
+}
+
+func (app *App) captureMarkdownImageScopeSnapshot() markdownImageScopeSnapshot {
+	hostID, projID, wtID, scopeRoot, isLocal := app.resolveWorkspaceScope()
+	idx := app.ensureMarkdownLinkIndex()
+	wtRoot, projRoot := "", ""
+	if idx != nil {
+		wtRoot = idx.worktreeRoot
+		projRoot = idx.projectRoot
+	}
+	if wtRoot == "" {
+		wtRoot = scopeRoot
+	}
+	resolvedHost := ""
+	if !isLocal && app.pool != nil && app.hasLivePoolHost(hostID) {
+		resolvedHost = app.resolvePoolHostID(hostID)
+	}
+	snap := markdownImageScopeSnapshot{
+		valid:            true,
+		hostID:           hostID,
+		resolvedPoolHost: resolvedHost,
+		projID:           projID,
+		wtID:             wtID,
+		scopeRoot:        scopeRoot,
+		wtRoot:           wtRoot,
+		projRoot:         projRoot,
+		isLocal:          isLocal,
+		linkIdx:          idx,
+	}
+	if app.mdImageCache != nil {
+		app.mdImageCache.SetScope(snap)
+	}
+	return snap
+}
+
+func resolveMarkdownImageTargetWithScope(rawURL string, snap markdownImageScopeSnapshot) (markdownImageTarget, error) {
 	raw := strings.TrimSpace(rawURL)
 	if raw == "" {
-		return nil, fmt.Errorf("empty image path")
+		return markdownImageTarget{}, fmt.Errorf("empty image path")
 	}
 	if hasNonFileURIScheme(raw) {
-		return nil, fmt.Errorf("external image URLs are blocked")
+		return markdownImageTarget{}, fmt.Errorf("external image URLs are blocked")
 	}
-	lower := strings.ToLower(raw)
-	if strings.HasPrefix(lower, "file://") {
-		raw = raw[len("file://"):]
-		if strings.HasPrefix(strings.ToLower(raw), "localhost/") {
-			raw = raw[len("localhost"):]
-		}
-		raw = safePercentDecode(raw)
-	} else {
-		raw = safePercentDecode(raw)
+	norm, ok := protocol.NormalizeImageReferenceURL(raw)
+	if !ok {
+		return markdownImageTarget{}, fmt.Errorf("invalid or blocked image URL")
 	}
-	if idx := strings.IndexAny(raw, "?#"); idx >= 0 {
-		raw = raw[:idx]
-	}
-	cleanSlash := cleanSlashPath(raw)
-	if cleanSlash == "" {
-		return nil, fmt.Errorf("invalid image path")
+	if hasDotDotSegment(norm) {
+		return markdownImageTarget{}, fmt.Errorf("image path escapes workspace")
 	}
 
-	hostID, projID, wtID, rootPath, isLocal := app.resolveWorkspaceScope()
-	cacheKey := hostID + "|" + projID + "|" + wtID + "|" + rootPath + "|" + cleanSlash
-	if app.mdImageCache != nil {
-		if cached, ok := app.mdImageCache.Get(cacheKey); ok {
-			return cached, nil
+	hostID, projID, wtID, scopeRoot, isLocal := snap.hostID, snap.projID, snap.wtID, snap.scopeRoot, snap.isLocal
+	wtRoot, projRoot := snap.wtRoot, snap.projRoot
+	if wtRoot == "" {
+		wtRoot = scopeRoot
+	}
+
+	matchedRel := ""
+	if !isSlashAbsPath(norm) && snap.linkIdx != nil {
+		if parsed, ok := parseMarkdownFileLinkCore(raw, snap.linkIdx.worktreeRoot, snap.linkIdx.projectRoot, snap.linkIdx.diffIdx.match, snap.linkIdx.wtIdx.match); ok &&
+			(parsed.MatchedDiffIdx >= 0 || parsed.MatchedWorktreePath != "") &&
+			parsed.RelativePath != "" && !hasDotDotSegment(parsed.RelativePath) {
+			matchedRel = strings.TrimPrefix(parsed.RelativePath, "./")
 		}
 	}
 
 	if isLocal {
-		if strings.TrimSpace(rootPath) == "" {
-			return nil, fmt.Errorf("no active workspace root")
-		}
-		rootNative := filepath.Clean(filepath.FromSlash(rootPath))
-		var target string
-		if isSlashAbsPath(cleanSlash) {
-			target = filepath.Clean(filepath.FromSlash(cleanSlash))
-		} else {
-			if strings.HasPrefix(cleanSlash, "../") || cleanSlash == ".." {
-				return nil, fmt.Errorf("image path escapes workspace")
+		var roots []string
+		addRoot := func(r string) {
+			r = strings.TrimSpace(r)
+			if r == "" {
+				return
 			}
-			target = filepath.Clean(filepath.Join(rootNative, filepath.FromSlash(strings.TrimPrefix(cleanSlash, "./"))))
+			cleanR := cleanSlashPath(r)
+			for _, prev := range roots {
+				if strings.EqualFold(cleanSlashPath(prev), cleanR) {
+					return
+				}
+			}
+			roots = append(roots, r)
 		}
-		rel, err := filepath.Rel(rootNative, target)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return nil, fmt.Errorf("image path outside workspace root")
+		addRoot(wtRoot)
+		addRoot(scopeRoot)
+		addRoot(projRoot)
+
+		candidates := []string{norm}
+		if matchedRel != "" && !strings.EqualFold(matchedRel, strings.TrimPrefix(norm, "./")) {
+			candidates = append(candidates, matchedRel)
 		}
-		fi, err := os.Stat(target)
+
+		var fallbackTarget markdownImageTarget
+		var hasFallback bool
+		var lastErr error
+
+		tryResolve := func(root, cand string) (markdownImageTarget, bool, error) {
+			absPath, displaySlash, _, err := office.ResolveReadableImagePath(root, cand)
+			if err != nil {
+				return markdownImageTarget{}, false, err
+			}
+			t := markdownImageTarget{
+				hostID:        hostID,
+				projID:        projID,
+				wtID:          wtID,
+				fetchPath:     displaySlash,
+				previewTarget: displaySlash,
+				isLocalFile:   true,
+				localAbsPath:  absPath,
+				cacheKeyBase:  "local|" + absPath,
+			}
+			if fi, sErr := os.Stat(absPath); sErr == nil && !fi.IsDir() {
+				return t, true, nil
+			}
+			return t, false, nil
+		}
+
+		for _, cand := range candidates {
+			if len(roots) == 0 {
+				t, exists, err := tryResolve("", cand)
+				if err != nil {
+					lastErr = err
+					continue
+				}
+				if exists {
+					return t, nil
+				}
+				if !hasFallback {
+					fallbackTarget, hasFallback = t, true
+				}
+				continue
+			}
+			for _, root := range roots {
+				t, exists, err := tryResolve(root, cand)
+				if err != nil {
+					lastErr = err
+					continue
+				}
+				if exists {
+					return t, nil
+				}
+				if !hasFallback {
+					fallbackTarget, hasFallback = t, true
+				}
+			}
+		}
+		if hasFallback {
+			return fallbackTarget, nil
+		}
+		if lastErr != nil {
+			return markdownImageTarget{}, lastErr
+		}
+		return markdownImageTarget{}, fmt.Errorf("image path outside workspace root")
+	}
+
+	// Remote host via pool.
+	var fetchPath string
+	if isSlashAbsPath(norm) {
+		switch {
+		case wtRoot != "" && func() bool { r, ok := stripWorkspaceRootPrefix(norm, wtRoot); if ok { fetchPath = r }; return ok }():
+		case scopeRoot != "" && func() bool { r, ok := stripWorkspaceRootPrefix(norm, scopeRoot); if ok { fetchPath = r }; return ok }():
+		case projRoot != "" && func() bool { r, ok := stripWorkspaceRootPrefix(norm, projRoot); if ok { fetchPath = r }; return ok }():
+		default:
+			if protocol.IsAgentArtifactSubpath(norm) && isMarkdownInlineImageExt(norm) {
+				fetchPath = norm
+			} else {
+				return markdownImageTarget{}, fmt.Errorf("remote image path must be workspace-relative")
+			}
+		}
+		if hasDotDotSegment(fetchPath) {
+			return markdownImageTarget{}, fmt.Errorf("image path escapes workspace")
+		}
+		if !isSlashAbsPath(fetchPath) {
+			fetchPath = strings.TrimPrefix(fetchPath, "./")
+		}
+	} else {
+		fetchPath = strings.TrimPrefix(norm, "./")
+		if matchedRel != "" {
+			fetchPath = matchedRel
+		}
+	}
+	if fetchPath == "" {
+		return markdownImageTarget{}, fmt.Errorf("invalid image path")
+	}
+
+	return markdownImageTarget{
+		hostID:           hostID,
+		resolvedPoolHost: snap.resolvedPoolHost,
+		projID:           projID,
+		wtID:             wtID,
+		fetchPath:        fetchPath,
+		previewTarget:    fetchPath,
+		isLocalFile:      false,
+		cacheKeyBase:     fmt.Sprintf("remote|%s|%s|%s|%s", snap.resolvedPoolHost, projID, wtID, fetchPath),
+	}, nil
+}
+
+func (app *App) resolveMarkdownImageTargetSpec(rawURL string) (markdownImageTarget, error) {
+	snap := app.captureMarkdownImageScopeSnapshot()
+	return resolveMarkdownImageTargetWithScope(rawURL, snap)
+}
+
+// loadMarkdownImageAsyncSafe is wired to markdown.Options.LoadImage (invoked by
+// MyGo on a background goroutine). It reads the mutex-protected workspace scope
+// snapshot captured on the UI thread so concurrent renders never race on UI state.
+func (app *App) loadMarkdownImageAsyncSafe(rawURL string) (ui.ImageSource, error) {
+	if app == nil {
+		return nil, fmt.Errorf("app unavailable")
+	}
+	if app.mdImageCache != nil {
+		if snap, ok := app.mdImageCache.Scope(); ok {
+			target, err := resolveMarkdownImageTargetWithScope(rawURL, snap)
+			if err != nil {
+				return nil, err
+			}
+			return app.loadResolvedMarkdownImage(target)
+		}
+	}
+	return nil, fmt.Errorf("workspace scope not initialized")
+}
+
+// resolveMarkdownImageTarget resolves rawURL into fetch/preview targets for the
+// active local or remote workspace scope while rejecting external URLs and
+// workspace-escaping traversals.
+func (app *App) resolveMarkdownImageTarget(rawURL string) (fetchPath string, previewTarget string, isLocalFile bool, localAbsPath string, ok bool) {
+	t, err := app.resolveMarkdownImageTargetSpec(rawURL)
+	if err != nil {
+		return "", "", false, "", false
+	}
+	return t.fetchPath, t.previewTarget, t.isLocalFile, t.localAbsPath, true
+}
+
+func (app *App) peekCachedMarkdownImage(target markdownImageTarget) (ui.ImageSource, bool) {
+	if app == nil || app.mdImageCache == nil || app.mdImageCache.IsEmpty() {
+		return nil, false
+	}
+	if target.isLocalFile {
+		fi, err := os.Stat(target.localAbsPath)
+		if err != nil || fi.IsDir() || fi.Size() > markdownMaxImageBytes {
+			return nil, false
+		}
+		cacheKey := fmt.Sprintf("%s|%d|%d", target.cacheKeyBase, fi.ModTime().UnixNano(), fi.Size())
+		return app.mdImageCache.Get(cacheKey)
+	}
+	if target.resolvedPoolHost == "" {
+		return nil, false
+	}
+	return app.mdImageCache.Get(target.cacheKeyBase)
+}
+
+func (app *App) loadResolvedMarkdownImage(target markdownImageTarget) (ui.ImageSource, error) {
+	if target.isLocalFile {
+		fi, err := os.Stat(target.localAbsPath)
 		if err != nil {
 			return nil, err
 		}
 		if fi.IsDir() || fi.Size() > markdownMaxImageBytes {
 			return nil, fmt.Errorf("image exceeds size limit")
 		}
-		data, err := os.ReadFile(target)
+		cacheKey := fmt.Sprintf("%s|%d|%d", target.cacheKeyBase, fi.ModTime().UnixNano(), fi.Size())
+		if app.mdImageCache != nil {
+			if cached, ok := app.mdImageCache.Get(cacheKey); ok {
+				return cached, nil
+			}
+		}
+		data, err := os.ReadFile(target.localAbsPath)
 		if err != nil {
 			return nil, err
 		}
-		img, err := ui.DecodeImage(data)
+		if len(data) > markdownMaxImageBytes {
+			return nil, fmt.Errorf("image exceeds size limit")
+		}
+		img, err := decodeMarkdownImageBytes(data, target.localAbsPath)
 		if err != nil {
 			return nil, err
 		}
@@ -312,41 +617,746 @@ func (app *App) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
 		return img, nil
 	}
 
-	if app.pool == nil || !app.hasLivePoolHost(hostID) {
+	if app.pool == nil || target.resolvedPoolHost == "" {
 		return nil, fmt.Errorf("remote host unavailable")
 	}
-	if isSlashAbsPath(cleanSlash) || strings.HasPrefix(cleanSlash, "../") || cleanSlash == ".." {
-		return nil, fmt.Errorf("remote image path must be workspace-relative")
+	if app.mdImageCache != nil {
+		if cached, ok := app.mdImageCache.Get(target.cacheKeyBase); ok {
+			return cached, nil
+		}
 	}
-	resolvedHost := app.resolvePoolHostID(hostID)
-	ctx, cancel := context.WithTimeout(app.bgCtx, 15*time.Second)
+	baseCtx := app.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
 	defer cancel()
-	data, _, err := app.pool.ReadWorkspaceFileAll(ctx, resolvedHost, projID, wtID, strings.TrimPrefix(cleanSlash, "./"), markdownMaxImageBytes+1)
+	data, _, err := app.pool.ReadWorkspaceFileAll(ctx, target.resolvedPoolHost, target.projID, target.wtID, target.fetchPath, markdownMaxImageBytes+1)
 	if err != nil {
 		return nil, err
 	}
 	if len(data) > markdownMaxImageBytes {
 		return nil, fmt.Errorf("remote image exceeds size limit")
 	}
-	img, err := ui.DecodeImage(data)
+	img, err := decodeMarkdownImageBytes(data, target.fetchPath)
 	if err != nil {
 		return nil, err
 	}
 	if app.mdImageCache != nil {
-		app.mdImageCache.Put(cacheKey, img)
+		app.mdImageCache.Put(target.cacheKeyBase, img)
 	}
 	return img, nil
 }
 
-// renderMarkdownCustomBlock wraps completed Markdown GFM tables with a compact
-// action bar (Table R×C · Copy Excel · Export CSV · Expand) above MyGo's native
-// table renderer without recursion.
+// loadMarkdownImage resolves workspace-local, allowed agent-brain, and
+// remote-workspace image references for inline Markdown rendering while
+// strictly blocking external HTTP requests and workspace path traversal.
+func (app *App) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
+	target, err := app.resolveMarkdownImageTargetSpec(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	return app.loadResolvedMarkdownImage(target)
+}
+
+type inlineImageLoadState struct {
+	done   bool
+	src    ui.ImageSource
+	target markdownImageTarget
+	err    string
+}
+
+func (app *App) useMarkdownImage(rawURL string) *ui.Signal[inlineImageLoadState] {
+	target, err := app.resolveMarkdownImageTargetSpec(rawURL)
+	if err != nil {
+		return ui.NewSignal(inlineImageLoadState{done: true, err: err.Error()})
+	}
+	if cached, ok := app.peekCachedMarkdownImage(target); ok {
+		return ui.NewSignal(inlineImageLoadState{done: true, src: cached, target: target})
+	}
+	sig := ui.NewSignal(inlineImageLoadState{target: target})
+	c := ui.Current()
+	alive := true
+	ui.OnCleanup(func() { alive = false })
+	app.bgWG.Add(1)
+	go func() {
+		defer app.bgWG.Done()
+		src, loadErr := app.loadResolvedMarkdownImage(target)
+		next := inlineImageLoadState{done: true, src: src, target: target}
+		if loadErr != nil {
+			next.err = loadErr.Error()
+		}
+		if c != nil {
+			c.Post(func() {
+				if alive {
+					sig.Set(next)
+				}
+			})
+		}
+	}()
+	return sig
+}
+
+func inlineImageCardCaption(ref protocol.MarkdownImageRef) string {
+	alt := strings.TrimSpace(ref.Alt)
+	if alt != "" {
+		return alt
+	}
+	if ref.NormalizedPath != "" {
+		return path.Base(ref.NormalizedPath)
+	}
+	return path.Base(strings.ReplaceAll(strings.TrimSpace(ref.RawURL), `\`, "/"))
+}
+
+func (app *App) renderInlineImageCardWithState(
+	key string,
+	ref protocol.MarkdownImageRef,
+	stateSig *ui.Signal[inlineImageLoadState],
+	compact bool,
+	hideOnError bool,
+) {
+	caption := inlineImageCardCaption(ref)
+	mutedPath := ref.NormalizedPath
+	if mutedPath == "" {
+		mutedPath = strings.TrimSpace(ref.RawURL)
+	}
+
+	ui.Dynamic(func() {
+		st := stateSig.Get()
+		app.themeRev.Get()
+		spec := app.currentTheme()
+		m := app.msgs()
+
+		if st.src == nil {
+			if hideOnError {
+				return
+			}
+			// Explicit ![alt](url) embed: quiet loading or unavailable placeholder.
+			cardW := s.Of(s.Width(s.Fill), s.MaxWidth(540))
+			if compact {
+				cardW = s.Width(224)
+			}
+			ui.Column().Key(key+"-placeholder").
+				Role(ui.RoleImage).
+				Label(caption).
+				Style(
+					cardW,
+					s.Radius(RadiusMD),
+					s.BorderWidth(1),
+					s.BorderColor(spec.Tokens.HairlineBorder),
+					s.Background(spec.Tokens.CardBg),
+					s.Padding(Space2, SpaceSnug),
+					s.Gap(Space1),
+				).
+				Children(func() {
+					ui.Text(caption).
+						Style(
+							s.FontSize(chatDetailFontSize),
+							s.FontWeight(s.Medium),
+							s.SingleLine(true),
+							s.TextColor(s.Palette.Text),
+						).
+						TruncateMiddle()
+					sub := mutedPath
+					if !st.done {
+						sub = m.PreviewLoading()
+					}
+					ui.Text(sub).
+						Style(
+							s.FontSize(10.5),
+							s.SingleLine(true),
+							s.TextColor(s.Palette.TextMuted),
+						).
+						TruncateMiddle()
+				})
+			return
+		}
+
+		imgSrc := st.src
+		previewTarget := st.target.previewTarget
+		if previewTarget == "" {
+			previewTarget = ref.NormalizedPath
+		}
+		if previewTarget == "" {
+			previewTarget = ref.RawURL
+		}
+
+		cardSize := s.Of(s.Width(s.Fill), s.MaxWidth(540))
+		if compact {
+			cardSize = s.Width(224)
+		}
+
+		btn := ui.ButtonBase().Key(key).
+			Role(ui.RoleButton).
+			Label(caption).
+			Tooltip(previewTarget).
+			KeepFocus().
+			TabStop(false).
+			Style(
+				cardSize,
+				s.Radius(RadiusMD),
+				s.BorderWidth(1),
+				s.BorderColor(spec.Tokens.HairlineBorder),
+				s.Background(spec.Tokens.CardBg),
+				s.Overflow(s.Clip),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.BorderColor(s.Palette.Accent.Alpha(0.55))),
+				s.Pressed(s.BorderColor(s.Palette.Accent)),
+			)
+		btn.Children(func() {
+			ui.Column().Style(s.Width(s.Fill)).Children(func() {
+				if compact {
+					ui.Box().
+						Style(
+							s.Width(s.Fill),
+							s.Height(168),
+							s.Background(spec.Tokens.TrayBg),
+							s.Padding(Space2),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+						).
+						Children(func() {
+							ui.Image(func() ui.ImageSource { return imgSrc }).
+								Fit(ui.Contain).
+								Label(caption).
+								Style(
+									s.Width(s.Fill),
+									s.Height(s.Fill),
+									s.MaxWidth(208),
+									s.MaxHeight(152),
+								)
+						})
+				} else {
+					ui.Box().
+						Style(
+							s.Width(s.Fill),
+							s.MinHeight(72),
+							s.Background(spec.Tokens.TrayBg),
+							s.Padding(Space2),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+						).
+						Children(func() {
+							imgEl := ui.Image(func() ui.ImageSource { return imgSrc }).
+								Fit(ui.Contain).
+								Label(caption)
+							if iw, ih := ui.ImageSize(imgSrc); iw > 0 && ih > 0 {
+								dispW, dispH := iw, ih
+								if dispW > 520 {
+									dispH = dispH * (520 / dispW)
+									dispW = 520
+								}
+								if dispH > 320 {
+									dispW = dispW * (320 / dispH)
+									dispH = 320
+								}
+								imgEl.Style(
+									s.Width(dispW),
+									s.MaxWidth(s.Percent(100)),
+									s.MaxHeight(320),
+									s.Height(s.Auto),
+									s.AspectRatio(iw/ih),
+								)
+							} else {
+								imgEl.Style(s.MaxWidth(520), s.MaxHeight(320))
+							}
+						})
+				}
+
+				// Caption bar with truncated alt/name and quiet Preview affordance.
+				ui.Row().
+					Style(
+						s.Width(s.Fill),
+						s.Padding(SpaceTight, Space2),
+						s.Gap(Space1),
+						s.Align(s.Center),
+						s.BorderWidth(1, 0, 0, 0),
+						s.BorderColor(spec.Tokens.HairlineBorder),
+					).
+					Children(func() {
+						ui.Text(caption).
+							Style(
+								s.FontSize(chatDetailFontSize),
+								s.FontWeight(s.Medium),
+								s.SingleLine(true),
+								s.MinWidth(0),
+								s.Grow(1),
+								s.TextColor(s.Palette.Text),
+							).
+							TruncateMiddle()
+						ui.Text(m.ArtifactsActionPreview()).
+							Style(
+								s.FontSize(10.5),
+								s.SingleLine(true),
+								s.NoShrink(true),
+								s.TextColor(s.Palette.Accent),
+							)
+					})
+			})
+		})
+		btn.OnClick(func() {
+			app.openArtifactPreview(previewTarget, protocol.ArtifactCategoryImage)
+		})
+	})
+}
+
+func (app *App) renderInlineImageCard(key string, ref protocol.MarkdownImageRef, compact bool, hideOnError bool) {
+	sig := app.useMarkdownImage(ref.RawURL)
+	app.renderInlineImageCardWithState(key, ref, sig, compact, hideOnError)
+}
+
+func (app *App) renderInlineImageStrip(keyPrefix string, refs []protocol.MarkdownImageRef, hideOnError bool) {
+	app.renderInlineImageStripInternal(keyPrefix, refs, hideOnError, false)
+}
+
+func (app *App) renderInlineImageGalleryRefs(keyPrefix string, refs []protocol.MarkdownImageRef) {
+	app.renderInlineImageStripInternal(keyPrefix, refs, true, true)
+}
+
+func (app *App) renderAssistantInlineImageGallery(keyPrefix string, md string) {
+	refs := protocol.ExtractMarkdownGalleryImageRefs(md)
+	if len(refs) == 0 {
+		return
+	}
+	refs = filterDesktopGalleryImageRefs(md, refs)
+	if len(refs) == 0 {
+		return
+	}
+	app.renderInlineImageGalleryRefs(keyPrefix, refs)
+}
+
+func (app *App) renderInlineImageStripInternal(keyPrefix string, refs []protocol.MarkdownImageRef, defaultHideOnError bool, respectExplicit bool) {
+	if len(refs) == 0 {
+		return
+	}
+	type stripItem struct {
+		idx         int
+		ref         protocol.MarkdownImageRef
+		hideOnError bool
+		sig         *ui.Signal[inlineImageLoadState]
+	}
+
+	hideFor := func(r protocol.MarkdownImageRef) bool {
+		if respectExplicit {
+			return !r.Explicit
+		}
+		return defaultHideOnError
+	}
+
+	headN := min(len(refs), markdownInlineImageInitialCap)
+	headItems := make([]stripItem, headN)
+	allHiddenUntilLoaded := true
+	for i := 0; i < headN; i++ {
+		h := hideFor(refs[i])
+		if !h {
+			allHiddenUntilLoaded = false
+		}
+		headItems[i] = stripItem{
+			idx:         i,
+			ref:         refs[i],
+			hideOnError: h,
+			sig:         app.useMarkdownImage(refs[i].RawURL),
+		}
+	}
+
+	hasOverflow := len(refs) > markdownInlineImageInitialCap
+	var expandAll *ui.Signal[bool]
+	if hasOverflow {
+		expandAll = ui.NewSignal(false)
+	}
+	compact := len(refs) > 1
+
+	renderContents := func() {
+		ui.Column().Key(keyPrefix + "-strip").
+			Style(s.Width(s.Fill), s.Gap(SpaceTight)).
+			Children(func() {
+				if compact {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(Space2), s.Align(s.Start)).Children(func() {
+						for _, it := range headItems {
+							app.renderInlineImageCardWithState(
+								fmt.Sprintf("%s-img-%d", keyPrefix, it.idx),
+								it.ref,
+								it.sig,
+								true,
+								it.hideOnError,
+							)
+						}
+						if hasOverflow {
+							ui.Show(expandAll.Get, func() {
+								for i := markdownInlineImageInitialCap; i < len(refs); i++ {
+									r := refs[i]
+									app.renderInlineImageCard(
+										fmt.Sprintf("%s-img-%d", keyPrefix, i),
+										r,
+										true,
+										hideFor(r),
+									)
+								}
+							})
+						}
+					})
+				} else {
+					it := headItems[0]
+					app.renderInlineImageCardWithState(
+						fmt.Sprintf("%s-img-0", keyPrefix),
+						it.ref,
+						it.sig,
+						false,
+						it.hideOnError,
+					)
+				}
+
+				if hasOverflow {
+					remaining := len(refs) - markdownInlineImageInitialCap
+					ui.Show(func() bool { return !expandAll.Get() }, func() {
+						btn := ui.ButtonBase().Key(keyPrefix+"-expand").
+							Role(ui.RoleButton).
+							Label(func() string {
+								app.themeRev.Get()
+								return fmt.Sprintf("+%d %s", remaining, app.msgs().ArtifactsFilterImages())
+							}).
+							KeepFocus().
+							TabStop(false).
+							Style(
+								s.Padding(Space1, Space2),
+								s.Radius(RadiusPill),
+								s.BorderWidth(1),
+								s.Cursor(s.CursorPointer),
+								s.Dynamic(func() s.Attr {
+									app.themeRev.Get()
+									spec := app.currentTheme()
+									return s.Of(
+										s.Background(spec.Tokens.CardBg),
+										s.BorderColor(spec.Tokens.HairlineBorder),
+										s.Hover(s.Background(s.Palette.SurfaceHover)),
+									)
+								}),
+							)
+						btn.Children(func() {
+							ui.Text(func() string {
+								app.themeRev.Get()
+								return fmt.Sprintf("+%d %s", remaining, app.msgs().ArtifactsFilterImages())
+							}).Style(
+								s.FontSize(chatDetailFontSize),
+								s.FontWeight(s.Medium),
+								s.SingleLine(true),
+								s.TextColor(s.Palette.TextMuted),
+							)
+						})
+						btn.OnClick(func() {
+							expandAll.Set(true)
+						})
+					})
+				}
+			})
+	}
+
+	if allHiddenUntilLoaded {
+		ui.Show(func() bool {
+			for _, it := range headItems {
+				if it.sig.Get().src != nil {
+					return true
+				}
+			}
+			return false
+		}, renderContents)
+		return
+	}
+	renderContents()
+}
+
+// filterDesktopGalleryImageRefs excludes image refs that renderMarkdownCustomBlock
+// already renders in-place inside completed Paragraph blocks so mixed paragraphs
+// never produce duplicate cards in the message-level gallery.
+func filterDesktopGalleryImageRefs(md string, refs []protocol.MarkdownImageRef) []protocol.MarkdownImageRef {
+	if len(refs) == 0 || !strings.Contains(md, "![") {
+		return refs
+	}
+	doc := parser.Parse(md)
+	var inPlace map[string]bool
+	for i := 0; i < doc.Len(); i++ {
+		b := doc.Block(i)
+		if b == nil || b.Kind != parser.Paragraph {
+			continue
+		}
+		for _, in := range doc.Inlines(i) {
+			if in.Kind != parser.Image || in.Pending {
+				continue
+			}
+			if norm, ok := protocol.NormalizeImageReferenceURL(in.Dest); ok {
+				if inPlace == nil {
+					inPlace = make(map[string]bool, 4)
+				}
+				inPlace[desktopImageRefDedupKey(norm)] = true
+			}
+		}
+	}
+	if len(inPlace) == 0 {
+		return refs
+	}
+	out := make([]protocol.MarkdownImageRef, 0, len(refs))
+	for _, r := range refs {
+		if !inPlace[desktopImageRefDedupKey(r.NormalizedPath)] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func containsCarouselFence(md string) bool {
+	if (!strings.Contains(md, "```") && !strings.Contains(md, "~~~")) || len(md) < 12 {
+		return false
+	}
+	// Quick case-insensitive scan for "carousel" before line scanning.
+	lower := strings.ToLower(md)
+	if !strings.Contains(lower, "carousel") {
+		return false
+	}
+	for pos := 0; pos < len(md); {
+		nl := strings.IndexByte(md[pos:], '\n')
+		var line string
+		if nl < 0 {
+			line = md[pos:]
+			pos = len(md)
+		} else {
+			line = md[pos : pos+nl]
+			pos += nl + 1
+		}
+		if fc, fl, ok := parseMarkdownFenceOpen(line); ok {
+			trimmed := strings.TrimLeft(line, " ")
+			if len(trimmed) >= fl && trimmed[0] == fc {
+				if protocol.IsCarouselFenceInfo(trimmed[fl:]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+type paragraphImageSpan struct {
+	start int
+	end   int
+}
+
+func extractParagraphLocalImages(d *parser.Document, i int) (refs []protocol.MarkdownImageRef, stripSpans []paragraphImageSpan, hasOtherContent bool) {
+	in := d.Inlines(i)
+	if len(in) == 0 {
+		return nil, nil, false
+	}
+	hasAnyImg := false
+	for k := range in {
+		if in[k].Kind == parser.Image && !in[k].Pending {
+			hasAnyImg = true
+			break
+		}
+	}
+	if !hasAnyImg {
+		return nil, nil, false
+	}
+
+	// Determine whether top-level inlines contain non-whitespace prose/links/code.
+	for k := 0; k < len(in); k = in[k].Next {
+		n := &in[k]
+		switch n.Kind {
+		case parser.Image:
+			if n.Pending {
+				hasOtherContent = true
+			} else if _, ok := protocol.NormalizeImageReferenceURL(n.Dest); !ok {
+				// External image stays in text rendering.
+				hasOtherContent = true
+			}
+		case parser.SoftBreak, parser.LineBreak:
+		case parser.Text:
+			if strings.TrimSpace(n.Text) != "" {
+				hasOtherContent = true
+			}
+		case parser.Link:
+			// Treat [![alt](local.png)](dest) where link contains ONLY local images as image-only.
+			linkHasOnlyLocalImg := false
+			linkHasOther := false
+			for j := k + 1; j < n.Next; j = in[j].Next {
+				ch := &in[j]
+				if ch.Kind == parser.Image && !ch.Pending {
+					if _, ok := protocol.NormalizeImageReferenceURL(ch.Dest); ok {
+						linkHasOnlyLocalImg = true
+						continue
+					}
+				}
+				if ch.Kind == parser.SoftBreak || ch.Kind == parser.LineBreak || (ch.Kind == parser.Text && strings.TrimSpace(ch.Text) == "") {
+					continue
+				}
+				linkHasOther = true
+			}
+			if !linkHasOnlyLocalImg || linkHasOther {
+				hasOtherContent = true
+			}
+		default:
+			hasOtherContent = true
+		}
+	}
+
+	// Collect local image refs and exact byte spans to strip for mixed paragraphs.
+	var walk func(lo, hi int)
+	walk = func(lo, hi int) {
+		for k := lo; k < hi; k = in[k].Next {
+			n := &in[k]
+			if n.Kind == parser.Image && !n.Pending {
+				if norm, ok := protocol.NormalizeImageReferenceURL(n.Dest); ok {
+					alt := strings.TrimSpace(parser.PlainText(in[k+1 : n.Next]))
+					if alt == "" {
+						alt = path.Base(norm)
+					}
+					refs = append(refs, protocol.MarkdownImageRef{
+						RawURL:         strings.TrimSpace(n.Dest),
+						NormalizedPath: norm,
+						Alt:            alt,
+						Explicit:       true,
+						Standalone:     true,
+					})
+					stripSpans = append(stripSpans, paragraphImageSpan{start: n.Start, end: n.End})
+				}
+				continue
+			}
+			if n.Kind == parser.Link {
+				// If link wraps only local image(s), strip the whole link syntax.
+				prevLen := len(refs)
+				hasNonImgChild := false
+				for j := k + 1; j < n.Next; j = in[j].Next {
+					ch := &in[j]
+					if ch.Kind == parser.Image && !ch.Pending {
+						if _, ok := protocol.NormalizeImageReferenceURL(ch.Dest); ok {
+							continue
+						}
+					}
+					if ch.Kind == parser.SoftBreak || ch.Kind == parser.LineBreak || (ch.Kind == parser.Text && strings.TrimSpace(ch.Text) == "") {
+						continue
+					}
+					hasNonImgChild = true
+				}
+				walk(k+1, n.Next)
+				if !hasNonImgChild && len(refs) > prevLen {
+					stripSpans = stripSpans[:prevLen]
+					stripSpans = append(stripSpans, paragraphImageSpan{start: n.Start, end: n.End})
+				}
+				continue
+			}
+			if k+1 < n.Next {
+				walk(k+1, n.Next)
+			}
+		}
+	}
+	walk(0, len(in))
+
+	return refs, stripSpans, hasOtherContent
+}
+
+func stripParagraphImageSpans(d *parser.Document, i int, b *parser.Block, spans []paragraphImageSpan) string {
+	fullSrc := d.Source()
+	if b.Start < 0 || b.End <= b.Start || b.End > len(fullSrc) {
+		return ""
+	}
+	sorted := make([]paragraphImageSpan, len(spans))
+	copy(sorted, spans)
+	sort.Slice(sorted, func(a, c int) bool {
+		return sorted[a].start < sorted[c].start
+	})
+
+	var sb strings.Builder
+	cur := b.Start
+	for _, sp := range sorted {
+		if sp.start < cur || sp.end > b.End || sp.end <= sp.start {
+			continue
+		}
+		sb.WriteString(fullSrc[cur:sp.start])
+		cur = sp.end
+	}
+	if cur < b.End {
+		sb.WriteString(fullSrc[cur:b.End])
+	}
+
+	raw := sb.String()
+	inQuote := false
+	for p := b.Parent; p >= 0; {
+		pb := d.Block(p)
+		if pb == nil {
+			break
+		}
+		if pb.Kind == parser.Quote {
+			inQuote = true
+			break
+		}
+		p = pb.Parent
+	}
+	if inQuote {
+		lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+		for idx, ln := range lines {
+			t := strings.TrimLeft(ln, " \t")
+			for strings.HasPrefix(t, ">") {
+				t = strings.TrimLeft(strings.TrimPrefix(t, ">"), " \t")
+			}
+			lines[idx] = t
+		}
+		raw = strings.Join(lines, "\n")
+	}
+	return strings.TrimSpace(raw)
+}
+
+// renderMarkdownCustomBlock renders Skein-native GFM table action bars,
+// Antigravity ````carousel` image strips, and inline/mixed-paragraph image cards
+// directly inside Markdown views without recursion.
 func (app *App) renderMarkdownCustomBlock(d *parser.Document, i int) bool {
 	if app == nil || d == nil {
 		return false
 	}
 	b := d.Block(i)
-	if b == nil || b.Kind != parser.Table || b.Open {
+	if b == nil {
+		return false
+	}
+	if d.Streaming() && b.Open {
+		if b.Kind == parser.Paragraph {
+			app.captureMarkdownImageScopeSnapshot()
+		}
+		return false
+	}
+
+	// 1. Antigravity ````carousel` fenced image showcase blocks.
+	if b.Kind == parser.CodeBlock && b.Fenced && protocol.IsCarouselFenceInfo(b.Info()) {
+		refs := protocol.ExtractCarouselImages(d.Lines(i))
+		if len(refs) == 0 {
+			return false
+		}
+		app.renderInlineImageStrip(fmt.Sprintf("md-carousel-%d-%d", b.Start, b.End), refs, false)
+		return true
+	}
+
+	// 2. Completed paragraphs containing local/workspace ![alt](url) images.
+	if b.Kind == parser.Paragraph {
+		refs, stripSpans, hasOther := extractParagraphLocalImages(d, i)
+		if len(refs) == 0 {
+			return false
+		}
+		if !hasOther {
+			app.renderInlineImageStrip(fmt.Sprintf("md-img-para-%d-%d", b.Start, b.End), refs, false)
+			return true
+		}
+		if app.mdTableInnerOpts.Theme == nil {
+			app.configureMarkdownOptions()
+		}
+		textOnlySrc := stripParagraphImageSpans(d, i, b, stripSpans)
+		ui.Column().Key(fmt.Sprintf("md-mixed-para-%d-%d", b.Start, b.End)).
+			Style(s.Width(s.Fill), s.Gap(Space2)).
+			Children(func() {
+				if textOnlySrc != "" {
+					markdown.View(textOnlySrc, &app.mdTableInnerOpts)
+				}
+				app.renderInlineImageStrip(fmt.Sprintf("md-mixed-img-%d-%d", b.Start, b.End), refs, false)
+			})
+		return true
+	}
+
+	// 3. Completed GFM pipe tables with Office action bar.
+	if b.Kind != parser.Table {
 		return false
 	}
 	fullSrc := d.Source()

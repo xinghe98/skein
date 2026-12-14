@@ -635,6 +635,7 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_BADGE_DONE("sidebar_badge_done"),
     SIDEBAR_BADGE_ERROR("sidebar_badge_error"),
     SIDEBAR_BADGE_MUTED("sidebar_badge_muted"),
+    SIDEBAR_BADGE_PINNED("sidebar_badge_pinned"),
     SIDEBAR_BADGE_SLEEPING("sidebar_badge_sleeping"),
     SIDEBAR_BADGE_UNREAD("sidebar_badge_unread"),
     SIDEBAR_BADGE_WORKING("sidebar_badge_working"),
@@ -660,6 +661,7 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_SEARCH_EMPTY("sidebar_search_empty"),
     SIDEBAR_SEARCH_PLACEHOLDER("sidebar_search_placeholder"),
     SIDEBAR_SECTION_NEEDS_YOU("sidebar_section_needs_you"),
+    SIDEBAR_SECTION_PINNED("sidebar_section_pinned"),
     SIDEBAR_SECTION_SETTLED("sidebar_section_settled"),
     SIDEBAR_SECTION_WORKING("sidebar_section_working"),
     SIDEBAR_SHOW_ARCHIVED("sidebar_show_archived"),
@@ -699,11 +701,13 @@ enum class SkeinStringKey(val id: String) {
     THREAD_ACTION_HANDOFF("thread_action_handoff"),
     THREAD_ACTION_MEMORIES("thread_action_memories"),
     THREAD_ACTION_MORE("thread_action_more"),
+    THREAD_ACTION_PIN("thread_action_pin"),
     THREAD_ACTION_REACTIVATE("thread_action_reactivate"),
     THREAD_ACTION_RENAME("thread_action_rename"),
     THREAD_ACTION_SEARCH("thread_action_search"),
     THREAD_ACTION_TERMINAL("thread_action_terminal"),
     THREAD_ACTION_UNARCHIVE("thread_action_unarchive"),
+    THREAD_ACTION_UNPIN("thread_action_unpin"),
     THREAD_COPIED_CODE("thread_copied_code"),
     THREAD_COPIED_MESSAGE("thread_copied_message"),
     THREAD_FILES_CHANGED_CHIP("thread_files_changed_chip"),
@@ -1566,6 +1570,7 @@ object SkeinStr {
     const val sidebar_badge_done: String = "sidebar_badge_done"
     const val sidebar_badge_error: String = "sidebar_badge_error"
     const val sidebar_badge_muted: String = "sidebar_badge_muted"
+    const val sidebar_badge_pinned: String = "sidebar_badge_pinned"
     const val sidebar_badge_sleeping: String = "sidebar_badge_sleeping"
     const val sidebar_badge_unread: String = "sidebar_badge_unread"
     const val sidebar_badge_working: String = "sidebar_badge_working"
@@ -1591,6 +1596,7 @@ object SkeinStr {
     const val sidebar_search_empty: String = "sidebar_search_empty"
     const val sidebar_search_placeholder: String = "sidebar_search_placeholder"
     const val sidebar_section_needs_you: String = "sidebar_section_needs_you"
+    const val sidebar_section_pinned: String = "sidebar_section_pinned"
     const val sidebar_section_settled: String = "sidebar_section_settled"
     const val sidebar_section_working: String = "sidebar_section_working"
     const val sidebar_show_archived: String = "sidebar_show_archived"
@@ -1630,11 +1636,13 @@ object SkeinStr {
     const val thread_action_handoff: String = "thread_action_handoff"
     const val thread_action_memories: String = "thread_action_memories"
     const val thread_action_more: String = "thread_action_more"
+    const val thread_action_pin: String = "thread_action_pin"
     const val thread_action_reactivate: String = "thread_action_reactivate"
     const val thread_action_rename: String = "thread_action_rename"
     const val thread_action_search: String = "thread_action_search"
     const val thread_action_terminal: String = "thread_action_terminal"
     const val thread_action_unarchive: String = "thread_action_unarchive"
+    const val thread_action_unpin: String = "thread_action_unpin"
     const val thread_copied_code: String = "thread_copied_code"
     const val thread_copied_message: String = "thread_copied_message"
     const val thread_files_changed_chip: String = "thread_files_changed_chip"
@@ -1944,7 +1952,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(919) {
+    private fun buildEnUs(): Map<String, String> = buildMap(923) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2576,6 +2584,7 @@ object SkeinStringCatalog {
         put("sidebar_badge_done", "Done")
         put("sidebar_badge_error", "Error")
         put("sidebar_badge_muted", "Muted")
+        put("sidebar_badge_pinned", "Pinned")
         put("sidebar_badge_sleeping", "Sleeping")
         put("sidebar_badge_unread", "Unread")
         put("sidebar_badge_working", "Working")
@@ -2601,6 +2610,7 @@ object SkeinStringCatalog {
         put("sidebar_search_empty", "No threads matching “%1\$s”.")
         put("sidebar_search_placeholder", "Search threads & files…")
         put("sidebar_section_needs_you", "Needs You")
+        put("sidebar_section_pinned", "Pinned")
         put("sidebar_section_settled", "Settled")
         put("sidebar_section_working", "Working")
         put("sidebar_show_archived", "Show archived")
@@ -2640,11 +2650,13 @@ object SkeinStringCatalog {
         put("thread_action_handoff", "Handoff preview")
         put("thread_action_memories", "Memories")
         put("thread_action_more", "More actions")
+        put("thread_action_pin", "Pin")
         put("thread_action_reactivate", "Reactivate")
         put("thread_action_rename", "Rename")
         put("thread_action_search", "Search in thread")
         put("thread_action_terminal", "Remote terminal")
         put("thread_action_unarchive", "Unarchive")
+        put("thread_action_unpin", "Unpin")
         put("thread_copied_code", "Copied code block")
         put("thread_copied_message", "Copied message")
         put("thread_files_changed_chip", "%1\$d files changed +%2\$d -%3\$d")
@@ -2866,7 +2878,7 @@ object SkeinStringCatalog {
         put("workspace_wide_reading_on", "Wide reading")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(919) {
+    private fun buildZhCn(): Map<String, String> = buildMap(923) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3498,6 +3510,7 @@ object SkeinStringCatalog {
         put("sidebar_badge_done", "完成")
         put("sidebar_badge_error", "异常")
         put("sidebar_badge_muted", "已静音")
+        put("sidebar_badge_pinned", "已置顶")
         put("sidebar_badge_sleeping", "已休眠")
         put("sidebar_badge_unread", "未读")
         put("sidebar_badge_working", "运行中")
@@ -3523,6 +3536,7 @@ object SkeinStringCatalog {
         put("sidebar_search_empty", "未找到匹配“%1\$s”的会话。")
         put("sidebar_search_placeholder", "搜索会话与文件…")
         put("sidebar_section_needs_you", "待你处理")
+        put("sidebar_section_pinned", "置顶")
         put("sidebar_section_settled", "已就绪")
         put("sidebar_section_working", "运行中")
         put("sidebar_show_archived", "显示已归档")
@@ -3562,11 +3576,13 @@ object SkeinStringCatalog {
         put("thread_action_handoff", "交接预览")
         put("thread_action_memories", "记忆抽屉")
         put("thread_action_more", "更多操作")
+        put("thread_action_pin", "置顶")
         put("thread_action_reactivate", "重新激活")
         put("thread_action_rename", "重命名")
         put("thread_action_search", "会话内搜索")
         put("thread_action_terminal", "远端终端")
         put("thread_action_unarchive", "取消归档")
+        put("thread_action_unpin", "取消置顶")
         put("thread_copied_code", "已复制代码块")
         put("thread_copied_message", "已复制整条消息")
         put("thread_files_changed_chip", "%1\$d 个文件变更 +%2\$d -%3\$d")

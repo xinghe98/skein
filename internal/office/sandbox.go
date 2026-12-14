@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 var (
@@ -171,4 +173,187 @@ func isAbsOrRootedPath(p string) bool {
 		return true
 	}
 	return false
+}
+
+func normalizeReadablePathInput(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: empty target path", ErrInvalidWorkspacePath)
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return "", fmt.Errorf("%w: null byte in path", ErrInvalidWorkspacePath)
+	}
+	if norm, ok := protocol.NormalizeImageReferenceURL(trimmed); ok {
+		return norm, nil
+	}
+	return "", fmt.Errorf("%w: unsupported path or URI %q", ErrInvalidWorkspacePath, raw)
+}
+
+func isReadableImageFileExt(p string) bool {
+	if protocol.IsPreviewableImageExt(p) {
+		return true
+	}
+	ext := strings.ToLower(filepath.Ext(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")))
+	return ext == ".svg"
+}
+
+func isReadableMarkdownArtifactExt(p string) bool {
+	ext := strings.ToLower(filepath.Ext(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")))
+	switch ext {
+	case ".md", ".markdown", ".mdx", ".txt":
+		return true
+	default:
+		return false
+	}
+}
+
+func allowedAgentArtifactRoots() []string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return nil
+	}
+	return []string{
+		filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
+		filepath.Join(home, ".gemini", "antigravity", "brain"),
+	}
+}
+
+func hasParentTraversalSegment(slashPath string) bool {
+	for _, seg := range strings.Split(strings.ReplaceAll(slashPath, `\`, "/"), "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func isRestrictedAgentArtifactRel(relSlash string) bool {
+	low := strings.ToLower(strings.TrimPrefix(relSlash, "/"))
+	for _, seg := range strings.Split(low, "/") {
+		if seg == ".system_generated" || seg == ".git" {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveAgentArtifactPreviewPath resolves an absolute path pointing inside a
+// known local agent artifact directory (~/.gemini/antigravity-cli/brain/ or
+// ~/.gemini/antigravity/brain/) for read-only image or Markdown preview.
+// Non-artifact paths, traversal segments, symlinks escaping the artifact root,
+// internal .system_generated paths, and non-previewable file extensions are
+// strictly rejected.
+func ResolveAgentArtifactPreviewPath(relOrAbs string, allowMarkdown bool) (absPath, displaySlash string, err error) {
+	norm, err := normalizeReadablePathInput(relOrAbs)
+	if err != nil {
+		return "", "", err
+	}
+	if hasParentTraversalSegment(norm) {
+		return "", "", fmt.Errorf("%w: parent traversal in %q", ErrPathOutsideWorkspace, relOrAbs)
+	}
+	if !isAbsOrRootedPath(norm) {
+		return "", "", fmt.Errorf("%w: agent artifact path must be absolute: %q", ErrPathOutsideWorkspace, relOrAbs)
+	}
+	allowedExt := isReadableImageFileExt(norm) || (allowMarkdown && isReadableMarkdownArtifactExt(norm))
+	if !allowedExt {
+		return "", "", fmt.Errorf("%w: non-previewable artifact extension in %q", ErrPathOutsideWorkspace, relOrAbs)
+	}
+
+	candidate := filepath.Clean(filepath.FromSlash(norm))
+	roots := allowedAgentArtifactRoots()
+	for _, brainRoot := range roots {
+		absBrain, absErr := filepath.Abs(brainRoot)
+		if absErr != nil {
+			continue
+		}
+		if _, ok := relWithinRoot(absBrain, candidate); !ok {
+			continue
+		}
+		evalBrain, evalRootErr := evalSymlinksNearest(absBrain)
+		if evalRootErr != nil {
+			continue
+		}
+		resolved, evalErr := evalSymlinksNearest(candidate)
+		if evalErr != nil {
+			return "", "", fmt.Errorf("%w: eval artifact symlinks: %v", ErrInvalidWorkspacePath, evalErr)
+		}
+		relEval, ok := relWithinRoot(evalBrain, resolved)
+		if !ok {
+			return "", "", fmt.Errorf("%w: artifact symlink escapes allowed root", ErrPathOutsideWorkspace)
+		}
+		relSlash := filepath.ToSlash(relEval)
+		if relSlash == "" || relSlash == "." || isRestrictedAgentArtifactRel(relSlash) {
+			return "", "", fmt.Errorf("%w: restricted agent artifact path %q", ErrRestrictedWorkspacePath, relSlash)
+		}
+		return resolved, filepath.ToSlash(resolved), nil
+	}
+	return "", "", fmt.Errorf("%w: %q is outside workspace and allowed agent artifact roots", ErrPathOutsideWorkspace, relOrAbs)
+}
+
+// ResolveReadablePreviewPath resolves a path for read-only file/table/image
+// preview: first strictly inside workspaceRoot via ResolveWorkspacePath (for
+// any workspace file), and if the path is outside workspaceRoot, falling back
+// to ResolveAgentArtifactPreviewPath (strictly inside known agent artifact
+// brain roots, previewable image extensions and optionally Markdown/text).
+func ResolveReadablePreviewPath(workspaceRoot, relOrAbs string, allowMarkdown bool) (absPath, displaySlash string, isWorkspace bool, err error) {
+	trimmed := strings.TrimSpace(relOrAbs)
+	if trimmed == "" {
+		return "", "", false, fmt.Errorf("%w: empty target path", ErrInvalidWorkspacePath)
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return "", "", false, fmt.Errorf("%w: null byte in path", ErrInvalidWorkspacePath)
+	}
+
+	candidateInput := trimmed
+	if strings.HasPrefix(strings.ToLower(trimmed), "file://") {
+		norm, ok := protocol.NormalizeImageReferenceURL(trimmed)
+		if !ok {
+			return "", "", false, fmt.Errorf("%w: invalid file URI %q", ErrInvalidWorkspacePath, relOrAbs)
+		}
+		candidateInput = filepath.FromSlash(norm)
+	} else if len(trimmed) >= 3 && trimmed[0] == '/' &&
+		((trimmed[1] >= 'a' && trimmed[1] <= 'z') || (trimmed[1] >= 'A' && trimmed[1] <= 'Z')) &&
+		trimmed[2] == ':' && (len(trimmed) == 3 || trimmed[3] == '/' || trimmed[3] == '\\') {
+		candidateInput = filepath.FromSlash(trimmed[1:])
+	}
+
+	var wsErr error
+	if strings.TrimSpace(workspaceRoot) != "" {
+		var relSlash string
+		absPath, relSlash, wsErr = ResolveWorkspacePath(workspaceRoot, candidateInput)
+		if wsErr == nil {
+			if relSlash == "" {
+				return "", "", false, fmt.Errorf("%w: path references workspace directory", ErrInvalidWorkspacePath)
+			}
+			return absPath, relSlash, true, nil
+		}
+		if errors.Is(wsErr, ErrRestrictedWorkspacePath) {
+			return "", "", false, wsErr
+		}
+	}
+
+	if wsErr == nil || errors.Is(wsErr, ErrPathOutsideWorkspace) {
+		if absArt, dispArt, artErr := ResolveAgentArtifactPreviewPath(candidateInput, allowMarkdown); artErr == nil {
+			return absArt, dispArt, false, nil
+		}
+	}
+	if wsErr != nil {
+		return "", "", false, wsErr
+	}
+	return "", "", false, fmt.Errorf("%w: %q is outside workspace root", ErrPathOutsideWorkspace, relOrAbs)
+}
+
+// ResolveReadableImagePath resolves a path for read-only image rendering:
+// first strictly within workspaceRoot via ResolveWorkspacePath, and on an
+// outside-workspace absolute path falling back to ResolveAgentArtifactPreviewPath
+// (previewable image extensions strictly inside known agent brain roots).
+func ResolveReadableImagePath(workspaceRoot, relOrAbs string) (absPath, displaySlash string, isWorkspace bool, err error) {
+	norm, err := normalizeReadablePathInput(relOrAbs)
+	if err != nil {
+		return "", "", false, err
+	}
+	if hasParentTraversalSegment(norm) {
+		return "", "", false, fmt.Errorf("%w: parent traversal in %q", ErrPathOutsideWorkspace, relOrAbs)
+	}
+	return ResolveReadablePreviewPath(workspaceRoot, filepath.FromSlash(norm), false)
 }

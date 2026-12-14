@@ -1,14 +1,23 @@
 package io.github.xinghe98.skein
 
+import io.github.xinghe98.skein.bridge.ClientBridgeState
+import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
+import io.github.xinghe98.skein.bridge.IssuedTokenEvent
 import io.github.xinghe98.skein.bridge.LocalPresenterRules
+import io.github.xinghe98.skein.bridge.SecurityAlertEvent
+import io.github.xinghe98.skein.bridge.SkeinMobileClient
+import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionCardStatusDot
+import io.github.xinghe98.skein.protocol.SessionDigest
 import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SessionSourceContext
@@ -20,13 +29,28 @@ import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.protocol.resolveSessionCardStatusDot
+import io.github.xinghe98.skein.security.InMemoryTokenStore
+import io.github.xinghe98.skein.security.StoredHostRecord
+import io.github.xinghe98.skein.state.InMemoryAppPreferences
 import io.github.xinghe98.skein.state.SessionFilter
+import io.github.xinghe98.skein.state.SkeinAppViewModel
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.state.matchesSessionFilter
+import io.github.xinghe98.skein.state.toUiActions
+import io.github.xinghe98.skein.ui.screens.hasPrecomputedSidebarGroupsForMode
 import io.github.xinghe98.skein.ui.theme.blendOver
 import io.github.xinghe98.skein.ui.theme.contrastRatio
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -421,6 +445,10 @@ class SidebarGroupingTest {
             "sidebar_section_needs_you",
             "sidebar_section_working",
             "sidebar_section_settled",
+            "sidebar_section_pinned",
+            "sidebar_badge_pinned",
+            "thread_action_pin",
+            "thread_action_unpin",
             "sidebar_host_local",
             "sidebar_harness_unknown",
             "sidebar_status_dot_completed_unread",
@@ -908,4 +936,320 @@ class SidebarGroupingTest {
         )
         assertEquals(listOf(sStreamMsg.id, sStreamThought.id), uiStatusGroups[1].sessionIds)
     }
+
+    @Test
+    fun `pinned sessions float to top across all 6 modes and both sort orders with zero duplicates`() {
+        val base = sampleSnapshot()
+        // s-idle (updated earliest 09:30, created latest 09:50) + s-opencode (updated 09:40, created 09:00)
+        // Plus an archived session with pinned=true (must NEVER be promoted as pinned!).
+        val snap = base.copy(
+            sessions = base.sessions + mapOf(
+                "s-idle" to base.sessions.getValue("s-idle").copy(pinned = true),
+                "s-opencode" to base.sessions.getValue("s-opencode").copy(pinned = true),
+                "s-arch-pin" to Session(
+                    id = "s-arch-pin",
+                    projectId = "proj-a",
+                    hostId = "host-local",
+                    title = "Archived pinned ghost",
+                    harness = ProtocolConstants.HARNESS_CODEX,
+                    status = ProtocolConstants.SESSION_IDLE,
+                    archived = true,
+                    pinned = true,
+                    createdAt = "2026-12-06T10:00:00Z",
+                    updatedAt = "2026-12-06T10:00:00Z",
+                ),
+            ),
+        )
+
+        fun assertNoDuplicates(groups: List<SidebarGroup>, label: String) {
+            val flat = groups.flatMap { it.sessionIds }
+            assertEquals("Duplicate session IDs in $label: $flat", flat.size, flat.toSet().size)
+        }
+
+        // 1. PROJECTS: leading pinned group (updated desc: s-opencode then s-idle), removed from lower project groups
+        val projUpd = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.PROJECTS, SessionSortOrder.UPDATED)
+        assertNoDuplicates(projUpd, "PROJECTS/UPDATED")
+        assertEquals(ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED, projUpd[0].kind)
+        assertEquals(ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED, projUpd[0].key)
+        assertEquals(listOf("s-opencode", "s-idle"), projUpd[0].sessionIds)
+        assertEquals(2, projUpd[0].totalCount)
+        assertFalse(projUpd[0].sessionIds.contains("s-arch-pin"))
+        assertEquals(listOf("s-arch-pin", "s-work"), projUpd.first { it.key == "project:proj-a" }.sessionIds)
+        assertEquals(listOf("s-appr"), projUpd.first { it.key == "project:proj-b" }.sessionIds)
+
+        // PROJECTS with CREATED sort flips pinned order (s-idle created 09:50 > s-opencode created 09:00)
+        val projCrt = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.PROJECTS, SessionSortOrder.CREATED)
+        assertNoDuplicates(projCrt, "PROJECTS/CREATED")
+        assertEquals(ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED, projCrt[0].kind)
+        assertEquals(listOf("s-idle", "s-opencode"), projCrt[0].sessionIds)
+
+        // 2. ATTENTION: single group, pinned idle beats unpinned NeedsYou (s-appr) & Working (s-work)
+        val attnUpd = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.ATTENTION, SessionSortOrder.UPDATED)
+        assertEquals(1, attnUpd.size)
+        assertEquals("attention", attnUpd[0].kind)
+        assertEquals(listOf("s-opencode", "s-idle", "s-appr", "s-work", "s-arch-pin"), attnUpd[0].sessionIds)
+
+        val attnCrt = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.ATTENTION, SessionSortOrder.CREATED)
+        assertEquals(listOf("s-idle", "s-opencode", "s-appr", "s-work", "s-arch-pin"), attnCrt[0].sessionIds)
+
+        // 3. STATUS: pinned section prepended ahead of needs_you / working / settled
+        val statusUpd = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.STATUS, SessionSortOrder.UPDATED)
+        assertNoDuplicates(statusUpd, "STATUS/UPDATED")
+        assertEquals(
+            listOf("pinned", "status:needs_you", "status:working", "status:settled"),
+            statusUpd.map { it.key },
+        )
+        assertEquals(listOf("s-opencode", "s-idle"), statusUpd[0].sessionIds)
+        assertEquals(listOf("s-appr"), statusUpd[1].sessionIds)
+        assertEquals(listOf("s-work"), statusUpd[2].sessionIds)
+        assertEquals(listOf("s-arch-pin"), statusUpd[3].sessionIds)
+
+        // 4. HOST: pinned section prepended, unpinned remain under hosts
+        val hostUpd = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.HOST, SessionSortOrder.UPDATED)
+        assertNoDuplicates(hostUpd, "HOST/UPDATED")
+        assertEquals("pinned", hostUpd[0].key)
+        assertEquals(listOf("s-opencode", "s-idle"), hostUpd[0].sessionIds)
+        assertEquals(listOf("pinned", "host:host-local", "host:host-dev"), hostUpd.map { it.key })
+
+        // 5. HARNESS: pinned section prepended, unpinned remain under harnesses
+        val harnessUpd = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.HARNESS, SessionSortOrder.UPDATED)
+        assertNoDuplicates(harnessUpd, "HARNESS/UPDATED")
+        assertEquals("pinned", harnessUpd[0].key)
+        assertEquals(listOf("s-opencode", "s-idle"), harnessUpd[0].sessionIds)
+        assertEquals(listOf("pinned", "harness:codex", "harness:omp"), harnessUpd.map { it.key })
+
+        // 6. RECENT: flat list with pinned sessions first in sortOrder, followed by unpinned in sortOrder
+        val recentUpd = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.RECENT, SessionSortOrder.UPDATED)
+        assertEquals(1, recentUpd.size)
+        assertEquals("recent", recentUpd[0].kind)
+        assertEquals(listOf("s-opencode", "s-idle", "s-arch-pin", "s-appr", "s-work"), recentUpd[0].sessionIds)
+
+        val recentCrt = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.RECENT, SessionSortOrder.CREATED)
+        assertEquals(listOf("s-idle", "s-opencode", "s-arch-pin", "s-work", "s-appr"), recentCrt[0].sessionIds)
+
+        // Single pinned session + query filtering
+        val singlePinnedMatch = SidebarGroupingFallback.groupSessions(
+            snap = snap,
+            mode = SessionGroupMode.PROJECTS,
+            sortOrder = SessionSortOrder.UPDATED,
+            query = "ACP",
+        )
+        assertEquals(1, singlePinnedMatch.size)
+        assertEquals("pinned", singlePinnedMatch[0].key)
+        assertEquals(listOf("s-idle"), singlePinnedMatch[0].sessionIds)
+
+        val unpinnedOnlyMatch = SidebarGroupingFallback.groupSessions(
+            snap = snap,
+            mode = SessionGroupMode.PROJECTS,
+            sortOrder = SessionSortOrder.UPDATED,
+            query = "keepalive",
+        )
+        assertEquals(1, unpinnedOnlyMatch.size)
+        assertEquals("project:proj-b", unpinnedOnlyMatch[0].key)
+        assertEquals(listOf("s-appr"), unpinnedOnlyMatch[0].sessionIds)
+    }
+
+    @Test
+    fun `hasPrecomputedSidebarGroupsForMode handles leading pinned group across mixed and all-pinned states`() {
+        val pinnedOnly = listOf(
+            SidebarGroup(
+                key = ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED,
+                kind = ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED,
+                label = ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED,
+                sessionIds = listOf("s-1"),
+                totalCount = 1,
+            ),
+        )
+        val pinnedAndProjects = pinnedOnly + SidebarGroup(
+            key = "project:p1",
+            kind = "project",
+            label = "skein",
+            projectId = "p1",
+            sessionIds = listOf("s-2"),
+            totalCount = 1,
+        )
+
+        // Mixed [pinned, project] -> valid ONLY for PROJECTS
+        assertTrue(
+            hasPrecomputedSidebarGroupsForMode(
+                SkeinUiState(groupMode = SessionGroupMode.PROJECTS, groupedSessions = pinnedAndProjects),
+            ),
+        )
+        assertFalse(
+            hasPrecomputedSidebarGroupsForMode(
+                SkeinUiState(groupMode = SessionGroupMode.STATUS, groupedSessions = pinnedAndProjects),
+            ),
+        )
+        assertFalse(
+            hasPrecomputedSidebarGroupsForMode(
+                SkeinUiState(groupMode = SessionGroupMode.HOST, groupedSessions = pinnedAndProjects),
+            ),
+        )
+        assertFalse(
+            hasPrecomputedSidebarGroupsForMode(
+                SkeinUiState(groupMode = SessionGroupMode.ATTENTION, groupedSessions = pinnedAndProjects),
+            ),
+        )
+
+        // All-pinned [pinned] -> valid for grouped modes (PROJECTS/STATUS/HOST/HARNESS), invalid for ATTENTION/RECENT
+        assertTrue(
+            hasPrecomputedSidebarGroupsForMode(
+                SkeinUiState(groupMode = SessionGroupMode.PROJECTS, groupedSessions = pinnedOnly),
+            ),
+        )
+        assertTrue(
+            hasPrecomputedSidebarGroupsForMode(
+                SkeinUiState(groupMode = SessionGroupMode.STATUS, groupedSessions = pinnedOnly),
+            ),
+        )
+        assertTrue(
+            hasPrecomputedSidebarGroupsForMode(
+                SkeinUiState(groupMode = SessionGroupMode.HOST, groupedSessions = pinnedOnly),
+            ),
+        )
+        assertTrue(
+            hasPrecomputedSidebarGroupsForMode(
+                SkeinUiState(groupMode = SessionGroupMode.HARNESS, groupedSessions = pinnedOnly),
+            ),
+        )
+        assertFalse(
+            hasPrecomputedSidebarGroupsForMode(
+                SkeinUiState(groupMode = SessionGroupMode.ATTENTION, groupedSessions = pinnedOnly),
+            ),
+        )
+        assertFalse(
+            hasPrecomputedSidebarGroupsForMode(
+                SkeinUiState(groupMode = SessionGroupMode.RECENT, groupedSessions = pinnedOnly),
+            ),
+        )
+        assertFalse(
+            hasPrecomputedSidebarGroupsForMode(
+                SkeinUiState(groupMode = SessionGroupMode.PROJECTS, groupedSessions = emptyList()),
+            ),
+        )
+    }
+
+    @Test
+    fun `pin localization keys resolve cleanly in both en-US and zh-CN`() {
+        assertEquals("Pin", SkeinStringCatalog.resolve("en-US", SkeinStr.thread_action_pin))
+        assertEquals("Unpin", SkeinStringCatalog.resolve("en-US", SkeinStr.thread_action_unpin))
+        assertEquals("Pinned", SkeinStringCatalog.resolve("en-US", SkeinStr.sidebar_badge_pinned))
+        assertEquals("Pinned", SkeinStringCatalog.resolve("en-US", SkeinStr.sidebar_section_pinned))
+
+        assertEquals("置顶", SkeinStringCatalog.resolve("zh-CN", SkeinStr.thread_action_pin))
+        assertEquals("取消置顶", SkeinStringCatalog.resolve("zh-CN", SkeinStr.thread_action_unpin))
+        assertEquals("已置顶", SkeinStringCatalog.resolve("zh-CN", SkeinStr.sidebar_badge_pinned))
+        assertEquals("置顶", SkeinStringCatalog.resolve("zh-CN", SkeinStr.sidebar_section_pinned))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `DemoPreviewBridgeClient and ViewModel onSetSessionPinned preserve updatedAt, update groups, clear on archive, and rollback on error`() =
+        runTest(UnconfinedTestDispatcher()) {
+            // 1. DemoPreviewBridgeClient direct check
+            val demo = DemoPreviewBridgeClient()
+            val target = demo.state.value.snapshot.sessions.values.first { !it.archived }
+            val originalUpdatedAt = target.updatedAt
+
+            val pinnedRes = demo.setSessionState(target.hostId, target.id, pinned = true).getOrThrow()
+            assertTrue(pinnedRes.pinned)
+            assertEquals("Pinning must preserve updatedAt", originalUpdatedAt, pinnedRes.updatedAt)
+            val groupsAfterPin = demo.groupedSessions(SessionGroupMode.PROJECTS, SessionSortOrder.UPDATED)
+            assertEquals(ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED, groupsAfterPin.first().kind)
+            assertTrue(target.id in groupsAfterPin.first().sessionIds)
+
+            // Archiving a pinned session clears pinned = false on the archived record
+            demo.archiveSession(target.hostId, target.id, archived = true).getOrThrow()
+            val archivedList = demo.listSessions(target.hostId, includeArchived = true).getOrThrow()
+            val archivedCopy = archivedList.first { it.id == target.id }
+            assertTrue(archivedCopy.archived)
+            assertFalse("Archiving must clear pinned flag", archivedCopy.pinned)
+
+            // 2. SkeinAppViewModel + SkeinUiActions.onSetSessionPinned
+            val prefs = InMemoryAppPreferences()
+            prefs.setDemoMode(true)
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = prefs,
+                liveClientFactory = { DemoPreviewBridgeClient() },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+            val vmTarget = vm.uiState.value.sessions.first { !it.archived }
+            val vmOrigUpdatedAt = vmTarget.updatedAt
+
+            actions.onSetSessionPinned(vmTarget.id, true)
+            val pinnedInVm = vm.uiState.value.sessions.first { it.id == vmTarget.id }
+            assertTrue(pinnedInVm.pinned)
+            assertEquals(vmOrigUpdatedAt, pinnedInVm.updatedAt)
+            assertEquals(
+                ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED,
+                vm.uiState.value.groupedSessions.first().kind,
+            )
+            assertEquals(listOf(vmTarget.id), vm.uiState.value.groupedSessions.first().sessionIds)
+
+            actions.onSetSessionPinned(vmTarget.id, false)
+            assertFalse(vm.uiState.value.sessions.first { it.id == vmTarget.id }.pinned)
+            assertTrue(
+                vm.uiState.value.groupedSessions.none { it.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED },
+            )
+            vm.close()
+
+            // 3. Rollback on RPC failure in SkeinAppViewModel
+            val baseSnap = sampleSnapshot()
+            val failingClient = object : SkeinMobileClient {
+                private val _state = MutableStateFlow(ClientBridgeState(snapshot = baseSnap))
+                override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
+                private val _issued = MutableSharedFlow<IssuedTokenEvent>(extraBufferCapacity = 4)
+                override val issuedTokens: Flow<IssuedTokenEvent> = _issued.asSharedFlow()
+                private val _alerts = MutableSharedFlow<SecurityAlertEvent>(extraBufferCapacity = 4)
+                override val securityAlerts: Flow<SecurityAlertEvent> = _alerts.asSharedFlow()
+                override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
+                override suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo> =
+                    Result.failure(UnsupportedOperationException())
+                override suspend fun connectHost(hostId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun disconnectHost(hostId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun removeHost(hostId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun refreshSnapshot(): Result<Unit> = Result.success(Unit)
+                override suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest> =
+                    Result.success(SessionDigest(sessionId = sessionId))
+                override suspend fun startTurn(hostId: String, sessionId: String, prompt: String, clientMsgId: String): Result<String> =
+                    Result.success("cmsg")
+                override suspend fun steerTurn(hostId: String, sessionId: String, turnId: String, instruction: String, clientMsgId: String): Result<String> =
+                    Result.success("cmsg")
+                override suspend fun retryOptimistic(clientMsgId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun dismissOptimistic(clientMsgId: String): Boolean = false
+                override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun respondApproval(hostId: String, sessionId: String, approvalId: String, decision: String, note: String): Result<Unit> =
+                    Result.success(Unit)
+                override suspend fun setSessionState(
+                    hostId: String,
+                    sessionId: String,
+                    unread: Boolean?,
+                    muted: Boolean?,
+                    pinned: Boolean?,
+                ): Result<Session> = Result.failure(IllegalStateException("ERR_INTERNAL: pin failed"))
+                override fun setLocale(localeTag: String) = Unit
+                override fun parsePairingPreview(rawJson: String): Result<PairingBundle> =
+                    Result.failure(UnsupportedOperationException())
+                override fun close() = Unit
+            }
+            val failVm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { failingClient },
+                scope = this,
+            )
+            failVm.setSessionPinned("s-idle", true)
+            assertFalse(
+                "Pinned state must roll back on RPC failure",
+                failVm.uiState.value.sessions.first { it.id == "s-idle" }.pinned,
+            )
+            assertTrue(
+                "Pinned section must be removed after rollback",
+                failVm.uiState.value.groupedSessions.none { it.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED },
+            )
+            assertNotNull("Banner error should surface on pin failure", failVm.uiState.value.bannerMessage)
+            failVm.close()
+        }
 }

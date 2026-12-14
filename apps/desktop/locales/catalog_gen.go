@@ -6982,6 +6982,16 @@ func (msgs Messages) SidebarSearchClear() string {
 	return Catalog.Format(msgs.locale, "sidebarSearchClear", nil)
 }
 
+// SidebarSectionPinned says "Pinned"
+// in the language the app shows.
+func SidebarSectionPinned() string { return In(i18n.Locale()).SidebarSectionPinned() }
+
+// SidebarSectionPinned says "Pinned"
+// in the language of msgs.
+func (msgs Messages) SidebarSectionPinned() string {
+	return Catalog.Format(msgs.locale, "sidebarSectionPinned", nil)
+}
+
 // SidebarSectionWorking says "Working"
 // in the language the app shows.
 func SidebarSectionWorking() string { return In(i18n.Locale()).SidebarSectionWorking() }
@@ -8796,6 +8806,26 @@ func (msgs Messages) QuestionOptionalBadge() string {
 	return Catalog.Format(msgs.locale, "questionOptionalBadge", nil)
 }
 
+// SessionActionPin says "Pin"
+// in the language the app shows.
+func SessionActionPin() string { return In(i18n.Locale()).SessionActionPin() }
+
+// SessionActionPin says "Pin"
+// in the language of msgs.
+func (msgs Messages) SessionActionPin() string {
+	return Catalog.Format(msgs.locale, "sessionActionPin", nil)
+}
+
+// SessionActionUnpin says "Unpin"
+// in the language the app shows.
+func SessionActionUnpin() string { return In(i18n.Locale()).SessionActionUnpin() }
+
+// SessionActionUnpin says "Unpin"
+// in the language of msgs.
+func (msgs Messages) SessionActionUnpin() string {
+	return Catalog.Format(msgs.locale, "sessionActionUnpin", nil)
+}
+
 // SessionActionRename says "Rename"
 // in the language the app shows.
 func SessionActionRename() string { return In(i18n.Locale()).SessionActionRename() }
@@ -8866,6 +8896,16 @@ func (msgs Messages) SessionActionDelete() string {
 	return Catalog.Format(msgs.locale, "sessionActionDelete", nil)
 }
 
+// SidebarBadgePinned says "Pinned"
+// in the language the app shows.
+func SidebarBadgePinned() string { return In(i18n.Locale()).SidebarBadgePinned() }
+
+// SidebarBadgePinned says "Pinned"
+// in the language of msgs.
+func (msgs Messages) SidebarBadgePinned() string {
+	return Catalog.Format(msgs.locale, "sidebarBadgePinned", nil)
+}
+
 // SidebarBadgeSleeping says "Sleeping"
 // in the language the app shows.
 func SidebarBadgeSleeping() string { return In(i18n.Locale()).SidebarBadgeSleeping() }
@@ -8926,6 +8966,16 @@ func SidebarStatusDotNeedsInput() string { return In(i18n.Locale()).SidebarStatu
 // in the language of msgs.
 func (msgs Messages) SidebarStatusDotNeedsInput() string {
 	return Catalog.Format(msgs.locale, "sidebarStatusDotNeedsInput", nil)
+}
+
+// ActionDescSessionTogglePin says "Pin or unpin active thread"
+// in the language the app shows.
+func ActionDescSessionTogglePin() string { return In(i18n.Locale()).ActionDescSessionTogglePin() }
+
+// ActionDescSessionTogglePin says "Pin or unpin active thread"
+// in the language of msgs.
+func (msgs Messages) ActionDescSessionTogglePin() string {
+	return Catalog.Format(msgs.locale, "actionDescSessionTogglePin", nil)
 }
 
 // ActionDescSessionSleep says "Put active session to sleep"

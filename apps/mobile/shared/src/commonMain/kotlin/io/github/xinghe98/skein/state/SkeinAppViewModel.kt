@@ -3333,7 +3333,7 @@ class SkeinAppViewModel(
                 if (activeClient !== client) return@onSuccess
                 if (archived) {
                     _uiState.update { cur ->
-                        val archivedEntry = session.copy(archived = true)
+                        val archivedEntry = session.copy(archived = true, pinned = false)
                         val nextArchived = (cur.archivedSessions.filterNot { it.id == sessionId } + archivedEntry)
                             .sortedByDescending { it.updatedAt }
                         val nextRoute = if ((cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId == sessionId) {
@@ -3350,7 +3350,7 @@ class SkeinAppViewModel(
                 } else {
                     _uiState.update { cur ->
                         val nextArchived = cur.archivedSessions.filterNot { it.id == sessionId }
-                        val reactivated = session.copy(archived = false)
+                        val reactivated = session.copy(archived = false, pinned = false)
                         val hasInActive = cur.sessions.any { it.id == sessionId }
                         val nextSessions = if (hasInActive) {
                             cur.sessions.map { if (it.id == sessionId) reactivated else it }
@@ -3411,6 +3411,69 @@ class SkeinAppViewModel(
             client.setSessionState(session.hostId, sessionId, muted = muted).onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
             }
+        }
+    }
+
+    fun setSessionPinned(sessionId: String, pinned: Boolean) {
+        val session = _uiState.value.findSession(sessionId) ?: return
+        if (session.archived && pinned) return
+        val client = activeClient ?: return
+        val previousPinned = session.pinned
+        val targetPinned = if (session.archived) false else pinned
+        _uiState.update { cur ->
+            val nextSessions = cur.sessions.map { s ->
+                if (s.id == sessionId) s.copy(pinned = targetPinned) else s
+            }
+            val updatedState = cur.copy(sessions = nextSessions)
+            updatedState.copy(
+                groupedSessions = SidebarGroupingFallback.groupSessions(
+                    snap = updatedState.toGroupingSnapshot(),
+                    mode = updatedState.groupMode,
+                    sortOrder = updatedState.sortOrder,
+                    query = "",
+                ),
+            )
+        }
+        vmScope.launch {
+            client.setSessionState(session.hostId, sessionId, pinned = targetPinned)
+                .onSuccess { updated ->
+                    if (activeClient !== client) return@onSuccess
+                    val resolvedPinned = if (updated.id.isNotBlank()) updated.pinned else targetPinned
+                    _uiState.update { cur ->
+                        val nextSessions = cur.sessions.map { s ->
+                            if (s.id == sessionId) s.copy(pinned = resolvedPinned) else s
+                        }
+                        val updatedState = cur.copy(sessions = nextSessions)
+                        updatedState.copy(
+                            groupedSessions = SidebarGroupingFallback.groupSessions(
+                                snap = updatedState.toGroupingSnapshot(),
+                                mode = updatedState.groupMode,
+                                sortOrder = updatedState.sortOrder,
+                                query = "",
+                            ),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (activeClient !== client) return@onFailure
+                    _uiState.update { cur ->
+                        val rolledBackSessions = cur.sessions.map { s ->
+                            if (s.id == sessionId) s.copy(pinned = previousPinned) else s
+                        }
+                        val updatedState = cur.copy(
+                            sessions = rolledBackSessions,
+                            bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
+                        )
+                        updatedState.copy(
+                            groupedSessions = SidebarGroupingFallback.groupSessions(
+                                snap = updatedState.toGroupingSnapshot(),
+                                mode = updatedState.groupMode,
+                                sortOrder = updatedState.sortOrder,
+                                query = "",
+                            ),
+                        )
+                    }
+                }
         }
     }
 

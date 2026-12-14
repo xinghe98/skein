@@ -230,6 +230,79 @@ func TestSetSessionStatePreservesUpdatedAtAndOrderAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestSetSessionStatePinnedPreservesUpdatedAtAndClearsOnArchive(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "skein-pin-lifecycle.db")
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+
+	tOld := time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC)
+	tNew := tOld.Add(20 * time.Minute)
+	if err := st.UpsertProject(ctx, protocol.Project{
+		ID: "proj-pin", Name: "proj-pin", RootPath: t.TempDir(), DefaultBranch: "main",
+		CreatedAt: tOld, UpdatedAt: tNew,
+	}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	for _, s := range []protocol.Session{
+		{ID: "sess-pin-old", ProjectID: "proj-pin", Title: "Old", Harness: protocol.HarnessCodex, AccessMode: protocol.AccessFullAuto, Status: protocol.SessionIdle, CreatedAt: tOld, UpdatedAt: tOld},
+		{ID: "sess-pin-new", ProjectID: "proj-pin", Title: "New", Harness: protocol.HarnessCodex, AccessMode: protocol.AccessFullAuto, Status: protocol.SessionIdle, CreatedAt: tNew, UpdatedAt: tNew},
+	} {
+		if err := st.CreateSession(ctx, s); err != nil {
+			t.Fatalf("CreateSession %s: %v", s.ID, err)
+		}
+	}
+
+	hub := NewEventHub(32)
+	approvals := NewApprovalQueue(st, hub)
+	orch := NewOrchestrator(OrchestratorConfig{Store: st, Hub: hub, Approvals: approvals})
+	sub, unsub := hub.Subscribe(nil)
+
+	pinTrue := true
+	updated, err := orch.SetSessionState(ctx, protocol.SetSessionStateParams{
+		SessionID: "sess-pin-old",
+		Pinned:    &pinTrue,
+	})
+	if err != nil {
+		t.Fatalf("SetSessionState(pinned=true): %v", err)
+	}
+	if !updated.Pinned || !updated.UpdatedAt.Equal(tOld) {
+		t.Fatalf("expected pinned=true and UpdatedAt=%v, got pinned=%v updated=%v", tOld, updated.Pinned, updated.UpdatedAt)
+	}
+
+	select {
+	case ev := <-sub.Events():
+		if ev.Type != protocol.EventSessionUpdated || ev.SessionID != "sess-pin-old" {
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+		var payload protocol.Session
+		if err := json.Unmarshal(ev.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal EventSessionUpdated: %v", err)
+		}
+		if !payload.Pinned || !payload.UpdatedAt.Equal(tOld) {
+			t.Fatalf("broadcast mismatch: pinned=%v updated=%v", payload.Pinned, payload.UpdatedAt)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pinned EventSessionUpdated")
+	}
+
+	// Archiving a pinned session clears pinned and broadcasts pinned=false.
+	archSess, err := orch.ArchiveSession(ctx, "sess-pin-old", true)
+	if err != nil {
+		t.Fatalf("ArchiveSession(true): %v", err)
+	}
+	if !archSess.Archived || archSess.Pinned {
+		t.Fatalf("expected archived=true pinned=false, got archived=%v pinned=%v", archSess.Archived, archSess.Pinned)
+	}
+
+	unsub()
+	_ = orch.Close()
+	approvals.Close()
+	_ = st.Close()
+}
+
 func TestSleepSessionDuringWaitingApprovalRaceStaysStopped(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "skein-sleep-race.db"))

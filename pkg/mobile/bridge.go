@@ -909,7 +909,7 @@ func (b *Bridge) SleepSessionJSON(hostID, sessionID string) (string, error) {
 	return marshalJSONString(sess)
 }
 
-// SetSessionStateParamsJSON unmarshals protocol.SetSessionStateParams JSON (`session_id`, `unread`, `muted`),
+// SetSessionStateParamsJSON unmarshals protocol.SetSessionStateParams JSON (`session_id`, `unread`, `muted`, `pinned`),
 // persists the preferences on hostID, and returns the updated protocol.Session JSON.
 func (b *Bridge) SetSessionStateParamsJSON(hostID, paramsJSON string) (string, error) {
 	var params protocol.SetSessionStateParams

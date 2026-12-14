@@ -79,6 +79,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,6 +99,8 @@ import io.github.xinghe98.skein.protocol.WorkspaceBackupEntry
 import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
+import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.MarkdownText
 import io.github.xinghe98.skein.ui.components.SkeinActionPill
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
@@ -619,11 +622,58 @@ fun WorkspaceArtifactPreviewModal(
     uiState: SkeinUiState,
     actions: SkeinUiActions,
     onDismiss: () -> Unit,
+    onLinkClick: ((MarkdownLinkTarget) -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val clipboard = rememberPlatformClipboard()
     val fileSharer = rememberPlatformFileSharer()
+    val uriHandler = LocalUriHandler.current
+
+    val previewLinkContext = remember(
+        projectId,
+        worktreeId,
+        uiState.projects,
+        uiState.worktrees,
+        uiState.diffs,
+        uiState.worktreeFiles,
+    ) {
+        val project = uiState.projects.firstOrNull { it.id == projectId }
+        val wt = uiState.worktrees[projectId]?.firstOrNull { it.id == worktreeId }
+            ?: uiState.worktrees.values.flatten().firstOrNull { it.id == worktreeId }
+            ?: uiState.worktrees[projectId]?.firstOrNull { it.isMain }
+        val diffFiles = uiState.diffs[worktreeId]?.files.orEmpty()
+        val wtFiles = uiState.worktreeFiles[worktreeId].orEmpty()
+        MarkdownLinkContext(
+            worktreeRootPath = wt?.path.orEmpty(),
+            projectRootPath = project?.rootPath.orEmpty(),
+            diffFiles = diffFiles,
+            worktreeFiles = wtFiles,
+        )
+    }
+    val effectiveOnLinkClick: (MarkdownLinkTarget) -> Unit = remember(onLinkClick, uriHandler, actions, clipboard) {
+        { target ->
+            if (onLinkClick != null) {
+                onLinkClick(target)
+            } else {
+                when (target) {
+                    is MarkdownLinkTarget.WebUrl -> runCatching { uriHandler.openUri(target.url) }
+                    is MarkdownLinkTarget.DeepLink -> actions.onHandleDeepLink(target.url)
+                    is MarkdownLinkTarget.FileLink -> clipboard.copyText("path", target.file.copyTarget)
+                }
+            }
+        }
+    }
+    val imageCacheScopeKey = remember(hostId, projectId, worktreeId) {
+        "$hostId|$projectId|$worktreeId"
+    }
+    val loadWorkspaceImage: (suspend (String) -> ByteArray?)? = remember(hostId, projectId, worktreeId, actions) {
+        if (hostId.isBlank()) {
+            null
+        } else {
+            { imgPath -> actions.onReadWorkspaceFileBytes(hostId, projectId, worktreeId, imgPath) }
+        }
+    }
 
     val fileName = remember(filePath) { filePath.replace('\\', '/').substringAfterLast('/').ifBlank { filePath } }
     val isSheet = remember(fileName) { isSpreadsheetExtension(fileName) }
@@ -682,7 +732,11 @@ fun WorkspaceArtifactPreviewModal(
         }
     }
 
-    val preview = uiState.activeTablePreview?.takeIf { it.path == filePath || it.path.endsWith("/$fileName") }
+    val normalizedFilePath = remember(filePath) { filePath.replace('\\', '/') }
+    val preview = uiState.activeTablePreview?.takeIf {
+        val normPreviewPath = it.path.replace('\\', '/')
+        normPreviewPath == normalizedFilePath || normPreviewPath.endsWith("/$fileName", ignoreCase = true)
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -958,10 +1012,15 @@ fun WorkspaceArtifactPreviewModal(
                                     .padding(16.dp),
                             ) {
                                 val ext = fileExtensionLower(fileName)
-                                if (ext == "md" || ext == "markdown") {
+                                if (ext == "md" || ext == "markdown" || ext == "mdx") {
                                     MarkdownText(
                                         markdown = preview.textPreview,
+                                        linkContext = previewLinkContext,
+                                        onLinkClick = effectiveOnLinkClick,
+                                        onLoadWorkspaceImage = loadWorkspaceImage,
+                                        imageCacheScopeKey = imageCacheScopeKey,
                                         formatTableTSV = actions.onFormatTableTSV,
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
                                 } else {
                                     SelectionContainer {

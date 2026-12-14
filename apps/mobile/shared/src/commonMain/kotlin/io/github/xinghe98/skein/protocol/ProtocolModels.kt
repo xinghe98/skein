@@ -185,6 +185,7 @@ object ProtocolConstants {
     const val ATTENTION_REASON_ERROR = "error"
 
     // Sidebar session classification & sort (internal/client/sidebar_group.go)
+    const val SIDEBAR_GROUP_KIND_PINNED = "pinned"
     const val SIDEBAR_GROUP_PROJECTS = "projects"
     const val SIDEBAR_GROUP_ATTENTION = "attention"
     const val SIDEBAR_GROUP_STATUS = "status"
@@ -507,6 +508,7 @@ data class Session(
     val archived: Boolean = false,
     @SerialName("source_context") val sourceContext: SessionSourceContext? = null,
     @SerialName("parent_session_id") val parentSessionId: String = "",
+    val pinned: Boolean = false,
 )
 
 @Serializable

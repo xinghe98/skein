@@ -3555,7 +3555,7 @@ func (p *Pool) SleepSession(ctx context.Context, hostID, sessionID string) (prot
 	return sess, nil
 }
 
-// SetSessionState updates per-session unread and/or muted preference flags on hostID.
+// SetSessionState updates per-session unread, muted, and/or pinned preference flags on hostID.
 func (p *Pool) SetSessionState(ctx context.Context, hostID string, params protocol.SetSessionStateParams) (protocol.Session, error) {
 	conn, err := p.activeConn(hostID)
 	if err != nil {

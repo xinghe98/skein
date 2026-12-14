@@ -721,6 +721,8 @@ fun PeerCard(
     replyToPreview: String = "",
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
     coupledBelow: Boolean = false,
     coupledLive: Boolean = false,
 ) {
@@ -1156,6 +1158,8 @@ fun PeerCard(
                                     markdown = message.body.trim(),
                                     linkContext = linkContext,
                                     onLinkClick = onLinkClick,
+                                    onLoadWorkspaceImage = onLoadWorkspaceImage,
+                                    imageCacheScopeKey = imageCacheScopeKey,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 12.dp, vertical = 10.dp),

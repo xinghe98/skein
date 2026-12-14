@@ -239,6 +239,7 @@ const (
 	ActionSessionSleep        = "session.sleep"
 	ActionSessionToggleUnread = "session.toggle_unread"
 	ActionSessionToggleMute   = "session.toggle_mute"
+	ActionSessionTogglePin    = "session.toggle_pin"
 	ActionSessionDelete       = "session.delete"
 	ActionSessionSelect1      = "session.select_1"
 	ActionSessionSelect2      = "session.select_2"

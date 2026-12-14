@@ -291,6 +291,9 @@ func (s StateSnapshot) PeerPolicyForProject(hostID, projectID string) (protocol.
 
 func sortSessionsByUpdatedDesc(list []protocol.Session) {
 	sort.Slice(list, func(i, j int) bool {
+		if list[i].Pinned != list[j].Pinned {
+			return list[i].Pinned
+		}
 		if list[i].UpdatedAt.Equal(list[j].UpdatedAt) {
 			return list[i].ID < list[j].ID
 		}
@@ -1356,6 +1359,7 @@ func (ps *projectionStore) applySessionHistoryEventsCore(
 		if curSess, ok := ps.sessions[sid]; ok {
 			curSess.Unread = prevSess.Unread
 			curSess.Muted = prevSess.Muted
+			curSess.Pinned = prevSess.Pinned
 			if prevSess.LastSeq > curSess.LastSeq {
 				curSess.LastSeq = prevSess.LastSeq
 			}
@@ -3164,6 +3168,7 @@ func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
 		merged.UnreadApprovals = incoming.UnreadApprovals
 		merged.Unread = incoming.Unread
 		merged.Muted = incoming.Muted
+		merged.Pinned = incoming.Pinned
 		merged.Additions = incoming.Additions
 		merged.Deletions = incoming.Deletions
 	} else {
@@ -3178,6 +3183,9 @@ func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
 		}
 		if incoming.Muted {
 			merged.Muted = true
+		}
+		if incoming.Pinned {
+			merged.Pinned = true
 		}
 		if incoming.Additions != 0 {
 			merged.Additions = incoming.Additions

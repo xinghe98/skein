@@ -602,6 +602,69 @@ func TestResolveWorkspacePathSecurity(t *testing.T) {
 	}
 }
 
+func TestResolveReadablePreviewAndAgentArtifactSecurity(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("HOME", fakeHome)
+
+	wsRoot := filepath.Join(t.TempDir(), "ws")
+	if err := os.MkdirAll(filepath.Join(wsRoot, "design"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wsImg := filepath.Join(wsRoot, "design", "logo.png")
+	if err := os.WriteFile(wsImg, []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	brainConv := filepath.Join(fakeHome, ".gemini", "antigravity-cli", "brain", "conv-123")
+	if err := os.MkdirAll(filepath.Join(brainConv, ".system_generated", "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	brainImg := filepath.Join(brainConv, "illus_a.jpg")
+	brainMD := filepath.Join(brainConv, "illustration_options.md")
+	brainEnv := filepath.Join(brainConv, "secret.env")
+	brainInternalLog := filepath.Join(brainConv, ".system_generated", "logs", "snap.png")
+	for _, f := range []string{brainImg, brainMD, brainEnv, brainInternalLog} {
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	outsideImg := filepath.Join(t.TempDir(), "secret.png")
+	if err := os.WriteFile(outsideImg, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Workspace image resolves cleanly as isWorkspace=true.
+	if abs, rel, isWS, err := office.ResolveReadableImagePath(wsRoot, "design/logo.png"); err != nil || !isWS || rel != "design/logo.png" || abs == "" {
+		t.Fatalf("expected workspace image allowed, got abs=%q rel=%q isWS=%v err=%v", abs, rel, isWS, err)
+	}
+
+	// 2. Agent brain image (both native path and file:// URI) resolves cleanly as isWorkspace=false.
+	if abs, _, isWS, err := office.ResolveReadableImagePath(wsRoot, brainImg); err != nil || isWS || abs == "" {
+		t.Fatalf("expected agent brain image allowed, got abs=%q isWS=%v err=%v", abs, isWS, err)
+	}
+	fileURI := "file:///" + strings.TrimPrefix(filepath.ToSlash(brainImg), "/")
+	if abs, _, isWS, err := office.ResolveReadablePreviewPath(wsRoot, fileURI, true); err != nil || isWS || abs == "" {
+		t.Fatalf("expected file:// agent brain image allowed, got abs=%q isWS=%v err=%v", abs, isWS, err)
+	}
+
+	// 3. Agent brain Markdown allowed when allowMarkdown=true, blocked when allowMarkdown=false.
+	if abs, _, isWS, err := office.ResolveReadablePreviewPath(wsRoot, brainMD, true); err != nil || isWS || abs == "" {
+		t.Fatalf("expected agent brain md allowed when allowMarkdown=true, got err=%v", err)
+	}
+	if _, _, _, err := office.ResolveReadableImagePath(wsRoot, brainMD); err == nil {
+		t.Fatal("expected brain .md rejected by ResolveReadableImagePath")
+	}
+
+	// 4. Security boundaries: arbitrary outside image, non-previewable brain file, .system_generated, traversal all rejected.
+	for _, bad := range []string{outsideImg, brainEnv, brainInternalLog, "../secret.png"} {
+		if _, _, _, err := office.ResolveReadablePreviewPath(wsRoot, bad, true); err == nil {
+			t.Fatalf("expected %q rejected by ResolveReadablePreviewPath", bad)
+		}
+	}
+}
+
 func TestProbeOfficeToolchain(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

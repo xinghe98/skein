@@ -756,4 +756,44 @@ class GomobileStubBridgeTest {
 
             client.close()
         }
+
+    @Test
+    fun `gomobile bridge client pins sessions via setSessionStateParamsJSON, updates groupedSessions, and clears pin on archive`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val client = GomobileBridgeClient(ioDispatcher = dispatcher, snapshotDispatcher = dispatcher)
+
+            val host = HostInfo(
+                id = "host-pin-stub",
+                name = "pin-box",
+                mode = ProtocolConstants.TRANSPORT_LOCAL,
+                address = "ws://127.0.0.1:49280/ws",
+            )
+            client.restoreHosts(listOf(StoredHostRecord(host, "tok-pin")))
+            client.connectHost(host.id).getOrThrow()
+
+            val proj = client.openProjectWithName(host.id, "/srv/repos/pin", "pin-repo").getOrThrow()
+            val s1 = client.createSessionAdvanced(host.id, proj.id, title = "First").getOrThrow()
+            val s2 = client.createSessionAdvanced(host.id, proj.id, title = "Second").getOrThrow()
+            val origUpdatedAt = s1.updatedAt
+
+            val pinned = client.setSessionState(host.id, s1.id, pinned = true).getOrThrow()
+            assertTrue(pinned.pinned)
+            assertEquals(origUpdatedAt, pinned.updatedAt)
+            assertTrue(client.state.value.snapshot.sessions[s1.id]?.pinned == true)
+
+            val groups = client.groupedSessions(SessionGroupMode.PROJECTS, SessionSortOrder.UPDATED)
+            assertEquals(ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED, groups.first().kind)
+            assertEquals(listOf(s1.id), groups.first().sessionIds)
+            assertEquals(listOf(s2.id), groups.first { it.key == "project:${proj.id}" }.sessionIds)
+
+            // Archiving clears pinned flag on stub session
+            client.archiveSession(host.id, s1.id, archived = true).getOrThrow()
+            val allSessions = client.listSessions(host.id, includeArchived = true).getOrThrow()
+            val archivedS1 = allSessions.first { it.id == s1.id }
+            assertTrue(archivedS1.archived)
+            assertFalse("Archiving must clear pinned flag in Android stub", archivedS1.pinned)
+
+            client.close()
+        }
 }

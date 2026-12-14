@@ -917,5 +917,9 @@
   "timeline_live_status_running_tool": "Running tool",
   "timeline_live_status_thinking": "Thinking",
   "timeline_live_status_streaming": "Generating reply",
-  "timeline_live_status_working": "Working"
+  "timeline_live_status_working": "Working",
+  "thread_action_pin": "Pin",
+  "thread_action_unpin": "Unpin",
+  "sidebar_badge_pinned": "Pinned",
+  "sidebar_section_pinned": "Pinned"
 }

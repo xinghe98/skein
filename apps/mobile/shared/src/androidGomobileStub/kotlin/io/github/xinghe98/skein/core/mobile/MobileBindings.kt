@@ -143,6 +143,7 @@ class Bridge internal constructor(
         val status: String = "idle",
         val unread: Boolean = false,
         val muted: Boolean = false,
+        val pinned: Boolean = false,
         val createdAt: String = Instant.now().toString(),
         val updatedAt: String = Instant.now().toString(),
     )
@@ -1002,10 +1003,11 @@ class Bridge internal constructor(
     @Throws(Exception::class)
     fun archiveSession(hostID: String, sessionID: String, archived: Boolean) {
         requireConnectedHost(hostID)
-        if (!sessions.containsKey(sessionID)) {
-            throw IllegalStateException("mobile: unknown session $sessionID")
-        }
+        val existing = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
         archivedSessions[sessionID] = archived
+        if (archived && existing.pinned) {
+            sessions[sessionID] = existing.copy(pinned = false)
+        }
     }
 
     @Throws(Exception::class)
@@ -1026,7 +1028,13 @@ class Bridge internal constructor(
         val existing = sessions[sessionID] ?: throw IllegalStateException("mobile: unknown session $sessionID")
         val nextUnread = obj["unread"]?.jsonPrimitive?.booleanOrNull ?: existing.unread
         val nextMuted = obj["muted"]?.jsonPrimitive?.booleanOrNull ?: existing.muted
-        val updated = existing.copy(unread = nextUnread, muted = nextMuted)
+        val isArchived = archivedSessions[sessionID] == true
+        val nextPinned = if (isArchived) {
+            false
+        } else {
+            obj["pinned"]?.jsonPrimitive?.booleanOrNull ?: existing.pinned
+        }
+        val updated = existing.copy(unread = nextUnread, muted = nextMuted, pinned = nextPinned)
         sessions[sessionID] = updated
         notifySnapshotUpdated(true)
         return sessionToJson(updated).toString()
@@ -2260,7 +2268,9 @@ class Bridge internal constructor(
             put("status", JsonPrimitive(entry.status))
             put("unread", JsonPrimitive(entry.unread))
             put("muted", JsonPrimitive(entry.muted))
-            put("archived", JsonPrimitive(archivedSessions[entry.id] == true))
+            val isArchived = archivedSessions[entry.id] == true
+            put("pinned", JsonPrimitive(entry.pinned && !isArchived))
+            put("archived", JsonPrimitive(isArchived))
             put("created_at", JsonPrimitive(entry.createdAt))
             put("updated_at", JsonPrimitive(entry.updatedAt))
         }

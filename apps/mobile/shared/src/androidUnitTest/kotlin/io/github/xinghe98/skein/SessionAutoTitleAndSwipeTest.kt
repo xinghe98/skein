@@ -19,10 +19,18 @@ import io.github.xinghe98.skein.security.StoredHostRecord
 import io.github.xinghe98.skein.state.AppLanguage
 import io.github.xinghe98.skein.state.InMemoryAppPreferences
 import io.github.xinghe98.skein.state.SkeinAppViewModel
+import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.deriveInitialSessionTitle
+import io.github.xinghe98.skein.ui.screens.SessionSwipeActionButtonWidth
+import io.github.xinghe98.skein.ui.screens.SessionSwipeDualRevealWidth
 import io.github.xinghe98.skein.ui.screens.SessionSwipeOutcome
+import io.github.xinghe98.skein.ui.screens.SessionSwipeOverscrollPadding
+import io.github.xinghe98.skein.ui.screens.SessionSwipeSingleRevealWidth
 import io.github.xinghe98.skein.ui.screens.clampSessionSwipeOffset
 import io.github.xinghe98.skein.ui.screens.resolveSessionSwipeRelease
+import io.github.xinghe98.skein.ui.theme.SkeinTokens
+import io.github.xinghe98.skein.ui.theme.contrastRatio
+import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -473,5 +481,107 @@ class SessionAutoTitleAndSwipeTest {
                 enableSwipeArchive = false,
             ),
         )
+    }
+
+    @Test
+    fun `active dual-button swipe reveal uses 152dp reveal with 176dp overscroll while archived keeps 88dp and 112dp`() {
+        assertEquals(76f, SessionSwipeActionButtonWidth.value, 0.001f)
+        assertEquals(152f, SessionSwipeDualRevealWidth.value, 0.001f)
+        assertEquals(88f, SessionSwipeSingleRevealWidth.value, 0.001f)
+        assertEquals(24f, SessionSwipeOverscrollPadding.value, 0.001f)
+
+        // Active card: 2 buttons [Pin/Unpin] [Rename] -> 152px reveal, 176px max right overscroll
+        val activeReveal = SessionSwipeDualRevealWidth.value
+        val activeMaxRight = (SessionSwipeDualRevealWidth + SessionSwipeOverscrollPadding).value
+        val archiveTrigger = 104f
+        val maxLeft = 148f
+
+        assertEquals(152f, activeReveal, 0.001f)
+        assertEquals(176f, activeMaxRight, 0.001f)
+
+        // Linear tracking across both buttons up to 152f
+        assertEquals(76f, clampSessionSwipeOffset(76f, activeReveal, activeMaxRight, maxLeft, enableSwipeArchive = true), 0.001f)
+        assertEquals(152f, clampSessionSwipeOffset(152f, activeReveal, activeMaxRight, maxLeft, enableSwipeArchive = true), 0.001f)
+
+        // Overscroll past 152f is damped at 0.35x and caps cleanly at 176f
+        val activeDamped = clampSessionSwipeOffset(172f, activeReveal, activeMaxRight, maxLeft, enableSwipeArchive = true)
+        assertEquals(152f + 20f * 0.35f, activeDamped, 0.001f)
+        assertEquals(176f, clampSessionSwipeOffset(420f, activeReveal, activeMaxRight, maxLeft, enableSwipeArchive = true), 0.001f)
+
+        // Release threshold (42% of 152 = 63.84f), rightward fling (> 16% = 24.32f), and leftward cancel fling
+        assertEquals(
+            SessionSwipeOutcome.REVEAL_RENAME,
+            resolveSessionSwipeRelease(
+                offsetPx = 66f,
+                velocityPxPerSec = 0f,
+                renameRevealWidthPx = activeReveal,
+                archiveTriggerWidthPx = archiveTrigger,
+                enableSwipeArchive = true,
+            ),
+        )
+        assertEquals(
+            SessionSwipeOutcome.SETTLED,
+            resolveSessionSwipeRelease(
+                offsetPx = 50f,
+                velocityPxPerSec = 100f,
+                renameRevealWidthPx = activeReveal,
+                archiveTriggerWidthPx = archiveTrigger,
+                enableSwipeArchive = true,
+            ),
+        )
+        assertEquals(
+            SessionSwipeOutcome.REVEAL_RENAME,
+            resolveSessionSwipeRelease(
+                offsetPx = 30f,
+                velocityPxPerSec = 500f,
+                renameRevealWidthPx = activeReveal,
+                archiveTriggerWidthPx = archiveTrigger,
+                enableSwipeArchive = true,
+            ),
+        )
+        assertEquals(
+            SessionSwipeOutcome.SETTLED,
+            resolveSessionSwipeRelease(
+                offsetPx = 120f,
+                velocityPxPerSec = -500f,
+                renameRevealWidthPx = activeReveal,
+                archiveTriggerWidthPx = archiveTrigger,
+                enableSwipeArchive = true,
+            ),
+        )
+
+        // Archived card: single Reactivate button -> 88px reveal, 112px max right overscroll, left blocked
+        val archivedReveal = SessionSwipeSingleRevealWidth.value
+        val archivedMaxRight = (SessionSwipeSingleRevealWidth + SessionSwipeOverscrollPadding).value
+        assertEquals(88f, archivedReveal, 0.001f)
+        assertEquals(112f, archivedMaxRight, 0.001f)
+        assertEquals(88f, clampSessionSwipeOffset(88f, archivedReveal, archivedMaxRight, maxLeft, enableSwipeArchive = false), 0.001f)
+        assertEquals(112f, clampSessionSwipeOffset(300f, archivedReveal, archivedMaxRight, maxLeft, enableSwipeArchive = false), 0.001f)
+        assertEquals(0f, clampSessionSwipeOffset(-120f, archivedReveal, archivedMaxRight, maxLeft, enableSwipeArchive = false), 0.001f)
+    }
+
+    @Test
+    fun `swipe-right Pin, Rename, and archived Reactivate buttons pass WCAG AA contrast across all 6 themes`() {
+        assertEquals(6, SkeinThemeId.entries.size)
+        SkeinThemeId.entries.forEach { themeId ->
+            val colors = skeinColorsFor(themeId)
+            val pinRatio = contrastRatio(colors.accentText, colors.accent)
+            assertTrue(
+                "${themeId.name} Pin button (accentText on accent) ratio $pinRatio < 4.5",
+                pinRatio >= 4.5,
+            )
+            val renameRatio = contrastRatio(colors.text, colors.surfaceHover)
+            assertTrue(
+                "${themeId.name} Rename button (text on surfaceHover) ratio $renameRatio < 4.5",
+                renameRatio >= 4.5,
+            )
+            val reactivateBg = colors.tokens.statusDone
+            val reactivateFg = SkeinTokens.contrastInk(reactivateBg)
+            val reactivateRatio = contrastRatio(reactivateFg, reactivateBg)
+            assertTrue(
+                "${themeId.name} Reactivate button (contrastInk on statusDone) ratio $reactivateRatio < 4.5",
+                reactivateRatio >= 4.5,
+            )
+        }
     }
 }

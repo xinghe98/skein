@@ -83,6 +83,12 @@ type pendingPlanResult struct {
 	errText   string
 }
 
+type pendingPinRevert struct {
+	sessionID string
+	expected  bool
+	revertTo  bool
+}
+
 type pendingACFetchDone struct {
 	key string
 	ok  bool
@@ -179,6 +185,7 @@ type App struct {
 	pendingActionErrs           []string
 	pendingRemoteErr            string
 	pendingPlanResults          []pendingPlanResult
+	pendingPinReverts           []pendingPinRevert
 	pendingHookEvents           []pendingHookEvent
 	pendingACFilesDone          []pendingACFetchDone
 	pendingACCommandsDone       []pendingACFetchDone
@@ -2507,12 +2514,19 @@ func (app *App) rebuildFlatThreads() {
 
 	switch mode {
 	case client.SidebarGroupProjects:
+		pinnedGrp, _ := app.buildPinnedGroup(matched, sortOrder)
+		if pinnedGrp != nil && (q != "" || !app.collapsedGroups[client.SidebarGroupKindPinned]) {
+			app.flatThreads = append(app.flatThreads, pinnedGrp.Threads...)
+		}
 		for _, pg := range app.projects {
 			if q == "" && app.collapsedProjects[pg.ID] {
 				continue
 			}
 			projMatched := make([]*threadItem, 0, len(pg.Threads))
 			for _, th := range pg.Threads {
+				if th == nil || th.Pinned {
+					continue
+				}
 				if matchesQuery(pg, th) {
 					projMatched = append(projMatched, th)
 				}
@@ -2522,9 +2536,11 @@ func (app *App) rebuildFlatThreads() {
 		}
 
 	case client.SidebarGroupAttention:
-		var needsYou, working, ready []*threadItem
+		var pinned, needsYou, working, ready []*threadItem
 		for _, th := range matched {
 			switch {
+			case th.Pinned:
+				pinned = append(pinned, th)
 			case th.NeedsAttention():
 				needsYou = append(needsYou, th)
 			case app.isThreadRunning(th):
@@ -2533,9 +2549,11 @@ func (app *App) rebuildFlatThreads() {
 				ready = append(ready, th)
 			}
 		}
+		sortThreadsByOrder(pinned, sortOrder)
 		sortThreadsByOrder(needsYou, sortOrder)
 		sortThreadsByOrder(working, sortOrder)
 		sortThreadsByOrder(ready, sortOrder)
+		app.flatThreads = append(app.flatThreads, pinned...)
 		app.flatThreads = append(app.flatThreads, needsYou...)
 		app.flatThreads = append(app.flatThreads, working...)
 		app.flatThreads = append(app.flatThreads, ready...)
@@ -3933,6 +3951,13 @@ func (app *App) registerActions() {
 		return nil
 	})
 
+	reg.Register(vim.ActionSessionTogglePin, "Pin or unpin active thread", func(map[string]string) error {
+		if th := app.activeThread(); th != nil {
+			app.setThreadPinned(th, !th.Pinned)
+		}
+		return nil
+	})
+
 	reg.Register(vim.ActionSessionDelete, "Delete active session", func(map[string]string) error {
 		app.requestDeleteThread(app.activeThread())
 		return nil
@@ -4708,6 +4733,44 @@ func (app *App) setThreadMuted(th *threadItem, muted bool) {
 				SessionID: sessionID,
 				Muted:     &mu,
 			}); err != nil {
+				app.enqueueActionError(err)
+			}
+			app.poolDirty.Store(true)
+			app.invalidateUI()
+		}()
+	}
+}
+
+func (app *App) setThreadPinned(th *threadItem, pinned bool) {
+	if th == nil || th.Pinned == pinned {
+		return
+	}
+	sessionID := th.ID
+	hostID := app.resolvePoolHostID(th.HostID)
+	prevPinned := th.Pinned
+	th.Pinned = pinned
+	app.rebuildFlatThreads()
+	app.notifySidebar()
+	app.notifyShell()
+	app.notifyTimeline()
+	if app.pool != nil && hostID != "" {
+		pVal := pinned
+		app.bgWG.Add(1)
+		go func() {
+			defer app.bgWG.Done()
+			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
+			defer cancel()
+			if _, err := app.pool.SetSessionState(ctx, hostID, protocol.SetSessionStateParams{
+				SessionID: sessionID,
+				Pinned:    &pVal,
+			}); err != nil {
+				app.poolMu.Lock()
+				app.pendingPinReverts = append(app.pendingPinReverts, pendingPinRevert{
+					sessionID: sessionID,
+					expected:  pVal,
+					revertTo:  prevPinned,
+				})
+				app.poolMu.Unlock()
 				app.enqueueActionError(err)
 			}
 			app.poolDirty.Store(true)

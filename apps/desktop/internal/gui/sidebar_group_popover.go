@@ -21,6 +21,7 @@ type sidebarThreadGroup struct {
 	BadgeIsHarness bool
 	StatusBucket   string
 	IsLocalHost    bool
+	IsPinned       bool
 	Threads        []*threadItem
 }
 
@@ -368,6 +369,9 @@ func sortThreadsByOrder(threads []*threadItem, order client.SidebarSortOrder) {
 	norm := client.NormalizeSidebarSortOrder(string(order))
 	sort.SliceStable(threads, func(i, j int) bool {
 		a, b := threads[i], threads[j]
+		if a.Pinned != b.Pinned {
+			return a.Pinned
+		}
 		var primaryA, primaryB, secondaryA, secondaryB time.Time
 		if norm == client.SidebarSortCreated {
 			primaryA, primaryB = a.CreatedAt, b.CreatedAt
@@ -394,6 +398,83 @@ func (app *App) sortedThreadsForProject(pg *projectGroup) []*threadItem {
 	copy(out, pg.Threads)
 	sortThreadsByOrder(out, client.NormalizeSidebarSortOrder(app.sidebarSort))
 	return out
+}
+
+func (app *App) unpinnedThreadsForProject(pg *projectGroup) []*threadItem {
+	if pg == nil || len(pg.Threads) == 0 {
+		return nil
+	}
+	out := make([]*threadItem, 0, len(pg.Threads))
+	for _, th := range pg.Threads {
+		if th == nil || th.Pinned {
+			continue
+		}
+		out = append(out, th)
+	}
+	sortThreadsByOrder(out, client.NormalizeSidebarSortOrder(app.sidebarSort))
+	return out
+}
+
+func (app *App) buildPinnedGroup(threads []*threadItem, sortOrder client.SidebarSortOrder) (*sidebarThreadGroup, []*threadItem) {
+	if len(threads) == 0 {
+		return nil, nil
+	}
+	var pinned, unpinned []*threadItem
+	for _, th := range threads {
+		if th == nil {
+			continue
+		}
+		if th.Pinned {
+			pinned = append(pinned, th)
+		} else {
+			unpinned = append(unpinned, th)
+		}
+	}
+	if len(pinned) == 0 {
+		return nil, unpinned
+	}
+	sortThreadsByOrder(pinned, sortOrder)
+	return &sidebarThreadGroup{
+		Key:         client.SidebarGroupKindPinned,
+		CollapseKey: client.SidebarGroupKindPinned,
+		Title:       app.msgs().SidebarSectionPinned(),
+		IsPinned:    true,
+		Threads:     pinned,
+	}, unpinned
+}
+
+func (app *App) buildProjectGroups(threads []*threadItem, sortOrder client.SidebarSortOrder) []sidebarThreadGroup {
+	pinnedGrp, unpinned := app.buildPinnedGroup(threads, sortOrder)
+	byProj := make(map[string][]*threadItem, len(app.projects))
+	for _, th := range unpinned {
+		if th == nil {
+			continue
+		}
+		byProj[th.ProjectID] = append(byProj[th.ProjectID], th)
+	}
+	groups := make([]sidebarThreadGroup, 0, len(app.projects)+1)
+	if pinnedGrp != nil {
+		groups = append(groups, *pinnedGrp)
+	}
+	seen := make(map[string]bool, len(app.projects))
+	for _, pg := range app.projects {
+		if pg == nil || seen[pg.ID] {
+			continue
+		}
+		seen[pg.ID] = true
+		items := byProj[pg.ID]
+		if len(items) == 0 {
+			continue
+		}
+		sortThreadsByOrder(items, sortOrder)
+		groups = append(groups, sidebarThreadGroup{
+			Key:         pg.ID,
+			CollapseKey: "project:" + pg.ID,
+			Title:       pg.Name,
+			Threads:     items,
+		})
+	}
+	return groups
 }
 
 func (app *App) collectSidebarMatchedThreads() []*threadItem {
@@ -425,13 +506,14 @@ func (app *App) effectiveThreadStatusBucket(th *threadItem) string {
 }
 
 func (app *App) buildStatusGroups(threads []*threadItem, sortOrder client.SidebarSortOrder) []sidebarThreadGroup {
+	pinnedGrp, unpinned := app.buildPinnedGroup(threads, sortOrder)
 	m := app.msgs()
 	buckets := map[string][]*threadItem{
 		"needs_you": nil,
 		"working":   nil,
 		"settled":   nil,
 	}
-	for _, th := range threads {
+	for _, th := range unpinned {
 		b := app.effectiveThreadStatusBucket(th)
 		buckets[b] = append(buckets[b], th)
 	}
@@ -445,7 +527,10 @@ func (app *App) buildStatusGroups(threads []*threadItem, sortOrder client.Sideba
 		{key: "settled", title: m.SidebarSectionSettled()},
 	}
 
-	groups := make([]sidebarThreadGroup, 0, len(order))
+	groups := make([]sidebarThreadGroup, 0, len(order)+1)
+	if pinnedGrp != nil {
+		groups = append(groups, *pinnedGrp)
+	}
 	for _, spec := range order {
 		items := buckets[spec.key]
 		if len(items) == 0 {
@@ -537,10 +622,11 @@ func (app *App) resolveHostGroupMeta(th *threadItem) (key, title, badge string, 
 }
 
 func (app *App) buildHostGroups(threads []*threadItem, sortOrder client.SidebarSortOrder) []sidebarThreadGroup {
+	pinnedGrp, unpinned := app.buildPinnedGroup(threads, sortOrder)
 	byKey := make(map[string]*sidebarThreadGroup)
 	orderKeys := make([]string, 0, 4)
 
-	for _, th := range threads {
+	for _, th := range unpinned {
 		key, title, badge, isLocal := app.resolveHostGroupMeta(th)
 		g, ok := byKey[key]
 		if !ok {
@@ -575,12 +661,19 @@ func (app *App) buildHostGroups(threads []*threadItem, sortOrder client.SidebarS
 		}
 		return groups[i].Key < groups[j].Key
 	})
+	if pinnedGrp != nil {
+		out := make([]sidebarThreadGroup, 0, len(groups)+1)
+		out = append(out, *pinnedGrp)
+		out = append(out, groups...)
+		return out
+	}
 	return groups
 }
 
 func (app *App) buildHarnessGroups(threads []*threadItem, sortOrder client.SidebarSortOrder) []sidebarThreadGroup {
+	pinnedGrp, unpinned := app.buildPinnedGroup(threads, sortOrder)
 	byKind := make(map[protocol.HarnessKind][]*threadItem)
-	for _, th := range threads {
+	for _, th := range unpinned {
 		kind := th.Harness
 		if kind == "" {
 			kind = protocol.HarnessCodex
@@ -596,7 +689,10 @@ func (app *App) buildHarnessGroups(threads []*threadItem, sortOrder client.Sideb
 		protocol.HarnessDroid,
 	}
 	seen := make(map[protocol.HarnessKind]bool, len(canonical))
-	groups := make([]sidebarThreadGroup, 0, len(byKind))
+	groups := make([]sidebarThreadGroup, 0, len(byKind)+1)
+	if pinnedGrp != nil {
+		groups = append(groups, *pinnedGrp)
+	}
 
 	appendKind := func(kind protocol.HarnessKind) {
 		items := byKind[kind]
@@ -643,6 +739,8 @@ func (app *App) buildSidebarGroupsForMode(mode client.SidebarGroupMode) []sideba
 	}
 	sortOrder := client.NormalizeSidebarSortOrder(app.sidebarSort)
 	switch mode {
+	case client.SidebarGroupProjects:
+		return app.buildProjectGroups(allMatched, sortOrder)
 	case client.SidebarGroupStatus:
 		return app.buildStatusGroups(allMatched, sortOrder)
 	case client.SidebarGroupHost:
@@ -716,6 +814,21 @@ func (app *App) renderSidebarCollapsibleGroupByKey(
 				s.TextColor(s.Palette.TextMuted),
 				s.GroupHover(s.TextColor(s.Palette.Text)),
 			)
+
+			ui.Show(func() bool {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				ensureString(&app.sidebarQuery).Get()
+				g, ok := resolveGroup()
+				return ok && g.IsPinned
+			}, func() {
+				ui.Icon(iconPin).Style(
+					s.Width(11),
+					s.Height(11),
+					s.NoShrink(true),
+					s.TextColor(s.Palette.Accent),
+				)
+			})
 
 			ui.Show(func() bool {
 				app.sidebarRev.Get()

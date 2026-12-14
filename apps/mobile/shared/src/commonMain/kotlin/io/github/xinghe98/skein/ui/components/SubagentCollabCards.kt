@@ -559,6 +559,10 @@ internal fun SubagentCollabSection(
     turnActive: Boolean,
     onToggleItem: (String) -> Unit,
     modifier: Modifier = Modifier,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
 ) {
     if (subagents.isEmpty()) return
 
@@ -613,6 +617,10 @@ internal fun SubagentCollabSection(
                     expandedItemIds = expandedItemIds,
                     turnActive = turnActive,
                     onToggleItem = onToggleItem,
+                    linkContext = linkContext,
+                    onLinkClick = onLinkClick,
+                    onLoadWorkspaceImage = onLoadWorkspaceImage,
+                    imageCacheScopeKey = imageCacheScopeKey,
                 )
             }
 
@@ -678,6 +686,10 @@ private fun CollabCardRowWithDrawer(
     expandedItemIds: Map<String, Boolean>,
     turnActive: Boolean,
     onToggleItem: (String) -> Unit,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
 ) {
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
@@ -781,6 +793,10 @@ private fun CollabCardRowWithDrawer(
                         item = target,
                         fallbackOrdinal = targetOrdinal,
                         turnActive = turnActive,
+                        linkContext = linkContext,
+                        onLinkClick = onLinkClick,
+                        onLoadWorkspaceImage = onLoadWorkspaceImage,
+                        imageCacheScopeKey = imageCacheScopeKey,
                     )
                 }
             }
@@ -800,6 +816,10 @@ internal fun ColleagueExpandedDrawerItem(
     expanded: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
 ) {
     val reducedMotion = rememberReducedMotion()
     Column(
@@ -824,6 +844,10 @@ internal fun ColleagueExpandedDrawerItem(
                 item = item,
                 fallbackOrdinal = fallbackOrdinal,
                 turnActive = turnActive,
+                linkContext = linkContext,
+                onLinkClick = onLinkClick,
+                onLoadWorkspaceImage = onLoadWorkspaceImage,
+                imageCacheScopeKey = imageCacheScopeKey,
             )
         }
     }
@@ -1426,6 +1450,10 @@ internal fun ColleagueLedgerDrawer(
     fallbackOrdinal: Int,
     turnActive: Boolean,
     modifier: Modifier = Modifier,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1670,7 +1698,11 @@ internal fun ColleagueLedgerDrawer(
                                     }
                                     MarkdownText(
                                         markdown = sec.body.trim(),
+                                        linkContext = linkContext,
+                                        onLinkClick = onLinkClick,
                                         compactMuted = false,
+                                        onLoadWorkspaceImage = onLoadWorkspaceImage,
+                                        imageCacheScopeKey = imageCacheScopeKey,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
@@ -1678,7 +1710,11 @@ internal fun ColleagueLedgerDrawer(
                         } else if (!skipSynthesizedTaskBody && !collab?.brief.isNullOrBlank()) {
                             MarkdownText(
                                 markdown = collab!!.brief.trim(),
+                                linkContext = linkContext,
+                                onLinkClick = onLinkClick,
                                 compactMuted = false,
+                                onLoadWorkspaceImage = onLoadWorkspaceImage,
+                                imageCacheScopeKey = imageCacheScopeKey,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         } else if (subTasks.isEmpty() && summary.isNotBlank()) {
@@ -1834,7 +1870,11 @@ internal fun ColleagueLedgerDrawer(
                                                     }
                                                     MarkdownText(
                                                         markdown = sec.body.trim(),
+                                                        linkContext = linkContext,
+                                                        onLinkClick = onLinkClick,
                                                         compactMuted = true,
+                                                        onLoadWorkspaceImage = onLoadWorkspaceImage,
+                                                        imageCacheScopeKey = imageCacheScopeKey,
                                                         modifier = Modifier.fillMaxWidth(),
                                                     )
                                                 }
@@ -1893,7 +1933,11 @@ internal fun ColleagueLedgerDrawer(
                     ) {
                         MarkdownText(
                             markdown = fu.text.trim(),
+                            linkContext = linkContext,
+                            onLinkClick = onLinkClick,
                             compactMuted = false,
+                            onLoadWorkspaceImage = onLoadWorkspaceImage,
+                            imageCacheScopeKey = imageCacheScopeKey,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -1920,7 +1964,11 @@ internal fun ColleagueLedgerDrawer(
                                 if (handoff.isNotEmpty()) {
                                     MarkdownText(
                                         markdown = handoff,
+                                        linkContext = linkContext,
+                                        onLinkClick = onLinkClick,
                                         compactMuted = false,
+                                        onLoadWorkspaceImage = onLoadWorkspaceImage,
+                                        imageCacheScopeKey = imageCacheScopeKey,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 } else if (updates.isNotEmpty()) {
@@ -1946,7 +1994,11 @@ internal fun ColleagueLedgerDrawer(
                                 ) {
                                     MarkdownText(
                                         markdown = errBody,
+                                        linkContext = linkContext,
+                                        onLinkClick = onLinkClick,
                                         compactMuted = false,
+                                        onLoadWorkspaceImage = onLoadWorkspaceImage,
+                                        imageCacheScopeKey = imageCacheScopeKey,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -2187,6 +2239,10 @@ internal fun CollabFollowUpDetailPanel(
     item: ActivityItem,
     railTint: Color,
     modifier: Modifier = Modifier,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -2264,7 +2320,11 @@ internal fun CollabFollowUpDetailPanel(
                     if (noteBody.isNotEmpty()) {
                         MarkdownText(
                             markdown = noteBody,
+                            linkContext = linkContext,
+                            onLinkClick = onLinkClick,
                             compactMuted = false,
+                            onLoadWorkspaceImage = onLoadWorkspaceImage,
+                            imageCacheScopeKey = imageCacheScopeKey,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 30.dp),

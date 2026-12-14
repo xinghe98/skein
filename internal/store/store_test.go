@@ -682,10 +682,10 @@ VALUES ('sess_legacy', 'proj_mig', 'wt_mig', 'local', 'Legacy V1 Session', 'code
 		t.Fatalf("reopened GetSession mismatch: sess=%+v err=%v", gotReopened, err)
 	}
 
-	// Verify schema_migrations recorded versions [1..10].
+	// Verify schema_migrations recorded versions [1..11].
 	versions := readAppliedSchemaVersions(t, ctx, dbPath)
-	if len(versions) != 10 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 || versions[4] != 5 || versions[5] != 6 || versions[6] != 7 || versions[7] != 8 || versions[8] != 9 || versions[9] != 10 {
-		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9 10]", versions)
+	if len(versions) != 11 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 || versions[4] != 5 || versions[5] != 6 || versions[6] != 7 || versions[7] != 8 || versions[8] != 9 || versions[9] != 10 || versions[10] != 11 {
+		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9 10 11]", versions)
 	}
 }
 
@@ -873,8 +873,8 @@ VALUES ('sess_forked', 'proj_fork', 'wt_fork', 'local', 'sess_root', 'Existing F
 	}
 
 	versions := readAppliedSchemaVersions(t, ctx, dbPath)
-	if len(versions) != 10 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 || versions[4] != 5 || versions[5] != 6 || versions[6] != 7 || versions[7] != 8 || versions[8] != 9 || versions[9] != 10 {
-		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9 10]", versions)
+	if len(versions) != 11 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 || versions[4] != 5 || versions[5] != 6 || versions[6] != 7 || versions[7] != 8 || versions[8] != 9 || versions[9] != 10 || versions[10] != 11 {
+		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9 10 11]", versions)
 	}
 }
 
@@ -913,8 +913,8 @@ func TestStoreMigrateIdempotentWhenColumnAlreadyPresent(t *testing.T) {
 	}
 
 	versions := readAppliedSchemaVersions(t, ctx, dbPath)
-	if len(versions) != 10 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 || versions[4] != 5 || versions[5] != 6 || versions[6] != 7 || versions[7] != 8 || versions[8] != 9 || versions[9] != 10 {
-		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9 10]", versions)
+	if len(versions) != 11 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 || versions[4] != 5 || versions[5] != 6 || versions[6] != 7 || versions[7] != 8 || versions[8] != 9 || versions[9] != 10 || versions[10] != 11 {
+		t.Fatalf("schema_migrations versions = %v, want [1 2 3 4 5 6 7 8 9 10 11]", versions)
 	}
 }
 
@@ -1106,7 +1106,7 @@ func TestUpdateSessionPrefsAndPreservingEventKeepUpdatedAtAndOrder(t *testing.T)
 	}
 
 	tVal := true
-	updated, err := st.UpdateSessionPrefs(ctx, sessOld.ID, &tVal, &tVal)
+	updated, err := st.UpdateSessionPrefs(ctx, sessOld.ID, &tVal, &tVal, nil)
 	if err != nil {
 		t.Fatalf("UpdateSessionPrefs: %v", err)
 	}
@@ -1167,6 +1167,81 @@ func TestUpdateSessionPrefsAndPreservingEventKeepUpdatedAtAndOrder(t *testing.T)
 	}
 	if !afterTurn.UpdatedAt.After(tNewer) {
 		t.Fatalf("expected EventTurnStarted to advance UpdatedAt past %v, got %v", tNewer, afterTurn.UpdatedAt)
+	}
+}
+
+func TestSessionPinPersistenceAndArchiveClear(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "pin-prefs.db")
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	tOld := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	tNew := tOld.Add(15 * time.Minute)
+	if err := st.UpsertProject(ctx, protocol.Project{
+		ID: "proj_pin", HostID: "local", Name: "skein", RootPath: "/workspace/skein", DefaultBranch: "main",
+		CreatedAt: tOld, UpdatedAt: tNew,
+	}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	for _, s := range []protocol.Session{
+		{ID: "sess_old", ProjectID: "proj_pin", HostID: "local", Title: "Old", Harness: protocol.HarnessCodex, AccessMode: protocol.AccessFullAuto, Status: protocol.SessionIdle, CreatedAt: tOld, UpdatedAt: tOld},
+		{ID: "sess_new", ProjectID: "proj_pin", HostID: "local", Title: "New", Harness: protocol.HarnessCodex, AccessMode: protocol.AccessFullAuto, Status: protocol.SessionIdle, CreatedAt: tNew, UpdatedAt: tNew},
+	} {
+		if err := st.CreateSession(ctx, s); err != nil {
+			t.Fatalf("CreateSession %s: %v", s.ID, err)
+		}
+	}
+
+	pinTrue := true
+	pinned, err := st.UpdateSessionPrefs(ctx, "sess_old", nil, nil, &pinTrue)
+	if err != nil {
+		t.Fatalf("UpdateSessionPrefs(pinned=true): %v", err)
+	}
+	if !pinned.Pinned || !pinned.UpdatedAt.Equal(tOld) {
+		t.Fatalf("expected pinned=true with UpdatedAt=%v, got pinned=%v updated=%v", tOld, pinned.Pinned, pinned.UpdatedAt)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	list, err := reopened.ListSessions(ctx, "proj_pin", false)
+	if err != nil || len(list) != 2 || list[0].ID != "sess_old" || !list[0].Pinned {
+		t.Fatalf("expected pinned sess_old first after reopen, got %+v err=%v", list, err)
+	}
+	if !list[0].UpdatedAt.Equal(tOld) {
+		t.Fatalf("expected sess_old UpdatedAt preserved as %v, got %v", tOld, list[0].UpdatedAt)
+	}
+
+	// Unpin restores chronological UpdatedAt order.
+	pinFalse := false
+	unpinned, err := reopened.UpdateSessionPrefs(ctx, "sess_old", nil, nil, &pinFalse)
+	if err != nil || unpinned.Pinned || !unpinned.UpdatedAt.Equal(tOld) {
+		t.Fatalf("UpdateSessionPrefs(pinned=false): pinned=%v updated=%v err=%v", unpinned.Pinned, unpinned.UpdatedAt, err)
+	}
+	list, err = reopened.ListSessions(ctx, "proj_pin", false)
+	if err != nil || len(list) != 2 || list[0].ID != "sess_new" {
+		t.Fatalf("expected sess_new first after unpin, got %+v err=%v", list, err)
+	}
+
+	// Archiving clears pinned.
+	if _, err := reopened.UpdateSessionPrefs(ctx, "sess_old", nil, nil, &pinTrue); err != nil {
+		t.Fatalf("re-pin before archive: %v", err)
+	}
+	if err := reopened.ArchiveSession(ctx, "sess_old", true); err != nil {
+		t.Fatalf("ArchiveSession(true): %v", err)
+	}
+	got, err := reopened.GetSession(ctx, "sess_old")
+	if err != nil || !got.Archived || got.Pinned {
+		t.Fatalf("expected archived=true pinned=false, got archived=%v pinned=%v err=%v", got.Archived, got.Pinned, err)
 	}
 }
 
@@ -2220,7 +2295,7 @@ func TestAppendEventTurnCompletedAutoMarksUnreadAndTurnStartedClears(t *testing.
 		t.Fatalf("after max_tokens: status=%q unread=%v, want idle/true", got.Status, got.Unread)
 	}
 	fVal := false
-	updated, err := st.UpdateSessionPrefs(ctx, sess.ID, &fVal, nil)
+	updated, err := st.UpdateSessionPrefs(ctx, sess.ID, &fVal, nil, nil)
 	if err != nil || updated.Unread {
 		t.Fatalf("UpdateSessionPrefs(unread=false): unread=%v err=%v", updated.Unread, err)
 	}

@@ -808,6 +808,22 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := en.SessionActionArchive(); got != "Archive" || zh.SessionActionArchive() != "归档" {
 		t.Fatalf("SessionActionArchive unexpected: en=%q zh=%q", en.SessionActionArchive(), zh.SessionActionArchive())
 	}
+	// Verify Session Pinning bilingual entries.
+	if got := en.SessionActionPin(); got != "Pin" || zh.SessionActionPin() != "置顶" {
+		t.Fatalf("SessionActionPin unexpected: en=%q zh=%q", en.SessionActionPin(), zh.SessionActionPin())
+	}
+	if got := en.SessionActionUnpin(); got != "Unpin" || zh.SessionActionUnpin() != "取消置顶" {
+		t.Fatalf("SessionActionUnpin unexpected: en=%q zh=%q", en.SessionActionUnpin(), zh.SessionActionUnpin())
+	}
+	if got := en.SidebarBadgePinned(); got != "Pinned" || zh.SidebarBadgePinned() != "已置顶" {
+		t.Fatalf("SidebarBadgePinned unexpected: en=%q zh=%q", en.SidebarBadgePinned(), zh.SidebarBadgePinned())
+	}
+	if got := en.SidebarSectionPinned(); got != "Pinned" || zh.SidebarSectionPinned() != "置顶" {
+		t.Fatalf("SidebarSectionPinned unexpected: en=%q zh=%q", en.SidebarSectionPinned(), zh.SidebarSectionPinned())
+	}
+	if got := en.ActionDescSessionTogglePin(); got != "Pin or unpin active thread" || zh.ActionDescSessionTogglePin() != "置顶或取消置顶当前会话" {
+		t.Fatalf("ActionDescSessionTogglePin unexpected: en=%q zh=%q", en.ActionDescSessionTogglePin(), zh.ActionDescSessionTogglePin())
+	}
 	if got := en.SessionActionReactivate(); got != "Reactivate" || zh.SessionActionReactivate() != "重新激活" {
 		t.Fatalf("SessionActionReactivate unexpected: en=%q zh=%q", en.SessionActionReactivate(), zh.SessionActionReactivate())
 	}

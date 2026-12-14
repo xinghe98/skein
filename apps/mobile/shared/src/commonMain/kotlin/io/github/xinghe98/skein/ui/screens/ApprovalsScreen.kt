@@ -38,7 +38,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -48,6 +51,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +64,8 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
+import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.RiskBoundaryBadge
 import io.github.xinghe98.skein.ui.components.SkeinBackButton
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
@@ -71,9 +77,12 @@ import io.github.xinghe98.skein.ui.components.SkeinStatusBannerPill
 import io.github.xinghe98.skein.ui.components.SkeinTopBar
 import io.github.xinghe98.skein.ui.components.StructuredQuestionTrayCard
 import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
+import io.github.xinghe98.skein.ui.components.collectRecentPreviewArtifactPaths
+import io.github.xinghe98.skein.ui.components.isPreviewableArtifactExtension
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
+import io.github.xinghe98.skein.ui.screens.review.WorkspaceArtifactPreviewModal
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
@@ -81,6 +90,13 @@ import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import org.jetbrains.compose.ui.tooling.preview.Preview
+
+private data class ApprovalArtifactPreviewTarget(
+    val hostId: String,
+    val projectId: String,
+    val worktreeId: String,
+    val filePath: String,
+)
 
 @Composable
 fun ApprovalsScreen(
@@ -92,8 +108,10 @@ fun ApprovalsScreen(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
+    val uriHandler = LocalUriHandler.current
     val sessionsById = remember(uiState.sessions) { uiState.sessions.associateBy { it.id } }
     val projectsById = remember(uiState.projects) { uiState.projects.associateBy { it.id } }
+    var activePreview by remember { mutableStateOf<ApprovalArtifactPreviewTarget?>(null) }
 
     val syncingHost = uiState.syncingHosts.firstOrNull()
     val syncProgress: Float? = syncingHost?.takeIf { it.syncTargetSeq > 0L }?.let {
@@ -241,6 +259,84 @@ fun ApprovalsScreen(
                             ),
                     ) {
                         if (req.isQuestion) {
+                            val reqHostId = uiState.resolveHostId(session?.hostId.orEmpty())
+                            val reqProjectId = session?.projectId.orEmpty()
+                            val reqWorktreeId = session?.worktreeId.orEmpty()
+                            val reqWorktree = uiState.worktreeForSession(req.sessionId)
+                            val reqProject = reqProjectId.takeIf { it.isNotBlank() }?.let { projectsById[it] }
+                            val reqDiffFiles = uiState.diffForSession(req.sessionId)?.files.orEmpty()
+                            val reqWorktreeFiles = uiState.worktreeFiles[reqWorktreeId].orEmpty()
+                            val reqTimeline = uiState.timelines[req.sessionId]
+                            val reqWorkspaceArtifacts = uiState.artifactsForWorkspace(reqHostId, reqProjectId, reqWorktreeId)
+                            val reqLinkContext = remember(
+                                reqWorktree?.path,
+                                reqProject?.rootPath,
+                                reqDiffFiles,
+                                reqWorktreeFiles,
+                            ) {
+                                MarkdownLinkContext(
+                                    worktreeRootPath = reqWorktree?.path.orEmpty(),
+                                    projectRootPath = reqProject?.rootPath.orEmpty(),
+                                    diffFiles = reqDiffFiles,
+                                    worktreeFiles = reqWorktreeFiles,
+                                )
+                            }
+                            val reqRecentArtifacts = remember(
+                                reqTimeline,
+                                reqDiffFiles,
+                                reqWorktreeFiles,
+                                reqWorkspaceArtifacts,
+                            ) {
+                                collectRecentPreviewArtifactPaths(
+                                    timeline = reqTimeline,
+                                    diffFiles = reqDiffFiles,
+                                    worktreeFiles = reqWorktreeFiles,
+                                    workspaceArtifactPaths = reqWorkspaceArtifacts?.artifacts?.map { it.path }.orEmpty(),
+                                )
+                            }
+                            val reqLoadImage: (suspend (String) -> ByteArray?)? = remember(
+                                reqHostId,
+                                reqProjectId,
+                                reqWorktreeId,
+                                actions,
+                            ) {
+                                if (reqHostId.isBlank()) {
+                                    null
+                                } else {
+                                    { imgPath ->
+                                        actions.onReadWorkspaceFileBytes(
+                                            reqHostId,
+                                            reqProjectId,
+                                            reqWorktreeId,
+                                            imgPath,
+                                        )
+                                    }
+                                }
+                            }
+                            val reqOnLinkClick: (MarkdownLinkTarget) -> Unit = remember(
+                                reqHostId,
+                                reqProjectId,
+                                reqWorktreeId,
+                                uriHandler,
+                                actions,
+                            ) {
+                                { target ->
+                                    when (target) {
+                                        is MarkdownLinkTarget.WebUrl -> runCatching { uriHandler.openUri(target.url) }
+                                        is MarkdownLinkTarget.DeepLink -> actions.onHandleDeepLink(target.url)
+                                        is MarkdownLinkTarget.FileLink -> {
+                                            if (reqHostId.isNotBlank() && isPreviewableArtifactExtension(target.file.fileName)) {
+                                                activePreview = ApprovalArtifactPreviewTarget(
+                                                    hostId = reqHostId,
+                                                    projectId = reqProjectId,
+                                                    worktreeId = reqWorktreeId,
+                                                    filePath = target.file.attachPath.ifBlank { target.file.displayPath },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             StructuredQuestionTrayCard(
                                 approval = req,
                                 isSyncing = uiState.isAnyHostSyncing,
@@ -249,6 +345,23 @@ fun ApprovalsScreen(
                                 onSubmit = { answers -> actions.onRespondQuestion(req, answers, false) },
                                 onCancel = { actions.onRespondQuestion(req, emptyList(), true) },
                                 modifier = Modifier.fillMaxWidth(),
+                                linkContext = reqLinkContext,
+                                onLinkClick = reqOnLinkClick,
+                                onLoadWorkspaceImage = reqLoadImage,
+                                imageCacheScopeKey = "$reqHostId|$reqProjectId|$reqWorktreeId",
+                                recentArtifactPaths = reqRecentArtifacts,
+                                onPreviewArtifactPath = if (reqHostId.isNotBlank()) {
+                                    { path ->
+                                        activePreview = ApprovalArtifactPreviewTarget(
+                                            hostId = reqHostId,
+                                            projectId = reqProjectId,
+                                            worktreeId = reqWorktreeId,
+                                            filePath = path,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                             )
                         } else {
                             ApprovalQueueRow(
@@ -266,6 +379,35 @@ fun ApprovalsScreen(
                 }
             }
         }
+    }
+
+    val previewTarget = activePreview
+    if (previewTarget != null) {
+        WorkspaceArtifactPreviewModal(
+            hostId = previewTarget.hostId,
+            projectId = previewTarget.projectId,
+            worktreeId = previewTarget.worktreeId,
+            filePath = previewTarget.filePath,
+            uiState = uiState,
+            actions = actions,
+            onDismiss = {
+                activePreview = null
+                actions.onClearTablePreview()
+            },
+            onLinkClick = { target ->
+                when (target) {
+                    is MarkdownLinkTarget.WebUrl -> runCatching { uriHandler.openUri(target.url) }
+                    is MarkdownLinkTarget.DeepLink -> actions.onHandleDeepLink(target.url)
+                    is MarkdownLinkTarget.FileLink -> {
+                        if (isPreviewableArtifactExtension(target.file.fileName)) {
+                            activePreview = previewTarget.copy(
+                                filePath = target.file.attachPath.ifBlank { target.file.displayPath },
+                            )
+                        }
+                    }
+                }
+            },
+        )
     }
 }
 

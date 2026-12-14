@@ -1011,7 +1011,7 @@ func (app *App) configureMarkdownOptions() {
 	linkMenu := func(m *ui.Menu, dest string) { app.buildMarkdownLinkMenu(m, dest) }
 	preview := func(dest string) func(tip ui.Element) { return app.buildMarkdownLinkPreview(dest) }
 	codeBlock := func(b *markdown.CodeBlockView) { app.renderUnifiedCodeBlock(b) }
-	loadImg := func(rawURL string) (ui.ImageSource, error) { return app.loadMarkdownImage(rawURL) }
+	loadImg := func(rawURL string) (ui.ImageSource, error) { return app.loadMarkdownImageAsyncSafe(rawURL) }
 	customBlock := func(d *parser.Document, i int) bool { return app.renderMarkdownCustomBlock(d, i) }
 
 	app.mdOpts.OnLink = onLink
@@ -1056,6 +1056,7 @@ func (app *App) configureMarkdownOptions() {
 	app.mdPreviewOpts.Preview = preview
 	app.mdPreviewOpts.CodeBlock = codeBlock
 	app.mdPreviewOpts.LoadImage = loadImg
+	app.mdPreviewOpts.Block = customBlock
 }
 
 func (app *App) ensureMarkdownLinkIndex() *markdownLinkIndex {

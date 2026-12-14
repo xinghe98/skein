@@ -917,5 +917,9 @@
   "timeline_live_status_running_tool": "正在调用工具",
   "timeline_live_status_thinking": "正在思考",
   "timeline_live_status_streaming": "正在输出",
-  "timeline_live_status_working": "处理中"
+  "timeline_live_status_working": "处理中",
+  "thread_action_pin": "置顶",
+  "thread_action_unpin": "取消置顶",
+  "sidebar_badge_pinned": "已置顶",
+  "sidebar_section_pinned": "置顶"
 }

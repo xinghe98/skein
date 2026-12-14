@@ -1,6 +1,11 @@
 package io.github.xinghe98.skein.ui.components
 
 import io.github.xinghe98.skein.protocol.DiffFileStat
+import io.github.xinghe98.skein.protocol.SessionTimeline
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 data class MarkdownLinkContext(
     val worktreeRootPath: String = "",
@@ -607,7 +612,7 @@ fun formatFileSizeBytes(bytes: Long): String {
 
 private val SPREADSHEET_EXTENSIONS = setOf("xlsx", "xls", "xlsm", "ods", "csv", "tsv")
 private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
-private val DOCUMENT_PREVIEW_EXTENSIONS = setOf("docx", "doc", "odt", "rtf", "md", "markdown", "txt")
+private val DOCUMENT_PREVIEW_EXTENSIONS = setOf("docx", "doc", "odt", "rtf", "md", "markdown", "mdx", "txt")
 private val OFFICE_DELIVERABLE_EXTENSIONS = setOf(
     "xlsx", "xls", "xlsm", "ods", "csv", "tsv",
     "docx", "doc", "odt", "rtf",
@@ -633,3 +638,928 @@ private val RECOGNIZED_FILE_EXTENSIONS = setOf(
     "png", "jpg", "jpeg", "webp", "gif", "bmp",
     "mp3", "mp4", "zip",
 )
+
+// -----------------------------------------------------------------------------
+// Markdown Inline Image Extraction & Artifact Preview Matching (Pure KMP)
+// Mirrors pkg/protocol/markdown_images.go
+// -----------------------------------------------------------------------------
+
+data class MarkdownImageRef(
+    val rawUrl: String,
+    val normalizedPath: String,
+    val alt: String,
+    val explicit: Boolean,
+    val standalone: Boolean,
+)
+
+private val DISALLOWED_IMAGE_URI_SCHEMES = setOf(
+    "http", "https", "mailto", "skein", "javascript", "data",
+    "vbscript", "tel", "about", "blob", "ftp", "ftps", "ssh", "ws", "wss",
+)
+
+private val INLINE_IMAGE_FAST_EXTENSIONS = listOf(
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg",
+)
+
+private val BARE_PATH_STOP_CJK_PUNCT = setOf(
+    '，', '。', '；', '：', '！', '？', '（', '）', '【', '】', '、', '“', '”', '‘', '’', '《', '》', '「', '」', '『', '』',
+)
+
+private val INLINE_CODE_IMAGE_FORBIDDEN_CHARS = setOf(
+    ' ', '\t', '\r', '\n', '\u0000', '\'', '"', '`', '(', ')', '*', '?', '|', ';', '=', ',', '&', '!', '<', '>', '[', ']', '{', '}',
+)
+
+private val MENTIONED_ARTIFACT_TOKEN_REGEX = Regex(
+    """(?<![A-Za-z0-9_])([A-Za-z0-9_.\-/\\]+?\.(?:md|markdown|mdx|txt|png|jpg|jpeg|webp|gif|bmp|xlsx|xls|xlsm|ods|csv|tsv|docx|doc|odt|rtf|pdf|pptx|ppt|odp))(?![A-Za-z0-9_])""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val EMBEDDED_PREVIEW_PATH_REGEX = Regex(
+    """(?:file://[^\s"'`<>()\[\]{}|;，。；：！？（）【】、]+|(?:[A-Za-z]:[\\/]|/)[^\s"'`<>()\[\]{}|;，。；：！？（）【】、]+?\.(?:md|markdown|mdx|txt|png|jpg|jpeg|webp|gif|bmp|xlsx|xls|xlsm|ods|csv|tsv|docx|doc|odt|rtf|pdf|pptx|ppt|odp))""",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun isAsciiAlpha(c: Char): Boolean = c in 'a'..'z' || c in 'A'..'Z'
+
+private fun isAsciiDigit(c: Char): Boolean = c in '0'..'9'
+
+private fun isAsciiWhitespace(c: Char): Boolean = c == ' ' || c == '\t' || c == '\r' || c == '\n'
+
+private fun hasDisallowedImageUriScheme(raw: String): Boolean {
+    val colon = raw.indexOf(':')
+    if (colon < 2) return false
+    val scheme = raw.substring(0, colon)
+    if (!isAsciiAlpha(scheme[0])) return false
+    for (i in 1 until scheme.length) {
+        val c = scheme[i]
+        if (!isAsciiAlpha(c) && !isAsciiDigit(c) && c != '+' && c != '-' && c != '.') {
+            return false
+        }
+    }
+    val lower = scheme.lowercase()
+    if (lower == "file") return false
+    if (lower in DISALLOWED_IMAGE_URI_SCHEMES) return true
+    return raw.startsWith("://", startIndex = colon)
+}
+
+private fun cleanSlashPath(raw: String): String {
+    if (raw.isEmpty()) return "."
+    val rooted = raw.startsWith("/")
+    val parts = raw.split('/')
+    val stack = ArrayList<String>(parts.size)
+    for (seg in parts) {
+        when {
+            seg.isEmpty() || seg == "." -> continue
+            seg == ".." -> {
+                if (stack.isNotEmpty() && stack.last() != "..") {
+                    stack.removeAt(stack.lastIndex)
+                } else if (!rooted) {
+                    stack.add("..")
+                }
+            }
+            else -> stack.add(seg)
+        }
+    }
+    return when {
+        rooted -> "/" + stack.joinToString("/")
+        stack.isEmpty() -> "."
+        else -> stack.joinToString("/")
+    }
+}
+
+private fun hasParentTraversalSegment(path: String): Boolean =
+    path.replace('\\', '/').split('/').any { it == ".." }
+
+private fun rawHasParentTraversal(raw: String): Boolean {
+    var s = raw.trim()
+    if (s.startsWith("<") && s.endsWith(">") && s.length >= 2) {
+        s = s.substring(1, s.length - 1).trim()
+    }
+    val qOrHash = s.indexOfAny(charArrayOf('?', '#'))
+    if (qOrHash >= 0) s = s.substring(0, qOrHash)
+    if (s.startsWith("file://", ignoreCase = true)) {
+        s = s.substring("file://".length)
+        if (s.startsWith("localhost/", ignoreCase = true)) {
+            s = s.substring("localhost".length)
+        }
+    }
+    val decoded = if (s.contains('%')) percentDecodeUtf8(s) else s
+    return hasParentTraversalSegment(decoded)
+}
+
+private fun isRestrictedAgentArtifactSubpath(path: String): Boolean {
+    val segments = path.replace('\\', '/').lowercase().split('/')
+    return segments.any { it == ".system_generated" || it == ".git" }
+}
+
+private fun stripAngleBracketsAndQueryFragment(raw: String): String {
+    var s = raw.trim()
+    if (s.startsWith("<") && s.endsWith(">") && s.length >= 2) {
+        s = s.substring(1, s.length - 1).trim()
+    }
+    val qOrHash = s.indexOfAny(charArrayOf('?', '#'))
+    if (qOrHash >= 0) {
+        s = s.substring(0, qOrHash)
+    }
+    return s.trim()
+}
+
+/**
+ * Strips optional `<...>` wrappers, `file://` / `file://localhost/` schemes, query/fragment
+ * suffixes, leading slashes before Windows drive letters, and percent-encoding, returning a
+ * clean slash-separated path. External non-file URI schemes return `null`.
+ */
+fun normalizeImageReferenceUrl(raw: String): String? {
+    var s = raw.trim()
+    if (s.isEmpty() || s.indexOfAny(charArrayOf('\r', '\n', '\u0000')) >= 0) {
+        return null
+    }
+    if (s.startsWith("<") && s.endsWith(">") && s.length >= 2) {
+        s = s.substring(1, s.length - 1).trim()
+    }
+    if (s.isEmpty() || s.startsWith("#")) {
+        return null
+    }
+    if (hasDisallowedImageUriScheme(s)) {
+        return null
+    }
+
+    val qOrHash = s.indexOfAny(charArrayOf('?', '#'))
+    if (qOrHash >= 0) {
+        s = s.substring(0, qOrHash)
+    }
+
+    s = when {
+        s.startsWith("file://", ignoreCase = true) -> {
+            var rest = s.substring("file://".length)
+            if (rest.startsWith("localhost/", ignoreCase = true)) {
+                rest = rest.substring("localhost".length)
+            }
+            percentDecodeUtf8(rest)
+        }
+        s.startsWith("file:", ignoreCase = true) -> return null
+        else -> percentDecodeUtf8(s)
+    }
+
+    s = s.trim().replace('\\', '/')
+    if (s.isEmpty() || s == "/") return null
+
+    // Strip leading slash before Windows drive letters: "/C:/Users/..." -> "C:/Users/...".
+    if (s.length >= 3 && s[0] == '/' && isAsciiAlpha(s[1]) && s[2] == ':' && (s.length == 3 || s[3] == '/')) {
+        s = s.substring(1)
+    }
+
+    if (s.length >= 2 && isAsciiAlpha(s[0]) && s[1] == ':' && (s.length == 2 || s[2] == '/')) {
+        val drive = s.substring(0, 2)
+        val rest = s.substring(2)
+        if (rest.isEmpty() || rest == "/") return null
+        val cleanedRest = cleanSlashPath(rest).let { if (it.startsWith("/")) it else "/$it" }
+        return drive + cleanedRest
+    }
+
+    val cleaned = cleanSlashPath(s)
+    if (cleaned.isEmpty() || cleaned == "." || cleaned == "/") return null
+    return cleaned
+}
+
+/**
+ * Reports whether [rawPath] points inside a known local agent artifact directory
+ * (`~/.gemini/antigravity-cli/brain/` or `~/.gemini/antigravity/brain/`).
+ */
+fun isAgentArtifactSubpath(rawPath: String): Boolean {
+    val norm = normalizeImageReferenceUrl(rawPath) ?: return false
+    val lower = norm.lowercase()
+    return lower.contains("/.gemini/antigravity-cli/brain/") ||
+        lower.contains("/.gemini/antigravity/brain/")
+}
+
+/**
+ * Resolves a Markdown image destination into a safe fetch path accepted by the host daemon's
+ * `workspace.read_file` endpoint (workspace-relative path, or an allowed previewable image
+ * inside `~/.gemini/antigravity-cli/brain/` or `~/.gemini/antigravity/brain/`).
+ * Blocks external URLs, `..` traversal, `.system_generated`, and arbitrary outside-workspace paths.
+ */
+fun resolveWorkspaceImageFetchPath(
+    rawUrl: String,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+): String? {
+    if (rawHasParentTraversal(rawUrl)) return null
+    val norm = normalizeImageReferenceUrl(rawUrl) ?: return null
+    if (hasParentTraversalSegment(norm)) return null
+
+    val linkInput = stripAngleBracketsAndQueryFragment(rawUrl)
+    val target = if (linkInput.isNotEmpty()) parseMarkdownLinkTarget(linkInput, linkContext) else null
+    when (target) {
+        is MarkdownLinkTarget.FileLink -> {
+            val file = target.file
+            if (file.matchedDiffFile != null || file.matchedWorktreePath != null || file.relativePath.isNotBlank()) {
+                val attach = file.attachPath.trim()
+                return if (attach.isBlank() || hasParentTraversalSegment(attach)) null else attach
+            }
+            if (isAgentArtifactSubpath(file.decodedPath) &&
+                isImageExtension(file.decodedPath) &&
+                !isRestrictedAgentArtifactSubpath(file.decodedPath)
+            ) {
+                return file.decodedPath
+            }
+            return null
+        }
+        is MarkdownLinkTarget.WebUrl, is MarkdownLinkTarget.DeepLink -> return null
+        null -> Unit
+    }
+
+    if (!isAbsolutePath(norm)) {
+        val rel = norm.removePrefix("./")
+        return if (rel.isBlank() || hasParentTraversalSegment(rel)) null else rel
+    }
+    if (isAgentArtifactSubpath(norm) && isImageExtension(norm) && !isRestrictedAgentArtifactSubpath(norm)) {
+        return norm
+    }
+    return null
+}
+
+fun isCarouselFenceInfo(info: String): Boolean =
+    info.trim().equals("carousel", ignoreCase = true)
+
+fun extractCarouselImages(body: String): List<MarkdownImageRef> {
+    if (body.isBlank() || !body.contains("![")) return emptyList()
+    val lines = body.replace("\r\n", "\n").replace("\r", "\n").split('\n')
+    val out = ArrayList<MarkdownImageRef>()
+    for (line in lines) {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("<!--")) continue
+        var pos = 0
+        while (pos < trimmed.length) {
+            val idx = trimmed.indexOf("![", startIndex = pos)
+            if (idx < 0) break
+            val parsed = parseMarkdownImageOrLinkAt(trimmed, idx + 1)
+            if (parsed == null) {
+                pos = idx + 2
+                continue
+            }
+            val norm = normalizeImageReferenceUrl(parsed.dest)
+            if (norm != null) {
+                val alt = parsed.label.trim().ifEmpty { pathBaseName(norm) }
+                out.add(
+                    MarkdownImageRef(
+                        rawUrl = parsed.dest.trim(),
+                        normalizedPath = norm,
+                        alt = alt,
+                        explicit = true,
+                        standalone = true,
+                    ),
+                )
+            }
+            pos = parsed.nextIndex
+        }
+    }
+    return out
+}
+
+fun extractMarkdownImageRefs(markdown: String): List<MarkdownImageRef> {
+    if (!mightContainMarkdownImageRef(markdown)) return emptyList()
+    val lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split('\n')
+    val refs = ArrayList<MarkdownImageRef>()
+    val indexByKey = HashMap<String, Int>(4)
+
+    fun addRef(ref: MarkdownImageRef) {
+        if (ref.normalizedPath.isEmpty()) return
+        val key = imageRefDedupKey(ref.normalizedPath)
+        val prevIdx = indexByKey[key]
+        if (prevIdx != null) {
+            val prev = refs[prevIdx]
+            val mergedAlt = when {
+                prev.alt.isEmpty() && ref.alt.isNotEmpty() -> ref.alt
+                ref.explicit && ref.alt.isNotEmpty() && prev.alt == pathBaseName(prev.normalizedPath) -> ref.alt
+                else -> prev.alt
+            }
+            refs[prevIdx] = prev.copy(
+                explicit = prev.explicit || ref.explicit,
+                standalone = prev.standalone || ref.standalone,
+                alt = mergedAlt,
+            )
+            return
+        }
+        val normalizedRef = if (ref.alt.isEmpty()) ref.copy(alt = pathBaseName(ref.normalizedPath)) else ref
+        indexByKey[key] = refs.size
+        refs.add(normalizedRef)
+    }
+
+    var inFence = false
+    var inCarousel = false
+    var fenceChar = '\u0000'
+    var fenceLen = 0
+
+    for (line in lines) {
+        val fence = parseImageScannerFenceLine(line)
+        if (fence != null) {
+            if (!inFence) {
+                inFence = true
+                fenceChar = fence.first
+                fenceLen = fence.second
+                val info = line.trimStart(' ').substring(fenceLen).trim()
+                inCarousel = isCarouselFenceInfo(info)
+                continue
+            }
+            if (fence.first == fenceChar &&
+                fence.second >= fenceLen &&
+                line.trim().trimStart(fenceChar).isBlank()
+            ) {
+                inFence = false
+                inCarousel = false
+                fenceChar = '\u0000'
+                fenceLen = 0
+                continue
+            }
+        }
+
+        if (inFence) {
+            if (inCarousel) {
+                extractCarouselImages(line).forEach(::addRef)
+            }
+            continue
+        }
+
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) continue
+
+        var unquoted = trimmed
+        while (unquoted.startsWith(">")) {
+            unquoted = unquoted.removePrefix(">").trim()
+        }
+        if (unquoted.isEmpty()) continue
+
+        val standaloneImgs = parseStandaloneImageRefsLine(unquoted)
+        if (standaloneImgs != null) {
+            standaloneImgs.forEach(::addRef)
+            continue
+        }
+
+        scanInlineImageRefs(unquoted, ::addRef)
+    }
+
+    return refs
+}
+
+fun extractMarkdownGalleryImageRefs(markdown: String): List<MarkdownImageRef> {
+    val all = extractMarkdownImageRefs(markdown)
+    if (all.isEmpty()) return emptyList()
+    return all.filterNot { it.standalone }
+}
+
+private fun mightContainMarkdownImageRef(md: String): Boolean {
+    if (md.length < 5) return false
+    if (md.contains("![")) return true
+    val lower = md.lowercase()
+    return INLINE_IMAGE_FAST_EXTENSIONS.any { lower.contains(it) }
+}
+
+private fun isInlineLinkImageExt(path: String): Boolean =
+    isImageExtension(path) || fileExtensionLower(path) == "svg"
+
+private fun pathBaseName(slashPath: String): String =
+    slashPath.substringAfterLast('/').ifEmpty { slashPath }
+
+private fun imageRefDedupKey(normPath: String): String {
+    val cleaned = normPath.removePrefix("./")
+    return if (cleaned.length >= 2 && isAsciiAlpha(cleaned[0]) && cleaned[1] == ':') {
+        cleaned.lowercase()
+    } else {
+        cleaned
+    }
+}
+
+private fun parseImageScannerFenceLine(line: String): Pair<Char, Int>? {
+    val trimmed = line.trimStart(' ')
+    if (trimmed.length < 3) return null
+    val ch = trimmed[0]
+    if (ch != '`' && ch != '~') return null
+    var len = 0
+    while (len < trimmed.length && trimmed[len] == ch) len++
+    if (len < 3) return null
+    val info = trimmed.substring(len)
+    if (ch == '`' && info.contains('`')) return null
+    return ch to len
+}
+
+private data class ParsedImageLinkToken(
+    val label: String,
+    val dest: String,
+    val nextIndex: Int,
+)
+
+private fun parseStandaloneImageRefsLine(trimmed: String): List<MarkdownImageRef>? {
+    if (!trimmed.startsWith("![")) return null
+    val out = ArrayList<MarkdownImageRef>()
+    var pos = 0
+    while (pos < trimmed.length) {
+        while (pos < trimmed.length && (trimmed[pos] == ' ' || trimmed[pos] == '\t')) pos++
+        if (pos >= trimmed.length) break
+        if (pos + 1 >= trimmed.length || trimmed[pos] != '!' || trimmed[pos + 1] != '[') {
+            return null
+        }
+        val parsed = parseMarkdownImageOrLinkAt(trimmed, pos + 1) ?: return null
+        val norm = normalizeImageReferenceUrl(parsed.dest)
+        if (norm != null) {
+            val alt = parsed.label.trim().ifEmpty { pathBaseName(norm) }
+            out.add(
+                MarkdownImageRef(
+                    rawUrl = parsed.dest.trim(),
+                    normalizedPath = norm,
+                    alt = alt,
+                    explicit = true,
+                    standalone = true,
+                ),
+            )
+        }
+        pos = parsed.nextIndex
+    }
+    return if (out.isNotEmpty()) out else null
+}
+
+private fun scanInlineImageRefs(line: String, emit: (MarkdownImageRef) -> Unit) {
+    var i = 0
+    while (i < line.length) {
+        val ch = line[i]
+
+        if (ch == '\\' && i + 1 < line.length) {
+            i += 2
+            continue
+        }
+
+        // 1. Inline code span: `path/to/image.png`
+        if (ch == '`') {
+            var ticks = 0
+            while (i + ticks < line.length && line[i + ticks] == '`') ticks++
+            val closeIdx = findClosingBackticksImageScan(line, i + ticks, ticks)
+            if (closeIdx >= 0) {
+                val code = line.substring(i + ticks, closeIdx).trim()
+                if (isCandidateInlineCodeImage(code)) {
+                    val norm = normalizeImageReferenceUrl(code)
+                    if (norm != null && isInlineLinkImageExt(norm)) {
+                        emit(
+                            MarkdownImageRef(
+                                rawUrl = code,
+                                normalizedPath = norm,
+                                alt = pathBaseName(norm),
+                                explicit = false,
+                                standalone = false,
+                            ),
+                        )
+                    }
+                }
+                i = closeIdx + ticks
+                continue
+            }
+            i += ticks
+            continue
+        }
+
+        // 2. Inline Markdown image: ![alt](dest)
+        if (ch == '!' && i + 1 < line.length && line[i + 1] == '[') {
+            val parsed = parseMarkdownImageOrLinkAt(line, i + 1)
+            if (parsed != null) {
+                val norm = normalizeImageReferenceUrl(parsed.dest)
+                if (norm != null) {
+                    val alt = parsed.label.trim().ifEmpty { pathBaseName(norm) }
+                    emit(
+                        MarkdownImageRef(
+                            rawUrl = parsed.dest.trim(),
+                            normalizedPath = norm,
+                            alt = alt,
+                            explicit = true,
+                            standalone = false,
+                        ),
+                    )
+                }
+                i = parsed.nextIndex
+                continue
+            }
+        }
+
+        // 3. Markdown link: [label](dest)
+        if (ch == '[') {
+            val parsed = parseMarkdownImageOrLinkAt(line, i)
+            if (parsed != null) {
+                val norm = normalizeImageReferenceUrl(parsed.dest)
+                if (norm != null && isInlineLinkImageExt(norm)) {
+                    val alt = cleanImageLinkLabel(parsed.label, norm)
+                    emit(
+                        MarkdownImageRef(
+                            rawUrl = parsed.dest.trim(),
+                            normalizedPath = norm,
+                            alt = alt,
+                            explicit = false,
+                            standalone = false,
+                        ),
+                    )
+                }
+                i = parsed.nextIndex
+                continue
+            }
+        }
+
+        // 4. Angle-bracket file autolink: <file:///.../image.png>
+        if (ch == '<') {
+            val closeGt = line.indexOf('>', startIndex = i + 1)
+            if (closeGt > i + 1) {
+                val inner = line.substring(i + 1, closeGt).trim()
+                if (inner.startsWith("file://", ignoreCase = true)) {
+                    val norm = normalizeImageReferenceUrl(inner)
+                    if (norm != null && isInlineLinkImageExt(norm)) {
+                        emit(
+                            MarkdownImageRef(
+                                rawUrl = inner,
+                                normalizedPath = norm,
+                                alt = pathBaseName(norm),
+                                explicit = false,
+                                standalone = false,
+                            ),
+                        )
+                        i = closeGt + 1
+                        continue
+                    }
+                }
+            }
+        }
+
+        // 5. Bare file:// URI in prose: file:///C:/Users/.../logo.png
+        if ((ch == 'f' || ch == 'F') &&
+            (i == 0 || isBarePathBoundaryBefore(line[i - 1])) &&
+            line.startsWith("file://", startIndex = i, ignoreCase = true)
+        ) {
+            val (token, endPos) = extractBareImageToken(line, i)
+            if (token.isNotEmpty()) {
+                val norm = normalizeImageReferenceUrl(token)
+                if (norm != null && isInlineLinkImageExt(norm)) {
+                    emit(
+                        MarkdownImageRef(
+                            rawUrl = token,
+                            normalizedPath = norm,
+                            alt = pathBaseName(norm),
+                            explicit = false,
+                            standalone = false,
+                        ),
+                    )
+                    i = endPos
+                    continue
+                }
+            }
+        }
+
+        // 6. Bare local absolute Windows drive path (C:\...\foo.jpg) or POSIX path (/Users/.../foo.png)
+        if (i == 0 || isBarePathBoundaryBefore(line[i - 1])) {
+            val isWinAbs = isAsciiAlpha(ch) && i + 2 < line.length && line[i + 1] == ':' &&
+                (line[i + 2] == '\\' || line[i + 2] == '/')
+            val isPosixAbs = ch == '/' && i + 1 < line.length && line[i + 1] != '/' && !isAsciiWhitespace(line[i + 1])
+            if (isWinAbs || isPosixAbs) {
+                val (token, endPos) = extractBareImageToken(line, i)
+                if (token.isNotEmpty() && token.replace('\\', '/').count { it == '/' } >= 2) {
+                    val norm = normalizeImageReferenceUrl(token)
+                    if (norm != null && isInlineLinkImageExt(norm)) {
+                        emit(
+                            MarkdownImageRef(
+                                rawUrl = token,
+                                normalizedPath = norm,
+                                alt = pathBaseName(norm),
+                                explicit = false,
+                                standalone = false,
+                            ),
+                        )
+                        i = endPos
+                        continue
+                    }
+                }
+            }
+        }
+
+        i++
+    }
+}
+
+private fun isCandidateInlineCodeImage(code: String): Boolean {
+    if (code.isEmpty() || code.length > 512) return false
+    if (code.startsWith("@") || code.startsWith("-") || code.startsWith("#") || code.startsWith("$")) return false
+    return code.none { it in INLINE_CODE_IMAGE_FORBIDDEN_CHARS }
+}
+
+private fun cleanImageLinkLabel(rawLabel: String, normPath: String): String {
+    var trimmed = rawLabel.trim()
+    if (trimmed.isEmpty() || trimmed.startsWith("file://", ignoreCase = true)) {
+        return pathBaseName(normPath)
+    }
+    if (trimmed.startsWith("`") && trimmed.endsWith("`") && trimmed.length >= 2) {
+        trimmed = trimmed.substring(1, trimmed.length - 1).trim()
+    }
+    return trimmed.ifEmpty { pathBaseName(normPath) }
+}
+
+private fun parseMarkdownImageOrLinkAt(input: String, startBracket: Int): ParsedImageLinkToken? {
+    if (startBracket < 0 || startBracket >= input.length || input[startBracket] != '[') return null
+    var pos = startBracket + 1
+    var depth = 1
+    while (pos < input.length) {
+        val ch = input[pos]
+        if (ch == '\\' && pos + 1 < input.length) {
+            pos += 2
+            continue
+        }
+        if (ch == '`') {
+            var ticks = 0
+            while (pos + ticks < input.length && input[pos + ticks] == '`') ticks++
+            val closeTick = findClosingBackticksImageScan(input, pos + ticks, ticks)
+            pos = if (closeTick >= 0) closeTick + ticks else pos + ticks
+            continue
+        }
+        if (ch == '[') {
+            depth++
+        } else if (ch == ']') {
+            depth--
+            if (depth == 0) break
+        }
+        pos++
+    }
+    if (depth != 0 || pos >= input.length) return null
+    val labelEnd = pos
+    if (labelEnd + 1 >= input.length || input[labelEnd + 1] != '(') return null
+
+    var dStart = labelEnd + 2
+    while (dStart < input.length && (input[dStart] == ' ' || input[dStart] == '\t')) dStart++
+    if (dStart >= input.length) return null
+
+    if (input[dStart] == '<') {
+        var closeGt = dStart + 1
+        while (closeGt < input.length) {
+            if (input[closeGt] == '\\' && closeGt + 1 < input.length) {
+                closeGt += 2
+                continue
+            }
+            if (input[closeGt] == '>') break
+            if (input[closeGt] == '\n' || input[closeGt] == '\r') return null
+            closeGt++
+        }
+        if (closeGt >= input.length || input[closeGt] != '>') return null
+        val dest = input.substring(dStart + 1, closeGt).trim()
+        if (dest.isEmpty()) return null
+        val endPos = skipOptionalImageLinkTitleAndClose(input, closeGt + 1)
+        if (endPos < 0) return null
+        return ParsedImageLinkToken(input.substring(startBracket + 1, labelEnd), dest, endPos)
+    }
+
+    var p = dStart
+    var parenDepth = 0
+    while (p < input.length) {
+        val ch = input[p]
+        if (ch == '\\' && p + 1 < input.length) {
+            p += 2
+            continue
+        }
+        if (ch == ' ' || ch == '\t') break
+        if (ch == '(') {
+            parenDepth++
+        } else if (ch == ')') {
+            if (parenDepth == 0) break
+            parenDepth--
+        }
+        p++
+    }
+    val dest = input.substring(dStart, p).trim()
+    if (dest.isEmpty()) return null
+    val endPos = skipOptionalImageLinkTitleAndClose(input, p)
+    if (endPos < 0) return null
+    return ParsedImageLinkToken(input.substring(startBracket + 1, labelEnd), dest, endPos)
+}
+
+private fun skipOptionalImageLinkTitleAndClose(input: String, startPos: Int): Int {
+    var pos = startPos
+    while (pos < input.length && (input[pos] == ' ' || input[pos] == '\t')) pos++
+    if (pos < input.length && input[pos] == ')') return pos + 1
+    if (pos < input.length && (input[pos] == '"' || input[pos] == '\'')) {
+        val quote = input[pos]
+        pos++
+        while (pos < input.length) {
+            if (input[pos] == '\\' && pos + 1 < input.length) {
+                pos += 2
+                continue
+            }
+            if (input[pos] == quote) {
+                pos++
+                break
+            }
+            pos++
+        }
+        while (pos < input.length && (input[pos] == ' ' || input[pos] == '\t')) pos++
+        if (pos < input.length && input[pos] == ')') return pos + 1
+    }
+    return -1
+}
+
+private fun findClosingBackticksImageScan(input: String, fromIndex: Int, tickCount: Int): Int {
+    var pos = fromIndex
+    while (pos < input.length) {
+        if (input[pos] == '`') {
+            var count = 0
+            while (pos + count < input.length && input[pos + count] == '`') count++
+            if (count == tickCount) return pos
+            pos += count
+        } else {
+            pos++
+        }
+    }
+    return -1
+}
+
+private fun isBarePathBoundaryBefore(c: Char): Boolean = when (c) {
+    ' ', '\t', '(', '[', '{', '<', '"', '\'', ':', ',', ';', '=' -> true
+    else -> c.code >= 0x80
+}
+
+private fun extractBareImageToken(line: String, start: Int): Pair<String, Int> {
+    var p = start
+    while (p < line.length) {
+        val c = line[p]
+        if (isAsciiWhitespace(c)) break
+        if (c == '"' || c == '\'' || c == '`' || c == '<' || c == '>' ||
+            c == '[' || c == ']' || c == '(' || c == ')' || c == '|' || c == ';'
+        ) {
+            break
+        }
+        if (c in BARE_PATH_STOP_CJK_PUNCT) break
+        p++
+    }
+    val token = line.substring(start, p).trimEnd('.', ',', ':', ';', '!', '?')
+    return if (token.isEmpty()) "" to p else token to (start + token.length)
+}
+
+fun isPreviewableArtifactExtension(fileName: String): Boolean =
+    isImageExtension(fileName) ||
+        isSpreadsheetExtension(fileName) ||
+        isDocumentPreviewExtension(fileName) ||
+        isOfficeDeliverableExtension(fileName)
+
+/**
+ * Matches bare artifact filenames or relative paths mentioned in natural-language text
+ * (e.g. `"选哪个插画作为新 logo？（对比见 illustration_options.md）"`) against [candidatePaths]
+ * (ordered most-recent / highest-priority first), returning deduplicated candidate paths.
+ */
+fun matchMentionedPreviewArtifacts(
+    text: String,
+    candidatePaths: List<String>,
+): List<String> {
+    if (text.isBlank() || candidatePaths.isEmpty()) return emptyList()
+
+    data class NormalizedCandidate(
+        val original: String,
+        val normalized: String,
+        val baseName: String,
+        val dedupKey: String,
+    )
+
+    val validCandidates = candidatePaths.mapNotNull { raw ->
+        val norm = normalizeImageReferenceUrl(raw) ?: return@mapNotNull null
+        if (hasParentTraversalSegment(norm) || isRestrictedAgentArtifactSubpath(norm)) return@mapNotNull null
+        if (!isPreviewableArtifactExtension(norm)) return@mapNotNull null
+        val base = pathBaseName(norm)
+        NormalizedCandidate(
+            original = norm,
+            normalized = norm,
+            baseName = base,
+            dedupKey = imageRefDedupKey(norm),
+        )
+    }
+    if (validCandidates.isEmpty()) return emptyList()
+
+    val matched = ArrayList<String>()
+    val seenKeys = HashSet<String>()
+
+    fun record(cand: NormalizedCandidate) {
+        if (seenKeys.add(cand.dedupKey)) {
+            matched.add(cand.original)
+        }
+    }
+
+    // 1. Match explicit filename/path tokens in text order (exact -> suffix -> basename)
+    MENTIONED_ARTIFACT_TOKEN_REGEX.findAll(text).forEach { m ->
+        val rawMention = m.groupValues[1].trim()
+        val mentionNorm = rawMention.replace('\\', '/').trimStart('/').removePrefix("./")
+        if (mentionNorm.isEmpty()) return@forEach
+        val mentionBase = pathBaseName(mentionNorm)
+        val found = validCandidates.firstOrNull { it.normalized.equals(mentionNorm, ignoreCase = true) }
+            ?: validCandidates.firstOrNull { it.normalized.endsWith("/$mentionNorm", ignoreCase = true) }
+            ?: validCandidates.firstOrNull { it.baseName.equals(mentionBase, ignoreCase = true) }
+        if (found != null) {
+            record(found)
+        }
+    }
+
+    // 2. Also support filenames containing spaces or non-ASCII characters (e.g. CJK artifact names)
+    for (cand in validCandidates) {
+        if (cand.dedupKey in seenKeys) continue
+        val base = cand.baseName
+        if (base.length < 4) continue
+        val idx = text.indexOf(base, ignoreCase = true)
+        if (idx >= 0) {
+            val beforeOk = idx == 0 || !isAsciiAlphaNumOrUnderscore(text[idx - 1])
+            val afterIdx = idx + base.length
+            val afterOk = afterIdx >= text.length || !isAsciiAlphaNumOrUnderscore(text[afterIdx])
+            if (beforeOk && afterOk) {
+                record(cand)
+            }
+        }
+    }
+
+    return matched
+}
+
+private fun isAsciiAlphaNumOrUnderscore(c: Char): Boolean =
+    isAsciiAlpha(c) || isAsciiDigit(c) || c == '_'
+
+/**
+ * Collects recent previewable artifact paths (Markdown, images, spreadsheets, docs, PDFs)
+ * from a session's timeline tool calls, activity items, work logs, recent messages, diff files,
+ * and worktree files — ordered newest / highest-relevance first for [matchMentionedPreviewArtifacts].
+ */
+fun collectRecentPreviewArtifactPaths(
+    timeline: SessionTimeline?,
+    diffFiles: List<DiffFileStat> = emptyList(),
+    worktreeFiles: List<String> = emptyList(),
+    workspaceArtifactPaths: List<String> = emptyList(),
+): List<String> {
+    val result = ArrayList<String>()
+    val seen = HashSet<String>()
+
+    fun addCandidate(raw: String) {
+        val norm = normalizeImageReferenceUrl(raw) ?: return
+        if (hasParentTraversalSegment(norm) || isRestrictedAgentArtifactSubpath(norm)) return
+        if (!isPreviewableArtifactExtension(norm)) return
+        val key = imageRefDedupKey(norm)
+        if (seen.add(key)) {
+            result.add(norm)
+        }
+    }
+
+    fun scanFreeText(raw: String) {
+        if (raw.isBlank()) return
+        EMBEDDED_PREVIEW_PATH_REGEX.findAll(raw).forEach { m ->
+            addCandidate(m.value.trimEnd('.', ',', ':', ';', '!', '?'))
+        }
+        extractMarkdownImageRefs(raw).forEach { ref ->
+            addCandidate(ref.normalizedPath)
+        }
+    }
+
+    fun isPathKeyName(key: String): Boolean {
+        val low = key.trim().lowercase()
+        return low.contains("path") || low.contains("file") || low == "uri" || low == "url"
+    }
+
+    fun scanJsonElement(elem: JsonElement?, keyHint: String = "", depth: Int = 0) {
+        if (elem == null || depth > 4) return
+        when (elem) {
+            is JsonPrimitive -> {
+                if (elem.isString) {
+                    val v = elem.content.trim()
+                    if (isPathKeyName(keyHint) && v.length in 4..512 && v.indexOfAny(charArrayOf('\r', '\n')) < 0) {
+                        addCandidate(v)
+                    } else {
+                        scanFreeText(v)
+                    }
+                }
+            }
+            is JsonObject -> {
+                elem.forEach { (k, child) -> scanJsonElement(child, keyHint = k, depth = depth + 1) }
+            }
+            is JsonArray -> {
+                elem.forEach { child -> scanJsonElement(child, keyHint = keyHint, depth = depth + 1) }
+            }
+        }
+    }
+
+    if (timeline != null) {
+        timeline.toolCalls.asReversed().forEach { tc ->
+            tc.locations.asReversed().forEach { addCandidate(it.path) }
+            scanJsonElement(tc.input)
+            scanFreeText(tc.output)
+        }
+        timeline.activitySummary?.items?.asReversed()?.forEach { item ->
+            item.locations.asReversed().forEach { addCandidate(it.path) }
+            item.filePaths.asReversed().forEach(::addCandidate)
+            scanFreeText(item.inputText)
+            scanFreeText(item.output)
+            item.collab?.handoff?.let(::scanFreeText)
+        }
+        timeline.workLog.asReversed().forEach { wl ->
+            wl.filePaths.asReversed().forEach(::addCandidate)
+        }
+        timeline.messages.takeLast(8).asReversed().forEach { msg ->
+            scanFreeText(msg.content)
+            msg.attachments.forEach { att -> addCandidate(att.path) }
+        }
+    }
+
+    workspaceArtifactPaths.forEach(::addCandidate)
+    diffFiles.forEach { addCandidate(it.path) }
+    worktreeFiles.forEach(::addCandidate)
+
+    return result
+}

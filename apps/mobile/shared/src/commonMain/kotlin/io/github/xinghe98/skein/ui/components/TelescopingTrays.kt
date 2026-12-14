@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -183,6 +184,12 @@ fun TelescopingTraysStack(
     onRespondQuestion: (ApprovalRequest, List<QuestionAnswer>, Boolean) -> Unit = { req, _, cancelled ->
         if (cancelled) onDenyApproval(req) else onApproveOnce(req)
     },
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
+    recentArtifactPaths: List<String> = emptyList(),
+    onPreviewArtifactPath: ((String) -> Unit)? = null,
 ) {
     val reducedMotion = rememberReducedMotion()
     var lastPlanSteps by remember { mutableStateOf(planSteps) }
@@ -279,6 +286,12 @@ fun TelescopingTraysStack(
                             modifier = Modifier
                                 .width(step1W)
                                 .padding(bottom = SpaceTight),
+                            linkContext = linkContext,
+                            onLinkClick = onLinkClick,
+                            onLoadWorkspaceImage = onLoadWorkspaceImage,
+                            imageCacheScopeKey = imageCacheScopeKey,
+                            recentArtifactPaths = recentArtifactPaths,
+                            onPreviewArtifactPath = onPreviewArtifactPath,
                         )
                     } else {
                         ApprovalTelescopingBanner(
@@ -860,6 +873,12 @@ fun StructuredQuestionTrayCard(
     onSubmit: (List<QuestionAnswer>) -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
+    recentArtifactPaths: List<String> = emptyList(),
+    onPreviewArtifactPath: ((String) -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -935,13 +954,38 @@ fun StructuredQuestionTrayCard(
                 }
             }
 
+            val combinedQuestionPromptText = remember(approval.message, currentQuestion) {
+                buildString {
+                    if (approval.message.isNotBlank()) appendLine(approval.message)
+                    if (currentQuestion != null) {
+                        if (currentQuestion.question.isNotBlank()) appendLine(currentQuestion.question)
+                        currentQuestion.options.forEach { opt ->
+                            if (opt.label.isNotBlank()) appendLine(opt.label)
+                            if (opt.description.isNotBlank()) appendLine(opt.description)
+                        }
+                    }
+                }
+            }
+            val matchedArtifacts = remember(combinedQuestionPromptText, recentArtifactPaths) {
+                matchMentionedPreviewArtifacts(combinedQuestionPromptText, recentArtifactPaths)
+            }
+
             if (approval.message.isNotBlank() && approval.message.trim() != currentQuestion?.question?.trim()) {
-                Text(
-                    text = approval.message.trim(),
-                    color = colors.textMuted,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
+                MarkdownText(
+                    markdown = approval.message.trim(),
+                    linkContext = linkContext,
+                    onLinkClick = onLinkClick,
+                    compactMuted = true,
+                    onLoadWorkspaceImage = onLoadWorkspaceImage,
+                    imageCacheScopeKey = imageCacheScopeKey,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (currentQuestion == null && matchedArtifacts.isNotEmpty() && onPreviewArtifactPath != null) {
+                QuestionMentionedArtifactsRow(
+                    artifactPaths = matchedArtifacts,
+                    onPreviewArtifactPath = onPreviewArtifactPath,
                 )
             }
 
@@ -994,7 +1038,7 @@ fun StructuredQuestionTrayCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 260.dp)
+                        .heightIn(max = 320.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(SpaceTight),
                 ) {
@@ -1035,11 +1079,21 @@ fun StructuredQuestionTrayCard(
                     }
 
                     if (currentQuestion.question.isNotBlank()) {
-                        Text(
-                            text = currentQuestion.question.trim(),
-                            color = colors.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
+                        MarkdownText(
+                            markdown = currentQuestion.question.trim(),
+                            linkContext = linkContext,
+                            onLinkClick = onLinkClick,
+                            compactMuted = false,
+                            onLoadWorkspaceImage = onLoadWorkspaceImage,
+                            imageCacheScopeKey = imageCacheScopeKey,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    if (matchedArtifacts.isNotEmpty() && onPreviewArtifactPath != null) {
+                        QuestionMentionedArtifactsRow(
+                            artifactPaths = matchedArtifacts,
+                            onPreviewArtifactPath = onPreviewArtifactPath,
                         )
                     }
 
@@ -1310,6 +1364,63 @@ fun StructuredQuestionTrayCard(
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuestionMentionedArtifactsRow(
+    artifactPaths: List<String>,
+    onPreviewArtifactPath: (String) -> Unit,
+) {
+    val colors = SkeinTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        artifactPaths.forEach { path ->
+            val baseName = path.replace('\\', '/').substringAfterLast('/').ifBlank { path }
+            SkeinCompactSurface(
+                onClick = { onPreviewArtifactPath(path) },
+                shape = RoundedCornerShape(10.dp),
+                color = lerp(SkeinTheme.chipBg, colors.accent, 0.14f),
+                contentColor = colors.accent,
+                border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.35f)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Visibility,
+                        contentDescription = skeinString(SkeinStr.artifacts_action_preview),
+                        tint = colors.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = baseName,
+                        color = colors.text,
+                        style = SkeinTypographyTokens.monoSmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = skeinString(SkeinStr.artifacts_action_preview),
+                        color = colors.accent,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }

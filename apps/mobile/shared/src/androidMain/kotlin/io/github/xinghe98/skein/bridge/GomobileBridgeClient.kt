@@ -792,6 +792,7 @@ class GomobileBridgeClient(
         sessionId: String,
         unread: Boolean?,
         muted: Boolean?,
+        pinned: Boolean?,
     ): Result<Session> =
         withContext(ioDispatcher) {
             runCatching {
@@ -799,6 +800,7 @@ class GomobileBridgeClient(
                     put("session_id", JsonPrimitive(sessionId))
                     if (unread != null) put("unread", JsonPrimitive(unread))
                     if (muted != null) put("muted", JsonPrimitive(muted))
+                    if (pinned != null) put("pinned", JsonPrimitive(pinned))
                 }.toString()
                 val raw = bridge.setSessionStateParamsJSON(hostId, paramsJson)
                 val sess = ProtocolJson.decodeFromString<Session>(raw)
@@ -815,6 +817,7 @@ class GomobileBridgeClient(
                             existing != null -> existing.copy(
                                 unread = unread ?: existing.unread,
                                 muted = muted ?: existing.muted,
+                                pinned = if (existing.archived) false else (pinned ?: existing.pinned),
                             )
                             else -> return@update cur
                         }

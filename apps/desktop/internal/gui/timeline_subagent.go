@@ -659,6 +659,7 @@ func (app *App) collabMarkdownOpts(spec ThemeSpec, muted bool) *markdown.Options
 		Preview:   app.mdPreviewOpts.Preview,
 		CodeBlock: app.mdPreviewOpts.CodeBlock,
 		LoadImage: app.mdPreviewOpts.LoadImage,
+		Block:     app.mdPreviewOpts.Block,
 	}
 }
 
@@ -667,8 +668,16 @@ func (app *App) renderCollabProse(spec ThemeSpec, text string, muted bool) {
 	if clean == "" {
 		return
 	}
+	meta := app.cachedMarkdownMeta(clean, false)
 	opts := app.collabMarkdownOpts(spec, muted)
+	if !meta.hasRichBlocks {
+		opts.Block = nil
+	}
 	markdown.View(clean, opts)
+	if len(meta.galleryImages) > 0 {
+		key := fmt.Sprintf("collab-img-%x", hashMarkdownTextKey(clean).hash)
+		app.renderInlineImageGalleryRefs(key, meta.galleryImages)
+	}
 }
 
 // -----------------------------------------------------------------------------

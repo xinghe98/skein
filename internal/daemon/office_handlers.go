@@ -751,7 +751,7 @@ func (s *Server) handleWorkspaceReadFile(ctx context.Context, params protocol.Wo
 		return protocol.WorkspaceReadFileResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "offset must be >= 0", nil)
 	}
 
-	absPath, relSlash, err := office.ResolveWorkspacePath(rootPath, params.Path)
+	absPath, relSlash, _, err := office.ResolveReadablePreviewPath(rootPath, params.Path, true)
 	if err != nil {
 		return protocol.WorkspaceReadFileResult{}, mapOfficeSandboxError(err)
 	}
@@ -818,7 +818,7 @@ func (s *Server) handleWorkspacePreviewTable(ctx context.Context, params protoco
 	if err != nil {
 		return protocol.WorkspaceTablePreview{}, err
 	}
-	absPath, relSlash, err := office.ResolveWorkspacePath(rootPath, params.Path)
+	absPath, relSlash, _, err := office.ResolveReadablePreviewPath(rootPath, params.Path, true)
 	if err != nil {
 		return protocol.WorkspaceTablePreview{}, mapOfficeSandboxError(err)
 	}

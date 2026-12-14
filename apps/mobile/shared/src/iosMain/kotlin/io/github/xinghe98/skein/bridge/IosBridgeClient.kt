@@ -1026,6 +1026,7 @@ class IosBridgeClient(
         sessionId: String,
         unread: Boolean?,
         muted: Boolean?,
+        pinned: Boolean?,
     ): Result<Session> =
         withContext(ioDispatcher) {
             runCatching {
@@ -1033,6 +1034,7 @@ class IosBridgeClient(
                     put("session_id", JsonPrimitive(sessionId))
                     if (unread != null) put("unread", JsonPrimitive(unread))
                     if (muted != null) put("muted", JsonPrimitive(muted))
+                    if (pinned != null) put("pinned", JsonPrimitive(pinned))
                 }.toString()
                 val raw = invokeString("SetSessionStateParamsJSON", arg(hostId), arg(paramsJson))
                 val sess = ProtocolJson.decodeFromString<Session>(raw)

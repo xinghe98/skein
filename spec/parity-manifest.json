@@ -153,10 +153,11 @@
     },
     {
       "id": "attention_triage_and_projects_sidebar",
-      "summary": "6-mode session classification (Projects default, Attention, Status, Host, Harness, Recent), 2-order sorting (Updated default, Created), collapsible groups, archived sessions viewer & reactivation (swipe-right on mobile, modal on desktop), Global New Session Project Picker (searchable popover on desktop, host-grouped bottom sheet on mobile), Draft Project Mode, and Open Project modal",
+      "summary": "6-mode session classification (Projects default, Attention, Status, Host, Harness, Recent), 2-order sorting (Updated default, Created), persistent session pinning (always hoisted to the very top across all 6 modes with multi-pin tie-breaking by active sort order; swipe-right dual action + long-press/header overflow on mobile; sidebar context menu + header pin button + ActionRegistry/Vim `p` on desktop), collapsible groups, archived sessions viewer & reactivation (swipe-right on mobile, modal on desktop), Global New Session Project Picker (searchable popover on desktop, host-grouped bottom sheet on mobile), Draft Project Mode, and Open Project modal",
       "shared_go": [
         "pkg/protocol/entities.go",
         "pkg/protocol/session_title.go",
+        "internal/store/migrations/011_session_pin.sql",
         "internal/store/store.go",
         "internal/daemon/locale.go",
         "internal/daemon/session_title.go",
@@ -167,8 +168,11 @@
         "pkg/mobile/bridge.go"
       ],
       "desktop": [
+        "apps/desktop/internal/gui/icons/pin.svg",
+        "apps/desktop/internal/gui/icons/pin-off.svg",
         "apps/desktop/internal/gui/sidebar.go",
         "apps/desktop/internal/gui/sidebar_group_popover.go",
+        "apps/desktop/internal/gui/session_pin_test.go",
         "apps/desktop/internal/gui/new_thread_project_popover.go",
         "apps/desktop/internal/gui/new_thread_project_popover_test.go",
         "apps/desktop/internal/gui/archived_modal.go",
@@ -464,6 +468,8 @@
         "pkg/protocol/methods.go",
         "pkg/protocol/office.go",
         "pkg/protocol/office_test.go",
+        "pkg/protocol/markdown_images.go",
+        "pkg/protocol/markdown_images_test.go",
         "pkg/protocol/diff_order.go",
         "pkg/protocol/boundary.go",
         "internal/config/config.go",
@@ -499,6 +505,7 @@
         "apps/desktop/internal/gui/open_os_darwin.go",
         "apps/desktop/internal/gui/open_os_linux.go",
         "apps/desktop/internal/gui/office_ui_test.go",
+        "apps/desktop/internal/gui/markdown_inline_images_test.go",
         "apps/desktop/internal/gui/project_modal.go",
         "apps/desktop/internal/gui/composer_autocomplete.go",
         "apps/desktop/internal/gui/markdown_links.go",
@@ -524,7 +531,8 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionModals.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt",
-        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/OfficeParityTest.kt"
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/OfficeParityTest.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/MarkdownInlineImagesParityTest.kt"
       ]
     },
     {

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.automirrored.outlined.CompareArrows
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ArrowDownward
@@ -74,6 +75,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapHoriz
@@ -228,6 +230,7 @@ import io.github.xinghe98.skein.ui.components.TimelineLiveStatusBar
 import io.github.xinghe98.skein.ui.components.TurnMetricsFooter
 import io.github.xinghe98.skein.ui.components.WhereWorktreeSheet
 import io.github.xinghe98.skein.ui.components.buildSearchHighlightedText
+import io.github.xinghe98.skein.ui.components.collectRecentPreviewArtifactPaths
 import io.github.xinghe98.skein.ui.components.contextUsageFillColor
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
 import io.github.xinghe98.skein.ui.components.drawComposerTopEdgeContextBar
@@ -241,7 +244,10 @@ import io.github.xinghe98.skein.ui.components.formatFileSizeBytes
 import io.github.xinghe98.skein.ui.components.formatPeerTriggerTag
 import io.github.xinghe98.skein.ui.components.guessMimeTypeForPath
 import io.github.xinghe98.skein.ui.components.harnessShortName
+import io.github.xinghe98.skein.ui.components.isAgentArtifactSubpath
+import io.github.xinghe98.skein.ui.components.isDocumentPreviewExtension
 import io.github.xinghe98.skein.ui.components.isOfficeDeliverableExtension
+import io.github.xinghe98.skein.ui.components.isPreviewableArtifactExtension
 import io.github.xinghe98.skein.ui.components.localizedEffortLabel
 import io.github.xinghe98.skein.ui.components.parsePeerTurnPrompt
 import io.github.xinghe98.skein.ui.components.peerKindTint
@@ -2418,6 +2424,28 @@ fun ThreadWorkspaceScreen(
         }
     }
 
+    val workspaceImageCacheScopeKey = remember(resolvedHostId, resolvedProjectId, currentWorktreeId) {
+        "$resolvedHostId|$resolvedProjectId|$currentWorktreeId"
+    }
+    val loadWorkspaceImage: (suspend (String) -> ByteArray?)? = remember(
+        resolvedHostId,
+        resolvedProjectId,
+        currentWorktreeId,
+        actions,
+    ) {
+        if (resolvedHostId.isBlank()) {
+            null
+        } else {
+            { imgPath ->
+                actions.onReadWorkspaceFileBytes(
+                    resolvedHostId,
+                    resolvedProjectId,
+                    currentWorktreeId,
+                    imgPath,
+                )
+            }
+        }
+    }
     val isRunning = isSessionEffectivelyRunning(session, timeline)
     val isTurnActive = isRunning || session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
     val peerFallbackLabel = skeinString(SkeinStr.peer_sender_fallback)
@@ -2428,6 +2456,20 @@ fun ThreadWorkspaceScreen(
         computeTimelineDiffSummary(sessionDiff)
     }
     val timelineContentFingerprint = rememberTimelineContentFingerprint(timeline)
+    val workspaceArtifacts = uiState.artifactsForWorkspace(resolvedHostId, resolvedProjectId, currentWorktreeId)
+    val recentArtifactPaths = remember(
+        timelineContentFingerprint,
+        sessionDiff?.files,
+        effectiveWorktreeFiles,
+        workspaceArtifacts,
+    ) {
+        collectRecentPreviewArtifactPaths(
+            timeline = timeline,
+            diffFiles = sessionDiff?.files.orEmpty(),
+            worktreeFiles = effectiveWorktreeFiles,
+            workspaceArtifactPaths = workspaceArtifacts?.artifacts?.map { it.path }.orEmpty(),
+        )
+    }
     val hasPeerMessagesInTimeline = remember(timelineContentFingerprint) {
         if (timeline == null) {
             false
@@ -2717,6 +2759,12 @@ fun ThreadWorkspaceScreen(
                     )
                 }
             },
+            onTogglePin = {
+                overflowExpanded = false
+                if (session != null && !session.archived) {
+                    actions.onSetSessionPinned(session.id, !session.pinned)
+                }
+            },
             onToggleArchive = {
                 overflowExpanded = false
                 if (session != null) {
@@ -2991,15 +3039,8 @@ fun ThreadWorkspaceScreen(
                                                 onOpenDiff = {
                                                     activePane = if (isGitProject) ThreadPane.DIFF else ThreadPane.ARTIFACTS
                                                 },
-                                                onLoadWorkspaceImage = { imgPath ->
-                                                    actions.onReadWorkspaceFileBytes(
-                                                        resolvedHostId,
-                                                        resolvedProjectId,
-                                                        currentWorktreeId,
-                                                        imgPath,
-                                                    )
-                                                },
-                                                imageCacheScopeKey = "$resolvedHostId|$resolvedProjectId|$currentWorktreeId",
+                                                onLoadWorkspaceImage = loadWorkspaceImage,
+                                                imageCacheScopeKey = workspaceImageCacheScopeKey,
                                                 formatTableTSV = actions.onFormatTableTSV,
                                                 stripMarkdownToPlainText = actions.onStripMarkdownToPlainText,
                                                 extractMarkdownOutline = actions.onExtractMarkdownOutline,
@@ -3012,6 +3053,8 @@ fun ThreadWorkspaceScreen(
                                                 message = item.message,
                                                 linkContext = markdownLinkContext,
                                                 onLinkClick = onMarkdownLinkClick,
+                                                onLoadWorkspaceImage = loadWorkspaceImage,
+                                                imageCacheScopeKey = workspaceImageCacheScopeKey,
                                             )
                                         }
 
@@ -3037,6 +3080,8 @@ fun ThreadWorkspaceScreen(
                                                 replyToPreview = item.replyToPreview,
                                                 linkContext = markdownLinkContext,
                                                 onLinkClick = onMarkdownLinkClick,
+                                                onLoadWorkspaceImage = loadWorkspaceImage,
+                                                imageCacheScopeKey = workspaceImageCacheScopeKey,
                                                 coupledBelow = coupling.coupled,
                                                 coupledLive = coupling.live,
                                             )
@@ -3170,6 +3215,16 @@ fun ThreadWorkspaceScreen(
                                     },
                                     onRespondQuestion = { req, answers, cancelled ->
                                         actions.onRespondQuestion(req, answers, cancelled)
+                                    },
+                                    linkContext = markdownLinkContext,
+                                    onLinkClick = onMarkdownLinkClick,
+                                    onLoadWorkspaceImage = loadWorkspaceImage,
+                                    imageCacheScopeKey = workspaceImageCacheScopeKey,
+                                    recentArtifactPaths = recentArtifactPaths,
+                                    onPreviewArtifactPath = if (resolvedHostId.isNotBlank()) {
+                                        { targetPath -> previewArtifactPath = targetPath }
+                                    } else {
+                                        null
                                     },
                                 )
 
@@ -3912,6 +3967,22 @@ fun ThreadWorkspaceScreen(
                 previewArtifactPath = null
                 actions.onClearTablePreview()
             },
+            onLinkClick = { target ->
+                when (target) {
+                    is MarkdownLinkTarget.WebUrl -> runCatching { uriHandler.openUri(target.url) }
+                    is MarkdownLinkTarget.DeepLink -> actions.onHandleDeepLink(target.url)
+                    is MarkdownLinkTarget.FileLink -> {
+                        val nextPath = target.file.attachPath.ifBlank { target.file.displayPath }
+                        if (isPreviewableArtifactExtension(target.file.fileName)) {
+                            previewArtifactPath = nextPath
+                        } else {
+                            previewArtifactPath = null
+                            actions.onClearTablePreview()
+                            inspectedFileLink = target.file
+                        }
+                    }
+                }
+            },
         )
     }
 
@@ -4010,6 +4081,7 @@ private fun ThreadDualLayerHeader(
     onOpenPeers: () -> Unit,
     onOpenMemories: () -> Unit,
     onOpenPty: () -> Unit,
+    onTogglePin: () -> Unit = {},
     onToggleArchive: () -> Unit,
     onToggleWideReading: () -> Unit = {},
 ) {
@@ -4238,6 +4310,34 @@ private fun ThreadDualLayerHeader(
                                 containerColor = SkeinTheme.sheetBg,
                                 border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                             ) {
+                                if (!session.archived) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = skeinString(
+                                                    if (session.pinned) {
+                                                        SkeinStr.thread_action_unpin
+                                                    } else {
+                                                        SkeinStr.thread_action_pin
+                                                    },
+                                                ),
+                                                color = colors.text,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (session.pinned) {
+                                                    Icons.Filled.PushPin
+                                                } else {
+                                                    Icons.Outlined.PushPin
+                                                },
+                                                contentDescription = null,
+                                                tint = if (session.pinned) colors.activeControlTint else colors.textMuted,
+                                            )
+                                        },
+                                        onClick = onTogglePin,
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = {
                                         Text(
@@ -5151,6 +5251,10 @@ private fun AssistantTurnCard(
                 onToggleItem = onToggleActivityItem,
                 onInspectActiveItem = onInspectActivityItem,
                 turnActive = block.isStreaming,
+                linkContext = linkContext,
+                onLinkClick = onLinkClick,
+                onLoadWorkspaceImage = onLoadWorkspaceImage,
+                imageCacheScopeKey = imageCacheScopeKey,
             )
         }
 
@@ -5331,6 +5435,8 @@ private fun SystemTurnCard(
     message: TimelineMessage,
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -5354,6 +5460,8 @@ private fun SystemTurnCard(
                 markdown = message.content,
                 linkContext = linkContext,
                 onLinkClick = onLinkClick,
+                onLoadWorkspaceImage = onLoadWorkspaceImage,
+                imageCacheScopeKey = imageCacheScopeKey,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -5626,9 +5734,16 @@ private fun FileLinkActionSheet(
             }
 
             val isOfficeDeliverable = isOfficeDeliverableExtension(file.fileName)
+            val isPreviewableDoc = isDocumentPreviewExtension(file.fileName) && (
+                file.matchedDiffFile != null ||
+                    file.matchedWorktreePath != null ||
+                    file.relativePath.isNotBlank() ||
+                    isAgentArtifactSubpath(file.decodedPath)
+                )
+            val canPreviewArtifact = isOfficeDeliverable || isPreviewableDoc
             val artifactPath = file.attachPath.ifBlank { file.displayPath }
             val actionRows = buildList<@Composable (index: Int, count: Int) -> Unit> {
-                if (isOfficeDeliverable && onPreviewArtifact != null) {
+                if (canPreviewArtifact && onPreviewArtifact != null) {
                     add { index, count ->
                         SkeinSegmentedRow(
                             shape = skeinSegmentShape(index, count),
@@ -5675,7 +5790,7 @@ private fun FileLinkActionSheet(
                         }
                     }
                 }
-                if (onShareArtifact != null && (isOfficeDeliverable || file.matchedWorktreePath != null || file.relativePath.isNotBlank())) {
+                if (onShareArtifact != null && (canPreviewArtifact || file.matchedWorktreePath != null || file.relativePath.isNotBlank())) {
                     add { index, count ->
                         SkeinSegmentedRow(
                             shape = skeinSegmentShape(index, count),

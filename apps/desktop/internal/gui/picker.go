@@ -942,6 +942,8 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescSessionToggleUnread()
 	case vim.ActionSessionToggleMute:
 		return m.ActionDescSessionToggleMute()
+	case vim.ActionSessionTogglePin:
+		return m.ActionDescSessionTogglePin()
 	case vim.ActionSessionDelete:
 		return m.ActionDescSessionDelete()
 	case vim.ActionRightTabNext:

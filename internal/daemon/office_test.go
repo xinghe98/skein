@@ -1101,3 +1101,87 @@ func TestDaemonOfficeNonGitPeerOverlapAndPeerDiff(t *testing.T) {
 		t.Fatalf("expected Q1报表.xlsx in peer.diff for folder workspace, got %+v", peerDiff.Files)
 	}
 }
+
+func TestDaemonOfficeReadFileAndPreviewAgentBrainArtifacts(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("HOME", fakeHome)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers: []adapter.Driver{drv},
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+
+	folder := t.TempDir()
+	var proj daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: folder}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	brainConv := filepath.Join(fakeHome, ".gemini", "antigravity-cli", "brain", "5ff9d391-test")
+	if err := os.MkdirAll(brainConv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	imgBytes := []byte("\x89PNG\r\n\x1a\nFAKEPNGDATA")
+	brainImg := filepath.Join(brainConv, "illus_b.png")
+	brainMD := filepath.Join(brainConv, "illustration_options.md")
+	brainSecret := filepath.Join(brainConv, "secret.env")
+	if err := os.WriteFile(brainImg, imgBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(brainMD, []byte("# Options\n\n````carousel\n![B]("+filepath.ToSlash(brainImg)+")\n````\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(brainSecret, []byte("TOKEN=123"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outsideImg := filepath.Join(t.TempDir(), "outside.png")
+	if err := os.WriteFile(outsideImg, imgBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. workspace.read_file serves agent brain image cleanly (including file:// URI).
+	fileURI := "file:///" + strings.TrimPrefix(filepath.ToSlash(brainImg), "/")
+	var imgChunk protocol.WorkspaceReadFileResult
+	if err := cli.Call(ctx, protocol.MethodWorkspaceReadFile, protocol.WorkspaceReadFileParams{
+		ProjectID: proj.ID,
+		Path:      fileURI,
+		MaxBytes:  64 << 10,
+	}, &imgChunk); err != nil {
+		t.Fatalf("workspace.read_file brain image: %v", err)
+	}
+	gotBytes, err := base64.StdEncoding.DecodeString(imgChunk.DataBase64)
+	if err != nil || !bytes.Equal(gotBytes, imgBytes) {
+		t.Fatalf("brain image payload mismatch: got=%q err=%v", gotBytes, err)
+	}
+
+	// 2. workspace.preview_table serves agent brain markdown artifact cleanly.
+	var mdPrev protocol.WorkspaceTablePreview
+	if err := cli.Call(ctx, protocol.MethodWorkspacePreviewTable, protocol.WorkspacePreviewTableParams{
+		ProjectID: proj.ID,
+		Path:      filepath.ToSlash(brainMD),
+	}, &mdPrev); err != nil {
+		t.Fatalf("workspace.preview_table brain md: %v", err)
+	}
+	if !strings.Contains(mdPrev.TextPreview, "````carousel") {
+		t.Fatalf("expected carousel content in brain md preview, got %q", mdPrev.TextPreview)
+	}
+
+	// 3. Non-previewable brain files and arbitrary outside-workspace images remain strictly blocked.
+	if err := cli.Call(ctx, protocol.MethodWorkspaceReadFile, protocol.WorkspaceReadFileParams{
+		ProjectID: proj.ID,
+		Path:      filepath.ToSlash(brainSecret),
+	}, nil); err == nil {
+		t.Fatal("expected brain secret.env rejected")
+	}
+	if err := cli.Call(ctx, protocol.MethodWorkspaceReadFile, protocol.WorkspaceReadFileParams{
+		ProjectID: proj.ID,
+		Path:      filepath.ToSlash(outsideImg),
+	}, nil); err == nil {
+		t.Fatal("expected arbitrary outside-workspace image rejected")
+	}
+}

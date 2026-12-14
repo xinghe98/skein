@@ -147,11 +147,12 @@ type CreateSessionParams struct {
 	AccessMode      AccessMode  `json:"access_mode,omitempty"`
 }
 
-// SetSessionStateParams updates per-session user preferences such as unread and muted flags.
+// SetSessionStateParams updates per-session user preferences such as unread, muted, and pinned flags.
 type SetSessionStateParams struct {
 	SessionID string `json:"session_id"`
 	Unread    *bool  `json:"unread,omitempty"`
 	Muted     *bool  `json:"muted,omitempty"`
+	Pinned    *bool  `json:"pinned,omitempty"`
 }
 
 // SessionSleepParams puts a session's active harness subprocess to sleep while keeping history.

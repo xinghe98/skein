@@ -2,12 +2,18 @@ package gui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+	"github.com/xinghe98/skein/internal/office"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -272,7 +278,7 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 				app.overlayRev.Get()
 				app.themeRev.Get()
 
-				_, req := currentReq()
+				th, req := currentReq()
 				if req == nil {
 					return
 				}
@@ -342,8 +348,7 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 				})
 
 				if msg := strings.TrimSpace(req.Message); msg != "" && (curQ == nil || msg != strings.TrimSpace(curQ.Question)) {
-					ui.Text(msg).
-						Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Width(style.Fill))
+					app.renderQuestionMarkdownText(spec, "question-msg-"+req.ApprovalID, msg, true)
 				}
 
 				// Multi-question step pills
@@ -406,14 +411,67 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 					}
 
 					if promptText := strings.TrimSpace(qVal.Question); promptText != "" {
-						ui.Text(promptText).
+						ui.Column().
 							Key("question-prompt-text").
-							Style(
-								style.FontSize(13),
-								style.FontWeight(style.Medium),
-								style.TextColor(style.Palette.Text),
-								style.Width(style.Fill),
-							)
+							Style(style.Width(style.Fill), style.Gap(Space1)).
+							Children(func() {
+								app.renderQuestionMarkdownText(spec, fmt.Sprintf("question-q-%s-%s", req.ApprovalID, curQID), promptText, false)
+							})
+					}
+
+					if chips := app.resolveQuestionArtifactChips(th, req, curQ); len(chips) > 0 {
+						ui.Row().
+							Key(fmt.Sprintf("question-artifact-chips-%s-%s", req.ApprovalID, curQID)).
+							Style(style.Width(style.Fill), style.Gap(Space1), style.Wrap(true)).
+							Children(func() {
+								for ci, chip := range chips {
+									ch := chip
+									glyph := questionArtifactChipGlyph(ch.Category)
+									btn := ui.ButtonBase().
+										Key(fmt.Sprintf("question-artifact-chip-%d", ci)).
+										Role(ui.RoleButton).
+										Label(ch.DisplayName + " · " + m.ArtifactsActionPreview()).
+										Tooltip(ch.ResolvedPath).
+										KeepFocus().
+										Style(
+											style.Padding(Space1, Space2),
+											style.Radius(RadiusMD),
+											style.Gap(Space1),
+											style.Align(style.Center),
+											style.BorderWidth(1),
+											style.Background(spec.Tokens.CardBg),
+											style.BorderColor(spec.Tokens.HairlineBorder),
+											style.Cursor(style.CursorPointer),
+											style.Hover(
+												style.Background(style.Palette.SurfaceHover),
+												style.BorderColor(style.Palette.Accent.Alpha(0.55)),
+											),
+										)
+									btn.Children(func() {
+										ui.Text(glyph).Style(
+											style.FontSize(11),
+											style.SingleLine(true),
+											style.NoShrink(true),
+											style.TextColor(style.Palette.TextMuted),
+										)
+										ui.Text(ch.DisplayName).Style(
+											style.FontSize(11.5),
+											style.FontWeight(style.Medium),
+											style.SingleLine(true),
+											style.TextColor(style.Palette.Text),
+										)
+										ui.Text("· "+m.ArtifactsActionPreview()).Style(
+											style.FontSize(11),
+											style.SingleLine(true),
+											style.NoShrink(true),
+											style.TextColor(style.Palette.Accent),
+										)
+									})
+									btn.OnClick(func() {
+										app.openArtifactPreview(ch.ResolvedPath, ch.Category)
+									})
+								}
+							})
 					}
 
 					if len(qVal.Options) > 0 {
@@ -637,4 +695,430 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 				})
 			})
 		})
+}
+
+const (
+	questionArtifactChipLimit       = 6
+	questionRecentMessageScanWindow = 16
+)
+
+type questionArtifactChip struct {
+	DisplayName  string
+	ResolvedPath string
+	Category     string
+}
+
+func questionArtifactChipGlyph(category string) string {
+	switch category {
+	case protocol.ArtifactCategoryImage:
+		return "🖼"
+	case protocol.ArtifactCategorySpreadsheet:
+		return "📊"
+	default:
+		return "📄"
+	}
+}
+
+func isQuestionPreviewableArtifactExt(p string) bool {
+	return protocol.IsPreviewableDocExt(p) ||
+		protocol.IsPreviewableTableExt(p) ||
+		isMarkdownInlineImageExt(p)
+}
+
+func (app *App) questionMarkdownOpts(spec ThemeSpec, muted bool, withRichBlocks bool) *markdown.Options {
+	opts := app.collabMarkdownOpts(spec, muted)
+	if opts.Theme != nil {
+		if muted {
+			opts.Theme.FontSize = 12
+		} else {
+			opts.Theme.FontSize = 13
+		}
+		opts.Theme.LineHeight = 1.48
+		opts.Theme.BlockSpacing = 0.35
+	}
+	if !withRichBlocks {
+		opts.Block = nil
+	}
+	return opts
+}
+
+func (app *App) renderQuestionMarkdownText(spec ThemeSpec, keyPrefix, text string, muted bool) {
+	clean := strings.TrimSpace(text)
+	if clean == "" {
+		return
+	}
+	meta := app.cachedMarkdownMeta(clean, false)
+	opts := app.questionMarkdownOpts(spec, muted, meta.hasRichBlocks)
+	markdown.View(clean, opts)
+	if len(meta.galleryImages) > 0 {
+		app.renderInlineImageGalleryRefs(keyPrefix+"-gallery", meta.galleryImages)
+	}
+}
+
+var (
+	reQuestionExternalURL  = regexp.MustCompile(`(?i)\b(?:https?|mailto|ftp|ftps|ws|wss|ssh|data|javascript)://[^\s<>()\[\]"'` + "`" + `]+`)
+	reQuestionFileURI      = regexp.MustCompile(`(?i)file://[^\s<>()\[\]"'` + "`" + `，。；：！？（）【】「」、]+`)
+	reQuestionMdLink       = regexp.MustCompile(`!?\[[^\]]*\]\(([^)\r\n]+)\)`)
+	reQuestionInlineCode   = regexp.MustCompile("`([^`\r\n]+)`")
+	reQuestionBareArtifact = regexp.MustCompile(`(?i)(?:[A-Za-z]:[/\\]|/)?[A-Za-z0-9_.\-]+(?:[/\\][A-Za-z0-9_.\-]+)*\.(?:md|markdown|txt|docx|xlsx|csv|tsv|png|jpe?g|webp|gif|bmp|svg)\b`)
+	reQuestionAnyPathToken = regexp.MustCompile(`(?i)(?:file://[^\s<>()\[\]"'` + "`" + `，。；：！？（）【】「」、]+|(?:[A-Za-z]:[/\\]|/)[^\s<>()\[\]"'` + "`" + `，。；：！？（）【】「」、]+\.(?:md|markdown|txt|docx|xlsx|csv|tsv|png|jpe?g|webp|gif|bmp|svg)|[A-Za-z0-9_.\-]+(?:[/\\][A-Za-z0-9_.\-]+)+\.(?:md|markdown|txt|docx|xlsx|csv|tsv|png|jpe?g|webp|gif|bmp|svg))`)
+)
+
+func maskExternalURLsForArtifactScan(text string) string {
+	return reQuestionExternalURL.ReplaceAllStringFunc(text, func(s string) string {
+		return strings.Repeat(" ", len(s))
+	})
+}
+
+func extractQuestionMentionedArtifacts(text string) []string {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	masked := maskExternalURLsForArtifactScan(text)
+	var out []string
+	seen := make(map[string]bool, 4)
+
+	addToken := func(raw string) {
+		cand := strings.TrimSpace(raw)
+		if cand == "" {
+			return
+		}
+		// Strip optional Markdown link title after whitespace inside (...).
+		if strings.HasPrefix(cand, "<") && strings.HasSuffix(cand, ">") && len(cand) >= 2 {
+			cand = strings.TrimSpace(cand[1 : len(cand)-1])
+		} else if idx := strings.IndexAny(cand, " \t"); idx > 0 && !strings.HasPrefix(strings.ToLower(cand), "file://") {
+			// Keep spaces only if no trailing quoted title follows; strip optional title.
+			tail := strings.TrimSpace(cand[idx:])
+			if strings.HasPrefix(tail, `"`) || strings.HasPrefix(tail, `'`) {
+				cand = strings.TrimSpace(cand[:idx])
+			}
+		}
+		if hasNonFileURIScheme(cand) {
+			return
+		}
+		norm, ok := protocol.NormalizeImageReferenceURL(cand)
+		if !ok || hasDotDotSegment(norm) || !isQuestionPreviewableArtifactExt(norm) {
+			return
+		}
+		key := strings.ToLower(desktopImageRefDedupKey(norm))
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, norm)
+	}
+
+	for _, m := range reQuestionMdLink.FindAllStringSubmatch(masked, -1) {
+		if len(m) >= 2 {
+			addToken(m[1])
+		}
+	}
+	for _, m := range reQuestionInlineCode.FindAllStringSubmatch(masked, -1) {
+		if len(m) >= 2 {
+			addToken(m[1])
+		}
+	}
+	for _, m := range reQuestionFileURI.FindAllString(masked, -1) {
+		addToken(strings.TrimRight(m, ".,:;!?"))
+	}
+	for _, m := range reQuestionBareArtifact.FindAllString(masked, -1) {
+		addToken(m)
+	}
+	return out
+}
+
+func collectArtifactPathsFromJSON(raw []byte, emit func(string)) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return
+	}
+	var parsed any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		collectArtifactPathsFromText(trimmed, emit)
+		return
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case string:
+			s := strings.TrimSpace(x)
+			if s == "" {
+				return
+			}
+			if norm, ok := protocol.NormalizeImageReferenceURL(s); ok && isQuestionPreviewableArtifactExt(norm) {
+				emit(norm)
+			}
+			if len(s) <= 8192 {
+				collectArtifactPathsFromText(s, emit)
+			}
+		case []any:
+			for _, elem := range x {
+				walk(elem)
+			}
+		case map[string]any:
+			for _, val := range x {
+				walk(val)
+			}
+		}
+	}
+	walk(parsed)
+}
+
+func collectArtifactPathsFromText(text string, emit func(string)) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	masked := maskExternalURLsForArtifactScan(text)
+	for _, m := range reQuestionMdLink.FindAllStringSubmatch(masked, -1) {
+		if len(m) >= 2 {
+			emit(m[1])
+		}
+	}
+	for _, m := range reQuestionInlineCode.FindAllStringSubmatch(masked, -1) {
+		if len(m) >= 2 {
+			emit(m[1])
+		}
+	}
+	for _, m := range reQuestionAnyPathToken.FindAllString(masked, -1) {
+		emit(strings.TrimRight(m, ".,:;!?"))
+	}
+}
+
+func (app *App) collectRecentThreadArtifactPaths(th *threadItem) []string {
+	var paths []string
+	seen := make(map[string]bool, 16)
+
+	emit := func(raw string) {
+		cand := strings.TrimSpace(raw)
+		if cand == "" || hasNonFileURIScheme(cand) {
+			return
+		}
+		norm, ok := protocol.NormalizeImageReferenceURL(cand)
+		if !ok || hasDotDotSegment(norm) || !isQuestionPreviewableArtifactExt(norm) {
+			return
+		}
+		key := strings.ToLower(desktopImageRefDedupKey(norm))
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		paths = append(paths, norm)
+	}
+
+	if th != nil && len(th.Messages) > 0 {
+		start := len(th.Messages) - 1
+		minIdx := max(0, len(th.Messages)-questionRecentMessageScanWindow)
+		for i := start; i >= minIdx; i-- {
+			msg := th.Messages[i]
+			if msg == nil {
+				continue
+			}
+			// Newest tool calls / activity items first.
+			act := resolveMessageActivity(msg)
+			for j := len(act.Items) - 1; j >= 0; j-- {
+				it := act.Items[j]
+				for _, fp := range it.FilePaths {
+					emit(fp)
+				}
+				for _, loc := range it.Locations {
+					emit(loc.Path)
+				}
+				if it.InputText != "" {
+					collectArtifactPathsFromJSON([]byte(it.InputText), emit)
+				}
+				if it.Output != "" {
+					collectArtifactPathsFromText(it.Output, emit)
+				}
+				if it.Title != "" {
+					collectArtifactPathsFromText(it.Title, emit)
+				}
+				if it.Summary != "" {
+					collectArtifactPathsFromText(it.Summary, emit)
+				}
+				if it.Collab != nil {
+					collectArtifactPathsFromText(it.Collab.Handoff, emit)
+					collectArtifactPathsFromText(it.Collab.Brief, emit)
+					for _, upd := range it.Collab.Updates {
+						collectArtifactPathsFromText(upd.Text, emit)
+					}
+				}
+			}
+			for j := len(msg.ToolCalls) - 1; j >= 0; j-- {
+				tc := msg.ToolCalls[j]
+				for _, loc := range tc.Locations {
+					emit(loc.Path)
+				}
+				if len(tc.Input) > 0 {
+					collectArtifactPathsFromJSON(tc.Input, emit)
+				}
+				if tc.Output != "" {
+					collectArtifactPathsFromText(tc.Output, emit)
+				}
+			}
+			for j := len(msg.WorkLogEntries) - 1; j >= 0; j-- {
+				wl := msg.WorkLogEntries[j]
+				for _, fp := range wl.FilePaths {
+					emit(fp)
+				}
+				collectArtifactPathsFromText(wl.Title, emit)
+				collectArtifactPathsFromText(wl.Summary, emit)
+			}
+			if msg.Content != "" {
+				collectArtifactPathsFromText(msg.Content, emit)
+			}
+		}
+	}
+
+	for _, df := range app.diffFiles {
+		emit(df.Path)
+	}
+	_, _, _, wtPaths := app.markdownLinkContext()
+	for _, wp := range wtPaths {
+		emit(wp)
+	}
+	return paths
+}
+
+func matchMentionAgainstCandidates(mention string, candidates []string) (string, bool) {
+	mentionClean := strings.TrimPrefix(mention, "./")
+	if mentionClean == "" {
+		return "", false
+	}
+	isBare := !strings.Contains(mentionClean, "/")
+
+	// Tier 1: exact normalized match (case-insensitive).
+	for _, cand := range candidates {
+		if strings.EqualFold(strings.TrimPrefix(cand, "./"), mentionClean) {
+			return cand, true
+		}
+	}
+	// Tier 2: suffix "/mention" match (preferring newest candidate from recent turns).
+	for _, cand := range candidates {
+		if hasPathSuffix(cand, mentionClean, true) {
+			return cand, true
+		}
+	}
+	// Tier 3: bare filename basename match.
+	if isBare {
+		for _, cand := range candidates {
+			if strings.EqualFold(path.Base(cand), mentionClean) {
+				return cand, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (app *App) normalizeQuestionChipTarget(cand, wtRoot, scopeRoot, projRoot string, isLocal bool) (string, bool) {
+	if cand == "" || hasDotDotSegment(cand) {
+		return "", false
+	}
+	if !isSlashAbsPath(cand) {
+		return strings.TrimPrefix(cand, "./"), true
+	}
+	for _, root := range []string{wtRoot, scopeRoot, projRoot} {
+		if root == "" {
+			continue
+		}
+		if rel, ok := stripWorkspaceRootPrefix(cand, root); ok && !hasDotDotSegment(rel) {
+			return strings.TrimPrefix(rel, "./"), true
+		}
+	}
+	if protocol.IsAgentArtifactSubpath(cand) {
+		return cand, true
+	}
+	if isLocal {
+		for _, root := range []string{wtRoot, scopeRoot, projRoot} {
+			if _, disp, _, err := office.ResolveReadablePreviewPath(root, cand, true); err == nil && disp != "" {
+				return disp, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (app *App) resolveQuestionArtifactChips(th *threadItem, req *protocol.ApprovalRequest, curQ *protocol.QuestionPrompt) []questionArtifactChip {
+	if req == nil {
+		return nil
+	}
+	var combined strings.Builder
+	if msg := strings.TrimSpace(req.Message); msg != "" {
+		combined.WriteString(msg)
+		combined.WriteByte('\n')
+	}
+	if curQ != nil {
+		if q := strings.TrimSpace(curQ.Question); q != "" {
+			combined.WriteString(q)
+		}
+	}
+	mentions := extractQuestionMentionedArtifacts(combined.String())
+	if len(mentions) == 0 {
+		return nil
+	}
+
+	_, _, _, scopeRoot, isLocal := app.resolveWorkspaceScope()
+	wtRoot, projRoot, _, _ := app.markdownLinkContext()
+	if wtRoot == "" {
+		wtRoot = scopeRoot
+	}
+	recentCandidates := app.collectRecentThreadArtifactPaths(th)
+
+	var chips []questionArtifactChip
+	seenResolved := make(map[string]bool, len(mentions))
+
+	addChip := func(resolved string) {
+		resolved = strings.TrimSpace(resolved)
+		if resolved == "" {
+			return
+		}
+		key := strings.ToLower(desktopImageRefDedupKey(resolved))
+		if seenResolved[key] {
+			return
+		}
+		seenResolved[key] = true
+		chips = append(chips, questionArtifactChip{
+			DisplayName:  path.Base(strings.ReplaceAll(resolved, `\`, "/")),
+			ResolvedPath: resolved,
+			Category:     protocol.ClassifyArtifactCategory(resolved),
+		})
+	}
+
+	for _, mention := range mentions {
+		if len(chips) >= questionArtifactChipLimit {
+			break
+		}
+		if matched, ok := matchMentionAgainstCandidates(mention, recentCandidates); ok {
+			if target, ok := app.normalizeQuestionChipTarget(matched, wtRoot, scopeRoot, projRoot, isLocal); ok {
+				addChip(target)
+				continue
+			}
+		}
+		if parsed, ok := app.parseMarkdownFileLinkForActiveContext(mention); ok &&
+			(parsed.MatchedDiffIdx >= 0 || parsed.MatchedWorktreePath != "") {
+			target := parsed.RelativePath
+			if target == "" {
+				target = parsed.DecodedPath
+			}
+			if normTarget, ok := app.normalizeQuestionChipTarget(target, wtRoot, scopeRoot, projRoot, isLocal); ok {
+				addChip(normTarget)
+				continue
+			}
+		}
+		if isLocal {
+			for _, root := range []string{wtRoot, scopeRoot, projRoot} {
+				if root == "" && !protocol.IsAgentArtifactSubpath(mention) {
+					continue
+				}
+				absPath, disp, _, err := office.ResolveReadablePreviewPath(root, mention, true)
+				if err == nil {
+					if fi, sErr := os.Stat(absPath); sErr == nil && !fi.IsDir() {
+						addChip(disp)
+						break
+					}
+				}
+			}
+		}
+	}
+
+	return chips
 }

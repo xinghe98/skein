@@ -187,10 +187,14 @@ func ResolveSessionCardStatusDot(
 	return SessionCardDotNone
 }
 
+// SidebarGroupKindPinned is the canonical SidebarGroup.Kind / Key for the top-most
+// pinned sessions section prepended across grouped sidebar modes.
+const SidebarGroupKindPinned = "pinned"
+
 // SidebarGroup represents one collapsible or flat group of sessions returned by GroupSessions.
 type SidebarGroup struct {
 	Key        string               `json:"key"`
-	Kind       string               `json:"kind"` // "project" | "status" | "host" | "harness" | "recent"
+	Kind       string               `json:"kind"` // "pinned" | "project" | "attention" | "status" | "host" | "harness" | "recent"
 	Label      string               `json:"label"`
 	Subtitle   string               `json:"subtitle,omitempty"`
 	ProjectID  string               `json:"project_id,omitempty"`
@@ -234,15 +238,19 @@ func GroupSessions(snap StateSnapshot, mode SidebarGroupMode, sortOrder SidebarS
 
 	switch mode {
 	case SidebarGroupProjects:
-		return groupSessionsByProject(snap, sessions, projectByID, hostByID, q)
+		pinned, unpinned := splitPinnedSessions(sessions)
+		return prependPinnedGroup(pinned, groupSessionsByProject(snap, unpinned, projectByID, hostByID, q))
 	case SidebarGroupAttention:
 		return groupSessionsForAttention(snap, sessions)
 	case SidebarGroupStatus:
-		return groupSessionsByStatus(snap, sessions)
+		pinned, unpinned := splitPinnedSessions(sessions)
+		return prependPinnedGroup(pinned, groupSessionsByStatus(snap, unpinned))
 	case SidebarGroupHost:
-		return groupSessionsByHost(sessions, hostByID)
+		pinned, unpinned := splitPinnedSessions(sessions)
+		return prependPinnedGroup(pinned, groupSessionsByHost(unpinned, hostByID))
 	case SidebarGroupHarness:
-		return groupSessionsByHarness(sessions)
+		pinned, unpinned := splitPinnedSessions(sessions)
+		return prependPinnedGroup(pinned, groupSessionsByHarness(unpinned))
 	case SidebarGroupRecent:
 		ids := extractSessionIDs(sessions)
 		if len(ids) == 0 {
@@ -256,8 +264,37 @@ func GroupSessions(snap StateSnapshot, mode SidebarGroupMode, sortOrder SidebarS
 			TotalCount: len(ids),
 		}}
 	default:
-		return groupSessionsByProject(snap, sessions, projectByID, hostByID, q)
+		pinned, unpinned := splitPinnedSessions(sessions)
+		return prependPinnedGroup(pinned, groupSessionsByProject(snap, unpinned, projectByID, hostByID, q))
 	}
+}
+
+func splitPinnedSessions(sessions []protocol.Session) (pinned, unpinned []protocol.Session) {
+	for _, sess := range sessions {
+		if sess.Pinned && !sess.Archived {
+			pinned = append(pinned, sess)
+		} else {
+			unpinned = append(unpinned, sess)
+		}
+	}
+	return pinned, unpinned
+}
+
+func prependPinnedGroup(pinned []protocol.Session, groups []SidebarGroup) []SidebarGroup {
+	if len(pinned) == 0 {
+		return groups
+	}
+	ids := extractSessionIDs(pinned)
+	out := make([]SidebarGroup, 0, len(groups)+1)
+	out = append(out, SidebarGroup{
+		Key:        SidebarGroupKindPinned,
+		Kind:       SidebarGroupKindPinned,
+		Label:      SidebarGroupKindPinned,
+		SessionIDs: ids,
+		TotalCount: len(ids),
+	})
+	out = append(out, groups...)
+	return out
 }
 
 func groupSessionsByProject(
@@ -334,8 +371,12 @@ func groupSessionsByProject(
 }
 
 func groupSessionsForAttention(snap StateSnapshot, sessions []protocol.Session) []SidebarGroup {
-	var needsYou, working, settled []string
+	var pinned, needsYou, working, settled []string
 	for _, sess := range sessions {
+		if sess.Pinned && !sess.Archived {
+			pinned = append(pinned, sess.ID)
+			continue
+		}
 		hasAppr := len(snap.Approvals[sess.ID]) > 0 || sess.UnreadApprovals > 0
 		effStatus := sess.Status
 		if effStatus != protocol.SessionWaitingApproval && effStatus != protocol.SessionError &&
@@ -352,6 +393,7 @@ func groupSessionsForAttention(snap StateSnapshot, sessions []protocol.Session) 
 		}
 	}
 	ordered := make([]string, 0, len(sessions))
+	ordered = append(ordered, pinned...)
 	ordered = append(ordered, needsYou...)
 	ordered = append(ordered, working...)
 	ordered = append(ordered, settled...)
@@ -507,6 +549,11 @@ func groupSessionsByHarness(sessions []protocol.Session) []SidebarGroup {
 func sortSessionsForSidebar(list []protocol.Session, order SidebarSortOrder) {
 	sort.Slice(list, func(i, j int) bool {
 		a, b := list[i], list[j]
+		aPinned := a.Pinned && !a.Archived
+		bPinned := b.Pinned && !b.Archived
+		if aPinned != bPinned {
+			return aPinned
+		}
 		var ta, tb time.Time
 		if order == SidebarSortCreated {
 			ta, tb = a.CreatedAt, b.CreatedAt

@@ -3,7 +3,7 @@
 package main
 
 // dockIconPNG is the taskbar / default application icon on Windows and Linux:
-// the original square illustration.
+// the full-bleed square icon.
 var dockIconPNG = appIconPNG
 
 // Windows and Linux windows carry their own title bar / taskbar icon.

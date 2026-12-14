@@ -169,7 +169,7 @@ func IsPreviewableDocExt(filePath string) bool {
 // IsPreviewableImageExt reports whether Skein's built-in image previewer supports filePath.
 func IsPreviewableImageExt(filePath string) bool {
 	switch normalizedFileExt(filePath) {
-	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp":
 		return true
 	default:
 		return false

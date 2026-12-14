@@ -68,6 +68,7 @@ type threadItem struct {
 	TimelineIncomplete  bool
 	Unread              bool
 	Muted               bool
+	Pinned              bool
 	Capabilities        protocol.Capabilities
 	SourceContext       *protocol.SessionSourceContext
 	QueuedTurns         []client.QueuedTurn

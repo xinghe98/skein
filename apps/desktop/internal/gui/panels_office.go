@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/internal/office"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -252,8 +253,8 @@ func (app *App) loadArtifactPreview(relPath, sheet string, offsetRow int) {
 	app.previewOffsetRow = offsetRow
 	app.previewErr = ""
 
-	hostID, projID, wtID, _, _ := app.resolveWorkspaceScope()
-	isImg := protocol.IsPreviewableImageExt(relPath)
+	hostID, projID, wtID, rootPath, isLocal := app.resolveWorkspaceScope()
+	isImg := isMarkdownInlineImageExt(relPath)
 
 	if app.pool != nil && app.hasLivePoolHost(hostID) {
 		resolvedHost := app.resolvePoolHostID(hostID)
@@ -306,8 +307,9 @@ func (app *App) loadArtifactPreview(relPath, sheet string, offsetRow int) {
 		return
 	}
 
-	// Offline / local fallback preview for CSV, TSV, MD, TXT, and Images.
-	localPath, ok := app.resolveWorkspaceLocalFilePath(relPath)
+	// Offline / local fallback preview for CSV, TSV, MD, TXT, and Images (including
+	// allowed local agent brain artifacts).
+	localPath, ok := app.resolveLocalArtifactPreviewPath(relPath, rootPath, isLocal, isImg)
 	if !ok {
 		app.previewLoading = false
 		app.previewErr = "Preview requires a local file or live daemon host."
@@ -336,6 +338,77 @@ func (app *App) loadArtifactPreview(relPath, sheet string, offsetRow int) {
 	}
 	app.previewLoading = false
 	app.notifyOffice()
+}
+
+func (app *App) resolveLocalArtifactPreviewPath(relPath, scopeRoot string, isLocal, isImg bool) (string, bool) {
+	wtRoot, projRoot, _, _ := app.markdownLinkContext()
+	if wtRoot == "" {
+		wtRoot = scopeRoot
+	}
+	roots := make([]string, 0, 3)
+	addRoot := func(r string) {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			return
+		}
+		cr := cleanSlashPath(r)
+		for _, prev := range roots {
+			if strings.EqualFold(cleanSlashPath(prev), cr) {
+				return
+			}
+		}
+		roots = append(roots, r)
+	}
+	addRoot(wtRoot)
+	addRoot(scopeRoot)
+	addRoot(projRoot)
+
+	tryResolve := func(root string) (string, bool, bool) {
+		var (
+			absPath string
+			err     error
+		)
+		if isImg {
+			absPath, _, _, err = office.ResolveReadableImagePath(root, relPath)
+		} else {
+			absPath, _, _, err = office.ResolveReadablePreviewPath(root, relPath, true)
+		}
+		if err != nil {
+			return "", false, false
+		}
+		if fi, sErr := os.Stat(absPath); sErr == nil && !fi.IsDir() {
+			return absPath, true, true
+		}
+		return absPath, false, true
+	}
+
+	var fallback string
+	if len(roots) == 0 {
+		if absPath, exists, ok := tryResolve(""); ok {
+			if exists {
+				return absPath, true
+			}
+			fallback = absPath
+		}
+	} else {
+		for _, r := range roots {
+			if absPath, exists, ok := tryResolve(r); ok {
+				if exists {
+					return absPath, true
+				}
+				if fallback == "" {
+					fallback = absPath
+				}
+			}
+		}
+	}
+	if fallback != "" {
+		return fallback, true
+	}
+	if isLocal {
+		return app.resolveWorkspaceLocalFilePath(relPath)
+	}
+	return "", false
 }
 
 func previewLocalFileFallback(localPath, relPath string, offsetRow, maxRows, maxCols int) (*protocol.WorkspaceTablePreview, error) {
@@ -1083,10 +1156,11 @@ func (app *App) renderArtifactPreview() {
 						TrackScroll(app.previewScroll).
 						Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).
 						Children(func() {
-							ui.Box().Style(s.Width(s.Fill), s.Padding(Space3)).Children(func() {
+							ui.Column().Style(s.Width(s.Fill), s.Padding(Space3), s.Gap(Space2)).Children(func() {
 								ext := strings.ToLower(path.Ext(app.previewPath))
 								if ext == ".md" || ext == ".markdown" || strings.EqualFold(tbl.Format, "md") {
 									markdown.View(tbl.TextPreview, &app.mdPreviewOpts)
+									app.renderAssistantInlineImageGallery("preview-md-gallery", tbl.TextPreview)
 								} else {
 									ui.Text(tbl.TextPreview).Selectable().Style(s.FontSize(12.5), s.TextColor(s.Palette.Text))
 								}

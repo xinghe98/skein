@@ -3444,6 +3444,9 @@ func (o *Orchestrator) ArchiveSession(ctx context.Context, sessionID string, arc
 		}
 	}
 	sess.Archived = archived
+	if archived {
+		sess.Pinned = false
+	}
 	if env, err := o.store.AppendEvent(ctx, sess.ID, "", protocol.EventSessionUpdated, sess); err == nil {
 		sess.LastSeq = env.Seq
 		if o.hub != nil {
@@ -3482,14 +3485,14 @@ func (o *Orchestrator) SleepSession(ctx context.Context, sessionID string) (prot
 	return sess, nil
 }
 
-// SetSessionState persists per-session unread/muted flags and broadcasts EventSessionUpdated
+// SetSessionState persists per-session unread/muted/pinned flags and broadcasts EventSessionUpdated
 // without bumping updated_at_ms so sidebar Updated sorting remains stable across restarts.
 func (o *Orchestrator) SetSessionState(ctx context.Context, params protocol.SetSessionStateParams) (protocol.Session, error) {
 	sessionID := strings.TrimSpace(params.SessionID)
 	if sessionID == "" {
 		return protocol.Session{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
 	}
-	sess, err := o.store.UpdateSessionPrefs(ctx, sessionID, params.Unread, params.Muted)
+	sess, err := o.store.UpdateSessionPrefs(ctx, sessionID, params.Unread, params.Muted, params.Pinned)
 	if err != nil {
 		return protocol.Session{}, err
 	}

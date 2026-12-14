@@ -370,6 +370,7 @@ class SkeinAppViewModelTest {
             sessionId: String,
             unread: Boolean?,
             muted: Boolean?,
+            pinned: Boolean?,
         ): Result<Session> {
             sessionStateUpdates += Triple(sessionId, unread, muted)
             var updated: Session? = null
@@ -378,6 +379,7 @@ class SkeinAppViewModelTest {
                 val next = existing.copy(
                     unread = unread ?: existing.unread,
                     muted = muted ?: existing.muted,
+                    pinned = if (existing.archived) false else (pinned ?: existing.pinned),
                 )
                 updated = next
                 cur.copy(

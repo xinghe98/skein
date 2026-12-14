@@ -272,6 +272,7 @@ interface SkeinMobileClient {
         sessionId: String,
         unread: Boolean? = null,
         muted: Boolean? = null,
+        pinned: Boolean? = null,
     ): Result<Session> =
         Result.failure(UnsupportedOperationException("setSessionState is not implemented"))
 

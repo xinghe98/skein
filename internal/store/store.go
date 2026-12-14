@@ -885,13 +885,13 @@ func (s *Store) CreateSession(ctx context.Context, sess protocol.Session) error 
 			id, project_id, worktree_id, host_id, parent_session_id,
 			title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 			source_context_json,
-			last_seq, unread_approvals, unread, muted, additions, deletions,
+			last_seq, unread_approvals, unread, muted, pinned, additions, deletions,
 			created_at_ms, updated_at_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, sess.ID, sess.ProjectID, sess.WorktreeID, sess.HostID, strings.TrimSpace(sess.ParentSessionID),
 		sess.Title, string(sess.Harness), sess.Model, sess.ReasoningEffort, string(accessMode), string(status), string(capsBytes),
 		sourceCtxJSON,
-		sess.LastSeq, sess.UnreadApprovals, boolToInt(sess.Unread), boolToInt(sess.Muted), sess.Additions, sess.Deletions,
+		sess.LastSeq, sess.UnreadApprovals, boolToInt(sess.Unread), boolToInt(sess.Muted), boolToInt(sess.Pinned), sess.Additions, sess.Deletions,
 		createdMs, updatedMs)
 	if err != nil {
 		return fmt.Errorf("store: create session %q: %w", sess.ID, err)
@@ -929,6 +929,7 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 			unread_approvals    = ?,
 			unread              = ?,
 			muted               = ?,
+			pinned              = ?,
 			additions           = ?,
 			deletions           = ?,
 			updated_at_ms       = ?
@@ -936,7 +937,7 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 	`, sess.WorktreeID, parentSessionID, parentSessionID, sess.Title, string(sess.Harness), sess.Model, sess.ReasoningEffort,
 		string(sess.AccessMode), string(sess.Status), string(capsBytes),
 		sourceCtxJSON,
-		sess.UnreadApprovals, boolToInt(sess.Unread), boolToInt(sess.Muted), sess.Additions, sess.Deletions, updatedMs, sess.ID)
+		sess.UnreadApprovals, boolToInt(sess.Unread), boolToInt(sess.Muted), boolToInt(sess.Pinned), sess.Additions, sess.Deletions, updatedMs, sess.ID)
 	if err != nil {
 		return fmt.Errorf("store: update session %q: %w", sess.ID, err)
 	}
@@ -947,11 +948,17 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 	return nil
 }
 
-// ArchiveSession marks a session archived or unarchived.
+// ArchiveSession marks a session archived or unarchived. Archiving clears pinned
+// so archived threads never unexpectedly stay pinned if later reactivated.
 func (s *Store) ArchiveSession(ctx context.Context, sessionID string, archived bool) error {
+	archivedInt := boolToInt(archived)
 	res, err := s.writeDB.ExecContext(ctx, `
-		UPDATE sessions SET archived = ?, updated_at_ms = ? WHERE id = ?
-	`, boolToInt(archived), time.Now().UTC().UnixMilli(), sessionID)
+		UPDATE sessions
+		SET archived = ?,
+		    pinned = CASE WHEN ? = 1 THEN 0 ELSE pinned END,
+		    updated_at_ms = ?
+		WHERE id = ?
+	`, archivedInt, archivedInt, time.Now().UTC().UnixMilli(), sessionID)
 	if err != nil {
 		return fmt.Errorf("store: archive session %q: %w", sessionID, err)
 	}
@@ -962,9 +969,9 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, archived b
 	return nil
 }
 
-// UpdateSessionPrefs updates per-session unread and/or muted preference flags
-// without bumping updated_at_ms (so toggling unread/mute never reorders threads).
-func (s *Store) UpdateSessionPrefs(ctx context.Context, sessionID string, unread *bool, muted *bool) (protocol.Session, error) {
+// UpdateSessionPrefs updates per-session unread, muted, and/or pinned preference flags
+// without bumping updated_at_ms (so toggling unread/mute/pin never alters chronological timestamps).
+func (s *Store) UpdateSessionPrefs(ctx context.Context, sessionID string, unread *bool, muted *bool, pinned *bool) (protocol.Session, error) {
 	sess, err := s.GetSession(ctx, sessionID)
 	if err != nil {
 		return protocol.Session{}, err
@@ -975,9 +982,12 @@ func (s *Store) UpdateSessionPrefs(ctx context.Context, sessionID string, unread
 	if muted != nil {
 		sess.Muted = *muted
 	}
+	if pinned != nil {
+		sess.Pinned = *pinned && !sess.Archived
+	}
 	res, err := s.writeDB.ExecContext(ctx, `
-		UPDATE sessions SET unread = ?, muted = ? WHERE id = ?
-	`, boolToInt(sess.Unread), boolToInt(sess.Muted), sessionID)
+		UPDATE sessions SET unread = ?, muted = ?, pinned = ? WHERE id = ?
+	`, boolToInt(sess.Unread), boolToInt(sess.Muted), boolToInt(sess.Pinned), sessionID)
 	if err != nil {
 		return protocol.Session{}, fmt.Errorf("store: update session prefs %q: %w", sessionID, err)
 	}
@@ -1019,21 +1029,21 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) error {
 func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Session, error) {
 	var sess protocol.Session
 	var harness, accessMode, status, capsJSON, sourceCtxJSON string
-	var unreadInt, mutedInt, archivedInt int
+	var unreadInt, mutedInt, pinnedInt, archivedInt int
 	var createdMs, updatedMs int64
 
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT id, project_id, worktree_id, host_id, parent_session_id,
 		       title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
-		       last_seq, unread_approvals, unread, muted, archived, additions, deletions,
+		       last_seq, unread_approvals, unread, muted, pinned, archived, additions, deletions,
 		       created_at_ms, updated_at_ms
 		FROM sessions WHERE id = ?
 	`, sessionID).Scan(
 		&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
 		&sess.Title, &harness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 		&sourceCtxJSON,
-		&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &archivedInt, &sess.Additions, &sess.Deletions,
+		&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &pinnedInt, &archivedInt, &sess.Additions, &sess.Deletions,
 		&createdMs, &updatedMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1048,6 +1058,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Sess
 	sess.Status = protocol.SessionStatus(status)
 	sess.Unread = unreadInt != 0
 	sess.Muted = mutedInt != 0
+	sess.Pinned = pinnedInt != 0
 	sess.Archived = archivedInt != 0
 	if capsJSON != "" {
 		_ = json.Unmarshal([]byte(capsJSON), &sess.Capabilities)
@@ -1066,7 +1077,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 		SELECT id, project_id, worktree_id, host_id, parent_session_id,
 		       title, harness, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
-		       last_seq, unread_approvals, unread, muted, archived, additions, deletions,
+		       last_seq, unread_approvals, unread, muted, pinned, archived, additions, deletions,
 		       created_at_ms, updated_at_ms
 		FROM sessions
 		WHERE 1 = 1
@@ -1078,7 +1089,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 	if !includeArchived {
 		query.WriteString(" AND archived = 0")
 	}
-	query.WriteString(" ORDER BY updated_at_ms DESC, id ASC")
+	query.WriteString(" ORDER BY pinned DESC, updated_at_ms DESC, id ASC")
 
 	rows, err := s.readDB.QueryContext(ctx, query.String(), args...)
 	if err != nil {
@@ -1090,13 +1101,13 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 	for rows.Next() {
 		var sess protocol.Session
 		var harness, accessMode, status, capsJSON, sourceCtxJSON string
-		var unreadInt, mutedInt, archivedInt int
+		var unreadInt, mutedInt, pinnedInt, archivedInt int
 		var createdMs, updatedMs int64
 		if err := rows.Scan(
 			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
 			&sess.Title, &harness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 			&sourceCtxJSON,
-			&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &archivedInt, &sess.Additions, &sess.Deletions,
+			&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &pinnedInt, &archivedInt, &sess.Additions, &sess.Deletions,
 			&createdMs, &updatedMs,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan session: %w", err)
@@ -1106,6 +1117,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 		sess.Status = protocol.SessionStatus(status)
 		sess.Unread = unreadInt != 0
 		sess.Muted = mutedInt != 0
+		sess.Pinned = pinnedInt != 0
 		sess.Archived = archivedInt != 0
 		if capsJSON != "" {
 			_ = json.Unmarshal([]byte(capsJSON), &sess.Capabilities)

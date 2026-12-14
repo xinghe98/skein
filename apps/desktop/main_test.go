@@ -236,9 +236,9 @@ func TestDerivedDebugIconsDecodeAndKeepOriginal(t *testing.T) {
 	if _, _, _, a := mac.At(512, 512).RGBA(); a != 0xffff {
 		t.Fatalf("expected opaque macOS icon body, alpha=%d", a)
 	}
-	// The original illustration stays the packaged icon and the non-darwin Dock icon.
+	// The full-bleed icon stays the packaged icon and the non-darwin Dock icon.
 	if runtime.GOOS != "darwin" && !bytes.Equal(dockIconPNG, appIconPNG) {
-		t.Fatal("expected Windows/Linux Dock icon to stay the original icon.png")
+		t.Fatal("expected Windows/Linux Dock icon to stay the full-bleed icon.png")
 	}
 	if runtime.GOOS == "darwin" && !bytes.Equal(dockIconPNG, rawMac) {
 		t.Fatal("expected macOS Dock icon to use resources/icon-macos.png")
