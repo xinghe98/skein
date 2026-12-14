@@ -28,6 +28,7 @@ coverage.html
 daemon.json
 *.pem
 *.key
+.skein/
 .skein-dev/
 
 # OS & editor artifacts
