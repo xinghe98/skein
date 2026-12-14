@@ -2413,14 +2413,10 @@ internal fun SkeinSessionRow(
         !isError &&
         !isRunning &&
         !isSleeping &&
-        !session.archived &&
-        !selected
+        !session.archived
 
     val additions = digest?.additions ?: session.additions
     val deletions = digest?.deletions ?: session.deletions
-    val timestampLabel = remember(session.updatedAt, digest?.updatedAt) {
-        formatSessionTimestamp(session.updatedAt.ifBlank { digest?.updatedAt.orEmpty() })
-    }
     val displayProjectName = projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) }
     val displayBranch = branch.ifBlank { "main" }
 
@@ -2549,9 +2545,7 @@ internal fun SkeinSessionRow(
                             isError = isError,
                             isRunning = isRunning,
                             isSleeping = isSleeping,
-                            isSelected = selected,
                             showsDoneCheckCircle = showsDoneCheckCircle,
-                            timestampLabel = timestampLabel,
                         )
                     }
 
@@ -2635,20 +2629,6 @@ internal fun SkeinSessionRow(
                         }
                         if (additions > 0 || deletions > 0) {
                             DiffStatsText(additions = additions, deletions = deletions)
-                        }
-                        if (showsDoneCheckCircle && timestampLabel.isNotBlank()) {
-                            Text(
-                                text = timestampLabel,
-                                color = colors.textMuted,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                                    fontSize = 11.sp,
-                                    lineHeight = 14.sp,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                maxLines = 1,
-                                softWrap = false,
-                            )
                         }
                     }
                 }
@@ -2826,9 +2806,7 @@ private fun SessionStatusInline(
     isError: Boolean,
     isRunning: Boolean,
     isSleeping: Boolean = false,
-    isSelected: Boolean = false,
     showsDoneCheckCircle: Boolean = false,
-    timestampLabel: String,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -2874,21 +2852,6 @@ private fun SessionStatusInline(
             )
         }
 
-        isSelected && timestampLabel.isNotBlank() -> {
-            Text(
-                text = timestampLabel,
-                color = colors.textMuted,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-
         showsDoneCheckCircle -> {
             SkeinDoneCheckCircle(
                 size = 16.dp,
@@ -2898,22 +2861,7 @@ private fun SessionStatusInline(
 
         isSleeping -> {
             Text(
-                text = if (timestampLabel.isNotBlank()) "☾ $timestampLabel" else "☾",
-                color = colors.textMuted,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-
-        timestampLabel.isNotBlank() -> {
-            Text(
-                text = timestampLabel,
+                text = "☾",
                 color = colors.textMuted,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = MaterialTheme.typography.labelMedium.fontFamily,

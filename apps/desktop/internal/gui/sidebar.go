@@ -1542,11 +1542,6 @@ func (app *App) renderThreadRowByID(
 				activeID := ensureString(&app.activeThreadIDSig).Get()
 				return activeID != "" && activeID == threadID
 			}
-			isIdleDone := th.PendingApproval == nil &&
-				th.Status != protocol.SessionWaitingApproval &&
-				th.Status != protocol.SessionError &&
-				!app.isThreadRunning(th) &&
-				th.Status != protocol.SessionStopped
 
 			renderThreadTitle := func(fillWidth bool) {
 				type threadFlashKey struct {
@@ -1622,7 +1617,7 @@ func (app *App) renderThreadRowByID(
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					if omitProjectLine {
 						// Clean 2-line thread card inside a Project folder:
-						// Line 1: [15px harness brand logo] [1-9 shortcut badge] Title + right-aligned Status / ○✓ / Age
+						// Line 1: [15px harness brand logo] [1-9 shortcut badge] Title + right-aligned Status / ○✓
 						ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
 							renderBrandLogo(protocol.ResolveHarnessBrand(th.Harness), 15).
 								Label(shortName).
@@ -1640,10 +1635,10 @@ func (app *App) renderThreadRowByID(
 									Tooltip(m.SidebarBadgeMuted()).
 									Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 							}
-							app.renderThreadLine1StatusOrAge(spec, th, isSelFn, k.animate, k.reduceMotion)
+							app.renderThreadLine1Status(spec, th, k.animate, k.reduceMotion)
 						})
 					} else {
-						// Line 1: 2-char tinted project badge + Project Name + right-aligned Status / ○✓ / Age
+						// Line 1: 2-char tinted project badge + Project Name + right-aligned Status / ○✓
 						ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
 							projName := strings.TrimSpace(th.ProjectName)
 							if projName != "" {
@@ -1672,7 +1667,7 @@ func (app *App) renderThreadRowByID(
 									)
 							}
 
-							app.renderThreadLine1StatusOrAge(spec, th, isSelFn, k.animate, k.reduceMotion)
+							app.renderThreadLine1Status(spec, th, k.animate, k.reduceMotion)
 						})
 
 						// Line 2: [15px harness brand logo] [1-9 shortcut badge] Thread Title + Pin/Mute
@@ -1696,7 +1691,7 @@ func (app *App) renderThreadRowByID(
 						})
 					}
 
-					// Branch/Worktree line (indented 19px under title text): worktree icon + branch + lineage/overlap + diff stats + muted age when Line 1 shows ○✓.
+					// Branch/Worktree line (indented 19px under title text): worktree icon + branch + lineage/overlap + diff stats.
 					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 19), s.Gap(Space1), s.Align(s.Center)).Children(func() {
 						branch := th.SourceBranch()
 						if branch == "" {
@@ -1725,19 +1720,6 @@ func (app *App) renderThreadRowByID(
 							ui.Textf("-%d", th.Deletions).
 								Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeDeletion))
 						}
-						if age := strings.TrimSpace(th.Age); isIdleDone && age != "" {
-							ui.Show(func() bool { return !isSelFn() }, func() {
-								ui.Text(age).
-									Style(
-										s.FontSize(11),
-										s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
-										s.FontFeatures("tnum"),
-										s.SingleLine(true),
-										s.NoShrink(true),
-										s.TextColor(s.Palette.TextMuted),
-									)
-							})
-						}
 					})
 				})
 			}
@@ -1765,7 +1747,7 @@ func (app *App) renderThreadRowByID(
 	})
 }
 
-func (app *App) renderThreadLine1StatusOrAge(spec ThemeSpec, th *threadItem, isSelFn func() bool, animate, reduceMotion bool) {
+func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, animate, reduceMotion bool) {
 	m := app.msgs()
 
 	// Status labels are glyph + colored text only (no tinted pill background).
@@ -1846,48 +1828,17 @@ func (app *App) renderThreadLine1StatusOrAge(spec ThemeSpec, th *threadItem, isS
 					)
 			})
 	case th.Status == protocol.SessionStopped:
-		age := strings.TrimSpace(th.Age)
-		ui.Show(func() bool {
-			return age != "" && isSelFn != nil && isSelFn()
-		}, func() {
-			ui.Text(age).
-				Style(
-					s.FontSize(11),
-					s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
-					s.FontFeatures("tnum"),
-					s.SingleLine(true),
-					s.NoShrink(true),
-					s.TextColor(s.Palette.TextMuted),
-				)
-		}, func() {
-			statusText("☾ "+m.SidebarBadgeSleeping(), m.SidebarBadgeSleeping(), s.Palette.TextMuted)
-		})
+		statusText("☾ "+m.SidebarBadgeSleeping(), m.SidebarBadgeSleeping(), s.Palette.TextMuted)
 	default:
-		age := strings.TrimSpace(th.Age)
 		doneCol := spec.Tokens.StatusDone
 		doneTip := m.SidebarBadgeDone()
-		renderDoneCircle := func() {
-			ui.Box().Key("thread-done-circle-"+th.ID).
-				AccessHidden(true).
-				Tooltip(doneTip).
-				Style(s.Width(15), s.Height(15), s.NoShrink(true)).
-				Draw(func(p *ui.Painter, r ui.Rect) {
-					drawSidebarDoneCheckCircle(p, r, doneCol)
-				})
-		}
-		ui.Show(func() bool {
-			return age != "" && isSelFn != nil && isSelFn()
-		}, func() {
-			ui.Text(age).
-				Style(
-					s.FontSize(11),
-					s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
-					s.FontFeatures("tnum"),
-					s.SingleLine(true),
-					s.NoShrink(true),
-					s.TextColor(s.Palette.TextMuted),
-				)
-		}, renderDoneCircle)
+		ui.Box().Key("thread-done-circle-"+th.ID).
+			AccessHidden(true).
+			Tooltip(doneTip).
+			Style(s.Width(15), s.Height(15), s.NoShrink(true)).
+			Draw(func(p *ui.Painter, r ui.Rect) {
+				drawSidebarDoneCheckCircle(p, r, doneCol)
+			})
 	}
 }
 
@@ -2074,9 +2025,6 @@ func (app *App) renderSettledCompactRowByID(
 					Label(m.SidebarBadgeSleeping()).
 					Tooltip(m.SidebarBadgeSleeping()).
 					Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-			} else if strings.TrimSpace(th.Age) != "" {
-				ui.Text(th.Age).
-					Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 			}
 		})
 	})

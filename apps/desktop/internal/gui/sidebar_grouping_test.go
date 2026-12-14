@@ -97,15 +97,20 @@ func TestSidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 			requireAccess(t, tt, ui.RoleButton, tc.wantSettings)
 			requireAccess(t, tt, ui.RoleButton, tc.wantHosts)
 
-			// 3. Default Projects view: collapsible project folders + clean 2-line child thread cards, no bottom Working/Settled drawers.
+			// 3. Default Projects view: collapsible project folders + clean 2-line child thread cards, no bottom Working/Settled drawers, and no relative age noise.
 			for _, want := range []string{
 				tc.wantProjectsLbl,
-				"SK", "skein", "8m", "MyGo D3D11 120Hz smoke check", "main", "+64",
-				"TR", "trainer", "1h", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3",
+				"SK", "skein", "MyGo D3D11 120Hz smoke check", "main", "+64",
+				"TR", "trainer", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3",
 				"AP", "api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "feat/wss", "+138", "-7",
 			} {
 				if !tt.HasText(want) {
 					t.Fatalf("[%s] default Projects sidebar missing %q; texts=%v", tc.locale, want, texts)
+				}
+			}
+			for _, removedAge := range []string{"8m", "1h"} {
+				if tt.HasText(removedAge) {
+					t.Fatalf("[%s] sidebar must not render removed relative time %q; texts=%v", tc.locale, removedAge, texts)
 				}
 			}
 			for _, brand := range []string{"Codex", "Antigravity", "OMP"} {
@@ -132,8 +137,8 @@ func TestSidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 			tt.Frame()
 			texts = tt.Texts()
 			for _, want := range []string{
-				"SK", "skein", "8m", "MyGo D3D11 120Hz smoke check", "main", "+64",
-				"TR", "trainer", "1h", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3",
+				"SK", "skein", "MyGo D3D11 120Hz smoke check", "main", "+64",
+				"TR", "trainer", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3",
 				"AP", "api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "feat/wss", "+138", "-7",
 				tc.wantWorkingHdr,
 			} {
