@@ -1026,7 +1026,7 @@ private fun InlineAnnotationComposerCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
-        color = SkeinTheme.elevatedBg,
+        color = SkeinTheme.cardBg,
         border = BorderStroke(0.5.dp, tokens.hairlineBorder),
     ) {
         Column(
@@ -1164,7 +1164,7 @@ private fun StagedAnnotationCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(8.dp),
-        color = SkeinTheme.elevatedBg,
+        color = SkeinTheme.cardBg,
         border = BorderStroke(0.5.dp, tokens.hairlineBorder),
     ) {
         Row(

@@ -434,7 +434,13 @@ fun SessionsScreen(
         allArchived
     }
 
-    val containerBg = if (compactPane && uiState.insetCards) tokens.cardBg else colors.surfaceInset
+    // Zeron canvas rule: a full-screen phone page sits on the pure canvas (colors.background);
+    // only the flat tablet pane keeps the grey sidebar tone, and the inset tablet pane is a white card.
+    val containerBg = when {
+        !compactPane -> colors.background
+        uiState.insetCards -> tokens.cardBg
+        else -> colors.surfaceInset
+    }
     val horizontalPad = if (compactPane) 12.dp else 16.dp
 
     val listState = rememberLazyListState()
@@ -1423,7 +1429,8 @@ private fun LazyListScope.skeinSessionBucketItems(
         val isSelected = session.id == selectedSessionId
         val resolvedSwipeBg = if (treeConnected) {
             if (isSelected) {
-                SkeinTheme.tokens.insetSidebarSelectedBg
+                // Mirror the row's selectedContainerColor so the tone never jumps mid-swipe.
+                if (compactPane) SkeinTheme.tokens.sidebarSelectedBg else SkeinTheme.tokens.insetSidebarSelectedBg
             } else if (containerBg.alpha > 0f) {
                 containerBg
             } else {
@@ -1841,7 +1848,7 @@ private fun SkeinClassifiedGroupHeader(
     val toggleInteraction = remember { MutableInteractionSource() }
     val togglePressed by toggleInteraction.collectIsPressedAsState()
     val toggleBg by animateColorAsState(
-        targetValue = if (togglePressed) tokens.insetSidebarHoverBg else Color.Transparent,
+        targetValue = if (togglePressed) tokens.surfacePressed else Color.Transparent,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "classified-group-toggle-bg",
     )
@@ -2896,7 +2903,7 @@ private fun ProjectSectionHeader(
     val toggleInteraction = remember { MutableInteractionSource() }
     val togglePressed by toggleInteraction.collectIsPressedAsState()
     val toggleBg by animateColorAsState(
-        targetValue = if (togglePressed) tokens.insetSidebarHoverBg else Color.Transparent,
+        targetValue = if (togglePressed) tokens.surfacePressed else Color.Transparent,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "project-header-toggle-bg",
     )

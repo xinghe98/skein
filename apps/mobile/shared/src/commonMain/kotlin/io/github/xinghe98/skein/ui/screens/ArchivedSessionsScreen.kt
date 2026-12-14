@@ -151,7 +151,7 @@ fun ArchivedSessionsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.surfaceInset)
+            .background(SkeinTheme.paneCanvas)
             .navigationBarsPadding(),
     ) {
         SkeinTopBar(

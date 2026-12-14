@@ -1,6 +1,7 @@
 package gui_test
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -391,7 +392,10 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			if tok.InsetFrameBg == tok.CardBg {
 				t.Errorf("theme %q zero-contrast regression: InsetFrameBg == CardBg (%+v)", spec.Name, tok.InsetFrameBg)
 			}
-			if u.Background == tok.CardBg {
+			// Zeron canvas rule: light themes paint canvas and cards in the same pure
+			// white and separate them with hairline borders, so the luminance step
+			// between UI.Background and CardBg is only required for dark themes.
+			if spec.Dark && u.Background == tok.CardBg {
 				t.Errorf("theme %q zero-contrast regression: UI.Background == CardBg (%+v)", spec.Name, u.Background)
 			}
 			if spec.SidebarBg == u.Background {
@@ -661,27 +665,99 @@ search_highlight_bg = "#eab3083d"
 	}
 }
 
-func TestBuiltinThemesHaveAchromaticBaseSurfaces(t *testing.T) {
-	absDiff := func(a, b uint8) int {
-		if a >= b {
-			return int(a - b)
+// zeronNeutralOKLCh converts an sRGB colour to OKLCh chroma and hue (degrees).
+func zeronNeutralOKLCh(c style.Color) (chroma, hue float64) {
+	srgb := c.SRGB()
+	lin := func(v uint8) float64 {
+		f := float64(v) / 255
+		if f <= 0.04045 {
+			return f / 12.92
 		}
-		return int(b - a)
+		return math.Pow((f+0.055)/1.055, 2.4)
 	}
-	assertExactAchromatic := func(themeName, tokenName string, c style.Color) {
-		t.Helper()
-		srgb := c.SRGB()
-		if srgb.R != srgb.G || srgb.G != srgb.B {
-			t.Errorf("theme %q %s is not strictly achromatic (R==G==B): got R=%d G=%d B=%d A=%d",
-				themeName, tokenName, srgb.R, srgb.G, srgb.B, srgb.A)
+	r, g, b := lin(srgb.R), lin(srgb.G), lin(srgb.B)
+	l := math.Cbrt(0.4122214708*r + 0.5363325363*g + 0.0514459929*b)
+	m := math.Cbrt(0.2119034982*r + 0.6806995451*g + 0.1073969566*b)
+	s := math.Cbrt(0.0883024619*r + 0.2817188376*g + 0.6299787005*b)
+	a := 1.9779984951*l - 2.4285922050*m + 0.4505937099*s
+	bb := 0.0259040371*l + 0.7827717662*m - 0.8086757660*s
+	chroma = math.Hypot(a, bb)
+	hue = math.Atan2(bb, a) * 180 / math.Pi
+	if hue < 0 {
+		hue += 360
+	}
+	return chroma, hue
+}
+
+// TestLightThemesUsePureWhiteCanvas pins the Zeron canvas rule: every built-in light
+// theme paints its primary canvas, cards, popovers and composer in pure #FFFFFF; grey
+// is reserved for sidebars / inset frames / hover ramps.
+func TestLightThemesUsePureWhiteCanvas(t *testing.T) {
+	for _, gp := range gui.GeneratedOrderedThemes() {
+		if gp.Dark {
+			continue
+		}
+		for name, hex := range map[string]string{
+			"Background": gp.Background,
+			"Surface":    gp.Surface,
+			"HeaderBg":   gp.HeaderBg,
+			"ComposerBg": gp.ComposerBg,
+			"PopoverBg":  gp.PopoverBg,
+		} {
+			if hex != "#FFFFFF" {
+				t.Errorf("light theme %q %s = %s, want pure #FFFFFF", gp.Name, name, hex)
+			}
 		}
 	}
-	assertRampAchromatic := func(themeName, tokenName string, c style.Color) {
+
+	// The resolved ThemeSpec (after finalizeThemeSpec derivation) must keep the
+	// same pure white canvas on every content surface.
+	for _, spec := range gui.BuiltinThemes() {
+		if spec.Dark {
+			continue
+		}
+		for _, item := range []struct {
+			name string
+			col  style.Color
+		}{
+			{"UI.Background", spec.UI.Background},
+			{"UI.Surface", spec.UI.Surface},
+			{"Tokens.CardBg", spec.Tokens.CardBg},
+			{"Tokens.PopoverBg", spec.Tokens.PopoverBg},
+			{"ComposerBg", spec.ComposerBg},
+			{"HeaderBg", spec.HeaderBg},
+		} {
+			c := item.col.SRGB()
+			if c.R != 255 || c.G != 255 || c.B != 255 || c.A != 255 {
+				t.Errorf("light theme %q resolved %s = (%d,%d,%d,%d), want pure opaque #FFFFFF",
+					spec.Name, item.name, c.R, c.G, c.B, c.A)
+			}
+		}
+	}
+}
+
+// TestBuiltinThemesHaveZeronNeutralBaseSurfaces guards the Zeron greyscale contract:
+// every base surface / ink / border is either pure achromatic or a faint cool
+// (zinc-like, blue-violet hue band) neutral. Warm or saturated tints are rejected.
+func TestBuiltinThemesHaveZeronNeutralBaseSurfaces(t *testing.T) {
+	const (
+		maxNeutralChroma = 0.02
+		achromaticFloor  = 0.003
+		coolHueMin       = 250.0
+		coolHueMax       = 300.0
+	)
+	assertNeutral := func(themeName, tokenName string, c style.Color) {
 		t.Helper()
+		chroma, hue := zeronNeutralOKLCh(c)
 		srgb := c.SRGB()
-		if absDiff(srgb.R, srgb.G) > 1 || absDiff(srgb.G, srgb.B) > 1 || absDiff(srgb.R, srgb.B) > 1 {
-			t.Errorf("theme %q %s exceeds achromatic ramp tolerance (|channel diff| <= 1): got R=%d G=%d B=%d A=%d",
-				themeName, tokenName, srgb.R, srgb.G, srgb.B, srgb.A)
+		if chroma > maxNeutralChroma {
+			t.Errorf("theme %q %s is not a neutral grey (OKLCh C=%.4f > %.3f): got R=%d G=%d B=%d",
+				themeName, tokenName, chroma, maxNeutralChroma, srgb.R, srgb.G, srgb.B)
+			return
+		}
+		if chroma > achromaticFloor && (hue < coolHueMin || hue > coolHueMax) {
+			t.Errorf("theme %q %s tint must sit in the Zeron cool band [%.0f°, %.0f°], got hue %.1f° (C=%.4f) R=%d G=%d B=%d",
+				themeName, tokenName, coolHueMin, coolHueMax, hue, chroma, srgb.R, srgb.G, srgb.B)
 		}
 	}
 
@@ -712,7 +788,7 @@ func TestBuiltinThemesHaveAchromaticBaseSurfaces(t *testing.T) {
 			{"Generated.AccentText", gp.AccentText},
 		}
 		for _, item := range directGen {
-			assertExactAchromatic(gp.Name, item.name, style.Hex(item.hex))
+			assertNeutral(gp.Name, item.name, style.Hex(item.hex))
 		}
 	}
 
@@ -727,6 +803,7 @@ func TestBuiltinThemesHaveAchromaticBaseSurfaces(t *testing.T) {
 			{"UI.Background", u.Background},
 			{"UI.Surface", u.Surface},
 			{"UI.SurfaceHover", u.SurfaceHover},
+			{"UI.SurfacePressed", u.SurfacePressed},
 			{"UI.Border", u.Border},
 			{"UI.Text", u.Text},
 			{"UI.TextMuted", u.TextMuted},
@@ -753,7 +830,7 @@ func TestBuiltinThemesHaveAchromaticBaseSurfaces(t *testing.T) {
 			{"Tokens.SecondaryBtnActive", tok.SecondaryBtnActive},
 		}
 		for _, item := range directTokens {
-			assertExactAchromatic(spec.Name, item.name, item.col)
+			assertNeutral(spec.Name, item.name, item.col)
 		}
 
 		derivedRamps := []struct {
@@ -770,7 +847,65 @@ func TestBuiltinThemesHaveAchromaticBaseSurfaces(t *testing.T) {
 			{"Tokens.StatusMuted", tok.StatusMuted},
 		}
 		for _, item := range derivedRamps {
-			assertRampAchromatic(spec.Name, item.name, item.col)
+			assertNeutral(spec.Name, item.name, item.col)
+		}
+
+		// Translucent overlays must also stay neutral once composited over the
+		// surfaces they are actually painted on (a pure-black wash on a cool
+		// surface, or a warm tint, would drift off the Zeron ramp).
+		bg := u.Background.SRGB().Alpha(1.0)
+		popover := tok.PopoverBg.SRGB().Alpha(1.0)
+		composer := spec.ComposerBg.SRGB().Alpha(1.0)
+		composited := []struct {
+			name string
+			col  style.Color
+		}{
+			{"MenuSelectedBg/PopoverBg", gui.BlendOver(tok.MenuSelectedBg, popover)},
+			{"DropScrim/Background", gui.BlendOver(tok.DropScrim, bg)},
+			{"BackdropScrim/Background", gui.BlendOver(tok.BackdropScrim, bg)},
+			{"ComposerShadow/Background", gui.BlendOver(tok.ComposerShadow, bg)},
+			{"ModalShadow/Background", gui.BlendOver(tok.ModalShadow, bg)},
+			{"SecondaryBtnBg/ComposerBg", gui.BlendOver(tok.SecondaryBtnBg, composer)},
+			{"SecondaryBtnHover/ComposerBg", gui.BlendOver(tok.SecondaryBtnHover, composer)},
+			{"SecondaryBtnActive/ComposerBg", gui.BlendOver(tok.SecondaryBtnActive, composer)},
+		}
+		for _, item := range composited {
+			assertNeutral(spec.Name, item.name, item.col)
 		}
 	}
+}
+
+// TestMenuSelectionAndPressedStatesFollowThemeInk pins that menu selection
+// washes and MyGo's SurfacePressed slot are derived from the theme's own ink /
+// ramp (never a stray pure-black overlay or MyGo's built-in zinc default), for
+// built-in and custom TOML themes alike.
+func TestMenuSelectionAndPressedStatesFollowThemeInk(t *testing.T) {
+	check := func(spec gui.ThemeSpec) {
+		t.Helper()
+		u := spec.UI
+		sel := spec.Tokens.MenuSelectedBg.SRGB()
+		text := u.Text.SRGB()
+		if sel.R != text.R || sel.G != text.G || sel.B != text.B {
+			t.Errorf("theme %q MenuSelectedBg RGB = (%d,%d,%d), want a wash of UI.Text (%d,%d,%d)",
+				spec.Name, sel.R, sel.G, sel.B, text.R, text.G, text.B)
+		}
+		hover := u.SurfaceHover.SRGB().Alpha(1.0)
+		pressed := u.SurfacePressed.SRGB().Alpha(1.0)
+		if gui.ContrastRatio(pressed, u.Background.SRGB().Alpha(1.0)) <= gui.ContrastRatio(hover, u.Background.SRGB().Alpha(1.0)) {
+			t.Errorf("theme %q SurfacePressed %v must sit one step beyond SurfaceHover %v on the ramp", spec.Name, pressed, hover)
+		}
+	}
+	for _, spec := range gui.BuiltinThemes() {
+		check(spec)
+	}
+	dir := t.TempDir()
+	body := "name = \"Warm Custom\"\ndark = false\naccent = \"#2563eb\"\nsurface_hover = \"#ece6dc\"\ntext = \"#2a2118\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "warm.toml"), []byte(body), 0o600); err != nil {
+		t.Fatalf("write custom theme: %v", err)
+	}
+	specs, diags := gui.LoadCustomThemes(dir)
+	if len(diags) > 0 || len(specs) != 1 {
+		t.Fatalf("LoadCustomThemes = %d specs, %+v diags; want 1 spec", len(specs), diags)
+	}
+	check(specs[0])
 }

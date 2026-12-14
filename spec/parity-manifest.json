@@ -379,7 +379,7 @@
     },
     {
       "id": "settings_and_diagnostics",
-      "summary": "6-section Settings (General / Appearance / Projects / Hosts & Security / Usage / About & Diagnostics), host-scoped reconnect lockout, Peer collaboration (defaulting to auto_collaborate), sound cues, theme switching, and sanitized About & Diagnostics omitting underlying core library/framework names",
+      "summary": "Categorized Settings parity: 2-pane categorized sidebar on Desktop and 2-level hierarchical grouped drill-down (compact phone) / 2-pane split (expanded tablet) on Mobile covering Appearance, Notifications, General, Collaboration & Safety, Projects, Hosts & Pairing, Troubleshooting, and About & Updates, with host-scoped reconnect lockout, Peer collaboration (defaulting to auto_collaborate), sound cues, theme switching, and sanitized About & Diagnostics omitting underlying core library/framework names",
       "shared_go": [
         "pkg/mobile/bridge.go"
       ],
@@ -391,7 +391,9 @@
       ],
       "mobile": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt",
-        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt"
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsCategoryPages.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SettingsNavigationParityTest.kt"
       ]
     },
     {

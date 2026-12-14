@@ -921,5 +921,18 @@
   "thread_action_pin": "置顶",
   "thread_action_unpin": "取消置顶",
   "sidebar_badge_pinned": "已置顶",
-  "sidebar_section_pinned": "置顶"
+  "sidebar_section_pinned": "置顶",
+  "settings_category_notifications": "通知",
+  "settings_category_hosts": "主机与配对",
+  "settings_category_troubleshooting": "故障排查",
+  "settings_summary_on": "已开启",
+  "settings_summary_partial": "部分开启",
+  "settings_summary_off": "已关闭",
+  "settings_summary_demo_active": "演示中",
+  "settings_language_short_auto": "自动",
+  "settings_language_short_en": "English",
+  "settings_language_short_zh": "简体中文",
+  "settings_appearance_layout_section": "排布与列表",
+  "settings_general_defaults_section": "会话默认配置",
+  "settings_troubleshooting_tools_section": "诊断与演示"
 }

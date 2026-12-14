@@ -64,6 +64,7 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 	}
 	wantOptical := OpticalTokens{
 		MutedAlphaDark: 0.66, MutedAlphaLight: 0.68, ControlTrayStepInset: 24, ControlTrayMinWidth: 240, WCAGAAMinContrast: 4.5,
+		SurfacePressedInkMix: 0.08,
 	}
 	if spec.Optical != wantOptical {
 		t.Fatalf("optical = %+v, want %+v", spec.Optical, wantOptical)
@@ -75,19 +76,19 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 		t.Fatalf("qr = %+v, want %+v", spec.QR, wantQR)
 	}
 	wantButtons := ButtonTokens{
-		DarkPrimaryBg:             "#EDEDED",
+		DarkPrimaryBg:             "#E8E8EA",
 		DarkPrimaryHoverBg:        "#FFFFFF",
-		DarkPrimaryActiveBg:       "#D4D4D4",
-		DarkPrimaryText:           "#0D0D0D",
+		DarkPrimaryActiveBg:       "#D4D4D8",
+		DarkPrimaryText:           "#09090B",
 		DarkSecondaryTint:         "#FFFFFF",
 		DarkSecondaryAlpha:        0.08,
 		DarkSecondaryHoverAlpha:   0.12,
 		DarkSecondaryActiveAlpha:  0.16,
-		LightPrimaryBg:            "#171717",
-		LightPrimaryHoverBg:       "#2E2E2E",
-		LightPrimaryActiveBg:      "#000000",
+		LightPrimaryBg:            "#18181B",
+		LightPrimaryHoverBg:       "#27272A",
+		LightPrimaryActiveBg:      "#09090B",
 		LightPrimaryText:          "#FFFFFF",
-		LightSecondaryTint:        "#000000",
+		LightSecondaryTint:        "#18181B",
 		LightSecondaryAlpha:       0.05,
 		LightSecondaryHoverAlpha:  0.08,
 		LightSecondaryActiveAlpha: 0.11,
@@ -137,7 +138,10 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read tokens.json: %v", err)
 	}
-	corrupted := bytes.Replace(raw, []byte("#161616"), []byte("#ZZZZZZ"), 1)
+	if !bytes.Contains(raw, []byte("#161618")) {
+		t.Fatal("tokens.json fixture no longer contains #161618; update the corruption needle")
+	}
+	corrupted := bytes.Replace(raw, []byte("#161618"), []byte("#ZZZZZZ"), 1)
 	badPath := filepath.Join(badDir, "tokens.json")
 	if err := os.WriteFile(badPath, corrupted, 0o600); err != nil {
 		t.Fatalf("write bad tokens.json: %v", err)
@@ -563,8 +567,8 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 		"val palettesById: Map<String, GeneratedThemePalette>",
 		"val colleague1: Color,",
 		"val colleague4: Color,",
-		"Color(0xFF161616)",
-		"Color(0xFF0A0A0A)",
+		"Color(0xFF161618)",
+		"Color(0xFF18181B)",
 	} {
 		if !strings.Contains(ktTokens, needle) {
 			t.Errorf("SkeinTokensGen.kt missing expected token %q", needle)

@@ -1,6 +1,7 @@
 package io.github.xinghe98.skein.ui.theme
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -8,6 +9,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -59,6 +61,8 @@ data class SkeinSurfaceTokens(
     val sidebarSelectedBg: Color,
     val insetSidebarHoverBg: Color,
     val insetSidebarSelectedBg: Color,
+    /** Tonal pressed / checked state: surfaceHover stepped toward text (desktop UI.SurfacePressed parity). */
+    val surfacePressed: Color,
     val identityPalette: List<Color>,
 )
 
@@ -114,10 +118,10 @@ data class SkeinColors(
     /** Alias for subtle decorative borders on cards and dividers. */
     val border: Color get() = borderSubtle
 
-    /** Monochrome primary action background (#171717 in light themes, #EDEDED in dark themes). */
+    /** Monochrome primary action background (Zeron zinc ink in light themes, near-white in dark themes; see design/tokens.json). */
     val primaryActionBg: Color get() = tokens.primaryBtnBg
 
-    /** Primary action foreground ink (#FFFFFF in light themes, #0D0D0D in dark themes). */
+    /** Primary action foreground ink (pure white in light themes, near-black in dark themes; see design/tokens.json). */
     val primaryActionText: Color get() = tokens.primaryBtnText
 
     /** Active control tint: crisp near-black in light themes, theme accent in dark themes. */
@@ -166,8 +170,9 @@ private fun deriveSurfaceTokens(
     colleague3: Color? = null,
     colleague4: Color? = null,
 ): SkeinSurfaceTokens {
-    val lightInk = SkeinGeneratedTokens.SkeinLight.text
-    val darkInk = SkeinGeneratedTokens.SkeinDark.accentText
+    // Neutral inks share the desktop sources (buttons.light_primary_bg / dark_primary_text).
+    val lightInk = SkeinGeneratedTokens.PrimaryBtnLightBg
+    val darkInk = SkeinGeneratedTokens.PrimaryBtnDarkText
     val resolvedInsetFrame = (insetFrameBg ?: surfaceInset).copy(alpha = 1f)
     val resolvedCard = (cardBg ?: surface).copy(alpha = 1f)
     val resolvedTray = (trayBg ?: surfaceHover).copy(alpha = 1f)
@@ -178,11 +183,8 @@ private fun deriveSurfaceTokens(
             surface
         }
         ).copy(alpha = 1f)
-    val resolvedMenuSelected = menuSelectedBg ?: if (isDark) {
-        text.copy(alpha = 0.09f)
-    } else {
-        lightInk.copy(alpha = 0.07f)
-    }
+    // Fallback mirrors desktop finalizeThemeSpec: a wash of the theme's own ink.
+    val resolvedMenuSelected = menuSelectedBg ?: text.copy(alpha = if (isDark) 0.10f else 0.07f)
     val resolvedSliderTrack = (
         sliderTrackBg ?: if (isDark) {
             mixOklab(background, darkInk, 0.25f)
@@ -392,6 +394,11 @@ private fun deriveSurfaceTokens(
         sidebarSelectedBg = sidebarSelectedBg,
         insetSidebarHoverBg = insetSidebarHoverBg,
         insetSidebarSelectedBg = insetSidebarSelectedBg,
+        surfacePressed = mixOklab(
+            surfaceHover.copy(alpha = 1f),
+            text.copy(alpha = 1f),
+            SkeinGeneratedTokens.SurfacePressedInkMix,
+        ),
         identityPalette = identityPalette,
     )
 }
@@ -406,7 +413,7 @@ private fun buildSkeinColors(
     dropScrimAlpha: Float = if (gen.isDark) 0.42f else 0.24f,
     backdropScrimAlpha: Float = if (gen.isDark) 0.56f else 0.44f,
 ): SkeinColors {
-    val scrimBase = if (gen.isDark) SkeinGeneratedTokens.SkeinDark.accentText else SkeinGeneratedTokens.SkeinLight.text
+    val scrimBase = if (gen.isDark) SkeinGeneratedTokens.PrimaryBtnDarkText else SkeinGeneratedTokens.PrimaryBtnLightBg
     return SkeinColors(
         isDark = gen.isDark,
         background = gen.background,
@@ -703,6 +710,14 @@ object SkeinChatTypography {
 
 val LocalSkeinColors = staticCompositionLocalOf { DuskDarkColors }
 
+/**
+ * Canvas colour of the pane a page is hosted in. [SkeinPaneFrame] provides `cardBg` for
+ * tablet inset cards; `null` (phones, flat panes) falls back to `colors.background`.
+ * Full-page fills and status-bar scrims read it via [SkeinTheme.paneCanvas] so the page
+ * never paints a different tone than the card shell around it (desktop CardBg parity).
+ */
+val LocalSkeinPaneCanvas = compositionLocalOf<Color?> { null }
+
 object SkeinTheme {
     val colors: SkeinColors
         @Composable get() = LocalSkeinColors.current
@@ -728,16 +743,17 @@ object SkeinTheme {
             return if (colors.isDark) scheme.surfaceContainerHighest else scheme.surfaceContainer
         }
 
-    /** Floating rounded composer container. */
+    /** Floating rounded composer container (design token composer_bg; desktop ComposerBg parity). */
     val composerBg: Color
-        @Composable get() {
-            val scheme = MaterialTheme.colorScheme
-            return if (colors.isDark) scheme.surfaceContainerHigh else scheme.surfaceContainerLowest
-        }
+        @Composable get() = colors.composerBg
 
     /** Opaque bottom sheet / drawer container. */
     val sheetBg: Color
         @Composable get() = tokens.popoverBg
+
+    /** Full-page fill for the hosting pane (see [LocalSkeinPaneCanvas]). */
+    val paneCanvas: Color
+        @Composable get() = LocalSkeinPaneCanvas.current ?: colors.background
 }
 
 fun skeinColorsFor(themeId: SkeinThemeId): SkeinColors =
@@ -885,99 +901,16 @@ fun SkeinThemeProvider(
     val animText by animateColorAsState(palette.text, themeAnimSpec, label = "theme-text")
     val animTextMuted by animateColorAsState(palette.textMuted, themeAnimSpec, label = "theme-muted")
 
-    val primaryContainer = mixOklab(animSurface, palette.tokens.primaryBtnBg, if (palette.isDark) 0.10f else 0.06f)
-    val onPrimaryContainer = animText
-    val secondaryContainer = mixOklab(animSurface, palette.tokens.primaryBtnBg, if (palette.isDark) 0.08f else 0.05f)
-    val onSecondaryContainer = animText
-    val tertiaryContainer = animSurfaceHover
-    val errorContainer = mixOklab(animSurface, palette.badgeDeletion, if (palette.isDark) 0.20f else 0.12f)
-
-    // Complete tonal container ramp (eliminates stock Material 3 purple fallback containers).
-    val containerLowest = if (palette.isDark) animSurfaceInset else animSurface
-    val containerLow = if (palette.isDark) mixOklab(animBg, animSurface, 0.50f) else mixOklab(animSurface, animBg, 0.35f)
-    val containerBase = if (palette.isDark) animSurface else mixOklab(animBg, animSurfaceHover, 0.35f)
-    val containerHigh = if (palette.isDark) mixOklab(animSurface, animSurfaceHover, 0.65f) else animSurfaceHover
-    val containerHighest = if (palette.isDark) animSurfaceHover else mixOklab(animSurfaceHover, palette.borderSubtle, 0.35f)
-    val surfaceBright = if (palette.isDark) mixOklab(animSurfaceHover, animText, 0.08f) else animSurface
-    val surfaceDim = if (palette.isDark) animBg else mixOklab(animBg, palette.borderSubtle, 0.30f)
-
-    val colorScheme = if (palette.isDark) {
-        darkColorScheme(
-            primary = animAccent,
-            onPrimary = palette.accentText,
-            primaryContainer = primaryContainer,
-            onPrimaryContainer = onPrimaryContainer,
-            secondary = animTextMuted,
-            onSecondary = animBg,
-            secondaryContainer = secondaryContainer,
-            onSecondaryContainer = onSecondaryContainer,
-            tertiary = palette.statusRelay,
-            onTertiary = palette.accentText,
-            tertiaryContainer = tertiaryContainer,
-            onTertiaryContainer = animText,
-            background = animBg,
-            onBackground = animText,
-            surface = animSurface,
-            onSurface = animText,
-            surfaceVariant = containerHigh,
-            onSurfaceVariant = animTextMuted,
-            surfaceTint = palette.tokens.primaryBtnBg,
-            surfaceBright = surfaceBright,
-            surfaceDim = surfaceDim,
-            surfaceContainerLowest = containerLowest,
-            surfaceContainerLow = containerLow,
-            surfaceContainer = containerBase,
-            surfaceContainerHigh = containerHigh,
-            surfaceContainerHighest = containerHighest,
-            outline = palette.borderControl,
-            outlineVariant = palette.borderSubtle,
-            error = palette.badgeDeletion,
-            onError = palette.accentText,
-            errorContainer = errorContainer,
-            onErrorContainer = animText,
-            inverseSurface = animText,
-            inverseOnSurface = animBg,
-            scrim = palette.tokens.backdropScrim.copy(alpha = 1f),
-        )
-    } else {
-        lightColorScheme(
-            primary = palette.tokens.primaryBtnBg,
-            onPrimary = palette.tokens.primaryBtnText,
-            primaryContainer = primaryContainer,
-            onPrimaryContainer = onPrimaryContainer,
-            secondary = animTextMuted,
-            onSecondary = animSurface,
-            secondaryContainer = secondaryContainer,
-            onSecondaryContainer = onSecondaryContainer,
-            tertiary = palette.statusRelay,
-            onTertiary = palette.accentText,
-            tertiaryContainer = tertiaryContainer,
-            onTertiaryContainer = animText,
-            background = animBg,
-            onBackground = animText,
-            surface = animSurface,
-            onSurface = animText,
-            surfaceVariant = containerHigh,
-            onSurfaceVariant = animTextMuted,
-            surfaceTint = palette.tokens.primaryBtnBg,
-            surfaceBright = surfaceBright,
-            surfaceDim = surfaceDim,
-            surfaceContainerLowest = containerLowest,
-            surfaceContainerLow = containerLow,
-            surfaceContainer = containerBase,
-            surfaceContainerHigh = containerHigh,
-            surfaceContainerHighest = containerHighest,
-            outline = palette.borderControl,
-            outlineVariant = palette.borderSubtle,
-            error = palette.badgeDeletion,
-            onError = palette.accentText,
-            errorContainer = errorContainer,
-            onErrorContainer = animText,
-            inverseSurface = animText,
-            inverseOnSurface = animSurface,
-            scrim = palette.tokens.backdropScrim.copy(alpha = 1f),
-        )
-    }
+    val colorScheme = buildSkeinColorScheme(
+        palette = palette,
+        background = animBg,
+        surface = animSurface,
+        surfaceHover = animSurfaceHover,
+        surfaceInset = animSurfaceInset,
+        accent = animAccent,
+        text = animText,
+        textMuted = animTextMuted,
+    )
 
     val typography = rememberSkeinTypography()
 
@@ -986,6 +919,117 @@ fun SkeinThemeProvider(
             colorScheme = colorScheme,
             typography = typography,
             content = content,
+        )
+    }
+}
+
+/**
+ * Builds the Material 3 [ColorScheme] from a Skein palette with a complete neutral tonal
+ * container ramp (no stock M3 purple fallbacks). Pure and non-composable so the Zeron canvas
+ * rule (light background/surface = #FFFFFF, cool-neutral ramp) is unit-testable; the provider
+ * passes animated base colours during theme cross-fades.
+ */
+internal fun buildSkeinColorScheme(
+    palette: SkeinColors,
+    background: Color = palette.background,
+    surface: Color = palette.surface,
+    surfaceHover: Color = palette.surfaceHover,
+    surfaceInset: Color = palette.surfaceInset,
+    accent: Color = palette.accent,
+    text: Color = palette.text,
+    textMuted: Color = palette.textMuted,
+): ColorScheme {
+    val primaryContainer = mixOklab(surface, palette.tokens.primaryBtnBg, if (palette.isDark) 0.10f else 0.06f)
+    val onPrimaryContainer = text
+    val secondaryContainer = mixOklab(surface, palette.tokens.primaryBtnBg, if (palette.isDark) 0.08f else 0.05f)
+    val onSecondaryContainer = text
+    val tertiaryContainer = surfaceHover
+    val errorContainer = mixOklab(surface, palette.badgeDeletion, if (palette.isDark) 0.20f else 0.12f)
+
+    // Complete tonal container ramp (eliminates stock Material 3 purple fallback containers).
+    val containerLowest = if (palette.isDark) surfaceInset else surface
+    val containerLow = if (palette.isDark) mixOklab(background, surface, 0.50f) else mixOklab(surface, background, 0.35f)
+    val containerBase = if (palette.isDark) surface else mixOklab(background, surfaceHover, 0.35f)
+    val containerHigh = if (palette.isDark) mixOklab(surface, surfaceHover, 0.65f) else surfaceHover
+    val containerHighest = if (palette.isDark) surfaceHover else mixOklab(surfaceHover, palette.borderSubtle, 0.35f)
+    val surfaceBright = if (palette.isDark) mixOklab(surfaceHover, text, 0.08f) else surface
+    val surfaceDim = if (palette.isDark) background else mixOklab(background, palette.borderSubtle, 0.30f)
+
+    return if (palette.isDark) {
+        darkColorScheme(
+            primary = accent,
+            onPrimary = palette.accentText,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onPrimaryContainer,
+            secondary = textMuted,
+            onSecondary = background,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = palette.statusRelay,
+            onTertiary = palette.accentText,
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = text,
+            background = background,
+            onBackground = text,
+            surface = surface,
+            onSurface = text,
+            surfaceVariant = containerHigh,
+            onSurfaceVariant = textMuted,
+            surfaceTint = palette.tokens.primaryBtnBg,
+            surfaceBright = surfaceBright,
+            surfaceDim = surfaceDim,
+            surfaceContainerLowest = containerLowest,
+            surfaceContainerLow = containerLow,
+            surfaceContainer = containerBase,
+            surfaceContainerHigh = containerHigh,
+            surfaceContainerHighest = containerHighest,
+            outline = palette.borderControl,
+            outlineVariant = palette.borderSubtle,
+            error = palette.badgeDeletion,
+            onError = palette.accentText,
+            errorContainer = errorContainer,
+            onErrorContainer = text,
+            inverseSurface = text,
+            inverseOnSurface = background,
+            scrim = palette.tokens.backdropScrim.copy(alpha = 1f),
+        )
+    } else {
+        lightColorScheme(
+            primary = palette.tokens.primaryBtnBg,
+            onPrimary = palette.tokens.primaryBtnText,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onPrimaryContainer,
+            secondary = textMuted,
+            onSecondary = surface,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = palette.statusRelay,
+            onTertiary = palette.accentText,
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = text,
+            background = background,
+            onBackground = text,
+            surface = surface,
+            onSurface = text,
+            surfaceVariant = containerHigh,
+            onSurfaceVariant = textMuted,
+            surfaceTint = palette.tokens.primaryBtnBg,
+            surfaceBright = surfaceBright,
+            surfaceDim = surfaceDim,
+            surfaceContainerLowest = containerLowest,
+            surfaceContainerLow = containerLow,
+            surfaceContainer = containerBase,
+            surfaceContainerHigh = containerHigh,
+            surfaceContainerHighest = containerHighest,
+            outline = palette.borderControl,
+            outlineVariant = palette.borderSubtle,
+            error = palette.badgeDeletion,
+            onError = palette.accentText,
+            errorContainer = errorContainer,
+            onErrorContainer = text,
+            inverseSurface = text,
+            inverseOnSurface = surface,
+            scrim = palette.tokens.backdropScrim.copy(alpha = 1f),
         )
     }
 }

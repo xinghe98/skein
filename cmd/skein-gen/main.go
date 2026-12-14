@@ -118,6 +118,9 @@ type OpticalTokens struct {
 	ControlTrayStepInset float64 `json:"control_tray_step_inset"`
 	ControlTrayMinWidth  float64 `json:"control_tray_min_width"`
 	WCAGAAMinContrast    float64 `json:"wcag_aa_min_contrast"`
+	// SurfacePressedInkMix is the Oklab step from surface_hover toward text that
+	// both clients use for tonal pressed / checked states.
+	SurfacePressedInkMix float64 `json:"surface_pressed_ink_mix"`
 }
 
 type QRTokens struct {
@@ -471,6 +474,9 @@ func loadAndValidateDesignTokens(path string) (DesignTokensSpec, error) {
 	}
 	if spec.Optical.ControlTrayStepInset <= 0 || spec.Optical.ControlTrayMinWidth <= 0 || spec.Optical.WCAGAAMinContrast < 4.5 {
 		return DesignTokensSpec{}, errors.New("design/tokens.json: invalid optical constants")
+	}
+	if spec.Optical.SurfacePressedInkMix <= 0 || spec.Optical.SurfacePressedInkMix >= 0.5 {
+		return DesignTokensSpec{}, errors.New("design/tokens.json: optical.surface_pressed_ink_mix must be in (0, 0.5)")
 	}
 	if !hexColorRe.MatchString(spec.QR.Foreground) || !hexColorRe.MatchString(spec.QR.Background) {
 		return DesignTokensSpec{}, errors.New("design/tokens.json: invalid qr hex colors")
@@ -1096,6 +1102,7 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\tControlTrayStepInset float32\n")
 	w("\tControlTrayMinWidth  float32\n")
 	w("\tWCAGAAMinContrast    float64\n")
+	w("\tSurfacePressedInkMix float32\n")
 	w("}\n\n")
 
 	w("// GeneratedQRMetrics holds ISO/IEC 18004 QR styling constants from design/tokens.json.\n")
@@ -1225,6 +1232,7 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\t\tControlTrayStepInset: %s,\n", formatGoFloat(spec.Optical.ControlTrayStepInset))
 	w("\t\tControlTrayMinWidth:  %s,\n", formatGoFloat(spec.Optical.ControlTrayMinWidth))
 	w("\t\tWCAGAAMinContrast:    %s,\n", formatGoFloat(spec.Optical.WCAGAAMinContrast))
+	w("\t\tSurfacePressedInkMix: %s,\n", formatGoFloat(spec.Optical.SurfacePressedInkMix))
 	w("\t},\n")
 	w("\tQR: GeneratedQRMetrics{\n")
 	w("\t\tForeground:       %q,\n", spec.QR.Foreground)
@@ -1442,7 +1450,8 @@ func generateKotlinTokens(spec DesignTokensSpec) []byte {
 	w("    const val OpticalMutedAlphaLight: Float = %sf\n", formatKotlinNumber(spec.Optical.MutedAlphaLight))
 	w("    const val ControlTrayStepInsetDp: Float = %sf\n", formatKotlinNumber(spec.Optical.ControlTrayStepInset))
 	w("    const val ControlTrayMinWidthDp: Float = %sf\n", formatKotlinNumber(spec.Optical.ControlTrayMinWidth))
-	w("    const val WcagAaMinContrast: Double = %s\n\n", formatKotlinDouble(spec.Optical.WCAGAAMinContrast))
+	w("    const val WcagAaMinContrast: Double = %s\n", formatKotlinDouble(spec.Optical.WCAGAAMinContrast))
+	w("    const val SurfacePressedInkMix: Float = %sf\n\n", formatKotlinNumber(spec.Optical.SurfacePressedInkMix))
 
 	w("    // ISO/IEC 18004 high-contrast QR code constants.\n")
 	w("    val QrForeground: Color = %s\n", hexToKotlinColor(spec.QR.Foreground))
@@ -1723,7 +1732,8 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("    public static let mutedAlphaLight: Double = %s\n", formatSwiftNumber(spec.Optical.MutedAlphaLight))
 	w("    public static let controlTrayStepInset: CGFloat = %s\n", formatSwiftNumber(spec.Optical.ControlTrayStepInset))
 	w("    public static let controlTrayMinWidth: CGFloat = %s\n", formatSwiftNumber(spec.Optical.ControlTrayMinWidth))
-	w("    public static let wcagAAMinContrast: Double = %s\n\n", formatSwiftNumber(spec.Optical.WCAGAAMinContrast))
+	w("    public static let wcagAAMinContrast: Double = %s\n", formatSwiftNumber(spec.Optical.WCAGAAMinContrast))
+	w("    public static let surfacePressedInkMix: Double = %s\n\n", formatSwiftNumber(spec.Optical.SurfacePressedInkMix))
 
 	w("    public static let qrForeground: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.QR.Foreground[1:])
 	w("    public static let qrBackground: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.QR.Background[1:])

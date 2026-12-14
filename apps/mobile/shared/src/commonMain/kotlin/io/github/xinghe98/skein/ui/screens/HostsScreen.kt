@@ -168,7 +168,7 @@ fun HostsScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.surfaceInset),
+            .background(SkeinTheme.paneCanvas),
     ) {
         LazyColumn(
             state = listState,
@@ -326,7 +326,7 @@ fun HostsScreen(
             }
         }
 
-        SkeinStatusBarScrim(scrolled = scrolled, color = colors.surfaceInset)
+        SkeinStatusBarScrim(scrolled = scrolled, color = SkeinTheme.paneCanvas)
     }
 
     if (showManualDialog) {

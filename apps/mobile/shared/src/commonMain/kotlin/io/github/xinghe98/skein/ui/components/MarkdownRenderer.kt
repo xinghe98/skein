@@ -1583,7 +1583,8 @@ private fun MarkdownImageSurfaceCard(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
-        color = colors.surfaceInset,
+        // Desktop parity: CodeBlockBackground / fenced frames paint Tokens.TrayBg.
+        color = tokens.trayBg,
         border = BorderStroke(0.5.dp, tokens.hairlineBorder),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1873,7 +1874,8 @@ private fun MarkdownTableBlock(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
-        color = colors.surfaceInset,
+        // Desktop parity: CodeBlockBackground / fenced frames paint Tokens.TrayBg.
+        color = tokens.trayBg,
         border = BorderStroke(0.5.dp, tokens.hairlineBorder),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -2253,7 +2255,8 @@ private fun MarkdownCodeBlock(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
-        color = colors.surfaceInset,
+        // Desktop parity: CodeBlockBackground / fenced frames paint Tokens.TrayBg.
+        color = tokens.trayBg,
         border = BorderStroke(0.5.dp, frameBorderColor),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {

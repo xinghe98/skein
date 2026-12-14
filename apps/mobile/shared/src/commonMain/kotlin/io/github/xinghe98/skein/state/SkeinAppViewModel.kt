@@ -118,11 +118,29 @@ enum class MainTab {
     SETTINGS,
 }
 
+enum class SettingsCategory(val slug: String) {
+    APPEARANCE("appearance"),
+    NOTIFICATIONS("notifications"),
+    GENERAL("general"),
+    COLLABORATION("collaboration"),
+    PROJECTS("projects"),
+    HOSTS("hosts"),
+    TROUBLESHOOTING("troubleshooting"),
+    ABOUT("about"),
+    ;
+
+    companion object {
+        fun fromSlug(raw: String): SettingsCategory? =
+            entries.firstOrNull { it.slug.equals(raw.trim(), ignoreCase = true) }
+    }
+}
+
 sealed class DetailRoute {
     data class ThreadTimeline(val sessionId: String) : DetailRoute()
     data object QrPairing : DetailRoute()
     data object Approvals : DetailRoute()
     data object ArchivedSessions : DetailRoute()
+    data class SettingsCategoryDetail(val category: SettingsCategory) : DetailRoute()
 }
 
 enum class SessionFilter {
@@ -555,6 +573,7 @@ data class AppUpdateUiState(
 data class SkeinUiState(
     val currentTab: MainTab = MainTab.SESSIONS,
     val detailRoute: DetailRoute? = null,
+    val lastSettingsCategory: SettingsCategory = SettingsCategory.APPEARANCE,
     val hosts: List<HostState> = emptyList(),
     val projects: List<Project> = emptyList(),
     val sessions: List<Session> = emptyList(),
@@ -1053,6 +1072,7 @@ class SkeinAppViewModel(
     @kotlin.concurrent.Volatile
     private var lastUsageRefreshAtMs: Long = 0L
     private var archivedSessionsRequestSeq = 0L
+    private var returnSettingsCategoryAfterPairing: SettingsCategory? = null
     private var draftSubmissionSeq = 0L
     private var updateCheckSeq = 0L
     private var updateDownloadSeq = 0L
@@ -1092,6 +1112,7 @@ class SkeinAppViewModel(
     }
 
     fun selectTab(tab: MainTab) {
+        returnSettingsCategoryAfterPairing = null
         _uiState.update { it.copy(currentTab = tab, detailRoute = null, draftSession = null) }
         if (tab == MainTab.USAGE) {
             refreshUsage()
@@ -1102,6 +1123,7 @@ class SkeinAppViewModel(
     }
 
     fun openThread(sessionId: String) {
+        returnSettingsCategoryAfterPairing = null
         _uiState.update {
             it.copy(
                 draftSession = null,
@@ -1129,6 +1151,8 @@ class SkeinAppViewModel(
     }
 
     fun openPairing() {
+        val currentSettingsCat = (_uiState.value.detailRoute as? DetailRoute.SettingsCategoryDetail)?.category
+        returnSettingsCategoryAfterPairing = currentSettingsCat
         _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.QrPairing) }
         syncUsageAutoRefreshTicker()
     }
@@ -1138,15 +1162,33 @@ class SkeinAppViewModel(
     }
 
     fun openApprovals() {
+        returnSettingsCategoryAfterPairing = null
         _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.Approvals) }
         syncUsageAutoRefreshTicker()
         runCatching { notificationBridge.cancelApprovals() }
     }
 
     fun openArchivedSessions() {
+        returnSettingsCategoryAfterPairing = null
         _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.ArchivedSessions) }
         syncUsageAutoRefreshTicker()
         refreshArchivedSessions()
+    }
+
+    fun openSettingsCategory(category: SettingsCategory) {
+        returnSettingsCategoryAfterPairing = null
+        _uiState.update {
+            it.copy(
+                currentTab = MainTab.SETTINGS,
+                lastSettingsCategory = category,
+                draftSession = null,
+                detailRoute = DetailRoute.SettingsCategoryDetail(category),
+            )
+        }
+        syncUsageAutoRefreshTicker()
+        if (category == SettingsCategory.ABOUT) {
+            checkAppUpdate(manual = false)
+        }
     }
 
     fun refreshArchivedSessions() {
@@ -1328,7 +1370,14 @@ class SkeinAppViewModel(
 
     fun closeDetail() {
         val prevRoute = _uiState.value.detailRoute
-        _uiState.update { it.copy(detailRoute = null, draftSession = null) }
+        val restoredSettingsCategory = if (prevRoute is DetailRoute.QrPairing) {
+            returnSettingsCategoryAfterPairing
+        } else {
+            null
+        }
+        returnSettingsCategoryAfterPairing = null
+        val nextRoute = restoredSettingsCategory?.let { DetailRoute.SettingsCategoryDetail(it) }
+        _uiState.update { it.copy(detailRoute = nextRoute, draftSession = null) }
         if (isUsageScreenVisible()) {
             val elapsed = nowMsProvider() - lastUsageRefreshAtMs
             if (prevRoute is DetailRoute.ThreadTimeline ||
@@ -1364,6 +1413,7 @@ class SkeinAppViewModel(
 
         val segments = pathPart.split('/').filter { it.isNotEmpty() }
         if (segments.isEmpty()) return
+        returnSettingsCategoryAfterPairing = null
 
         when (segments[0].lowercase()) {
             "session", "sessions", "thread" -> {
@@ -1406,7 +1456,15 @@ class SkeinAppViewModel(
             }
             "approvals", "approval" -> openApprovals()
             "hosts", "host" -> selectTab(MainTab.HOSTS)
-            "settings" -> selectTab(MainTab.SETTINGS)
+            "settings" -> {
+                val categorySlug = segments.getOrNull(1)?.let(::percentDecode)?.trim().orEmpty()
+                val category = SettingsCategory.fromSlug(categorySlug)
+                if (category != null) {
+                    openSettingsCategory(category)
+                } else {
+                    selectTab(MainTab.SETTINGS)
+                }
+            }
             "pair", "pairing" -> openPairing()
             "usage" -> openUsage()
         }
@@ -1440,7 +1498,7 @@ class SkeinAppViewModel(
                 demoMode = enabled,
                 securityAlert = null,
                 bannerMessage = null,
-                detailRoute = null,
+                detailRoute = it.detailRoute as? DetailRoute.SettingsCategoryDetail,
                 draftSession = null,
                 archivedSessions = emptyList(),
                 archivedSessionsLoading = false,
@@ -3299,8 +3357,10 @@ class SkeinAppViewModel(
         val baseAccess = state.defaultAccessMode.takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
             ?: ProtocolConstants.ACCESS_FULL_AUTO
 
+        returnSettingsCategoryAfterPairing = null
         _uiState.update {
             it.copy(
+                currentTab = MainTab.SESSIONS,
                 newSessionProjectPickerOpen = false,
                 detailRoute = null,
                 draftSession = DraftSessionState(

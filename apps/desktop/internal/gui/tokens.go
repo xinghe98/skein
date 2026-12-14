@@ -270,12 +270,14 @@ func EnsureContrast(fg, bg s.Color, min float64) s.Color {
 	return target
 }
 
-// QRForegroundColor returns the ISO/IEC 18004 high-contrast dark module ink.
+// QRForegroundColor returns the ISO/IEC 18004 high-contrast dark module ink
+// (design/tokens.json qr.foreground).
 func QRForegroundColor() s.Color {
-	return s.Hex("#111318")
+	return s.Hex(GeneratedMetrics().QR.Foreground)
 }
 
-// QRBackgroundColor returns the ISO/IEC 18004 high-contrast quiet-zone paper.
+// QRBackgroundColor returns the ISO/IEC 18004 high-contrast quiet-zone paper
+// (design/tokens.json qr.background).
 func QRBackgroundColor() s.Color {
-	return s.Hex("#ffffff")
+	return s.Hex(GeneratedMetrics().QR.Background)
 }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Skein" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <!-- Night cold-start window stays near the Zeron dark canvas instead of the
+             AppCompat #303030 default (and never flashes the light-mode white). -->
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>

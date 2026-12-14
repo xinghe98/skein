@@ -4752,8 +4752,9 @@ private fun UserChatBubbleSurface(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    // Desktop parity (timeline.go user bubble): SurfaceHover in dark, SidebarBg (= surface_inset) in light.
     val bubbleBg = if (colors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+        colors.surfaceHover
     } else {
         colors.surfaceInset
     }

@@ -201,9 +201,10 @@ func TestWindowsGeistAndCJKFallbackWeightUniformity(t *testing.T) {
 // TestWindowsFlatChromeUsesPureCanvasBackgroundNotInsetFrame guards against the
 // regression where skein-root painted InsetFrameBg (#EFEFEF) behind a transparent
 // center workspace under Windows integrated titlebars (producing a dingy gray
-// center chat canvas darker than the sidebar), and verifies the neutral
-// 3-step light surface allocation: Sidebar (#F5F5F5) < Right Inspector (#FAFAFA)
-// < Center Chat Canvas (#FEFEFE/#FFFFFF) & Status Bar (#FFFFFF).
+// center chat canvas darker than the sidebar), and verifies the Zeron canvas
+// rule's light surface allocation, read straight from the theme tokens:
+// Sidebar (SidebarBg, #F3F3F5) < Center Chat Canvas = Right Inspector
+// (UI.Background, pure #FFFFFF; the inspector is a content pane) & Status Bar.
 func TestWindowsFlatChromeUsesPureCanvasBackgroundNotInsetFrame(t *testing.T) {
 	app := New(Options{Headless: true, InitialLocale: "zh-CN"})
 	defer app.Close()
@@ -220,28 +221,40 @@ func TestWindowsFlatChromeUsesPureCanvasBackgroundNotInsetFrame(t *testing.T) {
 	tt.Frame()
 	img := tt.Image()
 
-	// Sidebar body (x=40, y=500) must be neutral light gray SidebarBg (#F5F5F5 = 245).
+	spec := BuiltinThemes()[5]
+	wantSidebar := spec.SidebarBg.SRGB()
+	wantCanvas := spec.UI.Background.SRGB()
+	if wantCanvas.R != 255 || wantCanvas.G != 255 || wantCanvas.B != 255 {
+		t.Fatalf("Dusk Light UI.Background = %v, want pure #FFFFFF canvas (Zeron canvas rule)", wantCanvas)
+	}
+	near := func(got, want uint8) bool {
+		d := int(got) - int(want)
+		return d >= -1 && d <= 1
+	}
+
+	// Sidebar body (x=40, y=500) must be the SidebarBg token (#F3F3F5).
 	sidebarPx := img.RGBAAt(40, 500)
-	// Center chat canvas margin (x=700, y=500) must be bright UI.Background (#FEFEFE = 254).
+	// Center chat canvas margin (x=700, y=500) must be pure UI.Background (#FFFFFF).
 	centerPx := img.RGBAAt(700, 500)
-	// Right inspector panel header blank area (x=1400, y=20) must be soft neutral #FAFAFA (250).
+	// Right inspector panel header blank area (x=1400, y=20) is a content pane:
+	// it shares the pure white canvas.
 	rightPx := img.RGBAAt(1400, 20)
 	// Bottom status bar blank area (x=700, y=848) must be crisp HeaderBg (#FFFFFF = 255).
 	statusPx := img.RGBAAt(700, 848)
 
-	if sidebarPx.R != 245 || sidebarPx.G != 245 || sidebarPx.B != 245 {
-		t.Fatalf("sidebar body = %v, want neutral SidebarBg (245,245,245,255)", sidebarPx)
+	if !near(sidebarPx.R, wantSidebar.R) || !near(sidebarPx.G, wantSidebar.G) || !near(sidebarPx.B, wantSidebar.B) {
+		t.Fatalf("sidebar body = %v, want SidebarBg token (%d,%d,%d)", sidebarPx, wantSidebar.R, wantSidebar.G, wantSidebar.B)
 	}
-	if centerPx.R < 253 || centerPx.G < 253 || centerPx.B < 253 {
-		t.Fatalf("center chat canvas = %v, want near-pure white (>=253), not InsetFrameBg gray", centerPx)
+	if centerPx.R < 254 || centerPx.G < 254 || centerPx.B < 254 {
+		t.Fatalf("center chat canvas = %v, want pure white canvas (>=254), not InsetFrameBg gray", centerPx)
 	}
 	if int(centerPx.G) <= int(sidebarPx.G)+5 {
 		t.Fatalf("expected center chat canvas (%v) to be clearly brighter than sidebar (%v) under Windows integrated chrome",
 			centerPx, sidebarPx)
 	}
-	if rightPx.G <= sidebarPx.G || rightPx.G >= centerPx.G {
-		t.Fatalf("expected right inspector (%v) to sit between sidebar (%v) and center canvas (%v)",
-			rightPx, sidebarPx, centerPx)
+	if rightPx.R < 254 || rightPx.G < 254 || rightPx.B < 254 {
+		t.Fatalf("right inspector = %v, want the pure white content canvas (>=254) like the center (%v), not a sidebar-grey mix",
+			rightPx, centerPx)
 	}
 	if statusPx.R < 254 || statusPx.G < 254 || statusPx.B < 254 {
 		t.Fatalf("bottom status bar = %v, want crisp HeaderBg white (>=254)", statusPx)

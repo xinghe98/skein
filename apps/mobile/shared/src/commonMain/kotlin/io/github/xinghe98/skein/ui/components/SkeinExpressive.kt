@@ -600,6 +600,7 @@ fun SkeinSegmentedGroup(
     horizontalPadding: Dp = 16.dp,
     outerRadius: Dp = 12.dp,
     innerRadius: Dp = 0.dp,
+    dividerStartIndent: Dp = 16.dp,
     item: @Composable (index: Int, shape: Shape) -> Unit,
 ) {
     if (count <= 0) return
@@ -621,7 +622,7 @@ fun SkeinSegmentedGroup(
                     HorizontalDivider(
                         thickness = 0.5.dp,
                         color = tokens.hairlineBorder,
-                        modifier = Modifier.padding(start = 16.dp),
+                        modifier = Modifier.padding(start = dividerStartIndent),
                     )
                 }
             }
@@ -654,7 +655,7 @@ fun SkeinSegmentedRow(
     val pressed by interactionSource.collectIsPressedAsState()
     val targetBg = when {
         selected -> selectedContainerColor
-        pressed && (onClick != null || onLongClick != null) -> tokens.insetSidebarSelectedBg.copy(alpha = 0.72f)
+        pressed && (onClick != null || onLongClick != null) -> tokens.surfacePressed
         else -> containerColor
     }
     val bg by animateColorAsState(

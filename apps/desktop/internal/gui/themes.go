@@ -211,6 +211,9 @@ func parseThemeTOML(filePath, raw string) (ThemeSpec, []DiagnosticItem) {
 	applyColor("border", doc.Border, &uiTheme.Border)
 	applyColor("text", doc.Text, &uiTheme.Text)
 	applyColor("text_muted", doc.TextMuted, &uiTheme.TextMuted)
+	// Keep MyGo's pressed state on the resolved theme ramp (custom surface_hover
+	// / text overrides would otherwise leave a stale built-in pressed grey).
+	uiTheme.SurfacePressed = deriveSurfacePressed(uiTheme.SurfaceHover, uiTheme.Text)
 	spec.UI = &uiTheme
 
 	applyColor("sidebar_bg", doc.SidebarBg, &spec.SidebarBg)
@@ -375,6 +378,13 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 		u.Font = platformDefaultUIFont()
 	}
 	tok := spec.Tokens
+	// Fallbacks for partially specified (custom) themes come from the canonical
+	// Skein palette in design/tokens.json, never from ad-hoc grey literals, so
+	// every derived neutral stays on the Zeron cool greyscale.
+	defaultPalette := mustGeneratedThemePalette("skein_light")
+	if spec.Dark {
+		defaultPalette = mustGeneratedThemePalette("skein_dark")
+	}
 
 	if tok.InsetFrameBg.A == 0 {
 		if spec.SidebarBg.A > 0 {
@@ -394,35 +404,31 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 			if u.Surface.A > 0 && u.SurfaceHover.A > 0 {
 				tok.PopoverBg = u.Surface.MixOklab(u.SurfaceHover, 0.45).SRGB().Alpha(1.0)
 			} else {
-				tok.PopoverBg = style.Hex("#1C1C1C")
+				tok.PopoverBg = style.Hex(defaultPalette.PopoverBg)
 			}
 		} else {
 			if u.Surface.A > 0 {
 				tok.PopoverBg = u.Surface.SRGB().Alpha(1.0)
 			} else {
-				tok.PopoverBg = style.Hex("#ffffff")
+				tok.PopoverBg = style.Hex(defaultPalette.PopoverBg)
 			}
 		}
 	}
 	if tok.MenuSelectedBg.A == 0 {
-		if spec.Dark {
-			tok.MenuSelectedBg = style.Hex("#ebebeb").Alpha(0.10)
-		} else {
-			tok.MenuSelectedBg = style.RGBA(0, 0, 0, 0.07)
-		}
+		tok.MenuSelectedBg = menuSelectedTint(u.Text, defaultPalette, spec.Dark)
 	}
 	if tok.SliderTrackBg.A == 0 {
 		if spec.Dark {
 			if u.Background.A > 0 {
-				tok.SliderTrackBg = u.Background.MixOklab(style.Hex("#000000"), 0.25).SRGB().Alpha(1.0)
+				tok.SliderTrackBg = u.Background.MixOklab(neutralInkDark(), 0.25).SRGB().Alpha(1.0)
 			} else {
-				tok.SliderTrackBg = style.Hex("#121212")
+				tok.SliderTrackBg = style.Hex(defaultPalette.SliderTrackBg)
 			}
 		} else {
 			if u.Surface.A > 0 && u.Border.A > 0 {
 				tok.SliderTrackBg = u.Surface.MixOklab(u.Border, 0.35).SRGB().Alpha(1.0)
 			} else {
-				tok.SliderTrackBg = style.Hex("#EAEAEA")
+				tok.SliderTrackBg = style.Hex(defaultPalette.SliderTrackBg)
 			}
 		}
 	}
@@ -434,19 +440,22 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	}
 	if tok.DropScrim.A == 0 {
 		if spec.Dark {
-			tok.DropScrim = style.RGBA(0, 0, 0, 0.42)
+			tok.DropScrim = scrimInk(true).Alpha(0.42)
 		} else {
-			tok.DropScrim = style.RGBA(0, 0, 0, 0.24)
+			tok.DropScrim = scrimInk(false).Alpha(0.24)
 		}
 	}
 	if tok.BackdropScrim.A == 0 {
 		if spec.Dark {
-			tok.BackdropScrim = style.RGBA(0, 0, 0, 0.56)
+			tok.BackdropScrim = scrimInk(true).Alpha(0.56)
 		} else {
-			tok.BackdropScrim = style.RGBA(0, 0, 0, 0.44)
+			tok.BackdropScrim = scrimInk(false).Alpha(0.44)
 		}
 	}
 	if tok.ComposerShadow.A == 0 {
+		// Shadows deliberately stay pure black: they model occlusion depth, and a
+		// black wash keeps the underlying surface hue (only lowering chroma), so
+		// they remain on the Zeron ramp without weakening dark-theme elevation.
 		if spec.Dark {
 			tok.ComposerShadow = style.RGBA(0, 0, 0, 0.26)
 		} else {
@@ -547,32 +556,16 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	}
 
 	if tok.EffortLow.A == 0 {
-		if spec.Dark {
-			tok.EffortLow = style.Hex("#8c9bb0")
-		} else {
-			tok.EffortLow = style.Hex("#475569")
-		}
+		tok.EffortLow = style.Hex(defaultPalette.EffortLow)
 	}
 	if tok.EffortMedium.A == 0 {
-		if spec.Dark {
-			tok.EffortMedium = style.Hex("#56b6e6")
-		} else {
-			tok.EffortMedium = style.Hex("#0369a1")
-		}
+		tok.EffortMedium = style.Hex(defaultPalette.EffortMedium)
 	}
 	if tok.EffortHigh.A == 0 {
-		if spec.Dark {
-			tok.EffortHigh = style.Hex("#f5b942")
-		} else {
-			tok.EffortHigh = style.Hex("#a15207")
-		}
+		tok.EffortHigh = style.Hex(defaultPalette.EffortHigh)
 	}
 	if tok.EffortMax.A == 0 {
-		if spec.Dark {
-			tok.EffortMax = style.Hex("#f07c65")
-		} else {
-			tok.EffortMax = style.Hex("#b93829")
-		}
+		tok.EffortMax = style.Hex(defaultPalette.EffortMax)
 	}
 	effortSurfaces := []style.Color{
 		tok.PopoverBg.SRGB().Alpha(1.0),
@@ -583,21 +576,17 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	tok.EffortHigh = ensureContrastOnSurfaces(tok.EffortHigh, effortSurfaces, spec.Dark, wcagAAMinContrast, false)
 	tok.EffortMax = ensureContrastOnSurfaces(tok.EffortMax, effortSurfaces, spec.Dark, wcagAAMinContrast, false)
 
-	defaultColleaguePalette := mustGeneratedThemePalette("skein_light")
-	if spec.Dark {
-		defaultColleaguePalette = mustGeneratedThemePalette("skein_dark")
-	}
 	if tok.Colleague1.A == 0 {
-		tok.Colleague1 = style.Hex(defaultColleaguePalette.Colleague1)
+		tok.Colleague1 = style.Hex(defaultPalette.Colleague1)
 	}
 	if tok.Colleague2.A == 0 {
-		tok.Colleague2 = style.Hex(defaultColleaguePalette.Colleague2)
+		tok.Colleague2 = style.Hex(defaultPalette.Colleague2)
 	}
 	if tok.Colleague3.A == 0 {
-		tok.Colleague3 = style.Hex(defaultColleaguePalette.Colleague3)
+		tok.Colleague3 = style.Hex(defaultPalette.Colleague3)
 	}
 	if tok.Colleague4.A == 0 {
-		tok.Colleague4 = style.Hex(defaultColleaguePalette.Colleague4)
+		tok.Colleague4 = style.Hex(defaultPalette.Colleague4)
 	}
 	tok.Colleague1 = ensureContrastOnSurfaces(tok.Colleague1, surfaces, spec.Dark, wcagAAMinContrast, true)
 	tok.Colleague2 = ensureContrastOnSurfaces(tok.Colleague2, surfaces, spec.Dark, wcagAAMinContrast, true)
@@ -686,6 +675,44 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 
 	spec.Tokens = tok
 	return spec
+}
+
+// Menu row selection overlays: a faint wash of the theme's own primary ink, so
+// the composited row stays on the theme's greyscale (Zeron cool band for the
+// built-ins) instead of a pure-black/pure-grey overlay that clashes with the
+// cool hover ramp.
+const (
+	menuSelectedAlphaDark  float32 = 0.10
+	menuSelectedAlphaLight float32 = 0.07
+)
+
+func menuSelectedTint(text style.Color, fallback GeneratedThemePalette, dark bool) style.Color {
+	ink := text
+	if ink.A == 0 {
+		ink = style.Hex(fallback.Text)
+	}
+	alpha := menuSelectedAlphaLight
+	if dark {
+		alpha = menuSelectedAlphaDark
+	}
+	return ink.SRGB().Alpha(alpha)
+}
+
+// surfacePressedInkMix (design/tokens.json optical.surface_pressed_ink_mix) is
+// the Oklab step from SurfaceHover toward primary ink used for MyGo's
+// SurfacePressed palette slot (~ one ramp step deeper).
+func surfacePressedInkMix() float32 {
+	return GeneratedMetrics().Optical.SurfacePressedInkMix
+}
+
+// deriveSurfacePressed keeps MyGo's pressed/checked palette slot on the
+// theme's own neutral ramp instead of MyGo's built-in zinc default, so pure
+// achromatic themes stay achromatic and Zeron themes stay in the cool band.
+func deriveSurfacePressed(hover, text style.Color) style.Color {
+	if hover.A == 0 || text.A == 0 {
+		return hover
+	}
+	return hover.SRGB().Alpha(1.0).MixOklab(text.SRGB().Alpha(1.0), surfacePressedInkMix()).SRGB().Alpha(1.0)
 }
 
 // deriveSidebarRowState pushes the actual sidebar surface toward Text in Oklab
@@ -819,9 +846,9 @@ func ensureContrastOnSurfacesWithPillAlpha(fg style.Color, surfaces []style.Colo
 	if meetsAll(base) {
 		return base
 	}
-	target := style.Hex("#0D0D0D")
+	target := neutralInkDark()
 	if dark {
-		target = style.Hex("#ffffff")
+		target = neutralInkLight()
 	}
 	for step := 1; step <= 100; step++ {
 		t := float32(step) / 100.0
@@ -850,11 +877,36 @@ func ContrastRatio(fg, bg style.Color) float64 {
 	return (hi + 0.05) / (lo + 0.05)
 }
 
-// ContrastInk returns either deep neutral ink (#0D0D0D) or pure white (#ffffff),
-// selecting whichever achieves higher WCAG 2.1 contrast against bg.
+// neutralInkDark is the deepest neutral ink of the design system (Zeron zinc-950,
+// #09090B): the text colour design/tokens.json assigns to ink on light filled
+// neutrals (buttons.dark_primary_text), reused for every "darkest ink" need.
+func neutralInkDark() style.Color {
+	return style.Hex(GeneratedMetrics().Buttons.DarkPrimaryText)
+}
+
+// neutralInkLight is the paper-white ink used on dark filled neutrals
+// (buttons.light_primary_text, pure #FFFFFF).
+func neutralInkLight() style.Color {
+	return style.Hex(GeneratedMetrics().Buttons.LightPrimaryText)
+}
+
+// scrimInk is the ink base of drop/backdrop scrims, shared with mobile:
+// dark themes use the deepest neutral (buttons.dark_primary_text, #09090B),
+// light themes the primary-fill ink (buttons.light_primary_bg, #18181B), so a
+// dimmed canvas stays on the Zeron cool ramp instead of a pure-black wash.
+func scrimInk(dark bool) style.Color {
+	if dark {
+		return neutralInkDark()
+	}
+	return style.Hex(GeneratedMetrics().Buttons.LightPrimaryBg)
+}
+
+// ContrastInk returns either the deep neutral ink (neutralInkDark, #09090B) or
+// paper white (neutralInkLight, #FFFFFF), selecting whichever achieves higher
+// WCAG 2.1 contrast against bg.
 func ContrastInk(bg style.Color) style.Color {
-	dark := style.Hex("#0D0D0D")
-	light := style.Hex("#ffffff")
+	dark := neutralInkDark()
+	light := neutralInkLight()
 	if ContrastRatio(dark, bg) >= ContrastRatio(light, bg) {
 		return dark
 	}
@@ -912,6 +964,7 @@ func uiThemeFromGeneratedPalette(p GeneratedThemePalette, radius float32) ui.The
 	t.Border = style.Hex(p.BorderSubtle)
 	t.Text = style.Hex(p.Text)
 	t.TextMuted = style.Hex(p.TextMuted)
+	t.SurfacePressed = deriveSurfacePressed(t.SurfaceHover, t.Text)
 	t.Radius = radius
 	t.Spacing = 3
 	t.Font = platformDefaultUIFont()
@@ -949,7 +1002,7 @@ func buildSkeinDark() ThemeSpec {
 		StatusVisual:      style.Hex(p.StatusSteer),
 		StatusCommand:     style.Hex(p.StatusRelay),
 		StatusOverlay:     style.Hex(p.StatusInfo),
-		StatusPillText:    style.Hex("#ffffff"),
+		StatusPillText:    neutralInkLight(),
 		FlashLabelBg:      style.Hex("#f59e0b"),
 		FlashLabelFg:      style.Hex(p.AccentText),
 		BadgeSuccess:      style.Hex(p.BadgeSuccess),
@@ -1058,7 +1111,7 @@ func buildSkeinLight() ThemeSpec {
 		Tokens: SurfaceTokens{
 			InsetFrameBg:   style.Hex(p.InsetFrameBg),
 			PopoverBg:      style.Hex(p.PopoverBg),
-			MenuSelectedBg: style.RGBA(0, 0, 0, 0.07),
+			MenuSelectedBg: style.Hex(p.Text).Alpha(menuSelectedAlphaLight),
 			SliderTrackBg:  style.Hex(p.SliderTrackBg),
 			EffortLow:      style.Hex(p.EffortLow),
 			EffortMedium:   style.Hex(p.EffortMedium),
@@ -1105,12 +1158,12 @@ func buildDuskDark() ThemeSpec {
 			CardBg:           style.Hex(p.Surface),
 			TrayBg:           style.Hex(p.SurfaceHover),
 			PopoverBg:        style.Hex(p.PopoverBg),
-			MenuSelectedBg:   style.Hex("#ebebeb").Alpha(0.09),
+			MenuSelectedBg:   style.Hex(p.Text).Alpha(0.09),
 			SliderTrackBg:    style.Hex(p.SliderTrackBg),
 			HairlineBorder:   style.Hex(p.BorderSubtle),
 			ActiveBorder:     accent,
-			DropScrim:        style.RGBA(0, 0, 0, 0.44),
-			BackdropScrim:    style.RGBA(0, 0, 0, 0.58),
+			DropScrim:        scrimInk(true).Alpha(0.44),
+			BackdropScrim:    scrimInk(true).Alpha(0.58),
 			ComposerShadow:   style.RGBA(0, 0, 0, 0.28),
 			ModalShadow:      style.RGBA(0, 0, 0, 0.46),
 			StatusWorking:    style.Hex(p.StatusInfo),
@@ -1165,12 +1218,12 @@ func buildDuskLight() ThemeSpec {
 			CardBg:           style.Hex(p.Surface),
 			TrayBg:           style.Hex(p.SurfaceHover),
 			PopoverBg:        style.Hex(p.PopoverBg),
-			MenuSelectedBg:   style.RGBA(0, 0, 0, 0.06),
+			MenuSelectedBg:   style.Hex(p.Text).Alpha(0.06),
 			SliderTrackBg:    style.Hex(p.SliderTrackBg),
 			HairlineBorder:   style.Hex(p.BorderSubtle),
 			ActiveBorder:     accent,
-			DropScrim:        style.RGBA(0, 0, 0, 0.24),
-			BackdropScrim:    style.RGBA(0, 0, 0, 0.44),
+			DropScrim:        scrimInk(false).Alpha(0.24),
+			BackdropScrim:    scrimInk(false).Alpha(0.44),
 			ComposerShadow:   style.RGBA(0, 0, 0, 0.10),
 			ModalShadow:      style.RGBA(0, 0, 0, 0.18),
 			StatusWorking:    style.Hex(p.StatusInfo),

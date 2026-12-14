@@ -530,10 +530,14 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_ABOUT_DIAGNOSTICS_COPIED("settings_about_diagnostics_copied"),
     SETTINGS_ABOUT_HARNESSES_LABEL("settings_about_harnesses_label"),
     SETTINGS_ABOUT_HARNESSES_NONE("settings_about_harnesses_none"),
+    SETTINGS_APPEARANCE_LAYOUT_SECTION("settings_appearance_layout_section"),
     SETTINGS_APPROVAL_POLICY_ASK_ALL("settings_approval_policy_ask_all"),
     SETTINGS_APPROVAL_POLICY_BOUNDARY("settings_approval_policy_boundary"),
     SETTINGS_APPROVAL_POLICY_DESC("settings_approval_policy_desc"),
     SETTINGS_APPROVAL_POLICY_LABEL("settings_approval_policy_label"),
+    SETTINGS_CATEGORY_HOSTS("settings_category_hosts"),
+    SETTINGS_CATEGORY_NOTIFICATIONS("settings_category_notifications"),
+    SETTINGS_CATEGORY_TROUBLESHOOTING("settings_category_troubleshooting"),
     SETTINGS_DEFAULT_ACCESS_LABEL("settings_default_access_label"),
     SETTINGS_DEFAULT_HARNESS_LABEL("settings_default_harness_label"),
     SETTINGS_DEMO_CLEAR_SYNC("settings_demo_clear_sync"),
@@ -545,11 +549,15 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_DIAGNOSTICS_SECTION("settings_diagnostics_section"),
     SETTINGS_DIFF_ORDER_DESC("settings_diff_order_desc"),
     SETTINGS_DIFF_ORDER_LABEL("settings_diff_order_label"),
+    SETTINGS_GENERAL_DEFAULTS_SECTION("settings_general_defaults_section"),
     SETTINGS_INSET_CARDS_DESC("settings_inset_cards_desc"),
     SETTINGS_INSET_CARDS_LABEL("settings_inset_cards_label"),
     SETTINGS_LANGUAGE_AUTO("settings_language_auto"),
     SETTINGS_LANGUAGE_EN("settings_language_en"),
     SETTINGS_LANGUAGE_SECTION("settings_language_section"),
+    SETTINGS_LANGUAGE_SHORT_AUTO("settings_language_short_auto"),
+    SETTINGS_LANGUAGE_SHORT_EN("settings_language_short_en"),
+    SETTINGS_LANGUAGE_SHORT_ZH("settings_language_short_zh"),
     SETTINGS_LANGUAGE_ZH("settings_language_zh"),
     SETTINGS_LIVE_UPDATES_ALLOW_NOTIFICATIONS("settings_live_updates_allow_notifications"),
     SETTINGS_LIVE_UPDATES_BATTERY_OPT("settings_live_updates_battery_opt"),
@@ -621,6 +629,10 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_SOUND_ON_INPUT("settings_sound_on_input"),
     SETTINGS_SOUND_SECTION("settings_sound_section"),
     SETTINGS_SOUND_TEST("settings_sound_test"),
+    SETTINGS_SUMMARY_DEMO_ACTIVE("settings_summary_demo_active"),
+    SETTINGS_SUMMARY_OFF("settings_summary_off"),
+    SETTINGS_SUMMARY_ON("settings_summary_on"),
+    SETTINGS_SUMMARY_PARTIAL("settings_summary_partial"),
     SETTINGS_THEME_DUSK_DARK("settings_theme_dusk_dark"),
     SETTINGS_THEME_DUSK_LIGHT("settings_theme_dusk_light"),
     SETTINGS_THEME_EVERFOREST("settings_theme_everforest"),
@@ -629,6 +641,7 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_THEME_SKEIN_DARK("settings_theme_skein_dark"),
     SETTINGS_THEME_SKEIN_LIGHT("settings_theme_skein_light"),
     SETTINGS_TITLE("settings_title"),
+    SETTINGS_TROUBLESHOOTING_TOOLS_SECTION("settings_troubleshooting_tools_section"),
     SIDEBAR_ALL_CLEAR("sidebar_all_clear"),
     SIDEBAR_ARCHIVED_BADGE("sidebar_archived_badge"),
     SIDEBAR_BADGE_APPROVAL("sidebar_badge_approval"),
@@ -1465,10 +1478,14 @@ object SkeinStr {
     const val settings_about_diagnostics_copied: String = "settings_about_diagnostics_copied"
     const val settings_about_harnesses_label: String = "settings_about_harnesses_label"
     const val settings_about_harnesses_none: String = "settings_about_harnesses_none"
+    const val settings_appearance_layout_section: String = "settings_appearance_layout_section"
     const val settings_approval_policy_ask_all: String = "settings_approval_policy_ask_all"
     const val settings_approval_policy_boundary: String = "settings_approval_policy_boundary"
     const val settings_approval_policy_desc: String = "settings_approval_policy_desc"
     const val settings_approval_policy_label: String = "settings_approval_policy_label"
+    const val settings_category_hosts: String = "settings_category_hosts"
+    const val settings_category_notifications: String = "settings_category_notifications"
+    const val settings_category_troubleshooting: String = "settings_category_troubleshooting"
     const val settings_default_access_label: String = "settings_default_access_label"
     const val settings_default_harness_label: String = "settings_default_harness_label"
     const val settings_demo_clear_sync: String = "settings_demo_clear_sync"
@@ -1480,11 +1497,15 @@ object SkeinStr {
     const val settings_diagnostics_section: String = "settings_diagnostics_section"
     const val settings_diff_order_desc: String = "settings_diff_order_desc"
     const val settings_diff_order_label: String = "settings_diff_order_label"
+    const val settings_general_defaults_section: String = "settings_general_defaults_section"
     const val settings_inset_cards_desc: String = "settings_inset_cards_desc"
     const val settings_inset_cards_label: String = "settings_inset_cards_label"
     const val settings_language_auto: String = "settings_language_auto"
     const val settings_language_en: String = "settings_language_en"
     const val settings_language_section: String = "settings_language_section"
+    const val settings_language_short_auto: String = "settings_language_short_auto"
+    const val settings_language_short_en: String = "settings_language_short_en"
+    const val settings_language_short_zh: String = "settings_language_short_zh"
     const val settings_language_zh: String = "settings_language_zh"
     const val settings_live_updates_allow_notifications: String = "settings_live_updates_allow_notifications"
     const val settings_live_updates_battery_opt: String = "settings_live_updates_battery_opt"
@@ -1556,6 +1577,10 @@ object SkeinStr {
     const val settings_sound_on_input: String = "settings_sound_on_input"
     const val settings_sound_section: String = "settings_sound_section"
     const val settings_sound_test: String = "settings_sound_test"
+    const val settings_summary_demo_active: String = "settings_summary_demo_active"
+    const val settings_summary_off: String = "settings_summary_off"
+    const val settings_summary_on: String = "settings_summary_on"
+    const val settings_summary_partial: String = "settings_summary_partial"
     const val settings_theme_dusk_dark: String = "settings_theme_dusk_dark"
     const val settings_theme_dusk_light: String = "settings_theme_dusk_light"
     const val settings_theme_everforest: String = "settings_theme_everforest"
@@ -1564,6 +1589,7 @@ object SkeinStr {
     const val settings_theme_skein_dark: String = "settings_theme_skein_dark"
     const val settings_theme_skein_light: String = "settings_theme_skein_light"
     const val settings_title: String = "settings_title"
+    const val settings_troubleshooting_tools_section: String = "settings_troubleshooting_tools_section"
     const val sidebar_all_clear: String = "sidebar_all_clear"
     const val sidebar_archived_badge: String = "sidebar_archived_badge"
     const val sidebar_badge_approval: String = "sidebar_badge_approval"
@@ -1952,7 +1978,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(923) {
+    private fun buildEnUs(): Map<String, String> = buildMap(936) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2479,10 +2505,14 @@ object SkeinStringCatalog {
         put("settings_about_diagnostics_copied", "Diagnostics copied to clipboard")
         put("settings_about_harnesses_label", "Detected Harnesses")
         put("settings_about_harnesses_none", "Connect a host to inspect available harnesses")
+        put("settings_appearance_layout_section", "Layout & Lists")
         put("settings_approval_policy_ask_all", "Ask All")
         put("settings_approval_policy_boundary", "By Boundary")
         put("settings_approval_policy_desc", "Boundary mode auto-approves workspace edits in Auto-Edit sessions while escalating network, secrets, and external paths.")
         put("settings_approval_policy_label", "Approval Policy")
+        put("settings_category_hosts", "Hosts & Pairing")
+        put("settings_category_notifications", "Notifications")
+        put("settings_category_troubleshooting", "Troubleshooting")
         put("settings_default_access_label", "Default Access Mode")
         put("settings_default_harness_label", "Default Harness")
         put("settings_demo_clear_sync", "Finish Sync Catch-up")
@@ -2494,11 +2524,15 @@ object SkeinStringCatalog {
         put("settings_diagnostics_section", "Version & Protocol")
         put("settings_diff_order_desc", "Smart order surfaces core logic ahead of tests and generated files.")
         put("settings_diff_order_label", "Default Diff Ordering")
+        put("settings_general_defaults_section", "Session Defaults")
         put("settings_inset_cards_desc", "Frame primary surfaces as concentric inset cards.")
         put("settings_inset_cards_label", "Inset Card Shell")
         put("settings_language_auto", "Auto (System)")
         put("settings_language_en", "English (en-US)")
         put("settings_language_section", "Language")
+        put("settings_language_short_auto", "Auto")
+        put("settings_language_short_en", "English")
+        put("settings_language_short_zh", "简体中文")
         put("settings_language_zh", "简体中文 (zh-CN)")
         put("settings_live_updates_allow_notifications", "Allow Notifications")
         put("settings_live_updates_battery_opt", "Allow Background Running")
@@ -2570,6 +2604,10 @@ object SkeinStringCatalog {
         put("settings_sound_on_input", "Approval / Input Needed")
         put("settings_sound_section", "Notification Sounds")
         put("settings_sound_test", "Preview Cue")
+        put("settings_summary_demo_active", "Demo")
+        put("settings_summary_off", "Off")
+        put("settings_summary_on", "On")
+        put("settings_summary_partial", "Partial")
         put("settings_theme_dusk_dark", "Dusk Dark")
         put("settings_theme_dusk_light", "Dusk Light")
         put("settings_theme_everforest", "Everforest")
@@ -2578,6 +2616,7 @@ object SkeinStringCatalog {
         put("settings_theme_skein_dark", "Skein Dark")
         put("settings_theme_skein_light", "Skein Light")
         put("settings_title", "Settings")
+        put("settings_troubleshooting_tools_section", "Diagnostics & Preview")
         put("sidebar_all_clear", "All clear")
         put("sidebar_archived_badge", "Archived")
         put("sidebar_badge_approval", "Approval")
@@ -2878,7 +2917,7 @@ object SkeinStringCatalog {
         put("workspace_wide_reading_on", "Wide reading")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(923) {
+    private fun buildZhCn(): Map<String, String> = buildMap(936) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3405,10 +3444,14 @@ object SkeinStringCatalog {
         put("settings_about_diagnostics_copied", "诊断信息已复制到剪贴板")
         put("settings_about_harnesses_label", "已探测 Harness")
         put("settings_about_harnesses_none", "连接主机后显示可用 Harness")
+        put("settings_appearance_layout_section", "排布与列表")
         put("settings_approval_policy_ask_all", "逐条确认")
         put("settings_approval_policy_boundary", "按边界")
         put("settings_approval_policy_desc", "边界模式在自动编辑会话中静默放行工作区内修改，对外网、敏感凭证与越界路径统一送入待审队列。")
         put("settings_approval_policy_label", "审批策略")
+        put("settings_category_hosts", "主机与配对")
+        put("settings_category_notifications", "通知")
+        put("settings_category_troubleshooting", "故障排查")
         put("settings_default_access_label", "默认访问权限")
         put("settings_default_harness_label", "默认 Harness")
         put("settings_demo_clear_sync", "完成事件追帧")
@@ -3420,11 +3463,15 @@ object SkeinStringCatalog {
         put("settings_diagnostics_section", "版本与协议")
         put("settings_diff_order_desc", "智能排序将核心逻辑文件置顶，并弱化测试与生成文件。")
         put("settings_diff_order_label", "默认差异排序")
+        put("settings_general_defaults_section", "会话默认配置")
         put("settings_inset_cards_desc", "将主要工作区面板呈现为同心圆角内嵌卡片。")
         put("settings_inset_cards_label", "圆角内嵌卡片排布")
         put("settings_language_auto", "跟随系统 (Auto)")
         put("settings_language_en", "English (en-US)")
         put("settings_language_section", "界面语言")
+        put("settings_language_short_auto", "自动")
+        put("settings_language_short_en", "English")
+        put("settings_language_short_zh", "简体中文")
         put("settings_language_zh", "简体中文 (zh-CN)")
         put("settings_live_updates_allow_notifications", "开启通知权限")
         put("settings_live_updates_battery_opt", "允许后台持续运行")
@@ -3496,6 +3543,10 @@ object SkeinStringCatalog {
         put("settings_sound_on_input", "需要审批 / 输入")
         put("settings_sound_section", "柔和提示音")
         put("settings_sound_test", "试听提示音")
+        put("settings_summary_demo_active", "演示中")
+        put("settings_summary_off", "已关闭")
+        put("settings_summary_on", "已开启")
+        put("settings_summary_partial", "部分开启")
         put("settings_theme_dusk_dark", "Dusk Dark")
         put("settings_theme_dusk_light", "Dusk Light")
         put("settings_theme_everforest", "Everforest")
@@ -3504,6 +3555,7 @@ object SkeinStringCatalog {
         put("settings_theme_skein_dark", "Skein Dark")
         put("settings_theme_skein_light", "Skein Light")
         put("settings_title", "设置")
+        put("settings_troubleshooting_tools_section", "诊断与演示")
         put("sidebar_all_clear", "暂无阻塞")
         put("sidebar_archived_badge", "已归档")
         put("sidebar_badge_approval", "审批")

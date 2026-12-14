@@ -56,8 +56,9 @@ private const val OpticalMutedAlphaLight: Float = SkeinGeneratedTokens.OpticalMu
 private const val ControlTrayStepInsetDp: Float = SkeinGeneratedTokens.ControlTrayStepInsetDp
 private const val ControlTrayMinWidthDp: Float = SkeinGeneratedTokens.ControlTrayMinWidthDp
 
-private val DeepInk: Color = SkeinGeneratedTokens.SkeinDark.accentText
-private val PureWhite: Color = SkeinGeneratedTokens.QrBackground
+// Neutral contrast inks share desktop's sources (buttons.dark_primary_text / light_primary_text).
+private val DeepInk: Color = SkeinGeneratedTokens.PrimaryBtnDarkText
+private val PureWhite: Color = SkeinGeneratedTokens.PrimaryBtnLightText
 private val IdentityHues: List<Float> = listOf(20f, 75f, 145f, 195f, 255f, 310f)
 
 /**

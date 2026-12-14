@@ -50,10 +50,12 @@ func (app *App) renderRightPanel(_ ThemeSpec) {
 				if app.usesInsetCardChrome(tb) {
 					return insetPaneCardAttr(spec, tb, spec.Tokens.CardBg, diffFocused)
 				}
+				// Zeron canvas rule: the inspector is a content pane, so it
+				// shares the primary canvas (pure white in light themes) and is
+				// separated from the timeline only by its left hairline.
 				panelBg := spec.SidebarBg
-				if !spec.Dark && spec.UI != nil {
-					panelBg = spec.UI.Background.MixOklab(spec.SidebarBg, 0.45).SRGB()
-					panelBg.A = spec.SidebarBg.A
+				if spec.UI != nil && spec.UI.Background.A > 0 {
+					panelBg = spec.UI.Background
 				}
 				return s.Of(
 					s.Background(panelBg),

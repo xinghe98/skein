@@ -921,5 +921,18 @@
   "thread_action_pin": "Pin",
   "thread_action_unpin": "Unpin",
   "sidebar_badge_pinned": "Pinned",
-  "sidebar_section_pinned": "Pinned"
+  "sidebar_section_pinned": "Pinned",
+  "settings_category_notifications": "Notifications",
+  "settings_category_hosts": "Hosts & Pairing",
+  "settings_category_troubleshooting": "Troubleshooting",
+  "settings_summary_on": "On",
+  "settings_summary_partial": "Partial",
+  "settings_summary_off": "Off",
+  "settings_summary_demo_active": "Demo",
+  "settings_language_short_auto": "Auto",
+  "settings_language_short_en": "English",
+  "settings_language_short_zh": "简体中文",
+  "settings_appearance_layout_section": "Layout & Lists",
+  "settings_general_defaults_section": "Session Defaults",
+  "settings_troubleshooting_tools_section": "Diagnostics & Preview"
 }

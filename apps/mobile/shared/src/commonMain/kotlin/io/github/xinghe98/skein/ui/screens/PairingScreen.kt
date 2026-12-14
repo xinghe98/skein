@@ -96,7 +96,7 @@ fun PairingScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.surfaceInset)
+            .background(SkeinTheme.paneCanvas)
             .statusBarsPadding(),
     ) {
         SkeinScreenHeader(
@@ -506,7 +506,7 @@ private fun PairingBundlePreviewCardPreview() {
     SkeinThemeProvider(themeId = SkeinThemeId.DUSK_DARK) {
         Box(
             modifier = Modifier
-                .background(SkeinTheme.colors.surfaceInset)
+                .background(SkeinTheme.colors.background)
                 .padding(16.dp),
         ) {
             PairingBundlePreviewCard(

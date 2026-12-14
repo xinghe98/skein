@@ -37,6 +37,7 @@ import io.github.xinghe98.skein.ui.theme.SpaceSnug
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.StandardMs
 import io.github.xinghe98.skein.ui.theme.blendOver
+import io.github.xinghe98.skein.ui.theme.buildSkeinColorScheme
 import io.github.xinghe98.skein.ui.theme.borderEmphasisWidth
 import io.github.xinghe98.skein.ui.theme.colleagueTone
 import io.github.xinghe98.skein.ui.theme.contrastInk
@@ -84,6 +85,43 @@ class SkeinThemeWcagTest {
     private fun toHex(color: Color): String {
         val (r, g, b) = toRgb8(color)
         return String.format("#%02X%02X%02X", r, g, b)
+    }
+
+    /** OKLCh chroma + hue (degrees) of an sRGB colour, alpha ignored. */
+    private fun oklch(color: Color): Pair<Double, Double> {
+        val (r8, g8, b8) = toRgb8(color)
+        fun lin(v: Int): Double {
+            val f = v / 255.0
+            return if (f <= 0.04045) f / 12.92 else Math.pow((f + 0.055) / 1.055, 2.4)
+        }
+        val r = lin(r8)
+        val g = lin(g8)
+        val b = lin(b8)
+        val l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+        val m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+        val s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+        val a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+        val bb = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+        var hue = Math.toDegrees(Math.atan2(bb, a))
+        if (hue < 0) hue += 360.0
+        return Math.hypot(a, bb) to hue
+    }
+
+    /**
+     * Zeron greyscale contract: a base neutral is either pure achromatic or a faint cool
+     * (zinc-like, blue-violet hue band 250..300 deg) grey with OKLCh chroma <= 0.02.
+     */
+    private fun assertZeronNeutral(label: String, color: Color) {
+        val (chroma, hue) = oklch(color)
+        assertTrue(
+            "$label must be a neutral grey (OKLCh C=${"%.4f".format(chroma)} <= 0.02), got ${toHex(color)}",
+            chroma <= 0.02,
+        )
+        assertTrue(
+            "$label tint must sit in the Zeron cool band [250, 300] deg, got hue ${"%.1f".format(hue)} " +
+                "(C=${"%.4f".format(chroma)}) ${toHex(color)}",
+            chroma <= 0.003 || hue in 250.0..300.0,
+        )
     }
 
     private fun locateRepoFile(relativePath: String): File {
@@ -418,7 +456,11 @@ class SkeinThemeWcagTest {
         if (isDuskTheme) {
             assertNotEquals("$name zero-contrast regression: insetFrameBg == background", tok.insetFrameBg, colors.background)
             assertNotEquals("$name zero-contrast regression: insetFrameBg == cardBg", tok.insetFrameBg, tok.cardBg)
-            assertNotEquals("$name zero-contrast regression: background == cardBg", colors.background, tok.cardBg)
+            // Zeron canvas rule: in light themes the canvas and cards are both pure #FFFFFF and are
+            // separated by 0.5dp hairline borders, so the tonal background/card step is dark-only.
+            if (colors.isDark) {
+                assertNotEquals("$name zero-contrast regression: background == cardBg", colors.background, tok.cardBg)
+            }
             assertNotEquals("$name zero-contrast regression: surfaceInset == background", colors.surfaceInset, colors.background)
         }
 
@@ -767,7 +809,23 @@ class SkeinThemeWcagTest {
     }
 
     @Test
-    fun allBuiltinThemesUsePureAchromaticBaseSurfaces() {
+    fun lightThemesUsePureWhiteCanvas() {
+        SkeinThemeId.entries.map(::skeinColorsFor).filter { !it.isDark }.forEach { colors ->
+            listOf(
+                "background" to colors.background,
+                "surface" to colors.surface,
+                "headerBg" to colors.headerBg,
+                "composerBg" to colors.composerBg,
+                "cardBg" to colors.tokens.cardBg,
+                "popoverBg" to colors.tokens.popoverBg,
+            ).forEach { (label, color) ->
+                assertEquals("light theme $label must be pure white", "#FFFFFF", toHex(color))
+            }
+        }
+    }
+
+    @Test
+    fun allBuiltinThemesUseZeronNeutralBaseSurfaces() {
         SkeinThemeId.entries.forEach { themeId ->
             val colors = skeinColorsFor(themeId)
             val tok = colors.tokens
@@ -796,11 +854,7 @@ class SkeinThemeWcagTest {
                 "primaryBtnText" to tok.primaryBtnText,
             )
             directNeutralTokens.forEach { (label, color) ->
-                val (r, g, b) = toRgb8(color)
-                assertTrue(
-                    "${themeId.name}.$label must be pure achromatic (R==G==B), got ${toHex(color)} ($r,$g,$b)",
-                    r == g && g == b,
-                )
+                assertZeronNeutral("${themeId.name}.$label", color)
             }
 
             val oklabDerivedRamps = listOf(
@@ -808,16 +862,76 @@ class SkeinThemeWcagTest {
                 "sidebarSelectedBg" to tok.sidebarSelectedBg,
                 "insetSidebarHoverBg" to tok.insetSidebarHoverBg,
                 "insetSidebarSelectedBg" to tok.insetSidebarSelectedBg,
-                "primaryContainer" to mixOklab(colors.surface, tok.primaryBtnBg, if (colors.isDark) 0.10f else 0.06f),
-                "secondaryContainer" to mixOklab(colors.surface, tok.primaryBtnBg, if (colors.isDark) 0.08f else 0.05f),
+                "surfacePressed" to tok.surfacePressed,
+                "mutedFileText" to tok.mutedFileText,
+                "statusMuted" to tok.statusMuted,
             )
             oklabDerivedRamps.forEach { (label, color) ->
-                val (r, g, b) = toRgb8(color)
-                assertTrue(
-                    "${themeId.name}.$label must stay achromatic within ±1 channel, got ${toHex(color)} ($r,$g,$b)",
-                    abs(r - g) <= 1 && abs(g - b) <= 1 && abs(r - b) <= 1,
-                )
+                assertZeronNeutral("${themeId.name}.$label", color)
             }
+
+            // Desktop parity (wcag_test.go composited checks): translucent overlays
+            // blended over the surface they are painted on must stay Zeron-neutral.
+            val composited = listOf(
+                "menuSelectedBg/popoverBg" to blendOver(tok.menuSelectedBg, tok.popoverBg),
+                "dropScrim/background" to blendOver(tok.dropScrim, colors.background),
+                "backdropScrim/background" to blendOver(tok.backdropScrim, colors.background),
+                "secondaryBtnBg/composerBg" to blendOver(tok.secondaryBtnBg, colors.composerBg),
+                "secondaryBtnHover/composerBg" to blendOver(tok.secondaryBtnHover, colors.composerBg),
+                "secondaryBtnActive/composerBg" to blendOver(tok.secondaryBtnActive, colors.composerBg),
+            )
+            composited.forEach { (label, color) ->
+                assertZeronNeutral("${themeId.name}.$label", color)
+            }
+
+            // SurfacePressed sits one ramp step beyond SurfaceHover (desktop
+            // TestMenuSelectionAndPressedStatesFollowThemeInk parity).
+            assertTrue(
+                "${themeId.name} surfacePressed must sit beyond surfaceHover against surface",
+                contrastRatio(tok.surfacePressed, colors.surface) > contrastRatio(colors.surfaceHover, colors.surface),
+            )
+        }
+    }
+
+    @Test
+    fun materialColorSchemeKeepsZeronNeutralRampAndPureWhiteLightCanvas() {
+        SkeinThemeId.entries.forEach { themeId ->
+            val colors = skeinColorsFor(themeId)
+            val scheme = buildSkeinColorScheme(colors)
+            assertEquals("${themeId.name} M3 background", toHex(colors.background), toHex(scheme.background))
+            assertEquals("${themeId.name} M3 surface", toHex(colors.surface), toHex(scheme.surface))
+            if (!colors.isDark) {
+                listOf(
+                    "background" to scheme.background,
+                    "surface" to scheme.surface,
+                    "surfaceBright" to scheme.surfaceBright,
+                    "surfaceContainerLowest" to scheme.surfaceContainerLowest,
+                    "surfaceContainerLow" to scheme.surfaceContainerLow,
+                ).forEach { (label, color) ->
+                    assertEquals("${themeId.name} light M3 $label must be pure white", "#FFFFFF", toHex(color))
+                }
+            }
+            listOf(
+                "primaryContainer" to scheme.primaryContainer,
+                "secondaryContainer" to scheme.secondaryContainer,
+                "tertiaryContainer" to scheme.tertiaryContainer,
+                "surfaceVariant" to scheme.surfaceVariant,
+                "surfaceBright" to scheme.surfaceBright,
+                "surfaceDim" to scheme.surfaceDim,
+                "surfaceContainerLowest" to scheme.surfaceContainerLowest,
+                "surfaceContainerLow" to scheme.surfaceContainerLow,
+                "surfaceContainer" to scheme.surfaceContainer,
+                "surfaceContainerHigh" to scheme.surfaceContainerHigh,
+                "surfaceContainerHighest" to scheme.surfaceContainerHighest,
+                "outline" to scheme.outline,
+                "outlineVariant" to scheme.outlineVariant,
+                "inverseSurface" to scheme.inverseSurface,
+                "inverseOnSurface" to scheme.inverseOnSurface,
+            ).forEach { (label, color) ->
+                assertZeronNeutral("${themeId.name}.m3.$label", color)
+            }
+            assertContrastAtLeast("${themeId.name} M3 onSurface/surfaceContainerHighest", scheme.onSurface, scheme.surfaceContainerHighest, 4.5)
+            assertContrastAtLeast("${themeId.name} M3 onSurfaceVariant/surfaceContainer", scheme.onSurfaceVariant, scheme.surfaceContainer, 4.5)
         }
     }
 
@@ -877,11 +991,7 @@ class SkeinThemeWcagTest {
                 "focusedInk" to nav.focusedInk,
                 "unfocusedInk" to nav.unfocusedInk,
             ).forEach { (label, color) ->
-                val (r, g, b) = toRgb8(color)
-                assertTrue(
-                    "${themeId.name}.nav.$label must stay achromatic within ±1 channel, got ${toHex(color)} ($r,$g,$b)",
-                    abs(r - g) <= 1 && abs(g - b) <= 1 && abs(r - b) <= 1,
-                )
+                assertZeronNeutral("${themeId.name}.nav.$label", color)
             }
         }
     }

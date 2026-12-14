@@ -560,7 +560,7 @@ private fun AccessModeRadioOption(
     val bg by animateColorAsState(
         targetValue = when {
             isSelected -> tokens.insetSidebarSelectedBg
-            pressed -> tokens.insetSidebarHoverBg
+            pressed -> tokens.surfacePressed
             else -> SkeinTheme.cardBg
         },
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
@@ -1077,7 +1077,7 @@ private fun WhereWorktreeItemRow(
     val bg by animateColorAsState(
         targetValue = when {
             row.isCurrent -> tokens.insetSidebarSelectedBg
-            pressed -> tokens.insetSidebarHoverBg
+            pressed -> tokens.surfacePressed
             else -> SkeinTheme.cardBg
         },
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
@@ -1999,7 +1999,7 @@ private fun ModelCatalogRow(
     val plate by animateColorAsState(
         targetValue = when {
             isInUse -> tokens.insetSidebarSelectedBg
-            pressed && enabled -> tokens.insetSidebarHoverBg
+            pressed && enabled -> tokens.surfacePressed
             else -> Color.Transparent
         },
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),

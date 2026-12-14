@@ -56,6 +56,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +82,7 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.state.AppUpdateUiState
 import io.github.xinghe98.skein.state.DetailRoute
 import io.github.xinghe98.skein.state.MainTab
+import io.github.xinghe98.skein.state.SettingsCategory
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
@@ -98,6 +100,7 @@ import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.screens.pty.RemotePtySheet
 import io.github.xinghe98.skein.ui.screens.review.ReviewPanelContainer
 import io.github.xinghe98.skein.ui.theme.RadiusCard
+import io.github.xinghe98.skein.ui.theme.LocalSkeinPaneCanvas
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
@@ -116,6 +119,7 @@ private sealed interface CompactRoute {
     data object QrPairing : CompactRoute
     data object Approvals : CompactRoute
     data object ArchivedSessions : CompactRoute
+    data class SettingsDetail(val category: SettingsCategory) : CompactRoute
     data class Thread(val sessionId: String?) : CompactRoute
 }
 
@@ -144,25 +148,6 @@ fun SkeinAppScaffold(
         actions.onCloseDetail()
     }
 
-    val hasBackTarget = uiState.securityAlert == null && (
-        uiState.activePty != null ||
-            uiState.newSessionProjectPickerOpen ||
-            uiState.quickPickerOpen ||
-            uiState.activePairInvite != null ||
-            uiState.detailRoute != null ||
-            uiState.draftSession != null
-        )
-
-    PlatformBackHandler(enabled = hasBackTarget) {
-        when {
-            uiState.activePty != null -> actions.onClosePty()
-            uiState.newSessionProjectPickerOpen -> actions.onCloseNewSessionProjectPicker()
-            uiState.quickPickerOpen -> actions.onCloseQuickPicker()
-            uiState.activePairInvite != null -> actions.onDismissPairInvite()
-            else -> onCloseWorkspace()
-        }
-    }
-
     var lastBanner by remember { mutableStateOf(uiState.bannerMessage) }
     if (uiState.bannerMessage != null) {
         lastBanner = uiState.bannerMessage
@@ -176,12 +161,33 @@ fun SkeinAppScaffold(
         lastUpdateState = uiState.appUpdate
     }
 
+    // Root canvas is always the pure page background; only ExpandedSkeinShell paints the grey
+    // inset frame behind its white pane cards (desktop sidebar/canvas hierarchy).
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(if (uiState.insetCards) tokens.insetFrameBg else colors.background),
+            .background(colors.background),
     ) {
         val isExpandedLayout = maxWidth >= ExpandedLayoutBreakpoint
+
+        val hasBackTarget = uiState.securityAlert == null && (
+            uiState.activePty != null ||
+                uiState.newSessionProjectPickerOpen ||
+                uiState.quickPickerOpen ||
+                uiState.activePairInvite != null ||
+                (uiState.detailRoute != null && !(isExpandedLayout && uiState.detailRoute is DetailRoute.SettingsCategoryDetail)) ||
+                uiState.draftSession != null
+            )
+
+        PlatformBackHandler(enabled = hasBackTarget) {
+            when {
+                uiState.activePty != null -> actions.onClosePty()
+                uiState.newSessionProjectPickerOpen -> actions.onCloseNewSessionProjectPicker()
+                uiState.quickPickerOpen -> actions.onCloseQuickPicker()
+                uiState.activePairInvite != null -> actions.onDismissPairInvite()
+                else -> onCloseWorkspace()
+            }
+        }
 
         if (isExpandedLayout) {
             ExpandedSkeinShell(
@@ -347,6 +353,7 @@ private fun CompactPhoneShell(
         is DetailRoute.QrPairing -> CompactRoute.QrPairing
         is DetailRoute.Approvals -> CompactRoute.Approvals
         is DetailRoute.ArchivedSessions -> CompactRoute.ArchivedSessions
+        is DetailRoute.SettingsCategoryDetail -> CompactRoute.SettingsDetail(detail.category)
         is DetailRoute.ThreadTimeline -> CompactRoute.Thread(detail.sessionId)
         null -> if (uiState.draftSession != null) CompactRoute.Thread(null) else CompactRoute.MainTabs
     }
@@ -411,6 +418,15 @@ private fun CompactPhoneShell(
 
                 CompactRoute.ArchivedSessions -> {
                     ArchivedSessionsScreen(
+                        uiState = uiState,
+                        actions = actions,
+                        onBack = onCloseWorkspace,
+                    )
+                }
+
+                is CompactRoute.SettingsDetail -> {
+                    SettingsCategoryScreen(
+                        category = route.category,
                         uiState = uiState,
                         actions = actions,
                         onBack = onCloseWorkspace,
@@ -536,6 +552,7 @@ private fun ExpandedSkeinShell(
         uiState.detailRoute !is DetailRoute.QrPairing &&
         uiState.detailRoute !is DetailRoute.Approvals &&
         uiState.detailRoute !is DetailRoute.ArchivedSessions &&
+        uiState.detailRoute !is DetailRoute.SettingsCategoryDetail &&
         !isDraftMode &&
         activeSessionId != null
 
@@ -543,6 +560,7 @@ private fun ExpandedSkeinShell(
         uiState.detailRoute is DetailRoute.QrPairing -> ExpandedRoute.PAIRING
         uiState.detailRoute is DetailRoute.Approvals -> ExpandedRoute.APPROVALS
         uiState.detailRoute is DetailRoute.ArchivedSessions -> ExpandedRoute.ARCHIVED
+        uiState.detailRoute is DetailRoute.SettingsCategoryDetail -> ExpandedRoute.SETTINGS
         else -> when (uiState.currentTab) {
             MainTab.HOSTS -> ExpandedRoute.HOSTS
             MainTab.SESSIONS -> ExpandedRoute.SESSIONS
@@ -943,13 +961,19 @@ private fun ExpandedSkeinShell(
                     }
 
                     ExpandedRoute.SETTINGS -> {
+                        val activeSettingsCategory = (uiState.detailRoute as? DetailRoute.SettingsCategoryDetail)?.category
+                            ?: uiState.lastSettingsCategory
                         SkeinPaneFrame(
                             insetCards = inset,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight(),
                         ) {
-                            SettingsScreen(uiState = uiState, actions = actions)
+                            ExpandedSettingsSplitScreen(
+                                selectedCategory = activeSettingsCategory,
+                                uiState = uiState,
+                                actions = actions,
+                            )
                         }
                     }
                 }
@@ -973,7 +997,9 @@ private fun SkeinPaneFrame(
             color = tokens.cardBg,
             border = BorderStroke(0.5.dp, tokens.hairlineBorder),
         ) {
-            content()
+            CompositionLocalProvider(LocalSkeinPaneCanvas provides tokens.cardBg) {
+                content()
+            }
         }
     } else {
         Box(
