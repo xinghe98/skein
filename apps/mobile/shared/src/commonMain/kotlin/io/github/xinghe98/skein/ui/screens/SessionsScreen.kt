@@ -135,6 +135,7 @@ import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
+import io.github.xinghe98.skein.protocol.effectiveLastTurnHarness
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.protocol.resolveSessionCardStatusDot
 import io.github.xinghe98.skein.state.MainTab
@@ -367,7 +368,7 @@ fun SessionsScreen(
 
     // Unfiltered live counts for filter chip badges
     val allUnarchived = remember(uiState.sessions) {
-        uiState.sessions.filterNot { it.archived }
+        uiState.sessions.filterNot { it.archived || it.ephemeral }
     }
     val needsApprovalBadgeCount = remember(allUnarchived) {
         allUnarchived.count { s ->
@@ -2502,21 +2503,12 @@ internal fun SkeinSessionRow(
                         .defaultMinSize(minHeight = 34.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
-                    // Line 1: 15.dp Harness BrandLogo + single-line Session Title + optional Pin/Mute + right-aligned compact status indicator
+                    // Line 1: single-line Session Title + optional Pin/Mute + right-aligned compact status indicator
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        CompositionLocalProvider(
-                            LocalContentColor provides if (selected) colors.text else colors.textMuted,
-                        ) {
-                            BrandLogo(
-                                brand = resolveHarnessBrand(session.harness),
-                                size = 15.dp,
-                                contentDescription = harnessShortName(session.harness),
-                            )
-                        }
                         Text(
                             text = session.title.ifBlank { session.id },
                             style = MaterialTheme.typography.titleSmall.copy(
@@ -2556,11 +2548,10 @@ internal fun SkeinSessionRow(
                         )
                     }
 
-                    // Line 2: subtle quiet branch/worktree line cleanly indented under the title
+                    // Line 2: branch/meta left-aligned with Line 1 title start + rightmost last-turn Harness icon
+                    val lastTurnHarness = effectiveLastTurnHarness(session)
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 21.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -2636,6 +2627,20 @@ internal fun SkeinSessionRow(
                         }
                         if (additions > 0 || deletions > 0) {
                             DiffStatsText(additions = additions, deletions = deletions)
+                        }
+                        if (lastTurnHarness.isNotBlank()) {
+                            CompositionLocalProvider(
+                                LocalContentColor provides if (selected) colors.text else colors.textMuted,
+                            ) {
+                                BrandLogo(
+                                    brand = resolveHarnessBrand(lastTurnHarness),
+                                    size = 14.dp,
+                                    contentDescription = skeinString(
+                                        SkeinStr.sidebar_last_turn_harness_cd,
+                                        harnessShortName(lastTurnHarness),
+                                    ),
+                                )
+                            }
                         }
                     }
                 }

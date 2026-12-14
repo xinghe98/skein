@@ -9,6 +9,8 @@ import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.HostInfo
+import io.github.xinghe98.skein.protocol.ModelRoleConfig
+import io.github.xinghe98.skein.protocol.ModelRoleTarget
 import io.github.xinghe98.skein.protocol.PeerPolicy
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolConstants
@@ -793,6 +795,82 @@ class GomobileStubBridgeTest {
             val archivedS1 = allSessions.first { it.id == s1.id }
             assertTrue(archivedS1.archived)
             assertFalse("Archiving must clear pinned flag in Android stub", archivedS1.pinned)
+
+            client.close()
+        }
+
+    @Test
+    fun `gomobile bridge client roundtrips listRoles and setRoles with snapshot persistence`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val client = GomobileBridgeClient(ioDispatcher = dispatcher, snapshotDispatcher = dispatcher)
+
+            val host = HostInfo(
+                id = "host-roles-stub",
+                name = "roles-box",
+                mode = ProtocolConstants.TRANSPORT_LOCAL,
+                address = "ws://127.0.0.1:49280/ws",
+            )
+            client.restoreHosts(listOf(StoredHostRecord(host, "tok-roles")))
+            client.connectHost(host.id).getOrThrow()
+
+            val initial = client.listRoles(host.id, refresh = false).getOrThrow()
+            assertEquals(listOf("default", "fast", "review", "plan"), initial.map { it.name })
+            assertTrue(initial.all { it.builtin && !it.configured })
+
+            val saved = client.setRoles(
+                host.id,
+                mapOf(
+                    "default" to ModelRoleConfig(
+                        harness = ProtocolConstants.HARNESS_OMP,
+                        model = "claude-sonnet-4",
+                        effort = "high",
+                        ephemeral = false,
+                        fallback = listOf(ModelRoleTarget(harness = ProtocolConstants.HARNESS_CODEX, model = "gpt-5.3-codex")),
+                    ),
+                    "security_audit" to ModelRoleConfig(
+                        harness = ProtocolConstants.HARNESS_CODEX,
+                        model = "gpt-5.3-codex",
+                        effort = "xhigh",
+                        accessMode = ProtocolConstants.ACCESS_PLAN,
+                        whenHint = "Audit cryptographic boundaries",
+                        ephemeral = true,
+                    ),
+                ),
+            ).getOrThrow()
+
+            val defaultRole = saved.first { it.name == "default" }
+            assertTrue(defaultRole.configured)
+            assertTrue(defaultRole.available)
+            assertEquals(ProtocolConstants.HARNESS_OMP, defaultRole.target.harness)
+            assertEquals(1, defaultRole.fallback.size)
+            assertFalse(defaultRole.ephemeral)
+
+            val customRole = saved.first { it.name == "security_audit" }
+            assertFalse(customRole.builtin)
+            assertTrue(customRole.configured)
+            assertTrue(customRole.ephemeral)
+            assertEquals(ProtocolConstants.ACCESS_PLAN, customRole.accessMode)
+
+            val snapHost = client.state.value.snapshot.hosts.first { it.host.id == host.id }
+            assertEquals(5, snapHost.roles.size)
+
+            // Custom role literally named "roles" must NOT be misinterpreted as a {"roles": {...}} wrapper
+            val roleNamedRoles = client.setRoles(
+                host.id,
+                mapOf(
+                    "roles" to ModelRoleConfig(
+                        harness = ProtocolConstants.HARNESS_CODEX,
+                        model = "gpt-5.3-codex",
+                        effort = "high",
+                    ),
+                ),
+            ).getOrThrow()
+            val literalRolesEntry = roleNamedRoles.firstOrNull { it.name == "roles" }
+            assertNotNull("Custom role named 'roles' must roundtrip cleanly", literalRolesEntry)
+            assertFalse(literalRolesEntry!!.builtin)
+            assertTrue(literalRolesEntry.configured)
+            assertEquals(ProtocolConstants.HARNESS_CODEX, literalRolesEntry.target.harness)
 
             client.close()
         }

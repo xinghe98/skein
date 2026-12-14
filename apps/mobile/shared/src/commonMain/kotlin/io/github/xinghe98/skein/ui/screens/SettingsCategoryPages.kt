@@ -132,6 +132,9 @@ internal fun LazyListScope.settingsCategoryItems(
     diagnosticsCopied: Boolean,
     onCopyDiagnostics: () -> Unit,
     onOpenProjectMemories: (Project) -> Unit,
+    selectedModelRolesHostId: String = "",
+    onSelectModelRolesHost: (String) -> Unit = {},
+    onEditModelRole: (ModelRoleEditorRequest) -> Unit = {},
 ) {
     when (category) {
         SettingsCategory.APPEARANCE -> appearanceCategoryItems(
@@ -149,6 +152,14 @@ internal fun LazyListScope.settingsCategoryItems(
         SettingsCategory.GENERAL -> generalCategoryItems(
             uiState = uiState,
             actions = actions,
+        )
+
+        SettingsCategory.MODEL_ROLES -> modelRolesCategoryItems(
+            uiState = uiState,
+            actions = actions,
+            selectedHostId = selectedModelRolesHostId,
+            onSelectHost = onSelectModelRolesHost,
+            onEditRole = onEditModelRole,
         )
 
         SettingsCategory.COLLABORATION -> collaborationCategoryItems(

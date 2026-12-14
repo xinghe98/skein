@@ -652,7 +652,7 @@ internal fun orderWhereWorktrees(
 ): List<WhereWorktreeRowModel> {
     val seen = mutableSetOf<String>()
     val deduped = worktrees.filter { it.id.isNotBlank() && seen.add(it.id) }
-    val activeSessions = sessionsInProject.filterNot { it.archived }
+    val activeSessions = sessionsInProject.filterNot { it.archived || it.ephemeral }
     val mainWtId = deduped.firstOrNull { it.isMain }?.id.orEmpty()
 
     val resolvedCurrentId = when {

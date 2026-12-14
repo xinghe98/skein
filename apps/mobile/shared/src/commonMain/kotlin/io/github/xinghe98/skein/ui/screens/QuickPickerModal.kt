@@ -192,6 +192,7 @@ fun QuickPickerModal(
         val threads = mutableListOf<PickerEntry.ThreadEntry>()
         val seenSessionIds = HashSet<String>()
         uiState.sessions.forEachIndexed { idx, sess ->
+            if (sess.ephemeral) return@forEachIndexed
             if (sess.id.isNotBlank() && !seenSessionIds.add(sess.id)) return@forEachIndexed
             val proj = projectMap[sess.projectId]
             val projName = proj?.name?.ifBlank { noProjectLabel } ?: noProjectLabel

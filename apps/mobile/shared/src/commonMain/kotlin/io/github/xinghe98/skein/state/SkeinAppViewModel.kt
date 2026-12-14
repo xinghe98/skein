@@ -51,6 +51,7 @@ import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
 import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.protocol.MemoryRecord
 import io.github.xinghe98.skein.protocol.MergeValidationResultDto
+import io.github.xinghe98.skein.protocol.ModelRoleConfig
 import io.github.xinghe98.skein.protocol.OfficeToolchainReport
 import io.github.xinghe98.skein.protocol.OrderedDiffFile
 import io.github.xinghe98.skein.protocol.OutlineHeadingDto
@@ -68,6 +69,7 @@ import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
 import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
+import io.github.xinghe98.skein.protocol.ResolvedModelRole
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
 import io.github.xinghe98.skein.protocol.SessionGroupMode
@@ -122,6 +124,7 @@ enum class SettingsCategory(val slug: String) {
     APPEARANCE("appearance"),
     NOTIFICATIONS("notifications"),
     GENERAL("general"),
+    MODEL_ROLES("roles"),
     COLLABORATION("collaboration"),
     PROJECTS("projects"),
     HOSTS("hosts"),
@@ -637,6 +640,9 @@ data class SkeinUiState(
     val modelSwitchError: UiMessageSpec? = null,
     val modelSwitchCompletedSeq: Long = 0L,
     val modelSwitchLastEffortsCount: Int = 0,
+    val modelRolesLoadingHosts: Set<String> = emptySet(),
+    val modelRolesSaving: Boolean = false,
+    val modelRolesError: UiMessageSpec? = null,
     val usageSummary: UsageSummaryResult? = null,
     val usageRange: String = ProtocolConstants.USAGE_RANGE_30D,
     val usageHarnessFilter: String = "",
@@ -733,7 +739,7 @@ data class SkeinUiState(
         }
 
     val visibleSessions: List<Session>
-        get() = if (showArchivedSessions) sessions else sessions.filterNot { it.archived }
+        get() = sessions.filterNot { it.ephemeral || (!showArchivedSessions && it.archived) }
 
     val filteredSessions: List<Session>
         get() = visibleSessions.filter { s -> matchesSessionFilter(s, sessionFilter, timelines[s.id]) }
@@ -1188,6 +1194,14 @@ class SkeinAppViewModel(
         syncUsageAutoRefreshTicker()
         if (category == SettingsCategory.ABOUT) {
             checkAppUpdate(manual = false)
+        } else if (category == SettingsCategory.MODEL_ROLES) {
+            val targetHost = _uiState.value.resolveHostState("")
+            if (targetHost != null &&
+                targetHost.roles.isEmpty() &&
+                (_uiState.value.demoMode || targetHost.isLive || targetHost.host.connected)
+            ) {
+                refreshModelRoles(targetHost.host.id, refresh = false)
+            }
         }
     }
 
@@ -4013,6 +4027,113 @@ class SkeinAppViewModel(
         _uiState.update { it.copy(modelRefreshError = null) }
     }
 
+    fun clearModelRolesError() {
+        _uiState.update { it.copy(modelRolesError = null) }
+    }
+
+    fun refreshModelRoles(hostId: String, refresh: Boolean = false) {
+        val client = activeClient ?: return
+        val state = _uiState.value
+        val resolvedHost = state.resolveHostState(hostId)
+        val targetHostId = resolvedHost?.host?.id ?: hostId.trim()
+        if (targetHostId.isBlank()) return
+        if (!state.demoMode && resolvedHost != null && !resolvedHost.isLive && !resolvedHost.host.connected) {
+            if (refresh) {
+                val errMsg = SkeinErrorLocalizer.fromErrorCode(ProtocolConstants.ERR_RELAY_UNREACHABLE)
+                _uiState.update { it.copy(modelRolesError = errMsg, bannerMessage = errMsg) }
+            }
+            return
+        }
+        if (targetHostId in state.modelRolesLoadingHosts) return
+        _uiState.update { cur ->
+            cur.copy(
+                modelRolesLoadingHosts = cur.modelRolesLoadingHosts + targetHostId,
+                modelRolesError = if (refresh) null else cur.modelRolesError,
+            )
+        }
+        vmScope.launch {
+            try {
+                client.listRoles(targetHostId, refresh).onSuccess { roles ->
+                    if (activeClient !== client) return@onSuccess
+                    _uiState.update { cur ->
+                        val nextHosts = cur.hosts.map { hs ->
+                            if (hs.host.id == targetHostId) hs.copy(roles = roles) else hs
+                        }
+                        cur.copy(
+                            hosts = nextHosts,
+                            modelRolesLoadingHosts = cur.modelRolesLoadingHosts - targetHostId,
+                            modelRolesError = null,
+                        )
+                    }
+                }.onFailure { err ->
+                    if (activeClient !== client) return@onFailure
+                    val errMsg = SkeinErrorLocalizer.fromThrowable(err)
+                    _uiState.update { cur ->
+                        cur.copy(
+                            modelRolesLoadingHosts = cur.modelRolesLoadingHosts - targetHostId,
+                            modelRolesError = errMsg,
+                            bannerMessage = if (refresh) errMsg else cur.bannerMessage,
+                        )
+                    }
+                }
+            } finally {
+                _uiState.update { cur ->
+                    if (targetHostId in cur.modelRolesLoadingHosts) {
+                        cur.copy(modelRolesLoadingHosts = cur.modelRolesLoadingHosts - targetHostId)
+                    } else {
+                        cur
+                    }
+                }
+            }
+        }
+    }
+
+    fun saveModelRoles(hostId: String, roles: Map<String, ModelRoleConfig>) {
+        val client = activeClient ?: return
+        val state = _uiState.value
+        val resolvedHost = state.resolveHostState(hostId)
+        val targetHostId = resolvedHost?.host?.id ?: hostId.trim()
+        if (targetHostId.isBlank()) return
+        if (!state.demoMode && resolvedHost != null && !resolvedHost.isLive && !resolvedHost.host.connected) {
+            val errMsg = SkeinErrorLocalizer.fromErrorCode(ProtocolConstants.ERR_RELAY_UNREACHABLE)
+            _uiState.update { it.copy(modelRolesError = errMsg, bannerMessage = errMsg) }
+            return
+        }
+        _uiState.update { it.copy(modelRolesSaving = true, modelRolesError = null) }
+        vmScope.launch {
+            try {
+                client.setRoles(targetHostId, roles).onSuccess { updatedRoles ->
+                    if (activeClient !== client) return@onSuccess
+                    _uiState.update { cur ->
+                        val nextHosts = cur.hosts.map { hs ->
+                            if (hs.host.id == targetHostId) hs.copy(roles = updatedRoles) else hs
+                        }
+                        cur.copy(
+                            hosts = nextHosts,
+                            modelRolesSaving = false,
+                            modelRolesError = null,
+                            bannerMessage = UiMessageSpec.StringKeySpec(SkeinStr.settings_roles_saved_toast),
+                        )
+                    }
+                }.onFailure { err ->
+                    if (activeClient !== client) return@onFailure
+                    val errMsg = SkeinErrorLocalizer.fromThrowable(err)
+                    _uiState.update { cur ->
+                        cur.copy(
+                            modelRolesSaving = false,
+                            modelRolesError = errMsg,
+                            bannerMessage = errMsg,
+                        )
+                    }
+                }
+            } finally {
+                _uiState.update { cur ->
+                    if (cur.modelRolesSaving) cur.copy(modelRolesSaving = false) else cur
+                }
+            }
+        }
+    }
+
     fun refreshHarnessModels(hostId: String, harness: String = "", force: Boolean = true) {
         val client = activeClient ?: return
         val state = _uiState.value
@@ -5030,7 +5151,7 @@ class SkeinAppViewModel(
         }
         var unmutedExtraBadgeCount = 0
         for (sess in snap.sessions.values) {
-            if (sess.archived || sess.muted) continue
+            if (sess.archived || sess.muted || sess.ephemeral) continue
             if (sess.id in unmutedApprovalSessionIds) continue
             if (sess.status == ProtocolConstants.SESSION_ERROR || sess.unread) {
                 unmutedExtraBadgeCount++
@@ -5121,7 +5242,7 @@ class SkeinAppViewModel(
                 if (sess.unread && currentlyViewing) {
                     autoClearUnreadSessionIds += sid
                 }
-                if (!sess.muted && !sess.archived) {
+                if (!sess.muted && !sess.archived && !sess.ephemeral) {
                     sawDone = true
                     val lastAssistantSnippet = snap.timelines[sid]?.messages
                         ?.lastOrNull { it.role == ProtocolConstants.ROLE_ASSISTANT && it.content.isNotBlank() }
@@ -5155,7 +5276,7 @@ class SkeinAppViewModel(
             val newErr = currentSessionErrors[sid].orEmpty()
             val oldErr = prevSessionErrorKeyById[sid].orEmpty()
             val newErrorAdded = newErr.isNotEmpty() && newErr != oldErr
-            if ((transitionedToError || newErrorAdded) && !sess.muted && !sess.archived) {
+            if ((transitionedToError || newErrorAdded) && !sess.muted && !sess.archived && !sess.ephemeral) {
                 sawAttention = true
                 val errBody = snap.timelines[sid]?.lastError?.error?.let { rpcErr ->
                     SkeinErrorLocalizer.fromRpcError(rpcErr).resolve(effectiveLocale)
@@ -5385,10 +5506,18 @@ class SkeinAppViewModel(
         val prevSnapshotUpdatesKey = lastSnapshotUpdatesKey
         var latestSnapshotUpdatesKey = prevSnapshotUpdatesKey
         _uiState.update { cur ->
+            val prevRolesByHost = cur.hosts.associate { it.host.id to it.roles }
             val resolvedHosts = if (effectiveSnapHosts.isEmpty() && inFlightConnectingIds.isNotEmpty()) {
                 cur.hosts
             } else {
-                effectiveSnapHosts
+                effectiveSnapHosts.map { hs ->
+                    if (hs.roles.isEmpty()) {
+                        val cached = prevRolesByHost[hs.host.id].orEmpty()
+                        if (cached.isNotEmpty()) hs.copy(roles = cached) else hs
+                    } else {
+                        hs
+                    }
+                }
             }
             latestSnapshotUpdatesKey = buildSnapshotUpdatesKey(resolvedHosts)
             val bestUpdate = selectBestUpdateCandidate(resolvedHosts)

@@ -173,15 +173,16 @@ type ThoughtDeltaPayload struct {
 
 // WorkLogPayload represents a compact worklog item (edited files, search, command).
 type WorkLogPayload struct {
-	EntryID   string   `json:"entry_id"`
-	TurnID    string   `json:"turn_id,omitempty"`
-	Kind      string   `json:"kind"` // "edit" | "read" | "search" | "command" | "subagent"
-	Title     string   `json:"title"`
-	Summary   string   `json:"summary,omitempty"`
-	FilePaths []string `json:"file_paths,omitempty"`
-	Additions int      `json:"additions,omitempty"`
-	Deletions int      `json:"deletions,omitempty"`
-	Status    string   `json:"status"` // "running" | "done" | "failed"
+	EntryID   string           `json:"entry_id"`
+	TurnID    string           `json:"turn_id,omitempty"`
+	Kind      string           `json:"kind"` // "edit" | "read" | "search" | "command" | "subagent"
+	Title     string           `json:"title"`
+	Summary   string           `json:"summary,omitempty"`
+	FilePaths []string         `json:"file_paths,omitempty"`
+	Additions int              `json:"additions,omitempty"`
+	Deletions int              `json:"deletions,omitempty"`
+	Status    string           `json:"status"` // "running" | "done" | "failed"
+	Subagent  *SubagentRunMeta `json:"subagent,omitempty"`
 }
 
 // FileLocation references a concrete file & optional line span touched by a tool.

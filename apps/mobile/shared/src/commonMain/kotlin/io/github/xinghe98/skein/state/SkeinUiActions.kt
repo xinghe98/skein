@@ -8,6 +8,7 @@ import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.MarkdownTableDto
+import io.github.xinghe98.skein.protocol.ModelRoleConfig
 import io.github.xinghe98.skein.protocol.OrderedDiffFile
 import io.github.xinghe98.skein.protocol.OutlineHeadingDto
 import io.github.xinghe98.skein.protocol.ParsedDiffFile
@@ -229,6 +230,9 @@ data class SkeinUiActions(
     val onSetLiveUpdatesEnabled: (Boolean) -> Unit = {},
     val onSetNotificationPrefs: (MobileNotificationPrefs) -> Unit = {},
     val onRefreshPushStatus: () -> Unit = {},
+    val onRefreshModelRoles: (hostId: String, refresh: Boolean) -> Unit = { _, _ -> },
+    val onSaveModelRoles: (hostId: String, roles: Map<String, ModelRoleConfig>) -> Unit = { _, _ -> },
+    val onClearModelRolesError: () -> Unit = {},
 
     // Local Usage Statistics
     val onOpenUsage: () -> Unit = {},
@@ -391,6 +395,9 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onSetLiveUpdatesEnabled = ::setLiveUpdatesEnabled,
         onSetNotificationPrefs = ::setNotificationPrefs,
         onRefreshPushStatus = ::refreshPushStatus,
+        onRefreshModelRoles = ::refreshModelRoles,
+        onSaveModelRoles = ::saveModelRoles,
+        onClearModelRolesError = ::clearModelRolesError,
         onOpenUsage = ::openUsage,
         onRefreshUsage = { refreshUsage(forcePricing = true) },
         onSelectUsageRange = ::selectUsageRange,

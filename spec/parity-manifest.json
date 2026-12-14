@@ -587,6 +587,42 @@
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/AppUpdateParityTest.kt",
         "scripts/publish-mobile-update.ps1"
       ]
+    },
+    {
+      "id": "model_roles_and_subagent_telemetry",
+      "summary": "Model Roles configuration (built-in default/fast/review/plan + custom roles with cross-harness picker, fallback targets, and ephemeral lifecycle), upgraded Subagent running cards & calm unboxed Run Telemetry Strip (Harness/Model/Effort/Role, Cost, 5-bar Throughput meter, Tokens, Duration & TTFT), Ephemeral session sidebar filtering, and Option A session card rightmost last-turn Harness icon",
+      "shared_go": [
+        "pkg/protocol/roles.go",
+        "internal/daemon/role_resolver.go",
+        "internal/daemon/subagent_telemetry.go",
+        "internal/client/subagent_collab.go",
+        "internal/client/sidebar_group.go",
+        "pkg/mobile/bridge.go"
+      ],
+      "desktop": [
+        "apps/desktop/internal/gui/settings_roles.go",
+        "apps/desktop/internal/gui/timeline_subagent.go",
+        "apps/desktop/internal/gui/sidebar.go"
+      ],
+      "mobile": [
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ProtocolModels.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/SidebarGroupingFallback.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/SubagentCollabFallback.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/SkeinMobileClient.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/DemoPreviewBridgeClient.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/GomobileBridgeClient.kt",
+        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/bridge/IosBridgeClient.kt",
+        "apps/mobile/shared/src/androidGomobileStub/kotlin/io/github/xinghe98/skein/core/mobile/MobileBindings.kt",
+        "apps/mobile/iosApp/SkeinApp/GomobileSwiftBridge.swift",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinUiActions.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsCategoryPages.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsModelRolesSection.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SubagentCollabCards.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ModelRolesAndSubagentTelemetryParityTest.kt"
+      ]
     }
   ],
   "desktop_only_exemptions": [

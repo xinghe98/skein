@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -31,11 +32,32 @@ const (
 	maxCollabUpdates          = 3
 )
 
+// SubagentTelemetry captures structured cost, throughput, token, and timing
+// telemetry for a Skein-managed cross-harness subagent execution.
+type SubagentTelemetry struct {
+	CostUSD          float64        `json:"cost_usd,omitempty"`
+	CostSource       string         `json:"cost_source,omitempty"` // "reported" | "estimated" | "unknown"
+	TokensPerSec     float64        `json:"tokens_per_sec,omitempty"`
+	ThroughputTier   ThroughputTier `json:"throughput_tier,omitempty"`
+	TotalTokens      int64          `json:"total_tokens,omitempty"`
+	InputTokens      int64          `json:"input_tokens,omitempty"`
+	OutputTokens     int64          `json:"output_tokens,omitempty"`
+	ReasoningTokens  int64          `json:"reasoning_tokens,omitempty"`
+	CachedTokens     int64          `json:"cached_tokens,omitempty"`
+	CacheWriteTokens int64          `json:"cache_write_tokens,omitempty"`
+	DurationMs       int64          `json:"duration_ms,omitempty"`
+	ActiveStreamMs   int64          `json:"active_stream_ms,omitempty"`
+	TTFTMs           int64          `json:"ttft_ms,omitempty"`
+}
+
 // SubagentCollab is the Layer 1 cross-platform view model for a subagent
 // assignment or follow-up message. Desktop and mobile UIs render directly from
 // these structured fields without parsing raw JSON payloads.
 type SubagentCollab struct {
 	Kind               CollabKind           `json:"kind"`
+	ChildSessionID     string               `json:"child_session_id,omitempty"`
+	Role               string               `json:"role,omitempty"`
+	Harness            protocol.HarnessKind `json:"harness,omitempty"`
 	DisplayName        string               `json:"display_name,omitempty"`
 	NameSource         string               `json:"name_source,omitempty"` // role|agent_type|description|type|ordinal
 	Monogram           string               `json:"monogram,omitempty"`
@@ -51,6 +73,9 @@ type SubagentCollab struct {
 	TypeRaw            string               `json:"type_raw,omitempty"`
 	ModelCode          string               `json:"model_code,omitempty"`     // same|pro|flash|flash_lite|custom
 	ModelRaw           string               `json:"model_raw,omitempty"`
+	ModelDisplay       string               `json:"model_display,omitempty"`
+	Effort             string               `json:"effort,omitempty"`
+	Ephemeral          bool                 `json:"ephemeral,omitempty"`
 	WorkspaceCode      string               `json:"workspace_code,omitempty"` // shared|branch|copy
 	Phase              string               `json:"phase,omitempty"`          // pending|dispatched|working|reported|failed
 	ConversationID     string               `json:"conversation_id,omitempty"`
@@ -59,6 +84,7 @@ type SubagentCollab struct {
 	FollowUps          []CollabFollowUp     `json:"follow_ups,omitempty"`
 	Recipient          string               `json:"recipient,omitempty"`
 	LinkedItemID       string               `json:"linked_item_id,omitempty"`
+	Metrics            *SubagentTelemetry   `json:"metrics,omitempty"`
 }
 
 // CollabBriefSection represents a logical markdown section inside a colleague's
@@ -185,7 +211,7 @@ func BuildSubagentCollab(
 	isFollowUp := isFollowUpToolName(tc.Name) || isFollowUpToolName(item.Name)
 	isAssignment := !isFollowUp && (item.Category == ActivityCategorySubagent ||
 		ClassifyActivityCategory(tc.Kind, tc.Name) == ActivityCategorySubagent ||
-		(wl != nil && ClassifyActivityCategory(wl.Kind, wl.Title) == ActivityCategorySubagent))
+		(wl != nil && (wl.Subagent != nil || ClassifyActivityCategory(wl.Kind, wl.Title) == ActivityCategorySubagent)))
 	if !isFollowUp && !isAssignment {
 		return nil
 	}
@@ -241,14 +267,40 @@ func BuildSubagentCollab(
 	// Assignment path
 	out.SubTasks = extractCollabSubTasks(rawMap, ciMap)
 
+	var subMeta *protocol.SubagentRunMeta
+	if wl != nil && wl.Subagent != nil {
+		subMeta = wl.Subagent
+		out.ChildSessionID = strings.TrimSpace(subMeta.ChildSessionID)
+		out.Role = strings.TrimSpace(subMeta.Role)
+		out.Harness = protocol.HarnessKind(strings.TrimSpace(string(subMeta.Harness)))
+		out.Effort = strings.TrimSpace(subMeta.ReasoningEffort)
+		out.Ephemeral = subMeta.Ephemeral
+	}
+
 	rawType := getCollabString(rawMap, ciMap, "TypeName", "type_name", "agent_type", "subagent_type", "agent")
+	if rawType == "" && subMeta != nil && out.Role != "" {
+		rawType = out.Role
+	}
 	if rawType == "" && len(out.SubTasks) > 0 {
 		rawType = inferSubTasksRawType(out.SubTasks)
 	}
 	out.TypeCode, out.TypeRaw = mapCollabTypeCode(rawType)
+	if out.TypeCode == "" && subMeta != nil {
+		out.TypeCode = "generalist"
+	}
 
 	rawModel := getCollabString(rawMap, ciMap, "Model", "model")
+	if subMeta != nil && strings.TrimSpace(subMeta.Model) != "" {
+		rawModel = strings.TrimSpace(subMeta.Model)
+	}
 	out.ModelCode, out.ModelRaw = mapCollabModelCode(rawModel)
+	if subMeta != nil && strings.TrimSpace(subMeta.Model) != "" {
+		m := strings.TrimSpace(subMeta.Model)
+		if out.ModelRaw == "" {
+			out.ModelRaw = m
+		}
+		out.ModelDisplay = m
+	}
 
 	rawWorkspace := getCollabString(rawMap, ciMap, "Workspace", "workspace", "isolation")
 	out.WorkspaceCode = mapCollabWorkspaceCode(rawWorkspace)
@@ -260,6 +312,12 @@ func BuildSubagentCollab(
 	descVal := getCollabString(rawMap, ciMap, "description", "Description")
 
 	switch {
+	case subMeta != nil && wl != nil && strings.TrimSpace(wl.Title) != "" && wl.Title != item.ID && !isGenericCollabName(wl.Title):
+		out.DisplayName = cleanCollabDisplayName(wl.Title)
+		out.NameSource = "role"
+	case subMeta != nil && out.Role != "" && !isGenericCollabName(out.Role):
+		out.DisplayName = formatRoleDisplayName(out.Role)
+		out.NameSource = "role"
 	case roleVal != "" && !isGenericCollabName(roleVal):
 		out.DisplayName = cleanCollabDisplayName(roleVal)
 		out.NameSource = "role"
@@ -295,6 +353,9 @@ func BuildSubagentCollab(
 	out.Monogram = deriveCollabMonogram(out.DisplayName, out.NameSource, out.TypeCode)
 
 	brief := getCollabString(rawMap, ciMap, "Prompt", "prompt", "Message", "message", "instructions", "task")
+	if subMeta != nil && strings.TrimSpace(subMeta.Prompt) != "" {
+		brief = subMeta.Prompt
+	}
 	ctxText := getCollabString(rawMap, ciMap, "context", "Context")
 	if brief == "" && len(out.SubTasks) > 0 {
 		brief = synthesizeSubTasksBrief(ctxText, out.SubTasks)
@@ -320,18 +381,238 @@ func BuildSubagentCollab(
 	}
 	out.Brief = brief
 
-	out.Summary = extractAssignmentSummary(descVal, titleVal, out.DisplayName, out.SubTasks, wl, out.Brief, out.BriefSections)
+	summaryWL := wl
+	if subMeta != nil && wl != nil && !IsActivityStatusActive(normalizedStatus) && reProgressLine.MatchString(strings.TrimSpace(wl.Summary)) && out.Brief != "" {
+		cp := *wl
+		cp.Summary = ""
+		summaryWL = &cp
+	}
+	out.Summary = extractAssignmentSummary(descVal, titleVal, out.DisplayName, out.SubTasks, summaryWL, out.Brief, out.BriefSections)
 
 	rawOutput := tc.Output
 	if rawOutput == "" {
 		rawOutput = item.Output
 	}
 	convID, updates, handoff, matchedCreated := extractCollabOutputState(rawOutput, wl, firstNonZeroTime(item.UpdatedAt, tc.UpdatedAt))
+	if subMeta != nil && strings.TrimSpace(subMeta.FinalReply) != "" {
+		handoff = FormatOutputPreview(normalizeCollabBriefText(subMeta.FinalReply), maxCollabHandoffRunes)
+	}
 	out.ConversationID = convID
 	out.Updates = updates
 	out.Handoff = handoff
 	out.Phase = resolveCollabPhase(out.Kind, normalizedStatus, tc.Name, item.Name, out.Handoff, out.ConversationID, matchedCreated)
+	if subMeta != nil {
+		out.Metrics = buildSubagentTelemetry(subMeta)
+	}
 
+	return out
+}
+
+// EnrichSubagentCollabContext backfills parent session harness, model, and effort
+// metadata onto native harness subagent cards that do not carry explicit Skein
+// cross-harness SubagentRunMeta.
+func EnrichSubagentCollabContext(
+	items []ActivityItem,
+	sessionHarness protocol.HarnessKind,
+	sessionModel string,
+	sessionEffort string,
+) {
+	if len(items) == 0 {
+		return
+	}
+	sessHarness := protocol.HarnessKind(strings.TrimSpace(string(sessionHarness)))
+	sessModel := strings.TrimSpace(sessionModel)
+	sessEffort := strings.TrimSpace(sessionEffort)
+	for i := range items {
+		c := items[i].Collab
+		if c == nil || c.Kind != CollabKindAssignment {
+			continue
+		}
+		if c.Harness == "" && sessHarness != "" {
+			c.Harness = sessHarness
+		}
+		if c.ModelDisplay == "" {
+			if raw := strings.TrimSpace(c.ModelRaw); raw != "" {
+				c.ModelDisplay = raw
+			} else if c.ModelCode == "same" && sessModel != "" {
+				c.ModelDisplay = sessModel
+				if c.Effort == "" && sessEffort != "" {
+					c.Effort = sessEffort
+				}
+			}
+		}
+	}
+}
+
+func buildSubagentTelemetry(meta *protocol.SubagentRunMeta) *SubagentTelemetry {
+	if meta == nil {
+		return nil
+	}
+	if meta.DurationMs <= 0 && meta.ActiveStreamMs <= 0 && meta.TTFTMs <= 0 && meta.TokensPerSec <= 0 && meta.Usage == nil {
+		return nil
+	}
+	t := &SubagentTelemetry{
+		DurationMs:     max(int64(0), meta.DurationMs),
+		ActiveStreamMs: max(int64(0), meta.ActiveStreamMs),
+		TTFTMs:         max(int64(0), meta.TTFTMs),
+	}
+	var genTok int64
+	if meta.Usage != nil {
+		uncachedIn, cacheRead, cacheWrite, outTok, reasonTok := protocol.EffectiveTokenComponents(meta.Harness, *meta.Usage)
+		t.TotalTokens = protocol.EffectiveTotalTokens(meta.Harness, *meta.Usage)
+		t.InputTokens = uncachedIn
+		t.OutputTokens = outTok
+		t.ReasoningTokens = reasonTok
+		t.CachedTokens = cacheRead
+		t.CacheWriteTokens = cacheWrite
+		if meta.Usage.CostUSD > 0 && !math.IsNaN(meta.Usage.CostUSD) && !math.IsInf(meta.Usage.CostUSD, 0) {
+			t.CostUSD = meta.Usage.CostUSD
+		}
+		t.CostSource = strings.TrimSpace(meta.Usage.CostSource)
+		genTok = outTok + reasonTok
+	}
+	tps := roundTPS(meta.TokensPerSec)
+	if tps <= 0 && genTok > 0 {
+		denomMs := t.ActiveStreamMs
+		if denomMs <= 0 {
+			denomMs = t.DurationMs
+		}
+		if denomMs > 0 {
+			tps = roundTPS(float64(genTok) / (float64(denomMs) / 1000.0))
+		}
+	}
+	t.TokensPerSec = tps
+	t.ThroughputTier = ThroughputSpeedTier(tps)
+	return t
+}
+
+func formatRoleDisplayName(role string) string {
+	trimmed := strings.TrimSpace(role)
+	if trimmed == "" {
+		return ""
+	}
+	parts := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == '-' || r == '_' || unicode.IsSpace(r)
+	})
+	if len(parts) == 0 {
+		return cleanCollabDisplayName(trimmed)
+	}
+	for i, p := range parts {
+		runes := []rune(p)
+		if len(runes) > 0 {
+			runes[0] = unicode.ToUpper(runes[0])
+			parts[i] = string(runes)
+		}
+	}
+	return cleanCollabDisplayName(strings.Join(parts, " "))
+}
+
+func cloneSubagentRunMeta(in *protocol.SubagentRunMeta) *protocol.SubagentRunMeta {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if in.Usage != nil {
+		u := *in.Usage
+		cp.Usage = &u
+	}
+	return &cp
+}
+
+func mergeSubagentRunMeta(base, incoming *protocol.SubagentRunMeta) *protocol.SubagentRunMeta {
+	if base == nil {
+		return cloneSubagentRunMeta(incoming)
+	}
+	if incoming == nil {
+		return cloneSubagentRunMeta(base)
+	}
+	out := cloneSubagentRunMeta(base)
+	if s := strings.TrimSpace(incoming.ChildSessionID); s != "" {
+		out.ChildSessionID = s
+	}
+	if s := strings.TrimSpace(incoming.Role); s != "" {
+		out.Role = s
+	}
+	if incoming.Harness != "" {
+		out.Harness = incoming.Harness
+	}
+	if s := strings.TrimSpace(incoming.Model); s != "" {
+		out.Model = s
+	}
+	if s := strings.TrimSpace(incoming.ReasoningEffort); s != "" {
+		out.ReasoningEffort = s
+	}
+	if incoming.Ephemeral {
+		out.Ephemeral = true
+	}
+	if s := strings.TrimSpace(incoming.Prompt); s != "" {
+		out.Prompt = incoming.Prompt
+	}
+	if s := strings.TrimSpace(incoming.FinalReply); s != "" {
+		out.FinalReply = incoming.FinalReply
+	}
+	if incoming.DurationMs > 0 {
+		out.DurationMs = incoming.DurationMs
+	}
+	if incoming.ActiveStreamMs > 0 {
+		out.ActiveStreamMs = incoming.ActiveStreamMs
+	}
+	if incoming.TTFTMs > 0 {
+		out.TTFTMs = incoming.TTFTMs
+	}
+	if incoming.TokensPerSec > 0 {
+		out.TokensPerSec = incoming.TokensPerSec
+	}
+	if incoming.Usage != nil {
+		u := *incoming.Usage
+		out.Usage = &u
+	}
+	return out
+}
+
+func mergeWorkLogPayload(existing, incoming protocol.WorkLogPayload) protocol.WorkLogPayload {
+	out := existing
+	out.FilePaths = slices.Clone(existing.FilePaths)
+	out.Subagent = cloneSubagentRunMeta(existing.Subagent)
+	if strings.TrimSpace(incoming.EntryID) != "" {
+		out.EntryID = incoming.EntryID
+	}
+	if strings.TrimSpace(incoming.TurnID) != "" {
+		out.TurnID = incoming.TurnID
+	}
+	if strings.TrimSpace(incoming.Kind) != "" {
+		out.Kind = incoming.Kind
+	}
+	if t := strings.TrimSpace(incoming.Title); t != "" &&
+		(strings.TrimSpace(out.Title) == "" || isGenericCollabName(out.Title) || !isGenericCollabName(t)) {
+		out.Title = incoming.Title
+	}
+	if strings.TrimSpace(incoming.Summary) != "" {
+		out.Summary = incoming.Summary
+	} else if IsActivityStatusActive(existing.Status) &&
+		incoming.Status != "" &&
+		!IsActivityStatusActive(incoming.Status) &&
+		reProgressLine.MatchString(strings.TrimSpace(existing.Summary)) {
+		out.Summary = ""
+	}
+	if len(incoming.FilePaths) > 0 {
+		_, mergedPaths := mergeLocationsAndPaths(nil, append(out.FilePaths, incoming.FilePaths...))
+		out.FilePaths = mergedPaths
+	}
+	if incoming.Additions > out.Additions {
+		out.Additions = incoming.Additions
+	}
+	if incoming.Deletions > out.Deletions {
+		out.Deletions = incoming.Deletions
+	}
+	if strings.TrimSpace(incoming.Status) != "" {
+		if strings.TrimSpace(out.Status) != "" {
+			out.Status = mergeActivityStatus(out.Status, incoming.Status)
+		} else {
+			out.Status = incoming.Status
+		}
+	}
+	out.Subagent = mergeSubagentRunMeta(out.Subagent, incoming.Subagent)
 	return out
 }
 
@@ -352,21 +633,31 @@ func finalizeCollabPostPass(
 	for i := range items {
 		tc := rawTCByIdx[i]
 		wls := rawWLsByIdx[i]
-		var lastWL *protocol.WorkLogPayload
-		if len(wls) > 0 {
-			cp := wls[len(wls)-1]
-			lastWL = &cp
+		var effectiveWL *protocol.WorkLogPayload
+		if len(wls) == 1 {
+			cp := wls[0]
+			effectiveWL = &cp
+		} else if len(wls) > 1 {
+			merged := wls[0]
+			for _, nextWL := range wls[1:] {
+				merged = mergeWorkLogPayload(merged, nextWL)
+			}
+			effectiveWL = &merged
 		}
 
 		if items[i].Category != ActivityCategorySubagent &&
 			!isFollowUpToolName(items[i].Name) &&
-			!isFollowUpToolName(tc.Name) {
+			!isFollowUpToolName(tc.Name) &&
+			(effectiveWL == nil || effectiveWL.Subagent == nil) {
 			continue
 		}
 
-		collab := BuildSubagentCollab(tc, lastWL, items[i].Status, items[i])
+		collab := BuildSubagentCollab(tc, effectiveWL, items[i].Status, items[i])
 		if collab == nil {
 			continue
+		}
+		if effectiveWL != nil && effectiveWL.Subagent != nil && effectiveWL.Subagent.DurationMs > 0 {
+			items[i].DurationMs = effectiveWL.Subagent.DurationMs
 		}
 
 		// Fold distinct progress summaries from earlier WorkLog updates for this item.
@@ -517,6 +808,64 @@ func findCollabFollowUpTarget(items []ActivityItem, followUpIdx int, recipient s
 	return -1
 }
 
+func cloneSubagentTelemetry(in *SubagentTelemetry) *SubagentTelemetry {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
+
+func mergeSubagentTelemetry(base, incoming *SubagentTelemetry) *SubagentTelemetry {
+	if base == nil {
+		return cloneSubagentTelemetry(incoming)
+	}
+	if incoming == nil {
+		return cloneSubagentTelemetry(base)
+	}
+	out := cloneSubagentTelemetry(base)
+	if incoming.CostUSD > 0 {
+		out.CostUSD = incoming.CostUSD
+	}
+	if incoming.CostSource != "" {
+		out.CostSource = incoming.CostSource
+	}
+	if incoming.TokensPerSec > 0 {
+		out.TokensPerSec = incoming.TokensPerSec
+	}
+	if incoming.ThroughputTier != "" {
+		out.ThroughputTier = incoming.ThroughputTier
+	}
+	if incoming.TotalTokens > 0 {
+		out.TotalTokens = incoming.TotalTokens
+	}
+	if incoming.InputTokens > 0 {
+		out.InputTokens = incoming.InputTokens
+	}
+	if incoming.OutputTokens > 0 {
+		out.OutputTokens = incoming.OutputTokens
+	}
+	if incoming.ReasoningTokens > 0 {
+		out.ReasoningTokens = incoming.ReasoningTokens
+	}
+	if incoming.CachedTokens > 0 {
+		out.CachedTokens = incoming.CachedTokens
+	}
+	if incoming.CacheWriteTokens > 0 {
+		out.CacheWriteTokens = incoming.CacheWriteTokens
+	}
+	if incoming.DurationMs > 0 {
+		out.DurationMs = incoming.DurationMs
+	}
+	if incoming.ActiveStreamMs > 0 {
+		out.ActiveStreamMs = incoming.ActiveStreamMs
+	}
+	if incoming.TTFTMs > 0 {
+		out.TTFTMs = incoming.TTFTMs
+	}
+	return out
+}
+
 func cloneSubagentCollab(in *SubagentCollab) *SubagentCollab {
 	if in == nil {
 		return nil
@@ -526,6 +875,7 @@ func cloneSubagentCollab(in *SubagentCollab) *SubagentCollab {
 	cp.SubTasks = slices.Clone(in.SubTasks)
 	cp.Updates = slices.Clone(in.Updates)
 	cp.FollowUps = slices.Clone(in.FollowUps)
+	cp.Metrics = cloneSubagentTelemetry(in.Metrics)
 	return &cp
 }
 
@@ -537,6 +887,15 @@ func mergeSubagentCollab(base, incoming *SubagentCollab) *SubagentCollab {
 		return cloneSubagentCollab(base)
 	}
 	out := cloneSubagentCollab(base)
+	if incoming.ChildSessionID != "" {
+		out.ChildSessionID = incoming.ChildSessionID
+	}
+	if incoming.Role != "" {
+		out.Role = incoming.Role
+	}
+	if incoming.Harness != "" {
+		out.Harness = incoming.Harness
+	}
 	if out.DisplayName == "" && incoming.DisplayName != "" {
 		out.DisplayName = incoming.DisplayName
 		out.NameSource = incoming.NameSource
@@ -568,6 +927,15 @@ func mergeSubagentCollab(base, incoming *SubagentCollab) *SubagentCollab {
 		out.ModelCode = incoming.ModelCode
 		out.ModelRaw = incoming.ModelRaw
 	}
+	if incoming.ModelDisplay != "" {
+		out.ModelDisplay = incoming.ModelDisplay
+	}
+	if incoming.Effort != "" {
+		out.Effort = incoming.Effort
+	}
+	if incoming.Ephemeral {
+		out.Ephemeral = true
+	}
 	if out.WorkspaceCode == "" && incoming.WorkspaceCode != "" {
 		out.WorkspaceCode = incoming.WorkspaceCode
 	}
@@ -591,6 +959,9 @@ func mergeSubagentCollab(base, incoming *SubagentCollab) *SubagentCollab {
 	}
 	if out.LinkedItemID == "" && incoming.LinkedItemID != "" {
 		out.LinkedItemID = incoming.LinkedItemID
+	}
+	if incoming.Metrics != nil {
+		out.Metrics = mergeSubagentTelemetry(out.Metrics, incoming.Metrics)
 	}
 	return out
 }

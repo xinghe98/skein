@@ -230,6 +230,24 @@ object ProtocolConstants {
 
     // Local usage statistics RPC method, ranges, cost sources, and pricing sources (pkg/protocol/usage.go + methods.go)
     const val METHOD_USAGE_SUMMARY = "usage.summary"
+    const val METHOD_ROLES_LIST = "roles.list"
+    const val METHOD_ROLES_SET = "roles.set"
+
+    // Built-in model role slugs & validation limits (pkg/protocol/roles.go)
+    const val ROLE_BUILTIN_DEFAULT = "default"
+    const val ROLE_BUILTIN_FAST = "fast"
+    const val ROLE_BUILTIN_REVIEW = "review"
+    const val ROLE_BUILTIN_PLAN = "plan"
+
+    const val ROLE_UNAVAILABLE_NOT_CONFIGURED = "not_configured"
+    const val ROLE_UNAVAILABLE_HARNESS_UNAVAILABLE = "harness_unavailable"
+    const val ROLE_UNAVAILABLE_MODEL_NOT_FOUND = "model_not_found"
+    const val ROLE_UNAVAILABLE_EFFORT_UNSUPPORTED = "effort_unsupported"
+
+    const val MAX_ROLE_NAME_LEN = 32
+    const val MAX_ROLE_WHEN_RUNES = 160
+    const val MAX_ROLE_FALLBACKS = 4
+    const val MAX_CUSTOM_ROLES = 32
 
     const val USAGE_RANGE_TODAY = "today"
     const val USAGE_RANGE_7D = "7d"
@@ -269,6 +287,7 @@ object ProtocolConstants {
     const val EVENT_PEER_PRESENCE_UPDATED = "peer.presence_updated"
     const val EVENT_PEER_OVERLAP_UPDATED = "peer.overlap_updated"
     const val EVENT_PEER_POLICY_UPDATED = "peer.policy_updated"
+    const val EVENT_ROLES_UPDATED = "roles.updated"
 
     // Error codes (pkg/protocol/errors.go)
     const val ERR_PARSE_ERROR = "ERR_PARSE_ERROR"
@@ -413,6 +432,7 @@ data class HostState(
     @SerialName("sync_target_seq") val syncTargetSeq: Long = 0L,
     @SerialName("last_error") val lastError: RPCError? = null,
     val harnesses: List<HarnessInfo> = emptyList(),
+    val roles: List<ResolvedModelRole> = emptyList(),
     @SerialName("hosted_updates") val hostedUpdates: List<AppUpdateRelease> = emptyList(),
     @SerialName("updates_dir") val updatesDir: String = "",
 ) {
@@ -425,6 +445,296 @@ data class HostState(
             phase == ProtocolConstants.PHASE_CONNECTING_WSS ||
             phase == ProtocolConstants.PHASE_FALLBACK_RELAY
     val isConnectingOrSyncing: Boolean get() = isConnecting || isSyncing
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class ModelRoleTarget(
+    val harness: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val model: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val effort: String = "",
+) {
+    fun normalized(): ModelRoleTarget = ModelRoleTarget(
+        harness = harness.trim().lowercase(),
+        model = model.trim(),
+        effort = effort.trim().lowercase(),
+    )
+
+    val isEmpty: Boolean
+        get() = harness.trim().isEmpty() && model.trim().isEmpty()
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class ModelRoleConfig(
+    val harness: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val model: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val effort: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("access_mode") val accessMode: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("when") val whenHint: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val ephemeral: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val fallback: List<ModelRoleTarget> = emptyList(),
+)
+
+@Serializable
+data class ResolvedModelRole(
+    val name: String = "",
+    val builtin: Boolean = false,
+    val configured: Boolean = false,
+    val target: ModelRoleTarget = ModelRoleTarget(),
+    val fallback: List<ModelRoleTarget> = emptyList(),
+    @SerialName("effective_target") val effectiveTarget: ModelRoleTarget = ModelRoleTarget(),
+    @SerialName("fallback_used") val fallbackUsed: Boolean = false,
+    val available: Boolean = false,
+    @SerialName("unavailable_reason") val unavailableReason: String = "",
+    @SerialName("access_mode") val accessMode: String = "",
+    @SerialName("when") val whenHint: String = "",
+    val ephemeral: Boolean = false,
+)
+
+@Serializable
+data class RolesListResult(
+    val roles: List<ResolvedModelRole> = emptyList(),
+)
+
+@Serializable
+data class RolesSetResult(
+    val roles: List<ResolvedModelRole> = emptyList(),
+)
+
+/**
+ * Pure Kotlin Multiplatform mirror of Go `pkg/protocol/roles.go` validation & defaults.
+ */
+object ModelRoleRules {
+    val builtinRoleNames: List<String> = listOf(
+        ProtocolConstants.ROLE_BUILTIN_DEFAULT,
+        ProtocolConstants.ROLE_BUILTIN_FAST,
+        ProtocolConstants.ROLE_BUILTIN_REVIEW,
+        ProtocolConstants.ROLE_BUILTIN_PLAN,
+    )
+
+    val structuredHarnessKinds: List<String> = listOf(
+        ProtocolConstants.HARNESS_CODEX,
+        ProtocolConstants.HARNESS_OMP,
+        ProtocolConstants.HARNESS_OPENCODE,
+        ProtocolConstants.HARNESS_AGY,
+        ProtocolConstants.HARNESS_DROID,
+    )
+
+    val effortOptions: List<String> = listOf(
+        "",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+    )
+
+    val accessModeOptions: List<String> = listOf(
+        "",
+        ProtocolConstants.ACCESS_PLAN,
+        ProtocolConstants.ACCESS_ASK,
+        ProtocolConstants.ACCESS_AUTO_EDIT,
+        ProtocolConstants.ACCESS_FULL_AUTO,
+    )
+
+    private val roleNameRegex = Regex("^[a-z0-9][a-z0-9_-]{0,31}$")
+
+    fun normalizeRoleName(raw: String): String = raw.trim().lowercase()
+
+    fun isBuiltinRole(raw: String): Boolean = normalizeRoleName(raw) in builtinRoleNames
+
+    fun isValidRoleName(raw: String): Boolean {
+        val norm = normalizeRoleName(raw)
+        return norm.isNotEmpty() && norm.length <= ProtocolConstants.MAX_ROLE_NAME_LEN && roleNameRegex.matches(norm)
+    }
+
+    fun isStructuredHarness(raw: String): Boolean =
+        raw.trim().lowercase() in structuredHarnessKinds
+
+    fun defaultRoleEphemeral(role: String): Boolean =
+        when (normalizeRoleName(role)) {
+            ProtocolConstants.ROLE_BUILTIN_DEFAULT,
+            ProtocolConstants.ROLE_BUILTIN_PLAN,
+            -> false
+            else -> true
+        }
+
+    fun defaultRoleAccessMode(role: String): String =
+        when (normalizeRoleName(role)) {
+            ProtocolConstants.ROLE_BUILTIN_REVIEW,
+            ProtocolConstants.ROLE_BUILTIN_PLAN,
+            -> ProtocolConstants.ACCESS_PLAN
+            else -> ""
+        }
+
+    fun toConfigMap(resolved: List<ResolvedModelRole>): LinkedHashMap<String, ModelRoleConfig> {
+        val out = LinkedHashMap<String, ModelRoleConfig>()
+        resolved.forEach { role ->
+            val key = normalizeRoleName(role.name)
+            if (key.isEmpty() || !role.configured) return@forEach
+            val target = role.target.normalized()
+            if (target.harness.isEmpty()) return@forEach
+            out[key] = ModelRoleConfig(
+                harness = target.harness,
+                model = target.model,
+                effort = target.effort,
+                accessMode = role.accessMode.trim().lowercase(),
+                whenHint = role.whenHint.trim(),
+                ephemeral = role.ephemeral,
+                fallback = role.fallback.map { it.normalized() }.filter { it.harness.isNotEmpty() }
+                    .take(ProtocolConstants.MAX_ROLE_FALLBACKS),
+            )
+        }
+        return out
+    }
+
+    private val validEffortLevels = setOf(
+        "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+    )
+
+    private fun normalizeEffortLevel(raw: String): String {
+        val norm = raw.trim().lowercase()
+        return if (norm in validEffortLevels) norm else ""
+    }
+
+    fun resolveRoles(
+        configs: Map<String, ModelRoleConfig>,
+        harnesses: List<HarnessInfo>,
+    ): List<ResolvedModelRole> {
+        val normalizedConfigs = LinkedHashMap<String, ModelRoleConfig>()
+        configs.forEach { (rawKey, cfg) ->
+            val key = normalizeRoleName(rawKey)
+            if (key.isNotEmpty()) {
+                normalizedConfigs[key] = cfg
+            }
+        }
+        val harnessByKind = harnesses.associateBy { it.kind.trim().lowercase() }
+
+        fun evaluateTarget(t: ModelRoleTarget): Triple<ModelRoleTarget, Boolean, String> {
+            val norm = t.normalized()
+            val h = norm.harness
+            if (!isStructuredHarness(h)) {
+                return Triple(ModelRoleTarget(), false, ProtocolConstants.ROLE_UNAVAILABLE_HARNESS_UNAVAILABLE)
+            }
+            val info = harnessByKind[h]
+            if (info == null || !info.available) {
+                return Triple(ModelRoleTarget(), false, ProtocolConstants.ROLE_UNAVAILABLE_HARNESS_UNAVAILABLE)
+            }
+            var eff = norm
+            if (eff.effort.isNotEmpty()) {
+                val canonical = normalizeEffortLevel(eff.effort)
+                if (canonical.isEmpty()) {
+                    return Triple(ModelRoleTarget(), false, ProtocolConstants.ROLE_UNAVAILABLE_EFFORT_UNSUPPORTED)
+                }
+                eff = eff.copy(effort = canonical)
+            }
+            if (info.catalogStatus.equals("ready", ignoreCase = true) && info.models.isNotEmpty()) {
+                var matched: ModelInfo? = null
+                if (eff.model.isNotEmpty()) {
+                    matched = info.models.firstOrNull { it.id == eff.model }
+                    if (matched == null) {
+                        matched = info.models.firstOrNull {
+                            it.id.equals(eff.model, ignoreCase = true) ||
+                                it.displayName.trim().equals(eff.model, ignoreCase = true)
+                        }
+                        if (matched != null) {
+                            eff = eff.copy(model = matched.id)
+                        }
+                    }
+                    if (matched == null) {
+                        return Triple(ModelRoleTarget(), false, ProtocolConstants.ROLE_UNAVAILABLE_MODEL_NOT_FOUND)
+                    }
+                } else if (eff.effort.isNotEmpty()) {
+                    matched = info.models.firstOrNull { it.default } ?: info.models.first()
+                }
+                if (eff.effort.isNotEmpty() && matched != null && matched.efforts.isNotEmpty()) {
+                    val supported = matched.efforts.any { cand ->
+                        normalizeEffortLevel(cand) == eff.effort ||
+                            cand.trim().equals(eff.effort, ignoreCase = true)
+                    }
+                    if (!supported) {
+                        return Triple(ModelRoleTarget(), false, ProtocolConstants.ROLE_UNAVAILABLE_EFFORT_UNSUPPORTED)
+                    }
+                }
+            }
+            return Triple(eff, true, "")
+        }
+
+        fun buildResolved(name: String, builtin: Boolean, cfg: ModelRoleConfig?): ResolvedModelRole {
+            val defaultEph = defaultRoleEphemeral(name)
+            val defaultMode = defaultRoleAccessMode(name)
+            if (cfg == null || cfg.harness.trim().isEmpty()) {
+                return ResolvedModelRole(
+                    name = name,
+                    builtin = builtin,
+                    configured = false,
+                    available = false,
+                    unavailableReason = ProtocolConstants.ROLE_UNAVAILABLE_NOT_CONFIGURED,
+                    accessMode = defaultMode,
+                    ephemeral = defaultEph,
+                )
+            }
+            val primary = ModelRoleTarget(
+                harness = cfg.harness,
+                model = cfg.model,
+                effort = cfg.effort,
+            ).normalized()
+            val fallbacks = cfg.fallback.map { it.normalized() }
+                .filter { it.harness.isNotEmpty() }
+                .take(ProtocolConstants.MAX_ROLE_FALLBACKS)
+            val (primaryEff, primaryOk, primaryReason) = evaluateTarget(primary)
+            var effective = primaryEff
+            var fallbackUsed = false
+            var available = primaryOk
+            var unavailableReason = primaryReason
+            if (!primaryOk) {
+                for (fb in fallbacks) {
+                    val (fbEff, fbOk, _) = evaluateTarget(fb)
+                    if (fbOk) {
+                        effective = fbEff
+                        fallbackUsed = true
+                        available = true
+                        unavailableReason = ""
+                        break
+                    }
+                }
+            }
+            return ResolvedModelRole(
+                name = name,
+                builtin = builtin,
+                configured = true,
+                target = primary,
+                fallback = fallbacks,
+                effectiveTarget = if (available) effective else ModelRoleTarget(),
+                fallbackUsed = fallbackUsed,
+                available = available,
+                unavailableReason = if (available) "" else unavailableReason,
+                accessMode = cfg.accessMode.trim().lowercase().ifEmpty { defaultMode },
+                whenHint = cfg.whenHint.trim().take(ProtocolConstants.MAX_ROLE_WHEN_RUNES),
+                ephemeral = cfg.ephemeral ?: defaultEph,
+            )
+        }
+
+        val result = ArrayList<ResolvedModelRole>(builtinRoleNames.size + normalizedConfigs.size)
+        builtinRoleNames.forEach { slot ->
+            result.add(buildResolved(slot, builtin = true, cfg = normalizedConfigs[slot]))
+        }
+        normalizedConfigs.keys
+            .filterNot { it in builtinRoleNames }
+            .sorted()
+            .forEach { customName ->
+                result.add(buildResolved(customName, builtin = false, cfg = normalizedConfigs[customName]))
+            }
+        return result
+    }
 }
 
 @Serializable
@@ -512,6 +822,9 @@ data class Session(
     @SerialName("source_context") val sourceContext: SessionSourceContext? = null,
     @SerialName("parent_session_id") val parentSessionId: String = "",
     val pinned: Boolean = false,
+    val role: String = "",
+    val ephemeral: Boolean = false,
+    @SerialName("last_turn_harness") val lastTurnHarness: String = "",
 )
 
 @Serializable
@@ -528,6 +841,9 @@ data class SessionDigest(
     @SerialName("updated_at") val updatedAt: String = "",
     @SerialName("overlap_count") val overlapCount: Int = 0,
     @SerialName("unread_peer_count") val unreadPeerCount: Int = 0,
+    val role: String = "",
+    val ephemeral: Boolean = false,
+    @SerialName("last_turn_harness") val lastTurnHarness: String = "",
 )
 
 @Serializable
@@ -624,6 +940,23 @@ data class ThoughtBlock(
 )
 
 @Serializable
+data class SubagentRunMeta(
+    @SerialName("child_session_id") val childSessionId: String = "",
+    val role: String = "",
+    val harness: String = "",
+    val model: String = "",
+    @SerialName("reasoning_effort") val reasoningEffort: String = "",
+    val ephemeral: Boolean = false,
+    val prompt: String = "",
+    @SerialName("final_reply") val finalReply: String = "",
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+    @SerialName("active_stream_ms") val activeStreamMs: Long = 0L,
+    @SerialName("ttft_ms") val ttftMs: Long = 0L,
+    @SerialName("tokens_per_sec") val tokensPerSec: Double = 0.0,
+    val usage: TokenUsage? = null,
+)
+
+@Serializable
 data class WorkLogPayload(
     @SerialName("entry_id") val entryId: String = "",
     @SerialName("turn_id") val turnId: String = "",
@@ -634,6 +967,7 @@ data class WorkLogPayload(
     val additions: Int = 0,
     val deletions: Int = 0,
     val status: String = "",
+    val subagent: SubagentRunMeta? = null,
 )
 
 @Serializable
@@ -691,8 +1025,28 @@ data class CollabFollowUp(
 )
 
 @Serializable
+data class SubagentTelemetry(
+    @SerialName("cost_usd") val costUsd: Double = 0.0,
+    @SerialName("cost_source") val costSource: String = "",
+    @SerialName("tokens_per_sec") val tokensPerSec: Double = 0.0,
+    @SerialName("throughput_tier") val throughputTier: String = "",
+    @SerialName("total_tokens") val totalTokens: Long = 0L,
+    @SerialName("input_tokens") val inputTokens: Long = 0L,
+    @SerialName("output_tokens") val outputTokens: Long = 0L,
+    @SerialName("reasoning_tokens") val reasoningTokens: Long = 0L,
+    @SerialName("cached_tokens") val cachedTokens: Long = 0L,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Long = 0L,
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+    @SerialName("active_stream_ms") val activeStreamMs: Long = 0L,
+    @SerialName("ttft_ms") val ttftMs: Long = 0L,
+)
+
+@Serializable
 data class SubagentCollab(
     val kind: String = "",
+    @SerialName("child_session_id") val childSessionId: String = "",
+    val role: String = "",
+    val harness: String = "",
     @SerialName("display_name") val displayName: String = "",
     @SerialName("name_source") val nameSource: String = "",
     val monogram: String = "",
@@ -708,6 +1062,9 @@ data class SubagentCollab(
     @SerialName("type_raw") val typeRaw: String = "",
     @SerialName("model_code") val modelCode: String = "",
     @SerialName("model_raw") val modelRaw: String = "",
+    @SerialName("model_display") val modelDisplay: String = "",
+    val effort: String = "",
+    val ephemeral: Boolean = false,
     @SerialName("workspace_code") val workspaceCode: String = "",
     val phase: String = "",
     @SerialName("conversation_id") val conversationId: String = "",
@@ -716,6 +1073,7 @@ data class SubagentCollab(
     @SerialName("follow_ups") val followUps: List<CollabFollowUp> = emptyList(),
     val recipient: String = "",
     @SerialName("linked_item_id") val linkedItemId: String = "",
+    val metrics: SubagentTelemetry? = null,
 )
 
 @Serializable
@@ -1012,6 +1370,8 @@ data class PeerPresence(
     @SerialName("claimed_paths") val claimedPaths: List<String> = emptyList(),
     @SerialName("last_seq") val lastSeq: Long = 0L,
     @SerialName("updated_at") val updatedAt: String = "",
+    val role: String = "",
+    val ephemeral: Boolean = false,
 )
 
 @Serializable

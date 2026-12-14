@@ -305,6 +305,18 @@ func (c *Client) Harnesses(ctx context.Context, params protocol.PeerHarnessesPar
 	return res, err
 }
 
+// Roles invokes `peer.roles`.
+func (c *Client) Roles(ctx context.Context, params protocol.PeerRolesParams) (protocol.PeerRolesResult, error) {
+	if params.ProjectID == "" {
+		params.ProjectID = c.creds.ProjectID
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, defaultRPCTimeout)
+	defer cancel()
+	var res protocol.PeerRolesResult
+	err := c.Call(callCtx, protocol.MethodPeerRoles, params, &res)
+	return res, err
+}
+
 // Spawn invokes `peer.spawn` using timeout (defaulting to defaultSpawnTimeout when <= 0)
 // and preserving any earlier deadline already set on ctx.
 func (c *Client) Spawn(ctx context.Context, params protocol.PeerSpawnParams, timeout time.Duration) (protocol.PeerSpawnResult, error) {

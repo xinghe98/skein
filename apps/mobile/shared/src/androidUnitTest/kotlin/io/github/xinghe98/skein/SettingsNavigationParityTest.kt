@@ -111,8 +111,9 @@ class SettingsNavigationParityTest {
     @Test
     fun `SettingsCategory slugs are unique and round-trip case-insensitively`() {
         val slugs = SettingsCategory.entries.map { it.slug }
-        assertEquals(8, slugs.size)
+        assertEquals(9, slugs.size)
         assertEquals(slugs.size, slugs.toSet().size)
+        assertEquals(SettingsCategory.MODEL_ROLES, SettingsCategory.fromSlug("roles"))
 
         SettingsCategory.entries.forEach { category ->
             assertEquals(category, SettingsCategory.fromSlug(category.slug))

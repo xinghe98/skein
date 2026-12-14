@@ -23,6 +23,7 @@ import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.protocol.effectiveLastTurnHarness
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import kotlin.math.max
 import kotlin.math.min
@@ -495,6 +496,7 @@ object LocalPresenterRules {
             val tl = snap.timelines[sess.id]
             val hasError = sess.status == ProtocolConstants.SESSION_ERROR || tl?.lastError != null
             val needsApproval = sess.status == ProtocolConstants.SESSION_WAITING_APPROVAL || unreadApprovals > 0
+            if (sess.ephemeral && !needsApproval) continue
 
             val wsRoot = resolveWorkspaceRoot(sess, projectMap, worktreeMap)
             val topApproval = approvals.firstOrNull()
@@ -508,7 +510,7 @@ object LocalPresenterRules {
                 projectName = projectMap[sess.projectId]?.name?.ifBlank { hostNames[sess.hostId].orEmpty() }
                     ?: hostNames[sess.hostId].orEmpty(),
                 title = sess.title.ifBlank { sess.id },
-                harness = sess.harness,
+                harness = effectiveLastTurnHarness(sess),
                 status = sess.status,
                 sourceBranch = resolveSourceBranch(snap, sess, projectMap, worktreeMap),
                 unreadApprovals = unreadApprovals,
@@ -662,6 +664,12 @@ object LocalPresenterRules {
         for (sess in sessions) {
             val sessApprovals = snap.approvals[sess.id].orEmpty()
                 .sortedWith(compareBy<ApprovalRequest> { it.createdAt }.thenBy { it.approvalId })
+            if (sess.ephemeral &&
+                sess.status != ProtocolConstants.SESSION_WAITING_APPROVAL &&
+                sessApprovals.isEmpty()
+            ) {
+                continue
+            }
             var effectiveApprovals = max(sess.unreadApprovals, sessApprovals.size)
             val needsApproval = sess.status == ProtocolConstants.SESSION_WAITING_APPROVAL || effectiveApprovals > 0
             if (needsApproval) {

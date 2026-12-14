@@ -44,7 +44,7 @@ type HandoffBuildOptions struct {
 
 type handoffHistoryItem struct {
 	seq      uint64
-	kind     string // "user" | "steer" | "assistant" | "command" | "edit" | "plan" | "handoff"
+	kind     string // "user" | "steer" | "assistant" | "command" | "edit" | "plan" | "handoff" | "subagent"
 	text     string
 	toolName string
 	cmdText  string
@@ -205,8 +205,9 @@ func BuildContextHandoff(ctx context.Context, st *store.Store, opts HandoffBuild
 		diffDeletions  int
 		hasDiffStats   bool
 		lastDiffSig    string
-		toolItemByID   = make(map[string]int)
-		toolKindByID   = make(map[string]string)
+		toolItemByID        = make(map[string]int)
+		toolKindByID        = make(map[string]string)
+		subagentItemByEntry = make(map[string]int)
 	)
 
 	addChangedFile := func(path string) {
@@ -296,7 +297,7 @@ func BuildContextHandoff(ctx context.Context, st *store.Store, opts HandoffBuild
 				text: cleanContent,
 			})
 
-		// 3, 4, 6. WorkLog entries (commands, edits, prior handoffs)
+		// 3, 4, 6. WorkLog entries (commands, edits, prior handoffs, delegated subagents)
 		case protocol.EventWorkLogEntry:
 			var p protocol.WorkLogPayload
 			if json.Unmarshal(env.Payload, &p) != nil {
@@ -304,6 +305,33 @@ func BuildContextHandoff(ctx context.Context, st *store.Store, opts HandoffBuild
 			}
 			for _, fp := range p.FilePaths {
 				addChangedFile(fp)
+			}
+			if p.Subagent != nil {
+				summary := formatWorkLogSubagentSummary(p)
+				if summary != "" {
+					compact := compactHandoffText(summary, handoffCompactMaxRunes)
+					dedupKey := strings.TrimSpace(p.EntryID)
+					if dedupKey == "" && strings.TrimSpace(p.Subagent.ChildSessionID) != "" {
+						dedupKey = "child:" + strings.TrimSpace(p.Subagent.ChildSessionID)
+					}
+					if dedupKey != "" {
+						if idx, exists := subagentItemByEntry[dedupKey]; exists {
+							items[idx].seq = env.Seq
+							items[idx].text = compact
+							continue
+						}
+					}
+					idx := len(items)
+					items = append(items, handoffHistoryItem{
+						seq:  env.Seq,
+						kind: "subagent",
+						text: compact,
+					})
+					if dedupKey != "" {
+						subagentItemByEntry[dedupKey] = idx
+					}
+				}
+				continue
 			}
 			kind := strings.ToLower(strings.TrimSpace(p.Kind))
 			switch kind {
@@ -757,6 +785,64 @@ func formatWorkLogEditSummary(p protocol.WorkLogPayload) string {
 		parts = append(parts, s)
 	}
 	return strings.Join(parts, " ")
+}
+
+func formatWorkLogSubagentSummary(p protocol.WorkLogPayload) string {
+	if p.Subagent == nil {
+		return formatWorkLogSummary(p)
+	}
+	sa := p.Subagent
+	role := strings.TrimSpace(sa.Role)
+	if role == "" {
+		role = "worker"
+	}
+	target := string(sa.Harness)
+	if m := strings.TrimSpace(sa.Model); m != "" {
+		if target != "" {
+			target += "/"
+		}
+		target += m
+	}
+
+	var b strings.Builder
+	b.WriteString(role)
+	if target != "" {
+		fmt.Fprintf(&b, " (%s)", target)
+	}
+
+	title := compactHandoffText(p.Title, 64)
+	if title == "" {
+		title = compactHandoffText(sa.Prompt, 64)
+	}
+	if title != "" {
+		b.WriteString(": ")
+		b.WriteString(title)
+	}
+
+	reply := compactHandoffText(sa.FinalReply, 140)
+	if reply == "" {
+		reply = compactHandoffText(p.Summary, 100)
+	}
+	if reply != "" {
+		b.WriteString(" -> ")
+		b.WriteString(reply)
+	} else if st := strings.TrimSpace(p.Status); st != "" && st != "done" {
+		fmt.Fprintf(&b, " (%s)", st)
+	}
+
+	if len(p.FilePaths) > 0 {
+		shown := p.FilePaths
+		suffix := ""
+		if len(shown) > 4 {
+			suffix = fmt.Sprintf(", +%d", len(shown)-4)
+			shown = shown[:4]
+		}
+		b.WriteString(" [")
+		b.WriteString(strings.Join(shown, ", "))
+		b.WriteString(suffix)
+		b.WriteByte(']')
+	}
+	return b.String()
 }
 
 func replayAllSessionEvents(ctx context.Context, st *store.Store, sessionID string, afterSeq uint64) ([]protocol.EventEnvelope, error) {

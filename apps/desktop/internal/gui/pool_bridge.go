@@ -322,6 +322,8 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	app.pendingACCommandsDone = nil
 	updatesOutcome := app.pendingUpdatesOutcome
 	app.pendingUpdatesOutcome = nil
+	rolesOutcome := app.pendingRolesOutcome
+	app.pendingRolesOutcome = nil
 	app.poolMu.Unlock()
 
 	hadAnyAsync := activeTID != "" ||
@@ -358,7 +360,8 @@ func (app *App) drainPendingAsyncStateCore() bool {
 		len(hooks) > 0 ||
 		len(acFilesDone) > 0 ||
 		len(acCommandsDone) > 0 ||
-		updatesOutcome != nil
+		updatesOutcome != nil ||
+		rolesOutcome != nil
 	if !hadAnyAsync {
 		return false
 	}
@@ -572,6 +575,9 @@ func (app *App) drainPendingAsyncStateCore() bool {
 				app.updatesStatusText = updatesOutcome.statusText
 			}
 		}
+	}
+	if rolesOutcome != nil {
+		app.applyPendingRolesOutcome(rolesOutcome)
 	}
 	for _, pr := range planResults {
 		if app.planSavingSessionID == "" || app.planSavingSessionID == pr.sessionID {
@@ -880,6 +886,9 @@ type sidebarThreadMeta struct {
 	lastErrMsg          string
 	overlapCount        int
 	harness             protocol.HarnessKind
+	lastTurnHarness     protocol.HarnessKind
+	role                string
+	ephemeral           bool
 	modelLabel          string
 	effort              string
 	accessMode          protocol.AccessMode
@@ -904,6 +913,9 @@ type activeThreadComposerMeta struct {
 	running             bool
 	capabilities        protocol.Capabilities
 	harness             protocol.HarnessKind
+	lastTurnHarness     protocol.HarnessKind
+	role                string
+	ephemeral           bool
 	modelLabel          string
 	effort              string
 	accessMode          protocol.AccessMode
@@ -979,6 +991,9 @@ func captureSidebarThreadMeta(th *threadItem) sidebarThreadMeta {
 		hasLastErr:          th.LastError != nil,
 		overlapCount:        th.OverlapCount,
 		harness:             th.Harness,
+		lastTurnHarness:     th.effectiveLastTurnHarness(),
+		role:                th.Role,
+		ephemeral:           th.Ephemeral,
 		modelLabel:          th.ModelLabel,
 		effort:              th.ReasoningEffort,
 		accessMode:          th.AccessMode,
@@ -1127,8 +1142,35 @@ func hostsStateChanged(prev, next []client.HostState) bool {
 		if a.UpdatesDir != b.UpdatesDir || !appUpdateReleasesEqual(a.HostedUpdates, b.HostedUpdates) {
 			return true
 		}
+		if !resolvedModelRolesEqual(a.Roles, b.Roles) {
+			return true
+		}
 	}
 	return false
+}
+
+func resolvedModelRolesEqual(a, b []protocol.ResolvedModelRole) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		ra, rb := a[i], b[i]
+		if ra.Name != rb.Name ||
+			ra.Builtin != rb.Builtin ||
+			ra.Configured != rb.Configured ||
+			ra.Target != rb.Target ||
+			ra.EffectiveTarget != rb.EffectiveTarget ||
+			ra.FallbackUsed != rb.FallbackUsed ||
+			ra.Available != rb.Available ||
+			ra.UnavailableReason != rb.UnavailableReason ||
+			ra.AccessMode != rb.AccessMode ||
+			ra.When != rb.When ||
+			ra.Ephemeral != rb.Ephemeral ||
+			!slices.Equal(ra.Fallback, rb.Fallback) {
+			return false
+		}
+	}
+	return true
 }
 
 func appUpdateReleasesEqual(a, b []protocol.AppUpdateRelease) bool {
@@ -1461,9 +1503,13 @@ func (app *App) syncFromPool() {
 		groups = append(groups, pg)
 	}
 
-	// Ensure every session belongs to a project group.
+	// Ensure every non-ephemeral session belongs to a project group.
+	// Ephemeral subagent sessions stay hidden from the main sidebar session list.
 	sessionList := make([]protocol.Session, 0, len(snap.Sessions))
 	for _, sess := range snap.Sessions {
+		if sess.Ephemeral {
+			continue
+		}
 		sessionList = append(sessionList, sess)
 	}
 	sort.Slice(sessionList, func(i, j int) bool {
@@ -1649,6 +1695,9 @@ func (app *App) syncFromPool() {
 			prevTh.CreatedAt = sess.CreatedAt
 			prevTh.UpdatedAt = sess.UpdatedAt
 			prevTh.Harness = sess.Harness
+			prevTh.LastTurnHarness = sess.LastTurnHarness
+			prevTh.Role = sess.Role
+			prevTh.Ephemeral = sess.Ephemeral
 			prevTh.ModelLabel = modelLabel
 			prevTh.ReasoningEffort = sess.ReasoningEffort
 			prevTh.AccessMode = sess.AccessMode
@@ -1785,6 +1834,9 @@ func (app *App) syncFromPool() {
 			CreatedAt:           sess.CreatedAt,
 			UpdatedAt:           sess.UpdatedAt,
 			Harness:             sess.Harness,
+			LastTurnHarness:     sess.LastTurnHarness,
+			Role:                sess.Role,
+			Ephemeral:           sess.Ephemeral,
 			ModelLabel:          modelLabel,
 			ReasoningEffort:     sess.ReasoningEffort,
 			AccessMode:          sess.AccessMode,
@@ -2033,11 +2085,15 @@ func (app *App) syncArchivedModalWithActiveSessions(prevActiveIDs map[string]str
 		return
 	}
 	pruned := false
-	if len(app.archivedThreads) > 0 && len(activeSessions) > 0 {
+	if len(app.archivedThreads) > 0 {
 		kept := app.archivedThreads[:0]
 		for _, th := range app.archivedThreads {
 			if th != nil {
-				if _, isNowActive := activeSessions[th.ID]; isNowActive {
+				if th.Ephemeral {
+					pruned = true
+					continue
+				}
+				if sess, isNowActive := activeSessions[th.ID]; isNowActive && !sess.Ephemeral {
 					pruned = true
 					continue
 				}
@@ -2046,14 +2102,19 @@ func (app *App) syncArchivedModalWithActiveSessions(prevActiveIDs map[string]str
 		}
 		app.archivedThreads = kept
 	}
-	activeSetChanged := len(prevActiveIDs) != len(activeSessions)
-	if !activeSetChanged {
-		for id := range activeSessions {
-			if _, ok := prevActiveIDs[id]; !ok {
-				activeSetChanged = true
-				break
-			}
+	nonEphemeralCount := 0
+	activeSetChanged := false
+	for id, sess := range activeSessions {
+		if sess.Ephemeral {
+			continue
 		}
+		nonEphemeralCount++
+		if _, ok := prevActiveIDs[id]; !ok {
+			activeSetChanged = true
+		}
+	}
+	if nonEphemeralCount != len(prevActiveIDs) {
+		activeSetChanged = true
 	}
 	if pruned {
 		app.notifyArchived()
@@ -2137,6 +2198,9 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 	}
 
 	for _, sess := range snap.Sessions {
+		if sess.Ephemeral {
+			continue
+		}
 		meta := map[string]string{
 			"harness":    string(sess.Harness),
 			"session_id": sess.ID,
@@ -3455,9 +3519,11 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 					applyPrecomputedMessageActivity(tm, buildActivitySummaryFromItems(turnItems))
 				} else {
 					populateMessageActivity(tm)
+					client.EnrichSubagentCollabContext(tm.Activity.Items, resolveTimelineHarness(tm.Harness, sess.Harness), sess.Model, sess.ReasoningEffort)
 				}
 			} else {
 				populateMessageActivity(tm)
+				client.EnrichSubagentCollabContext(tm.Activity.Items, resolveTimelineHarness(tm.Harness, sess.Harness), sess.Model, sess.ReasoningEffort)
 			}
 		}
 		if tid != "" {

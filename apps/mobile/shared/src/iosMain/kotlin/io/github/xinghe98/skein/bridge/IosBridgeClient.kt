@@ -25,6 +25,7 @@ import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
 import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.protocol.MemoryRecord
 import io.github.xinghe98.skein.protocol.MergeValidationResultDto
+import io.github.xinghe98.skein.protocol.ModelRoleConfig
 import io.github.xinghe98.skein.protocol.OfficeToolchainReport
 import io.github.xinghe98.skein.protocol.OrderedDiffFile
 import io.github.xinghe98.skein.protocol.OutlineHeadingDto
@@ -45,6 +46,9 @@ import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.QueueTurnResult
 import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
+import io.github.xinghe98.skein.protocol.ResolvedModelRole
+import io.github.xinghe98.skein.protocol.RolesListResult
+import io.github.xinghe98.skein.protocol.RolesSetResult
 import io.github.xinghe98.skein.protocol.SendTurnResult
 import io.github.xinghe98.skein.protocol.RPCError
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
@@ -1736,6 +1740,33 @@ class IosBridgeClient(
     override suspend fun cancelAppUpdateDownload(): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching { invokeUnit("CancelAppUpdateDownload") }
+        }
+
+    override suspend fun listRoles(
+        hostId: String,
+        refresh: Boolean,
+    ): Result<List<ResolvedModelRole>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = invokeString("ListRoles", arg(hostId), arg(refresh))
+                val res = ProtocolJson.decodeFromString<RolesListResult>(raw)
+                runCatching { refreshSnapshotInternal() }
+                res.roles
+            }
+        }
+
+    override suspend fun setRoles(
+        hostId: String,
+        roles: Map<String, ModelRoleConfig>,
+    ): Result<List<ResolvedModelRole>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val payload = ProtocolJson.encodeToString(roles)
+                val raw = invokeString("SetRoles", arg(hostId), arg(payload))
+                val res = ProtocolJson.decodeFromString<RolesSetResult>(raw)
+                runCatching { refreshSnapshotInternal() }
+                res.roles
+            }
         }
 
     override fun setLocale(localeTag: String) {

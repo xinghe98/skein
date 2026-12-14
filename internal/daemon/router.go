@@ -279,6 +279,7 @@ func isPeerAllowedMethod(method string) bool {
 		protocol.MethodPeerWait,
 		protocol.MethodPeerClaim,
 		protocol.MethodPeerHarnesses,
+		protocol.MethodPeerRoles,
 		protocol.MethodPeerSpawn,
 		protocol.MethodPeerPolicyGet:
 		return true
@@ -1117,6 +1118,34 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return s.orch.RefreshHarnessModels(ctx, params.Harness, params.Force)
 
+	case protocol.MethodRolesList:
+		if s.roleMgr == nil {
+			return protocol.RolesListResult{Roles: []protocol.ResolvedModelRole{}}, nil
+		}
+		var params protocol.RolesListParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		roles, err := s.roleMgr.ListResolvedRoles(ctx, params.Refresh)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.RolesListResult{Roles: roles}, nil
+
+	case protocol.MethodRolesSet:
+		if s.roleMgr == nil {
+			return nil, protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "role manager is unavailable", nil)
+		}
+		var params protocol.RolesSetParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		roles, err := s.roleMgr.SetRoles(ctx, params.Roles)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.RolesSetResult{Roles: roles}, nil
+
 	case protocol.MethodUsageSummary:
 		var params protocol.UsageSummaryParams
 		if err := decodeParams(rawParams, &params, false); err != nil {
@@ -1220,6 +1249,13 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 			return nil, err
 		}
 		return s.peerCoord.ListPeerHarnesses(ctx, principal.peerCaller(), params)
+
+	case protocol.MethodPeerRoles:
+		var params protocol.PeerRolesParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return s.peerCoord.ListPeerRoles(ctx, principal.peerCaller(), params)
 
 	case protocol.MethodPeerSpawn:
 		var params protocol.PeerSpawnParams

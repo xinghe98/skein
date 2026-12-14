@@ -371,11 +371,35 @@ func (d *PushDispatcher) handleEvent(env protocol.EventEnvelope) {
 
 	var items []outboundPushItem
 
+	// Load triggering session once for muted/archived/ephemeral filtering.
+	var (
+		triggerSess    protocol.Session
+		hasTriggerSess bool
+	)
+	triggerSID := alertSessionID
+	if triggerSID == "" {
+		triggerSID = strings.TrimSpace(env.SessionID)
+	}
+	if triggerSID != "" {
+		if s, sErr := d.store.GetSession(ctx, triggerSID); sErr == nil {
+			triggerSess = s
+			hasTriggerSess = true
+		}
+	}
+
 	// 1. Build sanitized alert pushes for eligible devices.
 	if wantAlert {
-		sess, sessErr := d.store.GetSession(ctx, alertSessionID)
-		if sessErr == nil && (sess.Muted || sess.Archived) {
-			// Muted or archived sessions never trigger remote alert pushes.
+		var (
+			sess    protocol.Session
+			sessErr error
+		)
+		if hasTriggerSess && triggerSID == alertSessionID {
+			sess = triggerSess
+		} else {
+			sess, sessErr = d.store.GetSession(ctx, alertSessionID)
+		}
+		if sessErr == nil && (sess.Muted || sess.Archived || (sess.Ephemeral && alertKind != protocol.PushEventApproval)) {
+			// Muted, archived, and non-approval ephemeral subagent sessions never trigger remote alert pushes.
 			wantAlert = false
 		}
 		if wantAlert {
@@ -410,6 +434,14 @@ func (d *PushDispatcher) handleEvent(env protocol.EventEnvelope) {
 	}
 
 	// 2. Build sanitized APNs Live Activity pushes for eligible iOS devices.
+	if wantLiveUpdate && hasTriggerSess && triggerSess.Ephemeral &&
+		env.Type != protocol.EventApprovalRequested &&
+		env.Type != protocol.EventApprovalResolved &&
+		triggerSess.Status != protocol.SessionWaitingApproval {
+		// Non-approval lifecycle transitions on ephemeral subagents must never trigger
+		// or dismiss iOS Live Activities (Dynamic Island).
+		wantLiveUpdate = false
+	}
 	if wantLiveUpdate {
 		var eligibleLA []store.StoredPushDevice
 		for _, dev := range devices {
@@ -715,10 +747,14 @@ func (d *PushDispatcher) computeSanitizedLiveState(ctx context.Context, triggerA
 		}
 	}
 
-	// Exclude muted and archived sessions completely.
+	// Exclude muted and archived sessions completely; exclude ephemeral subagents
+	// unless they actively have pending user approvals.
 	activeSessions := make([]protocol.Session, 0, len(sessions))
 	for _, sess := range sessions {
 		if strings.TrimSpace(sess.ID) == "" || sess.Muted || sess.Archived {
+			continue
+		}
+		if sess.Ephemeral && sess.Status != protocol.SessionWaitingApproval && len(approvalsBySession[sess.ID]) == 0 {
 			continue
 		}
 		activeSessions = append(activeSessions, sess)

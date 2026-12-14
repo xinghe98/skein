@@ -1,0 +1,389 @@
+package protocol
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+// Canonical built-in model role slugs (minimalist 4-role baseline).
+const (
+	BuiltinRoleDefault = "default"
+	BuiltinRoleFast    = "fast"
+	BuiltinRoleReview  = "review"
+	BuiltinRolePlan    = "plan"
+
+	MaxRoleNameLen   = 32
+	MaxRoleWhenRunes = 160
+	MaxRoleFallbacks = 4
+	MaxCustomRoles   = 32
+)
+
+// BuiltinRoleNames returns the canonical built-in model role slugs in stable UI order.
+func BuiltinRoleNames() []string {
+	return []string{
+		BuiltinRoleDefault,
+		BuiltinRoleFast,
+		BuiltinRoleReview,
+		BuiltinRolePlan,
+	}
+}
+
+// NormalizeRoleName canonicalizes a role identifier to trimmed lowercase.
+func NormalizeRoleName(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+// IsBuiltinRole reports whether raw matches one of the 4 built-in role slots.
+func IsBuiltinRole(raw string) bool {
+	switch NormalizeRoleName(raw) {
+	case BuiltinRoleDefault, BuiltinRoleFast, BuiltinRoleReview, BuiltinRolePlan:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateRoleName validates a role slug against ^[a-z0-9][a-z0-9_-]{0,31}$.
+func ValidateRoleName(raw string) error {
+	name := NormalizeRoleName(raw)
+	if name == "" {
+		return NewRPCError(CodeInvalidParams, ErrInvalidParams, "role name is required", nil)
+	}
+	if len(name) > MaxRoleNameLen {
+		return NewRPCError(
+			CodeInvalidParams,
+			ErrInvalidParams,
+			fmt.Sprintf("role name %q exceeds maximum length %d", raw, MaxRoleNameLen),
+			map[string]any{"role": raw, "max_len": MaxRoleNameLen},
+		)
+	}
+	for i := 0; i < len(name); i++ {
+		ch := name[i]
+		isLowerAlpha := ch >= 'a' && ch <= 'z'
+		isDigit := ch >= '0' && ch <= '9'
+		if i == 0 {
+			if !isLowerAlpha && !isDigit {
+				return NewRPCError(
+					CodeInvalidParams,
+					ErrInvalidParams,
+					fmt.Sprintf("invalid role name %q (must start with a-z or 0-9)", raw),
+					map[string]any{"role": raw},
+				)
+			}
+			continue
+		}
+		if !isLowerAlpha && !isDigit && ch != '-' && ch != '_' {
+			return NewRPCError(
+				CodeInvalidParams,
+				ErrInvalidParams,
+				fmt.Sprintf("invalid role name %q (allowed characters: a-z, 0-9, -, _)", raw),
+				map[string]any{"role": raw},
+			)
+		}
+	}
+	return nil
+}
+
+// IsStructuredHarness reports whether h is one of the 5 structured agent harnesses
+// eligible for model role routing (excluding the raw PTY escape hatch).
+func IsStructuredHarness(h HarnessKind) bool {
+	switch HarnessKind(strings.ToLower(strings.TrimSpace(string(h)))) {
+	case HarnessCodex, HarnessOMP, HarnessOpenCode, HarnessAntigravity, HarnessDroid:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidRoleEffort reports whether raw is empty or one of Skein's canonical effort tiers.
+func IsValidRoleEffort(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidRoleAccessMode reports whether mode is empty or one of the 4 canonical AccessModes.
+func IsValidRoleAccessMode(mode AccessMode) bool {
+	switch AccessMode(strings.ToLower(strings.TrimSpace(string(mode)))) {
+	case "", AccessPlan, AccessAsk, AccessAutoEdit, AccessFullAuto:
+		return true
+	default:
+		return false
+	}
+}
+
+// DefaultRoleEphemeral returns the default ephemeral lifecycle flag for role when
+// no explicit override is configured. `default` and `plan` remain visible regular
+// sessions; `fast`, `review`, and user-defined subagent roles default to ephemeral
+// (hidden from main sidebar list, auto-slept on completion).
+func DefaultRoleEphemeral(role string) bool {
+	switch NormalizeRoleName(role) {
+	case BuiltinRoleDefault, BuiltinRolePlan:
+		return false
+	default:
+		return true
+	}
+}
+
+// DefaultRoleAccessMode returns the default access mode for role when not explicitly overridden.
+func DefaultRoleAccessMode(role string) AccessMode {
+	switch NormalizeRoleName(role) {
+	case BuiltinRoleReview, BuiltinRolePlan:
+		return AccessPlan
+	default:
+		return ""
+	}
+}
+
+// ModelRoleTarget binds a specific structured harness, model identifier, and optional effort tier.
+type ModelRoleTarget struct {
+	Harness HarnessKind `json:"harness"`
+	Model   string      `json:"model,omitempty"`
+	Effort  string      `json:"effort,omitempty"`
+}
+
+// Normalized returns a trimmed, lowercased-harness/effort copy of t.
+func (t ModelRoleTarget) Normalized() ModelRoleTarget {
+	return ModelRoleTarget{
+		Harness: HarnessKind(strings.ToLower(strings.TrimSpace(string(t.Harness)))),
+		Model:   strings.TrimSpace(t.Model),
+		Effort:  strings.ToLower(strings.TrimSpace(t.Effort)),
+	}
+}
+
+// IsEmpty reports whether both Harness and Model are empty.
+func (t ModelRoleTarget) IsEmpty() bool {
+	n := t.Normalized()
+	return n.Harness == "" && n.Model == ""
+}
+
+// Validate checks that a non-empty ModelRoleTarget references a valid structured harness and effort tier.
+func (t ModelRoleTarget) Validate(roleName string, allowEmpty bool) error {
+	n := t.Normalized()
+	if n.Harness == "" && n.Model == "" && n.Effort == "" {
+		if allowEmpty {
+			return nil
+		}
+		return NewRPCError(
+			CodeInvalidParams,
+			ErrInvalidParams,
+			fmt.Sprintf("role %q fallback target must specify harness", roleName),
+			map[string]any{"role": roleName},
+		)
+	}
+	if !IsStructuredHarness(n.Harness) {
+		return NewRPCError(
+			CodeInvalidParams,
+			ErrInvalidParams,
+			fmt.Sprintf("role %q has invalid harness %q (allowed: codex, omp, opencode, agy, droid)", roleName, t.Harness),
+			map[string]any{"role": roleName, "harness": string(t.Harness)},
+		)
+	}
+	if !IsValidRoleEffort(n.Effort) {
+		return NewRPCError(
+			CodeInvalidParams,
+			ErrInvalidParams,
+			fmt.Sprintf("role %q has invalid effort %q", roleName, t.Effort),
+			map[string]any{"role": roleName, "effort": t.Effort},
+		)
+	}
+	return nil
+}
+
+// ModelRoleConfig defines a persisted user/host configuration for one model role.
+type ModelRoleConfig struct {
+	Harness    HarnessKind       `json:"harness,omitempty"`
+	Model      string            `json:"model,omitempty"`
+	Effort     string            `json:"effort,omitempty"`
+	AccessMode AccessMode        `json:"access_mode,omitempty"`
+	When       string            `json:"when,omitempty"`
+	Ephemeral  *bool             `json:"ephemeral,omitempty"`
+	Fallback   []ModelRoleTarget `json:"fallback,omitempty"`
+}
+
+// PrimaryTarget returns the role's primary (Harness, Model, Effort) triple.
+func (c ModelRoleConfig) PrimaryTarget() ModelRoleTarget {
+	return ModelRoleTarget{
+		Harness: c.Harness,
+		Model:   c.Model,
+		Effort:  c.Effort,
+	}.Normalized()
+}
+
+// HasTarget reports whether a primary harness target is configured.
+func (c ModelRoleConfig) HasTarget() bool {
+	return c.PrimaryTarget().Harness != ""
+}
+
+// EffectiveEphemeral returns the resolved ephemeral lifecycle policy for roleName.
+func (c ModelRoleConfig) EffectiveEphemeral(roleName string) bool {
+	if c.Ephemeral != nil {
+		return *c.Ephemeral
+	}
+	return DefaultRoleEphemeral(roleName)
+}
+
+// EffectiveAccessMode returns the resolved default access mode for roleName.
+func (c ModelRoleConfig) EffectiveAccessMode(roleName string) AccessMode {
+	if mode := AccessMode(strings.ToLower(strings.TrimSpace(string(c.AccessMode)))); mode != "" {
+		return mode
+	}
+	return DefaultRoleAccessMode(roleName)
+}
+
+// Clone returns a deep copy of c.
+func (c ModelRoleConfig) Clone() ModelRoleConfig {
+	cp := c
+	if c.Ephemeral != nil {
+		v := *c.Ephemeral
+		cp.Ephemeral = &v
+	}
+	if len(c.Fallback) > 0 {
+		cp.Fallback = slices.Clone(c.Fallback)
+	}
+	return cp
+}
+
+// Normalized returns a cleaned copy of c with canonical lowercase harness/effort/access_mode
+// and bounded routing hint text.
+func (c ModelRoleConfig) Normalized() ModelRoleConfig {
+	cp := c.Clone()
+	primary := cp.PrimaryTarget()
+	cp.Harness = primary.Harness
+	cp.Model = primary.Model
+	cp.Effort = primary.Effort
+	cp.AccessMode = AccessMode(strings.ToLower(strings.TrimSpace(string(cp.AccessMode))))
+	cp.When = strings.TrimSpace(cp.When)
+	if utf8.RuneCountInString(cp.When) > MaxRoleWhenRunes {
+		runes := []rune(cp.When)
+		cp.When = strings.TrimSpace(string(runes[:MaxRoleWhenRunes]))
+	}
+	if len(cp.Fallback) > 0 {
+		out := make([]ModelRoleTarget, 0, len(cp.Fallback))
+		for _, fb := range cp.Fallback {
+			n := fb.Normalized()
+			if n.Harness == "" && n.Model == "" && n.Effort == "" {
+				continue
+			}
+			out = append(out, n)
+		}
+		cp.Fallback = out
+	}
+	return cp
+}
+
+// Validate verifies all fields of c for roleName. Built-in roles may leave Harness empty
+// (representing an unconfigured slot); custom roles must specify a valid primary target.
+func (c ModelRoleConfig) Validate(roleName string) error {
+	if err := ValidateRoleName(roleName); err != nil {
+		return err
+	}
+	normName := NormalizeRoleName(roleName)
+	n := c.Normalized()
+	allowEmpty := IsBuiltinRole(normName)
+	if err := n.PrimaryTarget().Validate(normName, allowEmpty); err != nil {
+		return err
+	}
+	if !IsValidRoleAccessMode(n.AccessMode) {
+		return NewRPCError(
+			CodeInvalidParams,
+			ErrInvalidParams,
+			fmt.Sprintf("role %q has invalid access_mode %q (allowed: plan, ask, auto_edit, full_auto)", normName, n.AccessMode),
+			map[string]any{"role": normName, "access_mode": string(n.AccessMode)},
+		)
+	}
+	if len(n.Fallback) > MaxRoleFallbacks {
+		return NewRPCError(
+			CodeInvalidParams,
+			ErrInvalidParams,
+			fmt.Sprintf("role %q exceeds max %d fallback targets", normName, MaxRoleFallbacks),
+			map[string]any{"role": normName, "max_fallbacks": MaxRoleFallbacks},
+		)
+	}
+	for i, fb := range n.Fallback {
+		if err := fb.Validate(normName, false); err != nil {
+			return NewRPCError(
+				CodeInvalidParams,
+				ErrInvalidParams,
+				fmt.Sprintf("role %q fallback[%d]: %s", normName, i, err.Error()),
+				map[string]any{"role": normName, "fallback_index": i},
+			)
+		}
+	}
+	return nil
+}
+
+// ResolvedModelRole is the host-evaluated view of a model role returned by roles.list,
+// roles.set, roles.updated, and peer.roles.
+type ResolvedModelRole struct {
+	Name              string            `json:"name"`
+	Builtin           bool              `json:"builtin"`
+	Configured        bool              `json:"configured"`
+	Target            ModelRoleTarget   `json:"target,omitempty"`
+	Fallback          []ModelRoleTarget `json:"fallback,omitempty"`
+	EffectiveTarget   ModelRoleTarget   `json:"effective_target,omitempty"`
+	FallbackUsed      bool              `json:"fallback_used,omitempty"`
+	Available         bool              `json:"available"`
+	UnavailableReason string            `json:"unavailable_reason,omitempty"`
+	AccessMode        AccessMode        `json:"access_mode,omitempty"`
+	When              string            `json:"when,omitempty"`
+	Ephemeral         bool              `json:"ephemeral"`
+}
+
+// SubagentRunMeta carries structured harness/model/cost/throughput/handoff telemetry
+// embedded inside a parent session's canonical WorkLogPayload for Skein-managed subagents.
+type SubagentRunMeta struct {
+	ChildSessionID  string      `json:"child_session_id,omitempty"`
+	Role            string      `json:"role,omitempty"`
+	Harness         HarnessKind `json:"harness,omitempty"`
+	Model           string      `json:"model,omitempty"`
+	ReasoningEffort string      `json:"reasoning_effort,omitempty"`
+	Ephemeral       bool        `json:"ephemeral,omitempty"`
+	Prompt          string      `json:"prompt,omitempty"`
+	FinalReply      string      `json:"final_reply,omitempty"`
+	DurationMs      int64       `json:"duration_ms,omitempty"`
+	ActiveStreamMs  int64       `json:"active_stream_ms,omitempty"`
+	TTFTMs          int64       `json:"ttft_ms,omitempty"`
+	TokensPerSec    float64     `json:"tokens_per_sec,omitempty"`
+	Usage           *TokenUsage `json:"usage,omitempty"`
+}
+
+// RolesListParams requests resolved host model roles.
+type RolesListParams struct {
+	Refresh bool `json:"refresh,omitempty"`
+}
+
+// RolesListResult returns all built-in and custom model roles resolved against live host catalogs.
+type RolesListResult struct {
+	Roles []ResolvedModelRole `json:"roles"`
+}
+
+// RolesSetParams replaces the host's configured model role map atomically.
+type RolesSetParams struct {
+	Roles map[string]ModelRoleConfig `json:"roles"`
+}
+
+// RolesSetResult returns the updated resolved model roles after atomic persistence.
+type RolesSetResult struct {
+	Roles []ResolvedModelRole `json:"roles"`
+}
+
+// RolesUpdatedPayload is broadcast via NotifyRolesUpdated whenever host model roles change.
+type RolesUpdatedPayload struct {
+	Roles []ResolvedModelRole `json:"roles"`
+}
+
+// PeerRolesParams queries available configured roles visible to a peer session.
+type PeerRolesParams struct {
+	ProjectID string `json:"project_id,omitempty"`
+}
+
+// PeerRolesResult returns configured roles resolved for peer delegation (`skeind peer roles`).
+type PeerRolesResult struct {
+	Roles []ResolvedModelRole `json:"roles"`
+}

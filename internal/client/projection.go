@@ -37,15 +37,16 @@ const (
 // HostState represents the projected connection, sync cursor, error, and capability
 // snapshot for a single registered skeind host.
 type HostState struct {
-	Host          protocol.HostInfo           `json:"host"`
-	ActiveMode    protocol.TransportMode      `json:"active_mode"`
-	Phase         ConnectionPhase             `json:"phase"`
-	SyncLocalSeq  uint64                      `json:"sync_local_seq"`
-	SyncTargetSeq uint64                      `json:"sync_target_seq"`
-	LastError     *protocol.RPCError          `json:"last_error,omitempty"`
-	Harnesses     []protocol.HarnessInfo      `json:"harnesses,omitempty"`
-	HostedUpdates []protocol.AppUpdateRelease `json:"hosted_updates,omitempty"`
-	UpdatesDir    string                      `json:"updates_dir,omitempty"`
+	Host          protocol.HostInfo            `json:"host"`
+	ActiveMode    protocol.TransportMode       `json:"active_mode"`
+	Phase         ConnectionPhase              `json:"phase"`
+	SyncLocalSeq  uint64                       `json:"sync_local_seq"`
+	SyncTargetSeq uint64                       `json:"sync_target_seq"`
+	LastError     *protocol.RPCError           `json:"last_error,omitempty"`
+	Harnesses     []protocol.HarnessInfo       `json:"harnesses,omitempty"`
+	Roles         []protocol.ResolvedModelRole `json:"roles,omitempty"`
+	HostedUpdates []protocol.AppUpdateRelease  `json:"hosted_updates,omitempty"`
+	UpdatesDir    string                       `json:"updates_dir,omitempty"`
 }
 
 // OptimisticMessage represents a locally submitted prompt or mid-turn steer bubble
@@ -314,6 +315,9 @@ type optimisticRecord struct {
 
 type cachedActivityEntry struct {
 	rev     uint64
+	harness protocol.HarnessKind
+	model   string
+	effort  string
 	summary *ActivitySummary
 }
 
@@ -348,6 +352,7 @@ type projectionStore struct {
 	sessionLastProjectedSeq     map[string]uint64
 	sessionLatestStatus         map[string]protocol.SessionStatus
 	sessionStatusSeq            map[string]uint64
+	sessionLastTurnHarnessSeq   map[string]uint64
 	sessionSyntheticPlaceholder map[string]bool
 	sessionAppliedSeqs          map[string]map[uint64]uint64
 	sessionAppliedFloor         map[string]uint64
@@ -409,6 +414,7 @@ func newProjectionStore() *projectionStore {
 		sessionLastProjectedSeq:     make(map[string]uint64),
 		sessionLatestStatus:         make(map[string]protocol.SessionStatus),
 		sessionStatusSeq:            make(map[string]uint64),
+		sessionLastTurnHarnessSeq:   make(map[string]uint64),
 		sessionSyntheticPlaceholder: make(map[string]bool),
 		sessionAppliedSeqs:          make(map[string]map[uint64]uint64),
 		sessionAppliedFloor:         make(map[string]uint64),
@@ -480,10 +486,25 @@ func (ps *projectionStore) cachedActivitySummary(sid string, tl *SessionTimeline
 		}
 		return nil
 	}
+	var (
+		sessHarness protocol.HarnessKind
+		sessModel   string
+		sessEffort  string
+	)
+	if sess, ok := ps.sessions[sid]; ok {
+		sessHarness = sess.Harness
+		sessModel = sess.Model
+		sessEffort = sess.ReasoningEffort
+	}
 	curRev := ps.activityRev[sid]
 	if curRev > 0 {
 		ps.activityCacheMu.Lock()
-		if entry, ok := ps.activityCache[sid]; ok && entry.rev == curRev && entry.summary != nil {
+		if entry, ok := ps.activityCache[sid]; ok &&
+			entry.rev == curRev &&
+			entry.harness == sessHarness &&
+			entry.model == sessModel &&
+			entry.effort == sessEffort &&
+			entry.summary != nil {
 			cached := entry.summary
 			ps.activityCacheMu.Unlock()
 			return cloneActivitySummary(cached)
@@ -492,15 +513,60 @@ func (ps *projectionStore) cachedActivitySummary(sid string, tl *SessionTimeline
 	}
 
 	sum := SummarizeActivity(tl.ToolCalls, tl.WorkLog)
+	enrichActivitySummaryForTimeline(sum.Items, tl, sessHarness, sessModel, sessEffort)
 	if curRev > 0 {
 		ps.activityCacheMu.Lock()
-		if existing, ok := ps.activityCache[sid]; !ok || existing.rev != curRev {
-			ps.activityCache[sid] = cachedActivityEntry{rev: curRev, summary: &sum}
+		if existing, ok := ps.activityCache[sid]; !ok ||
+			existing.rev != curRev ||
+			existing.harness != sessHarness ||
+			existing.model != sessModel ||
+			existing.effort != sessEffort {
+			ps.activityCache[sid] = cachedActivityEntry{
+				rev:     curRev,
+				harness: sessHarness,
+				model:   sessModel,
+				effort:  sessEffort,
+				summary: &sum,
+			}
 		}
 		ps.activityCacheMu.Unlock()
 		return cloneActivitySummary(&sum)
 	}
 	return &sum
+}
+
+func enrichActivitySummaryForTimeline(
+	items []ActivityItem,
+	tl *SessionTimeline,
+	sessionHarness protocol.HarnessKind,
+	sessionModel string,
+	sessionEffort string,
+) {
+	if len(items) == 0 {
+		return
+	}
+	for i := range items {
+		if items[i].Collab == nil {
+			continue
+		}
+		effHarness := sessionHarness
+		effModel := sessionModel
+		effEffort := sessionEffort
+		if tl != nil {
+			if tid := strings.TrimSpace(items[i].TurnID); tid != "" {
+				if th := turnHarnessForTimeline(tl, tid); th != "" {
+					effHarness = th
+				}
+				if ts, ok := tl.Turns[tid]; ok && strings.TrimSpace(ts.Model) != "" {
+					effModel = strings.TrimSpace(ts.Model)
+				}
+			}
+		}
+		if effHarness != sessionHarness || (effModel != "" && sessionModel != "" && effModel != sessionModel) {
+			effEffort = ""
+		}
+		EnrichSubagentCollabContext(items[i:i+1], effHarness, effModel, effEffort)
+	}
 }
 
 func (ps *projectionStore) beginEventBatch() {
@@ -933,6 +999,7 @@ func (ps *projectionStore) checkAndRecordSessionSeqFP(sid string, seq, fp uint64
 		ps.sessionLastProjectedSeq[sid] = recomputedMax
 		delete(ps.sessionLatestStatus, sid)
 		delete(ps.sessionStatusSeq, sid)
+		delete(ps.sessionLastTurnHarnessSeq, sid)
 		delete(ps.sessionSyntheticPlaceholder, sid)
 		if sess, ok := ps.sessions[sid]; ok && sess.LastSeq >= seq {
 			sess.LastSeq = recomputedMax
@@ -1000,6 +1067,7 @@ func (ps *projectionStore) evictSessionProjection(sessionID string) {
 	delete(ps.sessionLastProjectedSeq, targetID)
 	delete(ps.sessionLatestStatus, targetID)
 	delete(ps.sessionStatusSeq, targetID)
+	delete(ps.sessionLastTurnHarnessSeq, targetID)
 	delete(ps.sessionSyntheticPlaceholder, targetID)
 	delete(ps.sessionAppliedSeqs, targetID)
 	delete(ps.sessionAppliedFloor, targetID)
@@ -1059,11 +1127,29 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 		ps.sessionStatusSeq[sess.ID] > sess.LastSeq &&
 		ps.sessionLatestStatus[sess.ID] != ""
 
+	existing, hadExisting := ps.sessions[sess.ID]
+	if hadExisting {
+		if strings.TrimSpace(sess.Role) == "" && strings.TrimSpace(existing.Role) != "" {
+			sess.Role = existing.Role
+		}
+		if sess.LastTurnHarness == "" && existing.LastTurnHarness != "" {
+			sess.LastTurnHarness = existing.LastTurnHarness
+		}
+	}
+
 	if hasNewerLiveStatus {
 		delete(ps.sessionSyntheticPlaceholder, sess.ID)
 		sess.Status = ps.sessionLatestStatus[sess.ID]
-		if existing, ok := ps.sessions[sess.ID]; ok && existing.LastSeq > sess.LastSeq {
-			sess.LastSeq = existing.LastSeq
+		if hadExisting {
+			if existing.LastSeq > sess.LastSeq {
+				sess.LastSeq = existing.LastSeq
+			}
+			if existing.LastTurnHarness != "" && ps.sessionLastTurnHarnessSeq[sess.ID] > authLastSeq {
+				sess.LastTurnHarness = existing.LastTurnHarness
+			}
+			if existing.Ephemeral {
+				sess.Ephemeral = true
+			}
 		}
 		if maxProj := ps.sessionLastProjectedSeq[sess.ID]; maxProj > sess.LastSeq {
 			sess.LastSeq = maxProj
@@ -1075,6 +1161,9 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 			if sess.LastSeq > ps.sessionStatusSeq[sess.ID] {
 				ps.sessionStatusSeq[sess.ID] = sess.LastSeq
 			}
+		}
+		if sess.LastTurnHarness != "" && authLastSeq > ps.sessionLastTurnHarnessSeq[sess.ID] {
+			ps.sessionLastTurnHarnessSeq[sess.ID] = authLastSeq
 		}
 		if sess.Status == protocol.SessionIdle && authLastSeq > 0 {
 			ps.clearTimelineStreamingUpToSeq(sess.ID, tl, authLastSeq)
@@ -1362,6 +1451,9 @@ func (ps *projectionStore) applySessionHistoryEventsCore(
 			curSess.Unread = prevSess.Unread
 			curSess.Muted = prevSess.Muted
 			curSess.Pinned = prevSess.Pinned
+			if prevSess.LastTurnHarness != "" {
+				curSess.LastTurnHarness = prevSess.LastTurnHarness
+			}
 			if prevSess.LastSeq > curSess.LastSeq {
 				curSess.LastSeq = prevSess.LastSeq
 			}
@@ -1459,6 +1551,9 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				if sess.Status != "" {
 					ps.recordAuthoritativeStatus(sess.ID, ev.Seq, sess.Status)
 				}
+				if sess.LastTurnHarness != "" && ev.Seq > ps.sessionLastTurnHarnessSeq[sess.ID] {
+					ps.sessionLastTurnHarnessSeq[sess.ID] = ev.Seq
+				}
 			}
 			tl := ps.ensureTimeline(sess.ID)
 			if ev.Type == protocol.EventSessionUpdated && !isHistoricalBackfill {
@@ -1521,8 +1616,21 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				Timestamp:   ev.Timestamp,
 			})
 			ps.recordTurnStarted(tl, sid, turnID, ev.Timestamp)
+			if p.Harness != "" && (len(tl.ToolCalls) > 0 || len(tl.WorkLog) > 0) {
+				ps.bumpActivityRev(sid)
+			}
 			isHistorical := ps.isHistoricalStatusEvent(sid, ev.Seq)
 			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
+				turnHarness := p.Harness
+				if turnHarness == "" {
+					turnHarness = s.Harness
+				}
+				if turnHarness != "" && (ev.Seq == 0 || ev.Seq >= ps.sessionLastTurnHarnessSeq[sid]) {
+					s.LastTurnHarness = turnHarness
+					if ev.Seq > ps.sessionLastTurnHarnessSeq[sid] {
+						ps.sessionLastTurnHarnessSeq[sid] = ev.Seq
+					}
+				}
 				if !isHistorical {
 					s.Status = protocol.SessionRunning
 					s.Unread = false
@@ -1655,6 +1763,9 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				prev.DurationMs = p.DurationMs
 				if m := strings.TrimSpace(p.Model); m != "" {
 					prev.Model = m
+					if len(tl.ToolCalls) > 0 || len(tl.WorkLog) > 0 {
+						ps.bumpActivityRev(sid)
+					}
 				}
 				if ev.Seq > 0 {
 					prev.CompletedSeq = ev.Seq
@@ -1672,6 +1783,19 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				nextStatus = protocol.SessionError
 			}
 			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
+				turnHarness := p.Harness
+				if turnHarness == "" && turnID != "" {
+					turnHarness = turnHarnessForTimeline(tl, turnID)
+				}
+				if turnHarness == "" {
+					turnHarness = s.Harness
+				}
+				if turnHarness != "" && (ev.Seq == 0 || ev.Seq >= ps.sessionLastTurnHarnessSeq[sid]) {
+					s.LastTurnHarness = turnHarness
+					if ev.Seq > ps.sessionLastTurnHarnessSeq[sid] {
+						ps.sessionLastTurnHarnessSeq[sid] = ev.Seq
+					}
+				}
 				if !isHistorical {
 					s.Status = nextStatus
 					if nextStatus != protocol.SessionError && sr != "cancelled" {
@@ -1888,14 +2012,12 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			p.TurnID = strings.TrimSpace(ev.TurnID)
 		}
 		p.FilePaths = slices.Clone(p.FilePaths)
+		p.Subagent = cloneSubagentRunMeta(p.Subagent)
 		tl := ps.ensureTimeline(sid)
 		if p.EntryID != "" {
 			idx := findWorkLogIndexReverse(tl.WorkLog, p.EntryID)
 			if idx >= 0 {
-				if p.TurnID == "" {
-					p.TurnID = tl.WorkLog[idx].TurnID
-				}
-				tl.WorkLog[idx] = p
+				tl.WorkLog[idx] = mergeWorkLogPayload(tl.WorkLog[idx], p)
 				ps.bumpActivityRev(sid)
 				ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 				return
@@ -3196,6 +3318,19 @@ func cloneHarnesses(in []protocol.HarnessInfo) []protocol.HarnessInfo {
 	return out
 }
 
+func cloneResolvedModelRoles(in []protocol.ResolvedModelRole) []protocol.ResolvedModelRole {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]protocol.ResolvedModelRole, len(in))
+	for i, r := range in {
+		cp := r
+		cp.Fallback = slices.Clone(r.Fallback)
+		out[i] = cp
+	}
+	return out
+}
+
 func cloneAppUpdateReleases(in []protocol.AppUpdateRelease) []protocol.AppUpdateRelease {
 	if len(in) == 0 {
 		return nil
@@ -3208,6 +3343,7 @@ func cloneHostState(hs HostState) HostState {
 	cp.Host.AddressCandidates = slices.Clone(hs.Host.AddressCandidates)
 	cp.LastError = cloneRPCError(hs.LastError)
 	cp.Harnesses = cloneHarnesses(hs.Harnesses)
+	cp.Roles = cloneResolvedModelRoles(hs.Roles)
 	cp.HostedUpdates = cloneAppUpdateReleases(hs.HostedUpdates)
 	return cp
 }
@@ -3235,6 +3371,12 @@ func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
 	if strings.TrimSpace(incoming.ParentSessionID) != "" {
 		merged.ParentSessionID = incoming.ParentSessionID
 	}
+	if strings.TrimSpace(incoming.Role) != "" {
+		merged.Role = incoming.Role
+	}
+	if incoming.Ephemeral {
+		merged.Ephemeral = true
+	}
 	if strings.TrimSpace(incoming.Title) != "" {
 		merged.Title = incoming.Title
 	}
@@ -3244,6 +3386,9 @@ func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
 			harnessSwitched = true
 		}
 		merged.Harness = incoming.Harness
+	}
+	if incoming.LastTurnHarness != "" {
+		merged.LastTurnHarness = incoming.LastTurnHarness
 	}
 	if strings.TrimSpace(incoming.Model) != "" {
 		merged.Model = incoming.Model
@@ -3689,6 +3834,7 @@ func cloneTimelineWithSummary(tl *SessionTimeline, precomputedSummary *ActivityS
 	for i, w := range tl.WorkLog {
 		wCopy := w
 		wCopy.FilePaths = slices.Clone(w.FilePaths)
+		wCopy.Subagent = cloneSubagentRunMeta(w.Subagent)
 		cp.WorkLog[i] = wCopy
 	}
 	for i, tc := range tl.ToolCalls {

@@ -61,6 +61,74 @@ type AppConfig struct {
 	Peer           PeerConfig               `toml:"peer" json:"peer"`
 	Plugins        PluginsConfig            `toml:"plugins" json:"plugins"`
 	Harnesses      map[string]HarnessConfig `toml:"harnesses" json:"harnesses,omitempty"`
+	Roles          map[string]RoleConfig    `toml:"roles" json:"roles,omitempty"`
+}
+
+// RoleTarget specifies one concrete (harness, model, effort) binding inside a role's fallback chain.
+type RoleTarget struct {
+	Harness string `toml:"harness" json:"harness"`
+	Model   string `toml:"model" json:"model,omitempty"`
+	Effort  string `toml:"effort" json:"effort,omitempty"`
+}
+
+// RoleConfig mirrors a `[roles.<name>]` table in ~/.skein/config.toml.
+type RoleConfig struct {
+	Harness    string       `toml:"harness" json:"harness,omitempty"`
+	Model      string       `toml:"model" json:"model,omitempty"`
+	Effort     string       `toml:"effort" json:"effort,omitempty"`
+	AccessMode string       `toml:"access_mode" json:"access_mode,omitempty"`
+	When       string       `toml:"when" json:"when,omitempty"`
+	Ephemeral  *bool        `toml:"ephemeral" json:"ephemeral,omitempty"`
+	Fallback   []RoleTarget `toml:"fallback" json:"fallback,omitempty"`
+}
+
+// ToProtocol converts RoleConfig into its canonical protocol.ModelRoleConfig representation.
+func (r RoleConfig) ToProtocol() protocol.ModelRoleConfig {
+	var ep *bool
+	if r.Ephemeral != nil {
+		v := *r.Ephemeral
+		ep = &v
+	}
+	var fallbacks []protocol.ModelRoleTarget
+	if len(r.Fallback) > 0 {
+		fallbacks = make([]protocol.ModelRoleTarget, 0, len(r.Fallback))
+		for _, fb := range r.Fallback {
+			fallbacks = append(fallbacks, protocol.ModelRoleTarget{
+				Harness: protocol.HarnessKind(fb.Harness),
+				Model:   fb.Model,
+				Effort:  fb.Effort,
+			}.Normalized())
+		}
+	}
+	return protocol.ModelRoleConfig{
+		Harness:    protocol.HarnessKind(r.Harness),
+		Model:      r.Model,
+		Effort:     r.Effort,
+		AccessMode: protocol.AccessMode(r.AccessMode),
+		When:       r.When,
+		Ephemeral:  ep,
+		Fallback:   fallbacks,
+	}.Normalized()
+}
+
+// ToProtocolRoles converts AppConfig.Roles (reconciled with legacy default_harness/model/effort)
+// into a canonical protocol role configuration map.
+func (c AppConfig) ToProtocolRoles() map[string]protocol.ModelRoleConfig {
+	out := make(map[string]protocol.ModelRoleConfig, len(c.Roles)+1)
+	for rawName, rc := range c.Roles {
+		name := protocol.NormalizeRoleName(rawName)
+		if name == "" {
+			continue
+		}
+		out[name] = rc.ToProtocol()
+	}
+	if def, ok := out[protocol.BuiltinRoleDefault]; (!ok || !def.HasTarget()) && strings.TrimSpace(c.DefaultHarness) != "" {
+		def.Harness = protocol.HarnessKind(strings.ToLower(strings.TrimSpace(c.DefaultHarness)))
+		def.Model = strings.TrimSpace(c.DefaultModel)
+		def.Effort = strings.ToLower(strings.TrimSpace(c.DefaultEffort))
+		out[protocol.BuiltinRoleDefault] = def.Normalized()
+	}
+	return out
 }
 
 // PluginsConfig configures built-in and user plugin enablement.
@@ -206,6 +274,7 @@ func DefaultConfig() AppConfig {
 			WakeCooldownSec: protocol.PeerDefaultWakeCooldownSec,
 		},
 		Harnesses: map[string]HarnessConfig{},
+		Roles:     map[string]RoleConfig{},
 	}
 }
 
@@ -377,6 +446,22 @@ wake_cooldown_sec = 5
 # [plugins]
 # disabled = ["flash", "which-key"]
 
+# 可选模型角色映射（跨 Harness 子 Agent 省 Token 路由） / Optional cross-harness model roles:
+# [roles.fast]
+# harness = "omp"
+# model = "deepseek/deepseek-chat"
+# effort = "low"
+# when = "Simple repetitive edits, boilerplate, bulk inspection"
+# ephemeral = true
+# fallback = [{ harness = "agy", model = "gemini-3-flash", effort = "low" }]
+#
+# [roles.review]
+# harness = "codex"
+# model = "gpt-5.3-codex"
+# effort = "medium"
+# access_mode = "plan"
+# when = "Independent read-only code and diff review"
+#
 # 可选 Harness 可执行文件路径覆盖 / Optional harness binary overrides:
 # [harnesses.agy]
 # binary = "agy" # Antigravity args are locked to: acp --stdio --disable-telemetry
@@ -559,6 +644,7 @@ func (m *Manager) Reload() (*Snapshot, []Diagnostic, error) {
 	normalizeHarnesses(cfg.Harnesses)
 	cfg.DefaultModel = strings.TrimSpace(cfg.DefaultModel)
 	cfg.DefaultEffort = strings.ToLower(strings.TrimSpace(cfg.DefaultEffort))
+	cfg.Roles = normalizeRoles(cfg.Roles, &cfg)
 	cfg.StarredModels = normalizeStarredModels(cfg.StarredModels)
 	cfg.Plugins.Disabled = normalizeDisabledPlugins(cfg.Plugins.Disabled)
 
@@ -906,6 +992,8 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 		})
 	}
 
+	diags = append(diags, validateRolesConfig(file, raw, cfg.Roles)...)
+
 	return diags
 }
 
@@ -937,14 +1025,164 @@ func isAllowedKnownContainerKey(md toml.MetaData, k toml.Key) bool {
 	}
 	if len(k) == 1 {
 		switch k[0] {
-		case "layout", "daemon", "notifications", "approval", "peer", "plugins", "harnesses":
+		case "layout", "daemon", "notifications", "approval", "peer", "plugins", "harnesses", "roles":
 			return true
 		}
 	}
-	if len(k) == 2 && k[0] == "harnesses" && strings.TrimSpace(k[1]) != "" {
+	if len(k) == 2 && (k[0] == "harnesses" || k[0] == "roles") && strings.TrimSpace(k[1]) != "" {
 		return true
 	}
 	return false
+}
+
+func normalizeRoles(raw map[string]RoleConfig, cfg *AppConfig) map[string]RoleConfig {
+	out := make(map[string]RoleConfig, len(raw)+1)
+	for rawName, rc := range raw {
+		name := protocol.NormalizeRoleName(rawName)
+		if name == "" {
+			continue
+		}
+		norm := RoleConfig{
+			Harness:    strings.ToLower(strings.TrimSpace(rc.Harness)),
+			Model:      strings.TrimSpace(rc.Model),
+			Effort:     strings.ToLower(strings.TrimSpace(rc.Effort)),
+			AccessMode: strings.ToLower(strings.TrimSpace(rc.AccessMode)),
+			When:       strings.TrimSpace(rc.When),
+		}
+		if rc.Ephemeral != nil {
+			v := *rc.Ephemeral
+			norm.Ephemeral = &v
+		}
+		if len(rc.Fallback) > 0 {
+			fbs := make([]RoleTarget, 0, len(rc.Fallback))
+			for _, fb := range rc.Fallback {
+				nf := RoleTarget{
+					Harness: strings.ToLower(strings.TrimSpace(fb.Harness)),
+					Model:   strings.TrimSpace(fb.Model),
+					Effort:  strings.ToLower(strings.TrimSpace(fb.Effort)),
+				}
+				if nf.Harness == "" && nf.Model == "" && nf.Effort == "" {
+					continue
+				}
+				fbs = append(fbs, nf)
+			}
+			if len(fbs) > 0 {
+				norm.Fallback = fbs
+			}
+		}
+		out[name] = norm
+	}
+
+	if cfg != nil {
+		defRole, hasDef := out[protocol.BuiltinRoleDefault]
+		if (!hasDef || defRole.Harness == "") && strings.TrimSpace(cfg.DefaultHarness) != "" {
+			defRole.Harness = strings.ToLower(strings.TrimSpace(cfg.DefaultHarness))
+			defRole.Model = strings.TrimSpace(cfg.DefaultModel)
+			defRole.Effort = strings.ToLower(strings.TrimSpace(cfg.DefaultEffort))
+			out[protocol.BuiltinRoleDefault] = defRole
+		} else if hasDef && defRole.Harness != "" && strings.TrimSpace(cfg.DefaultHarness) == "" {
+			cfg.DefaultHarness = defRole.Harness
+			cfg.DefaultModel = defRole.Model
+			cfg.DefaultEffort = defRole.Effort
+		}
+	}
+	return out
+}
+
+func validateRolesConfig(file, raw string, roles map[string]RoleConfig) []Diagnostic {
+	if len(roles) == 0 {
+		return nil
+	}
+	var diags []Diagnostic
+	customCount := 0
+	for name, rc := range roles {
+		sec := "roles." + name
+		if err := protocol.ValidateRoleName(name); err != nil {
+			line, col := findUnknownKeyLineCol(raw, toml.Key{"roles", name})
+			diags = append(diags, Diagnostic{
+				File:    file,
+				Line:    line,
+				Column:  col,
+				Code:    DiagCodeInvalidEnum,
+				Message: err.Error(),
+			})
+			continue
+		}
+		if !protocol.IsBuiltinRole(name) {
+			customCount++
+		}
+		protoRole := rc.ToProtocol()
+		if protoRole.HasTarget() || !protocol.IsBuiltinRole(name) {
+			if !protocol.IsStructuredHarness(protoRole.Harness) {
+				line, col := findKeyLineCol(raw, sec, "harness")
+				diags = append(diags, Diagnostic{
+					File:    file,
+					Line:    line,
+					Column:  col,
+					Code:    DiagCodeInvalidEnum,
+					Message: fmt.Sprintf("invalid %s.harness %q (allowed: codex, omp, opencode, agy, droid)", sec, rc.Harness),
+				})
+			}
+		}
+		if !protocol.IsValidRoleEffort(rc.Effort) {
+			line, col := findKeyLineCol(raw, sec, "effort")
+			diags = append(diags, Diagnostic{
+				File:    file,
+				Line:    line,
+				Column:  col,
+				Code:    DiagCodeInvalidEnum,
+				Message: fmt.Sprintf("invalid %s.effort %q", sec, rc.Effort),
+			})
+		}
+		if !protocol.IsValidRoleAccessMode(protocol.AccessMode(rc.AccessMode)) {
+			line, col := findKeyLineCol(raw, sec, "access_mode")
+			diags = append(diags, Diagnostic{
+				File:    file,
+				Line:    line,
+				Column:  col,
+				Code:    DiagCodeInvalidEnum,
+				Message: fmt.Sprintf("invalid %s.access_mode %q (allowed: plan, ask, auto_edit, full_auto)", sec, rc.AccessMode),
+			})
+		}
+		if len(rc.Fallback) > protocol.MaxRoleFallbacks {
+			line, col := findKeyLineCol(raw, sec, "fallback")
+			diags = append(diags, Diagnostic{
+				File:    file,
+				Line:    line,
+				Column:  col,
+				Code:    DiagCodeInvalidRange,
+				Message: fmt.Sprintf("%s.fallback exceeds max %d targets", sec, protocol.MaxRoleFallbacks),
+			})
+		}
+		for i, fb := range rc.Fallback {
+			fbTarget := protocol.ModelRoleTarget{
+				Harness: protocol.HarnessKind(fb.Harness),
+				Model:   fb.Model,
+				Effort:  fb.Effort,
+			}.Normalized()
+			if err := fbTarget.Validate(name, false); err != nil {
+				line, col := findKeyLineCol(raw, sec, "fallback")
+				diags = append(diags, Diagnostic{
+					File:    file,
+					Line:    line,
+					Column:  col,
+					Code:    DiagCodeInvalidEnum,
+					Message: fmt.Sprintf("%s.fallback[%d]: %s", sec, i, err.Error()),
+				})
+			}
+		}
+	}
+	if customCount > protocol.MaxCustomRoles {
+		line, col := findUnknownKeyLineCol(raw, toml.Key{"roles"})
+		diags = append(diags, Diagnostic{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Code:    DiagCodeInvalidRange,
+			Message: fmt.Sprintf("custom model roles count %d exceeds maximum %d", customCount, protocol.MaxCustomRoles),
+		})
+	}
+	return diags
 }
 
 func findUnknownKeyLineCol(raw string, k toml.Key) (int, int) {

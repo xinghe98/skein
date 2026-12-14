@@ -204,6 +204,15 @@ type SidebarGroup struct {
 	TotalCount int                  `json:"total_count"`
 }
 
+// EffectiveLastTurnHarness returns the harness that executed the session's last
+// turn (sess.LastTurnHarness) when recorded, falling back to sess.Harness.
+func EffectiveLastTurnHarness(sess protocol.Session) protocol.HarnessKind {
+	if h := protocol.HarnessKind(strings.TrimSpace(string(sess.LastTurnHarness))); h != "" {
+		return h
+	}
+	return protocol.HarnessKind(strings.TrimSpace(string(sess.Harness)))
+}
+
 // GroupSessions classifies and sorts projected sessions from snap according to
 // mode, sortOrder, and optional case-insensitive substring query.
 func GroupSessions(snap StateSnapshot, mode SidebarGroupMode, sortOrder SidebarSortOrder, query string) []SidebarGroup {
@@ -226,6 +235,9 @@ func GroupSessions(snap StateSnapshot, mode SidebarGroupMode, sortOrder SidebarS
 			sess.ID = strings.TrimSpace(mapKey)
 		}
 		if strings.TrimSpace(sess.ID) == "" {
+			continue
+		}
+		if sess.Ephemeral {
 			continue
 		}
 		if q != "" && !sessionMatchesSidebarQuery(sess, projectByID[sess.ProjectID], hostByID[sess.HostID], q) {

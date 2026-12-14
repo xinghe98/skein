@@ -21,8 +21,9 @@ const (
 
 // HydrateHostWorkspace concurrently and fault-tolerantly hydrates projects,
 // per-project worktrees/branches/diffs, active sessions, pending approvals,
-// host/project peer presences & policies, and project-level peer messages for
-// hostID, projecting all fetched data into StateSnapshot and notifying subscribers.
+// host/project peer presences & policies, host model roles, and project-level
+// peer messages for hostID, projecting all fetched data into StateSnapshot and
+// notifying subscribers.
 //
 // Optional sub-calls (e.g., branches, per-worktree diffs, peer presence/messages
 // on daemons without peer support or permissions) degrade gracefully without
@@ -77,7 +78,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 	phase1WG.Wait()
 
 	// Phase 2: Hydrate pending approvals, host/project peers, hosted app updates,
-	// and per-project worktrees + branches concurrently.
+	// host model roles, and per-project worktrees + branches concurrently.
 	var (
 		wtMu         sync.Mutex
 		allWorktrees []protocol.WorktreeInfo
@@ -85,7 +86,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 		projSem      = make(chan struct{}, hydrateMaxConcurrency)
 	)
 
-	phase2WG.Add(3)
+	phase2WG.Add(4)
 	go func() {
 		defer phase2WG.Done()
 		if _, err := p.ListApprovals(ctx, trimmedHostID, ""); err != nil {
@@ -99,6 +100,10 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 	go func() {
 		defer phase2WG.Done()
 		_, _ = p.CheckAppUpdate(ctx, trimmedHostID, protocol.AppUpdateCheckParams{})
+	}()
+	go func() {
+		defer phase2WG.Done()
+		_, _ = p.ListRoles(ctx, trimmedHostID, false)
 	}()
 
 	for _, proj := range projects {
@@ -146,7 +151,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 	)
 	p.mu.RLock()
 	for sid, sess := range p.proj.sessions {
-		if sess.HostID != trimmedHostID {
+		if sess.HostID != trimmedHostID || sess.Ephemeral {
 			continue
 		}
 		if p.proj.needsSessionTimelineBackfill(sid) {

@@ -152,7 +152,7 @@ func (app *App) fetchArchivedThreadsFromPool(ctx context.Context) []*threadItem 
 			hostCapsule = strings.TrimSpace(hs.Host.Name)
 		}
 		for _, sess := range sessions {
-			if !sess.Archived || strings.TrimSpace(sess.ID) == "" {
+			if !sess.Archived || sess.Ephemeral || strings.TrimSpace(sess.ID) == "" {
 				continue
 			}
 			item := archivedThreadItemFromSession(sess, hid, hostCapsule, latestSnap)
@@ -251,6 +251,9 @@ func archivedThreadItemFromSession(
 		CreatedAt:       sess.CreatedAt,
 		UpdatedAt:       sess.UpdatedAt,
 		Harness:         sess.Harness,
+		LastTurnHarness: sess.LastTurnHarness,
+		Role:            sess.Role,
+		Ephemeral:       sess.Ephemeral,
 		ModelLabel:      sess.Model,
 		ReasoningEffort: sess.ReasoningEffort,
 		AccessMode:      sess.AccessMode,
@@ -291,18 +294,17 @@ func (app *App) drainPendingArchivedResult() {
 
 func filterArchivedThreads(items []*threadItem, rawQuery string) []*threadItem {
 	q := strings.ToLower(strings.TrimSpace(rawQuery))
-	if q == "" {
-		return items
-	}
 	out := make([]*threadItem, 0, len(items))
 	for _, th := range items {
-		if th == nil {
+		if th == nil || th.Ephemeral {
 			continue
 		}
-		if strings.Contains(strings.ToLower(th.Title), q) ||
+		if q == "" ||
+			strings.Contains(strings.ToLower(th.Title), q) ||
 			strings.Contains(strings.ToLower(th.ProjectName), q) ||
 			strings.Contains(strings.ToLower(th.SourceBranch()), q) ||
 			strings.Contains(strings.ToLower(string(th.Harness)), q) ||
+			strings.Contains(strings.ToLower(string(th.effectiveLastTurnHarness())), q) ||
 			strings.Contains(strings.ToLower(th.HostCapsule), q) {
 			out = append(out, th)
 		}
@@ -621,7 +623,8 @@ func (app *App) renderArchivedSessionRow(spec ThemeSpec, th *threadItem) {
 	if branch == "" {
 		branch = "main"
 	}
-	_, shortHarness := harnessMarkAndShortName(th.Harness)
+	effHarness := th.effectiveLastTurnHarness()
+	_, shortHarness := harnessMarkAndShortName(effHarness)
 
 	ui.Row().Key("archived-row-"+th.ID).
 		Style(
@@ -677,9 +680,9 @@ func (app *App) renderArchivedSessionRow(spec ThemeSpec, th *threadItem) {
 							Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
 					}
 
-					renderBrandLogo(protocol.ResolveHarnessBrand(th.Harness), 12).
+					renderBrandLogo(protocol.ResolveHarnessBrand(effHarness), 12).
 						Label(shortHarness).
-						Tooltip(shortHarness)
+						Tooltip(app.threadLastTurnHarnessTooltip(th))
 					if shortHarness != "" {
 						ui.Text(shortHarness).
 							Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))

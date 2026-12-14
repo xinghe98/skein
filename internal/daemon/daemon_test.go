@@ -247,6 +247,7 @@ type testRPCClient struct {
 	eventsCh    chan protocol.EventEnvelope
 	ptyExitCh   chan daemon.PTYExitPayload
 	harnessesCh chan []protocol.HarnessInfo
+	rolesCh     chan []protocol.ResolvedModelRole
 	heartbeatCh chan time.Time
 
 	doneCh    chan struct{}
@@ -260,6 +261,7 @@ func newTestRPCClient(stream transport.Stream) *testRPCClient {
 		eventsCh:    make(chan protocol.EventEnvelope, 256),
 		ptyExitCh:   make(chan daemon.PTYExitPayload, 16),
 		harnessesCh: make(chan []protocol.HarnessInfo, 32),
+		rolesCh:     make(chan []protocol.ResolvedModelRole, 32),
 		heartbeatCh: make(chan time.Time, 16),
 		doneCh:      make(chan struct{}),
 	}
@@ -310,6 +312,14 @@ func (c *testRPCClient) readLoop() {
 				if json.Unmarshal(frame.Params, &payload) == nil {
 					select {
 					case c.harnessesCh <- payload.Harnesses:
+					default:
+					}
+				}
+			case protocol.NotifyRolesUpdated:
+				var payload protocol.RolesUpdatedPayload
+				if json.Unmarshal(frame.Params, &payload) == nil {
+					select {
+					case c.rolesCh <- payload.Roles:
 					default:
 					}
 				}
@@ -417,6 +427,23 @@ func (c *testRPCClient) WaitForHarnessesUpdated(t *testing.T, timeout time.Durat
 			}
 		case <-timer.C:
 			t.Fatalf("timed out waiting for expected harnesses.updated notification")
+			return nil
+		}
+	}
+}
+
+func (c *testRPCClient) WaitForRolesUpdated(t *testing.T, timeout time.Duration, pred func([]protocol.ResolvedModelRole) bool) []protocol.ResolvedModelRole {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case list := <-c.rolesCh:
+			if pred(list) {
+				return list
+			}
+		case <-timer.C:
+			t.Fatalf("timed out waiting for expected roles.updated notification")
 			return nil
 		}
 	}

@@ -96,9 +96,10 @@ func TestDesktopShellReactiveHygiene(t *testing.T) {
 	app.clearToast()
 	tt.Frame()
 
-	// 5. Settings shell across all 7 pages + Keymap Inspector + locale/theme/Vim flips.
+	// 5. Settings shell across all 8 pages + Keymap Inspector + locale/theme/Vim flips.
 	for _, page := range []string{
 		settingsPageGeneral,
+		settingsPageRoles,
 		settingsPageAppearance,
 		settingsPageShortcuts,
 		settingsPageProjects,

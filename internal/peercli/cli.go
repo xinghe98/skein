@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -104,10 +105,12 @@ func Run(ctx context.Context, args []string, opts RunOptions) int {
 		result, jsonOut, format, err = runClaim(ctx, subArgs, lookupEnv, dialFn)
 	case "harnesses":
 		result, jsonOut, format, err = runHarnesses(ctx, subArgs, lookupEnv, dialFn)
+	case "roles":
+		result, jsonOut, format, err = runRoles(ctx, subArgs, lookupEnv, dialFn)
 	case "spawn":
 		result, jsonOut, format, err = runSpawn(ctx, subArgs, lookupEnv, dialFn)
 	default:
-		err = &usageError{msg: fmt.Sprintf("unknown peer subcommand %q (expected list|read|diff|send|messages|ask|wait|claim|harnesses|spawn)", subcmd)}
+		err = &usageError{msg: fmt.Sprintf("unknown peer subcommand %q (expected list|read|diff|send|messages|ask|wait|claim|harnesses|roles|spawn)", subcmd)}
 	}
 
 	if err != nil {
@@ -646,6 +649,43 @@ func runHarnesses(
 	return res, jsonOut, func(w io.Writer) { formatPeerHarnesses(w, res) }, nil
 }
 
+func runRoles(
+	ctx context.Context,
+	args []string,
+	lookupEnv func(string) (string, bool),
+	dialFn func(context.Context, Credentials) (*Client, error),
+) (any, bool, func(io.Writer), error) {
+	var (
+		jsonOut   bool
+		projectID string
+	)
+	fs := newFlagSet("roles")
+	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.StringVar(&projectID, "project", "", "override target project ID")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return nil, jsonOut, nil, wrapFlagErr(err)
+	}
+	if len(pos) > 0 {
+		return nil, jsonOut, nil, &usageError{msg: "roles does not accept positional arguments"}
+	}
+
+	client, err := connectClient(ctx, lookupEnv, dialFn)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	res, err := client.Roles(ctx, protocol.PeerRolesParams{
+		ProjectID: strings.TrimSpace(projectID),
+	})
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	return res, jsonOut, func(w io.Writer) { formatPeerRoles(w, res) }, nil
+}
+
 func runSpawn(
 	ctx context.Context,
 	args []string,
@@ -654,12 +694,15 @@ func runSpawn(
 ) (any, bool, func(io.Writer), error) {
 	var (
 		jsonOut         bool
+		roleStr         string
 		harnessStr      string
 		model           string
 		effort          string
 		reasoningEffort string
 		prompt          string
 		title           string
+		ephemeral       bool
+		keepOpen        bool
 		createWorktree  bool
 		worktreeID      string
 		branch          string
@@ -672,12 +715,15 @@ func runSpawn(
 	)
 	fs := newFlagSet("spawn")
 	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
-	fs.StringVar(&harnessStr, "harness", "", "target harness (required): codex|omp|opencode|agy|droid")
+	fs.StringVar(&roleStr, "role", "", "configured model role (e.g. fast|review|plan or custom)")
+	fs.StringVar(&harnessStr, "harness", "", "target harness (optional when --role is set): codex|omp|opencode|agy|droid")
 	fs.StringVar(&model, "model", "", "model ID to bind to the spawned session")
 	fs.StringVar(&effort, "effort", "", "reasoning effort tier (e.g. low|medium|high|xhigh)")
 	fs.StringVar(&reasoningEffort, "reasoning-effort", "", "alias for --effort")
 	fs.StringVar(&prompt, "prompt", "", "initial task prompt for the spawned session")
 	fs.StringVar(&title, "title", "", "optional session title")
+	fs.BoolVar(&ephemeral, "ephemeral", false, "run as ephemeral subagent (hidden from main sidebar, auto-sleeps on completion)")
+	fs.BoolVar(&keepOpen, "keep-open", false, "keep spawned child session visible and awake (ephemeral=false)")
 	fs.BoolVar(&createWorktree, "worktree", false, "create an isolated Git worktree for the spawned session")
 	fs.StringVar(&worktreeID, "worktree-id", "", "bind the spawned session to an existing worktree ID")
 	fs.StringVar(&branch, "branch", "", "branch name for a newly created worktree (implies --worktree)")
@@ -696,12 +742,41 @@ func runSpawn(
 		return nil, jsonOut, nil, &usageError{msg: "spawn accepts at most one positional prompt argument"}
 	}
 
-	harness := protocol.HarnessKind(strings.ToLower(strings.TrimSpace(harnessStr)))
-	if harness == "" {
-		return nil, jsonOut, nil, &usageError{msg: "--harness is required (expected codex|omp|opencode|agy|droid)"}
+	role := protocol.NormalizeRoleName(roleStr)
+	if flagVisited(fs, "role") || role != "" {
+		if err := protocol.ValidateRoleName(roleStr); err != nil {
+			msg := err.Error()
+			var rpcErr *protocol.RPCError
+			if errors.As(err, &rpcErr) && rpcErr.Message != "" {
+				msg = rpcErr.Message
+			}
+			return nil, jsonOut, nil, &usageError{msg: msg}
+		}
 	}
-	if !isPeerAgentHarness(harness) {
+
+	harness := protocol.HarnessKind(strings.ToLower(strings.TrimSpace(harnessStr)))
+	if flagVisited(fs, "harness") && harness == "" {
+		return nil, jsonOut, nil, &usageError{msg: "--harness must not be empty (expected codex|omp|opencode|agy|droid)"}
+	}
+	if harness != "" && !isPeerAgentHarness(harness) {
 		return nil, jsonOut, nil, &usageError{msg: fmt.Sprintf("invalid --harness %q (expected codex|omp|opencode|agy|droid)", harnessStr)}
+	}
+	if role == "" && harness == "" {
+		return nil, jsonOut, nil, &usageError{msg: "either --role or --harness is required"}
+	}
+
+	ephemeralSet := flagVisited(fs, "ephemeral")
+	keepOpenSet := flagVisited(fs, "keep-open")
+	if ephemeralSet && keepOpenSet {
+		return nil, jsonOut, nil, &usageError{msg: "--ephemeral and --keep-open cannot be combined"}
+	}
+	var ephemeralPtr *bool
+	if ephemeralSet {
+		v := ephemeral
+		ephemeralPtr = &v
+	} else if keepOpenSet {
+		v := !keepOpen
+		ephemeralPtr = &v
 	}
 
 	effort = strings.TrimSpace(effort)
@@ -767,6 +842,7 @@ func runSpawn(
 	defer func() { _ = client.Close() }()
 
 	params := protocol.PeerSpawnParams{
+		Role:            role,
 		Harness:         harness,
 		Model:           strings.TrimSpace(model),
 		ReasoningEffort: effort,
@@ -778,6 +854,7 @@ func runSpawn(
 		WorktreeBranch:  branch,
 		BaseBranch:      baseBranch,
 		AccessMode:      accessMode,
+		Ephemeral:       ephemeralPtr,
 	}
 
 	if waitAfter {
@@ -981,7 +1058,8 @@ Subcommands:
   wait [--to] <session-id>              Wait for a peer state transition or reply
   claim <path...>                       Declare or release advisory file/glob claims
   harnesses                             List available harnesses, models, and effort tiers
-  spawn --harness <kind> [flags]        Spawn a managed child session in the current project
+  roles                                 List configured model roles and routing hints
+  spawn [--role|--harness] [flags]      Spawn a managed child session in the current project
 
 Use --json on any subcommand for machine-readable output.`)
 }
@@ -1006,8 +1084,10 @@ func writeSubcommandUsage(w io.Writer, subcmd string) {
 		_, _ = fmt.Fprintln(w, "Usage: skeind peer claim <path...> [--note \"...\"] [--release] [--json]")
 	case "harnesses":
 		_, _ = fmt.Fprintln(w, "Usage: skeind peer harnesses [--harness codex|omp|opencode|agy|droid] [--refresh] [--project <id>] [--json]")
+	case "roles":
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer roles [--project <id>] [--json]")
 	case "spawn":
-		_, _ = fmt.Fprintln(w, "Usage: skeind peer spawn --harness <kind> [--model <id>] [--effort <level>] [--prompt \"<text>\" | \"<text>\"] [--title <text>] [--worktree [--branch <name>] [--base <ref>] | --worktree-id <id>] [--access-mode plan|ask|auto_edit|full_auto] [--artifact <path>]... [--wait [--until idle|reply|waiting_approval|turn_completed|any]] [--timeout 120s] [--json]")
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer spawn [--role <name>] [--harness <kind>] [--model <id>] [--effort <level>] [--prompt \"<text>\" | \"<text>\"] [--title <text>] [--ephemeral | --keep-open] [--worktree [--branch <name>] [--base <ref>] | --worktree-id <id>] [--access-mode plan|ask|auto_edit|full_auto] [--artifact <path>]... [--wait [--until idle|reply|waiting_approval|turn_completed|any]] [--timeout 120s] [--json]")
 	default:
 		writeRootUsage(w)
 	}
@@ -1154,26 +1234,123 @@ func formatPeerAsk(w io.Writer, res AskResult) {
 }
 
 func formatPeerWait(w io.Writer, res protocol.PeerWaitResult) {
-	if res.Reply != nil {
+	var harness protocol.HarnessKind
+	if res.Presence != nil {
+		harness = res.Presence.Harness
+	}
+	formatPeerWaitWithHarness(w, res, harness)
+}
+
+func formatPeerWaitWithHarness(w io.Writer, res protocol.PeerWaitResult, harness protocol.HarnessKind) {
+	if harness == "" && res.Presence != nil {
+		harness = res.Presence.Harness
+	}
+	switch {
+	case res.Reply != nil:
 		_, _ = fmt.Fprintf(w, "matched reply %s from %s: %s\n",
 			res.Reply.ID, res.Reply.FromSessionID, res.Reply.Body)
-		return
-	}
-	if res.TimedOut {
+	case res.TimedOut:
 		line := fmt.Sprintf("timed out (reason=%s)", fallbackDash(res.Reason))
 		if res.Presence != nil {
 			line += fmt.Sprintf(" session=%s status=%s seq=%d",
 				res.Presence.SessionID, res.Presence.Status, res.Presence.LastSeq)
 		}
 		_, _ = fmt.Fprintln(w, line)
-		return
+	default:
+		line := fmt.Sprintf("wait matched=%v reason=%s", res.Matched, fallbackDash(res.Reason))
+		if res.Presence != nil {
+			line += fmt.Sprintf(" session=%s status=%s seq=%d",
+				res.Presence.SessionID, res.Presence.Status, res.Presence.LastSeq)
+		}
+		_, _ = fmt.Fprintln(w, line)
 	}
-	line := fmt.Sprintf("wait matched=%v reason=%s", res.Matched, fallbackDash(res.Reason))
-	if res.Presence != nil {
-		line += fmt.Sprintf(" session=%s status=%s seq=%d",
-			res.Presence.SessionID, res.Presence.Status, res.Presence.LastSeq)
+
+	if summary := formatPeerWaitSummary(res, harness); summary != "" {
+		_, _ = fmt.Fprintf(w, "summary: %s\n", summary)
 	}
-	_, _ = fmt.Fprintln(w, line)
+
+	if trimmed := strings.TrimSpace(res.FinalReply); trimmed != "" {
+		if res.Reply == nil || strings.TrimSpace(res.Reply.Body) != trimmed {
+			_, _ = fmt.Fprintf(w, "final_reply:\n%s\n", strings.TrimRight(res.FinalReply, "\r\n"))
+		}
+	}
+}
+
+func formatPeerWaitSummary(res protocol.PeerWaitResult, harness protocol.HarnessKind) string {
+	var parts []string
+	if dur := formatDurationMs(res.DurationMs); dur != "" {
+		parts = append(parts, dur)
+	}
+	if ttft := formatDurationMs(res.TTFTMs); ttft != "" {
+		parts = append(parts, "ttft="+ttft)
+	}
+	if speed := formatThroughputTPS(res.TokensPerSec); speed != "" {
+		parts = append(parts, speed)
+	}
+	if res.Usage != nil {
+		if total := protocol.EffectiveTotalTokens(harness, *res.Usage); total > 0 {
+			parts = append(parts, fmt.Sprintf("%d tok", total))
+		}
+		if cost := formatCostUSD(res.Usage.CostUSD, res.Usage.CostSource); cost != "" {
+			parts = append(parts, cost)
+		}
+	}
+	if len(res.ChangedFiles) > 0 {
+		files := make([]string, 0, len(res.ChangedFiles))
+		for _, f := range res.ChangedFiles {
+			if trimmed := strings.TrimSpace(f); trimmed != "" {
+				files = append(files, trimmed)
+			}
+		}
+		if len(files) > 0 {
+			parts = append(parts, "files: "+strings.Join(files, ", "))
+		}
+	}
+	return strings.Join(parts, " | ")
+}
+
+func formatDurationMs(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	if ms < 10_000 {
+		return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
+	}
+	totalSec := int(math.Round(float64(ms) / 1000.0))
+	if totalSec < 60 {
+		return fmt.Sprintf("%ds", totalSec)
+	}
+	return fmt.Sprintf("%dm%ds", totalSec/60, totalSec%60)
+}
+
+func formatThroughputTPS(tps float64) string {
+	if math.IsNaN(tps) || math.IsInf(tps, 0) || tps <= 0 {
+		return ""
+	}
+	if tps >= 99.95 {
+		return fmt.Sprintf("%.0f tok/s", tps)
+	}
+	if tps < 0.1 {
+		tps = 0.1
+	}
+	return fmt.Sprintf("%.1f tok/s", tps)
+}
+
+func formatCostUSD(usd float64, costSource string) string {
+	if math.IsNaN(usd) || math.IsInf(usd, 0) || usd <= 0 {
+		return ""
+	}
+	prefix := ""
+	if strings.EqualFold(strings.TrimSpace(costSource), protocol.UsageCostSourceEstimated) {
+		prefix = "~"
+	}
+	if usd < 0.01 {
+		return fmt.Sprintf("%s$%.4f", prefix, usd)
+	}
+	return fmt.Sprintf("%s$%.2f", prefix, usd)
 }
 
 func formatPeerClaim(w io.Writer, res protocol.PeerClaimResult, released bool) {
@@ -1252,9 +1429,69 @@ func formatModelInfo(m protocol.ModelInfo) string {
 	return b.String()
 }
 
+func formatPeerRoles(w io.Writer, res protocol.PeerRolesResult) {
+	if len(res.Roles) == 0 {
+		_, _ = fmt.Fprintln(w, "roles (0)")
+		return
+	}
+	_, _ = fmt.Fprintf(w, "roles (%d)\n", len(res.Roles))
+	for _, r := range res.Roles {
+		var stateTags []string
+		switch {
+		case r.Available:
+			stateTags = append(stateTags, "available")
+		case !r.Configured && r.Target.IsEmpty() && r.EffectiveTarget.IsEmpty():
+			stateTags = append(stateTags, "unconfigured")
+		default:
+			stateTags = append(stateTags, "unavailable")
+		}
+		if r.FallbackUsed {
+			stateTags = append(stateTags, "fallback")
+		}
+
+		target := r.EffectiveTarget.Normalized()
+		if target.IsEmpty() {
+			target = r.Target.Normalized()
+		}
+
+		line := fmt.Sprintf("- %s [%s] %s", fallbackDash(r.Name), strings.Join(stateTags, ", "), formatRoleTarget(target))
+		if target.Effort != "" {
+			line += fmt.Sprintf(" effort=%s", target.Effort)
+		}
+		if mode := strings.TrimSpace(string(r.AccessMode)); mode != "" {
+			line += fmt.Sprintf(" access=%s", mode)
+		}
+		line += fmt.Sprintf(" ephemeral=%v", r.Ephemeral)
+		if reason := strings.TrimSpace(r.UnavailableReason); reason != "" && !r.Available {
+			line += fmt.Sprintf(" reason=%q", reason)
+		}
+		if when := strings.TrimSpace(r.When); when != "" {
+			line += fmt.Sprintf(" when=%q", when)
+		}
+		_, _ = fmt.Fprintln(w, line)
+	}
+}
+
+func formatRoleTarget(t protocol.ModelRoleTarget) string {
+	n := t.Normalized()
+	switch {
+	case n.Harness != "" && n.Model != "":
+		return fmt.Sprintf("%s/%s", n.Harness, n.Model)
+	case n.Harness != "":
+		return string(n.Harness)
+	case n.Model != "":
+		return n.Model
+	default:
+		return "-"
+	}
+}
+
 func formatPeerSpawn(w io.Writer, res protocol.PeerSpawnResult) {
-	line := fmt.Sprintf("spawned %s harness=%s model=%s effort=%s worktree=%s dispatched=%v hop=%d",
-		fallbackDash(res.Session.ID),
+	line := fmt.Sprintf("spawned %s", fallbackDash(res.Session.ID))
+	if role := strings.TrimSpace(res.Session.Role); role != "" {
+		line += fmt.Sprintf(" role=%s", role)
+	}
+	line += fmt.Sprintf(" harness=%s model=%s effort=%s worktree=%s dispatched=%v hop=%d",
 		fallbackDash(string(res.Session.Harness)),
 		fallbackDash(res.Session.Model),
 		fallbackDash(res.Session.ReasoningEffort),
@@ -1262,6 +1499,9 @@ func formatPeerSpawn(w io.Writer, res protocol.PeerSpawnResult) {
 		res.Dispatched,
 		res.HopDepth,
 	)
+	if res.Session.Ephemeral {
+		line += " (ephemeral)"
+	}
 	if res.Session.Title != "" {
 		line += fmt.Sprintf(" title=%q", res.Session.Title)
 	}
@@ -1277,7 +1517,13 @@ func formatPeerSpawn(w io.Writer, res protocol.PeerSpawnResult) {
 func formatPeerSpawnAndWait(w io.Writer, res SpawnAndWaitResult) {
 	formatPeerSpawn(w, res.PeerSpawnResult)
 	if res.Wait != nil {
-		formatPeerWait(w, *res.Wait)
+		var harness protocol.HarnessKind
+		if res.Wait.Presence != nil && res.Wait.Presence.Harness != "" {
+			harness = res.Wait.Presence.Harness
+		} else {
+			harness = res.Session.Harness
+		}
+		formatPeerWaitWithHarness(w, *res.Wait, harness)
 	}
 }
 

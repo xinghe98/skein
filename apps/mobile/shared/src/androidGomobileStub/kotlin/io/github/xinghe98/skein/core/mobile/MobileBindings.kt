@@ -6,7 +6,10 @@ import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.AppUpdateCheckResult
 import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.DiffFileStat
+import io.github.xinghe98.skein.protocol.HarnessInfo
 import io.github.xinghe98.skein.protocol.MarkdownTableDto
+import io.github.xinghe98.skein.protocol.ModelRoleConfig
+import io.github.xinghe98.skein.protocol.ModelRoleRules
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
@@ -14,11 +17,14 @@ import io.github.xinghe98.skein.protocol.PushDeviceRecordDto
 import io.github.xinghe98.skein.protocol.PushPreferencesDto
 import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
+import io.github.xinghe98.skein.protocol.RolesListResult
+import io.github.xinghe98.skein.protocol.RolesSetResult
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -144,6 +150,10 @@ class Bridge internal constructor(
         val unread: Boolean = false,
         val muted: Boolean = false,
         val pinned: Boolean = false,
+        val parentSessionId: String = "",
+        val role: String = "",
+        val ephemeral: Boolean = false,
+        val lastTurnHarness: String = "",
         val createdAt: String = Instant.now().toString(),
         val updatedAt: String = Instant.now().toString(),
     )
@@ -244,6 +254,7 @@ class Bridge internal constructor(
         AppUpdateDownloadState(phase = "idle"),
     )
     private val pushDevicesByHost = ConcurrentHashMap<String, ConcurrentHashMap<String, PushDeviceRecordDto>>()
+    private val hostRoles = ConcurrentHashMap<String, Map<String, ModelRoleConfig>>()
     private val idCounter = AtomicInteger(1)
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -425,6 +436,7 @@ class Bridge internal constructor(
         hosts.remove(hostID)
         pairedClients.remove(hostID)
         pushDevicesByHost.remove(hostID)
+        hostRoles.remove(hostID)
         notifySnapshotUpdated(true)
     }
 
@@ -465,6 +477,7 @@ class Bridge internal constructor(
             put("sync_local_seq", JsonPrimitive(entry.initialSeq))
             put("sync_target_seq", JsonPrimitive(entry.initialSeq))
             put("harnesses", defaultStubHarnessesJson())
+            put("roles", resolvedHostRolesJson(hostID))
         }.toString()
     }
 
@@ -722,6 +735,10 @@ class Bridge internal constructor(
         val model = obj["model"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val reasoningEffort = obj["reasoning_effort"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val accessMode = obj["access_mode"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val parentSessionId = obj["parent_session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val role = obj["role"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val ephemeral = obj["ephemeral"]?.jsonPrimitive?.booleanOrNull ?: false
+        val lastTurnHarness = obj["last_turn_harness"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val seq = idCounter.getAndIncrement()
         val resolvedWtId = when {
             worktreeId.isNotBlank() -> worktreeId
@@ -751,6 +768,10 @@ class Bridge internal constructor(
             model = model,
             reasoningEffort = reasoningEffort,
             accessMode = accessMode.trim().ifEmpty { "full_auto" },
+            parentSessionId = parentSessionId,
+            role = role,
+            ephemeral = ephemeral,
+            lastTurnHarness = lastTurnHarness,
         )
         sessions[sess.id] = sess
         notifySnapshotUpdated(true)
@@ -1088,6 +1109,7 @@ class Bridge internal constructor(
                                 put("sync_local_seq", JsonPrimitive(entry.initialSeq))
                                 put("sync_target_seq", JsonPrimitive(entry.initialSeq))
                                 put("harnesses", defaultStubHarnessesJson())
+                                put("roles", resolvedHostRolesJson(entry.id))
                             },
                         )
                     }
@@ -2271,6 +2293,18 @@ class Bridge internal constructor(
             val isArchived = archivedSessions[entry.id] == true
             put("pinned", JsonPrimitive(entry.pinned && !isArchived))
             put("archived", JsonPrimitive(isArchived))
+            if (entry.parentSessionId.isNotEmpty()) {
+                put("parent_session_id", JsonPrimitive(entry.parentSessionId))
+            }
+            if (entry.role.isNotEmpty()) {
+                put("role", JsonPrimitive(entry.role))
+            }
+            if (entry.ephemeral) {
+                put("ephemeral", JsonPrimitive(true))
+            }
+            if (entry.lastTurnHarness.isNotEmpty()) {
+                put("last_turn_harness", JsonPrimitive(entry.lastTurnHarness))
+            }
             put("created_at", JsonPrimitive(entry.createdAt))
             put("updated_at", JsonPrimitive(entry.updatedAt))
         }
@@ -2997,5 +3031,74 @@ class Bridge internal constructor(
             devices = devices,
         )
         return ProtocolJson.encodeToString(status)
+    }
+
+    // -------------------------------------------------------------------------
+    // Model Role Routing Bridge Methods (pkg/mobile/bridge.go)
+    // -------------------------------------------------------------------------
+
+    @Throws(Exception::class)
+    fun listRoles(hostID: String, @Suppress("UNUSED_PARAMETER") refresh: Boolean): String {
+        requireConnectedHost(hostID)
+        val resolved = resolveStubHostRoles(hostID)
+        return ProtocolJson.encodeToString(RolesListResult(roles = resolved))
+    }
+
+    @Throws(Exception::class)
+    fun setRoles(hostID: String, rolesJSON: String): String {
+        requireConnectedHost(hostID)
+        val parsed = parseRolesConfigMap(rolesJSON)
+        hostRoles[hostID] = parsed
+        val resolved = resolveStubHostRoles(hostID)
+        notifySnapshotUpdated(true)
+        return ProtocolJson.encodeToString(RolesSetResult(roles = resolved))
+    }
+
+    private fun parseRolesConfigMap(rawJson: String): Map<String, ModelRoleConfig> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty() || trimmed == "{}" || trimmed == "null") {
+            return emptyMap()
+        }
+        val obj = json.parseToJsonElement(trimmed).jsonObject
+        val roleConfigKeys = setOf("harness", "model", "effort", "access_mode", "when", "ephemeral", "fallback")
+        val rolesObj = if (obj.size == 1 && obj.containsKey("roles")) {
+            when (val inner = obj["roles"]) {
+                is JsonNull -> return emptyMap()
+                is JsonObject -> {
+                    val looksLikeSingleRoleConfig = inner.isNotEmpty() &&
+                        inner.keys.any { it in roleConfigKeys } &&
+                        inner.values.any { it !is JsonObject }
+                    val allEntriesAreObjects = inner.values.all { it is JsonObject }
+                    if (!looksLikeSingleRoleConfig && allEntriesAreObjects) inner else obj
+                }
+                else -> obj
+            }
+        } else {
+            obj
+        }
+        val out = LinkedHashMap<String, ModelRoleConfig>()
+        rolesObj.forEach { (rawKey, value) ->
+            val key = ModelRoleRules.normalizeRoleName(rawKey)
+            require(ModelRoleRules.isValidRoleName(key)) {
+                "ERR_INVALID_PARAMS: invalid role name $rawKey"
+            }
+            val cfg = ProtocolJson.decodeFromString<ModelRoleConfig>(value.toString())
+            require(cfg.harness.trim().isEmpty() || ModelRoleRules.isStructuredHarness(cfg.harness)) {
+                "ERR_INVALID_PARAMS: unsupported harness ${cfg.harness}"
+            }
+            out[key] = cfg
+        }
+        return out
+    }
+
+    private fun resolveStubHostRoles(hostID: String): List<io.github.xinghe98.skein.protocol.ResolvedModelRole> {
+        val harnesses = ProtocolJson.decodeFromString<List<HarnessInfo>>(defaultStubHarnessesJson().toString())
+        val configs = hostRoles[hostID].orEmpty()
+        return ModelRoleRules.resolveRoles(configs, harnesses)
+    }
+
+    private fun resolvedHostRolesJson(hostID: String): JsonArray {
+        val resolved = resolveStubHostRoles(hostID)
+        return json.parseToJsonElement(ProtocolJson.encodeToString(resolved)).jsonArray
     }
 }

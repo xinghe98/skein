@@ -14687,3 +14687,783 @@ func TimelineLiveStatusWorking() string {
 func (msgs Messages) TimelineLiveStatusWorking() string {
 	return Catalog.Format(msgs.locale, "timelineLiveStatusWorking", nil)
 }
+
+// SidebarLastTurnHarnessTooltip says "Last turn: {harness}"
+// in the language the app shows.
+func SidebarLastTurnHarnessTooltip(harness string) string {
+	return i18n.Say(func(l string) string { return In(l).SidebarLastTurnHarnessTooltip(harness) })
+}
+
+// SidebarLastTurnHarnessTooltip says "Last turn: {harness}"
+// in the language of msgs.
+func (msgs Messages) SidebarLastTurnHarnessTooltip(harness string) string {
+	return Catalog.Format(msgs.locale, "sidebarLastTurnHarnessTooltip", map[string]any{"harness": harness})
+}
+
+// SidebarLastTurnHarnessNextTooltip says "Last turn: {harness} · Next: {next}"
+// in the language the app shows.
+func SidebarLastTurnHarnessNextTooltip(harness string, next string) string {
+	return i18n.Say(func(l string) string { return In(l).SidebarLastTurnHarnessNextTooltip(harness, next) })
+}
+
+// SidebarLastTurnHarnessNextTooltip says "Last turn: {harness} · Next: {next}"
+// in the language of msgs.
+func (msgs Messages) SidebarLastTurnHarnessNextTooltip(harness string, next string) string {
+	return Catalog.Format(msgs.locale, "sidebarLastTurnHarnessNextTooltip", map[string]any{"harness": harness, "next": next})
+}
+
+// CollabTelemetryCostReportedTooltip says "Reported cost: {cost}"
+// in the language the app shows.
+func CollabTelemetryCostReportedTooltip(cost string) string {
+	return i18n.Say(func(l string) string { return In(l).CollabTelemetryCostReportedTooltip(cost) })
+}
+
+// CollabTelemetryCostReportedTooltip says "Reported cost: {cost}"
+// in the language of msgs.
+func (msgs Messages) CollabTelemetryCostReportedTooltip(cost string) string {
+	return Catalog.Format(msgs.locale, "collabTelemetryCostReportedTooltip", map[string]any{"cost": cost})
+}
+
+// CollabTelemetryCostEstimatedTooltip says "Estimated cost: {cost}"
+// in the language the app shows.
+func CollabTelemetryCostEstimatedTooltip(cost string) string {
+	return i18n.Say(func(l string) string { return In(l).CollabTelemetryCostEstimatedTooltip(cost) })
+}
+
+// CollabTelemetryCostEstimatedTooltip says "Estimated cost: {cost}"
+// in the language of msgs.
+func (msgs Messages) CollabTelemetryCostEstimatedTooltip(cost string) string {
+	return Catalog.Format(msgs.locale, "collabTelemetryCostEstimatedTooltip", map[string]any{"cost": cost})
+}
+
+// CollabTelemetryRoleLabel says "Role: {role}"
+// in the language the app shows.
+func CollabTelemetryRoleLabel(role string) string {
+	return i18n.Say(func(l string) string { return In(l).CollabTelemetryRoleLabel(role) })
+}
+
+// CollabTelemetryRoleLabel says "Role: {role}"
+// in the language of msgs.
+func (msgs Messages) CollabTelemetryRoleLabel(role string) string {
+	return Catalog.Format(msgs.locale, "collabTelemetryRoleLabel", map[string]any{"role": role})
+}
+
+// SettingsPageRoles says "Model Roles"
+// in the language the app shows.
+func SettingsPageRoles() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPageRoles() })
+}
+
+// SettingsPageRoles says "Model Roles"
+// in the language of msgs.
+func (msgs Messages) SettingsPageRoles() string {
+	return Catalog.Format(msgs.locale, "settingsPageRoles", nil)
+}
+
+// SettingsPageRolesDesc says "Bind semantic roles to models across any harness on each host for subagents and delegated workflows."
+// in the language the app shows.
+func SettingsPageRolesDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPageRolesDesc() })
+}
+
+// SettingsPageRolesDesc says "Bind semantic roles to models across any harness on each host for subagents and delegated workflows."
+// in the language of msgs.
+func (msgs Messages) SettingsPageRolesDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPageRolesDesc", nil)
+}
+
+// SettingsRolesHostLabel says "Host"
+// in the language the app shows.
+func SettingsRolesHostLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRolesHostLabel() })
+}
+
+// SettingsRolesHostLabel says "Host"
+// in the language of msgs.
+func (msgs Messages) SettingsRolesHostLabel() string {
+	return Catalog.Format(msgs.locale, "settingsRolesHostLabel", nil)
+}
+
+// SettingsRolesRefreshBtn says "Refresh"
+// in the language the app shows.
+func SettingsRolesRefreshBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRolesRefreshBtn() })
+}
+
+// SettingsRolesRefreshBtn says "Refresh"
+// in the language of msgs.
+func (msgs Messages) SettingsRolesRefreshBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRolesRefreshBtn", nil)
+}
+
+// SettingsRolesAddBtn says "+ Add Role"
+// in the language the app shows.
+func SettingsRolesAddBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRolesAddBtn() })
+}
+
+// SettingsRolesAddBtn says "+ Add Role"
+// in the language of msgs.
+func (msgs Messages) SettingsRolesAddBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRolesAddBtn", nil)
+}
+
+// SettingsRolesSecBuiltin says "Built-in Roles"
+// in the language the app shows.
+func SettingsRolesSecBuiltin() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRolesSecBuiltin() })
+}
+
+// SettingsRolesSecBuiltin says "Built-in Roles"
+// in the language of msgs.
+func (msgs Messages) SettingsRolesSecBuiltin() string {
+	return Catalog.Format(msgs.locale, "settingsRolesSecBuiltin", nil)
+}
+
+// SettingsRolesSecBuiltinHint says "Core routing slots shared across subagents and peer delegation."
+// in the language the app shows.
+func SettingsRolesSecBuiltinHint() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRolesSecBuiltinHint() })
+}
+
+// SettingsRolesSecBuiltinHint says "Core routing slots shared across subagents and peer delegation."
+// in the language of msgs.
+func (msgs Messages) SettingsRolesSecBuiltinHint() string {
+	return Catalog.Format(msgs.locale, "settingsRolesSecBuiltinHint", nil)
+}
+
+// SettingsRolesSecCustom says "Custom Roles"
+// in the language the app shows.
+func SettingsRolesSecCustom() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRolesSecCustom() })
+}
+
+// SettingsRolesSecCustom says "Custom Roles"
+// in the language of msgs.
+func (msgs Messages) SettingsRolesSecCustom() string {
+	return Catalog.Format(msgs.locale, "settingsRolesSecCustom", nil)
+}
+
+// SettingsRolesSecCustomHint says "Define up to 32 custom role slugs for specialized tasks."
+// in the language the app shows.
+func SettingsRolesSecCustomHint() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRolesSecCustomHint() })
+}
+
+// SettingsRolesSecCustomHint says "Define up to 32 custom role slugs for specialized tasks."
+// in the language of msgs.
+func (msgs Messages) SettingsRolesSecCustomHint() string {
+	return Catalog.Format(msgs.locale, "settingsRolesSecCustomHint", nil)
+}
+
+// SettingsRolesCustomEmpty says "No custom roles configured on this host yet."
+// in the language the app shows.
+func SettingsRolesCustomEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRolesCustomEmpty() })
+}
+
+// SettingsRolesCustomEmpty says "No custom roles configured on this host yet."
+// in the language of msgs.
+func (msgs Messages) SettingsRolesCustomEmpty() string {
+	return Catalog.Format(msgs.locale, "settingsRolesCustomEmpty", nil)
+}
+
+// SettingsRoleTitleDefault says "Default"
+// in the language the app shows.
+func SettingsRoleTitleDefault() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleTitleDefault() })
+}
+
+// SettingsRoleTitleDefault says "Default"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleTitleDefault() string {
+	return Catalog.Format(msgs.locale, "settingsRoleTitleDefault", nil)
+}
+
+// SettingsRoleDescDefault says "Primary coding model for general work and new sessions."
+// in the language the app shows.
+func SettingsRoleDescDefault() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleDescDefault() })
+}
+
+// SettingsRoleDescDefault says "Primary coding model for general work and new sessions."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleDescDefault() string {
+	return Catalog.Format(msgs.locale, "settingsRoleDescDefault", nil)
+}
+
+// SettingsRoleTitleFast says "Fast"
+// in the language the app shows.
+func SettingsRoleTitleFast() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleTitleFast() })
+}
+
+// SettingsRoleTitleFast says "Fast"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleTitleFast() string {
+	return Catalog.Format(msgs.locale, "settingsRoleTitleFast", nil)
+}
+
+// SettingsRoleDescFast says "Low-latency, low-cost model for quick searches, summaries, and helpers."
+// in the language the app shows.
+func SettingsRoleDescFast() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleDescFast() })
+}
+
+// SettingsRoleDescFast says "Low-latency, low-cost model for quick searches, summaries, and helpers."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleDescFast() string {
+	return Catalog.Format(msgs.locale, "settingsRoleDescFast", nil)
+}
+
+// SettingsRoleTitleReview says "Review"
+// in the language the app shows.
+func SettingsRoleTitleReview() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleTitleReview() })
+}
+
+// SettingsRoleTitleReview says "Review"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleTitleReview() string {
+	return Catalog.Format(msgs.locale, "settingsRoleTitleReview", nil)
+}
+
+// SettingsRoleDescReview says "Read-only model for code review, auditing, and risk checks."
+// in the language the app shows.
+func SettingsRoleDescReview() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleDescReview() })
+}
+
+// SettingsRoleDescReview says "Read-only model for code review, auditing, and risk checks."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleDescReview() string {
+	return Catalog.Format(msgs.locale, "settingsRoleDescReview", nil)
+}
+
+// SettingsRoleTitlePlan says "Plan"
+// in the language the app shows.
+func SettingsRoleTitlePlan() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleTitlePlan() })
+}
+
+// SettingsRoleTitlePlan says "Plan"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleTitlePlan() string {
+	return Catalog.Format(msgs.locale, "settingsRoleTitlePlan", nil)
+}
+
+// SettingsRoleDescPlan says "Deep-reasoning model for design specs and multi-step planning."
+// in the language the app shows.
+func SettingsRoleDescPlan() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleDescPlan() })
+}
+
+// SettingsRoleDescPlan says "Deep-reasoning model for design specs and multi-step planning."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleDescPlan() string {
+	return Catalog.Format(msgs.locale, "settingsRoleDescPlan", nil)
+}
+
+// SettingsRoleUnconfigured says "Not configured"
+// in the language the app shows.
+func SettingsRoleUnconfigured() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleUnconfigured() })
+}
+
+// SettingsRoleUnconfigured says "Not configured"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleUnconfigured() string {
+	return Catalog.Format(msgs.locale, "settingsRoleUnconfigured", nil)
+}
+
+// SettingsRoleFallbackActive says "Fallback: {harness}"
+// in the language the app shows.
+func SettingsRoleFallbackActive(harness string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleFallbackActive(harness) })
+}
+
+// SettingsRoleFallbackActive says "Fallback: {harness}"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleFallbackActive(harness string) string {
+	return Catalog.Format(msgs.locale, "settingsRoleFallbackActive", map[string]any{"harness": harness})
+}
+
+// SettingsRoleUnavailable says "Unavailable"
+// in the language the app shows.
+func SettingsRoleUnavailable() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleUnavailable() })
+}
+
+// SettingsRoleUnavailable says "Unavailable"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleUnavailable() string {
+	return Catalog.Format(msgs.locale, "settingsRoleUnavailable", nil)
+}
+
+// SettingsRoleReasonNotConfigured says "Role is not configured on this host."
+// in the language the app shows.
+func SettingsRoleReasonNotConfigured() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleReasonNotConfigured() })
+}
+
+// SettingsRoleReasonNotConfigured says "Role is not configured on this host."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleReasonNotConfigured() string {
+	return Catalog.Format(msgs.locale, "settingsRoleReasonNotConfigured", nil)
+}
+
+// SettingsRoleReasonHarnessUnavailable says "{harness} is unavailable on this host."
+// in the language the app shows.
+func SettingsRoleReasonHarnessUnavailable(harness string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleReasonHarnessUnavailable(harness) })
+}
+
+// SettingsRoleReasonHarnessUnavailable says "{harness} is unavailable on this host."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleReasonHarnessUnavailable(harness string) string {
+	return Catalog.Format(msgs.locale, "settingsRoleReasonHarnessUnavailable", map[string]any{"harness": harness})
+}
+
+// SettingsRoleReasonModelNotFound says "Model {model} was not found in {harness} catalog."
+// in the language the app shows.
+func SettingsRoleReasonModelNotFound(model string, harness string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleReasonModelNotFound(model, harness) })
+}
+
+// SettingsRoleReasonModelNotFound says "Model {model} was not found in {harness} catalog."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleReasonModelNotFound(model string, harness string) string {
+	return Catalog.Format(msgs.locale, "settingsRoleReasonModelNotFound", map[string]any{"model": model, "harness": harness})
+}
+
+// SettingsRoleReasonEffortUnsupported says "Reasoning effort {effort} is not supported by this model."
+// in the language the app shows.
+func SettingsRoleReasonEffortUnsupported(effort string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleReasonEffortUnsupported(effort) })
+}
+
+// SettingsRoleReasonEffortUnsupported says "Reasoning effort {effort} is not supported by this model."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleReasonEffortUnsupported(effort string) string {
+	return Catalog.Format(msgs.locale, "settingsRoleReasonEffortUnsupported", map[string]any{"effort": effort})
+}
+
+// SettingsRoleBadgeEphemeral says "Temporary"
+// in the language the app shows.
+func SettingsRoleBadgeEphemeral() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleBadgeEphemeral() })
+}
+
+// SettingsRoleBadgeEphemeral says "Temporary"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleBadgeEphemeral() string {
+	return Catalog.Format(msgs.locale, "settingsRoleBadgeEphemeral", nil)
+}
+
+// SettingsRoleEditBtn says "Edit"
+// in the language the app shows.
+func SettingsRoleEditBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditBtn() })
+}
+
+// SettingsRoleEditBtn says "Edit"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditBtn", nil)
+}
+
+// SettingsRoleConfigureBtn says "Configure"
+// in the language the app shows.
+func SettingsRoleConfigureBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleConfigureBtn() })
+}
+
+// SettingsRoleConfigureBtn says "Configure"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleConfigureBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRoleConfigureBtn", nil)
+}
+
+// SettingsRoleDeleteBtn says "Delete"
+// in the language the app shows.
+func SettingsRoleDeleteBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleDeleteBtn() })
+}
+
+// SettingsRoleDeleteBtn says "Delete"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleDeleteBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRoleDeleteBtn", nil)
+}
+
+// SettingsRoleClearBtn says "Clear"
+// in the language the app shows.
+func SettingsRoleClearBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleClearBtn() })
+}
+
+// SettingsRoleClearBtn says "Clear"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleClearBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRoleClearBtn", nil)
+}
+
+// SettingsRoleSaveBtn says "Save"
+// in the language the app shows.
+func SettingsRoleSaveBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleSaveBtn() })
+}
+
+// SettingsRoleSaveBtn says "Save"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleSaveBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRoleSaveBtn", nil)
+}
+
+// SettingsRoleSavingBtn says "Saving…"
+// in the language the app shows.
+func SettingsRoleSavingBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleSavingBtn() })
+}
+
+// SettingsRoleSavingBtn says "Saving…"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleSavingBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRoleSavingBtn", nil)
+}
+
+// SettingsRoleCancelBtn says "Cancel"
+// in the language the app shows.
+func SettingsRoleCancelBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleCancelBtn() })
+}
+
+// SettingsRoleCancelBtn says "Cancel"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleCancelBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRoleCancelBtn", nil)
+}
+
+// SettingsRoleEditorNameLabel says "Role Slug"
+// in the language the app shows.
+func SettingsRoleEditorNameLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorNameLabel() })
+}
+
+// SettingsRoleEditorNameLabel says "Role Slug"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorNameLabel() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorNameLabel", nil)
+}
+
+// SettingsRoleEditorNamePlaceholder says "e.g. vision, docs, auditor"
+// in the language the app shows.
+func SettingsRoleEditorNamePlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorNamePlaceholder() })
+}
+
+// SettingsRoleEditorNamePlaceholder says "e.g. vision, docs, auditor"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorNamePlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorNamePlaceholder", nil)
+}
+
+// SettingsRoleEditorNameHint says "Lowercase letters, digits, hyphens, or underscores (max 32 chars)."
+// in the language the app shows.
+func SettingsRoleEditorNameHint() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorNameHint() })
+}
+
+// SettingsRoleEditorNameHint says "Lowercase letters, digits, hyphens, or underscores (max 32 chars)."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorNameHint() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorNameHint", nil)
+}
+
+// SettingsRoleEditorModelLabel says "Model & Harness"
+// in the language the app shows.
+func SettingsRoleEditorModelLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorModelLabel() })
+}
+
+// SettingsRoleEditorModelLabel says "Model & Harness"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorModelLabel() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorModelLabel", nil)
+}
+
+// SettingsRoleEditorPickModelBtn says "Choose model…"
+// in the language the app shows.
+func SettingsRoleEditorPickModelBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorPickModelBtn() })
+}
+
+// SettingsRoleEditorPickModelBtn says "Choose model…"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorPickModelBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorPickModelBtn", nil)
+}
+
+// SettingsRoleEditorHidePickerBtn says "Hide catalog"
+// in the language the app shows.
+func SettingsRoleEditorHidePickerBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorHidePickerBtn() })
+}
+
+// SettingsRoleEditorHidePickerBtn says "Hide catalog"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorHidePickerBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorHidePickerBtn", nil)
+}
+
+// SettingsRoleEditorModelSearchPlaceholder says "Search models across all harnesses…"
+// in the language the app shows.
+func SettingsRoleEditorModelSearchPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorModelSearchPlaceholder() })
+}
+
+// SettingsRoleEditorModelSearchPlaceholder says "Search models across all harnesses…"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorModelSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorModelSearchPlaceholder", nil)
+}
+
+// SettingsRoleEditorManualModelPlaceholder says "Optional model ID (empty = harness default)"
+// in the language the app shows.
+func SettingsRoleEditorManualModelPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorManualModelPlaceholder() })
+}
+
+// SettingsRoleEditorManualModelPlaceholder says "Optional model ID (empty = harness default)"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorManualModelPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorManualModelPlaceholder", nil)
+}
+
+// SettingsRoleEditorCatalogEmpty says "No matching models in host catalog. Pick a harness and enter a model ID manually."
+// in the language the app shows.
+func SettingsRoleEditorCatalogEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorCatalogEmpty() })
+}
+
+// SettingsRoleEditorCatalogEmpty says "No matching models in host catalog. Pick a harness and enter a model ID manually."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorCatalogEmpty() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorCatalogEmpty", nil)
+}
+
+// SettingsRoleEditorEffortLabel says "Reasoning Effort"
+// in the language the app shows.
+func SettingsRoleEditorEffortLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorEffortLabel() })
+}
+
+// SettingsRoleEditorEffortLabel says "Reasoning Effort"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorEffortLabel() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorEffortLabel", nil)
+}
+
+// SettingsRoleEditorEffortDefault says "Default"
+// in the language the app shows.
+func SettingsRoleEditorEffortDefault() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorEffortDefault() })
+}
+
+// SettingsRoleEditorEffortDefault says "Default"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorEffortDefault() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorEffortDefault", nil)
+}
+
+// SettingsRoleEditorAccessLabel says "Access Mode"
+// in the language the app shows.
+func SettingsRoleEditorAccessLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorAccessLabel() })
+}
+
+// SettingsRoleEditorAccessLabel says "Access Mode"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorAccessLabel() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorAccessLabel", nil)
+}
+
+// SettingsRoleEditorAccessDefault says "Default"
+// in the language the app shows.
+func SettingsRoleEditorAccessDefault() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorAccessDefault() })
+}
+
+// SettingsRoleEditorAccessDefault says "Default"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorAccessDefault() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorAccessDefault", nil)
+}
+
+// SettingsRoleEditorEphemeralLabel says "Temporary Subagent"
+// in the language the app shows.
+func SettingsRoleEditorEphemeralLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorEphemeralLabel() })
+}
+
+// SettingsRoleEditorEphemeralLabel says "Temporary Subagent"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorEphemeralLabel() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorEphemeralLabel", nil)
+}
+
+// SettingsRoleEditorEphemeralDesc says "Hide from the sidebar and sleep automatically when finished."
+// in the language the app shows.
+func SettingsRoleEditorEphemeralDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorEphemeralDesc() })
+}
+
+// SettingsRoleEditorEphemeralDesc says "Hide from the sidebar and sleep automatically when finished."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorEphemeralDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorEphemeralDesc", nil)
+}
+
+// SettingsRoleEditorWhenLabel says "Routing Hint"
+// in the language the app shows.
+func SettingsRoleEditorWhenLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorWhenLabel() })
+}
+
+// SettingsRoleEditorWhenLabel says "Routing Hint"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorWhenLabel() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorWhenLabel", nil)
+}
+
+// SettingsRoleEditorWhenPlaceholder says "When should the lead agent pick this role? (max 160 chars)"
+// in the language the app shows.
+func SettingsRoleEditorWhenPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorWhenPlaceholder() })
+}
+
+// SettingsRoleEditorWhenPlaceholder says "When should the lead agent pick this role? (max 160 chars)"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorWhenPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorWhenPlaceholder", nil)
+}
+
+// SettingsRoleEditorFallbacksLabel says "Fallback Targets"
+// in the language the app shows.
+func SettingsRoleEditorFallbacksLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorFallbacksLabel() })
+}
+
+// SettingsRoleEditorFallbacksLabel says "Fallback Targets"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorFallbacksLabel() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorFallbacksLabel", nil)
+}
+
+// SettingsRoleEditorFallbackAddBtn says "+ Add Fallback"
+// in the language the app shows.
+func SettingsRoleEditorFallbackAddBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorFallbackAddBtn() })
+}
+
+// SettingsRoleEditorFallbackAddBtn says "+ Add Fallback"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorFallbackAddBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorFallbackAddBtn", nil)
+}
+
+// SettingsRoleEditorFallbackRemoveBtn says "Remove"
+// in the language the app shows.
+func SettingsRoleEditorFallbackRemoveBtn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorFallbackRemoveBtn() })
+}
+
+// SettingsRoleEditorFallbackRemoveBtn says "Remove"
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorFallbackRemoveBtn() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorFallbackRemoveBtn", nil)
+}
+
+// SettingsRoleEditorFallbackEmpty says "Optional backup harness/model used if the primary target is unavailable on this host."
+// in the language the app shows.
+func SettingsRoleEditorFallbackEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorFallbackEmpty() })
+}
+
+// SettingsRoleEditorFallbackEmpty says "Optional backup harness/model used if the primary target is unavailable on this host."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleEditorFallbackEmpty() string {
+	return Catalog.Format(msgs.locale, "settingsRoleEditorFallbackEmpty", nil)
+}
+
+// SettingsRoleErrCustomTargetRequired says "Choose a harness or model for this custom role."
+// in the language the app shows.
+func SettingsRoleErrCustomTargetRequired() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleErrCustomTargetRequired() })
+}
+
+// SettingsRoleErrCustomTargetRequired says "Choose a harness or model for this custom role."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleErrCustomTargetRequired() string {
+	return Catalog.Format(msgs.locale, "settingsRoleErrCustomTargetRequired", nil)
+}
+
+// SettingsRoleErrDuplicateName says "Role \"{name}\" already exists."
+// in the language the app shows.
+func SettingsRoleErrDuplicateName(name string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleErrDuplicateName(name) })
+}
+
+// SettingsRoleErrDuplicateName says "Role \"{name}\" already exists."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleErrDuplicateName(name string) string {
+	return Catalog.Format(msgs.locale, "settingsRoleErrDuplicateName", map[string]any{"name": name})
+}
+
+// SettingsRoleErrMaxCustom says "Maximum of {max} custom roles reached."
+// in the language the app shows.
+func SettingsRoleErrMaxCustom(max int) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleErrMaxCustom(max) })
+}
+
+// SettingsRoleErrMaxCustom says "Maximum of {max} custom roles reached."
+// in the language of msgs.
+func (msgs Messages) SettingsRoleErrMaxCustom(max int) string {
+	return Catalog.Format(msgs.locale, "settingsRoleErrMaxCustom", map[string]any{"max": max})
+}
+
+// RolesSavedToast says "Saved model roles."
+// in the language the app shows.
+func RolesSavedToast() string {
+	return i18n.Say(func(l string) string { return In(l).RolesSavedToast() })
+}
+
+// RolesSavedToast says "Saved model roles."
+// in the language of msgs.
+func (msgs Messages) RolesSavedToast() string {
+	return Catalog.Format(msgs.locale, "rolesSavedToast", nil)
+}
+
+// RolesDeletedToast says "Deleted role \"{name}\"."
+// in the language the app shows.
+func RolesDeletedToast(name string) string {
+	return i18n.Say(func(l string) string { return In(l).RolesDeletedToast(name) })
+}
+
+// RolesDeletedToast says "Deleted role \"{name}\"."
+// in the language of msgs.
+func (msgs Messages) RolesDeletedToast(name string) string {
+	return Catalog.Format(msgs.locale, "rolesDeletedToast", map[string]any{"name": name})
+}
+
+// RolesClearedToast says "Cleared role \"{name}\"."
+// in the language the app shows.
+func RolesClearedToast(name string) string {
+	return i18n.Say(func(l string) string { return In(l).RolesClearedToast(name) })
+}
+
+// RolesClearedToast says "Cleared role \"{name}\"."
+// in the language of msgs.
+func (msgs Messages) RolesClearedToast(name string) string {
+	return Catalog.Format(msgs.locale, "rolesClearedToast", map[string]any{"name": name})
+}

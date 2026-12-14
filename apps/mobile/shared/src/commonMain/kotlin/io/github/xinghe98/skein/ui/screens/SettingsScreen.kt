@@ -37,9 +37,11 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -100,6 +102,7 @@ private val SettingsCategoryGroups: List<List<SettingsCategory>> = listOf(
         SettingsCategory.APPEARANCE,
         SettingsCategory.NOTIFICATIONS,
         SettingsCategory.GENERAL,
+        SettingsCategory.MODEL_ROLES,
     ),
     listOf(
         SettingsCategory.COLLABORATION,
@@ -170,6 +173,8 @@ fun ExpandedSettingsSplitScreen(
     }
     var diagnosticsCopied by remember { mutableStateOf(false) }
     var memoriesModalProject by remember { mutableStateOf<Project?>(null) }
+    var selectedModelRolesHostId by remember { mutableStateOf("") }
+    var editingModelRole by remember { mutableStateOf<ModelRoleEditorRequest?>(null) }
 
     LaunchedEffect(diagnosticsCopied) {
         if (diagnosticsCopied) {
@@ -269,6 +274,20 @@ fun ExpandedSettingsSplitScreen(
                                         visualSize = 34.dp,
                                         iconSize = 18.dp,
                                     )
+                                } else if (activeCategory == SettingsCategory.MODEL_ROLES) {
+                                    val roleHost = resolveModelRolesHost(uiState, selectedModelRolesHostId)
+                                    val roleHostId = roleHost?.host?.id.orEmpty()
+                                    val canRefreshRoles = roleHost != null &&
+                                        (uiState.demoMode || roleHost.isLive || roleHost.host.connected) &&
+                                        roleHostId !in uiState.modelRolesLoadingHosts
+                                    SettingsTopBarCircleButton(
+                                        icon = Icons.Outlined.Refresh,
+                                        contentDescription = skeinString(SkeinStr.settings_roles_refresh),
+                                        onClick = { actions.onRefreshModelRoles(roleHostId, true) },
+                                        enabled = canRefreshRoles,
+                                        visualSize = 34.dp,
+                                        iconSize = 18.dp,
+                                    )
                                 }
                             },
                         )
@@ -292,6 +311,9 @@ fun ExpandedSettingsSplitScreen(
                         onOpenProjectMemories = { project ->
                             memoriesModalProject = project
                         },
+                        selectedModelRolesHostId = selectedModelRolesHostId,
+                        onSelectModelRolesHost = { selectedModelRolesHostId = it },
+                        onEditModelRole = { editingModelRole = it },
                     )
                 }
 
@@ -321,6 +343,20 @@ fun ExpandedSettingsSplitScreen(
             onDismiss = { memoriesModalProject = null },
         )
     }
+
+    val activeRoleEdit = editingModelRole
+    if (activeRoleEdit != null) {
+        val roleHost = resolveModelRolesHost(uiState, activeRoleEdit.hostId)
+        if (roleHost != null) {
+            ModelRoleEditorSheet(
+                request = activeRoleEdit,
+                hostState = roleHost,
+                saving = uiState.modelRolesSaving,
+                onSave = { nextMap -> actions.onSaveModelRoles(roleHost.host.id, nextMap) },
+                onDismiss = { editingModelRole = null },
+            )
+        }
+    }
 }
 
 /**
@@ -347,6 +383,8 @@ fun SettingsCategoryScreen(
     }
     var diagnosticsCopied by remember { mutableStateOf(false) }
     var memoriesModalProject by remember { mutableStateOf<Project?>(null) }
+    var selectedModelRolesHostId by remember { mutableStateOf("") }
+    var editingModelRole by remember { mutableStateOf<ModelRoleEditorRequest?>(null) }
 
     LaunchedEffect(diagnosticsCopied) {
         if (diagnosticsCopied) {
@@ -384,22 +422,40 @@ fun SettingsCategoryScreen(
             title = settingsCategoryTitle(category),
             scrolled = scrolled,
             onBack = onBack,
-            trailingAction = if (category == SettingsCategory.PROJECTS) {
-                {
-                    SettingsTopBarCircleButton(
-                        icon = Icons.Outlined.Add,
-                        contentDescription = skeinString(SkeinStr.settings_projects_add_btn),
-                        onClick = actions.onOpenProjectModal,
-                        enabled = !uiState.isSettingsAddProjectLocked,
-                        modifier = Modifier.skeinDisabledGrayscale(
-                            disabled = uiState.isSettingsAddProjectLocked,
-                        ),
-                        visualSize = 36.dp,
-                        iconSize = 18.dp,
-                    )
+            trailingAction = when (category) {
+                SettingsCategory.PROJECTS -> {
+                    {
+                        SettingsTopBarCircleButton(
+                            icon = Icons.Outlined.Add,
+                            contentDescription = skeinString(SkeinStr.settings_projects_add_btn),
+                            onClick = actions.onOpenProjectModal,
+                            enabled = !uiState.isSettingsAddProjectLocked,
+                            modifier = Modifier.skeinDisabledGrayscale(
+                                disabled = uiState.isSettingsAddProjectLocked,
+                            ),
+                            visualSize = 36.dp,
+                            iconSize = 18.dp,
+                        )
+                    }
                 }
-            } else {
-                null
+                SettingsCategory.MODEL_ROLES -> {
+                    {
+                        val roleHost = resolveModelRolesHost(uiState, selectedModelRolesHostId)
+                        val roleHostId = roleHost?.host?.id.orEmpty()
+                        val canRefreshRoles = roleHost != null &&
+                            (uiState.demoMode || roleHost.isLive || roleHost.host.connected) &&
+                            roleHostId !in uiState.modelRolesLoadingHosts
+                        SettingsTopBarCircleButton(
+                            icon = Icons.Outlined.Refresh,
+                            contentDescription = skeinString(SkeinStr.settings_roles_refresh),
+                            onClick = { actions.onRefreshModelRoles(roleHostId, true) },
+                            enabled = canRefreshRoles,
+                            visualSize = 36.dp,
+                            iconSize = 18.dp,
+                        )
+                    }
+                }
+                else -> null
             },
         )
 
@@ -431,6 +487,9 @@ fun SettingsCategoryScreen(
                 onOpenProjectMemories = { project ->
                     memoriesModalProject = project
                 },
+                selectedModelRolesHostId = selectedModelRolesHostId,
+                onSelectModelRolesHost = { selectedModelRolesHostId = it },
+                onEditModelRole = { editingModelRole = it },
             )
         }
     }
@@ -455,6 +514,20 @@ fun SettingsCategoryScreen(
             },
             onDismiss = { memoriesModalProject = null },
         )
+    }
+
+    val activeRoleEdit = editingModelRole
+    if (activeRoleEdit != null) {
+        val roleHost = resolveModelRolesHost(uiState, activeRoleEdit.hostId)
+        if (roleHost != null) {
+            ModelRoleEditorSheet(
+                request = activeRoleEdit,
+                hostState = roleHost,
+                saving = uiState.modelRolesSaving,
+                onSave = { nextMap -> actions.onSaveModelRoles(roleHost.host.id, nextMap) },
+                onDismiss = { editingModelRole = null },
+            )
+        }
     }
 }
 
@@ -770,6 +843,7 @@ private fun settingsCategoryIcon(category: SettingsCategory): ImageVector = when
     SettingsCategory.APPEARANCE -> Icons.Outlined.Palette
     SettingsCategory.NOTIFICATIONS -> Icons.Outlined.Notifications
     SettingsCategory.GENERAL -> Icons.Outlined.Tune
+    SettingsCategory.MODEL_ROLES -> Icons.Outlined.Hub
     SettingsCategory.COLLABORATION -> Icons.Outlined.Groups
     SettingsCategory.PROJECTS -> Icons.Outlined.FolderOpen
     SettingsCategory.HOSTS -> Icons.Outlined.Dns
@@ -782,6 +856,7 @@ internal fun settingsCategoryTitle(category: SettingsCategory): String = when (c
     SettingsCategory.APPEARANCE -> skeinString(SkeinStr.settings_section_appearance)
     SettingsCategory.NOTIFICATIONS -> skeinString(SkeinStr.settings_category_notifications)
     SettingsCategory.GENERAL -> skeinString(SkeinStr.settings_section_general)
+    SettingsCategory.MODEL_ROLES -> skeinString(SkeinStr.settings_category_model_roles)
     SettingsCategory.COLLABORATION -> skeinString(SkeinStr.settings_section_collaboration)
     SettingsCategory.PROJECTS -> skeinString(SkeinStr.settings_section_projects)
     SettingsCategory.HOSTS -> skeinString(SkeinStr.settings_category_hosts)
@@ -806,6 +881,26 @@ private fun settingsCategorySummaryValue(
         AppLanguage.AUTO -> skeinString(SkeinStr.settings_language_short_auto)
         AppLanguage.EN_US -> skeinString(SkeinStr.settings_language_short_en)
         AppLanguage.ZH_CN -> skeinString(SkeinStr.settings_language_short_zh)
+    }
+    SettingsCategory.MODEL_ROLES -> {
+        val roles = effectiveResolvedRolesForHost(uiState.resolveHostState(""))
+        val builtinTotal = 4
+        val configuredBuiltins = roles.count { it.builtin && it.configured }
+        val customCount = roles.count { !it.builtin && it.configured }
+        if (customCount > 0) {
+            skeinString(
+                SkeinStr.settings_roles_summary_configured_with_custom,
+                configuredBuiltins,
+                builtinTotal,
+                customCount,
+            )
+        } else {
+            skeinString(
+                SkeinStr.settings_roles_summary_configured,
+                configuredBuiltins,
+                builtinTotal,
+            )
+        }
     }
     SettingsCategory.COLLABORATION -> peerPolicyShortLabel(peerPolicy)
     SettingsCategory.PROJECTS -> uiState.projects.size.toString()

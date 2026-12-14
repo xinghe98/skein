@@ -951,14 +951,18 @@ match_mode = "logical"
 		t.Fatalf("expected <Cmd-,> to open Settings in ModeOverlay/CtxOverlay, open=%v mode=%s ctx=%s",
 			app.IsSettingsOpen(), app.Vim().Mode(), app.Vim().Context())
 	}
-	// Step pages via ] and [: General -> Appearance -> Shortcuts & Input -> Appearance -> Shortcuts & Input.
+	// Step pages via ] and [: General -> Model Roles -> Appearance -> Shortcuts & Input -> Appearance -> Shortcuts & Input.
+	tt.Type("]")
+	if !tt.HasText("Built-in Roles") {
+		t.Fatalf("expected first ']' to step to Model Roles page; texts=%v", tt.Texts())
+	}
 	tt.Type("]")
 	if !tt.HasText("Status Bar Style") {
-		t.Fatalf("expected first ']' to step to Appearance page; texts=%v", tt.Texts())
+		t.Fatalf("expected second ']' to step to Appearance page; texts=%v", tt.Texts())
 	}
 	tt.Type("]")
 	if !tt.HasText("Effective Keybindings") {
-		t.Fatalf("expected second ']' to step to Shortcuts & Input page; texts=%v", tt.Texts())
+		t.Fatalf("expected third ']' to step to Shortcuts & Input page; texts=%v", tt.Texts())
 	}
 	tt.Type("[")
 	if !tt.HasText("Status Bar Style") {
@@ -1669,9 +1673,10 @@ func TestVimRound2FiveNonVisualFixesAndRaceFreePTYPassthrough(t *testing.T) {
 		t.Fatal("expected <Cmd-,> to open Settings")
 	}
 	tt.Type("]")
-	tt.Type("]") // General -> Appearance -> Shortcuts & Input
+	tt.Type("]")
+	tt.Type("]") // General -> Model Roles -> Appearance -> Shortcuts & Input
 	if !tt.HasText("Effective Keybindings") {
-		t.Fatalf("expected ']]' to navigate to Shortcuts & Input page; texts=%v", tt.Texts())
+		t.Fatalf("expected ']]]' to navigate to Shortcuts & Input page; texts=%v", tt.Texts())
 	}
 
 	anchorBefore, ok := tt.Find("Hot-Reload Status")

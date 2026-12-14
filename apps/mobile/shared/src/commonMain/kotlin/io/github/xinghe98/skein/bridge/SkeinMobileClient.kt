@@ -21,6 +21,7 @@ import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
 import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.protocol.MemoryRecord
 import io.github.xinghe98.skein.protocol.MergeValidationResultDto
+import io.github.xinghe98.skein.protocol.ModelRoleConfig
 import io.github.xinghe98.skein.protocol.OfficeToolchainReport
 import io.github.xinghe98.skein.protocol.OrderedDiffFile
 import io.github.xinghe98.skein.protocol.OutlineHeadingDto
@@ -42,6 +43,7 @@ import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.QueueTurnResult
 import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
+import io.github.xinghe98.skein.protocol.ResolvedModelRole
 import io.github.xinghe98.skein.protocol.SendTurnResult
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
 import io.github.xinghe98.skein.protocol.Session
@@ -836,6 +838,19 @@ interface SkeinMobileClient {
 
     suspend fun cancelAppUpdateDownload(): Result<Unit> = Result.success(Unit)
 
+    // Model Role Routing APIs (pkg/mobile/bridge.go)
+    suspend fun listRoles(
+        hostId: String,
+        refresh: Boolean = false,
+    ): Result<List<ResolvedModelRole>> =
+        Result.failure(UnsupportedOperationException("listRoles is not implemented"))
+
+    suspend fun setRoles(
+        hostId: String,
+        roles: Map<String, ModelRoleConfig>,
+    ): Result<List<ResolvedModelRole>> =
+        Result.failure(UnsupportedOperationException("setRoles is not implemented"))
+
     fun setLocale(localeTag: String)
     fun parsePairingPreview(rawJson: String): Result<PairingBundle>
     fun close()
@@ -876,6 +891,9 @@ internal fun buildDigestsFromSnapshot(snap: StateSnapshot): Map<String, SessionD
             updatedAt = sess.updatedAt,
             overlapCount = overlaps,
             unreadPeerCount = unreadPeers,
+            role = sess.role,
+            ephemeral = sess.ephemeral,
+            lastTurnHarness = sess.lastTurnHarness,
         )
     }
 

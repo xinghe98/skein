@@ -194,6 +194,7 @@ type App struct {
 	pendingACFilesDone          []pendingACFetchDone
 	pendingACCommandsDone       []pendingACFetchDone
 	pendingUpdatesOutcome       *pendingAppUpdatesOutcome
+	pendingRolesOutcome         *pendingRolesOutcome
 
 	pairedClients    []pairmodel.PairedClient
 	activePairBundle *protocol.PairingBundle
@@ -317,6 +318,31 @@ type App struct {
 	updatesErrText        string
 	updatesLastCheckedAt  time.Time
 	updatesReqSeq         uint64
+
+	// Model Roles settings page state
+	rolesSelectedHostID     string
+	rolesLoading            bool
+	rolesSaving             bool
+	rolesErr                string
+	rolesReqSeq             uint64
+	rolesEditorOpen         bool
+	rolesEditorIsNew        bool
+	rolesEditorName         string
+	rolesEditorNameDraft    *ui.Signal[string]
+	rolesEditorHarness      protocol.HarnessKind
+	rolesEditorModel        string
+	rolesEditorModelDraft   *ui.Signal[string]
+	rolesEditorModelQuery   *ui.Signal[string]
+	rolesEditorModelPicker  bool
+	rolesEditorEffort       string
+	rolesEditorAccessMode   protocol.AccessMode
+	rolesEditorWhenDraft    *ui.Signal[string]
+	rolesEditorEphemeral    bool
+	rolesEditorEphemeralSig *ui.Signal[bool]
+	rolesEditorFallbacks    []protocol.ModelRoleTarget
+	rolesEditorFallbackPick int
+	rolesEditorErr          string
+	offlineRoles            map[string][]protocol.ResolvedModelRole
 
 	// Local Usage Statistics page state
 	usageSummary         *protocol.UsageSummaryResult
@@ -881,6 +907,7 @@ func New(opts Options) *App {
 	app.previewHScroll = ui.NewScrollState()
 	app.outlineScroll = ui.NewScrollState()
 	app.initSignals()
+	app.initRolesSignals()
 	if opts.InitialLocale != "" {
 		app.localePinnedByUser = true
 	}
@@ -2512,6 +2539,9 @@ func (app *App) rebuildFlatThreads() {
 	var matched []*threadItem
 	for _, pg := range app.projects {
 		for _, th := range pg.Threads {
+			if th == nil || th.Ephemeral {
+				continue
+			}
 			if matchesQuery(pg, th) {
 				matched = append(matched, th)
 			}
@@ -2530,7 +2560,7 @@ func (app *App) rebuildFlatThreads() {
 			}
 			projMatched := make([]*threadItem, 0, len(pg.Threads))
 			for _, th := range pg.Threads {
-				if th == nil || th.Pinned {
+				if th == nil || th.Pinned || th.Ephemeral {
 					continue
 				}
 				if matchesQuery(pg, th) {

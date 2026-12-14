@@ -72,6 +72,15 @@ fun isSessionEffectivelyRunning(
 }
 
 /**
+ * Returns the harness that executed [session]'s last turn (`session.lastTurnHarness`) when
+ * recorded, falling back to `session.harness`. Mirrors Go `client.EffectiveLastTurnHarness`.
+ */
+fun effectiveLastTurnHarness(session: Session): String {
+    val last = session.lastTurnHarness.trim()
+    return if (last.isNotEmpty()) last else session.harness.trim()
+}
+
+/**
  * Pure Kotlin Multiplatform fallback mirror of Go `internal/client/sidebar_group.go`
  * (`GroupSessions`). Zero `java.*` or Android platform imports so both Android JVM
  * and iOS Kotlin/Native compile cleanly.
@@ -89,6 +98,9 @@ object SidebarGroupingFallback {
         CANONICAL_HARNESS_ANTIGRAVITY,
         ProtocolConstants.HARNESS_DROID,
     )
+
+    fun effectiveLastTurnHarness(session: Session): String =
+        io.github.xinghe98.skein.protocol.effectiveLastTurnHarness(session)
 
     fun normalizeGroupMode(raw: String?): SessionGroupMode =
         SessionGroupMode.fromWireValue(raw)
@@ -179,6 +191,9 @@ object SidebarGroupingFallback {
         for (sess in snap.sessions.values) {
             val sid = sess.id.trim()
             if (sid.isEmpty() || !seenSessionIds.add(sid)) {
+                continue
+            }
+            if (sess.ephemeral) {
                 continue
             }
             val normalizedSess = if (sid == sess.id) sess else sess.copy(id = sid)

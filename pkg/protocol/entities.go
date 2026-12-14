@@ -159,8 +159,11 @@ type Session struct {
 	WorktreeID      string                `json:"worktree_id"`
 	HostID          string                `json:"host_id"`
 	ParentSessionID string                `json:"parent_session_id,omitempty"`
+	Role            string                `json:"role,omitempty"`
+	Ephemeral       bool                  `json:"ephemeral,omitempty"`
 	Title           string                `json:"title"`
 	Harness         HarnessKind           `json:"harness"`
+	LastTurnHarness HarnessKind           `json:"last_turn_harness,omitempty"`
 	Model           string                `json:"model,omitempty"`
 	ReasoningEffort string                `json:"reasoning_effort,omitempty"`
 	AccessMode      AccessMode            `json:"access_mode"`
@@ -186,6 +189,9 @@ type SessionDigest struct {
 	LastSeq         uint64           `json:"last_seq"`
 	Status          SessionStatus    `json:"status"`
 	Title           string           `json:"title"`
+	Role            string           `json:"role,omitempty"`
+	Ephemeral       bool             `json:"ephemeral,omitempty"`
+	LastTurnHarness HarnessKind      `json:"last_turn_harness,omitempty"`
 	Summary         string           `json:"summary,omitempty"`
 	ActiveTool      string           `json:"active_tool,omitempty"`
 	PendingApproval *ApprovalRequest `json:"pending_approval,omitempty"`
@@ -382,6 +388,8 @@ type PeerPresence struct {
 	Title         string        `json:"title"`
 	Harness       HarnessKind   `json:"harness"`
 	Model         string        `json:"model,omitempty"`
+	Role          string        `json:"role,omitempty"`
+	Ephemeral     bool          `json:"ephemeral,omitempty"`
 	WorktreeID    string        `json:"worktree_id,omitempty"`
 	Branch        string        `json:"branch,omitempty"`
 	WorktreePath  string        `json:"worktree_path,omitempty"`

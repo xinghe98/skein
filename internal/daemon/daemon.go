@@ -67,6 +67,7 @@ type Config struct {
 	PTYMgr             *pty.Manager
 	ApprovalPolicy     ApprovalBoundaryPolicy
 	PeerPolicy         *protocol.PeerPolicy
+	ModelRoles         map[string]protocol.ModelRoleConfig
 	DefaultLocale       string
 	SkipCatalogPrewarm  bool
 	EnableOnlinePricing bool
@@ -100,6 +101,7 @@ type Server struct {
 	peerAuth      *PeerAuthManager
 	peerPresence  *PeerPresenceTracker
 	peerCoord     *PeerCoordinator
+	roleMgr       *RoleManager
 	projectIcons   *projectIconManager
 	pushDispatcher *PushDispatcher
 	folderTracker  *office.FolderTracker
@@ -268,6 +270,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	}
 
 	defaultPeerPolicy := resolveDefaultPeerPolicy(homeDir, cfg.PeerPolicy)
+	defaultModelRoles := resolveDefaultModelRoles(homeDir, cfg.ModelRoles)
 	updatesDir := strings.TrimSpace(cfg.UpdatesDir)
 	if updatesDir == "" {
 		updatesDir = filepath.Join(homeDir, "updates")
@@ -316,9 +319,16 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		}
 		return "http://" + addr, "ws://" + addr + "/ws"
 	})
+	srv.roleMgr = NewRoleManager(RoleManagerConfig{
+		Store:        st,
+		Orch:         orch,
+		DefaultRoles: defaultModelRoles,
+		OnUpdated:    srv.broadcastRolesUpdated,
+	})
 	srv.peerPresence = NewPeerPresenceTracker(ctx, PeerPresenceConfig{
-		Store: st,
-		Hub:   hub,
+		Store:               st,
+		Hub:                 hub,
+		RoleSummaryProvider: srv.roleMgr.AmbientAvailableRoles,
 	})
 	srv.peerCoord = NewPeerCoordinator(PeerCoordinatorConfig{
 		Store:         st,
@@ -328,6 +338,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		WorktreeMgr:   wtMgr,
 		FolderTracker: folderTracker,
 		Presence:      srv.peerPresence,
+		RoleMgr:       srv.roleMgr,
 		DefaultPolicy: defaultPeerPolicy,
 	})
 	srv.peerPresence.SetPolicyResolver(srv.peerCoord.ResolveEffectivePolicy)
@@ -346,6 +357,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	orch.SetSessionEnvBuilder(srv.peerAuth.BuildSessionEnv)
 	orch.SetPeerAwarenessProvider(srv.peerPresence)
 	orch.SetSessionMentionResolver(srv.peerCoord)
+	orch.SetOnEphemeralChildTornDown(srv.peerCoord.HandleEphemeralChildTornDown)
 	orch.SetOnSessionClosed(func(sessionID string) {
 		srv.peerAuth.RevokeSession(sessionID)
 		srv.closePeerConnsForSession(sessionID)
@@ -817,6 +829,9 @@ func (s *Server) PeerPresence() *PeerPresenceTracker { return s.peerPresence }
 // PeerCoordinator returns the peer collaboration business-logic coordinator.
 func (s *Server) PeerCoordinator() *PeerCoordinator { return s.peerCoord }
 
+// RoleManager returns the host model role resolver and persistence manager.
+func (s *Server) RoleManager() *RoleManager { return s.roleMgr }
+
 // FolderTracker returns the non-Git folder snapshot & artifact tracker.
 func (s *Server) FolderTracker() *office.FolderTracker { return s.folderTracker }
 
@@ -891,6 +906,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.closeAllConns()
 		s.approvals.Close()
 
+		if s.peerCoord != nil {
+			s.peerCoord.Close()
+		}
 		if err := s.orch.Close(); err != nil {
 			errs = append(errs, err)
 		}
@@ -1189,6 +1207,47 @@ func resolveDefaultPeerPolicy(homeDir string, explicit *protocol.PeerPolicy) pro
 		}
 	}
 	return config.DefaultConfig().Peer.ToProtocol()
+}
+
+func resolveDefaultModelRoles(homeDir string, explicit map[string]protocol.ModelRoleConfig) map[string]protocol.ModelRoleConfig {
+	if explicit != nil {
+		out := make(map[string]protocol.ModelRoleConfig, len(explicit))
+		for rawName, rc := range explicit {
+			if name := protocol.NormalizeRoleName(rawName); name != "" {
+				out[name] = rc.Normalized()
+			}
+		}
+		return out
+	}
+	if trimmed := strings.TrimSpace(homeDir); trimmed != "" {
+		cfgPath := filepath.Join(trimmed, config.ConfigFileName)
+		if _, err := os.Stat(cfgPath); err == nil {
+			if mgr, _, loadErr := config.NewManager(trimmed); mgr != nil && loadErr == nil {
+				return mgr.Current().Config.ToProtocolRoles()
+			}
+		}
+	}
+	return map[string]protocol.ModelRoleConfig{}
+}
+
+func (s *Server) broadcastRolesUpdated(roles []protocol.ResolvedModelRole) {
+	select {
+	case <-s.shutdownCh:
+		return
+	default:
+	}
+	notif, err := protocol.NewNotification(
+		protocol.NotifyRolesUpdated,
+		protocol.RolesUpdatedPayload{Roles: cloneResolvedModelRoles(roles)},
+	)
+	if err != nil {
+		return
+	}
+	raw, err := json.Marshal(notif)
+	if err != nil {
+		return
+	}
+	s.broadcastNotification(raw)
 }
 
 func (s *Server) broadcastHarnessesUpdated(harnesses []protocol.HarnessInfo) {

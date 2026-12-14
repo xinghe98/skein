@@ -90,6 +90,7 @@ fun ArchivedSessionsScreen(
         val merged = LinkedHashMap<String, Session>()
         val blankIdSessions = mutableListOf<Session>()
         uiState.archivedSessions.forEach { s ->
+            if (s.ephemeral) return@forEach
             val normalized = if (s.archived) s else s.copy(archived = true)
             if (s.id.isBlank()) {
                 blankIdSessions += normalized
@@ -98,7 +99,7 @@ fun ArchivedSessionsScreen(
             }
         }
         uiState.sessions.forEach { s ->
-            if (s.archived) {
+            if (s.archived && !s.ephemeral) {
                 if (s.id.isBlank()) {
                     blankIdSessions += s
                 } else if (s.id !in merged) {

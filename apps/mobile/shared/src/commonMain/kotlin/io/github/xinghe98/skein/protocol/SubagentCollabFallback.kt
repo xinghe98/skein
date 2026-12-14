@@ -9,6 +9,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlin.math.roundToLong
 
 private const val MAX_COLLAB_DISPLAY_NAME_RUNES = 40
 private const val MAX_COLLAB_SUMMARY_RUNES = 120
@@ -129,7 +130,7 @@ object SubagentCollabFallback {
         val isAssignment = !isFollowUp && (
             item.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT ||
                 ActivitySummaryFallback.classifyCategory(tc.kind, tc.name) == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT ||
-                (wl != null && ActivitySummaryFallback.classifyCategory(wl.kind, wl.title) == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT)
+                (wl != null && (wl.subagent != null || ActivitySummaryFallback.classifyCategory(wl.kind, wl.title) == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT))
             )
         if (!isFollowUp && !isAssignment) {
             return null
@@ -199,14 +200,38 @@ object SubagentCollabFallback {
         // Assignment path
         val subTasks = extractCollabSubTasks(rawMap, ciMap)
 
+        val subMeta = wl?.subagent
+        val metaChildSessionId = subMeta?.childSessionId?.trim().orEmpty()
+        val metaRole = subMeta?.role?.trim().orEmpty()
+        val metaHarness = subMeta?.harness?.trim().orEmpty()
+        val metaEffort = subMeta?.reasoningEffort?.trim().orEmpty()
+        val metaEphemeral = subMeta?.ephemeral == true
+
         var rawType = getCollabString(rawMap, ciMap, "TypeName", "type_name", "agent_type", "subagent_type", "agent")
+        if (rawType.isEmpty() && subMeta != null && metaRole.isNotEmpty()) {
+            rawType = metaRole
+        }
         if (rawType.isEmpty() && subTasks.isNotEmpty()) {
             rawType = inferSubTasksRawType(subTasks)
         }
-        val (typeCode, typeRaw) = mapCollabTypeCode(rawType)
+        var (typeCode, typeRaw) = mapCollabTypeCode(rawType)
+        if (typeCode.isEmpty() && subMeta != null) {
+            typeCode = "generalist"
+        }
 
-        val rawModel = getCollabString(rawMap, ciMap, "Model", "model")
-        val (modelCode, modelRaw) = mapCollabModelCode(rawModel)
+        var rawModel = getCollabString(rawMap, ciMap, "Model", "model")
+        val subMetaModel = subMeta?.model?.trim().orEmpty()
+        if (subMetaModel.isNotEmpty()) {
+            rawModel = subMetaModel
+        }
+        var (modelCode, modelRaw) = mapCollabModelCode(rawModel)
+        var modelDisplay = ""
+        if (subMetaModel.isNotEmpty()) {
+            if (modelRaw.isEmpty()) {
+                modelRaw = subMetaModel
+            }
+            modelDisplay = subMetaModel
+        }
 
         val rawWorkspace = getCollabString(rawMap, ciMap, "Workspace", "workspace", "isolation")
         val workspaceCode = mapCollabWorkspaceCode(rawWorkspace)
@@ -218,6 +243,10 @@ object SubagentCollabFallback {
         val descVal = getCollabString(rawMap, ciMap, "description", "Description")
 
         val (displayName, nameSource) = when {
+            subMeta != null && wl.title.trim().isNotEmpty() && wl.title != item.id && !isGenericCollabName(wl.title) ->
+                cleanCollabDisplayName(wl.title) to "role"
+            subMeta != null && metaRole.isNotEmpty() && !isGenericCollabName(metaRole) ->
+                formatRoleDisplayName(metaRole) to "role"
             roleVal.isNotEmpty() && !isGenericCollabName(roleVal) ->
                 cleanCollabDisplayName(roleVal) to "role"
             agentTypeVal.isNotEmpty() && !isGenericCollabName(agentTypeVal) ->
@@ -244,6 +273,9 @@ object SubagentCollabFallback {
         val monogram = deriveCollabMonogram(displayName, nameSource, typeCode)
 
         var brief = getCollabString(rawMap, ciMap, "Prompt", "prompt", "Message", "message", "instructions", "task")
+        if (subMeta != null && subMeta.prompt.trim().isNotEmpty()) {
+            brief = subMeta.prompt
+        }
         val ctxText = getCollabString(rawMap, ciMap, "context", "Context")
         if (brief.isEmpty() && subTasks.isNotEmpty()) {
             brief = synthesizeSubTasksBrief(ctxText, subTasks)
@@ -266,22 +298,40 @@ object SubagentCollabFallback {
             briefSections = trimBriefSectionsToMaxRunes(briefSections, MAX_COLLAB_BRIEF_RUNES)
         }
 
-        val summary = extractAssignmentSummary(descVal, titleVal, displayName, subTasks, wl, brief, briefSections)
+        val summaryWL = if (subMeta != null &&
+            !ActivitySummaryFallback.isStatusActive(normalizedStatus) &&
+            reProgressLine.containsMatchIn(wl.summary.trim()) &&
+            brief.isNotEmpty()
+        ) {
+            wl.copy(summary = "")
+        } else {
+            wl
+        }
+        val summary = extractAssignmentSummary(descVal, titleVal, displayName, subTasks, summaryWL, brief, briefSections)
 
         val rawOutput = tc.output.ifEmpty { item.output }
         val outState = extractCollabOutputState(rawOutput, wl, firstNonZeroTime(item.updatedAt, tc.updatedAt))
+        val handoff = if (subMeta != null && subMeta.finalReply.trim().isNotEmpty()) {
+            formatOutputPreviewRunes(normalizeCollabBriefText(subMeta.finalReply), MAX_COLLAB_HANDOFF_RUNES)
+        } else {
+            outState.handoff
+        }
         val phase = resolveCollabPhase(
             kind = kind,
             normalizedStatus = normalizedStatus,
             tcName = tc.name,
             itemName = item.name,
-            handoff = outState.handoff,
+            handoff = handoff,
             conversationId = outState.conversationId,
             matchedCreated = outState.matchedCreated,
         )
+        val metrics = if (subMeta != null) buildSubagentTelemetry(subMeta) else null
 
         return SubagentCollab(
             kind = kind,
+            childSessionId = metaChildSessionId,
+            role = metaRole,
+            harness = metaHarness,
             displayName = displayName,
             nameSource = nameSource,
             monogram = monogram,
@@ -295,12 +345,233 @@ object SubagentCollabFallback {
             typeRaw = typeRaw,
             modelCode = modelCode,
             modelRaw = modelRaw,
+            modelDisplay = modelDisplay,
+            effort = metaEffort,
+            ephemeral = metaEphemeral,
             workspaceCode = workspaceCode,
             phase = phase,
             conversationId = outState.conversationId,
             updates = outState.updates,
-            handoff = outState.handoff,
+            handoff = handoff,
             recipient = recipient,
+            metrics = metrics,
+        )
+    }
+
+    /**
+     * Backfills parent session harness, model, and effort metadata onto native harness subagent
+     * cards that do not carry explicit Skein cross-harness [SubagentRunMeta].
+     * Mirrors Go `client.EnrichSubagentCollabContext`.
+     */
+    fun enrichContext(
+        items: List<ActivityItem>,
+        sessionHarness: String,
+        sessionModel: String = "",
+        sessionEffort: String = "",
+    ): List<ActivityItem> {
+        if (items.isEmpty()) return items
+        val sessHarness = sessionHarness.trim()
+        val sessModel = sessionModel.trim()
+        val sessEffort = sessionEffort.trim()
+        if (sessHarness.isEmpty() && sessModel.isEmpty() && sessEffort.isEmpty()) return items
+        var changed = false
+        val out = ArrayList<ActivityItem>(items.size)
+        for (item in items) {
+            val c = item.collab
+            if (c == null || c.kind != ProtocolConstants.COLLAB_KIND_ASSIGNMENT) {
+                out.add(item)
+                continue
+            }
+            var nextHarness = c.harness
+            var nextModelDisplay = c.modelDisplay
+            var nextEffort = c.effort
+            if (nextHarness.isEmpty() && sessHarness.isNotEmpty()) {
+                nextHarness = sessHarness
+            }
+            if (nextModelDisplay.isEmpty()) {
+                val raw = c.modelRaw.trim()
+                if (raw.isNotEmpty()) {
+                    nextModelDisplay = raw
+                } else if (c.modelCode == "same" && sessModel.isNotEmpty()) {
+                    nextModelDisplay = sessModel
+                    if (nextEffort.isEmpty() && sessEffort.isNotEmpty()) {
+                        nextEffort = sessEffort
+                    }
+                }
+            }
+            if (nextHarness != c.harness || nextModelDisplay != c.modelDisplay || nextEffort != c.effort) {
+                changed = true
+                out.add(
+                    item.copy(
+                        collab = c.copy(
+                            harness = nextHarness,
+                            modelDisplay = nextModelDisplay,
+                            effort = nextEffort,
+                        ),
+                    ),
+                )
+            } else {
+                out.add(item)
+            }
+        }
+        return if (changed) out else items
+    }
+
+    fun buildSubagentTelemetry(meta: SubagentRunMeta?): SubagentTelemetry? {
+        if (meta == null) return null
+        if (meta.durationMs <= 0L &&
+            meta.activeStreamMs <= 0L &&
+            meta.ttftMs <= 0L &&
+            meta.tokensPerSec <= 0.0 &&
+            meta.usage == null
+        ) {
+            return null
+        }
+        val durationMs = meta.durationMs.coerceAtLeast(0L)
+        val activeStreamMs = meta.activeStreamMs.coerceAtLeast(0L)
+        val ttftMs = meta.ttftMs.coerceAtLeast(0L)
+        var totalTokens = 0L
+        var inputTokens = 0L
+        var outputTokens = 0L
+        var reasoningTokens = 0L
+        var cachedTokens = 0L
+        var cacheWriteTokens = 0L
+        var costUsd = 0.0
+        var costSource = ""
+        var genTok = 0L
+        meta.usage?.let { usage ->
+            val comp = TurnMetricsFallback.effectiveTokenComponents(meta.harness, usage)
+            totalTokens = TurnMetricsFallback.effectiveTotalTokens(meta.harness, usage)
+            inputTokens = comp.uncachedInput
+            outputTokens = comp.output
+            reasoningTokens = comp.reasoning
+            cachedTokens = comp.cachedRead
+            cacheWriteTokens = comp.cacheWrite
+            if (usage.costUsd > 0.0 && !usage.costUsd.isNaN() && !usage.costUsd.isInfinite()) {
+                costUsd = usage.costUsd
+            }
+            costSource = usage.costSource.trim()
+            genTok = comp.output + comp.reasoning
+        }
+        var tps = roundTps(meta.tokensPerSec)
+        if (tps <= 0.0 && genTok > 0L) {
+            val denomMs = if (activeStreamMs > 0L) activeStreamMs else durationMs
+            if (denomMs > 0L) {
+                tps = roundTps(genTok.toDouble() / (denomMs.toDouble() / 1000.0))
+            }
+        }
+        val tier = when (TurnMetricsFallback.throughputSpeedTier(tps)) {
+            ThroughputTier.FAST -> "fast"
+            ThroughputTier.STEADY -> "steady"
+            ThroughputTier.SLOW -> "slow"
+            ThroughputTier.NONE -> ""
+        }
+        return SubagentTelemetry(
+            costUsd = costUsd,
+            costSource = costSource,
+            tokensPerSec = tps,
+            throughputTier = tier,
+            totalTokens = totalTokens,
+            inputTokens = inputTokens,
+            outputTokens = outputTokens,
+            reasoningTokens = reasoningTokens,
+            cachedTokens = cachedTokens,
+            cacheWriteTokens = cacheWriteTokens,
+            durationMs = durationMs,
+            activeStreamMs = activeStreamMs,
+            ttftMs = ttftMs,
+        )
+    }
+
+    private fun roundTps(raw: Double): Double {
+        if (raw <= 0.0 || raw.isNaN() || raw.isInfinite()) return 0.0
+        return (raw * 10.0).roundToLong() / 10.0
+    }
+
+    private fun formatRoleDisplayName(role: String): String {
+        val trimmed = role.trim()
+        if (trimmed.isEmpty()) return ""
+        val parts = trimmed.split('-', '_', ' ', '\t', '\n').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return cleanCollabDisplayName(trimmed)
+        val titled = parts.joinToString(" ") { p ->
+            p.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
+        }
+        return cleanCollabDisplayName(titled)
+    }
+
+    private fun mergeSubagentRunMeta(base: SubagentRunMeta?, incoming: SubagentRunMeta?): SubagentRunMeta? {
+        if (base == null) return incoming
+        if (incoming == null) return base
+        return base.copy(
+            childSessionId = incoming.childSessionId.trim().ifEmpty { base.childSessionId },
+            role = incoming.role.trim().ifEmpty { base.role },
+            harness = incoming.harness.trim().ifEmpty { base.harness },
+            model = incoming.model.trim().ifEmpty { base.model },
+            reasoningEffort = incoming.reasoningEffort.trim().ifEmpty { base.reasoningEffort },
+            ephemeral = base.ephemeral || incoming.ephemeral,
+            prompt = if (incoming.prompt.trim().isNotEmpty()) incoming.prompt else base.prompt,
+            finalReply = if (incoming.finalReply.trim().isNotEmpty()) incoming.finalReply else base.finalReply,
+            durationMs = if (incoming.durationMs > 0L) incoming.durationMs else base.durationMs,
+            activeStreamMs = if (incoming.activeStreamMs > 0L) incoming.activeStreamMs else base.activeStreamMs,
+            ttftMs = if (incoming.ttftMs > 0L) incoming.ttftMs else base.ttftMs,
+            tokensPerSec = if (incoming.tokensPerSec > 0.0) incoming.tokensPerSec else base.tokensPerSec,
+            usage = incoming.usage ?: base.usage,
+        )
+    }
+
+    private fun mergeWorkLogPayload(existing: WorkLogPayload, incoming: WorkLogPayload): WorkLogPayload {
+        val nextTitle = incoming.title.trim().let { t ->
+            if (t.isNotEmpty() && (existing.title.trim().isEmpty() || isGenericCollabName(existing.title) || !isGenericCollabName(t))) {
+                incoming.title
+            } else {
+                existing.title
+            }
+        }
+        val nextSummary = when {
+            incoming.summary.trim().isNotEmpty() -> incoming.summary
+            ActivitySummaryFallback.isStatusActive(existing.status) &&
+                incoming.status.isNotBlank() &&
+                !ActivitySummaryFallback.isStatusActive(incoming.status) &&
+                reProgressLine.containsMatchIn(existing.summary.trim()) -> ""
+            else -> existing.summary
+        }
+        val nextPaths = if (incoming.filePaths.isNotEmpty()) {
+            (existing.filePaths + incoming.filePaths).distinct()
+        } else {
+            existing.filePaths
+        }
+        val nextStatus = if (incoming.status.trim().isNotEmpty()) incoming.status else existing.status
+        return existing.copy(
+            entryId = incoming.entryId.trim().ifEmpty { existing.entryId },
+            turnId = incoming.turnId.trim().ifEmpty { existing.turnId },
+            kind = incoming.kind.trim().ifEmpty { existing.kind },
+            title = nextTitle,
+            summary = nextSummary,
+            filePaths = nextPaths,
+            additions = maxOf(existing.additions, incoming.additions),
+            deletions = maxOf(existing.deletions, incoming.deletions),
+            status = nextStatus,
+            subagent = mergeSubagentRunMeta(existing.subagent, incoming.subagent),
+        )
+    }
+
+    private fun mergeSubagentTelemetry(base: SubagentTelemetry?, incoming: SubagentTelemetry?): SubagentTelemetry? {
+        if (base == null) return incoming
+        if (incoming == null) return base
+        return base.copy(
+            costUsd = if (incoming.costUsd > 0.0) incoming.costUsd else base.costUsd,
+            costSource = incoming.costSource.ifEmpty { base.costSource },
+            tokensPerSec = if (incoming.tokensPerSec > 0.0) incoming.tokensPerSec else base.tokensPerSec,
+            throughputTier = incoming.throughputTier.ifEmpty { base.throughputTier },
+            totalTokens = if (incoming.totalTokens > 0L) incoming.totalTokens else base.totalTokens,
+            inputTokens = if (incoming.inputTokens > 0L) incoming.inputTokens else base.inputTokens,
+            outputTokens = if (incoming.outputTokens > 0L) incoming.outputTokens else base.outputTokens,
+            reasoningTokens = if (incoming.reasoningTokens > 0L) incoming.reasoningTokens else base.reasoningTokens,
+            cachedTokens = if (incoming.cachedTokens > 0L) incoming.cachedTokens else base.cachedTokens,
+            cacheWriteTokens = if (incoming.cacheWriteTokens > 0L) incoming.cacheWriteTokens else base.cacheWriteTokens,
+            durationMs = if (incoming.durationMs > 0L) incoming.durationMs else base.durationMs,
+            activeStreamMs = if (incoming.activeStreamMs > 0L) incoming.activeStreamMs else base.activeStreamMs,
+            ttftMs = if (incoming.ttftMs > 0L) incoming.ttftMs else base.ttftMs,
         )
     }
 
@@ -322,16 +593,28 @@ object SubagentCollabFallback {
             if (preserveExisting && items[i].collab != null) continue
             val tc = rawTCByIdx[i] ?: ToolCallState()
             val wls = rawWLsByIdx[i].orEmpty()
-            val lastWL = wls.lastOrNull()
+            val effectiveWL = when {
+                wls.isEmpty() -> null
+                wls.size == 1 -> wls[0]
+                else -> {
+                    var merged = wls[0]
+                    for (j in 1 until wls.size) {
+                        merged = mergeWorkLogPayload(merged, wls[j])
+                    }
+                    merged
+                }
+            }
 
             if (items[i].category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT &&
                 !isFollowUpToolName(items[i].name) &&
-                !isFollowUpToolName(tc.name)
+                !isFollowUpToolName(tc.name) &&
+                effectiveWL?.subagent == null
             ) {
                 continue
             }
 
-            var collab = buildSubagentCollab(tc, lastWL, items[i].status, items[i]) ?: continue
+            var collab = buildSubagentCollab(tc, effectiveWL, items[i].status, items[i]) ?: continue
+            val subDurationMs = effectiveWL?.subagent?.durationMs ?: 0L
 
             // Fold distinct progress summaries from earlier WorkLog updates for this item.
             if (wls.size > 1) {
@@ -357,7 +640,18 @@ object SubagentCollabFallback {
                 collab = collab.copy(updates = bounded)
             }
 
-            items[i] = items[i].copy(collab = collab)
+            val nextCategory = if (effectiveWL?.subagent != null &&
+                collab.kind == ProtocolConstants.COLLAB_KIND_ASSIGNMENT
+            ) {
+                ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT
+            } else {
+                items[i].category
+            }
+            items[i] = items[i].copy(
+                category = nextCategory,
+                durationMs = if (subDurationMs > 0L) subDurationMs else items[i].durationMs,
+                collab = collab,
+            )
         }
 
         // Pass 2: assign deterministic per-turn ordinals, ToneIndex, Monogram fallback, and clean Title.
@@ -448,6 +742,9 @@ object SubagentCollabFallback {
         if (base == null) return incoming
         if (incoming == null) return base
         return base.copy(
+            childSessionId = incoming.childSessionId.ifEmpty { base.childSessionId },
+            role = incoming.role.ifEmpty { base.role },
+            harness = incoming.harness.ifEmpty { base.harness },
             displayName = if (base.displayName.isEmpty() && incoming.displayName.isNotEmpty()) incoming.displayName else base.displayName,
             nameSource = if (base.displayName.isEmpty() && incoming.displayName.isNotEmpty()) incoming.nameSource else base.nameSource,
             monogram = if (base.monogram.isEmpty() && incoming.monogram.isNotEmpty()) incoming.monogram else base.monogram,
@@ -461,6 +758,9 @@ object SubagentCollabFallback {
             typeRaw = if (base.typeCode.isEmpty() && incoming.typeCode.isNotEmpty()) incoming.typeRaw else base.typeRaw,
             modelCode = if (base.modelCode.isEmpty() && incoming.modelCode.isNotEmpty()) incoming.modelCode else base.modelCode,
             modelRaw = if (base.modelCode.isEmpty() && incoming.modelCode.isNotEmpty()) incoming.modelRaw else base.modelRaw,
+            modelDisplay = incoming.modelDisplay.ifEmpty { base.modelDisplay },
+            effort = incoming.effort.ifEmpty { base.effort },
+            ephemeral = base.ephemeral || incoming.ephemeral,
             workspaceCode = if (base.workspaceCode.isEmpty() && incoming.workspaceCode.isNotEmpty()) incoming.workspaceCode else base.workspaceCode,
             conversationId = incoming.conversationId.ifEmpty { base.conversationId },
             handoff = incoming.handoff.ifEmpty { base.handoff },
@@ -469,6 +769,7 @@ object SubagentCollabFallback {
             phase = incoming.phase.ifEmpty { base.phase },
             recipient = if (base.recipient.isEmpty() && incoming.recipient.isNotEmpty()) incoming.recipient else base.recipient,
             linkedItemId = if (base.linkedItemId.isEmpty() && incoming.linkedItemId.isNotEmpty()) incoming.linkedItemId else base.linkedItemId,
+            metrics = mergeSubagentTelemetry(base.metrics, incoming.metrics),
         )
     }
 

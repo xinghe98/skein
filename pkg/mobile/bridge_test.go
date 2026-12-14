@@ -4665,3 +4665,405 @@ func TestMobileBridgeHydrateWorkspaceAndSessionTimeline(t *testing.T) {
 		t.Fatalf("unexpected mobile replay after_seq progression: %+v", gotReplays)
 	}
 }
+
+func TestMobileBridgeRolesEphemeralFilteringAndSubagentTelemetry(t *testing.T) {
+	relaySrv, relayID := newMockRelayServer(t)
+
+	const hostID = "host-mob-roles"
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+
+	var (
+		mu              sync.Mutex
+		currentRoles    = []protocol.ResolvedModelRole{
+			{
+				Name:       protocol.BuiltinRoleDefault,
+				Builtin:    true,
+				Configured: true,
+				Target: protocol.ModelRoleTarget{
+					Harness: protocol.HarnessCodex,
+					Model:   "gpt-5.3-codex",
+					Effort:  "high",
+				},
+				EffectiveTarget: protocol.ModelRoleTarget{
+					Harness: protocol.HarnessCodex,
+					Model:   "gpt-5.3-codex",
+					Effort:  "high",
+				},
+				Available: true,
+				Ephemeral: false,
+			},
+			{
+				Name:       protocol.BuiltinRoleReview,
+				Builtin:    true,
+				Configured: true,
+				Target: protocol.ModelRoleTarget{
+					Harness: protocol.HarnessOMP,
+					Model:   "claude-sonnet-4-6",
+					Effort:  "medium",
+				},
+				EffectiveTarget: protocol.ModelRoleTarget{
+					Harness: protocol.HarnessOMP,
+					Model:   "claude-sonnet-4-6",
+					Effort:  "medium",
+				},
+				Available:  true,
+				AccessMode: protocol.AccessPlan,
+				Ephemeral:  true,
+			},
+		}
+		lastListRefresh bool
+		setHistory      []map[string]protocol.ModelRoleConfig
+	)
+
+	mkEnv := func(seq uint64, sid, turnID string, typ protocol.EventType, payload any) protocol.EventEnvelope {
+		ev, err := protocol.NewEventEnvelope(seq, seq, sid, turnID, now.Add(time.Duration(seq)*time.Second), typ, payload)
+		if err != nil {
+			t.Fatalf("NewEventEnvelope: %v", err)
+		}
+		return *ev
+	}
+
+	mainSess := protocol.Session{
+		ID:              "sess-main",
+		ProjectID:       "proj-mob-roles",
+		HostID:          hostID,
+		Title:           "Main thread",
+		Harness:         protocol.HarnessCodex,
+		LastTurnHarness: protocol.HarnessCodex,
+		Model:           "gpt-5.3-codex",
+		ReasoningEffort: "high",
+		Status:          protocol.SessionIdle,
+		LastSeq:         4,
+		CreatedAt:       now,
+		UpdatedAt:       now.Add(10 * time.Second),
+	}
+	ephemSess := protocol.Session{
+		ID:              "sess-ephem-child",
+		ProjectID:       "proj-mob-roles",
+		HostID:          hostID,
+		ParentSessionID: "sess-main",
+		Role:            protocol.BuiltinRoleReview,
+		Ephemeral:       true,
+		Title:           "Ephemeral code review",
+		Harness:         protocol.HarnessOMP,
+		LastTurnHarness: protocol.HarnessOMP,
+		Model:           "claude-sonnet-4-6",
+		Status:          protocol.SessionStopped,
+		LastSeq:         4,
+		CreatedAt:       now.Add(time.Second),
+		UpdatedAt:       now.Add(12 * time.Second),
+	}
+
+	serveHostStream := func(ctx context.Context, stream transport.Stream) {
+		defer stream.Close()
+		for {
+			frame, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(frame, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID:        hostID,
+					HostName:      "mob-roles-host",
+					DaemonVersion: "0.3.0",
+					SchemaVersion: protocol.SchemaVersion,
+					CurrentSeq:    4,
+					ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsSubscribe:
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodProjectList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.Project{{
+					ID:        "proj-mob-roles",
+					HostID:    hostID,
+					Name:      "skein",
+					RootPath:  "/repo/skein",
+					CreatedAt: now,
+					UpdatedAt: now,
+				}})
+			case protocol.MethodWorktreeList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.WorktreeInfo{})
+			case protocol.MethodSessionList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.Session{mainSess, ephemSess})
+			case protocol.MethodApprovalList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.ApprovalRequest{})
+			case protocol.MethodEventsReplay:
+				var p protocol.ReplayEventsParams
+				_ = json.Unmarshal(req.Params, &p)
+				if p.SessionID == "" && p.AfterSeq == 0 {
+					resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+						CurrentSeq: 4,
+						HasMore:    false,
+						Events: []protocol.EventEnvelope{
+							mkEnv(1, "sess-main", "", protocol.EventSessionCreated, mainSess),
+							mkEnv(2, "sess-main", "turn-1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+								TurnID:  "turn-1",
+								Prompt:  "Review mobile bridge",
+								Harness: protocol.HarnessCodex,
+							}),
+							mkEnv(3, "sess-main", "turn-1", protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+								EntryID: "sub-mob-1",
+								Kind:    "subagent",
+								Title:   "Bridge Reviewer",
+								Status:  "running",
+								Subagent: &protocol.SubagentRunMeta{
+									ChildSessionID:  "sess-ephem-child",
+									Role:            protocol.BuiltinRoleReview,
+									Harness:         protocol.HarnessOMP,
+									Model:           "claude-sonnet-4-6",
+									ReasoningEffort: "medium",
+									Ephemeral:       true,
+									Prompt:          "Audit pkg/mobile/bridge.go exports.",
+								},
+							}),
+							mkEnv(4, "sess-main", "turn-1", protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+								EntryID:   "sub-mob-1",
+								Kind:      "subagent",
+								Title:     "Bridge Reviewer",
+								FilePaths: []string{"pkg/mobile/bridge.go"},
+								Additions: 32,
+								Deletions: 0,
+								Status:    "done",
+								Subagent: &protocol.SubagentRunMeta{
+									ChildSessionID: "sess-ephem-child",
+									FinalReply:     "All gomobile signatures valid.",
+									DurationMs:     5000,
+									ActiveStreamMs: 2500,
+									TTFTMs:         210,
+									TokensPerSec:   91.2,
+									Usage: &protocol.TokenUsage{
+										InputTokens:  1200,
+										CachedTokens: 800,
+										OutputTokens: 250,
+										CostUSD:      0.0091,
+										CostSource:   protocol.UsageCostSourceEstimated,
+									},
+								},
+							}),
+						},
+					})
+				} else {
+					resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+						CurrentSeq: 4,
+						HasMore:    false,
+						Events:     []protocol.EventEnvelope{},
+					})
+				}
+			case protocol.MethodRolesList:
+				var p protocol.RolesListParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				lastListRefresh = p.Refresh
+				rolesCopy := append([]protocol.ResolvedModelRole(nil), currentRoles...)
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.RolesListResult{Roles: rolesCopy})
+			case protocol.MethodRolesSet:
+				var p protocol.RolesSetParams
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				setHistory = append(setHistory, p.Roles)
+				next := make([]protocol.ResolvedModelRole, 0, len(p.Roles))
+				for name, cfg := range p.Roles {
+					next = append(next, protocol.ResolvedModelRole{
+						Name:            name,
+						Builtin:         protocol.IsBuiltinRole(name),
+						Configured:      cfg.HasTarget(),
+						Target:          cfg.PrimaryTarget(),
+						EffectiveTarget: cfg.PrimaryTarget(),
+						Available:       cfg.HasTarget(),
+						AccessMode:      cfg.EffectiveAccessMode(name),
+						When:            cfg.When,
+						Ephemeral:       cfg.EffectiveEphemeral(name),
+					})
+				}
+				currentRoles = next
+				rolesCopy := append([]protocol.ResolvedModelRole(nil), currentRoles...)
+				mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.RolesSetResult{Roles: rolesCopy})
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+	}
+
+	startMockRelayHost(t, relaySrv, relayID, serveHostStream)
+
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+
+	specBytes, _ := json.Marshal(map[string]any{
+		"host": protocol.HostInfo{
+			ID:                  hostID,
+			Name:                "mob-roles-host",
+			Mode:                protocol.TransportRelay,
+			Address:             relaySrv.URL(),
+			RelayURL:            relaySrv.URL(),
+			RelayRouteID:        relayID.RouteID,
+			HostPublicKeyX25519: relayID.PublicKeyX25519,
+		},
+		"token": "tok-mob-roles",
+	})
+	if _, err := bridge.RegisterHostJSON(string(specBytes)); err != nil {
+		t.Fatalf("RegisterHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost(hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	if err := bridge.HydrateHostWorkspace(hostID); err != nil {
+		t.Fatalf("HydrateHostWorkspace: %v", err)
+	}
+
+	// 1. SnapshotJSON exposes hydrated HostState.Roles, ephemeral child session (for inspection),
+	// and merged SubagentCollab + SubagentTelemetry on main session timeline.
+	snapJSON, err := bridge.SnapshotJSON()
+	if err != nil {
+		t.Fatalf("SnapshotJSON: %v", err)
+	}
+	var snap client.StateSnapshot
+	if err := json.Unmarshal([]byte(snapJSON), &snap); err != nil {
+		t.Fatalf("unmarshal SnapshotJSON: %v", err)
+	}
+	hs, ok := snap.HostByID(hostID)
+	if !ok || len(hs.Roles) != 2 {
+		t.Fatalf("expected 2 roles in mobile SnapshotJSON HostState, got ok=%v roles=%+v", ok, hs.Roles)
+	}
+	if _, ok := snap.Sessions["sess-ephem-child"]; !ok {
+		t.Fatal("expected ephemeral child session retained in SnapshotJSON.Sessions for inspection")
+	}
+	mainTL := snap.Timelines["sess-main"]
+	if mainTL == nil || mainTL.ActivitySummary == nil || len(mainTL.ActivitySummary.Items) != 1 {
+		t.Fatalf("expected 1 merged subagent item in SnapshotJSON, got %+v", mainTL)
+	}
+	subItem := mainTL.ActivitySummary.Items[0]
+	if subItem.DurationMs != 5000 || subItem.Additions != 32 || len(subItem.FilePaths) != 1 {
+		t.Fatalf("unexpected subagent item in mobile snapshot: %+v", subItem)
+	}
+	if subItem.Collab == nil || subItem.Collab.Metrics == nil {
+		t.Fatalf("expected Collab + Metrics in mobile snapshot, got %+v", subItem.Collab)
+	}
+	if subItem.Collab.Harness != protocol.HarnessOMP ||
+		subItem.Collab.ModelDisplay != "claude-sonnet-4-6" ||
+		subItem.Collab.Role != protocol.BuiltinRoleReview ||
+		subItem.Collab.Handoff != "All gomobile signatures valid." ||
+		subItem.Collab.Metrics.TokensPerSec != 91.2 ||
+		subItem.Collab.Metrics.ThroughputTier != client.ThroughputTierFast ||
+		subItem.Collab.Metrics.TotalTokens != 2250 ||
+		subItem.Collab.Metrics.CostUSD != 0.0091 ||
+		subItem.Collab.Metrics.TTFTMs != 210 {
+		t.Fatalf("unexpected mobile SubagentCollab/Metrics: collab=%+v metrics=%+v", subItem.Collab, subItem.Collab.Metrics)
+	}
+
+	// 2. GroupedSessionsJSON excludes ephemeral child sessions across all 6 modes.
+	for _, mode := range []string{"projects", "attention", "status", "host", "harness", "recent"} {
+		gJSON, err := bridge.GroupedSessionsJSON(mode, "updated", "")
+		if err != nil {
+			t.Fatalf("GroupedSessionsJSON(%s): %v", mode, err)
+		}
+		var groups []client.SidebarGroup
+		if err := json.Unmarshal([]byte(gJSON), &groups); err != nil {
+			t.Fatalf("unmarshal groups(%s): %v", mode, err)
+		}
+		for _, g := range groups {
+			for _, sid := range g.SessionIDs {
+				if sid == "sess-ephem-child" {
+					t.Fatalf("GroupedSessionsJSON(%s) leaked ephemeral session: %+v", mode, groups)
+				}
+			}
+		}
+	}
+
+	// 3. Bridge.ListRoles(hostID, true) returns RolesListResult JSON and forwards refresh=true.
+	listJSON, err := bridge.ListRoles(hostID, true)
+	if err != nil {
+		t.Fatalf("ListRoles: %v", err)
+	}
+	var listRes protocol.RolesListResult
+	if err := json.Unmarshal([]byte(listJSON), &listRes); err != nil {
+		t.Fatalf("unmarshal RolesListResult: %v", err)
+	}
+	mu.Lock()
+	gotRefresh := lastListRefresh
+	mu.Unlock()
+	if !gotRefresh || len(listRes.Roles) != 2 {
+		t.Fatalf("expected refresh=true and 2 roles, got refresh=%v roles=%+v", gotRefresh, listRes.Roles)
+	}
+
+	// 4. Bridge.SetRoles accepts bare map[string]protocol.ModelRoleConfig JSON.
+	barePayload, _ := json.Marshal(map[string]protocol.ModelRoleConfig{
+		protocol.BuiltinRoleFast: {
+			Harness: protocol.HarnessAntigravity,
+			Model:   "gemini-2.5-flash",
+			Effort:  "low",
+		},
+	})
+	set1JSON, err := bridge.SetRoles(hostID, string(barePayload))
+	if err != nil {
+		t.Fatalf("SetRoles(bare map): %v", err)
+	}
+	var set1Res protocol.RolesSetResult
+	if err := json.Unmarshal([]byte(set1JSON), &set1Res); err != nil {
+		t.Fatalf("unmarshal SetRoles(bare) result: %v", err)
+	}
+	if len(set1Res.Roles) != 1 || set1Res.Roles[0].Name != protocol.BuiltinRoleFast || set1Res.Roles[0].Target.Model != "gemini-2.5-flash" {
+		t.Fatalf("unexpected SetRoles(bare) result: %+v", set1Res)
+	}
+
+	// 5. Bridge.SetRoles accepts wrapped protocol.RolesSetParams JSON.
+	wrappedPayload, _ := json.Marshal(protocol.RolesSetParams{
+		Roles: map[string]protocol.ModelRoleConfig{
+			protocol.BuiltinRolePlan: {
+				Harness:    protocol.HarnessCodex,
+				Model:      "o3",
+				Effort:     "high",
+				AccessMode: protocol.AccessPlan,
+			},
+		},
+	})
+	set2JSON, err := bridge.SetRoles(hostID, string(wrappedPayload))
+	if err != nil {
+		t.Fatalf("SetRoles(wrapped RolesSetParams): %v", err)
+	}
+	var set2Res protocol.RolesSetResult
+	if err := json.Unmarshal([]byte(set2JSON), &set2Res); err != nil {
+		t.Fatalf("unmarshal SetRoles(wrapped) result: %v", err)
+	}
+	if len(set2Res.Roles) != 1 || set2Res.Roles[0].Name != protocol.BuiltinRolePlan || set2Res.Roles[0].Target.Model != "o3" {
+		t.Fatalf("unexpected SetRoles(wrapped) result: %+v", set2Res)
+	}
+
+	// 6. Bridge.SetRoles disambiguates a custom role literally named "roles" in a bare map.
+	customNamedRolesPayload := `{"roles":{"harness":"omp","model":"claude-sonnet-4-6"}}`
+	set3JSON, err := bridge.SetRoles(hostID, customNamedRolesPayload)
+	if err != nil {
+		t.Fatalf("SetRoles(custom role named 'roles'): %v", err)
+	}
+	var set3Res protocol.RolesSetResult
+	if err := json.Unmarshal([]byte(set3JSON), &set3Res); err != nil {
+		t.Fatalf("unmarshal SetRoles(custom 'roles') result: %v", err)
+	}
+	if len(set3Res.Roles) != 1 || set3Res.Roles[0].Name != "roles" || set3Res.Roles[0].Target.Harness != protocol.HarnessOMP {
+		t.Fatalf("unexpected SetRoles(custom 'roles') result: %+v", set3Res)
+	}
+
+	// 7. Invalid JSON returns error cleanly.
+	if _, err := bridge.SetRoles(hostID, "{not-json"); err == nil {
+		t.Fatal("expected error for malformed rolesJSON")
+	}
+	if _, err := bridge.SetRoles(hostID, "   "); err == nil {
+		t.Fatal("expected error for empty rolesJSON")
+	}
+	mu.Lock()
+	setCalls := len(setHistory)
+	mu.Unlock()
+	if setCalls != 3 {
+		t.Fatalf("expected 3 server roles.set calls, got %d", setCalls)
+	}
+}

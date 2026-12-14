@@ -414,3 +414,295 @@ func TestProjectionPreservesLargeCollabBriefAndToneWrapAndCrossTurnFollowUp(t *t
 		t.Fatal("cloneActivitySummary did not deep-clone Collab.BriefSections")
 	}
 }
+
+func TestWorkLogSubagentLifecycleMergeAndTelemetry(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+
+	runningWL := protocol.WorkLogPayload{
+		EntryID: "sub-review-1",
+		TurnID:  "turn-1",
+		Kind:    "subagent",
+		Title:   "Security Reviewer",
+		Summary: "Running agent security review...",
+		Status:  "running",
+		Subagent: &protocol.SubagentRunMeta{
+			ChildSessionID:  "sess-child-rev-1",
+			Role:            "review",
+			Harness:         protocol.HarnessCodex,
+			Model:           "gpt-5.3-codex",
+			ReasoningEffort: "high",
+			Ephemeral:       true,
+			Prompt:          "## Task\nAudit auth token verification for timing attacks.\n\n## Rules\n- Read-only review.",
+		},
+	}
+	doneWL := protocol.WorkLogPayload{
+		EntryID:   "sub-review-1",
+		TurnID:    "turn-1",
+		Kind:      "subagent",
+		Title:     "Security Reviewer",
+		FilePaths: []string{"internal/transport/auth.go", "internal/transport/relay.go"},
+		Additions: 18,
+		Deletions: 4,
+		Status:    "done",
+		Subagent: &protocol.SubagentRunMeta{
+			ChildSessionID: "sess-child-rev-1",
+			FinalReply:     "Verified constant-time comparison across both files. Zero issues found.",
+			DurationMs:     4800,
+			ActiveStreamMs: 3200,
+			TTFTMs:         290,
+			TokensPerSec:   82.4,
+			Usage: &protocol.TokenUsage{
+				InputTokens:  5000,
+				CachedTokens: 3500,
+				OutputTokens: 640,
+				CostUSD:      0.0185,
+				CostSource:   protocol.UsageCostSourceEstimated,
+			},
+		},
+	}
+
+	// 1. Direct SummarizeActivity merge across running -> done worklogs.
+	sum := SummarizeActivity(nil, []protocol.WorkLogPayload{runningWL, doneWL})
+	if sum.SubagentCount != 1 || sum.TotalCount != 1 || sum.ActiveCount != 0 || len(sum.Items) != 1 {
+		t.Fatalf("unexpected summary counts: %+v", sum)
+	}
+	it := sum.Items[0]
+	if it.Status != "done" || it.Active || it.DurationMs != 4800 || it.Additions != 18 || it.Deletions != 4 || len(it.FilePaths) != 2 {
+		t.Fatalf("unexpected merged item metadata: %+v", it)
+	}
+	c := it.Collab
+	if c == nil {
+		t.Fatal("expected non-nil Collab")
+	}
+	if c.ChildSessionID != "sess-child-rev-1" ||
+		c.Role != "review" ||
+		c.Harness != protocol.HarnessCodex ||
+		c.ModelDisplay != "gpt-5.3-codex" ||
+		c.ModelRaw != "gpt-5.3-codex" ||
+		c.Effort != "high" ||
+		!c.Ephemeral ||
+		c.TypeCode != "reviewer" ||
+		c.DisplayName != "Security Reviewer" ||
+		c.Phase != "reported" {
+		t.Fatalf("unexpected SubagentCollab identity: %+v", c)
+	}
+	if !strings.Contains(c.Brief, "Audit auth token verification") || len(c.BriefSections) != 2 {
+		t.Fatalf("expected brief + 2 parsed sections preserved across merge, got brief=%q sections=%+v", c.Brief, c.BriefSections)
+	}
+	if c.Handoff != "Verified constant-time comparison across both files. Zero issues found." {
+		t.Fatalf("unexpected Handoff: %q", c.Handoff)
+	}
+	if c.Metrics == nil {
+		t.Fatal("expected non-nil SubagentTelemetry")
+	}
+	// Codex accounting: uncached input = 5000 - 3500 = 1500, cached = 3500, output = 640, total = 5640.
+	if c.Metrics.CostUSD != 0.0185 ||
+		c.Metrics.CostSource != protocol.UsageCostSourceEstimated ||
+		c.Metrics.TokensPerSec != 82.4 ||
+		c.Metrics.ThroughputTier != ThroughputTierFast ||
+		c.Metrics.InputTokens != 1500 ||
+		c.Metrics.CachedTokens != 3500 ||
+		c.Metrics.OutputTokens != 640 ||
+		c.Metrics.TotalTokens != 5640 ||
+		c.Metrics.DurationMs != 4800 ||
+		c.Metrics.ActiveStreamMs != 3200 ||
+		c.Metrics.TTFTMs != 290 {
+		t.Fatalf("unexpected SubagentTelemetry: %+v", c.Metrics)
+	}
+
+	// Verify cloneSubagentCollab deep-clones Metrics.
+	cloned := cloneSubagentCollab(c)
+	cloned.Metrics.CostUSD = 999
+	if c.Metrics.CostUSD == 999 {
+		t.Fatal("cloneSubagentCollab aliased Metrics")
+	}
+
+	// 2. Projection EventWorkLogEntry running -> done preserves Subagent across updates
+	// and falls back to computed TPS when daemon omits TokensPerSec.
+	ps := newProjectionStore()
+	evSess, _ := protocol.NewEventEnvelope(1, 1, "sess-parent", "", t0, protocol.EventSessionCreated, protocol.Session{
+		ID:              "sess-parent",
+		ProjectID:       "proj-1",
+		Harness:         protocol.HarnessAntigravity,
+		Model:           "gemini-2.5-pro",
+		ReasoningEffort: "high",
+		Status:          protocol.SessionRunning,
+	})
+	evWL1, _ := protocol.NewEventEnvelope(2, 2, "sess-parent", "turn-1", t0.Add(time.Second), protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID: "sub-omp-1",
+		Kind:    "subagent",
+		Title:   "subagent", // generic title -> fallback to clean role display name
+		Status:  "running",
+		Subagent: &protocol.SubagentRunMeta{
+			ChildSessionID:  "sess-child-omp",
+			Role:            "sec-audit",
+			Harness:         protocol.HarnessOMP,
+			Model:           "claude-sonnet-4-6",
+			ReasoningEffort: "medium",
+			Ephemeral:       true,
+			Prompt:          "Check SQLite query escaping.",
+		},
+	})
+	evWL2, _ := protocol.NewEventEnvelope(3, 3, "sess-parent", "turn-1", t0.Add(5*time.Second), protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID:   "sub-omp-1",
+		Kind:      "subagent",
+		FilePaths: []string{"internal/store/sqlite.go"},
+		Additions: 6,
+		Deletions: 1,
+		Status:    "done",
+		Subagent: &protocol.SubagentRunMeta{
+			FinalReply:     "All queries parameterized.",
+			DurationMs:     8000,
+			ActiveStreamMs: 4000,
+			TTFTMs:         420,
+			// TokensPerSec intentionally 0 -> derived from (output+reasoning)/ActiveStreamMs = (120+80)/4s = 50.0 (steady)
+			Usage: &protocol.TokenUsage{
+				InputTokens:      1000,
+				CachedTokens:     2000,
+				CacheWriteTokens: 300,
+				OutputTokens:     120,
+				ReasoningTokens:  80,
+				CostUSD:          0.0042,
+				CostSource:       protocol.UsageCostSourceReported,
+			},
+		},
+	})
+	ps.applyEvent("host-local", *evSess)
+	ps.applyEvent("host-local", *evWL1)
+	ps.applyEvent("host-local", *evWL2)
+
+	snap := ps.snapshot(nil)
+	tl := snap.Timelines["sess-parent"]
+	if tl == nil || tl.ActivitySummary == nil || len(tl.ActivitySummary.Items) != 1 {
+		t.Fatalf("expected 1 projected subagent item, got %+v", tl)
+	}
+	ompItem := tl.ActivitySummary.Items[0]
+	ompCollab := ompItem.Collab
+	if ompCollab == nil || ompCollab.Metrics == nil {
+		t.Fatalf("expected projected Collab + Metrics, got %+v", ompItem)
+	}
+	if ompCollab.DisplayName != "Sec Audit" ||
+		ompCollab.TypeCode != "custom" ||
+		ompCollab.TypeRaw != "sec-audit" ||
+		ompCollab.Harness != protocol.HarnessOMP ||
+		ompCollab.ModelDisplay != "claude-sonnet-4-6" ||
+		ompCollab.Effort != "medium" ||
+		!ompCollab.Ephemeral ||
+		ompCollab.ChildSessionID != "sess-child-omp" {
+		t.Fatalf("cross-harness subagent projection mismatch: %+v", ompCollab)
+	}
+	if ompCollab.Metrics.TotalTokens != 3500 ||
+		ompCollab.Metrics.InputTokens != 1000 ||
+		ompCollab.Metrics.CachedTokens != 2000 ||
+		ompCollab.Metrics.CacheWriteTokens != 300 ||
+		ompCollab.Metrics.OutputTokens != 120 ||
+		ompCollab.Metrics.ReasoningTokens != 80 ||
+		ompCollab.Metrics.TokensPerSec != 50.0 ||
+		ompCollab.Metrics.ThroughputTier != ThroughputTierSteady ||
+		ompCollab.Metrics.TTFTMs != 420 ||
+		ompItem.DurationMs != 8000 {
+		t.Fatalf("OMP fallback telemetry mismatch: metrics=%+v dur=%d", ompCollab.Metrics, ompItem.DurationMs)
+	}
+	// Deep-copy guard on tl.WorkLog[0].Subagent.
+	tl.WorkLog[0].Subagent.FinalReply = "TAMPERED"
+	snap2 := ps.snapshot(nil)
+	if snap2.Timelines["sess-parent"].WorkLog[0].Subagent.FinalReply == "TAMPERED" {
+		t.Fatal("snapshot aliased WorkLog.Subagent")
+	}
+}
+
+func TestNativeSubagentEnrichmentInheritsParentHarnessAndModel(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+
+	// 1. Direct EnrichSubagentCollabContext unit test.
+	items := []ActivityItem{
+		{
+			ID:       "native-inherit",
+			Category: ActivityCategorySubagent,
+			Collab: &SubagentCollab{
+				Kind:      CollabKindAssignment,
+				ModelCode: "same",
+			},
+		},
+		{
+			ID:       "native-custom-model",
+			Category: ActivityCategorySubagent,
+			Collab: &SubagentCollab{
+				Kind:      CollabKindAssignment,
+				ModelCode: "custom",
+				ModelRaw:  "gpt-5.3-codex-mini",
+			},
+		},
+		{
+			ID:       "skein-cross-harness",
+			Category: ActivityCategorySubagent,
+			Collab: &SubagentCollab{
+				Kind:         CollabKindAssignment,
+				Harness:      protocol.HarnessOMP,
+				ModelDisplay: "claude-haiku-4-5",
+				Effort:       "low",
+			},
+		},
+	}
+	EnrichSubagentCollabContext(items, protocol.HarnessCodex, "gpt-5.3-codex", "high")
+
+	if items[0].Collab.Harness != protocol.HarnessCodex ||
+		items[0].Collab.ModelDisplay != "gpt-5.3-codex" ||
+		items[0].Collab.Effort != "high" {
+		t.Fatalf("native inherit enrichment mismatch: %+v", items[0].Collab)
+	}
+	if items[1].Collab.Harness != protocol.HarnessCodex ||
+		items[1].Collab.ModelDisplay != "gpt-5.3-codex-mini" ||
+		items[1].Collab.Effort != "" {
+		t.Fatalf("native custom model enrichment mismatch: %+v", items[1].Collab)
+	}
+	if items[2].Collab.Harness != protocol.HarnessOMP ||
+		items[2].Collab.ModelDisplay != "claude-haiku-4-5" ||
+		items[2].Collab.Effort != "low" {
+		t.Fatalf("cross-harness subagent must not be clobbered by parent context: %+v", items[2].Collab)
+	}
+
+	// 2. Projection enrichment automatically populates native subagent harness/model/effort
+	// and invalidates activityCache when session model/effort changes.
+	ps := newProjectionStore()
+	ev1, _ := protocol.NewEventEnvelope(1, 1, "sess-native", "", t0, protocol.EventSessionCreated, protocol.Session{
+		ID:              "sess-native",
+		ProjectID:       "proj-1",
+		Harness:         protocol.HarnessAntigravity,
+		Model:           "gemini-2.5-pro",
+		ReasoningEffort: "high",
+		Status:          protocol.SessionRunning,
+	})
+	ev2, _ := protocol.NewEventEnvelope(2, 2, "sess-native", "turn-1", t0.Add(time.Second), protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-native-1",
+		Name:       "invoke_subagent",
+		Kind:       "other",
+		Input:      json.RawMessage(`{"TypeName":"research","Role":"Explorer","Model":"inherit","Prompt":"Scan client pkg."}`),
+		Status:     "running",
+	})
+	ps.applyEvent("host-local", *ev1)
+	ps.applyEvent("host-local", *ev2)
+
+	snap1 := ps.snapshot(nil)
+	c1 := snap1.Timelines["sess-native"].ActivitySummary.Items[0].Collab
+	if c1.Harness != protocol.HarnessAntigravity || c1.ModelDisplay != "gemini-2.5-pro" || c1.Effort != "high" {
+		t.Fatalf("projected native subagent enrichment mismatch: %+v", c1)
+	}
+
+	// Updating session model/effort invalidates the cached ActivitySummary immediately.
+	ev3, _ := protocol.NewEventEnvelope(3, 3, "sess-native", "", t0.Add(2*time.Second), protocol.EventSessionUpdated, protocol.Session{
+		ID:              "sess-native",
+		ProjectID:       "proj-1",
+		Harness:         protocol.HarnessAntigravity,
+		Model:           "gemini-2.5-flash",
+		ReasoningEffort: "low",
+		Status:          protocol.SessionRunning,
+	})
+	ps.applyEvent("host-local", *ev3)
+
+	snap2 := ps.snapshot(nil)
+	c2 := snap2.Timelines["sess-native"].ActivitySummary.Items[0].Collab
+	if c2.ModelDisplay != "gemini-2.5-flash" || c2.Effort != "low" {
+		t.Fatalf("expected ActivitySummary cache to refresh after model update, got %+v", c2)
+	}
+}

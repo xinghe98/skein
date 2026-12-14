@@ -2639,5 +2639,137 @@
   "timelineLiveStatusRunningTool": "Running tool",
   "timelineLiveStatusThinking": "Thinking",
   "timelineLiveStatusStreaming": "Generating reply",
-  "timelineLiveStatusWorking": "Working"
+  "timelineLiveStatusWorking": "Working",
+  "sidebarLastTurnHarnessTooltip": "Last turn: {harness}",
+  "@sidebarLastTurnHarnessTooltip": {
+    "placeholders": {
+      "harness": { "type": "String" }
+    }
+  },
+  "sidebarLastTurnHarnessNextTooltip": "Last turn: {harness} · Next: {next}",
+  "@sidebarLastTurnHarnessNextTooltip": {
+    "placeholders": {
+      "harness": { "type": "String" },
+      "next": { "type": "String" }
+    }
+  },
+  "collabTelemetryCostReportedTooltip": "Reported cost: {cost}",
+  "@collabTelemetryCostReportedTooltip": {
+    "placeholders": {
+      "cost": { "type": "String" }
+    }
+  },
+  "collabTelemetryCostEstimatedTooltip": "Estimated cost: {cost}",
+  "@collabTelemetryCostEstimatedTooltip": {
+    "placeholders": {
+      "cost": { "type": "String" }
+    }
+  },
+  "collabTelemetryRoleLabel": "Role: {role}",
+  "@collabTelemetryRoleLabel": {
+    "placeholders": {
+      "role": { "type": "String" }
+    }
+  },
+  "settingsPageRoles": "Model Roles",
+  "settingsPageRolesDesc": "Bind semantic roles to models across any harness on each host for subagents and delegated workflows.",
+  "settingsRolesHostLabel": "Host",
+  "settingsRolesRefreshBtn": "Refresh",
+  "settingsRolesAddBtn": "+ Add Role",
+  "settingsRolesSecBuiltin": "Built-in Roles",
+  "settingsRolesSecBuiltinHint": "Core routing slots shared across subagents and peer delegation.",
+  "settingsRolesSecCustom": "Custom Roles",
+  "settingsRolesSecCustomHint": "Define up to 32 custom role slugs for specialized tasks.",
+  "settingsRolesCustomEmpty": "No custom roles configured on this host yet.",
+  "settingsRoleTitleDefault": "Default",
+  "settingsRoleDescDefault": "Primary coding model for general work and new sessions.",
+  "settingsRoleTitleFast": "Fast",
+  "settingsRoleDescFast": "Low-latency, low-cost model for quick searches, summaries, and helpers.",
+  "settingsRoleTitleReview": "Review",
+  "settingsRoleDescReview": "Read-only model for code review, auditing, and risk checks.",
+  "settingsRoleTitlePlan": "Plan",
+  "settingsRoleDescPlan": "Deep-reasoning model for design specs and multi-step planning.",
+  "settingsRoleUnconfigured": "Not configured",
+  "settingsRoleFallbackActive": "Fallback: {harness}",
+  "@settingsRoleFallbackActive": {
+    "placeholders": {
+      "harness": { "type": "String" }
+    }
+  },
+  "settingsRoleUnavailable": "Unavailable",
+  "settingsRoleReasonNotConfigured": "Role is not configured on this host.",
+  "settingsRoleReasonHarnessUnavailable": "{harness} is unavailable on this host.",
+  "@settingsRoleReasonHarnessUnavailable": {
+    "placeholders": {
+      "harness": { "type": "String" }
+    }
+  },
+  "settingsRoleReasonModelNotFound": "Model {model} was not found in {harness} catalog.",
+  "@settingsRoleReasonModelNotFound": {
+    "placeholders": {
+      "model": { "type": "String" },
+      "harness": { "type": "String" }
+    }
+  },
+  "settingsRoleReasonEffortUnsupported": "Reasoning effort {effort} is not supported by this model.",
+  "@settingsRoleReasonEffortUnsupported": {
+    "placeholders": {
+      "effort": { "type": "String" }
+    }
+  },
+  "settingsRoleBadgeEphemeral": "Temporary",
+  "settingsRoleEditBtn": "Edit",
+  "settingsRoleConfigureBtn": "Configure",
+  "settingsRoleDeleteBtn": "Delete",
+  "settingsRoleClearBtn": "Clear",
+  "settingsRoleSaveBtn": "Save",
+  "settingsRoleSavingBtn": "Saving…",
+  "settingsRoleCancelBtn": "Cancel",
+  "settingsRoleEditorNameLabel": "Role Slug",
+  "settingsRoleEditorNamePlaceholder": "e.g. vision, docs, auditor",
+  "settingsRoleEditorNameHint": "Lowercase letters, digits, hyphens, or underscores (max 32 chars).",
+  "settingsRoleEditorModelLabel": "Model & Harness",
+  "settingsRoleEditorPickModelBtn": "Choose model…",
+  "settingsRoleEditorHidePickerBtn": "Hide catalog",
+  "settingsRoleEditorModelSearchPlaceholder": "Search models across all harnesses…",
+  "settingsRoleEditorManualModelPlaceholder": "Optional model ID (empty = harness default)",
+  "settingsRoleEditorCatalogEmpty": "No matching models in host catalog. Pick a harness and enter a model ID manually.",
+  "settingsRoleEditorEffortLabel": "Reasoning Effort",
+  "settingsRoleEditorEffortDefault": "Default",
+  "settingsRoleEditorAccessLabel": "Access Mode",
+  "settingsRoleEditorAccessDefault": "Default",
+  "settingsRoleEditorEphemeralLabel": "Temporary Subagent",
+  "settingsRoleEditorEphemeralDesc": "Hide from the sidebar and sleep automatically when finished.",
+  "settingsRoleEditorWhenLabel": "Routing Hint",
+  "settingsRoleEditorWhenPlaceholder": "When should the lead agent pick this role? (max 160 chars)",
+  "settingsRoleEditorFallbacksLabel": "Fallback Targets",
+  "settingsRoleEditorFallbackAddBtn": "+ Add Fallback",
+  "settingsRoleEditorFallbackRemoveBtn": "Remove",
+  "settingsRoleEditorFallbackEmpty": "Optional backup harness/model used if the primary target is unavailable on this host.",
+  "settingsRoleErrCustomTargetRequired": "Choose a harness or model for this custom role.",
+  "settingsRoleErrDuplicateName": "Role \"{name}\" already exists.",
+  "@settingsRoleErrDuplicateName": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "settingsRoleErrMaxCustom": "Maximum of {max} custom roles reached.",
+  "@settingsRoleErrMaxCustom": {
+    "placeholders": {
+      "max": { "type": "int" }
+    }
+  },
+  "rolesSavedToast": "Saved model roles.",
+  "rolesDeletedToast": "Deleted role \"{name}\".",
+  "@rolesDeletedToast": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "rolesClearedToast": "Cleared role \"{name}\".",
+  "@rolesClearedToast": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  }
 }

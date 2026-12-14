@@ -28,6 +28,9 @@ import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.ListWorktreeFilesResult
 import io.github.xinghe98.skein.protocol.MemoryRecord
 import io.github.xinghe98.skein.protocol.ModelInfo
+import io.github.xinghe98.skein.protocol.ModelRoleConfig
+import io.github.xinghe98.skein.protocol.ModelRoleRules
+import io.github.xinghe98.skein.protocol.ModelRoleTarget
 import io.github.xinghe98.skein.protocol.OfficeToolStatus
 import io.github.xinghe98.skein.protocol.OfficeToolchainReport
 import io.github.xinghe98.skein.protocol.OptimisticMessage
@@ -50,6 +53,7 @@ import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.QueueTurnResult
 import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
+import io.github.xinghe98.skein.protocol.ResolvedModelRole
 import io.github.xinghe98.skein.protocol.SendTurnResult
 import io.github.xinghe98.skein.protocol.QueuedTurn
 import io.github.xinghe98.skein.protocol.RPCError
@@ -64,6 +68,7 @@ import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.SubagentRunMeta
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.TokenUsage
@@ -127,6 +132,10 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     private val archivedSessionIds = mutableSetOf<String>()
     private val archivedSessionsById = LinkedHashMap<String, Session>()
     private val demoMemories = mutableListOf<MemoryRecord>()
+    private val demoRolesByHost = LinkedHashMap<String, Map<String, ModelRoleConfig>>().apply {
+        put("host-lab-gpu-01", defaultDemoRoleConfigs())
+        put("host-devbox", defaultDemoRoleConfigs())
+    }
     private val demoPairedClients = LinkedHashMap<String, MutableList<PairedClient>>().apply {
         this["host-devbox"] = mutableListOf(
             PairedClient(
@@ -897,6 +906,57 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
             cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
         }
+    }
+
+    override suspend fun listRoles(
+        hostId: String,
+        refresh: Boolean,
+    ): Result<List<ResolvedModelRole>> = runCatching {
+        val targetHost = _state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
+            ?: _state.value.snapshot.hosts.firstOrNull()
+            ?: error("Unknown demo host $hostId")
+        val resolved = stateLock.withLock {
+            val cfg = demoRolesByHost.getOrPut(targetHost.host.id) { defaultDemoRoleConfigs() }
+            ModelRoleRules.resolveRoles(cfg, targetHost.harnesses)
+        }
+        _state.update { cur ->
+            val nextHosts = cur.snapshot.hosts.map { hs ->
+                if (hs.host.id == targetHost.host.id) hs.copy(roles = resolved) else hs
+            }
+            cur.copy(snapshot = cur.snapshot.copy(hosts = nextHosts))
+        }
+        resolved
+    }
+
+    override suspend fun setRoles(
+        hostId: String,
+        roles: Map<String, ModelRoleConfig>,
+    ): Result<List<ResolvedModelRole>> = runCatching {
+        val targetHost = _state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
+            ?: _state.value.snapshot.hosts.firstOrNull()
+            ?: error("Unknown demo host $hostId")
+        val normalized = LinkedHashMap<String, ModelRoleConfig>()
+        roles.forEach { (rawKey, cfg) ->
+            val key = ModelRoleRules.normalizeRoleName(rawKey)
+            require(ModelRoleRules.isValidRoleName(key)) { "ERR_INVALID_PARAMS: invalid role name $rawKey" }
+            require(cfg.harness.trim().isEmpty() || ModelRoleRules.isStructuredHarness(cfg.harness)) {
+                "ERR_INVALID_PARAMS: unsupported harness ${cfg.harness}"
+            }
+            if (cfg.harness.trim().isNotEmpty()) {
+                normalized[key] = cfg
+            }
+        }
+        val resolved = stateLock.withLock {
+            demoRolesByHost[targetHost.host.id] = normalized
+            ModelRoleRules.resolveRoles(normalized, targetHost.harnesses)
+        }
+        _state.update { cur ->
+            val nextHosts = cur.snapshot.hosts.map { hs ->
+                if (hs.host.id == targetHost.host.id) hs.copy(roles = resolved) else hs
+            }
+            cur.copy(snapshot = cur.snapshot.copy(hosts = nextHosts))
+        }
+        resolved
     }
 
     override suspend fun submitAnnotationsJSON(
@@ -2898,6 +2958,54 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             SlashCommand("diff", "Inspect staged and unstaged worktree patches", "", "agent"),
         )
 
+        private fun defaultDemoRoleConfigs(): Map<String, ModelRoleConfig> = linkedMapOf(
+            ProtocolConstants.ROLE_BUILTIN_DEFAULT to ModelRoleConfig(
+                harness = ProtocolConstants.HARNESS_OMP,
+                model = "claude-sonnet-4",
+                effort = "high",
+                whenHint = "Primary coding and architecture sessions",
+                ephemeral = false,
+                fallback = listOf(
+                    ModelRoleTarget(
+                        harness = ProtocolConstants.HARNESS_CODEX,
+                        model = "gpt-5.3-codex",
+                        effort = "high",
+                    ),
+                ),
+            ),
+            ProtocolConstants.ROLE_BUILTIN_FAST to ModelRoleConfig(
+                harness = ProtocolConstants.HARNESS_AGY,
+                model = "gemini-2.5-flash",
+                effort = "low",
+                whenHint = "Quick lookups, log triage, and short summaries",
+                ephemeral = true,
+            ),
+            ProtocolConstants.ROLE_BUILTIN_REVIEW to ModelRoleConfig(
+                harness = ProtocolConstants.HARNESS_CODEX,
+                model = "gpt-5.3-codex",
+                effort = "high",
+                accessMode = ProtocolConstants.ACCESS_PLAN,
+                whenHint = "Read-only security and patch verification",
+                ephemeral = true,
+            ),
+            ProtocolConstants.ROLE_BUILTIN_PLAN to ModelRoleConfig(
+                harness = ProtocolConstants.HARNESS_OMP,
+                model = "claude-opus-4-6",
+                effort = "high",
+                accessMode = ProtocolConstants.ACCESS_PLAN,
+                whenHint = "Multi-wave architecture design before edits",
+                ephemeral = false,
+            ),
+            "security" to ModelRoleConfig(
+                harness = ProtocolConstants.HARNESS_CODEX,
+                model = "gpt-5.3-codex",
+                effort = "xhigh",
+                accessMode = ProtocolConstants.ACCESS_PLAN,
+                whenHint = "Audit cryptographic pinning, auth boundaries, and secret leaks",
+                ephemeral = true,
+            ),
+        )
+
         private fun initialDemoState(): ClientBridgeState {
             val labHost = HostInfo(
                 id = "host-lab-gpu-01",
@@ -2926,6 +3034,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             )
 
             val demoHarnesses = defaultDemoHarnesses()
+            val demoRoles = ModelRoleRules.resolveRoles(defaultDemoRoleConfigs(), demoHarnesses)
             val hostStates = listOf(
                 HostState(
                     host = labHost,
@@ -2934,6 +3043,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     syncLocalSeq = 148L,
                     syncTargetSeq = 148L,
                     harnesses = demoHarnesses,
+                    roles = demoRoles,
                 ),
                 HostState(
                     host = devboxHost,
@@ -2942,6 +3052,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     syncLocalSeq = 104L,
                     syncTargetSeq = 104L,
                     harnesses = demoHarnesses,
+                    roles = demoRoles,
                 ),
             )
 
@@ -3076,6 +3187,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 createdAt = "2026-12-03T01:00:00Z",
                 updatedAt = "2026-12-03T03:45:04Z",
                 reasoningEffort = "high",
+                lastTurnHarness = ProtocolConstants.HARNESS_CODEX,
             )
             val sessTrain = Session(
                 id = "sess-eval-export",
@@ -3298,6 +3410,28 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                         summary = "Checked subtle.ConstantTimeCompare across wss & relay handshake",
                         filePaths = listOf("internal/transport/tls.go"),
                         status = "done",
+                        subagent = SubagentRunMeta(
+                            childSessionId = "sess-sub-sec-01",
+                            role = ProtocolConstants.ROLE_BUILTIN_REVIEW,
+                            harness = ProtocolConstants.HARNESS_CODEX,
+                            model = "gpt-5.3-codex",
+                            reasoningEffort = "high",
+                            ephemeral = true,
+                            prompt = "Verify constant-time Ed25519 SHA-256 fingerprint pinning in internal/transport/tls.go and confirm no silent fallback to relay occurs on cert mismatch.",
+                            finalReply = "Confirmed `subtle.ConstantTimeCompare` guards both direct WSS and E2EE relay handshake paths; mismatched certificate fingerprints abort immediately with `ERR_CERT_FINGERPRINT_MISMATCH`.",
+                            durationMs = 4_200L,
+                            activeStreamMs = 3_680L,
+                            ttftMs = 380L,
+                            tokensPerSec = 84.2,
+                            usage = TokenUsage(
+                                inputTokens = 4_200L,
+                                outputTokens = 310L,
+                                reasoningTokens = 90L,
+                                cachedTokens = 1_200L,
+                                costUsd = 0.0042,
+                                costSource = ProtocolConstants.USAGE_COST_SOURCE_REPORTED,
+                            ),
+                        ),
                     ),
                 ),
                 toolCalls = listOf(

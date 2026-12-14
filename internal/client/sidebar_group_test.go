@@ -413,3 +413,74 @@ func TestGroupSessionsPinnedAlwaysOnTopAcrossAllModesAndOrders(t *testing.T) {
 		t.Fatalf("expected only pinned group with s-pin-b, got %+v", filteredPinned)
 	}
 }
+
+func TestGroupSessionsExcludesEphemeralAcrossAllSixModes(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	snap := StateSnapshot{
+		Hosts: []HostState{
+			{Host: protocol.HostInfo{ID: "host-local", Name: "local", Mode: protocol.TransportLocal}},
+		},
+		Projects: []protocol.Project{
+			{ID: "proj-a", HostID: "host-local", Name: "skein"},
+		},
+		Sessions: map[string]protocol.Session{
+			"s-main": {
+				ID: "s-main", ProjectID: "proj-a", HostID: "host-local",
+				Title: "Primary feature", Harness: protocol.HarnessCodex,
+				Status: protocol.SessionRunning, UpdatedAt: t0, CreatedAt: t0,
+			},
+			"s-ephem-running": {
+				ID: "s-ephem-running", ProjectID: "proj-a", HostID: "host-local",
+				ParentSessionID: "s-main", Role: "review", Ephemeral: true,
+				Title: "Ephemeral reviewer", Harness: protocol.HarnessOMP,
+				Status: protocol.SessionRunning, UpdatedAt: t0.Add(time.Minute), CreatedAt: t0.Add(time.Minute),
+			},
+			"s-ephem-pinned": {
+				ID: "s-ephem-pinned", ProjectID: "proj-a", HostID: "host-local",
+				ParentSessionID: "s-main", Role: "fast", Ephemeral: true, Pinned: true,
+				Title: "Ephemeral pinned worker", Harness: protocol.HarnessAntigravity,
+				Status: protocol.SessionWaitingApproval, UnreadApprovals: 1,
+				UpdatedAt: t0.Add(2 * time.Minute), CreatedAt: t0.Add(2 * time.Minute),
+			},
+		},
+	}
+
+	// Ephemeral sessions remain accessible in snap.Sessions for inspection/lookup.
+	if _, ok := snap.Sessions["s-ephem-running"]; !ok {
+		t.Fatal("expected ephemeral session present in snap.Sessions")
+	}
+
+	for _, mode := range AllSidebarGroupModes() {
+		for _, order := range AllSidebarSortOrders() {
+			groups := GroupSessions(snap, mode, order, "")
+			var gotIDs []string
+			for _, g := range groups {
+				gotIDs = append(gotIDs, g.SessionIDs...)
+			}
+			if len(gotIDs) != 1 || gotIDs[0] != "s-main" {
+				t.Fatalf("mode=%q order=%q leaked ephemeral sessions: got %v (groups=%+v)", mode, order, gotIDs, groups)
+			}
+		}
+		// Searching directly for ephemeral title must still exclude it.
+		filtered := GroupSessions(snap, mode, SidebarSortUpdated, "ephemeral")
+		for _, g := range filtered {
+			if len(g.SessionIDs) > 0 {
+				t.Fatalf("mode=%q query='ephemeral' leaked ephemeral sessions: %+v", mode, filtered)
+			}
+		}
+	}
+}
+
+func TestEffectiveLastTurnHarness(t *testing.T) {
+	if got := EffectiveLastTurnHarness(protocol.Session{
+		Harness:         protocol.HarnessAntigravity,
+		LastTurnHarness: protocol.HarnessCodex,
+	}); got != protocol.HarnessCodex {
+		t.Fatalf("EffectiveLastTurnHarness = %q, want %q", got, protocol.HarnessCodex)
+	}
+	if got := EffectiveLastTurnHarness(protocol.Session{
+		Harness: protocol.HarnessOMP,
+	}); got != protocol.HarnessOMP {
+		t.Fatalf("EffectiveLastTurnHarness fallback = %q, want %q", got, protocol.HarnessOMP)
+	}
+}

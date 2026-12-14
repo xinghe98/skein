@@ -61,6 +61,9 @@ type threadItem struct {
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 	Harness             protocol.HarnessKind
+	LastTurnHarness     protocol.HarnessKind
+	Role                string
+	Ephemeral           bool
 	ModelLabel          string
 	ReasoningEffort     string
 	AccessMode          protocol.AccessMode
@@ -82,6 +85,16 @@ type threadItem struct {
 	PeerPresence        *protocol.PeerPresence
 	ContextUsage        *client.ContextWindowUsage
 	Messages            []*timelineMessage
+}
+
+func (th *threadItem) effectiveLastTurnHarness() protocol.HarnessKind {
+	if th == nil {
+		return ""
+	}
+	if h := protocol.HarnessKind(strings.TrimSpace(string(th.LastTurnHarness))); h != "" {
+		return h
+	}
+	return protocol.HarnessKind(strings.TrimSpace(string(th.Harness)))
 }
 
 func (th *threadItem) SourceBranch() string {

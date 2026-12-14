@@ -790,8 +790,9 @@ func TestPeerCLIUsageValidationAndHelp(t *testing.T) {
 	if code := Run(context.Background(), []string{}, RunOptions{Stdout: &stdout, Stderr: &stderr}); code != 0 ||
 		!strings.Contains(stdout.String(), "Usage: skeind peer") ||
 		!strings.Contains(stdout.String(), "harnesses") ||
+		!strings.Contains(stdout.String(), "roles") ||
 		!strings.Contains(stdout.String(), "spawn") {
-		t.Fatalf("expected help exit 0 with harnesses & spawn, got code=%d out=%q", code, stdout.String())
+		t.Fatalf("expected help exit 0 with harnesses, roles & spawn, got code=%d out=%q", code, stdout.String())
 	}
 
 	// Subcommand help
@@ -803,7 +804,8 @@ func TestPeerCLIUsageValidationAndHelp(t *testing.T) {
 		{"ask", []string{"skeind peer ask", "--to"}},
 		{"wait", []string{"skeind peer wait", "--to"}},
 		{"harnesses", []string{"skeind peer harnesses"}},
-		{"spawn", []string{"skeind peer spawn"}},
+		{"roles", []string{"skeind peer roles", "--project", "--json"}},
+		{"spawn", []string{"skeind peer spawn", "--role", "--ephemeral", "--keep-open"}},
 	} {
 		stdout.Reset()
 		stderr.Reset()
@@ -856,7 +858,19 @@ func TestPeerCLIUsageValidationAndHelp(t *testing.T) {
 		{"harnesses", "extra-pos"},
 		{"harnesses", "--harness", "bogus"},
 		{"harnesses", "--harness", "pty"},
+		{"roles", "extra-pos"},
 		{"spawn"},
+		{"spawn", "--prompt", "missing role and harness"},
+		{"spawn", "--role", ""},
+		{"spawn", "--role", "   "},
+		{"spawn", "--role", "-bad"},
+		{"spawn", "--role", "bad/name"},
+		{"spawn", "--role", "bad name"},
+		{"spawn", "--role", strings.Repeat("a", protocol.MaxRoleNameLen+1)},
+		{"spawn", "--role", "fast", "--harness", ""},
+		{"spawn", "--role", "fast", "--harness", "bogus"},
+		{"spawn", "--role", "fast", "--ephemeral", "--keep-open"},
+		{"spawn", "--harness", "codex", "--ephemeral", "--keep-open"},
 		{"spawn", "--harness", "bogus"},
 		{"spawn", "--harness", "pty"},
 		{"spawn", "--harness", "codex", "--effort", "low", "--reasoning-effort", "high"},
@@ -888,6 +902,26 @@ func TestPeerCLIUsageValidationAndHelp(t *testing.T) {
 	var rpcErr protocol.RPCError
 	if err := json.Unmarshal(stderr.Bytes(), &rpcErr); err != nil || rpcErr.ErrorCode != protocol.ErrInvalidParams {
 		t.Fatalf("expected JSON ERR_INVALID_PARAMS on usage error, err=%v raw=%q", err, stderr.String())
+	}
+
+	// Verify unknown subcommand error lists `roles`.
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(context.Background(), []string{"unknown-cmd"}, RunOptions{Stdout: &stdout, Stderr: &stderr})
+	if code != 2 || !strings.Contains(stderr.String(), "roles") {
+		t.Fatalf("expected exit 2 mentioning roles, got code=%d stderr=%q", code, stderr.String())
+	}
+
+	// Verify --ephemeral + --keep-open with --json emits structured ERR_INVALID_PARAMS.
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(context.Background(), []string{"spawn", "--role", "fast", "--ephemeral", "--keep-open", "--json"}, RunOptions{Stdout: &stdout, Stderr: &stderr})
+	if code != 2 {
+		t.Fatalf("expected exit code 2 for --ephemeral + --keep-open, got %d", code)
+	}
+	rpcErr = protocol.RPCError{}
+	if err := json.Unmarshal(stderr.Bytes(), &rpcErr); err != nil || rpcErr.ErrorCode != protocol.ErrInvalidParams {
+		t.Fatalf("expected JSON ERR_INVALID_PARAMS for --ephemeral + --keep-open, err=%v raw=%q", err, stderr.String())
 	}
 
 	// Ensure errors.Is works cleanly with wrapped errors in Client.Dial for bad URL.
@@ -1700,5 +1734,394 @@ func TestPeerCLIToFlagCompatibilityForSendAskAndWait(t *testing.T) {
 				t.Fatalf("%s wait params = %+v, want target=%q until=%q replyTo=%q", tc.name, got, tc.wantTarget, tc.wantUntil, tc.wantReplyTo)
 			}
 		})
+	}
+}
+
+func TestPeerCLIRolesJSONAndText(t *testing.T) {
+	srv := newMockPeerServer(t, "skp_roles_tok")
+	srv.emitNoise = true
+	env := envLookup(map[string]string{
+		EnvAddr:      srv.httpAddr(),
+		EnvToken:     "skp_roles_tok",
+		EnvSessionID: "sess-caller",
+		EnvProjectID: "proj-roles",
+	})
+
+	var (
+		mu        sync.Mutex
+		gotParams []protocol.PeerRolesParams
+		emptyMode bool
+	)
+	srv.on(protocol.MethodPeerRoles, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		var p protocol.PeerRolesParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		gotParams = append(gotParams, p)
+		isEmpty := emptyMode
+		mu.Unlock()
+		if isEmpty {
+			return protocol.PeerRolesResult{Roles: nil}, nil
+		}
+		return protocol.PeerRolesResult{
+			Roles: []protocol.ResolvedModelRole{
+				{
+					Name:       protocol.BuiltinRoleDefault,
+					Builtin:    true,
+					Configured: false,
+					Available:  false,
+					Ephemeral:  false,
+				},
+				{
+					Name:            protocol.BuiltinRoleFast,
+					Builtin:         true,
+					Configured:      true,
+					Target:          protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.4-mini", Effort: "low"},
+					EffectiveTarget: protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.4-mini", Effort: "low"},
+					Available:       true,
+					Ephemeral:       true,
+					When:            "Quick searches, summaries, and small helper edits",
+				},
+				{
+					Name:            protocol.BuiltinRoleReview,
+					Builtin:         true,
+					Configured:      true,
+					Target:          protocol.ModelRoleTarget{Harness: protocol.HarnessOMP, Model: "claude-opus-4-6", Effort: "high"},
+					EffectiveTarget: protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.4", Effort: "high"},
+					FallbackUsed:    true,
+					Available:       true,
+					AccessMode:      protocol.AccessPlan,
+					Ephemeral:       true,
+					When:            "Independent diff audit and risk review",
+				},
+				{
+					Name:              protocol.BuiltinRolePlan,
+					Builtin:           true,
+					Configured:        true,
+					Target:            protocol.ModelRoleTarget{Harness: protocol.HarnessAntigravity, Model: "gemini-3.1-pro"},
+					Available:         false,
+					UnavailableReason: "auth_required",
+					AccessMode:        protocol.AccessPlan,
+					Ephemeral:         false,
+					When:              "Architecture design",
+				},
+			},
+		}, nil
+	})
+
+	run := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Run(context.Background(), args, RunOptions{
+			Stdout:    &out,
+			Stderr:    &errBuf,
+			LookupEnv: env,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// 1. Default text output
+	code, out, errOut := run("roles")
+	if code != 0 || errOut != "" {
+		t.Fatalf("roles text failed: code=%d stderr=%q", code, errOut)
+	}
+	for _, want := range []string{
+		"roles (4)",
+		"- default [unconfigured] - ephemeral=false",
+		`- fast [available] codex/gpt-5.4-mini effort=low ephemeral=true when="Quick searches, summaries, and small helper edits"`,
+		`- review [available, fallback] codex/gpt-5.4 effort=high access=plan ephemeral=true when="Independent diff audit and risk review"`,
+		`- plan [unavailable] agy/gemini-3.1-pro access=plan ephemeral=false reason="auth_required" when="Architecture design"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("roles text missing %q in:\n%s", want, out)
+		}
+	}
+
+	// 2. JSON output with --project override
+	code, out, errOut = run("roles", "--project", "proj-override", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("roles --json failed: code=%d stderr=%q", code, errOut)
+	}
+	var res protocol.PeerRolesResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil || len(res.Roles) != 4 || !res.Roles[2].FallbackUsed || res.Roles[1].Name != protocol.BuiltinRoleFast {
+		t.Fatalf("unexpected roles --json output: err=%v res=%+v", err, res)
+	}
+
+	// 3. Empty roles list
+	mu.Lock()
+	emptyMode = true
+	mu.Unlock()
+	code, out, errOut = run("roles")
+	if code != 0 || errOut != "" || strings.TrimSpace(out) != "roles (0)" {
+		t.Fatalf("unexpected empty roles output: code=%d out=%q stderr=%q", code, out, errOut)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotParams) != 3 {
+		t.Fatalf("expected 3 peer.roles calls, got %d", len(gotParams))
+	}
+	if gotParams[0].ProjectID != "proj-roles" {
+		t.Fatalf("expected default project ID proj-roles, got %+v", gotParams[0])
+	}
+	if gotParams[1].ProjectID != "proj-override" {
+		t.Fatalf("expected override project ID proj-override, got %+v", gotParams[1])
+	}
+}
+
+func TestPeerCLISpawnWithRoleEphemeralAndDirectResultHandoff(t *testing.T) {
+	srv := newMockPeerServer(t, "skp_role_spawn_tok")
+	srv.emitNoise = true
+	env := envLookup(map[string]string{
+		EnvAddr:      srv.httpAddr(),
+		EnvToken:     "skp_role_spawn_tok",
+		EnvSessionID: "sess-parent",
+		EnvProjectID: "proj-roles",
+	})
+
+	var (
+		mu          sync.Mutex
+		spawnParams []protocol.PeerSpawnParams
+		waitResult  protocol.PeerWaitResult
+	)
+
+	srv.on(protocol.MethodPeerSpawn, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		var p protocol.PeerSpawnParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		spawnParams = append(spawnParams, p)
+		idx := len(spawnParams)
+		mu.Unlock()
+
+		// Emulate daemon role resolution when --harness is omitted.
+		harness := p.Harness
+		model := p.Model
+		effort := p.ReasoningEffort
+		ephemeral := false
+		if p.Role == "fast" {
+			if harness == "" {
+				harness = protocol.HarnessCodex
+			}
+			if model == "" {
+				model = "gpt-5.4-mini"
+			}
+			if effort == "" {
+				effort = "low"
+			}
+			ephemeral = true
+		} else if p.Role == "review" {
+			if harness == "" {
+				harness = protocol.HarnessOMP
+			}
+			if model == "" {
+				model = "claude-sonnet-4-6"
+			}
+			if effort == "" {
+				effort = "high"
+			}
+			ephemeral = true
+		}
+		if p.Ephemeral != nil {
+			ephemeral = *p.Ephemeral
+		}
+
+		sessID := "sess-role-child-" + string(rune('0'+idx))
+		return protocol.PeerSpawnResult{
+			Session: protocol.Session{
+				ID:              sessID,
+				ProjectID:       p.ProjectID,
+				ParentSessionID: p.FromSessionID,
+				Role:            p.Role,
+				Ephemeral:       ephemeral,
+				Title:           p.Title,
+				Harness:         harness,
+				Model:           model,
+				ReasoningEffort: effort,
+				Status:          protocol.SessionRunning,
+			},
+			Dispatched:   p.Prompt != "",
+			HopDepth:     1,
+			DeliveredSeq: 90 + uint64(idx),
+		}, nil
+	})
+
+	srv.on(protocol.MethodPeerWait, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		mu.Lock()
+		res := waitResult
+		mu.Unlock()
+		return res, nil
+	})
+
+	run := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Run(context.Background(), args, RunOptions{
+			Stdout:    &out,
+			Stderr:    &errBuf,
+			LookupEnv: env,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// 1. Spawn with --role fast and NO --harness; Ephemeral must be nil (inherit role default).
+	code, out, errOut := run("spawn", "--role", "fast", "--prompt", "summarize auth flow")
+	if code != 0 || errOut != "" {
+		t.Fatalf("spawn --role fast failed: code=%d stderr=%q", code, errOut)
+	}
+	for _, want := range []string{
+		"spawned sess-role-child-1 role=fast harness=codex model=gpt-5.4-mini effort=low",
+		"(ephemeral)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("spawn --role fast text missing %q in:\n%s", want, out)
+		}
+	}
+
+	// 2. Spawn with uppercase --role + explicit --ephemeral (normalizes role, sends Ephemeral=&true).
+	code, out, errOut = run("spawn", "--role", "FAST", "--ephemeral", "grep handlers")
+	if code != 0 || errOut != "" {
+		t.Fatalf("spawn --role FAST --ephemeral failed: code=%d stderr=%q", code, errOut)
+	}
+	if !strings.Contains(out, "role=fast") || !strings.Contains(out, "(ephemeral)") {
+		t.Fatalf("unexpected spawn --ephemeral text output:\n%s", out)
+	}
+
+	// 3. Spawn with --role review --keep-open (sends Ephemeral=&false, hides (ephemeral) badge).
+	code, out, errOut = run("spawn", "--role", "review", "--keep-open", "--prompt", "audit handlers")
+	if code != 0 || errOut != "" {
+		t.Fatalf("spawn --role review --keep-open failed: code=%d stderr=%q", code, errOut)
+	}
+	if !strings.Contains(out, "role=review") || strings.Contains(out, "(ephemeral)") {
+		t.Fatalf("unexpected spawn --keep-open text output:\n%s", out)
+	}
+
+	// 4. Spawn with --role fast --wait returning FinalReply + telemetry (estimated cost, Codex token accounting).
+	mu.Lock()
+	waitResult = protocol.PeerWaitResult{
+		Matched: true,
+		Reason:  "idle",
+		Presence: &protocol.PeerPresence{
+			SessionID: "sess-role-child-4",
+			Harness:   protocol.HarnessCodex,
+			Status:    protocol.SessionIdle,
+			LastSeq:   120,
+		},
+		FinalReply:   "Auth uses loopback bearer tokens.\nChecked internal/peercli/client.go.",
+		ChangedFiles: []string{"internal/peercli/cli.go", "internal/peercli/client.go"},
+		DurationMs:   2400,
+		TTFTMs:       320,
+		TokensPerSec: 84.5,
+		Usage: &protocol.TokenUsage{
+			InputTokens:     1000, // Codex: includes CachedTokens
+			CachedTokens:    400,
+			OutputTokens:    250, // Codex: includes ReasoningTokens
+			ReasoningTokens: 50,
+			CostUSD:         0.0012,
+			CostSource:      protocol.UsageCostSourceEstimated,
+		},
+	}
+	mu.Unlock()
+
+	code, out, errOut = run("spawn", "--role", "fast", "--wait", "--prompt", "check auth and update CLI")
+	if code != 0 || errOut != "" {
+		t.Fatalf("spawn --role fast --wait failed: code=%d stderr=%q", code, errOut)
+	}
+	for _, want := range []string{
+		"spawned sess-role-child-4 role=fast harness=codex model=gpt-5.4-mini effort=low",
+		"(ephemeral)",
+		"wait matched=true reason=idle session=sess-role-child-4 status=idle seq=120",
+		"summary: 2.4s | ttft=320ms | 84.5 tok/s | 1250 tok | ~$0.0012 | files: internal/peercli/cli.go, internal/peercli/client.go",
+		"final_reply:\nAuth uses loopback bearer tokens.\nChecked internal/peercli/client.go.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("spawn --wait text missing %q in:\n%s", want, out)
+		}
+	}
+
+	// 5. Same --role fast --wait with --json returns full Wait handoff fields cleanly.
+	code, out, errOut = run("spawn", "--role", "fast", "--wait", "--prompt", "json check", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("spawn --role fast --wait --json failed: code=%d stderr=%q", code, errOut)
+	}
+	var swRes SpawnAndWaitResult
+	if err := json.Unmarshal([]byte(out), &swRes); err != nil {
+		t.Fatalf("unmarshal spawn --wait --json failed: %v out=%q", err, out)
+	}
+	if swRes.Session.Role != "fast" || !swRes.Session.Ephemeral || swRes.Wait == nil ||
+		!strings.Contains(swRes.Wait.FinalReply, "Auth uses loopback bearer tokens.") ||
+		len(swRes.Wait.ChangedFiles) != 2 || swRes.Wait.DurationMs != 2400 ||
+		swRes.Wait.TokensPerSec != 84.5 || swRes.Wait.Usage == nil || swRes.Wait.Usage.CostUSD != 0.0012 {
+		t.Fatalf("unexpected spawn --wait --json result: %+v", swRes)
+	}
+
+	// 6. Standalone `wait` also renders FinalReply and reported cost ($0.0012 without ~) + OMP non-overlapping tokens.
+	mu.Lock()
+	waitResult = protocol.PeerWaitResult{
+		Matched: true,
+		Reason:  "turn_completed",
+		Presence: &protocol.PeerPresence{
+			SessionID: "sess-role-child-4",
+			Harness:   protocol.HarnessOMP,
+			Status:    protocol.SessionIdle,
+			LastSeq:   130,
+		},
+		FinalReply:   "Review complete: no regressions found.",
+		DurationMs:   65000,
+		TokensPerSec: 120.4,
+		Usage: &protocol.TokenUsage{
+			InputTokens:  800,
+			CachedTokens: 200,
+			OutputTokens: 300,
+			CostUSD:      0.0012,
+			CostSource:   protocol.UsageCostSourceReported,
+		},
+	}
+	mu.Unlock()
+
+	code, out, errOut = run("wait", "sess-role-child-4", "--until", "turn_completed")
+	if code != 0 || errOut != "" {
+		t.Fatalf("wait text failed: code=%d stderr=%q", code, errOut)
+	}
+	for _, want := range []string{
+		"wait matched=true reason=turn_completed session=sess-role-child-4 status=idle seq=130",
+		"summary: 1m5s | 120 tok/s | 1300 tok | $0.0012",
+		"final_reply:\nReview complete: no regressions found.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("wait text missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "~$0.0012") {
+		t.Fatalf("reported cost must not have ~ prefix in:\n%s", out)
+	}
+
+	// Inspect recorded PeerSpawnParams across the 5 spawn invocations.
+	mu.Lock()
+	gotSpawns := append([]protocol.PeerSpawnParams(nil), spawnParams...)
+	mu.Unlock()
+	if len(gotSpawns) != 5 {
+		t.Fatalf("expected 5 peer.spawn calls, got %d", len(gotSpawns))
+	}
+	// Call 0: --role fast without --harness and without --ephemeral/--keep-open
+	if gotSpawns[0].Role != "fast" || gotSpawns[0].Harness != "" || gotSpawns[0].Ephemeral != nil || gotSpawns[0].Prompt != "summarize auth flow" {
+		t.Fatalf("unexpected spawn[0] params: %+v", gotSpawns[0])
+	}
+	// Call 1: --role FAST --ephemeral
+	if gotSpawns[1].Role != "fast" || gotSpawns[1].Harness != "" || gotSpawns[1].Ephemeral == nil || !*gotSpawns[1].Ephemeral {
+		t.Fatalf("unexpected spawn[1] params: %+v", gotSpawns[1])
+	}
+	// Call 2: --role review --keep-open
+	if gotSpawns[2].Role != "review" || gotSpawns[2].Harness != "" || gotSpawns[2].Ephemeral == nil || *gotSpawns[2].Ephemeral {
+		t.Fatalf("unexpected spawn[2] params: %+v", gotSpawns[2])
+	}
+
+	// 7. Role RPC errors (ERR_ROLE_NOT_FOUND / ERR_ROLE_UNAVAILABLE) surface cleanly.
+	srv.on(protocol.MethodPeerSpawn, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		return nil, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrRoleNotFound, `role "custom" not found`, map[string]any{"role": "custom"})
+	})
+	code, out, errOut = run("spawn", "--role", "custom", "--prompt", "hi", "--json")
+	if code != 1 || out != "" {
+		t.Fatalf("expected exit 1 on ERR_ROLE_NOT_FOUND, got code=%d out=%q stderr=%q", code, out, errOut)
+	}
+	var roleErr protocol.RPCError
+	if err := json.Unmarshal([]byte(errOut), &roleErr); err != nil || roleErr.ErrorCode != protocol.ErrRoleNotFound {
+		t.Fatalf("expected ERR_ROLE_NOT_FOUND JSON error, err=%v raw=%q", err, errOut)
 	}
 }

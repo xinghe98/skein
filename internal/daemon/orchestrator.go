@@ -130,12 +130,15 @@ func (q queuedTurn) eventAttachments() []protocol.ContextAttachment {
 }
 
 type liveSession struct {
-	sessionID    string
-	projectID    string
-	worktreeID   string
-	worktreePath string
-	harness      protocol.HarnessKind
-	handle       adapter.SessionHandle
+	sessionID       string
+	projectID       string
+	parentSessionID string
+	role            string
+	ephemeral       bool
+	worktreeID      string
+	worktreePath    string
+	harness         protocol.HarnessKind
+	handle          adapter.SessionHandle
 
 	mu                sync.Mutex
 	activeTurn        *turnState
@@ -208,11 +211,12 @@ type Orchestrator struct {
 	onHarnessesUpdated   func([]protocol.HarnessInfo)
 	onSessionTurnStarted func(projectID string)
 
-	peerHooksMu            sync.RWMutex
-	sessionEnvBuilder      SessionEnvBuilder
-	peerAwareness          PeerAwarenessProvider
-	sessionMentionResolver SessionMentionResolver
-	onSessionClosed        func(sessionID string)
+	peerHooksMu              sync.RWMutex
+	sessionEnvBuilder        SessionEnvBuilder
+	peerAwareness            PeerAwarenessProvider
+	sessionMentionResolver   SessionMentionResolver
+	onSessionClosed          func(sessionID string)
+	onEphemeralChildTornDown func(ctx context.Context, parentID, childID, reason string, emitParentWorkLog bool) bool
 
 	conflictSteerMu sync.Mutex
 	conflictSteered map[conflictSteerKey]struct{}
@@ -322,6 +326,14 @@ func (o *Orchestrator) Approvals() *ApprovalQueue {
 	return o.approvals
 }
 
+// PricingResolver returns the configured PricingResolver (may be nil).
+func (o *Orchestrator) PricingResolver() protocol.PricingResolver {
+	if o == nil {
+		return nil
+	}
+	return o.pricingResolver
+}
+
 // SetBackupBeforeOfficeOverwrite enables or disables automatic pre-overwrite snapshots
 // for binary office deliverables.
 func (o *Orchestrator) SetBackupBeforeOfficeOverwrite(enabled bool) {
@@ -408,6 +420,24 @@ func (o *Orchestrator) SetOnSessionClosed(fn func(sessionID string)) {
 	o.peerHooksMu.Lock()
 	o.onSessionClosed = fn
 	o.peerHooksMu.Unlock()
+}
+
+// SetOnEphemeralChildTornDown installs a hook notified when an ephemeral child session
+// is torn down due to parent cancel/close/sleep/archive/delete cascade.
+func (o *Orchestrator) SetOnEphemeralChildTornDown(fn func(ctx context.Context, parentID, childID, reason string, emitParentWorkLog bool) bool) {
+	o.peerHooksMu.Lock()
+	o.onEphemeralChildTornDown = fn
+	o.peerHooksMu.Unlock()
+}
+
+func (o *Orchestrator) notifyEphemeralChildTornDown(ctx context.Context, parentID, childID, reason string, emitParentWorkLog bool) bool {
+	o.peerHooksMu.RLock()
+	fn := o.onEphemeralChildTornDown
+	o.peerHooksMu.RUnlock()
+	if fn == nil {
+		return false
+	}
+	return fn(ctx, parentID, childID, reason, emitParentWorkLog)
 }
 
 func (o *Orchestrator) notifySessionClosed(sessionID string) {
@@ -1796,12 +1826,16 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 		CapturedAt:   now,
 	}
 
+	roleName := protocol.NormalizeRoleName(params.Role)
+	parentSessionID := strings.TrimSpace(params.ParentSessionID)
 	sess := protocol.Session{
 		ID:              sessID,
 		ProjectID:       proj.ID,
 		WorktreeID:      wtID,
 		HostID:          o.hostID,
-		ParentSessionID: strings.TrimSpace(params.ParentSessionID),
+		ParentSessionID: parentSessionID,
+		Role:            roleName,
+		Ephemeral:       params.Ephemeral,
 		Title:           title,
 		Harness:         params.Harness,
 		Model:           strings.TrimSpace(params.Model),
@@ -1816,6 +1850,9 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 	ls := &liveSession{
 		sessionID:       sessID,
 		projectID:       proj.ID,
+		parentSessionID: parentSessionID,
+		role:            roleName,
+		ephemeral:       params.Ephemeral,
 		worktreeID:      wtID,
 		worktreePath:    wtPath,
 		harness:         params.Harness,
@@ -2027,6 +2064,121 @@ func (o *Orchestrator) IsSessionWorking(sessionID string) bool {
 	return !o.hasPendingApproval(sid)
 }
 
+// CanAutoSleepEphemeralSession reports whether sessionID is currently a live ephemeral
+// session safe to auto-sleep: present in o.live, ephemeral, no busyOp, no pending user
+// approval, no active turn, no dispatching turn, and no queued turns.
+func (o *Orchestrator) CanAutoSleepEphemeralSession(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || o == nil {
+		return false
+	}
+	o.liveMu.RLock()
+	defer o.liveMu.RUnlock()
+	if o.busyOps[sid] != "" {
+		return false
+	}
+	ls, ok := o.live[sid]
+	if !ok || ls == nil || !ls.ephemeral {
+		return false
+	}
+	ls.mu.Lock()
+	busy := ls.activeTurn != nil || ls.dispatchingCount > 0 || len(ls.queuedTurns) > 0
+	ls.mu.Unlock()
+	if busy {
+		return false
+	}
+	return !o.hasPendingApproval(sid)
+}
+
+// AutoSleepEphemeralIfIdle atomically verifies under o.liveMu -> ls.mu that sessionID is
+// an idle live ephemeral session (no active/dispatching/queued turns, no exclusive busyOp,
+// and no pending approvals), evicts it from o.live within the same critical section, closes
+// its adapter handle cleanly, and transitions its persisted status to SessionStopped unless
+// a concurrent caller already respawned the session. Returns true iff this call evicted and
+// put the session to sleep.
+func (o *Orchestrator) AutoSleepEphemeralIfIdle(ctx context.Context, sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || o == nil {
+		return false
+	}
+
+	o.liveMu.Lock()
+	if o.busyOps[sid] != "" {
+		o.liveMu.Unlock()
+		return false
+	}
+	ls, ok := o.live[sid]
+	if !ok || ls == nil || !ls.ephemeral {
+		o.liveMu.Unlock()
+		return false
+	}
+	ls.mu.Lock()
+	busy := ls.activeTurn != nil || ls.dispatchingCount > 0 || len(ls.queuedTurns) > 0
+	ls.mu.Unlock()
+	if busy || o.hasPendingApproval(sid) {
+		o.liveMu.Unlock()
+		return false
+	}
+	delete(o.live, sid)
+	o.liveMu.Unlock()
+
+	o.clearSessionCommands(sid)
+	if ls.handle != nil {
+		if rtp, ok := ls.handle.(adapter.ResumeTokenProvider); ok {
+			harness := ls.harness
+			if hk := ls.handle.Kind(); hk != "" {
+				harness = hk
+			}
+			persistCtx := ctx
+			if persistCtx == nil || persistCtx.Err() != nil {
+				persistCtx = context.Background()
+			}
+			_ = o.persistResumeTokenForHarness(persistCtx, ls.projectID, sid, harness, rtp.ResumeToken())
+		}
+		_ = ls.handle.Close()
+	}
+	o.notifySessionClosed(sid)
+
+	if o.store == nil {
+		return true
+	}
+	writeCtx := ctx
+	if writeCtx == nil || writeCtx.Err() != nil {
+		var cancelFn context.CancelFunc
+		writeCtx, cancelFn = context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancelFn()
+	}
+
+	// Do not overwrite status if a concurrent caller respawned sessionID after eviction.
+	o.liveMu.RLock()
+	_, respawned := o.live[sid]
+	o.liveMu.RUnlock()
+	if respawned {
+		return true
+	}
+
+	sess, err := o.store.GetSession(writeCtx, sid)
+	if err != nil || sess.Status == protocol.SessionStopped {
+		return true
+	}
+
+	o.liveMu.RLock()
+	_, respawned = o.live[sid]
+	o.liveMu.RUnlock()
+	if respawned {
+		return true
+	}
+
+	sess.Status = protocol.SessionStopped
+	sess.UnreadApprovals = 0
+	if err := o.store.UpdateSession(writeCtx, sess); err == nil {
+		if env, evErr := o.store.AppendEventPreservingUpdatedAt(writeCtx, sess.ID, "", protocol.EventSessionUpdated, sess); evErr == nil && o.hub != nil {
+			o.hub.Publish(env)
+		}
+	}
+	return true
+}
+
 func (o *Orchestrator) startTurnOnLive(
 	ctx context.Context,
 	ls *liveSession,
@@ -2116,8 +2268,19 @@ func (o *Orchestrator) startTurnOnLive(
 	}
 
 	pendingHandoff := o.loadPendingHandoff(ctx, ls.projectID, sessionID)
-	ambientXML, commitAmbient := o.prepareAmbientPreamble(ctx, sessionID, ls.projectID)
-	memXML, memDigest := o.prepareProjectMemoriesPreamble(ctx, ls)
+	var (
+		ambientXML    string
+		commitAmbient func()
+		memXML        string
+		memDigest     string
+	)
+	// Anti-token-bloat & memory isolation: ephemeral leaf workers receive only explicit
+	// scoped task prompts/attachments (and explicit pendingHandoff if queued), never
+	// workspace peer preambles or full project memory dumps.
+	if !ls.ephemeral {
+		ambientXML, commitAmbient = o.prepareAmbientPreamble(ctx, sessionID, ls.projectID)
+		memXML, memDigest = o.prepareProjectMemoriesPreamble(ctx, ls)
+	}
 
 	promptForHarness := params.Prompt
 	attachmentsForHarness := slices.Clone(stagedAttachments)
@@ -3387,6 +3550,7 @@ func (o *Orchestrator) CancelTurn(ctx context.Context, sessionID, turnID string)
 	}
 
 	o.approvals.CancelSessionApprovals(sessionID)
+	o.CancelAndSleepEphemeralChildren(ctx, sessionID, "parent_cancelled", true)
 
 	ls, ok := o.getLiveSession(sessionID)
 	if !ok {
@@ -3635,7 +3799,8 @@ func (o *Orchestrator) ArchiveSession(ctx context.Context, sessionID string, arc
 		return protocol.Session{}, err
 	}
 	if archived {
-		_ = o.CloseSession(sessionID)
+		o.CancelAndSleepEphemeralChildren(ctx, sessionID, "parent_archived", true)
+		_ = o.closeLiveSession(sessionID, false)
 	}
 	if err := o.store.ArchiveSession(ctx, sessionID, archived); err != nil {
 		return protocol.Session{}, err
@@ -3675,7 +3840,8 @@ func (o *Orchestrator) SleepSession(ctx context.Context, sessionID string) (prot
 	if err != nil {
 		return protocol.Session{}, err
 	}
-	_ = o.CloseSession(sessionID)
+	o.CancelAndSleepEphemeralChildren(ctx, sessionID, "parent_slept", true)
+	_ = o.closeLiveSession(sessionID, false)
 
 	sess, err = o.store.GetSession(ctx, sessionID)
 	if err != nil {
@@ -3721,7 +3887,8 @@ func (o *Orchestrator) DeleteSession(ctx context.Context, sessionID string) erro
 	if _, err := o.store.GetSession(ctx, sessionID); err != nil {
 		return err
 	}
-	_ = o.CloseSession(sessionID)
+	o.CancelAndSleepEphemeralChildren(ctx, sessionID, "parent_deleted", false)
+	_ = o.closeLiveSession(sessionID, false)
 	if err := o.store.DeleteSession(ctx, sessionID); err != nil {
 		return err
 	}
@@ -3836,15 +4003,18 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 	}
 
 	// Close old live handle cleanly before spawning target harness.
-	_ = o.CloseSession(sess.ID)
+	_ = o.closeLiveSession(sess.ID, false)
 
 	ls := &liveSession{
-		sessionID:    sess.ID,
-		projectID:    sess.ProjectID,
-		worktreeID:   wtID,
-		worktreePath: wtPath,
-		harness:      params.Harness,
-		toolKinds:    make(map[string]string),
+		sessionID:       sess.ID,
+		projectID:       sess.ProjectID,
+		parentSessionID: strings.TrimSpace(sess.ParentSessionID),
+		role:            protocol.NormalizeRoleName(sess.Role),
+		ephemeral:       sess.Ephemeral,
+		worktreeID:      wtID,
+		worktreePath:    wtPath,
+		harness:         params.Harness,
+		toolKinds:       make(map[string]string),
 	}
 	sink := &sessionEventSink{
 		orch: o,
@@ -4059,15 +4229,18 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 		AfterSeq:        0,
 	})
 
-	_ = o.CloseSession(sess.ID)
+	_ = o.closeLiveSession(sess.ID, false)
 
 	ls := &liveSession{
-		sessionID:    sess.ID,
-		projectID:    sess.ProjectID,
-		worktreeID:   targetWT,
-		worktreePath: targetWtPath,
-		harness:      sess.Harness,
-		toolKinds:    make(map[string]string),
+		sessionID:       sess.ID,
+		projectID:       sess.ProjectID,
+		parentSessionID: strings.TrimSpace(sess.ParentSessionID),
+		role:            protocol.NormalizeRoleName(sess.Role),
+		ephemeral:       sess.Ephemeral,
+		worktreeID:      targetWT,
+		worktreePath:    targetWtPath,
+		harness:         sess.Harness,
+		toolKinds:       make(map[string]string),
 	}
 	sink := &sessionEventSink{
 		orch: o,
@@ -4216,8 +4389,17 @@ func (o *Orchestrator) PreviewHandoff(ctx context.Context, params protocol.Hando
 	})
 }
 
-// CloseSession terminates a live SessionHandle (if running) and cancels pending approvals.
+// CloseSession terminates a live SessionHandle (if running), cascades teardown to
+// active ephemeral children, and cancels pending approvals.
 func (o *Orchestrator) CloseSession(sessionID string) error {
+	return o.closeLiveSession(sessionID, true)
+}
+
+func (o *Orchestrator) closeLiveSession(sessionID string, cascadeEphemeral bool) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if cascadeEphemeral && sessionID != "" {
+		o.CancelAndSleepEphemeralChildren(context.Background(), sessionID, "parent_closed", true)
+	}
 	o.clearSessionCommands(sessionID)
 	if o.approvals != nil {
 		o.approvals.CancelSessionApprovals(sessionID)
@@ -4238,19 +4420,253 @@ func (o *Orchestrator) CloseSession(sessionID string) error {
 	return closeErr
 }
 
+// CloseActiveEphemeralChildren cancels and sleeps all active live ephemeral child
+// sessions spawned by parentSessionID, emitting terminal failed WorkLogEntries onto parent.
+func (o *Orchestrator) CloseActiveEphemeralChildren(parentSessionID string) {
+	o.CancelAndSleepEphemeralChildren(context.Background(), parentSessionID, "parent_closed", true)
+}
+
+// CancelAndSleepEphemeralChildren cancels any active turn, sleeps (terminating subprocess
+// handles cleanly), and finalizes parent WorkLogEntries for every live ephemeral child
+// belonging to parentSessionID. Strict lock order: snapshots child IDs under o.liveMu.RLock
+// and releases before invoking any child turn/sleep/store operations.
+func (o *Orchestrator) CancelAndSleepEphemeralChildren(ctx context.Context, parentSessionID, reason string, emitParentWorkLog bool) {
+	if o == nil {
+		return
+	}
+	parentID := strings.TrimSpace(parentSessionID)
+	if parentID == "" {
+		return
+	}
+	if ctx == nil || ctx.Err() != nil {
+		ctx = context.Background()
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "parent_closed"
+	}
+
+	type childSnapshot struct {
+		id      string
+		role    string
+		harness protocol.HarnessKind
+	}
+
+	o.liveMu.RLock()
+	var children []childSnapshot
+	for id, ls := range o.live {
+		if ls != nil && ls.ephemeral && ls.parentSessionID == parentID && id != parentID {
+			children = append(children, childSnapshot{
+				id:      id,
+				role:    ls.role,
+				harness: ls.harness,
+			})
+		}
+	}
+	o.liveMu.RUnlock()
+
+	if len(children) == 0 {
+		return
+	}
+
+	parentTurnID := o.ActiveTurnID(parentID)
+
+	for _, ch := range children {
+		// Notify watcher BEFORE CancelTurn/SleepSession so it atomically claims finalizeOnce
+		// with the exact parent teardown reason (or suppresses emission on parent deletion)
+		// and cannot race with a dying child emitting turn.completed or session.updated(stopped).
+		emitCtx, emitCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		handled := o.notifyEphemeralChildTornDown(emitCtx, parentID, ch.id, reason, emitParentWorkLog)
+		emitCancel()
+
+		if o.approvals != nil {
+			o.approvals.CancelSessionApprovals(ch.id)
+		}
+
+		if childLS, ok := o.getLiveSession(ch.id); ok && childLS != nil && childLS.handle != nil {
+			childLS.mu.Lock()
+			var activeTurnID string
+			if childLS.activeTurn != nil {
+				activeTurnID = childLS.activeTurn.turnID
+			}
+			childLS.mu.Unlock()
+			if activeTurnID != "" {
+				cancelCtx, cancelFn := context.WithTimeout(context.WithoutCancel(ctx), 1500*time.Millisecond)
+				_ = childLS.handle.CancelTurn(cancelCtx, activeTurnID)
+				cancelFn()
+			}
+		}
+
+		sleepCtx, sleepCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		_, _ = o.SleepSession(sleepCtx, ch.id)
+		sleepCancel()
+
+		if emitParentWorkLog && !handled && o.store != nil && o.hub != nil {
+			fbCtx, fbCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			if _, pErr := o.store.GetSession(fbCtx, parentID); pErr == nil {
+				title := ch.id
+				model := ""
+				effort := ""
+				if childSess, sErr := o.store.GetSession(fbCtx, ch.id); sErr == nil {
+					if strings.TrimSpace(childSess.Title) != "" {
+						title = childSess.Title
+					}
+					model = childSess.Model
+					effort = childSess.ReasoningEffort
+				}
+				wl := protocol.WorkLogPayload{
+					EntryID: "peer_spawn_" + ch.id,
+					TurnID:  parentTurnID,
+					Kind:    "subagent",
+					Title:   title,
+					Summary: reason,
+					Status:  "failed",
+					Subagent: &protocol.SubagentRunMeta{
+						ChildSessionID:  ch.id,
+						Role:            ch.role,
+						Harness:         ch.harness,
+						Model:           model,
+						ReasoningEffort: effort,
+						Ephemeral:       true,
+					},
+				}
+				if env, evErr := o.store.AppendEvent(fbCtx, parentID, parentTurnID, protocol.EventWorkLogEntry, wl); evErr == nil {
+					o.hub.Publish(env)
+				}
+			}
+			fbCancel()
+		}
+	}
+}
+
 // CloseSessionsInWorktree closes all live SessionHandles bound to worktreePath (or subdirectories)
 // so Git worktree removal releases all subprocess working directory locks cleanly.
-func (o *Orchestrator) CloseSessionsInWorktree(_ context.Context, worktreePath string) error {
+func (o *Orchestrator) CloseSessionsInWorktree(ctx context.Context, worktreePath string) error {
 	trimmed := strings.TrimSpace(worktreePath)
 	if trimmed == "" {
 		return nil
 	}
 	target := normalizeComparePath(trimmed)
 
+	// Step 1: Snapshot matched sessions BEFORE evicting from o.live so
+	// CancelAndSleepEphemeralChildren and watcher teardown notifications see full lineage.
+	type matchedMeta struct {
+		id              string
+		ephemeral       bool
+		parentSessionID string
+		role            string
+		harness         protocol.HarnessKind
+	}
+	o.liveMu.RLock()
+	matchedSet := make(map[string]struct{})
+	var metas []matchedMeta
+	for id, ls := range o.live {
+		if ls != nil && isSubpathOrEqual(normalizeComparePath(ls.worktreePath), target) {
+			matchedSet[id] = struct{}{}
+			metas = append(metas, matchedMeta{
+				id:              id,
+				ephemeral:       ls.ephemeral,
+				parentSessionID: ls.parentSessionID,
+				role:            ls.role,
+				harness:         ls.harness,
+			})
+		}
+	}
+	o.liveMu.RUnlock()
+
+	if len(metas) == 0 {
+		return nil
+	}
+
+	teardownCtx := ctx
+	if teardownCtx == nil || teardownCtx.Err() != nil {
+		teardownCtx = context.Background()
+	}
+
+	// Step 2: Tear down ephemeral children of matched non-ephemeral parents BEFORE evicting
+	// matched sessions from o.live (covers both same-worktree and cross-worktree children).
+	for _, m := range metas {
+		if !m.ephemeral {
+			o.CancelAndSleepEphemeralChildren(teardownCtx, m.id, "parent_closed", false)
+		}
+	}
+
+	// Step 3: Notify watchers and cleanly sleep any remaining matched ephemeral children
+	// (e.g., an isolated --worktree ephemeral child whose parent remains alive on another
+	// worktree). Cross-worktree parents receive a terminal "failed" WorkLogEntry.
+	for _, m := range metas {
+		if !m.ephemeral {
+			continue
+		}
+		_, parentAlsoClosing := matchedSet[m.parentSessionID]
+		emitParentWorkLog := m.parentSessionID != "" && !parentAlsoClosing
+
+		emitCtx, emitCancel := context.WithTimeout(context.WithoutCancel(teardownCtx), 3*time.Second)
+		handled := o.notifyEphemeralChildTornDown(emitCtx, m.parentSessionID, m.id, "parent_closed", emitParentWorkLog)
+		if emitParentWorkLog && !handled && o.store != nil && o.hub != nil {
+			if _, pErr := o.store.GetSession(emitCtx, m.parentSessionID); pErr == nil {
+				parentTurnID := o.ActiveTurnID(m.parentSessionID)
+				title := m.id
+				model := ""
+				effort := ""
+				if childSess, sErr := o.store.GetSession(emitCtx, m.id); sErr == nil {
+					if strings.TrimSpace(childSess.Title) != "" {
+						title = childSess.Title
+					}
+					model = childSess.Model
+					effort = childSess.ReasoningEffort
+				}
+				wl := protocol.WorkLogPayload{
+					EntryID: "peer_spawn_" + m.id,
+					TurnID:  parentTurnID,
+					Kind:    "subagent",
+					Title:   title,
+					Summary: "parent_closed",
+					Status:  "failed",
+					Subagent: &protocol.SubagentRunMeta{
+						ChildSessionID:  m.id,
+						Role:            m.role,
+						Harness:         m.harness,
+						Model:           model,
+						ReasoningEffort: effort,
+						Ephemeral:       true,
+					},
+				}
+				if env, evErr := o.store.AppendEvent(emitCtx, m.parentSessionID, parentTurnID, protocol.EventWorkLogEntry, wl); evErr == nil {
+					o.hub.Publish(env)
+				}
+			}
+		}
+		emitCancel()
+
+		if _, stillLive := o.getLiveSession(m.id); stillLive {
+			if o.approvals != nil {
+				o.approvals.CancelSessionApprovals(m.id)
+			}
+			if childLS, ok := o.getLiveSession(m.id); ok && childLS != nil && childLS.handle != nil {
+				childLS.mu.Lock()
+				var activeTurnID string
+				if childLS.activeTurn != nil {
+					activeTurnID = childLS.activeTurn.turnID
+				}
+				childLS.mu.Unlock()
+				if activeTurnID != "" {
+					cancelCtx, cancelFn := context.WithTimeout(context.WithoutCancel(teardownCtx), 1500*time.Millisecond)
+					_ = childLS.handle.CancelTurn(cancelCtx, activeTurnID)
+					cancelFn()
+				}
+			}
+			sleepCtx, sleepCancel := context.WithTimeout(context.WithoutCancel(teardownCtx), 3*time.Second)
+			_, _ = o.SleepSession(sleepCtx, m.id)
+			sleepCancel()
+		}
+	}
+
+	// Step 4: Evict any remaining matched live sessions from o.live and close their handles.
 	o.liveMu.Lock()
 	var matched []*liveSession
 	for id, ls := range o.live {
-		if isSubpathOrEqual(normalizeComparePath(ls.worktreePath), target) {
+		if ls != nil && isSubpathOrEqual(normalizeComparePath(ls.worktreePath), target) {
 			matched = append(matched, ls)
 			delete(o.live, id)
 		}
@@ -4260,7 +4676,9 @@ func (o *Orchestrator) CloseSessionsInWorktree(_ context.Context, worktreePath s
 	var errs []error
 	for _, ls := range matched {
 		o.clearSessionCommands(ls.sessionID)
-		o.approvals.CancelSessionApprovals(ls.sessionID)
+		if o.approvals != nil {
+			o.approvals.CancelSessionApprovals(ls.sessionID)
+		}
 		if ls.handle != nil {
 			if err := ls.handle.Close(); err != nil {
 				errs = append(errs, err)
@@ -4517,12 +4935,15 @@ func (o *Orchestrator) ensureLiveSession(ctx context.Context, sessionID string) 
 	resumeToken := o.loadResumeTokenForHarness(ctx, sess.ProjectID, sess.ID, sess.Harness)
 
 	ls := &liveSession{
-		sessionID:    sess.ID,
-		projectID:    sess.ProjectID,
-		worktreeID:   wtID,
-		worktreePath: wtPath,
-		harness:      sess.Harness,
-		toolKinds:    make(map[string]string),
+		sessionID:       sess.ID,
+		projectID:       sess.ProjectID,
+		parentSessionID: strings.TrimSpace(sess.ParentSessionID),
+		role:            protocol.NormalizeRoleName(sess.Role),
+		ephemeral:       sess.Ephemeral,
+		worktreeID:      wtID,
+		worktreePath:    wtPath,
+		harness:         sess.Harness,
+		toolKinds:       make(map[string]string),
 	}
 	sink := &sessionEventSink{
 		orch: o,
@@ -5437,6 +5858,16 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 		}
 
 	case protocol.EventSessionError:
+		errPayload, hasErrPayload := decodeAs[protocol.SessionErrorPayload](outPayload)
+		if !hasErrPayload || !errPayload.Recoverable {
+			// Clear activeTurn BEFORE publishing a non-recoverable session error so
+			// watchers/callers reacting immediately (e.g., ephemeral auto-sleep or
+			// spawn slot accounting) do not observe a stale activeTurn.
+			s.ls.mu.Lock()
+			s.ls.activeTurn = nil
+			s.ls.pendingSteers = nil
+			s.ls.mu.Unlock()
+		}
 		s.orch.clearConflictSteerForSession(s.ls.sessionID)
 		s.orch.hub.Publish(env)
 

@@ -2836,7 +2836,7 @@ func TestPeerSpawnSecurityGuardrails(t *testing.T) {
 		t.Fatalf("expected ErrPeerHopLimitExceeded at lineage depth 3 (max=2), got %v", err)
 	}
 
-	// 8. Per-caller spawn cooldown (wake_cooldown_sec = 30).
+	// 8. Parallel fan-out spawns are NOT throttled by wake_cooldown_sec (cooldown governs peer.send --wake only).
 	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
 		ProjectID:       proj1.ID,
 		WakeCooldownSec: ptrInt(30),
@@ -2847,15 +2847,15 @@ func TestPeerSpawnSecurityGuardrails(t *testing.T) {
 	if err := peerPlan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
 		Harness: protocol.HarnessCodex,
 	}, &cd1); err != nil {
-		t.Fatalf("first spawn before cooldown failed: %v", err)
+		t.Fatalf("first spawn under wake_cooldown_sec=30 failed: %v", err)
 	}
 	if err := peerPlan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
 		Harness: protocol.HarnessCodex,
-	}, &cd2); !protocol.IsErrorCode(err, protocol.ErrPeerRateLimited) {
-		t.Fatalf("expected ErrPeerRateLimited on immediate second spawn, got %v", err)
+	}, &cd2); err != nil {
+		t.Fatalf("immediate second spawn should not be blocked by wake_cooldown_sec, got %v", err)
 	}
 
-	// 9. Horizontal children fan-out cap (maxSpawnedChildrenPerParent = 8) on a fresh project.
+	// 9. Horizontal active children concurrency cap (maxActiveChildrenPerParent = 6) on a fresh project.
 	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
 		ProjectID:       proj2.ID,
 		Policy:          ptrMode(protocol.PeerPolicyAutoCollaborate),
@@ -2870,21 +2870,50 @@ func TestPeerSpawnSecurityGuardrails(t *testing.T) {
 		t.Fatalf("create fanRoot: %v", err)
 	}
 	peerFan := dialLocalRPC(t, ctx, srv, drvCodex.HandleForSession(fanRoot.ID).extraEnv["SKEIN_PEER_TOKEN"])
-	for i := 0; i < 8; i++ {
+	drvCodex.SetHoldNewTurns(true)
+	defer drvCodex.SetHoldNewTurns(false)
+	spawnedIDs := make([]string, 0, 6)
+	for i := 0; i < 6; i++ {
 		var r protocol.PeerSpawnResult
 		if err := peerFan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
 			Harness: protocol.HarnessCodex,
-			Title:   fmt.Sprintf("Child-%d", i+1),
+			Title:   fmt.Sprintf("ActiveChild-%d", i+1),
+			Prompt:  fmt.Sprintf("run task %d", i+1),
 		}, &r); err != nil {
-			t.Fatalf("fanout child #%d failed: %v", i+1, err)
+			t.Fatalf("fanout active child #%d failed: %v", i+1, err)
 		}
+		spawnedIDs = append(spawnedIDs, r.Session.ID)
 	}
 	var overCap protocol.PeerSpawnResult
 	if overCapErr := peerFan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
 		Harness: protocol.HarnessCodex,
-		Title:   "Child-9-OverCap",
+		Title:   "ActiveChild-7-OverCap",
+		Prompt:  "should be rejected by active slot cap",
 	}, &overCap); !protocol.IsErrorCode(overCapErr, protocol.ErrPeerRateLimited) {
-		t.Fatalf("expected ErrPeerRateLimited on 9th child (cap=8), got %v", overCapErr)
+		t.Fatalf("expected ErrPeerRateLimited on 7th active child (cap=6), got %v", overCapErr)
+	}
+	// Release active children so their slots free up; subsequent spawn MUST succeed.
+	drvCodex.SetHoldNewTurns(false)
+	for _, cid := range spawnedIDs {
+		if h := drvCodex.HandleForSession(cid); h != nil {
+			h.ReleaseAllTurns()
+		}
+	}
+	waitForCondition(t, 5*time.Second, "active children complete and release slots", func() bool {
+		for _, cid := range spawnedIDs {
+			if srv.Orchestrator().IsSessionRunning(cid) {
+				return false
+			}
+		}
+		return true
+	})
+	var afterRelease protocol.PeerSpawnResult
+	if err := peerFan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness: protocol.HarnessCodex,
+		Title:   "ActiveChild-AfterRelease",
+		Prompt:  "slot freed",
+	}, &afterRelease); err != nil {
+		t.Fatalf("spawn after active children completed should succeed, got %v", err)
 	}
 }
 

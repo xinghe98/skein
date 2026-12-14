@@ -263,6 +263,9 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 		}
 
 		wlCat := ClassifyActivityCategory(wl.Kind, wl.Title)
+		if wl.Subagent != nil {
+			wlCat = ActivityCategorySubagent
+		}
 		wlStatus := NormalizeActivityStatus(wl.Status)
 		wlTitle := cleanSingleLine(wl.Title, defaultTitleMaxRunes)
 		wlSummary := cleanSingleLine(wl.Summary, defaultTitleMaxRunes)
@@ -290,7 +293,10 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 			if wl.Deletions > existing.Deletions {
 				existing.Deletions = wl.Deletions
 			}
-			if wlSummary != "" && existing.Summary == "" {
+			if wl.Subagent != nil && wl.Subagent.DurationMs > 0 {
+				existing.DurationMs = wl.Subagent.DurationMs
+			}
+			if wlSummary != "" && (existing.Summary == "" || (wl.Subagent != nil && !IsActivityStatusActive(wlStatus))) {
 				existing.Summary = wlSummary
 			}
 			if existing.Category == ActivityCategoryCommand && existing.Command == "" && wlTitle != "" && !isGenericCommandTitle(wlTitle) {
@@ -316,21 +322,26 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 		if title == "" {
 			title = id
 		}
+		var durMs int64
+		if wl.Subagent != nil && wl.Subagent.DurationMs > 0 {
+			durMs = wl.Subagent.DurationMs
+		}
 
 		item := ActivityItem{
-			ID:        id,
-			TurnID:    strings.TrimSpace(wl.TurnID),
-			Category:  wlCat,
-			Kind:      normalizeActivityKind(wl.Kind, wlCat),
-			Title:     title,
-			Command:   cmd,
-			Summary:   wlSummary,
-			Locations: locs,
-			FilePaths: paths,
-			Additions: max(0, wl.Additions),
-			Deletions: max(0, wl.Deletions),
-			Status:    wlStatus,
-			Active:    IsActivityStatusActive(wlStatus),
+			ID:         id,
+			TurnID:     strings.TrimSpace(wl.TurnID),
+			Category:   wlCat,
+			Kind:       normalizeActivityKind(wl.Kind, wlCat),
+			Title:      title,
+			Command:    cmd,
+			Summary:    wlSummary,
+			Locations:  locs,
+			FilePaths:  paths,
+			Additions:  max(0, wl.Additions),
+			Deletions:  max(0, wl.Deletions),
+			Status:     wlStatus,
+			Active:     IsActivityStatusActive(wlStatus),
+			DurationMs: durMs,
 		}
 		idx := len(items)
 		if id != "" {
@@ -731,6 +742,8 @@ func mergeActivityItems(base, incoming ActivityItem) ActivityItem {
 	}
 	if !out.StartedAt.IsZero() && !out.UpdatedAt.IsZero() && out.UpdatedAt.After(out.StartedAt) {
 		out.DurationMs = out.UpdatedAt.Sub(out.StartedAt).Milliseconds()
+	} else if incoming.DurationMs > out.DurationMs {
+		out.DurationMs = incoming.DurationMs
 	}
 	out.Collab = mergeSubagentCollab(out.Collab, incoming.Collab)
 	return out

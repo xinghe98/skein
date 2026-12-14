@@ -217,7 +217,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (130/130 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (132/132 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -232,7 +232,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "TokenListener"
     ]
 
-    /// Complete registry of all 130 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    /// Complete registry of all 132 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
     public static let supportedBridgeMethods: Set<String> = [
         "AddLocalOrSSHHostJSON",
         "AllApprovalsJSON",
@@ -284,6 +284,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "ListPeerMessagesParamsJSON",
         "ListPeersJSON",
         "ListProjectsJSON",
+        "ListRoles",
         "ListSessionCommandsJSON",
         "ListSessionsJSON",
         "ListSessionsParamsJSON",
@@ -337,6 +338,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "SetPTYListener",
         "SetPeerPolicyJSON",
         "SetPhaseListener",
+        "SetRoles",
         "SetSessionAccessMode",
         "SetSessionHarnessJSON",
         "SetSessionHarnessParamsJSON",
@@ -758,6 +760,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
             case "ListProjectsJSON":
                 return encodeResult(try bridge.listProjectsJSON(stringArg(args, 0)))
 
+            case "ListRoles":
+                return encodeResult(
+                    try bridge.listRoles(
+                        stringArg(args, 0),
+                        refresh: boolArg(args, 1)
+                    )
+                )
+
             case "ListSessionCommandsJSON":
                 return encodeResult(
                     try bridge.listSessionCommandsJSON(
@@ -1129,6 +1139,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
             case "SetPhaseListener":
                 bridge.setPhaseListener(listenerEnabledArg(args, 0) ? phaseAdapter : nil)
                 return encodeVoid()
+
+            case "SetRoles":
+                return encodeResult(
+                    try bridge.setRoles(
+                        stringArg(args, 0),
+                        rolesJSON: stringArg(args, 1)
+                    )
+                )
 
             case "SetSessionAccessMode":
                 try bridge.setSessionAccessMode(

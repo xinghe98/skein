@@ -19,6 +19,7 @@ import (
 
 const (
 	settingsPageGeneral    = "general"
+	settingsPageRoles      = "roles"
 	settingsPageAppearance = "appearance"
 	settingsPageShortcuts  = "shortcuts"
 	settingsPageProjects   = "projects"
@@ -85,6 +86,10 @@ func (app *App) openSettings(page string) {
 	if app.settingsPage == settingsPageGeneral {
 		app.refreshOfficeToolchainAsync(false)
 	}
+	if app.settingsPage == settingsPageRoles {
+		hid := app.ensureRolesSelectedHost()
+		app.refreshHostRolesAsync(hid, false)
+	}
 	if app.settingsPage == settingsPageAbout {
 		app.checkHostUpdatesQuietAsync("")
 	}
@@ -102,6 +107,7 @@ func (app *App) closeSettings() {
 	app.keymapEditRecording = false
 	app.keymapEditErr = ""
 	app.keymapEditOrigSlot = nil
+	app.closeRoleEditor()
 	app.settingsOpen = false
 	ensureString(&app.settingsQuery).Set("")
 	app.stopPairingTicker()
@@ -154,6 +160,12 @@ func (app *App) selectSettingsPage(page string) {
 	if page == settingsPageGeneral {
 		app.refreshOfficeToolchainAsync(false)
 	}
+	if page == settingsPageRoles {
+		hid := app.ensureRolesSelectedHost()
+		app.refreshHostRolesAsync(hid, false)
+	} else {
+		app.closeRoleEditor()
+	}
 	if page == settingsPageAbout {
 		app.checkHostUpdatesQuietAsync("")
 	}
@@ -163,6 +175,7 @@ func (app *App) selectSettingsPage(page string) {
 func (app *App) stepSettingsPage(delta int) {
 	pages := []string{
 		settingsPageGeneral,
+		settingsPageRoles,
 		settingsPageAppearance,
 		settingsPageShortcuts,
 		settingsPageProjects,
@@ -324,6 +337,7 @@ func (app *App) renderSettingsShell(_ ThemeSpec) {
 	ui.Show(func() bool {
 		app.overlayRev.Get()
 		app.vimRev.Get()
+		app.settingsRev.Get()
 		picker := ensureBool(&app.pickerOpen).Get()
 		remote := ensureBool(&app.remoteModalOpen).Get()
 		archived := ensureBool(&app.archivedModalOpen).Get()
@@ -335,7 +349,8 @@ func (app *App) renderSettingsShell(_ ThemeSpec) {
 			!proj &&
 			!app.commandOpen &&
 			!app.isFlashActive() &&
-			!app.keymapEditOpen
+			!app.keymapEditOpen &&
+			!app.rolesEditorOpen
 	}, func() {
 		ui.Shortcut(0, ui.KeyEscape, func() {
 			app.closeSettings()
@@ -463,6 +478,7 @@ func (app *App) renderSettingsShell(_ ThemeSpec) {
 							func() string { app.settingsRev.Get(); return app.msgs().SettingsGroupPersonal() },
 							[]settingsNavItem{
 								{id: settingsPageGeneral, icon: "◎", labelFn: func() string { app.settingsRev.Get(); return app.msgs().SettingsPageGeneral() }},
+								{id: settingsPageRoles, icon: "⇄", labelFn: func() string { app.settingsRev.Get(); return app.msgs().SettingsPageRoles() }},
 								{id: settingsPageAppearance, icon: "◐", labelFn: func() string { app.settingsRev.Get(); return app.msgs().SettingsPageAppearance() }},
 								{
 									id:         settingsPageShortcuts,
@@ -566,6 +582,8 @@ func (app *App) renderSettingsShell(_ ThemeSpec) {
 													}
 
 													switch k.page {
+													case settingsPageRoles:
+														app.renderSettingsRolesPage(spec)
 													case settingsPageAppearance:
 														app.renderSettingsAppearancePage(spec)
 													case settingsPageShortcuts:
@@ -798,6 +816,19 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Page:     m.SettingsPageGeneral(),
 			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecOfficeToolchain() + " python openpyxl pandas docx pptx reportlab pandoc libreoffice toolchain 办公 工具链 诊断",
 			Render:   app.renderSettingBlockOfficeToolchain,
+		},
+		{
+			ID:       "model-roles",
+			Page:     m.SettingsPageRoles(),
+			Keywords: m.SettingsPageRoles() + " " + m.SettingsPageRolesDesc() + " " + m.SettingsRolesSecBuiltin() + " " + m.SettingsRolesSecCustom() + " role roles model default fast review plan subagent fallback harness routing 模型 角色 默认 快速 审查 规划 子代理 降级 路由",
+			Render: func(spec ThemeSpec) {
+				renderSettingsRow("search-model-roles", m.SettingsPageRoles(), m.SettingsPageRolesDesc(), func() {
+					ui.Button(m.SettingsPageRoles() + " →").Key("btn-search-goto-roles").Style(s.Padding(5, 12)).
+						OnClick(func() {
+							app.selectSettingsPage(settingsPageRoles)
+						})
+				})
+			},
 		},
 		{
 			ID:       "theme",

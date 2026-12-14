@@ -52,6 +52,9 @@ const (
 
 	MethodHarnessRefreshModels = "harness.refresh_models"
 
+	MethodRolesList = "roles.list"
+	MethodRolesSet  = "roles.set"
+
 	MethodUsageSummary = "usage.summary"
 
 	MethodMemoryList   = "memory.list"
@@ -66,6 +69,7 @@ const (
 	MethodPeerWait      = "peer.wait"
 	MethodPeerClaim     = "peer.claim"
 	MethodPeerHarnesses = "peer.harnesses"
+	MethodPeerRoles     = "peer.roles"
 	MethodPeerSpawn     = "peer.spawn"
 	MethodPeerPolicyGet = "peer.policy_get"
 	MethodPeerPolicySet = "peer.policy_set"
@@ -100,6 +104,7 @@ const (
 	NotifyPTYExit          = "pty.exit"
 	NotifyHeartbeat        = "daemon.heartbeat"
 	NotifyHarnessesUpdated   = "harnesses.updated"
+	NotifyRolesUpdated       = "roles.updated"
 	NotifyProjectUpdated     = "project.updated"
 	NotifyAppUpdateAvailable = "app.update_available"
 )
@@ -136,6 +141,8 @@ type CreateSessionParams struct {
 	ProjectID       string      `json:"project_id"`
 	WorktreeID      string      `json:"worktree_id,omitempty"`
 	ParentSessionID string      `json:"parent_session_id,omitempty"`
+	Role            string      `json:"role,omitempty"`
+	Ephemeral       bool        `json:"ephemeral,omitempty"`
 	CreateWorktree  bool        `json:"create_worktree,omitempty"`
 	WorktreeBranch  string      `json:"worktree_branch,omitempty"`
 	BaseBranch      string      `json:"base_branch,omitempty"`
@@ -493,11 +500,17 @@ type PeerWaitParams struct {
 
 // PeerWaitResult reports the outcome of a peer.wait call.
 type PeerWaitResult struct {
-	Matched  bool          `json:"matched"`
-	TimedOut bool          `json:"timed_out,omitempty"`
-	Reason   string        `json:"reason,omitempty"`
-	Presence *PeerPresence `json:"presence,omitempty"`
-	Reply    *PeerMessage  `json:"reply,omitempty"`
+	Matched      bool          `json:"matched"`
+	TimedOut     bool          `json:"timed_out,omitempty"`
+	Reason       string        `json:"reason,omitempty"`
+	Presence     *PeerPresence `json:"presence,omitempty"`
+	Reply        *PeerMessage  `json:"reply,omitempty"`
+	FinalReply   string        `json:"final_reply,omitempty"`
+	ChangedFiles []string      `json:"changed_files,omitempty"`
+	DurationMs   int64         `json:"duration_ms,omitempty"`
+	TokensPerSec float64       `json:"tokens_per_sec,omitempty"`
+	TTFTMs       int64         `json:"ttft_ms,omitempty"`
+	Usage        *TokenUsage   `json:"usage,omitempty"`
 }
 
 // PeerClaimParams declares or releases advisory file/glob path claims for a session.
@@ -528,11 +541,12 @@ type PeerHarnessesResult struct {
 }
 
 // PeerSpawnParams asks skeind to spawn a managed child session within the caller's project
-// with an explicit harness, model, and reasoning effort.
+// with an explicit harness/model/effort or a configured model role.
 type PeerSpawnParams struct {
 	ProjectID       string      `json:"project_id,omitempty"`
 	FromSessionID   string      `json:"from_session_id,omitempty"`
-	Harness         HarnessKind `json:"harness"`
+	Role            string      `json:"role,omitempty"`
+	Harness         HarnessKind `json:"harness,omitempty"`
 	Model           string      `json:"model,omitempty"`
 	ReasoningEffort string      `json:"reasoning_effort,omitempty"`
 	Title           string      `json:"title,omitempty"`
@@ -544,6 +558,8 @@ type PeerSpawnParams struct {
 	WorktreeBranch  string      `json:"worktree_branch,omitempty"`
 	BaseBranch      string      `json:"base_branch,omitempty"`
 	AccessMode      AccessMode  `json:"access_mode,omitempty"`
+	Ephemeral       *bool       `json:"ephemeral,omitempty"`
+	LeafWorker      *bool       `json:"leaf_worker,omitempty"`
 }
 
 // PeerSpawnResult describes the newly spawned managed child session and optional dispatch outcome.

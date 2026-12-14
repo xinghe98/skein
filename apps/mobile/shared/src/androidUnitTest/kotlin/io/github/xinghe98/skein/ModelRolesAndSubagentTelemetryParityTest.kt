@@ -1,0 +1,530 @@
+package io.github.xinghe98.skein
+
+import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
+import io.github.xinghe98.skein.bridge.LocalPresenterRules
+import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.SkeinStringCatalog
+import io.github.xinghe98.skein.protocol.ActivityItem
+import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
+import io.github.xinghe98.skein.protocol.ApprovalRequest
+import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HostInfo
+import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.ModelInfo
+import io.github.xinghe98.skein.protocol.ModelRoleConfig
+import io.github.xinghe98.skein.protocol.ModelRoleRules
+import io.github.xinghe98.skein.protocol.ModelRoleTarget
+import io.github.xinghe98.skein.protocol.Project
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.ResolvedModelRole
+import io.github.xinghe98.skein.protocol.RolesListResult
+import io.github.xinghe98.skein.protocol.Session
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
+import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
+import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.SubagentCollab
+import io.github.xinghe98.skein.protocol.SubagentCollabFallback
+import io.github.xinghe98.skein.protocol.SubagentRunMeta
+import io.github.xinghe98.skein.protocol.SubagentTelemetry
+import io.github.xinghe98.skein.protocol.TokenUsage
+import io.github.xinghe98.skein.protocol.WorkLogPayload
+import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.protocol.effectiveLastTurnHarness
+import io.github.xinghe98.skein.security.InMemoryTokenStore
+import io.github.xinghe98.skein.state.DetailRoute
+import io.github.xinghe98.skein.state.InMemoryAppPreferences
+import io.github.xinghe98.skein.state.SettingsCategory
+import io.github.xinghe98.skein.state.SkeinAppViewModel
+import io.github.xinghe98.skein.state.toUiActions
+import io.github.xinghe98.skein.ui.components.formatCollabConfigMeta
+import io.github.xinghe98.skein.ui.components.formatSubagentCostText
+import io.github.xinghe98.skein.ui.components.formatSubagentTokensSummary
+import io.github.xinghe98.skein.ui.components.orderWhereWorktrees
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ModelRolesAndSubagentTelemetryParityTest {
+
+    @Test
+    fun `ProtocolModels roundtrip ResolvedModelRole, ModelRoleConfig, Session fields, and SubagentTelemetry`() {
+        val cfg = ModelRoleConfig(
+            harness = ProtocolConstants.HARNESS_CODEX,
+            model = "gpt-5.3-codex",
+            effort = "high",
+            accessMode = ProtocolConstants.ACCESS_PLAN,
+            whenHint = "Use for patch verification",
+            ephemeral = true,
+            fallback = listOf(ModelRoleTarget(harness = ProtocolConstants.HARNESS_OMP, model = "claude-sonnet-4", effort = "medium")),
+        )
+        val encodedCfg = ProtocolJson.encodeToString(cfg)
+        assertTrue(encodedCfg.contains("\"when\":\"Use for patch verification\""))
+        assertTrue(encodedCfg.contains("\"access_mode\":\"plan\""))
+        val decodedCfg = ProtocolJson.decodeFromString<ModelRoleConfig>(encodedCfg)
+        assertEquals(cfg, decodedCfg)
+
+        val rawRoles = """
+            {
+              "roles": [
+                {
+                  "name": "review",
+                  "builtin": true,
+                  "configured": true,
+                  "target": {"harness": "codex", "model": "gpt-5.3-codex", "effort": "high"},
+                  "effective_target": {"harness": "omp", "model": "claude-sonnet-4", "effort": "medium"},
+                  "fallback": [{"harness": "omp", "model": "claude-sonnet-4", "effort": "medium"}],
+                  "fallback_used": true,
+                  "available": true,
+                  "access_mode": "plan",
+                  "when": "Security review",
+                  "ephemeral": true
+                }
+              ]
+            }
+        """.trimIndent()
+        val rolesList = ProtocolJson.decodeFromString<RolesListResult>(rawRoles)
+        assertEquals(1, rolesList.roles.size)
+        val role = rolesList.roles.first()
+        assertEquals("review", role.name)
+        assertTrue(role.fallbackUsed)
+        assertEquals("omp", role.effectiveTarget.harness)
+        assertEquals("Security review", role.whenHint)
+        assertTrue(role.ephemeral)
+
+        // Legacy session JSON without new fields deserializes with safe defaults
+        val legacySession = ProtocolJson.decodeFromString<Session>("""{"id":"s-1","harness":"omp","title":"Old"}""")
+        assertEquals("", legacySession.role)
+        assertFalse(legacySession.ephemeral)
+        assertEquals("", legacySession.lastTurnHarness)
+
+        val modernSession = ProtocolJson.decodeFromString<Session>(
+            """{"id":"s-2","harness":"omp","last_turn_harness":"codex","role":"review","ephemeral":true}""",
+        )
+        assertEquals("codex", modernSession.lastTurnHarness)
+        assertEquals("review", modernSession.role)
+        assertTrue(modernSession.ephemeral)
+
+        val rawCollab = """
+            {
+              "kind": "assignment",
+              "child_session_id": "sess-child-1",
+              "role": "review",
+              "harness": "codex",
+              "model_display": "gpt-5.3-codex",
+              "effort": "high",
+              "ephemeral": true,
+              "metrics": {
+                "cost_usd": 0.0042,
+                "cost_source": "estimated",
+                "tokens_per_sec": 84.2,
+                "throughput_tier": "fast",
+                "total_tokens": 5800,
+                "input_tokens": 4200,
+                "output_tokens": 310,
+                "reasoning_tokens": 90,
+                "cached_tokens": 1200,
+                "duration_ms": 4200,
+                "active_stream_ms": 3600,
+                "ttft_ms": 380
+              }
+            }
+        """.trimIndent()
+        val collab = ProtocolJson.decodeFromString<SubagentCollab>(rawCollab)
+        assertEquals("sess-child-1", collab.childSessionId)
+        assertEquals("review", collab.role)
+        assertEquals("codex", collab.harness)
+        assertEquals("gpt-5.3-codex", collab.modelDisplay)
+        assertEquals("high", collab.effort)
+        assertTrue(collab.ephemeral)
+        assertNotNull(collab.metrics)
+        assertEquals(0.0042, collab.metrics!!.costUsd, 1e-9)
+        assertEquals("fast", collab.metrics!!.throughputTier)
+        assertEquals(380L, collab.metrics!!.ttftMs)
+    }
+
+    @Test
+    fun `SidebarGroupingFallback filters ephemeral sessions across all 6 modes and computes effectiveLastTurnHarness`() {
+        val normalSession = Session(
+            id = "sess-regular",
+            projectId = "proj-1",
+            hostId = "host-1",
+            title = "Regular feature work",
+            harness = ProtocolConstants.HARNESS_OMP,
+            lastTurnHarness = ProtocolConstants.HARNESS_CODEX,
+            status = ProtocolConstants.SESSION_RUNNING,
+            updatedAt = "2026-12-03T10:00:00Z",
+        )
+        val fallbackHarnessSession = Session(
+            id = "sess-fallback-harness",
+            projectId = "proj-1",
+            hostId = "host-1",
+            title = "Single harness session",
+            harness = ProtocolConstants.HARNESS_AGY,
+            lastTurnHarness = "",
+            status = ProtocolConstants.SESSION_IDLE,
+            updatedAt = "2026-12-03T09:00:00Z",
+        )
+        val ephemeralSession = Session(
+            id = "sess-ephemeral-subagent",
+            projectId = "proj-1",
+            hostId = "host-1",
+            title = "Ephemeral review subagent",
+            harness = ProtocolConstants.HARNESS_CODEX,
+            role = ProtocolConstants.ROLE_BUILTIN_REVIEW,
+            ephemeral = true,
+            status = ProtocolConstants.SESSION_RUNNING,
+            pinned = true,
+            updatedAt = "2026-12-03T11:00:00Z",
+        )
+
+        assertEquals(ProtocolConstants.HARNESS_CODEX, effectiveLastTurnHarness(normalSession))
+        assertEquals(ProtocolConstants.HARNESS_AGY, effectiveLastTurnHarness(fallbackHarnessSession))
+        assertEquals(ProtocolConstants.HARNESS_CODEX, SidebarGroupingFallback.effectiveLastTurnHarness(normalSession))
+
+        val snap = StateSnapshot(
+            hosts = listOf(HostState(host = HostInfo(id = "host-1", name = "devbox", connected = true))),
+            projects = listOf(Project(id = "proj-1", hostId = "host-1", name = "skein")),
+            sessions = mapOf(
+                normalSession.id to normalSession,
+                fallbackHarnessSession.id to fallbackHarnessSession,
+                ephemeralSession.id to ephemeralSession,
+            ),
+        )
+
+        SessionGroupMode.entries.forEach { mode ->
+            val groups = SidebarGroupingFallback.groupSessions(snap, mode, SessionSortOrder.UPDATED, "")
+            val allIds = groups.flatMap { it.sessionIds }
+            assertFalse("Ephemeral session must be excluded in mode $mode", ephemeralSession.id in allIds)
+            assertTrue("Regular session must appear in mode $mode", normalSession.id in allIds)
+            assertTrue("Fallback session must appear in mode $mode", fallbackHarnessSession.id in allIds)
+        }
+    }
+
+    @Test
+    fun `SubagentCollabFallback projects SubagentRunMeta telemetry and enriches native subagents`() {
+        val wl = WorkLogPayload(
+            entryId = "wl-sub-1",
+            turnId = "turn-1",
+            kind = "subagent",
+            title = "Security Audit",
+            summary = "Auditing handshake verification",
+            status = "done",
+            subagent = SubagentRunMeta(
+                childSessionId = "sess-child-42",
+                role = "review",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                model = "gpt-5.3-codex",
+                reasoningEffort = "high",
+                ephemeral = true,
+                prompt = "Audit TLS verification paths.",
+                finalReply = "All checks passed with constant-time compare.",
+                durationMs = 4200L,
+                activeStreamMs = 3600L,
+                ttftMs = 380L,
+                tokensPerSec = 84.24,
+                usage = TokenUsage(
+                    inputTokens = 4200L,
+                    outputTokens = 310L,
+                    reasoningTokens = 90L,
+                    cachedTokens = 1200L,
+                    costUsd = 0.0042,
+                    costSource = ProtocolConstants.USAGE_COST_SOURCE_ESTIMATED,
+                ),
+            ),
+        )
+
+        val summary = ActivitySummaryFallback.summarize(toolCalls = emptyList(), workLog = listOf(wl))
+        assertEquals(1, summary.subagentCount)
+        val item = summary.subagentItems().single()
+        assertEquals(4200L, item.durationMs)
+        val collab = item.collab
+        assertNotNull(collab)
+        assertEquals("sess-child-42", collab!!.childSessionId)
+        assertEquals("review", collab.role)
+        assertEquals(ProtocolConstants.HARNESS_CODEX, collab.harness)
+        assertEquals("gpt-5.3-codex", collab.modelDisplay)
+        assertEquals("high", collab.effort)
+        assertTrue(collab.ephemeral)
+        assertEquals("review · gpt-5.3-codex · high", formatCollabConfigMeta(collab))
+
+        val metrics = collab.metrics
+        assertNotNull(metrics)
+        assertEquals(0.0042, metrics!!.costUsd, 1e-9)
+        assertEquals("~$0.0042", formatSubagentCostText(metrics))
+        assertEquals(84.2, metrics.tokensPerSec, 1e-9)
+        assertEquals("fast", metrics.throughputTier)
+        assertEquals(380L, metrics.ttftMs)
+
+        val tokEn = formatSubagentTokensSummary(metrics, "en-US")
+        assertTrue(tokEn.contains("tok"))
+        assertTrue(tokEn.contains("in"))
+        assertTrue(tokEn.contains("out"))
+        assertTrue(tokEn.contains("cached"))
+        // Codex folds reasoning tokens into output_tokens so reasoning bucket is 0 and omitted
+        assertFalse(tokEn.contains("reasoning"))
+
+        // Non-Codex harnesses (e.g. OMP/AGY) keep reasoning tokens distinct and display them when > 0
+        val ompMetrics = SubagentCollabFallback.buildSubagentTelemetry(
+            wl.subagent!!.copy(
+                harness = ProtocolConstants.HARNESS_OMP,
+                usage = wl.subagent!!.usage!!.copy(cacheWriteTokens = 250L),
+            ),
+        )
+        assertNotNull(ompMetrics)
+        val ompSummary = formatSubagentTokensSummary(ompMetrics, "en-US")
+        assertTrue(ompSummary.contains("reasoning"))
+        assertTrue("Non-zero cache_write tokens must be included in breakdown: $ompSummary", ompSummary.contains("Cache write"))
+
+        // Anti-fake-data checks: zero cost / empty metrics never fabricate $0.00
+        assertEquals("", formatSubagentCostText(null))
+        assertEquals("", formatSubagentCostText(SubagentTelemetry(costUsd = 0.0, costSource = "reported")))
+        assertEquals("", formatSubagentTokensSummary(SubagentTelemetry(totalTokens = 0L), "en-US"))
+
+        // Enrich native subagent lacking explicit SubagentRunMeta with parent context
+        val nativeItem = ActivityItem(
+            id = "tc-native",
+            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+            collab = SubagentCollab(
+                kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                modelCode = "same",
+            ),
+        )
+        val enriched = SubagentCollabFallback.enrichContext(
+            items = listOf(nativeItem),
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+            sessionModel = "claude-sonnet-4",
+            sessionEffort = "high",
+        )
+        assertEquals(ProtocolConstants.HARNESS_OMP, enriched.single().collab?.harness)
+        assertEquals("claude-sonnet-4", enriched.single().collab?.modelDisplay)
+        assertEquals("high", enriched.single().collab?.effort)
+    }
+
+    @Test
+    fun `ModelRoleRules validates slugs, structured harnesses, defaults, and fallback resolution`() {
+        assertTrue(ModelRoleRules.isValidRoleName("default"))
+        assertTrue(ModelRoleRules.isValidRoleName("sec_audit-1"))
+        assertFalse(ModelRoleRules.isValidRoleName(""))
+        assertFalse(ModelRoleRules.isValidRoleName("-bad"))
+        assertFalse(ModelRoleRules.isValidRoleName("bad space"))
+        assertFalse(ModelRoleRules.isValidRoleName("a".repeat(33)))
+
+        assertTrue(ModelRoleRules.isStructuredHarness(ProtocolConstants.HARNESS_CODEX))
+        assertTrue(ModelRoleRules.isStructuredHarness(ProtocolConstants.HARNESS_DROID))
+        assertFalse(ModelRoleRules.isStructuredHarness(ProtocolConstants.HARNESS_PTY))
+
+        assertFalse(ModelRoleRules.defaultRoleEphemeral("default"))
+        assertFalse(ModelRoleRules.defaultRoleEphemeral("plan"))
+        assertTrue(ModelRoleRules.defaultRoleEphemeral("fast"))
+        assertTrue(ModelRoleRules.defaultRoleEphemeral("review"))
+        assertTrue(ModelRoleRules.defaultRoleEphemeral("custom_worker"))
+
+        val harnesses = listOf(
+            HarnessInfo(kind = ProtocolConstants.HARNESS_CODEX, available = false),
+            HarnessInfo(
+                kind = ProtocolConstants.HARNESS_OMP,
+                available = true,
+                catalogStatus = "ready",
+                models = listOf(ModelInfo(id = "claude-sonnet-4", efforts = listOf("low", "medium", "high"))),
+            ),
+        )
+        val resolved = ModelRoleRules.resolveRoles(
+            configs = mapOf(
+                "review" to ModelRoleConfig(
+                    harness = ProtocolConstants.HARNESS_CODEX,
+                    model = "gpt-5.3-codex",
+                    fallback = listOf(ModelRoleTarget(harness = ProtocolConstants.HARNESS_OMP, model = "claude-sonnet-4")),
+                ),
+                "bad_model" to ModelRoleConfig(
+                    harness = ProtocolConstants.HARNESS_OMP,
+                    model = "nonexistent-model",
+                ),
+                "bad_effort" to ModelRoleConfig(
+                    harness = ProtocolConstants.HARNESS_OMP,
+                    model = "claude-sonnet-4",
+                    effort = "xhigh",
+                ),
+                "offline_only" to ModelRoleConfig(
+                    harness = ProtocolConstants.HARNESS_CODEX,
+                    model = "gpt-5.3-codex",
+                ),
+            ),
+            harnesses = harnesses,
+        )
+        val defaultSlot = resolved.first { it.name == "default" }
+        assertFalse(defaultSlot.configured)
+        assertEquals(ProtocolConstants.ROLE_UNAVAILABLE_NOT_CONFIGURED, defaultSlot.unavailableReason)
+
+        val review = resolved.first { it.name == "review" }
+        assertTrue(review.configured)
+        assertTrue(review.available)
+        assertTrue(review.fallbackUsed)
+        assertEquals(ProtocolConstants.HARNESS_OMP, review.effectiveTarget.harness)
+
+        val badModel = resolved.first { it.name == "bad_model" }
+        assertFalse(badModel.available)
+        assertEquals(ProtocolConstants.ROLE_UNAVAILABLE_MODEL_NOT_FOUND, badModel.unavailableReason)
+
+        val badEffort = resolved.first { it.name == "bad_effort" }
+        assertFalse(badEffort.available)
+        assertEquals(ProtocolConstants.ROLE_UNAVAILABLE_EFFORT_UNSUPPORTED, badEffort.unavailableReason)
+
+        val offlineOnly = resolved.first { it.name == "offline_only" }
+        assertFalse(offlineOnly.available)
+        assertEquals(ProtocolConstants.ROLE_UNAVAILABLE_HARNESS_UNAVAILABLE, offlineOnly.unavailableReason)
+    }
+
+    @Test
+    fun `LocalPresenterRules and Where worktrees filter hidden ephemeral sessions while preserving approval escalations`() {
+        val regular = Session(
+            id = "sess-regular",
+            projectId = "proj-1",
+            worktreeId = "wt-1",
+            hostId = "host-1",
+            title = "Regular feature",
+            harness = ProtocolConstants.HARNESS_OMP,
+            lastTurnHarness = ProtocolConstants.HARNESS_CODEX,
+            status = ProtocolConstants.SESSION_RUNNING,
+            updatedAt = "2026-12-03T10:00:00Z",
+        )
+        val ephemeralRunning = Session(
+            id = "sess-eph-run",
+            projectId = "proj-1",
+            worktreeId = "wt-1",
+            hostId = "host-1",
+            title = "Hidden subagent running",
+            harness = ProtocolConstants.HARNESS_CODEX,
+            ephemeral = true,
+            status = ProtocolConstants.SESSION_RUNNING,
+            updatedAt = "2026-12-03T10:05:00Z",
+        )
+        val ephemeralError = Session(
+            id = "sess-eph-err",
+            projectId = "proj-1",
+            worktreeId = "wt-1",
+            hostId = "host-1",
+            title = "Hidden subagent errored",
+            harness = ProtocolConstants.HARNESS_CODEX,
+            ephemeral = true,
+            status = ProtocolConstants.SESSION_ERROR,
+            updatedAt = "2026-12-03T10:04:00Z",
+        )
+        val ephemeralApproval = Session(
+            id = "sess-eph-appr",
+            projectId = "proj-1",
+            worktreeId = "wt-1",
+            hostId = "host-1",
+            title = "Escalated subagent approval",
+            harness = ProtocolConstants.HARNESS_OMP,
+            lastTurnHarness = ProtocolConstants.HARNESS_AGY,
+            ephemeral = true,
+            status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+            unreadApprovals = 1,
+            updatedAt = "2026-12-03T10:06:00Z",
+        )
+        val appr = ApprovalRequest(
+            approvalId = "appr-eph-1",
+            sessionId = ephemeralApproval.id,
+            kind = ProtocolConstants.APPROVAL_COMMAND,
+            command = "rm -rf /tmp/foo",
+            createdAt = "2026-12-03T10:06:00Z",
+        )
+        val wt = WorktreeInfo(id = "wt-1", projectId = "proj-1", name = "main", branch = "main", isMain = true)
+        val snap = StateSnapshot(
+            hosts = listOf(HostState(host = HostInfo(id = "host-1", name = "devbox", connected = true))),
+            projects = listOf(Project(id = "proj-1", hostId = "host-1", name = "skein")),
+            worktrees = mapOf("proj-1" to listOf(wt)),
+            sessions = mapOf(
+                regular.id to regular,
+                ephemeralRunning.id to ephemeralRunning,
+                ephemeralError.id to ephemeralError,
+                ephemeralApproval.id to ephemeralApproval,
+            ),
+            approvals = mapOf(ephemeralApproval.id to listOf(appr)),
+        )
+
+        val buckets = LocalPresenterRules.buildAttentionBuckets(snap)
+        val allBucketIds = (buckets.needsYou + buckets.working + buckets.ready + buckets.settled).map { it.sessionId }
+        assertFalse("Running ephemeral subagent must not appear in AttentionBuckets", ephemeralRunning.id in allBucketIds)
+        assertFalse("Errored ephemeral subagent must not appear in AttentionBuckets", ephemeralError.id in allBucketIds)
+        assertTrue("Approval-blocked ephemeral subagent must surface in NeedsYou", buckets.needsYou.any { it.sessionId == ephemeralApproval.id })
+        assertEquals(ProtocolConstants.HARNESS_CODEX, buckets.working.single { it.sessionId == regular.id }.harness)
+        assertEquals(ProtocolConstants.HARNESS_AGY, buckets.needsYou.single { it.sessionId == ephemeralApproval.id }.harness)
+
+        val live = LocalPresenterRules.computeLiveActivityState(snap)
+        val liveRowIds = live.rows.map { it.sessionId }
+        assertFalse("Running ephemeral subagent must not appear in LiveActivity", ephemeralRunning.id in liveRowIds)
+        assertFalse("Errored ephemeral subagent must not appear in LiveActivity", ephemeralError.id in liveRowIds)
+        assertTrue("Approval-blocked ephemeral subagent must appear in LiveActivity", ephemeralApproval.id in liveRowIds)
+        assertEquals(1, live.pendingApprovalCount)
+        assertEquals(1, live.runningSessionCount)
+
+        // M3: Where/Worktree sheet counts only non-archived, non-ephemeral sessions
+        val whereRows = orderWhereWorktrees(
+            worktrees = listOf(wt),
+            currentWorktreeId = wt.id,
+            isDraftCreateWorktree = false,
+            sessionsInProject = listOf(regular, ephemeralRunning, ephemeralError, ephemeralApproval),
+        )
+        assertEquals(1, whereRows.single().sharedSessionCount)
+    }
+
+    @Test
+    fun `ViewModel loads and saves Model Roles via DemoPreviewBridgeClient and bilingual keys resolve`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences().apply { setDemoMode(true) },
+                liveClientFactory = { DemoPreviewBridgeClient() },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+
+            actions.onOpenSettingsCategory(SettingsCategory.MODEL_ROLES)
+            assertEquals(
+                DetailRoute.SettingsCategoryDetail(SettingsCategory.MODEL_ROLES),
+                vm.uiState.value.detailRoute,
+            )
+
+            val host = vm.uiState.value.hosts.first()
+            assertTrue("Demo host should have pre-seeded model roles", host.roles.size >= 5)
+
+            val nextMap = ModelRoleRules.toConfigMap(host.roles)
+            nextMap["docs_helper"] = ModelRoleConfig(
+                harness = ProtocolConstants.HARNESS_AGY,
+                model = "gemini-2.5-flash",
+                effort = "low",
+                whenHint = "Summarize release docs",
+                ephemeral = true,
+            )
+            actions.onSaveModelRoles(host.host.id, nextMap)
+
+            val updatedHost = vm.uiState.value.hosts.first { it.host.id == host.host.id }
+            assertTrue(updatedHost.roles.any { it.name == "docs_helper" && !it.builtin && it.configured })
+            assertFalse(vm.uiState.value.modelRolesSaving)
+
+            // Verify key bilingual i18n strings exist in both en-US and zh-CN
+            listOf(
+                SkeinStr.settings_category_model_roles,
+                SkeinStr.settings_roles_builtin_section,
+                SkeinStr.settings_roles_custom_section,
+                SkeinStr.settings_roles_reason_effort_unsupported,
+                SkeinStr.sidebar_last_turn_harness_cd,
+                SkeinStr.collab_telemetry_ttft,
+            ).forEach { key ->
+                assertTrue(SkeinStringCatalog.resolve("en-US", key, "Codex").isNotBlank())
+                assertTrue(SkeinStringCatalog.resolve("zh-CN", key, "Codex").isNotBlank())
+            }
+
+            vm.close()
+        }
+}

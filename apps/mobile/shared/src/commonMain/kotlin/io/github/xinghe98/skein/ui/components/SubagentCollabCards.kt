@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,10 +47,12 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +98,11 @@ import io.github.xinghe98.skein.protocol.CollabSubTask
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.SubagentCollab
 import io.github.xinghe98.skein.protocol.SubagentCollabFallback
+import io.github.xinghe98.skein.protocol.SubagentTelemetry
+import io.github.xinghe98.skein.protocol.ThroughputTier
+import io.github.xinghe98.skein.protocol.TurnMetricsFallback
+import io.github.xinghe98.skein.ui.screens.formatCompactTokens
+import io.github.xinghe98.skein.ui.screens.formatCostUsd
 import io.github.xinghe98.skein.ui.theme.ActivityCategoryLoader
 import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinColors
@@ -888,10 +897,16 @@ private fun ColleagueCompactCard(
     }
     val phaseColor = phaseSemanticColor(phase, live, tone, colors, tokens)
     val durationLabel = remember(item.durationMs) { formatActivityDuration(item.durationMs) }
-    val footerMeta = remember(metaTags, durationLabel, displayName) {
-        val topChip = metaTags.firstOrNull { !it.equals(displayName, ignoreCase = true) }
-            ?: metaTags.firstOrNull().orEmpty()
-        listOf(topChip, durationLabel).filter { it.isNotBlank() }.joinToString(" · ")
+    val collabHarness = item.collab?.harness?.trim().orEmpty()
+    val configSummary = remember(item.collab) { formatCollabConfigMeta(item.collab) }
+    val footerMeta = remember(configSummary, metaTags, durationLabel, displayName) {
+        val primary = if (configSummary.isNotBlank()) {
+            configSummary
+        } else {
+            metaTags.firstOrNull { !it.equals(displayName, ignoreCase = true) }
+                ?: metaTags.firstOrNull().orEmpty()
+        }
+        listOf(primary, durationLabel).filter { it.isNotBlank() }.joinToString(" · ")
     }
     val chevronDeg by animateFloatAsState(
         targetValue = if (selected) 180f else 0f,
@@ -971,12 +986,21 @@ private fun ColleagueCompactCard(
 
             Spacer(modifier = Modifier.weight(1f, fill = true))
 
-            // Row 4: Top-priority meta chip + duration + expand chevron
+            // Row 4: Harness icon + role/model/effort config + duration + expand chevron
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (collabHarness.isNotBlank()) {
+                    CompositionLocalProvider(LocalContentColor provides colors.textMuted) {
+                        BrandLogo(
+                            brand = resolveHarnessBrand(collabHarness),
+                            size = 13.dp,
+                            contentDescription = harnessShortName(collabHarness),
+                        )
+                    }
+                }
                 Text(
                     text = footerMeta,
                     color = colors.textMuted,
@@ -1096,17 +1120,39 @@ private fun ColleagueWideCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                val metaLine = metaTags.filterNot { it.equals(displayName, ignoreCase = true) }
-                    .ifEmpty { metaTags }
-                    .joinToString(" · ")
-                if (metaLine.isNotBlank()) {
-                    Text(
-                        text = metaLine,
-                        color = colors.textMuted,
-                        style = SkeinChatTypography.meta,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                val collabHarness = item.collab?.harness?.trim().orEmpty()
+                val configMeta = remember(item.collab) { formatCollabConfigMeta(item.collab) }
+                val metaLine = if (configMeta.isNotBlank()) {
+                    configMeta
+                } else {
+                    metaTags.filterNot { it.equals(displayName, ignoreCase = true) }
+                        .ifEmpty { metaTags }
+                        .joinToString(" · ")
+                }
+                if (collabHarness.isNotBlank() || metaLine.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (collabHarness.isNotBlank()) {
+                            CompositionLocalProvider(LocalContentColor provides colors.textMuted) {
+                                BrandLogo(
+                                    brand = resolveHarnessBrand(collabHarness),
+                                    size = 13.dp,
+                                    contentDescription = harnessShortName(collabHarness),
+                                )
+                            }
+                        }
+                        if (metaLine.isNotBlank()) {
+                            Text(
+                                text = metaLine,
+                                color = colors.textMuted,
+                                style = SkeinChatTypography.meta,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1646,12 +1692,21 @@ internal fun ColleagueLedgerDrawer(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.5.dp)
-                    .background(dividerColor),
-            )
+            val showTelemetryStrip = hasSubagentTelemetryStripContent(item, collab)
+            if (showTelemetryStrip && collab != null) {
+                SubagentRunTelemetryStrip(
+                    item = item,
+                    collab = collab,
+                    localeTag = localeTag,
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(dividerColor),
+                )
+            }
 
             // 2. Two-Voice Chronological Ledger Body (bounded deterministic scroll)
             Column(
@@ -2373,6 +2428,353 @@ internal fun CollabFollowUpDetailPanel(
                     ActivityItemDetailPanel(item = item, railTint = railTint)
                 }
             }
+        }
+    }
+}
+
+/**
+ * Formats the concise `role · model · effort` metadata line displayed on collapsed
+ * subagent colleague cards (wide & compact 2-column). Returns empty string when none
+ * of the structured fields are populated so callers fall back to legacy meta tags.
+ */
+internal fun formatCollabConfigMeta(collab: SubagentCollab?): String {
+    if (collab == null) return ""
+    val role = collab.role.trim()
+    val model = collab.modelDisplay.trim().ifEmpty { collab.modelRaw.trim() }
+    val effort = collab.effort.trim()
+    return listOf(role, model, effort).filter { it.isNotEmpty() }.joinToString(" · ")
+}
+
+internal fun hasSubagentTelemetryStripContent(
+    item: ActivityItem,
+    collab: SubagentCollab?,
+): Boolean {
+    if (collab == null) return false
+    if (collab.harness.isNotBlank() ||
+        collab.modelDisplay.isNotBlank() ||
+        collab.modelRaw.isNotBlank() ||
+        collab.role.isNotBlank() ||
+        collab.effort.isNotBlank()
+    ) {
+        return true
+    }
+    val m = collab.metrics ?: return false
+    return m.costUsd > 0.0 ||
+        m.tokensPerSec > 0.0 ||
+        m.totalTokens > 0L ||
+        m.durationMs > 0L ||
+        m.ttftMs > 0L ||
+        item.durationMs > 0L
+}
+
+/**
+ * Formats subagent USD spend following anti-fake-data discipline: returns empty string when
+ * [metrics] has no positive finite cost so `$0.00` is never fabricated for running or unknown runs.
+ */
+internal fun formatSubagentCostText(metrics: SubagentTelemetry?): String {
+    if (metrics == null) return ""
+    val usd = metrics.costUsd
+    if (usd.isNaN() || usd.isInfinite() || usd <= 0.0) return ""
+    val base = formatCostUsd(usd, metrics.costSource)
+    if (base.isEmpty() || base == "—") return ""
+    val prefix = if (metrics.costSource.trim().equals(ProtocolConstants.USAGE_COST_SOURCE_ESTIMATED, ignoreCase = true)) {
+        "~"
+    } else {
+        ""
+    }
+    return prefix + base
+}
+
+/**
+ * Formats compact total tokens plus non-zero breakdown (`in`, `out`, `cached`, `reasoning`, `cache_write`).
+ * Returns empty string when [metrics] has no positive token total.
+ */
+internal fun formatSubagentTokensSummary(
+    metrics: SubagentTelemetry?,
+    localeTag: String,
+): String {
+    if (metrics == null) return ""
+    val effectiveTotal = if (metrics.totalTokens > 0L) {
+        metrics.totalTokens
+    } else {
+        metrics.inputTokens + metrics.outputTokens
+    }
+    if (effectiveTotal <= 0L) return ""
+    val totalStr = "${formatCompactTokens(effectiveTotal, localeTag)} tok"
+    val parts = buildList {
+        if (metrics.inputTokens > 0L) {
+            add(
+                SkeinStringCatalog.resolve(
+                    localeTag,
+                    SkeinStr.collab_telemetry_in,
+                    formatCompactTokens(metrics.inputTokens, localeTag),
+                ),
+            )
+        }
+        if (metrics.outputTokens > 0L) {
+            add(
+                SkeinStringCatalog.resolve(
+                    localeTag,
+                    SkeinStr.collab_telemetry_out,
+                    formatCompactTokens(metrics.outputTokens, localeTag),
+                ),
+            )
+        }
+        if (metrics.cachedTokens > 0L) {
+            add(
+                SkeinStringCatalog.resolve(
+                    localeTag,
+                    SkeinStr.collab_telemetry_cached,
+                    formatCompactTokens(metrics.cachedTokens, localeTag),
+                ),
+            )
+        }
+        if (metrics.reasoningTokens > 0L) {
+            add(
+                SkeinStringCatalog.resolve(
+                    localeTag,
+                    SkeinStr.collab_telemetry_reasoning,
+                    formatCompactTokens(metrics.reasoningTokens, localeTag),
+                ),
+            )
+        }
+        if (metrics.cacheWriteTokens > 0L) {
+            add(
+                SkeinStringCatalog.resolve(
+                    localeTag,
+                    SkeinStr.timeline_turn_metrics_detail_cache_write,
+                    formatCompactTokens(metrics.cacheWriteTokens, localeTag),
+                ),
+            )
+        }
+    }
+    return if (parts.isEmpty()) totalStr else "$totalStr (${parts.joinToString(" · ")})"
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubagentRunTelemetryStrip(
+    item: ActivityItem,
+    collab: SubagentCollab,
+    localeTag: String,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val metrics = collab.metrics
+    val monoTnum = remember {
+        SkeinChatTypography.metaMono.copy(fontFeatureSettings = "tnum")
+    }
+
+    val harnessKey = collab.harness.trim()
+    val modelLabel = collab.modelDisplay.trim().ifEmpty { collab.modelRaw.trim() }
+    val effortLabel = collab.effort.trim()
+    val roleLabel = collab.role.trim()
+
+    val configText = remember(harnessKey, modelLabel, effortLabel) {
+        buildList {
+            if (harnessKey.isNotEmpty()) add(harnessShortName(harnessKey))
+            if (modelLabel.isNotEmpty()) add(modelLabel)
+            if (effortLabel.isNotEmpty()) add(effortLabel)
+        }.joinToString(" · ")
+    }
+
+    val costText = remember(metrics) { formatSubagentCostText(metrics) }
+    val tps = metrics?.tokensPerSec?.takeIf { it > 0.0 && !it.isNaN() && !it.isInfinite() } ?: 0.0
+    val speedTier = remember(metrics?.throughputTier, tps) {
+        when (metrics?.throughputTier?.trim()?.lowercase().orEmpty()) {
+            "fast" -> ThroughputTier.FAST
+            "steady" -> ThroughputTier.STEADY
+            "slow" -> ThroughputTier.SLOW
+            else -> TurnMetricsFallback.throughputSpeedTier(tps)
+        }
+    }
+    val speedColor = when (speedTier) {
+        ThroughputTier.FAST -> tokens.statusDone
+        ThroughputTier.STEADY -> tokens.statusWorking
+        ThroughputTier.SLOW, ThroughputTier.NONE -> colors.textMuted
+    }
+    val tokensSummary = remember(metrics, localeTag) {
+        formatSubagentTokensSummary(metrics, localeTag)
+    }
+    val durationMs = (metrics?.durationMs ?: 0L).takeIf { it > 0L }
+        ?: item.durationMs.takeIf { it > 0L }
+        ?: 0L
+    val durationText = remember(durationMs) {
+        if (durationMs > 0L) TurnMetricsFallback.formatTurnDurationMs(durationMs) else ""
+    }
+    val ttftMs = metrics?.ttftMs?.takeIf { it > 0L } ?: 0L
+    val ttftText = remember(ttftMs, localeTag) {
+        if (ttftMs > 0L) {
+            SkeinStringCatalog.resolve(
+                localeTag,
+                SkeinStr.collab_telemetry_ttft,
+                TurnMetricsFallback.formatTurnDurationMs(ttftMs),
+            )
+        } else {
+            ""
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SkeinTheme.cardBg),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(tokens.hairlineBorder),
+        )
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            // 1. Config: Harness logo + Harness · Model · Effort + subtle role pill
+            if (harnessKey.isNotEmpty() || configText.isNotEmpty() || roleLabel.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (harnessKey.isNotEmpty()) {
+                        CompositionLocalProvider(LocalContentColor provides colors.textMuted) {
+                            BrandLogo(
+                                brand = resolveHarnessBrand(harnessKey),
+                                size = 13.dp,
+                                contentDescription = harnessShortName(harnessKey),
+                            )
+                        }
+                    }
+                    if (configText.isNotEmpty()) {
+                        Text(
+                            text = configText,
+                            color = colors.text,
+                            style = SkeinChatTypography.meta,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (roleLabel.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = SkeinTheme.chipBg,
+                            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                        ) {
+                            Text(
+                                text = roleLabel,
+                                color = colors.textMuted,
+                                style = SkeinChatTypography.meta,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                    if (collab.ephemeral) {
+                        Text(
+                            text = skeinString(SkeinStr.collab_telemetry_ephemeral),
+                            color = colors.textMuted,
+                            style = SkeinChatTypography.meta,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+
+            // 2. Cost (strictly omitted when <= 0 / unknown)
+            if (costText.isNotEmpty()) {
+                Text(
+                    text = costText,
+                    color = colors.text,
+                    style = monoTnum,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+
+            // 3. Speed: 5-bar logarithmic micro meter + tok/s tinted by tier
+            if (tps > 0.0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    SubagentThroughputMicroMeter(
+                        filledBars = TurnMetricsFallback.throughputBarCount(tps),
+                        activeColor = speedColor,
+                        inactiveColor = colors.textMuted.copy(alpha = 0.24f),
+                    )
+                    Text(
+                        text = TurnMetricsFallback.formatThroughputTps(tps, estimated = false),
+                        color = speedColor,
+                        style = monoTnum,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            // 4. Tokens: compact total + non-zero breakdown
+            if (tokensSummary.isNotEmpty()) {
+                Text(
+                    text = tokensSummary,
+                    color = colors.textMuted,
+                    style = monoTnum,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            // 5. Duration & TTFT (strictly omitted when <= 0)
+            val timingText = listOf(durationText, ttftText).filter { it.isNotEmpty() }.joinToString(" · ")
+            if (timingText.isNotEmpty()) {
+                Text(
+                    text = timingText,
+                    color = colors.textMuted,
+                    style = monoTnum,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(tokens.hairlineBorder),
+        )
+    }
+}
+
+@Composable
+private fun SubagentThroughputMicroMeter(
+    filledBars: Int,
+    activeColor: Color,
+    inactiveColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val heights = remember { listOf(4.dp, 6.dp, 8.dp, 10.dp, 12.dp) }
+    val clamped = filledBars.coerceIn(0, heights.size)
+    Row(
+        modifier = modifier.clearAndSetSemantics {},
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+    ) {
+        heights.forEachIndexed { idx, barHeight ->
+            Box(
+                modifier = Modifier
+                    .width(2.dp)
+                    .height(barHeight)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(if (idx < clamped) activeColor else inactiveColor),
+            )
         }
     }
 }

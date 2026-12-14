@@ -177,7 +177,8 @@ func run(ctx context.Context, opts runOptions) error {
 		WriteEndpoint:       true,
 		EnableOnlinePricing: !envTruthy(os.Getenv("SKEIN_DISABLE_ONLINE_PRICING")),
 		Drivers:             builtinDrivers(cfg),
-		BinaryOverrides: binaryOverrides(cfg),
+		BinaryOverrides:     binaryOverrides(cfg),
+		ModelRoles:          cfg.ToProtocolRoles(),
 		ApprovalPolicy: daemon.ApprovalBoundaryPolicy{
 			AutoApproveWorkspaceWrites: cfg.Approval.Mode == "boundary" && cfg.Approval.AutoApproveWorkspaceWrites,
 		},

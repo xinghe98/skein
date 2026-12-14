@@ -18,12 +18,12 @@ import (
 )
 
 const (
-	defaultPeerDiffMaxBytes     = 64 * 1024
-	hardPeerDiffMaxBytes        = 256 * 1024
-	defaultPeerWaitTimeout      = 30 * time.Second
-	maxPeerWaitTimeout          = 5 * time.Minute
-	maxSpawnedChildrenPerParent = 8
-	maxActiveSpawnedPerProject  = 16
+	defaultPeerDiffMaxBytes    = 64 * 1024
+	hardPeerDiffMaxBytes       = 256 * 1024
+	defaultPeerWaitTimeout     = 30 * time.Second
+	maxPeerWaitTimeout         = 5 * time.Minute
+	maxActiveChildrenPerParent = 6
+	maxActiveSpawnedPerProject = 16
 )
 
 // PeerCaller carries the authenticated caller identity into PeerCoordinator methods.
@@ -44,6 +44,7 @@ type PeerCoordinatorConfig struct {
 	WorktreeMgr   *worktree.Manager
 	FolderTracker *office.FolderTracker
 	Presence      *PeerPresenceTracker
+	RoleMgr       *RoleManager
 	DefaultPolicy protocol.PeerPolicy
 }
 
@@ -57,6 +58,12 @@ type peerSpawnGrantKey struct {
 	targetHarness protocol.HarnessKind
 }
 
+type inFlightSpawnSlot struct {
+	projectID     string
+	fromSessionID string
+	childID       string
+}
+
 // PeerCoordinator implements all peer.* RPC business logic, project-scope isolation,
 // policy enforcement, hop-depth circuit breaking, wake cooldown rate limiting,
 // caller-anchored ask_on_wake approvals, and zero-polling reactive peer.wait.
@@ -68,14 +75,23 @@ type PeerCoordinator struct {
 	worktreeMgr   *worktree.Manager
 	folderTracker *office.FolderTracker
 	presence      *PeerPresenceTracker
+	roleMgr       *RoleManager
 	defaultPolicy protocol.PeerPolicy
 
-	mu          sync.Mutex
-	lastWake    map[peerWakePair]time.Time
-	wakeGrants  map[peerWakePair]bool
-	lastSpawn   map[string]time.Time
-	spawnGrants map[peerSpawnGrantKey]bool
-	nowFn       func() time.Time
+	mu                      sync.Mutex
+	closing                 bool
+	lastWake                map[peerWakePair]time.Time
+	wakeGrants              map[peerWakePair]bool
+	spawnGrants      map[peerSpawnGrantKey]bool
+	inFlightSpawns   map[*inFlightSpawnSlot]struct{}
+	leafWorkers      map[string]bool
+	subagentWatchers map[string]*subagentWatcher
+	nowFn                   func() time.Time
+
+	bgCtx     context.Context
+	bgCancel  context.CancelFunc
+	bgWG      sync.WaitGroup
+	closeOnce sync.Once
 }
 
 // NewPeerCoordinator constructs a PeerCoordinator.
@@ -84,21 +100,103 @@ func NewPeerCoordinator(cfg PeerCoordinatorConfig) *PeerCoordinator {
 	if err := defPol.Validate(); err != nil {
 		defPol = protocol.DefaultPeerPolicy()
 	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &PeerCoordinator{
-		store:         cfg.Store,
-		hub:           cfg.Hub,
-		orch:          cfg.Orch,
-		approvals:     cfg.Approvals,
-		worktreeMgr:   cfg.WorktreeMgr,
-		folderTracker: cfg.FolderTracker,
-		presence:      cfg.Presence,
-		defaultPolicy: defPol,
-		lastWake:      make(map[peerWakePair]time.Time),
-		wakeGrants:    make(map[peerWakePair]bool),
-		lastSpawn:     make(map[string]time.Time),
-		spawnGrants:   make(map[peerSpawnGrantKey]bool),
-		nowFn:         func() time.Time { return time.Now().UTC() },
+		store:                   cfg.Store,
+		hub:                     cfg.Hub,
+		orch:                    cfg.Orch,
+		approvals:               cfg.Approvals,
+		worktreeMgr:             cfg.WorktreeMgr,
+		folderTracker:           cfg.FolderTracker,
+		presence:                cfg.Presence,
+		roleMgr:                 cfg.RoleMgr,
+		defaultPolicy:           defPol,
+		lastWake:                make(map[peerWakePair]time.Time),
+		wakeGrants:              make(map[peerWakePair]bool),
+		spawnGrants:      make(map[peerSpawnGrantKey]bool),
+		inFlightSpawns:   make(map[*inFlightSpawnSlot]struct{}),
+		leafWorkers:      make(map[string]bool),
+		subagentWatchers: make(map[string]*subagentWatcher),
+		nowFn:                   func() time.Time { return time.Now().UTC() },
+		bgCtx:                   bgCtx,
+		bgCancel:                bgCancel,
 	}
+}
+
+// Close cancels and cleanly drains all tracked subagent telemetry/auto-sleep watcher goroutines.
+func (c *PeerCoordinator) Close() {
+	if c == nil {
+		return
+	}
+	c.closeOnce.Do(func() {
+		c.mu.Lock()
+		c.closing = true
+		watchers := make([]*subagentWatcher, 0, len(c.subagentWatchers))
+		for _, w := range c.subagentWatchers {
+			watchers = append(watchers, w)
+		}
+		c.mu.Unlock()
+
+		c.bgCancel()
+		for _, w := range watchers {
+			w.cancel()
+		}
+		c.bgWG.Wait()
+	})
+}
+
+func (c *PeerCoordinator) isLeafWorker(sessionID string) bool {
+	if c == nil || strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	c.mu.Lock()
+	leaf := c.leafWorkers[strings.TrimSpace(sessionID)]
+	c.mu.Unlock()
+	return leaf
+}
+
+func (c *PeerCoordinator) setLeafWorker(sessionID string) {
+	if c == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	c.mu.Lock()
+	c.leafWorkers[strings.TrimSpace(sessionID)] = true
+	c.mu.Unlock()
+}
+
+func (c *PeerCoordinator) unregisterSubagentWatcher(childID string, w *subagentWatcher) {
+	c.mu.Lock()
+	if cur, ok := c.subagentWatchers[childID]; ok && cur == w {
+		delete(c.subagentWatchers, childID)
+	}
+	c.mu.Unlock()
+}
+
+// HandleEphemeralChildTornDown synchronously finalizes a running subagent watcher's
+// parent WorkLogEntry as "failed" (when emitParentWorkLog is true) and cancels the watcher.
+// Returns true if an active watcher handled the child.
+func (c *PeerCoordinator) HandleEphemeralChildTornDown(
+	ctx context.Context,
+	parentID string,
+	childID string,
+	reason string,
+	emitParentWorkLog bool,
+) bool {
+	if c == nil || strings.TrimSpace(childID) == "" {
+		return false
+	}
+	c.mu.Lock()
+	w := c.subagentWatchers[strings.TrimSpace(childID)]
+	c.mu.Unlock()
+	if w == nil {
+		return false
+	}
+	if parentID != "" && w.parentID != "" && w.parentID != parentID {
+		return false
+	}
+	w.finalize(ctx, "failed", reason, emitParentWorkLog)
+	w.cancel()
+	return true
 }
 
 func (c *PeerCoordinator) now() time.Time {
@@ -131,7 +229,7 @@ func (c *PeerCoordinator) ClearSessionState(sessionID string) {
 			delete(c.lastWake, pair)
 		}
 	}
-	delete(c.lastSpawn, sessionID)
+	delete(c.leafWorkers, sessionID)
 	for key := range c.spawnGrants {
 		if key.fromSessionID == sessionID {
 			delete(c.spawnGrants, key)
@@ -1088,11 +1186,13 @@ func (c *PeerCoordinator) WaitForPeer(ctx context.Context, caller PeerCaller, pa
 			}, nil
 		}
 		if (until == "idle" || until == "any") && !running && (pres.Status == protocol.SessionIdle || pres.Status == protocol.SessionStopped) {
-			return protocol.PeerWaitResult{
+			res := protocol.PeerWaitResult{
 				Matched:  true,
 				Reason:   string(pres.Status),
 				Presence: &pres,
-			}, nil
+			}
+			c.enrichWaitResult(ctx, targetID, &res)
+			return res, nil
 		}
 	}
 
@@ -1162,11 +1262,13 @@ func (c *PeerCoordinator) WaitForPeer(ctx context.Context, caller PeerCaller, pa
 						if until == "idle" {
 							reason = string(protocol.SessionIdle)
 						}
-						return protocol.PeerWaitResult{
+						res := protocol.PeerWaitResult{
 							Matched:  true,
 							Reason:   reason,
 							Presence: &p,
-						}, nil
+						}
+						c.enrichWaitResult(ctx, targetID, &res)
+						return res, nil
 					}
 
 				case protocol.EventApprovalRequested:
@@ -1182,11 +1284,28 @@ func (c *PeerCoordinator) WaitForPeer(ctx context.Context, caller PeerCaller, pa
 				case protocol.EventSessionError:
 					if until == "idle" || until == "any" || until == "turn_completed" {
 						p := c.snapshotSessionPresence(ctx, targetID, protocol.SessionError)
-						return protocol.PeerWaitResult{
+						res := protocol.PeerWaitResult{
 							Matched:  true,
 							Reason:   string(protocol.SessionError),
 							Presence: &p,
-						}, nil
+						}
+						c.enrichWaitResult(ctx, targetID, &res)
+						return res, nil
+					}
+
+				case protocol.EventSessionUpdated:
+					if until == "idle" || until == "any" {
+						var updated protocol.Session
+						if json.Unmarshal(env.Payload, &updated) == nil && updated.Status == protocol.SessionStopped {
+							p := c.snapshotSessionPresence(ctx, targetID, protocol.SessionStopped)
+							res := protocol.PeerWaitResult{
+								Matched:  true,
+								Reason:   string(protocol.SessionStopped),
+								Presence: &p,
+							}
+							c.enrichWaitResult(ctx, targetID, &res)
+							return res, nil
+						}
 					}
 				}
 			}
@@ -1342,10 +1461,52 @@ func (c *PeerCoordinator) ListPeerHarnesses(
 	return protocol.PeerHarnessesResult{Harnesses: harnesses}, nil
 }
 
+// ListPeerRoles returns all configured model roles resolved against live host catalogs
+// for peer delegation (`skeind peer roles`), enforcing project scope and peer policy.
+func (c *PeerCoordinator) ListPeerRoles(
+	ctx context.Context,
+	caller PeerCaller,
+	params protocol.PeerRolesParams,
+) (protocol.PeerRolesResult, error) {
+	var projectID string
+	if !caller.IsAdmin {
+		projectID = strings.TrimSpace(caller.ProjectID)
+		if reqProj := strings.TrimSpace(params.ProjectID); reqProj != "" && reqProj != projectID {
+			return protocol.PeerRolesResult{}, protocol.NewPeerScopeDeniedError(
+				"peer cannot query roles for another project",
+				map[string]any{"caller_project_id": projectID, "project_id": reqProj},
+			)
+		}
+	} else {
+		projectID = strings.TrimSpace(params.ProjectID)
+	}
+
+	policy, _, err := c.EffectivePolicy(ctx, projectID)
+	if err != nil {
+		return protocol.PeerRolesResult{}, err
+	}
+	if policy.Policy == protocol.PeerPolicyOff {
+		return protocol.PeerRolesResult{}, protocol.NewPeerDisabledError(
+			"peer collaboration is disabled by policy",
+			map[string]any{"project_id": projectID},
+		)
+	}
+
+	if c.roleMgr == nil {
+		return protocol.PeerRolesResult{Roles: []protocol.ResolvedModelRole{}}, nil
+	}
+	roles, err := c.roleMgr.ListPeerRoles(ctx)
+	if err != nil {
+		return protocol.PeerRolesResult{}, err
+	}
+	return protocol.PeerRolesResult{Roles: roles}, nil
+}
+
 // SpawnPeerSession spawns a managed child session within the caller's project enforcing
-// policy, worktree isolation, monotonic access-mode clamping, catalog model/effort validation,
-// lineage/hop-depth and fan-out caps, TOCTOU-safe cooldown, caller-anchored ask_on_wake
-// approval, and atomic rollback if initial prompt dispatch fails.
+// policy, role resolution, leaf-worker anti-recursion, worktree isolation, monotonic
+// access-mode clamping, catalog model/effort validation, lineage/hop-depth and atomic
+// active concurrency fan-out caps, caller-anchored ask_on_wake approval, parent subagent
+// running card telemetry + auto-sleep watcher, and atomic rollback on dispatch failure.
 func (c *PeerCoordinator) SpawnPeerSession(
 	ctx context.Context,
 	caller PeerCaller,
@@ -1423,16 +1584,57 @@ func (c *PeerCoordinator) SpawnPeerSession(
 		)
 	}
 
-	// 3. Harness validation.
-	harness := protocol.HarnessKind(strings.TrimSpace(string(params.Harness)))
-	if !harness.Valid() || harness == protocol.HarnessPTY {
-		return protocol.PeerSpawnResult{}, protocol.NewRPCError(
-			protocol.CodeInvalidParams,
-			protocol.ErrInvalidParams,
-			fmt.Sprintf("unsupported structured session harness %q", params.Harness),
-			map[string]any{"harness": string(params.Harness)},
-		)
+	// 2b. Leaf-worker anti-recursion guard: ephemeral/leaf subagents cannot spawn grandchildren.
+	if callerSess != nil && (callerSess.Ephemeral || c.isLeafWorker(fromSessionID)) {
+		return protocol.PeerSpawnResult{}, protocol.NewPeerHopLimitError(policy.MaxHopDepth, policy.MaxHopDepth+1)
 	}
+
+	// 3. Role or explicit Harness validation.
+	roleName := protocol.NormalizeRoleName(params.Role)
+	var (
+		harness               protocol.HarnessKind
+		roleDefaultModel      string
+		roleDefaultEffort     string
+		roleDefaultAccessMode protocol.AccessMode
+		ephemeral             bool
+	)
+	if roleName != "" {
+		if c.roleMgr == nil {
+			return protocol.PeerSpawnResult{}, protocol.NewRPCError(
+				protocol.CodeNotFound,
+				protocol.ErrRoleNotFound,
+				fmt.Sprintf("model role %q is unavailable (role manager not configured)", roleName),
+				map[string]any{"role": roleName},
+			)
+		}
+		resolvedRole, roleErr := c.roleMgr.ResolveForSpawn(ctx, roleName)
+		if roleErr != nil {
+			return protocol.PeerSpawnResult{}, roleErr
+		}
+		roleName = resolvedRole.Name
+		harness = resolvedRole.EffectiveTarget.Harness
+		roleDefaultModel = resolvedRole.EffectiveTarget.Model
+		roleDefaultEffort = resolvedRole.EffectiveTarget.Effort
+		roleDefaultAccessMode = resolvedRole.AccessMode
+		ephemeral = resolvedRole.Ephemeral
+		if params.Ephemeral != nil {
+			ephemeral = *params.Ephemeral
+		}
+	} else {
+		harness = protocol.HarnessKind(strings.TrimSpace(string(params.Harness)))
+		if !harness.Valid() || harness == protocol.HarnessPTY {
+			return protocol.PeerSpawnResult{}, protocol.NewRPCError(
+				protocol.CodeInvalidParams,
+				protocol.ErrInvalidParams,
+				fmt.Sprintf("unsupported structured session harness %q", params.Harness),
+				map[string]any{"harness": string(params.Harness)},
+			)
+		}
+		if params.Ephemeral != nil {
+			ephemeral = *params.Ephemeral
+		}
+	}
+	markLeafWorker := ephemeral || (params.LeafWorker != nil && *params.LeafWorker)
 
 	// 4. Worktree validation & default inheritance from caller.
 	targetWorktreeID := strings.TrimSpace(params.WorktreeID)
@@ -1477,7 +1679,11 @@ func (c *PeerCoordinator) SpawnPeerSession(
 	}
 
 	// 5. Monotonic AccessMode validation & privilege clamp.
-	targetMode := protocol.AccessMode(strings.TrimSpace(string(params.AccessMode)))
+	explicitMode := protocol.AccessMode(strings.TrimSpace(string(params.AccessMode)))
+	targetMode := explicitMode
+	if targetMode == "" && roleDefaultAccessMode != "" {
+		targetMode = roleDefaultAccessMode
+	}
 	if targetMode == "" {
 		if callerSess != nil && callerSess.AccessMode != "" {
 			targetMode = callerSess.AccessMode
@@ -1504,27 +1710,37 @@ func (c *PeerCoordinator) SpawnPeerSession(
 			callerRank = 1
 		}
 		if targetRank > callerRank {
-			return protocol.PeerSpawnResult{}, protocol.NewPeerScopeDeniedError(
-				fmt.Sprintf("cannot spawn child with higher access_mode %q than caller %q", targetMode, callerMode),
-				map[string]any{
-					"caller_access_mode": string(callerMode),
-					"target_access_mode": string(targetMode),
-				},
-			)
+			if explicitMode != "" {
+				return protocol.PeerSpawnResult{}, protocol.NewPeerScopeDeniedError(
+					fmt.Sprintf("cannot spawn child with higher access_mode %q than caller %q", targetMode, callerMode),
+					map[string]any{
+						"caller_access_mode": string(callerMode),
+						"target_access_mode": string(targetMode),
+					},
+				)
+			}
+			// Role default exceeded caller's access mode; clamp monotonically to caller's privilege.
+			targetMode = callerMode
 		}
 	}
 
 	// 6. ReasoningEffort & Model validation against current harness catalog.
 	requestedModel := strings.TrimSpace(params.Model)
+	if requestedModel == "" {
+		requestedModel = roleDefaultModel
+	}
 	requestedEffort := strings.TrimSpace(params.ReasoningEffort)
+	if requestedEffort == "" {
+		requestedEffort = roleDefaultEffort
+	}
 	if requestedEffort != "" {
 		normalized := adapter.NormalizeEffortLevel(requestedEffort)
 		if normalized == "" {
 			return protocol.PeerSpawnResult{}, protocol.NewRPCError(
 				protocol.CodeInvalidParams,
 				protocol.ErrInvalidParams,
-				fmt.Sprintf("invalid reasoning_effort %q (supported canonical levels: none, off, minimal, low, medium, high, xhigh, max, ultra)", params.ReasoningEffort),
-				map[string]any{"reasoning_effort": params.ReasoningEffort},
+				fmt.Sprintf("invalid reasoning_effort %q (supported canonical levels: none, off, minimal, low, medium, high, xhigh, max, ultra)", requestedEffort),
+				map[string]any{"reasoning_effort": requestedEffort},
 			)
 		}
 		requestedEffort = normalized
@@ -1592,10 +1808,10 @@ func (c *PeerCoordinator) SpawnPeerSession(
 				return protocol.PeerSpawnResult{}, protocol.NewRPCError(
 					protocol.CodeInvalidParams,
 					protocol.ErrInvalidParams,
-					fmt.Sprintf("unknown model %q for harness %q (available: %s%s)", params.Model, harness, strings.Join(preview, ", "), suffix),
+					fmt.Sprintf("unknown model %q for harness %q (available: %s%s)", requestedModel, harness, strings.Join(preview, ", "), suffix),
 					map[string]any{
 						"harness":          string(harness),
-						"model":            params.Model,
+						"model":            requestedModel,
 						"available_models": preview,
 					},
 				)
@@ -1637,7 +1853,7 @@ func (c *PeerCoordinator) SpawnPeerSession(
 		}
 	}
 
-	// 7. Depth, fork-bomb fan-out, and per-caller cooldown guardrails.
+	// 7. Depth & pre-approval active concurrency capacity check.
 	lineageDepth := 0
 	if fromSessionID != "" {
 		lineageDepth = c.computeLineageDepth(ctx, fromSessionID, policy.MaxHopDepth+2)
@@ -1651,90 +1867,9 @@ func (c *PeerCoordinator) SpawnPeerSession(
 		return protocol.PeerSpawnResult{}, protocol.NewPeerHopLimitError(policy.MaxHopDepth, nextHop)
 	}
 
-	activeSessions, listErr := c.store.ListSessions(ctx, projectID, false)
-	if listErr != nil {
-		return protocol.PeerSpawnResult{}, listErr
+	if _, capErr := c.checkSpawnCapacity(ctx, projectID, fromSessionID, false); capErr != nil {
+		return protocol.PeerSpawnResult{}, capErr
 	}
-	parentChildren := 0
-	projectSpawned := 0
-	for _, s := range activeSessions {
-		if pid := strings.TrimSpace(s.ParentSessionID); pid != "" {
-			projectSpawned++
-			if fromSessionID != "" && pid == fromSessionID {
-				parentChildren++
-			}
-		}
-	}
-	if fromSessionID != "" && parentChildren >= maxSpawnedChildrenPerParent {
-		return protocol.PeerSpawnResult{}, protocol.NewPeerRateLimitedError(
-			max(1, policy.WakeCooldownSec),
-			map[string]any{
-				"reason":          "max_children_per_parent",
-				"from_session_id": fromSessionID,
-				"active_children": parentChildren,
-				"limit":           maxSpawnedChildrenPerParent,
-			},
-		)
-	}
-	if projectSpawned >= maxActiveSpawnedPerProject {
-		return protocol.PeerSpawnResult{}, protocol.NewPeerRateLimitedError(
-			max(1, policy.WakeCooldownSec),
-			map[string]any{
-				"reason":         "max_spawned_per_project",
-				"project_id":     projectID,
-				"active_spawned": projectSpawned,
-				"limit":          maxActiveSpawnedPerProject,
-			},
-		)
-	}
-
-	// Atomic per-caller spawn cooldown reservation with rollback on failure/denial.
-	var (
-		spawnReserved  bool
-		spawnCommitted bool
-		prevSpawn      time.Time
-		hadPrevSpawn   bool
-		reservedAt     time.Time
-	)
-	if fromSessionID != "" && policy.WakeCooldownSec > 0 {
-		cooldown := time.Duration(policy.WakeCooldownSec) * time.Second
-		now := c.now()
-		c.mu.Lock()
-		last, hasLast := c.lastSpawn[fromSessionID]
-		if hasLast {
-			if elapsed := now.Sub(last); elapsed < cooldown {
-				c.mu.Unlock()
-				retryAfter := int(math.Ceil((cooldown - elapsed).Seconds()))
-				if retryAfter < 1 {
-					retryAfter = 1
-				}
-				return protocol.PeerSpawnResult{}, protocol.NewPeerRateLimitedError(retryAfter, map[string]any{
-					"action":          "peer_spawn",
-					"from_session_id": fromSessionID,
-				})
-			}
-		}
-		prevSpawn = last
-		hadPrevSpawn = hasLast
-		reservedAt = now
-		c.lastSpawn[fromSessionID] = reservedAt
-		spawnReserved = true
-		c.mu.Unlock()
-	}
-	defer func() {
-		if !spawnReserved || spawnCommitted {
-			return
-		}
-		c.mu.Lock()
-		if cur, ok := c.lastSpawn[fromSessionID]; ok && cur.Equal(reservedAt) {
-			if hadPrevSpawn {
-				c.lastSpawn[fromSessionID] = prevSpawn
-			} else {
-				delete(c.lastSpawn, fromSessionID)
-			}
-		}
-		c.mu.Unlock()
-	}()
 
 	// 8. Caller-anchored ask_on_wake approval gated on BoundaryPeerSpawn.
 	if policy.Policy == protocol.PeerPolicyAskOnWake && fromSessionID != "" {
@@ -1754,7 +1889,7 @@ func (c *PeerCoordinator) SpawnPeerSession(
 				)
 			}
 			callerTurnID := c.orch.ActiveTurnID(fromSessionID)
-			cmdDesc := formatPeerSpawnApprovalCommand(harness, resolvedModel, requestedEffort, params.CreateWorktree, worktreeBranch, params.Prompt)
+			cmdDesc := formatPeerSpawnApprovalCommand(roleName, harness, resolvedModel, requestedEffort, params.CreateWorktree, worktreeBranch, params.Prompt)
 			aprRes, aprErr := c.approvals.RequestApproval(ctx, protocol.ApprovalRequest{
 				SessionID:  fromSessionID, // MUST anchor on caller session!
 				TurnID:     callerTurnID,
@@ -1790,7 +1925,21 @@ func (c *PeerCoordinator) SpawnPeerSession(
 		}
 	}
 
-	// 9. Atomic create + optional initial prompt dispatch + PeerMsgSpawn audit/fanout.
+	// 8b. Atomic Zero-TOCTOU active concurrency slot reservation (no 5s spawn cooldown!).
+	spawnSlot, capErr := c.checkSpawnCapacity(ctx, projectID, fromSessionID, true)
+	if capErr != nil {
+		return protocol.PeerSpawnResult{}, capErr
+	}
+	var releaseSlotOnce sync.Once
+	releaseSlot := func() {
+		releaseSlotOnce.Do(func() {
+			c.releaseSpawnSlot(spawnSlot)
+		})
+	}
+	defer releaseSlot()
+
+	// 9. Atomic create + optional initial prompt dispatch + PeerMsgSpawn audit/fanout
+	//    + unified parent subagent worklog card & background auto-sleep watcher.
 	trimmedPrompt := strings.TrimSpace(params.Prompt)
 	childTitle := strings.TrimSpace(params.Title)
 	if childTitle == "" && trimmedPrompt != "" {
@@ -1802,6 +1951,8 @@ func (c *PeerCoordinator) SpawnPeerSession(
 	child, autoWT, autoRepoRoot, branchCreated, err := c.orch.CreateSessionWithOptions(ctx, protocol.CreateSessionParams{
 		ProjectID:       projectID,
 		ParentSessionID: fromSessionID,
+		Role:            roleName,
+		Ephemeral:       ephemeral,
 		WorktreeID:      targetWorktreeID,
 		CreateWorktree:  params.CreateWorktree,
 		WorktreeBranch:  worktreeBranch,
@@ -1816,8 +1967,23 @@ func (c *PeerCoordinator) SpawnPeerSession(
 	if err != nil {
 		return protocol.PeerSpawnResult{}, err
 	}
+	// Bind child.ID onto the reserved slot immediately so once StartPeerTurn marks child
+	// active in Orchestrator/SQLite, concurrent checkSpawnCapacity calls deduplicate by
+	// child.ID and can never double-count this spawn.
+	c.bindSpawnSlotChild(spawnSlot, child.ID)
+	if markLeafWorker {
+		c.setLeafWorker(child.ID)
+	}
 
+	var (
+		watchSub       *Subscription
+		cancelWatchSub func()
+	)
 	rollbackChild := func() {
+		if cancelWatchSub != nil {
+			cancelWatchSub()
+			cancelWatchSub = nil
+		}
 		c.orch.RollbackSpawnedSession(ctx, child.ID, autoRepoRoot, autoWT, branchCreated)
 		if c.presence != nil {
 			c.presence.NotifySessionRemoved(child.ID)
@@ -1865,20 +2031,41 @@ func (c *PeerCoordinator) SpawnPeerSession(
 		}
 	}
 
+	parentTurnID := ""
+	if fromSessionID != "" {
+		parentTurnID = c.orch.ActiveTurnID(fromSessionID)
+	}
+
 	dispatched := false
+	childTurnID := ""
+	needWatcher := trimmedPrompt != "" && c.hub != nil && (fromSessionID != "" || child.Ephemeral)
 	if trimmedPrompt != "" {
+		// Subscribe BEFORE StartPeerTurn so fast completions are never missed!
+		if needWatcher {
+			watchSub, cancelWatchSub = c.hub.Subscribe([]string{child.ID})
+		}
 		childPrompt := trimmedPrompt
 		if fromSessionID != "" {
-			childPrompt = formatPeerMessagePrompt(spawnMsg)
+			if child.Ephemeral {
+				childPrompt = formatEphemeralWorkerPrompt(trimmedPrompt, params.Artifacts)
+			} else {
+				childPrompt = formatPeerMessagePrompt(spawnMsg)
+			}
 		}
-		if _, startErr := c.orch.StartPeerTurn(ctx, protocol.StartTurnParams{
+		var startErr error
+		childTurnID, startErr = c.orch.StartPeerTurn(ctx, protocol.StartTurnParams{
 			SessionID: child.ID,
 			Prompt:    childPrompt,
-		}, nextHop); startErr != nil {
+		}, nextHop)
+		if startErr != nil {
 			rollbackChild()
 			return protocol.PeerSpawnResult{}, startErr
 		}
 		dispatched = true
+		// Release the in-flight reservation immediately now that the child is actively
+		// running and counted via Orchestrator/SQLite, preventing double-counting during
+		// parallel fan-outs.
+		releaseSlot()
 	}
 
 	var (
@@ -1909,16 +2096,44 @@ func (c *PeerCoordinator) SpawnPeerSession(
 		persistedPtr = &persisted
 	}
 
-	spawnCommitted = true
-	if fromSessionID != "" && policy.WakeCooldownSec > 0 {
-		ts := c.now()
-		c.mu.Lock()
-		c.lastSpawn[fromSessionID] = ts
-		c.mu.Unlock()
-	}
 	if fresh, gErr := c.store.GetSession(ctx, child.ID); gErr == nil {
 		child = fresh
 	}
+
+	// Emit parent's running subagent WorkLogEntry synchronously BEFORE starting the
+	// background watcher so "running" always precedes "done"|"failed" in parent's event log.
+	if dispatched && needWatcher {
+		entryID := "peer_spawn_" + child.ID
+		boundedPrompt := trimmedPrompt
+		if len(boundedPrompt) > maxSubagentPromptMetaBytes {
+			boundedPrompt = truncateUTF8Bytes(boundedPrompt, maxSubagentPromptMetaBytes)
+		}
+		if fromSessionID != "" && c.store != nil && c.hub != nil {
+			initWL := protocol.WorkLogPayload{
+				EntryID: entryID,
+				TurnID:  parentTurnID,
+				Kind:    "subagent",
+				Title:   child.Title,
+				Status:  "running",
+				Subagent: &protocol.SubagentRunMeta{
+					ChildSessionID:  child.ID,
+					Role:            child.Role,
+					Harness:         child.Harness,
+					Model:           child.Model,
+					ReasoningEffort: child.ReasoningEffort,
+					Ephemeral:       child.Ephemeral,
+					Prompt:          boundedPrompt,
+				},
+			}
+			if env, evErr := c.store.AppendEvent(ctx, fromSessionID, parentTurnID, protocol.EventWorkLogEntry, initWL); evErr == nil {
+				c.hub.Publish(env)
+			}
+		}
+		c.startSubagentWatcher(watchSub, cancelWatchSub, fromSessionID, parentTurnID, entryID, child, childTurnID, boundedPrompt)
+	} else if cancelWatchSub != nil {
+		cancelWatchSub()
+	}
+
 	if c.presence != nil {
 		c.presence.Sync(ctx)
 	}
@@ -1930,6 +2145,175 @@ func (c *PeerCoordinator) SpawnPeerSession(
 		HopDepth:     nextHop,
 		DeliveredSeq: deliveredSeq,
 	}, nil
+}
+
+func (c *PeerCoordinator) checkSpawnCapacity(ctx context.Context, projectID, fromSessionID string, reserve bool) (*inFlightSpawnSlot, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	activeSessions, err := c.store.ListSessions(ctx, projectID, false)
+	if err != nil {
+		return nil, err
+	}
+	countedChildIDs := make(map[string]struct{}, len(activeSessions))
+	activeParent := 0
+	activeProject := 0
+	for _, s := range activeSessions {
+		pid := strings.TrimSpace(s.ParentSessionID)
+		if pid == "" {
+			continue
+		}
+		isActive := s.Status.IsWorking() || (c.orch != nil && c.orch.IsSessionRunning(s.ID))
+		if !isActive {
+			continue
+		}
+		countedChildIDs[s.ID] = struct{}{}
+		activeProject++
+		if fromSessionID != "" && pid == fromSessionID {
+			activeParent++
+		}
+	}
+	for slot := range c.inFlightSpawns {
+		if slot == nil || slot.projectID != projectID {
+			continue
+		}
+		if slot.childID != "" {
+			if _, alreadyCounted := countedChildIDs[slot.childID]; alreadyCounted {
+				continue
+			}
+		}
+		activeProject++
+		if fromSessionID != "" && slot.fromSessionID == fromSessionID {
+			activeParent++
+		}
+	}
+	if fromSessionID != "" && activeParent >= maxActiveChildrenPerParent {
+		return nil, protocol.NewPeerRateLimitedError(
+			1,
+			map[string]any{
+				"reason":          "max_children_per_parent",
+				"from_session_id": fromSessionID,
+				"active_children": activeParent,
+				"limit":           maxActiveChildrenPerParent,
+			},
+		)
+	}
+	if activeProject >= maxActiveSpawnedPerProject {
+		return nil, protocol.NewPeerRateLimitedError(
+			1,
+			map[string]any{
+				"reason":         "max_spawned_per_project",
+				"project_id":     projectID,
+				"active_spawned": activeProject,
+				"limit":          maxActiveSpawnedPerProject,
+			},
+		)
+	}
+	if reserve {
+		slot := &inFlightSpawnSlot{
+			projectID:     projectID,
+			fromSessionID: fromSessionID,
+		}
+		c.inFlightSpawns[slot] = struct{}{}
+		return slot, nil
+	}
+	return nil, nil
+}
+
+func (c *PeerCoordinator) bindSpawnSlotChild(slot *inFlightSpawnSlot, childID string) {
+	if slot == nil || strings.TrimSpace(childID) == "" {
+		return
+	}
+	c.mu.Lock()
+	slot.childID = strings.TrimSpace(childID)
+	c.mu.Unlock()
+}
+
+func (c *PeerCoordinator) releaseSpawnSlot(slot *inFlightSpawnSlot) {
+	if slot == nil {
+		return
+	}
+	c.mu.Lock()
+	delete(c.inFlightSpawns, slot)
+	c.mu.Unlock()
+}
+
+func (c *PeerCoordinator) startSubagentWatcher(
+	sub *Subscription,
+	cancelSub func(),
+	parentID string,
+	parentTurnID string,
+	entryID string,
+	child protocol.Session,
+	childTurnID string,
+	prompt string,
+) {
+	if sub == nil {
+		return
+	}
+	var wtPath, projRoot string
+	if child.SourceContext != nil {
+		wtPath = strings.TrimSpace(child.SourceContext.WorktreePath)
+		projRoot = strings.TrimSpace(child.SourceContext.RepoRoot)
+	}
+	var resolver protocol.PricingResolver
+	if c.orch != nil {
+		resolver = c.orch.PricingResolver()
+	}
+
+	w := &subagentWatcher{
+		coord:        c,
+		parentID:     parentID,
+		parentTurnID: parentTurnID,
+		entryID:      entryID,
+		child:        child,
+		childTurnID:  childTurnID,
+		prompt:       prompt,
+		sub:          sub,
+		subCancel:    cancelSub,
+		tracker:      newSubagentTurnTracker(child.Harness, child.Model, wtPath, projRoot, resolver, time.Now().UTC()),
+		stopCh:       make(chan struct{}),
+	}
+
+	c.mu.Lock()
+	if c.closing || c.bgCtx.Err() != nil {
+		c.mu.Unlock()
+		w.cancel()
+		return
+	}
+	c.subagentWatchers[child.ID] = w
+	c.bgWG.Add(1)
+	c.mu.Unlock()
+
+	go w.run()
+}
+
+func (c *PeerCoordinator) enrichWaitResult(ctx context.Context, targetID string, res *protocol.PeerWaitResult) {
+	if c == nil || res == nil || strings.TrimSpace(targetID) == "" || c.store == nil {
+		return
+	}
+	var resolver protocol.PricingResolver
+	if c.orch != nil {
+		resolver = c.orch.PricingResolver()
+	}
+	outcome, ok := extractLatestTurnTelemetry(ctx, c.store, resolver, targetID, res.Presence)
+	if !ok {
+		return
+	}
+	res.FinalReply = outcome.FinalReply
+	res.ChangedFiles = outcome.ChangedFiles
+	res.DurationMs = outcome.DurationMs
+	res.TokensPerSec = outcome.TokensPerSec
+	res.TTFTMs = outcome.TTFTMs
+	res.Usage = outcome.Usage
+}
+
+func formatEphemeralWorkerPrompt(body string, artifacts []string) string {
+	cleanBody := sanitizeHandoffText(strings.TrimSpace(body))
+	if len(artifacts) == 0 {
+		return cleanBody
+	}
+	return cleanBody + "\n<artifacts>" + sanitizeHandoffText(strings.Join(artifacts, ", ")) + "</artifacts>"
 }
 
 func accessModeRank(mode protocol.AccessMode) (int, bool) {
@@ -1977,6 +2361,7 @@ func (c *PeerCoordinator) computeLineageDepth(ctx context.Context, sessionID str
 }
 
 func formatPeerSpawnApprovalCommand(
+	role string,
 	harness protocol.HarnessKind,
 	model string,
 	effort string,
@@ -1986,6 +2371,9 @@ func formatPeerSpawnApprovalCommand(
 ) string {
 	var b strings.Builder
 	b.WriteString("peer.spawn ")
+	if role != "" {
+		fmt.Fprintf(&b, "--role %s ", role)
+	}
 	b.WriteString(string(harness))
 	if model != "" || effort != "" {
 		b.WriteString(" (")
@@ -2228,6 +2616,8 @@ func (c *PeerCoordinator) snapshotSessionPresence(ctx context.Context, sessionID
 			p.Title = sess.Title
 			p.Harness = sess.Harness
 			p.Model = sess.Model
+			p.Role = sess.Role
+			p.Ephemeral = sess.Ephemeral
 			p.WorktreeID = sess.WorktreeID
 			if p.Status == "" {
 				p.Status = sess.Status

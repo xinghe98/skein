@@ -116,6 +116,12 @@ enum class SkeinStringKey(val id: String) {
     COLLAB_SECTION_COUNT_OTHER("collab_section_count_other"),
     COLLAB_SECTION_DELIVERABLE("collab_section_deliverable"),
     COLLAB_SUBTASKS_HEADER("collab_subtasks_header"),
+    COLLAB_TELEMETRY_CACHED("collab_telemetry_cached"),
+    COLLAB_TELEMETRY_EPHEMERAL("collab_telemetry_ephemeral"),
+    COLLAB_TELEMETRY_IN("collab_telemetry_in"),
+    COLLAB_TELEMETRY_OUT("collab_telemetry_out"),
+    COLLAB_TELEMETRY_REASONING("collab_telemetry_reasoning"),
+    COLLAB_TELEMETRY_TTFT("collab_telemetry_ttft"),
     COLLAB_TYPE_GENERALIST("collab_type_generalist"),
     COLLAB_TYPE_IMAGE("collab_type_image"),
     COLLAB_TYPE_RESEARCH("collab_type_research"),
@@ -536,6 +542,7 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_APPROVAL_POLICY_DESC("settings_approval_policy_desc"),
     SETTINGS_APPROVAL_POLICY_LABEL("settings_approval_policy_label"),
     SETTINGS_CATEGORY_HOSTS("settings_category_hosts"),
+    SETTINGS_CATEGORY_MODEL_ROLES("settings_category_model_roles"),
     SETTINGS_CATEGORY_NOTIFICATIONS("settings_category_notifications"),
     SETTINGS_CATEGORY_TROUBLESHOOTING("settings_category_troubleshooting"),
     SETTINGS_DEFAULT_ACCESS_LABEL("settings_default_access_label"),
@@ -612,6 +619,59 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_PROJECTS_ADD_BTN("settings_projects_add_btn"),
     SETTINGS_PROJECTS_EMPTY("settings_projects_empty"),
     SETTINGS_PROTOCOL_LABEL("settings_protocol_label"),
+    SETTINGS_ROLES_ADD_CUSTOM("settings_roles_add_custom"),
+    SETTINGS_ROLES_BUILTIN_SECTION("settings_roles_builtin_section"),
+    SETTINGS_ROLES_CUSTOM_EMPTY("settings_roles_custom_empty"),
+    SETTINGS_ROLES_CUSTOM_SECTION("settings_roles_custom_section"),
+    SETTINGS_ROLES_DESC_DEFAULT("settings_roles_desc_default"),
+    SETTINGS_ROLES_DESC_FAST("settings_roles_desc_fast"),
+    SETTINGS_ROLES_DESC_PLAN("settings_roles_desc_plan"),
+    SETTINGS_ROLES_DESC_REVIEW("settings_roles_desc_review"),
+    SETTINGS_ROLES_EDITOR_ACCESS_DEFAULT("settings_roles_editor_access_default"),
+    SETTINGS_ROLES_EDITOR_ACCESS_LABEL("settings_roles_editor_access_label"),
+    SETTINGS_ROLES_EDITOR_CANCEL("settings_roles_editor_cancel"),
+    SETTINGS_ROLES_EDITOR_CLEAR("settings_roles_editor_clear"),
+    SETTINGS_ROLES_EDITOR_CUSTOM_MODEL_PLACEHOLDER("settings_roles_editor_custom_model_placeholder"),
+    SETTINGS_ROLES_EDITOR_DELETE("settings_roles_editor_delete"),
+    SETTINGS_ROLES_EDITOR_EDIT_TITLE("settings_roles_editor_edit_title"),
+    SETTINGS_ROLES_EDITOR_EFFORT_DEFAULT("settings_roles_editor_effort_default"),
+    SETTINGS_ROLES_EDITOR_EFFORT_LABEL("settings_roles_editor_effort_label"),
+    SETTINGS_ROLES_EDITOR_EPHEMERAL_SUBTITLE("settings_roles_editor_ephemeral_subtitle"),
+    SETTINGS_ROLES_EDITOR_EPHEMERAL_TITLE("settings_roles_editor_ephemeral_title"),
+    SETTINGS_ROLES_EDITOR_FALLBACK_ADD("settings_roles_editor_fallback_add"),
+    SETTINGS_ROLES_EDITOR_FALLBACK_EMPTY("settings_roles_editor_fallback_empty"),
+    SETTINGS_ROLES_EDITOR_FALLBACK_REMOVE("settings_roles_editor_fallback_remove"),
+    SETTINGS_ROLES_EDITOR_FALLBACK_SECTION("settings_roles_editor_fallback_section"),
+    SETTINGS_ROLES_EDITOR_HARNESS_LABEL("settings_roles_editor_harness_label"),
+    SETTINGS_ROLES_EDITOR_HARNESS_REQUIRED("settings_roles_editor_harness_required"),
+    SETTINGS_ROLES_EDITOR_MODEL_LABEL("settings_roles_editor_model_label"),
+    SETTINGS_ROLES_EDITOR_NAME_DUPLICATE("settings_roles_editor_name_duplicate"),
+    SETTINGS_ROLES_EDITOR_NAME_HINT("settings_roles_editor_name_hint"),
+    SETTINGS_ROLES_EDITOR_NAME_INVALID("settings_roles_editor_name_invalid"),
+    SETTINGS_ROLES_EDITOR_NAME_LABEL("settings_roles_editor_name_label"),
+    SETTINGS_ROLES_EDITOR_NEW_TITLE("settings_roles_editor_new_title"),
+    SETTINGS_ROLES_EDITOR_PRIMARY_SECTION("settings_roles_editor_primary_section"),
+    SETTINGS_ROLES_EDITOR_SAVE("settings_roles_editor_save"),
+    SETTINGS_ROLES_EDITOR_SAVING("settings_roles_editor_saving"),
+    SETTINGS_ROLES_EDITOR_WHEN_LABEL("settings_roles_editor_when_label"),
+    SETTINGS_ROLES_EDITOR_WHEN_PLACEHOLDER("settings_roles_editor_when_placeholder"),
+    SETTINGS_ROLES_EPHEMERAL_TAG("settings_roles_ephemeral_tag"),
+    SETTINGS_ROLES_FALLBACK_ACTIVE("settings_roles_fallback_active"),
+    SETTINGS_ROLES_FALLBACK_COUNT("settings_roles_fallback_count"),
+    SETTINGS_ROLES_HOST_SECTION("settings_roles_host_section"),
+    SETTINGS_ROLES_LOAD_FAILED("settings_roles_load_failed"),
+    SETTINGS_ROLES_NO_LIVE_HOST("settings_roles_no_live_host"),
+    SETTINGS_ROLES_REASON_EFFORT_UNSUPPORTED("settings_roles_reason_effort_unsupported"),
+    SETTINGS_ROLES_REASON_HARNESS_UNAVAILABLE("settings_roles_reason_harness_unavailable"),
+    SETTINGS_ROLES_REASON_MODEL_UNAVAILABLE("settings_roles_reason_model_unavailable"),
+    SETTINGS_ROLES_REASON_UNSUPPORTED_HARNESS("settings_roles_reason_unsupported_harness"),
+    SETTINGS_ROLES_REFRESH("settings_roles_refresh"),
+    SETTINGS_ROLES_SAVE_FAILED("settings_roles_save_failed"),
+    SETTINGS_ROLES_SAVED_TOAST("settings_roles_saved_toast"),
+    SETTINGS_ROLES_SUMMARY_CONFIGURED("settings_roles_summary_configured"),
+    SETTINGS_ROLES_SUMMARY_CONFIGURED_WITH_CUSTOM("settings_roles_summary_configured_with_custom"),
+    SETTINGS_ROLES_UNAVAILABLE("settings_roles_unavailable"),
+    SETTINGS_ROLES_UNCONFIGURED("settings_roles_unconfigured"),
     SETTINGS_SCHEMA_VERSION("settings_schema_version"),
     SETTINGS_SECTION_ABOUT("settings_section_about"),
     SETTINGS_SECTION_APPEARANCE("settings_section_appearance"),
@@ -661,6 +721,7 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_HARNESS_UNKNOWN("sidebar_harness_unknown"),
     SIDEBAR_HOST_LOCAL("sidebar_host_local"),
     SIDEBAR_JUMP_NEEDS_YOU("sidebar_jump_needs_you"),
+    SIDEBAR_LAST_TURN_HARNESS_CD("sidebar_last_turn_harness_cd"),
     SIDEBAR_NEEDS_YOU_COUNT("sidebar_needs_you_count"),
     SIDEBAR_NEW_THREAD("sidebar_new_thread"),
     SIDEBAR_NO_PROJECT("sidebar_no_project"),
@@ -1064,6 +1125,12 @@ object SkeinStr {
     const val collab_section_count_other: String = "collab_section_count_other"
     const val collab_section_deliverable: String = "collab_section_deliverable"
     const val collab_subtasks_header: String = "collab_subtasks_header"
+    const val collab_telemetry_cached: String = "collab_telemetry_cached"
+    const val collab_telemetry_ephemeral: String = "collab_telemetry_ephemeral"
+    const val collab_telemetry_in: String = "collab_telemetry_in"
+    const val collab_telemetry_out: String = "collab_telemetry_out"
+    const val collab_telemetry_reasoning: String = "collab_telemetry_reasoning"
+    const val collab_telemetry_ttft: String = "collab_telemetry_ttft"
     const val collab_type_generalist: String = "collab_type_generalist"
     const val collab_type_image: String = "collab_type_image"
     const val collab_type_research: String = "collab_type_research"
@@ -1484,6 +1551,7 @@ object SkeinStr {
     const val settings_approval_policy_desc: String = "settings_approval_policy_desc"
     const val settings_approval_policy_label: String = "settings_approval_policy_label"
     const val settings_category_hosts: String = "settings_category_hosts"
+    const val settings_category_model_roles: String = "settings_category_model_roles"
     const val settings_category_notifications: String = "settings_category_notifications"
     const val settings_category_troubleshooting: String = "settings_category_troubleshooting"
     const val settings_default_access_label: String = "settings_default_access_label"
@@ -1560,6 +1628,59 @@ object SkeinStr {
     const val settings_projects_add_btn: String = "settings_projects_add_btn"
     const val settings_projects_empty: String = "settings_projects_empty"
     const val settings_protocol_label: String = "settings_protocol_label"
+    const val settings_roles_add_custom: String = "settings_roles_add_custom"
+    const val settings_roles_builtin_section: String = "settings_roles_builtin_section"
+    const val settings_roles_custom_empty: String = "settings_roles_custom_empty"
+    const val settings_roles_custom_section: String = "settings_roles_custom_section"
+    const val settings_roles_desc_default: String = "settings_roles_desc_default"
+    const val settings_roles_desc_fast: String = "settings_roles_desc_fast"
+    const val settings_roles_desc_plan: String = "settings_roles_desc_plan"
+    const val settings_roles_desc_review: String = "settings_roles_desc_review"
+    const val settings_roles_editor_access_default: String = "settings_roles_editor_access_default"
+    const val settings_roles_editor_access_label: String = "settings_roles_editor_access_label"
+    const val settings_roles_editor_cancel: String = "settings_roles_editor_cancel"
+    const val settings_roles_editor_clear: String = "settings_roles_editor_clear"
+    const val settings_roles_editor_custom_model_placeholder: String = "settings_roles_editor_custom_model_placeholder"
+    const val settings_roles_editor_delete: String = "settings_roles_editor_delete"
+    const val settings_roles_editor_edit_title: String = "settings_roles_editor_edit_title"
+    const val settings_roles_editor_effort_default: String = "settings_roles_editor_effort_default"
+    const val settings_roles_editor_effort_label: String = "settings_roles_editor_effort_label"
+    const val settings_roles_editor_ephemeral_subtitle: String = "settings_roles_editor_ephemeral_subtitle"
+    const val settings_roles_editor_ephemeral_title: String = "settings_roles_editor_ephemeral_title"
+    const val settings_roles_editor_fallback_add: String = "settings_roles_editor_fallback_add"
+    const val settings_roles_editor_fallback_empty: String = "settings_roles_editor_fallback_empty"
+    const val settings_roles_editor_fallback_remove: String = "settings_roles_editor_fallback_remove"
+    const val settings_roles_editor_fallback_section: String = "settings_roles_editor_fallback_section"
+    const val settings_roles_editor_harness_label: String = "settings_roles_editor_harness_label"
+    const val settings_roles_editor_harness_required: String = "settings_roles_editor_harness_required"
+    const val settings_roles_editor_model_label: String = "settings_roles_editor_model_label"
+    const val settings_roles_editor_name_duplicate: String = "settings_roles_editor_name_duplicate"
+    const val settings_roles_editor_name_hint: String = "settings_roles_editor_name_hint"
+    const val settings_roles_editor_name_invalid: String = "settings_roles_editor_name_invalid"
+    const val settings_roles_editor_name_label: String = "settings_roles_editor_name_label"
+    const val settings_roles_editor_new_title: String = "settings_roles_editor_new_title"
+    const val settings_roles_editor_primary_section: String = "settings_roles_editor_primary_section"
+    const val settings_roles_editor_save: String = "settings_roles_editor_save"
+    const val settings_roles_editor_saving: String = "settings_roles_editor_saving"
+    const val settings_roles_editor_when_label: String = "settings_roles_editor_when_label"
+    const val settings_roles_editor_when_placeholder: String = "settings_roles_editor_when_placeholder"
+    const val settings_roles_ephemeral_tag: String = "settings_roles_ephemeral_tag"
+    const val settings_roles_fallback_active: String = "settings_roles_fallback_active"
+    const val settings_roles_fallback_count: String = "settings_roles_fallback_count"
+    const val settings_roles_host_section: String = "settings_roles_host_section"
+    const val settings_roles_load_failed: String = "settings_roles_load_failed"
+    const val settings_roles_no_live_host: String = "settings_roles_no_live_host"
+    const val settings_roles_reason_effort_unsupported: String = "settings_roles_reason_effort_unsupported"
+    const val settings_roles_reason_harness_unavailable: String = "settings_roles_reason_harness_unavailable"
+    const val settings_roles_reason_model_unavailable: String = "settings_roles_reason_model_unavailable"
+    const val settings_roles_reason_unsupported_harness: String = "settings_roles_reason_unsupported_harness"
+    const val settings_roles_refresh: String = "settings_roles_refresh"
+    const val settings_roles_save_failed: String = "settings_roles_save_failed"
+    const val settings_roles_saved_toast: String = "settings_roles_saved_toast"
+    const val settings_roles_summary_configured: String = "settings_roles_summary_configured"
+    const val settings_roles_summary_configured_with_custom: String = "settings_roles_summary_configured_with_custom"
+    const val settings_roles_unavailable: String = "settings_roles_unavailable"
+    const val settings_roles_unconfigured: String = "settings_roles_unconfigured"
     const val settings_schema_version: String = "settings_schema_version"
     const val settings_section_about: String = "settings_section_about"
     const val settings_section_appearance: String = "settings_section_appearance"
@@ -1609,6 +1730,7 @@ object SkeinStr {
     const val sidebar_harness_unknown: String = "sidebar_harness_unknown"
     const val sidebar_host_local: String = "sidebar_host_local"
     const val sidebar_jump_needs_you: String = "sidebar_jump_needs_you"
+    const val sidebar_last_turn_harness_cd: String = "sidebar_last_turn_harness_cd"
     const val sidebar_needs_you_count: String = "sidebar_needs_you_count"
     const val sidebar_new_thread: String = "sidebar_new_thread"
     const val sidebar_no_project: String = "sidebar_no_project"
@@ -1978,7 +2100,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(936) {
+    private fun buildEnUs(): Map<String, String> = buildMap(997) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2091,6 +2213,12 @@ object SkeinStringCatalog {
         put("collab_section_count_other", "%1\$d colleagues")
         put("collab_section_deliverable", "Deliverable")
         put("collab_subtasks_header", "Parallel tasks (%1\$d)")
+        put("collab_telemetry_cached", "%1\$s cached")
+        put("collab_telemetry_ephemeral", "Ephemeral")
+        put("collab_telemetry_in", "%1\$s in")
+        put("collab_telemetry_out", "%1\$s out")
+        put("collab_telemetry_reasoning", "%1\$s reasoning")
+        put("collab_telemetry_ttft", "TTFT %1\$s")
         put("collab_type_generalist", "Generalist")
         put("collab_type_image", "Image generation")
         put("collab_type_research", "Read-only research")
@@ -2511,6 +2639,7 @@ object SkeinStringCatalog {
         put("settings_approval_policy_desc", "Boundary mode auto-approves workspace edits in Auto-Edit sessions while escalating network, secrets, and external paths.")
         put("settings_approval_policy_label", "Approval Policy")
         put("settings_category_hosts", "Hosts & Pairing")
+        put("settings_category_model_roles", "Model Roles")
         put("settings_category_notifications", "Notifications")
         put("settings_category_troubleshooting", "Troubleshooting")
         put("settings_default_access_label", "Default Access Mode")
@@ -2587,6 +2716,59 @@ object SkeinStringCatalog {
         put("settings_projects_add_btn", "Open Project")
         put("settings_projects_empty", "No projects opened on connected hosts yet.")
         put("settings_protocol_label", "Protocol Schema")
+        put("settings_roles_add_custom", "Add Role")
+        put("settings_roles_builtin_section", "Built-in Roles")
+        put("settings_roles_custom_empty", "No custom roles yet. Add specialized roles for subagents or targeted workflows.")
+        put("settings_roles_custom_section", "Custom Roles")
+        put("settings_roles_desc_default", "Primary model for new threads and general work")
+        put("settings_roles_desc_fast", "Low-latency helper for quick lookups and triage")
+        put("settings_roles_desc_plan", "Deep reasoning for multi-step plans before editing")
+        put("settings_roles_desc_review", "Read-only verification, diff audit, and risk checks")
+        put("settings_roles_editor_access_default", "Default")
+        put("settings_roles_editor_access_label", "Access Mode")
+        put("settings_roles_editor_cancel", "Cancel")
+        put("settings_roles_editor_clear", "Clear Binding")
+        put("settings_roles_editor_custom_model_placeholder", "Optional model ID (leave blank for harness default)")
+        put("settings_roles_editor_delete", "Delete Role")
+        put("settings_roles_editor_edit_title", "Configure %1\$s")
+        put("settings_roles_editor_effort_default", "Default")
+        put("settings_roles_editor_effort_label", "Reasoning Effort")
+        put("settings_roles_editor_ephemeral_subtitle", "Hide from main thread list and sleep automatically after finishing.")
+        put("settings_roles_editor_ephemeral_title", "Ephemeral session")
+        put("settings_roles_editor_fallback_add", "Add Fallback")
+        put("settings_roles_editor_fallback_empty", "No fallback target configured.")
+        put("settings_roles_editor_fallback_remove", "Remove fallback")
+        put("settings_roles_editor_fallback_section", "Fallback Targets")
+        put("settings_roles_editor_harness_label", "Harness")
+        put("settings_roles_editor_harness_required", "Choose a harness or model before saving.")
+        put("settings_roles_editor_model_label", "Model")
+        put("settings_roles_editor_name_duplicate", "A role with this slug already exists.")
+        put("settings_roles_editor_name_hint", "e.g. security, docs_writer (a-z, 0-9, -, _)")
+        put("settings_roles_editor_name_invalid", "Use 1-32 characters: start with a-z or 0-9, followed by a-z, 0-9, -, or _.")
+        put("settings_roles_editor_name_label", "Role slug")
+        put("settings_roles_editor_new_title", "New Custom Role")
+        put("settings_roles_editor_primary_section", "Primary Model")
+        put("settings_roles_editor_save", "Save Role")
+        put("settings_roles_editor_saving", "Saving…")
+        put("settings_roles_editor_when_label", "Routing hint (when to use)")
+        put("settings_roles_editor_when_placeholder", "Describe when agents should pick this role (max 160 chars)")
+        put("settings_roles_ephemeral_tag", "Ephemeral")
+        put("settings_roles_fallback_active", "Fallback active")
+        put("settings_roles_fallback_count", "%1\$d fallback")
+        put("settings_roles_host_section", "Target Host")
+        put("settings_roles_load_failed", "Could not load model roles: %1\$s")
+        put("settings_roles_no_live_host", "Connect a host to configure model roles.")
+        put("settings_roles_reason_effort_unsupported", "Effort unsupported")
+        put("settings_roles_reason_harness_unavailable", "Harness unavailable")
+        put("settings_roles_reason_model_unavailable", "Model unavailable")
+        put("settings_roles_reason_unsupported_harness", "Unsupported harness")
+        put("settings_roles_refresh", "Refresh")
+        put("settings_roles_save_failed", "Could not save model roles: %1\$s")
+        put("settings_roles_saved_toast", "Model roles updated.")
+        put("settings_roles_summary_configured", "%1\$d/%2\$d built-in")
+        put("settings_roles_summary_configured_with_custom", "%1\$d/%2\$d + %3\$d custom")
+        put("settings_roles_unavailable", "Unavailable")
+        put("settings_roles_unconfigured", "Not configured")
         put("settings_schema_version", "Protocol Schema: %1\$s")
         put("settings_section_about", "About")
         put("settings_section_appearance", "Appearance")
@@ -2636,6 +2818,7 @@ object SkeinStringCatalog {
         put("sidebar_harness_unknown", "Other")
         put("sidebar_host_local", "Local")
         put("sidebar_jump_needs_you", "Next Needs You")
+        put("sidebar_last_turn_harness_cd", "Last turn: %1\$s")
         put("sidebar_needs_you_count", "%1\$d needs you")
         put("sidebar_new_thread", "New thread")
         put("sidebar_no_project", "No project")
@@ -2917,7 +3100,7 @@ object SkeinStringCatalog {
         put("workspace_wide_reading_on", "Wide reading")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(936) {
+    private fun buildZhCn(): Map<String, String> = buildMap(997) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3030,6 +3213,12 @@ object SkeinStringCatalog {
         put("collab_section_count_other", "%1\$d 位协作者")
         put("collab_section_deliverable", "需要回传")
         put("collab_subtasks_header", "并行分工（%1\$d 项）")
+        put("collab_telemetry_cached", "缓存 %1\$s")
+        put("collab_telemetry_ephemeral", "临时")
+        put("collab_telemetry_in", "输入 %1\$s")
+        put("collab_telemetry_out", "输出 %1\$s")
+        put("collab_telemetry_reasoning", "推理 %1\$s")
+        put("collab_telemetry_ttft", "首字 %1\$s")
         put("collab_type_generalist", "全能协作者")
         put("collab_type_image", "图像生成")
         put("collab_type_research", "只读调研")
@@ -3450,6 +3639,7 @@ object SkeinStringCatalog {
         put("settings_approval_policy_desc", "边界模式在自动编辑会话中静默放行工作区内修改，对外网、敏感凭证与越界路径统一送入待审队列。")
         put("settings_approval_policy_label", "审批策略")
         put("settings_category_hosts", "主机与配对")
+        put("settings_category_model_roles", "模型角色")
         put("settings_category_notifications", "通知")
         put("settings_category_troubleshooting", "故障排查")
         put("settings_default_access_label", "默认访问权限")
@@ -3526,6 +3716,59 @@ object SkeinStringCatalog {
         put("settings_projects_add_btn", "打开项目")
         put("settings_projects_empty", "已连接主机上暂无已打开的项目。")
         put("settings_protocol_label", "协议版本")
+        put("settings_roles_add_custom", "新建角色")
+        put("settings_roles_builtin_section", "内置角色")
+        put("settings_roles_custom_empty", "暂无自定义角色。可为子任务或专项工作流创建角色。")
+        put("settings_roles_custom_section", "自定义角色")
+        put("settings_roles_desc_default", "新建会话与常规任务的主力模型")
+        put("settings_roles_desc_fast", "快速检索与轻量分诊的低延迟助手")
+        put("settings_roles_desc_plan", "改动前的多步规划与深度推理")
+        put("settings_roles_desc_review", "只读复核、差异审计与风险检查")
+        put("settings_roles_editor_access_default", "默认")
+        put("settings_roles_editor_access_label", "访问模式")
+        put("settings_roles_editor_cancel", "取消")
+        put("settings_roles_editor_clear", "清除绑定")
+        put("settings_roles_editor_custom_model_placeholder", "可选模型 ID（留空使用引擎默认模型）")
+        put("settings_roles_editor_delete", "删除角色")
+        put("settings_roles_editor_edit_title", "配置 %1\$s")
+        put("settings_roles_editor_effort_default", "默认")
+        put("settings_roles_editor_effort_label", "推理强度")
+        put("settings_roles_editor_ephemeral_subtitle", "不显示在主会话列表，完成后自动休眠。")
+        put("settings_roles_editor_ephemeral_title", "临时会话生命周期")
+        put("settings_roles_editor_fallback_add", "添加回退")
+        put("settings_roles_editor_fallback_empty", "未配置回退目标。")
+        put("settings_roles_editor_fallback_remove", "移除回退")
+        put("settings_roles_editor_fallback_section", "回退目标")
+        put("settings_roles_editor_harness_label", "引擎")
+        put("settings_roles_editor_harness_required", "保存前请先选择引擎或模型。")
+        put("settings_roles_editor_model_label", "模型")
+        put("settings_roles_editor_name_duplicate", "该角色标识已存在。")
+        put("settings_roles_editor_name_hint", "如 security、docs_writer（小写字母、数字、-、_）")
+        put("settings_roles_editor_name_invalid", "需 1-32 位：以小写字母或数字开头，仅含小写字母、数字、- 或 _。")
+        put("settings_roles_editor_name_label", "角色标识")
+        put("settings_roles_editor_new_title", "新建自定义角色")
+        put("settings_roles_editor_primary_section", "首选模型")
+        put("settings_roles_editor_save", "保存角色")
+        put("settings_roles_editor_saving", "保存中…")
+        put("settings_roles_editor_when_label", "路由说明（适用场景）")
+        put("settings_roles_editor_when_placeholder", "说明何时选用此角色（最多 160 字）")
+        put("settings_roles_ephemeral_tag", "临时会话")
+        put("settings_roles_fallback_active", "已启用回退")
+        put("settings_roles_fallback_count", "%1\$d 个回退")
+        put("settings_roles_host_section", "目标主机")
+        put("settings_roles_load_failed", "加载模型角色失败：%1\$s")
+        put("settings_roles_no_live_host", "请先连接主机以配置模型角色。")
+        put("settings_roles_reason_effort_unsupported", "不支持该推理强度")
+        put("settings_roles_reason_harness_unavailable", "引擎不可用")
+        put("settings_roles_reason_model_unavailable", "模型不可用")
+        put("settings_roles_reason_unsupported_harness", "不支持的引擎")
+        put("settings_roles_refresh", "刷新")
+        put("settings_roles_save_failed", "保存模型角色失败：%1\$s")
+        put("settings_roles_saved_toast", "模型角色已更新。")
+        put("settings_roles_summary_configured", "内置 %1\$d/%2\$d")
+        put("settings_roles_summary_configured_with_custom", "内置 %1\$d/%2\$d · 自定义 %3\$d")
+        put("settings_roles_unavailable", "不可用")
+        put("settings_roles_unconfigured", "未配置")
         put("settings_schema_version", "协议版本: %1\$s")
         put("settings_section_about", "关于")
         put("settings_section_appearance", "外观")
@@ -3575,6 +3818,7 @@ object SkeinStringCatalog {
         put("sidebar_harness_unknown", "其他")
         put("sidebar_host_local", "本机")
         put("sidebar_jump_needs_you", "下一待办")
+        put("sidebar_last_turn_harness_cd", "上一轮：%1\$s")
         put("sidebar_needs_you_count", "%1\$d 项需要你")
         put("sidebar_new_thread", "新建会话")
         put("sidebar_no_project", "无项目")

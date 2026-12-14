@@ -9,6 +9,7 @@
 package mobile
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -788,6 +789,95 @@ func (b *Bridge) RefreshHarnessModelsJSON(hostID, harness string, force bool) (s
 		list = []protocol.HarnessInfo{}
 	}
 	return marshalJSONString(list)
+}
+
+// ListRoles fetches resolved host model roles on hostID via `roles.list` and
+// returns the serialized protocol.RolesListResult JSON.
+func (b *Bridge) ListRoles(hostID string, refresh bool) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListRoles")
+	timeout := defaultMobileRPCTimeout
+	if refresh {
+		timeout = refreshModelsRPCTimeout
+	}
+	ctx, cancel := b.rpcContextWithTimeout(timeout)
+	defer cancel()
+	roles, err := b.pool.ListRoles(ctx, hostID, refresh)
+	if err != nil {
+		return "", err
+	}
+	if roles == nil {
+		roles = []protocol.ResolvedModelRole{}
+	}
+	return marshalJSONString(protocol.RolesListResult{Roles: roles})
+}
+
+// SetRoles parses either a bare map[string]protocol.ModelRoleConfig or a wrapped
+// protocol.RolesSetParams JSON payload, replaces hostID's model role map via
+// `roles.set`, and returns the serialized protocol.RolesSetResult JSON.
+func (b *Bridge) SetRoles(hostID string, rolesJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.SetRoles")
+	rolesMap, err := decodeRolesSetInput(rolesJSON)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	roles, err := b.pool.SetRoles(ctx, hostID, rolesMap)
+	if err != nil {
+		return "", err
+	}
+	if roles == nil {
+		roles = []protocol.ResolvedModelRole{}
+	}
+	return marshalJSONString(protocol.RolesSetResult{Roles: roles})
+}
+
+func decodeRolesSetInput(rolesJSON string) (map[string]protocol.ModelRoleConfig, error) {
+	trimmed := bytes.TrimSpace([]byte(rolesJSON))
+	if len(trimmed) == 0 {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "roles JSON must not be empty", nil)
+	}
+	var rawObj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawObj); err != nil {
+		return nil, err
+	}
+	if len(rawObj) == 1 {
+		if inner, hasRolesKey := rawObj["roles"]; hasRolesKey {
+			innerTrim := bytes.TrimSpace(inner)
+			if bytes.Equal(innerTrim, []byte("null")) {
+				return map[string]protocol.ModelRoleConfig{}, nil
+			}
+			var innerMap map[string]json.RawMessage
+			if json.Unmarshal(innerTrim, &innerMap) == nil {
+				allObjects := true
+				for _, v := range innerMap {
+					vt := bytes.TrimSpace(v)
+					if len(vt) == 0 || vt[0] != '{' {
+						allObjects = false
+						break
+					}
+				}
+				if allObjects {
+					var wrapped protocol.RolesSetParams
+					if err := json.Unmarshal(trimmed, &wrapped); err != nil {
+						return nil, err
+					}
+					if wrapped.Roles == nil {
+						wrapped.Roles = map[string]protocol.ModelRoleConfig{}
+					}
+					return wrapped.Roles, nil
+				}
+			}
+		}
+	}
+	var bare map[string]protocol.ModelRoleConfig
+	if err := json.Unmarshal(trimmed, &bare); err != nil {
+		return nil, err
+	}
+	if bare == nil {
+		bare = map[string]protocol.ModelRoleConfig{}
+	}
+	return bare, nil
 }
 
 // GetUsageSummaryJSON fetches local Skein usage statistics from a specific host

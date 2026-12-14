@@ -147,6 +147,7 @@ type hostEntry struct {
 
 	conn                   *RPCConn
 	harnessesUpdatedOnConn bool
+	rolesUpdatedOnConn     bool
 	catchingUp             bool
 	backfilling            bool
 	lastEventAt            time.Time
@@ -547,7 +548,7 @@ func (p *Pool) WorktreeSessionCounts(worktreeID string) (total int, running int)
 		}
 	}
 	for sid, sess := range p.proj.sessions {
-		if sess.Archived {
+		if sess.Archived || sess.Ephemeral {
 			continue
 		}
 		sessWT := strings.TrimSpace(sess.WorktreeID)
@@ -584,7 +585,7 @@ func (p *Pool) ProjectWorktreeSessionCounts(projectID, worktreeID string) (total
 	wts := p.proj.worktrees[pid]
 	targetKey := canonicalPoolWorktreeKey(pid, wtID, wts)
 	for sid, sess := range p.proj.sessions {
-		if sess.Archived {
+		if sess.Archived || sess.Ephemeral {
 			continue
 		}
 		sessProjID := sess.ProjectID
@@ -852,7 +853,7 @@ func (p *Pool) HasIncompleteSessionTimelines(hostID string) bool {
 		return false
 	}
 	for sid, sess := range p.proj.sessions {
-		if sess.HostID != trimmedHostID || sess.Archived {
+		if sess.HostID != trimmedHostID || sess.Archived || sess.Ephemeral {
 			continue
 		}
 		if p.proj.isSessionTimelineIncompleteLocked(sid) {
@@ -1208,6 +1209,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	}
 	currentEntry.conn = rpcConn
 	currentEntry.harnessesUpdatedOnConn = false
+	currentEntry.rolesUpdatedOnConn = false
 	currentEntry.state.ActiveMode = activeMode
 	currentEntry.catchingUp = true
 	currentEntry.backfilling = false
@@ -1298,12 +1300,14 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 					p.proj.bumpSessionRev(sid)
 					delete(p.proj.sessionStatusSeq, sid)
 					delete(p.proj.sessionLatestStatus, sid)
+					delete(p.proj.sessionLastTurnHarnessSeq, sid)
 					delete(p.proj.sessionSyntheticPlaceholder, sid)
 					delete(p.proj.sessionBackfillCursor, sid)
 					delete(p.proj.sessionBackfilled, sid)
 				} else if p.proj.sessionStatusSeq[sid] > hsResp.CurrentSeq {
 					delete(p.proj.sessionStatusSeq, sid)
 					delete(p.proj.sessionLatestStatus, sid)
+					delete(p.proj.sessionLastTurnHarnessSeq, sid)
 					delete(p.proj.sessionSyntheticPlaceholder, sid)
 					delete(p.proj.sessionBackfillCursor, sid)
 					delete(p.proj.sessionBackfilled, sid)
@@ -2392,7 +2396,7 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 						}
 					}
 					for sid, sess := range p.proj.sessions {
-						if sess.HostID != hostID || sess.Archived {
+						if sess.HostID != hostID || sess.Archived || sess.Ephemeral {
 							continue
 						}
 						if p.proj.isSessionTimelineIncompleteLocked(sid) {
@@ -2840,6 +2844,23 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 			p.notifySubscribers()
 		}
 
+	case protocol.NotifyRolesUpdated:
+		var payload protocol.RolesUpdatedPayload
+		if err := json.Unmarshal(params, &payload); err != nil {
+			return
+		}
+		updated := false
+		p.mu.Lock()
+		if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+			e.state.Roles = cloneResolvedModelRoles(payload.Roles)
+			e.rolesUpdatedOnConn = true
+			updated = true
+		}
+		p.mu.Unlock()
+		if updated {
+			p.notifySubscribers()
+		}
+
 	case protocol.NotifyProjectUpdated:
 		var payload protocol.ProjectUpdatedPayload
 		if err := json.Unmarshal(params, &payload); err != nil {
@@ -3267,6 +3288,7 @@ func (p *Pool) DisconnectHost(hostID string) error {
 	conn := e.conn
 	e.conn = nil
 	e.harnessesUpdatedOnConn = false
+	e.rolesUpdatedOnConn = false
 	e.catchingUp = false
 	e.backfilling = false
 	e.lastEventAt = time.Time{}
@@ -4152,6 +4174,87 @@ func (p *Pool) RefreshHarnessModels(
 	p.mu.Lock()
 	if e, ok := p.hosts[hostID]; ok && e.conn == conn {
 		e.state.Harnesses = cloneHarnesses(cloned)
+		updated = true
+	}
+	p.mu.Unlock()
+	if updated {
+		p.notifySubscribers()
+	}
+	return cloned, nil
+}
+
+// ListRoles fetches resolved host model roles on hostID via `roles.list`,
+// updates the host's projected Roles snapshot, and notifies subscribers.
+func (p *Pool) ListRoles(
+	ctx context.Context,
+	hostID string,
+	refresh bool,
+) ([]protocol.ResolvedModelRole, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return nil, err
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodRolesList, protocol.RolesListParams{
+		Refresh: refresh,
+	}, &raw); err != nil {
+		return nil, err
+	}
+	list, err := decodeSliceOrWrapped[protocol.ResolvedModelRole](raw, "roles")
+	if err != nil {
+		return nil, err
+	}
+	cloned := cloneResolvedModelRoles(list)
+	if cloned == nil {
+		cloned = []protocol.ResolvedModelRole{}
+	}
+	updated := false
+	p.mu.Lock()
+	if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+		e.state.Roles = cloneResolvedModelRoles(cloned)
+		e.rolesUpdatedOnConn = true
+		updated = true
+	}
+	p.mu.Unlock()
+	if updated {
+		p.notifySubscribers()
+	}
+	return cloned, nil
+}
+
+// SetRoles atomically replaces hostID's configured model role map via `roles.set`,
+// updates the host's projected Roles snapshot, and notifies subscribers.
+func (p *Pool) SetRoles(
+	ctx context.Context,
+	hostID string,
+	roles map[string]protocol.ModelRoleConfig,
+) ([]protocol.ResolvedModelRole, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return nil, err
+	}
+	if roles == nil {
+		roles = map[string]protocol.ModelRoleConfig{}
+	}
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodRolesSet, protocol.RolesSetParams{
+		Roles: roles,
+	}, &raw); err != nil {
+		return nil, err
+	}
+	list, err := decodeSliceOrWrapped[protocol.ResolvedModelRole](raw, "roles")
+	if err != nil {
+		return nil, err
+	}
+	cloned := cloneResolvedModelRoles(list)
+	if cloned == nil {
+		cloned = []protocol.ResolvedModelRole{}
+	}
+	updated := false
+	p.mu.Lock()
+	if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+		e.state.Roles = cloneResolvedModelRoles(cloned)
+		e.rolesUpdatedOnConn = true
 		updated = true
 	}
 	p.mu.Unlock()

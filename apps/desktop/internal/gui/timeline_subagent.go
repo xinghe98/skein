@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/xinghe98/skein/apps/desktop/locales"
 	"github.com/xinghe98/skein/internal/client"
+	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 const (
@@ -217,10 +218,49 @@ func colleagueSummary(sa client.ActivityItem, displayName string) string {
 	return ""
 }
 
+func colleagueHarnessKind(sa client.ActivityItem) protocol.HarnessKind {
+	if sa.Collab == nil {
+		return ""
+	}
+	return protocol.HarnessKind(strings.TrimSpace(string(sa.Collab.Harness)))
+}
+
+func colleagueEffectiveModel(sa client.ActivityItem) string {
+	if sa.Collab == nil {
+		return ""
+	}
+	if md := strings.TrimSpace(sa.Collab.ModelDisplay); md != "" {
+		return md
+	}
+	return strings.TrimSpace(sa.Collab.ModelRaw)
+}
+
+func colleagueIsRoleManaged(c *client.SubagentCollab) bool {
+	if c == nil {
+		return false
+	}
+	return strings.TrimSpace(c.Role) != "" || strings.TrimSpace(c.ChildSessionID) != ""
+}
+
 func colleagueMetaParts(m locales.Messages, sa client.ActivityItem) []string {
 	c := sa.Collab
 	if c == nil {
 		return nil
+	}
+	if colleagueIsRoleManaged(c) {
+		var parts []string
+		if role := strings.TrimSpace(c.Role); role != "" {
+			parts = append(parts, role)
+		}
+		if md := colleagueEffectiveModel(sa); md != "" {
+			parts = append(parts, md)
+		}
+		if ef := strings.TrimSpace(c.Effort); ef != "" {
+			parts = append(parts, ef)
+		}
+		if len(parts) > 0 {
+			return parts
+		}
 	}
 	var parts []string
 	if ws := colleagueWorkspaceLabel(m, c.WorkspaceCode); ws != "" {
@@ -229,10 +269,132 @@ func colleagueMetaParts(m locales.Messages, sa client.ActivityItem) []string {
 	if tp := colleagueTypeLabel(m, c.TypeCode, c.TypeRaw); tp != "" {
 		parts = append(parts, tp)
 	}
-	if md := colleagueModelLabel(m, c.ModelCode, c.ModelRaw); md != "" {
+	if md := strings.TrimSpace(c.ModelDisplay); md != "" {
+		parts = append(parts, md)
+		if ef := strings.TrimSpace(c.Effort); ef != "" {
+			parts = append(parts, ef)
+		}
+	} else if md := colleagueModelLabel(m, c.ModelCode, c.ModelRaw); md != "" {
 		parts = append(parts, md)
 	}
 	return parts
+}
+
+func colleagueCompactMetaText(m locales.Messages, sa client.ActivityItem) string {
+	parts := colleagueMetaParts(m, sa)
+	if len(parts) == 0 {
+		return ""
+	}
+	joined := strings.Join(parts, " · ")
+	if colleagueIsRoleManaged(sa.Collab) && len(parts) >= 3 && utf8.RuneCountInString(joined) > 32 {
+		return strings.Join(parts[:2], " · ")
+	}
+	return joined
+}
+
+func colleagueConfigTooltip(m locales.Messages, sa client.ActivityItem) string {
+	c := sa.Collab
+	if c == nil {
+		return ""
+	}
+	var parts []string
+	if hk := colleagueHarnessKind(sa); hk != "" {
+		_, label := harnessMarkAndShortName(hk)
+		parts = append(parts, label)
+	}
+	if md := colleagueEffectiveModel(sa); md != "" {
+		parts = append(parts, md)
+	}
+	if ef := strings.TrimSpace(c.Effort); ef != "" {
+		parts = append(parts, ef)
+	}
+	if role := strings.TrimSpace(c.Role); role != "" {
+		parts = append(parts, role)
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, " · ")
+	}
+	return strings.Join(colleagueMetaParts(m, sa), " · ")
+}
+
+func formatSubagentCostUSD(met *client.SubagentTelemetry) (text string, isEstimated bool) {
+	if met == nil || math.IsNaN(met.CostUSD) || math.IsInf(met.CostUSD, 0) {
+		return "", false
+	}
+	src := strings.ToLower(strings.TrimSpace(met.CostSource))
+	hasTokens := met.TotalTokens > 0 || met.InputTokens > 0 || met.OutputTokens > 0
+	hasKnownZero := src != "" && src != protocol.UsageCostSourceUnknown && hasTokens
+	if met.CostUSD <= 0 && !hasKnownZero {
+		return "", false
+	}
+	formatted := client.FormatCostUSD(met.CostUSD, src)
+	if formatted == "" || formatted == "—" {
+		return "", false
+	}
+	if src == protocol.UsageCostSourceEstimated {
+		return "~" + formatted, true
+	}
+	return formatted, false
+}
+
+func formatSubagentTokenBreakdown(msgs locales.Messages, met *client.SubagentTelemetry, locale string) (totalText, detailText string) {
+	if met == nil {
+		return "", ""
+	}
+	total := met.TotalTokens
+	if total <= 0 {
+		total = met.InputTokens + met.OutputTokens
+	}
+	if total <= 0 {
+		return "", ""
+	}
+	totalText = client.FormatTurnTokenTotal(total, locale, false)
+	parts := make([]string, 0, 5)
+	if met.InputTokens > 0 {
+		parts = append(parts, msgs.TimelineTurnMetricsDetailInput(client.FormatCompactTokensForLocale(met.InputTokens, locale)))
+	}
+	if met.OutputTokens > 0 {
+		parts = append(parts, msgs.TimelineTurnMetricsDetailOutput(client.FormatCompactTokensForLocale(met.OutputTokens, locale)))
+	}
+	if met.CachedTokens > 0 {
+		parts = append(parts, msgs.TimelineTurnMetricsDetailCached(client.FormatCompactTokensForLocale(met.CachedTokens, locale)))
+	}
+	if met.ReasoningTokens > 0 {
+		parts = append(parts, msgs.TimelineTurnMetricsDetailReasoning(client.FormatCompactTokensForLocale(met.ReasoningTokens, locale)))
+	}
+	if met.CacheWriteTokens > 0 {
+		parts = append(parts, msgs.TimelineTurnMetricsDetailCacheWrite(client.FormatCompactTokensForLocale(met.CacheWriteTokens, locale)))
+	}
+	return totalText, strings.Join(parts, " · ")
+}
+
+func subagentTelemetryHasDisplayData(met *client.SubagentTelemetry) bool {
+	if met == nil {
+		return false
+	}
+	if costText, _ := formatSubagentCostUSD(met); costText != "" {
+		return true
+	}
+	return met.TokensPerSec > 0 ||
+		met.TotalTokens > 0 ||
+		met.InputTokens > 0 ||
+		met.OutputTokens > 0 ||
+		met.DurationMs > 0 ||
+		met.TTFTMs > 0
+}
+
+func colleagueShouldShowTelemetryStrip(sa client.ActivityItem) bool {
+	c := sa.Collab
+	if c == nil {
+		return false
+	}
+	if colleagueHarnessKind(sa) != "" ||
+		strings.TrimSpace(c.Role) != "" ||
+		colleagueEffectiveModel(sa) != "" ||
+		strings.TrimSpace(c.Effort) != "" {
+		return true
+	}
+	return subagentTelemetryHasDisplayData(c.Metrics)
 }
 
 func colleaguePhasePresentation(m locales.Messages, spec ThemeSpec, sa client.ActivityItem, turnActive bool) (label string, col s.Color) {
@@ -936,10 +1098,33 @@ func colleagueLedgerDataSignature(sa client.ActivityItem) string {
 	if c == nil {
 		return fmt.Sprintf("raw:%d:%d:%s:%d", len(sa.InputText), len(sa.Output), sa.Status, sa.DurationMs)
 	}
+	metSig := ""
+	if m := c.Metrics; m != nil {
+		metSig = fmt.Sprintf(
+			"%.6f|%s|%.1f|%s|%d|%d|%d|%d|%d|%d|%d|%d",
+			m.CostUSD,
+			m.CostSource,
+			m.TokensPerSec,
+			m.ThroughputTier,
+			m.TotalTokens,
+			m.InputTokens,
+			m.OutputTokens,
+			m.ReasoningTokens,
+			m.CachedTokens,
+			m.CacheWriteTokens,
+			m.DurationMs,
+			m.TTFTMs,
+		)
+	}
 	return fmt.Sprintf(
-		"c:%s|%s|%d|%d|%d|%d|%d|%d|%s|%d|%d",
+		"c:%s|%s|%s|%s|%s|%s|%s|%d|%d|%d|%d|%d|%d|%s|%d|%d|%s",
 		c.DisplayName,
 		c.Phase,
+		c.Harness,
+		c.Role,
+		c.ModelDisplay,
+		c.Effort,
+		c.ChildSessionID,
 		len(c.Brief),
 		len(c.BriefSections),
 		len(c.SubTasks),
@@ -949,6 +1134,7 @@ func colleagueLedgerDataSignature(sa client.ActivityItem) string {
 		c.ConversationID,
 		len(sa.Output),
 		sa.DurationMs,
+		metSig,
 	)
 }
 
@@ -1149,18 +1335,34 @@ func (app *App) renderColleagueCard(
 		}
 		return truncateColleagueSummary(colleagueSummary(sa, dn), limit)
 	}
-	metaFn := func() string {
+	type cardMetaKey struct {
+		harness  protocol.HarnessKind
+		text     string
+		tooltip  string
+		themeRev uint64
+	}
+	resolveCardMetaKey := func(compact bool) cardMetaKey {
 		app.timelineRev.Get()
-		app.themeRev.Get()
+		tRev := app.themeRev.Get()
 		sa, _, _, ok := resolve()
 		if !ok {
-			return ""
+			return cardMetaKey{themeRev: tRev}
 		}
-		parts := colleagueMetaParts(app.msgs(), sa)
-		if len(parts) == 0 {
-			return ""
+		m := app.msgs()
+		var txt string
+		if compact {
+			txt = colleagueCompactMetaText(m, sa)
+		} else {
+			if parts := colleagueMetaParts(m, sa); len(parts) > 0 {
+				txt = strings.Join(parts, " · ")
+			}
 		}
-		return strings.Join(parts, " · ")
+		return cardMetaKey{
+			harness:  colleagueHarnessKind(sa),
+			text:     txt,
+			tooltip:  colleagueConfigTooltip(m, sa),
+			themeRev: tRev,
+		}
 	}
 	durFn := func() string {
 		app.timelineRev.Get()
@@ -1268,22 +1470,45 @@ func (app *App) renderColleagueCard(
 						TruncateMiddle().
 						Tooltip(displayNameFn)
 
-					ui.Show(func() bool { return metaFn() != "" }, func() {
-						ui.Text(func() string {
-							if mt := metaFn(); mt != "" {
-								return "· " + mt
-							}
-							return ""
-						}).
-							Style(
+					ui.DynamicOn(func() cardMetaKey {
+						return resolveCardMetaKey(false)
+					}, func(mk cardMetaKey) {
+						if mk.harness == "" && mk.text == "" {
+							return
+						}
+						ui.Row().Style(s.Align(s.Center), s.Gap(Space1), s.MinWidth(0), s.Grow(1)).Children(func() {
+							ui.Text("·").Style(
 								s.Font(platformChatFont()),
 								s.FontSize(chatBadgeFontSize),
 								s.SingleLine(true),
-								s.MinWidth(0),
-								s.Grow(1),
+								s.NoShrink(true),
 								s.TextColor(s.Palette.TextMuted),
-							).
-							TruncateMiddle()
+							)
+							if mk.harness != "" {
+								_, hLabel := harnessMarkAndShortName(mk.harness)
+								logoEl := renderBrandLogo(protocol.ResolveHarnessBrand(mk.harness), 13).
+									Label(hLabel).
+									Style(s.TextColor(s.Palette.TextMuted))
+								if mk.tooltip != "" {
+									logoEl.Tooltip(mk.tooltip)
+								}
+							}
+							if mk.text != "" {
+								txtEl := ui.Text(mk.text).
+									Style(
+										s.Font(platformChatFont()),
+										s.FontSize(chatBadgeFontSize),
+										s.SingleLine(true),
+										s.MinWidth(0),
+										s.Grow(1),
+										s.TextColor(s.Palette.TextMuted),
+									).
+									TruncateMiddle()
+								if mk.tooltip != "" {
+									txtEl.Tooltip(mk.tooltip)
+								}
+							}
+						})
 					})
 				})
 
@@ -1399,21 +1624,41 @@ func (app *App) renderColleagueCard(
 
 		ui.Spacer()
 
-		// Row 3: Human meta line + elapsed duration + caret
+		// Row 3: Harness logo + concise role/model/effort meta + elapsed duration + caret
 		ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(SpaceTight), s.Align(s.Center)).Children(func() {
-			ui.Show(func() bool { return metaFn() != "" }, func() {
-				ui.Text(metaFn).
-					Style(
-						s.Font(platformChatFont()),
-						s.FontSize(chatBadgeFontSize),
-						s.SingleLine(true),
-						s.MinWidth(0),
-						s.Grow(1),
-						s.TextColor(s.Palette.TextMuted),
-					).
-					TruncateMiddle()
-			}, func() {
-				ui.Spacer()
+			ui.DynamicOn(func() cardMetaKey {
+				return resolveCardMetaKey(true)
+			}, func(mk cardMetaKey) {
+				if mk.harness == "" && mk.text == "" {
+					ui.Spacer()
+					return
+				}
+				ui.Row().Style(s.Align(s.Center), s.Gap(Space1), s.MinWidth(0), s.Grow(1)).Children(func() {
+					if mk.harness != "" {
+						_, hLabel := harnessMarkAndShortName(mk.harness)
+						logoEl := renderBrandLogo(protocol.ResolveHarnessBrand(mk.harness), 13).
+							Label(hLabel).
+							Style(s.TextColor(s.Palette.TextMuted))
+						if mk.tooltip != "" {
+							logoEl.Tooltip(mk.tooltip)
+						}
+					}
+					if mk.text != "" {
+						txtEl := ui.Text(mk.text).
+							Style(
+								s.Font(platformChatFont()),
+								s.FontSize(chatBadgeFontSize),
+								s.SingleLine(true),
+								s.MinWidth(0),
+								s.Grow(1),
+								s.TextColor(s.Palette.TextMuted),
+							).
+							TruncateMiddle()
+						if mk.tooltip != "" {
+							txtEl.Tooltip(mk.tooltip)
+						}
+					}
+				})
 			})
 
 			ui.Show(func() bool { return durFn() != "" }, func() {
@@ -1636,6 +1881,9 @@ func (app *App) renderColleagueLedgerDrawer(
 							})
 						})
 
+					// 1b. Calm unboxed Run Telemetry Strip (config + cost + speed + tokens + duration/TTFT).
+					app.renderColleagueTelemetryStrip(spec, m, msg.ID, sa)
+
 					// 2. Two-Voice Chronological Ledger Body joined by Selvedge vertical running stitch.
 					ui.ScrollView().Key(fmt.Sprintf("collab-ledger-scroll-%d-%s", msg.ID, sa.ID)).
 						Style(
@@ -1727,6 +1975,256 @@ func (app *App) renderColleagueLedgerDrawer(
 					// 3. Quiet Footer: Progressive Raw Payload Disclosure (collapsed by default)
 					app.renderCollabRawFooter(spec, msg.ID, idx, sa, rawKey)
 				})
+		})
+}
+
+func (app *App) renderColleagueTelemetryStrip(
+	spec ThemeSpec,
+	m locales.Messages,
+	msgID int,
+	sa client.ActivityItem,
+) {
+	if !colleagueShouldShowTelemetryStrip(sa) {
+		return
+	}
+	col := sa.Collab
+	locale := app.effectiveLocale()
+
+	hk := colleagueHarnessKind(sa)
+	modelStr := colleagueEffectiveModel(sa)
+	effortStr := strings.TrimSpace(col.Effort)
+	roleStr := strings.TrimSpace(col.Role)
+
+	var cfgParts []string
+	if hk != "" {
+		_, hLabel := harnessMarkAndShortName(hk)
+		cfgParts = append(cfgParts, hLabel)
+	}
+	if modelStr != "" {
+		cfgParts = append(cfgParts, modelStr)
+	}
+	if effortStr != "" {
+		cfgParts = append(cfgParts, effortStr)
+	}
+	cfgText := strings.Join(cfgParts, " · ")
+
+	met := col.Metrics
+	costText, costEstimated := formatSubagentCostUSD(met)
+
+	var tps float64
+	var speedText string
+	var tier client.ThroughputTier
+	if met != nil && met.TokensPerSec > 0 {
+		tps = met.TokensPerSec
+		speedText = client.FormatThroughputTPS(tps, false)
+		tier = met.ThroughputTier
+		if tier == "" {
+			tier = client.ThroughputSpeedTier(tps)
+		}
+	}
+
+	totalTokText, tokDetailText := formatSubagentTokenBreakdown(m, met, locale)
+
+	var durText, ttftText string
+	if met != nil {
+		if met.DurationMs > 0 {
+			durText = client.FormatTurnDurationMs(met.DurationMs)
+		}
+		if met.TTFTMs > 0 {
+			ttftText = m.TimelineTurnMetricsDetailTtft(client.FormatTurnDurationMs(met.TTFTMs))
+		}
+	}
+
+	hasConfig := hk != "" || cfgText != "" || roleStr != ""
+	hasCost := costText != ""
+	hasSpeed := speedText != ""
+	hasTokens := totalTokText != ""
+	hasTiming := durText != "" || ttftText != ""
+	if !hasConfig && !hasCost && !hasSpeed && !hasTokens && !hasTiming {
+		return
+	}
+
+	mutedCol := s.Palette.TextMuted
+	if spec.UI != nil && spec.UI.TextMuted.IsSet() {
+		mutedCol = spec.UI.TextMuted
+	}
+
+	ui.Row().Key(fmt.Sprintf("collab-telemetry-%d-%s", msgID, sa.ID)).
+		Style(
+			s.Width(s.Fill),
+			s.Padding(SpaceTight, Space3),
+			s.Gap(Space2),
+			s.Wrap(true),
+			s.Align(s.Center),
+			s.Background(spec.Tokens.CardBg),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(spec.Tokens.HairlineBorder),
+		).
+		Children(func() {
+			renderedAny := false
+			emitSep := func() {
+				if renderedAny {
+					ui.Text("·").Style(
+						s.FontSize(chatBadgeFontSize),
+						s.SingleLine(true),
+						s.NoShrink(true),
+						s.TextColor(s.Palette.TextMuted),
+					)
+				}
+				renderedAny = true
+			}
+
+			// 1. Config: 13px BrandLogo + Harness · Model · Effort + subtle role label badge
+			if hasConfig {
+				emitSep()
+				ui.Row().Style(s.Align(s.Center), s.Gap(Space1), s.Wrap(true)).Children(func() {
+					if hk != "" {
+						_, hLabel := harnessMarkAndShortName(hk)
+						renderBrandLogo(protocol.ResolveHarnessBrand(hk), 13).
+							Label(hLabel).
+							Tooltip(colleagueConfigTooltip(m, sa)).
+							Style(s.TextColor(s.Palette.TextMuted))
+					}
+					if cfgText != "" {
+						ui.Text(cfgText).Style(
+							s.Font(platformChatFont()),
+							s.FontSize(chatBadgeFontSize),
+							s.FontWeight(s.Medium),
+							s.SingleLine(true),
+							s.TextColor(s.Palette.Text),
+						)
+					}
+					if roleStr != "" {
+						ui.Text(roleStr).
+							Tooltip(m.CollabTelemetryRoleLabel(roleStr)).
+							Style(
+								s.Font("monospace"),
+								s.FontSize(chatBadgeFontSize),
+								s.SingleLine(true),
+								s.NoShrink(true),
+								s.Padding(1, SpaceTight),
+								s.Radius(RadiusSM),
+								s.TextColor(s.Palette.TextMuted),
+								s.Background(spec.Tokens.TrayBg),
+								s.BorderWidth(1),
+								s.BorderColor(spec.Tokens.HairlineBorder),
+							)
+					}
+				})
+			}
+
+			// 2. Cost: only when non-zero or known cost source with tokens (prefix ~ when estimated)
+			if hasCost {
+				emitSep()
+				costTip := m.CollabTelemetryCostReportedTooltip(costText)
+				if costEstimated {
+					costTip = m.CollabTelemetryCostEstimatedTooltip(costText)
+				}
+				ui.Text(costText).
+					Key(fmt.Sprintf("collab-telemetry-cost-%d-%s", msgID, sa.ID)).
+					Tooltip(costTip).
+					Style(
+						s.Font("monospace"),
+						s.FontSize(chatBadgeFontSize),
+						s.FontWeight(s.Medium),
+						s.FontFeatures("tnum"),
+						s.SingleLine(true),
+						s.NoShrink(true),
+						s.TextColor(s.Palette.Text),
+					)
+			}
+
+			// 3. Speed: 5-bar logarithmic micro throughput meter + tok/s colored by ThroughputTier
+			if hasSpeed {
+				emitSep()
+				tierCol := ThroughputTierColor(spec, tier)
+				ui.Row().Style(s.Align(s.Center), s.Gap(Space1), s.NoShrink(true)).Children(func() {
+					ui.Box().Key(fmt.Sprintf("collab-telemetry-gauge-%d-%s", msgID, sa.ID)).
+						AccessHidden(true).
+						Style(
+							s.Width(turnMetricsGaugeW),
+							s.Height(turnMetricsGaugeH),
+							s.NoShrink(true),
+						).
+						Draw(func(p *ui.Painter, r ui.Rect) {
+							drawThroughputBars(p, r, tps, tierCol, mutedCol, false, false, true)
+						})
+					ui.Text(speedText).
+						Key(fmt.Sprintf("collab-telemetry-speed-%d-%s", msgID, sa.ID)).
+						Style(
+							s.Font("monospace"),
+							s.FontSize(chatBadgeFontSize),
+							s.FontFeatures("tnum"),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(tierCol),
+						)
+				})
+			}
+
+			// 4. Tokens: locale-aware compact total + lightweight non-zero breakdown
+			if hasTokens {
+				emitSep()
+				ui.Row().Style(s.Align(s.Center), s.Gap(Space1), s.Wrap(true)).Children(func() {
+					ui.Text(totalTokText).
+						Key(fmt.Sprintf("collab-telemetry-tokens-%d-%s", msgID, sa.ID)).
+						Style(
+							s.Font("monospace"),
+							s.FontSize(chatBadgeFontSize),
+							s.FontFeatures("tnum"),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.Text),
+						)
+					if tokDetailText != "" {
+						ui.Text(tokDetailText).
+							Style(
+								s.Font(platformChatFont()),
+								s.FontSize(chatBadgeFontSize),
+								s.FontFeatures("tnum"),
+								s.SingleLine(true),
+								s.TextColor(s.Palette.TextMuted),
+							)
+					}
+				})
+			}
+
+			// 5. Duration & TTFT (only when > 0)
+			if hasTiming {
+				emitSep()
+				ui.Row().Style(s.Align(s.Center), s.Gap(Space1), s.NoShrink(true)).Children(func() {
+					if durText != "" {
+						ui.Text(durText).
+							Style(
+								s.Font("monospace"),
+								s.FontSize(chatBadgeFontSize),
+								s.FontFeatures("tnum"),
+								s.SingleLine(true),
+								s.NoShrink(true),
+								s.TextColor(s.Palette.TextMuted),
+							)
+					}
+					if durText != "" && ttftText != "" {
+						ui.Text("·").Style(
+							s.FontSize(chatBadgeFontSize),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+						)
+					}
+					if ttftText != "" {
+						ui.Text(ttftText).
+							Style(
+								s.Font(platformChatFont()),
+								s.FontSize(chatBadgeFontSize),
+								s.FontFeatures("tnum"),
+								s.SingleLine(true),
+								s.NoShrink(true),
+								s.TextColor(s.Palette.TextMuted),
+							)
+					}
+				})
+			}
 		})
 }
 
@@ -2279,6 +2777,9 @@ func (app *App) renderCollabRawFooter(
 							}
 							if item.Collab != nil && strings.TrimSpace(item.Collab.ConversationID) != "" {
 								meta = append(meta, "conv="+strings.TrimSpace(item.Collab.ConversationID))
+							}
+							if item.Collab != nil && strings.TrimSpace(item.Collab.ChildSessionID) != "" {
+								meta = append(meta, "child="+strings.TrimSpace(item.Collab.ChildSessionID))
 							}
 							if len(meta) > 0 {
 								ui.Text(strings.Join(meta, " · ")).

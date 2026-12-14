@@ -894,6 +894,9 @@ func BuildAttentionBuckets(snap StateSnapshot) AttentionBuckets {
 		approvals := sortedSessionApprovals(snap.Approvals[sess.ID])
 		unreadApprovals := max(sess.UnreadApprovals, len(approvals))
 		needsApproval := sess.Status == protocol.SessionWaitingApproval || unreadApprovals > 0
+		if sess.Ephemeral && !needsApproval {
+			continue
+		}
 		isError := sess.Status == protocol.SessionError
 
 		additions, deletions := resolveSessionDiffCounts(snap, sess)
@@ -903,7 +906,7 @@ func BuildAttentionBuckets(snap StateSnapshot) AttentionBuckets {
 			ProjectID:       sess.ProjectID,
 			ProjectName:     resolveSessionProjectName(sess, projectMap, hostNames),
 			Title:           sess.Title,
-			Harness:         sess.Harness,
+			Harness:         EffectiveLastTurnHarness(sess),
 			Status:          sess.Status,
 			SourceBranch:    resolveSessionSourceBranch(snap, sess, projectMap, worktreeMap),
 			UnreadApprovals: unreadApprovals,
@@ -1094,6 +1097,9 @@ func RankProjectSessions(
 		if id == "" || seen[id] {
 			continue
 		}
+		if sess.Ephemeral {
+			continue
+		}
 		if currentSessionID != "" && id == currentSessionID {
 			continue
 		}
@@ -1268,11 +1274,16 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 		if strings.TrimSpace(sess.ID) == "" {
 			continue
 		}
-		// Always mark known sessions present before checking Muted so approvals
-		// belonging to a muted session are never misclassified as orphan approvals.
+		// Always mark known sessions present before checking Muted or Ephemeral so
+		// approvals belonging to a muted/ephemeral session are never misclassified as orphan approvals.
 		sessionPresent[sess.ID] = true
 		if sess.Muted {
 			continue
+		}
+		if sess.Ephemeral {
+			if sess.Status != protocol.SessionWaitingApproval && len(snap.Approvals[sess.ID]) == 0 {
+				continue
+			}
 		}
 		sessions = append(sessions, sess)
 	}
@@ -1769,10 +1780,11 @@ func splitWorkLogs(entries []protocol.WorkLogPayload) (pinnedSubagents []protoco
 	for _, wl := range entries {
 		cp := wl
 		cp.FilePaths = slices.Clone(wl.FilePaths)
+		cp.Subagent = cloneSubagentRunMeta(wl.Subagent)
 		if IsToolCallActive(wl.Status) {
 			hasActive = true
 		}
-		if strings.EqualFold(strings.TrimSpace(wl.Kind), "subagent") {
+		if strings.EqualFold(strings.TrimSpace(wl.Kind), "subagent") || wl.Subagent != nil {
 			pinnedSubagents = append(pinnedSubagents, cp)
 		} else {
 			regular = append(regular, cp)
