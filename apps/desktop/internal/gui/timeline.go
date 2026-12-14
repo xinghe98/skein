@@ -1957,17 +1957,35 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 										if startHarness == "" {
 											startHarness = app.effectiveComposerHarness()
 										}
-										ui.Text(m.ComposerStartingSession(string(startHarness))).
+										statusText := app.composerStartingStatusText(startHarness)
+										c := ui.Current()
+										ui.Row().
 											Key("draft-starting-status").
 											Role(ui.RoleStatus).
+											Label(statusText).
 											Style(
-												style.FontSize(12),
-												style.FontWeight(style.Bold),
-												style.TextColor(style.Palette.Accent),
+												style.Align(style.Center),
+												style.Gap(SpaceTight),
 												style.Background(style.Palette.Accent.Alpha(0.14)),
 												style.Padding(4, 10),
 												style.Radius(RadiusPill),
-											)
+											).
+											Children(func() {
+												renderInlineSpinnerBox(
+													"draft-starting-spinner",
+													14,
+													style.Palette.Accent,
+													style.Palette.TextMuted,
+													"",
+													app.shouldAnimateThinkingIn(c),
+													c != nil && c.Preferences().ReduceMotion,
+												)
+												ui.Text(statusText).Style(
+													style.FontSize(12),
+													style.FontWeight(style.Bold),
+													style.TextColor(style.Palette.Accent),
+												)
+											})
 										return
 									}
 									if th == nil {
@@ -5369,6 +5387,10 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 				type leadingStatusKey struct {
 					mode         int // 0=none, 1=starting, 2=auto-steer, 3=enter-hint
 					startHarness protocol.HarnessKind
+					creatingWT   bool
+					wtBranch     string
+					animate      bool
+					reduceMotion bool
 					themeRev     uint64
 				}
 				ui.DynamicOn(func() leadingStatusKey {
@@ -5392,7 +5414,15 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 						if sh == "" {
 							sh = app.effectiveComposerHarness()
 						}
-						return leadingStatusKey{mode: 1, startHarness: sh, themeRev: tRev}
+						return leadingStatusKey{
+							mode:         1,
+							startHarness: sh,
+							creatingWT:   app.draftStartingCreatingWorktree,
+							wtBranch:     app.draftStartingWorktreeBranch,
+							animate:      app.shouldAnimateThinkingIn(c),
+							reduceMotion: c != nil && c.Preferences().ReduceMotion,
+							themeRev:     tRev,
+						}
 					}
 					if running && th != nil && !th.Capabilities.CanSteer && hasDraft {
 						return leadingStatusKey{mode: 2, themeRev: tRev}
@@ -5405,19 +5435,37 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 					m := app.msgs()
 					switch k.mode {
 					case 1:
-						ui.Text(m.ComposerStartingSession(string(k.startHarness))).
+						statusText := app.composerStartingStatusText(k.startHarness)
+						ui.Row().
 							Key("composer-starting-status").
 							Role(ui.RoleStatus).
+							Label(statusText).
 							Style(
-								style.FontSize(11),
-								style.FontWeight(style.Bold),
-								style.SingleLine(true),
+								style.Align(style.Center),
+								style.Gap(SpaceTight),
 								style.MinWidth(0),
-								style.TextColor(style.Palette.Accent),
 								style.Background(style.Palette.Accent.Alpha(0.14)),
 								style.Padding(SpaceHair, Space2),
 								style.Radius(RadiusPill),
-							).TruncateMiddle()
+							).
+							Children(func() {
+								renderInlineSpinnerBox(
+									"composer-starting-spinner",
+									14,
+									style.Palette.Accent,
+									style.Palette.TextMuted,
+									"",
+									k.animate,
+									k.reduceMotion,
+								)
+								ui.Text(statusText).Style(
+									style.FontSize(11),
+									style.FontWeight(style.Bold),
+									style.SingleLine(true),
+									style.MinWidth(0),
+									style.TextColor(style.Palette.Accent),
+								).TruncateMiddle()
+							})
 					case 2:
 						ui.Text(m.QueueTrayAutoSteerHint()).
 							Key("composer-auto-steer-hint").
@@ -5463,6 +5511,8 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 					canCancel     bool
 					canSteer      bool
 					startHarness  protocol.HarnessKind
+					creatingWT    bool
+					wtBranch      string
 					themeRev      uint64
 					settingsRev   uint64
 					animateLoader bool
@@ -5489,6 +5539,8 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 						canCancel:     canCancel,
 						canSteer:      canSteer,
 						startHarness:  sh,
+						creatingWT:    app.draftStartingCreatingWorktree,
+						wtBranch:      app.draftStartingWorktreeBranch,
 						themeRev:      app.themeRev.Get(),
 						settingsRev:   app.settingsRev.Get(),
 						animateLoader: app.shouldAnimateThinkingIn(c),
@@ -5601,7 +5653,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 					case k.syncing:
 						sendTip = m.TooltipSyncingBlocked()
 					case k.starting:
-						sendTip = m.ComposerStartingSession(string(k.startHarness))
+						sendTip = app.composerStartingStatusText(k.startHarness)
 						sendLabel = sendTip
 					}
 					sendDisabled := !k.hasDraft || k.syncing || k.starting

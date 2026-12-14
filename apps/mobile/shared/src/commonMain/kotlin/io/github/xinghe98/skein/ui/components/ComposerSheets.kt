@@ -34,7 +34,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AlternateEmail
@@ -61,6 +65,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -76,6 +81,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -100,6 +107,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -644,18 +652,61 @@ internal data class WhereWorktreeRowModel(
     val sharedSessionCount: Int,
 )
 
+internal const val DRAFT_SYNTHETIC_WORKTREE_ID = "wt-draft-new"
+
+/**
+ * Validates a user-entered Git branch / worktree name using the exact same rules as Desktop
+ * (`apps/desktop/internal/gui/composer_where_popover.go:validateWorktreeBranchName`).
+ *
+ * Returns `(validBranch, null)` when valid, or `("", errorStringKey)` when invalid.
+ */
+internal fun validateWorktreeBranchName(raw: String): Pair<String, String?> {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) {
+        return "" to SkeinStr.where_create_required_err
+    }
+    if (trimmed == "@" ||
+        trimmed.startsWith("-") ||
+        trimmed.startsWith("/") ||
+        trimmed.endsWith("/") ||
+        trimmed.startsWith(".") ||
+        trimmed.endsWith(".") ||
+        trimmed.endsWith(".lock") ||
+        trimmed.contains("..") ||
+        trimmed.contains("@{") ||
+        trimmed.contains("//") ||
+        trimmed.contains("/.") ||
+        trimmed.contains(".lock/")
+    ) {
+        return "" to SkeinStr.where_create_invalid_name_err
+    }
+    for (ch in trimmed) {
+        if (ch.isWhitespace() || ch.code < 0x20 || ch.code == 0x7f) {
+            return "" to SkeinStr.where_create_invalid_name_err
+        }
+        when (ch) {
+            '~', '^', ':', '?', '*', '[', '\\' -> return "" to SkeinStr.where_create_invalid_name_err
+        }
+    }
+    return trimmed to null
+}
+
 internal fun orderWhereWorktrees(
     worktrees: List<WorktreeInfo>,
     currentWorktreeId: String,
     isDraftCreateWorktree: Boolean,
     sessionsInProject: List<Session>,
+    draftWorktreeBranch: String = "",
 ): List<WhereWorktreeRowModel> {
     val seen = mutableSetOf<String>()
     val deduped = worktrees.filter { it.id.isNotBlank() && seen.add(it.id) }
     val activeSessions = sessionsInProject.filterNot { it.archived || it.ephemeral }
     val mainWtId = deduped.firstOrNull { it.isMain }?.id.orEmpty()
+    val trimmedDraftBranch = draftWorktreeBranch.trim()
+    val hasSyntheticDraft = isDraftCreateWorktree && trimmedDraftBranch.isNotEmpty()
 
     val resolvedCurrentId = when {
+        hasSyntheticDraft -> ""
         currentWorktreeId.isNotBlank() -> currentWorktreeId
         !isDraftCreateWorktree && mainWtId.isNotBlank() -> mainWtId
         else -> ""
@@ -679,7 +730,25 @@ internal fun orderWhereWorktrees(
     val currentList = rows.filter { it.isCurrent }
     val mainList = rows.filter { !it.isCurrent && it.worktree.isMain }
     val restList = rows.filter { !it.isCurrent && !it.worktree.isMain }
-    return currentList + mainList + restList
+    val ordered = currentList + mainList + restList
+    return if (hasSyntheticDraft) {
+        listOf(
+            WhereWorktreeRowModel(
+                worktree = WorktreeInfo(
+                    id = DRAFT_SYNTHETIC_WORKTREE_ID,
+                    name = trimmedDraftBranch,
+                    branch = trimmedDraftBranch,
+                    isMain = false,
+                ),
+                displayBranch = trimmedDraftBranch,
+                secondaryLabel = "",
+                isCurrent = true,
+                sharedSessionCount = 0,
+            ),
+        ) + ordered
+    } else {
+        ordered
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -698,15 +767,61 @@ fun WhereWorktreeSheet(
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
     isGitProject: Boolean = true,
+    draftWorktreeBranch: String = "",
+    baseBranch: String = "main",
+    isDraftMode: Boolean = false,
+    isMovingWorktree: Boolean = false,
+    isCreatingWorktree: Boolean = false,
+    movingTargetBranch: String = "",
+    moveError: UiMessageSpec? = null,
+    moveCompletedSeq: Long = 0L,
+    onDismissMoveError: () -> Unit = {},
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val reducedMotion = rememberReducedMotion()
+    val currentMoving by rememberUpdatedState(isMovingWorktree)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target -> !currentMoving || target != SheetValue.Hidden },
+    )
     var searchQuery by remember { mutableStateOf("") }
     var branchesExpanded by remember { mutableStateOf(false) }
+    var inCreateSubmenu by remember { mutableStateOf(false) }
+    var createBranchDraft by remember { mutableStateOf("") }
+    var localValidationErrKey by remember { mutableStateOf<String?>(null) }
+    var pendingActionKey by remember { mutableStateOf("") }
+    var lastHandledMoveSeq by remember { mutableStateOf(moveCompletedSeq) }
 
-    val orderedWorktrees = remember(worktrees, currentWorktreeId, isDraftCreateWorktree, sessionsInProject) {
-        orderWhereWorktrees(worktrees, currentWorktreeId, isDraftCreateWorktree, sessionsInProject)
+    LaunchedEffect(isMovingWorktree) {
+        if (!isMovingWorktree) {
+            pendingActionKey = ""
+        }
+    }
+
+    LaunchedEffect(moveCompletedSeq, isMovingWorktree, moveError) {
+        if (moveCompletedSeq > lastHandledMoveSeq) {
+            lastHandledMoveSeq = moveCompletedSeq
+            if (!isMovingWorktree && moveError == null) {
+                onDismiss()
+            }
+        }
+    }
+
+    val orderedWorktrees = remember(
+        worktrees,
+        currentWorktreeId,
+        isDraftCreateWorktree,
+        sessionsInProject,
+        draftWorktreeBranch,
+    ) {
+        orderWhereWorktrees(
+            worktrees = worktrees,
+            currentWorktreeId = currentWorktreeId,
+            isDraftCreateWorktree = isDraftCreateWorktree,
+            sessionsInProject = sessionsInProject,
+            draftWorktreeBranch = draftWorktreeBranch,
+        )
     }
 
     val checkedOutBranches = remember(orderedWorktrees) {
@@ -754,15 +869,31 @@ fun WhereWorktreeSheet(
             unCheckedOutBranches.any { it.name.equals(trimmedQuery, ignoreCase = true) }
         )
 
-    val reducedMotion = rememberReducedMotion()
     val branchChevronRotation by animateFloatAsState(
         targetValue = if (showBranchesList) 180f else 0f,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "where-branch-chevron",
     )
 
+    val submitCustomCreate: () -> Unit = {
+        if (!isMovingWorktree) {
+            val (valid, errKey) = validateWorktreeBranchName(createBranchDraft)
+            if (errKey != null) {
+                localValidationErrKey = errKey
+            } else {
+                localValidationErrKey = null
+                onDismissMoveError()
+                pendingActionKey = "create-custom"
+                onCreateIsolatedWorktree(valid)
+                if (isDraftMode) {
+                    onDismiss()
+                }
+            }
+        }
+    }
+
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isMovingWorktree) onDismiss() },
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
         containerColor = SkeinTheme.sheetBg,
@@ -770,293 +901,784 @@ fun WhereWorktreeSheet(
         scrimColor = tokens.backdropScrim,
         dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
     ) {
-        Column(
+        AnimatedContent(
+            targetState = inCreateSubmenu,
+            transitionSpec = {
+                SkeinMotion.tabSwitchTransition(
+                    direction = if (targetState) 1 else -1,
+                    reducedMotion = reducedMotion,
+                )
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+                .animateContentSize(animationSpec = SkeinMotion.intSizeSpatialSpec(reducedMotion)),
+            label = "where-worktree-submenu",
+        ) { showingCreateForm ->
+            if (!showingCreateForm) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = skeinString(SkeinStr.where_sheet_title),
-                            color = colors.text,
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                        if (!isGitProject) {
-                            SkeinPill(
-                                label = skeinString(SkeinStr.workspace_kind_folder_badge),
-                                accentColor = colors.textMuted,
-                            )
-                        }
-                    }
-                    val meta = listOf(hostName, projectName).filter { it.isNotBlank() }.joinToString(" · ")
-                    if (meta.isNotEmpty()) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = meta,
-                            color = colors.textMuted,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                SkeinTonalCircleButton(
-                    icon = Icons.Outlined.Refresh,
-                    contentDescription = skeinString(SkeinStr.common_refresh),
-                    onClick = onRefresh,
-                    size = 28.dp,
-                    iconSize = 15.dp,
-                )
-                SkeinTonalCircleButton(
-                    icon = Icons.Outlined.Close,
-                    contentDescription = skeinString(SkeinStr.common_close),
-                    onClick = onDismiss,
-                    size = 28.dp,
-                    iconSize = 15.dp,
-                )
-            }
-
-            SheetSearchBar(
-                query = searchQuery,
-                placeholder = skeinString(SkeinStr.where_branch_search),
-                onQueryChanged = { searchQuery = it },
-            )
-
-            // Fixed-height 260dp list prevents sheet height bounce during search filtering
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(WHERE_LIST_HEIGHT),
-            ) {
-                if (filteredWorktrees.isEmpty() && (!showBranchesList || filteredBranches.isEmpty()) && unCheckedOutBranches.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = skeinString(SkeinStr.where_branch_none),
-                            color = colors.textMuted,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
-                    ) {
-                        itemsIndexed(filteredWorktrees, key = { idx, _ -> filteredWorktreeKeys[idx] }) { idx, row ->
-                            WhereWorktreeItemRow(
-                                row = row,
-                                index = idx,
-                                count = filteredWorktrees.size,
-                                shape = skeinSegmentShape(
-                                    index = idx,
-                                    count = filteredWorktrees.size,
-                                    outer = 12.dp,
-                                    inner = 0.dp,
-                                ),
-                                onClick = {
-                                    onSelectWorktree(row.worktree)
-                                    onDismiss()
-                                },
-                            )
-                        }
-
-                        if (unCheckedOutBranches.isNotEmpty()) {
-                            item(key = "branches-header") {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 10.dp, bottom = 4.dp)
-                                        .defaultMinSize(minHeight = 36.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(role = Role.Button) {
-                                            if (trimmedQuery.isEmpty()) {
-                                                branchesExpanded = !branchesExpanded
-                                            }
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = Space1),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-                                ) {
-                                    Text(
-                                        text = skeinString(SkeinStr.where_branch_from_branch),
-                                        color = colors.textMuted,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        text = "${filteredBranches.size}",
-                                        color = colors.textMuted,
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                    if (trimmedQuery.isEmpty()) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.ExpandMore,
-                                            contentDescription = null,
-                                            tint = colors.textMuted,
-                                            modifier = Modifier
-                                                .size(17.dp)
-                                                .rotate(branchChevronRotation),
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (showBranchesList) {
-                                itemsIndexed(filteredBranches, key = { idx, _ -> filteredBranchKeys[idx] }) { idx, br ->
-                                    val shape = skeinSegmentShape(
-                                        index = idx,
-                                        count = filteredBranches.size,
-                                        outer = 12.dp,
-                                        inner = 0.dp,
-                                    )
-                                    Box(
-                                        modifier = Modifier.skeinInsetGroupBorder(
-                                            index = idx,
-                                            count = filteredBranches.size,
-                                            outerRadius = 12.dp,
-                                            borderColor = tokens.hairlineBorder,
-                                        ),
-                                    ) {
-                                        SkeinSegmentedRow(
-                                            shape = shape,
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                            showBottomDivider = idx < filteredBranches.lastIndex,
-                                            onClick = {
-                                                onCreateFromBranch(br.name)
-                                                onDismiss()
-                                            },
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(Space2),
-                                            ) {
-                                                Text(
-                                                    text = "⎇ ${br.name}",
-                                                    color = colors.text,
-                                                    style = SkeinTypographyTokens.monoMedium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                if (br.isDefault) {
-                                                    SkeinPill(
-                                                        label = skeinString(SkeinStr.where_branch_default),
-                                                        accentColor = colors.textMuted,
-                                                    )
-                                                }
-                                                SkeinPill(
-                                                    label = skeinString(SkeinStr.where_branch_new_tag),
-                                                    accentColor = colors.activeControlTint,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Fixed bottom create actions (Git workspaces only)
-            if (isGitProject) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (trimmedQuery.isNotEmpty() && !hasExactMatch) {
-                        val namedInteraction = remember { MutableInteractionSource() }
-                        Surface(
-                            onClick = {
-                                onCreateIsolatedWorktree(trimmedQuery)
-                                onDismiss()
-                            },
-                            interactionSource = namedInteraction,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 38.dp)
-                                .skeinPressScale(namedInteraction, pressedScale = 0.985f),
-                            shape = RoundedCornerShape(10.dp),
-                            color = tokens.primaryBtnBg,
-                            contentColor = tokens.primaryBtnText,
-                        ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Add,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = skeinString(SkeinStr.where_create_named_worktree, trimmedQuery),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
+                                    text = skeinString(SkeinStr.where_sheet_title),
+                                    color = colors.text,
+                                    style = MaterialTheme.typography.titleLarge,
+                                )
+                                if (!isGitProject) {
+                                    SkeinPill(
+                                        label = skeinString(SkeinStr.workspace_kind_folder_badge),
+                                        accentColor = colors.textMuted,
+                                    )
+                                }
+                            }
+                            val meta = listOf(hostName, projectName).filter { it.isNotBlank() }.joinToString(" · ")
+                            if (meta.isNotEmpty()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = meta,
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.bodySmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
+                        SkeinTonalCircleButton(
+                            icon = Icons.Outlined.Refresh,
+                            contentDescription = skeinString(SkeinStr.common_refresh),
+                            onClick = onRefresh,
+                            enabled = !isMovingWorktree,
+                            size = 28.dp,
+                            iconSize = 15.dp,
+                        )
+                        SkeinTonalCircleButton(
+                            icon = Icons.Outlined.Close,
+                            contentDescription = skeinString(SkeinStr.common_close),
+                            onClick = onDismiss,
+                            enabled = !isMovingWorktree,
+                            size = 28.dp,
+                            iconSize = 15.dp,
+                        )
                     }
 
-                    val autoInteraction = remember { MutableInteractionSource() }
-                    Surface(
-                        onClick = {
-                            onCreateIsolatedWorktree("")
-                            onDismiss()
-                        },
-                        interactionSource = autoInteraction,
+                    WhereWorktreeInFlightBanner(
+                        visible = isMovingWorktree,
+                        isCreating = isCreatingWorktree,
+                        targetBranch = movingTargetBranch,
+                    )
+
+                    WhereWorktreeInlineErrorBanner(
+                        errorText = moveError?.resolve(),
+                        onDismiss = onDismissMoveError,
+                    )
+
+                    SheetSearchBar(
+                        query = searchQuery,
+                        placeholder = skeinString(SkeinStr.where_branch_search),
+                        onQueryChanged = { searchQuery = it },
+                        enabled = !isMovingWorktree,
+                    )
+
+                    // Fixed-height 260dp list prevents sheet height bounce during search filtering
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 38.dp)
-                            .skeinPressScale(autoInteraction, pressedScale = 0.985f),
-                        shape = RoundedCornerShape(10.dp),
-                        color = tokens.secondaryBtnBg,
-                        contentColor = colors.text,
+                            .height(WHERE_LIST_HEIGHT),
                     ) {
+                        if (filteredWorktrees.isEmpty() && (!showBranchesList || filteredBranches.isEmpty()) && unCheckedOutBranches.isEmpty()) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.where_branch_none),
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
+                            ) {
+                                itemsIndexed(filteredWorktrees, key = { idx, _ -> filteredWorktreeKeys[idx] }) { idx, row ->
+                                    val rowKey = filteredWorktreeKeys[idx]
+                                    WhereWorktreeItemRow(
+                                        row = row,
+                                        index = idx,
+                                        count = filteredWorktrees.size,
+                                        shape = skeinSegmentShape(
+                                            index = idx,
+                                            count = filteredWorktrees.size,
+                                            outer = 12.dp,
+                                            inner = 0.dp,
+                                        ),
+                                        enabled = !isMovingWorktree,
+                                        isLoading = isMovingWorktree && pendingActionKey == rowKey,
+                                        onClick = {
+                                            if (!isMovingWorktree) {
+                                                if (row.worktree.id == DRAFT_SYNTHETIC_WORKTREE_ID) {
+                                                    onDismiss()
+                                                } else {
+                                                    onDismissMoveError()
+                                                    pendingActionKey = rowKey
+                                                    onSelectWorktree(row.worktree)
+                                                    if (isDraftMode) {
+                                                        onDismiss()
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+
+                                if (unCheckedOutBranches.isNotEmpty()) {
+                                    item(key = "branches-header") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 10.dp, bottom = 4.dp)
+                                                .defaultMinSize(minHeight = 36.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(enabled = !isMovingWorktree, role = Role.Button) {
+                                                    if (trimmedQuery.isEmpty()) {
+                                                        branchesExpanded = !branchesExpanded
+                                                    }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = Space1),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                                        ) {
+                                            Text(
+                                                text = skeinString(SkeinStr.where_branch_from_branch),
+                                                color = colors.textMuted,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(
+                                                text = "${filteredBranches.size}",
+                                                color = colors.textMuted,
+                                                style = MaterialTheme.typography.labelMedium,
+                                            )
+                                            if (trimmedQuery.isEmpty()) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.ExpandMore,
+                                                    contentDescription = null,
+                                                    tint = colors.textMuted,
+                                                    modifier = Modifier
+                                                        .size(17.dp)
+                                                        .rotate(branchChevronRotation),
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (showBranchesList) {
+                                        itemsIndexed(filteredBranches, key = { idx, _ -> filteredBranchKeys[idx] }) { idx, br ->
+                                            val brKey = filteredBranchKeys[idx]
+                                            val isBranchLoading = isMovingWorktree && pendingActionKey == brKey
+                                            val shape = skeinSegmentShape(
+                                                index = idx,
+                                                count = filteredBranches.size,
+                                                outer = 12.dp,
+                                                inner = 0.dp,
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .alpha(if (isMovingWorktree && !isBranchLoading) 0.55f else 1f)
+                                                    .skeinInsetGroupBorder(
+                                                        index = idx,
+                                                        count = filteredBranches.size,
+                                                        outerRadius = 12.dp,
+                                                        borderColor = tokens.hairlineBorder,
+                                                    ),
+                                            ) {
+                                                SkeinSegmentedRow(
+                                                    shape = shape,
+                                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                                    showBottomDivider = idx < filteredBranches.lastIndex,
+                                                    onClick = if (isMovingWorktree) null else {
+                                                        {
+                                                            onDismissMoveError()
+                                                            pendingActionKey = brKey
+                                                            onCreateFromBranch(br.name)
+                                                            if (isDraftMode) {
+                                                                onDismiss()
+                                                            }
+                                                        }
+                                                    },
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(Space2),
+                                                    ) {
+                                                        Text(
+                                                            text = "⎇ ${br.name}",
+                                                            color = colors.text,
+                                                            style = SkeinTypographyTokens.monoMedium,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        if (isBranchLoading) {
+                                                            CircularProgressIndicator(
+                                                                modifier = Modifier.size(16.dp),
+                                                                strokeWidth = 2.dp,
+                                                                color = colors.activeControlTint,
+                                                            )
+                                                        } else {
+                                                            if (br.isDefault) {
+                                                                SkeinPill(
+                                                                    label = skeinString(SkeinStr.where_branch_default),
+                                                                    accentColor = colors.textMuted,
+                                                                )
+                                                            }
+                                                            SkeinPill(
+                                                                label = skeinString(SkeinStr.where_branch_new_tag),
+                                                                accentColor = colors.activeControlTint,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Fixed bottom create actions (Git workspaces only)
+                    if (isGitProject) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (trimmedQuery.isNotEmpty() && !hasExactMatch) {
+                                val namedInteraction = remember { MutableInteractionSource() }
+                                val isNamedCreating = isMovingWorktree && pendingActionKey == "create-named"
+                                Surface(
+                                    onClick = {
+                                        if (!isMovingWorktree) {
+                                            val (valid, errKey) = validateWorktreeBranchName(trimmedQuery)
+                                            if (errKey != null) {
+                                                onDismissMoveError()
+                                                createBranchDraft = trimmedQuery
+                                                localValidationErrKey = errKey
+                                                inCreateSubmenu = true
+                                            } else {
+                                                onDismissMoveError()
+                                                pendingActionKey = "create-named"
+                                                onCreateIsolatedWorktree(valid)
+                                                if (isDraftMode) {
+                                                    onDismiss()
+                                                }
+                                            }
+                                        }
+                                    },
+                                    enabled = !isMovingWorktree,
+                                    interactionSource = namedInteraction,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .alpha(if (isMovingWorktree && !isNamedCreating) 0.55f else 1f)
+                                        .skeinPressScale(namedInteraction, pressedScale = 0.985f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = tokens.primaryBtnBg,
+                                    contentColor = tokens.primaryBtnText,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        if (isNamedCreating) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = tokens.primaryBtnText,
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = skeinString(SkeinStr.worktree_creating_btn),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Add,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = skeinString(SkeinStr.where_create_named_worktree, trimmedQuery),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            val autoInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                onClick = {
+                                    if (!isMovingWorktree) {
+                                        onDismissMoveError()
+                                        createBranchDraft = ""
+                                        localValidationErrKey = null
+                                        inCreateSubmenu = true
+                                    }
+                                },
+                                enabled = !isMovingWorktree,
+                                interactionSource = autoInteraction,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .alpha(if (isMovingWorktree) 0.55f else 1f)
+                                    .skeinPressScale(autoInteraction, pressedScale = 0.985f),
+                                shape = RoundedCornerShape(10.dp),
+                                color = tokens.secondaryBtnBg,
+                                contentColor = colors.text,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = skeinString(SkeinStr.where_create_auto_worktree),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+            } else {
+                // Step 2: Custom Worktree Naming Form
+                val focusRequester = remember { FocusRequester() }
+                LaunchedEffect(Unit) {
+                    runCatching { focusRequester.requestFocus() }
+                }
+                val resolvedErrorText = localValidationErrKey?.let { skeinString(it) } ?: moveError?.resolve()
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val backInteraction = remember { MutableInteractionSource() }
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .alpha(if (isMovingWorktree) 0.45f else 1f)
+                                .clickable(
+                                    enabled = !isMovingWorktree,
+                                    interactionSource = backInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                ) {
+                                    inCreateSubmenu = false
+                                    localValidationErrKey = null
+                                    onDismissMoveError()
+                                }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = skeinString(SkeinStr.where_back),
+                                tint = colors.activeControlTint,
+                                modifier = Modifier.size(17.dp),
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = skeinString(SkeinStr.where_create_auto_worktree),
+                                text = skeinString(SkeinStr.where_back),
+                                color = colors.activeControlTint,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = skeinString(SkeinStr.where_create_title),
+                                color = colors.text,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = skeinString(SkeinStr.where_create_base_hint, baseBranch.ifBlank { "main" }),
+                                color = colors.textMuted,
+                                style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        SkeinTonalCircleButton(
+                            icon = Icons.Outlined.Close,
+                            contentDescription = skeinString(SkeinStr.common_close),
+                            onClick = onDismiss,
+                            enabled = !isMovingWorktree,
+                            size = 28.dp,
+                            iconSize = 15.dp,
+                        )
                     }
+
+                    // Single-line custom branch / worktree name field
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = tokens.sliderTrackBg,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (!resolvedErrorText.isNullOrBlank()) {
+                                tokens.statusFailed.copy(alpha = 0.6f)
+                            } else {
+                                colors.borderControl
+                            },
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 46.dp)
+                                .padding(start = 12.dp, end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "⎇",
+                                color = colors.activeControlTint,
+                                style = SkeinTypographyTokens.monoMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (createBranchDraft.isEmpty()) {
+                                    Text(
+                                        text = skeinString(SkeinStr.worktree_new_branch_placeholder),
+                                        color = colors.textMuted,
+                                        style = SkeinTypographyTokens.monoMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = createBranchDraft,
+                                    onValueChange = {
+                                        createBranchDraft = it
+                                        localValidationErrKey = null
+                                        onDismissMoveError()
+                                    },
+                                    enabled = !isMovingWorktree,
+                                    singleLine = true,
+                                    textStyle = SkeinTypographyTokens.monoMedium.copy(color = colors.text),
+                                    cursorBrush = SolidColor(colors.activeControlTint),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = { submitCustomCreate() }),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(focusRequester),
+                                )
+                            }
+                            if (createBranchDraft.isNotEmpty() && !isMovingWorktree) {
+                                IconButton(
+                                    onClick = {
+                                        createBranchDraft = ""
+                                        localValidationErrKey = null
+                                        onDismissMoveError()
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = skeinString(SkeinStr.common_clear),
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    WhereWorktreeInFlightBanner(
+                        visible = isMovingWorktree,
+                        isCreating = isCreatingWorktree,
+                        targetBranch = movingTargetBranch.ifBlank { createBranchDraft.trim() },
+                    )
+
+                    WhereWorktreeInlineErrorBanner(
+                        errorText = resolvedErrorText,
+                        onDismiss = {
+                            localValidationErrKey = null
+                            onDismissMoveError()
+                        },
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val cancelInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            onClick = {
+                                if (!isMovingWorktree) {
+                                    inCreateSubmenu = false
+                                    localValidationErrKey = null
+                                    onDismissMoveError()
+                                }
+                            },
+                            enabled = !isMovingWorktree,
+                            interactionSource = cancelInteraction,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 44.dp)
+                                .alpha(if (isMovingWorktree) 0.55f else 1f)
+                                .skeinPressScale(cancelInteraction, pressedScale = 0.985f),
+                            shape = RoundedCornerShape(10.dp),
+                            color = tokens.secondaryBtnBg,
+                            contentColor = colors.text,
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.where_back),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        val submitInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            onClick = submitCustomCreate,
+                            enabled = !isMovingWorktree,
+                            interactionSource = submitInteraction,
+                            modifier = Modifier
+                                .weight(1.6f)
+                                .defaultMinSize(minHeight = 44.dp)
+                                .skeinPressScale(submitInteraction, pressedScale = 0.985f),
+                            shape = RoundedCornerShape(10.dp),
+                            color = tokens.primaryBtnBg,
+                            contentColor = tokens.primaryBtnText,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                if (isMovingWorktree) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = tokens.primaryBtnText,
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = skeinString(SkeinStr.worktree_creating_btn),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = skeinString(SkeinStr.worktree_new_create_btn),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun WhereWorktreeInFlightBanner(
+    visible: Boolean,
+    isCreating: Boolean,
+    targetBranch: String,
+) {
+    val colors = SkeinTheme.colors
+    val reducedMotion = rememberReducedMotion()
+    val statusText = when {
+        isCreating && targetBranch.isNotBlank() ->
+            skeinString(SkeinStr.worktree_creating_named_status, targetBranch)
+        isCreating ->
+            skeinString(SkeinStr.worktree_creating_status)
+        targetBranch.isNotBlank() ->
+            skeinString(SkeinStr.worktree_moving_named_status, targetBranch)
+        else ->
+            skeinString(SkeinStr.worktree_moving_status)
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = SkeinMotion.expandEnter(reducedMotion),
+        exit = SkeinMotion.collapseExit(reducedMotion),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = colors.activeControlTint.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, colors.activeControlTint.copy(alpha = 0.28f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.activeControlTint,
+                    )
+                    Text(
+                        text = statusText,
+                        color = colors.activeControlTint,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                        .clip(CircleShape),
+                    color = colors.activeControlTint,
+                    trackColor = colors.activeControlTint.copy(alpha = 0.18f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WhereWorktreeInlineErrorBanner(
+    errorText: String?,
+    onDismiss: () -> Unit,
+) {
+    val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    AnimatedVisibility(
+        visible = !errorText.isNullOrBlank(),
+        enter = SkeinMotion.expandEnter(reducedMotion),
+        exit = SkeinMotion.collapseExit(reducedMotion),
+    ) {
+        val text = errorText.orEmpty()
+        if (text.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = tokens.statusFailed.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, tokens.statusFailed.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = text,
+                        color = tokens.statusFailed,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SkeinTonalCircleButton(
+                        icon = Icons.Outlined.Close,
+                        contentDescription = skeinString(SkeinStr.common_close),
+                        onClick = onDismiss,
+                        size = 26.dp,
+                        iconSize = 14.dp,
+                        containerColor = tokens.statusFailed.copy(alpha = 0.16f),
+                        contentColor = tokens.statusFailed,
+                    )
+                }
+            }
         }
     }
 }
@@ -1068,6 +1690,8 @@ private fun WhereWorktreeItemRow(
     count: Int,
     shape: Shape,
     onClick: () -> Unit,
+    enabled: Boolean = true,
+    isLoading: Boolean = false,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1077,7 +1701,7 @@ private fun WhereWorktreeItemRow(
     val bg by animateColorAsState(
         targetValue = when {
             row.isCurrent -> tokens.insetSidebarSelectedBg
-            pressed -> tokens.surfacePressed
+            pressed && enabled -> tokens.surfacePressed
             else -> SkeinTheme.cardBg
         },
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
@@ -1086,6 +1710,7 @@ private fun WhereWorktreeItemRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (!enabled && !isLoading) 0.55f else 1f)
             .skeinInsetGroupBorder(
                 index = index,
                 count = count,
@@ -1095,6 +1720,7 @@ private fun WhereWorktreeItemRow(
             .skeinPressScale(interaction, pressedScale = 0.995f)
             .clip(shape)
             .clickable(
+                enabled = enabled,
                 interactionSource = interaction,
                 indication = null,
                 role = Role.Button,
@@ -1125,7 +1751,13 @@ private fun WhereWorktreeItemRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (row.isCurrent) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.activeControlTint,
+                        )
+                    } else if (row.isCurrent) {
                         SkeinPill(
                             label = skeinString(SkeinStr.where_branch_current),
                             accentColor = colors.activeControlTint,
@@ -2457,11 +3089,14 @@ internal fun SheetSearchBar(
     placeholder: String,
     onQueryChanged: (String) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.6f),
         shape = RoundedCornerShape(10.dp),
         color = tokens.sliderTrackBg,
     ) {
@@ -2495,13 +3130,14 @@ internal fun SheetSearchBar(
                 BasicTextField(
                     value = query,
                     onValueChange = onQueryChanged,
+                    enabled = enabled,
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
                     cursorBrush = SolidColor(colors.activeControlTint),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            if (query.isNotEmpty()) {
+            if (query.isNotEmpty() && enabled) {
                 IconButton(
                     onClick = { onQueryChanged("") },
                     modifier = Modifier.size(30.dp),

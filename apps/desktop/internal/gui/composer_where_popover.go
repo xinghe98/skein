@@ -98,11 +98,58 @@ func (app *App) validateWorktreeBranchName(raw string) (string, string) {
 	return trimmed, ""
 }
 
+func renderInlineSpinnerBox(key string, size float32, accent, muted s.Color, accLabel string, animate, reduceMotion bool) {
+	box := ui.Box().Key(key).
+		Style(s.Width(size), s.Height(size), s.NoShrink(true))
+	if accLabel != "" {
+		box.Role(ui.RoleStatus).Label(accLabel)
+	}
+	box.Draw(func(p *ui.Painter, r ui.Rect) {
+		drawBootSpinnerLoader(p, r, accent, muted, animate, reduceMotion)
+	})
+}
+
+func (app *App) worktreeMoveStatusText() string {
+	m := app.msgs()
+	if app.worktreeMoveInFlight {
+		branch := strings.TrimSpace(app.worktreeMoveTargetBranch)
+		if app.worktreeMoveCreating {
+			if branch != "" {
+				return m.WorktreeCreatingNamedStatus(branch)
+			}
+			return m.WorktreeCreatingStatus()
+		}
+		if branch != "" {
+			return m.WorktreeMovingNamedStatus(branch)
+		}
+		return m.WorktreeMovingStatus()
+	}
+	if app.sessionCreateInFlight && app.draftStartingCreatingWorktree {
+		if branch := strings.TrimSpace(app.draftStartingWorktreeBranch); branch != "" {
+			return m.WorktreeCreatingNamedStatus(branch)
+		}
+		return m.WorktreeCreatingStatus()
+	}
+	return m.WorktreeMovingStatus()
+}
+
+func (app *App) composerStartingStatusText(harness protocol.HarnessKind) string {
+	m := app.msgs()
+	if app.draftStartingCreatingWorktree {
+		if branch := strings.TrimSpace(app.draftStartingWorktreeBranch); branch != "" {
+			return m.ComposerCreatingNamedWorktreeSession(branch, string(harness))
+		}
+		return m.ComposerCreatingWorktreeSession(string(harness))
+	}
+	return m.ComposerStartingSession(string(harness))
+}
+
 func (app *App) openWhereCreateSubmenu(initial string) {
 	app.whereSubmenu = "create"
 	ensureString(&app.whereCreateBranchDraft).Set(strings.TrimSpace(initial))
 	app.whereCreateFocusPending = true
 	app.whereCreateWasFocused = false
+	app.worktreeMoveTargetRowKey = ""
 	app.setWhereArmed("")
 	app.worktreeSwitcherErr = ""
 	app.notifyOverlay()
@@ -128,6 +175,7 @@ func (app *App) submitWhereCreateSubmenu(raw string) {
 		return
 	}
 	app.worktreeSwitcherErr = ""
+	app.worktreeMoveTargetRowKey = ""
 	app.moveActiveThreadWorktree("", true, validBranch)
 }
 
@@ -141,7 +189,7 @@ func (app *App) openWherePopover() {
 		return
 	}
 	if app.sessionCreateInFlight {
-		app.showToast(app.msgs().ComposerStartingSession(string(app.effectiveComposerHarness())), false)
+		app.showToast(app.composerStartingStatusText(app.effectiveComposerHarness()), false)
 		return
 	}
 	if th != nil {
@@ -196,6 +244,7 @@ func (app *App) closeWherePopover() {
 	app.whereSearchFocusPending = false
 	app.resetWhereKeyboardState()
 	app.worktreeSwitcherErr = ""
+	app.worktreeMoveTargetRowKey = ""
 	app.returnFocusFromComposerPopover()
 	app.notifyOverlay()
 	app.notifyComposer()
@@ -436,6 +485,7 @@ func (app *App) activateWhereRow(r whereRow, fromKeyboard bool) {
 			return
 		}
 		app.setWhereArmed("")
+		app.worktreeMoveTargetRowKey = r.Key
 		app.moveActiveThreadWorktree("", true, validBranch)
 		return
 	}
@@ -445,6 +495,7 @@ func (app *App) activateWhereRow(r whereRow, fromKeyboard bool) {
 		return
 	}
 	app.setWhereArmed("")
+	app.worktreeMoveTargetRowKey = r.Key
 	switch r.Kind {
 	case whereRowWorktree:
 		app.moveActiveThreadWorktree(r.Entry.WorktreeID, false, "")
@@ -656,12 +707,15 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 		}
 
 		type whereChipSnap struct {
-			isMain   bool
-			isFolder bool
-			display  string
-			full     string
-			disabled bool
-			tip      string
+			isMain       bool
+			isFolder     bool
+			display      string
+			full         string
+			disabled     bool
+			tip          string
+			busyWorktree bool
+			animate      bool
+			reduceMotion bool
 		}
 
 		readChip := func() whereChipSnap {
@@ -677,9 +731,27 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 			syncing := app.isActiveHostSyncing()
 			running := app.isThreadRunning(curTh)
 			starting := app.sessionCreateInFlight
+			busyWorktree := app.worktreeMoveInFlight || (starting && app.draftStartingCreatingWorktree)
 			wtDisabled := running || syncing || app.worktreeMoveInFlight || starting
 			isFolder := !app.activeProjectIsGit()
 			isMainWT, display, full := app.formatWhereChipSegments(curTh, isCompact, isUltra)
+
+			if busyWorktree {
+				creating := (app.worktreeMoveInFlight && app.worktreeMoveCreating) ||
+					(!app.worktreeMoveInFlight && starting && app.draftStartingCreatingWorktree)
+				branch := strings.TrimSpace(app.worktreeMoveTargetBranch)
+				if !app.worktreeMoveInFlight {
+					branch = strings.TrimSpace(app.draftStartingWorktreeBranch)
+				}
+				switch {
+				case creating && branch != "":
+					display = m.WorktreeChipCreating(branch)
+				case creating:
+					display = m.WorktreeChipCreatingAuto()
+				default:
+					display = m.WorktreeChipMoving()
+				}
+			}
 
 			wtTip := full + " — " + m.BranchToolbarSwitchWorktreeTooltip()
 			if isFolder {
@@ -693,18 +765,21 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 				wtTip = m.TooltipSyncingBlocked()
 			} else if running {
 				wtTip = m.ErrSessionBusy()
-			} else if app.worktreeMoveInFlight {
-				wtTip = m.WorktreeMovingStatus()
+			} else if busyWorktree {
+				wtTip = app.worktreeMoveStatusText()
 			} else if starting {
-				wtTip = m.ComposerStartingSession(string(app.effectiveComposerHarness()))
+				wtTip = app.composerStartingStatusText(app.effectiveComposerHarness())
 			}
 			return whereChipSnap{
-				isMain:   isMainWT,
-				isFolder: isFolder,
-				display:  display,
-				full:     full,
-				disabled: wtDisabled,
-				tip:      wtTip,
+				isMain:       isMainWT,
+				isFolder:     isFolder,
+				display:      display,
+				full:         full,
+				disabled:     wtDisabled,
+				tip:          wtTip,
+				busyWorktree: busyWorktree,
+				animate:      app.shouldAnimateThinkingIn(c),
+				reduceMotion: c != nil && c.Preferences().ReduceMotion,
 			}
 		}
 
@@ -750,44 +825,77 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 					s.Pressed(s.Background(s.Palette.SurfaceHover)),
 				),
 				s.When(open, s.Background(s.Palette.SurfaceHover)),
+				s.When(func() bool { return readChip().busyWorktree }, s.Background(s.Palette.Accent.Alpha(0.12))),
 			)
 
 		trigger.Children(func() {
-			ui.Icon(func() *ui.SVG {
+			type whereChipIconKey struct {
+				busy         bool
+				animate      bool
+				reduceMotion bool
+				themeRev     uint64
+			}
+			ui.DynamicOn(func() whereChipIconKey {
 				st := readChip()
-				if st.isFolder {
-					return iconFolderPlus
+				return whereChipIconKey{
+					busy:         st.busyWorktree,
+					animate:      st.animate,
+					reduceMotion: st.reduceMotion,
+					themeRev:     app.themeRev.Get(),
 				}
-				return worktreeIcon(st.isMain)
-			}).
-				Style(
-					s.Width(14),
-					s.Height(14),
-					s.NoShrink(true),
-					s.TextColor(func() s.Color {
-						st := readChip()
-						if !st.disabled {
-							if !st.isMain {
-								return s.Palette.Accent
+			}, func(k whereChipIconKey) {
+				if k.busy {
+					renderInlineSpinnerBox(
+						"composer-where-chip-spinner",
+						14,
+						s.Palette.Accent,
+						s.Palette.TextMuted,
+						app.worktreeMoveStatusText(),
+						k.animate,
+						k.reduceMotion,
+					)
+					return
+				}
+				ui.Icon(func() *ui.SVG {
+					st := readChip()
+					if st.isFolder {
+						return iconFolderPlus
+					}
+					return worktreeIcon(st.isMain)
+				}).
+					Style(
+						s.Width(14),
+						s.Height(14),
+						s.NoShrink(true),
+						s.TextColor(func() s.Color {
+							st := readChip()
+							if !st.disabled {
+								if !st.isMain {
+									return s.Palette.Accent
+								}
+								if open.Get() {
+									return s.Palette.Text
+								}
 							}
-							if open.Get() {
-								return s.Palette.Text
-							}
-						}
-						return s.Palette.TextMuted
-					}),
-					s.When(func() bool {
-						st := readChip()
-						return !st.disabled && st.isMain
-					}, s.GroupHover(s.TextColor(s.Palette.Text))),
-				)
+							return s.Palette.TextMuted
+						}),
+						s.When(func() bool {
+							st := readChip()
+							return !st.disabled && st.isMain
+						}, s.GroupHover(s.TextColor(s.Palette.Text))),
+					)
+			})
 			ui.Text(func() string { return readChip().display }).
 				Style(
 					s.FontSize(12),
 					s.SingleLine(true),
 					s.MinWidth(0),
 					s.TextColor(func() s.Color {
-						if !isDisabled() && open.Get() {
+						st := readChip()
+						if st.busyWorktree {
+							return s.Palette.Accent
+						}
+						if !st.disabled && open.Get() {
 							return s.Palette.Text
 						}
 						return s.Palette.TextMuted
@@ -902,6 +1010,7 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 			app.whereSearchFocusPending = false
 			app.resetWhereKeyboardState()
 			app.worktreeSwitcherErr = ""
+			app.worktreeMoveTargetRowKey = ""
 			if !app.isComposerInputBlocked() && (app.vim.Mode() == vim.ModeOverlay || app.vim.Context() == vim.CtxOverlay) {
 				app.returnFocusFromComposerPopover()
 			}
@@ -1071,10 +1180,22 @@ func (app *App) renderWhereRowItem(_ ThemeSpec, r whereRow, rows []whereRow, ite
 		if r.Entry.IsCurrent {
 			slotCol = s.Palette.Accent
 		}
-		// Fixed 16px leading slot: ✓ for the current worktree, otherwise the
-		// row's single-meaning icon (folder-git-2 / git-fork / git-branch / +).
+		// Fixed 16px leading slot: spinner for active moving row, ✓ for the current worktree,
+		// otherwise the row's single-meaning icon (folder-git-2 / git-fork / git-branch / +).
+		c := ui.Current()
+		isMovingThisRow := busy && app.worktreeMoveInFlight && app.worktreeMoveTargetRowKey == r.Key
 		ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			switch {
+			case isMovingThisRow:
+				renderInlineSpinnerBox(
+					"where-row-spinner-"+r.Key,
+					14,
+					s.Palette.Accent,
+					s.Palette.TextMuted,
+					app.worktreeMoveStatusText(),
+					app.shouldAnimateThinkingIn(c),
+					c != nil && c.Preferences().ReduceMotion,
+				)
 			case r.Kind == whereRowCreate:
 				ui.Text("+").Style(s.FontSize(14), s.SingleLine(true), s.TextColor(s.Palette.Accent))
 			case r.Entry.IsCurrent:
@@ -1093,6 +1214,10 @@ func (app *App) renderWhereRowItem(_ ThemeSpec, r whereRow, rows []whereRow, ite
 				Style(s.FontSize(11), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.Accent))
 		}, func() {
 			switch r.Kind {
+			case whereRowCreate:
+				if strings.TrimSpace(r.CreateBranch) == "" && !busy {
+					ui.Text("›").Style(s.FontSize(12), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+				}
 			case whereRowBranch:
 				ui.Text(m.WhereBranchNewTag()).Style(s.FontSize(11), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 			case whereRowWorktree:
@@ -1293,20 +1418,38 @@ func (app *App) renderWhereRootMenu() {
 			})
 
 		ui.Show(busyFn, func() {
+			c := ui.Current()
+			statusTextFn := func() string {
+				app.overlayRev.Get()
+				app.composerRev.Get()
+				app.themeRev.Get()
+				return app.worktreeMoveStatusText()
+			}
 			ui.Row().Key("where-moving-status").
 				Role(ui.RoleStatus).
+				Label(statusTextFn).
 				Style(
 					s.Width(s.Fill),
 					s.Padding(SpaceTight, Space2),
+					s.Gap(SpaceTight),
+					s.Align(s.Center),
 					s.Background(s.Palette.Accent.Alpha(0.14)),
 					s.Radius(itemRadius),
 					transitionInlineBanner().attr(),
 				).
 				Children(func() {
-					ui.Text(func() string {
-						app.overlayRev.Get()
-						return app.msgs().WorktreeMovingStatus()
-					}).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent))
+					renderInlineSpinnerBox(
+						"where-moving-spinner",
+						14,
+						s.Palette.Accent,
+						s.Palette.TextMuted,
+						app.worktreeMoveStatusText(),
+						app.shouldAnimateThinkingIn(c),
+						c != nil && c.Preferences().ReduceMotion,
+					)
+					ui.Text(statusTextFn).
+						Style(s.FontSize(11), s.FontWeight(s.Bold), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Accent)).
+						TruncateMiddle()
 				})
 		})
 
@@ -1520,20 +1663,38 @@ func (app *App) renderWhereCreateSubmenu() {
 			})
 
 			ui.Show(busyFn, func() {
+				c := ui.Current()
+				statusTextFn := func() string {
+					app.overlayRev.Get()
+					app.composerRev.Get()
+					app.themeRev.Get()
+					return app.worktreeMoveStatusText()
+				}
 				ui.Row().Key("where-moving-status").
 					Role(ui.RoleStatus).
+					Label(statusTextFn).
 					Style(
 						s.Width(s.Fill),
 						s.Padding(SpaceTight, Space2),
+						s.Gap(SpaceTight),
+						s.Align(s.Center),
 						s.Background(s.Palette.Accent.Alpha(0.14)),
 						s.Radius(itemRadius),
 						transitionInlineBanner().attr(),
 					).
 					Children(func() {
-						ui.Text(func() string {
-							app.overlayRev.Get()
-							return app.msgs().WorktreeMovingStatus()
-						}).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent))
+						renderInlineSpinnerBox(
+							"where-moving-spinner",
+							14,
+							s.Palette.Accent,
+							s.Palette.TextMuted,
+							app.worktreeMoveStatusText(),
+							app.shouldAnimateThinkingIn(c),
+							c != nil && c.Preferences().ReduceMotion,
+						)
+						ui.Text(statusTextFn).
+							Style(s.FontSize(11), s.FontWeight(s.Bold), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Accent)).
+							TruncateMiddle()
 					})
 			})
 
@@ -1596,8 +1757,12 @@ func (app *App) renderWhereCreateSubmenu() {
 						})
 					ui.PrimaryButton(func() string {
 						app.overlayRev.Get()
+						app.composerRev.Get()
 						app.shellRev.Get()
 						app.themeRev.Get()
+						if busyFn() {
+							return app.msgs().WorktreeCreatingBtn()
+						}
 						return app.msgs().WorktreeNewCreateBtn()
 					}).Key("where-create-submit").
 						KeepFocus().

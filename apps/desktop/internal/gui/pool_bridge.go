@@ -437,6 +437,8 @@ func (app *App) drainPendingAsyncStateCore() bool {
 		app.sessionCreateInFlight = false
 		app.sessionCreateUserNavigatedAway = false
 		app.draftStartingHarness = ""
+		app.draftStartingCreatingWorktree = false
+		app.draftStartingWorktreeBranch = ""
 		app.draftPendingPrompt = ""
 		app.draftPendingAttachments = nil
 		app.draftPendingRawAttachments = nil
@@ -505,6 +507,9 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	}
 	if worktreeDone {
 		app.worktreeMoveInFlight = false
+		app.worktreeMoveCreating = false
+		app.worktreeMoveTargetBranch = ""
+		app.worktreeMoveTargetRowKey = ""
 	}
 	if worktreeSucceeded {
 		app.worktreeSwitcherErr = ""

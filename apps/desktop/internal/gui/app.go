@@ -259,6 +259,8 @@ type App struct {
 	sessionCreateInFlight          bool
 	sessionCreateUserNavigatedAway bool
 	draftStartingHarness           protocol.HarnessKind
+	draftStartingCreatingWorktree  bool
+	draftStartingWorktreeBranch    string
 	draftPendingPrompt          string
 	draftPendingAttachments     []string
 	draftPendingRawAttachments  []protocol.ContextAttachment
@@ -292,6 +294,9 @@ type App struct {
 	whereHighlightSig           *ui.Signal[string]        // reactive mirror of whereHighlightKey for in-place row styling
 	metaFade                    map[string]*metaFadeState // thread ID -> fading "· Thinking Xs ›" placeholder fragment
 	worktreeMoveInFlight        bool
+	worktreeMoveCreating        bool
+	worktreeMoveTargetBranch    string
+	worktreeMoveTargetRowKey    string
 	worktreeSwitcherErr         string
 	modelPickerOpen             *ui.Signal[bool]
 	modelPickerTab              string
@@ -5249,6 +5254,8 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 		app.sessionCreateInFlight = true
 		app.sessionCreateUserNavigatedAway = false
 		app.draftStartingHarness = harness
+		app.draftStartingCreatingWorktree = createWT
+		app.draftStartingWorktreeBranch = worktreeBranch
 		app.draftPendingPrompt = trimmedPrompt
 		app.draftPendingAttachments = formatTimelineAttachmentChips(attsCopy, nil)
 		app.draftPendingRawAttachments = slices.Clone(attsCopy)

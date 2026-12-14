@@ -85,6 +85,7 @@ import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -2234,8 +2235,27 @@ fun ThreadWorkspaceScreen(
         else projectWorktrees.firstOrNull { it.id == currentWorktreeId }
             ?: projectWorktrees.firstOrNull { it.isMain }
     }
-    val liveBranch = activeWorktree?.branch?.ifBlank { activeWorktree.name }
-        ?: draft?.branch.orEmpty().ifBlank { resolvedProject?.defaultBranch.orEmpty() }
+    val liveBranch = if (session == null && draft?.createWorktree == true && draft.branch.isNotBlank()) {
+        draft.branch
+    } else {
+        activeWorktree?.branch?.ifBlank { activeWorktree.name }
+            ?: draft?.branch.orEmpty().ifBlank { resolvedProject?.defaultBranch.orEmpty() }
+    }
+    val composerWorktreeBusy = if (session != null) {
+        uiState.worktreeMoveInFlight
+    } else {
+        draft?.isSubmitting == true && draft.createWorktree
+    }
+    val composerWorktreeCreating = if (session != null) {
+        uiState.worktreeMoveCreating
+    } else {
+        draft?.isSubmitting == true && draft.createWorktree
+    }
+    val composerWorktreeBusyBranch = if (session != null) {
+        uiState.worktreeMoveTargetBranch
+    } else {
+        draft?.branch.orEmpty()
+    }
     val sourceSnapshotBranch = session?.sourceContext?.branch.orEmpty()
     val targetMergeBranch = activeWorktree?.baseBranch?.ifBlank {
         resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" }
@@ -3376,6 +3396,9 @@ fun ThreadWorkspaceScreen(
                                         projectName.ifBlank { skeinString(SkeinStr.workspace_kind_folder_badge) }
                                     },
                                     isNewWorktreeDraft = false,
+                                    isMovingWorktree = composerWorktreeBusy,
+                                    isCreatingWorktree = composerWorktreeCreating,
+                                    movingBranchLabel = composerWorktreeBusyBranch,
                                     harness = session.harness,
                                     modelLabel = session.model,
                                     effort = session.reasoningEffort,
@@ -3447,14 +3470,17 @@ fun ThreadWorkspaceScreen(
                                         activeSheet = ActiveComposerSheet.ACCESS_PLAN
                                     },
                                     onOpenWhereSheet = {
-                                        focusManager.clearFocus()
-                                        if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
-                                            actions.onRefreshWorktrees(resolvedHostId, resolvedProjectId)
-                                            if (isGitProject) {
-                                                actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
+                                        if (!uiState.worktreeMoveInFlight) {
+                                            focusManager.clearFocus()
+                                            actions.onDismissWorktreeMoveError()
+                                            if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
+                                                actions.onRefreshWorktrees(resolvedHostId, resolvedProjectId)
+                                                if (isGitProject) {
+                                                    actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
+                                                }
                                             }
+                                            activeSheet = ActiveComposerSheet.WHERE
                                         }
-                                        activeSheet = ActiveComposerSheet.WHERE
                                     },
                                     onOpenModelSheet = {
                                         focusManager.clearFocus()
@@ -3520,6 +3546,9 @@ fun ThreadWorkspaceScreen(
                 hostName = hostName,
                 hostPhase = resolvedHostState?.phase.orEmpty(),
                 isGitProject = isGitProject,
+                isMovingWorktree = composerWorktreeBusy,
+                isCreatingWorktree = composerWorktreeCreating,
+                movingBranchLabel = composerWorktreeBusyBranch,
                 branchLabel = if (isGitProject) {
                     liveBranch.ifBlank { targetMergeBranch }
                 } else {
@@ -3606,14 +3635,17 @@ fun ThreadWorkspaceScreen(
                     activeSheet = ActiveComposerSheet.ACCESS_PLAN
                 },
                 onOpenWhereSheet = {
-                    focusManager.clearFocus()
-                    if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
-                        actions.onRefreshWorktrees(resolvedHostId, resolvedProjectId)
-                        if (isGitProject) {
-                            actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
+                    if (!composerWorktreeBusy) {
+                        focusManager.clearFocus()
+                        actions.onDismissWorktreeMoveError()
+                        if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
+                            actions.onRefreshWorktrees(resolvedHostId, resolvedProjectId)
+                            if (isGitProject) {
+                                actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
+                            }
                         }
+                        activeSheet = ActiveComposerSheet.WHERE
                     }
-                    activeSheet = ActiveComposerSheet.WHERE
                 },
                 onOpenModelSheet = {
                     focusManager.clearFocus()
@@ -3719,6 +3751,15 @@ fun ThreadWorkspaceScreen(
                 branches = projectBranches,
                 sessionsInProject = projectSessions,
                 isGitProject = isGitProject,
+                draftWorktreeBranch = if (isDraftMode && draft?.createWorktree == true) draft.branch else "",
+                baseBranch = targetMergeBranch,
+                isDraftMode = isDraftMode,
+                isMovingWorktree = uiState.worktreeMoveInFlight,
+                isCreatingWorktree = uiState.worktreeMoveCreating,
+                movingTargetBranch = uiState.worktreeMoveTargetBranch,
+                moveError = uiState.worktreeMoveError,
+                moveCompletedSeq = uiState.worktreeMoveCompletedSeq,
+                onDismissMoveError = actions.onDismissWorktreeMoveError,
                 onSelectWorktree = { wt ->
                     if (session != null) {
                         actions.onMoveSessionWorktree(session.id, wt.id, "", "", false)
@@ -3767,7 +3808,10 @@ fun ThreadWorkspaceScreen(
                         actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
                     }
                 },
-                onDismiss = { activeSheet = ActiveComposerSheet.NONE },
+                onDismiss = {
+                    actions.onDismissWorktreeMoveError()
+                    activeSheet = ActiveComposerSheet.NONE
+                },
             )
         }
 
@@ -6137,6 +6181,9 @@ private fun DraftWorkspaceContent(
     branchLabel: String,
     hasProjects: Boolean,
     isGitProject: Boolean = true,
+    isMovingWorktree: Boolean = false,
+    isCreatingWorktree: Boolean = false,
+    movingBranchLabel: String = "",
     composerText: String,
     attachments: List<ContextAttachment>,
     attachmentError: String?,
@@ -6200,6 +6247,11 @@ private fun DraftWorkspaceContent(
                         projectId = draft?.projectId.orEmpty(),
                         worktreeId = draft?.worktreeId.orEmpty(),
                     )
+                }
+                if (draft?.createWorktree == true) {
+                    item(key = "draft-creating-worktree-pill") {
+                        DraftCreatingWorktreePill(branchName = draft.branch.trim())
+                    }
                 }
                 item(key = TIMELINE_BOTTOM_ANCHOR_KEY) {
                     TimelineLiveStatusBar(
@@ -6289,11 +6341,15 @@ private fun DraftWorkspaceContent(
                                 }
                             }
                             if (draft?.isSubmitting == true) {
-                                Text(
-                                    text = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness)),
-                                    color = colors.text,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
+                                if (draft.createWorktree) {
+                                    DraftCreatingWorktreePill(branchName = draft.branch.trim())
+                                } else {
+                                    Text(
+                                        text = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness)),
+                                        color = colors.text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
                                 LinearProgressIndicator(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -6405,6 +6461,9 @@ private fun DraftWorkspaceContent(
                 isGitProject = isGitProject,
                 branchLabel = branchLabel.ifBlank { "main" },
                 isNewWorktreeDraft = draft?.createWorktree == true,
+                isMovingWorktree = isMovingWorktree,
+                isCreatingWorktree = isCreatingWorktree,
+                movingBranchLabel = movingBranchLabel,
                 harness = harness,
                 modelLabel = draft?.model.orEmpty(),
                 effort = draft?.reasoningEffort.orEmpty(),
@@ -6479,6 +6538,45 @@ private enum class ComposerButtonVisual {
 }
 
 @Composable
+private fun DraftCreatingWorktreePill(
+    branchName: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val label = if (branchName.isNotBlank()) {
+        skeinString(SkeinStr.draft_creating_named_worktree_status, branchName)
+    } else {
+        skeinString(SkeinStr.draft_creating_worktree_status)
+    }
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = colors.activeControlTint.copy(alpha = 0.14f),
+        border = BorderStroke(0.5.dp, colors.activeControlTint.copy(alpha = 0.30f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 1.8.dp,
+                color = colors.activeControlTint,
+            )
+            Text(
+                text = label,
+                color = colors.activeControlTint,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun ExplicitFourVerbComposer(
     text: String,
     attachments: List<ContextAttachment>,
@@ -6510,6 +6608,9 @@ private fun ExplicitFourVerbComposer(
     onInterruptAndSend: () -> Unit = onSendOrSteer,
     contextUsage: ContextWindowUsage? = null,
     isGitProject: Boolean = true,
+    isMovingWorktree: Boolean = false,
+    isCreatingWorktree: Boolean = false,
+    movingBranchLabel: String = "",
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -6583,6 +6684,9 @@ private fun ExplicitFourVerbComposer(
             onOpenAccessSheet = onOpenAccessSheet,
             onOpenWhereSheet = onOpenWhereSheet,
             onToggleContextDetail = { contextDetailExpanded = !contextDetailExpanded },
+            isMovingWorktree = isMovingWorktree,
+            isCreatingWorktree = isCreatingWorktree,
+            movingBranchLabel = movingBranchLabel,
         )
 
         // 2. Sleek Composer Card (RoundedCornerShape(18.dp), OMP-in-Term top-edge context bar)

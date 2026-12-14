@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GppGood
 import androidx.compose.material.icons.outlined.GppMaybe
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -336,6 +337,9 @@ fun ComposerTopMetaRow(
     onOpenWhereSheet: () -> Unit,
     onToggleContextDetail: () -> Unit,
     modifier: Modifier = Modifier,
+    isMovingWorktree: Boolean = false,
+    isCreatingWorktree: Boolean = false,
+    movingBranchLabel: String = "",
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -355,18 +359,27 @@ fun ComposerTopMetaRow(
     val accessA11y = if (isPlanMode) "$accessTitle · $planShort" else accessTitle
     val accessInk = if (isPlanMode) tokens.statusPlan else colors.textMuted
 
-    val branchDisplay = branchLabel.ifBlank { "main" }
+    val movingDisplay = when {
+        !isMovingWorktree -> ""
+        isCreatingWorktree && movingBranchLabel.isNotBlank() ->
+            skeinString(SkeinStr.worktree_chip_creating, movingBranchLabel)
+        isCreatingWorktree ->
+            skeinString(SkeinStr.worktree_chip_creating_auto)
+        else ->
+            skeinString(SkeinStr.worktree_chip_moving)
+    }
+    val branchDisplay = if (isMovingWorktree) movingDisplay else branchLabel.ifBlank { "main" }
     val newTag = skeinString(SkeinStr.where_branch_new_tag)
     val branchA11y = buildString {
         append(skeinString(SkeinStr.where_branch_label))
         append(": ")
         append(branchDisplay)
-        if (isNewWorktreeDraft) {
+        if (!isMovingWorktree && isNewWorktreeDraft) {
             append(" · ")
             append(newTag)
         }
     }
-    val branchInk = if (isNewWorktreeDraft) colors.activeControlTint else colors.textMuted
+    val branchInk = if (isMovingWorktree || isNewWorktreeDraft) colors.activeControlTint else colors.textMuted
 
     val pillLabelStyle = MaterialTheme.typography.labelSmall.copy(
         fontSize = 11.5.sp,
@@ -448,6 +461,7 @@ fun ComposerTopMetaRow(
                         .defaultMinSize(minHeight = 36.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .clickable(
+                            enabled = !isMovingWorktree,
                             interactionSource = branchInteraction,
                             indication = ripple(color = colors.text.copy(alpha = 0.10f)),
                             role = Role.Button,
@@ -463,18 +477,26 @@ fun ComposerTopMetaRow(
                             .skeinPressScale(branchInteraction, pressedScale = 0.96f)
                             .padding(horizontal = 4.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text(
-                            text = "⎇",
-                            color = branchInk,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                        if (isMovingWorktree) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(11.dp),
+                                strokeWidth = 1.6.dp,
+                                color = colors.activeControlTint,
+                            )
+                        } else {
+                            Text(
+                                text = "⎇",
+                                color = branchInk,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                         Text(
                             text = branchDisplay,
                             color = branchInk,
@@ -484,7 +506,7 @@ fun ComposerTopMetaRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (isNewWorktreeDraft) {
+                        if (!isMovingWorktree && isNewWorktreeDraft) {
                             Surface(
                                 shape = RoundedCornerShape(5.dp),
                                 color = colors.activeControlTint.copy(alpha = 0.16f),
@@ -499,12 +521,14 @@ fun ComposerTopMetaRow(
                                 )
                             }
                         }
-                        Icon(
-                            imageVector = Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = branchInk,
-                            modifier = Modifier.size(13.dp),
-                        )
+                        if (!isMovingWorktree) {
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = branchInk,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
                     }
                 }
             } else {

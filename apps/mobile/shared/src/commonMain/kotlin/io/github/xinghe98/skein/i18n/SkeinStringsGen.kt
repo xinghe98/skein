@@ -201,6 +201,8 @@ enum class SkeinStringKey(val id: String) {
     DIFF_TIER_CORE("diff_tier_core"),
     DIFF_TIER_MUTED("diff_tier_muted"),
     DIFF_TIER_SUPPORTING("diff_tier_supporting"),
+    DRAFT_CREATING_NAMED_WORKTREE_STATUS("draft_creating_named_worktree_status"),
+    DRAFT_CREATING_WORKTREE_STATUS("draft_creating_worktree_status"),
     DRAFT_NO_PROJECT_ERR("draft_no_project_err"),
     DRAFT_READY_HINT("draft_ready_hint"),
     DRAFT_STARTING_SESSION("draft_starting_session"),
@@ -900,6 +902,8 @@ enum class SkeinStringKey(val id: String) {
     TIMELINE_TURN_METRICS_LABEL_TTFT("timeline_turn_metrics_label_ttft"),
     TIMELINE_TURN_METRICS_LIVE("timeline_turn_metrics_live"),
     TIMELINE_WORKLOG_HEADER("timeline_worklog_header"),
+    TOAST_WORKTREE_CREATED("toast_worktree_created"),
+    TOAST_WORKTREE_MOVED("toast_worktree_moved"),
     TRANSPORT_LOCAL("transport_local"),
     TRANSPORT_RELAY("transport_relay"),
     TRANSPORT_SSH("transport_ssh"),
@@ -978,6 +982,7 @@ enum class SkeinStringKey(val id: String) {
     USAGE_SETTINGS_ROW_TITLE("usage_settings_row_title"),
     USAGE_SUBTITLE("usage_subtitle"),
     USAGE_TITLE("usage_title"),
+    WHERE_BACK("where_back"),
     WHERE_BRANCH_CURRENT("where_branch_current"),
     WHERE_BRANCH_DEFAULT("where_branch_default"),
     WHERE_BRANCH_FROM_BRANCH("where_branch_from_branch"),
@@ -992,7 +997,11 @@ enum class SkeinStringKey(val id: String) {
     WHERE_CHECKOUT_WORKTREE("where_checkout_worktree"),
     WHERE_CHECKOUT_WORKTREE_HINT("where_checkout_worktree_hint"),
     WHERE_CREATE_AUTO_WORKTREE("where_create_auto_worktree"),
+    WHERE_CREATE_BASE_HINT("where_create_base_hint"),
+    WHERE_CREATE_INVALID_NAME_ERR("where_create_invalid_name_err"),
     WHERE_CREATE_NAMED_WORKTREE("where_create_named_worktree"),
+    WHERE_CREATE_REQUIRED_ERR("where_create_required_err"),
+    WHERE_CREATE_TITLE("where_create_title"),
     WHERE_HOST_LABEL("where_host_label"),
     WHERE_PROJECT_LABEL("where_project_label"),
     WHERE_SHARED_WORKTREE_WARNING("where_shared_worktree_warning"),
@@ -1000,7 +1009,17 @@ enum class SkeinStringKey(val id: String) {
     WORKSPACE_KIND_FOLDER_BADGE("workspace_kind_folder_badge"),
     WORKSPACE_KIND_GIT_BADGE("workspace_kind_git_badge"),
     WORKSPACE_WIDE_READING_OFF("workspace_wide_reading_off"),
-    WORKSPACE_WIDE_READING_ON("workspace_wide_reading_on");
+    WORKSPACE_WIDE_READING_ON("workspace_wide_reading_on"),
+    WORKTREE_CHIP_CREATING("worktree_chip_creating"),
+    WORKTREE_CHIP_CREATING_AUTO("worktree_chip_creating_auto"),
+    WORKTREE_CHIP_MOVING("worktree_chip_moving"),
+    WORKTREE_CREATING_BTN("worktree_creating_btn"),
+    WORKTREE_CREATING_NAMED_STATUS("worktree_creating_named_status"),
+    WORKTREE_CREATING_STATUS("worktree_creating_status"),
+    WORKTREE_MOVING_NAMED_STATUS("worktree_moving_named_status"),
+    WORKTREE_MOVING_STATUS("worktree_moving_status"),
+    WORKTREE_NEW_BRANCH_PLACEHOLDER("worktree_new_branch_placeholder"),
+    WORKTREE_NEW_CREATE_BTN("worktree_new_create_btn");
 
     companion object {
         private val byId: Map<String, SkeinStringKey> = entries.associateBy { it.id }
@@ -1210,6 +1229,8 @@ object SkeinStr {
     const val diff_tier_core: String = "diff_tier_core"
     const val diff_tier_muted: String = "diff_tier_muted"
     const val diff_tier_supporting: String = "diff_tier_supporting"
+    const val draft_creating_named_worktree_status: String = "draft_creating_named_worktree_status"
+    const val draft_creating_worktree_status: String = "draft_creating_worktree_status"
     const val draft_no_project_err: String = "draft_no_project_err"
     const val draft_ready_hint: String = "draft_ready_hint"
     const val draft_starting_session: String = "draft_starting_session"
@@ -1909,6 +1930,8 @@ object SkeinStr {
     const val timeline_turn_metrics_label_ttft: String = "timeline_turn_metrics_label_ttft"
     const val timeline_turn_metrics_live: String = "timeline_turn_metrics_live"
     const val timeline_worklog_header: String = "timeline_worklog_header"
+    const val toast_worktree_created: String = "toast_worktree_created"
+    const val toast_worktree_moved: String = "toast_worktree_moved"
     const val transport_local: String = "transport_local"
     const val transport_relay: String = "transport_relay"
     const val transport_ssh: String = "transport_ssh"
@@ -1987,6 +2010,7 @@ object SkeinStr {
     const val usage_settings_row_title: String = "usage_settings_row_title"
     const val usage_subtitle: String = "usage_subtitle"
     const val usage_title: String = "usage_title"
+    const val where_back: String = "where_back"
     const val where_branch_current: String = "where_branch_current"
     const val where_branch_default: String = "where_branch_default"
     const val where_branch_from_branch: String = "where_branch_from_branch"
@@ -2001,7 +2025,11 @@ object SkeinStr {
     const val where_checkout_worktree: String = "where_checkout_worktree"
     const val where_checkout_worktree_hint: String = "where_checkout_worktree_hint"
     const val where_create_auto_worktree: String = "where_create_auto_worktree"
+    const val where_create_base_hint: String = "where_create_base_hint"
+    const val where_create_invalid_name_err: String = "where_create_invalid_name_err"
     const val where_create_named_worktree: String = "where_create_named_worktree"
+    const val where_create_required_err: String = "where_create_required_err"
+    const val where_create_title: String = "where_create_title"
     const val where_host_label: String = "where_host_label"
     const val where_project_label: String = "where_project_label"
     const val where_shared_worktree_warning: String = "where_shared_worktree_warning"
@@ -2010,6 +2038,16 @@ object SkeinStr {
     const val workspace_kind_git_badge: String = "workspace_kind_git_badge"
     const val workspace_wide_reading_off: String = "workspace_wide_reading_off"
     const val workspace_wide_reading_on: String = "workspace_wide_reading_on"
+    const val worktree_chip_creating: String = "worktree_chip_creating"
+    const val worktree_chip_creating_auto: String = "worktree_chip_creating_auto"
+    const val worktree_chip_moving: String = "worktree_chip_moving"
+    const val worktree_creating_btn: String = "worktree_creating_btn"
+    const val worktree_creating_named_status: String = "worktree_creating_named_status"
+    const val worktree_creating_status: String = "worktree_creating_status"
+    const val worktree_moving_named_status: String = "worktree_moving_named_status"
+    const val worktree_moving_status: String = "worktree_moving_status"
+    const val worktree_new_branch_placeholder: String = "worktree_new_branch_placeholder"
+    const val worktree_new_create_btn: String = "worktree_new_create_btn"
 }
 
 object SkeinStringCatalog {
@@ -2100,7 +2138,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(997) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1016) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2298,6 +2336,8 @@ object SkeinStringCatalog {
         put("diff_tier_core", "Core Changes")
         put("diff_tier_muted", "Tests & Generated")
         put("diff_tier_supporting", "Config & Docs")
+        put("draft_creating_named_worktree_status", "Creating worktree “%1\$s” & starting session…")
+        put("draft_creating_worktree_status", "Creating worktree & starting session…")
         put("draft_no_project_err", "Open a project first before sending a message.")
         put("draft_ready_hint", "Ready in %1\$s (%2\$s) · Using %3\$s. Type below to start.")
         put("draft_starting_session", "Starting %1\$s session…")
@@ -2997,6 +3037,8 @@ object SkeinStringCatalog {
         put("timeline_turn_metrics_label_ttft", "TTFT")
         put("timeline_turn_metrics_live", "Generating")
         put("timeline_worklog_header", "WorkLog (%1\$d)")
+        put("toast_worktree_created", "Created & switched to worktree (%1\$s).")
+        put("toast_worktree_moved", "Moved thread to worktree (%1\$s).")
         put("transport_local", "Local")
         put("transport_relay", "E2EE Relay")
         put("transport_ssh", "SSH")
@@ -3075,6 +3117,7 @@ object SkeinStringCatalog {
         put("usage_settings_row_title", "Usage & Spend")
         put("usage_subtitle", "Local Skein activity · No external billing APIs")
         put("usage_title", "Usage")
+        put("where_back", "Back")
         put("where_branch_current", "Current")
         put("where_branch_default", "Default")
         put("where_branch_from_branch", "Create from branch")
@@ -3089,7 +3132,11 @@ object SkeinStringCatalog {
         put("where_checkout_worktree", "Worktree")
         put("where_checkout_worktree_hint", "An isolated copy on a branch of its own.")
         put("where_create_auto_worktree", "New isolated worktree")
+        put("where_create_base_hint", "Based on %1\$s")
+        put("where_create_invalid_name_err", "Invalid branch name. Avoid spaces, '..', or special Git ref characters.")
         put("where_create_named_worktree", "New “%1\$s”")
+        put("where_create_required_err", "Enter a worktree or branch name.")
+        put("where_create_title", "New Worktree")
         put("where_host_label", "Host")
         put("where_project_label", "Project")
         put("where_shared_worktree_warning", "%1\$d threads share this worktree")
@@ -3098,9 +3145,19 @@ object SkeinStringCatalog {
         put("workspace_kind_git_badge", "Git")
         put("workspace_wide_reading_off", "Standard width")
         put("workspace_wide_reading_on", "Wide reading")
+        put("worktree_chip_creating", "Creating %1\$s…")
+        put("worktree_chip_creating_auto", "Creating worktree…")
+        put("worktree_chip_moving", "Switching…")
+        put("worktree_creating_btn", "Creating…")
+        put("worktree_creating_named_status", "Creating worktree “%1\$s”…")
+        put("worktree_creating_status", "Creating worktree…")
+        put("worktree_moving_named_status", "Switching to worktree “%1\$s”…")
+        put("worktree_moving_status", "Moving worktree…")
+        put("worktree_new_branch_placeholder", "Worktree / branch name (e.g. feat/login)…")
+        put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(997) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1016) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3298,6 +3355,8 @@ object SkeinStringCatalog {
         put("diff_tier_core", "核心改动")
         put("diff_tier_muted", "测试与生成物")
         put("diff_tier_supporting", "配置与文档")
+        put("draft_creating_named_worktree_status", "正在创建工作树「%1\$s」并启动会话…")
+        put("draft_creating_worktree_status", "正在创建工作树并启动会话…")
         put("draft_no_project_err", "请先打开一个项目再发送消息。")
         put("draft_ready_hint", "已在 %1\$s（%2\$s）就绪 · 当前引擎 %3\$s。在下方输入即可开始。")
         put("draft_starting_session", "正在启动 %1\$s 会话…")
@@ -3997,6 +4056,8 @@ object SkeinStringCatalog {
         put("timeline_turn_metrics_label_ttft", "首字延迟")
         put("timeline_turn_metrics_live", "生成中")
         put("timeline_worklog_header", "工作日志 (%1\$d)")
+        put("toast_worktree_created", "已创建并切换至工作树（%1\$s）。")
+        put("toast_worktree_moved", "已将会话切换至工作树（%1\$s）。")
         put("transport_local", "本机")
         put("transport_relay", "E2EE 中继")
         put("transport_ssh", "SSH")
@@ -4075,6 +4136,7 @@ object SkeinStringCatalog {
         put("usage_settings_row_title", "用量与花费")
         put("usage_subtitle", "仅统计本地通过 Skein 使用的记录，不请求外部余额接口")
         put("usage_title", "用量统计")
+        put("where_back", "返回")
         put("where_branch_current", "当前")
         put("where_branch_default", "默认")
         put("where_branch_from_branch", "从分支新建")
@@ -4089,7 +4151,11 @@ object SkeinStringCatalog {
         put("where_checkout_worktree", "独立工作树")
         put("where_checkout_worktree_hint", "拥有独立分支的隔离副本。")
         put("where_create_auto_worktree", "新建隔离工作树")
+        put("where_create_base_hint", "基于分支：%1\$s")
+        put("where_create_invalid_name_err", "名称格式无效，请勿包含空格、“..”或 Git 非法引用字符。")
         put("where_create_named_worktree", "新建“%1\$s”")
+        put("where_create_required_err", "请输入工作树或分支名称。")
+        put("where_create_title", "新建工作树")
         put("where_host_label", "主机")
         put("where_project_label", "项目")
         put("where_shared_worktree_warning", "%1\$d 个会话共用此工作树")
@@ -4098,5 +4164,15 @@ object SkeinStringCatalog {
         put("workspace_kind_git_badge", "Git")
         put("workspace_wide_reading_off", "标准宽度")
         put("workspace_wide_reading_on", "宽屏阅读")
+        put("worktree_chip_creating", "正在创建 %1\$s…")
+        put("worktree_chip_creating_auto", "正在创建工作树…")
+        put("worktree_chip_moving", "正在切换…")
+        put("worktree_creating_btn", "正在创建…")
+        put("worktree_creating_named_status", "正在创建工作树「%1\$s」…")
+        put("worktree_creating_status", "正在创建工作树…")
+        put("worktree_moving_named_status", "正在切换至工作树「%1\$s」…")
+        put("worktree_moving_status", "正在切换工作树…")
+        put("worktree_new_branch_placeholder", "输入工作树 / 分支名称（如 feat/login）…")
+        put("worktree_new_create_btn", "创建并切换")
     }
 }

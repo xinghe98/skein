@@ -2771,5 +2771,46 @@
     "placeholders": {
       "name": { "type": "String" }
     }
+  },
+  "worktreeCreatingStatus": "Creating worktree…",
+  "worktreeCreatingNamedStatus": "Creating worktree “{branch}”…",
+  "@worktreeCreatingNamedStatus": {
+    "placeholders": {
+      "branch": { "type": "String" }
+    }
+  },
+  "worktreeMovingNamedStatus": "Switching to worktree “{branch}”…",
+  "@worktreeMovingNamedStatus": {
+    "placeholders": {
+      "branch": { "type": "String" }
+    }
+  },
+  "worktreeCreatingBtn": "Creating…",
+  "worktreeChipCreating": "Creating {branch}…",
+  "@worktreeChipCreating": {
+    "placeholders": {
+      "branch": { "type": "String" }
+    }
+  },
+  "worktreeChipCreatingAuto": "Creating worktree…",
+  "worktreeChipMoving": "Switching…",
+  "toastWorktreeCreated": "Created & switched to worktree ({branch}).",
+  "@toastWorktreeCreated": {
+    "placeholders": {
+      "branch": { "type": "String" }
+    }
+  },
+  "composerCreatingWorktreeSession": "Creating worktree & starting {harness}…",
+  "@composerCreatingWorktreeSession": {
+    "placeholders": {
+      "harness": { "type": "String" }
+    }
+  },
+  "composerCreatingNamedWorktreeSession": "Creating worktree “{branch}” & starting {harness}…",
+  "@composerCreatingNamedWorktreeSession": {
+    "placeholders": {
+      "branch": { "type": "String" },
+      "harness": { "type": "String" }
+    }
   }
 }

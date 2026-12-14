@@ -1198,8 +1198,8 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 		if err := tt.Click("New \u201cfeat/dup\u201d"); err != nil {
 			t.Fatalf("click New feat/dup: %v", err)
 		}
-		if !app.IsWherePopoverOpen() || !tt.HasText("Moving worktree…") {
-			t.Fatalf("expected Place popover open showing 'Moving worktree…'; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())
+		if !app.IsWherePopoverOpen() || !tt.HasText("Creating worktree \u201cfeat/dup\u201d…") {
+			t.Fatalf("expected Place popover open showing 'Creating worktree “feat/dup”…'; open=%v texts=%v", app.IsWherePopoverOpen(), tt.Texts())
 		}
 		waitForCondition(t, tt, 3*time.Second, func() bool {
 			srv.mu.Lock()
@@ -1225,7 +1225,7 @@ func TestEmptyWorktreeSharedCountAndInFlightGuards(t *testing.T) {
 
 		close(blockWT)
 		waitForCondition(t, tt, 3*time.Second, func() bool {
-			return !tt.HasText("Moving worktree…")
+			return !tt.HasText("Creating worktree \u201cfeat/dup\u201d…")
 		}, "MoveSessionWorktree error settlement")
 
 		if !app.IsWherePopoverOpen() {

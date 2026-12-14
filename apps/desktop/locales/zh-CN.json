@@ -1245,5 +1245,15 @@
   "settingsRoleErrMaxCustom": "已达到最多 {max} 个自定义角色的上限。",
   "rolesSavedToast": "已保存模型角色配置。",
   "rolesDeletedToast": "已删除角色“{name}”。",
-  "rolesClearedToast": "已清空角色“{name}”。"
+  "rolesClearedToast": "已清空角色“{name}”。",
+  "worktreeCreatingStatus": "正在创建工作树…",
+  "worktreeCreatingNamedStatus": "正在创建工作树「{branch}」…",
+  "worktreeMovingNamedStatus": "正在切换至工作树「{branch}」…",
+  "worktreeCreatingBtn": "正在创建…",
+  "worktreeChipCreating": "正在创建 {branch}…",
+  "worktreeChipCreatingAuto": "正在创建工作树…",
+  "worktreeChipMoving": "正在切换…",
+  "toastWorktreeCreated": "已创建并切换至工作树（{branch}）。",
+  "composerCreatingWorktreeSession": "正在创建工作树并启动 {harness}…",
+  "composerCreatingNamedWorktreeSession": "正在创建工作树「{branch}」并启动 {harness}…"
 }

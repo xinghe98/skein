@@ -15467,3 +15467,123 @@ func RolesClearedToast(name string) string {
 func (msgs Messages) RolesClearedToast(name string) string {
 	return Catalog.Format(msgs.locale, "rolesClearedToast", map[string]any{"name": name})
 }
+
+// WorktreeCreatingStatus says "Creating worktree…"
+// in the language the app shows.
+func WorktreeCreatingStatus() string {
+	return i18n.Say(func(l string) string { return In(l).WorktreeCreatingStatus() })
+}
+
+// WorktreeCreatingStatus says "Creating worktree…"
+// in the language of msgs.
+func (msgs Messages) WorktreeCreatingStatus() string {
+	return Catalog.Format(msgs.locale, "worktreeCreatingStatus", nil)
+}
+
+// WorktreeCreatingNamedStatus says "Creating worktree “{branch}”…"
+// in the language the app shows.
+func WorktreeCreatingNamedStatus(branch string) string {
+	return i18n.Say(func(l string) string { return In(l).WorktreeCreatingNamedStatus(branch) })
+}
+
+// WorktreeCreatingNamedStatus says "Creating worktree “{branch}”…"
+// in the language of msgs.
+func (msgs Messages) WorktreeCreatingNamedStatus(branch string) string {
+	return Catalog.Format(msgs.locale, "worktreeCreatingNamedStatus", map[string]any{"branch": branch})
+}
+
+// WorktreeMovingNamedStatus says "Switching to worktree “{branch}”…"
+// in the language the app shows.
+func WorktreeMovingNamedStatus(branch string) string {
+	return i18n.Say(func(l string) string { return In(l).WorktreeMovingNamedStatus(branch) })
+}
+
+// WorktreeMovingNamedStatus says "Switching to worktree “{branch}”…"
+// in the language of msgs.
+func (msgs Messages) WorktreeMovingNamedStatus(branch string) string {
+	return Catalog.Format(msgs.locale, "worktreeMovingNamedStatus", map[string]any{"branch": branch})
+}
+
+// WorktreeCreatingBtn says "Creating…"
+// in the language the app shows.
+func WorktreeCreatingBtn() string {
+	return i18n.Say(func(l string) string { return In(l).WorktreeCreatingBtn() })
+}
+
+// WorktreeCreatingBtn says "Creating…"
+// in the language of msgs.
+func (msgs Messages) WorktreeCreatingBtn() string {
+	return Catalog.Format(msgs.locale, "worktreeCreatingBtn", nil)
+}
+
+// WorktreeChipCreating says "Creating {branch}…"
+// in the language the app shows.
+func WorktreeChipCreating(branch string) string {
+	return i18n.Say(func(l string) string { return In(l).WorktreeChipCreating(branch) })
+}
+
+// WorktreeChipCreating says "Creating {branch}…"
+// in the language of msgs.
+func (msgs Messages) WorktreeChipCreating(branch string) string {
+	return Catalog.Format(msgs.locale, "worktreeChipCreating", map[string]any{"branch": branch})
+}
+
+// WorktreeChipCreatingAuto says "Creating worktree…"
+// in the language the app shows.
+func WorktreeChipCreatingAuto() string {
+	return i18n.Say(func(l string) string { return In(l).WorktreeChipCreatingAuto() })
+}
+
+// WorktreeChipCreatingAuto says "Creating worktree…"
+// in the language of msgs.
+func (msgs Messages) WorktreeChipCreatingAuto() string {
+	return Catalog.Format(msgs.locale, "worktreeChipCreatingAuto", nil)
+}
+
+// WorktreeChipMoving says "Switching…"
+// in the language the app shows.
+func WorktreeChipMoving() string {
+	return i18n.Say(func(l string) string { return In(l).WorktreeChipMoving() })
+}
+
+// WorktreeChipMoving says "Switching…"
+// in the language of msgs.
+func (msgs Messages) WorktreeChipMoving() string {
+	return Catalog.Format(msgs.locale, "worktreeChipMoving", nil)
+}
+
+// ToastWorktreeCreated says "Created & switched to worktree ({branch})."
+// in the language the app shows.
+func ToastWorktreeCreated(branch string) string {
+	return i18n.Say(func(l string) string { return In(l).ToastWorktreeCreated(branch) })
+}
+
+// ToastWorktreeCreated says "Created & switched to worktree ({branch})."
+// in the language of msgs.
+func (msgs Messages) ToastWorktreeCreated(branch string) string {
+	return Catalog.Format(msgs.locale, "toastWorktreeCreated", map[string]any{"branch": branch})
+}
+
+// ComposerCreatingWorktreeSession says "Creating worktree & starting {harness}…"
+// in the language the app shows.
+func ComposerCreatingWorktreeSession(harness string) string {
+	return i18n.Say(func(l string) string { return In(l).ComposerCreatingWorktreeSession(harness) })
+}
+
+// ComposerCreatingWorktreeSession says "Creating worktree & starting {harness}…"
+// in the language of msgs.
+func (msgs Messages) ComposerCreatingWorktreeSession(harness string) string {
+	return Catalog.Format(msgs.locale, "composerCreatingWorktreeSession", map[string]any{"harness": harness})
+}
+
+// ComposerCreatingNamedWorktreeSession says "Creating worktree “{branch}” & starting {harness}…"
+// in the language the app shows.
+func ComposerCreatingNamedWorktreeSession(branch string, harness string) string {
+	return i18n.Say(func(l string) string { return In(l).ComposerCreatingNamedWorktreeSession(branch, harness) })
+}
+
+// ComposerCreatingNamedWorktreeSession says "Creating worktree “{branch}” & starting {harness}…"
+// in the language of msgs.
+func (msgs Messages) ComposerCreatingNamedWorktreeSession(branch string, harness string) string {
+	return Catalog.Format(msgs.locale, "composerCreatingNamedWorktreeSession", map[string]any{"branch": branch, "harness": harness})
+}

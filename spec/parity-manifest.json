@@ -286,6 +286,7 @@
         "apps/desktop/internal/gui/composer_autocomplete.go",
         "apps/desktop/internal/gui/composer_access_popover.go",
         "apps/desktop/internal/gui/composer_where_popover.go",
+        "apps/desktop/internal/gui/worktree_popover_test.go",
         "apps/desktop/internal/gui/composer_model_picker.go",
         "apps/desktop/internal/gui/popover_list.go"
       ],
@@ -297,7 +298,8 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ComposerSheets.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ModelPickerParityTest.kt",
-        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ContextWindowParityTest.kt"
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ContextWindowParityTest.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/WorktreeParityTest.kt"
       ]
     },
     {

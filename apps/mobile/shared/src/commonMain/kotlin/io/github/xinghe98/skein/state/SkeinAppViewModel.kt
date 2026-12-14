@@ -643,6 +643,11 @@ data class SkeinUiState(
     val modelRolesLoadingHosts: Set<String> = emptySet(),
     val modelRolesSaving: Boolean = false,
     val modelRolesError: UiMessageSpec? = null,
+    val worktreeMoveInFlight: Boolean = false,
+    val worktreeMoveCreating: Boolean = false,
+    val worktreeMoveTargetBranch: String = "",
+    val worktreeMoveError: UiMessageSpec? = null,
+    val worktreeMoveCompletedSeq: Long = 0L,
     val usageSummary: UsageSummaryResult? = null,
     val usageRange: String = ProtocolConstants.USAGE_RANGE_30D,
     val usageHarnessFilter: String = "",
@@ -1518,6 +1523,10 @@ class SkeinAppViewModel(
                 archivedSessionsLoading = false,
                 modelSwitchInFlight = false,
                 modelSwitchError = null,
+                worktreeMoveInFlight = false,
+                worktreeMoveCreating = false,
+                worktreeMoveTargetBranch = "",
+                worktreeMoveError = null,
                 usageSummary = null,
                 usageHostFilter = "",
                 usageLoading = false,
@@ -3965,6 +3974,10 @@ class SkeinAppViewModel(
         }
     }
 
+    fun dismissWorktreeMoveError() {
+        _uiState.update { it.copy(worktreeMoveError = null) }
+    }
+
     fun moveSessionWorktree(
         sessionId: String,
         worktreeId: String = "",
@@ -3972,25 +3985,102 @@ class SkeinAppViewModel(
         baseBranch: String = "",
         createWorktree: Boolean = false,
     ) {
+        if (_uiState.value.worktreeMoveInFlight) return
         val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         val client = activeClient ?: return
+        val targetBranchHint = branch.trim().ifBlank {
+            if (!createWorktree && worktreeId.isNotBlank()) {
+                _uiState.value.worktrees[session.projectId]
+                    .orEmpty()
+                    .firstOrNull { it.id == worktreeId }
+                    ?.let { wt -> wt.branch.trim().ifBlank { wt.name.trim() } }
+                    .orEmpty()
+            } else {
+                ""
+            }
+        }
+        _uiState.update {
+            it.copy(
+                worktreeMoveInFlight = true,
+                worktreeMoveCreating = createWorktree,
+                worktreeMoveTargetBranch = targetBranchHint,
+                worktreeMoveError = null,
+            )
+        }
         vmScope.launch {
-            client.moveSessionWorktree(
-                hostId = session.hostId,
-                sessionId = sessionId,
-                worktreeId = worktreeId,
-                branch = branch,
-                baseBranch = baseBranch,
-                createWorktree = createWorktree,
-            ).onSuccess { updated ->
-                refreshWorktrees(session.hostId, session.projectId)
-                refreshBranches(session.hostId, session.projectId)
-                if (updated.worktreeId.isNotBlank()) {
-                    refreshWorktreeFiles(session.hostId, updated.worktreeId)
-                    refreshDiff(session.hostId, updated.worktreeId)
+            try {
+                client.moveSessionWorktree(
+                    hostId = session.hostId,
+                    sessionId = sessionId,
+                    worktreeId = worktreeId,
+                    branch = branch,
+                    baseBranch = baseBranch,
+                    createWorktree = createWorktree,
+                ).onSuccess { updated ->
+                    if (activeClient !== client) return@onSuccess
+                    val refreshedWorktrees = client.listWorktrees(session.hostId, session.projectId).getOrNull()
+                    if (activeClient !== client) return@onSuccess
+                    val updatedWtId = updated.worktreeId.ifBlank { worktreeId }
+                    val matchedWt = (refreshedWorktrees ?: _uiState.value.worktrees[session.projectId].orEmpty())
+                        .firstOrNull { it.id == updatedWtId }
+                    val resolvedBranch = matchedWt?.let { wt -> wt.branch.trim().ifBlank { wt.name.trim() } }
+                        ?.ifBlank { null }
+                        ?: targetBranchHint.ifBlank { null }
+                        ?: updatedWtId.ifBlank { "main" }
+                    _uiState.update { cur ->
+                        val nextWorktrees = if (refreshedWorktrees != null) {
+                            cur.worktrees + (session.projectId to refreshedWorktrees)
+                        } else {
+                            cur.worktrees
+                        }
+                        val nextSessions = cur.sessions.map { existing ->
+                            if (existing.id == sessionId && updatedWtId.isNotBlank()) {
+                                existing.copy(worktreeId = updatedWtId)
+                            } else {
+                                existing
+                            }
+                        }
+                        cur.copy(
+                            sessions = nextSessions,
+                            worktrees = nextWorktrees,
+                            worktreeMoveInFlight = false,
+                            worktreeMoveCreating = false,
+                            worktreeMoveTargetBranch = "",
+                            worktreeMoveError = null,
+                            worktreeMoveCompletedSeq = cur.worktreeMoveCompletedSeq + 1L,
+                            bannerMessage = if (createWorktree) {
+                                UiMessageSpec.StringKeySpec(SkeinStr.toast_worktree_created, listOf(resolvedBranch))
+                            } else {
+                                UiMessageSpec.StringKeySpec(SkeinStr.toast_worktree_moved, listOf(resolvedBranch))
+                            },
+                        )
+                    }
+                    refreshBranches(session.hostId, session.projectId)
+                    if (updatedWtId.isNotBlank()) {
+                        refreshWorktreeFiles(session.hostId, updatedWtId)
+                        refreshDiff(session.hostId, updatedWtId)
+                    }
+                }.onFailure { err ->
+                    if (activeClient !== client) return@onFailure
+                    _uiState.update {
+                        it.copy(
+                            worktreeMoveInFlight = false,
+                            worktreeMoveCreating = false,
+                            worktreeMoveTargetBranch = "",
+                            worktreeMoveError = SkeinErrorLocalizer.fromThrowable(err),
+                        )
+                    }
                 }
-            }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            } finally {
+                if (activeClient === client && _uiState.value.worktreeMoveInFlight) {
+                    _uiState.update {
+                        it.copy(
+                            worktreeMoveInFlight = false,
+                            worktreeMoveCreating = false,
+                            worktreeMoveTargetBranch = "",
+                        )
+                    }
+                }
             }
         }
     }
@@ -4932,7 +5022,16 @@ class SkeinAppViewModel(
             lastRegisteredPushSignatureByHost.clear()
             inFlightPushSignatureByHost.clear()
         }
-        _uiState.update { it.copy(pushStatusByHost = emptyMap(), usageLoading = false) }
+        _uiState.update {
+            it.copy(
+                pushStatusByHost = emptyMap(),
+                usageLoading = false,
+                worktreeMoveInFlight = false,
+                worktreeMoveCreating = false,
+                worktreeMoveTargetBranch = "",
+                worktreeMoveError = null,
+            )
+        }
 
         val client = if (demoMode) demoClientFactory() else liveClientFactory()
         activeClient = client

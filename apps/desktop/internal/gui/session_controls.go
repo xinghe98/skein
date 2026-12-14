@@ -229,6 +229,9 @@ func (app *App) worktreeSessionCount(projectID, worktreeID string) int {
 	targetKey := canonicalWorktreeKey(projectID, trimmedWT, pg.Worktrees)
 	count := 0
 	for _, th := range pg.Threads {
+		if th == nil || th.Ephemeral {
+			continue
+		}
 		if canonicalWorktreeKey(projectID, th.WorktreeID, pg.Worktrees) == targetKey {
 			count++
 		}
@@ -242,10 +245,16 @@ func recomputeProjectWorktreeCounts(pg *projectGroup) {
 	}
 	counts := make(map[string]int, len(pg.Threads))
 	for _, th := range pg.Threads {
+		if th == nil || th.Ephemeral {
+			continue
+		}
 		key := canonicalWorktreeKey(pg.ID, th.WorktreeID, pg.Worktrees)
 		counts[key]++
 	}
 	for _, th := range pg.Threads {
+		if th == nil {
+			continue
+		}
 		key := canonicalWorktreeKey(pg.ID, th.WorktreeID, pg.Worktrees)
 		th.SharedWorktreeCount = max(1, counts[key])
 	}
@@ -265,6 +274,9 @@ func (app *App) sharedWorktreeThreadTitles(th *threadItem) string {
 	var all []string
 	if pg != nil {
 		for _, item := range pg.Threads {
+			if item == nil || item.Ephemeral {
+				continue
+			}
 			if canonicalWorktreeKey(th.ProjectID, item.WorktreeID, wts) != targetKey {
 				continue
 			}
@@ -505,10 +517,12 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	trimmedID := strings.TrimSpace(worktreeID)
 	trimmedBranch := strings.TrimSpace(branch)
 	if createNew && trimmedBranch == "" && ensureBool(&app.wherePopoverOpen).Peek() {
+		app.worktreeMoveTargetRowKey = ""
 		app.openWhereCreateSubmenu("")
 		return
 	}
 	if th == nil {
+		app.worktreeMoveTargetRowKey = ""
 		pg := app.activeProject()
 		if pg == nil {
 			return
@@ -544,6 +558,7 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	}
 	wts := app.projectWorktreesForThread(th)
 	if !createNew && (trimmedID == "" || canonicalWorktreeKey(th.ProjectID, trimmedID, wts) == canonicalWorktreeKey(th.ProjectID, th.WorktreeID, wts)) {
+		app.worktreeMoveTargetRowKey = ""
 		if ensureBool(&app.wherePopoverOpen).Peek() {
 			app.closeWherePopover()
 		} else if app.vim.Mode() == vim.ModeOverlay {
@@ -553,6 +568,7 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	}
 
 	if reason := app.threadControlBlockedReason(th); reason != "" {
+		app.worktreeMoveTargetRowKey = ""
 		if ensureBool(&app.wherePopoverOpen).Peek() {
 			app.worktreeSwitcherErr = reason
 			app.notifyOverlay()
@@ -567,6 +583,7 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 
 	if app.pool != nil {
 		if !app.hasLivePoolHost(th.HostID) {
+			app.worktreeMoveTargetRowKey = ""
 			errMsg := m.RemoteHostDisconnectedErr()
 			if ensureBool(&app.wherePopoverOpen).Peek() {
 				app.worktreeSwitcherErr = errMsg
@@ -583,7 +600,10 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 		if !createNew {
 			for _, wt := range wts {
 				if wt.ID == trimmedID {
-					targetBranchHint = wt.Branch
+					targetBranchHint = strings.TrimSpace(wt.Branch)
+					if targetBranchHint == "" {
+						targetBranchHint = strings.TrimSpace(wt.Name)
+					}
 					break
 				}
 			}
@@ -601,6 +621,11 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 
 		app.worktreeSwitcherErr = ""
 		app.worktreeMoveInFlight = true
+		app.worktreeMoveCreating = createNew
+		app.worktreeMoveTargetBranch = targetBranchHint
+		if app.worktreeMoveTargetRowKey == "" && !createNew && trimmedID != "" {
+			app.worktreeMoveTargetRowKey = "wt-" + trimmedID
+		}
 		app.notifyComposer()
 		app.notifyOverlay()
 		app.bgWG.Add(1)
@@ -634,8 +659,12 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 			} else {
 				app.pendingWorktreeSucceeded = true
 				app.pendingWorktreeErr = ""
+				toastText := m.ToastWorktreeMoved(movedBranch)
+				if createNew {
+					toastText = m.ToastWorktreeCreated(movedBranch)
+				}
 				app.pendingToasts = append(app.pendingToasts, pendingToastItem{
-					Text:    m.ToastWorktreeMoved(movedBranch),
+					Text:    toastText,
 					IsError: false,
 				})
 			}
@@ -701,6 +730,7 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	if pg != nil {
 		recomputeProjectWorktreeCounts(pg)
 	}
+	app.worktreeMoveTargetRowKey = ""
 	if ensureBool(&app.wherePopoverOpen).Peek() {
 		app.closeWherePopover()
 	} else if app.vim.Mode() == vim.ModeOverlay {
@@ -711,7 +741,11 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	app.notifyTimeline()
 	app.notifyDiff()
 	app.notifyOverlay()
-	app.showToast(m.ToastWorktreeMoved(th.BranchName), false)
+	toastText := m.ToastWorktreeMoved(th.BranchName)
+	if createNew {
+		toastText = m.ToastWorktreeCreated(th.BranchName)
+	}
+	app.showToast(toastText, false)
 }
 
 func (app *App) toggleEnvMode() {

@@ -1,6 +1,7 @@
 package gui_test
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strings"
@@ -692,4 +693,390 @@ func TestWorktreeSwitchUpdatesChipSidebarAndDraftHint(t *testing.T) {
 			t.Fatalf("expected draft ready hint updated to feat/beta-ui; texts=%v", tt.Texts())
 		}
 	})
+}
+
+func hasDrawnSpinnerPixels(tt *ui.Tester, container ui.Rect) bool {
+	img := tt.Image()
+	if img == nil || container.W <= 0 || container.H <= 0 {
+		return false
+	}
+	// Sample the leading 16x16 slot inside the container (left-aligned with 6-12px horizontal padding, vertically centered).
+	bounds := img.Bounds()
+	x0 := max(bounds.Min.X, int(container.X)+4)
+	x1 := min(bounds.Max.X, int(container.X)+26)
+	y0 := max(bounds.Min.Y, int(container.Y+container.H/2)-8)
+	y1 := min(bounds.Max.Y, int(container.Y+container.H/2)+8)
+	if x1 <= x0 || y1 <= y0 {
+		return false
+	}
+	// Count pixels differing from the container's corner background color.
+	bg := img.RGBAAt(max(bounds.Min.X, int(container.X)+2), max(bounds.Min.Y, int(container.Y)+2))
+	diff := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			px := img.RGBAAt(x, y)
+			dr := int(px.R) - int(bg.R)
+			dg := int(px.G) - int(bg.G)
+			db := int(px.B) - int(bg.B)
+			if dr*dr+dg*dg+db*db > 120 {
+				diff++
+			}
+		}
+	}
+	return diff >= 8
+}
+
+func hasSpinnerInBounds(tt *ui.Tester, container ui.Rect, wantName string) bool {
+	for _, acc := range tt.AccessAll() {
+		if acc.Role != ui.RoleStatus {
+			continue
+		}
+		if wantName != "" && acc.Name != wantName {
+			continue
+		}
+		if acc.Bounds.W >= 12 && acc.Bounds.W <= 16 && acc.Bounds.H >= 12 && acc.Bounds.H <= 16 &&
+			acc.Bounds.X >= container.X-1 && acc.Bounds.X+acc.Bounds.W <= container.X+container.W+1 &&
+			acc.Bounds.Y >= container.Y-1 && acc.Bounds.Y+acc.Bounds.H <= container.Y+container.H+1 {
+			return true
+		}
+	}
+	return false
+}
+
+func TestWorktreeAnimatedCreationAndSwitchFeedbackBilingual(t *testing.T) {
+	for _, tc := range []struct {
+		locale           string
+		popupTitle       string
+		createAutoLabel  string
+		inputPlaceholder string
+		submitBtn        string
+		creatingBtn      string
+		creatingStatus   string
+		chipCreating     string
+		toastCreated     string
+		switchingStatus  string
+		chipSwitching    string
+		toastMoved       string
+	}{
+		{
+			locale:           "en-US",
+			popupTitle:       "Select Thread Worktree",
+			createAutoLabel:  "New isolated worktree",
+			inputPlaceholder: "Worktree / branch name (e.g. feat/login)…",
+			submitBtn:        "Create & Move",
+			creatingBtn:      "Creating…",
+			creatingStatus:   "Creating worktree \u201cfeat/slow-wt\u201d…",
+			chipCreating:     "Creating feat/slow-wt…",
+			toastCreated:     "Created & switched to worktree (feat/slow-wt).",
+			switchingStatus:  "Switching to worktree \u201cdevelop\u201d…",
+			chipSwitching:    "Switching…",
+			toastMoved:       "Moved thread to worktree (develop).",
+		},
+		{
+			locale:           "zh-CN",
+			popupTitle:       "选择会话工作树",
+			createAutoLabel:  "新建隔离工作树",
+			inputPlaceholder: "输入工作树 / 分支名称（如 feat/login）…",
+			submitBtn:        "创建并切换",
+			creatingBtn:      "正在创建…",
+			creatingStatus:   "正在创建工作树「feat/slow-wt」…",
+			chipCreating:     "正在创建 feat/slow-wt…",
+			toastCreated:     "已创建并切换至工作树（feat/slow-wt）。",
+			switchingStatus:  "正在切换至工作树「develop」…",
+			chipSwitching:    "正在切换…",
+			toastMoved:       "已将会话切换至工作树（develop）。",
+		},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			srv := newWorkbenchUXMockServer()
+			blockCreate := make(chan struct{})
+			srv.blockMoveWTCh = blockCreate
+			createClosed := false
+			defer func() {
+				if !createClosed {
+					close(blockCreate)
+				}
+			}()
+
+			app, _, tt := setupWorkbenchUXLiveApp(t, srv, "")
+			if tc.locale == "zh-CN" {
+				if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+					t.Fatalf("switch locale to zh-CN: %v", err)
+				}
+				tt.Frame()
+			}
+			if app.EffectiveLocale() != tc.locale {
+				t.Fatalf("expected locale %q, got %q", tc.locale, app.EffectiveLocale())
+			}
+
+			if err := tt.Click("Beta feature session"); err != nil {
+				t.Fatalf("select Beta feature session: %v", err)
+			}
+
+			// 1. Open popover and verify drill-in chevron cue on "New isolated worktree" row.
+			chip, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/beta-ui")
+			if !ok {
+				t.Fatalf("[%s] missing worktree chip for feat/beta-ui; access=%+v", tc.locale, tt.AccessAll())
+			}
+			tt.ClickAt(ui.Point{X: chip.Bounds.X + chip.Bounds.W/2, Y: chip.Bounds.Y + chip.Bounds.H/2})
+			if !app.IsWherePopoverOpen() {
+				t.Fatalf("[%s] expected worktree popover open", tc.locale)
+			}
+			createAutoRow, ok := tt.AccessByRole(ui.RoleButton, tc.createAutoLabel)
+			if !ok {
+				t.Fatalf("[%s] missing %q button; access=%+v", tc.locale, tc.createAutoLabel, tt.AccessAll())
+			}
+			if chevronRect, foundChevron := tt.Find("›"); !foundChevron ||
+				chevronRect.Y < createAutoRow.Bounds.Y-2 || chevronRect.Y > createAutoRow.Bounds.Y+createAutoRow.Bounds.H+2 {
+				// Note: the composer chip also contains "›" ("beta › feat/beta-ui"), so verify the chevron is present inside the create row or texts.
+				if !tt.HasExactText("›") {
+					t.Fatalf("[%s] expected drill-in chevron '›' on %q row; texts=%v", tc.locale, tc.createAutoLabel, tt.Texts())
+				}
+			}
+
+			// 2. Enter custom-naming submenu, type "feat/slow-wt", and submit while RPC is blocked.
+			if err := tt.Click(tc.createAutoLabel); err != nil {
+				t.Fatalf("[%s] click %q: %v", tc.locale, tc.createAutoLabel, err)
+			}
+			focusTextFieldByLabel(t, tt, tc.inputPlaceholder)
+			tt.Type("feat/slow-wt")
+			if err := tt.Click(tc.submitBtn); err != nil {
+				t.Fatalf("[%s] click %q: %v", tc.locale, tc.submitBtn, err)
+			}
+			waitForCondition(t, tt, 3*time.Second, func() bool {
+				srv.mu.Lock()
+				n := len(srv.moveWTCalls)
+				srv.mu.Unlock()
+				return n == 1
+			}, "blocked MoveSessionWorktree create call reached server")
+			tt.Frame()
+
+			if !app.IsWherePopoverOpen() {
+				t.Fatalf("[%s] popover must stay open while creating worktree", tc.locale)
+			}
+			wtPanel, ok := tt.AccessByRole(ui.RolePopup, tc.popupTitle)
+			if !ok {
+				t.Fatalf("[%s] missing RolePopup %q while creating", tc.locale, tc.popupTitle)
+			}
+			if !tt.HasText(tc.creatingStatus) {
+				t.Fatalf("[%s] expected creating status %q in popover; texts=%v", tc.locale, tc.creatingStatus, tt.Texts())
+			}
+			if _, ok := tt.AccessByRole(ui.RoleStatus, tc.creatingStatus); !ok {
+				t.Fatalf("[%s] expected RoleStatus %q while creating; access=%+v", tc.locale, tc.creatingStatus, tt.AccessAll())
+			}
+			if !hasSpinnerInBounds(tt, wtPanel.Bounds, tc.creatingStatus) {
+				t.Fatalf("[%s] expected 14x14 animated spinner inside where-moving-status; panel=%+v access=%+v", tc.locale, wtPanel.Bounds, tt.AccessAll())
+			}
+			creatingBtnAcc, ok := tt.AccessByRole(ui.RoleButton, tc.creatingBtn)
+			if !ok || !creatingBtnAcc.Disabled {
+				t.Fatalf("[%s] expected disabled submit button %q while creating; ok=%v acc=%+v", tc.locale, tc.creatingBtn, ok, creatingBtnAcc)
+			}
+			busyChip, ok := tt.AccessByRole(ui.RoleButton, tc.chipCreating)
+			if !ok || !busyChip.Disabled || busyChip.Description != tc.creatingStatus {
+				t.Fatalf("[%s] expected disabled composer worktree chip %q with tooltip %q while creating; ok=%v acc=%+v",
+					tc.locale, tc.chipCreating, tc.creatingStatus, ok, busyChip)
+			}
+			if !hasDrawnSpinnerPixels(tt, busyChip.Bounds) {
+				t.Fatalf("[%s] expected animated spinner drawn inside composer worktree chip while creating; chip=%+v", tc.locale, busyChip.Bounds)
+			}
+
+			// 3. Release create RPC -> popover closes, spinner unmounts, chip updates, creation toast appears.
+			close(blockCreate)
+			createClosed = true
+			waitForCondition(t, tt, 3*time.Second, func() bool {
+				return !app.IsWherePopoverOpen() && strings.HasPrefix(app.ActiveThreadWorktreeID(), "wt-moved-")
+			}, "custom worktree creation settled")
+			tt.Frame()
+
+			settledChip, ok := findRoleAccessContaining(tt, ui.RoleButton, "feat/slow-wt")
+			if !ok || settledChip.Disabled {
+				t.Fatalf("[%s] expected enabled composer worktree chip updated to feat/slow-wt; ok=%v acc=%+v", tc.locale, ok, settledChip)
+			}
+			if hasSpinnerInBounds(tt, settledChip.Bounds, "") {
+				t.Fatalf("[%s] expected spinner unmounted from composer chip after creation settled; chip=%+v access=%+v", tc.locale, settledChip.Bounds, tt.AccessAll())
+			}
+			if !tt.HasText(tc.toastCreated) {
+				t.Fatalf("[%s] expected creation toast %q; texts=%v", tc.locale, tc.toastCreated, tt.Texts())
+			}
+
+			// 4. Switch to existing worktree ("develop") while blocked -> shows switching status, row spinner, chip spinner.
+			blockSwitch := make(chan struct{})
+			switchClosed := false
+			defer func() {
+				if !switchClosed {
+					close(blockSwitch)
+				}
+			}()
+			srv.mu.Lock()
+			srv.blockMoveWTCh = blockSwitch
+			srv.mu.Unlock()
+
+			tt.ClickAt(ui.Point{X: settledChip.Bounds.X + settledChip.Bounds.W/2, Y: settledChip.Bounds.Y + settledChip.Bounds.H/2})
+			if !app.IsWherePopoverOpen() {
+				t.Fatalf("[%s] expected worktree popover reopened for switch test", tc.locale)
+			}
+			devOpt, ok := tt.AccessByRole(ui.RoleListItem, "develop")
+			if !ok {
+				t.Fatalf("[%s] missing develop option; access=%+v", tc.locale, tt.AccessAll())
+			}
+			tt.ClickAt(ui.Point{X: devOpt.Bounds.X + devOpt.Bounds.W/2, Y: devOpt.Bounds.Y + devOpt.Bounds.H/2})
+			waitForCondition(t, tt, 3*time.Second, func() bool {
+				srv.mu.Lock()
+				n := len(srv.moveWTCalls)
+				srv.mu.Unlock()
+				return n == 2
+			}, "blocked MoveSessionWorktree switch call reached server")
+			tt.Frame()
+
+			if !app.IsWherePopoverOpen() {
+				t.Fatalf("[%s] popover must stay open while switching worktree", tc.locale)
+			}
+			if !tt.HasText(tc.switchingStatus) {
+				t.Fatalf("[%s] expected switching status %q in popover; texts=%v", tc.locale, tc.switchingStatus, tt.Texts())
+			}
+			devOptBusy, ok := tt.AccessByRole(ui.RoleListItem, "develop")
+			if !ok {
+				t.Fatalf("[%s] missing develop row while switching", tc.locale)
+			}
+			if !hasSpinnerInBounds(tt, devOptBusy.Bounds, tc.switchingStatus) {
+				t.Fatalf("[%s] expected 14x14 animated row spinner in leading slot of develop row; row=%+v access=%+v", tc.locale, devOptBusy.Bounds, tt.AccessAll())
+			}
+			switchChip, ok := tt.AccessByRole(ui.RoleButton, tc.chipSwitching)
+			if !ok || !switchChip.Disabled || switchChip.Description != tc.switchingStatus {
+				t.Fatalf("[%s] expected disabled composer worktree chip %q with tooltip %q while switching; ok=%v acc=%+v",
+					tc.locale, tc.chipSwitching, tc.switchingStatus, ok, switchChip)
+			}
+			if !hasDrawnSpinnerPixels(tt, switchChip.Bounds) {
+				t.Fatalf("[%s] expected animated spinner drawn inside composer chip while switching; chip=%+v", tc.locale, switchChip.Bounds)
+			}
+
+			close(blockSwitch)
+			switchClosed = true
+			waitForCondition(t, tt, 3*time.Second, func() bool {
+				return !app.IsWherePopoverOpen() && app.ActiveThreadWorktreeID() == "wt-beta-main"
+			}, "worktree switch to develop settled")
+			tt.Frame()
+
+			if _, ok := findRoleAccessContaining(tt, ui.RoleButton, "develop"); !ok {
+				t.Fatalf("[%s] expected composer chip updated to develop after switch; access=%+v", tc.locale, tt.AccessAll())
+			}
+			if !tt.HasText(tc.toastMoved) {
+				t.Fatalf("[%s] expected switch toast %q; texts=%v", tc.locale, tc.toastMoved, tt.Texts())
+			}
+		})
+	}
+}
+
+func TestWorktreeDraftStartingAnimatedStatusBilingual(t *testing.T) {
+	for _, tc := range []struct {
+		locale           string
+		openProjBtn      string
+		createAutoLabel  string
+		inputPlaceholder string
+		submitBtn        string
+		wantStartStatus  string
+		wantChipCreating string
+		wantChipTip      string
+	}{
+		{
+			locale:           "en-US",
+			openProjBtn:      "Browse Local Folder…",
+			createAutoLabel:  "New isolated worktree",
+			inputPlaceholder: "Worktree / branch name (e.g. feat/login)…",
+			submitBtn:        "Create & Move",
+			wantStartStatus:  "Creating worktree \u201cfeat/draft-anim\u201d & starting codex…",
+			wantChipCreating: "Creating feat/draft-anim…",
+			wantChipTip:      "Creating worktree \u201cfeat/draft-anim\u201d…",
+		},
+		{
+			locale:           "zh-CN",
+			openProjBtn:      "浏览本地文件夹…",
+			createAutoLabel:  "新建隔离工作树",
+			inputPlaceholder: "输入工作树 / 分支名称（如 feat/login）…",
+			submitBtn:        "创建并切换",
+			wantStartStatus:  "正在创建工作树「feat/draft-anim」并启动 codex…",
+			wantChipCreating: "正在创建 feat/draft-anim…",
+			wantChipTip:      "正在创建工作树「feat/draft-anim」…",
+		},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			gate := make(chan struct{})
+			srv := newDraftFlowMockServer()
+			srv.createSessionGate = gate
+			pool := connectDraftFlowPool(t, srv)
+			repo := makeTempGitRepo(t, "draft-wt-anim-repo")
+
+			app := gui.New(gui.Options{
+				Headless:      true,
+				InitialLocale: tc.locale,
+				Pool:          pool,
+				DirectoryPicker: func(ctx context.Context, opts gui.DirectoryDialogOptions) (string, error) {
+					return repo, nil
+				},
+			})
+			gateClosed := false
+			defer func() {
+				if !gateClosed {
+					close(gate)
+				}
+				app.Close()
+			}()
+
+			tt := ui.NewTester(app.View, 1180, 760)
+			if err := tt.Click(tc.openProjBtn); err != nil {
+				t.Fatalf("[%s] open project: %v", tc.locale, err)
+			}
+			waitForCondition(t, tt, 3*time.Second, func() bool {
+				return !app.IsProjectModalOpen() && app.ProjectCount() == 1
+			}, "project opened")
+
+			// Select custom draft worktree name "feat/draft-anim".
+			chip, ok := findRoleAccessContaining(tt, ui.RoleButton, "main")
+			if !ok {
+				t.Fatalf("[%s] missing initial draft worktree chip; access=%+v", tc.locale, tt.AccessAll())
+			}
+			tt.ClickAt(ui.Point{X: chip.Bounds.X + chip.Bounds.W/2, Y: chip.Bounds.Y + chip.Bounds.H/2})
+			if !app.IsWherePopoverOpen() {
+				t.Fatalf("[%s] expected draft worktree popover open", tc.locale)
+			}
+			if err := tt.Click(tc.createAutoLabel); err != nil {
+				t.Fatalf("[%s] click %q: %v", tc.locale, tc.createAutoLabel, err)
+			}
+			focusTextFieldByLabel(t, tt, tc.inputPlaceholder)
+			tt.Type("feat/draft-anim")
+			if err := tt.Click(tc.submitBtn); err != nil {
+				t.Fatalf("[%s] submit custom draft worktree: %v", tc.locale, err)
+			}
+
+			// Trigger session creation without prompt so draft-starting-status & composer-starting-status both show.
+			if err := app.Vim().Registry().Execute(vim.ActionNewThread, nil); err != nil {
+				t.Fatalf("[%s] execute new thread: %v", tc.locale, err)
+			}
+			tt.Frame()
+
+			if _, ok := tt.AccessByRole(ui.RoleStatus, tc.wantStartStatus); !ok {
+				t.Fatalf("[%s] expected RoleStatus %q while creating draft worktree session; texts=%v access=%+v",
+					tc.locale, tc.wantStartStatus, tt.Texts(), tt.AccessAll())
+			}
+			busyChip, ok := tt.AccessByRole(ui.RoleButton, tc.wantChipCreating)
+			if !ok || !busyChip.Disabled || busyChip.Description != tc.wantChipTip {
+				t.Fatalf("[%s] expected disabled composer worktree chip %q (tip=%q) during draft worktree creation; ok=%v acc=%+v",
+					tc.locale, tc.wantChipCreating, tc.wantChipTip, ok, busyChip)
+			}
+			if !hasDrawnSpinnerPixels(tt, busyChip.Bounds) {
+				t.Fatalf("[%s] expected animated spinner drawn inside composer chip during draft worktree creation; chip=%+v", tc.locale, busyChip.Bounds)
+			}
+
+			// Release CreateSession and verify state settles cleanly.
+			close(gate)
+			gateClosed = true
+			waitForCondition(t, tt, 3*time.Second, func() bool {
+				return app.ActiveThreadID() != ""
+			}, "draft session with worktree created")
+			tt.Frame()
+			if _, stillStarting := tt.AccessByRole(ui.RoleStatus, tc.wantStartStatus); stillStarting {
+				t.Fatalf("[%s] expected starting status cleared after session creation", tc.locale)
+			}
+		})
+	}
 }
