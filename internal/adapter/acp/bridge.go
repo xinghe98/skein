@@ -150,23 +150,24 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		}
 		tc := u.ToolCall
 		toolID := string(tc.ToolCallId)
-		name := tc.Title
+		title := normalizeACPTitle(tc.Title)
+		name := title
 		if tc.Name != nil && strings.TrimSpace(*tc.Name) != "" {
 			name = strings.TrimSpace(*tc.Name)
 		}
-		title := tc.Title
 		if title == "" {
 			title = name
 		}
 
 		diffs, textOut, add, del := inspectToolCallContents(tc.Content)
+		normLocs := normalizeACPLocations(tc.Locations)
 		tracked := &trackedToolCall{
 			id:         toolID,
 			name:       name,
 			title:      title,
 			acpKind:    tc.Kind,
 			status:     tc.Status,
-			locations:  append([]acp.ToolCallLocation(nil), tc.Locations...),
+			locations:  normLocs,
 			rawInput:   cloneRawJSON(tc.RawInput),
 			prevOutput: textOut,
 			additions:  add,
@@ -176,8 +177,8 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 			s.tools[toolID] = tracked
 		}
 
-		locations := mapACPLocations(tc.Locations)
-		filePaths := collectApprovalPaths(tc.Locations, diffs, extractRawInputPaths(tc.RawInput))
+		locations := mapACPLocations(normLocs)
+		filePaths := collectApprovalPaths(normLocs, diffs, extractRawInputPaths(tc.RawInput))
 
 		toolKind := mapToolCallKind(tc.Kind, name)
 		out = append(out, queuedEmit{
@@ -221,7 +222,7 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		tracked := s.ensureTrackedToolLocked(toolID)
 
 		if title, ok := tu.Title.Value(); ok && title != "" {
-			tracked.title = title
+			tracked.title = normalizeACPTitle(title)
 		}
 		if name, ok := tu.Name.Value(); ok && name != "" {
 			tracked.name = name
@@ -234,7 +235,7 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 			tracked.status = statusVal
 		}
 		if locs, ok := tu.Locations.Value(); ok {
-			tracked.locations = append([]acp.ToolCallLocation(nil), locs...)
+			tracked.locations = normalizeACPLocations(locs)
 		}
 		if rawIn, ok := tu.RawInput.Value(); ok && len(rawIn) > 0 {
 			tracked.rawInput = cloneRawJSON(rawIn)
@@ -510,6 +511,7 @@ func (b *acpClientBridge) RequestPermission(
 	toolCallID := string(params.ToolCall.ToolCallId)
 
 	title, _ := params.ToolCall.Title.Value()
+	title = normalizeACPTitle(title)
 	kind, hasKind := params.ToolCall.Kind.Value()
 	rawInput, hasRawInput := params.ToolCall.RawInput.Value()
 	locs, hasLocs := params.ToolCall.Locations.Value()
@@ -1044,22 +1046,125 @@ func mapWorkLogStatus(st acp.ToolCallStatus) string {
 	}
 }
 
+type locationDedupeKey struct {
+	pathKey   string
+	startLine int
+}
+
+func normalizeACPLocations(locs []acp.ToolCallLocation) []acp.ToolCallLocation {
+	if len(locs) == 0 {
+		return nil
+	}
+	seen := make(map[locationDedupeKey]struct{}, len(locs))
+	out := make([]acp.ToolCallLocation, 0, len(locs))
+	for _, loc := range locs {
+		norm := normalizeACPPath(loc.Path)
+		if norm == "" {
+			continue
+		}
+		startLine := 0
+		if loc.Line != nil && *loc.Line > 0 {
+			startLine = int(*loc.Line)
+		}
+		key := locationDedupeKey{
+			pathKey:   canonicalACPPathKey(norm),
+			startLine: startLine,
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		cp := loc
+		cp.Path = norm
+		out = append(out, cp)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func mapACPLocations(locs []acp.ToolCallLocation) []protocol.FileLocation {
 	if len(locs) == 0 {
 		return nil
 	}
+	seen := make(map[locationDedupeKey]struct{}, len(locs))
 	out := make([]protocol.FileLocation, 0, len(locs))
 	for _, loc := range locs {
-		if strings.TrimSpace(loc.Path) == "" {
+		norm := normalizeACPPath(loc.Path)
+		if norm == "" {
 			continue
 		}
-		fl := protocol.FileLocation{Path: loc.Path}
+		startLine := 0
 		if loc.Line != nil && *loc.Line > 0 {
-			fl.StartLine = int(*loc.Line)
+			startLine = int(*loc.Line)
 		}
-		out = append(out, fl)
+		key := locationDedupeKey{
+			pathKey:   canonicalACPPathKey(norm),
+			startLine: startLine,
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, protocol.FileLocation{
+			Path:      norm,
+			StartLine: startLine,
+		})
 	}
 	return out
+}
+
+func normalizeACPTitle(title string) string {
+	if title == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(title))
+	for i := 0; i < len(title); {
+		atBoundary := i == 0 || isACPTitlePathBoundary(title[i-1])
+		if atBoundary {
+			if len(title)-i >= 7 && strings.EqualFold(title[i:i+7], "file://") {
+				end := i + 7
+				for end < len(title) && !isACPTitleURITerminator(title[end]) {
+					end++
+				}
+				rawURI := title[i:end]
+				if norm := normalizeACPPath(rawURI); norm != "" {
+					b.WriteString(norm)
+				} else {
+					b.WriteString(rawURI)
+				}
+				i = end
+				continue
+			}
+			if hasLeadingSlashWindowsDrive(title[i:]) {
+				i++
+				continue
+			}
+		}
+		b.WriteByte(title[i])
+		i++
+	}
+	return b.String()
+}
+
+func isACPTitlePathBoundary(ch byte) bool {
+	switch ch {
+	case ' ', '\t', '\n', '\r', '"', '\'', '`', '(', '[', '{', ',', ';':
+		return true
+	default:
+		return false
+	}
+}
+
+func isACPTitleURITerminator(ch byte) bool {
+	switch ch {
+	case ' ', '\t', '\n', '\r', '"', '\'', '`', ')', ']', '}', ',', ';':
+		return true
+	default:
+		return false
+	}
 }
 
 func inspectToolCallContents(contents []acp.ToolCallContent) (diffs []acp.ToolCallContentDiff, text string, additions, deletions int) {
@@ -1069,8 +1174,10 @@ func inspectToolCallContents(contents []acp.ToolCallContent) (diffs []acp.ToolCa
 			tb.WriteString(c.Content.Content.Text.Text)
 		}
 		if c.Diff != nil {
-			diffs = append(diffs, *c.Diff)
-			_, add, del, _ := buildUnifiedFilePatch(c.Diff.Path, c.Diff.OldText, c.Diff.NewText)
+			d := *c.Diff
+			d.Path = normalizeACPPath(d.Path)
+			diffs = append(diffs, d)
+			_, add, del, _ := buildUnifiedFilePatch(d.Path, d.OldText, d.NewText)
 			additions += add
 			deletions += del
 		}
@@ -1123,9 +1230,11 @@ func inspectRawToolInput(raw json.RawMessage) (command, cwd string, paths []stri
 		}
 	}
 	for _, k := range []string{"cwd", "workdir", "workingDirectory"} {
-		if v, ok := obj[k].(string); ok && v != "" {
-			cwd = v
-			break
+		if v, ok := obj[k].(string); ok {
+			if norm := normalizeACPPath(v); norm != "" {
+				cwd = norm
+				break
+			}
 		}
 	}
 	for _, k := range []string{"reason", "description"} {
@@ -1134,20 +1243,33 @@ func inspectRawToolInput(raw json.RawMessage) (command, cwd string, paths []stri
 			break
 		}
 	}
+	seenPaths := make(map[string]struct{})
+	addPath := func(raw string) {
+		p := normalizeACPPath(raw)
+		if p == "" {
+			return
+		}
+		key := canonicalACPPathKey(p)
+		if _, dup := seenPaths[key]; dup {
+			return
+		}
+		seenPaths[key] = struct{}{}
+		paths = append(paths, p)
+	}
 	for _, k := range []string{
 		"path", "file_path", "filePath", "file",
 		"old_path", "new_path", "oldPath", "newPath",
 		"from", "to", "source", "destination", "target",
 	} {
-		if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
-			paths = append(paths, strings.TrimSpace(v))
+		if v, ok := obj[k].(string); ok {
+			addPath(v)
 		}
 	}
 	for _, k := range []string{"paths", "files", "file_paths", "filePaths"} {
 		if arr, ok := obj[k].([]any); ok {
 			for _, item := range arr {
-				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-					paths = append(paths, strings.TrimSpace(s))
+				if s, ok := item.(string); ok {
+					addPath(s)
 				}
 			}
 		}
@@ -1163,13 +1285,14 @@ func extractRawInputPaths(raw json.RawMessage) []string {
 func collectApprovalPaths(locs []acp.ToolCallLocation, diffs []acp.ToolCallContentDiff, extra []string) []string {
 	seen := make(map[string]struct{})
 	var out []string
-	add := func(p string) {
-		p = strings.TrimSpace(p)
+	add := func(raw string) {
+		p := normalizeACPPath(raw)
 		if p == "" {
 			return
 		}
-		if _, ok := seen[p]; !ok {
-			seen[p] = struct{}{}
+		key := canonicalACPPathKey(p)
+		if _, ok := seen[key]; !ok {
+			seen[key] = struct{}{}
 			out = append(out, p)
 		}
 	}

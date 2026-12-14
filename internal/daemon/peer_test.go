@@ -3885,3 +3885,571 @@ func TestPeerMessageDeliveredSeqPersistedOnSendAndSpawn(t *testing.T) {
 		t.Fatalf("expected spawn message %q in ListPeerMessages(child): %+v", spawnRes.Message.ID, listChild.Messages)
 	}
 }
+
+// -----------------------------------------------------------------------------
+// 14. Regression: Windows /C:/... & file:///C:/... Path Normalization + Dedup
+// -----------------------------------------------------------------------------
+
+func TestPeerWindowsLeadingSlashAndFileURIPathNormalization(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// Part A: Cross-platform explicit Windows drive-letter & Unix path normalization via PeerPresenceTracker.
+	t.Run("cross_platform_windows_and_unix_paths", func(t *testing.T) {
+		st := openTestStore(t)
+		hub := daemon.NewEventHub(256)
+		tracker := daemon.NewPeerPresenceTracker(ctx, daemon.PeerPresenceConfig{
+			Store: st,
+			Hub:   hub,
+		})
+		t.Cleanup(tracker.Close)
+
+		const winRoot = `C:\Users\dev\skein`
+		proj := protocol.Project{ID: "proj_win_norm", HostID: "local", Name: "skein", RootPath: winRoot}
+		if err := st.UpsertProject(ctx, proj); err != nil {
+			t.Fatalf("UpsertProject: %v", err)
+		}
+		sess := protocol.Session{
+			ID:        "sess_win_norm",
+			ProjectID: proj.ID,
+			HostID:    "local",
+			Title:     "WinNorm",
+			Harness:   protocol.HarnessCodex,
+			Status:    protocol.SessionRunning,
+			SourceContext: &protocol.SessionSourceContext{
+				WorktreePath: winRoot,
+				RepoRoot:     winRoot,
+			},
+		}
+		if err := st.CreateSession(ctx, sess); err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		createdEnv, err := st.AppendEvent(ctx, sess.ID, "", protocol.EventSessionCreated, sess)
+		if err != nil {
+			t.Fatalf("append session.created: %v", err)
+		}
+		hub.Publish(createdEnv)
+
+		turnEnv, err := st.AppendEvent(ctx, sess.ID, "t1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+			TurnID: "t1", Prompt: "normalize windows paths",
+		})
+		if err != nil {
+			t.Fatalf("append turn.started: %v", err)
+		}
+		hub.Publish(turnEnv)
+
+		tcEnv, err := st.AppendEvent(ctx, sess.ID, "t1", protocol.EventToolCallStarted, protocol.ToolCallPayload{
+			ToolCallID: "tc_win_1",
+			Name:       "edit_file",
+			Kind:       "edit",
+			Status:     "running",
+			Locations: []protocol.FileLocation{
+				{Path: `C:\Users\dev\skein\pkg\SharedCase.go`},
+				{Path: `/C:/Users/dev/skein/pkg/SharedCase.go`},
+				{Path: `/c:\users\dev\skein\pkg\SharedCase.go`},
+				{Path: `file:///C:/Users/dev/skein/pkg/SharedCase.go`},
+				{Path: `C:\Users\dev\.gemini\plan.md`},
+				{Path: `/C:/Users/dev/.gemini/plan.md`},
+				{Path: `c:\Users\dev\.gemini\plan.md`},
+				{Path: `/tmp/unix_file.go`},
+			},
+		})
+		if err != nil {
+			t.Fatalf("append tool_call.started: %v", err)
+		}
+		hub.Publish(tcEnv)
+		tracker.Sync(ctx)
+
+		pres, ok := tracker.GetSessionPresence(sess.ID)
+		if !ok {
+			t.Fatal("expected session presence tracked")
+		}
+		want := []string{
+			"/tmp/unix_file.go",
+			"C:/Users/dev/.gemini/plan.md",
+			"pkg/SharedCase.go",
+		}
+		if !slices.Equal(pres.TouchedFiles, want) {
+			t.Fatalf("TouchedFiles = %v, want %v", pres.TouchedFiles, want)
+		}
+	})
+
+	// Part B: End-to-end overlap & SteerOnConflict deduplication across native, /C:/..., and file:///... paths.
+	t.Run("end_to_end_single_overlap_and_single_steer", func(t *testing.T) {
+		drv := newPeerTestDriver(protocol.HarnessCodex, true)
+		srv, _ := startTestServer(t, daemon.Config{
+			Drivers:            []adapter.Driver{drv},
+			SkipCatalogPrewarm: true,
+		})
+		adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+		repo := initGitRepo(t)
+
+		var proj daemon.ProjectOpenResult
+		if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "win-path-e2e"}, &proj); err != nil {
+			t.Fatalf("project.open: %v", err)
+		}
+		var polRes protocol.PeerPolicySetResult
+		if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+			ProjectID:       proj.ID,
+			Policy:          ptrMode(protocol.PeerPolicyAutoCollaborate),
+			SteerOnConflict: ptrBool(true),
+		}, &polRes); err != nil {
+			t.Fatalf("peer.policy_set: %v", err)
+		}
+
+		var sessA, sessB protocol.Session
+		if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+			ProjectID: proj.ID, Title: "Editor-A", Harness: protocol.HarnessCodex,
+		}, &sessA); err != nil {
+			t.Fatalf("create sessA: %v", err)
+		}
+		if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+			ProjectID: proj.ID, Title: "Editor-B", Harness: protocol.HarnessCodex,
+		}, &sessB); err != nil {
+			t.Fatalf("create sessB: %v", err)
+		}
+
+		hA := drv.HandleForSession(sessA.ID)
+		hB := drv.HandleForSession(sessB.ID)
+		hA.SetHoldTurns(true)
+		hB.SetHoldTurns(true)
+		t.Cleanup(func() {
+			hA.SetHoldTurns(false)
+			hB.SetHoldTurns(false)
+			hA.ReleaseAllTurns()
+			hB.ReleaseAllTurns()
+		})
+
+		var tA, tB daemon.StartTurnRPCResult
+		if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+			StartTurnParams: protocol.StartTurnParams{SessionID: sessA.ID, Prompt: "edit shared.go in A"},
+		}, &tA); err != nil {
+			t.Fatalf("turn.start A: %v", err)
+		}
+		if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+			StartTurnParams: protocol.StartTurnParams{SessionID: sessB.ID, Prompt: "edit shared.go in B"},
+		}, &tB); err != nil {
+			t.Fatalf("turn.start B: %v", err)
+		}
+		srv.PeerPresence().Sync(ctx)
+
+		nativePath := filepath.Join(repo, "pkg", "shared.go")
+		slashPath := filepath.ToSlash(nativePath)
+		leadingSlashPath := slashPath
+		if !strings.HasPrefix(leadingSlashPath, "/") {
+			leadingSlashPath = "/" + leadingSlashPath
+		}
+		fileURIPath := "file:///" + strings.TrimPrefix(slashPath, "/")
+
+		// Session A edits via native path AND /C:/... variant.
+		if err := hA.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, tA.TurnID, protocol.ToolCallPayload{
+			ToolCallID: "tc_a_win",
+			Name:       "edit_file",
+			Kind:       "edit",
+			Status:     "running",
+			Locations: []protocol.FileLocation{
+				{Path: nativePath},
+				{Path: leadingSlashPath},
+			},
+		}); err != nil {
+			t.Fatalf("emit A edit: %v", err)
+		}
+		// Session B edits via /C:/... AND file:///C:/... variants.
+		if err := hB.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, tB.TurnID, protocol.ToolCallPayload{
+			ToolCallID: "tc_b_win",
+			Name:       "edit_file",
+			Kind:       "edit",
+			Status:     "running",
+			Locations: []protocol.FileLocation{
+				{Path: leadingSlashPath},
+				{Path: fileURIPath},
+			},
+		}); err != nil {
+			t.Fatalf("emit B edit: %v", err)
+		}
+		srv.PeerPresence().Sync(ctx)
+
+		presA, okA := srv.PeerPresence().GetSessionPresence(sessA.ID)
+		presB, okB := srv.PeerPresence().GetSessionPresence(sessB.ID)
+		if !okA || !okB {
+			t.Fatalf("expected both session presences tracked: okA=%v okB=%v", okA, okB)
+		}
+		wantFiles := []string{"pkg/shared.go"}
+		if !slices.Equal(presA.TouchedFiles, wantFiles) || !slices.Equal(presB.TouchedFiles, wantFiles) {
+			t.Fatalf("expected single normalized pkg/shared.go in both peers; got A=%v B=%v", presA.TouchedFiles, presB.TouchedFiles)
+		}
+
+		ovs := srv.PeerPresence().OverlapsForProject(proj.ID)
+		if len(ovs) != 1 || ovs[0].FilePath != "pkg/shared.go" {
+			t.Fatalf("expected exactly 1 overlap on pkg/shared.go, got %+v", ovs)
+		}
+
+		waitForCondition(t, 4*time.Second, "both peers receive conflict steer", func() bool {
+			return len(hA.SteerRequests()) >= 1 && len(hB.SteerRequests()) >= 1
+		})
+		// Emit another variant edit to confirm zero duplicate conflict steers.
+		if err := hB.cfg.Sink.Emit(ctx, protocol.EventToolCallUpdated, tB.TurnID, protocol.ToolCallUpdatePayload{
+			ToolCallID: "tc_b_win",
+			Status:     "done",
+			Additions:  3,
+			Locations:  []protocol.FileLocation{{Path: nativePath}},
+		}); err != nil {
+			t.Fatalf("emit B update: %v", err)
+		}
+		srv.PeerPresence().Sync(ctx)
+
+		if len(hA.SteerRequests()) != 1 || len(hB.SteerRequests()) != 1 {
+			t.Fatalf("expected exactly 1 [skein peer overlap] steer per peer, got A=%d B=%d",
+				len(hA.SteerRequests()), len(hB.SteerRequests()))
+		}
+		if !strings.Contains(hA.SteerRequests()[0].Instruction, "[skein peer overlap] pkg/shared.go") {
+			t.Fatalf("unexpected steer instruction on A: %q", hA.SteerRequests()[0].Instruction)
+		}
+	})
+}
+
+// -----------------------------------------------------------------------------
+// 15. Regression: Fair Multi-Peer Budget Allocation under Default token_cap=400
+// -----------------------------------------------------------------------------
+
+func TestPeerAmbientMultiPeerFairBudgetAllocation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		SkipCatalogPrewarm: true,
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "fair-budget"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID,
+		Policy:    ptrMode(protocol.PeerPolicyAutoCollaborate),
+		Ambient:   ptrAmbient(protocol.PeerAmbientDelta),
+		TokenCap:  ptrInt(protocol.PeerDefaultTokenCap), // 400 tokens = 1600 bytes
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy_set: %v", err)
+	}
+
+	var selfSess protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "主调度会话", Harness: protocol.HarnessCodex,
+	}, &selfSess); err != nil {
+		t.Fatalf("create selfSess: %v", err)
+	}
+	// Consume the one-shot <skein_peer_tools> preamble first so subsequent BuildAmbientPreamble
+	// returns the pure <skein_workspace_peers> block bounded by token_cap=400 (1600 bytes).
+	_ = srv.PeerPresence().BuildAmbientPreamble(ctx, selfSess.ID, proj.ID, protocol.PeerDefaultTokenCap)
+
+	longFiles := []string{
+		"apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsModelRolesSection.kt",
+		"apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
+		"apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ActivitySummaryCard.kt",
+		"apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TimelineLiveStatusBar.kt",
+		"apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TurnMetricsBadge.kt",
+		"apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
+		"apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
+		"apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/ArtifactsPane.kt",
+		"apps/desktop/internal/gui/settings_roles.go",
+		"apps/desktop/internal/gui/timeline_live_status.go",
+		"internal/daemon/peer_presence.go",
+		"internal/daemon/orchestrator.go",
+	}
+
+	specs := []struct {
+		title  string
+		intent string
+	}{
+		{"移动端模型角色设置页面重构任务", "正在重构移动端模型角色配置页并补齐双语词条与端到端同步门禁验证"},
+		{"桌面端侧边栏多会话协同卡片优化", "正在修复桌面端多会话协同状态投影以及文件冲突提醒展示层级问题"},
+		{"守护进程共享工作树差异基线修复", "正在排查共享工作树后台差异刷新顺序与子代理文件修改归属漏报问题"},
+		{"跨端协议与移动端契约生成器对齐", "正在更新跨端设计令牌并校验桌面与移动端单测与对比度门禁全绿"},
+	}
+
+	siblings := make([]protocol.Session, len(specs))
+	for i, sp := range specs {
+		if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+			ProjectID: proj.ID, Title: sp.title, Harness: protocol.HarnessCodex,
+		}, &siblings[i]); err != nil {
+			t.Fatalf("create sibling %d: %v", i, err)
+		}
+		h := drv.HandleForSession(siblings[i].ID)
+		h.SetHoldTurns(true)
+		t.Cleanup(func() {
+			h.SetHoldTurns(false)
+			h.ReleaseAllTurns()
+		})
+
+		var tr daemon.StartTurnRPCResult
+		if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+			StartTurnParams: protocol.StartTurnParams{SessionID: siblings[i].ID, Prompt: sp.intent},
+		}, &tr); err != nil {
+			t.Fatalf("turn.start sibling %d: %v", i, err)
+		}
+		// Give each sibling 12 distinct long Kotlin/Go touched files so we test realistic multi-peer
+		// visibility without creating an artificial 12-file overlap storm on every file.
+		locs := make([]protocol.FileLocation, len(longFiles))
+		for j, fp := range longFiles {
+			ext := filepath.Ext(fp)
+			base := strings.TrimSuffix(fp, ext)
+			locs[j] = protocol.FileLocation{Path: fmt.Sprintf("%sPeer%d%s", base, i+1, ext)}
+		}
+		if err := h.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, tr.TurnID, protocol.ToolCallPayload{
+			ToolCallID: fmt.Sprintf("tc_sib_%d", i),
+			Name:       "edit_file",
+			Kind:       "edit",
+			Status:     "running",
+			Locations:  locs,
+		}); err != nil {
+			t.Fatalf("emit sibling %d edits: %v", i, err)
+		}
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	xml := srv.PeerPresence().BuildAmbientPreamble(ctx, selfSess.ID, proj.ID, protocol.PeerDefaultTokenCap)
+	if xml == "" {
+		t.Fatal("expected non-empty <skein_workspace_peers> XML for 4 working siblings")
+	}
+	if len(xml) > protocol.PeerDefaultTokenCap*4 {
+		t.Fatalf("ambient XML exceeded default 1600-byte budget: len=%d\n%s", len(xml), xml)
+	}
+	if !strings.Contains(xml, `<peers count="4">`) {
+		t.Fatalf("expected <peers count=\"4\">, got:\n%s", xml)
+	}
+	if strings.Contains(xml, "- ... (+") {
+		t.Fatalf("expected ZERO truncated/hidden peers under default token_cap=400, got:\n%s", xml)
+	}
+	for i, sib := range siblings {
+		if !strings.Contains(xml, sib.ID) {
+			t.Fatalf("sibling #%d (%s) missing from ambient peers XML:\n%s", i, sib.ID, xml)
+		}
+	}
+	if !strings.Contains(xml, "intent=") || !strings.Contains(xml, "files=[") {
+		t.Fatalf("expected all 4 Chinese siblings to retain intent and compacted files summary, got:\n%s", xml)
+	}
+
+	// Also verify that even under a concurrent overlap storm across multiple files, <overlaps>
+	// NEVER starves <peers> into hiding working siblings!
+	for i, sib := range siblings {
+		h := drv.HandleForSession(sib.ID)
+		reqs := h.TurnRequests()
+		overlapLocs := make([]protocol.FileLocation, 6)
+		for j := 0; j < 6; j++ {
+			overlapLocs[j] = protocol.FileLocation{Path: longFiles[j]}
+		}
+		if err := h.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, reqs[0].TurnID, protocol.ToolCallPayload{
+			ToolCallID: fmt.Sprintf("tc_ov_%d", i),
+			Name:       "edit_file",
+			Kind:       "edit",
+			Status:     "running",
+			Locations:  overlapLocs,
+		}); err != nil {
+			t.Fatalf("emit overlap edits for sibling %d: %v", i, err)
+		}
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	stormXML := srv.PeerPresence().BuildAmbientPreamble(ctx, selfSess.ID, proj.ID, protocol.PeerDefaultTokenCap)
+	if len(stormXML) == 0 || len(stormXML) > protocol.PeerDefaultTokenCap*4 {
+		t.Fatalf("storm ambient XML out of budget [1..1600]: len=%d\n%s", len(stormXML), stormXML)
+	}
+	if !strings.Contains(stormXML, "<overlaps") {
+		t.Fatalf("expected <overlaps> section during overlap storm:\n%s", stormXML)
+	}
+	peersStart := strings.Index(stormXML, "<peers ")
+	peersEnd := strings.Index(stormXML, "</peers>")
+	if peersStart < 0 || peersEnd <= peersStart {
+		t.Fatalf("missing <peers> section during overlap storm:\n%s", stormXML)
+	}
+	peersBlock := stormXML[peersStart:peersEnd]
+	if strings.Contains(peersBlock, "- ... (+") {
+		t.Fatalf("expected ZERO hidden peers even during overlap storm:\n%s", stormXML)
+	}
+	for i, sib := range siblings {
+		if !strings.Contains(peersBlock, sib.ID) {
+			t.Fatalf("sibling #%d (%s) starved from <peers> during overlap storm:\n%s", i, sib.ID, stormXML)
+		}
+	}
+}
+
+// -----------------------------------------------------------------------------
+// 16. Regression: Shared-Worktree EventDiffUpdated Ordering & Clean Git Baseline
+// -----------------------------------------------------------------------------
+
+func TestPeerSharedWorktreeDiffOrderingAndCleanGitBaseline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		SkipCatalogPrewarm: true,
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t) // clean Git repository
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "shared-wt-order"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID:       proj.ID,
+		Policy:          ptrMode(protocol.PeerPolicyAutoCollaborate),
+		SteerOnConflict: ptrBool(true),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy_set: %v", err)
+	}
+
+	var sessA, sessB protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Shared-A", Harness: protocol.HarnessCodex,
+	}, &sessA); err != nil {
+		t.Fatalf("create sessA: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Shared-B", Harness: protocol.HarnessCodex,
+	}, &sessB); err != nil {
+		t.Fatalf("create sessB: %v", err)
+	}
+	if sessA.WorktreeID == "" || sessA.WorktreeID != sessB.WorktreeID {
+		t.Fatalf("expected shared worktree ID, got A=%q B=%q", sessA.WorktreeID, sessB.WorktreeID)
+	}
+
+	hA := drv.HandleForSession(sessA.ID)
+	hB := drv.HandleForSession(sessB.ID)
+	hA.SetHoldTurns(true)
+	hB.SetHoldTurns(true)
+	t.Cleanup(func() {
+		hA.SetHoldTurns(false)
+		hB.SetHoldTurns(false)
+		hA.ReleaseAllTurns()
+		hB.ReleaseAllTurns()
+	})
+
+	var tA, tB daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sessA.ID, Prompt: "work on A"},
+	}, &tA); err != nil {
+		t.Fatalf("turn.start A: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sessB.ID, Prompt: "work on B"},
+	}, &tB); err != nil {
+		t.Fatalf("turn.start B: %v", err)
+	}
+
+	// Ensure sessA sorts BEFORE sessB in ListSessions (updated_at_ms DESC) so we deterministically
+	// exercise the exact ordering where sibling fan-out previously clobbered sessB's own diff delta.
+	gotA, err := srv.Store().GetSession(ctx, sessA.ID)
+	if err != nil {
+		t.Fatalf("GetSession A: %v", err)
+	}
+	gotA.UpdatedAt = time.Now().UTC().Add(5 * time.Second)
+	if err := srv.Store().UpdateSession(ctx, gotA); err != nil {
+		t.Fatalf("UpdateSession A: %v", err)
+	}
+	listed, err := srv.Store().ListSessions(ctx, proj.ID, false)
+	if err != nil || len(listed) < 2 || listed[0].ID != sessA.ID {
+		t.Fatalf("expected sessA first in ListSessions, got %+v err=%v", listed, err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	// Subscribe to EventHub to assert exact EventDiffUpdated emission order.
+	sub, cancelSub := srv.EventHub().Subscribe(nil)
+	t.Cleanup(cancelSub)
+
+	// 1. Session B creates indirect_gen.go on disk (no edit_file tool call) and completes a command tool call,
+	//    triggering Orchestrator.runBackgroundDiffRefreshPass(lsB, tB.TurnID).
+	if err := os.WriteFile(filepath.Join(repo, "indirect_gen.go"), []byte("package main\n// generated by B\n"), 0o600); err != nil {
+		t.Fatalf("write indirect_gen.go: %v", err)
+	}
+	if err := hB.cfg.Sink.Emit(ctx, protocol.EventToolCallUpdated, tB.TurnID, protocol.ToolCallUpdatePayload{
+		ToolCallID: "tc_shell_b",
+		Status:     "done",
+	}); err != nil {
+		t.Fatalf("emit B tool done: %v", err)
+	}
+
+	var diffOrder []protocol.EventEnvelope
+	deadline := time.After(5 * time.Second)
+	for len(diffOrder) < 2 {
+		select {
+		case env := <-sub.Events():
+			if env.Type == protocol.EventDiffUpdated {
+				diffOrder = append(diffOrder, env)
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for 2 EventDiffUpdated envelopes, got %d", len(diffOrder))
+		}
+	}
+	if diffOrder[0].SessionID != sessB.ID || diffOrder[0].TurnID != tB.TurnID {
+		t.Fatalf("expected triggering session B (TurnID=%q) EventDiffUpdated FIRST, got session=%q turn=%q",
+			tB.TurnID, diffOrder[0].SessionID, diffOrder[0].TurnID)
+	}
+	if diffOrder[1].SessionID != sessA.ID || diffOrder[1].TurnID != "" {
+		t.Fatalf("expected sibling fan-out session A (TurnID=\"\") EventDiffUpdated SECOND, got session=%q turn=%q",
+			diffOrder[1].SessionID, diffOrder[1].TurnID)
+	}
+
+	srv.PeerPresence().Sync(ctx)
+	presA, _ := srv.PeerPresence().GetSessionPresence(sessA.ID)
+	presB, _ := srv.PeerPresence().GetSessionPresence(sessB.ID)
+	if !slices.Contains(presB.TouchedFiles, "indirect_gen.go") {
+		t.Fatalf("expected indirect_gen.go attributed to sessB, got %v", presB.TouchedFiles)
+	}
+	if slices.Contains(presA.TouchedFiles, "indirect_gen.go") {
+		t.Fatalf("sibling fan-out must NOT pollute sessA TouchedFiles, got %v", presA.TouchedFiles)
+	}
+	if ovs := srv.PeerPresence().OverlapsForProject(proj.ID); len(ovs) != 0 {
+		t.Fatalf("expected 0 overlaps after only sessB touched indirect_gen.go, got %+v", ovs)
+	}
+
+	// 2. Session A creates a disjoint file on disk and triggers its own diff pass:
+	//    must NOT be suppressed by B's fan-out and must produce ZERO false overlaps!
+	if err := os.WriteFile(filepath.Join(repo, "disjoint_a.go"), []byte("package main\n// generated by A\n"), 0o600); err != nil {
+		t.Fatalf("write disjoint_a.go: %v", err)
+	}
+	if err := hA.cfg.Sink.Emit(ctx, protocol.EventToolCallUpdated, tA.TurnID, protocol.ToolCallUpdatePayload{
+		ToolCallID: "tc_shell_a",
+		Status:     "done",
+	}); err != nil {
+		t.Fatalf("emit A tool done: %v", err)
+	}
+
+	waitForCondition(t, 4*time.Second, "sessA attributes disjoint_a.go", func() bool {
+		srv.PeerPresence().Sync(ctx)
+		p, ok := srv.PeerPresence().GetSessionPresence(sessA.ID)
+		return ok && slices.Contains(p.TouchedFiles, "disjoint_a.go")
+	})
+	if ovs := srv.PeerPresence().OverlapsForProject(proj.ID); len(ovs) != 0 {
+		t.Fatalf("expected 0 overlaps for disjoint shared-worktree edits, got %+v", ovs)
+	}
+
+	// 3. Session A now touches indirect_gen.go -> REAL overlap + steer fires!
+	if err := hA.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, tA.TurnID, protocol.ToolCallPayload{
+		ToolCallID: "tc_a_collide",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Status:     "running",
+		Locations:  []protocol.FileLocation{{Path: "indirect_gen.go"}},
+	}); err != nil {
+		t.Fatalf("emit A collision edit: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	ovs := srv.PeerPresence().OverlapsForProject(proj.ID)
+	if len(ovs) != 1 || ovs[0].FilePath != "indirect_gen.go" || !ovs[0].SameWorktree {
+		t.Fatalf("expected 1 SameWorktree overlap on indirect_gen.go, got %+v", ovs)
+	}
+	waitForCondition(t, 4*time.Second, "conflict steer delivered after indirect diff overlap", func() bool {
+		return len(hA.SteerRequests()) == 1 && len(hB.SteerRequests()) == 1
+	})
+}

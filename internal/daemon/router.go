@@ -1555,6 +1555,9 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 		if err := s.store.UpsertWorktree(ctx, discovered[i]); err != nil {
 			return ProjectOpenResult{}, err
 		}
+		if s.peerPresence != nil && !discovered[i].Dirty && discovered[i].ChangedFiles == 0 {
+			s.peerPresence.MarkWorktreeCleanBaseline(discovered[i].ID)
+		}
 	}
 
 	return ProjectOpenResult{
@@ -1657,6 +1660,9 @@ func (s *Server) handleWorktreeList(ctx context.Context, projectID string) ([]pr
 		}
 		liveIDs[liveList[i].ID] = struct{}{}
 		_ = s.store.UpsertWorktree(ctx, liveList[i])
+		if s.peerPresence != nil && !liveList[i].Dirty && liveList[i].ChangedFiles == 0 {
+			s.peerPresence.MarkWorktreeCleanBaseline(liveList[i].ID)
+		}
 	}
 	for _, st := range existingByID {
 		if _, ok := liveIDs[st.ID]; !ok {
@@ -1782,6 +1788,9 @@ func (s *Server) handleWorktreeCreate(ctx context.Context, params WorktreeCreate
 	}
 	if err := s.store.UpsertWorktree(ctx, wt); err != nil {
 		return protocol.WorktreeInfo{}, err
+	}
+	if s.peerPresence != nil && !wt.Dirty && wt.ChangedFiles == 0 {
+		s.peerPresence.MarkWorktreeCleanBaseline(wt.ID)
 	}
 	return wt, nil
 }

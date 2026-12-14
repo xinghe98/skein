@@ -2,6 +2,8 @@ package acp
 
 import (
 	"fmt"
+	"net/url"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -36,10 +38,11 @@ func newDiffTracker(worktreePath string) *diffTracker {
 func (dt *diffTracker) record(worktreeID string, diffs []acp.ToolCallContentDiff) (protocol.DiffUpdatedPayload, bool) {
 	updated := false
 	for _, d := range diffs {
-		if strings.TrimSpace(d.Path) == "" {
+		normPath := normalizeACPPath(d.Path)
+		if normPath == "" {
 			continue
 		}
-		rel := normalizeDiffPath(dt.worktreePath, d.Path)
+		rel := normalizeDiffPath(dt.worktreePath, normPath)
 		patch, additions, deletions, status := buildUnifiedFilePatch(rel, d.OldText, d.NewText)
 		if _, exists := dt.entries[rel]; !exists {
 			dt.order = append(dt.order, rel)
@@ -79,10 +82,190 @@ func (dt *diffTracker) record(worktreeID string, diffs []acp.ToolCallContentDiff
 	}, true
 }
 
+// normalizeACPPath canonicalizes ACP-emitted file paths without altering valid Unix paths:
+//   - trims surrounding whitespace
+//   - decodes file:// URIs (preserving Unix leading "/" while removing the extra leading "/" before Windows drives)
+//   - strips a stray leading "/" or "\" immediately preceding a Windows drive letter + ":" (e.g. "/C:/foo" -> "C:/foo")
+func normalizeACPPath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return ""
+	}
+	if len(p) >= 7 && strings.EqualFold(p[:7], "file://") {
+		if u, err := url.Parse(p); err == nil && strings.EqualFold(u.Scheme, "file") {
+			switch {
+			case u.Host == "" || strings.EqualFold(u.Host, "localhost"):
+				p = u.Path
+			case len(u.Host) == 2 && isASCIIAlpha(u.Host[0]) && u.Host[1] == ':':
+				p = u.Host + u.Path
+			default:
+				p = "//" + u.Host + u.Path
+			}
+		} else {
+			rest := p[7:]
+			if len(rest) >= 10 && strings.EqualFold(rest[:10], "localhost/") {
+				rest = rest[9:]
+			}
+			if unescaped, err := url.PathUnescape(rest); err == nil {
+				rest = unescaped
+			}
+			p = rest
+		}
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return ""
+		}
+	}
+	if hasLeadingSlashWindowsDrive(p) {
+		p = p[1:]
+	}
+	return p
+}
+
+// canonicalACPPathKey produces a slash-cleaned deduplication key for an already-normalized ACP path.
+// Windows drive paths (and paths evaluated on Windows) are case-folded so "C:\repo\a.go" and "/C:/repo/a.go"
+// collapse to the same key across all platforms.
+func canonicalACPPathKey(normPath string) string {
+	if normPath == "" {
+		return ""
+	}
+	slashed := strings.ReplaceAll(normPath, `\`, "/")
+	isUNC := strings.HasPrefix(slashed, "//")
+	cleaned := path.Clean(slashed)
+	if isUNC {
+		cleaned = "//" + strings.TrimLeft(cleaned, "/")
+	}
+	if hasWindowsDrivePrefix(cleaned) || isUNC || runtime.GOOS == "windows" {
+		cleaned = strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func hasLeadingSlashWindowsDrive(p string) bool {
+	return len(p) >= 3 &&
+		(p[0] == '/' || p[0] == '\\') &&
+		isASCIIAlpha(p[1]) &&
+		p[2] == ':' &&
+		(len(p) == 3 || p[3] == '/' || p[3] == '\\')
+}
+
+func hasWindowsDrivePrefix(p string) bool {
+	return len(p) >= 2 &&
+		isASCIIAlpha(p[0]) &&
+		p[1] == ':' &&
+		(len(p) == 2 || p[2] == '/' || p[2] == '\\')
+}
+
+func splitWindowsDrive(p string) (drive byte, rest string, ok bool) {
+	if !hasWindowsDrivePrefix(p) {
+		return 0, "", false
+	}
+	drive = p[0]
+	if drive >= 'A' && drive <= 'Z' {
+		drive += 'a' - 'A'
+	}
+	slashed := strings.ReplaceAll(p[2:], `\`, "/")
+	if slashed == "" {
+		return drive, "/", true
+	}
+	return drive, path.Clean(slashed), true
+}
+
+func splitCleanSlashSegments(p string) []string {
+	trimmed := strings.Trim(p, "/")
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "/")
+}
+
+func trimSlashPrefix(rootRest, targRest string, caseInsensitive bool) (string, bool) {
+	rootSegs := splitCleanSlashSegments(rootRest)
+	targSegs := splitCleanSlashSegments(targRest)
+	if len(targSegs) <= len(rootSegs) {
+		return "", false
+	}
+	for i, rs := range rootSegs {
+		if caseInsensitive {
+			if !strings.EqualFold(targSegs[i], rs) {
+				return "", false
+			}
+		} else if targSegs[i] != rs {
+			return "", false
+		}
+	}
+	return strings.Join(targSegs[len(rootSegs):], "/"), true
+}
+
+func isWithinSlashRoot(rootRest, targRest string, caseInsensitive bool) bool {
+	rootSegs := splitCleanSlashSegments(rootRest)
+	targSegs := splitCleanSlashSegments(targRest)
+	if len(targSegs) < len(rootSegs) {
+		return false
+	}
+	for i, rs := range rootSegs {
+		if caseInsensitive {
+			if !strings.EqualFold(targSegs[i], rs) {
+				return false
+			}
+		} else if targSegs[i] != rs {
+			return false
+		}
+	}
+	return true
+}
+
 func normalizeDiffPath(worktreePath, targetPath string) string {
-	cleanTarget := filepath.Clean(targetPath)
-	if strings.TrimSpace(worktreePath) != "" {
-		cleanRoot := filepath.Clean(worktreePath)
+	normTarget := normalizeACPPath(targetPath)
+	if normTarget == "" {
+		return ""
+	}
+	normRoot := normalizeACPPath(worktreePath)
+
+	rootDrive, rootRest, rootHasDrive := splitWindowsDrive(normRoot)
+	targDrive, targRest, targHasDrive := splitWindowsDrive(normTarget)
+
+	if rootHasDrive || targHasDrive {
+		if rootHasDrive && targHasDrive && rootDrive == targDrive {
+			if rel, ok := trimSlashPrefix(rootRest, targRest, true); ok {
+				return rel
+			}
+		}
+		if targHasDrive {
+			trimmed := strings.TrimLeft(targRest, "/")
+			if trimmed == "" {
+				return path.Base(targRest)
+			}
+			return trimmed
+		}
+		slashed := path.Clean(strings.ReplaceAll(normTarget, `\`, "/"))
+		trimmed := strings.TrimLeft(slashed, "/")
+		if trimmed == "" {
+			return path.Base(slashed)
+		}
+		return trimmed
+	}
+
+	if strings.HasPrefix(normRoot, "/") && strings.HasPrefix(normTarget, "/") {
+		cleanRoot := path.Clean(normRoot)
+		cleanTarg := path.Clean(normTarget)
+		if rel, ok := trimSlashPrefix(cleanRoot, cleanTarg, false); ok {
+			return rel
+		}
+		trimmed := strings.TrimLeft(cleanTarg, "/")
+		if trimmed == "" {
+			return path.Base(cleanTarg)
+		}
+		return trimmed
+	}
+
+	cleanTarget := filepath.Clean(normTarget)
+	if normRoot != "" {
+		cleanRoot := filepath.Clean(normRoot)
 		if rel, err := filepath.Rel(cleanRoot, cleanTarget); err == nil {
 			slashed := filepath.ToSlash(rel)
 			if slashed != "." && slashed != ".." && !strings.HasPrefix(slashed, "../") {
@@ -103,14 +286,58 @@ func normalizeDiffPath(worktreePath, targetPath string) string {
 
 // isWithinWorktree reports whether targetPath resolves inside worktreePath (or is relative without escaping).
 func isWithinWorktree(worktreePath, targetPath string) bool {
-	targetPath = strings.TrimSpace(targetPath)
+	targetPath = normalizeACPPath(targetPath)
 	if targetPath == "" {
 		return false
 	}
-	worktreePath = strings.TrimSpace(worktreePath)
+	worktreePath = normalizeACPPath(worktreePath)
 	if worktreePath == "" {
 		return false
 	}
+
+	rootDrive, rootRest, rootHasDrive := splitWindowsDrive(worktreePath)
+	targDrive, targRest, targHasDrive := splitWindowsDrive(targetPath)
+
+	if runtime.GOOS == "windows" && !rootHasDrive && targHasDrive &&
+		!strings.HasPrefix(worktreePath, "/") && !strings.HasPrefix(worktreePath, `\`) {
+		if absRoot, err := filepath.Abs(worktreePath); err == nil {
+			rootDrive, rootRest, rootHasDrive = splitWindowsDrive(absRoot)
+		}
+	}
+
+	if rootHasDrive {
+		if targHasDrive {
+			if rootDrive != targDrive {
+				return false
+			}
+			return isWithinSlashRoot(rootRest, targRest, true)
+		}
+		slashed := strings.ReplaceAll(targetPath, `\`, "/")
+		if strings.HasPrefix(slashed, "/") {
+			return false
+		}
+		joined := path.Clean(rootRest + "/" + slashed)
+		return isWithinSlashRoot(rootRest, joined, true)
+	}
+	if targHasDrive {
+		return false
+	}
+
+	if strings.HasPrefix(worktreePath, "/") && !strings.HasPrefix(worktreePath, "//") {
+		slashed := strings.ReplaceAll(targetPath, `\`, "/")
+		if strings.HasPrefix(slashed, "//") {
+			return false
+		}
+		cleanRoot := path.Clean(worktreePath)
+		var cleanCand string
+		if strings.HasPrefix(slashed, "/") {
+			cleanCand = path.Clean(slashed)
+		} else {
+			cleanCand = path.Clean(cleanRoot + "/" + slashed)
+		}
+		return isWithinSlashRoot(cleanRoot, cleanCand, false)
+	}
+
 	absRoot, err := filepath.Abs(worktreePath)
 	if err != nil {
 		return false

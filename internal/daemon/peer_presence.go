@@ -6,8 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -45,6 +45,7 @@ type PeerPresenceConfig struct {
 
 type peerSessionRecord struct {
 	presence            protocol.PeerPresence
+	parentSessionID     string
 	diffFiles           []string
 	toolTouchedFiles    []string
 	activeTurnFiles     []string
@@ -411,6 +412,12 @@ func (t *PeerPresenceTracker) rehydrateAll(ctx context.Context, emitChanges bool
 				path:   wt.Path,
 				branch: wt.Branch,
 			}
+			if !wt.Dirty && wt.ChangedFiles == 0 {
+				wtKey := "id:" + wt.ID
+				if _, exists := t.worktreeDiffFiles[wtKey]; !exists {
+					t.worktreeDiffFiles[wtKey] = []string{}
+				}
+			}
 		}
 
 		claimsBySess := make(map[string][]string)
@@ -519,6 +526,9 @@ func (t *PeerPresenceTracker) populateSessionMetaLocked(rec *peerSessionRecord, 
 	rec.presence.Model = sess.Model
 	rec.presence.Role = protocol.NormalizeRoleName(sess.Role)
 	rec.presence.Ephemeral = sess.Ephemeral
+	if parentID := strings.TrimSpace(sess.ParentSessionID); parentID != "" {
+		rec.parentSessionID = parentID
+	}
 	rec.presence.WorktreeID = sess.WorktreeID
 	if sess.Status != "" {
 		rec.presence.Status = sess.Status
@@ -717,11 +727,13 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 			if isFileMutatingTool(kind, p.Name) {
 				before := slices.Clone(rec.presence.TouchedFiles)
 				beforeActive := slices.Clone(rec.activeTurnFiles)
+				var mutated []string
 				for _, loc := range p.Locations {
 					if norm := normalizePeerPath(loc.Path, wtPath, projRoot); norm != "" {
 						rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, norm)
 						rec.activeTurnFiles = appendUniqueSorted(rec.activeTurnFiles, norm)
 						rec.sessionTouchedFiles = appendUniqueSorted(rec.sessionTouchedFiles, norm)
+						mutated = appendUniqueSorted(mutated, norm)
 					}
 				}
 				for _, inputPath := range extractPathsFromToolInput(p.Input) {
@@ -729,6 +741,7 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 						rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, norm)
 						rec.activeTurnFiles = appendUniqueSorted(rec.activeTurnFiles, norm)
 						rec.sessionTouchedFiles = appendUniqueSorted(rec.sessionTouchedFiles, norm)
+						mutated = appendUniqueSorted(mutated, norm)
 					}
 				}
 				rec.presence.TouchedFiles = mergeSortedStrings(rec.diffFiles, rec.sessionTouchedFiles)
@@ -737,6 +750,10 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 					filesChanged = true
 				}
 				if !slices.Equal(beforeActive, rec.activeTurnFiles) {
+					filesChanged = true
+				}
+				if t.rollupEphemeralFilesToParentLocked(projID, rec, mutated) {
+					presenceChanged = true
 					filesChanged = true
 				}
 			}
@@ -754,11 +771,13 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 			if p.Additions > 0 || p.Deletions > 0 || isFileMutatingTool(kind, "") {
 				before := slices.Clone(rec.presence.TouchedFiles)
 				beforeActive := slices.Clone(rec.activeTurnFiles)
+				var mutated []string
 				for _, loc := range p.Locations {
 					if norm := normalizePeerPath(loc.Path, wtPath, projRoot); norm != "" {
 						rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, norm)
 						rec.activeTurnFiles = appendUniqueSorted(rec.activeTurnFiles, norm)
 						rec.sessionTouchedFiles = appendUniqueSorted(rec.sessionTouchedFiles, norm)
+						mutated = appendUniqueSorted(mutated, norm)
 					}
 				}
 				rec.presence.TouchedFiles = mergeSortedStrings(rec.diffFiles, rec.sessionTouchedFiles)
@@ -767,6 +786,10 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 					filesChanged = true
 				}
 				if !slices.Equal(beforeActive, rec.activeTurnFiles) {
+					filesChanged = true
+				}
+				if t.rollupEphemeralFilesToParentLocked(projID, rec, mutated) {
+					presenceChanged = true
 					filesChanged = true
 				}
 			}
@@ -778,14 +801,22 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 	case protocol.EventWorkLogEntry:
 		var p protocol.WorkLogPayload
 		if json.Unmarshal(env.Payload, &p) == nil {
-			if strings.EqualFold(strings.TrimSpace(p.Kind), "edit") && len(p.FilePaths) > 0 {
+			wlKind := strings.TrimSpace(p.Kind)
+			isEdit := strings.EqualFold(wlKind, "edit")
+			isSubagent := strings.EqualFold(wlKind, "subagent") || p.Subagent != nil
+			if (isEdit || isSubagent) && len(p.FilePaths) > 0 {
 				before := slices.Clone(rec.presence.TouchedFiles)
 				beforeActive := slices.Clone(rec.activeTurnFiles)
+				working := rec.presence.Status.IsWorking()
+				var mutated []string
 				for _, fp := range p.FilePaths {
 					if norm := normalizePeerPath(fp, wtPath, projRoot); norm != "" {
-						rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, norm)
-						rec.activeTurnFiles = appendUniqueSorted(rec.activeTurnFiles, norm)
+						if working {
+							rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, norm)
+							rec.activeTurnFiles = appendUniqueSorted(rec.activeTurnFiles, norm)
+						}
 						rec.sessionTouchedFiles = appendUniqueSorted(rec.sessionTouchedFiles, norm)
+						mutated = appendUniqueSorted(mutated, norm)
 					}
 				}
 				rec.presence.TouchedFiles = mergeSortedStrings(rec.diffFiles, rec.sessionTouchedFiles)
@@ -794,6 +825,10 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 					filesChanged = true
 				}
 				if !slices.Equal(beforeActive, rec.activeTurnFiles) {
+					filesChanged = true
+				}
+				if t.rollupEphemeralFilesToParentLocked(projID, rec, mutated) {
+					presenceChanged = true
 					filesChanged = true
 				}
 			}
@@ -816,6 +851,7 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 			}
 			sharedWT := wtKey != "" && t.isSharedWorktreeLocked(projID, env.SessionID, wtKey)
 			prevWTDiff, hasPrevWTDiff := t.worktreeDiffFiles[wtKey]
+			var diffAttributed []string
 
 			if len(nextDiff) == 0 {
 				rec.diffFiles = nil
@@ -840,6 +876,7 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 							}
 							rec.toolTouchedFiles = appendUniqueSorted(rec.toolTouchedFiles, f)
 							rec.activeTurnFiles = appendUniqueSorted(rec.activeTurnFiles, f)
+							diffAttributed = appendUniqueSorted(diffAttributed, f)
 						}
 					}
 					rec.sessionTouchedFiles = mergeSortedStrings(rec.sessionTouchedFiles, rec.activeTurnFiles)
@@ -851,6 +888,7 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 				rec.toolTouchedFiles = nil
 				if strings.TrimSpace(env.TurnID) != "" && rec.presence.Status.IsWorking() {
 					rec.activeTurnFiles = slices.Clone(nextDiff)
+					diffAttributed = slices.Clone(nextDiff)
 				}
 				rec.sessionTouchedFiles = mergeSortedStrings(rec.sessionTouchedFiles, nextDiff)
 				rec.presence.TouchedFiles = slices.Clone(rec.diffFiles)
@@ -871,6 +909,10 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 			if !slices.Equal(beforeActive, rec.activeTurnFiles) {
 				filesChanged = true
 			}
+			if t.rollupEphemeralFilesToParentLocked(projID, rec, diffAttributed) {
+				presenceChanged = true
+				filesChanged = true
+			}
 		}
 	}
 
@@ -878,9 +920,16 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 		filesChanged = true
 	}
 
+	anchorSessionID := env.SessionID
+	if rec.presence.Ephemeral && rec.parentSessionID != "" {
+		if parent := t.sessions[rec.parentSessionID]; parent != nil && parent.presence.ProjectID == projID {
+			anchorSessionID = rec.parentSessionID
+		}
+	}
+
 	if presenceChanged {
 		jobs = append(jobs, peerEmitJob{
-			anchorSessionID: env.SessionID,
+			anchorSessionID: anchorSessionID,
 			eventType:       protocol.EventPeerPresenceUpdated,
 			payload: protocol.PeerPresenceUpdatedPayload{
 				ProjectID: projID,
@@ -893,7 +942,7 @@ func (t *PeerPresenceTracker) applyEvent(env protocol.EventEnvelope) {
 		overlaps, overlapsChanged := t.recomputeProjectOverlapsLocked(projID)
 		if overlapsChanged {
 			jobs = append(jobs, peerEmitJob{
-				anchorSessionID: env.SessionID,
+				anchorSessionID: anchorSessionID,
 				eventType:       protocol.EventPeerOverlapUpdated,
 				payload: protocol.PeerOverlapUpdatedPayload{
 					ProjectID: projID,
@@ -1462,7 +1511,7 @@ func renderSkeinRolesXML(roles []protocol.ResolvedModelRole) string {
 	}
 
 	const (
-		openTag  = "<skein_roles hint=\"Prefer `skeind peer spawn --role <name> --wait` for simple/repetitive/review subtasks to save tokens\">\n"
+		openTag  = "<skein_roles hint=\"Parent judges complexity; delegate routine coding/search/test/review subtasks via `skeind peer spawn --role <name> --wait` (use `task` for simple/repetitive subtasks)\">\n"
 		closeTag = "</skein_roles>"
 	)
 	avail := maxSkeinRolesXMLBytes - len(openTag) - len(closeTag)
@@ -1607,6 +1656,14 @@ func (t *PeerPresenceTracker) computeProjectOverlapsLocked(projectID, assumeWork
 		rec := t.sessions[sid]
 		if rec == nil {
 			continue
+		}
+		// Ephemeral role-subagents roll up mutated files onto their working parent session so
+		// parent ↔ child never falsely overlap and sibling conflicts report cleanly as parent ↔ sibling.
+		if rec.presence.Ephemeral && rec.parentSessionID != "" {
+			if parent := t.sessions[rec.parentSessionID]; parent != nil && parent.presence.ProjectID == projectID &&
+				(parent.presence.Status.IsWorking() || (assumeWorkingSessionID != "" && rec.parentSessionID == assumeWorkingSessionID)) {
+				continue
+			}
 		}
 		if rec.presence.Status.IsWorking() || (assumeWorkingSessionID != "" && sid == assumeWorkingSessionID) {
 			recs = append(recs, rec)
@@ -1811,18 +1868,22 @@ func renderAmbientPeersXML(
 		}
 	}
 
-	appendSection := func(tag string, lines []string) {
+	appendSection := func(tag string, lines []string, capBytes int) {
 		if len(lines) == 0 || remaining <= 0 {
 			return
 		}
+		budget := remaining
+		if capBytes > 0 && capBytes < budget {
+			budget = capBytes
+		}
 		header := fmt.Sprintf("<%s count=\"%d\">\n", tag, len(lines))
 		footer := fmt.Sprintf("</%s>\n", tag)
-		if len(header)+len(footer) >= remaining {
+		if len(header)+len(footer) >= budget {
 			return
 		}
 		var sec strings.Builder
 		sec.WriteString(header)
-		avail := remaining - len(header) - len(footer)
+		avail := budget - len(header) - len(footer)
 		written := 0
 		for i, line := range lines {
 			lineNL := line + "\n"
@@ -1854,7 +1915,14 @@ func renderAmbientPeersXML(
 		remaining -= len(s)
 	}
 
-	// 1. Overlaps (highest priority for conflict avoidance)
+	visibleSiblings := make([]protocol.PeerPresence, 0, len(siblings))
+	for _, p := range siblings {
+		if !p.Ephemeral {
+			visibleSiblings = append(visibleSiblings, p)
+		}
+	}
+
+	// 1. Overlaps (highest priority for conflict avoidance, bounded so massive overlap storms never starve <peers>)
 	if len(orderedOverlaps) > 0 {
 		lines := make([]string, 0, len(orderedOverlaps))
 		for _, ov := range orderedOverlaps {
@@ -1865,7 +1933,14 @@ func renderAmbientPeersXML(
 			}
 			lines = append(lines, line)
 		}
-		appendSection("overlaps", lines)
+		overlapCap := 0
+		if len(visibleSiblings) > 0 || len(unread) > 0 {
+			overlapCap = (remaining * 50) / 100
+			if overlapCap < 260 && remaining > 260 {
+				overlapCap = 260
+			}
+		}
+		appendSection("overlaps", lines, overlapCap)
 	}
 
 	// 2. Unread peer messages
@@ -1879,54 +1954,38 @@ func renderAmbientPeersXML(
 			}
 			lines = append(lines, fmt.Sprintf("- %s from=%s kind=%s: %s", m.ID, fromLabel, m.Kind, msgBody))
 		}
-		appendSection("unread_messages", lines)
+		unreadCap := 0
+		if len(visibleSiblings) > 0 {
+			unreadCap = (remaining * 50) / 100
+			if unreadCap < 200 && remaining > 200 {
+				unreadCap = 200
+			}
+		}
+		appendSection("unread_messages", lines, unreadCap)
 	}
 
-	// 3. Sibling presence summaries (skip ephemeral worker subagents)
-	if len(siblings) > 0 {
-		lines := make([]string, 0, len(siblings))
-		for _, p := range siblings {
-			if p.Ephemeral {
-				continue
-			}
-			var parts []string
-			title := compactHandoffText(p.Title, 40)
-			parts = append(parts, fmt.Sprintf("- %s %q", p.SessionID, title))
-
-			meta := []string{string(p.Harness)}
-			if b := compactHandoffText(p.Branch, 40); b != "" {
-				meta = append(meta, "branch="+b)
-			}
-			meta = append(meta, "status="+string(p.Status))
-			if tool := compactHandoffText(p.ActiveTool, 32); tool != "" {
-				meta = append(meta, "tool="+tool)
-			}
-			parts = append(parts, "["+strings.Join(meta, " ")+"]")
-
-			if intent := compactHandoffText(p.CurrentIntent, 80); intent != "" {
-				parts = append(parts, fmt.Sprintf("intent=%q", intent))
-			}
-			if len(p.TouchedFiles) > 0 {
-				shown := p.TouchedFiles
-				suffix := ""
-				if len(shown) > 5 {
-					suffix = fmt.Sprintf(",+%d", len(shown)-5)
-					shown = shown[:5]
+	// 3. Sibling presence summaries (skip ephemeral worker subagents; adapt density tier so all working peers fit)
+	if len(visibleSiblings) > 0 && remaining > 0 {
+		header := fmt.Sprintf("<peers count=\"%d\">\n", len(visibleSiblings))
+		footer := "</peers>\n"
+		avail := remaining - len(header) - len(footer)
+		if avail > 0 {
+			var chosen []string
+			for _, tier := range peerRenderTiers {
+				cand := make([]string, len(visibleSiblings))
+				totalBytes := 0
+				for i, p := range visibleSiblings {
+					line := renderPeerSummaryLine(p, tier)
+					cand[i] = line
+					totalBytes += len(line) + 1
 				}
-				parts = append(parts, "files=["+strings.Join(shown, ",")+suffix+"]")
-			}
-			if len(p.ClaimedPaths) > 0 {
-				shown := p.ClaimedPaths
-				suffix := ""
-				if len(shown) > 4 {
-					suffix = fmt.Sprintf(",+%d", len(shown)-4)
-					shown = shown[:4]
+				chosen = cand
+				if totalBytes <= avail {
+					break
 				}
-				parts = append(parts, "claims=["+strings.Join(shown, ",")+suffix+"]")
 			}
-			lines = append(lines, strings.Join(parts, " "))
+			appendSection("peers", chosen, 0)
 		}
-		appendSection("peers", lines)
 	}
 
 	if body.Len() == 0 {
@@ -1949,6 +2008,134 @@ func renderAmbientPeersXML(
 
 func sanitizeXMLAttr(s string) string {
 	return compactHandoffText(s, 120)
+}
+
+type peerRenderTier struct {
+	titleMax    int
+	branchMax   int
+	toolMax     int
+	intentMax   int
+	maxFiles    int
+	filePathMax int
+	maxClaims   int
+}
+
+var peerRenderTiers = []peerRenderTier{
+	// Tier 0 (rich): single-peer full detail
+	{titleMax: 40, branchMax: 40, toolMax: 32, intentMax: 80, maxFiles: 5, filePathMax: 64, maxClaims: 4},
+	// Tier 1 (balanced)
+	{titleMax: 28, branchMax: 32, toolMax: 24, intentMax: 44, maxFiles: 3, filePathMax: 44, maxClaims: 3},
+	// Tier 2 (compact)
+	{titleMax: 22, branchMax: 24, toolMax: 20, intentMax: 24, maxFiles: 2, filePathMax: 34, maxClaims: 2},
+	// Tier 2b (tight with intent): preserves title, branch, status, intent, and compacted files for 4-5 CJK peers
+	{titleMax: 16, branchMax: 20, toolMax: 0, intentMax: 16, maxFiles: 1, filePathMax: 28, maxClaims: 1},
+	// Tier 3 (minimal)
+	{titleMax: 18, branchMax: 20, toolMax: 0, intentMax: 0, maxFiles: 1, filePathMax: 28, maxClaims: 1},
+	// Tier 4 (ultra-minimal)
+	{titleMax: 14, branchMax: 16, toolMax: 0, intentMax: 0, maxFiles: 0, filePathMax: 0, maxClaims: 0},
+}
+
+func renderPeerSummaryLine(p protocol.PeerPresence, tier peerRenderTier) string {
+	var parts []string
+	title := compactHandoffText(p.Title, tier.titleMax)
+	parts = append(parts, fmt.Sprintf("- %s %q", p.SessionID, title))
+
+	meta := []string{string(p.Harness)}
+	if tier.branchMax > 0 {
+		if b := compactHandoffText(p.Branch, tier.branchMax); b != "" {
+			meta = append(meta, "branch="+b)
+		}
+	}
+	meta = append(meta, "status="+string(p.Status))
+	if tier.toolMax > 0 {
+		if tool := compactHandoffText(p.ActiveTool, tier.toolMax); tool != "" {
+			meta = append(meta, "tool="+tool)
+		}
+	}
+	parts = append(parts, "["+strings.Join(meta, " ")+"]")
+
+	if tier.intentMax > 0 {
+		if intent := compactHandoffText(p.CurrentIntent, tier.intentMax); intent != "" {
+			parts = append(parts, fmt.Sprintf("intent=%q", intent))
+		}
+	}
+	if len(p.TouchedFiles) > 0 {
+		if tier.maxFiles > 0 {
+			shown := p.TouchedFiles
+			suffix := ""
+			if len(shown) > tier.maxFiles {
+				suffix = fmt.Sprintf(",+%d", len(shown)-tier.maxFiles)
+				shown = shown[:tier.maxFiles]
+			}
+			compacted := make([]string, len(shown))
+			for i, fp := range shown {
+				compacted[i] = compactPeerFilePath(fp, tier.filePathMax)
+			}
+			parts = append(parts, "files=["+strings.Join(compacted, ",")+suffix+"]")
+		} else {
+			parts = append(parts, fmt.Sprintf("files=%d", len(p.TouchedFiles)))
+		}
+	}
+	if len(p.ClaimedPaths) > 0 && tier.maxClaims > 0 {
+		shown := p.ClaimedPaths
+		suffix := ""
+		if len(shown) > tier.maxClaims {
+			suffix = fmt.Sprintf(",+%d", len(shown)-tier.maxClaims)
+			shown = shown[:tier.maxClaims]
+		}
+		compacted := make([]string, len(shown))
+		for i, cp := range shown {
+			compacted[i] = compactPeerFilePath(cp, tier.filePathMax)
+		}
+		parts = append(parts, "claims=["+strings.Join(compacted, ",")+suffix+"]")
+	}
+	return strings.Join(parts, " ")
+}
+
+func compactPeerFilePath(fp string, maxLen int) string {
+	if maxLen <= 0 {
+		return ""
+	}
+	if len(fp) <= maxLen {
+		return fp
+	}
+	segs := strings.Split(fp, "/")
+	if len(segs) == 1 {
+		return truncateUTF8Bytes(fp, maxLen)
+	}
+	n := len(segs)
+	base := segs[n-1]
+	parent := segs[n-2]
+
+	first := segs[0]
+	minFour := 4
+	if first == "" && n > 1 {
+		first = "/" + segs[1]
+		minFour = 5
+	}
+
+	if n >= minFour {
+		if cand := first + "/.../" + parent + "/" + base; len(cand) <= maxLen {
+			return cand
+		}
+	}
+	if n >= 3 && parent != "" {
+		if cand := ".../" + parent + "/" + base; len(cand) <= maxLen {
+			return cand
+		}
+	}
+	if n >= minFour-1 && first != "" {
+		if cand := first + "/.../" + base; len(cand) <= maxLen {
+			return cand
+		}
+	}
+	if cand := ".../" + base; len(cand) <= maxLen {
+		return cand
+	}
+	if len(base) <= maxLen {
+		return base
+	}
+	return truncateUTF8Bytes(base, maxLen)
 }
 
 func isFileMutatingTool(kind, name string) bool {
@@ -1991,22 +2178,60 @@ func extractPathsFromToolInput(raw json.RawMessage) []string {
 	return out
 }
 
-func normalizePeerPath(raw, worktreePath, projectRoot string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isWindowsDrivePath(s string) bool {
+	return len(s) >= 2 && isASCIILetter(s[0]) && s[1] == ':' && (len(s) == 2 || s[2] == '/' || s[2] == '\\')
+}
+
+func cleanPeerRawPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
 		return ""
 	}
-	slashed := strings.ReplaceAll(trimmed, `\`, "/")
+	if len(s) >= 7 && strings.EqualFold(s[:7], "file://") {
+		s = s[7:]
+		if len(s) >= 10 && strings.EqualFold(s[:10], "localhost/") {
+			s = s[9:]
+		}
+		if strings.Contains(s, "%") {
+			if unescaped, err := url.PathUnescape(s); err == nil {
+				s = unescaped
+			}
+		}
+	}
+	// Strip leading '/' or '\' before a Windows drive letter (e.g. "/C:/Users/..." or "/c:\Users\...")
+	// without affecting valid Unix paths like "/tmp/foo.go".
+	if rest := strings.TrimLeft(s, `/\`); rest != s && isWindowsDrivePath(rest) {
+		s = rest
+	}
+	return s
+}
+
+func normalizePeerPath(raw, worktreePath, projectRoot string) string {
+	cleaned := cleanPeerRawPath(raw)
+	if cleaned == "" {
+		return ""
+	}
+	slashed := strings.ReplaceAll(cleaned, `\`, "/")
 
 	// Strip matching worktreePath or projectRoot prefix so sibling worktrees compare repo-relative paths.
+	matchedBase := false
 	for _, base := range []string{worktreePath, projectRoot} {
-		if strings.TrimSpace(base) == "" {
+		if cleanPeerRawPath(base) == "" {
 			continue
 		}
-		if rel, ok := trimPathPrefixRelative(trimmed, base); ok {
+		if rel, ok := trimPathPrefixRelative(cleaned, base); ok {
 			slashed = strings.ReplaceAll(rel, `\`, "/")
+			matchedBase = true
 			break
 		}
+	}
+
+	if !matchedBase && isWindowsDrivePath(slashed) {
+		slashed = strings.ToUpper(slashed[:1]) + slashed[1:]
 	}
 
 	slashed = strings.TrimPrefix(slashed, "./")
@@ -2021,33 +2246,83 @@ func normalizePeerPath(raw, worktreePath, projectRoot string) string {
 }
 
 func trimPathPrefixRelative(candidate, root string) (string, bool) {
-	if strings.TrimSpace(candidate) == "" || strings.TrimSpace(root) == "" {
+	cand := cleanPeerRawPath(candidate)
+	base := cleanPeerRawPath(root)
+	if cand == "" || base == "" {
 		return "", false
 	}
-	if !filepath.IsAbs(candidate) && !(len(candidate) >= 2 && candidate[1] == ':') {
-		return "", false
-	}
-	normCand := filepath.Clean(candidate)
-	normRoot := filepath.Clean(root)
-	if runtime.GOOS == "windows" {
-		lowCand := strings.ToLower(normCand)
-		lowRoot := strings.ToLower(normRoot)
-		rel, err := filepath.Rel(lowRoot, lowCand)
-		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+
+	candWin := isWindowsDrivePath(cand)
+	baseWin := isWindowsDrivePath(base)
+	if candWin || baseWin {
+		if !candWin || !baseWin {
 			return "", false
 		}
-		// Preserve original case suffix from normCand where length matches.
-		prefixLen := len(normRoot)
-		if len(normCand) > prefixLen && (normCand[prefixLen] == '\\' || normCand[prefixLen] == '/') {
-			return normCand[prefixLen+1:], true
+		if !strings.EqualFold(cand[:2], base[:2]) {
+			return "", false
 		}
-		return rel, true
+		candTail := strings.ReplaceAll(cand[2:], `\`, "/")
+		if candTail == "" {
+			candTail = "/"
+		}
+		baseTail := strings.ReplaceAll(base[2:], `\`, "/")
+		if baseTail == "" {
+			baseTail = "/"
+		}
+		candTail = path.Clean(candTail)
+		baseTail = path.Clean(baseTail)
+		if baseTail == "/" {
+			if candTail == "/" {
+				return "", false
+			}
+			return strings.TrimPrefix(candTail, "/"), true
+		}
+		candSegs := strings.Split(strings.TrimPrefix(candTail, "/"), "/")
+		baseSegs := strings.Split(strings.TrimPrefix(baseTail, "/"), "/")
+		if len(candSegs) <= len(baseSegs) {
+			return "", false
+		}
+		for i := range baseSegs {
+			if !strings.EqualFold(candSegs[i], baseSegs[i]) {
+				return "", false
+			}
+		}
+		return strings.Join(candSegs[len(baseSegs):], "/"), true
 	}
-	rel, err := filepath.Rel(normRoot, normCand)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+
+	candSlashed := strings.ReplaceAll(cand, `\`, "/")
+	baseSlashed := strings.ReplaceAll(base, `\`, "/")
+	if !strings.HasPrefix(candSlashed, "/") || !strings.HasPrefix(baseSlashed, "/") {
 		return "", false
 	}
-	return rel, true
+	candClean := path.Clean(candSlashed)
+	baseClean := path.Clean(baseSlashed)
+	if baseClean == "/" {
+		if candClean == "/" {
+			return "", false
+		}
+		return strings.TrimPrefix(candClean, "/"), true
+	}
+	if strings.HasPrefix(candClean, baseClean+"/") {
+		return candClean[len(baseClean)+1:], true
+	}
+	if runtime.GOOS == "windows" {
+		candSegs := strings.Split(strings.TrimPrefix(candClean, "/"), "/")
+		baseSegs := strings.Split(strings.TrimPrefix(baseClean, "/"), "/")
+		if len(candSegs) > len(baseSegs) {
+			match := true
+			for i := range baseSegs {
+				if !strings.EqualFold(candSegs[i], baseSegs[i]) {
+					match = false
+					break
+				}
+			}
+			if match {
+				return strings.Join(candSegs[len(baseSegs):], "/"), true
+			}
+		}
+	}
+	return "", false
 }
 
 // matchPeerGlob matches a repo-relative path against a pattern supporting *, ?, [...], and **.
@@ -2177,6 +2452,28 @@ func (t *PeerPresenceTracker) isFileActivelyTouchedByOtherWorkingLocked(projectI
 		}
 	}
 	return false
+}
+
+func (t *PeerPresenceTracker) rollupEphemeralFilesToParentLocked(projID string, child *peerSessionRecord, files []string) bool {
+	if child == nil || !child.presence.Ephemeral || child.parentSessionID == "" || len(files) == 0 {
+		return false
+	}
+	parent := t.sessions[child.parentSessionID]
+	if parent == nil || parent.presence.ProjectID != projID || !parent.presence.Status.IsWorking() {
+		return false
+	}
+	before := slices.Clone(parent.presence.TouchedFiles)
+	beforeActive := slices.Clone(parent.activeTurnFiles)
+	for _, f := range files {
+		if f == "" {
+			continue
+		}
+		parent.toolTouchedFiles = appendUniqueSorted(parent.toolTouchedFiles, f)
+		parent.activeTurnFiles = appendUniqueSorted(parent.activeTurnFiles, f)
+		parent.sessionTouchedFiles = appendUniqueSorted(parent.sessionTouchedFiles, f)
+	}
+	parent.presence.TouchedFiles = mergeSortedStrings(parent.diffFiles, parent.sessionTouchedFiles)
+	return !slices.Equal(before, parent.presence.TouchedFiles) || !slices.Equal(beforeActive, parent.activeTurnFiles)
 }
 
 func (t *PeerPresenceTracker) activeOverlapFilesLocked(projectID string, rec *peerSessionRecord, assumeWorkingSessionID string) []string {

@@ -154,9 +154,24 @@ func BuildContextHandoff(ctx context.Context, st *store.Store, opts HandoffBuild
 	}
 
 	sourceHarness := opts.SourceHarness
-	if sourceHarness == "" {
-		if sess, err := st.GetSession(ctx, sourceID); err == nil {
+	var wtPath, projRoot string
+	if sess, err := st.GetSession(ctx, sourceID); err == nil {
+		if sourceHarness == "" {
 			sourceHarness = sess.Harness
+		}
+		if sess.SourceContext != nil {
+			wtPath = strings.TrimSpace(sess.SourceContext.WorktreePath)
+			projRoot = strings.TrimSpace(sess.SourceContext.RepoRoot)
+		}
+		if wtPath == "" && strings.TrimSpace(sess.WorktreeID) != "" {
+			if wt, wtErr := st.GetWorktree(ctx, sess.WorktreeID); wtErr == nil {
+				wtPath = strings.TrimSpace(wt.Path)
+			}
+		}
+		if projRoot == "" && strings.TrimSpace(sess.ProjectID) != "" {
+			if proj, pErr := st.GetProject(ctx, sess.ProjectID); pErr == nil {
+				projRoot = strings.TrimSpace(proj.RootPath)
+			}
 		}
 	}
 
@@ -211,7 +226,7 @@ func BuildContextHandoff(ctx context.Context, st *store.Store, opts HandoffBuild
 	)
 
 	addChangedFile := func(path string) {
-		p := strings.TrimSpace(path)
+		p := normalizePeerPath(path, wtPath, projRoot)
 		if p == "" {
 			return
 		}
@@ -263,8 +278,13 @@ func BuildContextHandoff(ctx context.Context, st *store.Store, opts HandoffBuild
 			if cleanInstr == "" && len(p.Annotations) > 0 {
 				var parts []string
 				for _, ann := range p.Annotations {
-					addChangedFile(ann.FilePath)
-					parts = append(parts, fmt.Sprintf("%s:%d %s", ann.FilePath, ann.Line, strings.TrimSpace(ann.Comment)))
+					norm := normalizePeerPath(ann.FilePath, wtPath, projRoot)
+					addChangedFile(norm)
+					displayPath := norm
+					if displayPath == "" {
+						displayPath = ann.FilePath
+					}
+					parts = append(parts, fmt.Sprintf("%s:%d %s", displayPath, ann.Line, strings.TrimSpace(ann.Comment)))
 				}
 				cleanInstr = strings.Join(parts, "; ")
 			} else {
@@ -303,8 +323,15 @@ func BuildContextHandoff(ctx context.Context, st *store.Store, opts HandoffBuild
 			if json.Unmarshal(env.Payload, &p) != nil {
 				continue
 			}
-			for _, fp := range p.FilePaths {
-				addChangedFile(fp)
+			if len(p.FilePaths) > 0 {
+				normPaths := make([]string, 0, len(p.FilePaths))
+				for _, fp := range p.FilePaths {
+					if norm := normalizePeerPath(fp, wtPath, projRoot); norm != "" {
+						addChangedFile(norm)
+						normPaths = append(normPaths, norm)
+					}
+				}
+				p.FilePaths = normPaths
 			}
 			if p.Subagent != nil {
 				summary := formatWorkLogSubagentSummary(p)
@@ -429,7 +456,7 @@ func BuildContextHandoff(ctx context.Context, st *store.Store, opts HandoffBuild
 			}
 			var paths []string
 			for _, f := range p.Files {
-				if fp := strings.TrimSpace(f.Path); fp != "" {
+				if fp := normalizePeerPath(f.Path, wtPath, projRoot); fp != "" {
 					addChangedFile(fp)
 					paths = append(paths, fp)
 				}

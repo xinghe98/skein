@@ -83,6 +83,10 @@ type peerAwarenessPreparer interface {
 	prepareAmbientPreamble(ctx context.Context, sessionID, projectID string, tokenCap int) (string, func())
 }
 
+type worktreeBaselineMarker interface {
+	MarkWorktreeCleanBaseline(worktreeID string)
+}
+
 type conflictSteerKey struct {
 	targetSessionID string
 	otherSessionID  string
@@ -5525,48 +5529,57 @@ func (o *Orchestrator) runBackgroundDiffRefreshPass(ls *liveSession, turnID stri
 		unchanged = false
 	}
 
+	if diffSig == "" && ls.worktreeID != "" {
+		o.markWorktreeCleanBaseline(ls.worktreeID)
+	}
+
 	if unchanged {
 		return
 	}
+
+	// Always append & publish EventDiffUpdated for the triggering session (with turnID) FIRST
+	// so PeerPresenceTracker attributes the diff delta to ls.sessionID before any sibling fan-out
+	// event (TurnID="") advances worktreeDiffFiles[wtKey].
+	if env, appErr := o.store.AppendEvent(diffCtx, ls.sessionID, turnID, protocol.EventDiffUpdated, diffPayload); appErr == nil {
+		o.hub.Publish(env)
+	}
 	if ls.worktreeID == "" {
-		if env, appErr := o.store.AppendEvent(diffCtx, ls.sessionID, turnID, protocol.EventDiffUpdated, diffPayload); appErr == nil {
-			o.hub.Publish(env)
-		}
 		return
 	}
 
 	// Shared-worktree diff fan-out: notify ALL non-archived sibling sessions bound to ls.worktreeID.
 	sessions, listErr := o.store.ListSessions(diffCtx, ls.projectID, false)
 	if listErr != nil {
-		if env, appErr := o.store.AppendEvent(diffCtx, ls.sessionID, turnID, protocol.EventDiffUpdated, diffPayload); appErr == nil {
-			o.hub.Publish(env)
-		}
 		return
 	}
-	emittedSelf := false
 	for _, sess := range sessions {
-		if sess.WorktreeID != ls.worktreeID {
+		if sess.WorktreeID != ls.worktreeID || sess.ID == ls.sessionID {
 			continue
 		}
-		evTurnID := ""
-		if sess.ID == ls.sessionID {
-			evTurnID = turnID
-			emittedSelf = true
-		} else if sib, ok := o.getLiveSession(sess.ID); ok && sib != nil {
+		if sib, ok := o.getLiveSession(sess.ID); ok && sib != nil {
 			sib.mu.Lock()
-			sib.lastDiffPatch = diffPayload.Patch
-			sib.lastDiffSig = diffSig
-			sib.hasDiffBaseline = true
+			if sib.activeTurn == nil {
+				sib.lastDiffPatch = diffPayload.Patch
+				sib.lastDiffSig = diffSig
+				sib.hasDiffBaseline = true
+			}
 			sib.mu.Unlock()
 		}
-		if env, appErr := o.store.AppendEvent(diffCtx, sess.ID, evTurnID, protocol.EventDiffUpdated, diffPayload); appErr == nil {
+		if env, appErr := o.store.AppendEvent(diffCtx, sess.ID, "", protocol.EventDiffUpdated, diffPayload); appErr == nil {
 			o.hub.Publish(env)
 		}
 	}
-	if !emittedSelf {
-		if env, appErr := o.store.AppendEvent(diffCtx, ls.sessionID, turnID, protocol.EventDiffUpdated, diffPayload); appErr == nil {
-			o.hub.Publish(env)
-		}
+}
+
+func (o *Orchestrator) markWorktreeCleanBaseline(worktreeID string) {
+	if o == nil || strings.TrimSpace(worktreeID) == "" {
+		return
+	}
+	o.peerHooksMu.RLock()
+	provider := o.peerAwareness
+	o.peerHooksMu.RUnlock()
+	if marker, ok := provider.(worktreeBaselineMarker); ok && marker != nil {
+		marker.MarkWorktreeCleanBaseline(worktreeID)
 	}
 }
 

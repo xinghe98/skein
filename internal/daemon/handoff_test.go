@@ -1594,3 +1594,81 @@ func TestSessionEventSinkMergesPartialSessionUpdatedAndWorktreeListPreservesCust
 	}
 	assertMergedSession("replayed SQLite EventSessionUpdated", *replayedUpdated)
 }
+
+func TestContextHandoffNormalizesAndDeduplicatesWindowsPaths(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	const winRepo = `C:\Users\dev\skein`
+	proj := protocol.Project{
+		ID:       "proj_hf_win",
+		HostID:   "local",
+		Name:     "skein",
+		RootPath: winRepo,
+	}
+	if err := st.UpsertProject(ctx, proj); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	sess := protocol.Session{
+		ID:        "sess_hf_win",
+		ProjectID: proj.ID,
+		HostID:    "local",
+		Title:     "win-handoff",
+		Harness:   protocol.HarnessCodex,
+		SourceContext: &protocol.SessionSourceContext{
+			WorktreePath: winRepo,
+			RepoRoot:     winRepo,
+		},
+	}
+	if err := st.CreateSession(ctx, sess); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	_, _ = st.AppendEvent(ctx, sess.ID, "t1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "t1", Prompt: "Fix Windows path deduplication",
+	})
+	_, _ = st.AppendEvent(ctx, sess.ID, "t1", protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc_1",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Status:     "running",
+		Locations: []protocol.FileLocation{
+			{Path: `C:\Users\dev\skein\internal\daemon\peer_presence.go`},
+			{Path: `/C:/Users/dev/skein/internal/daemon/peer_presence.go`},
+			{Path: `file:///C:/Users/dev/skein/internal/daemon/peer_presence.go`},
+			{Path: `internal/daemon/peer_presence.go`},
+			{Path: `C:\Users\dev\.gemini\notes.md`},
+			{Path: `/C:/Users/dev/.gemini/notes.md`},
+			{Path: `c:\Users\dev\.gemini\notes.md`},
+		},
+	})
+	_, _ = st.AppendEvent(ctx, sess.ID, "t1", protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID:   "wl_1",
+		Kind:      "edit",
+		Title:     "Edited relative path",
+		FilePaths: []string{"/C:/Users/dev/skein/internal/daemon/peer_presence.go", "pkg/already_relative.go"},
+		Status:    "done",
+	})
+
+	pkt, err := daemon.BuildContextHandoff(ctx, st, daemon.HandoffBuildOptions{
+		SourceSessionID: sess.ID,
+		SourceHarness:   protocol.HarnessCodex,
+		TargetHarness:   protocol.HarnessOMP,
+		Mode:            daemon.HandoffModeFull,
+	})
+	if err != nil {
+		t.Fatalf("BuildContextHandoff: %v", err)
+	}
+
+	want := []string{
+		"internal/daemon/peer_presence.go",
+		"C:/Users/dev/.gemini/notes.md",
+		"pkg/already_relative.go",
+	}
+	if !slices.Equal(pkt.ChangedFiles, want) {
+		t.Fatalf("ChangedFiles = %v, want %v", pkt.ChangedFiles, want)
+	}
+	if strings.Contains(pkt.PromptText, "/C:/") {
+		t.Fatalf("handoff PromptText leaked unnormalized /C:/ path:\n%s", pkt.PromptText)
+	}
+}

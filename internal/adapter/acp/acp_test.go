@@ -5407,3 +5407,355 @@ func TestACPMapWorkLogKindAndCollabInputBounds(t *testing.T) {
 		t.Fatalf("expected send_message WorkLog Kind='tool', got %+v", msgWL)
 	}
 }
+
+func TestNormalizeACPPath(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "empty", in: "", want: ""},
+		{name: "whitespace", in: "   \t\n ", want: ""},
+		{name: "leading_slash_drive_upper", in: "/C:/Users/repo/a.go", want: "C:/Users/repo/a.go"},
+		{name: "leading_slash_drive_lower_backslash", in: `/c:\Users\repo\a.go`, want: `c:\Users\repo\a.go`},
+		{name: "leading_backslash_drive", in: `\C:\Users\repo\a.go`, want: `C:\Users\repo\a.go`},
+		{name: "trimmed_leading_slash_drive", in: "  /C:/Users/repo/a.go  ", want: "C:/Users/repo/a.go"},
+		{name: "file_uri_windows", in: "file:///C:/Users/repo/a.go", want: "C:/Users/repo/a.go"},
+		{name: "file_uri_windows_encoded", in: "file:///c%3A/Users/my%20repo/a+b.go", want: "c:/Users/my repo/a+b.go"},
+		{name: "file_uri_windows_localhost", in: "file://localhost/C:/Users/repo/a.go", want: "C:/Users/repo/a.go"},
+		{name: "file_uri_windows_two_slashes", in: "file://C:/Users/repo/a.go", want: "C:/Users/repo/a.go"},
+		{name: "file_uri_windows_fragment", in: "file:///C:/Users/repo/a.go#L10-L20", want: "C:/Users/repo/a.go"},
+		{name: "file_uri_windows_invalid_escape", in: "file:///C:/Users/100%/a.go", want: "C:/Users/100%/a.go"},
+		{name: "file_uri_unix", in: "file:///tmp/unix.go", want: "/tmp/unix.go"},
+		{name: "file_uri_unix_localhost", in: "file://localhost/tmp/unix.go", want: "/tmp/unix.go"},
+		{name: "unix_abs", in: "/tmp/unix.go", want: "/tmp/unix.go"},
+		{name: "unix_usr_bin", in: "/usr/bin", want: "/usr/bin"},
+		{name: "unix_single_letter_dir_no_colon", in: "/c/foo", want: "/c/foo"},
+		{name: "unix_colon_filename", in: "/a:b", want: "/a:b"},
+		{name: "windows_native", in: `C:\Users\repo\a.go`, want: `C:\Users\repo\a.go`},
+		{name: "relative_path", in: "pkg/a.go", want: "pkg/a.go"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeACPPath(tc.in); got != tc.want {
+				t.Fatalf("normalizeACPPath(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeDiffPathAndIsWithinWorktree_ACPWindowsAndUnixPaths(t *testing.T) {
+	diffCases := []struct {
+		name     string
+		worktree string
+		target   string
+		want     string
+	}{
+		{
+			name:     "windows_leading_slash_drive",
+			worktree: `C:\repo`,
+			target:   "/C:/repo/pkg/a.go",
+			want:     "pkg/a.go",
+		},
+		{
+			name:     "windows_file_uri",
+			worktree: `C:\Users\mysta\Documents\skein`,
+			target:   "file:///C:/Users/mysta/Documents/skein/internal/adapter/acp/diff.go",
+			want:     "internal/adapter/acp/diff.go",
+		},
+		{
+			name:     "windows_case_folded_root_preserves_relative_case",
+			worktree: `C:\Users\Mysta\Repo`,
+			target:   "/c:/users/mysta/repo/Pkg/MyFile.go",
+			want:     "Pkg/MyFile.go",
+		},
+		{
+			name:     "windows_relative_target",
+			worktree: `C:\repo`,
+			target:   `pkg\a.go`,
+			want:     "pkg/a.go",
+		},
+		{
+			name:     "windows_outside_target_strips_drive",
+			worktree: `C:\repo`,
+			target:   "/D:/other/a.go",
+			want:     "other/a.go",
+		},
+		{
+			name:     "unix_abs_target",
+			worktree: "/tmp/repo",
+			target:   "/tmp/repo/pkg/a.go",
+			want:     "pkg/a.go",
+		},
+		{
+			name:     "unix_file_uri_target",
+			worktree: "/tmp/repo",
+			target:   "file:///tmp/repo/pkg/a.go",
+			want:     "pkg/a.go",
+		},
+	}
+
+	for _, tc := range diffCases {
+		t.Run("diff/"+tc.name, func(t *testing.T) {
+			if got := normalizeDiffPath(tc.worktree, tc.target); got != tc.want {
+				t.Fatalf("normalizeDiffPath(%q, %q) = %q, want %q", tc.worktree, tc.target, got, tc.want)
+			}
+		})
+	}
+
+	withinCases := []struct {
+		name     string
+		worktree string
+		target   string
+		want     bool
+	}{
+		{name: "win_leading_slash_inside", worktree: `C:\repo`, target: "/C:/repo/pkg/a.go", want: true},
+		{name: "win_file_uri_inside", worktree: `C:\repo`, target: "file:///C:/repo/pkg/a.go", want: true},
+		{name: "win_case_insensitive_inside", worktree: `C:\Users\Mysta\Repo`, target: "/c:/users/mysta/repo/pkg/a.go", want: true},
+		{name: "win_relative_inside", worktree: `C:\repo`, target: `pkg\a.go`, want: true},
+		{name: "win_prefix_collision_outside", worktree: `C:\repo`, target: "/C:/repo2/pkg/a.go", want: false},
+		{name: "win_different_drive_outside", worktree: `C:\repo`, target: "/D:/repo/pkg/a.go", want: false},
+		{name: "win_parent_escape_outside", worktree: `C:\repo`, target: `..\outside.go`, want: false},
+		{name: "win_unix_rooted_outside", worktree: `C:\repo`, target: "/etc/passwd", want: false},
+		{name: "unix_abs_inside", worktree: "/tmp/repo", target: "/tmp/repo/pkg/a.go", want: true},
+		{name: "unix_file_uri_inside", worktree: "/tmp/repo", target: "file:///tmp/repo/pkg/a.go", want: true},
+		{name: "unix_relative_inside", worktree: "/tmp/repo", target: "pkg/a.go", want: true},
+		{name: "unix_outside_abs", worktree: "/tmp/repo", target: "/etc/passwd", want: false},
+		{name: "unix_prefix_collision_outside", worktree: "/tmp/repo", target: "/tmp/repo2/a.go", want: false},
+		{name: "unix_parent_escape_outside", worktree: "/tmp/repo", target: "../outside.go", want: false},
+		{name: "unix_windows_drive_outside", worktree: "/tmp/repo", target: "/C:/tmp/repo/a.go", want: false},
+	}
+
+	for _, tc := range withinCases {
+		t.Run("within/"+tc.name, func(t *testing.T) {
+			if got := isWithinWorktree(tc.worktree, tc.target); got != tc.want {
+				t.Fatalf("isWithinWorktree(%q, %q) = %v, want %v", tc.worktree, tc.target, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestACPPathNormalizationAndDeduplicationHelpers(t *testing.T) {
+	t.Run("collectApprovalPaths_deduplicates_slash_and_case_variants", func(t *testing.T) {
+		got := collectApprovalPaths(
+			[]acp.ToolCallLocation{
+				{Path: `C:\Users\repo\a.go`},
+				{Path: "/C:/Users/repo/a.go"},
+			},
+			[]acp.ToolCallContentDiff{
+				{Path: "file:///c:/users/repo/a.go"},
+				{Path: "/C:/Users/repo/b.go"},
+			},
+			[]string{
+				`C:\Users\repo\a.go`,
+				`c:\users\repo\b.go`,
+				"file:///tmp/unix.go",
+				"/tmp/unix.go",
+			},
+		)
+		want := []string{
+			`C:\Users\repo\a.go`,
+			"C:/Users/repo/b.go",
+			"/tmp/unix.go",
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("collectApprovalPaths() = %#v, want %#v", got, want)
+		}
+
+		// Preserves the first normalized path form when /C:/... comes first.
+		reversed := collectApprovalPaths(
+			[]acp.ToolCallLocation{{Path: "/C:/Users/repo/a.go"}},
+			nil,
+			[]string{`C:\Users\repo\a.go`},
+		)
+		if !slices.Equal(reversed, []string{"C:/Users/repo/a.go"}) {
+			t.Fatalf("collectApprovalPaths(reversed) = %#v, want [C:/Users/repo/a.go]", reversed)
+		}
+	})
+
+	t.Run("mapACPLocations_normalizes_and_deduplicates", func(t *testing.T) {
+		line10 := int64(10)
+		line25 := int64(25)
+		got := mapACPLocations([]acp.ToolCallLocation{
+			{Path: `C:\Users\repo\a.go`, Line: &line10},
+			{Path: "/C:/Users/repo/a.go", Line: &line10},
+			{Path: "file:///C:/Users/repo/a.go", Line: &line25},
+			{Path: "file:///tmp/unix.go"},
+			{Path: "   "},
+		})
+		want := []protocol.FileLocation{
+			{Path: `C:\Users\repo\a.go`, StartLine: 10},
+			{Path: "C:/Users/repo/a.go", StartLine: 25},
+			{Path: "/tmp/unix.go", StartLine: 0},
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("mapACPLocations() = %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("inspectToolCallContents_normalizes_diff_paths", func(t *testing.T) {
+		origDiff := acp.ToolCallContentDiff{
+			Path:    "/C:/Users/repo/pkg/a.go",
+			OldText: acp.Ptr("line1\n"),
+			NewText: "line1\nline2\n",
+		}
+		contents := []acp.ToolCallContent{{Diff: &origDiff}}
+		diffs, _, add, del := inspectToolCallContents(contents)
+		if len(diffs) != 1 {
+			t.Fatalf("expected 1 diff, got %d", len(diffs))
+		}
+		if diffs[0].Path != "C:/Users/repo/pkg/a.go" {
+			t.Fatalf("diffs[0].Path = %q, want %q", diffs[0].Path, "C:/Users/repo/pkg/a.go")
+		}
+		if origDiff.Path != "/C:/Users/repo/pkg/a.go" {
+			t.Fatalf("inspectToolCallContents mutated caller diff path to %q", origDiff.Path)
+		}
+		if add != 1 || del != 0 {
+			t.Fatalf("expected +1 -0, got +%d -%d", add, del)
+		}
+	})
+
+	t.Run("inspectRawToolInput_and_title_normalization", func(t *testing.T) {
+		raw := json.RawMessage(`{
+			"cwd": "file:///C:/Users/repo",
+			"path": "/C:/Users/repo/a.go",
+			"filePath": "C:\\Users\\repo\\a.go",
+			"paths": ["file:///C:/Users/repo/a.go", "/C:/Users/repo/b.go"]
+		}`)
+		_, cwd, paths, _ := inspectRawToolInput(raw)
+		if cwd != "C:/Users/repo" {
+			t.Fatalf("inspectRawToolInput cwd = %q, want %q", cwd, "C:/Users/repo")
+		}
+		wantPaths := []string{"C:/Users/repo/a.go", "C:/Users/repo/b.go"}
+		if !slices.Equal(paths, wantPaths) {
+			t.Fatalf("inspectRawToolInput paths = %#v, want %#v", paths, wantPaths)
+		}
+
+		titleCases := [][2]string{
+			{"Edit /C:/Users/repo/a.go", "Edit C:/Users/repo/a.go"},
+			{"Edit file:///C:/Users/repo/a.go", "Edit C:/Users/repo/a.go"},
+			{"/C:/Users/my repo/a.go", "C:/Users/my repo/a.go"},
+			{"Read /tmp/unix.go", "Read /tmp/unix.go"},
+			{"Fetch https://example.com/C:/x", "Fetch https://example.com/C:/x"},
+		}
+		for _, tc := range titleCases {
+			if got := normalizeACPTitle(tc[0]); got != tc[1] {
+				t.Errorf("normalizeACPTitle(%q) = %q, want %q", tc[0], got, tc[1])
+			}
+		}
+	})
+}
+
+func TestACPBridgeNormalizesAndDeduplicatesWindowsLeadingSlashPathsEndToEnd(t *testing.T) {
+	sink := newRecordingSink()
+	worktree := `C:\Users\mysta\Documents\skein`
+	sh := &sessionHandle{
+		cfg: adapter.SessionConfig{
+			SessionID:    "sess-acp-win-paths",
+			WorktreePath: worktree,
+			Sink:         sink,
+		},
+		cwd:   worktree,
+		tools: make(map[string]*trackedToolCall),
+		diffs: newDiffTracker(worktree),
+	}
+	bridge := &acpClientBridge{session: sh}
+
+	editName := "edit_file"
+	line5 := int64(5)
+	if err := bridge.SessionUpdate(context.Background(), acp.SessionNotification{
+		SessionId: "ses_win",
+		Update: acp.SessionUpdate{
+			ToolCall: &acp.SessionUpdateToolCall{
+				SessionUpdate: "tool_call",
+				ToolCallId:    "call-win-1",
+				Title:         "Edit /C:/Users/mysta/Documents/skein/internal/foo.go",
+				Name:          &editName,
+				Kind:          acp.ToolKindEdit,
+				Status:        acp.ToolCallStatusInProgress,
+				Locations: []acp.ToolCallLocation{
+					{Path: `C:\Users\mysta\Documents\skein\internal\foo.go`, Line: &line5},
+					{Path: "/C:/Users/mysta/Documents/skein/internal/foo.go", Line: &line5},
+				},
+				RawInput: json.RawMessage(`{"file_path":"file:///C:/Users/mysta/Documents/skein/internal/foo.go"}`),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SessionUpdate(ToolCall): %v", err)
+	}
+
+	oldText := "package internal\nconst v = 1\n"
+	newText := "package internal\nconst v = 2\n"
+	if err := bridge.SessionUpdate(context.Background(), acp.SessionNotification{
+		SessionId: "ses_win",
+		Update: acp.SessionUpdate{
+			ToolCallUpdate: &acp.SessionToolCallUpdate{
+				SessionUpdate: "tool_call_update",
+				ToolCallId:    "call-win-1",
+				Title:         acp.PatchSet("Edited file:///C:/Users/mysta/Documents/skein/internal/foo.go"),
+				Status:        acp.PatchSet(acp.ToolCallStatusCompleted),
+				Locations: acp.PatchSet([]acp.ToolCallLocation{
+					{Path: "/C:/Users/mysta/Documents/skein/internal/foo.go", Line: &line5},
+					{Path: `C:\Users\mysta\Documents\skein\internal\foo.go`, Line: &line5},
+				}),
+				Content: acp.PatchSet([]acp.ToolCallContent{
+					acp.ToolDiffContent("/C:/Users/mysta/Documents/skein/internal/foo.go", newText, oldText),
+				}),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SessionUpdate(ToolCallUpdate): %v", err)
+	}
+
+	evs := sink.snapshot()
+	var (
+		started *protocol.ToolCallPayload
+		updated *protocol.ToolCallUpdatePayload
+		workLog []protocol.WorkLogPayload
+		diffEv  *protocol.DiffUpdatedPayload
+	)
+	for _, ev := range evs {
+		switch ev.typ {
+		case protocol.EventToolCallStarted:
+			p := ev.payload.(protocol.ToolCallPayload)
+			started = &p
+		case protocol.EventToolCallUpdated:
+			p := ev.payload.(protocol.ToolCallUpdatePayload)
+			updated = &p
+		case protocol.EventWorkLogEntry:
+			workLog = append(workLog, ev.payload.(protocol.WorkLogPayload))
+		case protocol.EventDiffUpdated:
+			p := ev.payload.(protocol.DiffUpdatedPayload)
+			diffEv = &p
+		}
+	}
+
+	if started == nil || len(started.Locations) != 1 || started.Locations[0].Path != `C:\Users\mysta\Documents\skein\internal\foo.go` {
+		t.Fatalf("unexpected ToolCallStarted locations: %+v", started)
+	}
+	if updated == nil || len(updated.Locations) != 1 || updated.Locations[0].Path != "C:/Users/mysta/Documents/skein/internal/foo.go" {
+		t.Fatalf("unexpected ToolCallUpdated locations: %+v", updated)
+	}
+	if len(workLog) != 2 {
+		t.Fatalf("expected 2 WorkLogEntry events (start + done), got %d", len(workLog))
+	}
+	if workLog[0].Title != "Edit C:/Users/mysta/Documents/skein/internal/foo.go" {
+		t.Fatalf("start WorkLog title = %q", workLog[0].Title)
+	}
+	if !slices.Equal(workLog[0].FilePaths, []string{`C:\Users\mysta\Documents\skein\internal\foo.go`}) {
+		t.Fatalf("start WorkLog FilePaths = %#v, want 1 deduplicated path", workLog[0].FilePaths)
+	}
+	if workLog[1].Title != "Edited C:/Users/mysta/Documents/skein/internal/foo.go" {
+		t.Fatalf("done WorkLog title = %q", workLog[1].Title)
+	}
+	if !slices.Equal(workLog[1].FilePaths, []string{"C:/Users/mysta/Documents/skein/internal/foo.go"}) {
+		t.Fatalf("done WorkLog FilePaths = %#v, want 1 deduplicated path", workLog[1].FilePaths)
+	}
+	if diffEv == nil || len(diffEv.Files) != 1 || diffEv.Files[0].Path != "internal/foo.go" {
+		t.Fatalf("unexpected DiffUpdatedPayload: %+v", diffEv)
+	}
+	if !strings.Contains(diffEv.Patch, "diff --git a/internal/foo.go b/internal/foo.go") {
+		t.Fatalf("expected clean relative diff header, got:\n%s", diffEv.Patch)
+	}
+}
