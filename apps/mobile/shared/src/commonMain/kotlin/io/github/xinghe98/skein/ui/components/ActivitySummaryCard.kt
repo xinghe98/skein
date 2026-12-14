@@ -464,7 +464,7 @@ fun ActivitySummaryCard(
                     Text(
                         text = summaryText,
                         color = colors.text,
-                        style = SkeinChatTypography.activitySummaryTitle,
+                        style = SkeinChatTypography.activitySummaryTitle.copy(fontFeatureSettings = "tnum"),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -911,7 +911,7 @@ internal fun ActivityItemDetailPanel(
                             Text(
                                 text = metaText,
                                 color = colors.textMuted,
-                                style = SkeinChatTypography.metaMono,
+                                style = SkeinChatTypography.metaMono.copy(fontFeatureSettings = "tnum"),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),

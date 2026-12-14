@@ -979,7 +979,7 @@ func (app *App) renderArtifactPreview() {
 									Style(s.Padding(3, Space2)).
 									OnClick(func() {
 										app.writeClipboardText(client.FormatMarkdownTableTSV(mdTbl))
-										app.showToast(app.msgs().PreviewCopiedTSVToast(), false)
+										app.showToastSuccess(app.msgs().PreviewCopiedTSVToast())
 									})
 								ui.Button(m.PreviewExportCSV()).Key("btn-preview-export-csv").
 									KeepFocus().
@@ -999,7 +999,7 @@ func (app *App) renderArtifactPreview() {
 									Style(s.Padding(3, Space2)).
 									OnClick(func() {
 										app.writeClipboardText(textCopy)
-										app.showToast(app.msgs().AssistantExportCopiedTextToast(), false)
+										app.showToastSuccess(app.msgs().AssistantExportCopiedTextToast())
 									})
 							}
 							if hasImg {
@@ -1400,7 +1400,7 @@ func (app *App) renderOutlineTab() {
 										mv.ScrollToAnchor(h.Slug)
 									}
 								}
-								app.showToast(app.msgs().OutlineJumpToast(h.Title), false)
+								app.showToastInfo(app.msgs().OutlineJumpToast(h.Title))
 							})
 						}
 					})

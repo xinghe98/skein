@@ -10,9 +10,12 @@ import (
 // Canonical built-in model role slugs (minimalist 4-role baseline).
 const (
 	BuiltinRoleDefault = "default"
-	BuiltinRoleFast    = "fast"
+	BuiltinRoleTask    = "task"
 	BuiltinRoleReview  = "review"
 	BuiltinRolePlan    = "plan"
+
+	// LegacyBuiltinRoleFast is a transparent compatibility alias migrated to BuiltinRoleTask.
+	LegacyBuiltinRoleFast = "fast"
 
 	MaxRoleNameLen   = 32
 	MaxRoleWhenRunes = 160
@@ -24,7 +27,7 @@ const (
 func BuiltinRoleNames() []string {
 	return []string{
 		BuiltinRoleDefault,
-		BuiltinRoleFast,
+		BuiltinRoleTask,
 		BuiltinRoleReview,
 		BuiltinRolePlan,
 	}
@@ -35,10 +38,41 @@ func NormalizeRoleName(raw string) string {
 	return strings.ToLower(strings.TrimSpace(raw))
 }
 
-// IsBuiltinRole reports whether raw matches one of the 4 built-in role slots.
+// CanonicalRoleName normalizes raw and resolves legacy built-in aliases ("fast" -> "task").
+func CanonicalRoleName(raw string) string {
+	name := NormalizeRoleName(raw)
+	if name == LegacyBuiltinRoleFast {
+		return BuiltinRoleTask
+	}
+	return name
+}
+
+// NormalizeRoleConfigMap canonicalizes role map keys (migrating legacy "fast" -> "task" while
+// letting an explicit "task" entry take precedence over legacy "fast").
+func NormalizeRoleConfigMap(in map[string]ModelRoleConfig) map[string]ModelRoleConfig {
+	out := make(map[string]ModelRoleConfig, len(in))
+	for rawName, rc := range in {
+		norm := NormalizeRoleName(rawName)
+		if norm == "" || norm == LegacyBuiltinRoleFast {
+			continue
+		}
+		out[norm] = rc.Normalized()
+	}
+	for rawName, rc := range in {
+		if NormalizeRoleName(rawName) != LegacyBuiltinRoleFast {
+			continue
+		}
+		if _, exists := out[BuiltinRoleTask]; !exists {
+			out[BuiltinRoleTask] = rc.Normalized()
+		}
+	}
+	return out
+}
+
+// IsBuiltinRole reports whether raw matches one of the 4 built-in role slots (including legacy aliases).
 func IsBuiltinRole(raw string) bool {
-	switch NormalizeRoleName(raw) {
-	case BuiltinRoleDefault, BuiltinRoleFast, BuiltinRoleReview, BuiltinRolePlan:
+	switch CanonicalRoleName(raw) {
+	case BuiltinRoleDefault, BuiltinRoleTask, BuiltinRoleReview, BuiltinRolePlan:
 		return true
 	default:
 		return false
@@ -119,10 +153,10 @@ func IsValidRoleAccessMode(mode AccessMode) bool {
 
 // DefaultRoleEphemeral returns the default ephemeral lifecycle flag for role when
 // no explicit override is configured. `default` and `plan` remain visible regular
-// sessions; `fast`, `review`, and user-defined subagent roles default to ephemeral
+// sessions; `task`, `review`, and user-defined subagent roles default to ephemeral
 // (hidden from main sidebar list, auto-slept on completion).
 func DefaultRoleEphemeral(role string) bool {
-	switch NormalizeRoleName(role) {
+	switch CanonicalRoleName(role) {
 	case BuiltinRoleDefault, BuiltinRolePlan:
 		return false
 	default:
@@ -132,7 +166,7 @@ func DefaultRoleEphemeral(role string) bool {
 
 // DefaultRoleAccessMode returns the default access mode for role when not explicitly overridden.
 func DefaultRoleAccessMode(role string) AccessMode {
-	switch NormalizeRoleName(role) {
+	switch CanonicalRoleName(role) {
 	case BuiltinRoleReview, BuiltinRolePlan:
 		return AccessPlan
 	default:

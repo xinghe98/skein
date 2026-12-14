@@ -78,7 +78,7 @@ func TestOptionASessionCardLastTurnHarnessPlacementAndReactivity(t *testing.T) {
 		BranchName:  "feat/roles",
 		Title:       "Hidden Ephemeral Subagent",
 		Harness:     protocol.HarnessOpenCode,
-		Role:        "fast",
+		Role:        "task",
 		Ephemeral:   true,
 		Status:      protocol.SessionStopped,
 		CreatedAt:   now,
@@ -214,12 +214,12 @@ func TestSubagentTelemetryStripRenderingAndAntiFakeData(t *testing.T) {
 		EntryID: "sa-run-1",
 		TurnID:  "turn-sa-tel",
 		Kind:    "subagent",
-		Title:   "Fast Search",
+		Title:   "Task Search",
 		Summary: "Scanning handler routes",
 		Status:  "running",
 		Subagent: &protocol.SubagentRunMeta{
-			ChildSessionID:  "child-fast-1",
-			Role:            "fast",
+			ChildSessionID:  "child-task-1",
+			Role:            "task",
 			Harness:         protocol.HarnessOpenCode,
 			Model:           "deepseek-chat",
 			ReasoningEffort: "low",
@@ -265,7 +265,7 @@ func TestSubagentTelemetryStripRenderingAndAntiFakeData(t *testing.T) {
 		Role:           protocol.RoleAssistant,
 		Harness:        protocol.HarnessCodex,
 		WorkLogEntries: []protocol.WorkLogPayload{runningWL, doneWL},
-		Content:        "Dispatched fast and review role subagents.",
+		Content:        "Dispatched task and review role subagents.",
 		Done:           false,
 	}
 	populateMessageActivity(msg)
@@ -283,19 +283,19 @@ func TestSubagentTelemetryStripRenderingAndAntiFakeData(t *testing.T) {
 	tt := ui.NewTester(app.View, 1380, 860)
 
 	// Collapsed cards show harness logos + concise role/model/effort config.
-	if !tt.HasText("Fast Search") || !tt.HasText("fast · deepseek-chat · low") {
-		t.Fatalf("expected running role subagent card with 'fast · deepseek-chat · low'; texts=%v", tt.Texts())
+	if !tt.HasText("Task Search") || !tt.HasText("task · deepseek-chat · low") {
+		t.Fatalf("expected running role subagent card with 'task · deepseek-chat · low'; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("Security Reviewer") || !tt.HasText("review · claude-sonnet-4-6") {
 		t.Fatalf("expected completed role subagent card with role+model; texts=%v", tt.Texts())
 	}
 
 	// Open running subagent ledger -> MUST show config strip and MUST NOT show fake $0.00 or 0 tok/s!
-	if err := tt.Click("Fast Search"); err != nil {
-		t.Fatalf("click Fast Search card: %v", err)
+	if err := tt.Click("Task Search"); err != nil {
+		t.Fatalf("click Task Search card: %v", err)
 	}
-	if !tt.HasText("OpenCode · deepseek-chat · low") || !tt.HasText("fast") {
-		t.Fatalf("expected running telemetry strip to show known config 'OpenCode · deepseek-chat · low' and role 'fast'; texts=%v", tt.Texts())
+	if !tt.HasText("OpenCode · deepseek-chat · low") || !tt.HasText("task") {
+		t.Fatalf("expected running telemetry strip to show known config 'OpenCode · deepseek-chat · low' and role 'task'; texts=%v", tt.Texts())
 	}
 	for _, fake := range []string{"$0.00", "0 tok/s", "0.0 tok/s", "0 tok"} {
 		if tt.HasText(fake) {
@@ -366,7 +366,7 @@ func TestSettingsModelRolesNavigationSearchCRUDAndLivePool(t *testing.T) {
 	tt.Frame()
 
 	// Verify canonical 4 built-in roles render in order even before configuration.
-	for _, want := range []string{"Default", "Fast", "Review", "Plan", "Not configured"} {
+	for _, want := range []string{"Default", "Task", "Review", "Plan", "Not configured"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected Model Roles page to render %q; texts=%v", want, tt.Texts())
 		}
@@ -389,15 +389,15 @@ func TestSettingsModelRolesNavigationSearchCRUDAndLivePool(t *testing.T) {
 		t.Fatalf("expected all 5 structured harnesses in aggregated catalog, got %v", seenHarnesses)
 	}
 
-	// 4. Configure built-in 'fast' role via cross-harness model pick + fallback + save + clear.
-	var fastRole protocol.ResolvedModelRole
+	// 4. Configure built-in 'task' role via cross-harness model pick + fallback + save + clear.
+	var taskRole protocol.ResolvedModelRole
 	for _, r := range app.rolesForHost(hostID) {
-		if r.Name == protocol.BuiltinRoleFast {
-			fastRole = r
+		if r.Name == protocol.BuiltinRoleTask {
+			taskRole = r
 			break
 		}
 	}
-	app.openRoleEditorForRole(fastRole)
+	app.openRoleEditorForRole(taskRole)
 	tt.Frame()
 
 	// Pick OpenCode model from cross-harness catalog -> sets BOTH harness and model!
@@ -414,40 +414,40 @@ func TestSettingsModelRolesNavigationSearchCRUDAndLivePool(t *testing.T) {
 	}
 	app.rolesEditorEffort = "low"
 	app.rolesEditorAccessMode = protocol.AccessPlan
-	app.rolesEditorWhenDraft.Set("Use for quick searches and summaries")
+	app.rolesEditorWhenDraft.Set("Use for routine subtasks and searches")
 	app.rolesEditorEphemeralSig.Set(true)
 	app.rolesEditorFallbacks = []protocol.ModelRoleTarget{
 		{Harness: protocol.HarnessCodex, Model: "gpt-5.3-codex", Effort: "low"},
 	}
 
 	if !app.submitRoleEditorSave(hostID) {
-		t.Fatalf("submitRoleEditorSave(fast) failed: err=%q", app.rolesEditorErr)
+		t.Fatalf("submitRoleEditorSave(task) failed: err=%q", app.rolesEditorErr)
 	}
 	tt.Frame()
 
-	var savedFast protocol.ResolvedModelRole
+	var savedTask protocol.ResolvedModelRole
 	for _, r := range app.rolesForHost(hostID) {
-		if r.Name == protocol.BuiltinRoleFast {
-			savedFast = r
+		if r.Name == protocol.BuiltinRoleTask {
+			savedTask = r
 			break
 		}
 	}
-	if !savedFast.Configured || savedFast.Target.Harness != protocol.HarnessOpenCode || savedFast.Target.Model != openCodeEntry.Model.ID || savedFast.Target.Effort != "low" {
-		t.Fatalf("unexpected saved fast role: %+v", savedFast)
+	if !savedTask.Configured || savedTask.Target.Harness != protocol.HarnessOpenCode || savedTask.Target.Model != openCodeEntry.Model.ID || savedTask.Target.Effort != "low" {
+		t.Fatalf("unexpected saved task role: %+v", savedTask)
 	}
-	if len(savedFast.Fallback) != 1 || savedFast.Fallback[0].Harness != protocol.HarnessCodex {
-		t.Fatalf("expected 1 Codex fallback on saved fast role, got %+v", savedFast.Fallback)
+	if len(savedTask.Fallback) != 1 || savedTask.Fallback[0].Harness != protocol.HarnessCodex {
+		t.Fatalf("expected 1 Codex fallback on saved task role, got %+v", savedTask.Fallback)
 	}
-	if !tt.HasText(openCodeEntry.Model.ID) {
-		t.Fatalf("expected rendered Roles page to display bound model %q; texts=%v", openCodeEntry.Model.ID, tt.Texts())
+	if !tt.HasText(openCodeEntry.Model.DisplayName) {
+		t.Fatalf("expected rendered Roles page to display bound model DisplayName %q; texts=%v", openCodeEntry.Model.DisplayName, tt.Texts())
 	}
 
 	// Clear built-in role resets it back to unconfigured.
-	app.clearBuiltinRole(hostID, protocol.BuiltinRoleFast)
+	app.clearBuiltinRole(hostID, protocol.BuiltinRoleTask)
 	tt.Frame()
 	for _, r := range app.rolesForHost(hostID) {
-		if r.Name == protocol.BuiltinRoleFast && r.Configured {
-			t.Fatalf("expected cleared built-in fast role to be unconfigured, got %+v", r)
+		if r.Name == protocol.BuiltinRoleTask && r.Configured {
+			t.Fatalf("expected cleared built-in task role to be unconfigured, got %+v", r)
 		}
 	}
 
@@ -458,7 +458,7 @@ func TestSettingsModelRolesNavigationSearchCRUDAndLivePool(t *testing.T) {
 		t.Fatal("expected invalid custom role slug to fail validation")
 	}
 
-	app.rolesEditorNameDraft.Set("vision_fast")
+	app.rolesEditorNameDraft.Set("vision_task")
 	app.rolesEditorHarness = ""
 	if app.submitRoleEditorSave(hostID) || app.rolesEditorErr == "" {
 		t.Fatal("expected custom role without harness to fail validation")
@@ -469,25 +469,25 @@ func TestSettingsModelRolesNavigationSearchCRUDAndLivePool(t *testing.T) {
 		t.Fatalf("expected valid custom role save to succeed, err=%q", app.rolesEditorErr)
 	}
 	tt.Frame()
-	if !tt.HasText("vision_fast") {
-		t.Fatalf("expected custom role 'vision_fast' rendered in Custom Roles section; texts=%v", tt.Texts())
+	if !tt.HasText("vision_task") {
+		t.Fatalf("expected custom role 'vision_task' rendered in Custom Roles section; texts=%v", tt.Texts())
 	}
 
 	// Duplicate custom role name rejected cleanly.
 	app.openNewCustomRoleEditor()
-	app.rolesEditorNameDraft.Set("vision_fast")
+	app.rolesEditorNameDraft.Set("vision_task")
 	app.selectRoleEditorCatalogModel(hostID, openCodeEntry)
-	if app.submitRoleEditorSave(hostID) || !strings.Contains(app.rolesEditorErr, "vision_fast") {
-		t.Fatalf("expected duplicate role error for vision_fast, got %q", app.rolesEditorErr)
+	if app.submitRoleEditorSave(hostID) || !strings.Contains(app.rolesEditorErr, "vision_task") {
+		t.Fatalf("expected duplicate role error for vision_task, got %q", app.rolesEditorErr)
 	}
 	app.closeRoleEditor()
 
 	// Delete custom role removes it cleanly from state and custom roles section.
-	app.deleteCustomRole(hostID, "vision_fast")
+	app.deleteCustomRole(hostID, "vision_task")
 	tt.Frame()
 	for _, r := range app.rolesForHost(hostID) {
-		if r.Name == "vision_fast" {
-			t.Fatalf("expected deleted custom role 'vision_fast' removed from rolesForHost, got %+v", r)
+		if r.Name == "vision_task" {
+			t.Fatalf("expected deleted custom role 'vision_task' removed from rolesForHost, got %+v", r)
 		}
 	}
 	if !tt.HasText("No custom roles configured on this host yet.") {
@@ -519,13 +519,14 @@ func TestSettingsModelRolesNavigationSearchCRUDAndLivePool(t *testing.T) {
 }
 
 type desktopRolesMockServer struct {
-	mu               sync.Mutex
-	roles            []protocol.ResolvedModelRole
-	listCalls        int
-	sessionListCalls int
-	lastRefresh      bool
-	lastSetRoles     map[string]protocol.ModelRoleConfig
-	conn             *websocket.Conn
+	mu                 sync.Mutex
+	roles              []protocol.ResolvedModelRole
+	listCalls          int
+	sessionListCalls   int
+	refreshModelsCalls []protocol.RefreshHarnessModelsParams
+	lastRefresh        bool
+	lastSetRoles       map[string]protocol.ModelRoleConfig
+	conn               *websocket.Conn
 }
 
 func (m *desktopRolesMockServer) start(t *testing.T) string {
@@ -565,9 +566,32 @@ func (m *desktopRolesMockServer) start(t *testing.T) string {
 							Models: []protocol.ModelInfo{{ID: "gpt-5.3-codex", DisplayName: "GPT-5.3 Codex", Default: true}},
 						},
 						{
+							Kind: protocol.HarnessOMP, DisplayName: "OMP", Available: true,
+						},
+						{
 							Kind: protocol.HarnessOpenCode, DisplayName: "OpenCode", Available: true,
 							Models: []protocol.ModelInfo{{ID: "deepseek-chat", DisplayName: "DeepSeek Chat", Default: true}},
 						},
+					},
+				})
+			case protocol.MethodHarnessRefreshModels:
+				var p protocol.RefreshHarnessModelsParams
+				_ = json.Unmarshal(req.Params, &p)
+				m.mu.Lock()
+				m.refreshModelsCalls = append(m.refreshModelsCalls, p)
+				m.mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.HarnessInfo{
+					{
+						Kind: protocol.HarnessCodex, DisplayName: "Codex", Available: true, CatalogStatus: "ready",
+						Models: []protocol.ModelInfo{{ID: "gpt-5.3-codex", DisplayName: "GPT-5.3 Codex", Default: true}},
+					},
+					{
+						Kind: protocol.HarnessOMP, DisplayName: "OMP", Available: true, CatalogStatus: "ready",
+						Models: []protocol.ModelInfo{{ID: "anthropic/claude-opus-4-6", DisplayName: "Claude Opus 4.6", Provider: "Anthropic", Default: true}},
+					},
+					{
+						Kind: protocol.HarnessOpenCode, DisplayName: "OpenCode", Available: true, CatalogStatus: "ready",
+						Models: []protocol.ModelInfo{{ID: "deepseek-chat", DisplayName: "DeepSeek Chat", Default: true}},
 					},
 				})
 			case protocol.MethodEventsSubscribe:
@@ -586,12 +610,12 @@ func (m *desktopRolesMockServer) start(t *testing.T) string {
 				m.mu.Unlock()
 				sessions := []protocol.Session{
 					{ID: "sess-visible", ProjectID: "proj-1", HostID: "host-roles-live", Title: "Visible Main Session", Harness: protocol.HarnessCodex, LastTurnHarness: protocol.HarnessOMP, Status: protocol.SessionIdle},
-					{ID: "sess-hidden-ephemeral", ProjectID: "proj-1", HostID: "host-roles-live", Title: "Hidden Ephemeral Child", Harness: protocol.HarnessOpenCode, Role: "fast", Ephemeral: true, Status: protocol.SessionStopped},
+					{ID: "sess-hidden-ephemeral", ProjectID: "proj-1", HostID: "host-roles-live", Title: "Hidden Ephemeral Child", Harness: protocol.HarnessOpenCode, Role: "task", Ephemeral: true, Status: protocol.SessionStopped},
 				}
 				if p.IncludeArchived {
 					sessions = append(sessions,
 						protocol.Session{ID: "sess-archived-visible", ProjectID: "proj-1", HostID: "host-roles-live", Title: "Archived Feature Thread", Harness: protocol.HarnessCodex, LastTurnHarness: protocol.HarnessAntigravity, Role: "plan", Archived: true, Status: protocol.SessionStopped},
-						protocol.Session{ID: "sess-archived-ephemeral", ProjectID: "proj-1", HostID: "host-roles-live", Title: "Archived Hidden Child", Harness: protocol.HarnessOpenCode, Role: "fast", Ephemeral: true, Archived: true, Status: protocol.SessionStopped},
+						protocol.Session{ID: "sess-archived-ephemeral", ProjectID: "proj-1", HostID: "host-roles-live", Title: "Archived Hidden Child", Harness: protocol.HarnessOpenCode, Role: "task", Ephemeral: true, Archived: true, Status: protocol.SessionStopped},
 					)
 				}
 				resp, _ = protocol.NewResponse(*req.ID, sessions)
@@ -667,7 +691,7 @@ func TestDesktopLivePoolRolesSyncEphemeralFilterAndSetRoles(t *testing.T) {
 	mock := &desktopRolesMockServer{
 		roles: []protocol.ResolvedModelRole{
 			{
-				Name:            protocol.BuiltinRoleFast,
+				Name:            protocol.BuiltinRoleTask,
 				Builtin:         true,
 				Configured:      true,
 				Target:          protocol.ModelRoleTarget{Harness: protocol.HarnessOpenCode, Model: "deepseek-chat", Effort: "low"},
@@ -723,11 +747,11 @@ func TestDesktopLivePoolRolesSyncEphemeralFilterAndSetRoles(t *testing.T) {
 		t.Fatalf("expected LastTurnHarness=omp propagated onto threadItem, got %+v", visTh)
 	}
 
-	// 2. Open Settings -> Model Roles: shows live hydrated 'deepseek-chat' binding.
+	// 2. Open Settings -> Model Roles: shows live hydrated 'DeepSeek Chat' DisplayName binding.
 	app.openSettings(settingsPageRoles)
 	tt.Frame()
-	if !tt.HasText("deepseek-chat") {
-		t.Fatalf("expected hydrated fast role model 'deepseek-chat' on Roles page; texts=%v", tt.Texts())
+	if !tt.HasText("DeepSeek Chat") {
+		t.Fatalf("expected hydrated task role model 'DeepSeek Chat' on Roles page; texts=%v", tt.Texts())
 	}
 
 	// 3. saveHostRolesAsync calls pool.SetRoles atomically and updates UI.
@@ -743,13 +767,13 @@ func TestDesktopLivePoolRolesSyncEphemeralFilterAndSetRoles(t *testing.T) {
 	for time.Now().Before(deadline) {
 		app.drainAllAsyncAndSync()
 		tt.Frame()
-		if tt.HasText("gpt-5.3-codex") && !app.rolesSaving {
+		if tt.HasText("GPT-5.3 Codex") && !app.rolesSaving {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if !tt.HasText("gpt-5.3-codex") {
-		t.Fatalf("expected saved review role 'gpt-5.3-codex' on Roles page; texts=%v", tt.Texts())
+	if !tt.HasText("GPT-5.3 Codex") {
+		t.Fatalf("expected saved review role 'GPT-5.3 Codex' on Roles page; texts=%v", tt.Texts())
 	}
 
 	// 4. Live NotifyRolesUpdated push from daemon updates HostState.Roles and bumps settingsRev!
@@ -775,6 +799,39 @@ func TestDesktopLivePoolRolesSyncEphemeralFilterAndSetRoles(t *testing.T) {
 	}
 	if !tt.HasText("Fallback: OpenCode") {
 		t.Fatalf("expected live NotifyRolesUpdated fallback badge 'Fallback: OpenCode' on Roles page; texts=%v", tt.Texts())
+	}
+
+	// 5. Auto-fetch live catalog via ui.Watch when viewing an available harness with empty Models.
+	var defaultRole protocol.ResolvedModelRole
+	for _, r := range app.rolesForHost(hostID) {
+		if r.Name == protocol.BuiltinRoleDefault {
+			defaultRole = r
+			break
+		}
+	}
+	app.openRoleEditorForRole(defaultRole)
+	tt.Frame()
+	app.rolesEditorPickerTab = string(protocol.HarnessOMP)
+	app.notifySettings()
+	tt.Frame()
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		app.drainAllAsyncAndSync()
+		tt.Frame()
+		if tt.HasText("Claude Opus 4.6") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !tt.HasText("Claude Opus 4.6") {
+		t.Fatalf("expected auto-fetch to populate OMP 'Claude Opus 4.6' in role picker; texts=%v", tt.Texts())
+	}
+	mock.mu.Lock()
+	refreshCalls := append([]protocol.RefreshHarnessModelsParams(nil), mock.refreshModelsCalls...)
+	mock.mu.Unlock()
+	if len(refreshCalls) == 0 || refreshCalls[0].Harness != protocol.HarnessOMP || refreshCalls[0].Force {
+		t.Fatalf("expected non-forced auto-fetch RPC for OMP, got %+v", refreshCalls)
 	}
 }
 
@@ -919,7 +976,7 @@ func TestArchivedModalEphemeralFilterNoThrashAndRoleUnavailableReasons(t *testin
 	}
 
 	resolved := offlineApp.resolveOfflineRoles("host-local", map[string]protocol.ModelRoleConfig{
-		protocol.BuiltinRoleFast: {
+		protocol.BuiltinRoleTask: {
 			Harness: protocol.HarnessOpenCode,
 			Model:   "deepseek-chat",
 		},
@@ -940,7 +997,7 @@ func TestArchivedModalEphemeralFilterNoThrashAndRoleUnavailableReasons(t *testin
 	if got := byName[protocol.BuiltinRoleDefault].UnavailableReason; got != roleUnavailableNotConfigured {
 		t.Fatalf("unconfigured default role reason = %q, want %q", got, roleUnavailableNotConfigured)
 	}
-	if got := byName[protocol.BuiltinRoleFast].UnavailableReason; got != roleUnavailableHarnessUnavail {
+	if got := byName[protocol.BuiltinRoleTask].UnavailableReason; got != roleUnavailableHarnessUnavail {
 		t.Fatalf("unavailable harness role reason = %q, want %q", got, roleUnavailableHarnessUnavail)
 	}
 	if got := byName[protocol.BuiltinRoleReview].UnavailableReason; got != roleUnavailableModelNotFound {
@@ -955,7 +1012,7 @@ func TestArchivedModalEphemeralFilterNoThrashAndRoleUnavailableReasons(t *testin
 		m := locales.In(loc)
 		for _, roleName := range []string{
 			protocol.BuiltinRoleDefault,
-			protocol.BuiltinRoleFast,
+			protocol.BuiltinRoleTask,
 			protocol.BuiltinRoleReview,
 			protocol.BuiltinRolePlan,
 		} {
@@ -968,5 +1025,281 @@ func TestArchivedModalEphemeralFilterNoThrashAndRoleUnavailableReasons(t *testin
 				t.Fatalf("locale %s role %s leaked raw snake_case code %q in tooltip %q", loc, roleName, r.UnavailableReason, tip)
 			}
 		}
+	}
+}
+
+func TestSettingsModelRolesComposerGradePickerAndTaskMigration(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	app.openSettings(settingsPageRoles)
+	tt := ui.NewTester(app.View, 1380, 920)
+	hostID := app.ensureRolesSelectedHost()
+
+	// 1. Built-in Task role renders updated en-US & zh-CN copy and Settings search matches "task" / "子任务".
+	enMsgs := locales.In("en-US")
+	if !tt.HasText(enMsgs.SettingsRoleTitleTask()) || !tt.HasText(enMsgs.SettingsRoleDescTask()) {
+		t.Fatalf("expected en-US Task role title & description; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Low-latency, low-cost model") {
+		t.Fatalf("obsolete Fast role description still rendered; texts=%v", tt.Texts())
+	}
+
+	app.localeOverride = "zh-CN"
+	app.notifySettings()
+	tt.Frame()
+	zhMsgs := locales.In("zh-CN")
+	if !tt.HasText(zhMsgs.SettingsRoleTitleTask()) || !tt.HasText(zhMsgs.SettingsRoleDescTask()) {
+		t.Fatalf("expected zh-CN Task role title (%q) & description (%q); texts=%v", zhMsgs.SettingsRoleTitleTask(), zhMsgs.SettingsRoleDescTask(), tt.Texts())
+	}
+	app.settingsQuery.Set("子任务")
+	app.notifySettings()
+	tt.Frame()
+	if !tt.HasText(zhMsgs.SettingsPageRoles()) {
+		t.Fatalf("expected zh-CN Settings search for '子任务' to match Model Roles; texts=%v", tt.Texts())
+	}
+
+	app.settingsQuery.Set("")
+	app.localeOverride = "en-US"
+	app.selectSettingsPage(settingsPageRoles)
+	tt.Frame()
+	app.settingsQuery.Set("task")
+	app.notifySettings()
+	tt.Frame()
+	if !tt.HasText("Model Roles") {
+		t.Fatalf("expected en-US Settings search for 'task' to match Model Roles; texts=%v", tt.Texts())
+	}
+	app.settingsQuery.Set("")
+	app.selectSettingsPage(settingsPageRoles)
+	tt.Frame()
+
+	// 2. Legacy "fast" config normalizes cleanly to "task" (and explicit "task" takes precedence).
+	migrated := app.resolveOfflineRoles(hostID, map[string]protocol.ModelRoleConfig{
+		protocol.LegacyBuiltinRoleFast: {
+			Harness: protocol.HarnessOpenCode,
+			Model:   "opencode/big-pickle",
+		},
+	})
+	var foundMigratedTask *protocol.ResolvedModelRole
+	for i := range migrated {
+		if migrated[i].Name == protocol.LegacyBuiltinRoleFast {
+			t.Fatalf("legacy 'fast' leaked into resolved roles: %+v", migrated)
+		}
+		if migrated[i].Name == protocol.BuiltinRoleTask {
+			foundMigratedTask = &migrated[i]
+		}
+	}
+	if foundMigratedTask == nil || !foundMigratedTask.Configured || foundMigratedTask.Target.Model != "opencode/big-pickle" {
+		t.Fatalf("expected legacy 'fast' migrated to configured 'task', got %+v", foundMigratedTask)
+	}
+
+	precedence := app.resolveOfflineRoles(hostID, map[string]protocol.ModelRoleConfig{
+		protocol.LegacyBuiltinRoleFast: {Harness: protocol.HarnessOpenCode, Model: "opencode/big-pickle"},
+		protocol.BuiltinRoleTask:       {Harness: protocol.HarnessCodex, Model: "gpt-5.3-codex"},
+	})
+	for _, r := range precedence {
+		if r.Name == protocol.BuiltinRoleTask && r.Target.Model != "gpt-5.3-codex" {
+			t.Fatalf("expected explicit 'task' to override legacy 'fast', got %+v", r)
+		}
+	}
+
+	canon := canonicalResolvedRoles([]protocol.ResolvedModelRole{
+		{Name: protocol.LegacyBuiltinRoleFast, Configured: true, Target: protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.2-codex"}},
+	})
+	foundCanonTask := false
+	for _, r := range canon {
+		if r.Name == protocol.LegacyBuiltinRoleFast {
+			t.Fatalf("canonicalResolvedRoles did not normalize legacy 'fast': %+v", canon)
+		}
+		if r.Name == protocol.BuiltinRoleTask && r.Configured && r.Target.Model == "gpt-5.2-codex" {
+			foundCanonTask = true
+		}
+	}
+	if !foundCanonTask {
+		t.Fatalf("expected canonicalResolvedRoles to migrate legacy 'fast' to 'task': %+v", canon)
+	}
+
+	// 3. Open editor for unconfigured Task role -> Composer-grade picker auto-opens,
+	//    NO manual model ID TextInput exists, and NO separate harness segmented radio bar exists!
+	var taskRole protocol.ResolvedModelRole
+	for _, r := range app.rolesForHost(hostID) {
+		if r.Name == protocol.BuiltinRoleTask {
+			taskRole = r
+			break
+		}
+	}
+	app.openRoleEditorForRole(taskRole)
+	tt.Frame()
+
+	if !app.rolesEditorModelPicker {
+		t.Fatal("expected unconfigured built-in role editor to auto-open Composer-grade catalog picker")
+	}
+	// Verify zero manual model ID textboxes and zero harness radio buttons.
+	for _, acc := range tt.AccessAll() {
+		if acc.Role == ui.RoleTextField && (strings.Contains(strings.ToLower(acc.Name), "model & harness") || strings.Contains(strings.ToLower(acc.Name), "model id")) {
+			t.Fatalf("manual model ID TextInput must NOT exist in role editor: %+v", acc)
+		}
+		if acc.Role == ui.RoleRadio {
+			for _, hName := range []string{"Codex", "OMP", "OpenCode", "Antigravity", "Droid"} {
+				if acc.Name == hName {
+					t.Fatalf("redundant harness segmented radio %q must NOT exist in role editor", hName)
+				}
+			}
+		}
+	}
+	// Verify all 5 structured harnesses + Starred appear as RoleTab inside the picker (never PTY).
+	for _, tabName := range []string{"Starred", "Codex", "OMP", "OpenCode", "Antigravity", "Droid"} {
+		if _, ok := tt.AccessByRole(ui.RoleTab, tabName); !ok {
+			t.Fatalf("expected RoleTab %q in Composer-grade role catalog picker", tabName)
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTab, "PTY"); ok {
+		t.Fatal("PTY must NEVER appear as a RoleTab in model roles picker")
+	}
+
+	// 4. Switch harness tabs -> displays active tab's models.
+	app.rolesEditorPickerTab = string(protocol.HarnessOpenCode)
+	app.notifySettings()
+	tt.Frame()
+	if !tt.HasText("Big Pickle") || !tt.HasText("Claude Sonnet 4.5") {
+		t.Fatalf("expected OpenCode tab to list Big Pickle and Claude Sonnet 4.5; texts=%v", tt.Texts())
+	}
+	if tt.HasText("GPT-5.3 Codex") {
+		t.Fatalf("Codex model should not appear while browsing OpenCode tab with empty query; texts=%v", tt.Texts())
+	}
+
+	// 5. Cross-harness search from ANY tab (while on OpenCode tab, search "gpt-5" and "gemini").
+	app.rolesEditorModelQuery.Set("gpt-5")
+	tt.Frame()
+	if !tt.HasText("GPT-5.3 Codex") || !tt.HasText("Codex · OpenAI") {
+		t.Fatalf("expected cross-harness search 'gpt-5' from OpenCode tab to surface GPT-5.3 Codex with harness badge; texts=%v", tt.Texts())
+	}
+	// Clear button (✕) appears when query is non-empty and clears query.
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Clear"); !ok {
+		t.Fatalf("expected Clear button in role picker search bar when query is non-empty")
+	}
+	if err := tt.Click("Clear"); err != nil {
+		t.Fatalf("click Clear button: %v", err)
+	}
+	if got := app.rolesEditorModelQuery.Peek(); got != "" {
+		t.Fatalf("Clear button did not empty rolesEditorModelQuery, got %q", got)
+	}
+
+	// Search "pickle" while on Codex tab -> pick "Big Pickle" (which has NO configurable efforts).
+	app.rolesEditorPickerTab = string(protocol.HarnessCodex)
+	app.notifySettings()
+	app.rolesEditorModelQuery.Set("pickle")
+	tt.Frame()
+	if err := tt.Click("Big Pickle"); err != nil {
+		t.Fatalf("click Big Pickle search result: %v", err)
+	}
+	if app.rolesEditorHarness != protocol.HarnessOpenCode || app.rolesEditorModel != "opencode/big-pickle" {
+		t.Fatalf("picking Big Pickle bound harness=%q model=%q, want opencode/opencode/big-pickle", app.rolesEditorHarness, app.rolesEditorModel)
+	}
+	if app.rolesEditorModelPicker {
+		t.Fatal("picking a model should collapse the catalog picker")
+	}
+	// Trigger shows DisplayName ("Big Pickle") + harness badge ("OpenCode"), and NO effort selector renders for model without efforts!
+	if !tt.HasText("Big Pickle") || !tt.HasText("OpenCode") {
+		t.Fatalf("expected trigger button to show 'Big Pickle' and 'OpenCode'; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Reasoning Effort") {
+		t.Fatalf("model without configurable efforts must not display Reasoning Effort options; texts=%v", tt.Texts())
+	}
+	// With picker collapsed, ONLY the Routing Hint textbox exists inside the built-in editor.
+	textFieldCount := 0
+	for _, acc := range tt.AccessAll() {
+		if acc.Role == ui.RoleTextField && acc.Name != "Filter settings…" {
+			textFieldCount++
+			if acc.Name != "Routing Hint" {
+				t.Fatalf("unexpected textbox in built-in role editor: %+v (only Routing Hint allowed)", acc)
+			}
+		}
+	}
+	if textFieldCount != 1 {
+		t.Fatalf("expected exactly 1 textbox (Routing Hint) inside collapsed built-in role editor, got %d", textFieldCount)
+	}
+
+	// 6. Re-open picker via trigger, select Codex GPT-5.3 Codex (efforts: low, medium, high, xhigh),
+	//    verify scoped effort radios, then switch to OpenCode Claude Sonnet 4.5 (efforts: low, medium, high)
+	//    and verify unsupported effort "xhigh" automatically resets!
+	if err := tt.Click("OpenCode · Big Pickle"); err != nil {
+		t.Fatalf("re-open primary model trigger: %v", err)
+	}
+	if !app.rolesEditorModelPicker {
+		t.Fatal("clicking selected model trigger should re-open catalog picker")
+	}
+	app.rolesEditorModelQuery.Set("gpt-5.3")
+	tt.Frame()
+	if err := tt.Click("GPT-5.3 Codex"); err != nil {
+		t.Fatalf("click GPT-5.3 Codex: %v", err)
+	}
+	if app.rolesEditorHarness != protocol.HarnessCodex || app.rolesEditorModel != "gpt-5.3-codex" {
+		t.Fatalf("unexpected Codex binding: %q / %q", app.rolesEditorHarness, app.rolesEditorModel)
+	}
+	// Scoped efforts: Default + Low, Medium, High, XHigh — NOT Max or Off!
+	for _, wantEff := range []string{"Low", "Medium", "High", "XHigh"} {
+		if _, ok := tt.AccessByRole(ui.RoleRadio, wantEff); !ok {
+			t.Fatalf("expected effort radio %q for GPT-5.3 Codex", wantEff)
+		}
+	}
+	for _, forbidEff := range []string{"Max", "Off", "Minimal"} {
+		if _, ok := tt.AccessByRole(ui.RoleRadio, forbidEff); ok {
+			t.Fatalf("unsupported effort radio %q must not appear for GPT-5.3 Codex", forbidEff)
+		}
+	}
+	app.rolesEditorEffort = "xhigh"
+	app.notifySettings()
+	tt.Frame()
+
+	// Switch to OpenCode Claude Sonnet 4.5 (supports low/medium/high only) -> resets unsupported "xhigh" to ""!
+	app.selectRoleEditorCatalogModel(hostID, modelCatalogEntry{
+		Harness:      protocol.HarnessOpenCode,
+		HarnessLabel: "OpenCode",
+		Available:    true,
+		Model:        protocol.ModelInfo{ID: "anthropic/claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", Provider: "Anthropic", Efforts: []string{"low", "medium", "high"}},
+	})
+	tt.Frame()
+	if app.rolesEditorEffort != "" {
+		t.Fatalf("expected unsupported effort 'xhigh' to reset to '' when switching to Sonnet 4.5, got %q", app.rolesEditorEffort)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleRadio, "XHigh"); ok {
+		t.Fatal("unsupported effort 'XHigh' must not appear for OpenCode Claude Sonnet 4.5")
+	}
+
+	// 7. Fallback target uses the exact same Composer-grade picker (NO harness radio bar, NO manual typing).
+	if err := tt.Click("+ Add Fallback"); err != nil {
+		t.Fatalf("click + Add Fallback: %v", err)
+	}
+	if app.rolesEditorFallbackPick != 0 {
+		t.Fatalf("expected fallback slot 0 picker open, got %d", app.rolesEditorFallbackPick)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTab, "Antigravity"); !ok {
+		t.Fatal("expected fallback picker to render Composer-grade Antigravity RoleTab")
+	}
+	app.rolesEditorModelQuery.Set("neon")
+	tt.Frame()
+	if err := tt.Click("Gemini 4 Neon"); err != nil {
+		t.Fatalf("pick fallback Gemini 4 Neon: %v", err)
+	}
+	if len(app.rolesEditorFallbacks) != 1 || app.rolesEditorFallbacks[0].Harness != protocol.HarnessAntigravity || app.rolesEditorFallbacks[0].Model != "gemini-4-neon" {
+		t.Fatalf("unexpected fallback target after pick: %+v", app.rolesEditorFallbacks)
+	}
+	if !tt.HasText("Gemini 4 Neon") || !tt.HasText("Antigravity") {
+		t.Fatalf("expected fallback slot to render DisplayName 'Gemini 4 Neon' and 'Antigravity'; texts=%v", tt.Texts())
+	}
+
+	// 8. Reactive hygiene verification across all picker interactions.
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("Composer-grade role picker untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("Composer-grade role picker owned writes: %v", w)
+	}
+	if st := tt.StaticEffects(); len(st) > 0 {
+		t.Errorf("Composer-grade role picker static effects: %v", st)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("Composer-grade role picker store writes: %v", sw)
 	}
 }

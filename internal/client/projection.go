@@ -388,8 +388,9 @@ const (
 )
 
 type turnStreamTracker struct {
-	samples    []turnStreamSample
-	lastToolAt time.Time
+	samples          []turnStreamSample
+	lastToolAt       time.Time
+	lastRateSampleAt time.Time
 }
 
 func newProjectionStore() *projectionStore {

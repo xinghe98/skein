@@ -36,9 +36,6 @@ func (app *App) initRolesSignals() {
 	if app.rolesEditorNameDraft == nil {
 		app.rolesEditorNameDraft = ui.NewSignal("")
 	}
-	if app.rolesEditorModelDraft == nil {
-		app.rolesEditorModelDraft = ui.NewSignal("")
-	}
 	if app.rolesEditorModelQuery == nil {
 		app.rolesEditorModelQuery = ui.NewSignal("")
 	}
@@ -109,21 +106,28 @@ func (app *App) isRolesHostLocked(hostID string) bool {
 }
 
 // canonicalResolvedRoles returns the 4 canonical built-in roles in stable UI order
-// followed by custom roles sorted alphabetically by slug.
+// followed by custom roles sorted alphabetically by slug. Legacy "fast" entries
+// migrate cleanly to "task" while letting an explicit "task" entry take precedence.
 func canonicalResolvedRoles(raw []protocol.ResolvedModelRole) []protocol.ResolvedModelRole {
 	byName := make(map[string]protocol.ResolvedModelRole, len(raw))
 	for _, r := range raw {
-		norm := protocol.NormalizeRoleName(r.Name)
-		if norm == "" {
+		rawNorm := protocol.NormalizeRoleName(r.Name)
+		canon := protocol.CanonicalRoleName(rawNorm)
+		if canon == "" {
 			continue
 		}
+		if rawNorm == protocol.LegacyBuiltinRoleFast {
+			if _, exists := byName[canon]; exists {
+				continue
+			}
+		}
 		cp := r
-		cp.Name = norm
-		cp.Builtin = protocol.IsBuiltinRole(norm)
+		cp.Name = canon
+		cp.Builtin = protocol.IsBuiltinRole(canon)
 		if len(r.Fallback) > 0 {
 			cp.Fallback = slices.Clone(r.Fallback)
 		}
-		byName[norm] = cp
+		byName[canon] = cp
 	}
 
 	builtins := protocol.BuiltinRoleNames()
@@ -190,7 +194,7 @@ func roleConfigFromResolved(r protocol.ResolvedModelRole) protocol.ModelRoleConf
 func buildRoleConfigMapFromResolved(roles []protocol.ResolvedModelRole) map[string]protocol.ModelRoleConfig {
 	out := make(map[string]protocol.ModelRoleConfig, len(roles))
 	for _, r := range roles {
-		name := protocol.NormalizeRoleName(r.Name)
+		name := protocol.CanonicalRoleName(r.Name)
 		if name == "" {
 			continue
 		}
@@ -272,9 +276,10 @@ func (app *App) resolveOfflineRoles(hostID string, roles map[string]protocol.Mod
 		return true, ""
 	}
 
-	raw := make([]protocol.ResolvedModelRole, 0, len(roles)+4)
-	for rawName, cfg := range roles {
-		name := protocol.NormalizeRoleName(rawName)
+	normalizedRoles := protocol.NormalizeRoleConfigMap(roles)
+	raw := make([]protocol.ResolvedModelRole, 0, len(normalizedRoles)+4)
+	for rawName, cfg := range normalizedRoles {
+		name := protocol.CanonicalRoleName(rawName)
 		if name == "" {
 			continue
 		}
@@ -354,67 +359,274 @@ func (app *App) roleUnavailableReasonTooltip(m locales.Messages, role protocol.R
 	}
 }
 
-func (app *App) roleCatalogEntriesForHost(hostID, query string) []modelCatalogEntry {
+func matchesRoleModelQuery(hi protocol.HarnessInfo, shortName string, mod protocol.ModelInfo, query string) (matched bool, wordStart bool) {
+	if ok, ws := matchesModelQuery(mod, query); ok {
+		return true, ws
+	}
 	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return true, true
+	}
+	fields := []string{
+		strings.ToLower(shortName),
+		strings.ToLower(string(hi.Kind)),
+		strings.ToLower(hi.DisplayName),
+		strings.ToLower(strings.TrimSpace(shortName + " " + mod.DisplayName)),
+		strings.ToLower(strings.TrimSpace(shortName + " " + mod.ID)),
+	}
+	for _, f := range fields {
+		if f == "" {
+			continue
+		}
+		idx := strings.Index(f, q)
+		if idx < 0 {
+			continue
+		}
+		if idx == 0 {
+			return true, true
+		}
+		prev := f[idx-1]
+		if prev == ' ' || prev == '-' || prev == '_' || prev == '/' || prev == '.' {
+			return true, true
+		}
+		matched = true
+	}
+	return matched, false
+}
+
+func (app *App) roleCatalogEntriesForHost(hostID, query string) []modelCatalogEntry {
+	q := strings.TrimSpace(query)
 	catalog := app.harnessCatalogForHost(hostID)
-	entries := make([]modelCatalogEntry, 0, 32)
+	var availStart, availSub, unavailStart, unavailSub []modelCatalogEntry
 	for _, hi := range catalog {
 		if !protocol.IsStructuredHarness(hi.Kind) {
 			continue
 		}
 		_, shortName := harnessMarkAndShortName(hi.Kind)
-		hLabel := strings.TrimSpace(hi.DisplayName)
-		if hLabel == "" {
-			hLabel = shortName
+		hLabel := shortName
+		if strings.TrimSpace(hLabel) == "" {
+			hLabel = strings.TrimSpace(hi.DisplayName)
 		}
 		for _, mod := range hi.Models {
 			if strings.TrimSpace(mod.ID) == "" {
 				continue
 			}
-			if q != "" {
-				hay := strings.ToLower(mod.ID + " " + mod.DisplayName + " " + mod.Provider + " " + string(hi.Kind) + " " + hLabel)
-				if !strings.Contains(hay, q) {
-					continue
-				}
+			ok, ws := matchesRoleModelQuery(hi, hLabel, mod, q)
+			if !ok {
+				continue
 			}
-			entries = append(entries, modelCatalogEntry{
+			entry := modelCatalogEntry{
 				Harness:      hi.Kind,
 				HarnessLabel: hLabel,
 				Available:    hi.Available,
 				Model:        mod,
-			})
-		}
-	}
-	return entries
-}
-
-func (app *App) roleEffortsForSelection(hostID string, harness protocol.HarnessKind, modelID string) []string {
-	trimmedModel := strings.TrimSpace(modelID)
-	if harness != "" && trimmedModel != "" {
-		for _, hi := range app.harnessCatalogForHost(hostID) {
-			if hi.Kind != harness {
+			}
+			if q == "" {
+				availStart = append(availStart, entry)
 				continue
 			}
+			switch {
+			case hi.Available && ws:
+				availStart = append(availStart, entry)
+			case hi.Available:
+				availSub = append(availSub, entry)
+			case ws:
+				unavailStart = append(unavailStart, entry)
+			default:
+				unavailSub = append(unavailSub, entry)
+			}
+		}
+	}
+	out := make([]modelCatalogEntry, 0, len(availStart)+len(availSub)+len(unavailStart)+len(unavailSub))
+	out = append(out, availStart...)
+	out = append(out, availSub...)
+	out = append(out, unavailStart...)
+	out = append(out, unavailSub...)
+	return out
+}
+
+func (app *App) initialRolePickerTab(hostID string, currentHarness protocol.HarnessKind) string {
+	if currentHarness != "" && protocol.IsStructuredHarness(currentHarness) {
+		return string(currentHarness)
+	}
+	catalog := app.harnessCatalogForHost(hostID)
+	pref := app.effectiveComposerHarness()
+	if pref != "" && protocol.IsStructuredHarness(pref) {
+		for _, hi := range catalog {
+			if hi.Kind == pref && hi.Available {
+				return string(pref)
+			}
+		}
+	}
+	for _, hi := range catalog {
+		if protocol.IsStructuredHarness(hi.Kind) && hi.Available && len(hi.Models) > 0 {
+			return string(hi.Kind)
+		}
+	}
+	for _, hi := range catalog {
+		if protocol.IsStructuredHarness(hi.Kind) && hi.Available {
+			return string(hi.Kind)
+		}
+	}
+	return string(protocol.HarnessCodex)
+}
+
+func (app *App) rolePickerFilteredEntries(
+	hostID string,
+	activeTab string,
+	query string,
+) (entries []modelCatalogEntry, tabInfo protocol.HarnessInfo, tabAvailable bool, tabLabel string, crossHarnessSearch bool) {
+	catalog := app.harnessCatalogForHost(hostID)
+	if activeTab == "starred" {
+		tabAvailable = true
+		tabLabel = app.msgs().ModelPickerStarred()
+		tabInfo = protocol.HarnessInfo{Available: true, CatalogStatus: "ready"}
+	} else {
+		targetKind := protocol.HarnessKind(activeTab)
+		_, shortName := harnessMarkAndShortName(targetKind)
+		tabLabel = shortName
+		tabInfo = protocol.HarnessInfo{Kind: targetKind}
+		for _, hi := range catalog {
+			if !protocol.IsStructuredHarness(hi.Kind) {
+				continue
+			}
+			if hi.Kind == targetKind {
+				tabInfo = hi
+				tabAvailable = hi.Available
+				break
+			}
+		}
+	}
+
+	// Non-empty query searches across ALL 5 structured harnesses with word-start hits ranked first.
+	if strings.TrimSpace(query) != "" {
+		return app.roleCatalogEntriesForHost(hostID, query), tabInfo, tabAvailable, tabLabel, true
+	}
+
+	if activeTab == "starred" {
+		for _, hi := range catalog {
+			if !protocol.IsStructuredHarness(hi.Kind) {
+				continue
+			}
+			_, shortName := harnessMarkAndShortName(hi.Kind)
 			for _, mod := range hi.Models {
-				if mod.ID == trimmedModel || strings.EqualFold(mod.DisplayName, trimmedModel) {
-					if len(mod.Efforts) > 0 {
-						out := make([]string, 0, len(mod.Efforts))
-						for _, ef := range mod.Efforts {
-							norm := strings.ToLower(strings.TrimSpace(ef))
-							if norm != "" && protocol.IsValidRoleEffort(norm) {
-								out = append(out, norm)
-							}
-						}
-						if len(out) > 0 {
-							return out
-						}
-					}
-					break
+				if strings.TrimSpace(mod.ID) == "" || !app.isModelStarred(hi.Kind, mod.ID) {
+					continue
+				}
+				entries = append(entries, modelCatalogEntry{
+					Harness:      hi.Kind,
+					HarnessLabel: shortName,
+					Available:    hi.Available,
+					Model:        mod,
+				})
+			}
+		}
+		return entries, tabInfo, tabAvailable, tabLabel, false
+	}
+
+	targetKind := protocol.HarnessKind(activeTab)
+	for _, hi := range catalog {
+		if !protocol.IsStructuredHarness(hi.Kind) || hi.Kind != targetKind {
+			continue
+		}
+		_, shortName := harnessMarkAndShortName(hi.Kind)
+		for _, mod := range hi.Models {
+			if strings.TrimSpace(mod.ID) == "" {
+				continue
+			}
+			entries = append(entries, modelCatalogEntry{
+				Harness:      hi.Kind,
+				HarnessLabel: shortName,
+				Available:    hi.Available,
+				Model:        mod,
+			})
+		}
+		break
+	}
+	return entries, tabInfo, tabAvailable, tabLabel, false
+}
+
+// resolveRoleModelDisplay looks up (harness, modelID) in hostID's live catalog
+// and returns a human-readable display name, matched ModelInfo, whether the model
+// was found in the catalog, and the harness short label.
+func (app *App) resolveRoleModelDisplay(
+	hostID string,
+	harness protocol.HarnessKind,
+	modelID string,
+	fallbackPretty bool,
+) (displayName string, mod protocol.ModelInfo, found bool, harnessLabel string) {
+	_, harnessLabel = harnessMarkAndShortName(harness)
+	trimmed := strings.TrimSpace(modelID)
+	for _, hi := range app.harnessCatalogForHost(hostID) {
+		if hi.Kind != harness {
+			continue
+		}
+		if trimmed != "" {
+			for _, candidate := range hi.Models {
+				if candidate.ID == trimmed ||
+					strings.EqualFold(candidate.ID, trimmed) ||
+					strings.EqualFold(strings.TrimSpace(candidate.DisplayName), trimmed) {
+					return modelPickerDisplayName(candidate), candidate, true, harnessLabel
 				}
 			}
 		}
+		break
 	}
-	return []string{"low", "medium", "high", "xhigh"}
+	if trimmed == "" {
+		return harnessLabel, protocol.ModelInfo{ID: string(harness), DisplayName: harnessLabel}, false, harnessLabel
+	}
+	if fallbackPretty {
+		if pretty := prettyModelName(trimmed); pretty != "" {
+			return pretty, protocol.ModelInfo{ID: trimmed, DisplayName: pretty}, false, harnessLabel
+		}
+	}
+	return trimmed, protocol.ModelInfo{ID: trimmed, DisplayName: trimmed}, false, harnessLabel
+}
+
+func normalizeRoleEfforts(efforts []string) []string {
+	if len(efforts) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(efforts))
+	for _, ef := range efforts {
+		norm := strings.ToLower(strings.TrimSpace(ef))
+		if norm != "" && protocol.IsValidRoleEffort(norm) && !slices.Contains(out, norm) {
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
+func (app *App) roleEffortsForSelection(hostID string, harness protocol.HarnessKind, modelID string) []string {
+	if harness == "" {
+		return nil
+	}
+	trimmedModel := strings.TrimSpace(modelID)
+	for _, hi := range app.harnessCatalogForHost(hostID) {
+		if hi.Kind != harness {
+			continue
+		}
+		if trimmedModel != "" {
+			for _, mod := range hi.Models {
+				if mod.ID == trimmedModel ||
+					strings.EqualFold(mod.ID, trimmedModel) ||
+					strings.EqualFold(strings.TrimSpace(mod.DisplayName), trimmedModel) {
+					return normalizeRoleEfforts(mod.Efforts)
+				}
+			}
+			return nil
+		}
+		for _, mod := range hi.Models {
+			if mod.Default {
+				return normalizeRoleEfforts(mod.Efforts)
+			}
+		}
+		if len(hi.Models) > 0 {
+			return normalizeRoleEfforts(hi.Models[0].Efforts)
+		}
+		return nil
+	}
+	return nil
 }
 
 // -----------------------------------------------------------------------------
@@ -489,10 +701,11 @@ func (app *App) saveHostRolesWithToastAsync(
 	}
 	hid := app.resolveRolesHostID(hostID)
 
-	normalizedMap := make(map[string]protocol.ModelRoleConfig, len(roles))
+	canonicalInput := protocol.NormalizeRoleConfigMap(roles)
+	normalizedMap := make(map[string]protocol.ModelRoleConfig, len(canonicalInput))
 	customCount := 0
-	for rawName, cfg := range roles {
-		name := protocol.NormalizeRoleName(rawName)
+	for rawName, cfg := range canonicalInput {
+		name := protocol.CanonicalRoleName(rawName)
 		if err := cfg.Validate(name); err != nil {
 			errText := app.localizeRPCError(err)
 			app.rolesErr = errText
@@ -625,6 +838,7 @@ func (app *App) closeRoleEditor() {
 	app.rolesEditorEphemeral = false
 	app.rolesEditorFallbacks = nil
 	app.rolesEditorModelPicker = false
+	app.rolesEditorPickerTab = ""
 	app.rolesEditorFallbackPick = -1
 	app.rolesEditorErr = ""
 	if app.rolesEditorModelQuery != nil {
@@ -634,16 +848,17 @@ func (app *App) closeRoleEditor() {
 
 func (app *App) openRoleEditorForRole(role protocol.ResolvedModelRole) {
 	app.initRolesSignals()
-	normName := protocol.NormalizeRoleName(role.Name)
+	hid := app.ensureRolesSelectedHost()
+	normName := protocol.CanonicalRoleName(role.Name)
 	app.rolesEditorOpen = true
 	app.rolesEditorIsNew = false
 	app.rolesEditorName = normName
 	app.rolesEditorNameDraft.Set(normName)
 	app.rolesEditorHarness = role.Target.Harness
 	app.rolesEditorModel = strings.TrimSpace(role.Target.Model)
-	app.rolesEditorModelDraft.Set(app.rolesEditorModel)
 	app.rolesEditorModelQuery.Set("")
-	app.rolesEditorModelPicker = false
+	app.rolesEditorModelPicker = !role.Configured || role.Target.Harness == ""
+	app.rolesEditorPickerTab = app.initialRolePickerTab(hid, role.Target.Harness)
 	app.rolesEditorEffort = strings.ToLower(strings.TrimSpace(role.Target.Effort))
 	app.rolesEditorAccessMode = role.AccessMode
 	app.rolesEditorWhenDraft.Set(strings.TrimSpace(role.When))
@@ -657,15 +872,16 @@ func (app *App) openRoleEditorForRole(role protocol.ResolvedModelRole) {
 
 func (app *App) openNewCustomRoleEditor() {
 	app.initRolesSignals()
+	hid := app.ensureRolesSelectedHost()
 	app.rolesEditorOpen = true
 	app.rolesEditorIsNew = true
 	app.rolesEditorName = ""
 	app.rolesEditorNameDraft.Set("")
 	app.rolesEditorHarness = ""
 	app.rolesEditorModel = ""
-	app.rolesEditorModelDraft.Set("")
 	app.rolesEditorModelQuery.Set("")
 	app.rolesEditorModelPicker = true
+	app.rolesEditorPickerTab = app.initialRolePickerTab(hid, "")
 	app.rolesEditorEffort = ""
 	app.rolesEditorAccessMode = ""
 	app.rolesEditorWhenDraft.Set("")
@@ -680,11 +896,15 @@ func (app *App) openNewCustomRoleEditor() {
 func (app *App) selectRoleEditorCatalogModel(hostID string, entry modelCatalogEntry) {
 	app.rolesEditorHarness = entry.Harness
 	app.rolesEditorModel = strings.TrimSpace(entry.Model.ID)
-	ensureString(&app.rolesEditorModelDraft).Set(app.rolesEditorModel)
+	app.rolesEditorPickerTab = string(entry.Harness)
 	app.rolesEditorModelPicker = false
 	app.rolesEditorErr = ""
+	ensureString(&app.rolesEditorModelQuery).Set("")
 	if app.rolesEditorEffort != "" {
 		allowed := app.roleEffortsForSelection(hostID, app.rolesEditorHarness, app.rolesEditorModel)
+		if len(allowed) == 0 && len(entry.Model.Efforts) > 0 {
+			allowed = normalizeRoleEfforts(entry.Model.Efforts)
+		}
 		if !slices.Contains(allowed, app.rolesEditorEffort) {
 			app.rolesEditorEffort = ""
 		}
@@ -692,14 +912,25 @@ func (app *App) selectRoleEditorCatalogModel(hostID string, entry modelCatalogEn
 	app.notifySettings()
 }
 
-func (app *App) selectRoleEditorFallbackCatalogModel(idx int, entry modelCatalogEntry) {
+func (app *App) selectRoleEditorFallbackCatalogModel(hostID string, idx int, entry modelCatalogEntry) {
 	if idx < 0 || idx >= len(app.rolesEditorFallbacks) {
 		return
 	}
 	app.rolesEditorFallbacks[idx].Harness = entry.Harness
 	app.rolesEditorFallbacks[idx].Model = strings.TrimSpace(entry.Model.ID)
+	if ef := strings.ToLower(strings.TrimSpace(app.rolesEditorFallbacks[idx].Effort)); ef != "" {
+		allowed := app.roleEffortsForSelection(hostID, entry.Harness, app.rolesEditorFallbacks[idx].Model)
+		if len(allowed) == 0 && len(entry.Model.Efforts) > 0 {
+			allowed = normalizeRoleEfforts(entry.Model.Efforts)
+		}
+		if !slices.Contains(allowed, ef) {
+			app.rolesEditorFallbacks[idx].Effort = ""
+		}
+	}
+	app.rolesEditorPickerTab = string(entry.Harness)
 	app.rolesEditorFallbackPick = -1
 	app.rolesEditorErr = ""
+	ensureString(&app.rolesEditorModelQuery).Set("")
 	app.notifySettings()
 }
 
@@ -710,9 +941,9 @@ func (app *App) submitRoleEditorSave(hostID string) bool {
 	hid := app.resolveRolesHostID(hostID)
 	m := app.msgs()
 
-	roleName := protocol.NormalizeRoleName(app.rolesEditorName)
+	roleName := protocol.CanonicalRoleName(app.rolesEditorName)
 	if app.rolesEditorIsNew {
-		roleName = protocol.NormalizeRoleName(ensureString(&app.rolesEditorNameDraft).Peek())
+		roleName = protocol.CanonicalRoleName(ensureString(&app.rolesEditorNameDraft).Peek())
 	}
 	if err := protocol.ValidateRoleName(roleName); err != nil {
 		app.rolesEditorErr = app.localizeRPCError(err)
@@ -740,7 +971,7 @@ func (app *App) submitRoleEditorSave(hostID string) bool {
 		}
 	}
 
-	modelID := strings.TrimSpace(ensureString(&app.rolesEditorModelDraft).Peek())
+	modelID := strings.TrimSpace(app.rolesEditorModel)
 	harness := protocol.HarnessKind(strings.ToLower(strings.TrimSpace(string(app.rolesEditorHarness))))
 	if !protocol.IsBuiltinRole(roleName) && harness == "" {
 		app.rolesEditorErr = m.SettingsRoleErrCustomTargetRequired()
@@ -791,7 +1022,7 @@ func (app *App) clearBuiltinRole(hostID, roleName string) {
 	if app == nil || app.rolesSaving {
 		return
 	}
-	normName := protocol.NormalizeRoleName(roleName)
+	normName := protocol.CanonicalRoleName(roleName)
 	if !protocol.IsBuiltinRole(normName) {
 		return
 	}
@@ -805,7 +1036,7 @@ func (app *App) deleteCustomRole(hostID, roleName string) {
 	if app == nil || app.rolesSaving {
 		return
 	}
-	normName := protocol.NormalizeRoleName(roleName)
+	normName := protocol.CanonicalRoleName(roleName)
 	if normName == "" || protocol.IsBuiltinRole(normName) {
 		return
 	}
@@ -820,11 +1051,11 @@ func (app *App) deleteCustomRole(hostID, roleName string) {
 // -----------------------------------------------------------------------------
 
 func localizedBuiltinRoleCopy(m locales.Messages, name string) (title, desc string) {
-	switch protocol.NormalizeRoleName(name) {
+	switch protocol.CanonicalRoleName(name) {
 	case protocol.BuiltinRoleDefault:
 		return m.SettingsRoleTitleDefault(), m.SettingsRoleDescDefault()
-	case protocol.BuiltinRoleFast:
-		return m.SettingsRoleTitleFast(), m.SettingsRoleDescFast()
+	case protocol.BuiltinRoleTask:
+		return m.SettingsRoleTitleTask(), m.SettingsRoleDescTask()
 	case protocol.BuiltinRoleReview:
 		return m.SettingsRoleTitleReview(), m.SettingsRoleDescReview()
 	case protocol.BuiltinRolePlan:
@@ -898,12 +1129,20 @@ func roleFallbacksSignature(fbs []protocol.ModelRoleTarget) string {
 func (app *App) renderSettingsRolesPage(_ ThemeSpec) {
 	m := app.msgs()
 
-	// Escape closes the inline role editor cleanly without closing Settings.
+	// Escape collapses an open model catalog picker first, then closes the inline
+	// role editor cleanly without closing Settings.
 	ui.Show(func() bool {
 		app.settingsRev.Get()
 		return app.rolesEditorOpen
 	}, func() {
 		ui.Shortcut(0, ui.KeyEscape, func() {
+			if app.rolesEditorModelPicker || app.rolesEditorFallbackPick >= 0 {
+				app.rolesEditorModelPicker = false
+				app.rolesEditorFallbackPick = -1
+				ensureString(&app.rolesEditorModelQuery).Set("")
+				app.notifySettings()
+				return
+			}
 			app.closeRoleEditor()
 			app.notifySettings()
 		})
@@ -928,9 +1167,9 @@ func (app *App) renderSettingsRolesPage(_ ThemeSpec) {
 					s.NoShrink(true),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Gap(SpaceTight),
-					s.Padding(SpaceTight, Space3),
-					s.Radius(RadiusLG),
+					s.Gap(Space1),
+					s.Padding(4, 10),
+					s.Radius(RadiusMD),
 					s.BorderWidth(1),
 					s.Background(s.Palette.Surface),
 					s.BorderColor(func() s.Color {
@@ -944,8 +1183,8 @@ func (app *App) renderSettingsRolesPage(_ ThemeSpec) {
 				)
 			refreshBtn.Children(func() {
 				ui.Icon(iconRefreshCw).Style(
-					s.Width(13),
-					s.Height(13),
+					s.Width(12),
+					s.Height(12),
 					s.TextColor(s.Palette.TextMuted),
 					s.GroupHover(s.TextColor(s.Palette.Text)),
 				)
@@ -978,7 +1217,8 @@ func (app *App) renderSettingsRolesPage(_ ThemeSpec) {
 					}
 					return customCnt >= protocol.MaxCustomRoles
 				}).
-				Style(s.Padding(SpaceTight, Space3)).
+				KeepFocus().
+				Style(s.FontSize(12), s.Padding(4, 10)).
 				OnClick(func() {
 					app.ensureRolesSelectedHost()
 					app.openNewCustomRoleEditor()
@@ -1038,7 +1278,7 @@ func (app *App) renderSettingsRolesPage(_ ThemeSpec) {
 						Label(hs.Host.Name).
 						KeepFocus().
 						Style(
-							s.Padding(Space1, SpaceSnug),
+							s.Padding(3, 9),
 							s.Gap(Space1),
 							s.Align(s.Center),
 							s.Radius(RadiusMD),
@@ -1162,7 +1402,7 @@ func (app *App) renderSettingsRolesPage(_ ThemeSpec) {
 			}
 		}
 
-		// Built-in Roles group (4 canonical slots: default, fast, review, plan)
+		// Built-in Roles group (4 canonical slots: default, task, review, plan)
 		renderSettingsSection("roles-builtin", curMsgs.SettingsRolesSecBuiltin(), curMsgs.SettingsRolesSecBuiltinHint(), func() {
 			renderSettingsGroup("roles-builtin", func() {
 				for i, role := range builtinRoles {
@@ -1190,7 +1430,7 @@ func (app *App) renderSettingsRolesPage(_ ThemeSpec) {
 							ui.Button(curMsgs.SettingsRolesAddBtn()).Key("btn-roles-custom-empty-add").
 								Disabled(k.locked || k.saving).
 								KeepFocus().
-								Style(s.Padding(4, 10)).
+								Style(s.FontSize(12), s.Padding(3, 9)).
 								OnClick(func() {
 									app.ensureRolesSelectedHost()
 									app.openNewCustomRoleEditor()
@@ -1260,7 +1500,7 @@ func (app *App) renderRoleListRow(
 	ui.Row().Key("settings-role-row-"+role.Name).
 		Style(
 			s.Width(s.Fill),
-			s.MinHeight(56),
+			s.MinHeight(52),
 			s.Padding(Space3, Space4),
 			s.Gap(Space3),
 			s.Align(s.Center),
@@ -1311,12 +1551,13 @@ func (app *App) renderRoleListRow(
 			// Right column: Current binding readout + status badge + edit/delete actions
 			ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(Space2), s.Wrap(true)).Children(func() {
 				if hasBinding {
-					_, hLabel := harnessMarkAndShortName(displayTarget.Harness)
-					modelText := strings.TrimSpace(displayTarget.Model)
-					if modelText == "" {
-						modelText = hLabel
+					displayName, modInfo, _, hLabel := app.resolveRoleModelDisplay(hostID, displayTarget.Harness, displayTarget.Model, false)
+					tipText := hLabel + " · " + displayName
+					if rawID := strings.TrimSpace(displayTarget.Model); rawID != "" && !strings.EqualFold(rawID, displayName) {
+						tipText += " (" + rawID + ")"
 					}
 					ui.Row().Key("role-binding-"+role.Name).
+						Tooltip(tipText).
 						Style(
 							s.Align(s.Center),
 							s.Gap(Space1),
@@ -1327,17 +1568,42 @@ func (app *App) renderRoleListRow(
 							s.BorderColor(spec.Tokens.HairlineBorder),
 						).
 						Children(func() {
-							renderBrandLogo(protocol.ResolveHarnessBrand(displayTarget.Harness), 14).
-								Label(hLabel).
-								Tooltip(hLabel).
+							renderBrandLogo(protocol.ResolveModelBrand(displayTarget.Model, modInfo.DisplayName, modInfo.Provider, displayTarget.Harness), 14).
+								Label(displayName).
+								Tooltip(tipText).
 								Style(s.TextColor(s.Palette.Text))
-							ui.Text(modelText).Style(
-								s.Font("monospace"),
-								s.FontSize(11.5),
+							ui.Text(func() string {
+								app.settingsRev.Get()
+								app.overlayRev.Get()
+								dn, _, _, _ := app.resolveRoleModelDisplay(hostID, displayTarget.Harness, displayTarget.Model, false)
+								return dn
+							}).Style(
+								s.FontSize(12),
+								s.FontWeight(s.Medium),
 								s.SingleLine(true),
 								s.MaxWidth(200),
 								s.TextColor(s.Palette.Text),
-							).TruncateMiddle().Tooltip(hLabel + " · " + modelText)
+							).TruncateMiddle().Tooltip(tipText)
+							if strings.TrimSpace(displayTarget.Model) != "" {
+								ui.Row().Style(
+									s.Align(s.Center),
+									s.Gap(SpaceHair+1),
+									s.Padding(1, SpaceTight),
+									s.Radius(RadiusPill),
+									s.Background(spec.Tokens.CardBg),
+									s.BorderWidth(1),
+									s.BorderColor(spec.Tokens.HairlineBorder),
+									s.NoShrink(true),
+								).Children(func() {
+									renderBrandLogo(protocol.ResolveHarnessBrand(displayTarget.Harness), 11).
+										Style(s.TextColor(s.Palette.TextMuted))
+									ui.Text(hLabel).Style(
+										s.FontSize(10.5),
+										s.SingleLine(true),
+										s.TextColor(s.Palette.TextMuted),
+									)
+								})
+							}
 							if ef := strings.TrimSpace(displayTarget.Effort); ef != "" {
 								ui.Text(app.effortDisplayName(ef)).Style(
 									s.FontSize(10.5),
@@ -1393,7 +1659,7 @@ func (app *App) renderRoleListRow(
 				ui.Button(editLabel).Key("btn-role-edit-" + role.Name).
 					Disabled(disabled).
 					KeepFocus().
-					Style(s.Padding(4, 10)).
+					Style(s.FontSize(12), s.Padding(3, 9)).
 					OnClick(func() {
 						if isEditing {
 							app.closeRoleEditor()
@@ -1407,7 +1673,7 @@ func (app *App) renderRoleListRow(
 					ui.Button(m.SettingsRoleDeleteBtn()).Key("btn-role-delete-" + role.Name).
 						Disabled(disabled).
 						KeepFocus().
-						Style(s.Padding(4, 10)).
+						Style(s.FontSize(12), s.Padding(3, 9)).
 						OnClick(func() {
 							app.deleteCustomRole(hostID, role.Name)
 						})
@@ -1423,12 +1689,6 @@ func (app *App) renderRoleInlineEditor(
 	role protocol.ResolvedModelRole,
 ) {
 	isNew := app.rolesEditorIsNew
-	efforts := app.roleEffortsForSelection(hostID, app.rolesEditorHarness, app.rolesEditorModel)
-	effortOpts := make([]segmentedOption, 0, len(efforts)+1)
-	effortOpts = append(effortOpts, segmentedOption{ID: "", Label: m.SettingsRoleEditorEffortDefault()})
-	for _, ef := range efforts {
-		effortOpts = append(effortOpts, segmentedOption{ID: ef, Label: app.effortDisplayName(ef)})
-	}
 
 	accessOpts := []segmentedOption{
 		{ID: "", Label: m.SettingsRoleEditorAccessDefault()},
@@ -1436,12 +1696,6 @@ func (app *App) renderRoleInlineEditor(
 		{ID: string(protocol.AccessAsk), Label: m.ComposerAccessSupervised()},
 		{ID: string(protocol.AccessAutoEdit), Label: m.ComposerAccessEdits()},
 		{ID: string(protocol.AccessFullAuto), Label: m.ComposerAccessFull()},
-	}
-
-	harnessOpts := make([]segmentedOption, 0, len(structuredHarnesses))
-	for _, hk := range structuredHarnesses {
-		_, shortName := harnessMarkAndShortName(hk)
-		harnessOpts = append(harnessOpts, segmentedOption{ID: string(hk), Label: shortName})
 	}
 
 	ui.Column().Key("roles-inline-editor").
@@ -1470,68 +1724,168 @@ func (app *App) renderRoleInlineEditor(
 				})
 			}
 
-			// 2. Primary Model & Harness selection (cross-harness catalog + direct harness/manual fallback)
+			// 2. Primary Model & Harness selection (Composer-grade searchable trigger + catalog)
 			ui.Column().Style(s.Width(s.Fill), s.Gap(Space2)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space2), s.Wrap(true)).Children(func() {
-					ui.Text(m.SettingsRoleEditorModelLabel()).Style(
-						s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text), s.Grow(1),
-					)
-					pickerBtnLabel := m.SettingsRoleEditorPickModelBtn()
-					if app.rolesEditorModelPicker {
-						pickerBtnLabel = m.SettingsRoleEditorHidePickerBtn()
-					}
-					ui.Button(pickerBtnLabel).Key("btn-role-primary-picker").
-						KeepFocus().
-						Style(s.Padding(4, 10)).
-						OnClick(func() {
-							app.rolesEditorModelPicker = !app.rolesEditorModelPicker
-							if app.rolesEditorModelPicker {
-								app.rolesEditorFallbackPick = -1
-								app.rolesEditorModelQuery.Set("")
-							}
-							app.notifySettings()
-						})
-				})
+				ui.Text(m.SettingsRoleEditorModelLabel()).Style(
+					s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text),
+				)
 
-				// Direct harness selection bar
-				renderSegmentedControl("role-editor-harness", harnessOpts, func() string {
-					app.settingsRev.Get()
-					return string(app.rolesEditorHarness)
-				}, func(next string) {
-					app.rolesEditorHarness = protocol.HarnessKind(next)
-					app.rolesEditorErr = ""
+				hasTarget := app.rolesEditorHarness != ""
+				var triggerDisplay, triggerHarnessLabel, triggerAccLabel string
+				var triggerMod protocol.ModelInfo
+				if hasTarget {
+					triggerDisplay, triggerMod, _, triggerHarnessLabel = app.resolveRoleModelDisplay(
+						hostID, app.rolesEditorHarness, app.rolesEditorModel, true,
+					)
+					triggerAccLabel = triggerHarnessLabel + " · " + triggerDisplay
+				} else {
+					triggerAccLabel = m.SettingsRoleEditorPickModelBtn()
+				}
+				triggerBorder := spec.Tokens.HairlineBorder
+				if app.rolesEditorModelPicker {
+					triggerBorder = s.Palette.Accent.Alpha(0.65)
+				}
+				chevron := "▾"
+				if app.rolesEditorModelPicker {
+					chevron = "▴"
+				}
+
+				triggerBtn := ui.ButtonBase().Key("btn-role-primary-picker").
+					Role(ui.RoleButton).
+					Label(triggerAccLabel).
+					Tooltip(triggerAccLabel).
+					KeepFocus().
+					Style(
+						s.Width(s.Fill),
+						s.MinHeight(34),
+						s.Padding(5, 10),
+						s.Gap(Space2),
+						s.Align(s.Center),
+						s.Radius(RadiusMD),
+						s.BorderWidth(1),
+						s.Background(spec.Tokens.CardBg),
+						s.BorderColor(triggerBorder),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+						s.Pressed(s.Background(s.Palette.SurfacePressed)),
+						transitionInteractiveColors().attr(),
+					)
+				triggerBtn.Children(func() {
+					if hasTarget {
+						renderBrandLogo(protocol.ResolveModelBrand(app.rolesEditorModel, triggerMod.DisplayName, triggerMod.Provider, app.rolesEditorHarness), 15).
+							Style(s.TextColor(s.Palette.Text))
+						ui.Text(func() string {
+							app.settingsRev.Get()
+							app.overlayRev.Get()
+							dn, _, _, _ := app.resolveRoleModelDisplay(hostID, app.rolesEditorHarness, app.rolesEditorModel, true)
+							return dn
+						}).Style(
+							s.FontSize(12.5),
+							s.FontWeight(s.Medium),
+							s.SingleLine(true),
+							s.Grow(1),
+							s.MinWidth(0),
+							s.TextColor(s.Palette.Text),
+						).TruncateMiddle()
+						ui.Row().Style(
+							s.Align(s.Center),
+							s.Gap(SpaceHair+1),
+							s.Padding(1, SpaceTight),
+							s.Radius(RadiusPill),
+							s.Background(spec.Tokens.TrayBg),
+							s.BorderWidth(1),
+							s.BorderColor(spec.Tokens.HairlineBorder),
+							s.NoShrink(true),
+						).Children(func() {
+							renderBrandLogo(protocol.ResolveHarnessBrand(app.rolesEditorHarness), 12).
+								Style(s.TextColor(s.Palette.TextMuted))
+							ui.Text(triggerHarnessLabel).Style(
+								s.FontSize(10.5),
+								s.SingleLine(true),
+								s.TextColor(s.Palette.TextMuted),
+							)
+						})
+					} else {
+						ui.Text(m.SettingsRoleEditorPickModelBtn()).Style(
+							s.FontSize(12),
+							s.SingleLine(true),
+							s.Grow(1),
+							s.MinWidth(0),
+							s.TextColor(s.Palette.TextMuted),
+						)
+					}
+					ui.Text(chevron).Style(
+						s.FontSize(10),
+						s.SingleLine(true),
+						s.NoShrink(true),
+						s.TextColor(s.Palette.TextMuted),
+					)
+				})
+				triggerBtn.OnClick(func() {
+					app.rolesEditorModelPicker = !app.rolesEditorModelPicker
+					if app.rolesEditorModelPicker {
+						app.rolesEditorFallbackPick = -1
+						app.rolesEditorPickerTab = app.initialRolePickerTab(hostID, app.rolesEditorHarness)
+						ensureString(&app.rolesEditorModelQuery).Set("")
+					} else {
+						ensureString(&app.rolesEditorModelQuery).Set("")
+					}
 					app.notifySettings()
 				})
 
-				// Manual model ID input (synced automatically when picking from catalog)
-				ui.TextInput(app.rolesEditorModelDraft).
-					Placeholder(m.SettingsRoleEditorManualModelPlaceholder()).
-					Key("roles-editor-model-input").
-					Label(m.SettingsRoleEditorModelLabel()).
-					OnChange(func() {
-						app.rolesEditorModel = strings.TrimSpace(app.rolesEditorModelDraft.Peek())
-					}).
-					Style(s.Width(s.Fill))
-
-				// Cross-harness aggregated catalog picker (when toggled open)
+				// Composer-grade tabbed & searchable catalog picker (when toggled open)
 				if app.rolesEditorModelPicker {
-					app.renderRoleCatalogPickerPanel(spec, m, hostID, "primary", func(entry modelCatalogEntry) {
-						app.selectRoleEditorCatalogModel(hostID, entry)
-					})
+					app.renderRoleCatalogPickerPanel(
+						spec, m, hostID, "primary",
+						app.rolesEditorHarness, app.rolesEditorModel,
+						func(entry modelCatalogEntry) {
+							app.selectRoleEditorCatalogModel(hostID, entry)
+						},
+					)
 				}
 			})
 
-			// 3. Reasoning Effort selector
-			ui.Column().Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
-				ui.Text(m.SettingsRoleEditorEffortLabel()).Style(
-					s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text),
-				)
-				renderSegmentedControl("role-editor-effort", effortOpts, func() string {
-					app.settingsRev.Get()
-					return app.rolesEditorEffort
-				}, func(next string) {
-					app.rolesEditorEffort = next
-					app.notifySettings()
+			// 3. Reasoning Effort selector (dynamically scoped to selected model's catalog efforts)
+			type roleEffortSectionKey struct {
+				effortsSig string
+				showReset  bool
+				locale     string
+			}
+			ui.DynamicOn(func() roleEffortSectionKey {
+				app.settingsRev.Get()
+				app.overlayRev.Get()
+				app.shellRev.Get()
+				efforts := app.roleEffortsForSelection(hostID, app.rolesEditorHarness, app.rolesEditorModel)
+				return roleEffortSectionKey{
+					effortsSig: strings.Join(efforts, "|"),
+					showReset:  len(efforts) == 0 && app.rolesEditorEffort != "",
+					locale:     app.effectiveLocale(),
+				}
+			}, func(ek roleEffortSectionKey) {
+				if ek.effortsSig == "" && !ek.showReset {
+					return
+				}
+				curMsgs := app.msgs()
+				var efforts []string
+				if ek.effortsSig != "" {
+					efforts = strings.Split(ek.effortsSig, "|")
+				}
+				effortOpts := make([]segmentedOption, 0, len(efforts)+1)
+				effortOpts = append(effortOpts, segmentedOption{ID: "", Label: curMsgs.SettingsRoleEditorEffortDefault()})
+				for _, ef := range efforts {
+					effortOpts = append(effortOpts, segmentedOption{ID: ef, Label: app.effortDisplayName(ef)})
+				}
+				ui.Column().Key("roles-editor-effort-section").Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
+					ui.Text(curMsgs.SettingsRoleEditorEffortLabel()).Style(
+						s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text),
+					)
+					renderSegmentedControl("role-editor-effort", effortOpts, func() string {
+						app.settingsRev.Get()
+						return app.rolesEditorEffort
+					}, func(next string) {
+						app.rolesEditorEffort = next
+						app.notifySettings()
+					})
 				})
 			})
 
@@ -1587,13 +1941,14 @@ func (app *App) renderRoleInlineEditor(
 					if len(app.rolesEditorFallbacks) < protocol.MaxRoleFallbacks {
 						ui.Button(m.SettingsRoleEditorFallbackAddBtn()).Key("btn-role-fallback-add").
 							KeepFocus().
-							Style(s.Padding(3, 9)).
+							Style(s.FontSize(11.5), s.Padding(2, 8)).
 							OnClick(func() {
 								nextIdx := len(app.rolesEditorFallbacks)
 								app.rolesEditorFallbacks = append(app.rolesEditorFallbacks, protocol.ModelRoleTarget{})
 								app.rolesEditorModelPicker = false
 								app.rolesEditorFallbackPick = nextIdx
-								app.rolesEditorModelQuery.Set("")
+								app.rolesEditorPickerTab = app.initialRolePickerTab(hostID, "")
+								ensureString(&app.rolesEditorModelQuery).Set("")
 								app.notifySettings()
 							})
 					}
@@ -1627,7 +1982,8 @@ func (app *App) renderRoleInlineEditor(
 				}
 				ui.PrimaryButton(saveLbl).Key("btn-role-editor-save").
 					Disabled(app.rolesSaving).
-					Style(s.Padding(5, 14)).
+					KeepFocus().
+					Style(s.FontSize(12), s.Padding(4, 12)).
 					OnClick(func() {
 						app.submitRoleEditorSave(hostID)
 					})
@@ -1636,7 +1992,7 @@ func (app *App) renderRoleInlineEditor(
 					ui.Button(m.SettingsRoleClearBtn()).Key("btn-role-editor-clear").
 						Disabled(app.rolesSaving).
 						KeepFocus().
-						Style(s.Padding(5, 12)).
+						Style(s.FontSize(12), s.Padding(4, 10)).
 						OnClick(func() {
 							app.clearBuiltinRole(hostID, role.Name)
 						})
@@ -1645,7 +2001,7 @@ func (app *App) renderRoleInlineEditor(
 				ui.Button(m.SettingsRoleCancelBtn()).Key("btn-role-editor-cancel").
 					Disabled(app.rolesSaving).
 					KeepFocus().
-					Style(s.Padding(5, 12)).
+					Style(s.FontSize(12), s.Padding(4, 10)).
 					OnClick(func() {
 						app.closeRoleEditor()
 						app.notifySettings()
@@ -1679,21 +2035,41 @@ func (app *App) renderRoleFallbackSlotRow(
 					s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted),
 				)
 				if fb.Harness != "" {
-					_, hLabel := harnessMarkAndShortName(fb.Harness)
-					renderBrandLogo(protocol.ResolveHarnessBrand(fb.Harness), 13).
-						Label(hLabel).
+					displayName, modInfo, _, hLabel := app.resolveRoleModelDisplay(hostID, fb.Harness, fb.Model, true)
+					renderBrandLogo(protocol.ResolveModelBrand(fb.Model, modInfo.DisplayName, modInfo.Provider, fb.Harness), 14).
+						Label(displayName).
 						Style(s.TextColor(s.Palette.Text))
-					summary := hLabel
-					if strings.TrimSpace(fb.Model) != "" {
-						summary += " · " + strings.TrimSpace(fb.Model)
-					}
-					if strings.TrimSpace(fb.Effort) != "" {
-						summary += " · " + app.effortDisplayName(fb.Effort)
-					}
-					ui.Text(summary).Style(
-						s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true),
+					ui.Text(func() string {
+						app.settingsRev.Get()
+						app.overlayRev.Get()
+						dn, _, _, _ := app.resolveRoleModelDisplay(hostID, fb.Harness, fb.Model, true)
+						return dn
+					}).Style(
+						s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true),
 						s.Grow(1), s.MinWidth(0), s.TextColor(s.Palette.Text),
 					).TruncateMiddle()
+					ui.Row().Style(
+						s.Align(s.Center),
+						s.Gap(SpaceHair+1),
+						s.Padding(1, SpaceTight),
+						s.Radius(RadiusPill),
+						s.Background(spec.Tokens.TrayBg),
+						s.BorderWidth(1),
+						s.BorderColor(spec.Tokens.HairlineBorder),
+						s.NoShrink(true),
+					).Children(func() {
+						renderBrandLogo(protocol.ResolveHarnessBrand(fb.Harness), 11).
+							Style(s.TextColor(s.Palette.TextMuted))
+						ui.Text(hLabel).Style(
+							s.FontSize(10.5), s.SingleLine(true), s.TextColor(s.Palette.TextMuted),
+						)
+					})
+					if ef := strings.TrimSpace(fb.Effort); ef != "" {
+						ui.Text(app.effortDisplayName(ef)).Style(
+							s.FontSize(10.5), s.FontWeight(s.Medium), s.SingleLine(true),
+							s.TextColor(effortLevelColor(spec, ef)),
+						)
+					}
 				} else {
 					ui.Text(m.SettingsRoleUnconfigured()).Style(
 						s.FontSize(11.5), s.Grow(1), s.TextColor(s.Palette.TextMuted),
@@ -1706,21 +2082,23 @@ func (app *App) renderRoleFallbackSlotRow(
 				}
 				ui.Button(pickLbl).Key(fmt.Sprintf("btn-role-fb-pick-%d", idx)).
 					KeepFocus().
-					Style(s.Padding(3, 8)).
+					Style(s.FontSize(11.5), s.Padding(2, 8)).
 					OnClick(func() {
 						if app.rolesEditorFallbackPick == idx {
 							app.rolesEditorFallbackPick = -1
+							ensureString(&app.rolesEditorModelQuery).Set("")
 						} else {
 							app.rolesEditorModelPicker = false
 							app.rolesEditorFallbackPick = idx
-							app.rolesEditorModelQuery.Set("")
+							app.rolesEditorPickerTab = app.initialRolePickerTab(hostID, fb.Harness)
+							ensureString(&app.rolesEditorModelQuery).Set("")
 						}
 						app.notifySettings()
 					})
 
 				ui.Button(m.SettingsRoleEditorFallbackRemoveBtn()).Key(fmt.Sprintf("btn-role-fb-rm-%d", idx)).
 					KeepFocus().
-					Style(s.Padding(3, 8)).
+					Style(s.FontSize(11.5), s.Padding(2, 8)).
 					OnClick(func() {
 						if idx >= 0 && idx < len(app.rolesEditorFallbacks) {
 							app.rolesEditorFallbacks = slices.Delete(app.rolesEditorFallbacks, idx, idx+1)
@@ -1735,120 +2113,773 @@ func (app *App) renderRoleFallbackSlotRow(
 			})
 
 			if picking {
-				// Direct harness fallback buttons + cross-harness model catalog
-				harnessOpts := make([]segmentedOption, 0, len(structuredHarnesses))
-				for _, hk := range structuredHarnesses {
-					_, shortName := harnessMarkAndShortName(hk)
-					harnessOpts = append(harnessOpts, segmentedOption{ID: string(hk), Label: shortName})
-				}
-				renderSegmentedControl(fmt.Sprintf("role-fb-harness-%d", idx), harnessOpts, func() string {
-					app.settingsRev.Get()
-					if idx >= 0 && idx < len(app.rolesEditorFallbacks) {
-						return string(app.rolesEditorFallbacks[idx].Harness)
-					}
-					return ""
-				}, func(next string) {
-					if idx >= 0 && idx < len(app.rolesEditorFallbacks) {
-						app.rolesEditorFallbacks[idx].Harness = protocol.HarnessKind(next)
-						app.notifySettings()
-					}
-				})
-
-				app.renderRoleCatalogPickerPanel(spec, m, hostID, fmt.Sprintf("fb-%d", idx), func(entry modelCatalogEntry) {
-					app.selectRoleEditorFallbackCatalogModel(idx, entry)
-				})
+				app.renderRoleCatalogPickerPanel(
+					spec, m, hostID, fmt.Sprintf("fb-%d", idx),
+					fb.Harness, fb.Model,
+					func(entry modelCatalogEntry) {
+						app.selectRoleEditorFallbackCatalogModel(hostID, idx, entry)
+					},
+				)
 			}
 		})
 }
+
+const (
+	rolePickerSingleRowH  float32 = 30
+	rolePickerTwoLineRowH float32 = 38
+)
 
 func (app *App) renderRoleCatalogPickerPanel(
 	spec ThemeSpec,
 	m locales.Messages,
 	hostID string,
 	scopeKey string,
+	currentHarness protocol.HarnessKind,
+	currentModel string,
 	onPick func(modelCatalogEntry),
 ) {
-	querySig := app.rolesEditorModelQuery
+	querySig := ensureString(&app.rolesEditorModelQuery)
+	itemRadius := NestedRadius(RadiusLG, SpaceTight)
+
+	readTabState := func() (activeTab string, catalog []protocol.HarnessInfo, tabInfo protocol.HarnessInfo, tabAvailable bool, tabLabel string, refreshBusy bool) {
+		app.settingsRev.Get()
+		app.overlayRev.Get()
+		app.shellRev.Get()
+		app.themeRev.Get()
+		catalog = app.harnessCatalogForHost(hostID)
+		activeTab = app.rolesEditorPickerTab
+		if activeTab == "" {
+			activeTab = app.initialRolePickerTab(hostID, currentHarness)
+		}
+		if activeTab == "starred" {
+			tabAvailable = true
+			tabLabel = app.msgs().ModelPickerStarred()
+			tabInfo = protocol.HarnessInfo{Available: true, CatalogStatus: "ready"}
+		} else {
+			targetKind := protocol.HarnessKind(activeTab)
+			_, shortName := harnessMarkAndShortName(targetKind)
+			tabLabel = shortName
+			tabInfo = protocol.HarnessInfo{Kind: targetKind}
+			for _, hi := range catalog {
+				if hi.Kind == targetKind {
+					tabInfo = hi
+					tabAvailable = hi.Available
+					break
+				}
+			}
+		}
+		refreshBusy = app.refreshModelsInFlight || tabInfo.CatalogStatus == "loading"
+		return
+	}
+
+	// Automatically trigger a non-forced live catalog fetch once per host+harness
+	// when the picker views an available harness whose catalog is not yet populated.
+	ui.Watch(func() string {
+		activeTab, _, tabInfo, tabAvailable, _, _ := readTabState()
+		if app.pool != nil && activeTab != "starred" && tabAvailable &&
+			len(tabInfo.Models) == 0 && tabInfo.CatalogStatus == "" && !app.refreshModelsInFlight {
+			return hostID + "|" + string(tabInfo.Kind)
+		}
+		return ""
+	}, func(target, _ string) {
+		if target == "" {
+			return
+		}
+		hid, kindStr, ok := strings.Cut(target, "|")
+		if !ok {
+			return
+		}
+		autoKey := app.resolvePoolHostID(hid) + ":" + kindStr
+		if app.autoRefreshCatalogKeys == nil {
+			app.autoRefreshCatalogKeys = make(map[string]bool)
+		}
+		if !app.autoRefreshCatalogKeys[autoKey] {
+			app.autoRefreshCatalogKeys[autoKey] = true
+			app.refreshHostModelsAsync(hid, protocol.HarnessKind(kindStr), false)
+		}
+	})
+
 	ui.Column().Key("role-catalog-picker-"+scopeKey).
 		Style(
 			s.Width(s.Fill),
-			s.Padding(Space2, Space2),
-			s.Gap(SpaceTight),
-			s.Radius(RadiusMD),
-			s.Background(spec.Tokens.CardBg),
+			s.Padding(Space2),
+			s.Gap(Space1),
+			s.Radius(RadiusLG),
+			s.Background(spec.Tokens.PopoverBg),
 			s.BorderWidth(1),
 			s.BorderColor(spec.Tokens.HairlineBorder),
 		).
 		Children(func() {
-			ui.TextInput(querySig).
-				Placeholder(m.SettingsRoleEditorModelSearchPlaceholder()).
-				Key("role-catalog-search-"+scopeKey).
-				Label(m.SettingsRoleEditorModelSearchPlaceholder()).
-				Style(s.Width(s.Fill))
-
-			ui.ScrollView().Key("role-catalog-scroll-"+scopeKey).
-				Style(s.Width(s.Fill), s.MaxHeight(196)).
-				Children(func() {
-					ui.Dynamic(func() {
-						q := querySig.Get()
-						app.settingsRev.Get()
-						app.themeRev.Get()
-						curSpec := app.currentTheme()
-						entries := app.roleCatalogEntriesForHost(hostID, q)
-						if len(entries) == 0 {
-							ui.Box().Style(s.Width(s.Fill), s.Padding(Space2, Space1)).Children(func() {
-								ui.Text(m.SettingsRoleEditorCatalogEmpty()).Style(
-									s.FontSize(11.5), s.TextColor(s.Palette.TextMuted),
+			// 1. Horizontal Brand Tab Bar (Starred + 5 structured harnesses: codex, omp, opencode, agy, droid)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+				ui.Row().Key("role-picker-tabs-"+scopeKey).
+					Role(ui.RoleTabList).
+					Style(
+						s.Width(s.Fill),
+						s.Padding(0, SpaceHair, 0, SpaceHair),
+						s.Justify(s.Start),
+						s.Align(s.End),
+						s.Gap(Space1),
+						s.Wrap(true),
+					).
+					Children(func() {
+						// Starred tab
+						starActiveFn := func() bool {
+							activeTab, _, _, _, _, _ := readTabState()
+							return activeTab == "starred"
+						}
+						starLabelFn := func() string {
+							app.settingsRev.Get()
+							app.themeRev.Get()
+							return app.msgs().ModelPickerStarred()
+						}
+						starTab := ui.Column().Key("role-picker-tab-"+scopeKey+"-starred").
+							Role(ui.RoleTab).
+							Label(starLabelFn).
+							Tooltip(starLabelFn).
+							Checked(starActiveFn).
+							Focusable().
+							Style(
+								s.NoShrink(true),
+								s.MinWidth(34),
+								s.Align(s.Center),
+								s.Padding(Space1, Space2, 0, Space2),
+								s.Gap(Space1),
+								s.Cursor(s.CursorPointer),
+								transitionInteractiveColors().attr(),
+								s.Hover(s.Background(s.Palette.SurfaceHover), s.Radius(RadiusSM)),
+								s.Pressed(s.Background(s.Palette.SurfaceHover), s.Radius(RadiusSM)),
+							)
+						starTab.OnClick(func() {
+							app.rolesEditorPickerTab = "starred"
+							querySig.Set("")
+							app.notifySettings()
+						})
+						starTab.Children(func() {
+							ui.Row().Style(s.Height(22), s.Align(s.Center)).Children(func() {
+								ui.Icon(func() *ui.SVG {
+									if starActiveFn() {
+										return iconStarFilled
+									}
+									return iconStar
+								}).Style(
+									s.Width(14),
+									s.Height(14),
+									s.TextColor(func() s.Color {
+										if starActiveFn() {
+											return s.Palette.Accent
+										}
+										return s.Palette.TextMuted
+									}),
 								)
 							})
+							ui.Box().Style(
+								s.AlignSelf(s.Stretch),
+								s.MinWidth(16),
+								s.Height(2),
+								s.Radius(RadiusPill),
+								s.Background(func() s.Color {
+									app.themeRev.Get()
+									if starActiveFn() {
+										return s.Palette.Accent
+									}
+									return app.currentTheme().Transparent
+								}),
+							)
+						})
+
+						// 5 structured harness tabs (never PTY)
+						for _, hk := range structuredHarnesses {
+							hk := hk
+							tabID := string(hk)
+							_, shortName := harnessMarkAndShortName(hk)
+							isActiveFn := func() bool {
+								activeTab, _, _, _, _, _ := readTabState()
+								return activeTab == tabID
+							}
+							isAvailableFn := func() bool {
+								_, catalog, _, _, _, _ := readTabState()
+								for _, hi := range catalog {
+									if hi.Kind == hk {
+										return hi.Available
+									}
+								}
+								return false
+							}
+
+							tab := ui.Column().Key("role-picker-tab-"+scopeKey+"-"+tabID).
+								Group().
+								Role(ui.RoleTab).
+								Label(shortName).
+								Tooltip(shortName).
+								Checked(isActiveFn).
+								Focusable().
+								Style(
+									s.NoShrink(true),
+									s.Align(s.Center),
+									s.Padding(Space1, Space2, 0, Space2),
+									s.Gap(Space1),
+									s.Cursor(s.CursorPointer),
+									transitionInteractiveColors().attr(),
+									s.Hover(s.Background(s.Palette.SurfaceHover), s.Radius(RadiusSM)),
+									s.Pressed(s.Background(s.Palette.SurfaceHover), s.Radius(RadiusSM)),
+								)
+							tab.OnClick(func() {
+								app.rolesEditorPickerTab = tabID
+								querySig.Set("")
+								app.notifySettings()
+							})
+							tab.Children(func() {
+								ui.Row().Style(s.Height(22), s.Align(s.Center), s.Gap(Space1)).Children(func() {
+									renderBrandLogo(protocol.ResolveHarnessBrand(hk), 15).
+										Style(
+											s.TextColor(func() s.Color {
+												if isActiveFn() {
+													return s.Palette.Text
+												}
+												return s.Palette.TextMuted
+											}),
+											s.GroupHover(s.TextColor(s.Palette.Text)),
+											s.Opacity(func() float32 {
+												if !isAvailableFn() {
+													return 0.45
+												}
+												return 1
+											}),
+										)
+									ui.Text(shortName).Style(
+										s.FontSize(11.5),
+										s.SingleLine(true),
+										s.FontWeight(func() s.Weight {
+											if isActiveFn() {
+												return s.Medium
+											}
+											return s.Regular
+										}),
+										s.TextColor(func() s.Color {
+											if isActiveFn() {
+												return s.Palette.Text
+											}
+											return s.Palette.TextMuted
+										}),
+										s.GroupHover(s.TextColor(s.Palette.Text)),
+										s.Opacity(func() float32 {
+											if !isAvailableFn() {
+												return 0.45
+											}
+											return 1
+										}),
+									)
+									if currentHarness != "" && hk == currentHarness {
+										ui.Box().Key("role-picker-tab-inuse-"+scopeKey+"-"+tabID).
+											Label(m.ModelPickerInUseDot()).
+											Style(
+												s.Width(4),
+												s.Height(4),
+												s.NoShrink(true),
+												s.Radius(RadiusPill),
+												s.Background(s.Palette.Accent),
+											)
+									}
+								})
+								ui.Box().Style(
+									s.AlignSelf(s.Stretch),
+									s.Height(2),
+									s.Radius(RadiusPill),
+									s.Background(func() s.Color {
+										app.themeRev.Get()
+										if isActiveFn() {
+											return s.Palette.Accent
+										}
+										return app.currentTheme().Transparent
+									}),
+								)
+							})
+						}
+					})
+
+				ui.Box().Style(
+					s.Width(s.Fill),
+					s.Height(1),
+					s.Background(func() s.Color {
+						app.themeRev.Get()
+						return app.currentTheme().Tokens.HairlineBorder
+					}),
+				)
+			})
+
+			// 2. Search Bar + Clear (✕) + Live Catalog Refresh (↻) Icon Button
+			searchPlaceholderFn := func() string {
+				app.settingsRev.Get()
+				return app.msgs().SettingsRoleEditorModelSearchPlaceholder()
+			}
+			ui.Row().Key("role-picker-search-box-"+scopeKey).
+				Style(
+					s.Width(s.Fill),
+					s.Height(30),
+					s.Padding(0, popoverEdgeInset, 0, popoverEdgeInset),
+					s.Gap(Space1),
+					s.Radius(RadiusMD),
+					s.BorderWidth(1),
+					s.BorderColor(func() s.Color {
+						app.themeRev.Get()
+						return app.currentTheme().Tokens.HairlineBorder
+					}),
+					s.FocusWithin(s.BorderColor(s.Palette.Accent.Alpha(0.65))),
+					s.Align(s.Center),
+					transitionInteractiveColors().attr(),
+				).
+				Children(func() {
+					ui.Icon(iconSearch).AccessHidden(true).Style(
+						s.Width(13),
+						s.Height(13),
+						s.NoShrink(true),
+						s.TextColor(s.Palette.TextMuted),
+					)
+					searchInp := ui.TextInputBase(querySig).
+						Placeholder(searchPlaceholderFn).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape && k.Mods == 0 {
+								if strings.TrimSpace(k.Text()) != "" {
+									querySig.Set("")
+									k.SetText("")
+								} else {
+									app.rolesEditorModelPicker = false
+									app.rolesEditorFallbackPick = -1
+									querySig.Set("")
+									app.notifySettings()
+								}
+								return true
+							}
+							if k.Key == ui.KeyEnter && k.Mods == 0 {
+								tab := app.rolesEditorPickerTab
+								if tab == "" {
+									tab = app.initialRolePickerTab(hostID, currentHarness)
+								}
+								entries, _, _, _, _ := app.rolePickerFilteredEntries(hostID, tab, k.Text())
+								for _, cand := range entries {
+									if cand.Available {
+										onPick(cand)
+										break
+									}
+								}
+								return true
+							}
+							return false
+						})
+					searchInp.Key("role-catalog-search-"+scopeKey).
+						Label(searchPlaceholderFn).
+						Style(s.FontSize(12), s.Grow(1), s.MinWidth(0))
+
+					// Clear (✕) button when query is non-empty
+					ui.Show(func() bool {
+						return strings.TrimSpace(querySig.Get()) != ""
+					}, func() {
+						clearBtn := ui.ButtonBase().Key("role-picker-search-clear-"+scopeKey).
+							Role(ui.RoleButton).
+							Label(func() string {
+								app.settingsRev.Get()
+								return app.msgs().SettingsSearchClear()
+							}).
+							Tooltip(func() string {
+								app.settingsRev.Get()
+								return app.msgs().SettingsSearchClear()
+							}).
+							KeepFocus().
+							Style(
+								s.Width(22),
+								s.Height(22),
+								s.Radius(RadiusSM),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.NoShrink(true),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(s.Palette.SurfaceHover)),
+								s.Pressed(s.Background(s.Palette.SurfaceHover)),
+							)
+						clearBtn.Children(func() {
+							ui.Text("✕").Style(s.FontSize(11), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
+						})
+						clearBtn.OnClick(func() {
+							querySig.Set("")
+						})
+					})
+
+					// Live Catalog Refresh (↻) icon button
+					refreshBusyFn := func() bool {
+						_, _, _, _, _, rBusy := readTabState()
+						return rBusy
+					}
+					refreshDisabledFn := func() bool {
+						busy := refreshBusyFn()
+						return app.pool == nil || busy
+					}
+					refreshLabelFn := func() string {
+						rBusy := refreshBusyFn()
+						curMsgs := app.msgs()
+						if rBusy {
+							return curMsgs.ModelPickerRefreshing()
+						}
+						return curMsgs.ModelPickerRefresh()
+					}
+					refreshBtn := ui.ButtonBase().Key("role-picker-refresh-"+scopeKey).
+						Group().
+						Role(ui.RoleButton).
+						Label(refreshLabelFn).
+						Tooltip(refreshLabelFn).
+						KeepFocus().
+						Disabled(refreshDisabledFn).
+						Style(
+							s.Width(24),
+							s.Height(24),
+							s.Radius(RadiusSM),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.NoShrink(true),
+							s.When(func() bool { return !refreshDisabledFn() },
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(s.Palette.SurfaceHover)),
+								s.Pressed(s.Background(s.Palette.SurfaceHover)),
+							),
+						)
+					refreshBtn.Children(func() {
+						ui.Show(func() bool {
+							return refreshBusyFn() && app.shouldAnimateThinking()
+						}, func() {
+							turn := ui.Loop(time.Second, ui.Linear)
+							ui.Icon(iconRefreshCw).Key("role-picker-refresh-icon-"+scopeKey).
+								Style(
+									s.Width(14),
+									s.Height(14),
+									s.TextColor(s.Palette.Accent),
+									s.Rotate(func() float32 { return turn.Get() * 360 }),
+								)
+						}, func() {
+							ui.Icon(iconRefreshCw).Key("role-picker-refresh-icon-"+scopeKey).
+								Style(
+									s.Width(14),
+									s.Height(14),
+									s.TextColor(func() s.Color {
+										if refreshBusyFn() {
+											return s.Palette.Accent
+										}
+										return s.Palette.TextMuted
+									}),
+									func() s.Attr {
+										if app.pool == nil {
+											return s.Opacity(0.45)
+										}
+										return s.Opacity(1)
+									}(),
+									s.When(func() bool { return !refreshDisabledFn() && !refreshBusyFn() },
+										s.GroupHover(s.TextColor(s.Palette.Text)),
+									),
+								)
+						})
+					})
+					refreshBtn.OnClick(func() {
+						if app.pool == nil {
 							return
 						}
-						ui.Column().Style(s.Width(s.Fill), s.Gap(SpaceHair)).Children(func() {
+						tab := app.rolesEditorPickerTab
+						if tab == "" {
+							tab = app.initialRolePickerTab(hostID, currentHarness)
+						}
+						var refreshTarget protocol.HarnessKind
+						if tab != "starred" {
+							refreshTarget = protocol.HarnessKind(tab)
+						}
+						rBusy := app.refreshModelsInFlight
+						if refreshTarget != "" {
+							for _, hi := range app.harnessCatalogForHost(hostID) {
+								if hi.Kind == refreshTarget && hi.CatalogStatus == "loading" {
+									rBusy = true
+									break
+								}
+							}
+						}
+						if !rBusy {
+							if refreshTarget != "" && app.autoRefreshCatalogKeys != nil {
+								delete(app.autoRefreshCatalogKeys, app.resolvePoolHostID(hostID)+":"+string(refreshTarget))
+							}
+							app.refreshHostModelsAsync(hostID, refreshTarget, true)
+							app.notifySettings()
+						}
+					})
+				})
+
+			// 3. Scrollable Model List
+			ui.ScrollView().Key("role-catalog-scroll-"+scopeKey).
+				Label(func() string {
+					app.settingsRev.Get()
+					return app.msgs().ModelPickerLabel()
+				}).
+				ScrollbarStyle(popoverScrollbarStyle(nil)).
+				ScrollbarInsets(s.Pad(Space1, 0, Space1, 0)).
+				Style(s.Width(s.Fill), s.MaxHeight(modelPickerListMaxH)).
+				Children(func() {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Gap(popoverListGap),
+						s.Padding(func() s.Edges {
+							activeTab, _, tabInfo, _, _, _ := readTabState()
+							q := querySig.Get()
+							entries, _, _, _, crossHarness := app.rolePickerFilteredEntries(hostID, activeTab, q)
+							hasStaleWarning := !crossHarness && activeTab != "starred" && tabInfo.CatalogStatus == "error" && strings.TrimSpace(tabInfo.CatalogError) != ""
+							rowH := rolePickerSingleRowH
+							if crossHarness || modelPickerNeedsSubtitle(activeTab, entries) {
+								rowH = rolePickerTwoLineRowH
+							}
+							listCount := len(entries)
+							if hasStaleWarning {
+								listCount++
+							}
+							rightPad := popoverListRightInset(fixedListOverflows(listCount, rowH, popoverListGap, modelPickerListMaxH))
+							return s.Pad(0, rightPad, 0, 0)
+						}),
+					).Children(func() {
+						ui.Dynamic(func() {
+							activeTab, _, tabInfo, tabAvailable, tabLabel, refreshBusy := readTabState()
+							q := querySig.Get()
+							curSpec := app.currentTheme()
+							curMsgs := app.msgs()
+
+							entries, _, _, _, crossHarness := app.rolePickerFilteredEntries(hostID, activeTab, q)
+							hasStaleWarning := !crossHarness && activeTab != "starred" && tabInfo.CatalogStatus == "error" && strings.TrimSpace(tabInfo.CatalogError) != ""
+							showSubtitle := crossHarness || modelPickerNeedsSubtitle(activeTab, entries)
+							rowH := rolePickerSingleRowH
+							if showSubtitle {
+								rowH = rolePickerTwoLineRowH
+							}
+
+							if !crossHarness && activeTab != "starred" && !tabAvailable && tabInfo.CatalogStatus != "auth_required" {
+								ui.Column().Style(s.Width(s.Fill), s.Padding(Space4, Space2), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+									ui.Text(curMsgs.HarnessStatusUnavailable()).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+									ui.Text(curMsgs.ModelPickerAgentUnavailable(tabLabel)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+								})
+								return
+							}
+							if !crossHarness && activeTab != "starred" && len(entries) == 0 {
+								switch tabInfo.CatalogStatus {
+								case "loading":
+									ui.Column().Key("role-picker-loading-state-"+scopeKey).
+										Style(s.Width(s.Fill), s.Padding(Space4, Space2), s.Gap(Space1), s.Align(s.Center)).
+										Children(func() {
+											ui.Text(curMsgs.ModelPickerLoading()).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent))
+											ui.Text(curMsgs.ModelPickerLoadingHint(tabLabel)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+										})
+									return
+								case "auth_required":
+									ui.Column().Key("role-picker-auth-state-"+scopeKey).
+										Role(ui.RoleAlert).
+										Style(s.Width(s.Fill), s.Padding(Space4, Space2), s.Gap(Space1), s.Align(s.Center)).
+										Children(func() {
+											ui.Text(curMsgs.ModelPickerAuthRequired()).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(curSpec.BadgeWarning))
+											ui.Text(curMsgs.ModelPickerAuthRequiredHint(tabLabel)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+											if app.pool != nil {
+												kind := tabInfo.Kind
+												ui.Button(curMsgs.ModelPickerRefresh()).Key("role-picker-auth-refresh-"+scopeKey).
+													Disabled(refreshBusy).Style(s.FontSize(11.5), s.Padding(2, 8)).
+													OnClick(func() {
+														if !app.refreshModelsInFlight {
+															app.refreshHostModelsAsync(hostID, kind, true)
+															app.notifySettings()
+														}
+													})
+											}
+										})
+									return
+								case "error":
+									ui.Column().Key("role-picker-error-state-"+scopeKey).
+										Role(ui.RoleAlert).
+										Style(s.Width(s.Fill), s.Padding(Space4, Space2), s.Gap(Space1), s.Align(s.Center)).
+										Children(func() {
+											ui.Text(curMsgs.ModelPickerLoadError()).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(curSpec.BadgeDeletion))
+											if strings.TrimSpace(tabInfo.CatalogError) != "" {
+												ui.Text(tabInfo.CatalogError).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+											}
+											if app.pool != nil {
+												kind := tabInfo.Kind
+												ui.Button(curMsgs.ModelPickerRefresh()).Key("role-picker-err-refresh-"+scopeKey).
+													Disabled(refreshBusy).Style(s.FontSize(11.5), s.Padding(2, 8)).
+													OnClick(func() {
+														if !app.refreshModelsInFlight {
+															app.refreshHostModelsAsync(hostID, kind, true)
+															app.notifySettings()
+														}
+													})
+											}
+										})
+									return
+								}
+							}
+							if len(entries) == 0 {
+								ui.Column().Style(s.Width(s.Fill), s.Padding(Space4, Space2), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+									qt := strings.TrimSpace(q)
+									if qt != "" {
+										ui.Text(curMsgs.ModelPickerNotFound()).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+										ui.Text(curMsgs.ModelPickerNotFoundHint(curMsgs.ModelPickerWhereModels(), qt)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+									} else if activeTab == "starred" {
+										ui.Text(curMsgs.ModelPickerNoStarred()).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+										ui.Text(curMsgs.ModelPickerNoStarredHint()).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+									} else if refreshBusy {
+										ui.Text(curMsgs.ModelPickerLoading()).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent))
+										ui.Text(curMsgs.ModelPickerLoadingHint(tabLabel)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+									} else {
+										ui.Text(curMsgs.ModelPickerNoModels()).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+										ui.Text(curMsgs.ModelPickerNoneToOffer(tabLabel)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+										if app.pool != nil {
+											kind := tabInfo.Kind
+											ui.Button(curMsgs.ModelPickerRefresh()).Key("role-picker-empty-refresh-"+scopeKey).
+												Disabled(refreshBusy).Style(s.FontSize(11.5), s.Padding(2, 8)).
+												OnClick(func() {
+													if !app.refreshModelsInFlight {
+														app.refreshHostModelsAsync(hostID, kind, true)
+														app.notifySettings()
+													}
+												})
+										}
+									}
+								})
+								return
+							}
+							if hasStaleWarning {
+								ui.Row().Key("role-picker-stale-warning-"+scopeKey).
+									Role(ui.RoleStatus).
+									Style(s.Width(s.Fill), s.Padding(SpaceHair, Space2), s.Background(curSpec.BadgeWarning.Alpha(0.10)), s.Radius(RadiusSM)).
+									Children(func() {
+										ui.Text("⚠ "+tabInfo.CatalogError).
+											Style(s.FontSize(10.5), s.TextColor(curSpec.BadgeWarning), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).TruncateMiddle()
+									})
+							}
+
 							for ei, entry := range entries {
 								entry := entry
-								label := strings.TrimSpace(entry.Model.DisplayName)
-								if label == "" {
-									label = entry.Model.ID
-								}
-								rowBtn := ui.ButtonBase().Key(fmt.Sprintf("role-cat-%s-%d-%s-%s", scopeKey, ei, entry.Harness, entry.Model.ID)).
-									Role(ui.RoleOption).
-									Label(entry.HarnessLabel + " · " + label).
-									KeepFocus().
+								isSelected := currentHarness == entry.Harness && strings.EqualFold(strings.TrimSpace(currentModel), strings.TrimSpace(entry.Model.ID))
+								rowDisabled := !entry.Available && !isSelected
+								starred := app.isModelStarred(entry.Harness, entry.Model.ID)
+								displayName := modelPickerDisplayName(entry.Model)
+								rowKey := fmt.Sprintf("role-cat-%s-%d-%s-%s", scopeKey, ei, entry.Harness, entry.Model.ID)
+
+								outer := ui.Row().Key(rowKey+"-wrap").
+									Group().
 									Style(
 										s.Width(s.Fill),
-										s.Padding(Space1+1, Space2),
-										s.Gap(Space2),
-										s.Radius(RadiusSM),
+										s.Height(rowH),
+										s.Padding(0, popoverEdgeInset, 0, 0),
+										s.Radius(itemRadius),
 										s.Align(s.Center),
-										s.Cursor(s.CursorPointer),
-										s.Hover(s.Background(s.Palette.SurfaceHover)),
-										s.Pressed(s.Background(curSpec.Tokens.MenuSelectedBg)),
+										s.Gap(SpaceHair),
+										transitionInteractiveColors().attr(),
 									)
-								rowBtn.Children(func() {
-									renderBrandLogo(protocol.ResolveModelBrand(entry.Model.ID, entry.Model.DisplayName, entry.Model.Provider, entry.Harness), 14).
-										Style(s.TextColor(s.Palette.Text))
-									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-										ui.Text(label).Style(
-											s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true),
-											s.TextColor(s.Palette.Text),
-										).TruncateMiddle()
-										if entry.Model.ID != label {
-											ui.Text(entry.Model.ID).Style(
-												s.Font("monospace"), s.FontSize(10.5), s.SingleLine(true),
-												s.TextColor(s.Palette.TextMuted),
-											).TruncateMiddle()
+								if isSelected {
+									outer.Style(s.Background(curSpec.Tokens.MenuSelectedBg))
+								} else if !rowDisabled {
+									outer.Style(
+										s.Hover(s.Background(s.Palette.SurfaceHover)),
+										s.Pressed(s.Background(s.Palette.SurfaceHover)),
+									)
+								}
+
+								outer.Children(func() {
+									opt := ui.Row().Key(rowKey).
+										Role(ui.RoleOption).
+										Label(displayName).
+										Checked(isSelected).
+										Disabled(rowDisabled).
+										Focusable().
+										Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, Space1, 0, Space2), s.Gap(SpaceTight), s.Align(s.Center))
+									if !rowDisabled {
+										opt.Style(s.Cursor(s.CursorPointer))
+									}
+									opt.OnClick(func() {
+										if !rowDisabled {
+											onPick(entry)
 										}
 									})
-									ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(Space1)).Children(func() {
-										renderBrandLogo(protocol.ResolveHarnessBrand(entry.Harness), 12).
-											Style(s.TextColor(s.Palette.TextMuted))
-										ui.Text(entry.HarnessLabel).Style(
-											s.FontSize(11), s.SingleLine(true), s.TextColor(s.Palette.TextMuted),
-										)
+									opt.Children(func() {
+										// Fixed 16px leading ✓ slot for the currently chosen model
+										ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+											if isSelected {
+												ui.Text("✓").Style(s.FontSize(12), s.FontWeight(s.Bold), s.SingleLine(true), s.TextColor(s.Palette.Accent))
+											}
+										})
+										logo := renderBrandLogo(protocol.ResolveModelBrand(entry.Model.ID, entry.Model.DisplayName, entry.Model.Provider, entry.Harness), 15)
+										if rowDisabled {
+											logo.Style(s.Opacity(0.45))
+										}
+										ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(0)).Children(func() {
+											nameCol := s.Palette.Text
+											if rowDisabled {
+												nameCol = s.Palette.TextMuted
+											}
+											ui.Text(displayName).
+												Style(s.FontSize(12), s.SingleLine(true), s.MinWidth(0), s.TextColor(nameCol)).TruncateMiddle()
+
+											if !showSubtitle {
+												return
+											}
+											sub := strings.TrimSpace(entry.Model.Provider)
+											if crossHarness || activeTab == "starred" {
+												if sub != "" {
+													sub = entry.HarnessLabel + " · " + sub
+												} else {
+													sub = entry.HarnessLabel
+												}
+											}
+											if sub != "" {
+												ui.Text(sub).
+													Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).TruncateMiddle()
+											}
+										})
+										if crossHarness || activeTab == "starred" {
+											hLogo := renderBrandLogo(protocol.ResolveHarnessBrand(entry.Harness), 12).
+												Tooltip(entry.HarnessLabel).
+												Style(s.TextColor(s.Palette.TextMuted))
+											if rowDisabled {
+												hLogo.Style(s.Opacity(0.45))
+											}
+										}
 									})
-								})
-								rowBtn.OnClick(func() {
-									onPick(entry)
+
+									starTip := curMsgs.ModelPickerStar()
+									starIcon := iconStar
+									starCol := s.Palette.TextMuted
+									if starred {
+										starTip = curMsgs.ModelPickerUnstar()
+										starIcon = iconStarFilled
+										starCol = s.Palette.Accent
+									}
+									starBtn := ui.ButtonBase().Key(rowKey+"-star").
+										Role(ui.RoleButton).
+										Label(starTip+" "+displayName).
+										Tooltip(starTip).
+										KeepFocus().
+										Style(
+											s.Width(24),
+											s.Height(24),
+											s.Radius(RadiusSM),
+											s.Align(s.Center),
+											s.Justify(s.Center),
+											s.NoShrink(true),
+											s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(s.Palette.SurfaceHover)),
+											s.Pressed(s.Background(s.Palette.SurfaceHover)),
+										)
+									starBtn.Children(func() {
+										ic := ui.Icon(starIcon).Style(s.Width(13), s.Height(13), s.TextColor(starCol))
+										if !starred {
+											ic.Style(
+												s.Opacity(0),
+												s.GroupHover(s.Opacity(1)),
+												s.GroupFocusWithin(s.Opacity(1)),
+											)
+										}
+									})
+									starBtn.OnClick(func() {
+										app.toggleStarredModel(entry.Harness, entry.Model.ID)
+										app.notifySettings()
+									})
 								})
 							}
 						})

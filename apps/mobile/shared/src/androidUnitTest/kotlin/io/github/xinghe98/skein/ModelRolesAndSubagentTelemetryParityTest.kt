@@ -42,6 +42,12 @@ import io.github.xinghe98.skein.ui.components.formatCollabConfigMeta
 import io.github.xinghe98.skein.ui.components.formatSubagentCostText
 import io.github.xinghe98.skein.ui.components.formatSubagentTokensSummary
 import io.github.xinghe98.skein.ui.components.orderWhereWorktrees
+import io.github.xinghe98.skein.ui.screens.ROLE_PICKER_TAB_STARRED
+import io.github.xinghe98.skein.ui.screens.buildStructuredRoleCatalog
+import io.github.xinghe98.skein.ui.screens.filterRoleCatalogModels
+import io.github.xinghe98.skein.ui.screens.reconcileRoleEffort
+import io.github.xinghe98.skein.ui.screens.resolveAvailableRoleEfforts
+import io.github.xinghe98.skein.ui.screens.resolveRoleModelDisplayName
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -322,8 +328,24 @@ class ModelRolesAndSubagentTelemetryParityTest {
         assertTrue(ModelRoleRules.isStructuredHarness(ProtocolConstants.HARNESS_DROID))
         assertFalse(ModelRoleRules.isStructuredHarness(ProtocolConstants.HARNESS_PTY))
 
+        assertEquals(
+            listOf(
+                ProtocolConstants.ROLE_BUILTIN_DEFAULT,
+                ProtocolConstants.ROLE_BUILTIN_TASK,
+                ProtocolConstants.ROLE_BUILTIN_REVIEW,
+                ProtocolConstants.ROLE_BUILTIN_PLAN,
+            ),
+            ModelRoleRules.builtinRoleNames,
+        )
+        assertEquals(ProtocolConstants.ROLE_BUILTIN_TASK, ModelRoleRules.canonicalRoleName("fast"))
+        assertEquals(ProtocolConstants.ROLE_BUILTIN_TASK, ModelRoleRules.canonicalRoleName("  FAST "))
+        assertEquals(ProtocolConstants.ROLE_BUILTIN_TASK, ModelRoleRules.canonicalRoleName("task"))
+        assertTrue(ModelRoleRules.isBuiltinRole("task"))
+        assertTrue(ModelRoleRules.isBuiltinRole("fast"))
+
         assertFalse(ModelRoleRules.defaultRoleEphemeral("default"))
         assertFalse(ModelRoleRules.defaultRoleEphemeral("plan"))
+        assertTrue(ModelRoleRules.defaultRoleEphemeral("task"))
         assertTrue(ModelRoleRules.defaultRoleEphemeral("fast"))
         assertTrue(ModelRoleRules.defaultRoleEphemeral("review"))
         assertTrue(ModelRoleRules.defaultRoleEphemeral("custom_worker"))
@@ -381,6 +403,228 @@ class ModelRolesAndSubagentTelemetryParityTest {
         val offlineOnly = resolved.first { it.name == "offline_only" }
         assertFalse(offlineOnly.available)
         assertEquals(ProtocolConstants.ROLE_UNAVAILABLE_HARNESS_UNAVAILABLE, offlineOnly.unavailableReason)
+    }
+
+    @Test
+    fun `ModelRoleRules and DemoPreviewBridgeClient transparently migrate legacy fast alias to task with task precedence`() =
+        runTest(UnconfinedTestDispatcher()) {
+        val harnesses = listOf(
+            HarnessInfo(
+                kind = ProtocolConstants.HARNESS_AGY,
+                available = true,
+                catalogStatus = "ready",
+                models = listOf(
+                    ModelInfo(id = "gemini-2.5-flash", displayName = "Gemini 2.5 Flash", efforts = listOf("low", "medium")),
+                ),
+            ),
+            HarnessInfo(
+                kind = ProtocolConstants.HARNESS_OMP,
+                available = true,
+                catalogStatus = "ready",
+                models = listOf(
+                    ModelInfo(id = "claude-haiku-4-5", displayName = "Claude Haiku 4.5", efforts = listOf("low")),
+                ),
+            ),
+        )
+
+        // Legacy-only "fast" config migrates transparently to built-in "task" slot.
+        val migrated = ModelRoleRules.resolveRoles(
+            configs = mapOf(
+                "fast" to ModelRoleConfig(
+                    harness = ProtocolConstants.HARNESS_AGY,
+                    model = "gemini-2.5-flash",
+                    effort = "low",
+                    whenHint = "Routine edits",
+                ),
+            ),
+            harnesses = harnesses,
+        )
+        assertTrue(migrated.none { it.name == "fast" })
+        val taskFromLegacy = migrated.first { it.name == ProtocolConstants.ROLE_BUILTIN_TASK }
+        assertTrue(taskFromLegacy.builtin)
+        assertTrue(taskFromLegacy.configured)
+        assertTrue(taskFromLegacy.available)
+        assertEquals(ProtocolConstants.HARNESS_AGY, taskFromLegacy.target.harness)
+        assertEquals("gemini-2.5-flash", taskFromLegacy.target.model)
+
+        // Explicit "task" takes precedence over legacy "fast" regardless of map order.
+        val withPrecedence = ModelRoleRules.resolveRoles(
+            configs = linkedMapOf(
+                "fast" to ModelRoleConfig(harness = ProtocolConstants.HARNESS_AGY, model = "gemini-2.5-flash"),
+                "task" to ModelRoleConfig(harness = ProtocolConstants.HARNESS_OMP, model = "claude-haiku-4-5"),
+            ),
+            harnesses = harnesses,
+        )
+        val winningTask = withPrecedence.first { it.name == ProtocolConstants.ROLE_BUILTIN_TASK }
+        assertEquals(ProtocolConstants.HARNESS_OMP, winningTask.target.harness)
+        assertEquals("claude-haiku-4-5", winningTask.target.model)
+        assertTrue(withPrecedence.none { it.name == "fast" })
+
+        // toConfigMap also canonicalizes legacy "fast" resolved rows to "task".
+        val normalizedMap = ModelRoleRules.toConfigMap(
+            listOf(
+                ResolvedModelRole(
+                    name = "fast",
+                    builtin = true,
+                    configured = true,
+                    target = ModelRoleTarget(harness = ProtocolConstants.HARNESS_AGY, model = "gemini-2.5-flash"),
+                ),
+            ),
+        )
+        assertFalse(normalizedMap.containsKey("fast"))
+        assertTrue(normalizedMap.containsKey(ProtocolConstants.ROLE_BUILTIN_TASK))
+
+        // DemoPreviewBridgeClient migrates legacy "fast" payload to canonical "task".
+        val demoClient = DemoPreviewBridgeClient()
+        val hostId = demoClient.state.value.snapshot.hosts.first().host.id
+        val saved = demoClient.setRoles(
+            hostId = hostId,
+            roles = mapOf(
+                "fast" to ModelRoleConfig(
+                    harness = ProtocolConstants.HARNESS_OMP,
+                    model = "claude-sonnet-4",
+                    effort = "low",
+                ),
+            ),
+        ).getOrThrow()
+        assertTrue(saved.none { it.name == "fast" })
+        val savedTask = saved.first { it.name == ProtocolConstants.ROLE_BUILTIN_TASK }
+        assertTrue(savedTask.configured)
+        assertEquals(ProtocolConstants.HARNESS_OMP, savedTask.target.harness)
+        assertEquals("claude-sonnet-4", savedTask.target.model)
+    }
+
+    @Test
+    fun `Role model picker helpers resolve display names, dynamic efforts, effort reconciliation, and cross-harness search`() {
+        val harnesses = listOf(
+            HarnessInfo(
+                kind = ProtocolConstants.HARNESS_CODEX,
+                displayName = "Codex",
+                available = true,
+                catalogStatus = "ready",
+                models = listOf(
+                    ModelInfo(
+                        id = "gpt-5.3-codex",
+                        displayName = "GPT-5.3 Codex",
+                        provider = "openai",
+                        efforts = listOf("low", "medium", "high", "xhigh"),
+                    ),
+                ),
+            ),
+            HarnessInfo(
+                kind = ProtocolConstants.HARNESS_OMP,
+                displayName = "Oh-My-Pi",
+                available = true,
+                catalogStatus = "ready",
+                models = listOf(
+                    ModelInfo(
+                        id = "claude-sonnet-4",
+                        displayName = "Claude Sonnet 4",
+                        provider = "anthropic",
+                        efforts = listOf("low", "medium", "high"),
+                    ),
+                    ModelInfo(
+                        id = "deepseek-chat",
+                        displayName = "DeepSeek V3",
+                        provider = "deepseek",
+                        efforts = emptyList(),
+                    ),
+                ),
+            ),
+            HarnessInfo(
+                kind = ProtocolConstants.HARNESS_AGY,
+                displayName = "Antigravity",
+                available = false,
+                catalogStatus = "ready",
+                models = listOf(
+                    ModelInfo(
+                        id = "gemini-2.5-flash",
+                        displayName = "Gemini 2.5 Flash",
+                        provider = "google",
+                        efforts = listOf("low", "medium"),
+                    ),
+                ),
+            ),
+            HarnessInfo(
+                kind = ProtocolConstants.HARNESS_PTY,
+                displayName = "PTY",
+                available = true,
+                models = listOf(ModelInfo(id = "bash", displayName = "Bash")),
+            ),
+        )
+
+        // Strictly 5 structured harnesses; PTY is never included.
+        val catalog = buildStructuredRoleCatalog(harnesses)
+        assertEquals(ModelRoleRules.structuredHarnessKinds, catalog.map { it.kind })
+        assertTrue(catalog.none { it.kind == ProtocolConstants.HARNESS_PTY })
+
+        // Display name resolution falls back cleanly to raw ID when uncataloged.
+        assertEquals(
+            "Claude Sonnet 4",
+            resolveRoleModelDisplayName(catalog, ProtocolConstants.HARNESS_OMP, "claude-sonnet-4"),
+        )
+        assertEquals(
+            "custom-legacy-id",
+            resolveRoleModelDisplayName(catalog, ProtocolConstants.HARNESS_OMP, "custom-legacy-id"),
+        )
+        assertEquals("", resolveRoleModelDisplayName(catalog, ProtocolConstants.HARNESS_OMP, ""))
+
+        // Dynamic efforts reflect ONLY the selected model's supported catalog efforts.
+        assertEquals(
+            listOf("low", "medium", "high"),
+            resolveAvailableRoleEfforts(catalog, ProtocolConstants.HARNESS_OMP, "claude-sonnet-4"),
+        )
+        assertEquals(
+            emptyList<String>(),
+            resolveAvailableRoleEfforts(catalog, ProtocolConstants.HARNESS_OMP, "deepseek-chat"),
+        )
+
+        // Effort reconciliation preserves supported effort and resets unsupported effort to "".
+        val sonnet = catalog.first { it.kind == ProtocolConstants.HARNESS_OMP }.models.first { it.id == "claude-sonnet-4" }
+        val deepseek = catalog.first { it.kind == ProtocolConstants.HARNESS_OMP }.models.first { it.id == "deepseek-chat" }
+        assertEquals("high", reconcileRoleEffort("HIGH", sonnet))
+        assertEquals("", reconcileRoleEffort("xhigh", sonnet))
+        assertEquals("", reconcileRoleEffort("high", deepseek))
+        assertEquals("", reconcileRoleEffort("", sonnet))
+
+        // Blank query on a specific harness tab shows only that harness's models.
+        val codexOnly = filterRoleCatalogModels(
+            catalog = catalog,
+            activeTab = ProtocolConstants.HARNESS_CODEX,
+            starredModels = setOf("omp:claude-sonnet-4"),
+            searchQuery = "",
+        )
+        assertEquals(listOf("gpt-5.3-codex"), codexOnly.map { it.model.id })
+
+        // Blank query on Starred tab shows starred models across harnesses.
+        val starredOnly = filterRoleCatalogModels(
+            catalog = catalog,
+            activeTab = ROLE_PICKER_TAB_STARRED,
+            starredModels = setOf("omp:claude-sonnet-4", "agy:gemini-2.5-flash"),
+            searchQuery = "",
+        )
+        assertEquals(
+            listOf("omp:claude-sonnet-4", "agy:gemini-2.5-flash"),
+            starredOnly.map { "${it.harnessKind}:${it.model.id}" },
+        )
+
+        // Non-empty query searches across ALL 5 structured harnesses regardless of active tab!
+        val crossDeepSeek = filterRoleCatalogModels(
+            catalog = catalog,
+            activeTab = ProtocolConstants.HARNESS_CODEX,
+            starredModels = emptySet(),
+            searchQuery = "deepseek",
+        )
+        assertEquals(listOf("omp:deepseek-chat"), crossDeepSeek.map { "${it.harnessKind}:${it.model.id}" })
+
+        val crossFlash = filterRoleCatalogModels(
+            catalog = catalog,
+            activeTab = ProtocolConstants.HARNESS_CODEX,
+            starredModels = emptySet(),
+            searchQuery = "flash",
+        )
+        assertEquals(listOf("agy:gemini-2.5-flash"), crossFlash.map { "${it.harnessKind}:${it.model.id}" })
+        assertFalse(crossFlash.single().available)
     }
 
     @Test
@@ -497,6 +741,8 @@ class ModelRolesAndSubagentTelemetryParityTest {
 
             val host = vm.uiState.value.hosts.first()
             assertTrue("Demo host should have pre-seeded model roles", host.roles.size >= 5)
+            assertTrue(host.roles.any { it.name == ProtocolConstants.ROLE_BUILTIN_TASK && it.builtin && it.configured })
+            assertTrue(host.roles.none { it.name == ProtocolConstants.ROLE_LEGACY_FAST })
 
             val nextMap = ModelRoleRules.toConfigMap(host.roles)
             nextMap["docs_helper"] = ModelRoleConfig(
@@ -517,6 +763,12 @@ class ModelRolesAndSubagentTelemetryParityTest {
                 SkeinStr.settings_category_model_roles,
                 SkeinStr.settings_roles_builtin_section,
                 SkeinStr.settings_roles_custom_section,
+                SkeinStr.settings_roles_desc_task,
+                SkeinStr.settings_roles_pick_model,
+                SkeinStr.settings_roles_pick_fallback,
+                SkeinStr.settings_roles_choose_model_placeholder,
+                SkeinStr.settings_roles_search_all_placeholder,
+                SkeinStr.settings_roles_no_matching_models,
                 SkeinStr.settings_roles_reason_effort_unsupported,
                 SkeinStr.sidebar_last_turn_harness_cd,
                 SkeinStr.collab_telemetry_ttft,

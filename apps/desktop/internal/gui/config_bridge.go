@@ -853,20 +853,25 @@ func (app *App) onLuaNotify(level, message string) {
 	if msg == "" {
 		return
 	}
-	isErr := false
+	tone := ToastToneInfo
 	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "error", "err", "fatal":
-		isErr = true
+		tone = ToastToneDanger
 	case "warn", "warning":
+		tone = ToastToneWarning
 		msg = "⚠ " + msg
+	case "success", "ok":
+		tone = ToastToneSuccess
+	case "neutral":
+		tone = ToastToneNeutral
 	}
 	if app.window() != nil && !app.headless {
 		app.postUI(func() {
-			app.showToast(msg, isErr)
+			app.showToastSpec(ToastSpec{Title: msg, Tone: tone})
 		})
 		return
 	}
-	app.showToast(msg, isErr)
+	app.showToastSpec(ToastSpec{Title: msg, Tone: tone})
 }
 
 func (app *App) setIMEModePreference(mode string) {
@@ -1257,7 +1262,7 @@ func (app *App) persistConfigUpdates(updates []configFieldUpdate) {
 
 	if app.hasConfigTOMLDiagnostic() {
 		app.configSaveNotice = app.msgs().DiagConfigBrokenSaveHint()
-		app.showToast(app.configSaveNotice, false)
+		app.showToastWarning(app.configSaveNotice)
 		return
 	}
 	homeDir := strings.TrimSpace(app.homeDir)

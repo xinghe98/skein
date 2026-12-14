@@ -235,9 +235,10 @@ object ProtocolConstants {
 
     // Built-in model role slugs & validation limits (pkg/protocol/roles.go)
     const val ROLE_BUILTIN_DEFAULT = "default"
-    const val ROLE_BUILTIN_FAST = "fast"
+    const val ROLE_BUILTIN_TASK = "task"
     const val ROLE_BUILTIN_REVIEW = "review"
     const val ROLE_BUILTIN_PLAN = "plan"
+    const val ROLE_LEGACY_FAST = "fast"
 
     const val ROLE_UNAVAILABLE_NOT_CONFIGURED = "not_configured"
     const val ROLE_UNAVAILABLE_HARNESS_UNAVAILABLE = "harness_unavailable"
@@ -516,7 +517,7 @@ data class RolesSetResult(
 object ModelRoleRules {
     val builtinRoleNames: List<String> = listOf(
         ProtocolConstants.ROLE_BUILTIN_DEFAULT,
-        ProtocolConstants.ROLE_BUILTIN_FAST,
+        ProtocolConstants.ROLE_BUILTIN_TASK,
         ProtocolConstants.ROLE_BUILTIN_REVIEW,
         ProtocolConstants.ROLE_BUILTIN_PLAN,
     )
@@ -549,7 +550,34 @@ object ModelRoleRules {
 
     fun normalizeRoleName(raw: String): String = raw.trim().lowercase()
 
-    fun isBuiltinRole(raw: String): Boolean = normalizeRoleName(raw) in builtinRoleNames
+    fun canonicalRoleName(raw: String): String {
+        val name = normalizeRoleName(raw)
+        return if (name == ProtocolConstants.ROLE_LEGACY_FAST) {
+            ProtocolConstants.ROLE_BUILTIN_TASK
+        } else {
+            name
+        }
+    }
+
+    fun normalizeRoleConfigMap(
+        configs: Map<String, ModelRoleConfig>,
+    ): LinkedHashMap<String, ModelRoleConfig> {
+        val out = LinkedHashMap<String, ModelRoleConfig>()
+        configs.forEach { (rawKey, cfg) ->
+            val norm = normalizeRoleName(rawKey)
+            if (norm.isEmpty() || norm == ProtocolConstants.ROLE_LEGACY_FAST) return@forEach
+            out[norm] = cfg
+        }
+        configs.forEach { (rawKey, cfg) ->
+            if (normalizeRoleName(rawKey) != ProtocolConstants.ROLE_LEGACY_FAST) return@forEach
+            if (!out.containsKey(ProtocolConstants.ROLE_BUILTIN_TASK)) {
+                out[ProtocolConstants.ROLE_BUILTIN_TASK] = cfg
+            }
+        }
+        return out
+    }
+
+    fun isBuiltinRole(raw: String): Boolean = canonicalRoleName(raw) in builtinRoleNames
 
     fun isValidRoleName(raw: String): Boolean {
         val norm = normalizeRoleName(raw)
@@ -560,7 +588,7 @@ object ModelRoleRules {
         raw.trim().lowercase() in structuredHarnessKinds
 
     fun defaultRoleEphemeral(role: String): Boolean =
-        when (normalizeRoleName(role)) {
+        when (canonicalRoleName(role)) {
             ProtocolConstants.ROLE_BUILTIN_DEFAULT,
             ProtocolConstants.ROLE_BUILTIN_PLAN,
             -> false
@@ -568,7 +596,7 @@ object ModelRoleRules {
         }
 
     fun defaultRoleAccessMode(role: String): String =
-        when (normalizeRoleName(role)) {
+        when (canonicalRoleName(role)) {
             ProtocolConstants.ROLE_BUILTIN_REVIEW,
             ProtocolConstants.ROLE_BUILTIN_PLAN,
             -> ProtocolConstants.ACCESS_PLAN
@@ -576,13 +604,13 @@ object ModelRoleRules {
         }
 
     fun toConfigMap(resolved: List<ResolvedModelRole>): LinkedHashMap<String, ModelRoleConfig> {
-        val out = LinkedHashMap<String, ModelRoleConfig>()
+        val raw = LinkedHashMap<String, ModelRoleConfig>()
         resolved.forEach { role ->
             val key = normalizeRoleName(role.name)
             if (key.isEmpty() || !role.configured) return@forEach
             val target = role.target.normalized()
             if (target.harness.isEmpty()) return@forEach
-            out[key] = ModelRoleConfig(
+            raw[key] = ModelRoleConfig(
                 harness = target.harness,
                 model = target.model,
                 effort = target.effort,
@@ -593,7 +621,7 @@ object ModelRoleRules {
                     .take(ProtocolConstants.MAX_ROLE_FALLBACKS),
             )
         }
-        return out
+        return normalizeRoleConfigMap(raw)
     }
 
     private val validEffortLevels = setOf(
@@ -609,13 +637,7 @@ object ModelRoleRules {
         configs: Map<String, ModelRoleConfig>,
         harnesses: List<HarnessInfo>,
     ): List<ResolvedModelRole> {
-        val normalizedConfigs = LinkedHashMap<String, ModelRoleConfig>()
-        configs.forEach { (rawKey, cfg) ->
-            val key = normalizeRoleName(rawKey)
-            if (key.isNotEmpty()) {
-                normalizedConfigs[key] = cfg
-            }
-        }
+        val normalizedConfigs = normalizeRoleConfigMap(configs)
         val harnessByKind = harnesses.associateBy { it.kind.trim().lowercase() }
 
         fun evaluateTarget(t: ModelRoleTarget): Triple<ModelRoleTarget, Boolean, String> {

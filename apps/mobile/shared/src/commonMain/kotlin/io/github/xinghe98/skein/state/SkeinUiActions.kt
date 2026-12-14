@@ -4,6 +4,7 @@ import io.github.xinghe98.skein.audio.NotificationSoundPrefs
 import io.github.xinghe98.skein.audio.SkeinSoundCue
 import io.github.xinghe98.skein.bridge.LocalProtocolRules
 import io.github.xinghe98.skein.bridge.MobileNotificationPrefs
+import io.github.xinghe98.skein.i18n.UiMessageSpec
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.DiffFileStat
@@ -51,6 +52,8 @@ data class SkeinUiActions(
     val onOpenProjectModal: () -> Unit = {},
     val onCloseProjectModal: (dismissedEmpty: Boolean) -> Unit = {},
     val onDismissBanner: () -> Unit = {},
+    val onDismissToast: (Long) -> Unit = {},
+    val onShowToast: (UiMessageSpec, SkeinToastTone) -> Unit = { _, _ -> },
     val onHandleDeepLink: (String) -> Unit = {},
 
     // Hosts & Pairing
@@ -282,6 +285,8 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onOpenProjectModal = ::openProjectModal,
         onCloseProjectModal = ::closeProjectModal,
         onDismissBanner = ::dismissBanner,
+        onDismissToast = ::dismissToast,
+        onShowToast = { title, tone -> showToast(title = title, tone = tone) },
         onHandleDeepLink = ::handleDeepLink,
         onConnectHost = ::connectHost,
         onDisconnectHost = ::disconnectHost,

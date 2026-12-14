@@ -176,7 +176,7 @@ func (app *App) buildDesktopQuestionAnswers(req *protocol.ApprovalRequest) []pro
 
 func (app *App) resolveQuestion(cancelled bool) {
 	if app.isActiveHostSyncing() {
-		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		app.showToastWarning(app.msgs().TooltipSyncingBlocked())
 		return
 	}
 	if app.approvalInFlight {

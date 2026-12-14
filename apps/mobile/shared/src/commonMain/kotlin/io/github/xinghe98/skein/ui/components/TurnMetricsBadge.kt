@@ -14,7 +14,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -222,9 +221,9 @@ fun TurnMetricsFooter(
         SkeinChatTypography.metaMono.copy(fontFeatureSettings = "tnum")
     }
 
-    val activeBarAlpha = if (metrics.isLive && !reducedMotion) {
+    val activeBarAlphaProvider: () -> Float = if (metrics.isLive && !reducedMotion && litBars > 0) {
         val infiniteTransition = rememberInfiniteTransition(label = "turn-metrics-live-pulse")
-        val pulse by infiniteTransition.animateFloat(
+        val pulseState = infiniteTransition.animateFloat(
             initialValue = 0.42f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
@@ -233,9 +232,9 @@ fun TurnMetricsFooter(
             ),
             label = "turn-metrics-active-bar-alpha",
         )
-        pulse
+        remember(pulseState) { { pulseState.value } }
     } else {
-        1f
+        { 1f }
     }
 
     val detailRows = remember(metrics, localeTag) {
@@ -276,13 +275,12 @@ fun TurnMetricsFooter(
                 },
             contentAlignment = Alignment.CenterStart,
         ) {
-            FlowRow(
+            Row(
                 modifier = Modifier
                     .skeinPressScale(interactionSource, pressedScale = 0.97f)
                     .padding(horizontal = 2.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (litBars > 0) {
                     ThroughputMicroMeter(
@@ -290,7 +288,7 @@ fun TurnMetricsFooter(
                         activeColor = tierColor,
                         unlitColor = colors.textMuted.copy(alpha = 0.22f),
                         isLive = metrics.isLive,
-                        activeBarAlpha = activeBarAlpha,
+                        activeBarAlpha = activeBarAlphaProvider,
                     )
                 }
 
@@ -324,6 +322,7 @@ fun TurnMetricsFooter(
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
 
@@ -427,7 +426,7 @@ private fun ThroughputMicroMeter(
     activeColor: Color,
     unlitColor: Color,
     isLive: Boolean,
-    activeBarAlpha: Float,
+    activeBarAlpha: () -> Float,
     modifier: Modifier = Modifier,
 ) {
     Canvas(
@@ -439,6 +438,7 @@ private fun ThroughputMicroMeter(
         val barWidth = ((size.width - totalGap) / barCount.toFloat()).coerceAtLeast(1.5f)
         val radius = CornerRadius(barWidth * 0.45f, barWidth * 0.45f)
         val clampedLit = litBars.coerceIn(0, barCount)
+        val livePulseAlpha = if (isLive && clampedLit > 0) activeBarAlpha() else 1f
 
         for (i in 0 until barCount) {
             val barHeight = (size.height * THROUGHPUT_BAR_RATIOS[i]).coerceAtLeast(barWidth)
@@ -447,7 +447,7 @@ private fun ThroughputMicroMeter(
             val isLit = i < clampedLit
             val barColor = when {
                 !isLit -> unlitColor
-                isLive && i == clampedLit - 1 -> activeColor.copy(alpha = activeColor.alpha * activeBarAlpha)
+                isLive && i == clampedLit - 1 -> activeColor.copy(alpha = activeColor.alpha * livePulseAlpha)
                 else -> activeColor
             }
             drawRoundRect(

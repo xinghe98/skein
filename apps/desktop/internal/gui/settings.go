@@ -820,7 +820,7 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 		{
 			ID:       "model-roles",
 			Page:     m.SettingsPageRoles(),
-			Keywords: m.SettingsPageRoles() + " " + m.SettingsPageRolesDesc() + " " + m.SettingsRolesSecBuiltin() + " " + m.SettingsRolesSecCustom() + " role roles model default fast review plan subagent fallback harness routing 模型 角色 默认 快速 审查 规划 子代理 降级 路由",
+			Keywords: m.SettingsPageRoles() + " " + m.SettingsPageRolesDesc() + " " + m.SettingsRolesSecBuiltin() + " " + m.SettingsRolesSecCustom() + " role roles model default task review plan subagent fallback harness routing 模型 角色 默认 子任务 审查 规划 子代理 降级 路由",
 			Render: func(spec ThemeSpec) {
 				renderSettingsRow("search-model-roles", m.SettingsPageRoles(), m.SettingsPageRolesDesc(), func() {
 					ui.Button(m.SettingsPageRoles() + " →").Key("btn-search-goto-roles").Style(s.Padding(5, 12)).

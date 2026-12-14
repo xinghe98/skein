@@ -92,6 +92,7 @@ import io.github.xinghe98.skein.ui.components.SkeinFloatingNavItem
 import io.github.xinghe98.skein.ui.components.SkeinNavIconKind
 import io.github.xinghe98.skein.ui.components.SkeinNavTabGlyph
 import io.github.xinghe98.skein.ui.components.SkeinPill
+import io.github.xinghe98.skein.ui.components.SkeinToastHost
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinNavTabStyle
@@ -148,14 +149,8 @@ fun SkeinAppScaffold(
         actions.onCloseDetail()
     }
 
-    var lastBanner by remember { mutableStateOf(uiState.bannerMessage) }
-    if (uiState.bannerMessage != null) {
-        lastBanner = uiState.bannerMessage
-    }
-
     val showUpdateBanner = uiState.appUpdate.shouldShowBanner &&
-        uiState.securityAlert == null &&
-        uiState.bannerMessage == null
+        uiState.securityAlert == null
     var lastUpdateState by remember { mutableStateOf(uiState.appUpdate) }
     if (showUpdateBanner) {
         lastUpdateState = uiState.appUpdate
@@ -205,58 +200,7 @@ fun SkeinAppScaffold(
             )
         }
 
-        // Global Error / Status Banner (pill surface with smooth top slide + fade)
-        AnimatedVisibility(
-            visible = uiState.bannerMessage != null,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .widthIn(max = 640.dp)
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(top = 64.dp, start = Space3, end = Space3),
-            enter = slideInVertically(
-                animationSpec = SkeinMotion.intOffsetSpatialSpec(reducedMotion),
-                initialOffsetY = { -it },
-            ) + fadeIn(SkeinMotion.fastEffectsSpec(reducedMotion)),
-            exit = slideOutVertically(
-                animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-                targetOffsetY = { -it },
-            ) + fadeOut(SkeinMotion.fastEffectsSpec(reducedMotion)),
-        ) {
-            lastBanner?.let { msgSpec ->
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = lerp(SkeinTheme.cardBg, tokens.statusFailed, 0.14f),
-                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                    shadowElevation = 2.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 18.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Space2),
-                    ) {
-                        Text(
-                            text = msgSpec.resolve(),
-                            color = colors.text,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                        SkeinTonalCircleButton(
-                            icon = Icons.Outlined.Close,
-                            contentDescription = skeinString(SkeinStr.common_dismiss),
-                            onClick = actions.onDismissBanner,
-                            size = 30.dp,
-                            iconSize = 15.dp,
-                            containerColor = Color.Transparent,
-                            contentColor = colors.textMuted,
-                        )
-                    }
-                }
-            }
-        }
-
-        // Real-Time App Self-Update Banner (yields z-order to security & error banners)
+        // Real-Time App Self-Update Banner (top-center, yields z-order to security dialog)
         AnimatedVisibility(
             visible = showUpdateBanner,
             modifier = Modifier
@@ -277,6 +221,25 @@ fun SkeinAppScaffold(
             AppUpdateFloatingBanner(
                 updateState = lastUpdateState,
                 actions = actions,
+            )
+        }
+
+        // Global Zeron-aligned Toast Stack (bottom-end on tablet, bottom-center above chrome on phone)
+        val toastBottomInset = when {
+            isExpandedLayout -> Space4
+            uiState.detailRoute == null && uiState.draftSession == null -> 84.dp
+            uiState.detailRoute is DetailRoute.ThreadTimeline || uiState.draftSession != null -> 92.dp
+            else -> Space4
+        }
+        if (uiState.securityAlert == null) {
+            SkeinToastHost(
+                toasts = uiState.toasts,
+                isExpandedLayout = isExpandedLayout,
+                bottomInset = toastBottomInset,
+                onDismiss = actions.onDismissToast,
+                modifier = Modifier.align(
+                    if (isExpandedLayout) Alignment.BottomEnd else Alignment.BottomCenter,
+                ),
             )
         }
 

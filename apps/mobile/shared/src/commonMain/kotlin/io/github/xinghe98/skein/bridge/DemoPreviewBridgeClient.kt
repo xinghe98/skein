@@ -935,7 +935,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         val targetHost = _state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
             ?: _state.value.snapshot.hosts.firstOrNull()
             ?: error("Unknown demo host $hostId")
-        val normalized = LinkedHashMap<String, ModelRoleConfig>()
+        val validated = LinkedHashMap<String, ModelRoleConfig>()
         roles.forEach { (rawKey, cfg) ->
             val key = ModelRoleRules.normalizeRoleName(rawKey)
             require(ModelRoleRules.isValidRoleName(key)) { "ERR_INVALID_PARAMS: invalid role name $rawKey" }
@@ -943,9 +943,10 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 "ERR_INVALID_PARAMS: unsupported harness ${cfg.harness}"
             }
             if (cfg.harness.trim().isNotEmpty()) {
-                normalized[key] = cfg
+                validated[key] = cfg
             }
         }
+        val normalized = ModelRoleRules.normalizeRoleConfigMap(validated)
         val resolved = stateLock.withLock {
             demoRolesByHost[targetHost.host.id] = normalized
             ModelRoleRules.resolveRoles(normalized, targetHost.harnesses)
@@ -2973,11 +2974,11 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     ),
                 ),
             ),
-            ProtocolConstants.ROLE_BUILTIN_FAST to ModelRoleConfig(
+            ProtocolConstants.ROLE_BUILTIN_TASK to ModelRoleConfig(
                 harness = ProtocolConstants.HARNESS_AGY,
                 model = "gemini-2.5-flash",
                 effort = "low",
-                whenHint = "Quick lookups, log triage, and short summaries",
+                whenHint = "Delegated routine code edits, tests, searches, and summaries",
                 ephemeral = true,
             ),
             ProtocolConstants.ROLE_BUILTIN_REVIEW to ModelRoleConfig(

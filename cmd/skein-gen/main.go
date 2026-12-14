@@ -79,6 +79,7 @@ type DesignTokensSpec struct {
 	QR            QRTokens         `json:"qr"`
 	Buttons       ButtonTokens     `json:"buttons"`
 	Typography    TypographyTokens `json:"typography"`
+	Toast         ToastTokens      `json:"toast"`
 	Themes        []ThemeTokenSet  `json:"themes"`
 }
 
@@ -155,6 +156,16 @@ type TypographyTokens struct {
 	VFWeightMedium   int    `json:"vf_weight_medium"`
 	VFWeightSemibold int    `json:"vf_weight_semibold"`
 	VFWeightBold     int    `json:"vf_weight_bold"`
+}
+
+type ToastTokens struct {
+	Width             float64 `json:"width"`
+	MaxVisible        int     `json:"max_visible"`
+	DurationNeutralMs int     `json:"duration_neutral_ms"`
+	DurationInfoMs    int     `json:"duration_info_ms"`
+	DurationSuccessMs int     `json:"duration_success_ms"`
+	DurationWarningMs int     `json:"duration_warning_ms"`
+	DurationDangerMs  int     `json:"duration_danger_ms"`
 }
 
 type ThemeTokenSet struct {
@@ -492,6 +503,9 @@ func loadAndValidateDesignTokens(path string) (DesignTokensSpec, error) {
 	if err := normalizeAndValidateTypography(&spec.Typography); err != nil {
 		return DesignTokensSpec{}, err
 	}
+	if err := validateToastTokens(spec.Toast); err != nil {
+		return DesignTokensSpec{}, err
+	}
 
 	if len(spec.Themes) != len(canonicalThemeOrder) {
 		return DesignTokensSpec{}, fmt.Errorf("design/tokens.json: expected %d themes, got %d", len(canonicalThemeOrder), len(spec.Themes))
@@ -574,6 +588,25 @@ func normalizeAndValidateTypography(t *TypographyTokens) error {
 		if i > 0 && w <= weights[i-1] {
 			return fmt.Errorf("design/tokens.json: typography vf weights must be strictly increasing (%v)", weights)
 		}
+	}
+	return nil
+}
+
+func validateToastTokens(t ToastTokens) error {
+	if t.Width < 240 || t.Width > 520 {
+		return fmt.Errorf("design/tokens.json: toast.width = %v out of [240, 520]", t.Width)
+	}
+	if t.MaxVisible < 1 || t.MaxVisible > 8 {
+		return fmt.Errorf("design/tokens.json: toast.max_visible = %d out of [1, 8]", t.MaxVisible)
+	}
+	if t.DurationNeutralMs <= 0 || t.DurationInfoMs <= 0 || t.DurationSuccessMs <= 0 || t.DurationWarningMs <= 0 {
+		return errors.New("design/tokens.json: toast neutral/info/success/warning durations must be > 0")
+	}
+	if t.DurationWarningMs < t.DurationNeutralMs {
+		return errors.New("design/tokens.json: toast.duration_warning_ms must be >= duration_neutral_ms")
+	}
+	if t.DurationDangerMs < 0 {
+		return fmt.Errorf("design/tokens.json: toast.duration_danger_ms must be >= 0 (0 = sticky), got %d", t.DurationDangerMs)
 	}
 	return nil
 }
@@ -1142,6 +1175,17 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\tVFWeightBold     int\n")
 	w("}\n\n")
 
+	w("// GeneratedToastMetrics holds Zeron-aligned toast dimensions, stack limit, and tone durations from design/tokens.json.\n")
+	w("type GeneratedToastMetrics struct {\n")
+	w("\tWidth             float32\n")
+	w("\tMaxVisible        int\n")
+	w("\tDurationNeutralMs int\n")
+	w("\tDurationInfoMs    int\n")
+	w("\tDurationSuccessMs int\n")
+	w("\tDurationWarningMs int\n")
+	w("\tDurationDangerMs  int\n")
+	w("}\n\n")
+
 	w("// GeneratedTokenMetrics aggregates all non-color design tokens from design/tokens.json.\n")
 	w("type GeneratedTokenMetrics struct {\n")
 	w("\tSpacing    GeneratedSpacingMetrics\n")
@@ -1151,6 +1195,7 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\tQR         GeneratedQRMetrics\n")
 	w("\tButtons    GeneratedButtonMetrics\n")
 	w("\tTypography GeneratedTypographyMetrics\n")
+	w("\tToast      GeneratedToastMetrics\n")
 	w("}\n\n")
 
 	w("// GeneratedThemePalette holds the canonical 30 hex color tokens for one built-in theme.\n")
@@ -1264,6 +1309,15 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\t\tVFWeightMedium:   %d,\n", spec.Typography.VFWeightMedium)
 	w("\t\tVFWeightSemibold: %d,\n", spec.Typography.VFWeightSemibold)
 	w("\t\tVFWeightBold:     %d,\n", spec.Typography.VFWeightBold)
+	w("\t},\n")
+	w("\tToast: GeneratedToastMetrics{\n")
+	w("\t\tWidth:             %s,\n", formatGoFloat(spec.Toast.Width))
+	w("\t\tMaxVisible:        %d,\n", spec.Toast.MaxVisible)
+	w("\t\tDurationNeutralMs: %d,\n", spec.Toast.DurationNeutralMs)
+	w("\t\tDurationInfoMs:    %d,\n", spec.Toast.DurationInfoMs)
+	w("\t\tDurationSuccessMs: %d,\n", spec.Toast.DurationSuccessMs)
+	w("\t\tDurationWarningMs: %d,\n", spec.Toast.DurationWarningMs)
+	w("\t\tDurationDangerMs:  %d,\n", spec.Toast.DurationDangerMs)
 	w("\t},\n")
 	w("}\n\n")
 
@@ -1483,6 +1537,15 @@ func generateKotlinTokens(spec DesignTokensSpec) []byte {
 	w("    const val UiFontVfWeightMedium: Int = %d\n", spec.Typography.VFWeightMedium)
 	w("    const val UiFontVfWeightSemibold: Int = %d\n", spec.Typography.VFWeightSemibold)
 	w("    const val UiFontVfWeightBold: Int = %d\n\n", spec.Typography.VFWeightBold)
+
+	w("    // Zeron-aligned toast stack geometry and tone durations (single-source from design/tokens.json).\n")
+	w("    val ToastWidth: Dp = %s.dp\n", formatKotlinNumber(spec.Toast.Width))
+	w("    const val ToastMaxVisible: Int = %d\n", spec.Toast.MaxVisible)
+	w("    const val ToastDurationNeutralMs: Long = %dL\n", spec.Toast.DurationNeutralMs)
+	w("    const val ToastDurationInfoMs: Long = %dL\n", spec.Toast.DurationInfoMs)
+	w("    const val ToastDurationSuccessMs: Long = %dL\n", spec.Toast.DurationSuccessMs)
+	w("    const val ToastDurationWarningMs: Long = %dL\n", spec.Toast.DurationWarningMs)
+	w("    const val ToastDurationDangerMs: Long = %dL\n\n", spec.Toast.DurationDangerMs)
 
 	for _, th := range spec.Themes {
 		propName := snakeToUpperCamel(th.ID)

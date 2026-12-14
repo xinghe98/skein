@@ -21,6 +21,11 @@ const (
 	// turnLiveMinWindowSpan avoids wildly inflated spikes on the very first 1-2 chunks.
 	turnLiveMinWindowSpan = 250 * time.Millisecond
 
+	// turnLiveSampleCadence bounds how frequently LiveTokensPerSec updates during
+	// high-frequency token bursts (~5.5Hz) so the bottom throughput readout remains
+	// legible and avoids sub-frame width/digit oscillation across 99.9 <-> 100 boundaries.
+	turnLiveSampleCadence = 180 * time.Millisecond
+
 	// turnActiveStreamMinMs requires at least 200ms of tracked active generation
 	// before preferring active_stream_ms over TurnCompletedPayload.DurationMs.
 	turnActiveStreamMinMs = int64(200)
@@ -505,6 +510,7 @@ func (ps *projectionStore) recordTurnDelta(tl *SessionTimeline, sessionID, turnI
 			// Reset the rolling window across a tool execution / long stall pause so
 			// live tok/s reflects the resumed generation burst cleanly.
 			tr.samples = tr.samples[:0]
+			tr.lastRateSampleAt = time.Time{}
 		}
 	}
 	if !ts.IsZero() && (summary.LastTokenAt.IsZero() || ts.After(summary.LastTokenAt)) {
@@ -535,7 +541,13 @@ func (ps *projectionStore) recordTurnDelta(tl *SessionTimeline, sessionID, turnI
 					windowUnits += tr.samples[i].units
 				}
 				if windowUnits > 0 {
-					summary.LiveTokensPerSec = roundTPS((float64(windowUnits) / 100.0) / span.Seconds())
+					candidateTPS := roundTPS((float64(windowUnits) / 100.0) / span.Seconds())
+					if candidateTPS > 0 && (summary.LiveTokensPerSec <= 0 ||
+						tr.lastRateSampleAt.IsZero() ||
+						!ts.Before(tr.lastRateSampleAt.Add(turnLiveSampleCadence))) {
+						summary.LiveTokensPerSec = candidateTPS
+						tr.lastRateSampleAt = ts
+					}
 				}
 			}
 		}

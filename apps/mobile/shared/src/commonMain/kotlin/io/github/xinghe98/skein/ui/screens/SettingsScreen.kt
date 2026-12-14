@@ -352,6 +352,12 @@ fun ExpandedSettingsSplitScreen(
                 request = activeRoleEdit,
                 hostState = roleHost,
                 saving = uiState.modelRolesSaving,
+                starredModels = uiState.starredModels,
+                isRefreshingModels = { harness -> uiState.isRefreshingModels(roleHost.host.id, harness) },
+                onRefreshModels = { harness, force ->
+                    actions.onRefreshHarnessModels(roleHost.host.id, harness, force)
+                },
+                onToggleStarredModel = actions.onToggleStarredModel,
                 onSave = { nextMap -> actions.onSaveModelRoles(roleHost.host.id, nextMap) },
                 onDismiss = { editingModelRole = null },
             )
@@ -524,6 +530,12 @@ fun SettingsCategoryScreen(
                 request = activeRoleEdit,
                 hostState = roleHost,
                 saving = uiState.modelRolesSaving,
+                starredModels = uiState.starredModels,
+                isRefreshingModels = { harness -> uiState.isRefreshingModels(roleHost.host.id, harness) },
+                onRefreshModels = { harness, force ->
+                    actions.onRefreshHarnessModels(roleHost.host.id, harness, force)
+                },
+                onToggleStarredModel = actions.onToggleStarredModel,
                 onSave = { nextMap -> actions.onSaveModelRoles(roleHost.host.id, nextMap) },
                 onDismiss = { editingModelRole = null },
             )

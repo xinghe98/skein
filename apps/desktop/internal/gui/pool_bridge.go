@@ -159,7 +159,11 @@ func localizeRPCErrorWith(m locales.Messages, err error) string {
 		case protocol.ErrWorktreeNotFound:
 			return m.ErrWorktreeNotFound(extractRPCStringArg(rpcErr.Args, "worktree_id", "worktreeId"))
 		case protocol.ErrRelayUnreachable:
-			return m.ErrRelayUnreachable(extractRPCStringArg(rpcErr.Args, "relay_url", "relayUrl"))
+			relayURL := extractRPCStringArg(rpcErr.Args, "relay_url", "relayUrl")
+			if relayURL == "" && strings.Contains(strings.ToLower(rpcErr.Message), "disconnected") {
+				return m.RemoteHostDisconnectedErr()
+			}
+			return m.ErrRelayUnreachable(relayURL)
 		case protocol.ErrRelayRouteNotFound:
 			return m.ErrRelayRouteNotFound(extractRPCStringArg(rpcErr.Args, "route_id", "routeId"))
 		case protocol.ErrRelayE2EEAuthFailed:
@@ -604,7 +608,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 				ensureString(&app.planNewStepDraft).Set("")
 				app.returnToNormalFocus(vim.CtxDiff)
 			}
-			app.showToast(app.msgs().PlanRevisedToast(), false)
+			app.showToastSuccess(app.msgs().PlanRevisedToast())
 		}
 	}
 	if activeTID != "" && !createNavSuppressed {
@@ -634,9 +638,12 @@ func (app *App) drainPendingAsyncStateCore() bool {
 			app.rebuildFlatThreads()
 		}
 	}
-	if len(toasts) > 0 {
-		last := toasts[len(toasts)-1]
-		app.showToast(last.Text, last.IsError)
+	for _, item := range toasts {
+		tone := item.Tone
+		if item.IsError {
+			tone = ToastToneDanger
+		}
+		app.showToastSpec(ToastSpec{Title: item.Text, Tone: tone})
 	}
 	if len(errs) > 0 {
 		app.showToastError(errs[len(errs)-1])
@@ -1798,25 +1805,7 @@ func (app *App) syncFromPool() {
 
 		msgs := app.buildTimelineFromSnapshotIndexed(sess, tl, diffPayload, snap, pendingExpandedByKey)
 		if prevTh != nil && len(prevTh.Messages) > 0 && len(msgs) > 0 {
-			prevMsgsByID := make(map[int]*timelineMessage, len(prevTh.Messages))
-			for _, pm := range prevTh.Messages {
-				if pm != nil {
-					if _, exists := prevMsgsByID[pm.ID]; !exists {
-						prevMsgsByID[pm.ID] = pm
-					}
-				}
-			}
-			for i, nm := range msgs {
-				if nm == nil {
-					continue
-				}
-				if pm, ok := prevMsgsByID[nm.ID]; ok && pm != nil &&
-					pm.Role == nm.Role && (pm.PeerCard != nil) == (nm.PeerCard != nil) {
-					*pm = *nm
-					msgs[i] = pm
-					delete(prevMsgsByID, nm.ID)
-				}
-			}
+			reconcileTimelineMessages(prevTh.Messages, msgs)
 		}
 		nextTh := threadItem{
 			ID:                  sess.ID,

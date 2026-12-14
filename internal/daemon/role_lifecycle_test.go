@@ -321,7 +321,7 @@ func TestRoleResolverPrimaryFallbackErrorsAndOrdering(t *testing.T) {
 		Drivers:            []adapter.Driver{drvCodex, drvClaude, drvDroid},
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
-			protocol.BuiltinRoleFast: {
+			protocol.BuiltinRoleTask: {
 				Harness: protocol.HarnessCodex,
 				Model:   "gpt-5 mini", // DisplayName case-insensitive match!
 				Effort:  "low",
@@ -360,8 +360,8 @@ func TestRoleResolverPrimaryFallbackErrorsAndOrdering(t *testing.T) {
 		t.Fatalf("ListResolvedRoles: %v", err)
 	}
 
-	// Canonical order: 4 built-ins first (default, fast, review, plan), then custom sorted alphabetically.
-	wantOrder := []string{"default", "fast", "review", "plan", "alpha", "broken-harness", "zeta"}
+	// Canonical order: 4 built-ins first (default, task, review, plan), then custom sorted alphabetically.
+	wantOrder := []string{"default", "task", "review", "plan", "alpha", "broken-harness", "zeta"}
 	gotOrder := make([]string, len(roles))
 	for i, r := range roles {
 		gotOrder[i] = r.Name
@@ -383,16 +383,16 @@ func TestRoleResolverPrimaryFallbackErrorsAndOrdering(t *testing.T) {
 		t.Fatalf("unexpected plan role resolution: %+v", planRole)
 	}
 
-	// fast hits primary via case-insensitive DisplayName -> canonical model ID
-	fast := findResolvedRole(t, roles, "fast")
-	if !fast.Builtin || !fast.Configured || !fast.Available || fast.FallbackUsed {
-		t.Fatalf("expected fast primary hit, got %+v", fast)
+	// task hits primary via case-insensitive DisplayName -> canonical model ID
+	taskRole := findResolvedRole(t, roles, "task")
+	if !taskRole.Builtin || !taskRole.Configured || !taskRole.Available || taskRole.FallbackUsed {
+		t.Fatalf("expected task primary hit, got %+v", taskRole)
 	}
-	if fast.EffectiveTarget.Harness != protocol.HarnessCodex || fast.EffectiveTarget.Model != "gpt-5-mini" || fast.EffectiveTarget.Effort != "low" {
-		t.Fatalf("expected canonical effective target codex/gpt-5-mini/low, got %+v", fast.EffectiveTarget)
+	if taskRole.EffectiveTarget.Harness != protocol.HarnessCodex || taskRole.EffectiveTarget.Model != "gpt-5-mini" || taskRole.EffectiveTarget.Effort != "low" {
+		t.Fatalf("expected canonical effective target codex/gpt-5-mini/low, got %+v", taskRole.EffectiveTarget)
 	}
-	if !fast.Ephemeral {
-		t.Fatalf("fast role must default to Ephemeral=true")
+	if !taskRole.Ephemeral {
+		t.Fatalf("task role must default to Ephemeral=true")
 	}
 
 	// review falls back when primary harness is unavailable, defaults AccessPlan + Ephemeral=true
@@ -442,6 +442,11 @@ func TestRoleResolverPrimaryFallbackErrorsAndOrdering(t *testing.T) {
 	if err != nil || gotRev.EffectiveTarget.Harness != protocol.HarnessOMP {
 		t.Fatalf("expected case-insensitive ResolveForSpawn('REVIEW') -> claude, got %+v err=%v", gotRev, err)
 	}
+	// Legacy "fast" alias resolves transparently to built-in "task".
+	gotLegacyFast, err := rm.ResolveForSpawn(ctx, "fast")
+	if err != nil || gotLegacyFast.Name != protocol.BuiltinRoleTask || gotLegacyFast.EffectiveTarget.Model != "gpt-5-mini" {
+		t.Fatalf("expected legacy ResolveForSpawn('fast') -> task/gpt-5-mini, got %+v err=%v", gotLegacyFast, err)
+	}
 }
 
 // -----------------------------------------------------------------------------
@@ -464,7 +469,7 @@ func TestRolesRPCsPersistenceNotificationAndRBAC(t *testing.T) {
 		Drivers:            []adapter.Driver{drvCodex},
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
-			protocol.BuiltinRoleFast: {
+			protocol.BuiltinRoleTask: {
 				Harness: protocol.HarnessCodex,
 				Model:   "gpt-5-mini",
 				When:    "config default fast",
@@ -492,8 +497,8 @@ func TestRolesRPCsPersistenceNotificationAndRBAC(t *testing.T) {
 	if err := admin1.Call(ctx, protocol.MethodRolesList, protocol.RolesListParams{Refresh: true}, &listRes); err != nil {
 		t.Fatalf("roles.list: %v", err)
 	}
-	if fast := findResolvedRole(t, listRes.Roles, "fast"); !fast.Configured || !fast.Available || fast.When != "config default fast" {
-		t.Fatalf("unexpected initial fast role: %+v", fast)
+	if taskRole := findResolvedRole(t, listRes.Roles, "task"); !taskRole.Configured || !taskRole.Available || taskRole.When != "config default fast" {
+		t.Fatalf("unexpected initial task role: %+v", taskRole)
 	}
 
 	// 2. Peer connection MUST be rejected on roles.list & roles.set, but ALLOWED on peer.roles.
@@ -508,15 +513,15 @@ func TestRolesRPCsPersistenceNotificationAndRBAC(t *testing.T) {
 	if err := peerCli.Call(ctx, protocol.MethodPeerRoles, protocol.PeerRolesParams{}, &peerRolesRes); err != nil {
 		t.Fatalf("peer.roles failed: %v", err)
 	}
-	if len(peerRolesRes.Roles) != 1 || peerRolesRes.Roles[0].Name != "fast" {
-		t.Fatalf("expected peer.roles to return configured [fast], got %+v", peerRolesRes.Roles)
+	if len(peerRolesRes.Roles) != 1 || peerRolesRes.Roles[0].Name != "task" {
+		t.Fatalf("expected peer.roles to return configured [task], got %+v", peerRolesRes.Roles)
 	}
 
 	// 3. roles.set persists to SQLite and pushes NotifyRolesUpdated to admin ONLY (not peer).
 	var setRes protocol.RolesSetResult
 	if err := admin1.Call(ctx, protocol.MethodRolesSet, protocol.RolesSetParams{
 		Roles: map[string]protocol.ModelRoleConfig{
-			protocol.BuiltinRoleFast: {
+			protocol.BuiltinRoleTask: {
 				Harness: protocol.HarnessCodex,
 				Model:   "gpt-5-mini",
 				Effort:  "low",
@@ -540,8 +545,8 @@ func TestRolesRPCsPersistenceNotificationAndRBAC(t *testing.T) {
 		}
 		return false
 	})
-	if findResolvedRole(t, notified, "fast").When != "persisted fast override" {
-		t.Fatalf("unexpected roles.updated fast payload: %+v", notified)
+	if findResolvedRole(t, notified, "task").When != "persisted fast override" {
+		t.Fatalf("unexpected roles.updated task payload: %+v", notified)
 	}
 	select {
 	case unexpected := <-peerCli.rolesCh:
@@ -553,8 +558,8 @@ func TestRolesRPCsPersistenceNotificationAndRBAC(t *testing.T) {
 	if err := peerCli.Call(ctx, protocol.MethodPeerRoles, protocol.PeerRolesParams{}, &peerRolesRes); err != nil {
 		t.Fatalf("peer.roles after set: %v", err)
 	}
-	if len(peerRolesRes.Roles) != 2 || peerRolesRes.Roles[0].Name != "fast" || peerRolesRes.Roles[1].Name != "docs" {
-		t.Fatalf("expected [fast, docs] from peer.roles, got %+v", peerRolesRes.Roles)
+	if len(peerRolesRes.Roles) != 2 || peerRolesRes.Roles[0].Name != "task" || peerRolesRes.Roles[1].Name != "docs" {
+		t.Fatalf("expected [task, docs] from peer.roles, got %+v", peerRolesRes.Roles)
 	}
 
 	// 4. Restart server on same homeDir: SQLite overrides persist over config.toml defaults!
@@ -570,7 +575,7 @@ func TestRolesRPCsPersistenceNotificationAndRBAC(t *testing.T) {
 		Drivers:            []adapter.Driver{drvCodex},
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
-			protocol.BuiltinRoleFast: {
+			protocol.BuiltinRoleTask: {
 				Harness: protocol.HarnessCodex,
 				Model:   "gpt-5-mini",
 				When:    "stale config default",
@@ -582,7 +587,7 @@ func TestRolesRPCsPersistenceNotificationAndRBAC(t *testing.T) {
 	if err := admin2.Call(ctx, protocol.MethodRolesList, protocol.RolesListParams{}, &reloaded); err != nil {
 		t.Fatalf("roles.list after restart: %v", err)
 	}
-	if got := findResolvedRole(t, reloaded.Roles, "fast"); got.When != "persisted fast override" {
+	if got := findResolvedRole(t, reloaded.Roles, "task"); got.When != "persisted fast override" {
 		t.Fatalf("expected persisted SQLite override to win after restart, got %+v", got)
 	}
 	if got := findResolvedRole(t, reloaded.Roles, "docs"); !got.Configured || !got.Available {
@@ -595,8 +600,8 @@ func TestRolesRPCsPersistenceNotificationAndRBAC(t *testing.T) {
 	}, &setRes); err != nil {
 		t.Fatalf("roles.set empty: %v", err)
 	}
-	if got := findResolvedRole(t, setRes.Roles, "fast"); got.Configured {
-		t.Fatalf("expected fast unconfigured after empty roles.set, got %+v", got)
+	if got := findResolvedRole(t, setRes.Roles, "task"); got.Configured {
+		t.Fatalf("expected task unconfigured after empty roles.set, got %+v", got)
 	}
 }
 
@@ -617,7 +622,7 @@ func TestRoleSpawnParallelFanoutAndAtomicConcurrencyCap(t *testing.T) {
 		Drivers:            []adapter.Driver{drvCodex},
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
-			protocol.BuiltinRoleFast: {
+			protocol.BuiltinRoleTask: {
 				Harness: protocol.HarnessCodex,
 				Model:   "gpt-5-mini",
 				Effort:  "low",
@@ -663,7 +668,7 @@ func TestRoleSpawnParallelFanoutAndAtomicConcurrencyCap(t *testing.T) {
 			defer wg.Done()
 			cli := dialLocalRPC(t, ctx, srv, peerToken)
 			errs[idx] = cli.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-				Role:   protocol.BuiltinRoleFast,
+				Role:   protocol.BuiltinRoleTask,
 				Title:  fmt.Sprintf("FastWorker-%d", idx+1),
 				Prompt: fmt.Sprintf("check module %d", idx+1),
 			}, &results[idx])
@@ -676,7 +681,7 @@ func TestRoleSpawnParallelFanoutAndAtomicConcurrencyCap(t *testing.T) {
 			t.Fatalf("parallel fan-out #%d failed: %v", i+1, err)
 		}
 		sess := results[i].Session
-		if sess.Role != "fast" || !sess.Ephemeral || sess.Model != "gpt-5-mini" || sess.ReasoningEffort != "low" {
+		if sess.Role != "task" || !sess.Ephemeral || sess.Model != "gpt-5-mini" || sess.ReasoningEffort != "low" {
 			t.Fatalf("unexpected fast child session metadata: %+v", sess)
 		}
 	}
@@ -711,7 +716,7 @@ func TestRoleSpawnParallelFanoutAndAtomicConcurrencyCap(t *testing.T) {
 			cli := dialLocalRPC(t, ctx, srv, peerToken)
 			<-gate
 			burstErr[idx] = cli.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-				Role:   protocol.BuiltinRoleFast,
+				Role:   protocol.BuiltinRoleTask,
 				Title:  fmt.Sprintf("Burst-%d", idx+1),
 				Prompt: fmt.Sprintf("burst task %d", idx+1),
 			}, &burstRes[idx])
@@ -748,7 +753,7 @@ func TestRoleSpawnParallelFanoutAndAtomicConcurrencyCap(t *testing.T) {
 	})
 	var after protocol.PeerSpawnResult
 	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-		Role:   protocol.BuiltinRoleFast,
+		Role:   protocol.BuiltinRoleTask,
 		Title:  "AfterBurst",
 		Prompt: "fresh slot",
 	}, &after); err != nil {
@@ -785,7 +790,7 @@ func TestEphemeralSubagentTelemetryAutoSleepAndWaitEnrichment(t *testing.T) {
 		Drivers:            []adapter.Driver{drvParent, drvWorker},
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
-			protocol.BuiltinRoleFast: {
+			protocol.BuiltinRoleTask: {
 				Harness: protocol.HarnessCodex,
 				Model:   "gpt-5-mini",
 				Effort:  "low",
@@ -839,7 +844,7 @@ func TestEphemeralSubagentTelemetryAutoSleepAndWaitEnrichment(t *testing.T) {
 	// Spawn ephemeral fast worker
 	var spawnRes protocol.PeerSpawnResult
 	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-		Role:   protocol.BuiltinRoleFast,
+		Role:   protocol.BuiltinRoleTask,
 		Title:  "Patch Foo",
 		Prompt: "Inspect and fix internal/foo.go",
 	}, &spawnRes); err != nil {
@@ -931,7 +936,7 @@ func TestEphemeralSubagentTelemetryAutoSleepAndWaitEnrichment(t *testing.T) {
 		t.Fatalf("expected Kind=subagent with Subagent meta, got %+v", doneWL)
 	}
 	sa := doneWL.Subagent
-	if sa.ChildSessionID != childID || sa.Role != "fast" || sa.Harness != protocol.HarnessCodex || sa.Model != "gpt-5-mini" || !sa.Ephemeral {
+	if sa.ChildSessionID != childID || sa.Role != "task" || sa.Harness != protocol.HarnessCodex || sa.Model != "gpt-5-mini" || !sa.Ephemeral {
 		t.Fatalf("unexpected subagent meta: %+v", sa)
 	}
 	if sa.FinalReply != drvWorker.finalReply || sa.DurationMs <= 0 || sa.TokensPerSec <= 0 || sa.Usage == nil {
@@ -1004,7 +1009,7 @@ func TestEphemeralSubagentApprovalSafeNoPrematureAutoSleep(t *testing.T) {
 		Drivers:            []adapter.Driver{drvParent, drvWorker},
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
-			protocol.BuiltinRoleFast: {
+			protocol.BuiltinRoleTask: {
 				Harness: protocol.HarnessCodex,
 			},
 		},
@@ -1033,7 +1038,7 @@ func TestEphemeralSubagentApprovalSafeNoPrematureAutoSleep(t *testing.T) {
 
 	var spawnRes protocol.PeerSpawnResult
 	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-		Role:   protocol.BuiltinRoleFast,
+		Role:   protocol.BuiltinRoleTask,
 		Title:  "Needs Approval",
 		Prompt: "run test command",
 	}, &spawnRes); err != nil {
@@ -1099,7 +1104,7 @@ func TestParentCascadeTeardownEphemeralChildren(t *testing.T) {
 		Drivers:            []adapter.Driver{drv},
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
-			protocol.BuiltinRoleFast: {Harness: protocol.HarnessCodex},
+			protocol.BuiltinRoleTask: {Harness: protocol.HarnessCodex},
 			protocol.BuiltinRolePlan: {Harness: protocol.HarnessCodex},
 		},
 	})
@@ -1180,8 +1185,8 @@ func TestParentCascadeTeardownEphemeralChildren(t *testing.T) {
 	}
 	peerCancel := dialLocalRPC(t, ctx, srv, hPCancel.extraEnv["SKEIN_PEER_TOKEN"])
 
-	eph1, hEph1 := spawnHeldChild(peerCancel, "fast", "Eph-1")
-	eph2, hEph2 := spawnHeldChild(peerCancel, "fast", "Eph-2")
+	eph1, hEph1 := spawnHeldChild(peerCancel, "task", "Eph-1")
+	eph2, hEph2 := spawnHeldChild(peerCancel, "task", "Eph-2")
 	persID, hPers := spawnHeldChild(peerCancel, "plan", "Persistent-Plan")
 	defer hPers.ReleaseAllTurns()
 
@@ -1215,7 +1220,7 @@ func TestParentCascadeTeardownEphemeralChildren(t *testing.T) {
 	_ = srv.Orchestrator().CloseSession(persID)
 
 	// B. CloseSession cascades to active ephemeral child.
-	ephClose, hEphClose := spawnHeldChild(peerCancel, "fast", "Eph-Close")
+	ephClose, hEphClose := spawnHeldChild(peerCancel, "task", "Eph-Close")
 	if err := srv.Orchestrator().CloseSession(pCancel.ID); err != nil {
 		t.Fatalf("CloseSession parent: %v", err)
 	}
@@ -1232,7 +1237,7 @@ func TestParentCascadeTeardownEphemeralChildren(t *testing.T) {
 		t.Fatalf("create pSleep: %v", err)
 	}
 	peerSleep := dialLocalRPC(t, ctx, srv, drv.HandleForSession(pSleep.ID).extraEnv["SKEIN_PEER_TOKEN"])
-	ephSleep, hEphSleep := spawnHeldChild(peerSleep, "fast", "Eph-Sleep")
+	ephSleep, hEphSleep := spawnHeldChild(peerSleep, "task", "Eph-Sleep")
 	if err := adminCli.Call(ctx, protocol.MethodSessionSleep, map[string]any{"session_id": pSleep.ID}, nil); err != nil {
 		t.Fatalf("session.sleep parent: %v", err)
 	}
@@ -1249,7 +1254,7 @@ func TestParentCascadeTeardownEphemeralChildren(t *testing.T) {
 		t.Fatalf("create pArch: %v", err)
 	}
 	peerArch := dialLocalRPC(t, ctx, srv, drv.HandleForSession(pArch.ID).extraEnv["SKEIN_PEER_TOKEN"])
-	ephArch, hEphArch := spawnHeldChild(peerArch, "fast", "Eph-Archive")
+	ephArch, hEphArch := spawnHeldChild(peerArch, "task", "Eph-Archive")
 	if err := adminCli.Call(ctx, protocol.MethodSessionArchive, map[string]any{"session_id": pArch.ID, "archived": true}, nil); err != nil {
 		t.Fatalf("session.archive parent: %v", err)
 	}
@@ -1266,7 +1271,7 @@ func TestParentCascadeTeardownEphemeralChildren(t *testing.T) {
 		t.Fatalf("create pDel: %v", err)
 	}
 	peerDel := dialLocalRPC(t, ctx, srv, drv.HandleForSession(pDel.ID).extraEnv["SKEIN_PEER_TOKEN"])
-	ephDel, hEphDel := spawnHeldChild(peerDel, "fast", "Eph-Delete")
+	ephDel, hEphDel := spawnHeldChild(peerDel, "task", "Eph-Delete")
 	if err := adminCli.Call(ctx, protocol.MethodSessionDelete, map[string]any{"session_id": pDel.ID}, nil); err != nil {
 		t.Fatalf("session.delete parent: %v", err)
 	}
@@ -1344,7 +1349,7 @@ func TestLeafWorkerTokenHygieneMemoryIsolationRolesXMLAndAntiRecursion(t *testin
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
 			protocol.BuiltinRoleDefault: {Harness: protocol.HarnessCodex, Model: "gpt-5-codex"},
-			protocol.BuiltinRoleFast: {
+			protocol.BuiltinRoleTask: {
 				Harness: protocol.HarnessCodex,
 				Model:   "gpt-5-mini",
 				Effort:  "low",
@@ -1429,7 +1434,7 @@ func TestLeafWorkerTokenHygieneMemoryIsolationRolesXMLAndAntiRecursion(t *testin
 	if len(rolesBlock) > 480 {
 		t.Fatalf("expected <skein_roles> <= 480 bytes, got %d bytes: %s", len(rolesBlock), rolesBlock)
 	}
-	if !strings.Contains(rolesBlock, "- fast [codex/gpt-5-mini low]") || !strings.Contains(rolesBlock, "- review [codex/gpt-5-codex high, read-only]") {
+	if !strings.Contains(rolesBlock, "- task [codex/gpt-5-mini low]") || !strings.Contains(rolesBlock, "- review [codex/gpt-5-codex high, read-only]") {
 		t.Fatalf("unexpected <skein_roles> entries: %s", rolesBlock)
 	}
 	if strings.Contains(rolesBlock, "- default ") {
@@ -1441,7 +1446,7 @@ func TestLeafWorkerTokenHygieneMemoryIsolationRolesXMLAndAntiRecursion(t *testin
 	drv.SetHoldNewTurns(true)
 	var childSpawn protocol.PeerSpawnResult
 	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-		Role:   protocol.BuiltinRoleFast,
+		Role:   protocol.BuiltinRoleTask,
 		Title:  "EphemeralLeaf",
 		Prompt: "count lines in README.md",
 	}, &childSpawn); err != nil {
@@ -1486,7 +1491,7 @@ func TestLeafWorkerTokenHygieneMemoryIsolationRolesXMLAndAntiRecursion(t *testin
 	peerChild := dialLocalRPC(t, ctx, srv, hChild.extraEnv["SKEIN_PEER_TOKEN"])
 	var grandChild protocol.PeerSpawnResult
 	if err := peerChild.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-		Role: protocol.BuiltinRoleFast,
+		Role: protocol.BuiltinRoleTask,
 	}, &grandChild); !protocol.IsErrorCode(err, protocol.ErrPeerHopLimitExceeded) {
 		t.Fatalf("expected ErrPeerHopLimitExceeded when ephemeral leaf worker spawns grandchild, got %v", err)
 	}
@@ -1680,7 +1685,7 @@ func TestEphemeralFatalSessionErrorClearsActiveTurnAndAutoSleeps(t *testing.T) {
 		Drivers:            []adapter.Driver{drvParent, drvCrash},
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
-			protocol.BuiltinRoleFast: {Harness: protocol.HarnessCodex},
+			protocol.BuiltinRoleTask: {Harness: protocol.HarnessCodex},
 		},
 	})
 	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
@@ -1707,7 +1712,7 @@ func TestEphemeralFatalSessionErrorClearsActiveTurnAndAutoSleeps(t *testing.T) {
 
 	var spawnRes protocol.PeerSpawnResult
 	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-		Role:   protocol.BuiltinRoleFast,
+		Role:   protocol.BuiltinRoleTask,
 		Title:  "CrashingWorker",
 		Prompt: "trigger fatal session error",
 	}, &spawnRes); err != nil {
@@ -1898,7 +1903,7 @@ func TestEphemeralCloseSessionsInWorktreeNotifiesWatchersAndCrossWorktreeParent(
 		Drivers:            []adapter.Driver{drv},
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
-			protocol.BuiltinRoleFast: {Harness: protocol.HarnessCodex},
+			protocol.BuiltinRoleTask: {Harness: protocol.HarnessCodex},
 		},
 	})
 	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
@@ -1928,7 +1933,7 @@ func TestEphemeralCloseSessionsInWorktreeNotifiesWatchersAndCrossWorktreeParent(
 	drv.SetHoldNewTurns(true)
 	var isoChild protocol.PeerSpawnResult
 	if err := peerMain.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-		Role:           protocol.BuiltinRoleFast,
+		Role:           protocol.BuiltinRoleTask,
 		Title:          "IsolatedEphemeral",
 		Prompt:         "work in isolated worktree",
 		CreateWorktree: true,
@@ -1986,7 +1991,7 @@ func TestEphemeralCloseSessionsInWorktreeNotifiesWatchersAndCrossWorktreeParent(
 	drv.SetHoldNewTurns(true)
 	var sameChild protocol.PeerSpawnResult
 	if err := peerMain.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-		Role:   protocol.BuiltinRoleFast,
+		Role:   protocol.BuiltinRoleTask,
 		Title:  "SameWorktreeEphemeral",
 		Prompt: "work in main worktree",
 	}, &sameChild); err != nil {
@@ -2061,7 +2066,7 @@ func TestPushDispatcherEphemeralSuppressionAndApprovalException(t *testing.T) {
 		ProjectID:  proj.ID,
 		WorktreeID: "wt_main",
 		HostID:     "host-eph-push",
-		Role:       protocol.BuiltinRoleFast,
+		Role:       protocol.BuiltinRoleTask,
 		Ephemeral:  true,
 		Title:      "Fast Ephemeral Subagent",
 		Harness:    protocol.HarnessCodex,
@@ -2153,7 +2158,7 @@ func TestPeerSpawnParallelFanoutSixChildrenZeroDoubleCount(t *testing.T) {
 		Drivers:            []adapter.Driver{drv},
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
-			protocol.BuiltinRoleFast: {Harness: protocol.HarnessCodex},
+			protocol.BuiltinRoleTask: {Harness: protocol.HarnessCodex},
 		},
 	})
 	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
@@ -2195,7 +2200,7 @@ func TestPeerSpawnParallelFanoutSixChildrenZeroDoubleCount(t *testing.T) {
 				cli := dialLocalRPC(t, ctx, srv, peerToken)
 				<-gate
 				errs[idx] = cli.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-					Role:   protocol.BuiltinRoleFast,
+					Role:   protocol.BuiltinRoleTask,
 					Title:  fmt.Sprintf("R%d-Worker-%d", round+1, idx+1),
 					Prompt: fmt.Sprintf("parallel task r%d-%d", round+1, idx+1),
 				}, &results[idx])
@@ -2259,7 +2264,7 @@ func TestHandoffSubagentDedupFallbackChildSessionID(t *testing.T) {
 		Status:  "running",
 		Subagent: &protocol.SubagentRunMeta{
 			ChildSessionID: "child_empty_entry_1",
-			Role:           "fast",
+			Role:           "task",
 			Harness:        protocol.HarnessCodex,
 			Model:          "gpt-5-mini",
 			Ephemeral:      true,
@@ -2276,7 +2281,7 @@ func TestHandoffSubagentDedupFallbackChildSessionID(t *testing.T) {
 		FilePaths: []string{"internal/daemon/handoff.go"},
 		Subagent: &protocol.SubagentRunMeta{
 			ChildSessionID: "child_empty_entry_1",
-			Role:           "fast",
+			Role:           "task",
 			Harness:        protocol.HarnessCodex,
 			Model:          "gpt-5-mini",
 			Ephemeral:      true,
@@ -2300,5 +2305,263 @@ func TestHandoffSubagentDedupFallbackChildSessionID(t *testing.T) {
 	}
 	if !strings.Contains(pkt.PromptText, "All lint checks passed with 0 issues.") {
 		t.Fatalf("expected collapsed subagent line to retain terminal reply, got:\n%s", pkt.PromptText)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// 15. Regression: Ephemeral Role-Subagent File Rollup, Zero Parent-Child False
+//     Overlap, Parent-Sibling Conflict Steering & WorkLogEntry(kind="subagent")
+// -----------------------------------------------------------------------------
+
+func TestEphemeralRoleSubagentFileRollupAndParentSiblingOverlap(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	drv.SetModels([]protocol.ModelInfo{
+		{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", Default: true, Efforts: []string{"low", "medium", "high"}},
+		{ID: "gpt-5-mini", DisplayName: "GPT-5 Mini", Efforts: []string{"low", "medium"}},
+	})
+
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		SkipCatalogPrewarm: true,
+		ModelRoles: map[string]protocol.ModelRoleConfig{
+			protocol.BuiltinRoleTask: {
+				Harness: protocol.HarnessCodex,
+				Model:   "gpt-5-mini",
+				Effort:  "low",
+				When:    "fast ephemeral helper",
+			},
+		},
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "eph-rollup"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID:       proj.ID,
+		Policy:          ptrMode(protocol.PeerPolicyAutoCollaborate),
+		SteerOnConflict: ptrBool(true),
+		WakeCooldownSec: ptrInt(0),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy_set: %v", err)
+	}
+
+	var parentA, sibB protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Parent-A", Harness: protocol.HarnessCodex,
+	}, &parentA); err != nil {
+		t.Fatalf("create parentA: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Sibling-B", Harness: protocol.HarnessCodex,
+	}, &sibB); err != nil {
+		t.Fatalf("create sibB: %v", err)
+	}
+
+	hParent := drv.HandleForSession(parentA.ID)
+	hSib := drv.HandleForSession(sibB.ID)
+	hParent.SetHoldTurns(true)
+	hSib.SetHoldTurns(true)
+	t.Cleanup(func() {
+		drv.SetHoldNewTurns(false)
+		hParent.SetHoldTurns(false)
+		hSib.SetHoldTurns(false)
+		hParent.ReleaseAllTurns()
+		hSib.ReleaseAllTurns()
+	})
+
+	var tParent, tSib daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: parentA.ID, Prompt: "coordinate roles update"},
+	}, &tParent); err != nil {
+		t.Fatalf("turn.start parentA: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sibB.ID, Prompt: "parallel roles work"},
+	}, &tSib); err != nil {
+		t.Fatalf("turn.start sibB: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	// Spawn ephemeral task child from working parentA with turn held open.
+	peerParent := dialLocalRPC(t, ctx, srv, hParent.extraEnv["SKEIN_PEER_TOKEN"])
+	drv.SetHoldNewTurns(true)
+	var spawnRes protocol.PeerSpawnResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Role:   protocol.BuiltinRoleTask,
+		Title:  "RoleHelper",
+		Prompt: "update shared/roles.go",
+	}, &spawnRes); err != nil {
+		t.Fatalf("peer.spawn task: %v", err)
+	}
+	drv.SetHoldNewTurns(false)
+
+	child := spawnRes.Session
+	if !child.Ephemeral || child.ParentSessionID != parentA.ID {
+		t.Fatalf("expected ephemeral child with parent %q, got %+v", parentA.ID, child)
+	}
+	hChild := drv.HandleForSession(child.ID)
+	if hChild == nil {
+		t.Fatal("expected live handle for spawned ephemeral child")
+	}
+	t.Cleanup(func() {
+		hChild.SetHoldTurns(false)
+		hChild.ReleaseAllTurns()
+	})
+	srv.PeerPresence().Sync(ctx)
+
+	// 1. Ephemeral child edits shared/roles.go -> rolls up to parentA with ZERO parent-child false overlap.
+	childReqs := hChild.TurnRequests()
+	if len(childReqs) != 1 {
+		t.Fatalf("expected 1 active turn request on ephemeral child, got %d", len(childReqs))
+	}
+	if err := hChild.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, childReqs[0].TurnID, protocol.ToolCallPayload{
+		ToolCallID: "tc_child_edit",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Status:     "running",
+		Locations:  []protocol.FileLocation{{Path: "shared/roles.go"}},
+	}); err != nil {
+		t.Fatalf("emit child edit: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	presParent, ok := srv.PeerPresence().GetSessionPresence(parentA.ID)
+	if !ok || !slices.Contains(presParent.TouchedFiles, "shared/roles.go") {
+		t.Fatalf("expected shared/roles.go rolled up to parentA TouchedFiles, ok=%v files=%v", ok, presParent.TouchedFiles)
+	}
+	if ovs := srv.PeerPresence().OverlapsForProject(proj.ID); len(ovs) != 0 {
+		t.Fatalf("parent and its own ephemeral child MUST NOT falsely overlap, got %+v", ovs)
+	}
+	if len(hParent.SteerRequests()) != 0 {
+		t.Fatalf("expected 0 steers before sibling collision, got %+v", hParent.SteerRequests())
+	}
+
+	// 2. Working Sibling B edits shared/roles.go -> clean FileOverlap between parentA and sibB ONLY
+	//    (never exposing ephemeral child ID) and conflict steers sent to parentA + sibB!
+	if err := hSib.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, tSib.TurnID, protocol.ToolCallPayload{
+		ToolCallID: "tc_sib_edit",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Status:     "running",
+		Locations:  []protocol.FileLocation{{Path: "shared/roles.go"}},
+	}); err != nil {
+		t.Fatalf("emit sibB edit: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	wantPair := []string{parentA.ID, sibB.ID}
+	slices.Sort(wantPair)
+	ovs := srv.PeerPresence().OverlapsForProject(proj.ID)
+	if len(ovs) != 1 || ovs[0].FilePath != "shared/roles.go" || !slices.Equal(ovs[0].SessionIDs, wantPair) {
+		t.Fatalf("expected 1 overlap on shared/roles.go between %v (excluding ephemeral %s), got %+v", wantPair, child.ID, ovs)
+	}
+	waitForCondition(t, 4*time.Second, "both parentA and sibB steered on rolled-up overlap", func() bool {
+		return len(hParent.SteerRequests()) == 1 && len(hSib.SteerRequests()) == 1
+	})
+	if strings.Contains(hParent.SteerRequests()[0].Instruction, child.ID) || strings.Contains(hSib.SteerRequests()[0].Instruction, child.ID) {
+		t.Fatalf("conflict steers must NOT expose hidden ephemeral child ID %q: parent=%q sib=%q",
+			child.ID, hParent.SteerRequests()[0].Instruction, hSib.SteerRequests()[0].Instruction)
+	}
+	if !strings.Contains(hParent.SteerRequests()[0].Instruction, sibB.ID) || !strings.Contains(hSib.SteerRequests()[0].Instruction, parentA.ID) {
+		t.Fatalf("expected steers to cite parentA <-> sibB: parent=%q sib=%q",
+			hParent.SteerRequests()[0].Instruction, hSib.SteerRequests()[0].Instruction)
+	}
+
+	// 3. WorkLogEntry(Kind="subagent", FilePaths=...) on working parentA attributes to both TouchedFiles and active overlaps.
+	if err := hParent.cfg.Sink.Emit(ctx, protocol.EventWorkLogEntry, tParent.TurnID, protocol.WorkLogPayload{
+		EntryID:   "wl_subagent_direct",
+		TurnID:    tParent.TurnID,
+		Kind:      "subagent",
+		Title:     "Task Worker",
+		Status:    "done",
+		FilePaths: []string{"pkg/worklog_subagent.go"},
+		Subagent: &protocol.SubagentRunMeta{
+			ChildSessionID: "child_wl_1",
+			Role:           protocol.BuiltinRoleTask,
+			Harness:        protocol.HarnessCodex,
+			Ephemeral:      true,
+		},
+	}); err != nil {
+		t.Fatalf("emit parent subagent worklog: %v", err)
+	}
+	if err := hSib.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, tSib.TurnID, protocol.ToolCallPayload{
+		ToolCallID: "tc_sib_wl",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Status:     "running",
+		Locations:  []protocol.FileLocation{{Path: "pkg/worklog_subagent.go"}},
+	}); err != nil {
+		t.Fatalf("emit sibB worklog collision: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	presParent, _ = srv.PeerPresence().GetSessionPresence(parentA.ID)
+	if !slices.Contains(presParent.TouchedFiles, "pkg/worklog_subagent.go") {
+		t.Fatalf("expected pkg/worklog_subagent.go in parentA TouchedFiles, got %v", presParent.TouchedFiles)
+	}
+	ovs = srv.PeerPresence().OverlapsForProject(proj.ID)
+	foundWLOverlap := false
+	for _, ov := range ovs {
+		if ov.FilePath == "pkg/worklog_subagent.go" && slices.Equal(ov.SessionIDs, wantPair) {
+			foundWLOverlap = true
+		}
+	}
+	if !foundWLOverlap {
+		t.Fatalf("expected overlap on pkg/worklog_subagent.go between %v, got %+v", wantPair, ovs)
+	}
+
+	// 4. Finish child and parentA -> idle parentA receiving late WorkLogEntry(kind="subagent") records
+	//    historical TouchedFiles WITHOUT polluting activeTurnFiles or triggering false overlaps!
+	hChild.SetHoldTurns(false)
+	hChild.ReleaseAllTurns()
+	hParent.SetHoldTurns(false)
+	hParent.ReleaseAllTurns()
+	waitForTurnCompletedEvent(t, ctx, srv, parentA.ID, tParent.TurnID)
+	srv.PeerPresence().Sync(ctx)
+
+	if err := hParent.cfg.Sink.Emit(ctx, protocol.EventWorkLogEntry, "", protocol.WorkLogPayload{
+		EntryID:   "wl_subagent_late",
+		Kind:      "subagent",
+		Title:     "Late Worker",
+		Status:    "done",
+		FilePaths: []string{"pkg/late_after_idle.go"},
+		Subagent: &protocol.SubagentRunMeta{
+			ChildSessionID: "child_wl_late",
+			Role:           protocol.BuiltinRoleTask,
+			Harness:        protocol.HarnessCodex,
+			Ephemeral:      true,
+		},
+	}); err != nil {
+		t.Fatalf("emit late subagent worklog on idle parent: %v", err)
+	}
+	if err := hSib.cfg.Sink.Emit(ctx, protocol.EventToolCallStarted, tSib.TurnID, protocol.ToolCallPayload{
+		ToolCallID: "tc_sib_late",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Status:     "running",
+		Locations:  []protocol.FileLocation{{Path: "pkg/late_after_idle.go"}},
+	}); err != nil {
+		t.Fatalf("emit sibB late file edit: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	presParent, _ = srv.PeerPresence().GetSessionPresence(parentA.ID)
+	if !slices.Contains(presParent.TouchedFiles, "pkg/late_after_idle.go") {
+		t.Fatalf("expected idle parentA to keep historical TouchedFiles pkg/late_after_idle.go, got %v", presParent.TouchedFiles)
+	}
+	if ovs := srv.PeerPresence().OverlapsForProject(proj.ID); len(ovs) != 0 {
+		t.Fatalf("idle parentA MUST NOT produce overlaps after late subagent worklog, got %+v", ovs)
+	}
+	// Ambient preamble prepared right before parentA starts its next turn MUST NOT see stale activeTurnFiles.
+	preXML := srv.PeerPresence().BuildAmbientPreamble(ctx, parentA.ID, proj.ID, protocol.PeerDefaultTokenCap)
+	if strings.Contains(preXML, "<overlaps") {
+		t.Fatalf("expected no stale <overlaps> in idle parentA's next-turn preamble, got:\n%s", preXML)
 	}
 }

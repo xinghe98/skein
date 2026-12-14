@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.UiMessageSpec
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
@@ -97,6 +98,7 @@ import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.WorkspaceBackupEntry
 import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
+import io.github.xinghe98.skein.state.SkeinToastTone
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
@@ -156,14 +158,6 @@ fun ArtifactsPane(
     var previewFilePath by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
     var backupsFilePath by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
     var downloadingPath by remember(sessionId) { mutableStateOf<String?>(null) }
-    var feedbackBanner by remember(sessionId) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(feedbackBanner) {
-        if (feedbackBanner != null) {
-            delay(2800L)
-            feedbackBanner = null
-        }
-    }
 
     LaunchedEffect(hostId, projectId, worktreeId, selectedCategory, searchQuery) {
         if (canLoad) {
@@ -189,7 +183,6 @@ fun ArtifactsPane(
         }
     }
     val backupsList = uiState.backupsForWorkspace(hostId, projectId, worktreeId)
-    val shareFailedMsg = skeinString(SkeinStr.file_share_failed)
 
     val triggerOpenOrShare: (ArtifactInfo, Boolean) -> Unit = { artifact, shareOnly ->
         downloadingPath = artifact.path
@@ -204,10 +197,16 @@ fun ArtifactsPane(
                     bytes = bytes,
                     shareOnly = shareOnly,
                 ).onFailure {
-                    feedbackBanner = shareFailedMsg
+                    actions.onShowToast(
+                        UiMessageSpec.StringKeySpec(SkeinStr.file_share_failed),
+                        SkeinToastTone.DANGER,
+                    )
                 }
             }.onFailure { err ->
-                feedbackBanner = err.message?.takeIf { it.isNotBlank() } ?: shareFailedMsg
+                val errSpec = err.message?.takeIf { it.isNotBlank() }
+                    ?.let { UiMessageSpec.PlainText(it) }
+                    ?: UiMessageSpec.StringKeySpec(SkeinStr.file_share_failed)
+                actions.onShowToast(errSpec, SkeinToastTone.DANGER)
             }
         }
     }
@@ -325,22 +324,6 @@ fun ArtifactsPane(
                     )
                 }
             }
-
-            if (feedbackBanner != null) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = colors.surfaceInset,
-                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = feedbackBanner.orEmpty(),
-                        color = colors.text,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
-            }
         }
 
         if (uiState.artifactsLoading && artifacts.isEmpty()) {
@@ -418,17 +401,15 @@ fun ArtifactsPane(
             val seenIds = HashSet<String>()
             base.filter { it.id.isBlank() || seenIds.add(it.id) }
         }
-        val restoredTemplate = skeinString(SkeinStr.backups_restored_toast, "")
         WorkspaceBackupsSheet(
             backups = visibleBackups,
             onRestore = { entry ->
                 actions.onRestoreWorkspaceBackup(hostId, projectId, worktreeId, entry.id)
                 val targetName = entry.originalPath.substringAfterLast('/').ifBlank { entry.originalPath }
-                feedbackBanner = if (restoredTemplate.isNotBlank()) {
-                    restoredTemplate.replace("  ", " ").trim().let { "$targetName — ${entry.id.take(8)}" }
-                } else {
-                    targetName
-                }
+                actions.onShowToast(
+                    UiMessageSpec.StringKeySpec(SkeinStr.backups_restored_toast, listOf(targetName)),
+                    SkeinToastTone.SUCCESS,
+                )
                 backupsFilePath = null
             },
             onDismiss = { backupsFilePath = null },

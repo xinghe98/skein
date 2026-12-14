@@ -2683,8 +2683,8 @@
   "settingsRolesCustomEmpty": "No custom roles configured on this host yet.",
   "settingsRoleTitleDefault": "Default",
   "settingsRoleDescDefault": "Primary coding model for general work and new sessions.",
-  "settingsRoleTitleFast": "Fast",
-  "settingsRoleDescFast": "Low-latency, low-cost model for quick searches, summaries, and helpers.",
+  "settingsRoleTitleTask": "Task",
+  "settingsRoleDescTask": "Cost-efficient model for delegated subtasks (routine code, searches, tests, summaries); parent model judges complexity.",
   "settingsRoleTitleReview": "Review",
   "settingsRoleDescReview": "Read-only model for code review, auditing, and risk checks.",
   "settingsRoleTitlePlan": "Plan",
@@ -2732,8 +2732,6 @@
   "settingsRoleEditorPickModelBtn": "Choose model…",
   "settingsRoleEditorHidePickerBtn": "Hide catalog",
   "settingsRoleEditorModelSearchPlaceholder": "Search models across all harnesses…",
-  "settingsRoleEditorManualModelPlaceholder": "Optional model ID (empty = harness default)",
-  "settingsRoleEditorCatalogEmpty": "No matching models in host catalog. Pick a harness and enter a model ID manually.",
   "settingsRoleEditorEffortLabel": "Reasoning Effort",
   "settingsRoleEditorEffortDefault": "Default",
   "settingsRoleEditorAccessLabel": "Access Mode",
@@ -2746,7 +2744,7 @@
   "settingsRoleEditorFallbackAddBtn": "+ Add Fallback",
   "settingsRoleEditorFallbackRemoveBtn": "Remove",
   "settingsRoleEditorFallbackEmpty": "Optional backup harness/model used if the primary target is unavailable on this host.",
-  "settingsRoleErrCustomTargetRequired": "Choose a harness or model for this custom role.",
+  "settingsRoleErrCustomTargetRequired": "Choose a model for this custom role.",
   "settingsRoleErrDuplicateName": "Role \"{name}\" already exists.",
   "@settingsRoleErrDuplicateName": {
     "placeholders": {

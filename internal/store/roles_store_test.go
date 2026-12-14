@@ -120,11 +120,11 @@ func TestSessionRoleEphemeralAndLastTurnHarnessPersistence(t *testing.T) {
 
 	// Ephemeral child session persists Role & Ephemeral accurately.
 	child := protocol.Session{
-		ID:              "sess_child_fast",
+		ID:              "sess_child_task",
 		ProjectID:       proj.ID,
 		HostID:          "local",
 		ParentSessionID: sess.ID,
-		Role:            protocol.BuiltinRoleFast,
+		Role:            protocol.BuiltinRoleTask,
 		Ephemeral:       true,
 		Title:           "Cheap worker",
 		Harness:         protocol.HarnessOMP,
@@ -139,15 +139,15 @@ func TestSessionRoleEphemeralAndLastTurnHarnessPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSession child: %v", err)
 	}
-	if gotChild.Role != protocol.BuiltinRoleFast || !gotChild.Ephemeral {
-		t.Fatalf("expected Role=fast Ephemeral=true, got Role=%q Ephemeral=%v", gotChild.Role, gotChild.Ephemeral)
+	if gotChild.Role != protocol.BuiltinRoleTask || !gotChild.Ephemeral {
+		t.Fatalf("expected Role=task Ephemeral=true, got Role=%q Ephemeral=%v", gotChild.Role, gotChild.Ephemeral)
 	}
 	childDig, err := st.GetSessionDigest(ctx, child.ID)
 	if err != nil {
 		t.Fatalf("GetSessionDigest child: %v", err)
 	}
-	if childDig.Role != protocol.BuiltinRoleFast || !childDig.Ephemeral {
-		t.Fatalf("expected digest Role=fast Ephemeral=true, got %+v", childDig)
+	if childDig.Role != protocol.BuiltinRoleTask || !childDig.Ephemeral {
+		t.Fatalf("expected digest Role=task Ephemeral=true, got %+v", childDig)
 	}
 }
 
@@ -165,7 +165,7 @@ func TestModelRolesStoreUpsertGetAndBackfill(t *testing.T) {
 
 	epTrue := true
 	roles := map[string]protocol.ModelRoleConfig{
-		protocol.BuiltinRoleFast: {
+		protocol.BuiltinRoleTask: {
 			Harness:   protocol.HarnessOMP,
 			Model:     "deepseek/deepseek-chat",
 			Effort:    "low",
@@ -198,10 +198,25 @@ func TestModelRolesStoreUpsertGetAndBackfill(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("GetModelRoles after reopen: found=%v err=%v", found, err)
 	}
-	if loaded[protocol.BuiltinRoleFast].Model != "deepseek/deepseek-chat" || len(loaded[protocol.BuiltinRoleFast].Fallback) != 1 {
-		t.Fatalf("unexpected loaded fast role: %+v", loaded[protocol.BuiltinRoleFast])
+	if loaded[protocol.BuiltinRoleTask].Model != "deepseek/deepseek-chat" || len(loaded[protocol.BuiltinRoleTask].Fallback) != 1 {
+		t.Fatalf("unexpected loaded task role: %+v", loaded[protocol.BuiltinRoleTask])
 	}
 	if loaded["docs"].Harness != protocol.HarnessOpenCode {
 		t.Fatalf("unexpected loaded custom role: %+v", loaded["docs"])
+	}
+
+	// Legacy persisted "fast" key migrates transparently to "task" on GetModelRoles.
+	if _, err := st.writeDB.ExecContext(ctx, `UPDATE model_roles_config SET roles_json = ? WHERE scope = ''`, `{"fast":{"harness":"droid","model":"deepseek-v4.1-flash-1017"}}`); err != nil {
+		t.Fatalf("seed legacy fast row: %v", err)
+	}
+	migrated, found, err := st.GetModelRoles(ctx, "")
+	if err != nil || !found {
+		t.Fatalf("GetModelRoles legacy fast: found=%v err=%v", found, err)
+	}
+	if got := migrated[protocol.BuiltinRoleTask]; got.Harness != protocol.HarnessDroid || got.Model != "deepseek-v4.1-flash-1017" {
+		t.Fatalf("expected legacy SQLite fast migrated to task, got %+v", migrated)
+	}
+	if _, stillFast := migrated["fast"]; stillFast {
+		t.Fatalf("legacy fast key must not remain alongside task: %+v", migrated)
 	}
 }

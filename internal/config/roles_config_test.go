@@ -17,7 +17,7 @@ default_harness = "codex"
 default_model = "gpt-5.3-codex"
 default_effort = "high"
 
-[roles.fast]
+[roles.task]
 harness = "OMP"
 model = "deepseek/deepseek-chat"
 effort = "LOW"
@@ -50,12 +50,31 @@ when = "Independent code review"
 		t.Fatalf("expected legacy default_* synthesized into roles.default, got %+v (ok=%v)", def, ok)
 	}
 
-	fast, ok := protoRoles[protocol.BuiltinRoleFast]
-	if !ok || fast.Harness != protocol.HarnessOMP || fast.Model != "deepseek/deepseek-chat" || fast.Effort != "low" {
-		t.Fatalf("unexpected fast role: %+v", fast)
+	taskRole, ok := protoRoles[protocol.BuiltinRoleTask]
+	if !ok || taskRole.Harness != protocol.HarnessOMP || taskRole.Model != "deepseek/deepseek-chat" || taskRole.Effort != "low" {
+		t.Fatalf("unexpected task role: %+v", taskRole)
 	}
-	if !fast.EffectiveEphemeral(protocol.BuiltinRoleFast) || len(fast.Fallback) != 1 || fast.Fallback[0].Harness != protocol.HarnessAntigravity {
-		t.Fatalf("unexpected fast role fallback/ephemeral: %+v", fast)
+	if !taskRole.EffectiveEphemeral(protocol.BuiltinRoleTask) || len(taskRole.Fallback) != 1 || taskRole.Fallback[0].Harness != protocol.HarnessAntigravity {
+		t.Fatalf("unexpected task role fallback/ephemeral: %+v", taskRole)
+	}
+
+	// Verify legacy [roles.fast] in existing config.toml migrates seamlessly to BuiltinRoleTask.
+	legacyDir := t.TempDir()
+	legacyRaw := `
+[roles.fast]
+harness = "droid"
+model = "deepseek-v4.1-flash-1017"
+`
+	if err := os.WriteFile(filepath.Join(legacyDir, ConfigFileName), []byte(legacyRaw), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	legacyMgr, legacyDiags, legacyErr := NewManager(legacyDir)
+	if legacyErr != nil || len(legacyDiags) > 0 {
+		t.Fatalf("NewManager legacy fast failed: err=%v diags=%+v", legacyErr, legacyDiags)
+	}
+	legacyProto := legacyMgr.Current().Config.ToProtocolRoles()
+	if got := legacyProto[protocol.BuiltinRoleTask]; got.Harness != protocol.HarnessDroid || got.Model != "deepseek-v4.1-flash-1017" {
+		t.Fatalf("expected legacy [roles.fast] migrated to task, got %+v", legacyProto)
 	}
 
 	rev, ok := protoRoles[protocol.BuiltinRoleReview]
@@ -68,7 +87,7 @@ func TestRolesConfigRejectsInvalidHarnessAndRoleName(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, ConfigFileName)
 	raw := `
-[roles.fast]
+[roles.task]
 harness = "pty"
 model = "bash"
 `
@@ -80,7 +99,7 @@ model = "bash"
 	if err == nil || len(diags) == 0 {
 		t.Fatalf("expected validation error for pty harness in role, got err=%v diags=%+v", err, diags)
 	}
-	if !strings.Contains(diags[0].Message, "roles.fast.harness") {
-		t.Fatalf("expected diagnostic mentioning roles.fast.harness, got %+v", diags[0])
+	if !strings.Contains(diags[0].Message, "roles.task.harness") {
+		t.Fatalf("expected diagnostic mentioning roles.task.harness, got %+v", diags[0])
 	}
 }

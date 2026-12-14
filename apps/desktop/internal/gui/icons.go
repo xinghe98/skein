@@ -54,6 +54,10 @@ var iconFiles = []struct {
 	{"archive-restore.svg", &iconArchiveRestore},
 	{"pin.svg", &iconPin},
 	{"pin-off.svg", &iconPinOff},
+	{"info.svg", &iconInfo},
+	{"circle-check.svg", &iconCircleCheck},
+	{"triangle-alert.svg", &iconTriangleAlert},
+	{"x.svg", &iconX},
 }
 
 var (
@@ -89,6 +93,10 @@ var (
 	iconArchiveRestore    *ui.SVG // reactivate / unarchive session
 	iconPin               *ui.SVG // pin session / pinned indicator
 	iconPinOff            *ui.SVG // unpin session
+	iconInfo              *ui.SVG // toast info / neutral glyph
+	iconCircleCheck       *ui.SVG // toast success glyph
+	iconTriangleAlert     *ui.SVG // toast warning / danger glyph
+	iconX                 *ui.SVG // toast / compact overlay dismiss glyph
 
 	menuIconMu    sync.Mutex
 	menuIconCache = make(map[*ui.SVG]ui.MenuIcon)

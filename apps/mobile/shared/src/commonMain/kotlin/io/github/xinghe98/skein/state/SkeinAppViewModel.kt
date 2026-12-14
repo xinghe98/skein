@@ -593,6 +593,7 @@ data class SkeinUiState(
     val demoMode: Boolean = false,
     val schemaVersion: String = ProtocolConstants.SCHEMA_VERSION,
     val bannerMessage: UiMessageSpec? = null,
+    val toasts: List<SkeinToastItem> = emptyList(),
     val groupMode: SessionGroupMode = SessionGroupMode.PROJECTS,
     val sortOrder: SessionSortOrder = SessionSortOrder.UPDATED,
     val collapsedGroupKeys: Set<String> = emptySet(),
@@ -1065,6 +1066,8 @@ class SkeinAppViewModel(
     private var inviteCountdownJob: Job? = null
     private var updateDownloadJob: Job? = null
     private var usageAutoRefreshJob: Job? = null
+    private val toastJobs = mutableMapOf<Long, Job>()
+    private var nextToastId = 0L
 
     private val mapLock = PlatformLock()
     private val connectingHostIds = HashSet<String>()
@@ -1512,11 +1515,13 @@ class SkeinAppViewModel(
     fun setDemoMode(enabled: Boolean) {
         if (_uiState.value.demoMode == enabled) return
         preferences.setDemoMode(enabled)
+        cancelAllToastJobs()
         _uiState.update {
             it.copy(
                 demoMode = enabled,
                 securityAlert = null,
                 bannerMessage = null,
+                toasts = emptyList(),
                 detailRoute = it.detailRoute as? DetailRoute.SettingsCategoryDetail,
                 draftSession = null,
                 archivedSessions = emptyList(),
@@ -1541,8 +1546,126 @@ class SkeinAppViewModel(
         }
     }
 
+    fun showToast(
+        title: UiMessageSpec,
+        tone: SkeinToastTone = SkeinToastTone.NEUTRAL,
+        body: UiMessageSpec? = null,
+        action: SkeinToastAction? = null,
+        durationMs: Long? = null,
+        key: String? = null,
+    ): Long = updateStateWithToast(
+        title = title,
+        tone = tone,
+        body = body,
+        action = action,
+        durationMs = durationMs,
+        key = key,
+    ) { it }
+
+    private fun updateStateWithToast(
+        title: UiMessageSpec,
+        tone: SkeinToastTone,
+        body: UiMessageSpec? = null,
+        action: SkeinToastAction? = null,
+        durationMs: Long? = null,
+        key: String? = null,
+        transform: (SkeinUiState) -> SkeinUiState,
+    ): Long {
+        val effectiveDuration = (durationMs ?: defaultToastDurationMs(tone)).coerceAtLeast(0L)
+        val allocatedId = mapLock.withLock {
+            nextToastId += 1L
+            nextToastId
+        }
+        val candidate = SkeinToastItem(
+            id = allocatedId,
+            title = title,
+            body = body,
+            tone = tone,
+            action = action,
+            durationMs = effectiveDuration,
+            key = key,
+        )
+        var resolvedToast = candidate
+        var evictedIds: List<Long> = emptyList()
+        _uiState.update { cur ->
+            val next = transform(cur)
+            val (updatedToasts, effective) = enqueueToast(next.toasts, candidate)
+            resolvedToast = effective
+            val retainedIds = updatedToasts.mapTo(HashSet()) { it.id }
+            evictedIds = next.toasts.mapNotNull { old -> old.id.takeIf { it !in retainedIds } }
+            next.copy(
+                toasts = updatedToasts,
+                bannerMessage = updatedToasts.lastOrNull()?.title,
+            )
+        }
+        scheduleToastTimer(resolvedToast, evictedIds)
+        return resolvedToast.id
+    }
+
+    private fun scheduleToastTimer(toast: SkeinToastItem, evictedIds: List<Long>) {
+        val toCancel = mapLock.withLock {
+            val jobs = ArrayList<Job>()
+            evictedIds.forEach { eid ->
+                toastJobs.remove(eid)?.let { jobs.add(it) }
+            }
+            toastJobs.remove(toast.id)?.let { jobs.add(it) }
+            jobs
+        }
+        toCancel.forEach { it.cancel() }
+
+        if (toast.durationMs <= 0L) return
+        val expectedSeq = toast.seq
+        val job = vmScope.launch {
+            delay(toast.durationMs)
+            val stillMatching = _uiState.value.toasts.any { it.id == toast.id && it.seq == expectedSeq }
+            if (stillMatching) {
+                dismissToast(toast.id)
+            }
+        }
+        val replaced = mapLock.withLock {
+            if (job.isActive) {
+                toastJobs.put(toast.id, job)
+            } else {
+                null
+            }
+        }
+        replaced?.cancel()
+    }
+
+    private fun cancelAllToastJobs() {
+        val jobs = mapLock.withLock {
+            val snapshot = toastJobs.values.toList()
+            toastJobs.clear()
+            snapshot
+        }
+        jobs.forEach { it.cancel() }
+    }
+
+    fun dismissToast(id: Long) {
+        val cancelled = mapLock.withLock { toastJobs.remove(id) }
+        cancelled?.cancel()
+        _uiState.update { cur ->
+            val remaining = dismissToastById(cur.toasts, id)
+            cur.copy(
+                toasts = remaining,
+                bannerMessage = remaining.lastOrNull()?.title,
+            )
+        }
+    }
+
+    fun clearToasts() {
+        cancelAllToastJobs()
+        _uiState.update { cur ->
+            if (cur.toasts.isEmpty() && cur.bannerMessage == null) {
+                cur
+            } else {
+                cur.copy(toasts = emptyList(), bannerMessage = null)
+            }
+        }
+    }
+
     fun dismissBanner() {
-        _uiState.update { it.copy(bannerMessage = null) }
+        clearToasts()
     }
 
     // =========================================================================
@@ -2289,8 +2412,13 @@ class SkeinAppViewModel(
             ?.takeIf { oneTimeCode.isNotEmpty() && it.first == oneTimeCode }
             ?.second
 
+        cancelAllToastJobs()
         _uiState.update {
-            it.copy(pairingDraft = it.pairingDraft.copy(isPairingInFlight = true), bannerMessage = null)
+            it.copy(
+                pairingDraft = it.pairingDraft.copy(isPairingInFlight = true),
+                bannerMessage = null,
+                toasts = emptyList(),
+            )
         }
         vmScope.launch {
             if (reuseHostId != null) {
@@ -2312,11 +2440,11 @@ class SkeinAppViewModel(
                         )
                     }
                 }.onFailure { err ->
-                    _uiState.update {
-                        it.copy(
-                            pairingDraft = it.pairingDraft.copy(isPairingInFlight = false),
-                            bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
-                        )
+                    updateStateWithToast(
+                        title = SkeinErrorLocalizer.fromThrowable(err),
+                        tone = SkeinToastTone.DANGER,
+                    ) {
+                        it.copy(pairingDraft = it.pairingDraft.copy(isPairingInFlight = false))
                     }
                 }
                 return@launch
@@ -2373,11 +2501,11 @@ class SkeinAppViewModel(
                         }
                     }
                 }
-                _uiState.update {
-                    it.copy(
-                        pairingDraft = it.pairingDraft.copy(isPairingInFlight = false),
-                        bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
-                    )
+                updateStateWithToast(
+                    title = SkeinErrorLocalizer.fromThrowable(err),
+                    tone = SkeinToastTone.DANGER,
+                ) {
+                    it.copy(pairingDraft = it.pairingDraft.copy(isPairingInFlight = false))
                 }
             }
         }
@@ -2404,7 +2532,7 @@ class SkeinAppViewModel(
         vmScope.launch {
             try {
                 client.connectHost(hostId).onFailure { err ->
-                    _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                    showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
                 }
             } finally {
                 if (hostId.isNotBlank()) {
@@ -2435,7 +2563,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         vmScope.launch {
             client.disconnectHost(hostId).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -2529,7 +2657,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         vmScope.launch {
             client.hydrateHostWorkspace(hostId).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -2598,7 +2726,7 @@ class SkeinAppViewModel(
                     client.connectHost(registered.id)
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -2621,7 +2749,7 @@ class SkeinAppViewModel(
                     inviteCountdownJob?.cancel()
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -2639,7 +2767,7 @@ class SkeinAppViewModel(
                     cur.copy(pairedClientsByHost = cur.pairedClientsByHost + (hostId to list))
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -2650,7 +2778,7 @@ class SkeinAppViewModel(
             client.revokePairedClient(hostId, clientId).onSuccess {
                 refreshPairedClients(hostId)
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -2858,7 +2986,7 @@ class SkeinAppViewModel(
     ) {
         val trimmedPath = rootPath.trim()
         if (trimmedPath.isEmpty()) {
-            _uiState.update { it.copy(bannerMessage = UiMessageSpec.StringKeySpec(SkeinStr.project_err_empty_path)) }
+            showToast(UiMessageSpec.StringKeySpec(SkeinStr.project_err_empty_path), SkeinToastTone.WARNING)
             return
         }
         val client = activeClient ?: return
@@ -2904,7 +3032,7 @@ class SkeinAppViewModel(
                     loadWorkspaceArtifacts(hostId, proj.id, "")
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -2935,11 +3063,11 @@ class SkeinAppViewModel(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        artifactsLoading = false,
-                        bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
-                    )
+                updateStateWithToast(
+                    title = SkeinErrorLocalizer.fromThrowable(err),
+                    tone = SkeinToastTone.DANGER,
+                ) {
+                    it.copy(artifactsLoading = false)
                 }
             }
         }
@@ -3093,7 +3221,7 @@ class SkeinAppViewModel(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -3121,7 +3249,7 @@ class SkeinAppViewModel(
                     refreshDiff(resolvedHostId, worktreeId)
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -3140,11 +3268,11 @@ class SkeinAppViewModel(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        officeToolchainLoading = false,
-                        bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
-                    )
+                updateStateWithToast(
+                    title = SkeinErrorLocalizer.fromThrowable(err),
+                    tone = SkeinToastTone.DANGER,
+                ) {
+                    it.copy(officeToolchainLoading = false)
                 }
             }
         }
@@ -3158,7 +3286,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         vmScope.launch {
             client.removeProject(hostId, projectId).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -3181,7 +3309,7 @@ class SkeinAppViewModel(
                 refreshWorktrees(hostId, projectId)
                 refreshBranches(hostId, projectId)
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -3192,7 +3320,7 @@ class SkeinAppViewModel(
             client.removeWorktree(hostId, projectId, worktreeId, force).onSuccess {
                 refreshWorktrees(hostId, projectId)
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -3237,7 +3365,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         val patchRes = client.formatSingleHunkPatch(file, hunkIndex)
         patchRes.onFailure { err ->
-            _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             return
         }
         val patch = patchRes.getOrThrow()
@@ -3245,7 +3373,7 @@ class SkeinAppViewModel(
             client.applyHunk(hostId, worktreeId, patch).onSuccess {
                 refreshDiff(hostId, worktreeId)
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -3254,7 +3382,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         val patchRes = client.formatSingleHunkPatch(file, hunkIndex)
         patchRes.onFailure { err ->
-            _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             return
         }
         val patch = patchRes.getOrThrow()
@@ -3262,7 +3390,7 @@ class SkeinAppViewModel(
             client.revertHunk(hostId, worktreeId, patch).onSuccess {
                 refreshDiff(hostId, worktreeId)
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -3284,11 +3412,12 @@ class SkeinAppViewModel(
                 ProtocolConstants.MERGE_ERR_BARE_MERGE_TITLE -> SkeinStr.commit_validation_bare_merge
                 else -> SkeinStr.commit_validation_empty
             }
-            _uiState.update { it.copy(bannerMessage = UiMessageSpec.StringKeySpec(key)) }
+            showToast(UiMessageSpec.StringKeySpec(key), SkeinToastTone.WARNING)
             return
         }
         val client = activeClient ?: return
-        _uiState.update { it.copy(commitConflictFiles = emptyList(), bannerMessage = null) }
+        cancelAllToastJobs()
+        _uiState.update { it.copy(commitConflictFiles = emptyList(), bannerMessage = null, toasts = emptyList()) }
         vmScope.launch {
             client.mergeWorktreeJSON(
                 hostId = hostId,
@@ -3301,16 +3430,20 @@ class SkeinAppViewModel(
             ).onSuccess { raw ->
                 val conflicts = extractConflictFilesFromJson(raw)
                 if (conflicts.isNotEmpty()) {
-                    _uiState.update {
-                        it.copy(
-                            commitConflictFiles = conflicts,
-                            bannerMessage = SkeinErrorLocalizer.fromErrorCode(
-                                ProtocolConstants.ERR_WORKTREE_CONFLICT,
-                                mapOf("branch" to sourceBranch),
-                            ),
-                        )
+                    updateStateWithToast(
+                        title = SkeinErrorLocalizer.fromErrorCode(
+                            ProtocolConstants.ERR_WORKTREE_CONFLICT,
+                            mapOf("branch" to sourceBranch),
+                        ),
+                        tone = SkeinToastTone.DANGER,
+                    ) {
+                        it.copy(commitConflictFiles = conflicts)
                     }
                 } else {
+                    showToast(
+                        title = UiMessageSpec.StringKeySpec(SkeinStr.commit_applied_toast, listOf(resolvedStrategy)),
+                        tone = SkeinToastTone.SUCCESS,
+                    )
                     refreshDiff(hostId, worktreeId)
                     refreshBranches(hostId, projectId)
                 }
@@ -3318,18 +3451,18 @@ class SkeinAppViewModel(
                 val rawMsg = err.message.orEmpty()
                 val conflicts = extractConflictFilesFromErrorMessage(rawMsg)
                 if (rawMsg.contains(ProtocolConstants.ERR_WORKTREE_CONFLICT) || conflicts.isNotEmpty()) {
-                    _uiState.update {
-                        it.copy(
-                            commitConflictFiles = conflicts,
-                            bannerMessage = SkeinErrorLocalizer.fromErrorCode(
-                                ProtocolConstants.ERR_WORKTREE_CONFLICT,
-                                mapOf("branch" to sourceBranch),
-                                fallbackMessage = rawMsg,
-                            ),
-                        )
+                    updateStateWithToast(
+                        title = SkeinErrorLocalizer.fromErrorCode(
+                            ProtocolConstants.ERR_WORKTREE_CONFLICT,
+                            mapOf("branch" to sourceBranch),
+                            fallbackMessage = rawMsg,
+                        ),
+                        tone = SkeinToastTone.DANGER,
+                    ) {
+                        it.copy(commitConflictFiles = conflicts)
                     }
                 } else {
-                    _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                    showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
                 }
             }
         }
@@ -3456,9 +3589,7 @@ class SkeinAppViewModel(
         if (prompt.isEmpty()) return
         val attachments = attachmentsOverride ?: draft.attachments
         if (draft.projectId.isBlank()) {
-            _uiState.update {
-                it.copy(bannerMessage = UiMessageSpec.StringKeySpec(SkeinStr.draft_no_project_err))
-            }
+            showToast(UiMessageSpec.StringKeySpec(SkeinStr.draft_no_project_err), SkeinToastTone.WARNING)
             return
         }
         val client = activeClient ?: return
@@ -3482,7 +3613,8 @@ class SkeinAppViewModel(
                 attachments = attachments,
             )
         }
-        _uiState.update { it.copy(draftSession = draftSnapshot, bannerMessage = null) }
+        cancelAllToastJobs()
+        _uiState.update { it.copy(draftSession = draftSnapshot, bannerMessage = null, toasts = emptyList()) }
 
         vmScope.launch {
             val createRes = client.createSessionAdvanced(
@@ -3502,7 +3634,10 @@ class SkeinAppViewModel(
             if (activeClient !== client) return@launch
             if (createRes.isFailure) {
                 val err = createRes.exceptionOrNull()!!
-                _uiState.update { cur ->
+                updateStateWithToast(
+                    title = SkeinErrorLocalizer.fromThrowable(err),
+                    tone = SkeinToastTone.DANGER,
+                ) { cur ->
                     val stillOnThisDraft = cur.isAwaitingDraftSubmission(submissionId)
                     cur.copy(
                         draftSession = if (stillOnThisDraft) {
@@ -3510,7 +3645,6 @@ class SkeinAppViewModel(
                         } else {
                             cur.draftSession
                         },
-                        bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
                     )
                 }
                 return@launch
@@ -3543,7 +3677,10 @@ class SkeinAppViewModel(
                     client.archiveSession(created.hostId.ifBlank { draftSnapshot.hostId }, created.id, true)
                 }
                 if (activeClient !== client) return@launch
-                _uiState.update { cur ->
+                updateStateWithToast(
+                    title = SkeinErrorLocalizer.fromThrowable(err),
+                    tone = SkeinToastTone.DANGER,
+                ) { cur ->
                     val stillOnThisDraft = cur.isAwaitingDraftSubmission(submissionId)
                     cur.copy(
                         draftSession = if (stillOnThisDraft) {
@@ -3551,7 +3688,6 @@ class SkeinAppViewModel(
                         } else {
                             cur.draftSession
                         },
-                        bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
                     )
                 }
                 return@launch
@@ -3604,7 +3740,7 @@ class SkeinAppViewModel(
                     cur.copy(archivedSessions = nextArchived)
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -3663,7 +3799,7 @@ class SkeinAppViewModel(
                     }
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -3673,7 +3809,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         vmScope.launch {
             client.sleepSession(session.hostId, sessionId).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -3683,7 +3819,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         vmScope.launch {
             client.setSessionState(session.hostId, sessionId, unread = unread).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -3693,7 +3829,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         vmScope.launch {
             client.setSessionState(session.hostId, sessionId, muted = muted).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -3740,14 +3876,14 @@ class SkeinAppViewModel(
                 }
                 .onFailure { err ->
                     if (activeClient !== client) return@onFailure
-                    _uiState.update { cur ->
+                    updateStateWithToast(
+                        title = SkeinErrorLocalizer.fromThrowable(err),
+                        tone = SkeinToastTone.DANGER,
+                    ) { cur ->
                         val rolledBackSessions = cur.sessions.map { s ->
                             if (s.id == sessionId) s.copy(pinned = previousPinned) else s
                         }
-                        val updatedState = cur.copy(
-                            sessions = rolledBackSessions,
-                            bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
-                        )
+                        val updatedState = cur.copy(sessions = rolledBackSessions)
                         updatedState.copy(
                             groupedSessions = SidebarGroupingFallback.groupSessions(
                                 snap = updatedState.toGroupingSnapshot(),
@@ -3778,7 +3914,7 @@ class SkeinAppViewModel(
         syncUsageAutoRefreshTicker()
         vmScope.launch {
             client.deleteSession(session.hostId, sessionId).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -3951,7 +4087,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         vmScope.launch {
             client.setSessionAccessMode(session.hostId, sessionId, trimmed).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4027,7 +4163,15 @@ class SkeinAppViewModel(
                         ?.ifBlank { null }
                         ?: targetBranchHint.ifBlank { null }
                         ?: updatedWtId.ifBlank { "main" }
-                    _uiState.update { cur ->
+                    val toastSpec = if (createWorktree) {
+                        UiMessageSpec.StringKeySpec(SkeinStr.toast_worktree_created, listOf(resolvedBranch))
+                    } else {
+                        UiMessageSpec.StringKeySpec(SkeinStr.toast_worktree_moved, listOf(resolvedBranch))
+                    }
+                    updateStateWithToast(
+                        title = toastSpec,
+                        tone = SkeinToastTone.SUCCESS,
+                    ) { cur ->
                         val nextWorktrees = if (refreshedWorktrees != null) {
                             cur.worktrees + (session.projectId to refreshedWorktrees)
                         } else {
@@ -4048,11 +4192,6 @@ class SkeinAppViewModel(
                             worktreeMoveTargetBranch = "",
                             worktreeMoveError = null,
                             worktreeMoveCompletedSeq = cur.worktreeMoveCompletedSeq + 1L,
-                            bannerMessage = if (createWorktree) {
-                                UiMessageSpec.StringKeySpec(SkeinStr.toast_worktree_created, listOf(resolvedBranch))
-                            } else {
-                                UiMessageSpec.StringKeySpec(SkeinStr.toast_worktree_moved, listOf(resolvedBranch))
-                            },
                         )
                     }
                     refreshBranches(session.hostId, session.projectId)
@@ -4092,7 +4231,7 @@ class SkeinAppViewModel(
             client.previewSessionHandoff(session.hostId, sessionId, targetHarness).onSuccess { pkt ->
                 _uiState.update { it.copy(handoffPreview = pkt) }
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4130,7 +4269,9 @@ class SkeinAppViewModel(
         if (!state.demoMode && resolvedHost != null && !resolvedHost.isLive && !resolvedHost.host.connected) {
             if (refresh) {
                 val errMsg = SkeinErrorLocalizer.fromErrorCode(ProtocolConstants.ERR_RELAY_UNREACHABLE)
-                _uiState.update { it.copy(modelRolesError = errMsg, bannerMessage = errMsg) }
+                updateStateWithToast(title = errMsg, tone = SkeinToastTone.DANGER) {
+                    it.copy(modelRolesError = errMsg)
+                }
             }
             return
         }
@@ -4158,12 +4299,20 @@ class SkeinAppViewModel(
                 }.onFailure { err ->
                     if (activeClient !== client) return@onFailure
                     val errMsg = SkeinErrorLocalizer.fromThrowable(err)
-                    _uiState.update { cur ->
-                        cur.copy(
-                            modelRolesLoadingHosts = cur.modelRolesLoadingHosts - targetHostId,
-                            modelRolesError = errMsg,
-                            bannerMessage = if (refresh) errMsg else cur.bannerMessage,
-                        )
+                    if (refresh) {
+                        updateStateWithToast(title = errMsg, tone = SkeinToastTone.DANGER) { cur ->
+                            cur.copy(
+                                modelRolesLoadingHosts = cur.modelRolesLoadingHosts - targetHostId,
+                                modelRolesError = errMsg,
+                            )
+                        }
+                    } else {
+                        _uiState.update { cur ->
+                            cur.copy(
+                                modelRolesLoadingHosts = cur.modelRolesLoadingHosts - targetHostId,
+                                modelRolesError = errMsg,
+                            )
+                        }
                     }
                 }
             } finally {
@@ -4186,7 +4335,9 @@ class SkeinAppViewModel(
         if (targetHostId.isBlank()) return
         if (!state.demoMode && resolvedHost != null && !resolvedHost.isLive && !resolvedHost.host.connected) {
             val errMsg = SkeinErrorLocalizer.fromErrorCode(ProtocolConstants.ERR_RELAY_UNREACHABLE)
-            _uiState.update { it.copy(modelRolesError = errMsg, bannerMessage = errMsg) }
+            updateStateWithToast(title = errMsg, tone = SkeinToastTone.DANGER) {
+                it.copy(modelRolesError = errMsg)
+            }
             return
         }
         _uiState.update { it.copy(modelRolesSaving = true, modelRolesError = null) }
@@ -4194,7 +4345,10 @@ class SkeinAppViewModel(
             try {
                 client.setRoles(targetHostId, roles).onSuccess { updatedRoles ->
                     if (activeClient !== client) return@onSuccess
-                    _uiState.update { cur ->
+                    updateStateWithToast(
+                        title = UiMessageSpec.StringKeySpec(SkeinStr.settings_roles_saved_toast),
+                        tone = SkeinToastTone.SUCCESS,
+                    ) { cur ->
                         val nextHosts = cur.hosts.map { hs ->
                             if (hs.host.id == targetHostId) hs.copy(roles = updatedRoles) else hs
                         }
@@ -4202,17 +4356,15 @@ class SkeinAppViewModel(
                             hosts = nextHosts,
                             modelRolesSaving = false,
                             modelRolesError = null,
-                            bannerMessage = UiMessageSpec.StringKeySpec(SkeinStr.settings_roles_saved_toast),
                         )
                     }
                 }.onFailure { err ->
                     if (activeClient !== client) return@onFailure
                     val errMsg = SkeinErrorLocalizer.fromThrowable(err)
-                    _uiState.update { cur ->
+                    updateStateWithToast(title = errMsg, tone = SkeinToastTone.DANGER) { cur ->
                         cur.copy(
                             modelRolesSaving = false,
                             modelRolesError = errMsg,
-                            bannerMessage = errMsg,
                         )
                     }
                 }
@@ -4233,11 +4385,8 @@ class SkeinAppViewModel(
         if (targetHostId.isBlank() || (resolvedHost != null && !resolvedHost.isLive && !resolvedHost.host.connected)) {
             if (force) {
                 val errMsg = SkeinErrorLocalizer.fromErrorCode(ProtocolConstants.ERR_RELAY_UNREACHABLE)
-                _uiState.update {
-                    it.copy(
-                        modelRefreshError = errMsg,
-                        bannerMessage = errMsg,
-                    )
+                updateStateWithToast(title = errMsg, tone = SkeinToastTone.DANGER) {
+                    it.copy(modelRefreshError = errMsg)
                 }
             }
             return
@@ -4282,11 +4431,8 @@ class SkeinAppViewModel(
                 }.onFailure { err ->
                     if (force) {
                         val localized = SkeinErrorLocalizer.fromThrowable(err)
-                        _uiState.update {
-                            it.copy(
-                                modelRefreshError = localized,
-                                bannerMessage = localized,
-                            )
+                        updateStateWithToast(title = localized, tone = SkeinToastTone.DANGER) {
+                            it.copy(modelRefreshError = localized)
                         }
                     }
                 }
@@ -4383,7 +4529,7 @@ class SkeinAppViewModel(
                 attachments = attachments,
                 delivery = delivery,
             ).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4416,7 +4562,7 @@ class SkeinAppViewModel(
                 attachments = attachments,
                 delivery = ProtocolConstants.DELIVERY_QUEUE,
             ).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4431,7 +4577,7 @@ class SkeinAppViewModel(
         if (hostId.isBlank()) return
         vmScope.launch {
             client.dequeueTurn(hostId, sessionId, trimmedQueueId).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4452,7 +4598,7 @@ class SkeinAppViewModel(
                 queueId = queueId,
                 interrupt = interrupt,
             ).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4511,7 +4657,7 @@ class SkeinAppViewModel(
                     cur.copy(pendingAnnotationsBySession = cur.pendingAnnotationsBySession - sessionId)
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4525,8 +4671,15 @@ class SkeinAppViewModel(
         val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         val client = activeClient ?: return
         vmScope.launch {
-            client.updatePlan(session.hostId, sessionId, steps, sendToAgent, note).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+            client.updatePlan(session.hostId, sessionId, steps, sendToAgent, note).onSuccess {
+                if (sendToAgent) {
+                    showToast(
+                        title = UiMessageSpec.StringKeySpec(SkeinStr.plan_revised_toast),
+                        tone = SkeinToastTone.SUCCESS,
+                    )
+                }
+            }.onFailure { err ->
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4541,7 +4694,7 @@ class SkeinAppViewModel(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4573,7 +4726,7 @@ class SkeinAppViewModel(
             client.upsertMemoryJSON(hostId, paramsJson).onSuccess {
                 refreshMemories(hostId, projectId)
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4612,9 +4765,13 @@ class SkeinAppViewModel(
                 scope = scope.ifBlank { "project" },
                 key = trimmedKey,
             ).onSuccess {
+                showToast(
+                    title = UiMessageSpec.StringKeySpec(SkeinStr.memories_deleted_toast, listOf(trimmedKey)),
+                    tone = SkeinToastTone.SUCCESS,
+                )
                 refreshMemories(resolvedHostId, projectId)
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4696,16 +4853,16 @@ class SkeinAppViewModel(
             }
             res.onFailure { err ->
                 if (isLatest) {
-                    _uiState.update { cur ->
+                    updateStateWithToast(
+                        title = SkeinErrorLocalizer.fromThrowable(err),
+                        tone = SkeinToastTone.DANGER,
+                    ) { cur ->
                         val rolledBack = if (previous != null) {
                             cur.peerPolicies + (policyKey to previous)
                         } else {
                             cur.peerPolicies - policyKey
                         }
-                        cur.copy(
-                            peerPolicies = rolledBack,
-                            bannerMessage = SkeinErrorLocalizer.fromThrowable(err),
-                        )
+                        cur.copy(peerPolicies = rolledBack)
                     }
                 }
             }
@@ -4811,7 +4968,7 @@ class SkeinAppViewModel(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4826,7 +4983,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         vmScope.launch {
             client.writePty(pty.ptyId, bytes).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4865,9 +5022,10 @@ class SkeinAppViewModel(
     fun cancelActiveTurn(sessionId: String) {
         val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         if (!session.capabilities.supportsCancel) {
-            _uiState.update {
-                it.copy(bannerMessage = SkeinErrorLocalizer.fromErrorCode(ProtocolConstants.ERR_CAPABILITY_UNSUPPORTED))
-            }
+            showToast(
+                title = SkeinErrorLocalizer.fromErrorCode(ProtocolConstants.ERR_CAPABILITY_UNSUPPORTED),
+                tone = SkeinToastTone.DANGER,
+            )
             return
         }
         val activeTurnId = _uiState.value.timelines[sessionId]
@@ -4878,7 +5036,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         vmScope.launch {
             client.cancelTurn(session.hostId, sessionId, activeTurnId).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4887,7 +5045,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         vmScope.launch {
             client.retryOptimistic(clientMsgId).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4915,7 +5073,7 @@ class SkeinAppViewModel(
                 approvalId = approval.approvalId,
                 decision = decision,
             ).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4941,7 +5099,7 @@ class SkeinAppViewModel(
                 answers = answers,
                 cancelled = cancelled,
             ).onFailure { err ->
-                _uiState.update { it.copy(bannerMessage = SkeinErrorLocalizer.fromThrowable(err)) }
+                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
@@ -4988,6 +5146,7 @@ class SkeinAppViewModel(
         updateDownloadJob?.cancel()
         usageAutoRefreshJob?.cancel()
         usageAutoRefreshJob = null
+        cancelAllToastJobs()
         pushTokenJob?.cancel()
         collectorJobs.forEach { it.cancel() }
         runCatching { liveActivityBridge.end() }

@@ -1278,7 +1278,7 @@ func (app *App) copyMarkdownLinkTarget(target string) {
 		return
 	}
 	app.writeClipboardText(target)
-	app.showToast(app.msgs().MarkdownLinkCopiedToast(target), false)
+	app.showToastSuccess(app.msgs().MarkdownLinkCopiedToast(target))
 }
 
 func (app *App) handleMarkdownLink(dest string) {

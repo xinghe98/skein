@@ -35,14 +35,7 @@ func (s *Store) GetModelRoles(ctx context.Context, scope string) (map[string]pro
 			return nil, false, fmt.Errorf("store: decode model roles %q: %w", scope, err)
 		}
 	}
-	out := make(map[string]protocol.ModelRoleConfig, len(raw))
-	for k, v := range raw {
-		name := protocol.NormalizeRoleName(k)
-		if name == "" {
-			continue
-		}
-		out[name] = v.Normalized()
-	}
+	out := protocol.NormalizeRoleConfigMap(raw)
 	return out, true, nil
 }
 
@@ -50,17 +43,20 @@ func (s *Store) GetModelRoles(ctx context.Context, scope string) (map[string]pro
 // ("" for host-level) via writeDB.
 func (s *Store) UpsertModelRoles(ctx context.Context, scope string, roles map[string]protocol.ModelRoleConfig) error {
 	scope = strings.TrimSpace(scope)
-	clean := make(map[string]protocol.ModelRoleConfig, len(roles))
-	customCount := 0
+	// First validate every caller-supplied key/config before canonical alias collapse so invalid names fail fast.
 	for rawName, rc := range roles {
 		name := protocol.NormalizeRoleName(rawName)
 		if err := rc.Validate(name); err != nil {
 			return err
 		}
+	}
+	canonical := protocol.NormalizeRoleConfigMap(roles)
+	clean := make(map[string]protocol.ModelRoleConfig, len(canonical))
+	customCount := 0
+	for name, norm := range canonical {
 		if !protocol.IsBuiltinRole(name) {
 			customCount++
 		}
-		norm := rc.Normalized()
 		// Omit empty built-in slots from persisted map while keeping an explicit empty map row
 		// so clearing all roles overrides config.toml defaults cleanly.
 		if protocol.IsBuiltinRole(name) && !norm.HasTarget() && norm.When == "" && norm.AccessMode == "" && norm.Ephemeral == nil && len(norm.Fallback) == 0 {

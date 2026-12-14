@@ -4,6 +4,8 @@ import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.bridge.LocalPresenterRules
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
+import io.github.xinghe98.skein.protocol.ActivityItem
+import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.SessionTimeline
@@ -12,9 +14,11 @@ import io.github.xinghe98.skein.protocol.ThroughputTier
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
 import io.github.xinghe98.skein.protocol.TokenUsage
+import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.TurnMetrics
 import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.protocol.TurnSummary
+import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.ui.components.buildTurnMetricsDetailRows
 import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
 import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
@@ -599,5 +603,211 @@ class TurnMetricsParityTest {
             "TurnMetricsFooter should expose borderless clickable Role.Button text-button semantics",
             source.contains("role = Role.Button") && source.contains("ripple("),
         )
+        assertFalse(
+            "TurnMetricsFooter must use a single-line Row rather than wrapping FlowRow",
+            source.contains("FlowRow"),
+        )
+        assertFalse(
+            "TurnMetricsFooter must not read infiniteTransition.animateFloat via property delegation in composable scope",
+            Regex("""by\s+infiniteTransition\.animateFloat""").containsMatchIn(source),
+        )
+        assertTrue(
+            "TurnMetricsFooter must gate rememberInfiniteTransition on litBars > 0 and defer activeBarAlpha() read to Canvas",
+            source.contains("metrics.isLive && !reducedMotion && litBars > 0") &&
+                source.contains("activeBarAlpha: () -> Float") &&
+                source.contains("activeBarAlpha()"),
+        )
+    }
+
+    @Test
+    fun `AssistantTurnBlock key stays identical across entire turn lifecycle and distinct across multi-segment turns`() {
+        val sid = "sess-key-stable"
+        val tid = "turn-42"
+        val expectedCanonicalKey = "asst-turn-$sid-$tid"
+        val userMsg = TimelineMessage(
+            id = "u42",
+            seq = 1L,
+            turnId = tid,
+            role = ProtocolConstants.ROLE_USER,
+            content = "Eliminate timeline jitter",
+            timestamp = "2026-12-14T23:00:00Z",
+        )
+
+        // 1. Confirmed user turn while session is running (synthetic pending placeholder)
+        val stagePending = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(sessionId = sid, messages = listOf(userMsg)),
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+            isSessionRunning = true,
+        ).filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>().single()
+        assertTrue(stagePending.isSyntheticPlaceholder)
+        assertEquals(expectedCanonicalKey, stagePending.key)
+
+        // 2. Thought-only streaming stage
+        val thought = ThoughtBlock(
+            thoughtId = "th-42",
+            seq = 2L,
+            turnId = tid,
+            content = "Auditing LazyColumn keys...",
+            completed = false,
+            timestamp = "2026-12-14T23:00:01Z",
+        )
+        val stageThought = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(sessionId = sid, messages = listOf(userMsg), thoughts = listOf(thought)),
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+            isSessionRunning = true,
+        ).filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>().single()
+        assertEquals(expectedCanonicalKey, stageThought.key)
+
+        // 3a. Tool-only streaming stage
+        val tool = ToolCallState(
+            toolCallId = "tc-42",
+            seq = 3L,
+            turnId = tid,
+            name = "read_file",
+            kind = "read",
+            status = "running",
+        )
+        val stageTool = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(sessionId = sid, messages = listOf(userMsg), toolCalls = listOf(tool)),
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+            isSessionRunning = true,
+        ).filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>().single()
+        assertEquals(expectedCanonicalKey, stageTool.key)
+
+        // 3b. Unkeyed WorkLog-only stage after user turn
+        val stageWorkLog = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(
+                sessionId = sid,
+                messages = listOf(userMsg),
+                workLog = listOf(WorkLogPayload(entryId = "wl-42", kind = "command", title = "gradlew test", status = "running")),
+            ),
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+            isSessionRunning = true,
+        ).filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>().single()
+        assertEquals(expectedCanonicalKey, stageWorkLog.key)
+
+        // 3c. Canonical ActivitySummary-only stage after user turn
+        val stageActivity = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(
+                sessionId = sid,
+                messages = listOf(userMsg),
+                activitySummary = ActivitySummary(
+                    commandCount = 1,
+                    totalCount = 1,
+                    activeCount = 1,
+                    items = listOf(
+                        ActivityItem(
+                            id = "act-42",
+                            turnId = tid,
+                            category = ProtocolConstants.ACTIVITY_CATEGORY_COMMAND,
+                            title = "gradlew test",
+                            status = "running",
+                            active = true,
+                        ),
+                    ),
+                ),
+            ),
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+            isSessionRunning = true,
+        ).filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>().single()
+        assertEquals(expectedCanonicalKey, stageActivity.key)
+
+        // 4. First streaming message.delta arrives
+        val stageDelta = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(
+                sessionId = sid,
+                messages = listOf(
+                    userMsg,
+                    TimelineMessage(
+                        id = "a42",
+                        seq = 4L,
+                        turnId = tid,
+                        role = ProtocolConstants.ROLE_ASSISTANT,
+                        content = "Root cause identified:",
+                        streaming = true,
+                    ),
+                ),
+                thoughts = listOf(thought.copy(completed = true)),
+                toolCalls = listOf(tool.copy(status = "done")),
+            ),
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+            isSessionRunning = true,
+        ).filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>().single()
+        assertFalse(stageDelta.isSyntheticPlaceholder)
+        assertTrue(stageDelta.isStreaming)
+        assertEquals(expectedCanonicalKey, stageDelta.key)
+
+        // 5. Completed message with reconciled seq / lastSeq
+        val stageCompleted = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(
+                sessionId = sid,
+                messages = listOf(
+                    userMsg,
+                    TimelineMessage(
+                        id = "a42",
+                        seq = 12L,
+                        lastSeq = 19L,
+                        turnId = tid,
+                        role = ProtocolConstants.ROLE_ASSISTANT,
+                        content = "Root cause identified and fixed.",
+                        streaming = false,
+                    ),
+                ),
+                thoughts = listOf(thought.copy(completed = true)),
+                toolCalls = listOf(tool.copy(status = "done")),
+                turns = mapOf(
+                    tid to TurnSummary(
+                        turnId = tid,
+                        completed = true,
+                        durationMs = 2_400L,
+                        usage = TokenUsage(inputTokens = 4_000L, outputTokens = 120L),
+                    ),
+                ),
+            ),
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+            isSessionRunning = false,
+        ).filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>().single()
+        assertFalse(stageCompleted.isStreaming)
+        assertEquals(expectedCanonicalKey, stageCompleted.key)
+
+        // 6. Multi-segment turn assigns canonical key to segment 0 and "-seg-1" to segment 1
+        val multiSegBlocks = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(
+                sessionId = sid,
+                messages = listOf(
+                    userMsg,
+                    TimelineMessage(id = "a42-s0", seq = 4L, turnId = tid, role = ProtocolConstants.ROLE_ASSISTANT, content = "Segment 0"),
+                    TimelineMessage(id = "a42-s1", seq = 8L, turnId = tid, role = ProtocolConstants.ROLE_ASSISTANT, content = "Segment 1"),
+                ),
+            ),
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+            isSessionRunning = false,
+        ).filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>()
+        assertEquals(
+            listOf(expectedCanonicalKey, "$expectedCanonicalKey-seg-1"),
+            multiSegBlocks.map { it.key },
+        )
+
+        // 7. Blank turnId omits mutable msg.seq when msg.id is non-blank
+        val blankTurnBeforeSeq = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(
+                sessionId = sid,
+                messages = listOf(
+                    TimelineMessage(id = "legacy-a1", seq = 1L, turnId = "", role = ProtocolConstants.ROLE_ASSISTANT, content = "Hi"),
+                ),
+            ),
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+        ).filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>().single()
+        val blankTurnAfterSeq = buildInterleavedTimelineItems(
+            timeline = SessionTimeline(
+                sessionId = sid,
+                messages = listOf(
+                    TimelineMessage(id = "legacy-a1", seq = 99L, turnId = "", role = ProtocolConstants.ROLE_ASSISTANT, content = "Hi there"),
+                ),
+            ),
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+        ).filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>().single()
+        assertEquals("a-legacy-a1", blankTurnBeforeSeq.key)
+        assertEquals(blankTurnBeforeSeq.key, blankTurnAfterSeq.key)
     }
 }

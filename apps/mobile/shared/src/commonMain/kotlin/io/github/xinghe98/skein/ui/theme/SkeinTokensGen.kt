@@ -114,6 +114,15 @@ object SkeinGeneratedTokens {
     const val UiFontVfWeightSemibold: Int = 600
     const val UiFontVfWeightBold: Int = 700
 
+    // Zeron-aligned toast stack geometry and tone durations (single-source from design/tokens.json).
+    val ToastWidth: Dp = 340.dp
+    const val ToastMaxVisible: Int = 4
+    const val ToastDurationNeutralMs: Long = 4000L
+    const val ToastDurationInfoMs: Long = 4000L
+    const val ToastDurationSuccessMs: Long = 4000L
+    const val ToastDurationWarningMs: Long = 7000L
+    const val ToastDurationDangerMs: Long = 0L
+
     val SkeinDark: GeneratedThemePalette = GeneratedThemePalette(
         id = "skein_dark",
         name = "Skein Dark",

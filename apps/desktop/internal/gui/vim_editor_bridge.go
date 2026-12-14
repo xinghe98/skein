@@ -439,7 +439,7 @@ func (ctrl *vimEditorController) copyReadOnlySelection() bool {
 	if ctrl.buf.Visual() != vim.VisualNone {
 		res := ctrl.buf.HandleKey("y", 0, app.vim.Preset())
 		if res.Yanked != "" {
-			app.showToast(app.msgs().TimelineToastCopiedSelection(utf8.RuneCountInString(res.Yanked)), false)
+			app.showToastSuccess(app.msgs().TimelineToastCopiedSelection(utf8.RuneCountInString(res.Yanked)))
 			app.timelineCancelVisual()
 			return true
 		}
@@ -453,7 +453,7 @@ func (ctrl *vimEditorController) copyReadOnlySelection() bool {
 	if lo >= 0 && hi <= len(text) && lo < hi {
 		yanked := text[lo:hi]
 		app.writeClipboardText(yanked)
-		app.showToast(app.msgs().TimelineToastCopiedSelection(utf8.RuneCountInString(yanked)), false)
+		app.showToastSuccess(app.msgs().TimelineToastCopiedSelection(utf8.RuneCountInString(yanked)))
 		app.timelineCancelVisual()
 		return true
 	}
@@ -847,7 +847,7 @@ func (ctrl *vimEditorController) feedReadOnlyChord(chord string) bool {
 	ctrl.updateLocalPendingBeforeHandleKey(chord, preset)
 	res := ctrl.buf.HandleKey(chord, 0, preset)
 	if res.Yanked != "" {
-		app.showToast(app.msgs().TimelineToastCopiedSelection(utf8.RuneCountInString(res.Yanked)), false)
+		app.showToastSuccess(app.msgs().TimelineToastCopiedSelection(utf8.RuneCountInString(res.Yanked)))
 		app.timelineCancelVisual()
 		return true
 	}

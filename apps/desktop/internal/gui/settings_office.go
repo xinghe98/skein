@@ -191,7 +191,7 @@ func (app *App) renderSettingBlockOfficeToolchain(_ ThemeSpec) {
 										Style(s.Padding(2, 8)).
 										OnClick(func() {
 											app.writeClipboardText(hint)
-											app.showToast(app.msgs().SettingsToolchainCopiedHintToast(), false)
+											app.showToastSuccess(app.msgs().SettingsToolchainCopiedHintToast())
 										})
 								}
 							})
@@ -328,7 +328,7 @@ func (app *App) saveProjectMemory(projectID string) {
 	app.projectMemories[projectID] = recs
 	ensureString(&app.memoryKeyDraft).Set("")
 	ensureString(&app.memoryContentDraft).Set("")
-	app.showToast(app.msgs().SettingsProjectMemorySavedToast(key), false)
+	app.showToastSuccess(app.msgs().SettingsProjectMemorySavedToast(key))
 	app.notifySettings()
 }
 
@@ -385,7 +385,7 @@ func (app *App) deleteProjectMemory(projectID, scope, key string) {
 		}
 		app.projectMemories[projectID] = next
 	}
-	app.showToast(app.msgs().SettingsProjectMemoryDeletedToast(key), false)
+	app.showToastSuccess(app.msgs().SettingsProjectMemoryDeletedToast(key))
 	app.notifySettings()
 }
 

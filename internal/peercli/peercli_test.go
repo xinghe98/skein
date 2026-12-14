@@ -1772,14 +1772,14 @@ func TestPeerCLIRolesJSONAndText(t *testing.T) {
 					Ephemeral:  false,
 				},
 				{
-					Name:            protocol.BuiltinRoleFast,
+					Name:            protocol.BuiltinRoleTask,
 					Builtin:         true,
 					Configured:      true,
 					Target:          protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.4-mini", Effort: "low"},
 					EffectiveTarget: protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.4-mini", Effort: "low"},
 					Available:       true,
 					Ephemeral:       true,
-					When:            "Quick searches, summaries, and small helper edits",
+					When:            "Routine coding, searches, summaries, and small helper edits",
 				},
 				{
 					Name:            protocol.BuiltinRoleReview,
@@ -1826,7 +1826,7 @@ func TestPeerCLIRolesJSONAndText(t *testing.T) {
 	for _, want := range []string{
 		"roles (4)",
 		"- default [unconfigured] - ephemeral=false",
-		`- fast [available] codex/gpt-5.4-mini effort=low ephemeral=true when="Quick searches, summaries, and small helper edits"`,
+		`- task [available] codex/gpt-5.4-mini effort=low ephemeral=true when="Routine coding, searches, summaries, and small helper edits"`,
 		`- review [available, fallback] codex/gpt-5.4 effort=high access=plan ephemeral=true when="Independent diff audit and risk review"`,
 		`- plan [unavailable] agy/gemini-3.1-pro access=plan ephemeral=false reason="auth_required" when="Architecture design"`,
 	} {
@@ -1841,7 +1841,7 @@ func TestPeerCLIRolesJSONAndText(t *testing.T) {
 		t.Fatalf("roles --json failed: code=%d stderr=%q", code, errOut)
 	}
 	var res protocol.PeerRolesResult
-	if err := json.Unmarshal([]byte(out), &res); err != nil || len(res.Roles) != 4 || !res.Roles[2].FallbackUsed || res.Roles[1].Name != protocol.BuiltinRoleFast {
+	if err := json.Unmarshal([]byte(out), &res); err != nil || len(res.Roles) != 4 || !res.Roles[2].FallbackUsed || res.Roles[1].Name != protocol.BuiltinRoleTask {
 		t.Fatalf("unexpected roles --json output: err=%v res=%+v", err, res)
 	}
 

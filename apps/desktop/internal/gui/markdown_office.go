@@ -1425,7 +1425,7 @@ func (app *App) renderMarkdownCustomBlock(d *parser.Document, i int) bool {
 
 					renderMiniBtn(fmt.Sprintf("md-tbl-tsv-%d", b.Start), m.PreviewCopyExcel(), func() {
 						app.writeClipboardText(client.FormatMarkdownTableTSV(tbl))
-						app.showToast(app.msgs().PreviewCopiedTSVToast(), false)
+						app.showToastSuccess(app.msgs().PreviewCopiedTSVToast())
 					})
 					renderMiniBtn(fmt.Sprintf("md-tbl-csv-%d", b.Start), m.PreviewExportCSV(), func() {
 						app.exportMarkdownTableCSV(tbl, "table.csv")
@@ -1449,7 +1449,7 @@ func (app *App) exportMarkdownTableCSV(tbl protocol.MarkdownTable, defaultName s
 		if err != nil {
 			app.showToastError(err.Error())
 		} else if dest != "" {
-			app.showToast(app.msgs().PreviewExportedCSVToast(dest), false)
+			app.showToastSuccess(app.msgs().PreviewExportedCSVToast(dest))
 		}
 		return
 	}
@@ -1480,7 +1480,7 @@ func (app *App) saveAssistantMarkdown(content string) {
 		if err != nil {
 			app.showToastError(err.Error())
 		} else if dest != "" {
-			app.showToast(app.msgs().AssistantExportSavedMDToast(dest), false)
+			app.showToastSuccess(app.msgs().AssistantExportSavedMDToast(dest))
 		}
 		return
 	}
@@ -1545,7 +1545,7 @@ func (app *App) renderAssistantOfficeExportPills(threadID string, msgID int, msg
 					return
 				}
 				app.writeClipboardText(curMsg.Content)
-				app.showToast(app.msgs().AssistantExportCopiedMDToast(), false)
+				app.showToastSuccess(app.msgs().AssistantExportCopiedMDToast())
 			})
 
 			renderPill(fmt.Sprintf("btn-asst-copy-text-%d", msgID), func() string {
@@ -1557,7 +1557,7 @@ func (app *App) renderAssistantOfficeExportPills(threadID string, msgID int, msg
 					return
 				}
 				app.writeClipboardText(client.StripMarkdownToPlainText(curMsg.Content))
-				app.showToast(app.msgs().AssistantExportCopiedTextToast(), false)
+				app.showToastSuccess(app.msgs().AssistantExportCopiedTextToast())
 			})
 
 			if hasTables {
@@ -1578,7 +1578,7 @@ func (app *App) renderAssistantOfficeExportPills(threadID string, msgID int, msg
 						parts = append(parts, client.FormatMarkdownTableTSV(t))
 					}
 					app.writeClipboardText(strings.Join(parts, "\n\n"))
-					app.showToast(app.msgs().PreviewCopiedTSVToast(), false)
+					app.showToastSuccess(app.msgs().PreviewCopiedTSVToast())
 				})
 			}
 

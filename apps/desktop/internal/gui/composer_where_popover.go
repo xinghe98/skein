@@ -189,7 +189,7 @@ func (app *App) openWherePopover() {
 		return
 	}
 	if app.sessionCreateInFlight {
-		app.showToast(app.composerStartingStatusText(app.effectiveComposerHarness()), false)
+		app.showToastInfo(app.composerStartingStatusText(app.effectiveComposerHarness()))
 		return
 	}
 	if th != nil {
@@ -198,7 +198,7 @@ func (app *App) openWherePopover() {
 			return
 		}
 	} else if app.isActiveHostSyncing() {
-		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		app.showToastWarning(app.msgs().TooltipSyncingBlocked())
 		return
 	}
 	if ensureBool(&app.wherePopoverOpen).Peek() {

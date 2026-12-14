@@ -288,47 +288,46 @@ func composerContextUsageFromKey(k composerContextUsageKey) *client.ContextWindo
 // context window readout chip inside the composer bottom action row (zero
 // vertical layout overhead; clicking toggles the inline breakdown strip).
 func (app *App) renderComposerContextReadout(expanded *ui.Signal[bool]) {
-	ui.DynamicOn(func() composerContextUsageKey {
-		return app.resolveComposerContextUsageKey()
-	}, func(k composerContextUsageKey) {
-		usage := composerContextUsageFromKey(k)
-		if !usage.Valid() {
-			return
+	readUsage := func() (*client.ContextWindowUsage, string, string) {
+		app.composerRev.Get()
+		app.timelineRev.Get()
+		app.sidebarRev.Get()
+		app.shellRev.Get()
+		app.themeRev.Get()
+		app.settingsRev.Get()
+		loc := app.effectiveLocale()
+		u := app.activeComposerContextUsage()
+		if !u.Valid() {
+			return nil, "", loc
 		}
-		spec := app.currentTheme()
-		msgs := locales.In(k.locale)
-		readoutText := client.FormatContextUsagePercentReadout(usage)
-		if readoutText == "" {
-			return
+		readout := client.FormatContextUsagePercentReadout(u)
+		if readout == "" {
+			return nil, "", loc
 		}
-		tooltipText := formatComposerContextTooltip(usage, k.locale)
-		a11yLabel := msgs.ComposerContextWindowTitle() + " · " + readoutText
+		return u, readout, loc
+	}
 
-		var textStyle style.Attr
-		switch usage.Level {
-		case client.ContextLevelCritical:
-			textStyle = style.Of(
-				style.FontWeight(600),
-				style.TextColor(ContextUsageLevelColor(spec, client.ContextLevelCritical)),
-			)
-		case client.ContextLevelWarning:
-			textStyle = style.Of(
-				style.FontWeight(500),
-				style.TextColor(ContextUsageLevelColor(spec, client.ContextLevelWarning)),
-			)
-		default:
-			textStyle = style.Of(
-				style.TextColor(style.Palette.TextMuted),
-				style.GroupHover(style.TextColor(style.Palette.Text)),
-				style.GroupPressed(style.TextColor(style.Palette.Text)),
-			)
-		}
-
+	ui.Show(func() bool {
+		u, _, _ := readUsage()
+		return u != nil
+	}, func() {
 		ui.ButtonBase().Key("composer-context-usage").
 			Role(ui.RoleButton).
 			Group().
-			Label(a11yLabel).
-			Tooltip(tooltipText).
+			Label(func() string {
+				u, readout, loc := readUsage()
+				if u == nil {
+					return ""
+				}
+				return locales.In(loc).ComposerContextWindowTitle() + " · " + readout
+			}).
+			Tooltip(func() string {
+				u, _, loc := readUsage()
+				if u == nil {
+					return ""
+				}
+				return formatComposerContextTooltip(u, loc)
+			}).
 			KeepFocus().
 			TabStop(false).
 			Expanded(func() bool { return expanded.Get() }).
@@ -340,9 +339,15 @@ func (app *App) renderComposerContextReadout(expanded *ui.Signal[bool]) {
 				style.Radius(RadiusSM),
 				style.Cursor(style.CursorPointer),
 				transitionInteractiveColors().attr(),
-				style.Background(spec.Transparent),
-				style.Hover(style.Background(style.Palette.SurfaceHover)),
-				style.Pressed(style.Background(spec.Tokens.MenuSelectedBg)),
+				style.Dynamic(func() style.Attr {
+					app.themeRev.Get()
+					spec := app.currentTheme()
+					return style.Of(
+						style.Background(spec.Transparent),
+						style.Hover(style.Background(style.Palette.SurfaceHover)),
+						style.Pressed(style.Background(spec.Tokens.MenuSelectedBg)),
+					)
+				}),
 			).
 			OnClick(func() {
 				expanded.Set(!expanded.Peek())
@@ -353,14 +358,51 @@ func (app *App) renderComposerContextReadout(expanded *ui.Signal[bool]) {
 					style.Height(5),
 					style.Radius(RadiusPill),
 					style.NoShrink(true),
-					style.Background(ContextUsageLevelColor(spec, usage.Level)),
+					style.Background(func() style.Color {
+						u, _, _ := readUsage()
+						spec := app.currentTheme()
+						level := client.ContextLevelNormal
+						if u != nil {
+							level = u.Level
+						}
+						return ContextUsageLevelColor(spec, level)
+					}),
 				)
-				ui.Text(readoutText).Style(
+				ui.Text(func() string {
+					_, readout, _ := readUsage()
+					return readout
+				}).Style(
+					style.Font("monospace"),
 					style.FontSize(10.5),
 					style.FontFeatures("tnum"),
 					style.SingleLine(true),
 					style.NoShrink(true),
-					textStyle,
+					style.Dynamic(func() style.Attr {
+						u, _, _ := readUsage()
+						spec := app.currentTheme()
+						level := client.ContextLevelNormal
+						if u != nil {
+							level = u.Level
+						}
+						switch level {
+						case client.ContextLevelCritical:
+							return style.Of(
+								style.FontWeight(600),
+								style.TextColor(ContextUsageLevelColor(spec, client.ContextLevelCritical)),
+							)
+						case client.ContextLevelWarning:
+							return style.Of(
+								style.FontWeight(500),
+								style.TextColor(ContextUsageLevelColor(spec, client.ContextLevelWarning)),
+							)
+						default:
+							return style.Of(
+								style.TextColor(style.Palette.TextMuted),
+								style.GroupHover(style.TextColor(style.Palette.Text)),
+								style.GroupPressed(style.TextColor(style.Palette.Text)),
+							)
+						}
+					}),
 				)
 			})
 	})

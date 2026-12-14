@@ -14892,28 +14892,28 @@ func (msgs Messages) SettingsRoleDescDefault() string {
 	return Catalog.Format(msgs.locale, "settingsRoleDescDefault", nil)
 }
 
-// SettingsRoleTitleFast says "Fast"
+// SettingsRoleTitleTask says "Task"
 // in the language the app shows.
-func SettingsRoleTitleFast() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsRoleTitleFast() })
+func SettingsRoleTitleTask() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleTitleTask() })
 }
 
-// SettingsRoleTitleFast says "Fast"
+// SettingsRoleTitleTask says "Task"
 // in the language of msgs.
-func (msgs Messages) SettingsRoleTitleFast() string {
-	return Catalog.Format(msgs.locale, "settingsRoleTitleFast", nil)
+func (msgs Messages) SettingsRoleTitleTask() string {
+	return Catalog.Format(msgs.locale, "settingsRoleTitleTask", nil)
 }
 
-// SettingsRoleDescFast says "Low-latency, low-cost model for quick searches, summaries, and helpers."
+// SettingsRoleDescTask says "Cost-efficient model for delegated subtasks (routine code, searches, tests, summaries); parent model judges complexity."
 // in the language the app shows.
-func SettingsRoleDescFast() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsRoleDescFast() })
+func SettingsRoleDescTask() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsRoleDescTask() })
 }
 
-// SettingsRoleDescFast says "Low-latency, low-cost model for quick searches, summaries, and helpers."
+// SettingsRoleDescTask says "Cost-efficient model for delegated subtasks (routine code, searches, tests, summaries); parent model judges complexity."
 // in the language of msgs.
-func (msgs Messages) SettingsRoleDescFast() string {
-	return Catalog.Format(msgs.locale, "settingsRoleDescFast", nil)
+func (msgs Messages) SettingsRoleDescTask() string {
+	return Catalog.Format(msgs.locale, "settingsRoleDescTask", nil)
 }
 
 // SettingsRoleTitleReview says "Review"
@@ -15228,30 +15228,6 @@ func (msgs Messages) SettingsRoleEditorModelSearchPlaceholder() string {
 	return Catalog.Format(msgs.locale, "settingsRoleEditorModelSearchPlaceholder", nil)
 }
 
-// SettingsRoleEditorManualModelPlaceholder says "Optional model ID (empty = harness default)"
-// in the language the app shows.
-func SettingsRoleEditorManualModelPlaceholder() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorManualModelPlaceholder() })
-}
-
-// SettingsRoleEditorManualModelPlaceholder says "Optional model ID (empty = harness default)"
-// in the language of msgs.
-func (msgs Messages) SettingsRoleEditorManualModelPlaceholder() string {
-	return Catalog.Format(msgs.locale, "settingsRoleEditorManualModelPlaceholder", nil)
-}
-
-// SettingsRoleEditorCatalogEmpty says "No matching models in host catalog. Pick a harness and enter a model ID manually."
-// in the language the app shows.
-func SettingsRoleEditorCatalogEmpty() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsRoleEditorCatalogEmpty() })
-}
-
-// SettingsRoleEditorCatalogEmpty says "No matching models in host catalog. Pick a harness and enter a model ID manually."
-// in the language of msgs.
-func (msgs Messages) SettingsRoleEditorCatalogEmpty() string {
-	return Catalog.Format(msgs.locale, "settingsRoleEditorCatalogEmpty", nil)
-}
-
 // SettingsRoleEditorEffortLabel says "Reasoning Effort"
 // in the language the app shows.
 func SettingsRoleEditorEffortLabel() string {
@@ -15396,13 +15372,13 @@ func (msgs Messages) SettingsRoleEditorFallbackEmpty() string {
 	return Catalog.Format(msgs.locale, "settingsRoleEditorFallbackEmpty", nil)
 }
 
-// SettingsRoleErrCustomTargetRequired says "Choose a harness or model for this custom role."
+// SettingsRoleErrCustomTargetRequired says "Choose a model for this custom role."
 // in the language the app shows.
 func SettingsRoleErrCustomTargetRequired() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsRoleErrCustomTargetRequired() })
 }
 
-// SettingsRoleErrCustomTargetRequired says "Choose a harness or model for this custom role."
+// SettingsRoleErrCustomTargetRequired says "Choose a model for this custom role."
 // in the language of msgs.
 func (msgs Messages) SettingsRoleErrCustomTargetRequired() string {
 	return Catalog.Format(msgs.locale, "settingsRoleErrCustomTargetRequired", nil)

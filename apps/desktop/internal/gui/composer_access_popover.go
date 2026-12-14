@@ -51,11 +51,11 @@ func (app *App) openAccessPopover() {
 		return
 	}
 	if app.sessionCreateInFlight {
-		app.showToast(app.msgs().ComposerStartingSession(string(app.effectiveComposerHarness())), false)
+		app.showToastInfo(app.msgs().ComposerStartingSession(string(app.effectiveComposerHarness())))
 		return
 	}
 	if app.isActiveHostSyncing() {
-		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		app.showToastWarning(app.msgs().TooltipSyncingBlocked())
 		return
 	}
 	if ensureBool(&app.accessPopoverOpen).Peek() {
@@ -98,7 +98,7 @@ func (app *App) applySessionAccessMode(th *threadItem, mode protocol.AccessMode)
 			return
 		}
 		if app.isActiveHostSyncing() {
-			app.showToastError(app.msgs().TooltipSyncingBlocked())
+			app.showToastWarning(app.msgs().TooltipSyncingBlocked())
 			return
 		}
 		if mode != protocol.AccessPlan {
@@ -113,7 +113,7 @@ func (app *App) applySessionAccessMode(th *threadItem, mode protocol.AccessMode)
 	}
 	m := app.msgs()
 	if app.isActiveHostSyncing() {
-		app.showToastError(m.TooltipSyncingBlocked())
+		app.showToastWarning(m.TooltipSyncingBlocked())
 		return
 	}
 	if mode != protocol.AccessPlan {

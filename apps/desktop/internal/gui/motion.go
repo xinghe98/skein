@@ -222,17 +222,18 @@ func transitionPopover() motionTransition {
 	}
 }
 
-// transitionToast animates top-right action feedback toasts.
+// transitionToast animates top-right Zeron-styled feedback toasts gliding down
+// into the stack and subtly scaling/fading out on dismiss.
 func transitionToast() motionTransition {
 	return motionTransition{
 		Colors:       true,
 		Opacity:      true,
 		Pose:         true,
-		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
+		Animation:    ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut},
 		ExitDuration: MotionDurationExitModal,
 		ExitEase:     ui.EaseIn,
-		Enter:        fadePose(-8, 0.98),
-		Exit:         fadePose(-6, 0.98),
+		Enter:        fadePose(-12, 0),
+		Exit:         fadePose(0, 0.96),
 	}
 }
 

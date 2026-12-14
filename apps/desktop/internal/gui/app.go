@@ -336,9 +336,9 @@ type App struct {
 	rolesEditorNameDraft    *ui.Signal[string]
 	rolesEditorHarness      protocol.HarnessKind
 	rolesEditorModel        string
-	rolesEditorModelDraft   *ui.Signal[string]
 	rolesEditorModelQuery   *ui.Signal[string]
 	rolesEditorModelPicker  bool
+	rolesEditorPickerTab    string
 	rolesEditorEffort       string
 	rolesEditorAccessMode   protocol.AccessMode
 	rolesEditorWhenDraft    *ui.Signal[string]
@@ -391,10 +391,9 @@ type App struct {
 	usageRev           *ui.Signal[uint64]
 	officeRev          *ui.Signal[uint64]
 
-	toastMu      sync.Mutex
+	toasts       toastCenter
 	toastText    string
 	toastIsError bool
-	toastTimer   *time.Timer
 
 	hookInitialized      bool
 	hookSeenSessions     map[string]bool
@@ -1059,9 +1058,7 @@ func (app *App) BindWindow(win *mygo.Window) {
 			mygo.App.SetLocale(app.localeOverride)
 		}
 		win.SetTitle(app.msgs().AppTitle())
-		if app.toastText != "" && !app.headless {
-			app.scheduleToastAutoDismiss()
-		}
+		app.scheduleAllPendingToastTimers()
 	} else {
 		app.windowFocused.Store(false)
 	}
@@ -1108,7 +1105,7 @@ func (app *App) Close() {
 	app.stopPairingTicker()
 	app.stopUsageAutoRefreshTicker()
 	app.stopPairCopyTimer()
-	app.stopToastTimer()
+	app.stopAllToastTimers()
 	if app.pluginMgr != nil {
 		app.pluginMgr.Close()
 		app.pluginMgr = nil
@@ -1720,62 +1717,6 @@ func (app *App) setLocale(next string) {
 		win.SetTitle(app.msgs().AppTitle())
 	}
 	app.notifyAll()
-}
-
-func (app *App) stopToastTimer() {
-	app.toastMu.Lock()
-	if app.toastTimer != nil {
-		app.toastTimer.Stop()
-		app.toastTimer = nil
-	}
-	app.toastMu.Unlock()
-}
-
-func (app *App) clearToast() {
-	app.stopToastTimer()
-	app.toastText = ""
-	app.toastIsError = false
-	app.notifyOverlay()
-}
-
-func (app *App) showToast(msg string, isError bool) {
-	msg = strings.TrimSpace(msg)
-	if msg == "" {
-		return
-	}
-	app.stopToastTimer()
-	app.toastText = msg
-	app.toastIsError = isError
-	app.notifyOverlay()
-	if app.headless || app.window() == nil {
-		return
-	}
-	app.scheduleToastAutoDismiss()
-}
-
-func (app *App) scheduleToastAutoDismiss() {
-	if app.headless || app.window() == nil {
-		return
-	}
-	app.toastMu.Lock()
-	if app.toastTimer != nil {
-		app.toastTimer.Stop()
-	}
-	app.toastTimer = time.AfterFunc(5*time.Second, func() {
-		app.toastMu.Lock()
-		app.toastTimer = nil
-		app.toastMu.Unlock()
-		app.postUI(func() {
-			app.toastText = ""
-			app.toastIsError = false
-			app.notifyOverlay()
-		})
-	})
-	app.toastMu.Unlock()
-}
-
-func (app *App) showToastError(msg string) {
-	app.showToast(msg, true)
 }
 
 func (app *App) surfaceVimLastError() {
@@ -3232,7 +3173,7 @@ func (app *App) jumpNextNeedsYou() {
 		}
 	}
 	if len(attentionThreads) == 0 {
-		app.showToast(app.msgs().SidebarAllClear(), false)
+		app.showToastSuccess(app.msgs().SidebarAllClear())
 		return
 	}
 	cur := app.activeThread()
@@ -3409,7 +3350,7 @@ func (app *App) submitRevisedPlan() {
 	app.planEditBackup = nil
 	app.planEditOrigDirty = false
 	app.planInputWasFocused = false
-	app.showToast(app.msgs().PlanRevisedToast(), false)
+	app.showToastSuccess(app.msgs().PlanRevisedToast())
 	app.returnToNormalFocus(vim.CtxDiff)
 	app.notifyPlan()
 	app.notifyTimelineList()
@@ -4192,9 +4133,9 @@ func (app *App) registerActions() {
 		next := !app.vimEnabled
 		app.setVimModePreference(next)
 		if next {
-			app.showToast(app.msgs().ToastVimModeEnabled(), false)
+			app.showToastInfo(app.msgs().ToastVimModeEnabled())
 		} else {
-			app.showToast(app.msgs().ToastVimModeDisabled(), false)
+			app.showToastInfo(app.msgs().ToastVimModeDisabled())
 		}
 		return nil
 	})
@@ -4383,7 +4324,7 @@ func (app *App) registerActions() {
 			return nil
 		}
 		if !app.JumpToThread(hostID, sessionID) {
-			app.showToast(app.msgs().PeerCardJumpTargetClosed(), false)
+			app.showToastWarning(app.msgs().PeerCardJumpTargetClosed())
 		}
 		return nil
 	})
@@ -4637,7 +4578,7 @@ func (app *App) spawnLocalPTY() {
 
 func (app *App) resolveApproval(decision protocol.ApprovalDecision) {
 	if app.isActiveHostSyncing() {
-		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		app.showToastWarning(app.msgs().TooltipSyncingBlocked())
 		return
 	}
 	if app.approvalInFlight {
@@ -5171,7 +5112,7 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	m := app.msgs()
 	if app.pool != nil {
 		if app.isHostConnectingOrSyncing(pg.HostID) {
-			app.showToastError(m.TooltipSyncingBlocked())
+			app.showToastWarning(m.TooltipSyncingBlocked())
 			return
 		}
 		if !app.hasLivePoolHost(pg.HostID) {
@@ -5464,11 +5405,11 @@ func (app *App) submitPrompt() {
 	wasInsert := !app.vimEnabled || (app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert)
 	th := app.activeThread()
 	if app.isActiveHostSyncing() {
-		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		app.showToastWarning(app.msgs().TooltipSyncingBlocked())
 		return
 	}
 	if app.sessionCreateInFlight {
-		app.showToast(app.msgs().ComposerStartingSession(string(app.effectiveComposerHarness())), false)
+		app.showToastInfo(app.msgs().ComposerStartingSession(string(app.effectiveComposerHarness())))
 		return
 	}
 	if app.isSteerBlocked(th) {
@@ -5547,7 +5488,7 @@ func (app *App) queuePrompt() {
 	}
 	wasInsert := !app.vimEnabled || (app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert)
 	if app.isActiveHostSyncing() {
-		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		app.showToastWarning(app.msgs().TooltipSyncingBlocked())
 		return
 	}
 	th := app.activeThread()
@@ -5593,7 +5534,7 @@ func (app *App) queuePromptTextWithAttachments(text string, atts []protocol.Cont
 		return
 	}
 	if app.isActiveHostSyncing() {
-		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		app.showToastWarning(app.msgs().TooltipSyncingBlocked())
 		return
 	}
 	if app.pool != nil {
@@ -5638,12 +5579,12 @@ func (app *App) promoteQueuedTurn(queueID string) {
 		return
 	}
 	if app.isActiveHostSyncing() {
-		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		app.showToastWarning(app.msgs().TooltipSyncingBlocked())
 		return
 	}
 	interruptPromote := app.isSteerBlocked(th)
 	if interruptPromote && !th.Capabilities.SupportsCancel {
-		app.showToast(app.msgs().QueueTrayAutoSteerHint(), false)
+		app.showToastInfo(app.msgs().QueueTrayAutoSteerHint())
 		return
 	}
 	var found *client.QueuedTurn
@@ -5742,7 +5683,7 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 		return
 	}
 	if app.isActiveHostSyncing() {
-		app.showToastError(app.msgs().TooltipSyncingBlocked())
+		app.showToastWarning(app.msgs().TooltipSyncingBlocked())
 		return
 	}
 	if app.isSteerBlocked(th) {

@@ -42,14 +42,7 @@ type RoleManager struct {
 
 // NewRoleManager constructs a RoleManager.
 func NewRoleManager(cfg RoleManagerConfig) *RoleManager {
-	defaults := make(map[string]protocol.ModelRoleConfig, len(cfg.DefaultRoles))
-	for rawName, rc := range cfg.DefaultRoles {
-		name := protocol.NormalizeRoleName(rawName)
-		if name == "" {
-			continue
-		}
-		defaults[name] = rc.Normalized()
-	}
+	defaults := protocol.NormalizeRoleConfigMap(cfg.DefaultRoles)
 	return &RoleManager{
 		store:        cfg.Store,
 		orch:         cfg.Orch,
@@ -78,13 +71,7 @@ func (m *RoleManager) loadRawRoles(ctx context.Context) (map[string]protocol.Mod
 			return nil, err
 		}
 		if found {
-			out := make(map[string]protocol.ModelRoleConfig, len(stored))
-			for k, v := range stored {
-				if name := protocol.NormalizeRoleName(k); name != "" {
-					out[name] = v.Normalized()
-				}
-			}
-			return out, nil
+			return protocol.NormalizeRoleConfigMap(stored), nil
 		}
 	}
 	m.mu.RLock()
@@ -149,10 +136,10 @@ func (m *RoleManager) ListResolvedRoles(ctx context.Context, refresh bool) ([]pr
 // for spawning a subagent. Returns ErrRoleNotFound if unknown/unconfigured, or
 // ErrRoleUnavailable if neither primary nor fallback targets are available on this host.
 func (m *RoleManager) ResolveForSpawn(ctx context.Context, roleName string) (protocol.ResolvedModelRole, error) {
-	name := protocol.NormalizeRoleName(roleName)
-	if err := protocol.ValidateRoleName(name); err != nil {
+	if err := protocol.ValidateRoleName(roleName); err != nil {
 		return protocol.ResolvedModelRole{}, err
 	}
+	name := protocol.CanonicalRoleName(roleName)
 
 	roles, err := m.ListResolvedRoles(ctx, false)
 	if err != nil {

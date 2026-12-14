@@ -504,7 +504,7 @@ func extractFencedCodeBlocks(md string) []string {
 func (app *App) timelineStepCodeBlock(delta int) {
 	th := app.activeThread()
 	if th == nil || len(th.Messages) == 0 {
-		app.showToast(app.msgs().TimelineNoCodeBlock(), false)
+		app.showToastInfo(app.msgs().TimelineNoCodeBlock())
 		return
 	}
 	var all []timelineCodeBlockRef
@@ -515,7 +515,7 @@ func (app *App) timelineStepCodeBlock(delta int) {
 		}
 	}
 	if len(all) == 0 {
-		app.showToast(app.msgs().TimelineNoCodeBlock(), false)
+		app.showToastInfo(app.msgs().TimelineNoCodeBlock())
 		return
 	}
 	if app.timelineVisualMsgIdx >= 0 {
@@ -580,13 +580,13 @@ func (app *App) timelineYankMessage() {
 	}
 	content := th.Messages[idx].Content
 	app.writeClipboardText(content)
-	app.showToast(app.msgs().TimelineToastCopiedMsg(utf8.RuneCountInString(content)), false)
+	app.showToastSuccess(app.msgs().TimelineToastCopiedMsg(utf8.RuneCountInString(content)))
 }
 
 func (app *App) timelineYankCodeBlock() {
 	th := app.activeThread()
 	if th == nil || len(th.Messages) == 0 {
-		app.showToast(app.msgs().TimelineNoCodeBlock(), false)
+		app.showToastInfo(app.msgs().TimelineNoCodeBlock())
 		return
 	}
 
@@ -630,7 +630,7 @@ func (app *App) timelineYankCodeBlock() {
 	}
 
 	if !found {
-		app.showToast(app.msgs().TimelineNoCodeBlock(), false)
+		app.showToastInfo(app.msgs().TimelineNoCodeBlock())
 		return
 	}
 
@@ -640,7 +640,7 @@ func (app *App) timelineYankCodeBlock() {
 		lines = strings.Count(trimmed, "\n") + 1
 	}
 	app.writeClipboardText(chosen)
-	app.showToast(app.msgs().TimelineToastCopiedCode(lines), false)
+	app.showToastSuccess(app.msgs().TimelineToastCopiedCode(lines))
 	app.notifyTimeline()
 }
 
@@ -842,7 +842,7 @@ func (app *App) stepTimelineSearch(reverse bool) {
 	matches := app.timelineSearchMatches(q)
 	if len(matches) == 0 {
 		if app.timelineSearchConfirmed == "" && !app.timelineSearchOpen {
-			app.showToast(app.msgs().TimelineSearchNoMatch(), false)
+			app.showToastInfo(app.msgs().TimelineSearchNoMatch())
 		}
 		return
 	}

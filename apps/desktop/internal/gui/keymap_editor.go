@@ -687,7 +687,7 @@ func (app *App) saveKeymapEdit() bool {
 	app.closeKeymapRecorder()
 	app.notifyVim()
 	app.notifySidebar()
-	app.showToast(app.msgs().SettingsKeymapSavedToast(seq, actionID), false)
+	app.showToastSuccess(app.msgs().SettingsKeymapSavedToast(seq, actionID))
 	return true
 }
 
@@ -712,7 +712,7 @@ func (app *App) removeKeymapRowBinding(row keymapEditorRow) bool {
 		app.notifySettings()
 		app.notifySidebar()
 		app.notifyVim()
-		app.showToast(app.msgs().SettingsKeymapRemovedToast(row.Binding.Sequence, target), false)
+		app.showToastSuccess(app.msgs().SettingsKeymapRemovedToast(row.Binding.Sequence, target))
 	}
 	return ok
 }
@@ -738,7 +738,7 @@ func (app *App) resetActionKeybindings(actionID string) bool {
 		app.notifySettings()
 		app.notifySidebar()
 		app.notifyVim()
-		app.showToast(app.msgs().SettingsKeymapResetToast(actionID), false)
+		app.showToastSuccess(app.msgs().SettingsKeymapResetToast(actionID))
 	}
 	return ok
 }
@@ -754,7 +754,7 @@ func (app *App) resetAllKeybindings() bool {
 		app.notifySettings()
 		app.notifySidebar()
 		app.notifyVim()
-		app.showToast(app.msgs().SettingsKeymapResetAllToast(), false)
+		app.showToastSuccess(app.msgs().SettingsKeymapResetAllToast())
 	}
 	return ok
 }

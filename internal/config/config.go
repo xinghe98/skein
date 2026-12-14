@@ -111,17 +111,18 @@ func (r RoleConfig) ToProtocol() protocol.ModelRoleConfig {
 	}.Normalized()
 }
 
-// ToProtocolRoles converts AppConfig.Roles (reconciled with legacy default_harness/model/effort)
-// into a canonical protocol role configuration map.
+// ToProtocolRoles converts AppConfig.Roles (reconciled with legacy default_harness/model/effort
+// and legacy "fast" -> "task" role migration) into a canonical protocol role configuration map.
 func (c AppConfig) ToProtocolRoles() map[string]protocol.ModelRoleConfig {
-	out := make(map[string]protocol.ModelRoleConfig, len(c.Roles)+1)
+	raw := make(map[string]protocol.ModelRoleConfig, len(c.Roles))
 	for rawName, rc := range c.Roles {
 		name := protocol.NormalizeRoleName(rawName)
 		if name == "" {
 			continue
 		}
-		out[name] = rc.ToProtocol()
+		raw[name] = rc.ToProtocol()
 	}
+	out := protocol.NormalizeRoleConfigMap(raw)
 	if def, ok := out[protocol.BuiltinRoleDefault]; (!ok || !def.HasTarget()) && strings.TrimSpace(c.DefaultHarness) != "" {
 		def.Harness = protocol.HarnessKind(strings.ToLower(strings.TrimSpace(c.DefaultHarness)))
 		def.Model = strings.TrimSpace(c.DefaultModel)
@@ -447,11 +448,11 @@ wake_cooldown_sec = 5
 # disabled = ["flash", "which-key"]
 
 # 可选模型角色映射（跨 Harness 子 Agent 省 Token 路由） / Optional cross-harness model roles:
-# [roles.fast]
+# [roles.task]
 # harness = "omp"
 # model = "deepseek/deepseek-chat"
 # effort = "low"
-# when = "Simple repetitive edits, boilerplate, bulk inspection"
+# when = "Routine/repetitive coding, tests, searches, summaries (parent judges complexity)"
 # ephemeral = true
 # fallback = [{ harness = "agy", model = "gemini-3-flash", effort = "low" }]
 #

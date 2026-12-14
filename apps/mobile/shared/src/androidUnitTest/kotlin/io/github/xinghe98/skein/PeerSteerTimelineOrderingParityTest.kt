@@ -79,7 +79,7 @@ class PeerSteerTimelineOrderingParityTest {
         assertFalse(peerItem.steeredTurn)
 
         val asstItem = uiItems[2] as TimelineDisplayItem.AssistantTurnBlock
-        assertEquals("a-a1-2", asstItem.key)
+        assertEquals("asst-turn-sess-midstream-turn-1", asstItem.key)
         assertEquals("a1", asstItem.message?.id)
         // thinkingStartedAtMs remains anchored to start timestamp (T+2s), not updatedAt (T+45s)
         assertEquals(

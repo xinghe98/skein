@@ -625,6 +625,34 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ModelRolesAndSubagentTelemetryParityTest.kt"
       ]
+    },
+    {
+      "id": "zeron_toast_notifications",
+      "summary": "Zeron-aligned stacked in-app toast notification system (5 semantic tones: neutral/info/success/warning/danger, single-source dimensions & per-tone auto-dismiss durations 4s/4s/4s/7s/0 sticky, dedupe timer refresh, max-4 stack, Lucide/Material tone glyphs, subtle 6% surface & 32% border tone tinting over popover surface meeting WCAG 2.1 AA across all 6 themes, optional body & inline action button, desktop hover-pause + hover-reveal dismiss, mobile bottom chrome avoidance + horizontal swipe-to-dismiss)",
+      "shared_go": [
+        "design/tokens.json",
+        "cmd/skein-gen/main.go"
+      ],
+      "desktop": [
+        "apps/desktop/internal/gui/icons/info.svg",
+        "apps/desktop/internal/gui/icons/circle-check.svg",
+        "apps/desktop/internal/gui/icons/triangle-alert.svg",
+        "apps/desktop/internal/gui/icons/x.svg",
+        "apps/desktop/internal/gui/icons.go",
+        "apps/desktop/internal/gui/toast.go",
+        "apps/desktop/internal/gui/toast_test.go",
+        "apps/desktop/internal/gui/motion.go",
+        "apps/desktop/internal/gui/overlays.go"
+      ],
+      "mobile": [
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/ToastState.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinUiActions.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SkeinToastHost.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/ArtifactsPane.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ToastParityTest.kt"
+      ]
     }
   ],
   "desktop_only_exemptions": [

@@ -165,18 +165,33 @@ func TimelineLiveStatusColor(spec ThemeSpec, phase client.TimelineLivePhase) sty
 	}
 }
 
-type timelineLiveStatusKey struct {
-	active       bool
-	phase        client.TimelineLivePhase
-	actCat       client.ActivityCategory
-	actKind      string
-	actName      string
-	detail       string
-	activeCount  int
-	locale       string
-	themeRev     uint64
-	animate      bool
-	reduceMotion bool
+type timelineLiveStatusShapeKey struct {
+	active    bool
+	hasDetail bool
+}
+
+func formatTimelineLiveStatusTexts(st client.TimelineLiveStatus, locale string) (label, detailText, a11yText string) {
+	if !st.Active {
+		return "", "", ""
+	}
+	m := locales.In(locale)
+	label = timelineLiveStatusLabel(m, st.Phase)
+	if label == "" {
+		return "", "", ""
+	}
+	if st.Detail != "" {
+		detailText = "· " + st.Detail
+		if st.ActiveCount > 1 {
+			detailText += fmt.Sprintf(" (+%d)", st.ActiveCount-1)
+		}
+	} else if st.ActiveCount > 1 {
+		detailText = fmt.Sprintf("(+%d)", st.ActiveCount-1)
+	}
+	a11yText = label
+	if detailText != "" {
+		a11yText = label + " " + detailText
+	}
+	return label, detailText, a11yText
 }
 
 // renderTimelineBottomLiveStatus renders the always-visible, borderless live
@@ -184,6 +199,21 @@ type timelineLiveStatusKey struct {
 // the turn completes.
 func (app *App) renderTimelineBottomLiveStatus(_ ThemeSpec, threadID string) {
 	c := ui.Current()
+	readLiveStatus := func() (client.TimelineLiveStatus, string, string, string) {
+		app.timelineRev.Get()
+		app.sidebarRev.Get()
+		app.shellRev.Get()
+		app.composerRev.Get()
+		app.themeRev.Get()
+		app.settingsRev.Get()
+		st := app.resolveTimelineLiveStatus(app.resolveLiveStatusThread(threadID))
+		label, detailText, a11yText := formatTimelineLiveStatusTexts(st, app.effectiveLocale())
+		if label == "" {
+			st.Active = false
+		}
+		return st, label, detailText, a11yText
+	}
+
 	ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
 		ui.Column().Key("timeline-bottom-live-status-col").
 			Style(
@@ -199,68 +229,26 @@ func (app *App) renderTimelineBottomLiveStatus(_ ThemeSpec, threadID string) {
 				style.Padding(0, 0, 0, timelineFocusSlotW),
 			).
 			Children(func() {
-				ui.DynamicOn(func() timelineLiveStatusKey {
-					app.timelineRev.Get()
-					app.sidebarRev.Get()
-					app.shellRev.Get()
-					app.composerRev.Get()
-					tRev := app.themeRev.Get()
-					st := app.resolveTimelineLiveStatus(app.resolveLiveStatusThread(threadID))
+				ui.DynamicOn(func() timelineLiveStatusShapeKey {
+					st, _, detailText, _ := readLiveStatus()
 					if !st.Active {
-						return timelineLiveStatusKey{themeRev: tRev}
+						return timelineLiveStatusShapeKey{}
 					}
-					return timelineLiveStatusKey{
-						active:       true,
-						phase:        st.Phase,
-						actCat:       st.ActivityCategory,
-						actKind:      st.ActivityKind,
-						actName:      st.ActivityName,
-						detail:       st.Detail,
-						activeCount:  st.ActiveCount,
-						locale:       app.effectiveLocale(),
-						themeRev:     tRev,
-						animate:      app.shouldAnimateThinkingIn(c),
-						reduceMotion: c.Preferences().ReduceMotion,
+					return timelineLiveStatusShapeKey{
+						active:    true,
+						hasDetail: detailText != "",
 					}
-				}, func(k timelineLiveStatusKey) {
-					if !k.active {
+				}, func(shape timelineLiveStatusShapeKey) {
+					if !shape.active {
 						return
 					}
-					spec := app.currentTheme()
-					m := locales.In(k.locale)
-					label := timelineLiveStatusLabel(m, k.phase)
-					if label == "" {
-						return
-					}
-
-					detailText := ""
-					if k.detail != "" {
-						detailText = "· " + k.detail
-						if k.activeCount > 1 {
-							detailText += fmt.Sprintf(" (+%d)", k.activeCount-1)
-						}
-					} else if k.activeCount > 1 {
-						detailText = fmt.Sprintf("(+%d)", k.activeCount-1)
-					}
-					a11yText := label
-					if detailText != "" {
-						a11yText = label + " " + detailText
-					}
-
-					statusCol := TimelineLiveStatusColor(spec, k.phase)
-					accent := statusCol
-					if spec.UI != nil && spec.UI.Accent.IsSet() {
-						accent = spec.UI.Accent
-					}
-					muted := style.Palette.TextMuted
-					if spec.UI != nil && spec.UI.TextMuted.IsSet() {
-						muted = spec.UI.TextMuted
-					}
-					strokeW := GlyphStrokeWeight(spec.Dark)
 
 					ui.Row().Key("timeline-bottom-live-status").
 						Role(ui.RoleStatus).
-						Label(a11yText).
+						Label(func() string {
+							_, _, _, a11yText := readLiveStatus()
+							return a11yText
+						}).
 						Style(
 							style.Width(style.Fill),
 							style.MinHeight(assistantMetaRowH),
@@ -275,55 +263,81 @@ func (app *App) renderTimelineBottomLiveStatus(_ ThemeSpec, threadID string) {
 									style.Height(assistantMetaSlot),
 									style.NoShrink(true),
 								)
-							phase := k.phase
-							actCat := k.actCat
-							actKind := k.actKind
-							actName := k.actName
-							anim := k.animate
-							rm := k.reduceMotion
 
-							switch phase {
-							case client.TimelineLivePhaseWaitingApproval, client.TimelineLivePhaseWaitingQuestion:
-								loaderBox.Draw(func(p *ui.Painter, r ui.Rect) {
+							loaderKind := activityLoaderKindFor("", "", "")
+							var (
+								phase        client.TimelineLivePhase
+								statusCol    style.Color
+								accent       style.Color
+								muted        style.Color
+								loaderAccent style.Color
+								strokeW      float32
+								anim         bool
+								rm           bool
+							)
+							ui.Effect(func() {
+								st, _, _, _ := readLiveStatus()
+								spec := app.currentTheme()
+								phase = st.Phase
+								statusCol = TimelineLiveStatusColor(spec, st.Phase)
+								accent = statusCol
+								if spec.UI != nil && spec.UI.Accent.IsSet() {
+									accent = spec.UI.Accent
+								}
+								muted = style.Palette.TextMuted
+								if spec.UI != nil && spec.UI.TextMuted.IsSet() {
+									muted = spec.UI.TextMuted
+								}
+								loaderKind = activityLoaderKindFor(st.ActivityCategory, st.ActivityKind, st.ActivityName)
+								loaderAccent = activityLoaderAccentColor(spec, loaderKind)
+								strokeW = GlyphStrokeWeight(spec.Dark)
+								anim = st.Active && app.shouldAnimateThinkingIn(c)
+								rm = c != nil && c.Preferences().ReduceMotion
+								loaderBox.Repaint()
+							})
+							loaderBox.Draw(func(p *ui.Painter, r ui.Rect) {
+								switch phase {
+								case client.TimelineLivePhaseWaitingApproval, client.TimelineLivePhaseWaitingQuestion:
 									drawGentleEllipsisLoader(p, r, statusCol, anim, rm)
-								})
-							case client.TimelineLivePhaseRunningCommand,
-								client.TimelineLivePhaseEditingFiles,
-								client.TimelineLivePhaseSearching,
-								client.TimelineLivePhaseRunningSubagent,
-								client.TimelineLivePhaseRunningTool:
-								loaderKind := activityLoaderKindFor(actCat, actKind, actName)
-								loaderAccent := activityLoaderAccentColor(spec, loaderKind)
-								loaderBox.Draw(func(p *ui.Painter, r ui.Rect) {
+								case client.TimelineLivePhaseRunningCommand,
+									client.TimelineLivePhaseEditingFiles,
+									client.TimelineLivePhaseSearching,
+									client.TimelineLivePhaseRunningSubagent,
+									client.TimelineLivePhaseRunningTool:
 									drawActivityLoader(p, r, loaderKind, loaderAccent, muted, strokeW, anim, rm, false)
-								})
-							default:
-								loaderBox.Draw(func(p *ui.Painter, r ui.Rect) {
+								default:
 									drawThinkingWeaveLoader(p, r, accent, muted, strokeW, anim, rm, false)
-								})
-							}
+								}
+							})
 
-							ui.Text(label).
-								Style(
+							ui.Text(func() string {
+								_, label, _, _ := readLiveStatus()
+								return label
+							}).Style(
+								style.Font(platformChatFont()),
+								style.FontSize(chatRowFontSize),
+								style.FontWeight(style.Medium),
+								style.SingleLine(true),
+								style.NoShrink(true),
+								style.TextColor(func() style.Color {
+									st, _, _, _ := readLiveStatus()
+									return TimelineLiveStatusColor(app.currentTheme(), st.Phase)
+								}),
+							)
+
+							if shape.hasDetail {
+								ui.Text(func() string {
+									_, _, detailText, _ := readLiveStatus()
+									return detailText
+								}).Style(
 									style.Font(platformChatFont()),
-									style.FontSize(chatRowFontSize),
-									style.FontWeight(style.Medium),
+									style.FontSize(chatDetailFontSize),
+									style.FontFeatures("tnum"),
 									style.SingleLine(true),
-									style.NoShrink(true),
-									style.TextColor(statusCol),
-								)
-
-							if detailText != "" {
-								ui.Text(detailText).
-									Style(
-										style.Font(platformChatFont()),
-										style.FontSize(chatDetailFontSize),
-										style.SingleLine(true),
-										style.MinWidth(0),
-										style.Grow(1),
-										style.TextColor(style.Palette.TextMuted),
-									).
-									TruncateMiddle()
+									style.MinWidth(0),
+									style.Grow(1),
+									style.TextColor(style.Palette.TextMuted),
+								).TruncateMiddle()
 							}
 						})
 				})

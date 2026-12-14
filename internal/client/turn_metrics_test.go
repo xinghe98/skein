@@ -273,3 +273,70 @@ func TestTurnMetricsFormattingParity(t *testing.T) {
 		t.Fatalf("tier(92) = %q", got)
 	}
 }
+
+func TestLiveThroughputSamplingCadenceDampsSubFrameBurstJitter(t *testing.T) {
+	ps := newProjectionStore()
+	base := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+
+	emit := func(seq uint64, typ protocol.EventType, turnID string, ts time.Time, payload any) {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", typ, err)
+		}
+		ps.applyEvent("host-1", protocol.EventEnvelope{
+			Seq:       seq,
+			SessionID: "sess-cadence",
+			TurnID:    turnID,
+			Type:      typ,
+			Timestamp: ts,
+			Payload:   raw,
+		})
+	}
+
+	emit(1, protocol.EventSessionCreated, "", base, protocol.Session{
+		ID:      "sess-cadence",
+		HostID:  "host-1",
+		Harness: protocol.HarnessOMP,
+		Status:  protocol.SessionRunning,
+	})
+	emit(2, protocol.EventTurnStarted, "t-cad", base, protocol.TurnStartedPayload{
+		TurnID:  "t-cad",
+		Prompt:  "Stream burst",
+		Harness: protocol.HarnessOMP,
+	})
+
+	// t=100ms (10 tok), t=360ms (span 260ms >= 250ms -> immediate first live rate sample).
+	chunk10 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" // 40 ASCII letters = 1000 units = 10 tok
+	emit(3, protocol.EventMessageDelta, "t-cad", base.Add(100*time.Millisecond), protocol.MessageDeltaPayload{
+		MessageID: "m1", Role: protocol.RoleAssistant, Delta: chunk10,
+	})
+	emit(4, protocol.EventMessageDelta, "t-cad", base.Add(360*time.Millisecond), protocol.MessageDeltaPayload{
+		MessageID: "m1", Role: protocol.RoleAssistant, Delta: chunk10,
+	})
+	firstTPS := ps.timelines["sess-cadence"].Turns["t-cad"].LiveTokensPerSec
+	if firstTPS <= 0 {
+		t.Fatalf("expected initial live tok/s immediately once span >= 250ms, got %.2f", firstTPS)
+	}
+
+	// Sub-180ms burst delta at t=410ms (+50ms) with a 4x larger chunk must keep LiveTokensPerSec
+	// steady rather than flickering on sub-frame intervals, while still advancing token totals.
+	emit(5, protocol.EventMessageDelta, "t-cad", base.Add(410*time.Millisecond), protocol.MessageDeltaPayload{
+		MessageID: "m1", Role: protocol.RoleAssistant, Delta: chunk10 + chunk10 + chunk10 + chunk10,
+	})
+	heldSummary := ps.timelines["sess-cadence"].Turns["t-cad"]
+	if heldSummary.LiveTokensPerSec != firstTPS {
+		t.Fatalf("expected sub-180ms delta to hold sampled rate %.1f, got %.1f", firstTPS, heldSummary.LiveTokensPerSec)
+	}
+	if heldSummary.EstimatedOutputTokens != 60 {
+		t.Fatalf("expected token total to advance immediately to 60, got %d", heldSummary.EstimatedOutputTokens)
+	}
+
+	// Once >= 180ms passes (t=550ms, +190ms since t=360ms), LiveTokensPerSec updates smoothly.
+	emit(6, protocol.EventMessageDelta, "t-cad", base.Add(550*time.Millisecond), protocol.MessageDeltaPayload{
+		MessageID: "m1", Role: protocol.RoleAssistant, Delta: chunk10,
+	})
+	updatedTPS := ps.timelines["sess-cadence"].Turns["t-cad"].LiveTokensPerSec
+	if updatedTPS <= firstTPS {
+		t.Fatalf("expected LiveTokensPerSec to refresh after 180ms cadence (%.1f -> %.1f)", firstTPS, updatedTPS)
+	}
+}

@@ -3,6 +3,7 @@ package io.github.xinghe98.skein.ui.components
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
@@ -97,6 +98,7 @@ fun TimelineLiveStatusBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 20.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = accessibilityText
             },
@@ -173,7 +175,7 @@ fun TimelineLiveStatusBar(
             Text(
                 text = detailText,
                 color = colors.textMuted,
-                style = SkeinChatTypography.meta,
+                style = SkeinChatTypography.meta.copy(fontFeatureSettings = "tnum"),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),

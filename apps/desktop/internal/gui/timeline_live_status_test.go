@@ -631,3 +631,205 @@ func TestTimelineLiveStatusWCAGAAContrastAllBuiltinThemes(t *testing.T) {
 		}
 	}
 }
+
+func TestTimelineLiveStatusInPlacePhaseTransitionsAndScrollPinOnShrink(t *testing.T) {
+	baseNow := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active smoke thread")
+	}
+	app.planSteps = nil
+	th.PendingApproval = nil
+	th.Status = protocol.SessionRunning
+
+	// Build a scrollable multi-turn conversation (>= 8 messages so turn rail is active).
+	msgs := make([]*timelineMessage, 0, 10)
+	for i := 0; i < 4; i++ {
+		msgs = append(msgs,
+			&timelineMessage{
+				ID:      800 + i*2,
+				MsgKey:  "u-scroll-" + string(rune('a'+i)),
+				Role:    protocol.RoleUser,
+				Content: "Review subsystem architecture slice and scrolling invariants.",
+				Done:    true,
+			},
+			&timelineMessage{
+				ID:      801 + i*2,
+				MsgKey:  "a-scroll-" + string(rune('a'+i)),
+				Role:    protocol.RoleAssistant,
+				Harness: protocol.HarnessOMP,
+				Content: strings.Repeat("Detailed technical analysis paragraph ensuring scrollable timeline viewport height.\n\n", 8),
+				Done:    true,
+			},
+		)
+	}
+	liveMsg := &timelineMessage{
+		ID:      820,
+		MsgKey:  "a-live-phase",
+		TurnID:  "turn-live-phase",
+		Role:    protocol.RoleAssistant,
+		Harness: protocol.HarnessOMP,
+		ToolCalls: []client.ToolCallState{
+			{
+				ToolCallID: "tc-phase-1",
+				Seq:        1,
+				Name:       "bash",
+				Kind:       "execute",
+				Input:      json.RawMessage(`{"command":"go test ./apps/desktop/..."}`),
+				Status:     "running",
+				Timestamp:  baseNow,
+			},
+		},
+		Content: strings.Repeat("Live streaming tail paragraph line before contraction.\n\n", 10),
+		Done:    false,
+	}
+	populateMessageActivity(liveMsg)
+	msgs = append(msgs,
+		&timelineMessage{ID: 819, MsgKey: "u-live-phase", Role: protocol.RoleUser, Content: "Run checks and edit files", Done: true},
+		liveMsg,
+	)
+	// Measure RoleLog width with 2 short messages (turn rail hidden), then expand to 10
+	// scrollable messages (turn rail visible) and verify 0px horizontal width squeeze.
+	th.Messages = msgs[:2]
+	app.notifyTimelineList()
+	app.notifyTimeline()
+
+	tt := ui.NewTesterWith(app.View, 1280, 720, ui.TesterOptions{Now: baseNow})
+	logNoRail, okLog := tt.AccessByRole(ui.RoleLog, "")
+	if !okLog {
+		t.Fatal("expected RoleLog before turn rail mounts")
+	}
+
+	th.Messages = msgs
+	app.notifyTimelineList()
+	app.notifyTimeline()
+	tt.Frame()
+	app.timelineList.ScrollToEnd()
+	tt.Frame()
+
+	if app.timelineScroll.MaxY() <= 0 || !app.timelineList.AtEnd() {
+		t.Fatalf("expected scrollable timeline pinned at end, got maxY=%.2f atEnd=%v",
+			app.timelineScroll.MaxY(), app.timelineList.AtEnd())
+	}
+	if app.timelineScrollDetached {
+		t.Fatal("expected timelineScrollDetached=false when pinned at end")
+	}
+
+	logWithRail, okLog := tt.AccessByRole(ui.RoleLog, "")
+	if !okLog {
+		t.Fatal("expected RoleLog after turn rail mounts")
+	}
+	if dw := logNoRail.Bounds.W - logWithRail.Bounds.W; dw < -0.5 || dw > 0.5 {
+		t.Fatalf("expected overlay turn rail to cause 0px width squeeze on RoleLog: before=%.2f after=%.2f",
+			logNoRail.Bounds.W, logWithRail.Bounds.W)
+	}
+	railTickLbl := app.msgs().TimelineTurnRailLabel(1, len(msgs))
+	railTick, okTick := tt.AccessByRole(ui.RoleButton, railTickLbl)
+	if !okTick || railTick.Bounds.W <= 0 || railTick.Bounds.H <= 0 {
+		t.Fatalf("expected visible & accessible turn rail tick %q, ok=%v tick=%+v", railTickLbl, okTick, railTick)
+	}
+
+	// 1. Isolated bottom live-status component check: phase/tool/detail transitions
+	//    with invariant shape (hasDetail=true across tool phases, or hasDetail=false
+	//    across Working -> Thinking -> Streaming -> WaitingApproval) must mutate text,
+	//    color, and 30fps loader state in-place with ZERO recreated UI nodes.
+	ttIsolated := ui.NewTesterWith(func() {
+		app.renderTimelineBottomLiveStatus(app.currentTheme(), th.ID)
+	}, 760, 48, ui.TesterOptions{Now: baseNow})
+	if _, ok := ttIsolated.AccessByRole(ui.RoleStatus, "Running command · go test ./apps/desktop/..."); !ok {
+		t.Fatalf("expected isolated Running command RoleStatus; access=%+v", ttIsolated.AccessAll())
+	}
+	madeIsolatedBefore := ttIsolated.Stats().Made
+
+	// Transition A: RunningCommand -> EditingFiles ( both hasDetail=true )
+	liveMsg.ToolCalls = []client.ToolCallState{
+		{
+			ToolCallID: "tc-phase-2",
+			Seq:        2,
+			Name:       "edit_file",
+			Kind:       "edit",
+			Locations:  []protocol.FileLocation{{Path: "apps/desktop/internal/gui/timeline.go", StartLine: 1907}},
+			Status:     "running",
+			Timestamp:  baseNow.Add(time.Second),
+		},
+	}
+	populateMessageActivity(liveMsg)
+	app.notifyTimeline()
+	ttIsolated.Frame()
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleStatus, "Editing files · timeline.go"); !ok {
+		t.Fatalf("expected in-place updated RoleStatus 'Editing files · timeline.go'; access=%+v", tt.AccessAll())
+	}
+
+	// Transition B: EditingFiles -> Searching ( still hasDetail=true )
+	liveMsg.ToolCalls = []client.ToolCallState{
+		{
+			ToolCallID: "tc-phase-3",
+			Seq:        3,
+			Name:       "grep_search",
+			Kind:       "grep",
+			Input:      json.RawMessage(`{"query":"FollowEnd"}`),
+			Status:     "running",
+			Timestamp:  baseNow.Add(2 * time.Second),
+		},
+	}
+	populateMessageActivity(liveMsg)
+	app.notifyTimeline()
+	ttIsolated.Frame()
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleStatus, "Reading & searching · grep_search · FollowEnd"); !ok {
+		t.Fatalf("expected in-place updated RoleStatus 'Reading & searching · grep_search · FollowEnd'; access=%+v", tt.AccessAll())
+	}
+
+	if gotMade := ttIsolated.Stats().Made; gotMade != madeIsolatedBefore {
+		t.Fatalf("expected 0 UI nodes recreated inside renderTimelineBottomLiveStatus across phase/detail transitions, made before=%d after=%d",
+			madeIsolatedBefore, gotMade)
+	}
+	if u := ttIsolated.Untracked(); len(u) > 0 {
+		t.Errorf("isolated live status untracked signal reads: %v", u)
+	}
+	if w := ttIsolated.OwnedWrites(); len(w) > 0 {
+		t.Errorf("isolated live status owned-scope signal writes: %v", w)
+	}
+	if se := ttIsolated.StaticEffects(); len(se) > 0 {
+		t.Errorf("isolated live status static effects: %v", se)
+	}
+	if sw := ttIsolated.StoreWrites(); len(sw) > 0 {
+		t.Errorf("isolated live status store writes: %v", sw)
+	}
+
+	// 2. Content contraction at bottom (shrinking scrollMaxY & scrollY while atEnd remains true)
+	//    must NOT spuriously set timelineScrollDetached=true.
+	maxYBeforeShrink := app.timelineScroll.MaxY()
+	liveMsg.ToolCalls[0].Status = "completed"
+	populateMessageActivity(liveMsg)
+	liveMsg.Content = "Shortened tail paragraph after contraction."
+	app.notifyTimeline()
+	tt.Frame()
+
+	if app.timelineScroll.MaxY() >= maxYBeforeShrink {
+		t.Fatalf("expected scrollMaxY to contract (before=%.2f after=%.2f)", maxYBeforeShrink, app.timelineScroll.MaxY())
+	}
+	if !app.timelineList.AtEnd() || app.timelineScrollDetached {
+		t.Fatalf("scrollMaxY contraction while pinned at bottom must not detach auto-follow: atEnd=%v detached=%v",
+			app.timelineList.AtEnd(), app.timelineScrollDetached)
+	}
+
+	// 3. Zero reactive hygiene violations.
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned-scope signal writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("store writes: %v", sw)
+	}
+}

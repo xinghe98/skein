@@ -538,7 +538,7 @@ class ThreadWorkspaceParityTest {
         val pendingThinking = confirmedItems.last() as TimelineDisplayItem.AssistantTurnBlock
         assertTrue(pendingThinking.isSyntheticPlaceholder)
         assertTrue(pendingThinking.isStreaming)
-        assertEquals("asst-pending-sess-scroll-turn-2", pendingThinking.key)
+        assertEquals("asst-turn-sess-scroll-turn-2", pendingThinking.key)
     }
 
     @Test
@@ -875,7 +875,7 @@ class ThreadWorkspaceParityTest {
         assertTrue(placeholder.isSyntheticPlaceholder)
         assertTrue(placeholder.isStreaming)
         assertNull(placeholder.message)
-        assertEquals("asst-pending-sess-live-t2", placeholder.key)
+        assertEquals("asst-turn-sess-live-t2", placeholder.key)
         assertEquals(ProtocolConstants.HARNESS_OMP, placeholder.harness)
         assertTrue(placeholder.thinkingStartedAtMs > 0L)
 

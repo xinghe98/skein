@@ -406,7 +406,7 @@ func TestPoolRolesHydrationListSetAndLiveNotification(t *testing.T) {
 	// 4. SetRoles updates server and local HostState.Roles.
 	ephemTrue := true
 	updatedRoles, err := pool.SetRoles(ctx, hostID, map[string]protocol.ModelRoleConfig{
-		protocol.BuiltinRoleFast: {
+		protocol.BuiltinRoleTask: {
 			Harness:   protocol.HarnessAntigravity,
 			Model:     "gemini-2.5-flash",
 			Effort:    "low",
@@ -416,11 +416,11 @@ func TestPoolRolesHydrationListSetAndLiveNotification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetRoles: %v", err)
 	}
-	if len(updatedRoles) != 1 || updatedRoles[0].Name != protocol.BuiltinRoleFast || updatedRoles[0].Target.Model != "gemini-2.5-flash" {
+	if len(updatedRoles) != 1 || updatedRoles[0].Name != protocol.BuiltinRoleTask || updatedRoles[0].Target.Model != "gemini-2.5-flash" {
 		t.Fatalf("unexpected SetRoles result: %+v", updatedRoles)
 	}
 	hsAfterSet, _ := pool.Snapshot().HostByID(hostID)
-	if len(hsAfterSet.Roles) != 1 || hsAfterSet.Roles[0].Name != protocol.BuiltinRoleFast {
+	if len(hsAfterSet.Roles) != 1 || hsAfterSet.Roles[0].Name != protocol.BuiltinRoleTask {
 		t.Fatalf("HostState.Roles not updated after SetRoles: %+v", hsAfterSet.Roles)
 	}
 

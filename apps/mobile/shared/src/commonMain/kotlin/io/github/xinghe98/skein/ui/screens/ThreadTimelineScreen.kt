@@ -402,6 +402,16 @@ internal sealed class TimelineDisplayItem {
         }
 }
 
+internal fun timelineDisplayItemContentType(item: TimelineDisplayItem): String =
+    when (item) {
+        is TimelineDisplayItem.UserTurnItem -> "user_turn"
+        is TimelineDisplayItem.AssistantTurnBlock -> "assistant_turn"
+        is TimelineDisplayItem.SystemMessageItem -> "system_turn"
+        is TimelineDisplayItem.PeerMessageItem -> "peer_message"
+        is TimelineDisplayItem.OptimisticTurnItem -> "optimistic_turn"
+        is TimelineDisplayItem.SessionErrorItem -> "session_error"
+    }
+
 internal fun ensureUniqueTimelineDisplayKeys(items: List<TimelineDisplayItem>): List<TimelineDisplayItem> {
     if (items.isEmpty()) return items
     val used = HashSet<String>(items.size + 4)
@@ -653,6 +663,7 @@ internal fun buildInterleavedTimelineItems(
     val usedThoughtTurns = mutableSetOf<String>()
     val usedToolTurns = mutableSetOf<String>()
     val usedWorkLogTurns = mutableSetOf<String>()
+    val assistantSegmentCountByTurn: MutableMap<String, Int> = HashMap()
     val normalEntries = mutableListOf<IndexedTimelineEntry>()
     var lastAssistantIdx = -1
     var lastUserIdx = -1
@@ -661,6 +672,18 @@ internal fun buildInterleavedTimelineItems(
     var lastUserSeq = 0L
     var lastUserTsMs = 0L
     var pendingUserTurnId = ""
+
+    fun nextAssistantTurnKey(rawTurnId: String, fallbackKey: String): String {
+        val tid = rawTurnId.trim()
+        if (tid.isEmpty()) return fallbackKey
+        val segIdx = assistantSegmentCountByTurn[tid] ?: 0
+        assistantSegmentCountByTurn[tid] = segIdx + 1
+        return if (segIdx == 0) {
+            "asst-turn-${timeline.sessionId}-$tid"
+        } else {
+            "asst-turn-${timeline.sessionId}-$tid-seg-$segIdx"
+        }
+    }
 
     fun emitSyntheticAssistantForTurn(turnId: String) {
         val turnThoughts = if (turnId !in usedThoughtTurns) {
@@ -698,7 +721,7 @@ internal fun buildInterleavedTimelineItems(
 
         val trimmedTurnId = turnId.trim()
         val block = TimelineDisplayItem.AssistantTurnBlock(
-            key = "asst-pending-${timeline.sessionId}-$turnId",
+            key = nextAssistantTurnKey(trimmedTurnId, "asst-pending-${timeline.sessionId}-$turnId"),
             turnId = turnId,
             harness = resolvedHarness,
             message = null,
@@ -875,8 +898,11 @@ internal fun buildInterleavedTimelineItems(
                 val thoughtStartMs = turnThoughts
                     .mapNotNull { parseTimelineTimestampMs(it.timestamp).takeIf { ts -> ts > 0L } }
                     .minOrNull() ?: msgTsMs
+                val fallbackAsstKey = msg.id.trim().takeIf { it.isNotEmpty() }
+                    ?.let { "a-$it" }
+                    ?: "a-${timeline.sessionId}-${msg.seq}-$idx"
                 val block = TimelineDisplayItem.AssistantTurnBlock(
-                    key = "a-$stableMsgKey-${msg.seq}",
+                    key = nextAssistantTurnKey(trimmedTurnId, fallbackAsstKey),
                     turnId = turnId,
                     harness = resolvedHarness,
                     message = msg,
@@ -929,7 +955,7 @@ internal fun buildInterleavedTimelineItems(
             unkeyedTools.firstOrNull()?.timestamp?.let(::parseTimelineTimestampMs)?.takeIf { it > 0L },
         ).minOrNull() ?: 0L
         val block = TimelineDisplayItem.AssistantTurnBlock(
-            key = "asst-pending-${timeline.sessionId}-$keySeed",
+            key = nextAssistantTurnKey(lastUserTurnId, "asst-pending-${timeline.sessionId}-$keySeed"),
             turnId = lastUserTurnId,
             harness = lastUserHarness.ifBlank { sessionHarness },
             message = null,
@@ -959,7 +985,7 @@ internal fun buildInterleavedTimelineItems(
         if (lastAssistantIdx < 0 || lastUserIdx > lastAssistantIdx) {
             val turnKey = lastUserTurnId.ifBlank { "wl-${unkeyedWorkLogs.size}" }
             val synthBlock = TimelineDisplayItem.AssistantTurnBlock(
-                key = "asst-worklog-${timeline.sessionId}-$turnKey",
+                key = nextAssistantTurnKey(lastUserTurnId, "asst-worklog-${timeline.sessionId}-$turnKey"),
                 turnId = lastUserTurnId,
                 harness = lastUserHarness.ifBlank { sessionHarness },
                 message = null,
@@ -1004,7 +1030,7 @@ internal fun buildInterleavedTimelineItems(
         if (lastAssistantIdx < 0 || lastUserIdx > lastAssistantIdx) {
             val turnKey = lastUserTurnId.ifBlank { "act-${canonicalSummary.totalCount}" }
             val synthBlock = TimelineDisplayItem.AssistantTurnBlock(
-                key = "asst-activity-${timeline.sessionId}-$turnKey",
+                key = nextAssistantTurnKey(lastUserTurnId, "asst-activity-${timeline.sessionId}-$turnKey"),
                 turnId = lastUserTurnId,
                 harness = lastUserHarness.ifBlank { sessionHarness },
                 message = null,
@@ -1256,9 +1282,12 @@ internal fun buildInterleavedTimelineItems(
         if (lastTail is TimelineDisplayItem.UserTurnItem && !lastTail.message.steered) {
             val turnId = lastTail.message.turnId.trim()
             val turnDone = turnId.isNotEmpty() && timeline.turns[turnId]?.completed == true
-            if (!turnDone) {
-                val keySeed = turnId.ifBlank { lastTail.key }
-                val candidateKey = "asst-pending-${timeline.sessionId}-$keySeed"
+            val hasAssistantForTurn = turnId.isNotEmpty() && (assistantSegmentCountByTurn[turnId] ?: 0) > 0
+            if (!turnDone && !hasAssistantForTurn) {
+                val candidateKey = nextAssistantTurnKey(
+                    turnId,
+                    "asst-pending-${timeline.sessionId}-${lastTail.key}",
+                )
                 if (merged.none { it.key == candidateKey }) {
                     merged.add(
                         TimelineDisplayItem.AssistantTurnBlock(
@@ -1283,9 +1312,14 @@ internal fun buildInterleavedTimelineItems(
             }
         } else if (pendingPeerWake != null) {
             val wake = pendingPeerWake!!
-            val turnDone = wake.turnId.isNotEmpty() && timeline.turns[wake.turnId]?.completed == true
-            if (!turnDone) {
-                val candidateKey = "asst-pending-${timeline.sessionId}-${wake.keySeed}"
+            val wakeTid = wake.turnId.trim()
+            val turnDone = wakeTid.isNotEmpty() && timeline.turns[wakeTid]?.completed == true
+            val hasAssistantForTurn = wakeTid.isNotEmpty() && (assistantSegmentCountByTurn[wakeTid] ?: 0) > 0
+            if (!turnDone && !hasAssistantForTurn) {
+                val candidateKey = nextAssistantTurnKey(
+                    wakeTid,
+                    "asst-pending-${timeline.sessionId}-${wake.keySeed}",
+                )
                 if (merged.none { it.key == candidateKey }) {
                     merged.add(
                         TimelineDisplayItem.AssistantTurnBlock(
@@ -1333,6 +1367,7 @@ internal data class TimelineAutoScrollSignature(
     val queuedCount: Int,
     val isRunning: Boolean,
     val liveStatusPhase: String = "",
+    val liveStatusDetailKey: String = "",
 )
 
 private fun timelineItemContentWeight(item: TimelineDisplayItem): Int =
@@ -1367,7 +1402,11 @@ private fun timelineItemContentWeight(item: TimelineDisplayItem): Int =
                 0
             }
             val metricsWeight = if (item.turnMetrics?.hasDisplayData == true) {
-                if (item.turnMetrics.isLive) 7 else 13
+                if (item.turnMetrics.isLive) {
+                    if (item.turnMetrics.tokensPerSec > 0.0) 9 else 7
+                } else {
+                    13
+                }
             } else {
                 0
             }
@@ -1397,6 +1436,7 @@ internal fun computeTimelineAutoScrollSignature(
     queuedCount: Int,
     isRunning: Boolean,
     liveStatusPhase: String = "",
+    liveStatusDetailKey: String = "",
 ): TimelineAutoScrollSignature {
     var userAndOptCount = 0
     items.forEach { item ->
@@ -1418,6 +1458,7 @@ internal fun computeTimelineAutoScrollSignature(
         queuedCount = queuedCount,
         isRunning = isRunning,
         liveStatusPhase = liveStatusPhase,
+        liveStatusDetailKey = liveStatusDetailKey,
     )
 }
 
@@ -1426,6 +1467,7 @@ private class TimelineAutoScrollController(
     private val getAutoFollow: () -> Boolean,
     val nestedScrollConnection: NestedScrollConnection,
     val onUserMessageSubmitted: () -> Unit,
+    val onBottomContentHeightIncreased: (Int) -> Unit,
     val jumpToBottom: (CoroutineScope) -> Unit,
 ) {
     val autoFollow: Boolean
@@ -1444,14 +1486,23 @@ private fun rememberTimelineAutoScrollController(
     isSearchActive: Boolean = false,
     reducedMotion: Boolean = false,
     liveStatusPhase: String = "",
+    liveStatusDetailKey: String = "",
 ): TimelineAutoScrollController {
-    val autoScrollSig = remember(sessionKey, items, queuedCount, isRunning, liveStatusPhase) {
+    val autoScrollSig = remember(
+        sessionKey,
+        items,
+        queuedCount,
+        isRunning,
+        liveStatusPhase,
+        liveStatusDetailKey,
+    ) {
         computeTimelineAutoScrollSignature(
             sessionId = sessionKey,
             items = items,
             queuedCount = queuedCount,
             isRunning = isRunning,
             liveStatusPhase = liveStatusPhase,
+            liveStatusDetailKey = liveStatusDetailKey,
         )
     }
 
@@ -1465,6 +1516,9 @@ private fun rememberTimelineAutoScrollController(
     val currentItemCount by rememberUpdatedState(items.size)
     val currentReducedMotion by rememberUpdatedState(reducedMotion)
     val currentSig by rememberUpdatedState(autoScrollSig)
+    val currentIsChatPaneActive by rememberUpdatedState(isChatPaneActive)
+    val currentIsSearchActive by rememberUpdatedState(isSearchActive)
+    val controllerScope = rememberCoroutineScope()
 
     val nestedScrollConnection = remember(sessionKey, listState) {
         object : NestedScrollConnection {
@@ -1567,7 +1621,7 @@ private fun rememberTimelineAutoScrollController(
         }
     }
 
-    // 3) Continuous Agent Streaming Follow (instant scrollToItem prevents 60fps spring-cancel jitter)
+    // 3) Continuous Agent Streaming Follow (immediate pre-frame scroll + post-layout catch-up eliminates 1-frame sawtooth bounce)
     LaunchedEffect(sessionKey, isChatPaneActive, autoScrollSig, composerDockHeight) {
         if (hasInitialScrolled &&
             autoFollow &&
@@ -1576,20 +1630,32 @@ private fun rememberTimelineAutoScrollController(
             !isSearchActive &&
             currentItemCount > 0
         ) {
+            val preAnchorIdx = currentItemCount.coerceAtLeast(
+                (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
+            )
+            val preAnchorVisible = listState.layoutInfo.visibleItemsInfo
+                .lastOrNull()?.key == TIMELINE_BOTTOM_ANCHOR_KEY
+            if (listState.canScrollForward || !preAnchorVisible) {
+                listState.scrollToItem(preAnchorIdx)
+            }
             withFrameNanos { }
-            if (!autoFollow || isSendAnimating || currentItemCount == 0) return@LaunchedEffect
+            if (!autoFollow || isSendAnimating || !isChatPaneActive || isSearchActive || currentItemCount == 0) {
+                return@LaunchedEffect
+            }
             val anchorIdx = currentItemCount.coerceAtLeast(
                 (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
             )
-            val anchorVisible = listState.layoutInfo.visibleItemsInfo
+            val anchorVisibleNow = listState.layoutInfo.visibleItemsInfo
                 .lastOrNull()?.key == TIMELINE_BOTTOM_ANCHOR_KEY
-            if (listState.canScrollForward || !anchorVisible) {
+            if (listState.canScrollForward || !anchorVisibleNow) {
                 listState.scrollToItem(anchorIdx)
             }
         }
     }
 
-    return remember(sessionKey, listState) {
+    return remember(sessionKey, listState, controllerScope) {
+        var pendingBottomGrowthPx = 0
+        var bottomGrowthDrainScheduled = false
         TimelineAutoScrollController(
             getAutoFollow = { autoFollow },
             nestedScrollConnection = nestedScrollConnection,
@@ -1597,6 +1663,48 @@ private fun rememberTimelineAutoScrollController(
                 autoFollow = true
                 userScrollingTowardLatest = true
                 sendScrollTrigger++
+            },
+            onBottomContentHeightIncreased = { deltaPx ->
+                if (deltaPx > 0 &&
+                    hasInitialScrolled &&
+                    autoFollow &&
+                    !isSendAnimating &&
+                    currentIsChatPaneActive &&
+                    !currentIsSearchActive &&
+                    !listState.isScrollInProgress &&
+                    currentItemCount > 0
+                ) {
+                    pendingBottomGrowthPx += deltaPx
+                    if (!bottomGrowthDrainScheduled) {
+                        bottomGrowthDrainScheduled = true
+                        controllerScope.launch {
+                            bottomGrowthDrainScheduled = false
+                            val totalDelta = pendingBottomGrowthPx
+                            pendingBottomGrowthPx = 0
+                            if (totalDelta > 0 &&
+                                hasInitialScrolled &&
+                                autoFollow &&
+                                !isSendAnimating &&
+                                currentIsChatPaneActive &&
+                                !currentIsSearchActive &&
+                                !listState.isScrollInProgress &&
+                                currentItemCount > 0
+                            ) {
+                                if (listState.canScrollForward) {
+                                    listState.dispatchRawDelta(totalDelta.toFloat())
+                                }
+                                val anchorIdx = currentItemCount.coerceAtLeast(
+                                    (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
+                                )
+                                val anchorVisible = listState.layoutInfo.visibleItemsInfo
+                                    .lastOrNull()?.key == TIMELINE_BOTTOM_ANCHOR_KEY
+                                if (listState.canScrollForward || !anchorVisible) {
+                                    listState.scrollToItem(anchorIdx)
+                                }
+                            }
+                        }
+                    }
+                }
             },
             jumpToBottom = { scope ->
                 autoFollow = true
@@ -2676,6 +2784,11 @@ fun ThreadWorkspaceScreen(
         isSearchActive = searchQuery.isNotBlank(),
         reducedMotion = reducedMotion,
         liveStatusPhase = bottomLiveStatus.phase.wireValue,
+        liveStatusDetailKey = if (bottomLiveStatus.active) {
+            "${bottomLiveStatus.detail}#${bottomLiveStatus.activeCount}"
+        } else {
+            ""
+        },
     )
 
     val chatCanvasBg = if (colors.isDark) colors.background else colors.surface
@@ -3039,7 +3152,7 @@ fun ThreadWorkspaceScreen(
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
                                 if (renderableTimelineItems.isEmpty() && timeline?.queuedTurns.orEmpty().isEmpty()) {
-                                    item(key = "empty-timeline") {
+                                    item(key = "empty-timeline", contentType = "empty_state") {
                                         SkeinEmptyState(
                                             icon = Icons.Outlined.Forum,
                                             title = skeinString(SkeinStr.timeline_empty),
@@ -3047,7 +3160,11 @@ fun ThreadWorkspaceScreen(
                                     }
                                 }
 
-                                itemsIndexed(renderableTimelineItems, key = { _, it -> it.key }) { idx, item ->
+                                itemsIndexed(
+                                    items = renderableTimelineItems,
+                                    key = { _, it -> it.key },
+                                    contentType = { _, it -> timelineDisplayItemContentType(it) },
+                                ) { idx, item ->
                                     when (item) {
                                         is TimelineDisplayItem.UserTurnItem -> {
                                             UserTurnBubbleCard(
@@ -3076,12 +3193,26 @@ fun ThreadWorkspaceScreen(
                                                 nextTrigger = item.peerTrigger,
                                                 nextDone = !item.isStreaming,
                                             ).coupled
+                                            val isTailStreamingTurn = idx == renderableTimelineItems.lastIndex && item.isStreaming
+                                            var tailTurnHeightPx by remember(item.key) { mutableIntStateOf(-1) }
+                                            val tailGrowthModifier = if (isTailStreamingTurn) {
+                                                Modifier.onSizeChanged { size ->
+                                                    val prev = tailTurnHeightPx
+                                                    tailTurnHeightPx = size.height
+                                                    if (prev >= 0 && size.height > prev) {
+                                                        autoScrollController.onBottomContentHeightIncreased(size.height - prev)
+                                                    }
+                                                }
+                                            } else {
+                                                Modifier
+                                            }
                                             AssistantTurnCard(
                                                 block = item,
                                                 thoughtExpanded = thoughtExpanded,
                                                 toolsExpanded = toolsExpanded,
                                                 expandedActivityItemIds = turnItemExpandedMap,
                                                 searchQuery = searchQuery,
+                                                modifier = tailGrowthModifier,
                                                 linkContext = markdownLinkContext,
                                                 onLinkClick = onMarkdownLinkClick,
                                                 peerPresences = uiState.peerPresences,
@@ -3170,13 +3301,17 @@ fun ThreadWorkspaceScreen(
                                 }
 
                                 if (renderableTimelineItems.isNotEmpty() || bottomLiveStatus.active) {
-                                    item(key = TIMELINE_BOTTOM_ANCHOR_KEY) {
+                                    item(
+                                        key = TIMELINE_BOTTOM_ANCHOR_KEY,
+                                        contentType = "bottom_anchor",
+                                    ) {
                                         if (bottomLiveStatus.active) {
                                             TimelineLiveStatusBar(
                                                 status = bottomLiveStatus,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(top = 2.dp, bottom = 4.dp),
+                                                    .padding(top = 2.dp, bottom = 4.dp)
+                                                    .defaultMinSize(minHeight = 20.dp),
                                             )
                                         } else {
                                             Spacer(modifier = Modifier.height(1.dp))
@@ -5042,12 +5177,116 @@ private fun UserTurnBubbleCard(
 }
 
 @Composable
+private fun AssistantThinkingStatusPill(
+    blockKey: String,
+    isThinkingActive: Boolean,
+    hasThoughts: Boolean,
+    hasExpandableThought: Boolean,
+    thinkingStartedAtMs: Long,
+    totalThoughtMs: Long,
+    thoughtExpanded: Boolean,
+    reducedMotion: Boolean,
+    onToggleThought: () -> Unit,
+) {
+    if (!isThinkingActive && !hasThoughts) return
+
+    val colors = SkeinTheme.colors
+    val fallbackStartMs = remember(blockKey) { currentEpochMillis() }
+    val effectiveThinkingStartMs = thinkingStartedAtMs.takeIf { it > 0L } ?: fallbackStartMs
+    var liveElapsedMs by remember(blockKey, effectiveThinkingStartMs) {
+        mutableStateOf((currentEpochMillis() - effectiveThinkingStartMs).coerceAtLeast(0L))
+    }
+    LaunchedEffect(isThinkingActive, effectiveThinkingStartMs, reducedMotion) {
+        if (!isThinkingActive) return@LaunchedEffect
+        while (true) {
+            val elapsed = (currentEpochMillis() - effectiveThinkingStartMs).coerceAtLeast(0L)
+            liveElapsedMs = elapsed
+            val tickMs = when {
+                reducedMotion -> 1000L
+                elapsed < 10_000L -> 200L
+                else -> 1000L
+            }
+            delay(tickMs)
+        }
+    }
+
+    val thoughtLabel = if (isThinkingActive) {
+        val baseRunning = skeinString(SkeinStr.timeline_thought_running)
+        if (liveElapsedMs >= 100L) {
+            "${baseRunning.trimEnd('…', '.')} ${formatThinkingElapsed(liveElapsedMs)}"
+        } else {
+            baseRunning
+        }
+    } else {
+        val sec = formatThinkingElapsed(totalThoughtMs.coerceAtLeast(100L))
+        skeinString(SkeinStr.timeline_thought_title, sec)
+    }
+    if (thoughtLabel.isEmpty()) return
+
+    val tabularMeta = remember {
+        SkeinChatTypography.meta.copy(fontFeatureSettings = "tnum")
+    }
+    val thoughtChevronDeg by animateFloatAsState(
+        targetValue = if (thoughtExpanded) 180f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "thought-chevron",
+    )
+
+    if (hasExpandableThought) {
+        SkeinCompactSurface(
+            onClick = onToggleThought,
+            shape = CircleShape,
+            color = SkeinTheme.chipBg,
+            contentColor = colors.textMuted,
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = thoughtLabel,
+                    color = colors.textMuted,
+                    style = tabularMeta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier
+                        .size(15.dp)
+                        .rotate(thoughtChevronDeg),
+                )
+            }
+        }
+    } else {
+        Surface(
+            shape = CircleShape,
+            color = SkeinTheme.chipBg,
+            contentColor = colors.textMuted,
+        ) {
+            Text(
+                text = thoughtLabel,
+                color = colors.textMuted,
+                style = tabularMeta,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun AssistantTurnCard(
     block: TimelineDisplayItem.AssistantTurnBlock,
     thoughtExpanded: Boolean,
     toolsExpanded: Boolean,
     expandedActivityItemIds: Map<String, Boolean>,
     searchQuery: String,
+    modifier: Modifier = Modifier,
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     peerPresences: Map<String, PeerPresence> = emptyMap(),
@@ -5095,47 +5334,7 @@ private fun AssistantTurnCard(
     val isThinkingActive = anyThoughtStreaming || isAwaitingFirstContent
     val headerVisual = resolveAssistantHeaderVisual(block)
     val hasExpandableThought = block.thoughts.any { it.content.isNotBlank() }
-
-    val fallbackStartMs = remember(block.key) { currentEpochMillis() }
-    val effectiveThinkingStartMs = block.thinkingStartedAtMs.takeIf { it > 0L } ?: fallbackStartMs
-    var liveElapsedMs by remember(block.key, effectiveThinkingStartMs) {
-        mutableStateOf((currentEpochMillis() - effectiveThinkingStartMs).coerceAtLeast(0L))
-    }
-    LaunchedEffect(isThinkingActive, effectiveThinkingStartMs, reducedMotion) {
-        if (!isThinkingActive) return@LaunchedEffect
-        while (true) {
-            val elapsed = (currentEpochMillis() - effectiveThinkingStartMs).coerceAtLeast(0L)
-            liveElapsedMs = elapsed
-            val tickMs = when {
-                reducedMotion -> 1000L
-                elapsed < 10_000L -> 200L
-                else -> 1000L
-            }
-            delay(tickMs)
-        }
-    }
-
     val totalThoughtMs = block.thoughts.sumOf { it.durationMs.coerceAtLeast(0L) }
-    val thoughtLabel = when {
-        isThinkingActive -> {
-            val baseRunning = skeinString(SkeinStr.timeline_thought_running)
-            if (liveElapsedMs >= 100L) {
-                "${baseRunning.trimEnd('…', '.')} ${formatThinkingElapsed(liveElapsedMs)}"
-            } else {
-                baseRunning
-            }
-        }
-        block.thoughts.isNotEmpty() -> {
-            val sec = formatThinkingElapsed(totalThoughtMs.coerceAtLeast(100L))
-            skeinString(SkeinStr.timeline_thought_title, sec)
-        }
-        else -> ""
-    }
-    val thoughtChevronDeg by animateFloatAsState(
-        targetValue = if (thoughtExpanded) 180f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-        label = "thought-chevron",
-    )
     val peerFallback = skeinString(SkeinStr.peer_sender_fallback)
     val peerTriggerLabel = block.peerTrigger
         ?.takeIf { !it.overlapNotice }
@@ -5158,7 +5357,7 @@ private fun AssistantTurnCard(
 
     // Open editorial flow directly on colors.background (zero outer bordered box)
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // 1. Crisp compact per-turn harness monogram eyebrow + thinking toggle + optional peer provenance
@@ -5227,53 +5426,17 @@ private fun AssistantTurnCard(
                     )
                 }
 
-                if (thoughtLabel.isNotEmpty()) {
-                    if (hasExpandableThought) {
-                        SkeinCompactSurface(
-                            onClick = onToggleThought,
-                            shape = CircleShape,
-                            color = SkeinTheme.chipBg,
-                            contentColor = colors.textMuted,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Text(
-                                    text = thoughtLabel,
-                                    color = colors.textMuted,
-                                    style = SkeinChatTypography.meta,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Icon(
-                                    imageVector = Icons.Outlined.ExpandMore,
-                                    contentDescription = null,
-                                    tint = colors.textMuted,
-                                    modifier = Modifier
-                                        .size(15.dp)
-                                        .rotate(thoughtChevronDeg),
-                                )
-                            }
-                        }
-                    } else {
-                        Surface(
-                            shape = CircleShape,
-                            color = SkeinTheme.chipBg,
-                            contentColor = colors.textMuted,
-                        ) {
-                            Text(
-                                text = thoughtLabel,
-                                color = colors.textMuted,
-                                style = SkeinChatTypography.meta,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                            )
-                        }
-                    }
-                }
+                AssistantThinkingStatusPill(
+                    blockKey = block.key,
+                    isThinkingActive = isThinkingActive,
+                    hasThoughts = block.thoughts.isNotEmpty(),
+                    hasExpandableThought = hasExpandableThought,
+                    thinkingStartedAtMs = block.thinkingStartedAtMs,
+                    totalThoughtMs = totalThoughtMs,
+                    thoughtExpanded = thoughtExpanded,
+                    reducedMotion = reducedMotion,
+                    onToggleThought = onToggleThought,
+                )
 
                 if (peerTriggerLabel != null) {
                     SkeinPill(
@@ -5424,100 +5587,108 @@ private fun AssistantTurnCard(
                 formatTableTSV = formatTableTSV,
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            // 3a. Office document export & outline action bar on completed assistant turns
-            if (!block.isStreaming) {
-                val cachedOutline = remember(content, extractMarkdownOutline) {
-                    if (extractMarkdownOutline == null || !content.contains('#')) {
-                        emptyList()
-                    } else {
-                        markdownOutlineCache.get(content)
-                    }
-                }
-                val outlineHeadings by produceState(
-                    initialValue = cachedOutline.orEmpty(),
-                    key1 = content,
-                    key2 = extractMarkdownOutline,
-                ) {
-                    if (cachedOutline != null) {
-                        value = cachedOutline
-                        return@produceState
-                    }
-                    val extractor = extractMarkdownOutline ?: return@produceState
-                    val computed = withContext(Dispatchers.Default) {
-                        runCatching { extractor(content) }.getOrDefault(emptyList())
-                    }
-                    markdownOutlineCache.put(content, computed)
-                    value = computed
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    SkeinContextChip(
-                        label = skeinString(
-                            if (copiedMsg) SkeinStr.common_copied else SkeinStr.turn_action_copy_markdown,
-                        ),
-                        leadingGlyph = null,
-                        leadingIcon = if (copiedMsg) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                        tint = if (copiedMsg) tokens.statusDone else colors.textMuted,
-                        onClick = {
-                            clipboard.copyText("markdown", content)
-                            copiedMsg = true
-                        },
-                    )
-                    if (stripMarkdownToPlainText != null) {
-                        SkeinContextChip(
-                            label = skeinString(
-                                if (copiedPlain) SkeinStr.turn_action_copied_plain else SkeinStr.turn_action_copy_plain,
-                            ),
-                            leadingGlyph = null,
-                            leadingIcon = if (copiedPlain) Icons.Outlined.Check else Icons.Outlined.Description,
-                            tint = if (copiedPlain) tokens.statusDone else colors.textMuted,
-                            onClick = {
-                                val plain = stripMarkdownToPlainText(content)
-                                clipboard.copyText("plain", plain)
-                                copiedPlain = true
-                            },
-                        )
-                    }
-                    SkeinContextChip(
-                        label = skeinString(SkeinStr.turn_action_share_md),
-                        leadingGlyph = null,
-                        leadingIcon = Icons.Outlined.Share,
-                        tint = colors.textMuted,
-                        onClick = {
-                            fileSharer.openOrShareFile(
-                                fileName = "response.md",
-                                mimeType = "text/markdown",
-                                bytes = content.encodeToByteArray(),
-                                shareOnly = true,
-                            )
-                        },
-                    )
-                    if (outlineHeadings.size >= 2 && onOpenOutline != null) {
-                        SkeinContextChip(
-                            label = "${skeinString(SkeinStr.turn_action_outline)} (${outlineHeadings.size})",
-                            leadingGlyph = null,
-                            leadingIcon = Icons.AutoMirrored.Outlined.FormatListBulleted,
-                            tint = colors.activeControlTint,
-                            onClick = { onOpenOutline(outlineHeadings) },
-                        )
-                    }
-                }
-            }
         }
 
-        // 3b. OMP-style Per-Turn Token Throughput & Total Token Footer
+        // 3a. OMP-style Per-Turn Token Throughput & Total Token Footer
+        // Reserved at 32.dp while streaming so first-token metrics mount with 0.dp vertical jump,
+        // and placed ABOVE post-completion export actions so turn completion never shoves the rate strip down.
         val turnMetrics = block.turnMetrics
         if (turnMetrics != null && turnMetrics.hasDisplayData) {
             TurnMetricsFooter(
                 metrics = turnMetrics,
                 modifier = Modifier.fillMaxWidth(),
             )
+        } else if (block.isStreaming) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp),
+            )
+        }
+
+        // 3b. Office document export & outline action bar on completed assistant turns
+        if (content.isNotBlank() && !block.isStreaming) {
+            val cachedOutline = remember(content, extractMarkdownOutline) {
+                if (extractMarkdownOutline == null || !content.contains('#')) {
+                    emptyList()
+                } else {
+                    markdownOutlineCache.get(content)
+                }
+            }
+            val outlineHeadings by produceState(
+                initialValue = cachedOutline.orEmpty(),
+                key1 = content,
+                key2 = extractMarkdownOutline,
+            ) {
+                if (cachedOutline != null) {
+                    value = cachedOutline
+                    return@produceState
+                }
+                val extractor = extractMarkdownOutline ?: return@produceState
+                val computed = withContext(Dispatchers.Default) {
+                    runCatching { extractor(content) }.getOrDefault(emptyList())
+                }
+                markdownOutlineCache.put(content, computed)
+                value = computed
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SkeinContextChip(
+                    label = skeinString(
+                        if (copiedMsg) SkeinStr.common_copied else SkeinStr.turn_action_copy_markdown,
+                    ),
+                    leadingGlyph = null,
+                    leadingIcon = if (copiedMsg) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                    tint = if (copiedMsg) tokens.statusDone else colors.textMuted,
+                    onClick = {
+                        clipboard.copyText("markdown", content)
+                        copiedMsg = true
+                    },
+                )
+                if (stripMarkdownToPlainText != null) {
+                    SkeinContextChip(
+                        label = skeinString(
+                            if (copiedPlain) SkeinStr.turn_action_copied_plain else SkeinStr.turn_action_copy_plain,
+                        ),
+                        leadingGlyph = null,
+                        leadingIcon = if (copiedPlain) Icons.Outlined.Check else Icons.Outlined.Description,
+                        tint = if (copiedPlain) tokens.statusDone else colors.textMuted,
+                        onClick = {
+                            val plain = stripMarkdownToPlainText(content)
+                            clipboard.copyText("plain", plain)
+                            copiedPlain = true
+                        },
+                    )
+                }
+                SkeinContextChip(
+                    label = skeinString(SkeinStr.turn_action_share_md),
+                    leadingGlyph = null,
+                    leadingIcon = Icons.Outlined.Share,
+                    tint = colors.textMuted,
+                    onClick = {
+                        fileSharer.openOrShareFile(
+                            fileName = "response.md",
+                            mimeType = "text/markdown",
+                            bytes = content.encodeToByteArray(),
+                            shareOnly = true,
+                        )
+                    },
+                )
+                if (outlineHeadings.size >= 2 && onOpenOutline != null) {
+                    SkeinContextChip(
+                        label = "${skeinString(SkeinStr.turn_action_outline)} (${outlineHeadings.size})",
+                        leadingGlyph = null,
+                        leadingIcon = Icons.AutoMirrored.Outlined.FormatListBulleted,
+                        tint = colors.activeControlTint,
+                        onClick = { onOpenOutline(outlineHeadings) },
+                    )
+                }
+            }
         }
 
         // 4. Tail Diff Summary Pill
@@ -6713,9 +6884,7 @@ private fun ExplicitFourVerbComposer(
             ),
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(animationSpec = SkeinMotion.intSizeSpatialSpec(reducedMotion)),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 if (hasValidContextUsage) {
                     ComposerContextDetailStrip(
@@ -7407,6 +7576,11 @@ fun ThreadTimelineScreen(
         composerDockHeight = dockHeight,
         reducedMotion = reducedMotion,
         liveStatusPhase = legacyBottomLiveStatus.phase.wireValue,
+        liveStatusDetailKey = if (legacyBottomLiveStatus.active) {
+            "${legacyBottomLiveStatus.detail}#${legacyBottomLiveStatus.activeCount}"
+        } else {
+            ""
+        },
     )
 
     Column(
@@ -7484,7 +7658,7 @@ fun ThreadTimelineScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 if (items.isEmpty() && queuedTurns.isEmpty()) {
-                    item(key = "legacy-empty") {
+                    item(key = "legacy-empty", contentType = "empty_state") {
                         SkeinEmptyState(
                             icon = Icons.Outlined.Forum,
                             title = skeinString(SkeinStr.timeline_empty),
@@ -7492,7 +7666,11 @@ fun ThreadTimelineScreen(
                     }
                 }
 
-                itemsIndexed(items, key = { _, it -> it.key }) { idx, item ->
+                itemsIndexed(
+                    items = items,
+                    key = { _, it -> it.key },
+                    contentType = { _, it -> timelineDisplayItemContentType(it) },
+                ) { idx, item ->
                     when (item) {
                         is TimelineDisplayItem.UserTurnItem -> {
                             UserTurnBubbleCard(message = item.message, searchQuery = "")
@@ -7511,12 +7689,26 @@ fun ThreadTimelineScreen(
                                 nextTrigger = item.peerTrigger,
                                 nextDone = !item.isStreaming,
                             ).coupled
+                            val isTailStreamingTurn = idx == items.lastIndex && item.isStreaming
+                            var tailTurnHeightPx by remember(item.key) { mutableIntStateOf(-1) }
+                            val tailGrowthModifier = if (isTailStreamingTurn) {
+                                Modifier.onSizeChanged { size ->
+                                    val prev = tailTurnHeightPx
+                                    tailTurnHeightPx = size.height
+                                    if (prev >= 0 && size.height > prev) {
+                                        autoScrollController.onBottomContentHeightIncreased(size.height - prev)
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            }
                             AssistantTurnCard(
                                 block = item,
                                 thoughtExpanded = tExp,
                                 toolsExpanded = toolExp,
                                 expandedActivityItemIds = turnItemExpandedMap,
                                 searchQuery = "",
+                                modifier = tailGrowthModifier,
                                 onLinkClick = onLegacyMarkdownLinkClick,
                                 sessions = listOfNotNull(session),
                                 coupledAbove = coupledAbove,
@@ -7576,13 +7768,17 @@ fun ThreadTimelineScreen(
                 }
 
                 if (items.isNotEmpty() || legacyBottomLiveStatus.active) {
-                    item(key = TIMELINE_BOTTOM_ANCHOR_KEY) {
+                    item(
+                        key = TIMELINE_BOTTOM_ANCHOR_KEY,
+                        contentType = "bottom_anchor",
+                    ) {
                         if (legacyBottomLiveStatus.active) {
                             TimelineLiveStatusBar(
                                 status = legacyBottomLiveStatus,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 2.dp, bottom = 4.dp),
+                                    .padding(top = 2.dp, bottom = 4.dp)
+                                    .defaultMinSize(minHeight = 20.dp),
                             )
                         } else {
                             Spacer(modifier = Modifier.height(1.dp))

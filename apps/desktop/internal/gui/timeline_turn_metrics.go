@@ -340,15 +340,126 @@ func turnMetricsFromKey(k turnMetricsKey) *client.TurnMetrics {
 	}
 }
 
+// reconcileTimelineMessages preserves *timelineMessage pointers and virtual row
+// IDs across pool snapshot syncs:
+//  1. Matches by MsgKey first (falling back to ID), preserving pm.ID on nm before
+//     updating *pm in-place so previously adopted IDs stay invariant forever.
+//  2. Adopts any unmatched "turn-pending-*" assistant placeholder for the FIRST
+//     assistant segment of that turn when the first message.delta arrives, keeping
+//     nm.MsgKey == m.ID while preventing virtual-list row teardown and height-cache wipes.
+func reconcileTimelineMessages(prevMsgs, msgs []*timelineMessage) {
+	if len(prevMsgs) == 0 || len(msgs) == 0 {
+		return
+	}
+	compatible := func(pm, nm *timelineMessage) bool {
+		return pm != nil && nm != nil &&
+			pm.Role == nm.Role &&
+			(pm.PeerCard != nil) == (nm.PeerCard != nil)
+	}
+	prevUsed := make([]bool, len(prevMsgs))
+	nextMatched := make([]bool, len(msgs))
+	prevIdxByKey := make(map[string]int, len(prevMsgs))
+	prevIdxByID := make(map[int]int, len(prevMsgs))
+	for pi, pm := range prevMsgs {
+		if pm == nil {
+			continue
+		}
+		if pm.MsgKey != "" {
+			if _, exists := prevIdxByKey[pm.MsgKey]; !exists {
+				prevIdxByKey[pm.MsgKey] = pi
+			}
+		}
+		if _, exists := prevIdxByID[pm.ID]; !exists {
+			prevIdxByID[pm.ID] = pi
+		}
+	}
+
+	for i, nm := range msgs {
+		if nm == nil || nm.MsgKey == "" {
+			continue
+		}
+		if pi, ok := prevIdxByKey[nm.MsgKey]; ok && !prevUsed[pi] && compatible(prevMsgs[pi], nm) {
+			pm := prevMsgs[pi]
+			nm.ID = pm.ID
+			*pm = *nm
+			msgs[i] = pm
+			prevUsed[pi] = true
+			nextMatched[i] = true
+		}
+	}
+
+	for i, nm := range msgs {
+		if nm == nil || nextMatched[i] {
+			continue
+		}
+		if pi, ok := prevIdxByID[nm.ID]; ok && !prevUsed[pi] && compatible(prevMsgs[pi], nm) {
+			pm := prevMsgs[pi]
+			nm.ID = pm.ID
+			*pm = *nm
+			msgs[i] = pm
+			prevUsed[pi] = true
+			nextMatched[i] = true
+		}
+	}
+
+	adoptedTurns := make(map[string]bool)
+	for i, nm := range msgs {
+		if nm == nil || nextMatched[i] {
+			if nm != nil && nm.Role == protocol.RoleAssistant && nm.PeerCard == nil && nm.TurnID != "" {
+				adoptedTurns[nm.TurnID] = true
+			}
+			continue
+		}
+		if nm.Role != protocol.RoleAssistant || nm.PeerCard != nil {
+			continue
+		}
+		if nm.TurnID != "" && adoptedTurns[nm.TurnID] {
+			continue
+		}
+		bestPi := -1
+		for pi, pm := range prevMsgs {
+			if prevUsed[pi] || pm == nil || pm.Role != protocol.RoleAssistant || pm.PeerCard != nil {
+				continue
+			}
+			isPendingPlaceholder := strings.HasPrefix(pm.MsgKey, "turn-pending-") ||
+				(pm.TurnID == "" && nm.TurnID == "" && (strings.HasPrefix(pm.MsgKey, "thought-") || strings.HasPrefix(pm.MsgKey, "tool-")))
+			if !isPendingPlaceholder {
+				continue
+			}
+			if nm.TurnID != "" && pm.TurnID == nm.TurnID {
+				bestPi = pi
+				break
+			}
+			if bestPi < 0 && (pm.TurnID == "" || nm.TurnID == "") {
+				bestPi = pi
+			}
+		}
+		if bestPi >= 0 {
+			pm := prevMsgs[bestPi]
+			nm.ID = pm.ID
+			*pm = *nm
+			msgs[i] = pm
+			prevUsed[bestPi] = true
+			nextMatched[i] = true
+			if nm.TurnID != "" {
+				adoptedTurns[nm.TurnID] = true
+			}
+		}
+	}
+}
+
 // renderTimelineAssistantFooter renders the compact, borderless inline footer
 // beneath an assistant reply, combining OMP-style turn throughput/token metrics
-// and the optional diff summary on a single wrap-enabled row to preserve
-// high-density vertical space, with a click-to-toggle inline breakdown drawer.
+// and the optional diff summary on a single row (non-wrapping while live to avoid
+// digit-wrap height oscillation; reserving assistantMetaRowH before token 1 arrives
+// so mounting turn-metrics causes a 0px vertical jump), with a click-to-toggle
+// inline breakdown drawer.
 func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdxFn func() int) {
 	c := ui.Current()
 	expanded := ui.NewSignal(false)
 
 	type assistantFooterKey struct {
+		isLive     bool
 		hasMetrics bool
 		hasDiff    bool
 		canExport  bool
@@ -369,6 +480,7 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 		if curTh == nil || curMsg == nil {
 			return assistantFooterKey{}
 		}
+		isLive := !curMsg.Done && curMsg.Role == protocol.RoleAssistant && curMsg.PeerCard == nil
 		canExport := curMsg.Role == protocol.RoleAssistant && curMsg.Done && strings.TrimSpace(curMsg.Content) != ""
 		hasTables := false
 		hasOutline := false
@@ -378,6 +490,7 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 			hasOutline = meta.hasOutline
 		}
 		return assistantFooterKey{
+			isLive:     isLive,
 			hasMetrics: curMsg.TurnMetrics.HasDisplayData(),
 			hasDiff:    curMsg.ShowFilesChip,
 			canExport:  canExport,
@@ -386,6 +499,14 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 		}
 	}, func(fk assistantFooterKey) {
 		if !fk.hasMetrics && !fk.hasDiff && !fk.canExport {
+			if fk.isLive {
+				ui.Box().Key(fmt.Sprintf("asst-footer-slot-%d", msgID)).
+					AccessHidden(true).
+					Style(
+						style.Width(style.Fill),
+						style.Height(assistantMetaRowH),
+					)
+			}
 			return
 		}
 		ui.Column().Key(fmt.Sprintf("asst-footer-%d", msgID)).
@@ -393,7 +514,8 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 			Children(func() {
 				ui.Row().Style(
 					style.Width(style.Fill),
-					style.Wrap(true),
+					style.MinHeight(assistantMetaRowH),
+					style.Wrap(!fk.isLive),
 					style.Align(style.Center),
 					style.Gap(SpaceSnug),
 				).Children(func() {
@@ -429,6 +551,13 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 	})
 }
 
+type turnMetricsChipShapeKey struct {
+	show       bool
+	hasSpeed   bool
+	hasTotal   bool
+	hasDetails bool
+}
+
 func (app *App) renderTimelineTurnMetricsChip(
 	c *ui.Context,
 	threadID string,
@@ -436,28 +565,43 @@ func (app *App) renderTimelineTurnMetricsChip(
 	msgIdxFn func() int,
 	expanded *ui.Signal[bool],
 ) {
-	ui.DynamicOn(func() turnMetricsKey {
-		return app.resolveTurnMetricsKey(c, threadID, msgID, msgIdxFn)
-	}, func(k turnMetricsKey) {
-		if !k.show {
+	readMetrics := func() (*client.TurnMetrics, string) {
+		app.timelineRev.Get()
+		app.themeRev.Get()
+		app.settingsRev.Get()
+		loc := app.effectiveLocale()
+		_, curMsg := app.resolveTimelineMessage(threadID, msgID, msgIdxFn)
+		if curMsg == nil || !curMsg.TurnMetrics.HasDisplayData() {
+			return nil, loc
+		}
+		return curMsg.TurnMetrics, loc
+	}
+
+	ui.DynamicOn(func() turnMetricsChipShapeKey {
+		m, loc := readMetrics()
+		if m == nil {
+			return turnMetricsChipShapeKey{}
+		}
+		hasSpeed := client.FormatThroughputTPS(m.TokensPerSec, m.IsEstimated) != ""
+		hasTotal := client.FormatTurnTokenTotal(m.TotalTokens, loc, m.IsEstimated) != ""
+		hasDetails := hasSpeed || hasTotal ||
+			m.InputTokens > 0 || m.OutputTokens > 0 || m.ReasoningTokens > 0 ||
+			m.CachedTokens > 0 || m.CacheWriteTokens > 0 ||
+			client.FormatTurnDurationMs(m.DurationMs) != "" ||
+			client.FormatTurnDurationMs(m.TTFTMs) != ""
+		if !hasSpeed && !hasTotal && !hasDetails {
+			return turnMetricsChipShapeKey{}
+		}
+		return turnMetricsChipShapeKey{
+			show:       true,
+			hasSpeed:   hasSpeed,
+			hasTotal:   hasTotal,
+			hasDetails: hasDetails,
+		}
+	}, func(shape turnMetricsChipShapeKey) {
+		if !shape.show {
 			return
 		}
-		spec := app.currentTheme()
-		metrics := turnMetricsFromKey(k)
-
-		speedText := client.FormatThroughputTPS(metrics.TokensPerSec, metrics.IsEstimated)
-		totalText := client.FormatTurnTokenTotal(metrics.TotalTokens, k.locale, metrics.IsEstimated)
-		tier := client.ThroughputSpeedTier(metrics.TokensPerSec)
-		tierCol := ThroughputTierColor(spec, tier)
-		mutedCol := style.Palette.TextMuted
-		if spec.UI != nil && spec.UI.TextMuted.IsSet() {
-			mutedCol = spec.UI.TextMuted
-		}
-		detailRows := buildTurnMetricsDetailRows(metrics, k.locale)
-		hasDetails := len(detailRows) > 0
-		tooltipText := formatTurnMetricsTooltip(metrics, k.locale)
-		a11yLabel := formatTurnMetricsA11yLabel(metrics, k.locale)
-
 		mutedToInk := style.Of(
 			style.TextColor(style.Palette.TextMuted),
 			style.GroupHover(style.TextColor(style.Palette.Text)),
@@ -472,24 +616,36 @@ func (app *App) renderTimelineTurnMetricsChip(
 			style.Gap(SpaceTight),
 			style.Align(style.Center),
 			transitionInteractiveColors().attr(),
-			style.Background(spec.Transparent),
-			style.Hover(style.Background(style.Palette.SurfaceHover)),
-			style.Pressed(style.Background(spec.Tokens.MenuSelectedBg)),
+			style.Dynamic(func() style.Attr {
+				app.themeRev.Get()
+				spec := app.currentTheme()
+				return style.Of(
+					style.Background(spec.Transparent),
+					style.Hover(style.Background(style.Palette.SurfaceHover)),
+					style.Pressed(style.Background(spec.Tokens.MenuSelectedBg)),
+				)
+			}),
 		}
-		if hasDetails {
+		if shape.hasDetails {
 			btnAttrs = append(btnAttrs, style.Cursor(style.CursorPointer))
 		}
 
 		btn := ui.ButtonBase().Key(fmt.Sprintf("turn-metrics-btn-%d", msgID)).
 			Role(ui.RoleButton).
 			Group().
-			Label(a11yLabel).
-			Tooltip(tooltipText).
+			Label(func() string {
+				m, loc := readMetrics()
+				return formatTurnMetricsA11yLabel(m, loc)
+			}).
+			Tooltip(func() string {
+				m, loc := readMetrics()
+				return formatTurnMetricsTooltip(m, loc)
+			}).
 			KeepFocus().
 			TabStop(false).
 			Style(btnAttrs...)
 
-		if hasDetails {
+		if shape.hasDetails {
 			btn.Expanded(func() bool { return expanded.Get() })
 			btn.OnClick(func() {
 				expanded.Set(!expanded.Peek())
@@ -497,33 +653,72 @@ func (app *App) renderTimelineTurnMetricsChip(
 		}
 
 		btn.Children(func() {
-			if speedText != "" {
-				tps := metrics.TokensPerSec
-				isLive := metrics.IsLive
-				anim := k.animate
-				rm := k.reduceMotion
-				ui.Box().Key(fmt.Sprintf("turn-metrics-gauge-%d", msgID)).
+			if shape.hasSpeed {
+				gaugeBox := ui.Box().Key(fmt.Sprintf("turn-metrics-gauge-%d", msgID)).
 					AccessHidden(true).
 					Style(
 						style.Width(turnMetricsGaugeW),
 						style.Height(turnMetricsGaugeH),
 						style.NoShrink(true),
-					).
-					Draw(func(p *ui.Painter, r ui.Rect) {
-						drawThroughputBars(p, r, tps, tierCol, mutedCol, isLive, anim, rm)
-					})
-
-				ui.Text(speedText).
-					Style(
-						style.FontSize(chatDetailFontSize),
-						style.FontFeatures("tnum"),
-						style.SingleLine(true),
-						style.NoShrink(true),
-						style.TextColor(tierCol),
 					)
+				var (
+					tps      float64
+					tierCol  style.Color
+					mutedCol style.Color
+					isLive   bool
+					anim     bool
+					rm       bool
+				)
+				ui.Effect(func() {
+					m, _ := readMetrics()
+					spec := app.currentTheme()
+					muted := style.Palette.TextMuted
+					if spec.UI != nil && spec.UI.TextMuted.IsSet() {
+						muted = spec.UI.TextMuted
+					}
+					if m != nil {
+						tps = m.TokensPerSec
+						tierCol = ThroughputTierColor(spec, client.ThroughputSpeedTier(m.TokensPerSec))
+						mutedCol = muted
+						isLive = m.IsLive
+					} else {
+						tps = 0
+						tierCol = muted
+						mutedCol = muted
+						isLive = false
+					}
+					anim = isLive && app.shouldAnimateThinkingIn(c)
+					rm = c != nil && c.Preferences().ReduceMotion
+					gaugeBox.Repaint()
+				})
+				gaugeBox.Draw(func(p *ui.Painter, r ui.Rect) {
+					drawThroughputBars(p, r, tps, tierCol, mutedCol, isLive, anim, rm)
+				})
+
+				ui.Text(func() string {
+					m, _ := readMetrics()
+					if m == nil {
+						return ""
+					}
+					return client.FormatThroughputTPS(m.TokensPerSec, m.IsEstimated)
+				}).Style(
+					style.Font("monospace"),
+					style.FontSize(chatDetailFontSize),
+					style.FontFeatures("tnum"),
+					style.SingleLine(true),
+					style.NoShrink(true),
+					style.TextColor(func() style.Color {
+						m, _ := readMetrics()
+						var curTPS float64
+						if m != nil {
+							curTPS = m.TokensPerSec
+						}
+						return ThroughputTierColor(app.currentTheme(), client.ThroughputSpeedTier(curTPS))
+					}),
+				)
 			}
 
-			if speedText != "" && totalText != "" {
+			if shape.hasSpeed && shape.hasTotal {
 				ui.Text("·").
 					Style(
 						style.FontSize(chatDetailFontSize),
@@ -533,18 +728,24 @@ func (app *App) renderTimelineTurnMetricsChip(
 					)
 			}
 
-			if totalText != "" {
-				ui.Text(totalText).
-					Style(
-						style.FontSize(chatDetailFontSize),
-						style.FontFeatures("tnum"),
-						style.SingleLine(true),
-						style.NoShrink(true),
-						mutedToInk,
-					)
+			if shape.hasTotal {
+				ui.Text(func() string {
+					m, loc := readMetrics()
+					if m == nil {
+						return ""
+					}
+					return client.FormatTurnTokenTotal(m.TotalTokens, loc, m.IsEstimated)
+				}).Style(
+					style.Font("monospace"),
+					style.FontSize(chatDetailFontSize),
+					style.FontFeatures("tnum"),
+					style.SingleLine(true),
+					style.NoShrink(true),
+					mutedToInk,
+				)
 			}
 
-			if hasDetails {
+			if shape.hasDetails {
 				ui.Text(func() string {
 					if expanded.Get() {
 						return "⌄"

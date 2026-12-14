@@ -22,6 +22,7 @@ var structuredHarnesses = []protocol.HarnessKind{
 type pendingToastItem struct {
 	Text    string
 	IsError bool
+	Tone    ToastTone
 }
 
 func isStructuredHarness(k protocol.HarnessKind) bool {
@@ -303,12 +304,24 @@ func (app *App) sharedWorktreeThreadTitles(th *threadItem) string {
 }
 
 func (app *App) enqueueToast(text string, isError bool) {
+	tone := ToastToneNeutral
+	if isError {
+		tone = ToastToneDanger
+	}
+	app.enqueueToastTone(text, tone)
+}
+
+func (app *App) enqueueToastTone(text string, tone ToastTone) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return
 	}
 	app.poolMu.Lock()
-	app.pendingToasts = append(app.pendingToasts, pendingToastItem{Text: trimmed, IsError: isError})
+	app.pendingToasts = append(app.pendingToasts, pendingToastItem{
+		Text:    trimmed,
+		IsError: tone == ToastToneDanger,
+		Tone:    tone,
+	})
 	app.poolMu.Unlock()
 }
 
@@ -397,7 +410,7 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 		}
 		app.notifyComposer()
 		app.notifyOverlay()
-		app.showToast(app.msgs().ToastHarnessSelected(string(target)), false)
+		app.showToastSuccess(app.msgs().ToastHarnessSelected(string(target)))
 		return
 	}
 	if th.Harness == target && (modelID == "" || modelID == th.ModelLabel) && (effort == "" || strings.EqualFold(effort, th.ReasoningEffort)) {
@@ -463,6 +476,7 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 				app.pendingToasts = append(app.pendingToasts, pendingToastItem{
 					Text:    successMsg,
 					IsError: false,
+					Tone:    ToastToneSuccess,
 				})
 			}
 			app.poolMu.Unlock()
@@ -498,7 +512,7 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 	app.notifySidebar()
 	app.notifyTimeline()
 	app.notifyOverlay()
-	app.showToast(successMsg, false)
+	app.showToastSuccess(successMsg)
 }
 
 func (app *App) openWorktreeSwitcher() {
@@ -666,6 +680,7 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 				app.pendingToasts = append(app.pendingToasts, pendingToastItem{
 					Text:    toastText,
 					IsError: false,
+					Tone:    ToastToneSuccess,
 				})
 			}
 			app.poolMu.Unlock()
@@ -745,7 +760,7 @@ func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, bran
 	if createNew {
 		toastText = m.ToastWorktreeCreated(th.BranchName)
 	}
-	app.showToast(toastText, false)
+	app.showToastSuccess(toastText)
 }
 
 func (app *App) toggleEnvMode() {
@@ -760,5 +775,5 @@ func (app *App) toggleEnvMode() {
 	if next == "worktree" {
 		lbl = m.EnvModeWorktree()
 	}
-	app.showToast(m.ToastEnvModeChanged(lbl), false)
+	app.showToastInfo(m.ToastEnvModeChanged(lbl))
 }

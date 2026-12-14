@@ -83,6 +83,17 @@ type GeneratedTypographyMetrics struct {
 	VFWeightBold     int
 }
 
+// GeneratedToastMetrics holds Zeron-aligned toast dimensions, stack limit, and tone durations from design/tokens.json.
+type GeneratedToastMetrics struct {
+	Width             float32
+	MaxVisible        int
+	DurationNeutralMs int
+	DurationInfoMs    int
+	DurationSuccessMs int
+	DurationWarningMs int
+	DurationDangerMs  int
+}
+
 // GeneratedTokenMetrics aggregates all non-color design tokens from design/tokens.json.
 type GeneratedTokenMetrics struct {
 	Spacing    GeneratedSpacingMetrics
@@ -92,6 +103,7 @@ type GeneratedTokenMetrics struct {
 	QR         GeneratedQRMetrics
 	Buttons    GeneratedButtonMetrics
 	Typography GeneratedTypographyMetrics
+	Toast      GeneratedToastMetrics
 }
 
 // GeneratedThemePalette holds the canonical 30 hex color tokens for one built-in theme.
@@ -205,6 +217,15 @@ var generatedTokenMetrics = GeneratedTokenMetrics{
 		VFWeightMedium:   500,
 		VFWeightSemibold: 600,
 		VFWeightBold:     700,
+	},
+	Toast: GeneratedToastMetrics{
+		Width:             340,
+		MaxVisible:        4,
+		DurationNeutralMs: 4000,
+		DurationInfoMs:    4000,
+		DurationSuccessMs: 4000,
+		DurationWarningMs: 7000,
+		DurationDangerMs:  0,
 	},
 }
 

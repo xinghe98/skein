@@ -16,6 +16,7 @@ import io.github.xinghe98.skein.protocol.TimelineLiveStatusFallback
 import io.github.xinghe98.skein.protocol.TimelineLiveStatusInput
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.ToolCallState
+import io.github.xinghe98.skein.protocol.TurnMetrics
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.ui.components.formatTimelineLiveStatusDetail
@@ -24,6 +25,7 @@ import io.github.xinghe98.skein.ui.components.timelineLiveStatusTint
 import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
 import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
 import io.github.xinghe98.skein.ui.screens.computeTimelineAutoScrollSignature
+import io.github.xinghe98.skein.ui.screens.timelineDisplayItemContentType
 import io.github.xinghe98.skein.ui.theme.contrastRatio
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 import org.junit.Assert.assertEquals
@@ -666,5 +668,109 @@ class TimelineLiveStatusParityTest {
         assertEquals("streaming", streamingSig.liveStatusPhase)
         assertNotEquals(hiddenSig, workingSig)
         assertNotEquals(workingSig, streamingSig)
+    }
+
+    @Test
+    fun `computeTimelineAutoScrollSignature detects tok per sec activation liveStatusDetailKey updates and LazyColumn content types`() {
+        fun assistantBlockWithMetrics(metrics: TurnMetrics?): List<TimelineDisplayItem> = listOf(
+            TimelineDisplayItem.AssistantTurnBlock(
+                key = "asst-turn-sess-sig-t1",
+                turnId = "t1",
+                harness = ProtocolConstants.HARNESS_OMP,
+                message = TimelineMessage(
+                    id = "a1",
+                    seq = 2L,
+                    turnId = "t1",
+                    role = ProtocolConstants.ROLE_ASSISTANT,
+                    content = "Streaming reply",
+                    streaming = metrics?.isLive != false,
+                ),
+                thoughts = emptyList(),
+                toolCalls = emptyList(),
+                pinnedSubagents = emptyList(),
+                regularWorkLogs = emptyList(),
+                isStreaming = metrics?.isLive != false,
+                isSyntheticPlaceholder = false,
+                showDiffSummary = false,
+                diffFilesCount = 0,
+                diffAdditions = 0,
+                diffDeletions = 0,
+                turnMetrics = metrics,
+            ),
+        )
+
+        val sigNoMetrics = computeTimelineAutoScrollSignature(
+            sessionId = "sess-sig",
+            items = assistantBlockWithMetrics(null),
+            queuedCount = 0,
+            isRunning = true,
+            liveStatusPhase = TimelineLivePhase.STREAMING.wireValue,
+        )
+        val sigZeroTps = computeTimelineAutoScrollSignature(
+            sessionId = "sess-sig",
+            items = assistantBlockWithMetrics(
+                TurnMetrics(tokensPerSec = 0.0, totalTokens = 32L, isLive = true, isEstimated = true),
+            ),
+            queuedCount = 0,
+            isRunning = true,
+            liveStatusPhase = TimelineLivePhase.STREAMING.wireValue,
+        )
+        val sigActiveTps = computeTimelineAutoScrollSignature(
+            sessionId = "sess-sig",
+            items = assistantBlockWithMetrics(
+                TurnMetrics(tokensPerSec = 68.5, totalTokens = 32L, isLive = true, isEstimated = true),
+            ),
+            queuedCount = 0,
+            isRunning = true,
+            liveStatusPhase = TimelineLivePhase.STREAMING.wireValue,
+        )
+        val sigSettledMetrics = computeTimelineAutoScrollSignature(
+            sessionId = "sess-sig",
+            items = assistantBlockWithMetrics(
+                TurnMetrics(tokensPerSec = 68.5, totalTokens = 32L, isLive = false, isEstimated = false),
+            ),
+            queuedCount = 0,
+            isRunning = false,
+        )
+
+        assertTrue(sigZeroTps.tailContentWeight > sigNoMetrics.tailContentWeight)
+        assertTrue(
+            "Expected tok/s activation (0.0 -> > 0.0) to advance tailContentWeight",
+            sigActiveTps.tailContentWeight > sigZeroTps.tailContentWeight,
+        )
+        assertTrue(sigSettledMetrics.tailContentWeight > sigActiveTps.tailContentWeight)
+        assertNotEquals(sigZeroTps, sigActiveTps)
+
+        // Same phase ("running_command") with updated command detail or activeCount must trigger autoScrollSig
+        val sigCmd1 = computeTimelineAutoScrollSignature(
+            sessionId = "sess-sig",
+            items = assistantBlockWithMetrics(null),
+            queuedCount = 0,
+            isRunning = true,
+            liveStatusPhase = TimelineLivePhase.RUNNING_COMMAND.wireValue,
+            liveStatusDetailKey = "go vet ./...#1",
+        )
+        val sigCmd2 = computeTimelineAutoScrollSignature(
+            sessionId = "sess-sig",
+            items = assistantBlockWithMetrics(null),
+            queuedCount = 0,
+            isRunning = true,
+            liveStatusPhase = TimelineLivePhase.RUNNING_COMMAND.wireValue,
+            liveStatusDetailKey = "gradlew testDebugUnitTest#2",
+        )
+        assertNotEquals(sigCmd1, sigCmd2)
+        assertEquals("gradlew testDebugUnitTest#2", sigCmd2.liveStatusDetailKey)
+
+        // LazyColumn contentType mapping is distinct across item kinds
+        val userType = timelineDisplayItemContentType(
+            TimelineDisplayItem.UserTurnItem(
+                key = "u-1",
+                message = TimelineMessage(id = "u1", role = ProtocolConstants.ROLE_USER, content = "hi"),
+            ),
+        )
+        val asstType = timelineDisplayItemContentType(assistantBlockWithMetrics(null).single())
+        assertEquals("user_turn", userType)
+        assertEquals("assistant_turn", asstType)
+        assertNotEquals(userType, asstType)
     }
 }

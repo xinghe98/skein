@@ -799,3 +799,232 @@ func TestTimelineTurnMetricsLivePillSpinnerWhenTokensPerSecZero(t *testing.T) {
 		t.Fatal("expected static deterministic rendering under ReduceMotion")
 	}
 }
+
+func TestReconcileTimelineMessagesPendingToFirstDeltaAndMultiSegment(t *testing.T) {
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	sess := protocol.Session{
+		ID:        "sess-pending-reconcile",
+		Harness:   protocol.HarnessOMP,
+		Status:    protocol.SessionRunning,
+		UpdatedAt: t0,
+	}
+
+	// Phase 1: Pending turn with streaming thought before first message.delta.
+	tlPending := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u-turn1", Seq: 1, TurnID: "t-live", Role: protocol.RoleUser, Content: "Explain anti-jitter architecture", Timestamp: t0},
+		},
+		Thoughts: []client.ThoughtBlock{
+			{ThoughtID: "th-live", Seq: 2, TurnID: "t-live", Content: "Inspecting virtual list height cache", Completed: false, Timestamp: t0.Add(100 * time.Millisecond)},
+		},
+	}
+	pendingMsgs := app.buildTimelineFromSnapshotWithState(sess, tlPending, protocol.DiffUpdatedPayload{}, client.StateSnapshot{})
+	if len(pendingMsgs) != 2 {
+		t.Fatalf("expected 2 messages (user + pending assistant), got %d", len(pendingMsgs))
+	}
+	pendingPtr := pendingMsgs[1]
+	pendingID := pendingPtr.ID
+	if !strings.HasPrefix(pendingPtr.MsgKey, "turn-pending-") {
+		t.Fatalf("expected turn-pending-* MsgKey on placeholder, got %q", pendingPtr.MsgKey)
+	}
+	prevIDs := []int{pendingMsgs[0].ID, pendingMsgs[1].ID}
+
+	// Phase 2: First message.delta arrives ("a-live-seg1").
+	tlFirstDelta := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u-turn1", Seq: 1, TurnID: "t-live", Role: protocol.RoleUser, Content: "Explain anti-jitter architecture", Timestamp: t0},
+			{ID: "a-live-seg1", Seq: 3, TurnID: "t-live", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: "First token chunk", Streaming: true, Timestamp: t0.Add(300 * time.Millisecond)},
+		},
+		Thoughts: []client.ThoughtBlock{
+			{ThoughtID: "th-live", Seq: 2, TurnID: "t-live", Content: "Inspecting virtual list height cache", DurationMs: 200, Completed: true, Timestamp: t0.Add(100 * time.Millisecond)},
+		},
+	}
+	delta1Msgs := app.buildTimelineFromSnapshotWithState(sess, tlFirstDelta, protocol.DiffUpdatedPayload{}, client.StateSnapshot{})
+	reconcileTimelineMessages(pendingMsgs, delta1Msgs)
+
+	if len(delta1Msgs) != 2 {
+		t.Fatalf("expected 2 messages after first delta, got %d", len(delta1Msgs))
+	}
+	if delta1Msgs[1] != pendingPtr {
+		t.Fatalf("expected first assistant segment to reuse pending *timelineMessage pointer (%p != %p)", delta1Msgs[1], pendingPtr)
+	}
+	if delta1Msgs[1].ID != pendingID {
+		t.Fatalf("expected first assistant segment to preserve pending row ID %d, got %d", pendingID, delta1Msgs[1].ID)
+	}
+	if delta1Msgs[1].MsgKey != "a-live-seg1" {
+		t.Fatalf("expected MsgKey to update to real message ID 'a-live-seg1', got %q", delta1Msgs[1].MsgKey)
+	}
+	if !timelineMessageIDsMatch(prevIDs, delta1Msgs) {
+		t.Fatalf("expected timelineMessageIDsMatch=true across pending -> first message.delta; prevIDs=%v", prevIDs)
+	}
+
+	// Phase 3: Subsequent delta + 2nd assistant segment in the same turn ("a-live-seg2") + completion.
+	sess.Status = protocol.SessionIdle
+	tlMultiDone := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u-turn1", Seq: 1, TurnID: "t-live", Role: protocol.RoleUser, Content: "Explain anti-jitter architecture", Timestamp: t0},
+			{ID: "a-live-seg1", Seq: 3, TurnID: "t-live", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: "First segment completed.", Streaming: false, Timestamp: t0.Add(300 * time.Millisecond)},
+			{ID: "a-live-seg2", Seq: 4, TurnID: "t-live", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: "Second segment completed.", Streaming: false, Timestamp: t0.Add(900 * time.Millisecond)},
+		},
+		Thoughts: tlFirstDelta.Thoughts,
+	}
+	doneMsgs := app.buildTimelineFromSnapshotWithState(sess, tlMultiDone, protocol.DiffUpdatedPayload{}, client.StateSnapshot{})
+	reconcileTimelineMessages(delta1Msgs, doneMsgs)
+
+	if len(doneMsgs) != 3 {
+		t.Fatalf("expected 3 messages for multi-segment turn, got %d", len(doneMsgs))
+	}
+	if doneMsgs[1] != pendingPtr || doneMsgs[1].ID != pendingID || doneMsgs[1].MsgKey != "a-live-seg1" {
+		t.Fatalf("expected segment 1 to retain adopted ID=%d and pointer across MsgKey reconciliation, got ptr=%p id=%d key=%q",
+			pendingID, doneMsgs[1], doneMsgs[1].ID, doneMsgs[1].MsgKey)
+	}
+	if doneMsgs[2] == pendingPtr || doneMsgs[2].ID == pendingID || doneMsgs[2].MsgKey != "a-live-seg2" {
+		t.Fatalf("expected segment 2 to keep distinct pointer and ID != %d with MsgKey='a-live-seg2', got ptr=%p id=%d key=%q",
+			pendingID, doneMsgs[2], doneMsgs[2].ID, doneMsgs[2].MsgKey)
+	}
+}
+
+func TestTimelineTurnMetricsInPlaceStreamingReservedFooterAndMarkdownDashPipe(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	app := New(Options{Headless: false, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active smoke thread")
+	}
+	th.PendingApproval = nil
+	th.Status = protocol.SessionRunning
+	th.ContextUsage = client.BuildContextWindowUsage(12000, 200000, "claude-sonnet-4-5", true, true)
+	liveMsg := &timelineMessage{
+		ID:          701,
+		MsgKey:      "a-stream-jitter",
+		TurnID:      "turn-stream-jitter",
+		Role:        protocol.RoleAssistant,
+		Harness:     protocol.HarnessOMP,
+		Content:     "Here is a bulleted stream:\n- first item\n- second item",
+		Done:        false,
+		TurnMetrics: nil, // Before first token metrics arrive -> reserved asst-footer-slot must hold height.
+	}
+	th.Messages = []*timelineMessage{
+		{ID: 700, MsgKey: "u-stream-jitter", Role: protocol.RoleUser, Content: "Stream bullet list with pipe", Done: true},
+		liveMsg,
+	}
+	app.planSteps = nil
+	app.notifyTimelineList()
+	app.notifyTimeline()
+	app.notifyComposer()
+
+	tt := ui.NewTesterWith(app.View, 1280, 820, ui.TesterOptions{Now: baseNow})
+	// Advance clock so markdown.Stream reveals the initial bulleted text.
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("first item") {
+		t.Fatalf("expected streamed bullet text visible before pipe token; texts=%v", tt.Texts())
+	}
+
+	statusBeforeMetrics, ok := tt.AccessByRole(ui.RoleStatus, "Generating reply")
+	if !ok {
+		t.Fatalf("expected bottom RoleStatus 'Generating reply'; access=%+v", tt.AccessAll())
+	}
+
+	// 1. Reserved live footer height (assistantMetaRowH): mounting turn-metrics-btn on first
+	//    token metrics arrival must cause a 0px vertical jump in the row below it.
+	liveMsg.TurnMetrics = &client.TurnMetrics{
+		TokensPerSec:   44.2,
+		TotalTokens:    16,
+		OutputTokens:   16,
+		DurationMs:     360,
+		ActiveStreamMs: 360,
+		IsLive:         true,
+		IsEstimated:    true,
+	}
+	app.notifyTimeline()
+	tt.Frame()
+
+	statusAfterMetrics, ok := tt.AccessByRole(ui.RoleStatus, "Generating reply")
+	if !ok {
+		t.Fatalf("expected bottom RoleStatus 'Generating reply' after TurnMetrics mounted; access=%+v", tt.AccessAll())
+	}
+	if dy := statusAfterMetrics.Bounds.Y - statusBeforeMetrics.Bounds.Y; dy < -0.5 || dy > 0.5 {
+		t.Fatalf("expected 0px vertical jump when live TurnMetrics replaces reserved footer slot, got dy=%.2f (before=%.2f after=%.2f)",
+			dy, statusBeforeMetrics.Bounds.Y, statusAfterMetrics.Bounds.Y)
+	}
+
+	// 2. Live streaming TurnMetrics & ComposerContextBar updates mutate text/gauge/tier in-place
+	//    without destroying or recreating UI subtrees (Stats().Made unchanged).
+	madeBeforeDeltas := tt.Stats().Made
+	streamSteps := []struct {
+		tps      float64
+		tok      int64
+		usedCtx  int64
+		wantTPS  string
+		wantTok  string
+		wantRead string
+	}{
+		{58.6, 140, 12140, "~58.6 tok/s", "~140 tok", "~6.1%"},
+		{96.4, 380, 12800, "~96.4 tok/s", "~380 tok", "~6.4%"},
+		{112.8, 640, 13400, "~113 tok/s", "~640 tok", "~6.7%"},
+	}
+	for _, step := range streamSteps {
+		liveMsg.TurnMetrics.TokensPerSec = step.tps
+		liveMsg.TurnMetrics.TotalTokens = step.tok
+		liveMsg.TurnMetrics.OutputTokens = step.tok
+		th.ContextUsage = client.BuildContextWindowUsage(step.usedCtx, 200000, "claude-sonnet-4-5", true, true)
+		app.notifyTimeline()
+		app.notifyComposer()
+		tt.Frame()
+
+		if !tt.HasText(step.wantTPS) || !tt.HasText(step.wantTok) || !tt.HasText(step.wantRead) {
+			t.Fatalf("missing updated in-place metrics (%q / %q / %q); texts=%v",
+				step.wantTPS, step.wantTok, step.wantRead, tt.Texts())
+		}
+	}
+	if gotMade := tt.Stats().Made; gotMade != madeBeforeDeltas {
+		t.Fatalf("expected 0 UI nodes recreated across live TurnMetrics & ContextBar deltas, made before=%d after=%d",
+			madeBeforeDeltas, gotMade)
+	}
+
+	// 3. Streaming "|" after "-" mid-stream must NOT destroy markdown.Stream or collapse
+	//    the assistant reply height to 0px on the frame the pipe arrives.
+	yBeforePipe := statusAfterMetrics.Bounds.Y
+	liveMsg.Content += " with inline `a | b` pipe syntax"
+	app.notifyTimeline()
+	tt.Frame() // Immediate frame without clock advance: destroyed markdown.Stream would reset shown=0 (0px height).
+
+	statusAfterPipe, ok := tt.AccessByRole(ui.RoleStatus, "Generating reply")
+	if !ok {
+		t.Fatalf("expected bottom RoleStatus 'Generating reply' after pipe token; access=%+v", tt.AccessAll())
+	}
+	if statusAfterPipe.Bounds.Y < yBeforePipe-1 {
+		t.Fatalf("streaming '|' after '-' collapsed assistant reply height (bottom status Y dropped from %.2f to %.2f)",
+			yBeforePipe, statusAfterPipe.Bounds.Y)
+	}
+	if !tt.HasText("first item") {
+		t.Fatalf("expected previously revealed markdown text preserved when '|' arrives mid-stream; texts=%v", tt.Texts())
+	}
+
+	// 4. Zero reactive hygiene violations.
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned-scope signal writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("outside store writes: %v", sw)
+	}
+}

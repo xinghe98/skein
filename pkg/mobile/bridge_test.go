@@ -4998,7 +4998,7 @@ func TestMobileBridgeRolesEphemeralFilteringAndSubagentTelemetry(t *testing.T) {
 
 	// 4. Bridge.SetRoles accepts bare map[string]protocol.ModelRoleConfig JSON.
 	barePayload, _ := json.Marshal(map[string]protocol.ModelRoleConfig{
-		protocol.BuiltinRoleFast: {
+		protocol.BuiltinRoleTask: {
 			Harness: protocol.HarnessAntigravity,
 			Model:   "gemini-2.5-flash",
 			Effort:  "low",
@@ -5012,7 +5012,7 @@ func TestMobileBridgeRolesEphemeralFilteringAndSubagentTelemetry(t *testing.T) {
 	if err := json.Unmarshal([]byte(set1JSON), &set1Res); err != nil {
 		t.Fatalf("unmarshal SetRoles(bare) result: %v", err)
 	}
-	if len(set1Res.Roles) != 1 || set1Res.Roles[0].Name != protocol.BuiltinRoleFast || set1Res.Roles[0].Target.Model != "gemini-2.5-flash" {
+	if len(set1Res.Roles) != 1 || set1Res.Roles[0].Name != protocol.BuiltinRoleTask || set1Res.Roles[0].Target.Model != "gemini-2.5-flash" {
 		t.Fatalf("unexpected SetRoles(bare) result: %+v", set1Res)
 	}
 

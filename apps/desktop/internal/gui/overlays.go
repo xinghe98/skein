@@ -969,9 +969,9 @@ func (app *App) executeCommandLine(raw string) {
 			app.returnToNormalFocus(prevCtx)
 		}
 		if next {
-			app.showToast(app.msgs().ToastVimModeEnabled(), false)
+			app.showToastInfo(app.msgs().ToastVimModeEnabled())
 		} else {
-			app.showToast(app.msgs().ToastVimModeDisabled(), false)
+			app.showToastInfo(app.msgs().ToastVimModeDisabled())
 		}
 		return
 	}
@@ -2038,100 +2038,8 @@ func formatPairingCountdown(d time.Duration) string {
 	return fmt.Sprintf("%02d:%02d", total/60, total%60)
 }
 
-func (app *App) renderActionToast(_ ThemeSpec) {
-	c := ui.Current()
-	ui.Show(func() bool {
-		app.overlayRev.Get()
-		return app.toastText != "" && app.securityAlert == nil
-	}, func() {
-		ui.Overlay(func() {
-			ui.Row().Key("action-toast").
-				Role(ui.RoleAlert).
-				Style(
-					style.Position(style.Absolute),
-					style.Padding(8, 12),
-					style.Gap(10),
-					style.Align(style.Center),
-					style.BorderWidth(1),
-					style.Radius(RadiusLG),
-					transitionToast().attr(),
-					style.Dynamic(func() style.Attr {
-						app.overlayRev.Get()
-						app.shellRev.Get()
-						app.themeRev.Get()
-						app.settingsRev.Get()
-						spec := app.currentTheme()
-						borderCol := style.Palette.Border
-						if app.toastIsError {
-							borderCol = spec.BadgeDeletion.Alpha(0.75)
-						}
-						winW := c.Size().Get().Width
-						rightW := app.rightPanelWidthSig.Get()
-						if rightW <= 0 {
-							rightW = app.rightPanelWidth
-						}
-						sideW := app.sidebarWidthSig.Get()
-						if sideW <= 0 {
-							sideW = app.sidebarWidth
-						}
-						rightOffset := float32(16)
-						if app.rightPanelOpen && !app.settingsOpen && rightW > 0 && winW >= rightW+280 {
-							rightOffset = rightW + 16
-						}
-						toastMaxW := float32(460)
-						if winW > 0 {
-							availW := winW - rightOffset - 16
-							if app.sidebarOpen && !app.settingsOpen && sideW > 0 && availW-sideW >= 220 {
-								availW -= sideW
-							}
-							toastMaxW = min(float32(460), max(float32(220), availW))
-						}
-						toastTop := float32(54)
-						if app.showTabline && !app.settingsOpen {
-							toastTop += 32
-						}
-						if !app.diagDismissed && len(app.diagnostics) > 0 && !app.settingsOpen {
-							toastTop += 44
-						}
-						return style.Of(
-							style.Top(toastTop),
-							style.Right(rightOffset),
-							style.MaxWidth(toastMaxW),
-							style.Background(spec.ComposerBg),
-							style.BorderColor(borderCol),
-							style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 22, Spread: 0, Color: spec.Tokens.ModalShadow}),
-						)
-					}),
-				).
-				Children(func() {
-					ui.Text(func() string {
-						app.overlayRev.Get()
-						return app.toastText
-					}).Style(
-						style.FontSize(12),
-						style.Grow(1),
-						style.MinWidth(0),
-						style.TextColor(func() style.Color {
-							app.overlayRev.Get()
-							app.themeRev.Get()
-							if app.toastIsError {
-								return app.currentTheme().BadgeDeletion
-							}
-							return style.Palette.Accent
-						}),
-					)
-					ui.Button("✕").Key("btn-toast-dismiss").
-						Label(func() string {
-							app.shellRev.Get()
-							return app.msgs().ToastDismissLabel()
-						}).
-						KeepFocus().Style(style.Padding(2, 6)).
-						OnClick(func() {
-							app.clearToast()
-						})
-				})
-		})
-	})
+func (app *App) renderActionToast(spec ThemeSpec) {
+	app.renderToastStack(spec)
 }
 
 // -----------------------------------------------------------------------------

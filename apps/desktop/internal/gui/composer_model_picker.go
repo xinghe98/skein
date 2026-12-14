@@ -330,11 +330,11 @@ func (app *App) openModelPicker() {
 			return
 		}
 		if app.isActiveHostSyncing() {
-			app.showToastError(app.msgs().TooltipSyncingBlocked())
+			app.showToastWarning(app.msgs().TooltipSyncingBlocked())
 			return
 		}
 		if app.sessionCreateInFlight {
-			app.showToast(app.msgs().ComposerStartingSession(string(app.effectiveComposerHarness())), false)
+			app.showToastInfo(app.msgs().ComposerStartingSession(string(app.effectiveComposerHarness())))
 			return
 		}
 	} else if reason := app.threadControlBlockedReason(th); reason != "" {
@@ -497,7 +497,7 @@ func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, mode
 		app.notifyOverlay()
 		app.notifyTimeline()
 		if displayLabel != "" {
-			app.showToast(app.msgs().ToastModelSwitched(displayLabel), false)
+			app.showToastSuccess(app.msgs().ToastModelSwitched(displayLabel))
 		}
 		return
 	}
@@ -581,6 +581,7 @@ func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, mode
 				app.pendingToasts = append(app.pendingToasts, pendingToastItem{
 					Text:    successMsg,
 					IsError: false,
+					Tone:    ToastToneSuccess,
 				})
 			}
 			app.poolMu.Unlock()
@@ -599,7 +600,7 @@ func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, mode
 	app.notifySidebar()
 	app.notifyTimeline()
 	app.notifyOverlay()
-	app.showToast(m.ToastModelSwitched(displayLabel), false)
+	app.showToastSuccess(m.ToastModelSwitched(displayLabel))
 }
 
 func (app *App) setActiveThreadEffort(th *threadItem, effort string) {

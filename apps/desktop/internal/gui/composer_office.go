@@ -130,7 +130,7 @@ func (app *App) drainPendingOfficeResults() {
 			continue
 		}
 		app.addComposerAttachment(st.att, st.info)
-		app.showToast(app.msgs().ComposerAttachmentAddedToast(st.info.BaseName), false)
+		app.showToastSuccess(app.msgs().ComposerAttachmentAddedToast(st.info.BaseName))
 		composerChanged = true
 	}
 
@@ -182,7 +182,7 @@ func (app *App) drainPendingOfficeResults() {
 		if res.err != "" {
 			app.showToastError(res.err)
 		} else {
-			app.showToast(app.msgs().ArtifactsBackupRestoredToast(res.restoredPath), false)
+			app.showToastSuccess(app.msgs().ArtifactsBackupRestoredToast(res.restoredPath))
 			app.ensureArtifactsLoaded(true)
 			if app.previewOpen && app.previewPath != "" && strings.EqualFold(cleanSlashPath(app.previewPath), cleanSlashPath(res.restoredPath)) {
 				app.openArtifactPreview(app.previewPath, app.previewCategory)
@@ -215,9 +215,9 @@ func (app *App) drainPendingOfficeResults() {
 			app.showToastError(mm.err)
 		} else {
 			if mm.deleted {
-				app.showToast(app.msgs().SettingsProjectMemoryDeletedToast(mm.key), false)
+				app.showToastSuccess(app.msgs().SettingsProjectMemoryDeletedToast(mm.key))
 			} else {
-				app.showToast(app.msgs().SettingsProjectMemorySavedToast(mm.key), false)
+				app.showToastSuccess(app.msgs().SettingsProjectMemorySavedToast(mm.key))
 				ensureString(&app.memoryKeyDraft).Set("")
 				ensureString(&app.memoryContentDraft).Set("")
 			}
@@ -246,7 +246,7 @@ func (app *App) drainPendingOfficeResults() {
 				app.showToastError(app.msgs().MarkdownLinkSystemOpenFailed(rfa.name, err.Error()))
 			}
 		} else if rfa.savedPath != "" {
-			app.showToast(app.msgs().MarkdownLinkSavedCopyToast(rfa.savedPath), false)
+			app.showToastSuccess(app.msgs().MarkdownLinkSavedCopyToast(rfa.savedPath))
 		}
 	}
 
@@ -569,7 +569,7 @@ func (app *App) saveWorkspaceFileCopy(relPath string) {
 			if err != nil {
 				app.showToastError(app.msgs().MarkdownLinkSystemOpenFailed(name, err.Error()))
 			} else if dest != "" {
-				app.showToast(app.msgs().MarkdownLinkSavedCopyToast(dest), false)
+				app.showToastSuccess(app.msgs().MarkdownLinkSavedCopyToast(dest))
 			}
 			return
 		}
@@ -691,7 +691,7 @@ func (app *App) handleDroppedLocalFiles(files []string) {
 				Summary:   formatHumanBytes(int64(len(data))),
 				IsImage:   true,
 			})
-			app.showToast(m.ComposerAttachmentAddedToast(base), false)
+			app.showToastSuccess(m.ComposerAttachmentAddedToast(base))
 			continue
 		}
 
@@ -709,7 +709,7 @@ func (app *App) handleDroppedLocalFiles(files []string) {
 					SizeBytes: info.Size(),
 					Summary:   formatHumanBytes(info.Size()),
 				})
-				app.showToast(m.ComposerAttachmentAddedToast(base), false)
+				app.showToastSuccess(m.ComposerAttachmentAddedToast(base))
 				continue
 			}
 		}
@@ -788,7 +788,7 @@ func (app *App) handleDroppedLocalFiles(files []string) {
 			SizeBytes: info.Size(),
 			Summary:   formatHumanBytes(info.Size()),
 		})
-		app.showToast(m.ComposerAttachmentAddedToast(base), false)
+		app.showToastSuccess(m.ComposerAttachmentAddedToast(base))
 	}
 }
 
@@ -866,14 +866,14 @@ func (app *App) pasteClipboardDataIntoComposer(pngBytes []byte, htmlText, plainT
 			Summary:   formatHumanBytes(int64(len(pngBytes))),
 			IsImage:   true,
 		})
-		app.showToast(m.ComposerClipboardImagePastedToast(), false)
+		app.showToastSuccess(m.ComposerClipboardImagePastedToast())
 		return true
 	}
 
 	if strings.TrimSpace(htmlText) != "" {
 		if mdTable, ok := protocol.HTMLTableToMarkdown(htmlText); ok {
 			app.insertTextIntoComposer(mdTable + "\n")
-			app.showToast(m.ComposerClipboardTablePastedToast(), false)
+			app.showToastSuccess(m.ComposerClipboardTablePastedToast())
 			return true
 		}
 	}
@@ -881,12 +881,12 @@ func (app *App) pasteClipboardDataIntoComposer(pngBytes []byte, htmlText, plainT
 	if strings.TrimSpace(plainText) != "" {
 		if mdTable, ok := protocol.TSVToMarkdownTable(plainText); ok {
 			app.insertTextIntoComposer(mdTable + "\n")
-			app.showToast(m.ComposerClipboardTablePastedToast(), false)
+			app.showToastSuccess(m.ComposerClipboardTablePastedToast())
 			return true
 		}
 	}
 
-	app.showToast(m.ComposerClipboardNoTableOrImageToast(), false)
+	app.showToastWarning(m.ComposerClipboardNoTableOrImageToast())
 	return false
 }
 

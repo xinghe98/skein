@@ -1905,9 +1905,6 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 						app.renderTimelineMessage(app.currentTheme(), it, logicalIdxFn)
 					}))
 					listEl = listEl.EstimatedRowHeight(140).FollowEnd()
-					if app.motionEnabled {
-						listEl = listEl.FollowAnimation(ui.Smooth)
-					}
 					listEl.Key("messages-timeline").
 						TrackScroll(app.timelineScroll).
 						Role(ui.RoleLog).
@@ -2009,6 +2006,15 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 								})
 							})
 					})
+
+					// Long-conversation turn rail: overlaid inside the 24px right padding gutter
+					// so showing/hiding it when scrollMaxY crosses 0 never squeezes content width
+					// or triggers full-thread text reflow (signoff D8-B).
+					ui.Show(func() bool {
+						return timelineShowsTurnRail(logicalTimelineRowCount(listItems.Get()), app.timelineScroll.MaxY())
+					}, func() {
+						app.renderTimelineTurnRail(app.currentTheme(), listItems)
+					})
 				})
 
 			// Reactive timeline auto-scroll, pin-to-latest, thread-switch reset,
@@ -2065,7 +2071,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 					resetPending:  app.timelineResetPending,
 					pinToLatest:   app.timelinePinToLatest,
 				}
-			}, func(cur, _ timelineScrollSyncSnap) {
+			}, func(cur, prev timelineScrollSyncSnap) {
 				prevFocused := app.focusedMsgIdx
 				nextFocused := prevFocused
 				prevVisual := app.timelineVisualMsgIdx
@@ -2128,7 +2134,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 					if cur.threadID == "" {
 						app.timelineProgrammaticScroll = false
 					}
-					if len(msgs) > 0 && app.timelinePinToLatest && cur.scrollMaxY > 0 && cur.scrollY >= cur.scrollMaxY-2 && cur.atEnd {
+					if len(msgs) > 0 && app.timelinePinToLatest && cur.atEnd && cur.scrollMaxY > 0 {
 						app.timelinePinToLatest = false
 					}
 				} else if len(msgs) > 0 {
@@ -2141,21 +2147,23 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 					if scrollChangedThisFrame && app.timelineProgrammaticScroll {
 						app.timelineProgrammaticScroll = false
 					}
+					curDistFromEnd := cur.scrollMaxY - cur.scrollY
+					prevDistFromEnd := prev.scrollMaxY - prev.scrollY
 					// Manual scroll up while pinned cancels the pin so user intent wins.
-					if app.timelinePinToLatest && !wasProgrammatic && cur.scrollMaxY > 0 && scrollDelta < -2 {
+					// Never cancel pin or detach while cur.atEnd is true (e.g. scrollMaxY contracted).
+					if app.timelinePinToLatest && !wasProgrammatic && !cur.atEnd && cur.scrollMaxY > 0 &&
+						scrollDelta < -2 && curDistFromEnd > prevDistFromEnd+2 {
 						app.timelinePinToLatest = false
 						app.timelineScrollDetached = true
 					}
 					if app.timelinePinToLatest {
 						nextFocused = len(msgs) - 1
-						needJump := !cur.atEnd || (cur.scrollMaxY > 0 && cur.scrollY < cur.scrollMaxY-2)
+						needJump := !cur.atEnd
 						if needJump {
 							app.timelineList.ScrollToEnd()
 							app.timelineProgrammaticScroll = true
 						}
-						if msgsAdvanced && !needJump {
-							app.timelinePinToLatest = false
-						} else if cur.scrollMaxY > 0 && cur.atEnd && cur.scrollY >= cur.scrollMaxY-2 {
+						if cur.atEnd && (msgsAdvanced || cur.scrollMaxY > 0) {
 							app.timelinePinToLatest = false
 						}
 					} else if msgsAdvanced {
@@ -2164,21 +2172,23 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 							nextFocused = len(msgs) - 1
 						}
 					} else if scrollChangedThisFrame && !wasProgrammatic && cur.scrollMaxY > 0 {
-						if cur.scrollY >= cur.scrollMaxY-4 || (scrollDelta > 0 && cur.atEnd) {
+						if cur.atEnd || cur.scrollY >= cur.scrollMaxY-4 {
 							nextFocused = len(msgs) - 1
 							app.syncFocusToViewport = false
 							app.timelineScrollDetached = false
 							if !cur.atEnd {
 								app.timelineList.ScrollToEnd()
 							}
-						} else if cur.scrollY <= 1 {
-							nextFocused = 0
-							app.syncFocusToViewport = false
-							app.timelineScrollDetached = true
-						} else {
-							app.timelineScrollDetached = true
-							app.syncFocusToViewport = true
-							clampFocusedToVisible()
+						} else if curDistFromEnd > prevDistFromEnd+1 || !prev.atEnd {
+							if cur.scrollY <= 1 {
+								nextFocused = 0
+								app.syncFocusToViewport = false
+								app.timelineScrollDetached = true
+							} else {
+								app.timelineScrollDetached = true
+								app.syncFocusToViewport = true
+								clampFocusedToVisible()
+							}
 						}
 					}
 					app.lastTimelineMsgCount = len(msgs)
@@ -2210,14 +2220,6 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 				if app.timelineVisualMsgIdx != prevVisual {
 					app.notifyTimeline()
 				}
-			})
-
-			// Long-conversation turn rail: right side, hugging the scrollbar track,
-			// only when the conversation is long enough to scroll (signoff D8-B).
-			ui.Show(func() bool {
-				return timelineShowsTurnRail(logicalTimelineRowCount(listItems.Get()), app.timelineScroll.MaxY())
-			}, func() {
-				app.renderTimelineTurnRail(app.currentTheme(), listItems)
 			})
 		})
 
@@ -2864,7 +2866,6 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 			type asstBodyKey struct {
 				isVisual         bool
 				hasFocusedCode   bool
-				useRichBlockOpts bool
 				chunkIdx         int
 				chunkCount       int
 				flashQuery       string
@@ -2878,7 +2879,6 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 				fq := flashQueryFn()
 				sq := app.activeTimelineSearchQuery()
 				hc := ""
-				useRichBlockOpts := false
 				if _, curMsg := resolve(); curMsg != nil {
 					if isFirstChunk && (fq != "" || sq != "") {
 						hc = curMsg.Content
@@ -2886,23 +2886,10 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 							hc += "\x00" + curMsg.ThoughtText
 						}
 					}
-					if isChunked {
-						ct := chunkTextFor(curMsg)
-						if strings.Contains(ct, "|") || strings.Contains(ct, "![") || containsCarouselFence(ct) {
-							useRichBlockOpts = app.cachedMarkdownMeta(ct, false).hasRichBlocks
-						}
-					} else if curMsg.Done {
-						useRichBlockOpts = app.cachedMarkdownMeta(curMsg.Content, false).hasRichBlocks
-					} else {
-						useRichBlockOpts = (strings.Contains(curMsg.Content, "|") && strings.Contains(curMsg.Content, "-")) ||
-							strings.Contains(curMsg.Content, "![") ||
-							containsCarouselFence(curMsg.Content)
-					}
 				}
 				return asstBodyKey{
 					isVisual:         isVisualFn(),
 					hasFocusedCode:   isFirstChunk && hasFocusedCodeFn(),
-					useRichBlockOpts: useRichBlockOpts,
 					chunkIdx:         item.chunkIdx,
 					chunkCount:       item.chunkCount,
 					flashQuery:       fq,
@@ -2950,7 +2937,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 						app.renderAssistantSearchSnippetPill(spec, curMsg, k.searchQuery)
 					}
 				}
-				mdOpts := app.markdownOptsFor(k.useRichBlockOpts)
+				mdOpts := app.markdownOptsFor(true)
 				var mv *markdown.ViewElement
 				if isChunked {
 					mv = markdown.View(
@@ -6089,6 +6076,10 @@ func (app *App) renderTimelineTurnRail(_ ThemeSpec, listItems *ui.Memo[[]timelin
 
 	ui.Column().Key("timeline-turn-rail").
 		Style(
+			style.Position(style.Absolute),
+			style.Top(0),
+			style.Right(6),
+			style.Bottom(0),
 			style.Width(12),
 			style.NoShrink(true),
 			style.Height(style.Fill),

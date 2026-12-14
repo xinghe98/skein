@@ -3088,7 +3088,7 @@ class Bridge internal constructor(
             }
             out[key] = cfg
         }
-        return out
+        return ModelRoleRules.normalizeRoleConfigMap(out)
     }
 
     private fun resolveStubHostRoles(hostID: String): List<io.github.xinghe98.skein.protocol.ResolvedModelRole> {
