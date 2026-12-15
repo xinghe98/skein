@@ -1613,12 +1613,14 @@ func (app *App) renderThreadRowByID(
 
 			renderRowContent := func() {
 				app.renderThreadStatusDot(spec, "thread-status-dot", th, 7, k.animate, k.reduceMotion)
+				hasHarnessLogo := th.effectiveLastTurnHarness() != ""
 
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					if omitProjectLine {
 						// Clean 2-line thread card inside a Project folder:
-						// Line 1: [1-9 shortcut badge] Title + [pin] [mute] + right-aligned Status / ○✓
+						// Line 1: [15px last-turn harness logo] [1-9 shortcut badge] Title + [pin] [mute] + right-aligned Status / ○✓
 						ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+							app.renderSidebarLastTurnHarnessLogo(th, "thread-last-harness", 15, isSelFn)
 							app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
 							renderThreadTitle(false)
 							if th.Pinned {
@@ -1667,8 +1669,9 @@ func (app *App) renderThreadRowByID(
 							app.renderThreadLine1Status(spec, th, k.animate, k.reduceMotion)
 						})
 
-						// Line 2: [1-9 shortcut badge] Thread Title + Pin/Mute
+						// Line 2: [15px last-turn harness logo] [1-9 shortcut badge] Thread Title + Pin/Mute
 						ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+							app.renderSidebarLastTurnHarnessLogo(th, "thread-last-harness", 15, isSelFn)
 							app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
 							renderThreadTitle(false)
 							if th.Pinned {
@@ -1685,8 +1688,13 @@ func (app *App) renderThreadRowByID(
 						})
 					}
 
-					// Branch/Worktree line (flush with title): worktree icon + branch + lineage/overlap + diff stats + last-turn harness logo.
-					ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+					// Branch/Worktree line (indented 19px under title text when harness icon is shown):
+					// worktree icon + branch + lineage/overlap + diff stats.
+					branchPadLeft := float32(0)
+					if hasHarnessLogo {
+						branchPadLeft = 19
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, branchPadLeft), s.Gap(Space1), s.Align(s.Center)).Children(func() {
 						branch := th.SourceBranch()
 						if branch == "" {
 							branch = "main"
@@ -1714,7 +1722,6 @@ func (app *App) renderThreadRowByID(
 							ui.Textf("-%d", th.Deletions).
 								Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeDeletion))
 						}
-						app.renderSidebarLastTurnHarnessLogo(th, "thread-last-harness", isSelFn)
 					})
 				})
 			}
@@ -1854,7 +1861,7 @@ func (app *App) threadLastTurnHarnessTooltip(th *threadItem) string {
 	return m.SidebarLastTurnHarnessTooltip(lastLabel)
 }
 
-func (app *App) renderSidebarLastTurnHarnessLogo(th *threadItem, keyPrefix string, isSelFn func() bool) {
+func (app *App) renderSidebarLastTurnHarnessLogo(th *threadItem, keyPrefix string, size float32, isSelFn func() bool) {
 	if th == nil {
 		return
 	}
@@ -1862,9 +1869,12 @@ func (app *App) renderSidebarLastTurnHarnessLogo(th *threadItem, keyPrefix strin
 	if eff == "" {
 		return
 	}
+	if size <= 0 {
+		size = 15
+	}
 	_, shortName := harnessMarkAndShortName(eff)
 	tip := app.threadLastTurnHarnessTooltip(th)
-	renderBrandLogo(protocol.ResolveHarnessBrand(eff), 13).
+	renderBrandLogo(protocol.ResolveHarnessBrand(eff), size).
 		Key(keyPrefix+"-"+th.ID).
 		Label(shortName).
 		Tooltip(tip).
@@ -2020,6 +2030,10 @@ func (app *App) renderSettledCompactRowByID(
 			}
 			spec := app.currentTheme()
 			m := app.msgs()
+			isSettledSelFn := func() bool {
+				activeID := ensureString(&app.activeThreadIDSig).Get()
+				return activeID != "" && activeID == threadID
+			}
 			app.renderThreadStatusDot(spec, "settled-status-dot", th, 6, k.animate, k.reduceMotion)
 			app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
 			projName := strings.TrimSpace(th.ProjectName)
@@ -2027,6 +2041,7 @@ func (app *App) renderSettledCompactRowByID(
 				iconHash, iconB64 := app.resolveThreadProjectIcon(th)
 				renderProjectBadge(spec, th.ProjectID, projName, iconHash, iconB64, 14, 14, 9, 1, 3)
 			}
+			app.renderSidebarLastTurnHarnessLogo(th, "settled-last-harness", 13, isSettledSelFn)
 			ui.Text(th.Title).
 				Style(
 					s.FontSize(sidebarSettledTitleFontSize),
@@ -2062,11 +2077,6 @@ func (app *App) renderSettledCompactRowByID(
 					Tooltip(m.SidebarBadgeMuted()).
 					Style(s.Width(10), s.Height(10), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 			}
-			isSettledSelFn := func() bool {
-				activeID := ensureString(&app.activeThreadIDSig).Get()
-				return activeID != "" && activeID == threadID
-			}
-			app.renderSidebarLastTurnHarnessLogo(th, "settled-last-harness", isSettledSelFn)
 			if th.Status == protocol.SessionStopped {
 				ui.Text("☾").
 					Key("settled-sleeping-badge-"+th.ID).

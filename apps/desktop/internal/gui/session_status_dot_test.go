@@ -520,11 +520,10 @@ func TestDesktopSessionCardStatusDotsAllStatesLayoutsAndBilingual(t *testing.T) 
 				if !okReadLead || !rectStrictlyInside(readLeadRect, readCard.Bounds) {
 					t.Fatalf("missing Completed Read Card title-line leading badge %q", statusDotSlotHint(4))
 				}
-				// Option A removed the left 15px harness BrandLogo (moved to branch-row rightmost edge),
-				// so the title-line leading badge sits flush at the card's left content edge.
-				wantX := readCard.Bounds.X + Space2
+				// Title-line leading badge sits immediately to the right of the 15px left harness BrandLogo + Space1 gap.
+				wantX := readCard.Bounds.X + Space2 + 15 + Space1
 				if vm.view == client.SidebarGroupProjects {
-					wantX = readCard.Bounds.X + sidebarTreeConnectorW
+					wantX = readCard.Bounds.X + sidebarTreeConnectorW + 15 + Space1
 				}
 				if readLeadRect.X != wantX {
 					t.Fatalf("expected Completed Read Card title line flush-left at X=%.1f, got %.1f", wantX, readLeadRect.X)

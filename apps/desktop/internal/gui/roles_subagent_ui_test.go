@@ -110,14 +110,26 @@ func TestOptionASessionCardLastTurnHarnessPlacementAndReactivity(t *testing.T) {
 		t.Fatalf("expected Option A card and Codex last-turn logo; texts=%v", tt.Texts())
 	}
 
-	// Verify Option A geometry: rightmost last-turn harness logo sits to the right of title start
-	// and on the branch line below Line 1's top edge.
+	// Verify geometry: left-aligned last-turn harness logo sits at the left edge of Line 1
+	// (immediately after the tree connector, left of the indented branch line and above it).
 	rowAcc, okRow := tt.AccessByRole(ui.RoleButton, "Option A Sidebar Card")
 	if !okRow {
 		t.Fatalf("missing accessible button for Option A Sidebar Card")
 	}
 	if rowAcc.Bounds.W <= 0 || rowAcc.Bounds.H <= 0 {
 		t.Fatalf("unexpected Option A row bounds: %+v", rowAcc.Bounds)
+	}
+	logoRect, okLogo := tt.Find("Codex")
+	branchRect, okBranch := tt.Find("feat/roles")
+	if !okLogo || !okBranch {
+		t.Fatalf("expected Codex logo (%v) and branch (%v) rects", okLogo, okBranch)
+	}
+	wantLogoX := rowAcc.Bounds.X + sidebarTreeConnectorW
+	if logoRect.X != wantLogoX {
+		t.Fatalf("expected harness logo at left edge X=%.1f (row=%+v), got logo=%+v", wantLogoX, rowAcc.Bounds, logoRect)
+	}
+	if !(logoRect.X+logoRect.W <= branchRect.X && logoRect.Y < branchRect.Y) {
+		t.Fatalf("expected harness logo on Line 1 left of indented branch: logo=%+v branch=%+v", logoRect, branchRect)
 	}
 
 	// Mutate ONLY LastTurnHarness (Codex -> OpenCode) and verify immediate reactive refresh!
@@ -129,7 +141,7 @@ func TestOptionASessionCardLastTurnHarnessPlacementAndReactivity(t *testing.T) {
 	}
 
 	// 3. Attention view with >12 settled threads -> Settled compact 1-line row also shows
-	//    last-turn harness logo right before sleeping badge and reacts to LastTurnHarness changes.
+	//    last-turn harness logo on the left of the title and reacts to LastTurnHarness changes.
 	pg := app.projects[0]
 	for i := 0; i < 14; i++ {
 		pg.Threads = append(pg.Threads, &threadItem{
@@ -157,6 +169,15 @@ func TestOptionASessionCardLastTurnHarnessPlacementAndReactivity(t *testing.T) {
 
 	if !tt.HasText(overflowTh.Title) || !tt.HasText("Droid") {
 		t.Fatalf("expected Settled compact row to render Droid last-turn harness logo; texts=%v", tt.Texts())
+	}
+	settledRowAcc, okSettledRow := tt.AccessByRole(ui.RoleButton, overflowTh.Title)
+	settledLogoRect, okSettledLogo := tt.Find("Droid")
+	if !okSettledRow || !okSettledLogo {
+		t.Fatalf("expected settled row (%v) and Droid logo (%v) rects", okSettledRow, okSettledLogo)
+	}
+	if !rectStrictlyInside(settledLogoRect, settledRowAcc.Bounds) ||
+		!(settledLogoRect.X < settledRowAcc.Bounds.X+settledRowAcc.Bounds.W/3) {
+		t.Fatalf("expected settled row harness logo on left side of row: logo=%+v row=%+v", settledLogoRect, settledRowAcc.Bounds)
 	}
 	overflowTh.LastTurnHarness = protocol.HarnessAntigravity
 	app.notifySidebar()
