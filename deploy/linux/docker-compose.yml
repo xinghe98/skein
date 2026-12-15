@@ -1,0 +1,41 @@
+# Production Docker Compose setup for headless skeind.
+# Usage (from deploy/linux/):
+#   docker compose up -d --build
+# Generate a mobile/desktop pairing invite inside the running container:
+#   docker compose exec skeind skeind pair invite -home /data/skein
+
+services:
+  skeind:
+    build:
+      context: ../..
+      dockerfile: deploy/linux/Dockerfile
+    container_name: skeind
+    restart: unless-stopped
+    ports:
+      - "49280:49280"
+    volumes:
+      - skein-data:/data/skein
+      # Uncomment to mount host project workspaces (ensure host dir is writable by UID 10001):
+      # - ./workspaces:/workspaces
+    environment:
+      SKEIN_HOME: /data/skein
+      # Pass secret relay key from host environment or .env (never commit secrets here):
+      SKEIN_RELAY_KEY: ${SKEIN_RELAY_KEY:-}
+      # Set to 1 to disable optional online model pricing lookups:
+      SKEIN_DISABLE_ONLINE_PRICING: ${SKEIN_DISABLE_ONLINE_PRICING:-0}
+    command:
+      - -home
+      - /data/skein
+      - -listen
+      - 127.0.0.1:49100
+      - -wss-listen
+      - 0.0.0.0:49280
+      # Optional: advertise your DDNS/public WSS URL in pairing QR codes:
+      # - -wss-public-url
+      # - wss://skein.example.com:49280/ws
+      # Optional: enable zero-telemetry E2EE blind-forwarding relay (uses SKEIN_RELAY_KEY env):
+      # - -relay-url
+      # - https://relay.example.net
+
+volumes:
+  skein-data:

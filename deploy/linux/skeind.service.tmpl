@@ -1,0 +1,45 @@
+# Reference systemd service unit template for skeind (headless skein daemon).
+#
+# Placeholders:
+#   {{SERVICE_USER}}  Linux account running skeind (prefer your real dev/shell user
+#                     so git, node, claude, codex, agy, and opencode are discoverable).
+#   {{SKEIN_BIN}}     Absolute path to the static skeind binary (e.g. /usr/local/bin/skeind).
+#   {{SKEIN_HOME}}    Skein state/config directory (mode 0700, e.g. /home/alice/.skein).
+#   {{ENV_FILE}}      Mode 0600 environment file holding PATH, SKEIN_HOME, and optional
+#                     secrets such as SKEIN_RELAY_KEY (never pass secrets in ExecStart).
+#
+# Notes:
+#   - For a system-wide unit (/etc/systemd/system/skeind.service), keep User= and
+#     WantedBy=multi-user.target.
+#   - For a user-level unit (~/.config/systemd/user/skeind.service), remove User=
+#     and PrivateTmp=true, and change WantedBy= to default.target (then enable linger
+#     via `loginctl enable-linger "$USER"`).
+#   - ProtectHome= and ProtectSystem=strict are intentionally omitted so spawned coding
+#     agents can read/write project workspaces and Git worktrees under the user's home.
+
+[Unit]
+Description=skeind headless multi-agent daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{SERVICE_USER}}
+WorkingDirectory={{SKEIN_HOME}}
+# Load PATH and secrets (e.g. SKEIN_RELAY_KEY) from a 0600 file instead of CLI flags.
+EnvironmentFile={{ENV_FILE}}
+ExecStart={{SKEIN_BIN}} -home {{SKEIN_HOME}}
+
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+KillSignal=SIGTERM
+
+# Minimal hardening compatible with local coding agents and Git worktrees.
+NoNewPrivileges=true
+UMask=0077
+PrivateTmp=true
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

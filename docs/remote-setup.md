@@ -44,6 +44,65 @@ Verify full multi-OS compilation (`windows/amd64`, `darwin/arm64`, `darwin/amd64
 .\scripts\check-cross-compile.ps1
 ```
 
+### One-Click Headless Linux Server Deployment (`deploy/linux/`)
+
+`deploy/linux/` provides a zero-telemetry, zero-CGo one-click deployment suite for headless `linux/amd64` and `linux/arm64` servers (supporting `systemd` user/system scopes, foreground `--no-systemd`, and Docker).
+
+#### Option A: Push-Deploy from Your Local Workstation (Cross-Compile + SCP + SSH)
+
+From **Windows PowerShell**:
+
+```powershell
+# Default SSH-tunnel-only mode (loopback 127.0.0.1:49100, zero open public ports):
+.\deploy\linux\deploy-remote.ps1 -Target user@server-ip
+
+# Direct TLS 1.3 pinned WSS + print scannable terminal QR code immediately:
+.\deploy\linux\deploy-remote.ps1 -Target user@server-ip -Mode wss -Pair
+
+# Dual-mode (Direct WSS + E2EE Relay fallback; key uploaded via 0600 file, never echoed):
+.\deploy\linux\deploy-remote.ps1 -Target user@server-ip -Mode hybrid `
+  -WssPublicUrl wss://skein.example.com:49280/ws `
+  -RelayUrl https://relay.example.net -RelayKey $env:SKEIN_RELAY_KEY -Pair
+
+# Smooth zero-config-overwrite upgrade / status / uninstall:
+.\deploy\linux\deploy-remote.ps1 -Target user@server-ip -Upgrade
+.\deploy\linux\deploy-remote.ps1 -Target user@server-ip -Status
+.\deploy\linux\deploy-remote.ps1 -Target user@server-ip -Uninstall
+```
+
+From **macOS / Linux**:
+
+```bash
+./deploy/linux/deploy-remote.sh user@server-ip --mode wss --pair
+./deploy/linux/deploy-remote.sh user@server-ip --upgrade
+```
+
+#### Option B: Run Directly on the Linux Server
+
+```bash
+# Inside a skein checkout (builds static binary locally and installs systemd service):
+bash deploy/linux/install-skeind.sh --mode ssh
+
+# From a prebuilt binary or custom self-hosted URL (+ optional SHA-256 verification):
+bash deploy/linux/install-skeind.sh --binary ./skeind-linux-amd64 --mode wss --pair
+bash deploy/linux/install-skeind.sh --url https://releases.example.net/skeind-linux-amd64 \
+  --sha256 <64-hex> --mode relay --relay-url https://relay.example.net --pair
+
+# System-wide systemd unit running under your dev account (keeps git/node/claude/codex/agy PATH):
+sudo bash deploy/linux/install-skeind.sh --scope system --service-user "$USER" --mode wss --pair
+```
+
+Key security & operational guarantees:
+- **Secret isolation**: `SKEIN_RELAY_KEY` is stored exclusively in `<home>/skeind.env` (`0600`) loaded via systemd `EnvironmentFile=`—never passed in `ExecStart` CLI flags or printed to logs.
+- **Idempotent config**: Updating `[daemon]` backs up existing `config.toml` (`config.toml.bak.<timestamp>`) and preserves all non-`[daemon]` sections; `--upgrade` and `--keep-config` never touch `config.toml`.
+- **Health verification**: Polls `<home>/daemon.json` and `GET http://<listen_addr>/healthz` before reporting success or issuing a pairing invite.
+- **Reference templates**: See [`deploy/linux/skeind.service.tmpl`](../deploy/linux/skeind.service.tmpl), [`deploy/linux/Dockerfile`](../deploy/linux/Dockerfile), and [`deploy/linux/docker-compose.yml`](../deploy/linux/docker-compose.yml) for custom systemd or container deployments:
+
+```bash
+cd deploy/linux && docker compose up -d --build
+docker compose exec skeind skeind pair invite -home /data/skein
+```
+
 ---
 
 ## 3. Channel 1: Local Loopback Auto-Discovery
@@ -168,6 +227,21 @@ export SKEIN_RELAY_KEY="<optional-registration-key-or-jwt>"
    - Transport capability pills: **`✓ Direct WSS`** and **`✓ E2EE Relay Fallback`**.
 4. On the mobile companion (camera QR scan) or remote desktop client (**`◎ Remote Hosts`** → paste `PairingBundle` JSON), exchange the one-time code (`auth.pair`) for a persistent 256-bit bearer token (the server stores only its SHA-256 hash in SQLite `paired_clients`). Once at least one device is paired, `skeind` automatically restores WSS on the same port and pinned Ed25519 certificate across restarts.
 5. Under **`Paired Devices`**, review issued devices and click **`Revoke`** (`auth.paired_revoke`) at any time to immediately invalidate a device's bearer token. Revoking all paired devices returns `skeind` to loopback-only mode unless `wss_listen` is explicitly configured.
+
+### Headless Terminal Pairing CLI (`skeind pair`)
+
+On headless Linux servers without a desktop UI, manage pairing directly from SSH:
+
+```bash
+# Generate a 5-minute PairingBundle, short code, and scannable terminal QR code:
+skeind pair invite
+skeind pair invite -wss-url wss://home.example.net:49280/ws
+skeind pair invite -json -no-qr
+
+# List or revoke paired devices:
+skeind pair list
+skeind pair revoke -id <client_id>
+```
 
 ---
 
