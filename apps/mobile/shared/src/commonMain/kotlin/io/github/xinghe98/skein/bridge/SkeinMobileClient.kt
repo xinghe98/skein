@@ -894,6 +894,7 @@ internal fun buildDigestsFromSnapshot(snap: StateSnapshot): Map<String, SessionD
             role = sess.role,
             ephemeral = sess.ephemeral,
             lastTurnHarness = sess.lastTurnHarness,
+            usedHarnesses = sess.usedHarnesses,
         )
     }
 

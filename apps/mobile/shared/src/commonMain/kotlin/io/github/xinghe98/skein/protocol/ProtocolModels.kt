@@ -847,6 +847,7 @@ data class Session(
     val role: String = "",
     val ephemeral: Boolean = false,
     @SerialName("last_turn_harness") val lastTurnHarness: String = "",
+    @SerialName("used_harnesses") val usedHarnesses: List<String> = emptyList(),
 )
 
 @Serializable
@@ -866,6 +867,7 @@ data class SessionDigest(
     val role: String = "",
     val ephemeral: Boolean = false,
     @SerialName("last_turn_harness") val lastTurnHarness: String = "",
+    @SerialName("used_harnesses") val usedHarnesses: List<String> = emptyList(),
 )
 
 @Serializable

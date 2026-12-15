@@ -149,6 +149,46 @@ func TestSessionRoleEphemeralAndLastTurnHarnessPersistence(t *testing.T) {
 	if childDig.Role != protocol.BuiltinRoleTask || !childDig.Ephemeral {
 		t.Fatalf("expected digest Role=task Ephemeral=true, got %+v", childDig)
 	}
+
+	// Parent session records all used harnesses across its turns (codex, agy) and spawned child (omp),
+	// plus any cross-harness subagent worklog entries (droid).
+	if _, err := st.AppendEvent(ctx, sess.ID, "turn_2", protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID: "wl-subagent-droid",
+		Kind:    "subagent",
+		Title:   "Task worker",
+		Status:  "running",
+		Subagent: &protocol.SubagentRunMeta{
+			Role:    protocol.BuiltinRoleTask,
+			Harness: protocol.HarnessDroid,
+		},
+	}); err != nil {
+		t.Fatalf("AppendEvent subagent worklog: %v", err)
+	}
+	parentAfterSub, err := st.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSession parent after subagent: %v", err)
+	}
+	wantUsed := []protocol.HarnessKind{
+		protocol.HarnessCodex,
+		protocol.HarnessAntigravity,
+		protocol.HarnessOMP,
+		protocol.HarnessDroid,
+	}
+	if len(parentAfterSub.UsedHarnesses) != len(wantUsed) {
+		t.Fatalf("parent UsedHarnesses = %v, want %v", parentAfterSub.UsedHarnesses, wantUsed)
+	}
+	for i, w := range wantUsed {
+		if parentAfterSub.UsedHarnesses[i] != w {
+			t.Fatalf("parent UsedHarnesses[%d] = %q, want %q (all=%v)", i, parentAfterSub.UsedHarnesses[i], w, parentAfterSub.UsedHarnesses)
+		}
+	}
+	parentDig, err := st.GetSessionDigest(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("GetSessionDigest parent: %v", err)
+	}
+	if len(parentDig.UsedHarnesses) != len(wantUsed) {
+		t.Fatalf("parent digest UsedHarnesses = %v, want %v", parentDig.UsedHarnesses, wantUsed)
+	}
 }
 
 func TestModelRolesStoreUpsertGetAndBackfill(t *testing.T) {

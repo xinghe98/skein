@@ -1183,6 +1183,8 @@
   "timelineLiveStatusWorking": "处理中",
   "sidebarLastTurnHarnessTooltip": "上一轮：{harness}",
   "sidebarLastTurnHarnessNextTooltip": "上一轮：{harness} · 下轮：{next}",
+  "sidebarHarnessStackTooltip": "主会话：{main} · 其他：{others}",
+  "sidebarHarnessStackNextTooltip": "主会话：{main} · 其他：{others} · 下轮：{next}",
   "collabTelemetryCostReportedTooltip": "实报花费：{cost}",
   "collabTelemetryCostEstimatedTooltip": "估算花费：{cost}",
   "collabTelemetryRoleLabel": "角色：{role}",

@@ -136,6 +136,34 @@ func TestProjectionSessionRoleEphemeralAndLastTurnHarnessLifecycle(t *testing.T)
 	if got := ps.sessions["sess-hist"].LastTurnHarness; got != protocol.HarnessAntigravity {
 		t.Fatalf("historical backfill clobbered LastTurnHarness: got %q, want %q", got, protocol.HarnessAntigravity)
 	}
+
+	// 9. SessionDisplayHarnesses always places the main session's harness first (index 0),
+	// followed by other distinct harnesses from prior turns, worklog subagents, and child sessions.
+	subWL, _ := protocol.NewEventEnvelope(12, 5, "sess-1", "turn-2", t0.Add(2*time.Second), protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID: "wl-sub-droid",
+		Kind:    "subagent",
+		Title:   "Task helper",
+		Subagent: &protocol.SubagentRunMeta{
+			Role:    protocol.BuiltinRoleTask,
+			Harness: "factory", // alias for droid
+		},
+	})
+	ps.applyEvent("host-local", *subWL)
+	display := SessionDisplayHarnesses(ps.sessions["sess-1"], protocol.HarnessKind("antigravity"))
+	wantDisplay := []protocol.HarnessKind{
+		protocol.HarnessOMP,         // main session's latest turn harness MUST be first
+		protocol.HarnessCodex,       // Turn 1 harness
+		protocol.HarnessAntigravity, // Turn 2 start harness (deduped with "antigravity" alias)
+		protocol.HarnessDroid,       // subagent harness ("factory" normalized to "droid")
+	}
+	if len(display) != len(wantDisplay) {
+		t.Fatalf("SessionDisplayHarnesses = %v, want %v", display, wantDisplay)
+	}
+	for i, w := range wantDisplay {
+		if display[i] != w {
+			t.Fatalf("SessionDisplayHarnesses[%d] = %q, want %q (all=%v)", i, display[i], w, display)
+		}
+	}
 }
 
 type rolesMockServer struct {

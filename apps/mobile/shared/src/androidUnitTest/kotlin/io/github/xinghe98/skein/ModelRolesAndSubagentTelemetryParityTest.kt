@@ -31,7 +31,10 @@ import io.github.xinghe98.skein.protocol.SubagentTelemetry
 import io.github.xinghe98.skein.protocol.TokenUsage
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.protocol.canonicalHarnessKind
 import io.github.xinghe98.skein.protocol.effectiveLastTurnHarness
+import io.github.xinghe98.skein.protocol.sessionDisplayHarnesses
+import io.github.xinghe98.skein.ui.screens.sessionHarnessStackWidth
 import io.github.xinghe98.skein.security.InMemoryTokenStore
 import io.github.xinghe98.skein.state.DetailRoute
 import io.github.xinghe98.skein.state.InMemoryAppPreferences
@@ -195,6 +198,22 @@ class ModelRolesAndSubagentTelemetryParityTest {
         assertEquals(ProtocolConstants.HARNESS_CODEX, effectiveLastTurnHarness(normalSession))
         assertEquals(ProtocolConstants.HARNESS_AGY, effectiveLastTurnHarness(fallbackHarnessSession))
         assertEquals(ProtocolConstants.HARNESS_CODEX, SidebarGroupingFallback.effectiveLastTurnHarness(normalSession))
+
+        val multiHarnessSession = normalSession.copy(
+            harness = ProtocolConstants.HARNESS_AGY,
+            lastTurnHarness = ProtocolConstants.HARNESS_AGY,
+            usedHarnesses = listOf("factory", "antigravity", ProtocolConstants.HARNESS_CODEX),
+        )
+        assertEquals(
+            listOf(ProtocolConstants.HARNESS_AGY, ProtocolConstants.HARNESS_DROID, ProtocolConstants.HARNESS_CODEX),
+            sessionDisplayHarnesses(multiHarnessSession, listOf(ProtocolConstants.HARNESS_DROID)),
+        )
+        assertEquals(ProtocolConstants.HARNESS_DROID, canonicalHarnessKind("factory"))
+        assertEquals(ProtocolConstants.HARNESS_AGY, canonicalHarnessKind("antigravity"))
+        assertEquals(15f, sessionHarnessStackWidth(1).value)
+        assertEquals(26f, sessionHarnessStackWidth(2).value)
+        assertEquals(36f, sessionHarnessStackWidth(3).value)
+        assertEquals(36f, sessionHarnessStackWidth(5).value)
 
         val snap = StateSnapshot(
             hosts = listOf(HostState(host = HostInfo(id = "host-1", name = "devbox", connected = true))),
@@ -771,10 +790,11 @@ class ModelRolesAndSubagentTelemetryParityTest {
                 SkeinStr.settings_roles_no_matching_models,
                 SkeinStr.settings_roles_reason_effort_unsupported,
                 SkeinStr.sidebar_last_turn_harness_cd,
+                SkeinStr.sidebar_harness_stack_cd,
                 SkeinStr.collab_telemetry_ttft,
             ).forEach { key ->
-                assertTrue(SkeinStringCatalog.resolve("en-US", key, "Codex").isNotBlank())
-                assertTrue(SkeinStringCatalog.resolve("zh-CN", key, "Codex").isNotBlank())
+                assertTrue(SkeinStringCatalog.resolve("en-US", key, "Antigravity", "Droid").isNotBlank())
+                assertTrue(SkeinStringCatalog.resolve("zh-CN", key, "Antigravity", "Droid").isNotBlank())
             }
 
             vm.close()

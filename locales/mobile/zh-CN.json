@@ -936,6 +936,7 @@
   "settings_general_defaults_section": "会话默认配置",
   "settings_troubleshooting_tools_section": "诊断与演示",
   "sidebar_last_turn_harness_cd": "上一轮：%1$s",
+  "sidebar_harness_stack_cd": "主会话：%1$s · 其他：%2$s",
   "collab_telemetry_in": "输入 %1$s",
   "collab_telemetry_out": "输出 %1$s",
   "collab_telemetry_cached": "缓存 %1$s",

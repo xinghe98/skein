@@ -62,6 +62,7 @@ type threadItem struct {
 	UpdatedAt           time.Time
 	Harness             protocol.HarnessKind
 	LastTurnHarness     protocol.HarnessKind
+	UsedHarnesses       []protocol.HarnessKind
 	Role                string
 	Ephemeral           bool
 	ModelLabel          string
@@ -95,6 +96,29 @@ func (th *threadItem) effectiveLastTurnHarness() protocol.HarnessKind {
 		return h
 	}
 	return protocol.HarnessKind(strings.TrimSpace(string(th.Harness)))
+}
+
+func (th *threadItem) displayHarnesses() []protocol.HarnessKind {
+	if th == nil {
+		return nil
+	}
+	return client.SessionDisplayHarnesses(protocol.Session{
+		Harness:         th.Harness,
+		LastTurnHarness: th.LastTurnHarness,
+		UsedHarnesses:   th.UsedHarnesses,
+	})
+}
+
+func (th *threadItem) displayHarnessesKey() string {
+	list := th.displayHarnesses()
+	if len(list) == 0 {
+		return ""
+	}
+	parts := make([]string, len(list))
+	for i, h := range list {
+		parts[i] = string(h)
+	}
+	return strings.Join(parts, ",")
 }
 
 func (th *threadItem) SourceBranch() string {

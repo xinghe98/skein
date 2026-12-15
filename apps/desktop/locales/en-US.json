@@ -2653,6 +2653,21 @@
       "next": { "type": "String" }
     }
   },
+  "sidebarHarnessStackTooltip": "Main: {main} · Also used: {others}",
+  "@sidebarHarnessStackTooltip": {
+    "placeholders": {
+      "main": { "type": "String" },
+      "others": { "type": "String" }
+    }
+  },
+  "sidebarHarnessStackNextTooltip": "Main: {main} · Also used: {others} · Next: {next}",
+  "@sidebarHarnessStackNextTooltip": {
+    "placeholders": {
+      "main": { "type": "String" },
+      "others": { "type": "String" },
+      "next": { "type": "String" }
+    }
+  },
   "collabTelemetryCostReportedTooltip": "Reported cost: {cost}",
   "@collabTelemetryCostReportedTooltip": {
     "placeholders": {

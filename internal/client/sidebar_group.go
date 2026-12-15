@@ -213,6 +213,70 @@ func EffectiveLastTurnHarness(sess protocol.Session) protocol.HarnessKind {
 	return protocol.HarnessKind(strings.TrimSpace(string(sess.Harness)))
 }
 
+// CanonicalHarnessKind normalizes harness aliases ("antigravity" -> "agy",
+// "factory" -> "droid") for consistent cross-platform deduplication.
+func CanonicalHarnessKind(raw protocol.HarnessKind) protocol.HarnessKind {
+	s := strings.ToLower(strings.TrimSpace(string(raw)))
+	switch s {
+	case "":
+		return ""
+	case "antigravity":
+		return protocol.HarnessAntigravity
+	case "factory":
+		return protocol.HarnessDroid
+	default:
+		return protocol.HarnessKind(s)
+	}
+}
+
+// MergeUsedHarnesses returns a deduplicated slice of canonical harnesses
+// preserving first-seen order across base and add.
+func MergeUsedHarnesses(base []protocol.HarnessKind, add ...protocol.HarnessKind) []protocol.HarnessKind {
+	total := len(base) + len(add)
+	if total == 0 {
+		return nil
+	}
+	seen := make(map[protocol.HarnessKind]struct{}, total)
+	out := make([]protocol.HarnessKind, 0, total)
+	appendOne := func(h protocol.HarnessKind) {
+		ch := CanonicalHarnessKind(h)
+		if ch == "" {
+			return
+		}
+		if _, ok := seen[ch]; ok {
+			return
+		}
+		seen[ch] = struct{}{}
+		out = append(out, ch)
+	}
+	for _, h := range base {
+		appendOne(h)
+	}
+	for _, h := range add {
+		appendOne(h)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// SessionDisplayHarnesses returns the ordered, deduplicated list of harnesses
+// to render as left-stacked icons on a session row:
+//   - Index 0 is ALWAYS the main session's harness (EffectiveLastTurnHarness(sess)).
+//   - Subsequent entries are any other distinct harnesses used in the session's
+//     prior turns or spawned subagents (sess.UsedHarnesses + extraHarnesses).
+func SessionDisplayHarnesses(sess protocol.Session, extraHarnesses ...protocol.HarnessKind) []protocol.HarnessKind {
+	primary := CanonicalHarnessKind(EffectiveLastTurnHarness(sess))
+	var out []protocol.HarnessKind
+	if primary != "" {
+		out = append(out, primary)
+	}
+	out = MergeUsedHarnesses(out, sess.UsedHarnesses...)
+	out = MergeUsedHarnesses(out, extraHarnesses...)
+	return out
+}
+
 // GroupSessions classifies and sorts projected sessions from snap according to
 // mode, sortOrder, and optional case-insensitive substring query.
 func GroupSessions(snap StateSnapshot, mode SidebarGroupMode, sortOrder SidebarSortOrder, query string) []SidebarGroup {

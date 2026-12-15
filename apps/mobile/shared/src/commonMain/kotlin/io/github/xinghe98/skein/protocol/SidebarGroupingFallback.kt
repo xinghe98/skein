@@ -81,6 +81,40 @@ fun effectiveLastTurnHarness(session: Session): String {
 }
 
 /**
+ * Normalizes harness aliases (`"antigravity"` -> `"agy"`, `"factory"` -> `"droid"`) for
+ * consistent cross-platform deduplication. Mirrors Go `client.CanonicalHarnessKind`.
+ */
+fun canonicalHarnessKind(raw: String): String = when (val s = raw.trim().lowercase()) {
+    "" -> ""
+    "antigravity" -> ProtocolConstants.HARNESS_AGY
+    "factory" -> ProtocolConstants.HARNESS_DROID
+    else -> s
+}
+
+/**
+ * Returns the ordered, deduplicated list of harnesses to render as left-stacked icons on
+ * a session row. Index 0 is ALWAYS the main session's harness ([effectiveLastTurnHarness]),
+ * followed by any other distinct harnesses used in prior turns or spawned subagents.
+ * Mirrors Go `client.SessionDisplayHarnesses`.
+ */
+fun sessionDisplayHarnesses(
+    session: Session,
+    extraHarnesses: List<String> = emptyList(),
+): List<String> {
+    val seen = LinkedHashSet<String>()
+    fun addOne(raw: String) {
+        val norm = canonicalHarnessKind(raw)
+        if (norm.isNotEmpty()) {
+            seen.add(norm)
+        }
+    }
+    addOne(effectiveLastTurnHarness(session))
+    session.usedHarnesses.forEach(::addOne)
+    extraHarnesses.forEach(::addOne)
+    return seen.toList()
+}
+
+/**
  * Pure Kotlin Multiplatform fallback mirror of Go `internal/client/sidebar_group.go`
  * (`GroupSessions`). Zero `java.*` or Android platform imports so both Android JVM
  * and iOS Kotlin/Native compile cleanly.

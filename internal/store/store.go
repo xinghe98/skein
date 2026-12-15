@@ -185,6 +185,10 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 			_ = db.Close()
 			return nil, err
 		}
+		if err := backfillUsedHarnesses(ctx, db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 		s := &Store{
 			writeDB: db,
 			readDB:  db,
@@ -232,6 +236,10 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 		return nil, err
 	}
 	if err := backfillLastTurnHarness(ctx, writeDB); err != nil {
+		_ = writeDB.Close()
+		return nil, err
+	}
+	if err := backfillUsedHarnesses(ctx, writeDB); err != nil {
 		_ = writeDB.Close()
 		return nil, err
 	}
@@ -888,23 +896,42 @@ func (s *Store) CreateSession(ctx context.Context, sess protocol.Session) error 
 		status = protocol.SessionIdle
 	}
 
+	usedHarnessesJSON := marshalUsedHarnesses(mergeUsedHarnesses(sess.UsedHarnesses, sess.LastTurnHarness))
+	parentSessionID := strings.TrimSpace(sess.ParentSessionID)
+
 	_, err = s.writeDB.ExecContext(ctx, `
 		INSERT INTO sessions (
 			id, project_id, worktree_id, host_id, parent_session_id,
 			role, ephemeral,
-			title, harness, last_turn_harness, model, reasoning_effort, access_mode, status, capabilities_json,
+			title, harness, last_turn_harness, used_harnesses_json, model, reasoning_effort, access_mode, status, capabilities_json,
 			source_context_json,
 			last_seq, unread_approvals, unread, muted, pinned, additions, deletions,
 			created_at_ms, updated_at_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, sess.ID, sess.ProjectID, sess.WorktreeID, sess.HostID, strings.TrimSpace(sess.ParentSessionID),
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, sess.ID, sess.ProjectID, sess.WorktreeID, sess.HostID, parentSessionID,
 		protocol.NormalizeRoleName(sess.Role), boolToInt(sess.Ephemeral),
-		sess.Title, string(sess.Harness), strings.TrimSpace(string(sess.LastTurnHarness)), sess.Model, sess.ReasoningEffort, string(accessMode), string(status), string(capsBytes),
+		sess.Title, string(sess.Harness), strings.TrimSpace(string(sess.LastTurnHarness)), usedHarnessesJSON, sess.Model, sess.ReasoningEffort, string(accessMode), string(status), string(capsBytes),
 		sourceCtxJSON,
 		sess.LastSeq, sess.UnreadApprovals, boolToInt(sess.Unread), boolToInt(sess.Muted), boolToInt(sess.Pinned), sess.Additions, sess.Deletions,
 		createdMs, updatedMs)
 	if err != nil {
 		return fmt.Errorf("store: create session %q: %w", sess.ID, err)
+	}
+	// If this is a child/subagent session, also record its harness on the parent session's used_harnesses_json.
+	if parentSessionID != "" {
+		childHarness := sess.LastTurnHarness
+		if childHarness == "" {
+			childHarness = sess.Harness
+		}
+		if canonicalHarnessKind(childHarness) != "" {
+			var parentUsedRaw string
+			if qErr := s.writeDB.QueryRowContext(ctx, `SELECT used_harnesses_json FROM sessions WHERE id = ?`, parentSessionID).Scan(&parentUsedRaw); qErr == nil {
+				mergedParentUsed := marshalUsedHarnesses(mergeUsedHarnesses(unmarshalUsedHarnesses(parentUsedRaw), childHarness))
+				if mergedParentUsed != "" && mergedParentUsed != parentUsedRaw {
+					_, _ = s.writeDB.ExecContext(ctx, `UPDATE sessions SET used_harnesses_json = ? WHERE id = ?`, mergedParentUsed, parentSessionID)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -927,6 +954,13 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 	roleName := protocol.NormalizeRoleName(sess.Role)
 	ephemeralInt := boolToInt(sess.Ephemeral)
 	lastTurnHarness := strings.TrimSpace(string(sess.LastTurnHarness))
+	var existingUsedRaw string
+	_ = s.writeDB.QueryRowContext(ctx, `SELECT used_harnesses_json FROM sessions WHERE id = ?`, sess.ID).Scan(&existingUsedRaw)
+	mergedUsed := mergeUsedHarnesses(unmarshalUsedHarnesses(existingUsedRaw), sess.UsedHarnesses...)
+	if lastTurnHarness != "" {
+		mergedUsed = mergeUsedHarnesses(mergedUsed, protocol.HarnessKind(lastTurnHarness))
+	}
+	usedHarnessesJSON := marshalUsedHarnesses(mergedUsed)
 	res, err := s.writeDB.ExecContext(ctx, `
 		UPDATE sessions SET
 			worktree_id         = ?,
@@ -936,6 +970,7 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 			title               = ?,
 			harness             = ?,
 			last_turn_harness   = CASE WHEN ? != '' THEN ? ELSE last_turn_harness END,
+			used_harnesses_json = CASE WHEN ? != '' THEN ? ELSE used_harnesses_json END,
 			model               = ?,
 			reasoning_effort    = ?,
 			access_mode         = ?,
@@ -951,7 +986,7 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 			updated_at_ms       = ?
 		WHERE id = ?
 	`, sess.WorktreeID, parentSessionID, parentSessionID, roleName, roleName, ephemeralInt,
-		sess.Title, string(sess.Harness), lastTurnHarness, lastTurnHarness, sess.Model, sess.ReasoningEffort,
+		sess.Title, string(sess.Harness), lastTurnHarness, lastTurnHarness, usedHarnessesJSON, usedHarnessesJSON, sess.Model, sess.ReasoningEffort,
 		string(sess.AccessMode), string(sess.Status), string(capsBytes),
 		sourceCtxJSON,
 		sess.UnreadApprovals, boolToInt(sess.Unread), boolToInt(sess.Muted), boolToInt(sess.Pinned), sess.Additions, sess.Deletions, updatedMs, sess.ID)
@@ -1045,14 +1080,14 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) error {
 // GetSession retrieves a full Session entity by ID.
 func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Session, error) {
 	var sess protocol.Session
-	var harness, lastTurnHarness, accessMode, status, capsJSON, sourceCtxJSON string
+	var harness, lastTurnHarness, usedHarnessesJSON, accessMode, status, capsJSON, sourceCtxJSON string
 	var ephemeralInt, unreadInt, mutedInt, pinnedInt, archivedInt int
 	var createdMs, updatedMs int64
 
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT id, project_id, worktree_id, host_id, parent_session_id,
 		       role, ephemeral,
-		       title, harness, last_turn_harness, model, reasoning_effort, access_mode, status, capabilities_json,
+		       title, harness, last_turn_harness, used_harnesses_json, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
 		       last_seq, unread_approvals, unread, muted, pinned, archived, additions, deletions,
 		       created_at_ms, updated_at_ms
@@ -1060,7 +1095,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Sess
 	`, sessionID).Scan(
 		&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
 		&sess.Role, &ephemeralInt,
-		&sess.Title, &harness, &lastTurnHarness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
+		&sess.Title, &harness, &lastTurnHarness, &usedHarnessesJSON, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 		&sourceCtxJSON,
 		&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &pinnedInt, &archivedInt, &sess.Additions, &sess.Deletions,
 		&createdMs, &updatedMs,
@@ -1074,6 +1109,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Sess
 
 	sess.Harness = protocol.HarnessKind(harness)
 	sess.LastTurnHarness = protocol.HarnessKind(strings.TrimSpace(lastTurnHarness))
+	sess.UsedHarnesses = unmarshalUsedHarnesses(usedHarnessesJSON)
 	sess.Ephemeral = ephemeralInt != 0
 	sess.AccessMode = protocol.AccessMode(accessMode)
 	sess.Status = protocol.SessionStatus(status)
@@ -1097,7 +1133,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 	query.WriteString(`
 		SELECT id, project_id, worktree_id, host_id, parent_session_id,
 		       role, ephemeral,
-		       title, harness, last_turn_harness, model, reasoning_effort, access_mode, status, capabilities_json,
+		       title, harness, last_turn_harness, used_harnesses_json, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
 		       last_seq, unread_approvals, unread, muted, pinned, archived, additions, deletions,
 		       created_at_ms, updated_at_ms
@@ -1122,13 +1158,13 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 	out := []protocol.Session{}
 	for rows.Next() {
 		var sess protocol.Session
-		var harness, lastTurnHarness, accessMode, status, capsJSON, sourceCtxJSON string
+		var harness, lastTurnHarness, usedHarnessesJSON, accessMode, status, capsJSON, sourceCtxJSON string
 		var ephemeralInt, unreadInt, mutedInt, pinnedInt, archivedInt int
 		var createdMs, updatedMs int64
 		if err := rows.Scan(
 			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
 			&sess.Role, &ephemeralInt,
-			&sess.Title, &harness, &lastTurnHarness, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
+			&sess.Title, &harness, &lastTurnHarness, &usedHarnessesJSON, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 			&sourceCtxJSON,
 			&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &pinnedInt, &archivedInt, &sess.Additions, &sess.Deletions,
 			&createdMs, &updatedMs,
@@ -1137,6 +1173,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 		}
 		sess.Harness = protocol.HarnessKind(harness)
 		sess.LastTurnHarness = protocol.HarnessKind(strings.TrimSpace(lastTurnHarness))
+		sess.UsedHarnesses = unmarshalUsedHarnesses(usedHarnessesJSON)
 		sess.Ephemeral = ephemeralInt != 0
 		sess.AccessMode = protocol.AccessMode(accessMode)
 		sess.Status = protocol.SessionStatus(status)
@@ -1161,16 +1198,16 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 // GetSessionDigest returns a compact state projection without replaying the event log.
 func (s *Store) GetSessionDigest(ctx context.Context, sessionID string) (protocol.SessionDigest, error) {
 	var d protocol.SessionDigest
-	var status, lastTurnHarness, pendingApprovalJSON string
+	var status, lastTurnHarness, usedHarnessesJSON, pendingApprovalJSON string
 	var ephemeralInt int
 	var updatedMs int64
 
 	err := s.readDB.QueryRowContext(ctx, `
-		SELECT id, last_seq, status, title, role, ephemeral, last_turn_harness, summary, active_tool,
+		SELECT id, last_seq, status, title, role, ephemeral, last_turn_harness, used_harnesses_json, summary, active_tool,
 		       pending_approval_json, additions, deletions, updated_at_ms
 		FROM sessions WHERE id = ?
 	`, sessionID).Scan(
-		&d.SessionID, &d.LastSeq, &status, &d.Title, &d.Role, &ephemeralInt, &lastTurnHarness, &d.Summary, &d.ActiveTool,
+		&d.SessionID, &d.LastSeq, &status, &d.Title, &d.Role, &ephemeralInt, &lastTurnHarness, &usedHarnessesJSON, &d.Summary, &d.ActiveTool,
 		&pendingApprovalJSON, &d.Additions, &d.Deletions, &updatedMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1183,6 +1220,7 @@ func (s *Store) GetSessionDigest(ctx context.Context, sessionID string) (protoco
 	d.Status = protocol.SessionStatus(status)
 	d.Ephemeral = ephemeralInt != 0
 	d.LastTurnHarness = protocol.HarnessKind(strings.TrimSpace(lastTurnHarness))
+	d.UsedHarnesses = unmarshalUsedHarnesses(usedHarnessesJSON)
 	d.UpdatedAt = time.UnixMilli(updatedMs).UTC()
 	if strings.TrimSpace(pendingApprovalJSON) != "" {
 		var req protocol.ApprovalRequest
@@ -1324,6 +1362,7 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 		curSessionSeq       uint64
 		curHarness          string
 		lastTurnHarness     string
+		usedHarnessesJSON   string
 		status              string
 		unreadApprovals     int
 		unread              int
@@ -1336,11 +1375,11 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 	)
 
 	err = tx.QueryRowContext(ctx, `
-		SELECT session_seq, harness, last_turn_harness, status, unread_approvals, unread, additions, deletions,
+		SELECT session_seq, harness, last_turn_harness, used_harnesses_json, status, unread_approvals, unread, additions, deletions,
 		       summary, active_tool, pending_approval_json, updated_at_ms
 		FROM sessions WHERE id = ?
 	`, sessionID).Scan(
-		&curSessionSeq, &curHarness, &lastTurnHarness, &status, &unreadApprovals, &unread, &additions, &deletions,
+		&curSessionSeq, &curHarness, &lastTurnHarness, &usedHarnessesJSON, &status, &unreadApprovals, &unread, &additions, &deletions,
 		&summary, &activeTool, &pendingApprovalJSON, &curUpdatedMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1379,6 +1418,8 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 		}
 	}
 
+	usedHarnesses := unmarshalUsedHarnesses(usedHarnessesJSON)
+
 	// Apply event projection onto session digest columns without mutating payloadJSON.
 	switch typ {
 	case protocol.EventSessionUpdated:
@@ -1398,6 +1439,9 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 			lastTurnHarness = strings.TrimSpace(string(ts.Harness))
 		} else if strings.TrimSpace(curHarness) != "" {
 			lastTurnHarness = strings.TrimSpace(curHarness)
+		}
+		if lastTurnHarness != "" {
+			usedHarnesses = mergeUsedHarnesses(usedHarnesses, protocol.HarnessKind(lastTurnHarness))
 		}
 
 	case protocol.EventTurnCompleted:
@@ -1421,6 +1465,15 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 				lastTurnHarness = strings.TrimSpace(curHarness)
 			}
 			unread = 1
+		}
+		if lastTurnHarness != "" {
+			usedHarnesses = mergeUsedHarnesses(usedHarnesses, protocol.HarnessKind(lastTurnHarness))
+		}
+
+	case protocol.EventWorkLogEntry:
+		var wl protocol.WorkLogPayload
+		if json.Unmarshal(payloadJSON, &wl) == nil && wl.Subagent != nil && strings.TrimSpace(string(wl.Subagent.Harness)) != "" {
+			usedHarnesses = mergeUsedHarnesses(usedHarnesses, wl.Subagent.Harness)
 		}
 
 	case protocol.EventToolCallStarted:
@@ -1473,10 +1526,13 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 		activeTool = ""
 	}
 
+	usedHarnessesJSON = marshalUsedHarnesses(usedHarnesses)
+
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE sessions SET
 			status                = ?,
 			last_turn_harness     = ?,
+			used_harnesses_json   = ?,
 			last_seq              = ?,
 			session_seq           = ?,
 			unread_approvals      = ?,
@@ -1488,7 +1544,7 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 			pending_approval_json = ?,
 			updated_at_ms         = ?
 		WHERE id = ?
-	`, status, lastTurnHarness, seq, nextSessionSeq, unreadApprovals, unread, additions, deletions,
+	`, status, lastTurnHarness, usedHarnessesJSON, seq, nextSessionSeq, unreadApprovals, unread, additions, deletions,
 		summary, activeTool, pendingApprovalJSON, updatedMs, sessionID); err != nil {
 		return env, fmt.Errorf("store: update session digest %q: %w", sessionID, err)
 	}

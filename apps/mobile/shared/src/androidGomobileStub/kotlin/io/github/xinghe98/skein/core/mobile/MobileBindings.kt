@@ -154,6 +154,7 @@ class Bridge internal constructor(
         val role: String = "",
         val ephemeral: Boolean = false,
         val lastTurnHarness: String = "",
+        val usedHarnesses: List<String> = emptyList(),
         val createdAt: String = Instant.now().toString(),
         val updatedAt: String = Instant.now().toString(),
     )
@@ -739,6 +740,7 @@ class Bridge internal constructor(
         val role = obj["role"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val ephemeral = obj["ephemeral"]?.jsonPrimitive?.booleanOrNull ?: false
         val lastTurnHarness = obj["last_turn_harness"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val usedHarnesses = obj["used_harnesses"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
         val seq = idCounter.getAndIncrement()
         val resolvedWtId = when {
             worktreeId.isNotBlank() -> worktreeId
@@ -772,6 +774,7 @@ class Bridge internal constructor(
             role = role,
             ephemeral = ephemeral,
             lastTurnHarness = lastTurnHarness,
+            usedHarnesses = usedHarnesses,
         )
         sessions[sess.id] = sess
         notifySnapshotUpdated(true)
@@ -2304,6 +2307,14 @@ class Bridge internal constructor(
             }
             if (entry.lastTurnHarness.isNotEmpty()) {
                 put("last_turn_harness", JsonPrimitive(entry.lastTurnHarness))
+            }
+            if (entry.usedHarnesses.isNotEmpty()) {
+                put(
+                    "used_harnesses",
+                    buildJsonArray {
+                        entry.usedHarnesses.forEach { add(JsonPrimitive(it)) }
+                    },
+                )
             }
             put("created_at", JsonPrimitive(entry.createdAt))
             put("updated_at", JsonPrimitive(entry.updatedAt))

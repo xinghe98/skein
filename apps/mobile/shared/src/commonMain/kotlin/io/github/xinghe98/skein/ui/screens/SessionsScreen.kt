@@ -10,6 +10,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -135,9 +136,11 @@ import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
+import io.github.xinghe98.skein.protocol.canonicalHarnessKind
 import io.github.xinghe98.skein.protocol.effectiveLastTurnHarness
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.protocol.resolveSessionCardStatusDot
+import io.github.xinghe98.skein.protocol.sessionDisplayHarnesses
 import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SessionFilter
 import io.github.xinghe98.skein.state.SkeinThemeId
@@ -1407,6 +1410,18 @@ private fun LazyListScope.skeinSessionBucketItems(
     val bucketKeys = buildUniqueLazyKeys(sessions) { idx, s ->
         "$keyPrefix:${s.id.ifBlank { "idx-$idx" }}"
     }
+    val childHarnessesByParent = buildMap<String, MutableList<String>> {
+        uiState.sessions
+            .filter { it.parentSessionId.isNotBlank() && it.parentSessionId != it.id }
+            .sortedWith(compareBy<Session>({ it.createdAt }, { it.id }))
+            .forEach { child ->
+                val h = canonicalHarnessKind(effectiveLastTurnHarness(child))
+                if (h.isNotEmpty()) {
+                    val list = getOrPut(child.parentSessionId.trim()) { mutableListOf() }
+                    if (h !in list) list.add(h)
+                }
+            }
+    }
     itemsIndexed(sessions, key = { idx, _ -> bucketKeys[idx] }) { index, session ->
         val shape = if (treeConnected) {
             RoundedCornerShape(8.dp)
@@ -1477,6 +1492,7 @@ private fun LazyListScope.skeinSessionBucketItems(
                 SkeinSessionRow(
                     session = session,
                     digest = uiState.digests[session.id],
+                    extraHarnesses = childHarnessesByParent[session.id].orEmpty(),
                     projectName = projectName,
                     projectIconPngBase64 = project?.iconPngBase64.orEmpty(),
                     projectIconHash = project?.iconHash.orEmpty(),
@@ -2373,6 +2389,7 @@ internal fun SwipeableSkeinSessionRow(
 internal fun SkeinSessionRow(
     session: Session,
     digest: SessionDigest?,
+    extraHarnesses: List<String> = emptyList(),
     projectName: String,
     projectIconPngBase64: String = "",
     projectIconHash: String = "",
@@ -2497,32 +2514,25 @@ internal fun SkeinSessionRow(
                 val titleFontWeight = if (isRecededTitle) FontWeight.Normal else FontWeight.Medium
                 val titleColor = if (isRecededTitle) colors.text.copy(alpha = 0.72f) else colors.text
 
-                val lastTurnHarness = effectiveLastTurnHarness(session)
+                val displayHarnesses = sessionDisplayHarnesses(session, extraHarnesses)
+                val harnessStackWidth = sessionHarnessStackWidth(displayHarnesses.size)
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 34.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
-                    // Line 1: 15.dp last-turn Harness BrandLogo + single-line Session Title + optional Pin/Mute + right-aligned compact status indicator
+                    // Line 1: left Harness icon / overlapping stack (main session first) + single-line Session Title + optional Pin/Mute + right-aligned compact status indicator
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (lastTurnHarness.isNotBlank()) {
-                            CompositionLocalProvider(
-                                LocalContentColor provides if (selected) colors.text else colors.textMuted,
-                            ) {
-                                BrandLogo(
-                                    brand = resolveHarnessBrand(lastTurnHarness),
-                                    size = 15.dp,
-                                    contentDescription = skeinString(
-                                        SkeinStr.sidebar_last_turn_harness_cd,
-                                        harnessShortName(lastTurnHarness),
-                                    ),
-                                )
-                            }
+                        if (displayHarnesses.isNotEmpty()) {
+                            SessionHarnessIconStack(
+                                harnesses = displayHarnesses,
+                                selected = selected,
+                            )
                         }
                         Text(
                             text = session.title.ifBlank { session.id },
@@ -2563,11 +2573,11 @@ internal fun SkeinSessionRow(
                         )
                     }
 
-                    // Line 2: subtle quiet branch/worktree line cleanly indented under the title when harness icon is shown
+                    // Line 2: subtle quiet branch/worktree line cleanly indented under the title to match single icon or stacked icons
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = if (lastTurnHarness.isNotBlank()) 21.dp else 0.dp),
+                            .padding(start = if (harnessStackWidth > 0.dp) harnessStackWidth + 6.dp else 0.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -2808,6 +2818,88 @@ internal fun SkeinSessionRow(
                     onDelete()
                 },
             )
+        }
+    }
+}
+
+private const val SessionHarnessStackMaxVisible = 3
+
+internal fun sessionHarnessStackWidth(count: Int): Dp = when {
+    count <= 0 -> 0.dp
+    count == 1 -> 15.dp
+    else -> {
+        val visible = count.coerceAtMost(SessionHarnessStackMaxVisible)
+        16.dp + 10.dp * (visible - 1)
+    }
+}
+
+@Composable
+private fun SessionHarnessIconStack(
+    harnesses: List<String>,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (harnesses.isEmpty()) return
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    if (harnesses.size == 1) {
+        val primary = harnesses.first()
+        CompositionLocalProvider(
+            LocalContentColor provides if (selected) colors.text else colors.textMuted,
+        ) {
+            BrandLogo(
+                brand = resolveHarnessBrand(primary),
+                size = 15.dp,
+                contentDescription = skeinString(
+                    SkeinStr.sidebar_last_turn_harness_cd,
+                    harnessShortName(primary),
+                ),
+                modifier = modifier,
+            )
+        }
+        return
+    }
+
+    val visible = harnesses.take(SessionHarnessStackMaxVisible)
+    val mainName = harnessShortName(visible.first())
+    val othersNames = harnesses.drop(1).map(::harnessShortName).filter(String::isNotBlank).joinToString(", ")
+    val stackCd = skeinString(SkeinStr.sidebar_harness_stack_cd, mainName, othersNames)
+    val chipSize = 16.dp
+    val innerLogoSize = 10.dp
+    val stride = 10.dp
+    val totalWidth = sessionHarnessStackWidth(visible.size)
+
+    Box(
+        modifier = modifier
+            .width(totalWidth)
+            .height(chipSize)
+            .semantics(mergeDescendants = true) {
+                contentDescription = stackCd
+            },
+    ) {
+        // Draw back-to-front so index 0 (the main session's harness) sits
+        // leftmost and unobstructed on top of overlapping secondary icons.
+        for (index in visible.lastIndex downTo 0) {
+            val h = visible[index]
+            val chipBg = if (index == 0) tokens.cardBg else tokens.trayBg
+            val logoTint = if (index == 0 || selected) colors.text else colors.textMuted
+            Box(
+                modifier = Modifier
+                    .offset(x = stride * index)
+                    .size(chipSize)
+                    .clip(CircleShape)
+                    .background(chipBg)
+                    .border(1.dp, tokens.hairlineBorder, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                CompositionLocalProvider(LocalContentColor provides logoTint) {
+                    BrandLogo(
+                        brand = resolveHarnessBrand(h),
+                        size = innerLogoSize,
+                        contentDescription = null,
+                    )
+                }
+            }
         }
     }
 }

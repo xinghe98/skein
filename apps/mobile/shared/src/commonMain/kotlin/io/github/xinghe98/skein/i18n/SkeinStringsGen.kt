@@ -724,6 +724,7 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_BUCKET_WORKING("sidebar_bucket_working"),
     SIDEBAR_GROUP_BY_LABEL("sidebar_group_by_label"),
     SIDEBAR_GROUP_MENU_LABEL("sidebar_group_menu_label"),
+    SIDEBAR_HARNESS_STACK_CD("sidebar_harness_stack_cd"),
     SIDEBAR_HARNESS_UNKNOWN("sidebar_harness_unknown"),
     SIDEBAR_HOST_LOCAL("sidebar_host_local"),
     SIDEBAR_JUMP_NEEDS_YOU("sidebar_jump_needs_you"),
@@ -1756,6 +1757,7 @@ object SkeinStr {
     const val sidebar_bucket_working: String = "sidebar_bucket_working"
     const val sidebar_group_by_label: String = "sidebar_group_by_label"
     const val sidebar_group_menu_label: String = "sidebar_group_menu_label"
+    const val sidebar_harness_stack_cd: String = "sidebar_harness_stack_cd"
     const val sidebar_harness_unknown: String = "sidebar_harness_unknown"
     const val sidebar_host_local: String = "sidebar_host_local"
     const val sidebar_jump_needs_you: String = "sidebar_jump_needs_you"
@@ -2146,7 +2148,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1020) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1021) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2867,6 +2869,7 @@ object SkeinStringCatalog {
         put("sidebar_bucket_working", "Working (%1\$d)")
         put("sidebar_group_by_label", "Group by")
         put("sidebar_group_menu_label", "Group & sort sessions")
+        put("sidebar_harness_stack_cd", "Main: %1\$s · Also used: %2\$s")
         put("sidebar_harness_unknown", "Other")
         put("sidebar_host_local", "Local")
         put("sidebar_jump_needs_you", "Next Needs You")
@@ -3169,7 +3172,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1020) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1021) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3890,6 +3893,7 @@ object SkeinStringCatalog {
         put("sidebar_bucket_working", "运行中 (%1\$d)")
         put("sidebar_group_by_label", "分组方式")
         put("sidebar_group_menu_label", "会话分组与排序")
+        put("sidebar_harness_stack_cd", "主会话：%1\$s · 其他：%2\$s")
         put("sidebar_harness_unknown", "其他")
         put("sidebar_host_local", "本机")
         put("sidebar_jump_needs_you", "下一待办")

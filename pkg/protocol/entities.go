@@ -164,6 +164,7 @@ type Session struct {
 	Title           string                `json:"title"`
 	Harness         HarnessKind           `json:"harness"`
 	LastTurnHarness HarnessKind           `json:"last_turn_harness,omitempty"`
+	UsedHarnesses   []HarnessKind         `json:"used_harnesses,omitempty"`
 	Model           string                `json:"model,omitempty"`
 	ReasoningEffort string                `json:"reasoning_effort,omitempty"`
 	AccessMode      AccessMode            `json:"access_mode"`
@@ -192,6 +193,7 @@ type SessionDigest struct {
 	Role            string           `json:"role,omitempty"`
 	Ephemeral       bool             `json:"ephemeral,omitempty"`
 	LastTurnHarness HarnessKind      `json:"last_turn_harness,omitempty"`
+	UsedHarnesses   []HarnessKind    `json:"used_harnesses,omitempty"`
 	Summary         string           `json:"summary,omitempty"`
 	ActiveTool      string           `json:"active_tool,omitempty"`
 	PendingApproval *ApprovalRequest `json:"pending_approval,omitempty"`

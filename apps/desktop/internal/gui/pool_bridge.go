@@ -899,6 +899,7 @@ type sidebarThreadMeta struct {
 	overlapCount        int
 	harness             protocol.HarnessKind
 	lastTurnHarness     protocol.HarnessKind
+	usedHarnessesKey    string
 	role                string
 	ephemeral           bool
 	modelLabel          string
@@ -926,6 +927,7 @@ type activeThreadComposerMeta struct {
 	capabilities        protocol.Capabilities
 	harness             protocol.HarnessKind
 	lastTurnHarness     protocol.HarnessKind
+	usedHarnessesKey    string
 	role                string
 	ephemeral           bool
 	modelLabel          string
@@ -1004,6 +1006,7 @@ func captureSidebarThreadMeta(th *threadItem) sidebarThreadMeta {
 		overlapCount:        th.OverlapCount,
 		harness:             th.Harness,
 		lastTurnHarness:     th.effectiveLastTurnHarness(),
+		usedHarnessesKey:    th.displayHarnessesKey(),
 		role:                th.Role,
 		ephemeral:           th.Ephemeral,
 		modelLabel:          th.ModelLabel,
@@ -1515,6 +1518,42 @@ func (app *App) syncFromPool() {
 		groups = append(groups, pg)
 	}
 
+	// Collect child/subagent session harnesses per parent in deterministic order so
+	// parent rows immediately reflect cross-harness subagents even before store backfill.
+	type childHarnessEntry struct {
+		parentID  string
+		createdAt time.Time
+		id        string
+		harness   protocol.HarnessKind
+	}
+	childEntries := make([]childHarnessEntry, 0)
+	for _, sess := range snap.Sessions {
+		parentID := strings.TrimSpace(sess.ParentSessionID)
+		if parentID == "" || parentID == sess.ID {
+			continue
+		}
+		h := client.CanonicalHarnessKind(client.EffectiveLastTurnHarness(sess))
+		if h == "" {
+			continue
+		}
+		childEntries = append(childEntries, childHarnessEntry{
+			parentID:  parentID,
+			createdAt: sess.CreatedAt,
+			id:        sess.ID,
+			harness:   h,
+		})
+	}
+	sort.Slice(childEntries, func(i, j int) bool {
+		if !childEntries[i].createdAt.Equal(childEntries[j].createdAt) {
+			return childEntries[i].createdAt.Before(childEntries[j].createdAt)
+		}
+		return childEntries[i].id < childEntries[j].id
+	})
+	childHarnessesByParent := make(map[string][]protocol.HarnessKind)
+	for _, ce := range childEntries {
+		childHarnessesByParent[ce.parentID] = client.MergeUsedHarnesses(childHarnessesByParent[ce.parentID], ce.harness)
+	}
+
 	// Ensure every non-ephemeral session belongs to a project group.
 	// Ephemeral subagent sessions stay hidden from the main sidebar session list.
 	sessionList := make([]protocol.Session, 0, len(snap.Sessions))
@@ -1684,6 +1723,7 @@ func (app *App) syncFromPool() {
 		prevRev, hadPrevRev := app.syncedSessionRevs[sess.ID]
 		sessionChanged := !hadPrevRev || prevRev == 0 || prevRev != curRev || prevTh == nil || tl != nil
 
+		usedHarnesses := client.MergeUsedHarnesses(sess.UsedHarnesses, childHarnessesByParent[sess.ID]...)
 		if !sessionChanged {
 			// Incremental fast path: session revision is unchanged and timeline was omitted by
 			// SnapshotDelta. Reuse prevTh, prevTh.Messages, prevTh.ContextUsage, LastError, and
@@ -1708,6 +1748,7 @@ func (app *App) syncFromPool() {
 			prevTh.UpdatedAt = sess.UpdatedAt
 			prevTh.Harness = sess.Harness
 			prevTh.LastTurnHarness = sess.LastTurnHarness
+			prevTh.UsedHarnesses = usedHarnesses
 			prevTh.Role = sess.Role
 			prevTh.Ephemeral = sess.Ephemeral
 			prevTh.ModelLabel = modelLabel
@@ -1829,6 +1870,7 @@ func (app *App) syncFromPool() {
 			UpdatedAt:           sess.UpdatedAt,
 			Harness:             sess.Harness,
 			LastTurnHarness:     sess.LastTurnHarness,
+			UsedHarnesses:       usedHarnesses,
 			Role:                sess.Role,
 			Ephemeral:           sess.Ephemeral,
 			ModelLabel:          modelLabel,

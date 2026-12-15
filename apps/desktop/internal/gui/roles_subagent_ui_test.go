@@ -140,6 +140,39 @@ func TestOptionASessionCardLastTurnHarnessPlacementAndReactivity(t *testing.T) {
 		t.Fatalf("expected sidebar row to reactively switch last-turn harness logo to OpenCode; texts=%v", tt.Texts())
 	}
 
+	// 2b. Multi-harness stacked icons on the left: main session's harness MUST be first (leftmost),
+	// followed by secondary harnesses (e.g. task subagent Droid) overlapped cleanly on the left,
+	// with the branch line indented past the full stack width and bilingual stack tooltips.
+	mainTh.UsedHarnesses = []protocol.HarnessKind{protocol.HarnessDroid, protocol.HarnessOpenCode, protocol.HarnessCodex}
+	if tip := app.threadLastTurnHarnessTooltip(mainTh); tip != "Main: OpenCode · Also used: Droid, Codex · Next: Codex" {
+		t.Fatalf("en-US multi-harness stack tooltip = %q", tip)
+	}
+	app.localeOverride = "zh-CN"
+	if tip := app.threadLastTurnHarnessTooltip(mainTh); tip != "主会话：OpenCode · 其他：Droid, Codex · 下轮：Codex" {
+		t.Fatalf("zh-CN multi-harness stack tooltip = %q", tip)
+	}
+	app.localeOverride = "en-US"
+	app.notifySidebar()
+	tt.Frame()
+
+	mainStackLogo, okMainStack := tt.Find("OpenCode")
+	droidStackLogo, okDroidStack := tt.Find("Droid")
+	codexStackLogo, okCodexStack := tt.Find("Codex")
+	stackedBranchRect, okStackedBranch := tt.Find("feat/roles")
+	if !okMainStack || !okDroidStack || !okCodexStack || !okStackedBranch {
+		t.Fatalf("expected stacked OpenCode(%v)/Droid(%v)/Codex(%v) logos and branch(%v)",
+			okMainStack, okDroidStack, okCodexStack, okStackedBranch)
+	}
+	if !(mainStackLogo.X < droidStackLogo.X && droidStackLogo.X < codexStackLogo.X) {
+		t.Fatalf("expected main harness first (leftmost) in stack: main=%+v droid=%+v codex=%+v",
+			mainStackLogo, droidStackLogo, codexStackLogo)
+	}
+	if !(codexStackLogo.X+codexStackLogo.W <= stackedBranchRect.X) {
+		t.Fatalf("expected branch line indented past 3-icon stack: codex=%+v branch=%+v",
+			codexStackLogo, stackedBranchRect)
+	}
+	mainTh.UsedHarnesses = nil
+
 	// 3. Attention view with >12 settled threads -> Settled compact 1-line row also shows
 	//    last-turn harness logo on the left of the title and reacts to LastTurnHarness changes.
 	pg := app.projects[0]

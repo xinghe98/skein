@@ -1136,6 +1136,7 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 		if sess.LastTurnHarness == "" && existing.LastTurnHarness != "" {
 			sess.LastTurnHarness = existing.LastTurnHarness
 		}
+		sess.UsedHarnesses = MergeUsedHarnesses(sess.UsedHarnesses, existing.UsedHarnesses...)
 	}
 
 	if hasNewerLiveStatus {
@@ -1177,6 +1178,29 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 	}
 	ps.sessions[sess.ID] = sess
 	ps.bumpSessionRev(sess.ID)
+	ps.recordChildHarnessOnParent(sess)
+}
+
+func (ps *projectionStore) recordChildHarnessOnParent(child protocol.Session) {
+	parentID := strings.TrimSpace(child.ParentSessionID)
+	if parentID == "" || parentID == child.ID {
+		return
+	}
+	childHarness := CanonicalHarnessKind(EffectiveLastTurnHarness(child))
+	if childHarness == "" {
+		return
+	}
+	parent, ok := ps.sessions[parentID]
+	if !ok {
+		return
+	}
+	merged := MergeUsedHarnesses(parent.UsedHarnesses, childHarness)
+	if slices.Equal(merged, parent.UsedHarnesses) {
+		return
+	}
+	parent.UsedHarnesses = merged
+	ps.sessions[parentID] = parent
+	ps.bumpSessionRev(parentID)
 }
 
 func clearTimelineStreaming(tl *SessionTimeline) {
@@ -1455,6 +1479,7 @@ func (ps *projectionStore) applySessionHistoryEventsCore(
 			if prevSess.LastTurnHarness != "" {
 				curSess.LastTurnHarness = prevSess.LastTurnHarness
 			}
+			curSess.UsedHarnesses = MergeUsedHarnesses(prevSess.UsedHarnesses, curSess.UsedHarnesses...)
 			if prevSess.LastSeq > curSess.LastSeq {
 				curSess.LastSeq = prevSess.LastSeq
 			}
@@ -1547,6 +1572,7 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			}
 			ps.sessions[sess.ID] = cloneSession(sess)
 			ps.bumpSessionRev(sess.ID)
+			ps.recordChildHarnessOnParent(sess)
 			if !isHistoricalBackfill {
 				delete(ps.sessionSyntheticPlaceholder, sess.ID)
 				if sess.Status != "" {
@@ -1631,6 +1657,9 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 					if ev.Seq > ps.sessionLastTurnHarnessSeq[sid] {
 						ps.sessionLastTurnHarnessSeq[sid] = ev.Seq
 					}
+				}
+				if turnHarness != "" {
+					s.UsedHarnesses = MergeUsedHarnesses(s.UsedHarnesses, turnHarness)
 				}
 				if !isHistorical {
 					s.Status = protocol.SessionRunning
@@ -1796,6 +1825,9 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 					if ev.Seq > ps.sessionLastTurnHarnessSeq[sid] {
 						ps.sessionLastTurnHarnessSeq[sid] = ev.Seq
 					}
+				}
+				if turnHarness != "" {
+					s.UsedHarnesses = MergeUsedHarnesses(s.UsedHarnesses, turnHarness)
 				}
 				if !isHistorical {
 					s.Status = nextStatus
@@ -2015,18 +2047,27 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		p.FilePaths = slices.Clone(p.FilePaths)
 		p.Subagent = cloneSubagentRunMeta(p.Subagent)
 		tl := ps.ensureTimeline(sid)
+		subagentHarness := protocol.HarnessKind("")
+		if p.Subagent != nil {
+			subagentHarness = CanonicalHarnessKind(p.Subagent.Harness)
+		}
+		recordSubagentHarness := func(s *protocol.Session) {
+			if subagentHarness != "" {
+				s.UsedHarnesses = MergeUsedHarnesses(s.UsedHarnesses, subagentHarness)
+			}
+		}
 		if p.EntryID != "" {
 			idx := findWorkLogIndexReverse(tl.WorkLog, p.EntryID)
 			if idx >= 0 {
 				tl.WorkLog[idx] = mergeWorkLogPayload(tl.WorkLog[idx], p)
 				ps.bumpActivityRev(sid)
-				ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
+				ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, recordSubagentHarness)
 				return
 			}
 		}
 		tl.WorkLog = append(tl.WorkLog, p)
 		ps.bumpActivityRev(sid)
-		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
+		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, recordSubagentHarness)
 
 	case protocol.EventToolCallStarted:
 		var p protocol.ToolCallPayload
@@ -3355,6 +3396,7 @@ func cloneSession(s protocol.Session) protocol.Session {
 		sc := *s.SourceContext
 		cp.SourceContext = &sc
 	}
+	cp.UsedHarnesses = slices.Clone(s.UsedHarnesses)
 	return cp
 }
 
@@ -3390,6 +3432,10 @@ func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
 	}
 	if incoming.LastTurnHarness != "" {
 		merged.LastTurnHarness = incoming.LastTurnHarness
+	}
+	merged.UsedHarnesses = MergeUsedHarnesses(merged.UsedHarnesses, incoming.UsedHarnesses...)
+	if incoming.LastTurnHarness != "" {
+		merged.UsedHarnesses = MergeUsedHarnesses(merged.UsedHarnesses, incoming.LastTurnHarness)
 	}
 	if strings.TrimSpace(incoming.Model) != "" {
 		merged.Model = incoming.Model

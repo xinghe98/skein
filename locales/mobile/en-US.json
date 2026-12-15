@@ -936,6 +936,7 @@
   "settings_general_defaults_section": "Session Defaults",
   "settings_troubleshooting_tools_section": "Diagnostics & Preview",
   "sidebar_last_turn_harness_cd": "Last turn: %1$s",
+  "sidebar_harness_stack_cd": "Main: %1$s · Also used: %2$s",
   "collab_telemetry_in": "%1$s in",
   "collab_telemetry_out": "%1$s out",
   "collab_telemetry_cached": "%1$s cached",
