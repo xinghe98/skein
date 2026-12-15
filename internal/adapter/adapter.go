@@ -28,6 +28,15 @@ type ApprovalGate interface {
 	RequestApproval(ctx context.Context, req protocol.ApprovalRequest) (protocol.ApprovalResolution, error)
 }
 
+// MCPServerConfig describes a session-scoped stdio MCP server mounted natively
+// by harness adapters (e.g. ACP session/new|resume|load and Codex app-server).
+type MCPServerConfig struct {
+	Name    string            `json:"name"`
+	Command string            `json:"command"`
+	Args    []string          `json:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+}
+
 // SessionConfig configures a newly spawned or resumed harness session.
 type SessionConfig struct {
 	SessionID       string
@@ -37,6 +46,7 @@ type SessionConfig struct {
 	ReasoningEffort string
 	AccessMode      protocol.AccessMode
 	ExtraEnv        map[string]string
+	MCPServers      []MCPServerConfig
 	BinaryOverride  string
 	Sink            EventSink
 	Approvals       ApprovalGate
@@ -89,6 +99,13 @@ type ReasoningEffortSetter interface {
 // harness default model).
 type ActiveModelProvider interface {
 	ActiveModel() string
+}
+
+// MCPMountStatusProvider is an optional extension implemented by live SessionHandles
+// that natively mount session-scoped MCP servers (e.g. ACP stdio MCP servers and
+// Codex app-server `-c mcp_servers.*` overrides).
+type MCPMountStatusProvider interface {
+	MountedMCPServers() []string
 }
 
 // ModelCatalogFailureCode classifies dynamic model catalog discovery failures so

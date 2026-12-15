@@ -1366,13 +1366,19 @@ func runMockCodexAppServer(args []string) int {
 	for i := 0; i < len(extraArgs); i += 2 {
 		if extraArgs[i] != "-c" ||
 			(!strings.HasPrefix(extraArgs[i+1], "shell_environment_policy.set.SKEIN_") &&
-				!strings.HasPrefix(extraArgs[i+1], "shell_environment_policy.set.SKEIND_BIN=")) {
+				!strings.HasPrefix(extraArgs[i+1], "shell_environment_policy.set.SKEIND_BIN=") &&
+				!strings.HasPrefix(extraArgs[i+1], "mcp_servers.")) {
 			_, _ = fmt.Fprintf(os.Stderr, "mock codex unexpected extra arg pair: %q %q\n", extraArgs[i], extraArgs[i+1])
 			return 2
 		}
-		if strings.Contains(extraArgs[i+1], "SKEIN_PEER_TOKEN") {
+		if strings.Contains(strings.ToUpper(extraArgs[i+1]), "SKEIN_PEER_TOKEN") {
 			_, _ = fmt.Fprintf(os.Stderr, "mock codex SECURITY VIOLATION: SKEIN_PEER_TOKEN leaked into CLI args: %q\n", extraArgs[i+1])
 			return 2
+		}
+	}
+	if recFile := strings.TrimSpace(os.Getenv("MOCK_RECORD_ARGS_FILE")); recFile != "" {
+		if raw, err := json.Marshal(args); err == nil {
+			_ = os.WriteFile(recFile, raw, 0o600)
 		}
 	}
 	if os.Getenv("NO_COLOR") != "1" || os.Getenv("TERM") != "dumb" {
@@ -3551,5 +3557,186 @@ func TestIdleSubprocessExitTransitionsToStoppedWithoutError(t *testing.T) {
 	var rpcErr *protocol.RPCError
 	if !errors.As(turnErr, &rpcErr) {
 		t.Fatalf("expected *protocol.RPCError after idle exit, got %T: %v", turnErr, turnErr)
+	}
+}
+
+func TestAppServerArgsForSessionMCPServersAndSecurity(t *testing.T) {
+	env := map[string]string{
+		"SKEIN_PEER_CRED_FILE": `C:\Users\skein\run\peer_sess-1.json`,
+		"SKEIN_SESSION_ID":     "sess-1",
+		"SKEIN_PEER_TOKEN":     "skp_env_secret_must_never_appear",
+	}
+
+	// Empty MCP servers matches AppServerArgsForEnv identically.
+	if got, want := codex.AppServerArgsForSession(env, nil), codex.AppServerArgsForEnv(env); !slices.Equal(got, want) {
+		t.Fatalf("empty MCPServers mismatch:\n got: %v\nwant: %v", got, want)
+	}
+
+	skeindBin := `C:\Users\skein\bin\skeind.exe`
+	credPath := `C:\Users\skein\run\peer_sess-1.json`
+	args := codex.AppServerArgsForSession(env, []adapter.MCPServerConfig{
+		// Invalid server names (TOML key-path injection attempts) and empty command must be skipped.
+		{Name: "", Command: skeindBin},
+		{Name: "bad.name", Command: skeindBin},
+		{Name: "bad name", Command: skeindBin},
+		{Name: "bad=name", Command: skeindBin},
+		{Name: "../evil", Command: skeindBin},
+		{Name: "valid_empty_cmd", Command: "   "},
+		// Valid skein_peer MCP server with secret token & bad env keys that must be stripped.
+		{
+			Name:    "skein_peer",
+			Command: skeindBin,
+			Args:    []string{"mcp-peer"},
+			Env: map[string]string{
+				"SKEIN_SESSION_ID":     "sess-1",
+				"SKEIN_PEER_CRED_FILE": credPath,
+				"SKEIN_PEER_ADDR":      "http://127.0.0.1:41234",
+				"SKEIN_PROJECT_ID":     "proj-1",
+				"SKEIN_PEER_POLICY":    "auto_collaborate",
+				"SKEIN_PEER_TOKEN":     "skp_mcp_secret_must_never_leak",
+				"skein_peer_token":     "skp_lowercase_secret_must_never_leak",
+				"BAD.KEY":              "injected",
+				"BAD=KEY":              "injected2",
+				"BAD KEY":              "injected3",
+			},
+		},
+		// Valid server with nil Args (must still emit args=[]).
+		{
+			Name:    "helper-2",
+			Command: "/usr/local/bin/helper",
+			Args:    nil,
+		},
+	})
+
+	want := append(codex.AppServerArgsForEnv(env),
+		"-c", "mcp_servers.skein_peer.command="+strconv.Quote(skeindBin),
+		"-c", `mcp_servers.skein_peer.args=["mcp-peer"]`,
+		"-c", "mcp_servers.skein_peer.env.SKEIN_PEER_ADDR="+strconv.Quote("http://127.0.0.1:41234"),
+		"-c", "mcp_servers.skein_peer.env.SKEIN_PEER_CRED_FILE="+strconv.Quote(credPath),
+		"-c", "mcp_servers.skein_peer.env.SKEIN_PEER_POLICY="+strconv.Quote("auto_collaborate"),
+		"-c", "mcp_servers.skein_peer.env.SKEIN_PROJECT_ID="+strconv.Quote("proj-1"),
+		"-c", "mcp_servers.skein_peer.env.SKEIN_SESSION_ID="+strconv.Quote("sess-1"),
+		"-c", "mcp_servers.helper-2.command="+strconv.Quote("/usr/local/bin/helper"),
+		"-c", "mcp_servers.helper-2.args=[]",
+	)
+	if !slices.Equal(args, want) {
+		t.Fatalf("AppServerArgsForSession mismatch:\n got: %v\nwant: %v", args, want)
+	}
+	for _, a := range args {
+		upper := strings.ToUpper(a)
+		if strings.Contains(upper, "SKEIN_PEER_TOKEN") ||
+			strings.Contains(a, "skp_env_secret") ||
+			strings.Contains(a, "skp_mcp_secret") ||
+			strings.Contains(a, "skp_lowercase_secret") ||
+			strings.Contains(a, "bad.name") ||
+			strings.Contains(a, "BAD.KEY") ||
+			strings.Contains(a, "evil") {
+			t.Fatalf("forbidden secret or invalid TOML key leaked into Codex argv: %v", args)
+		}
+	}
+}
+
+func TestCodexSessionMountsMCPServersAndReportsStatus(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	argsRecordFile := filepath.Join(workDir, "recorded-args.json")
+	credPath := filepath.Join(workDir, "peer_sess-mcp.json")
+	skeindBin := filepath.Join(workDir, "skeind")
+
+	drv := codex.NewDriver(testExecutable(t))
+	sess, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-codex-mcp",
+		WorktreePath: workDir,
+		AccessMode:   protocol.AccessAsk,
+		ExtraEnv: map[string]string{
+			"MOCK_CODEX_SCENARIO":   "verify_handshake",
+			"MOCK_EXPECT_POLICY":    "untrusted",
+			"MOCK_EXPECT_SANDBOX":   "workspace-write",
+			"MOCK_EXPECT_CWD":       workDir,
+			"MOCK_RETURN_THREAD_ID": "thr_mcp_1",
+			"MOCK_RECORD_ARGS_FILE": argsRecordFile,
+			"SKEIN_PEER_CRED_FILE":  credPath,
+			"SKEIN_PEER_TOKEN":      "skp_secret_must_never_appear_in_argv",
+		},
+		MCPServers: []adapter.MCPServerConfig{
+			{Name: "bad.server", Command: skeindBin},
+			{
+				Name:    "skein_peer",
+				Command: skeindBin,
+				Args:    []string{"mcp-peer"},
+				Env: map[string]string{
+					"SKEIN_PEER_CRED_FILE": credPath,
+					"SKEIN_PEER_ADDR":      "http://127.0.0.1:43210",
+					"SKEIN_SESSION_ID":     "sess-codex-mcp",
+					"SKEIN_PROJECT_ID":     "proj-codex-mcp",
+					"SKEIN_PEER_POLICY":    "auto_collaborate",
+					"SKEIN_PEER_TOKEN":     "skp_secret_in_mcp_env_must_be_filtered",
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartSession with MCPServers failed: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	provider, ok := sess.(adapter.MCPMountStatusProvider)
+	if !ok {
+		t.Fatal("Codex Session must implement adapter.MCPMountStatusProvider")
+	}
+	mounted := provider.MountedMCPServers()
+	if !slices.Equal(mounted, []string{"skein_peer"}) {
+		t.Fatalf("MountedMCPServers() = %v, want [skein_peer]", mounted)
+	}
+	mounted[0] = "caller-mutated"
+	if !slices.Equal(provider.MountedMCPServers(), []string{"skein_peer"}) {
+		t.Fatalf("MountedMCPServers() must return a defensive copy")
+	}
+
+	rawArgs, err := os.ReadFile(argsRecordFile)
+	if err != nil {
+		t.Fatalf("read recorded codex argv: %v", err)
+	}
+	var gotArgs []string
+	if err := json.Unmarshal(rawArgs, &gotArgs); err != nil {
+		t.Fatalf("unmarshal recorded codex argv: %v", err)
+	}
+	for _, wantArg := range []string{
+		"mcp_servers.skein_peer.command=" + strconv.Quote(skeindBin),
+		`mcp_servers.skein_peer.args=["mcp-peer"]`,
+		"mcp_servers.skein_peer.env.SKEIN_PEER_CRED_FILE=" + strconv.Quote(credPath),
+		"mcp_servers.skein_peer.env.SKEIN_PEER_POLICY=" + strconv.Quote("auto_collaborate"),
+	} {
+		if !slices.Contains(gotArgs, wantArg) {
+			t.Fatalf("recorded codex argv missing %q; got %v", wantArg, gotArgs)
+		}
+	}
+	for _, a := range gotArgs {
+		if strings.Contains(strings.ToUpper(a), "SKEIN_PEER_TOKEN") || strings.Contains(a, "skp_secret") || strings.Contains(a, "bad.server") {
+			t.Fatalf("secret or invalid MCP server leaked into live codex subprocess argv: %v", gotArgs)
+		}
+	}
+
+	// Session with no MCPServers reports empty MountedMCPServers().
+	sessEmpty, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-codex-no-mcp",
+		WorktreePath: workDir,
+		AccessMode:   protocol.AccessAsk,
+		ExtraEnv: map[string]string{
+			"MOCK_CODEX_SCENARIO":   "verify_handshake",
+			"MOCK_EXPECT_POLICY":    "untrusted",
+			"MOCK_EXPECT_SANDBOX":   "workspace-write",
+			"MOCK_EXPECT_CWD":       workDir,
+			"MOCK_RETURN_THREAD_ID": "thr_no_mcp",
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartSession(no mcp): %v", err)
+	}
+	defer func() { _ = sessEmpty.Close() }()
+	if got := sessEmpty.(adapter.MCPMountStatusProvider).MountedMCPServers(); len(got) != 0 {
+		t.Fatalf("expected empty MountedMCPServers() when no MCPServers configured, got %v", got)
 	}
 }

@@ -1269,18 +1269,61 @@ func (t *PeerPresenceTracker) GetSessionPresence(sessionID string) (protocol.Pee
 	return cp, true
 }
 
+// AmbientPreambleOptions controls how ambient workspace peer context is compiled
+// for an upcoming turn.
+type AmbientPreambleOptions struct {
+	// TokenCap overrides the project policy's ambient token cap when > 0.
+	TokenCap int
+	// MCPToolsMounted indicates the live harness session natively mounted `skein_peer` MCP.
+	// When true, `<skein_peer_tools>` and `<skein_roles>` text preambles are completely
+	// suppressed so user turns stay unpolluted; only live sibling/overlap/unread deltas
+	// are emitted with a compact MCP-oriented `<collaboration_hint>`.
+	MCPToolsMounted bool
+}
+
 // BuildAmbientPreamble compiles a compact, sanitized, token-bounded `<skein_workspace_peers>`
 // delta XML block for sessionID, returning "" when policy/ambient is off or nothing changed
 // since sessionID's last awareness cursor. Advances the cursor on non-empty return.
 func (t *PeerPresenceTracker) BuildAmbientPreamble(ctx context.Context, sessionID, projectID string, tokenCap int) string {
-	xml, commit := t.prepareAmbientPreamble(ctx, sessionID, projectID, tokenCap)
+	return t.BuildAmbientPreambleWithOptions(ctx, sessionID, projectID, AmbientPreambleOptions{
+		TokenCap: tokenCap,
+	})
+}
+
+// BuildAmbientPreambleWithOptions behaves like BuildAmbientPreamble with explicit options.
+func (t *PeerPresenceTracker) BuildAmbientPreambleWithOptions(
+	ctx context.Context,
+	sessionID string,
+	projectID string,
+	opts AmbientPreambleOptions,
+) string {
+	xml, commit := t.PrepareAmbientPreambleWithOptions(ctx, sessionID, projectID, opts)
 	if xml != "" && commit != nil {
 		commit()
 	}
 	return xml
 }
 
+// PrepareAmbientPreamble compiles an ambient preamble using default options (CLI fallback)
+// and returns a commit callback that advances awareness cursors once the turn is accepted.
+func (t *PeerPresenceTracker) PrepareAmbientPreamble(ctx context.Context, sessionID, projectID string) (string, func()) {
+	return t.PrepareAmbientPreambleWithOptions(ctx, sessionID, projectID, AmbientPreambleOptions{})
+}
+
 func (t *PeerPresenceTracker) prepareAmbientPreamble(ctx context.Context, sessionID, projectID string, tokenCap int) (string, func()) {
+	return t.PrepareAmbientPreambleWithOptions(ctx, sessionID, projectID, AmbientPreambleOptions{
+		TokenCap: tokenCap,
+	})
+}
+
+// PrepareAmbientPreambleWithOptions compiles an ambient preamble according to opts and
+// returns a commit callback that advances awareness cursors once the turn is accepted.
+func (t *PeerPresenceTracker) PrepareAmbientPreambleWithOptions(
+	ctx context.Context,
+	sessionID string,
+	projectID string,
+	opts AmbientPreambleOptions,
+) (string, func()) {
 	if t == nil {
 		return "", nil
 	}
@@ -1298,7 +1341,7 @@ func (t *PeerPresenceTracker) prepareAmbientPreamble(ctx context.Context, sessio
 		return "", nil
 	}
 
-	effectiveCap := tokenCap
+	effectiveCap := opts.TokenCap
 	if effectiveCap <= 0 {
 		effectiveCap = policy.TokenCap
 	}
@@ -1357,31 +1400,39 @@ func (t *PeerPresenceTracker) prepareAmbientPreamble(ctx context.Context, sessio
 		}
 	}
 
-	var availableRoles []protocol.ResolvedModelRole
-	if policy.Policy == protocol.PeerPolicyAskOnWake || policy.Policy == protocol.PeerPolicyAutoCollaborate {
-		availableRoles = t.resolveAmbientRoles(ctx)
-	}
-	rolesBlock := renderSkeinRolesXML(availableRoles)
-	currentRolesDigest := ""
-	if rolesBlock != "" {
-		sum := sha256.Sum256([]byte(rolesBlock))
-		currentRolesDigest = hex.EncodeToString(sum[:8])
-	}
+	var (
+		toolsXML           string
+		wantToolsHint      bool
+		updateRolesDigest  bool
+		currentRolesDigest string
+	)
+	// Zero-pollution principle: when the session natively mounts `skein_peer` MCP tools,
+	// tool discovery and roles are exposed via MCP Tool Schemas — never prepend `<skein_peer_tools>`
+	// or `<skein_roles>` text blocks onto user turns.
+	if !opts.MCPToolsMounted {
+		var availableRoles []protocol.ResolvedModelRole
+		if policy.Policy == protocol.PeerPolicyAskOnWake || policy.Policy == protocol.PeerPolicyAutoCollaborate {
+			availableRoles = t.resolveAmbientRoles(ctx)
+		}
+		rolesBlock := renderSkeinRolesXML(availableRoles)
+		if rolesBlock != "" {
+			sum := sha256.Sum256([]byte(rolesBlock))
+			currentRolesDigest = hex.EncodeToString(sum[:8])
+		}
 
-	var toolsXML string
-	wantToolsHint := !toolsInjected
-	updateRolesDigest := false
-	if wantToolsHint {
-		toolsXML = renderPeerToolsXML(policy.Policy, availableRoles)
-		if toolsXML == "" {
-			wantToolsHint = false
-		} else if currentRolesDigest != "" {
+		wantToolsHint = !toolsInjected
+		if wantToolsHint {
+			toolsXML = renderPeerToolsXML(policy.Policy, availableRoles)
+			if toolsXML == "" {
+				wantToolsHint = false
+			} else if currentRolesDigest != "" {
+				updateRolesDigest = true
+			}
+		} else if currentRolesDigest != "" && currentRolesDigest != prevRolesDigest {
+			// Roles were added or updated mid-session: emit only the compact <skein_roles> delta block.
+			toolsXML = rolesBlock
 			updateRolesDigest = true
 		}
-	} else if currentRolesDigest != "" && currentRolesDigest != prevRolesDigest {
-		// Roles were added or updated mid-session: emit only the compact <skein_roles> delta block.
-		toolsXML = rolesBlock
-		updateRolesDigest = true
 	}
 
 	var (
@@ -1392,9 +1443,9 @@ func (t *PeerPresenceTracker) prepareAmbientPreamble(ctx context.Context, sessio
 		newDeliveredIDs   []string
 	)
 	if len(siblings) > 0 || len(allOverlaps) > 0 || len(freshUnread) > 0 {
-		fingerprint = computePeerAwarenessFingerprint(policy.Policy, siblings, allOverlaps, unreadMsgs)
+		fingerprint = computePeerAwarenessFingerprint(policy.Policy, opts.MCPToolsMounted, siblings, allOverlaps, unreadMsgs)
 		if fingerprint != prevCursor {
-			peersXML = renderAmbientPeersXML(projectID, sessionID, policy.Policy, siblings, allOverlaps, freshUnread, effectiveCap)
+			peersXML = renderAmbientPeersXML(projectID, sessionID, policy.Policy, opts.MCPToolsMounted, siblings, allOverlaps, freshUnread, effectiveCap)
 			if peersXML != "" {
 				updatePeersCursor = true
 				newDeliveredIDs = make([]string, 0, len(freshUnread))
@@ -1787,12 +1838,13 @@ func (t *PeerPresenceTracker) computeProjectOverlapsLocked(projectID, assumeWork
 
 func computePeerAwarenessFingerprint(
 	policyMode protocol.PeerPolicyMode,
+	mcpToolsMounted bool,
 	siblings []protocol.PeerPresence,
 	overlaps []protocol.FileOverlap,
 	unread []protocol.PeerMessage,
 ) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "POL|%s\n", policyMode)
+	_, _ = fmt.Fprintf(h, "POL|%s|MCP|%t\n", policyMode, mcpToolsMounted)
 	for _, p := range siblings {
 		_, _ = fmt.Fprintf(h, "P|%s|%s|%s|%s|%s|%s|%s|%s|%s\n",
 			p.SessionID, p.Title, p.Harness, p.Branch, p.Status, p.ActiveTool,
@@ -1811,6 +1863,7 @@ func renderAmbientPeersXML(
 	projectID string,
 	selfSessionID string,
 	policyMode protocol.PeerPolicyMode,
+	mcpToolsMounted bool,
 	siblings []protocol.PeerPresence,
 	overlaps []protocol.FileOverlap,
 	unread []protocol.PeerMessage,
@@ -1838,11 +1891,20 @@ func renderAmbientPeersXML(
 	}
 
 	var hint string
-	switch policyMode {
-	case protocol.PeerPolicyAskOnWake, protocol.PeerPolicyAutoCollaborate:
-		hint = "Coordinate with working siblings via `skeind peer read <id>`, `skeind peer diff <id>`, `skeind peer send <id> \"<msg>\" --wake`, or `skeind peer ask <id> \"<msg>\"`. Non-working sessions are read-only (`skeind peer list` / `read` / `diff`)."
-	default:
-		hint = "Read-only awareness (ambient_read): inspect siblings (working or non-working) via `skeind peer list`, `skeind peer read <id>`, or `skeind peer diff <id>`, or leave a silent note to a working sibling via `skeind peer send <id> \"<msg>\"` (wake disabled)."
+	if mcpToolsMounted {
+		switch policyMode {
+		case protocol.PeerPolicyAskOnWake, protocol.PeerPolicyAutoCollaborate:
+			hint = "Coordinate with working siblings via MCP tool skein_peers (read/diff/send/ask)."
+		default:
+			hint = "Read-only awareness (ambient_read): inspect siblings via MCP tool skein_peers (list/read/diff)."
+		}
+	} else {
+		switch policyMode {
+		case protocol.PeerPolicyAskOnWake, protocol.PeerPolicyAutoCollaborate:
+			hint = "Coordinate with working siblings via `skeind peer read <id>`, `skeind peer diff <id>`, `skeind peer send <id> \"<msg>\" --wake`, or `skeind peer ask <id> \"<msg>\"`. Non-working sessions are read-only (`skeind peer list` / `read` / `diff`)."
+		default:
+			hint = "Read-only awareness (ambient_read): inspect siblings (working or non-working) via `skeind peer list`, `skeind peer read <id>`, or `skeind peer diff <id>`, or leave a silent note to a working sibling via `skeind peer send <id> \"<msg>\"` (wake disabled)."
+		}
 	}
 	hintBlock := "<collaboration_hint>" + hint + "</collaboration_hint>\n"
 

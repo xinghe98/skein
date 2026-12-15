@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -2563,5 +2564,118 @@ func TestEphemeralRoleSubagentFileRollupAndParentSiblingOverlap(t *testing.T) {
 	preXML := srv.PeerPresence().BuildAmbientPreamble(ctx, parentA.ID, proj.ID, protocol.PeerDefaultTokenCap)
 	if strings.Contains(preXML, "<overlaps") {
 		t.Fatalf("expected no stale <overlaps> in idle parentA's next-turn preamble, got:\n%s", preXML)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// 16. Ephemeral Child Anti-Recursion: Never Mount `skein_peer` MCP Server
+// -----------------------------------------------------------------------------
+
+func TestEphemeralChildNeverMountsPeerMCPServer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	drv.SetSupportsMCP(true)
+	drv.SetModels([]protocol.ModelInfo{
+		{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", Default: true, Efforts: []string{"medium", "high"}},
+		{ID: "gpt-5-mini", DisplayName: "GPT-5 Mini", Efforts: []string{"low", "medium"}},
+	})
+
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		SkipCatalogPrewarm: true,
+		ModelRoles: map[string]protocol.ModelRoleConfig{
+			protocol.BuiltinRoleTask: {
+				Harness: protocol.HarnessCodex,
+				Model:   "gpt-5-mini",
+				Effort:  "low",
+				When:    "Ephemeral leaf worker",
+			},
+		},
+	})
+	fakeSkeind := filepath.Join(t.TempDir(), "skeind")
+	srv.PeerAuth().SetSkeindBin(fakeSkeind)
+
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "eph-no-mcp"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID,
+		Policy:    ptrMode(protocol.PeerPolicyAutoCollaborate),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy.set: %v", err)
+	}
+
+	// Non-ephemeral parent mounts `skein_peer` MCP server and receives ZERO peer_awareness on solo Turn 1.
+	var parent protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "MCP-Parent", Harness: protocol.HarnessCodex,
+	}, &parent); err != nil {
+		t.Fatalf("session.create parent: %v", err)
+	}
+	hParent := drv.HandleForSession(parent.ID)
+	if len(hParent.cfg.MCPServers) != 1 || hParent.cfg.MCPServers[0].Name != daemon.PeerMCPServerName {
+		t.Fatalf("expected non-ephemeral parent to mount skein_peer MCP, got %#v", hParent.cfg.MCPServers)
+	}
+
+	var tParent daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: parent.ID, Prompt: "Delegate small task"},
+	}, &tParent); err != nil {
+		t.Fatalf("turn.start parent: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, tParent.TurnID)
+	if len(hParent.TurnRequests()[0].Attachments) != 0 {
+		t.Fatalf("expected ZERO attachments on MCP-mounted solo parent turn, got %+v", hParent.TurnRequests()[0].Attachments)
+	}
+
+	// Spawn ephemeral child via role `task` -> MUST NOT mount `skein_peer` MCP server!
+	peerParent := dialLocalRPC(t, ctx, srv, hParent.extraEnv["SKEIN_PEER_TOKEN"])
+	drv.SetHoldNewTurns(true)
+	var spawnRes protocol.PeerSpawnResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Role:   protocol.BuiltinRoleTask,
+		Title:  "Ephemeral-No-MCP",
+		Prompt: "Run a quick check",
+	}, &spawnRes); err != nil {
+		t.Fatalf("peer.spawn task: %v", err)
+	}
+	drv.SetHoldNewTurns(false)
+
+	child := spawnRes.Session
+	if !child.Ephemeral {
+		t.Fatalf("expected task child to be ephemeral, got %+v", child)
+	}
+	hChild := drv.HandleForSession(child.ID)
+	if hChild == nil {
+		t.Fatal("expected live handle for ephemeral child")
+	}
+	t.Cleanup(func() {
+		hChild.SetHoldTurns(false)
+		hChild.ReleaseAllTurns()
+	})
+	if len(hChild.cfg.MCPServers) != 0 {
+		t.Fatalf("ephemeral child session MUST NEVER mount skein_peer MCP server, got %#v", hChild.cfg.MCPServers)
+	}
+
+	// Explicit non-ephemeral CreateSession with Ephemeral=true directly via RPC also never mounts MCP.
+	var directEph protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID,
+		Title:     "Direct-Ephemeral",
+		Harness:   protocol.HarnessCodex,
+		Ephemeral: true,
+	}, &directEph); err != nil {
+		t.Fatalf("session.create direct ephemeral: %v", err)
+	}
+	hDirectEph := drv.HandleForSession(directEph.ID)
+	if len(hDirectEph.cfg.MCPServers) != 0 {
+		t.Fatalf("direct ephemeral session MUST NEVER mount skein_peer MCP server, got %#v", hDirectEph.cfg.MCPServers)
 	}
 }

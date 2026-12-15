@@ -45,6 +45,8 @@ func main() {
 		switch os.Args[1] {
 		case "peer":
 			os.Exit(runPeerCLI(os.Args[2:]))
+		case "mcp-peer":
+			os.Exit(runMCPPeerCLI(os.Args[2:]))
 		case "updates":
 			os.Exit(runUpdatesCLI(os.Args[2:]))
 		}

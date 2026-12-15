@@ -73,6 +73,10 @@ func handoffCursorKeyForHarness(harness protocol.HarnessKind) string {
 // every harness subprocess launched by Orchestrator.
 type SessionEnvBuilder func(sessionID, projectID string) map[string]string
 
+// SessionMCPBuilder builds session-scoped stdio MCP servers mounted natively by
+// MCP-capable harness adapters (e.g., ACP harnesses and Codex app-server).
+type SessionMCPBuilder func(sessionID, projectID string) []adapter.MCPServerConfig
+
 // PeerAwarenessProvider compiles an incremental <skein_workspace_peers> delta block
 // for a session turn, returning "" when disabled or unchanged.
 type PeerAwarenessProvider interface {
@@ -81,6 +85,10 @@ type PeerAwarenessProvider interface {
 
 type peerAwarenessPreparer interface {
 	prepareAmbientPreamble(ctx context.Context, sessionID, projectID string, tokenCap int) (string, func())
+}
+
+type peerAwarenessOptionsPreparer interface {
+	PrepareAmbientPreambleWithOptions(ctx context.Context, sessionID, projectID string, opts AmbientPreambleOptions) (string, func())
 }
 
 type worktreeBaselineMarker interface {
@@ -143,6 +151,7 @@ type liveSession struct {
 	worktreePath    string
 	harness         protocol.HarnessKind
 	handle          adapter.SessionHandle
+	peerMCPMounted  bool
 
 	mu                sync.Mutex
 	activeTurn        *turnState
@@ -217,6 +226,7 @@ type Orchestrator struct {
 
 	peerHooksMu              sync.RWMutex
 	sessionEnvBuilder        SessionEnvBuilder
+	sessionMCPBuilder        SessionMCPBuilder
 	peerAwareness            PeerAwarenessProvider
 	sessionMentionResolver   SessionMentionResolver
 	onSessionClosed          func(sessionID string)
@@ -262,6 +272,7 @@ type OrchestratorConfig struct {
 	OnHarnessesUpdated     func([]protocol.HarnessInfo)
 	OnSessionTurnStarted   func(projectID string)
 	SessionEnvBuilder      SessionEnvBuilder
+	SessionMCPBuilder      SessionMCPBuilder
 	PeerAwarenessProvider  PeerAwarenessProvider
 	SessionMentionResolver SessionMentionResolver
 	OnSessionClosed        func(sessionID string)
@@ -300,6 +311,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		onHarnessesUpdated:     cfg.OnHarnessesUpdated,
 		onSessionTurnStarted:   cfg.OnSessionTurnStarted,
 		sessionEnvBuilder:      cfg.SessionEnvBuilder,
+		sessionMCPBuilder:      cfg.SessionMCPBuilder,
 		peerAwareness:          cfg.PeerAwarenessProvider,
 		sessionMentionResolver: cfg.SessionMentionResolver,
 		onSessionClosed:        cfg.OnSessionClosed,
@@ -404,6 +416,14 @@ func (o *Orchestrator) SetSessionEnvBuilder(fn SessionEnvBuilder) {
 	o.peerHooksMu.Unlock()
 }
 
+// SetSessionMCPBuilder installs the builder that supplies session-scoped MCP server
+// configs for non-ephemeral harness subprocesses.
+func (o *Orchestrator) SetSessionMCPBuilder(fn SessionMCPBuilder) {
+	o.peerHooksMu.Lock()
+	o.sessionMCPBuilder = fn
+	o.peerHooksMu.Unlock()
+}
+
 // SetPeerAwarenessProvider installs the provider that compiles incremental ambient peer XML.
 func (o *Orchestrator) SetPeerAwarenessProvider(p PeerAwarenessProvider) {
 	o.peerHooksMu.Lock()
@@ -467,11 +487,16 @@ func (o *Orchestrator) buildSessionConfig(
 	model string,
 	reasoningEffort string,
 	accessMode protocol.AccessMode,
+	ephemeral bool,
 	sink adapter.EventSink,
 ) adapter.SessionConfig {
-	var extraEnv map[string]string
+	var (
+		extraEnv   map[string]string
+		mcpServers []adapter.MCPServerConfig
+	)
 	o.peerHooksMu.RLock()
 	envBuilder := o.sessionEnvBuilder
+	mcpBuilder := o.sessionMCPBuilder
 	o.peerHooksMu.RUnlock()
 	if envBuilder != nil {
 		if built := envBuilder(sessionID, projectID); len(built) > 0 {
@@ -479,6 +504,12 @@ func (o *Orchestrator) buildSessionConfig(
 			for k, v := range built {
 				extraEnv[k] = v
 			}
+		}
+	}
+	// Anti-recursion & isolation: never mount skein_peer MCP servers into ephemeral worker sessions.
+	if !ephemeral && mcpBuilder != nil {
+		if built := mcpBuilder(sessionID, projectID); len(built) > 0 {
+			mcpServers = cloneMCPServerConfigs(built)
 		}
 	}
 	return adapter.SessionConfig{
@@ -489,10 +520,44 @@ func (o *Orchestrator) buildSessionConfig(
 		ReasoningEffort: reasoningEffort,
 		AccessMode:      accessMode,
 		ExtraEnv:        extraEnv,
+		MCPServers:      mcpServers,
 		BinaryOverride:  o.binaryOverrides[strings.ToLower(string(harness))],
 		Sink:            sink,
 		Approvals:       o.approvals,
 	}
+}
+
+func cloneMCPServerConfigs(in []adapter.MCPServerConfig) []adapter.MCPServerConfig {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]adapter.MCPServerConfig, len(in))
+	for i, srv := range in {
+		cp := adapter.MCPServerConfig{
+			Name:    srv.Name,
+			Command: srv.Command,
+			Args:    slices.Clone(srv.Args),
+		}
+		if len(srv.Env) > 0 {
+			cp.Env = make(map[string]string, len(srv.Env))
+			for k, v := range srv.Env {
+				cp.Env[k] = v
+			}
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func isPeerMCPMounted(handle adapter.SessionHandle) bool {
+	if handle == nil {
+		return false
+	}
+	p, ok := handle.(adapter.MCPMountStatusProvider)
+	if !ok {
+		return false
+	}
+	return slices.Contains(p.MountedMCPServers(), PeerMCPServerName)
 }
 
 // RegisterDriver installs or replaces a harness Driver by its Kind().
@@ -1885,6 +1950,7 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 		sess.Model,
 		sess.ReasoningEffort,
 		sess.AccessMode,
+		params.Ephemeral,
 		sink,
 	)
 
@@ -1904,6 +1970,7 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 	}
 
 	ls.handle = handle
+	ls.peerMCPMounted = isPeerMCPMounted(handle)
 
 	sess.Capabilities = handle.Capabilities()
 	if sess.Model == "" {
@@ -2282,7 +2349,9 @@ func (o *Orchestrator) startTurnOnLive(
 	// scoped task prompts/attachments (and explicit pendingHandoff if queued), never
 	// workspace peer preambles or full project memory dumps.
 	if !ls.ephemeral {
-		ambientXML, commitAmbient = o.prepareAmbientPreamble(ctx, sessionID, ls.projectID)
+		ambientXML, commitAmbient = o.prepareAmbientPreamble(ctx, sessionID, ls.projectID, AmbientPreambleOptions{
+			MCPToolsMounted: ls.peerMCPMounted,
+		})
 		memXML, memDigest = o.prepareProjectMemoriesPreamble(ctx, ls)
 	}
 
@@ -2382,17 +2451,25 @@ func (o *Orchestrator) prepareProjectMemoriesPreamble(ctx context.Context, ls *l
 	return xml, digest
 }
 
-func (o *Orchestrator) prepareAmbientPreamble(ctx context.Context, sessionID, projectID string) (string, func()) {
+func (o *Orchestrator) prepareAmbientPreamble(
+	ctx context.Context,
+	sessionID string,
+	projectID string,
+	opts AmbientPreambleOptions,
+) (string, func()) {
 	o.peerHooksMu.RLock()
 	provider := o.peerAwareness
 	o.peerHooksMu.RUnlock()
 	if provider == nil {
 		return "", nil
 	}
-	if prep, ok := provider.(peerAwarenessPreparer); ok {
-		return prep.prepareAmbientPreamble(ctx, sessionID, projectID, 0)
+	if prepOpts, ok := provider.(peerAwarenessOptionsPreparer); ok {
+		return prepOpts.PrepareAmbientPreambleWithOptions(ctx, sessionID, projectID, opts)
 	}
-	return provider.BuildAmbientPreamble(ctx, sessionID, projectID, 0), nil
+	if prep, ok := provider.(peerAwarenessPreparer); ok {
+		return prep.prepareAmbientPreamble(ctx, sessionID, projectID, opts.TokenCap)
+	}
+	return provider.BuildAmbientPreamble(ctx, sessionID, projectID, opts.TokenCap), nil
 }
 
 const (
@@ -4039,6 +4116,7 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 		targetModel,
 		effectiveEffort,
 		sess.AccessMode,
+		sess.Ephemeral,
 		sink,
 	))
 	if err != nil {
@@ -4055,6 +4133,7 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 	}
 
 	ls.handle = newHandle
+	ls.peerMCPMounted = isPeerMCPMounted(newHandle)
 	sess.Harness = params.Harness
 	if targetModel == "" {
 		targetModel = resolveHandleActiveModel(newHandle)
@@ -4266,6 +4345,7 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 			sess.Model,
 			sess.ReasoningEffort,
 			sess.AccessMode,
+			sess.Ephemeral,
 			sink,
 		))
 	}
@@ -4280,6 +4360,7 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 			sess.Model,
 			sess.ReasoningEffort,
 			sess.AccessMode,
+			sess.Ephemeral,
 			sink,
 		))
 	}
@@ -4301,6 +4382,7 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 		branch = strings.TrimSpace(proj.DefaultBranch)
 	}
 	ls.handle = newHandle
+	ls.peerMCPMounted = isPeerMCPMounted(newHandle)
 	sess.WorktreeID = targetWT
 	sess.Capabilities = newHandle.Capabilities()
 	if sess.Model == "" {
@@ -4963,6 +5045,7 @@ func (o *Orchestrator) ensureLiveSession(ctx context.Context, sessionID string) 
 		sess.Model,
 		sess.ReasoningEffort,
 		sess.AccessMode,
+		sess.Ephemeral,
 		sink,
 	))
 	if err != nil {
@@ -4970,6 +5053,7 @@ func (o *Orchestrator) ensureLiveSession(ctx context.Context, sessionID string) 
 	}
 
 	ls.handle = handle
+	ls.peerMCPMounted = isPeerMCPMounted(handle)
 	sess.Capabilities = handle.Capabilities()
 	if sess.Model == "" {
 		if resolved := resolveHandleActiveModel(handle); resolved != "" {

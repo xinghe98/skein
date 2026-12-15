@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -95,6 +96,84 @@ func AppServerArgsForEnv(extraEnv map[string]string) []string {
 		args = append(args, "-c", fmt.Sprintf("shell_environment_policy.set.%s=%s", key, strconv.Quote(val)))
 	}
 	return args
+}
+
+// AppServerArgsForSession returns AppServerArgsForEnv plus `-c mcp_servers.<name>.*`
+// entries for every valid stdio MCP server in mcpServers. Server names and env keys are
+// validated against [A-Za-z0-9_-] to prevent TOML key-path injection, and SKEIN_PEER_TOKEN
+// is explicitly filtered so secrets never appear on CLI argv.
+func AppServerArgsForSession(extraEnv map[string]string, mcpServers []adapter.MCPServerConfig) []string {
+	args := AppServerArgsForEnv(extraEnv)
+	mcpArgs, _ := buildCodexMCPServerArgs(mcpServers)
+	return append(args, mcpArgs...)
+}
+
+func isValidCodexTOMLKeySegment(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isLetter && !isDigit && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func formatCodexTOMLStringArray(items []string) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	var b strings.Builder
+	b.WriteByte('[')
+	for i, item := range items {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.Quote(item))
+	}
+	b.WriteByte(']')
+	return b.String()
+}
+
+func buildCodexMCPServerArgs(mcpServers []adapter.MCPServerConfig) (args []string, mounted []string) {
+	if len(mcpServers) == 0 {
+		return nil, nil
+	}
+	for _, srv := range mcpServers {
+		name := srv.Name
+		cmd := strings.TrimSpace(srv.Command)
+		if !isValidCodexTOMLKeySegment(name) || cmd == "" {
+			continue
+		}
+		args = append(args,
+			"-c", fmt.Sprintf("mcp_servers.%s.command=%s", name, strconv.Quote(cmd)),
+			"-c", fmt.Sprintf("mcp_servers.%s.args=%s", name, formatCodexTOMLStringArray(srv.Args)),
+		)
+		if len(srv.Env) > 0 {
+			keys := make([]string, 0, len(srv.Env))
+			for k := range srv.Env {
+				if strings.EqualFold(strings.TrimSpace(k), "SKEIN_PEER_TOKEN") {
+					continue
+				}
+				if !isValidCodexTOMLKeySegment(k) {
+					continue
+				}
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			for _, k := range keys {
+				args = append(args, "-c", fmt.Sprintf("mcp_servers.%s.env.%s=%s", name, k, strconv.Quote(srv.Env[k])))
+			}
+		}
+		if !slices.Contains(mounted, name) {
+			mounted = append(mounted, name)
+		}
+	}
+	return args, mounted
 }
 
 // Kind returns protocol.HarnessCodex.
@@ -201,7 +280,7 @@ func (d *Driver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (a
 
 	proc, err := adapter.StartProcess(adapter.ProcessSpec{
 		Binary: bin,
-		Args:   AppServerArgsForEnv(cfg.ExtraEnv),
+		Args:   AppServerArgsForSession(cfg.ExtraEnv, cfg.MCPServers),
 		Dir:    cfg.WorktreePath,
 		Env:    adapter.BuildHeadlessEnv(nil, cfg.ExtraEnv),
 	})

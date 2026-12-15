@@ -355,6 +355,16 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	})
 
 	orch.SetSessionEnvBuilder(srv.peerAuth.BuildSessionEnv)
+	orch.SetSessionMCPBuilder(func(sessionID, projectID string) []adapter.MCPServerConfig {
+		polCtx, cancel := context.WithTimeout(orch.bgCtx, 2*time.Second)
+		defer cancel()
+		pol := srv.peerCoord.ResolveEffectivePolicy(polCtx, projectID)
+		cfg, ok := srv.peerAuth.BuildMCPServerConfig(sessionID, projectID, pol.Policy)
+		if !ok {
+			return nil
+		}
+		return []adapter.MCPServerConfig{cfg}
+	})
 	orch.SetPeerAwarenessProvider(srv.peerPresence)
 	orch.SetSessionMentionResolver(srv.peerCoord)
 	orch.SetOnEphemeralChildTornDown(srv.peerCoord.HandleEphemeralChildTornDown)

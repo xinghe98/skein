@@ -11,9 +11,16 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+
+	"github.com/xinghe98/skein/internal/adapter"
+	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 const (
+	// PeerMCPServerName is the canonical MCP server name mounted natively by
+	// MCP-capable harness adapters (ACP and Codex app-server).
+	PeerMCPServerName = "skein_peer"
+
 	peerTokenPrefix = "skp_"
 	peerTokenBytes  = 32 // 256-bit random secret -> 64 hex chars
 	peerTokenLength = len(peerTokenPrefix) + peerTokenBytes*2
@@ -177,6 +184,43 @@ func (m *PeerAuthManager) BuildSessionEnv(sessionID, projectID string) map[strin
 		}
 	}
 	return env
+}
+
+// BuildMCPServerConfig constructs the session-scoped `skein_peer` stdio MCP server config
+// (`skeind mcp-peer`) when peer policy is enabled and both the `skeind` executable and
+// 0600 per-session credential file are available.
+//
+// Security invariant: SKEIN_PEER_TOKEN is intentionally omitted from Env; `skeind mcp-peer`
+// reads the scoped bearer secret directly from the owner-only SKEIN_PEER_CRED_FILE so the
+// token never appears in ACP session frames or Codex `-c` CLI arguments.
+func (m *PeerAuthManager) BuildMCPServerConfig(
+	sessionID string,
+	projectID string,
+	policy protocol.PeerPolicyMode,
+) (adapter.MCPServerConfig, bool) {
+	if m == nil || !policy.Valid() || policy == protocol.PeerPolicyOff {
+		return adapter.MCPServerConfig{}, false
+	}
+	skeindBin := m.resolveSkeindBin()
+	if skeindBin == "" {
+		return adapter.MCPServerConfig{}, false
+	}
+	cred, credPath, err := m.IssueForSession(sessionID, projectID)
+	if err != nil || strings.TrimSpace(credPath) == "" {
+		return adapter.MCPServerConfig{}, false
+	}
+	return adapter.MCPServerConfig{
+		Name:    PeerMCPServerName,
+		Command: skeindBin,
+		Args:    []string{"mcp-peer"},
+		Env: map[string]string{
+			"SKEIN_PEER_CRED_FILE": credPath,
+			"SKEIN_PEER_ADDR":      cred.Addr,
+			"SKEIN_SESSION_ID":     cred.SessionID,
+			"SKEIN_PROJECT_ID":     cred.ProjectID,
+			"SKEIN_PEER_POLICY":    string(policy),
+		},
+	}, true
 }
 
 func (m *PeerAuthManager) resolveSkeindBin() string {
