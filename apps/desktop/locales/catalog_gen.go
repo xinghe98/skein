@@ -7802,6 +7802,18 @@ func (msgs Messages) AutocompleteSessionsSection() string {
 	return Catalog.Format(msgs.locale, "autocompleteSessionsSection", nil)
 }
 
+// AutocompleteSectionRoles says "Roles"
+// in the language the app shows.
+func AutocompleteSectionRoles() string {
+	return i18n.Say(func(l string) string { return In(l).AutocompleteSectionRoles() })
+}
+
+// AutocompleteSectionRoles says "Roles"
+// in the language of msgs.
+func (msgs Messages) AutocompleteSectionRoles() string {
+	return Catalog.Format(msgs.locale, "autocompleteSectionRoles", nil)
+}
+
 // AutocompleteFilesSection says "Files"
 // in the language the app shows.
 func AutocompleteFilesSection() string {
@@ -7932,6 +7944,18 @@ func AutocompleteBadgeModified() string {
 // in the language of msgs.
 func (msgs Messages) AutocompleteBadgeModified() string {
 	return Catalog.Format(msgs.locale, "autocompleteBadgeModified", nil)
+}
+
+// AutocompleteBadgeRole says "Role"
+// in the language the app shows.
+func AutocompleteBadgeRole() string {
+	return i18n.Say(func(l string) string { return In(l).AutocompleteBadgeRole() })
+}
+
+// AutocompleteBadgeRole says "Role"
+// in the language of msgs.
+func (msgs Messages) AutocompleteBadgeRole() string {
+	return Catalog.Format(msgs.locale, "autocompleteBadgeRole", nil)
 }
 
 // AutocompleteSessionFilesCount says "{count, plural, one {# file} other {# files}}"
@@ -15586,52 +15610,4 @@ func ComposerCreatingNamedWorktreeSession(branch string, harness string) string 
 // in the language of msgs.
 func (msgs Messages) ComposerCreatingNamedWorktreeSession(branch string, harness string) string {
 	return Catalog.Format(msgs.locale, "composerCreatingNamedWorktreeSession", map[string]any{"branch": branch, "harness": harness})
-}
-
-// ModelPickerRolesLabel says "Roles"
-// in the language the app shows.
-func ModelPickerRolesLabel() string {
-	return i18n.Say(func(l string) string { return In(l).ModelPickerRolesLabel() })
-}
-
-// ModelPickerRolesLabel says "Roles"
-// in the language of msgs.
-func (msgs Messages) ModelPickerRolesLabel() string {
-	return Catalog.Format(msgs.locale, "modelPickerRolesLabel", nil)
-}
-
-// ActionDescSelectRole says "Switch active model role"
-// in the language the app shows.
-func ActionDescSelectRole() string {
-	return i18n.Say(func(l string) string { return In(l).ActionDescSelectRole() })
-}
-
-// ActionDescSelectRole says "Switch active model role"
-// in the language of msgs.
-func (msgs Messages) ActionDescSelectRole() string {
-	return Catalog.Format(msgs.locale, "actionDescSelectRole", nil)
-}
-
-// ToastRoleSwitched says "Switched to role {role} ({target})."
-// in the language the app shows.
-func ToastRoleSwitched(role string, target string) string {
-	return i18n.Say(func(l string) string { return In(l).ToastRoleSwitched(role, target) })
-}
-
-// ToastRoleSwitched says "Switched to role {role} ({target})."
-// in the language of msgs.
-func (msgs Messages) ToastRoleSwitched(role string, target string) string {
-	return Catalog.Format(msgs.locale, "toastRoleSwitched", map[string]any{"role": role, "target": target})
-}
-
-// ModelPickerRoleChipTooltip says "Role: {role} · {summary}"
-// in the language the app shows.
-func ModelPickerRoleChipTooltip(role string, summary string) string {
-	return i18n.Say(func(l string) string { return In(l).ModelPickerRoleChipTooltip(role, summary) })
-}
-
-// ModelPickerRoleChipTooltip says "Role: {role} · {summary}"
-// in the language of msgs.
-func (msgs Messages) ModelPickerRoleChipTooltip(role string, summary string) string {
-	return Catalog.Format(msgs.locale, "modelPickerRoleChipTooltip", map[string]any{"role": role, "summary": summary})
 }

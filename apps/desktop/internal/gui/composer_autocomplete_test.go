@@ -26,6 +26,7 @@ type acMockServer struct {
 	worktrees    map[string][]protocol.WorktreeInfo
 	sessions     map[string][]protocol.Session
 	presences    map[string][]protocol.PeerPresence
+	roles        []protocol.ResolvedModelRole
 	filesByWT    map[string][]string
 	commandsByID map[string][]protocol.SlashCommand
 	filesCalls   []protocol.ListWorktreeFilesParams
@@ -93,6 +94,27 @@ func (m *acMockServer) pushCommandsUpdated(sessionID string, cmds []protocol.Sla
 		return
 	}
 	notif, err := protocol.NewNotification(protocol.NotifyEvent, env)
+	if err != nil {
+		return
+	}
+	raw, err := json.Marshal(notif)
+	if err != nil {
+		return
+	}
+	_ = srv.WriteFrame(context.Background(), raw)
+}
+
+func (m *acMockServer) pushRolesUpdated(roles []protocol.ResolvedModelRole) {
+	m.mu.Lock()
+	m.roles = append([]protocol.ResolvedModelRole(nil), roles...)
+	srv := m.activeSrv
+	m.mu.Unlock()
+	if srv == nil {
+		return
+	}
+	notif, err := protocol.NewNotification(protocol.NotifyRolesUpdated, protocol.RolesUpdatedPayload{
+		Roles: roles,
+	})
 	if err != nil {
 		return
 	}
@@ -292,6 +314,13 @@ func (m *acMockServer) serve(s *pipeJSONStream) {
 				ProjectID: p.ProjectID,
 				Peers:     peers,
 			})
+		case protocol.MethodRolesList:
+			m.mu.Lock()
+			roles := append([]protocol.ResolvedModelRole(nil), m.roles...)
+			m.mu.Unlock()
+			sendOK(reqID, protocol.RolesListResult{
+				Roles: roles,
+			})
 		case protocol.MethodSessionCommands:
 			var p protocol.ListSessionCommandsParams
 			_ = json.Unmarshal(req.Params, &p)
@@ -344,6 +373,9 @@ func setupACTestAppWithServer(t *testing.T, srv *acMockServer, locale string, wi
 		}
 		_, _ = pool.ListSessions(ctx, "host-ac", p.ID, false)
 		_, _ = pool.ListPeers(ctx, "host-ac", protocol.PeerListParams{ProjectID: p.ID})
+	}
+	if len(srv.roles) > 0 {
+		_, _ = pool.ListRoles(ctx, "host-ac", false)
 	}
 
 	app := gui.New(gui.Options{
@@ -1163,5 +1195,316 @@ func TestComposerAtSessionAutocompleteDuplicateTitleAndUnbracketedID(t *testing.
 	if gotAtts[0].Kind != protocol.ContextAttachmentSession || gotAtts[0].Path != "sess-dup-222222" || gotAtts[0].Content != "API Cleanup" ||
 		gotAtts[1].Kind != protocol.ContextAttachmentSession || gotAtts[1].Path != "sess-dup-111111" || gotAtts[1].Content != "API Cleanup" {
 		t.Fatalf("unexpected disambiguated/unbracketed session attachments: %+v", gotAtts)
+	}
+}
+
+func testDelegatableACRoles() []protocol.ResolvedModelRole {
+	return []protocol.ResolvedModelRole{
+		{
+			Name:            protocol.BuiltinRoleDefault,
+			Builtin:         true,
+			Configured:      true,
+			Target:          protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.3-codex", Effort: "medium"},
+			EffectiveTarget: protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.3-codex", Effort: "medium"},
+			Available:       true,
+		},
+		{
+			Name:            protocol.BuiltinRoleTask,
+			Builtin:         true,
+			Configured:      true,
+			Target:          protocol.ModelRoleTarget{Harness: protocol.HarnessDroid, Model: "deepseek-v4.1-flash-1017"},
+			EffectiveTarget: protocol.ModelRoleTarget{Harness: protocol.HarnessDroid, Model: "deepseek-v4.1-flash-1017"},
+			Available:       true,
+			When:            "Routine subtasks and quick searches",
+			Ephemeral:       true,
+		},
+		{
+			Name:            protocol.BuiltinRoleReview,
+			Builtin:         true,
+			Configured:      true,
+			Target:          protocol.ModelRoleTarget{Harness: protocol.HarnessOMP, Model: "anthropic/claude-sonnet-4-5", Effort: "high"},
+			EffectiveTarget: protocol.ModelRoleTarget{Harness: protocol.HarnessOMP, Model: "anthropic/claude-sonnet-4-5", Effort: "high"},
+			Available:       true,
+			AccessMode:      protocol.AccessPlan,
+			When:            "Read-only code review",
+			Ephemeral:       true,
+		},
+		{
+			Name:              protocol.BuiltinRolePlan,
+			Builtin:           true,
+			Configured:        false,
+			Available:         false,
+			UnavailableReason: "not_configured",
+			AccessMode:        protocol.AccessPlan,
+		},
+		{
+			Name:            "auditor",
+			Builtin:         false,
+			Configured:      true,
+			Target:          protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.2-codex", Effort: "high"},
+			EffectiveTarget: protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.2-codex", Effort: "high"},
+			Available:       true,
+			When:            "Security and architecture audit",
+			Ephemeral:       true,
+		},
+		{
+			Name:              "offline_agy",
+			Builtin:           false,
+			Configured:        true,
+			Target:            protocol.ModelRoleTarget{Harness: protocol.HarnessAntigravity, Model: "gemini-4-neon"},
+			EffectiveTarget:   protocol.ModelRoleTarget{Harness: protocol.HarnessAntigravity, Model: "gemini-4-neon"},
+			Available:         false,
+			UnavailableReason: "harness_unavailable",
+		},
+	}
+}
+
+func TestComposerAtAutocompleteStrictOrderSessionsRolesFilesAndSubmit(t *testing.T) {
+	srv := newMultiSessionACMockServer()
+	srv.roles = testDelegatableACRoles()
+
+	srv, app, tt, cleanup := setupACTestAppWithServer(t, srv, "en-US", 1360, 860, "sess-ac-1")
+	defer cleanup()
+
+	tt.Type("i")
+	tt.Type("@")
+	// 2 sibling sessions + 3 delegatable roles (task, review, auditor) + 5 workspace files = 10 items.
+	waitForACItems(t, tt, app, "file", 10)
+	if app.ComposerAutocompleteCount() != 10 {
+		t.Fatalf("expected exactly 10 @ items (2 sessions + 3 roles + 5 files), got %d", app.ComposerAutocompleteCount())
+	}
+
+	// Default, unconfigured plan, and unavailable offline_agy roles MUST be excluded.
+	for _, hidden := range []string{"@default", "@plan", "@offline_agy"} {
+		if _, ok := tt.AccessByRole(ui.RoleListItem, hidden); ok {
+			t.Fatalf("non-delegatable role %q must not appear in @ autocomplete", hidden)
+		}
+	}
+
+	// Verify all three section headers exist.
+	sessHdr, ok := tt.AccessByRole(ui.RoleHeading, "Sessions")
+	if !ok {
+		t.Fatalf("expected Sessions section heading; access=%+v", tt.AccessAll())
+	}
+	rolesHdr, ok := tt.AccessByRole(ui.RoleHeading, "Roles")
+	if !ok {
+		t.Fatalf("expected Roles section heading; access=%+v", tt.AccessAll())
+	}
+	filesHdr, ok := tt.AccessByRole(ui.RoleHeading, "Files")
+	if !ok {
+		t.Fatalf("expected Files section heading; access=%+v", tt.AccessAll())
+	}
+
+	// Verify strict vertical order: Sessions -> Roles -> Files!
+	sess2Acc, ok := tt.AccessByRole(ui.RoleListItem, "File Link UI Optimization")
+	if !ok {
+		t.Fatal("missing sibling session File Link UI Optimization")
+	}
+	sess3Acc, ok := tt.AccessByRole(ui.RoleListItem, "Auth Refactor")
+	if !ok {
+		t.Fatal("missing sibling session Auth Refactor")
+	}
+	taskAcc, ok := tt.AccessByRole(ui.RoleListItem, "@task")
+	if !ok {
+		t.Fatalf("missing role @task; access=%+v", tt.AccessAll())
+	}
+	reviewAcc, ok := tt.AccessByRole(ui.RoleListItem, "@review")
+	if !ok {
+		t.Fatalf("missing role @review; access=%+v", tt.AccessAll())
+	}
+	auditorAcc, ok := tt.AccessByRole(ui.RoleListItem, "@auditor")
+	if !ok {
+		t.Fatalf("missing role @auditor; access=%+v", tt.AccessAll())
+	}
+	file1Acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/tls.go")
+	if !ok {
+		t.Fatalf("missing file internal/transport/tls.go; access=%+v", tt.AccessAll())
+	}
+
+	if !(sessHdr.Bounds.Y < sess2Acc.Bounds.Y &&
+		sess2Acc.Bounds.Y < sess3Acc.Bounds.Y &&
+		sess3Acc.Bounds.Y < rolesHdr.Bounds.Y &&
+		rolesHdr.Bounds.Y < taskAcc.Bounds.Y &&
+		taskAcc.Bounds.Y < reviewAcc.Bounds.Y &&
+		reviewAcc.Bounds.Y < auditorAcc.Bounds.Y &&
+		auditorAcc.Bounds.Y < filesHdr.Bounds.Y &&
+		filesHdr.Bounds.Y < file1Acc.Bounds.Y) {
+		t.Fatalf("strict Sessions -> Roles -> Files vertical order violated: sessHdr=%.1f sess2=%.1f sess3=%.1f rolesHdr=%.1f task=%.1f review=%.1f auditor=%.1f filesHdr=%.1f file1=%.1f",
+			sessHdr.Bounds.Y, sess2Acc.Bounds.Y, sess3Acc.Bounds.Y, rolesHdr.Bounds.Y,
+			taskAcc.Bounds.Y, reviewAcc.Bounds.Y, auditorAcc.Bounds.Y, filesHdr.Bounds.Y, file1Acc.Bounds.Y)
+	}
+
+	// Verify target summary & badges for role rows.
+	if !tt.HasText("droid/deepseek-v4.1-flash-1017 · Routine subtasks and quick searches") {
+		t.Fatalf("expected @task secondary target+when summary; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Role") || !tt.HasText("plan") {
+		t.Fatalf("expected role badges 'Role' and 'plan'; texts=%v", tt.Texts())
+	}
+
+	// Verify keyboard Down navigation traverses Sessions -> Roles -> Files in exact order.
+	tt.Key(0, ui.KeyDown) // index 1: sess-ac-3
+	tt.Key(0, ui.KeyDown) // index 2: @task
+	tt.Frame()
+	if acc, ok := tt.AccessByRole(ui.RoleListItem, "@task"); !ok || !acc.Selected {
+		t.Fatalf("expected 2x Down to select @task right after Sessions; ok=%v acc=%+v", ok, acc)
+	}
+	tt.Key(0, ui.KeyDown) // index 3: @review
+	tt.Key(0, ui.KeyDown) // index 4: @auditor
+	tt.Key(0, ui.KeyDown) // index 5: internal/transport/tls.go
+	tt.Frame()
+	if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/tls.go"); !ok || !acc.Selected {
+		t.Fatalf("expected Down past @auditor to land on first file row; ok=%v acc=%+v", ok, acc)
+	}
+
+	// Verify filtering by when, harness, and role name.
+	tt.Type("security") // matches @auditor via When
+	tt.Frame()
+	if app.ComposerAutocompleteCount() != 1 {
+		t.Fatalf("expected 1 match for @security (auditor via When), got %d", app.ComposerAutocompleteCount())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "@auditor"); !ok {
+		t.Fatal("expected @auditor to match When query @security")
+	}
+
+	for range len("security") {
+		tt.Key(0, ui.KeyBackspace)
+	}
+	tt.Type("droid") // matches @task via Harness
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "@task"); !ok {
+		t.Fatalf("expected @task to match harness query @droid; texts=%v", tt.Texts())
+	}
+
+	for range len("droid") {
+		tt.Key(0, ui.KeyBackspace)
+	}
+	tt.Type("tas") // matches @task via Name prefix without matching sibling sessions
+	tt.Frame()
+	if acc, ok := tt.AccessByRole(ui.RoleListItem, "@task"); !ok || !acc.Selected {
+		t.Fatalf("expected @task selected first for @tas; ok=%v acc=%+v", ok, acc)
+	}
+
+	// Accept @task with Tab -> inserts "@task ", closes popover, restores IME.
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if app.IsComposerAutocompleteOpen() {
+		t.Fatal("expected autocomplete closed after accepting @task with Tab")
+	}
+	if got := app.ComposerDraft(); got != "@task " {
+		t.Fatalf("expected draft \"@task \", got %q", got)
+	}
+	if app.Vim().IsASCIIGuardActive() || !app.Vim().InputMethodEnabled() {
+		t.Fatalf("expected ASCII guard cleared & IME restored after accepting @task")
+	}
+
+	// Add prompt text + file mention + submit -> turn.start gets ContextAttachmentRole + ContextAttachmentFile,
+	// and timeline bubble renders @task chip.
+	tt.Type("summarize @README.md")
+	tt.Key(ui.Ctrl, ui.KeyE)
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		srv.mu.Lock()
+		n := len(srv.turnCalls)
+		srv.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	srv.mu.Lock()
+	if len(srv.turnCalls) != 1 {
+		srv.mu.Unlock()
+		t.Fatalf("expected 1 turn.start call, got %d", len(srv.turnCalls))
+	}
+	gotAtts := append([]protocol.ContextAttachment(nil), srv.turnCalls[0].Attachments...)
+	srv.mu.Unlock()
+
+	if len(gotAtts) != 2 {
+		t.Fatalf("expected 2 attachments (1 role + 1 file), got %+v", gotAtts)
+	}
+	if gotAtts[0].Kind != protocol.ContextAttachmentRole ||
+		gotAtts[0].Path != "task" ||
+		gotAtts[0].Content != "droid/deepseek-v4.1-flash-1017" {
+		t.Fatalf("unexpected role attachment: %+v", gotAtts[0])
+	}
+	if gotAtts[1].Kind != protocol.ContextAttachmentFile ||
+		gotAtts[1].Path != "README.md" {
+		t.Fatalf("unexpected file attachment: %+v", gotAtts[1])
+	}
+
+	// Verify optimistic user bubble displays @task chip.
+	tt.Frame()
+	if !tt.HasText("@task") {
+		t.Fatalf("expected user bubble to render @task chip; texts=%v", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned-scope signal writes: %v", w)
+	}
+	if st := tt.StaticEffects(); len(st) > 0 {
+		t.Errorf("static effects: %v", st)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("store writes: %v", sw)
+	}
+}
+
+func TestComposerAtRoleAutocompleteZhCNAndDraftMode(t *testing.T) {
+	srv := newMultiSessionACMockServer()
+	srv.roles = testDelegatableACRoles()
+
+	srv, app, tt, cleanup := setupACTestAppWithServer(t, srv, "zh-CN", 1100, 720, "sess-ac-1")
+	defer cleanup()
+
+	// 1. Verify zh-CN localized Roles section header and badge.
+	tt.Type("i")
+	tt.Type("@")
+	waitForACItems(t, tt, app, "file", 10)
+	for _, want := range []string{"引用", "同项目会话", "角色", "文件引用", "plan"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected zh-CN autocomplete text %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleHeading, "角色"); !ok {
+		t.Fatalf("expected zh-CN Roles RoleHeading '角色'; access=%+v", tt.AccessAll())
+	}
+
+	// Dismiss and switch to Draft Mode (activeThread == nil) while keeping proj-ac selected.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if err := tt.Click("other-repo"); err != nil {
+		t.Fatalf("collapse other-repo: %v", err)
+	}
+	tt.Frame()
+	if !app.JumpToThread("host-ac", "sess-ac-1") {
+		t.Fatal("expected JumpToThread sess-ac-1 to keep proj-ac selected")
+	}
+	tt.Frame()
+	skeinBtn, ok := tt.AccessByRole(ui.RoleButton, "skein")
+	if !ok {
+		t.Fatal("missing skein project toggle button")
+	}
+	tt.ClickAt(ui.Point{X: skeinBtn.Bounds.X + skeinBtn.Bounds.W/2, Y: skeinBtn.Bounds.Y + skeinBtn.Bounds.H/2})
+	tt.Frame()
+	if app.ActiveThreadID() != "" {
+		t.Fatalf("expected Draft Mode, got activeThread=%q", app.ActiveThreadID())
+	}
+
+	tt.Type("i")
+	tt.Key(0, ui.KeyBackspace) // remove earlier '@'
+	tt.Type("@")
+	// Draft mode: all 3 sessions in proj-ac + 3 delegatable roles + 5 files = 11 items.
+	waitForACItems(t, tt, app, "file", 11)
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "@task"); !ok {
+		t.Fatalf("expected @task role available in Draft Mode; access=%+v", tt.AccessAll())
 	}
 }

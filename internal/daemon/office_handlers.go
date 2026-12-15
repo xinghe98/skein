@@ -420,7 +420,8 @@ func stripInlineBinaryAttachments(atts []protocol.ContextAttachment) []protocol.
 	}
 	var out []protocol.ContextAttachment
 	for i := range atts {
-		if strings.EqualFold(strings.TrimSpace(atts[i].Kind), protocol.ContextAttachmentSession) {
+		kind := strings.ToLower(strings.TrimSpace(atts[i].Kind))
+		if kind == protocol.ContextAttachmentSession || kind == protocol.ContextAttachmentRole {
 			continue
 		}
 		if !isInlineBinaryContent(atts[i].Content) {

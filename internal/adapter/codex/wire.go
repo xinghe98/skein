@@ -834,6 +834,9 @@ func buildTurnInputsWithImageMaterializer(
 
 func formatContextAttachmentXML(att protocol.ContextAttachment) string {
 	var attrs []string
+	if att.Kind != "" && att.Kind != "file" && att.Kind != "range" {
+		attrs = append(attrs, fmt.Sprintf("kind=%q", att.Kind))
+	}
 	if att.Path != "" {
 		attrs = append(attrs, fmt.Sprintf("path=%q", att.Path))
 	}
@@ -841,9 +844,6 @@ func formatContextAttachmentXML(att protocol.ContextAttachment) string {
 		attrs = append(attrs, fmt.Sprintf("lines=\"%d-%d\"", att.StartLine, att.EndLine))
 	} else if att.StartLine > 0 {
 		attrs = append(attrs, fmt.Sprintf("lines=\"%d\"", att.StartLine))
-	}
-	if att.Kind != "" && att.Kind != "file" && att.Kind != "range" {
-		attrs = append(attrs, fmt.Sprintf("kind=%q", att.Kind))
 	}
 	attrStr := ""
 	if len(attrs) > 0 {

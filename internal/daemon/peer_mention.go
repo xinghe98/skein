@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -27,7 +28,142 @@ type SessionMentionResolver interface {
 	ResolveSessionMention(ctx context.Context, callerSessionID, projectID, targetSessionID string, tokenCap int) string
 }
 
-var _ SessionMentionResolver = (*PeerCoordinator)(nil)
+// RoleMentionResolver resolves explicit @role ContextAttachments in compound prompts
+// into compact, policy-compliant <skein_mentioned_role> XML instructions for the harness
+// turn copy without polluting persisted timeline events.
+type RoleMentionResolver interface {
+	ResolveRoleMention(ctx context.Context, callerSessionID, projectID, roleSlug string) string
+}
+
+var (
+	_ SessionMentionResolver = (*PeerCoordinator)(nil)
+	_ RoleMentionResolver    = (*PeerCoordinator)(nil)
+)
+
+// ResolveRoleMention builds a compact, sanitized <skein_mentioned_role> XML block
+// for roleSlug within projectID, respecting the project's effective PeerPolicy and
+// live role catalog resolution.
+func (c *PeerCoordinator) ResolveRoleMention(
+	ctx context.Context,
+	_ string,
+	projectID string,
+	roleSlug string,
+) string {
+	if c == nil {
+		return ""
+	}
+	canonName := protocol.CanonicalRoleName(roleSlug)
+	if canonName == "" {
+		return ""
+	}
+	safeName := sanitizeXMLAttr(canonName)
+	projectID = strings.TrimSpace(projectID)
+
+	policy, _, err := c.EffectivePolicy(ctx, projectID)
+	if err != nil {
+		policy = c.defaultPolicy
+	}
+	if policy.Policy == protocol.PeerPolicyOff || policy.Policy == protocol.PeerPolicyAmbientRead {
+		safePol := sanitizeXMLAttr(string(policy.Policy))
+		return fmt.Sprintf(
+			`<skein_mentioned_role name=%q policy=%q delegatable="false">Subagent delegation is disabled under project peer policy (%s); handle this request directly without spawning a role subagent.</skein_mentioned_role>`,
+			safeName,
+			safePol,
+			safePol,
+		)
+	}
+
+	if c.roleMgr == nil {
+		return fmt.Sprintf(
+			`<skein_mentioned_role name=%q available="false" reason="unavailable">Model role @%s is currently unavailable; handle this directly or inform the user.</skein_mentioned_role>`,
+			safeName,
+			safeName,
+		)
+	}
+
+	roles, err := c.roleMgr.ListResolvedRoles(ctx, false)
+	if err != nil {
+		return fmt.Sprintf(
+			`<skein_mentioned_role name=%q available="false" reason="unavailable">Model role @%s could not be resolved right now; handle this directly or inform the user.</skein_mentioned_role>`,
+			safeName,
+			safeName,
+		)
+	}
+
+	var matched *protocol.ResolvedModelRole
+	for i := range roles {
+		if protocol.CanonicalRoleName(roles[i].Name) == canonName {
+			matched = &roles[i]
+			break
+		}
+	}
+	if matched == nil {
+		return fmt.Sprintf(
+			`<skein_mentioned_role name=%q available="false" reason="not_found">Model role @%s is not configured; handle this directly or inform the user.</skein_mentioned_role>`,
+			safeName,
+			safeName,
+		)
+	}
+	if !matched.Configured || !matched.Available {
+		reason := strings.TrimSpace(matched.UnavailableReason)
+		if reason == "" {
+			if !matched.Configured {
+				reason = RoleUnavailableNotConfigured
+			} else {
+				reason = "unavailable"
+			}
+		}
+		safeReason := sanitizeXMLAttr(reason)
+		return fmt.Sprintf(
+			`<skein_mentioned_role name=%q available="false" reason=%q>Model role @%s is currently unavailable (%s); handle this directly or inform the user.</skein_mentioned_role>`,
+			safeName,
+			safeReason,
+			safeName,
+			safeReason,
+		)
+	}
+
+	target := matched.EffectiveTarget.Normalized()
+	attrs := []string{
+		fmt.Sprintf("name=%q", safeName),
+		fmt.Sprintf("harness=%q", sanitizeXMLAttr(string(target.Harness))),
+	}
+	if target.Model != "" {
+		attrs = append(attrs, fmt.Sprintf("model=%q", sanitizeXMLAttr(target.Model)))
+	}
+	if target.Effort != "" {
+		attrs = append(attrs, fmt.Sprintf("effort=%q", sanitizeXMLAttr(target.Effort)))
+	}
+	if matched.AccessMode != "" {
+		attrs = append(attrs, fmt.Sprintf("access_mode=%q", sanitizeXMLAttr(string(matched.AccessMode))))
+	}
+	attrs = append(attrs, fmt.Sprintf("ephemeral=%q", strconv.FormatBool(matched.Ephemeral)))
+
+	var b strings.Builder
+	b.WriteString("<skein_mentioned_role ")
+	b.WriteString(strings.Join(attrs, " "))
+	b.WriteString(">\n")
+	if when := compactHandoffText(matched.When, protocol.MaxRoleWhenRunes); when != "" {
+		b.WriteString("<when>")
+		b.WriteString(escapeRoleMentionTagBreakout(when))
+		b.WriteString("</when>\n")
+	}
+	_, _ = fmt.Fprintf(
+		&b,
+		"<dispatch>The user explicitly invoked @%s. Delegate the requested subtask(s) via skeind peer spawn --role %s --prompt \"<self-contained task>\" --wait.</dispatch>\n",
+		safeName,
+		safeName,
+	)
+	b.WriteString("</skein_mentioned_role>")
+	return b.String()
+}
+
+func escapeRoleMentionTagBreakout(s string) string {
+	if s == "" {
+		return ""
+	}
+	return strings.ReplaceAll(s, "</skein_mentioned_role>", `<\/skein_mentioned_role>`)
+}
 
 // ResolveSessionMention builds a sanitized, token-bounded <skein_mentioned_session> XML
 // snapshot for targetSessionID strictly within projectID, respecting the project's

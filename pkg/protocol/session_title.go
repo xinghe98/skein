@@ -129,7 +129,7 @@ func DeriveSessionAutoTitle(prompt string, attachments []ContextAttachment, loca
 			hasSession = true
 			continue
 		}
-		if kind == "peer_awareness" {
+		if kind == ContextAttachmentRole || kind == "peer_awareness" {
 			continue
 		}
 		if p := strings.TrimSpace(att.Path); p != "" && firstFile == "" {

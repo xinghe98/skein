@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,9 +79,8 @@ type sessionHandle struct {
 	unexpectedDisconnectEmitted bool
 	suppressReplay              bool
 
-	acpSessionID      acp.SessionId
-	mountedMCPServers []string
-	agentCaps         acp.AgentCapabilities
+	acpSessionID    acp.SessionId
+	agentCaps       acp.AgentCapabilities
 	sessionSteering bool
 	promptSteers    bool
 	caps            protocol.Capabilities
@@ -135,7 +133,6 @@ var (
 	_ adapter.ActiveModelProvider    = (*sessionHandle)(nil)
 	_ adapter.ModelCatalogObserver   = (*sessionHandle)(nil)
 	_ adapter.CommandCatalogObserver = (*sessionHandle)(nil)
-	_ adapter.MCPMountStatusProvider = (*sessionHandle)(nil)
 )
 
 func startACPSession(
@@ -315,71 +312,8 @@ func startACPSession(
 	return s, nil
 }
 
-func buildACPMcpServers(servers []adapter.MCPServerConfig) []acp.McpServer {
-	if len(servers) == 0 {
-		return []acp.McpServer{}
-	}
-	out := make([]acp.McpServer, 0, len(servers))
-	for _, srv := range servers {
-		name := strings.TrimSpace(srv.Name)
-		cmd := strings.TrimSpace(srv.Command)
-		if name == "" || cmd == "" {
-			continue
-		}
-		args := make([]string, len(srv.Args))
-		copy(args, srv.Args)
-
-		env := make([]acp.EnvVariable, 0, len(srv.Env))
-		if len(srv.Env) > 0 {
-			keys := make([]string, 0, len(srv.Env))
-			for k := range srv.Env {
-				trimmedKey := strings.TrimSpace(k)
-				if trimmedKey == "" || strings.EqualFold(trimmedKey, "SKEIN_PEER_TOKEN") {
-					continue
-				}
-				keys = append(keys, k)
-			}
-			slices.Sort(keys)
-			for _, k := range keys {
-				env = append(env, acp.EnvVariable{
-					Name:  k,
-					Value: srv.Env[k],
-				})
-			}
-		}
-
-		out = append(out, acp.McpServer{
-			Stdio: &acp.McpServerStdio{
-				Name:    name,
-				Command: cmd,
-				Args:    args,
-				Env:     env,
-			},
-		})
-	}
-	return out
-}
-
-func extractACPMcpServerNames(servers []acp.McpServer) []string {
-	if len(servers) == 0 {
-		return nil
-	}
-	names := make([]string, 0, len(servers))
-	for _, srv := range servers {
-		if srv.Stdio == nil || srv.Stdio.Name == "" {
-			continue
-		}
-		if !slices.Contains(names, srv.Stdio.Name) {
-			names = append(names, srv.Stdio.Name)
-		}
-	}
-	return names
-}
-
 func (s *sessionHandle) setupOrResumeSession(ctx context.Context) error {
 	resumeToken := strings.TrimSpace(s.cfg.ResumeToken)
-	mcpServers := buildACPMcpServers(s.cfg.MCPServers)
-	mountedNames := extractACPMcpServerNames(mcpServers)
 
 	s.mu.Lock()
 	agentCaps := s.agentCaps
@@ -392,14 +326,13 @@ func (s *sessionHandle) setupOrResumeSession(ctx context.Context) error {
 			resp, err := s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
 				SessionId:  targetID,
 				Cwd:        s.cwd,
-				McpServers: mcpServers,
+				McpServers: []acp.McpServer{},
 			})
 			if err != nil {
 				return s.wrapHandshakeError("ACP session/resume failed", err)
 			}
 			s.mu.Lock()
 			s.acpSessionID = targetID
-			s.mountedMCPServers = mountedNames
 			s.applyConfigStateLocked(resp.ConfigOptions, resp.Modes)
 			s.mu.Unlock()
 			return nil
@@ -412,14 +345,13 @@ func (s *sessionHandle) setupOrResumeSession(ctx context.Context) error {
 			resp, err := s.conn.LoadSession(ctx, acp.LoadSessionRequest{
 				SessionId:  targetID,
 				Cwd:        s.cwd,
-				McpServers: mcpServers,
+				McpServers: []acp.McpServer{},
 			})
 
 			s.mu.Lock()
 			s.suppressReplay = false
 			if err == nil {
 				s.acpSessionID = targetID
-				s.mountedMCPServers = mountedNames
 				s.applyConfigStateLocked(resp.ConfigOptions, resp.Modes)
 			}
 			s.mu.Unlock()
@@ -433,7 +365,7 @@ func (s *sessionHandle) setupOrResumeSession(ctx context.Context) error {
 
 	newResp, err := s.conn.NewSession(ctx, acp.NewSessionRequest{
 		Cwd:        s.cwd,
-		McpServers: mcpServers,
+		McpServers: []acp.McpServer{},
 	})
 	if err != nil {
 		return s.wrapHandshakeError("ACP session/new failed", err)
@@ -441,7 +373,6 @@ func (s *sessionHandle) setupOrResumeSession(ctx context.Context) error {
 
 	s.mu.Lock()
 	s.acpSessionID = newResp.SessionId
-	s.mountedMCPServers = mountedNames
 	s.applyConfigStateLocked(newResp.ConfigOptions, newResp.Modes)
 	s.mu.Unlock()
 	return nil
@@ -589,16 +520,6 @@ func (s *sessionHandle) ActiveModel() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.model
-}
-
-// MountedMCPServers implements adapter.MCPMountStatusProvider.
-func (s *sessionHandle) MountedMCPServers() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.mountedMCPServers) == 0 {
-		return nil
-	}
-	return slices.Clone(s.mountedMCPServers)
 }
 
 // DiscoveredModels implements adapter.ModelCatalogObserver.

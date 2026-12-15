@@ -263,10 +263,11 @@ private val INLINE_IMAGE_ATTACHMENT_EXTENSIONS = setOf(
 
 /**
  * Reports whether [att] represents an image attachment suitable for inline thumbnail preview.
- * Session mentions (`kind == "session"`) are never treated as images.
+ * Session mentions (`kind == "session"`) and role mentions (`kind == "role"`) are never treated as images.
  */
 internal fun isImageContextAttachment(att: ContextAttachment): Boolean {
     if (att.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true)) return false
+    if (att.kind.equals(ProtocolConstants.CONTEXT_ATTACHMENT_ROLE, ignoreCase = true)) return false
     if (att.kind.equals("image", ignoreCase = true)) return true
     if (att.content.trimStart().startsWith("data:image/", ignoreCase = true)) return true
     val ext = att.path.substringAfterLast('.', "").lowercase()

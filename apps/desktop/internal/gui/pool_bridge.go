@@ -3854,6 +3854,14 @@ func formatTimelineAttachmentChips(atts []protocol.ContextAttachment, anns []pro
 			out = append(out, "◈ @"+label)
 			continue
 		}
+		if strings.EqualFold(strings.TrimSpace(a.Kind), protocol.ContextAttachmentRole) {
+			roleName := protocol.CanonicalRoleName(a.Path)
+			if roleName == "" {
+				continue
+			}
+			out = append(out, "@"+roleName)
+			continue
+		}
 		p := strings.TrimSpace(a.Path)
 		if p == "" {
 			continue

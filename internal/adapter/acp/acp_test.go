@@ -271,11 +271,8 @@ type mockACPAgent struct {
 	initCalls     int
 	lastInitReq   acp.InitializeRequest
 	newCalls      int
-	lastNewReq    acp.NewSessionRequest
 	resumeCalls   int
-	lastResumeReq acp.ResumeSessionRequest
 	loadCalls     int
-	lastLoadReq   acp.LoadSessionRequest
 	cancelCalls   int
 	lastPromptReq acp.PromptRequest
 
@@ -390,10 +387,9 @@ func (a *mockACPAgent) Logout(context.Context, acp.LogoutRequest) (acp.LogoutRes
 	return acp.LogoutResponse{}, nil
 }
 
-func (a *mockACPAgent) NewSession(ctx context.Context, params acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+func (a *mockACPAgent) NewSession(ctx context.Context, _ acp.NewSessionRequest) (acp.NewSessionResponse, error) {
 	a.mu.Lock()
 	a.newCalls++
-	a.lastNewReq = params
 	opts := a.buildConfigOptionsLocked()
 	cmds := slices.Clone(a.emitCommandsOnNew)
 	conn := a.conn
@@ -420,11 +416,10 @@ func (a *mockACPAgent) NewSession(ctx context.Context, params acp.NewSessionRequ
 	}, nil
 }
 
-func (a *mockACPAgent) ResumeSession(_ context.Context, params acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
+func (a *mockACPAgent) ResumeSession(_ context.Context, _ acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.resumeCalls++
-	a.lastResumeReq = params
 	return acp.ResumeSessionResponse{
 		ConfigOptions: a.buildConfigOptionsLocked(),
 	}, nil
@@ -433,7 +428,6 @@ func (a *mockACPAgent) ResumeSession(_ context.Context, params acp.ResumeSession
 func (a *mockACPAgent) LoadSession(ctx context.Context, params acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
 	a.mu.Lock()
 	a.loadCalls++
-	a.lastLoadReq = params
 	conn := a.conn
 	opts := a.buildConfigOptionsLocked()
 	loadCmds := slices.Clone(a.emitCommandsLoad)
@@ -5766,227 +5760,60 @@ func TestACPBridgeNormalizesAndDeduplicatesWindowsLeadingSlashPathsEndToEnd(t *t
 	}
 }
 
-func TestACPNativeMCPServerMountingAndSerialization(t *testing.T) {
-	// 1. Empty / invalid inputs must still produce non-nil empty []acp.McpServer{} so JSON encodes [].
-	emptyBuilt := buildACPMcpServers(nil)
-	if emptyBuilt == nil || len(emptyBuilt) != 0 {
-		t.Fatalf("expected non-nil empty []acp.McpServer{}, got %#v", emptyBuilt)
-	}
-	emptyReqRaw, err := json.Marshal(acp.NewSessionRequest{Cwd: "/tmp", McpServers: emptyBuilt})
-	if err != nil {
-		t.Fatalf("marshal empty NewSessionRequest: %v", err)
-	}
-	if !strings.Contains(string(emptyReqRaw), `"mcpServers":[]`) {
-		t.Fatalf("expected empty mcpServers to serialize as [], got: %s", string(emptyReqRaw))
+func TestACPBuildPromptBlocksRoleAttachmentNeverReadsDisk(t *testing.T) {
+	workDir := t.TempDir()
+	// Create an on-disk file literally named "task" to verify ContextAttachmentRole
+	// NEVER opens workspace files or emits file:// ResourceBlocks/ResourceLinks.
+	if err := os.WriteFile(filepath.Join(workDir, "task"), []byte("TOP_SECRET_DISK_FILE"), 0o600); err != nil {
+		t.Fatalf("write decoy task file: %v", err)
 	}
 
-	invalidBuilt := buildACPMcpServers([]adapter.MCPServerConfig{
-		{Name: "", Command: "/usr/bin/skeind"},
-		{Name: "missing_cmd", Command: "   "},
-	})
-	if invalidBuilt == nil || len(invalidBuilt) != 0 {
-		t.Fatalf("expected non-nil empty slice when all entries invalid, got %#v", invalidBuilt)
-	}
-
-	// 2. Nil Args & Env normalize to non-nil [], env sorted lexicographically, SKEIN_PEER_TOKEN stripped.
-	built := buildACPMcpServers([]adapter.MCPServerConfig{
-		{Name: "", Command: "/ignored"},
-		{
-			Name:    "skein_peer",
-			Command: "/opt/skein/skeind",
-			Args:    []string{"mcp-peer"},
-			Env: map[string]string{
-				"SKEIN_SESSION_ID":     "sess-acp-mcp",
-				"SKEIN_PEER_CRED_FILE": "/tmp/run/peer_sess-acp-mcp.json",
-				"SKEIN_PEER_ADDR":      "http://127.0.0.1:41234",
-				"SKEIN_PROJECT_ID":     "proj-acp",
-				"SKEIN_PEER_POLICY":    "auto_collaborate",
-				"SKEIN_PEER_TOKEN":     "skp_must_never_leak",
-				"   ":                  "ignored-empty-key",
+	req := adapter.TurnRequest{
+		TurnID: "turn-role-mention",
+		Prompt: "First design the API, then ask @task to implement tests",
+		Attachments: []protocol.ContextAttachment{
+			{
+				Kind:    protocol.ContextAttachmentRole,
+				Path:    "task",
+				Content: `<skein_mentioned_role name="task" harness="droid" model="deepseek-v4.1-flash-1017" ephemeral="true"><dispatch>Delegate via skeind peer spawn --role task --wait.</dispatch></skein_mentioned_role>`,
 			},
-		},
-		{
-			Name:    "minimal_srv",
-			Command: "/opt/bin/minimal",
-			Args:    nil,
-			Env:     nil,
-		},
-	})
-	if len(built) != 2 {
-		t.Fatalf("expected 2 valid MCP servers, got %d: %#v", len(built), built)
-	}
-	rawJSON, err := json.Marshal(acp.NewSessionRequest{Cwd: "/tmp", McpServers: built})
-	if err != nil {
-		t.Fatalf("marshal NewSessionRequest with MCP servers: %v", err)
-	}
-	rawStr := string(rawJSON)
-	if strings.Contains(rawStr, "SKEIN_PEER_TOKEN") || strings.Contains(rawStr, "skp_must_never_leak") {
-		t.Fatalf("secret token leaked into ACP MCP server JSON: %s", rawStr)
-	}
-	if strings.Contains(rawStr, `"args":null`) || strings.Contains(rawStr, `"env":null`) {
-		t.Fatalf("args/env must never serialize as null: %s", rawStr)
-	}
-	gotEnv := built[0].Stdio.Env
-	wantEnvOrder := []string{
-		"SKEIN_PEER_ADDR",
-		"SKEIN_PEER_CRED_FILE",
-		"SKEIN_PEER_POLICY",
-		"SKEIN_PROJECT_ID",
-		"SKEIN_SESSION_ID",
-	}
-	if len(gotEnv) != len(wantEnvOrder) {
-		t.Fatalf("expected %d env vars, got %#v", len(wantEnvOrder), gotEnv)
-	}
-	for i, k := range wantEnvOrder {
-		if gotEnv[i].Name != k {
-			t.Fatalf("env[%d].Name = %q, want %q (all=%#v)", i, gotEnv[i].Name, k, gotEnv)
-		}
-	}
-	if built[1].Stdio.Args == nil || built[1].Stdio.Env == nil {
-		t.Fatalf("expected non-nil empty Args and Env for minimal_srv, got %#v", built[1].Stdio)
-	}
-
-	mcpConfigs := []adapter.MCPServerConfig{
-		{Name: "", Command: "/skip-me"},
-		{
-			Name:    "skein_peer",
-			Command: "/opt/skein/skeind",
-			Args:    []string{"mcp-peer"},
-			Env: map[string]string{
-				"SKEIN_PEER_CRED_FILE": "/tmp/run/peer_1.json",
-				"SKEIN_PEER_POLICY":    "auto_collaborate",
+			{
+				Kind:    protocol.ContextAttachmentRole,
+				Path:    "task",
+				Content: "",
 			},
 		},
 	}
 
-	verifyMounted := func(t *testing.T, h adapter.SessionHandle, want []string) {
-		t.Helper()
-		p, ok := h.(adapter.MCPMountStatusProvider)
-		if !ok {
-			t.Fatal("ACP session handle must implement adapter.MCPMountStatusProvider")
-		}
-		got := p.MountedMCPServers()
-		if !slices.Equal(got, want) {
-			t.Fatalf("MountedMCPServers() = %v, want %v", got, want)
-		}
-		if len(got) > 0 {
-			got[0] = "mutated-by-caller"
-			if again := p.MountedMCPServers(); !slices.Equal(again, want) {
-				t.Fatalf("MountedMCPServers() must return defensive copy; got %v after mutation", again)
+	for _, embedded := range []bool{true, false} {
+		t.Run(fmt.Sprintf("EmbeddedContext=%v", embedded), func(t *testing.T) {
+			blocks := buildPromptBlocks(workDir, acp.PromptCapabilities{
+				EmbeddedContext: embedded,
+				Image:           true,
+			}, req)
+
+			if len(blocks) != 3 {
+				t.Fatalf("expected 3 blocks (2 role attachments + prompt), got %d", len(blocks))
 			}
-		}
+
+			for i := 0; i < 2; i++ {
+				if blocks[i].Resource != nil || blocks[i].ResourceLink != nil || blocks[i].Image != nil || blocks[i].Text == nil {
+					t.Fatalf("role attachment[%d] must be XML TextBlock (EmbeddedContext=%v), got %+v", i, embedded, blocks[i])
+				}
+				txt := blocks[i].Text.Text
+				if strings.Contains(txt, "TOP_SECRET_DISK_FILE") || strings.Contains(txt, "file://") {
+					t.Fatalf("role attachment[%d] must NEVER read disk or emit file:// URI, got: %q", i, txt)
+				}
+				if !strings.Contains(txt, `<context_attachment kind="role" path="task">`) {
+					t.Fatalf("role attachment[%d] missing expected XML header, got: %q", i, txt)
+				}
+			}
+			if !strings.Contains(blocks[0].Text.Text, `<skein_mentioned_role name="task"`) {
+				t.Fatalf("hydrated role attachment content lost: %q", blocks[0].Text.Text)
+			}
+			if blocks[1].Text.Text != `<context_attachment kind="role" path="task"></context_attachment>` {
+				t.Fatalf("empty-content role attachment must not read disk file 'task', got: %q", blocks[1].Text.Text)
+			}
+		})
 	}
-
-	// 3. End-to-end session/new passes McpServers and reports MountedMCPServers().
-	t.Run("session_new", func(t *testing.T) {
-		agent := newMockACPAgent()
-		drv := NewAntigravityDriver("").(*Driver)
-		drv.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
-			return newPipeTransport(agent), nil
-		}
-		h, err := drv.StartSession(context.Background(), adapter.SessionConfig{
-			SessionID:    "sess-new-mcp",
-			WorktreePath: t.TempDir(),
-			MCPServers:   mcpConfigs,
-		})
-		if err != nil {
-			t.Fatalf("StartSession(new): %v", err)
-		}
-		defer func() { _ = h.Close() }()
-
-		verifyMounted(t, h, []string{"skein_peer"})
-		agent.mu.Lock()
-		gotServers := agent.lastNewReq.McpServers
-		agent.mu.Unlock()
-		if len(gotServers) != 1 || gotServers[0].Stdio == nil ||
-			gotServers[0].Stdio.Name != "skein_peer" ||
-			gotServers[0].Stdio.Command != "/opt/skein/skeind" ||
-			!slices.Equal(gotServers[0].Stdio.Args, []string{"mcp-peer"}) {
-			t.Fatalf("unexpected session/new McpServers: %#v", gotServers)
-		}
-	})
-
-	// 4. End-to-end session/resume passes McpServers and reports MountedMCPServers().
-	t.Run("session_resume", func(t *testing.T) {
-		agent := newMockACPAgent()
-		agent.enableResume = true
-		drv := NewOpenCodeDriver("").(*Driver)
-		drv.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
-			return newPipeTransport(agent), nil
-		}
-		h, err := drv.StartSession(context.Background(), adapter.SessionConfig{
-			SessionID:    "sess-resume-mcp",
-			ResumeToken:  "ses_prev_resume",
-			WorktreePath: t.TempDir(),
-			MCPServers:   mcpConfigs,
-		})
-		if err != nil {
-			t.Fatalf("StartSession(resume): %v", err)
-		}
-		defer func() { _ = h.Close() }()
-
-		verifyMounted(t, h, []string{"skein_peer"})
-		agent.mu.Lock()
-		gotServers := agent.lastResumeReq.McpServers
-		resumeCalls := agent.resumeCalls
-		agent.mu.Unlock()
-		if resumeCalls != 1 || len(gotServers) != 1 || gotServers[0].Stdio == nil || gotServers[0].Stdio.Name != "skein_peer" {
-			t.Fatalf("unexpected session/resume McpServers (calls=%d): %#v", resumeCalls, gotServers)
-		}
-	})
-
-	// 5. End-to-end session/load passes McpServers and reports MountedMCPServers().
-	t.Run("session_load", func(t *testing.T) {
-		agent := newMockACPAgent()
-		agent.enableResume = false
-		agent.enableLoadSession = true
-		drv := NewDroidDriver("").(*Driver)
-		drv.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
-			return newPipeTransport(agent), nil
-		}
-		h, err := drv.StartSession(context.Background(), adapter.SessionConfig{
-			SessionID:    "sess-load-mcp",
-			ResumeToken:  "ses_prev_load",
-			WorktreePath: t.TempDir(),
-			MCPServers:   mcpConfigs,
-		})
-		if err != nil {
-			t.Fatalf("StartSession(load): %v", err)
-		}
-		defer func() { _ = h.Close() }()
-
-		verifyMounted(t, h, []string{"skein_peer"})
-		agent.mu.Lock()
-		gotServers := agent.lastLoadReq.McpServers
-		loadCalls := agent.loadCalls
-		agent.mu.Unlock()
-		if loadCalls != 1 || len(gotServers) != 1 || gotServers[0].Stdio == nil || gotServers[0].Stdio.Name != "skein_peer" {
-			t.Fatalf("unexpected session/load McpServers (calls=%d): %#v", loadCalls, gotServers)
-		}
-	})
-
-	// 6. Empty MCPServers passes non-nil [] and reports empty MountedMCPServers().
-	t.Run("session_new_empty_mcp", func(t *testing.T) {
-		agent := newMockACPAgent()
-		drv := NewAntigravityDriver("").(*Driver)
-		drv.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
-			return newPipeTransport(agent), nil
-		}
-		h, err := drv.StartSession(context.Background(), adapter.SessionConfig{
-			SessionID:    "sess-empty-mcp",
-			WorktreePath: t.TempDir(),
-		})
-		if err != nil {
-			t.Fatalf("StartSession(empty): %v", err)
-		}
-		defer func() { _ = h.Close() }()
-
-		verifyMounted(t, h, nil)
-		agent.mu.Lock()
-		gotServers := agent.lastNewReq.McpServers
-		agent.mu.Unlock()
-		if gotServers == nil || len(gotServers) != 0 {
-			t.Fatalf("expected non-nil empty McpServers slice on session/new, got %#v", gotServers)
-		}
-	})
 }

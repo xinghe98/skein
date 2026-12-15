@@ -70,6 +70,7 @@ import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.GppGood
 import androidx.compose.material.icons.outlined.GppMaybe
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -147,12 +148,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -3498,6 +3496,19 @@ fun ThreadWorkspaceScreen(
                                         composerText = nextText
                                         dismissedAutocompleteText = null
                                     },
+                                    roles = resolvedHostState?.roles.orEmpty(),
+                                    onSelectRole = { selectedRole ->
+                                        val canonical = ModelRoleRules.canonicalRoleName(selectedRole.name)
+                                        if (canonical.isNotEmpty()) {
+                                            val nextText = replaceAutocompleteToken(
+                                                composerText = composerText,
+                                                activeTrigger = activeTrigger,
+                                                replacement = "@$canonical ",
+                                            ) ?: return@ComposerAutocompleteTray
+                                            composerText = nextText
+                                            dismissedAutocompleteText = null
+                                        }
+                                    },
                                 )
 
                                 val sessionContextUsage = remember(
@@ -3513,20 +3524,6 @@ fun ThreadWorkspaceScreen(
                                         harnesses = resolvedHostState?.harnesses.orEmpty(),
                                         timeline = timeline,
                                         isRunning = isTurnActive,
-                                    )
-                                }
-
-                                val sessionActiveRoleName = remember(
-                                    resolvedHostState?.roles,
-                                    session.harness,
-                                    session.model,
-                                    session.reasoningEffort,
-                                ) {
-                                    resolveNonDefaultRoleBadge(
-                                        roles = resolvedHostState?.roles.orEmpty(),
-                                        harness = session.harness,
-                                        model = session.model,
-                                        effort = session.reasoningEffort,
                                     )
                                 }
 
@@ -3556,7 +3553,6 @@ fun ThreadWorkspaceScreen(
                                     harness = session.harness,
                                     modelLabel = session.model,
                                     effort = session.reasoningEffort,
-                                    activeRoleName = sessionActiveRoleName,
                                     contextUsage = sessionContextUsage,
                                     onTextChanged = {
                                         composerText = it
@@ -3573,10 +3569,11 @@ fun ThreadWorkspaceScreen(
                                         if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
                                             focusManager.clearFocus(force = true)
                                             keyboardController?.hide()
-                                            val atts = mergeMentionedFileAttachments(
-                                                trimmed,
-                                                composerAttachments.toList(),
-                                                effectiveWorktreeFiles,
+                                            val atts = mergeComposerMentionAttachments(
+                                                text = trimmed,
+                                                existing = composerAttachments.toList(),
+                                                worktreeFiles = effectiveWorktreeFiles,
+                                                roles = resolvedHostState?.roles.orEmpty(),
                                             )
                                             autoScrollController.onUserMessageSubmitted()
                                             actions.onSubmitComposerMessage(sid, trimmed, atts)
@@ -3590,10 +3587,11 @@ fun ThreadWorkspaceScreen(
                                         if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
                                             focusManager.clearFocus(force = true)
                                             keyboardController?.hide()
-                                            val atts = mergeMentionedFileAttachments(
-                                                trimmed,
-                                                composerAttachments.toList(),
-                                                effectiveWorktreeFiles,
+                                            val atts = mergeComposerMentionAttachments(
+                                                text = trimmed,
+                                                existing = composerAttachments.toList(),
+                                                worktreeFiles = effectiveWorktreeFiles,
+                                                roles = resolvedHostState?.roles.orEmpty(),
                                             )
                                             autoScrollController.onUserMessageSubmitted()
                                             actions.onInterruptAndSend(sid, trimmed, atts)
@@ -3607,10 +3605,11 @@ fun ThreadWorkspaceScreen(
                                         if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
                                             focusManager.clearFocus(force = true)
                                             keyboardController?.hide()
-                                            val atts = mergeMentionedFileAttachments(
-                                                trimmed,
-                                                composerAttachments.toList(),
-                                                effectiveWorktreeFiles,
+                                            val atts = mergeComposerMentionAttachments(
+                                                text = trimmed,
+                                                existing = composerAttachments.toList(),
+                                                worktreeFiles = effectiveWorktreeFiles,
+                                                roles = resolvedHostState?.roles.orEmpty(),
                                             )
                                             autoScrollController.onUserMessageSubmitted()
                                             actions.onQueueTurn(sid, trimmed, atts)
@@ -3765,14 +3764,23 @@ fun ThreadWorkspaceScreen(
                     if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
                         focusManager.clearFocus(force = true)
                         keyboardController?.hide()
-                        val atts = composerAttachments.toList()
+                        val atts = mergeComposerMentionAttachments(
+                            text = trimmed,
+                            existing = composerAttachments.toList(),
+                            worktreeFiles = uiState.worktreeFiles[currentWorktreeId].orEmpty(),
+                            roles = resolvedHostState?.roles.orEmpty(),
+                        )
                         val effectivePrompt = trimmed.ifEmpty {
                             atts.joinToString(" ") { att ->
-                                if (att.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true)) {
-                                    "@${att.content.trim().ifEmpty { att.path }}"
-                                } else {
-                                    val base = att.path.substringAfterLast('/').ifBlank { att.path }
-                                    "@$base"
+                                when {
+                                    att.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true) ->
+                                        "@${att.content.trim().ifEmpty { att.path }}"
+                                    att.kind.equals(ProtocolConstants.CONTEXT_ATTACHMENT_ROLE, ignoreCase = true) ->
+                                        "@${ModelRoleRules.canonicalRoleName(att.path).ifEmpty { att.path.trim() }}"
+                                    else -> {
+                                        val base = att.path.substringAfterLast('/').ifBlank { att.path }
+                                        "@$base"
+                                    }
                                 }
                             }
                         }
@@ -4030,39 +4038,6 @@ fun ThreadWorkspaceScreen(
                 isRefreshingForHarness = { h -> uiState.isRefreshingModels(resolvedHostId, h) },
                 refreshError = uiState.modelRefreshError,
                 onDismissRefreshError = actions.onClearModelRefreshError,
-                roles = resolvedHostState?.roles.orEmpty(),
-                onSelectRole = { role ->
-                    val target = role.effectiveTarget.normalized()
-                    if (session != null) {
-                        val sameHarness = target.harness.equals(session.harness, ignoreCase = true)
-                        val sameModel = target.model.equals(session.model.trim(), ignoreCase = true)
-                        val sameEffort = target.effort.equals(session.reasoningEffort.trim(), ignoreCase = true)
-                        if (!sameHarness) {
-                            actions.onSetSessionHarness(session.id, target.harness, target.model, target.effort)
-                        } else if (!sameModel || !sameEffort) {
-                            actions.onSetSessionModel(session.id, target.model, target.effort)
-                        }
-                        val nextAccessMode = role.accessMode.trim().lowercase()
-                        if (nextAccessMode.isNotEmpty() && !nextAccessMode.equals(session.accessMode.trim(), ignoreCase = true)) {
-                            actions.onSetSessionAccessMode(session.id, nextAccessMode)
-                        }
-                    } else {
-                        if (uiState.draftSession == null && resolvedProject != null) {
-                            actions.onStartDraftSession(resolvedProject.hostId, resolvedProject.id, currentWorktreeId)
-                        }
-                        actions.onUpdateDraftSession { d ->
-                            val nextAccessMode = role.accessMode.trim().lowercase().ifBlank { d.accessMode }
-                            d.copy(
-                                harness = target.harness.ifBlank { d.harness },
-                                model = target.model,
-                                reasoningEffort = target.effort,
-                                accessMode = nextAccessMode,
-                            )
-                        }
-                    }
-                    actions.onClearModelRefreshError()
-                    activeSheet = ActiveComposerSheet.NONE
-                },
             )
         }
 
@@ -4275,22 +4250,186 @@ fun ThreadWorkspaceScreen(
     }
 }
 
-private fun mergeMentionedFileAttachments(
+private val ROLE_MENTION_BOUNDARY_CATEGORIES = setOf(
+    CharCategory.START_PUNCTUATION,
+    CharCategory.END_PUNCTUATION,
+    CharCategory.INITIAL_QUOTE_PUNCTUATION,
+    CharCategory.FINAL_QUOTE_PUNCTUATION,
+    CharCategory.OTHER_PUNCTUATION,
+    CharCategory.DASH_PUNCTUATION,
+    CharCategory.CONNECTOR_PUNCTUATION,
+    CharCategory.MATH_SYMBOL,
+    CharCategory.CURRENCY_SYMBOL,
+    CharCategory.MODIFIER_SYMBOL,
+    CharCategory.OTHER_SYMBOL,
+)
+
+private fun isRoleSlugChar(ch: Char): Boolean =
+    (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '_' || ch == '-'
+
+private fun isRoleMentionLeftBoundary(ch: Char): Boolean {
+    if (ch.isWhitespace()) return true
+    if (ch == '[' || ch == '/' || ch == '\\' || ch == '.' || ch == '_' || ch == '-' || ch == '+' || ch == '@') {
+        return false
+    }
+    if (ch.isLetterOrDigit()) return false
+    return ch.category in ROLE_MENTION_BOUNDARY_CATEGORIES
+}
+
+private fun isRoleMentionRightBoundary(ch: Char): Boolean {
+    if (ch.isWhitespace()) return true
+    if (ch == '/' || ch == '\\' || ch == '.' || ch == '_' || ch == '-' || ch == '@') {
+        return false
+    }
+    if (ch.isLetterOrDigit()) return false
+    return ch.category in ROLE_MENTION_BOUNDARY_CATEGORIES
+}
+
+private fun maskBracketAndQuotedMentions(text: String): CharArray {
+    val chars = text.toCharArray()
+    var i = 0
+    while (i < chars.size - 1) {
+        if (chars[i] == '@' && (chars[i + 1] == '[' || chars[i + 1] == '"')) {
+            val closeChar = if (chars[i + 1] == '[') ']' else '"'
+            var j = i + 2
+            var foundClose = -1
+            while (j < chars.size) {
+                val c = chars[j]
+                if (c == '\n' || c == '\r') break
+                if (c == closeChar) {
+                    foundClose = j
+                    break
+                }
+                j++
+            }
+            if (foundClose >= 0) {
+                for (k in i..foundClose) {
+                    chars[k] = ' '
+                }
+                i = foundClose + 1
+                continue
+            }
+        }
+        i++
+    }
+    return chars
+}
+
+private data class ExtractedRoleMentions(
+    val attachments: List<ContextAttachment>,
+    val textWithoutRoleTokens: String,
+)
+
+private fun extractRoleMentionsWithMask(
+    text: String,
+    roles: List<ResolvedModelRole>,
+): ExtractedRoleMentions {
+    if (text.isEmpty() || !text.contains('@') || roles.isEmpty()) {
+        return ExtractedRoleMentions(emptyList(), text)
+    }
+    val delegatableByName = LinkedHashMap<String, ResolvedModelRole>()
+    ModelRoleRules.delegatableRoles(roles).forEach { role ->
+        if (role.name !in delegatableByName) {
+            delegatableByName[role.name] = role
+        }
+    }
+    if (delegatableByName.isEmpty()) {
+        return ExtractedRoleMentions(emptyList(), text)
+    }
+
+    val masked = maskBracketAndQuotedMentions(text)
+    val remainingForFiles = text.toCharArray()
+    val attachments = ArrayList<ContextAttachment>()
+    val seenRoles = HashSet<String>()
+
+    var i = 0
+    while (i < masked.size) {
+        if (masked[i] != '@') {
+            i++
+            continue
+        }
+        val leftOk = i == 0 || isRoleMentionLeftBoundary(masked[i - 1])
+        var slugEnd = i + 1
+        while (slugEnd < masked.size && isRoleSlugChar(masked[slugEnd])) {
+            slugEnd++
+        }
+        if (!leftOk || slugEnd == i + 1) {
+            i = slugEnd.coerceAtLeast(i + 1)
+            continue
+        }
+        val rightOk = slugEnd == masked.size || isRoleMentionRightBoundary(masked[slugEnd])
+        if (!rightOk) {
+            i = slugEnd
+            continue
+        }
+        val rawSlug = masked.concatToString(startIndex = i + 1, endIndex = slugEnd)
+        val canonicalSlug = ModelRoleRules.canonicalRoleName(rawSlug)
+        val matchedRole = delegatableByName[canonicalSlug]
+        if (matchedRole != null) {
+            if (seenRoles.add(matchedRole.name)) {
+                attachments += ContextAttachment(
+                    kind = ProtocolConstants.CONTEXT_ATTACHMENT_ROLE,
+                    path = matchedRole.name,
+                    content = ModelRoleRules.formatRoleTargetSummary(matchedRole.effectiveTarget),
+                )
+            }
+            for (k in i until slugEnd) {
+                remainingForFiles[k] = ' '
+            }
+        }
+        i = slugEnd
+    }
+
+    return ExtractedRoleMentions(
+        attachments = attachments,
+        textWithoutRoleTokens = remainingForFiles.concatToString(),
+    )
+}
+
+/**
+ * Extracts standalone `@<role>` mentions from composer text matching delegatable host roles
+ * (Desktop parity: masks `@[...]` and `@"..."` spans, enforces strict left/right boundaries,
+ * resolves legacy `fast` -> `task`, and deduplicates by canonical role slug).
+ */
+internal fun extractRoleMentionAttachments(
+    text: String,
+    roles: List<ResolvedModelRole>,
+): List<ContextAttachment> = extractRoleMentionsWithMask(text, roles).attachments
+
+internal fun mergeComposerMentionAttachments(
     text: String,
     existing: List<ContextAttachment>,
     worktreeFiles: List<String>,
+    roles: List<ResolvedModelRole>,
 ): List<ContextAttachment> {
-    val mentions = extractFileMentions(text)
-    if (mentions.isEmpty()) return existing
+    val (roleAttachments, textWithoutRoles) = extractRoleMentionsWithMask(text, roles)
+    val mentions = extractFileMentions(textWithoutRoles)
+    if (roleAttachments.isEmpty() && mentions.isEmpty()) return existing
+
     val out = existing.toMutableList()
-    val knownFiles = worktreeFiles.toSet()
-    for (mention in mentions) {
-        val matched = when {
-            mention in knownFiles -> mention
-            else -> worktreeFiles.firstOrNull { it.endsWith("/$mention", ignoreCase = true) || it.equals(mention, ignoreCase = true) }
-        } ?: continue
-        if (out.none { it.kind.equals(ProtocolConstants.ATTACHMENT_FILE, ignoreCase = true) && it.path == matched }) {
-            out += ContextAttachment(kind = ProtocolConstants.ATTACHMENT_FILE, path = matched)
+    for (roleAtt in roleAttachments) {
+        val canonical = ModelRoleRules.canonicalRoleName(roleAtt.path)
+        val alreadyPresent = out.any {
+            it.kind.equals(ProtocolConstants.CONTEXT_ATTACHMENT_ROLE, ignoreCase = true) &&
+                ModelRoleRules.canonicalRoleName(it.path) == canonical
+        }
+        if (!alreadyPresent) {
+            out += roleAtt
+        }
+    }
+
+    if (mentions.isNotEmpty() && worktreeFiles.isNotEmpty()) {
+        val knownFiles = worktreeFiles.toSet()
+        for (mention in mentions) {
+            val matched = when {
+                mention in knownFiles -> mention
+                else -> worktreeFiles.firstOrNull {
+                    it.endsWith("/$mention", ignoreCase = true) || it.equals(mention, ignoreCase = true)
+                }
+            } ?: continue
+            if (out.none { it.kind.equals(ProtocolConstants.ATTACHMENT_FILE, ignoreCase = true) && it.path == matched }) {
+                out += ContextAttachment(kind = ProtocolConstants.ATTACHMENT_FILE, path = matched)
+            }
         }
     }
     return out
@@ -5029,21 +5168,35 @@ private fun UserChatBubbleSurface(
                         )
                     }
                     nonImageAttachments.forEach { att ->
-                        if (att.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true)) {
-                            val label = att.content.trim().ifEmpty { att.path }
-                            SkeinPill(
-                                label = "◈ @$label",
-                                accentColor = colors.statusInfo,
-                                monospace = false,
-                            )
-                        } else {
-                            val base = att.path.substringAfterLast('/').ifBlank { att.path }
-                            val label = if (att.startLine > 0) "@$base:L${att.startLine}" else "@$base"
-                            SkeinPill(
-                                label = label,
-                                accentColor = if (colors.isDark) colors.accent else colors.text,
-                                monospace = true,
-                            )
+                        when {
+                            att.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true) -> {
+                                val label = att.content.trim().ifEmpty { att.path }
+                                SkeinPill(
+                                    label = "◈ @$label",
+                                    accentColor = colors.statusInfo,
+                                    monospace = false,
+                                )
+                            }
+                            att.kind.equals(ProtocolConstants.CONTEXT_ATTACHMENT_ROLE, ignoreCase = true) -> {
+                                val roleSlug = ModelRoleRules.canonicalRoleName(att.path)
+                                    .ifEmpty { att.path.trim() }
+                                if (roleSlug.isNotEmpty()) {
+                                    SkeinPill(
+                                        label = "@$roleSlug",
+                                        accentColor = colors.activeControlTint,
+                                        monospace = true,
+                                    )
+                                }
+                            }
+                            else -> {
+                                val base = att.path.substringAfterLast('/').ifBlank { att.path }
+                                val label = if (att.startLine > 0) "@$base:L${att.startLine}" else "@$base"
+                                SkeinPill(
+                                    label = label,
+                                    accentColor = if (colors.isDark) colors.accent else colors.text,
+                                    monospace = true,
+                                )
+                            }
                         }
                     }
                     annotations.forEach { ann ->
@@ -6659,6 +6812,18 @@ private fun DraftWorkspaceContent(
                     onAddSessionAttachment(targetSession)
                     onTextChanged(nextText)
                 },
+                roles = roles,
+                onSelectRole = { selectedRole ->
+                    val canonical = ModelRoleRules.canonicalRoleName(selectedRole.name)
+                    if (canonical.isNotEmpty()) {
+                        val nextText = replaceAutocompleteToken(
+                            composerText = composerText,
+                            activeTrigger = activeTrigger,
+                            replacement = "@$canonical ",
+                        ) ?: return@ComposerAutocompleteTray
+                        onTextChanged(nextText)
+                    }
+                },
             )
 
             val draftContextUsage = remember(harness, draft?.model, harnesses) {
@@ -6668,17 +6833,6 @@ private fun DraftWorkspaceContent(
                     harnesses = harnesses,
                     timeline = null,
                     isRunning = false,
-                )
-            }
-
-            val draftModel = draft?.model.orEmpty()
-            val draftEffort = draft?.reasoningEffort.orEmpty()
-            val draftActiveRoleName = remember(roles, harness, draftModel, draftEffort) {
-                resolveNonDefaultRoleBadge(
-                    roles = roles,
-                    harness = harness,
-                    model = draftModel,
-                    effort = draftEffort,
                 )
             }
 
@@ -6702,9 +6856,8 @@ private fun DraftWorkspaceContent(
                 isCreatingWorktree = isCreatingWorktree,
                 movingBranchLabel = movingBranchLabel,
                 harness = harness,
-                modelLabel = draftModel,
-                effort = draftEffort,
-                activeRoleName = draftActiveRoleName,
+                modelLabel = draft?.model.orEmpty(),
+                effort = draft?.reasoningEffort.orEmpty(),
                 contextUsage = draftContextUsage,
                 onTextChanged = onTextChanged,
                 onRemoveAttachment = onRemoveAttachment,
@@ -6814,41 +6967,6 @@ private fun DraftCreatingWorktreePill(
     }
 }
 
-internal fun resolveNonDefaultRoleBadge(
-    roles: List<ResolvedModelRole>,
-    harness: String,
-    model: String,
-    effort: String,
-): String {
-    val activeRole = ModelRoleRules.matchActiveRole(roles, harness, model, effort) ?: return ""
-    val name = activeRole.name.trim()
-    if (name.isEmpty() || name.equals(ProtocolConstants.ROLE_BUILTIN_DEFAULT, ignoreCase = true)) {
-        return ""
-    }
-    return name
-}
-
-internal fun formatComposerModelChipLabel(
-    harness: String,
-    modelLabel: String,
-    effortLabel: String,
-    activeRoleName: String = "",
-): String {
-    val rolePrefix = activeRoleName.trim()
-        .takeIf { it.isNotEmpty() && !it.equals(ProtocolConstants.ROLE_BUILTIN_DEFAULT, ignoreCase = true) }
-    return buildString {
-        if (rolePrefix != null) {
-            append(rolePrefix)
-            append(" · ")
-        }
-        append(modelLabel.ifBlank { harnessShortName(harness) })
-        if (effortLabel.isNotBlank()) {
-            append(" · ")
-            append(effortLabel)
-        }
-    }
-}
-
 @Composable
 private fun ExplicitFourVerbComposer(
     text: String,
@@ -6884,7 +7002,6 @@ private fun ExplicitFourVerbComposer(
     isMovingWorktree: Boolean = false,
     isCreatingWorktree: Boolean = false,
     movingBranchLabel: String = "",
-    activeRoleName: String = "",
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -6937,31 +7054,11 @@ private fun ExplicitFourVerbComposer(
     val maskColor = colors.text.copy(alpha = 1f)
     val focusAccent = if (colors.isDark) colors.accent else tokens.primaryBtnBg
 
-    val effortLabelText = if (effort.isNotBlank()) localizedEffortLabel(effort) else ""
-    val normalizedRolePrefix = activeRoleName.trim()
-        .takeIf { it.isNotEmpty() && !it.equals(ProtocolConstants.ROLE_BUILTIN_DEFAULT, ignoreCase = true) }
-    val modelChipPlainLabel = formatComposerModelChipLabel(
-        harness = harness,
-        modelLabel = modelLabel,
-        effortLabel = effortLabelText,
-        activeRoleName = normalizedRolePrefix.orEmpty(),
-    )
-    val modelChipAnnotated = buildAnnotatedString {
-        if (normalizedRolePrefix != null) {
-            withStyle(
-                SpanStyle(
-                    color = colors.activeControlTint,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-            ) {
-                append(normalizedRolePrefix)
-            }
-            withStyle(SpanStyle(color = colors.textMuted)) {
-                append(" · ")
-            }
-            append(modelChipPlainLabel.removePrefix("$normalizedRolePrefix · "))
-        } else {
-            append(modelChipPlainLabel)
+    val modelChipLabel = buildString {
+        append(modelLabel.ifBlank { harnessShortName(harness) })
+        if (effort.isNotBlank()) {
+            append(" · ")
+            append(localizedEffortLabel(effort))
         }
     }
 
@@ -7072,19 +7169,20 @@ private fun ExplicitFourVerbComposer(
                     ) {
                         attachments.forEach { att ->
                             val isSession = att.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true)
-                            val base = if (isSession) {
-                                att.content.trim().ifEmpty { att.path }
-                            } else {
-                                att.path.substringAfterLast('/').ifBlank { att.path }
+                            val isRole = att.kind.equals(ProtocolConstants.CONTEXT_ATTACHMENT_ROLE, ignoreCase = true)
+                            val base = when {
+                                isSession -> att.content.trim().ifEmpty { att.path }
+                                isRole -> ModelRoleRules.canonicalRoleName(att.path).ifEmpty { att.path.trim() }
+                                else -> att.path.substringAfterLast('/').ifBlank { att.path }
                             }
-                            val isImg = !isSession && isImageContextAttachment(att)
-                            val isUploadedFile = !isSession && !isImg && att.content.isNotBlank()
+                            val isImg = !isSession && !isRole && isImageContextAttachment(att)
+                            val isUploadedFile = !isSession && !isRole && !isImg && att.content.isNotBlank()
                             Surface(
                                 shape = RoundedCornerShape(7.dp),
                                 color = SkeinTheme.chipBg,
                                 border = BorderStroke(
                                     0.5.dp,
-                                    if (isSession) {
+                                    if (isSession || isRole) {
                                         colors.activeControlTint.copy(alpha = 0.35f)
                                     } else {
                                         tokens.hairlineBorder
@@ -7105,6 +7203,13 @@ private fun ExplicitFourVerbComposer(
                                             tint = colors.activeControlTint,
                                             modifier = Modifier.size(12.dp),
                                         )
+                                    } else if (isRole) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Hub,
+                                            contentDescription = null,
+                                            tint = colors.activeControlTint,
+                                            modifier = Modifier.size(12.dp),
+                                        )
                                     } else if (isImg) {
                                         Icon(
                                             imageVector = Icons.Outlined.Image,
@@ -7121,17 +7226,17 @@ private fun ExplicitFourVerbComposer(
                                         )
                                     }
                                     val lineTag = when {
-                                        !isSession && att.startLine > 0 && att.endLine > att.startLine ->
+                                        !isSession && !isRole && att.startLine > 0 && att.endLine > att.startLine ->
                                             ":${att.startLine}-${att.endLine}"
-                                        !isSession && att.startLine > 0 -> ":${att.startLine}"
+                                        !isSession && !isRole && att.startLine > 0 -> ":${att.startLine}"
                                         else -> ""
                                     }
-                                    val extUpper = if (!isSession && (isImg || isUploadedFile)) {
+                                    val extUpper = if (!isSession && !isRole && (isImg || isUploadedFile)) {
                                         fileExtensionLower(base).uppercase()
                                     } else {
                                         ""
                                     }
-                                    val approxBytes = if (!isSession && att.content.isNotBlank()) {
+                                    val approxBytes = if (!isSession && !isRole && att.content.isNotBlank()) {
                                         val rawLen = att.content.substringAfter("base64,", att.content).length.toLong()
                                         if (att.content.contains(";base64,")) (rawLen * 3L) / 4L else rawLen
                                     } else {
@@ -7151,7 +7256,7 @@ private fun ExplicitFourVerbComposer(
                                     }
                                     Text(
                                         text = when {
-                                            isSession -> "@$base"
+                                            isSession || isRole -> "@$base"
                                             isImg || isUploadedFile -> if (approxBytes > 0L) {
                                                 "$base (${formatFileSizeBytes(approxBytes)})"
                                             } else {
@@ -7159,14 +7264,17 @@ private fun ExplicitFourVerbComposer(
                                             }
                                             else -> "@$base$lineTag"
                                         },
-                                        color = colors.text,
-                                        style = if (isSession) {
-                                            MaterialTheme.typography.labelSmall.copy(
+                                        color = if (isRole) colors.activeControlTint else colors.text,
+                                        style = when {
+                                            isSession -> MaterialTheme.typography.labelSmall.copy(
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Medium,
                                             )
-                                        } else {
-                                            SkeinTypographyTokens.monoSmall.copy(fontSize = 11.sp)
+                                            isRole -> SkeinTypographyTokens.monoSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            else -> SkeinTypographyTokens.monoSmall.copy(fontSize = 11.sp)
                                         },
                                         maxLines = 1,
                                         softWrap = false,
@@ -7338,7 +7446,7 @@ private fun ExplicitFourVerbComposer(
                                     size = 12.dp,
                                 )
                                 Text(
-                                    text = modelChipAnnotated,
+                                    text = modelChipLabel,
                                     color = colors.text,
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 11.5.sp,

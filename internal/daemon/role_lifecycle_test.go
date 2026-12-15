@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1403,7 +1402,8 @@ func TestLeafWorkerTokenHygieneMemoryIsolationRolesXMLAndAntiRecursion(t *testin
 		t.Fatalf("create sibling: %v", err)
 	}
 
-	// Parent Turn 1 receives compact <skein_roles> (<= 480 bytes) + <skein_project_memories>.
+	// Parent Turn 1 receives <skein_peer_tools> + <skein_project_memories> and ZERO automatic <skein_roles>!
+	// (Roles are invoked explicitly by the user via `@role`, never auto-promoted on Turn 1.)
 	if err := adminCli.Call(ctx, protocol.MethodTurnStart, protocol.StartTurnParams{
 		SessionID: parent.ID, Prompt: "plan work",
 	}, nil); err != nil {
@@ -1426,20 +1426,46 @@ func TestLeafWorkerTokenHygieneMemoryIsolationRolesXMLAndAntiRecursion(t *testin
 	if !strings.Contains(parentMemAtt, "Never introduce WebView") {
 		t.Fatalf("expected parent to receive project memories preamble, got %q", parentMemAtt)
 	}
-	rolesStart := strings.Index(parentPeerAtt, "<skein_roles")
-	rolesEnd := strings.Index(parentPeerAtt, "</skein_roles>")
-	if rolesStart < 0 || rolesEnd < 0 {
-		t.Fatalf("expected compact <skein_roles> block in parent preamble, got %q", parentPeerAtt)
+	if !strings.Contains(parentPeerAtt, "<skein_peer_tools") {
+		t.Fatalf("expected parent Turn 1 to preserve <skein_peer_tools>, got %q", parentPeerAtt)
 	}
-	rolesBlock := parentPeerAtt[rolesStart : rolesEnd+len("</skein_roles>")]
-	if len(rolesBlock) > 480 {
-		t.Fatalf("expected <skein_roles> <= 480 bytes, got %d bytes: %s", len(rolesBlock), rolesBlock)
+	if strings.Contains(parentPeerAtt, "<skein_roles") {
+		t.Fatalf("expected ZERO automatic <skein_roles> promotion on ordinary Turn 1, got %q", parentPeerAtt)
 	}
-	if !strings.Contains(rolesBlock, "- task [codex/gpt-5-mini low]") || !strings.Contains(rolesBlock, "- review [codex/gpt-5-codex high, read-only]") {
-		t.Fatalf("unexpected <skein_roles> entries: %s", rolesBlock)
+
+	// Updating roles mid-session MUST NOT auto-inject <skein_roles> on subsequent ordinary turns either.
+	var updatedRoles protocol.RolesSetResult
+	if err := adminCli.Call(ctx, protocol.MethodRolesSet, protocol.RolesSetParams{
+		Roles: map[string]protocol.ModelRoleConfig{
+			protocol.BuiltinRoleDefault: {Harness: protocol.HarnessCodex, Model: "gpt-5-codex"},
+			protocol.BuiltinRoleTask: {
+				Harness: protocol.HarnessCodex,
+				Model:   "gpt-5-mini",
+				Effort:  "medium",
+				When:    "Updated task worker",
+			},
+			protocol.BuiltinRoleReview: {
+				Harness: protocol.HarnessCodex,
+				Model:   "gpt-5-codex",
+				Effort:  "high",
+				When:    "Read-only review",
+			},
+		},
+	}, &updatedRoles); err != nil {
+		t.Fatalf("roles.set update: %v", err)
 	}
-	if strings.Contains(rolesBlock, "- default ") {
-		t.Fatalf("<skein_roles> must exclude builtin default role: %s", rolesBlock)
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, protocol.StartTurnParams{
+		SessionID: parent.ID, Prompt: "continue normal discussion",
+	}, nil); err != nil {
+		t.Fatalf("parent turn.start #2: %v", err)
+	}
+	waitForCondition(t, 4*time.Second, "parent turn #2 completes", func() bool {
+		return len(hParent.TurnRequests()) >= 2 && !srv.Orchestrator().IsSessionRunning(parent.ID)
+	})
+	for _, att := range hParent.TurnRequests()[1].Attachments {
+		if strings.Contains(att.Content, "<skein_roles") {
+			t.Fatalf("expected ZERO mid-session <skein_roles> auto-injection after roles.set, got %+v", att)
+		}
 	}
 
 	// Hold turns so ephemeral child stays alive while we test sibling visibility and anti-recursion.
@@ -2568,40 +2594,546 @@ func TestEphemeralRoleSubagentFileRollupAndParentSiblingOverlap(t *testing.T) {
 }
 
 // -----------------------------------------------------------------------------
-// 16. Ephemeral Child Anti-Recursion: Never Mount `skein_peer` MCP Server
+// 16. Track A: Explicit `@role` Direct Role Dispatch (Zero Flagship Invocation,
+//     Native Subagent Card Ordering, Context Flow-Back & Parent Context Handoff)
 // -----------------------------------------------------------------------------
 
-func TestEphemeralChildNeverMountsPeerMCPServer(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+func TestDirectRoleDispatchTrackAFullFlowAndContextFlowBack(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	drv := newPeerTestDriver(protocol.HarnessCodex, true)
-	drv.SetSupportsMCP(true)
-	drv.SetModels([]protocol.ModelInfo{
-		{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", Default: true, Efforts: []string{"medium", "high"}},
-		{ID: "gpt-5-mini", DisplayName: "GPT-5 Mini", Efforts: []string{"low", "medium"}},
+	drvParent := newPeerTestDriver(protocol.HarnessOMP, true)
+	drvParent.SetModels([]protocol.ModelInfo{
+		{ID: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6", Default: true, Efforts: []string{"medium", "high"}},
 	})
+	drvWorker := newRoleRichDriver(protocol.HarnessCodex)
+	drvWorker.SetModels([]protocol.ModelInfo{
+		{ID: "gpt-5-mini", DisplayName: "GPT-5 Mini", Default: true, Efforts: []string{"low", "medium"}},
+	})
+	drvWorker.finalReply = "Added unit tests for internal/foo.go; all checks green."
+	drvWorker.touchedFile = "internal/foo.go"
+	drvWorker.additions = 24
+	drvWorker.deletions = 2
+	drvWorker.usage = &protocol.TokenUsage{
+		InputTokens:  900,
+		OutputTokens: 280,
+	}
 
 	srv, _ := startTestServer(t, daemon.Config{
-		Drivers:            []adapter.Driver{drv},
+		Drivers:            []adapter.Driver{drvParent, drvWorker},
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
+			protocol.BuiltinRoleDefault: {
+				Harness: protocol.HarnessOMP,
+				Model:   "claude-sonnet-4-6",
+			},
 			protocol.BuiltinRoleTask: {
-				Harness: protocol.HarnessCodex,
-				Model:   "gpt-5-mini",
-				Effort:  "low",
-				When:    "Ephemeral leaf worker",
+				Harness:    protocol.HarnessCodex,
+				Model:      "gpt-5-mini",
+				Effort:     "low",
+				AccessMode: protocol.AccessAutoEdit,
+				When:       "Fast focused implementation worker",
 			},
 		},
 	})
-	fakeSkeind := filepath.Join(t.TempDir(), "skeind")
-	srv.PeerAuth().SetSkeindBin(fakeSkeind)
-
 	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
 	repo := initGitRepo(t)
 
 	var proj daemon.ProjectOpenResult
-	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "eph-no-mcp"}, &proj); err != nil {
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "direct-role-a"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+	// Explicitly keep ask_on_wake policy to verify human `@task` direct dispatch bypasses approval popup!
+	var polRes protocol.PeerPolicySetResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID,
+		Policy:    ptrMode(protocol.PeerPolicyAskOnWake),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy.set: %v", err)
+	}
+
+	var parent protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Flagship-Lead", Harness: protocol.HarnessOMP, Model: "claude-sonnet-4-6",
+	}, &parent); err != nil {
+		t.Fatalf("session.create parent: %v", err)
+	}
+	hParent := drvParent.HandleForSession(parent.ID)
+
+	// 1. Direct `@task` dispatch on Turn 1 with a forwarded `@file` attachment.
+	var turn1 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: parent.ID,
+			Prompt:    "@task 帮我给 foo.go 补单测",
+			Attachments: []protocol.ContextAttachment{
+				{Kind: protocol.ContextAttachmentRole, Path: "task", Content: "codex/gpt-5-mini · low"},
+				{Kind: "file", Path: "internal/foo.go"},
+			},
+		},
+	}, &turn1); err != nil {
+		t.Fatalf("turn.start direct @task: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, turn1.TurnID)
+
+	// Flagship parent harness MUST NOT have been invoked at all!
+	if got := len(hParent.TurnRequests()); got != 0 {
+		t.Fatalf("expected ZERO flagship parent TurnRequests on direct @task dispatch, got %d: %+v", got, hParent.TurnRequests())
+	}
+
+	// Verify child worker spawned on exact role Harness/Model/Effort/AccessMode and received clean task + file attachment.
+	drvWorker.mu.Lock()
+	if len(drvWorker.handles) != 1 {
+		drvWorker.mu.Unlock()
+		t.Fatalf("expected 1 worker handle spawned, got %d", len(drvWorker.handles))
+	}
+	hChild1 := drvWorker.handles[0]
+	drvWorker.mu.Unlock()
+
+	if hChild1.cfg.Model != "gpt-5-mini" || hChild1.cfg.ReasoningEffort != "low" || hChild1.cfg.AccessMode != protocol.AccessAutoEdit {
+		t.Fatalf("unexpected child role config: model=%q effort=%q mode=%q", hChild1.cfg.Model, hChild1.cfg.ReasoningEffort, hChild1.cfg.AccessMode)
+	}
+	hChild1.mu.Lock()
+	childReqs1 := slices.Clone(hChild1.turnReqs)
+	hChild1.mu.Unlock()
+	if len(childReqs1) != 1 {
+		t.Fatalf("expected 1 child turn request, got %d", len(childReqs1))
+	}
+	if childReqs1[0].Prompt != "帮我给 foo.go 补单测" {
+		t.Fatalf("expected clean first-turn child prompt without parent_session_context prefix, got %q", childReqs1[0].Prompt)
+	}
+	if strings.Contains(childReqs1[0].Prompt, "<parent_session_context>") {
+		t.Fatalf("Turn-1 parent must not inject <parent_session_context>, got %q", childReqs1[0].Prompt)
+	}
+	hasFileAtt := false
+	for _, att := range childReqs1[0].Attachments {
+		if att.Kind == protocol.ContextAttachmentRole {
+			t.Fatalf("role attachment must not be forwarded to child session: %+v", att)
+		}
+		if att.Kind == "file" && att.Path == "internal/foo.go" {
+			hasFileAtt = true
+		}
+	}
+	if !hasFileAtt {
+		t.Fatalf("expected non-role file attachment forwarded to child, got %+v", childReqs1[0].Attachments)
+	}
+
+	// Verify exact parent timeline sequence for turn1:
+	// EventTurnStarted -> WorkLog(running) -> WorkLog(done) -> EventMessageCompleted -> EventTurnCompleted
+	var rep protocol.ReplayEventsResult
+	if err := adminCli.Call(ctx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
+		SessionID: parent.ID,
+		Limit:     200,
+	}, &rep); err != nil {
+		t.Fatalf("events.replay parent: %v", err)
+	}
+	var (
+		seqTurnStart, seqWLRunning, seqWLDone, seqMsgDone, seqTurnDone uint64
+		startedPayload                                                 protocol.TurnStartedPayload
+		doneWL                                                         protocol.WorkLogPayload
+		msgPayload                                                     protocol.MessageCompletedPayload
+		compPayload                                                    protocol.TurnCompletedPayload
+	)
+	for _, env := range rep.Events {
+		if env.TurnID != turn1.TurnID {
+			continue
+		}
+		switch env.Type {
+		case protocol.EventTurnStarted:
+			seqTurnStart = env.Seq
+			_ = json.Unmarshal(env.Payload, &startedPayload)
+		case protocol.EventWorkLogEntry:
+			var wl protocol.WorkLogPayload
+			if json.Unmarshal(env.Payload, &wl) == nil && wl.Kind == "subagent" {
+				if wl.Status == "running" {
+					seqWLRunning = env.Seq
+				} else if wl.Status == "done" {
+					seqWLDone = env.Seq
+					doneWL = wl
+				}
+			}
+		case protocol.EventMessageCompleted:
+			seqMsgDone = env.Seq
+			_ = json.Unmarshal(env.Payload, &msgPayload)
+		case protocol.EventTurnCompleted:
+			seqTurnDone = env.Seq
+			_ = json.Unmarshal(env.Payload, &compPayload)
+		}
+	}
+	if seqTurnStart == 0 || seqWLRunning == 0 || seqWLDone == 0 || seqMsgDone == 0 || seqTurnDone == 0 {
+		t.Fatalf("missing expected direct-role timeline events: start=%d run=%d done=%d msg=%d complete=%d",
+			seqTurnStart, seqWLRunning, seqWLDone, seqMsgDone, seqTurnDone)
+	}
+	if !(seqTurnStart < seqWLRunning && seqWLRunning < seqWLDone && seqWLDone < seqMsgDone && seqMsgDone < seqTurnDone) {
+		t.Fatalf("timeline event ordering violated: start=%d run=%d done=%d msg=%d complete=%d",
+			seqTurnStart, seqWLRunning, seqWLDone, seqMsgDone, seqTurnDone)
+	}
+	if startedPayload.Prompt != "@task 帮我给 foo.go 补单测" {
+		t.Fatalf("unexpected TurnStarted prompt: %q", startedPayload.Prompt)
+	}
+	foundCleanRoleAtt := false
+	for _, att := range startedPayload.Attachments {
+		if att.Kind == protocol.ContextAttachmentRole && att.Path == "task" && att.Content == "codex/gpt-5-mini · low" {
+			foundCleanRoleAtt = true
+		}
+	}
+	if !foundCleanRoleAtt {
+		t.Fatalf("expected clean role chip in persisted EventTurnStarted, got %+v", startedPayload.Attachments)
+	}
+	if doneWL.Subagent == nil || doneWL.Subagent.Role != "task" || doneWL.Subagent.Harness != protocol.HarnessCodex || doneWL.Subagent.Model != "gpt-5-mini" {
+		t.Fatalf("unexpected settled subagent worklog: %+v", doneWL)
+	}
+	if msgPayload.Role != protocol.RoleAssistant || msgPayload.Content != drvWorker.finalReply {
+		t.Fatalf("unexpected parent assistant MessageCompleted: %+v", msgPayload)
+	}
+	if compPayload.StopReason != "end_turn" {
+		t.Fatalf("unexpected TurnCompleted StopReason: %+v", compPayload)
+	}
+
+	// Verify usage was recorded ONCE (child only, no double-count on parent).
+	var usageSum protocol.UsageSummaryResult
+	if err := adminCli.Call(ctx, protocol.MethodUsageSummary, protocol.UsageSummaryParams{
+		ProjectID: proj.ID,
+		Range:     protocol.UsageRangeAll,
+	}, &usageSum); err != nil {
+		t.Fatalf("usage.summary: %v", err)
+	}
+	if usageSum.Totals.Turns != 1 {
+		t.Fatalf("expected exactly 1 recorded usage turn (no parent double-count), got %+v", usageSum.Totals)
+	}
+
+	// 2. Context flow-back: Next normal flagship turn receives <skein_direct_role_result>
+	//    while persisted Turn 2 EventTurnStarted stays clean.
+	var turn2 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: parent.ID,
+			Prompt:    "总结一下刚才做的改动",
+		},
+	}, &turn2); err != nil {
+		t.Fatalf("turn.start flagship #2: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, turn2.TurnID)
+
+	parentReqs := hParent.TurnRequests()
+	if len(parentReqs) != 1 {
+		t.Fatalf("expected 1 flagship parent TurnRequest after Turn 2, got %d", len(parentReqs))
+	}
+	if !strings.Contains(parentReqs[0].Prompt, "<skein_direct_role_result") ||
+		!strings.Contains(parentReqs[0].Prompt, `role="task"`) ||
+		!strings.Contains(parentReqs[0].Prompt, "Added unit tests for internal/foo.go") ||
+		!strings.Contains(parentReqs[0].Prompt, "internal/foo.go") ||
+		!strings.Contains(parentReqs[0].Prompt, "总结一下刚才做的改动") {
+		t.Fatalf("expected flagship Turn 2 prompt to include compact direct-role flow-back context, got:\n%s", parentReqs[0].Prompt)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
+		SessionID: parent.ID, Limit: 200,
+	}, &rep); err != nil {
+		t.Fatalf("events.replay turn2: %v", err)
+	}
+	for _, env := range rep.Events {
+		if env.TurnID == turn2.TurnID && env.Type == protocol.EventTurnStarted {
+			var p protocol.TurnStartedPayload
+			_ = json.Unmarshal(env.Payload, &p)
+			if p.Prompt != "总结一下刚才做的改动" || strings.Contains(p.Prompt, "<skein_direct_role_result") {
+				t.Fatalf("persisted Turn 2 EventTurnStarted must stay clean, got %q", p.Prompt)
+			}
+		}
+	}
+
+	// 3. Prior parent conversation handoff: Turn 3 direct `@task` prepends <parent_session_context>
+	//    to child prompt while keeping SubagentRunMeta.Prompt clean!
+	var turn3 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: parent.ID,
+			Prompt:    "@task 继续重构一下",
+			Attachments: []protocol.ContextAttachment{
+				{Kind: protocol.ContextAttachmentRole, Path: "task", Content: "codex/gpt-5-mini · low"},
+			},
+		},
+	}, &turn3); err != nil {
+		t.Fatalf("turn.start direct @task #3: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, turn3.TurnID)
+
+	if len(hParent.TurnRequests()) != 1 {
+		t.Fatalf("direct @task #3 must not invoke parent flagship harness, got %d requests", len(hParent.TurnRequests()))
+	}
+	drvWorker.mu.Lock()
+	hChild2 := drvWorker.handles[len(drvWorker.handles)-1]
+	drvWorker.mu.Unlock()
+	hChild2.mu.Lock()
+	childReqs2 := slices.Clone(hChild2.turnReqs)
+	hChild2.mu.Unlock()
+	if len(childReqs2) != 1 || !strings.Contains(childReqs2[0].Prompt, "<parent_session_context>") || !strings.Contains(childReqs2[0].Prompt, "继续重构一下") {
+		t.Fatalf("expected Turn 3 child prompt to include <parent_session_context> + task, got %+v", childReqs2)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
+		SessionID: parent.ID, Limit: 200,
+	}, &rep); err != nil {
+		t.Fatalf("events.replay turn3: %v", err)
+	}
+	foundCleanCardPrompt := false
+	for _, env := range rep.Events {
+		if env.TurnID == turn3.TurnID && env.Type == protocol.EventWorkLogEntry {
+			var wl protocol.WorkLogPayload
+			if json.Unmarshal(env.Payload, &wl) == nil && wl.Subagent != nil && wl.Status == "done" {
+				if wl.Subagent.Prompt != "继续重构一下" {
+					t.Fatalf("expected clean SubagentRunMeta.Prompt on card, got %q", wl.Subagent.Prompt)
+				}
+				foundCleanCardPrompt = true
+			}
+		}
+	}
+	if !foundCleanCardPrompt {
+		t.Fatal("expected settled subagent worklog card for Turn 3")
+	}
+}
+
+// -----------------------------------------------------------------------------
+// 17. Track A Edge Cases: Sleeping Parent Zero Cold-Start, Mid-Flight CancelTurn,
+//     and Unavailable Role Graceful Error Recovery
+// -----------------------------------------------------------------------------
+
+func TestDirectRoleDispatchSleepingParentNoColdStartAndCancelAndError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	drvParent := newPeerTestDriver(protocol.HarnessOMP, true)
+	drvParent.SetModels([]protocol.ModelInfo{
+		{ID: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6", Default: true},
+	})
+	drvWorker := newPeerTestDriver(protocol.HarnessCodex, true)
+	drvWorker.SetModels([]protocol.ModelInfo{
+		{ID: "gpt-5-mini", DisplayName: "GPT-5 Mini", Default: true, Efforts: []string{"low"}},
+	})
+
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drvParent, drvWorker},
+		SkipCatalogPrewarm: true,
+		ModelRoles: map[string]protocol.ModelRoleConfig{
+			protocol.BuiltinRoleDefault: {Harness: protocol.HarnessOMP, Model: "claude-sonnet-4-6"},
+			protocol.BuiltinRoleTask:    {Harness: protocol.HarnessCodex, Model: "gpt-5-mini", Effort: "low"},
+		},
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "direct-edge"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var parent protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Sleeping-Parent", Harness: protocol.HarnessOMP,
+	}, &parent); err != nil {
+		t.Fatalf("session.create parent: %v", err)
+	}
+	// Put parent to sleep so it has zero live harness subprocess.
+	if err := adminCli.Call(ctx, protocol.MethodSessionSleep, map[string]any{"session_id": parent.ID}, nil); err != nil {
+		t.Fatalf("session.sleep parent: %v", err)
+	}
+	drvParent.mu.Lock()
+	parentStartCountBefore := len(drvParent.handles)
+	drvParent.mu.Unlock()
+
+	// 1. Direct `@task` on sleeping parent MUST NOT cold-start parent driver!
+	var sendRes protocol.SendTurnResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+		SessionID: parent.ID,
+		Prompt:    "@task quick lint check",
+		Attachments: []protocol.ContextAttachment{
+			{Kind: protocol.ContextAttachmentRole, Path: "task", Content: "codex/gpt-5-mini · low"},
+		},
+	}, &sendRes); err != nil {
+		t.Fatalf("turn.send direct @task on sleeping parent: %v", err)
+	}
+	if sendRes.Action != "started" || sendRes.TurnID == "" {
+		t.Fatalf("expected started direct turn, got %+v", sendRes)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, sendRes.TurnID)
+
+	drvParent.mu.Lock()
+	parentStartCountAfter := len(drvParent.handles)
+	drvParent.mu.Unlock()
+	if parentStartCountAfter != parentStartCountBefore {
+		t.Fatalf("sleeping parent MUST NOT cold-start on direct @task dispatch: before=%d after=%d", parentStartCountBefore, parentStartCountAfter)
+	}
+	// Wait for ephemeral child to auto-sleep and verify zero lingering live handles (lightweight parent evicted too!).
+	waitForCondition(t, 5*time.Second, "all live handles evicted after sleeping-parent direct role turn", func() bool {
+		return srv.Orchestrator().LiveSessionCountForTest() == 0
+	})
+
+	// 2. CancelTurn mid-flight during direct `@task` cancels child and settles parent turn as cancelled.
+	drvWorker.SetHoldNewTurns(true)
+	var cancelTurnRes daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: parent.ID,
+			Prompt:    "@task long running migration",
+			Attachments: []protocol.ContextAttachment{
+				{Kind: protocol.ContextAttachmentRole, Path: "task", Content: "codex/gpt-5-mini · low"},
+			},
+		},
+	}, &cancelTurnRes); err != nil {
+		drvWorker.SetHoldNewTurns(false)
+		t.Fatalf("turn.start held direct @task: %v", err)
+	}
+	drvWorker.SetHoldNewTurns(false)
+
+	var runningChildHandle *peerTestHandle
+	waitForCondition(t, 4*time.Second, "direct role child handle active", func() bool {
+		drvWorker.mu.Lock()
+		defer drvWorker.mu.Unlock()
+		if len(drvWorker.handles) < 2 {
+			return false
+		}
+		runningChildHandle = drvWorker.handles[len(drvWorker.handles)-1]
+		return len(runningChildHandle.TurnRequests()) >= 1
+	})
+
+	if err := adminCli.Call(ctx, protocol.MethodTurnCancel, map[string]any{
+		"session_id": parent.ID,
+		"turn_id":    cancelTurnRes.TurnID,
+	}, nil); err != nil {
+		t.Fatalf("turn.cancel parent direct role: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, cancelTurnRes.TurnID)
+
+	if !runningChildHandle.closed.Load() {
+		t.Fatal("expected ephemeral direct-role child handle to be closed on parent CancelTurn")
+	}
+	var rep protocol.ReplayEventsResult
+	if err := adminCli.Call(ctx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
+		SessionID: parent.ID, Limit: 200,
+	}, &rep); err != nil {
+		t.Fatalf("events.replay cancel: %v", err)
+	}
+	var sawCancelComplete, sawFailedWL bool
+	for _, env := range rep.Events {
+		if env.TurnID != cancelTurnRes.TurnID {
+			continue
+		}
+		if env.Type == protocol.EventTurnCompleted {
+			var tc protocol.TurnCompletedPayload
+			if json.Unmarshal(env.Payload, &tc) == nil && tc.StopReason == "cancelled" {
+				sawCancelComplete = true
+			}
+		}
+		if env.Type == protocol.EventWorkLogEntry {
+			var wl protocol.WorkLogPayload
+			if json.Unmarshal(env.Payload, &wl) == nil && wl.Kind == "subagent" && wl.Status == "failed" {
+				sawFailedWL = true
+			}
+		}
+	}
+	if !sawCancelComplete || !sawFailedWL {
+		t.Fatalf("expected cancelled TurnCompleted and failed subagent WorkLogEntry, got cancel=%v failedWL=%v", sawCancelComplete, sawFailedWL)
+	}
+	if srv.Orchestrator().IsSessionRunning(parent.ID) {
+		t.Fatal("parent must not remain running after cancelling direct-role turn")
+	}
+
+	// 3. Unconfigured/unavailable target role (`@review`) emits EventSessionError + EventTurnCompleted(error),
+	//    releases activeTurn cleanly, and does NOT wedge the parent session!
+	var errTurn daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: parent.ID,
+			Prompt:    "@review audit the diff",
+			Attachments: []protocol.ContextAttachment{
+				{Kind: protocol.ContextAttachmentRole, Path: "review"},
+			},
+		},
+	}, &errTurn); err != nil {
+		t.Fatalf("turn.start unavailable @review: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, errTurn.TurnID)
+
+	if err := adminCli.Call(ctx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
+		SessionID: parent.ID, Limit: 200,
+	}, &rep); err != nil {
+		t.Fatalf("events.replay errTurn: %v", err)
+	}
+	var sawErrEvent, sawErrComplete bool
+	for _, env := range rep.Events {
+		if env.TurnID != errTurn.TurnID {
+			continue
+		}
+		if env.Type == protocol.EventSessionError {
+			sawErrEvent = true
+		}
+		if env.Type == protocol.EventTurnCompleted {
+			var tc protocol.TurnCompletedPayload
+			if json.Unmarshal(env.Payload, &tc) == nil && tc.StopReason == "error" {
+				sawErrComplete = true
+			}
+		}
+	}
+	if !sawErrEvent || !sawErrComplete {
+		t.Fatalf("expected EventSessionError + EventTurnCompleted(error) for unavailable @review, got errEv=%v errComp=%v", sawErrEvent, sawErrComplete)
+	}
+	if srv.Orchestrator().IsSessionRunning(parent.ID) {
+		t.Fatal("parent session must not remain wedged running after failed direct-role dispatch")
+	}
+
+	// Verify subsequent normal turn on parent works smoothly (lazily wakes parent harness).
+	var followUp daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: parent.ID,
+			Prompt:    "Normal flagship follow-up",
+		},
+	}, &followUp); err != nil {
+		t.Fatalf("turn.start follow-up after error: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, followUp.TurnID)
+}
+
+// -----------------------------------------------------------------------------
+// 18. Track B: Compound `@role` Orchestration Hydration (Turn, Steer, Policy & Ephemeral Guard)
+// -----------------------------------------------------------------------------
+
+func TestCompoundRoleMentionHydrationTrackBAndSteerAndEphemeralGuard(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drvParent := newPeerTestDriver(protocol.HarnessOMP, true)
+	drvParent.SetModels([]protocol.ModelInfo{
+		{ID: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6", Default: true, Efforts: []string{"medium", "high"}},
+	})
+	drvWorker := newPeerTestDriver(protocol.HarnessCodex, true)
+	drvWorker.SetModels([]protocol.ModelInfo{
+		{ID: "gpt-5-mini", DisplayName: "GPT-5 Mini", Default: true, Efforts: []string{"low", "medium"}},
+		{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", Efforts: []string{"high"}},
+	})
+
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drvParent, drvWorker},
+		SkipCatalogPrewarm: true,
+		ModelRoles: map[string]protocol.ModelRoleConfig{
+			protocol.BuiltinRoleDefault: {Harness: protocol.HarnessOMP, Model: "claude-sonnet-4-6"},
+			protocol.BuiltinRoleTask: {
+				Harness: protocol.HarnessCodex,
+				Model:   "gpt-5-mini",
+				Effort:  "low",
+				When:    "Implement focused code changes",
+			},
+			protocol.BuiltinRoleReview: {
+				Harness: protocol.HarnessCodex,
+				Model:   "gpt-5-codex",
+				Effort:  "high",
+				When:    "Read-only security and bug review",
+			},
+		},
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "compound-role"}, &proj); err != nil {
 		t.Fatalf("project.open: %v", err)
 	}
 	var polRes protocol.PeerPolicySetResult
@@ -2612,70 +3144,193 @@ func TestEphemeralChildNeverMountsPeerMCPServer(t *testing.T) {
 		t.Fatalf("peer.policy.set: %v", err)
 	}
 
-	// Non-ephemeral parent mounts `skein_peer` MCP server and receives ZERO peer_awareness on solo Turn 1.
 	var parent protocol.Session
 	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
-		ProjectID: proj.ID, Title: "MCP-Parent", Harness: protocol.HarnessCodex,
+		ProjectID: proj.ID, Title: "Orchestrator-Parent", Harness: protocol.HarnessOMP,
 	}, &parent); err != nil {
 		t.Fatalf("session.create parent: %v", err)
 	}
-	hParent := drv.HandleForSession(parent.ID)
-	if len(hParent.cfg.MCPServers) != 1 || hParent.cfg.MCPServers[0].Name != daemon.PeerMCPServerName {
-		t.Fatalf("expected non-ephemeral parent to mount skein_peer MCP, got %#v", hParent.cfg.MCPServers)
-	}
-
-	var tParent daemon.StartTurnRPCResult
-	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
-		StartTurnParams: protocol.StartTurnParams{SessionID: parent.ID, Prompt: "Delegate small task"},
-	}, &tParent); err != nil {
-		t.Fatalf("turn.start parent: %v", err)
-	}
-	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, tParent.TurnID)
-	if len(hParent.TurnRequests()[0].Attachments) != 0 {
-		t.Fatalf("expected ZERO attachments on MCP-mounted solo parent turn, got %+v", hParent.TurnRequests()[0].Attachments)
-	}
-
-	// Spawn ephemeral child via role `task` -> MUST NOT mount `skein_peer` MCP server!
-	peerParent := dialLocalRPC(t, ctx, srv, hParent.extraEnv["SKEIN_PEER_TOKEN"])
-	drv.SetHoldNewTurns(true)
-	var spawnRes protocol.PeerSpawnResult
-	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-		Role:   protocol.BuiltinRoleTask,
-		Title:  "Ephemeral-No-MCP",
-		Prompt: "Run a quick check",
-	}, &spawnRes); err != nil {
-		t.Fatalf("peer.spawn task: %v", err)
-	}
-	drv.SetHoldNewTurns(false)
-
-	child := spawnRes.Session
-	if !child.Ephemeral {
-		t.Fatalf("expected task child to be ephemeral, got %+v", child)
-	}
-	hChild := drv.HandleForSession(child.ID)
-	if hChild == nil {
-		t.Fatal("expected live handle for ephemeral child")
-	}
+	hParent := drvParent.HandleForSession(parent.ID)
+	hParent.SetHoldTurns(true)
 	t.Cleanup(func() {
-		hChild.SetHoldTurns(false)
-		hChild.ReleaseAllTurns()
+		hParent.SetHoldTurns(false)
+		hParent.ReleaseAllTurns()
 	})
-	if len(hChild.cfg.MCPServers) != 0 {
-		t.Fatalf("ephemeral child session MUST NEVER mount skein_peer MCP server, got %#v", hChild.cfg.MCPServers)
+
+	// 1. Compound multi-role prompt runs on parent flagship harness and hydrates BOTH <skein_mentioned_role> XML blocks.
+	var turn1 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: parent.ID,
+			Prompt:    "先分析再让 @task 写单测并让 @review 审一下",
+			Attachments: []protocol.ContextAttachment{
+				{Kind: protocol.ContextAttachmentRole, Path: "task", Content: "codex/gpt-5-mini · low"},
+				{Kind: protocol.ContextAttachmentRole, Path: "review", Content: "codex/gpt-5-codex · high"},
+				{Kind: protocol.ContextAttachmentRole, Path: "research", Content: "unconfigured"},
+			},
+		},
+	}, &turn1); err != nil {
+		t.Fatalf("turn.start compound: %v", err)
+	}
+	waitForCondition(t, 4*time.Second, "compound turn reached parent harness", func() bool {
+		return len(hParent.TurnRequests()) >= 1
+	})
+
+	// Must NOT have spawned any worker automatically via Track A.
+	drvWorker.mu.Lock()
+	workerCount := len(drvWorker.handles)
+	drvWorker.mu.Unlock()
+	if workerCount != 0 {
+		t.Fatalf("compound multi-role turn must run on parent harness, not Track A auto-spawn; workerCount=%d", workerCount)
 	}
 
-	// Explicit non-ephemeral CreateSession with Ephemeral=true directly via RPC also never mounts MCP.
-	var directEph protocol.Session
+	req1 := hParent.TurnRequests()[0]
+	roleContent := map[string]string{}
+	for _, att := range req1.Attachments {
+		if att.Kind == protocol.ContextAttachmentRole {
+			roleContent[att.Path] = att.Content
+		}
+	}
+	taskXML := roleContent["task"]
+	if !strings.Contains(taskXML, `<skein_mentioned_role name="task"`) ||
+		!strings.Contains(taskXML, `harness="codex"`) ||
+		!strings.Contains(taskXML, `model="gpt-5-mini"`) ||
+		!strings.Contains(taskXML, `<when>Implement focused code changes</when>`) ||
+		!strings.Contains(taskXML, `skeind peer spawn --role task`) {
+		t.Fatalf("unexpected hydrated @task XML:\n%s", taskXML)
+	}
+	reviewXML := roleContent["review"]
+	if !strings.Contains(reviewXML, `<skein_mentioned_role name="review"`) ||
+		!strings.Contains(reviewXML, `access_mode="plan"`) ||
+		!strings.Contains(reviewXML, `skeind peer spawn --role review`) {
+		t.Fatalf("unexpected hydrated @review XML:\n%s", reviewXML)
+	}
+	researchXML := roleContent["research"]
+	if !strings.Contains(researchXML, `<skein_mentioned_role name="research"`) ||
+		!strings.Contains(researchXML, `available="false"`) {
+		t.Fatalf("expected unavailable XML for unconfigured @research, got:\n%s", researchXML)
+	}
+
+	// Persisted EventTurnStarted MUST stay clean (zero <skein_mentioned_role> XML).
+	var rep protocol.ReplayEventsResult
+	if err := adminCli.Call(ctx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
+		SessionID: parent.ID, Limit: 200,
+	}, &rep); err != nil {
+		t.Fatalf("events.replay compound: %v", err)
+	}
+	for _, env := range rep.Events {
+		if env.TurnID == turn1.TurnID && env.Type == protocol.EventTurnStarted {
+			var p protocol.TurnStartedPayload
+			_ = json.Unmarshal(env.Payload, &p)
+			for _, att := range p.Attachments {
+				if strings.Contains(att.Content, "<skein_mentioned_role") {
+					t.Fatalf("persisted EventTurnStarted leaked hydrated XML: %+v", att)
+				}
+			}
+		}
+	}
+
+	// 2. Mid-turn SteerTurn also hydrates `@role` on harness steer copy while keeping EventTurnSteered clean.
+	if err := adminCli.Call(ctx, protocol.MethodTurnSteer, protocol.SteerTurnParams{
+		SessionID:   parent.ID,
+		TurnID:      turn1.TurnID,
+		Instruction: "顺便让 @task 补一个边界用例",
+		Attachments: []protocol.ContextAttachment{
+			{Kind: protocol.ContextAttachmentRole, Path: "task", Content: "codex/gpt-5-mini · low"},
+		},
+	}, nil); err != nil {
+		t.Fatalf("turn.steer with @task: %v", err)
+	}
+	waitForCondition(t, 4*time.Second, "steer received by parent handle", func() bool {
+		return len(hParent.SteerRequests()) >= 1
+	})
+	steerReqs := hParent.SteerRequests()
+	if len(steerReqs[0].Attachments) != 1 || !strings.Contains(steerReqs[0].Attachments[0].Content, `<skein_mentioned_role name="task"`) {
+		t.Fatalf("expected hydrated @task XML on steer request, got %+v", steerReqs[0].Attachments)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
+		SessionID: parent.ID, Limit: 200,
+	}, &rep); err != nil {
+		t.Fatalf("events.replay steer: %v", err)
+	}
+	for _, env := range rep.Events {
+		if env.Type == protocol.EventTurnSteered {
+			var p protocol.TurnSteeredPayload
+			_ = json.Unmarshal(env.Payload, &p)
+			for _, att := range p.Attachments {
+				if strings.Contains(att.Content, "<skein_mentioned_role") {
+					t.Fatalf("persisted EventTurnSteered leaked hydrated XML: %+v", att)
+				}
+			}
+		}
+	}
+
+	hParent.SetHoldTurns(false)
+	hParent.ReleaseAllTurns()
+	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, turn1.TurnID)
+
+	// 3. Under ambient_read policy, compound `@role` hydrates delegatable="false".
+	if err := adminCli.Call(ctx, protocol.MethodPeerPolicySet, protocol.PeerPolicySetParams{
+		ProjectID: proj.ID,
+		Policy:    ptrMode(protocol.PeerPolicyAmbientRead),
+	}, &polRes); err != nil {
+		t.Fatalf("peer.policy.set ambient_read: %v", err)
+	}
+	var turnRO daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: parent.ID,
+			Prompt:    "帮我看看然后 @task 改一下",
+			Attachments: []protocol.ContextAttachment{
+				{Kind: protocol.ContextAttachmentRole, Path: "task", Content: "codex/gpt-5-mini · low"},
+			},
+		},
+	}, &turnRO); err != nil {
+		t.Fatalf("turn.start ambient_read compound: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, turnRO.TurnID)
+	reqRO := hParent.TurnRequests()[len(hParent.TurnRequests())-1]
+	foundDelegatableFalse := false
+	for _, att := range reqRO.Attachments {
+		if att.Kind == protocol.ContextAttachmentRole && strings.Contains(att.Content, `delegatable="false"`) {
+			foundDelegatableFalse = true
+		}
+	}
+	if !foundDelegatableFalse {
+		t.Fatalf("expected delegatable=\"false\" under ambient_read policy, got %+v", reqRO.Attachments)
+	}
+
+	// 4. Ephemeral child session MUST NOT hydrate `@role` attachments (nor trigger Track A).
+	var ephSess protocol.Session
 	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
 		ProjectID: proj.ID,
-		Title:     "Direct-Ephemeral",
-		Harness:   protocol.HarnessCodex,
+		Title:     "Ephemeral-Worker",
+		Harness:   protocol.HarnessOMP,
 		Ephemeral: true,
-	}, &directEph); err != nil {
-		t.Fatalf("session.create direct ephemeral: %v", err)
+	}, &ephSess); err != nil {
+		t.Fatalf("session.create ephemeral: %v", err)
 	}
-	hDirectEph := drv.HandleForSession(directEph.ID)
-	if len(hDirectEph.cfg.MCPServers) != 0 {
-		t.Fatalf("direct ephemeral session MUST NEVER mount skein_peer MCP server, got %#v", hDirectEph.cfg.MCPServers)
+	hEph := drvParent.HandleForSession(ephSess.ID)
+	var ephTurn daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: ephSess.ID,
+			Prompt:    "@task try delegating recursively",
+			Attachments: []protocol.ContextAttachment{
+				{Kind: protocol.ContextAttachmentRole, Path: "task", Content: "codex/gpt-5-mini · low"},
+			},
+		},
+	}, &ephTurn); err != nil {
+		t.Fatalf("turn.start ephemeral: %v", err)
+	}
+	waitForTurnCompletedEvent(t, ctx, srv, ephSess.ID, ephTurn.TurnID)
+	ephReqs := hEph.TurnRequests()
+	if len(ephReqs) != 1 {
+		t.Fatalf("expected ephemeral session to run on its own handle (no Track A dispatch), got %d", len(ephReqs))
+	}
+	for _, att := range ephReqs[0].Attachments {
+		if strings.Contains(att.Content, "<skein_mentioned_role") {
+			t.Fatalf("ephemeral session MUST NOT hydrate @role attachments, got %+v", att)
+		}
 	}
 }

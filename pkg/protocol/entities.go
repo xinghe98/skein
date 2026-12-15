@@ -208,17 +208,21 @@ type SessionDigest struct {
 const (
 	ContextAttachmentFile           = "file"
 	ContextAttachmentSession        = "session"
+	ContextAttachmentRole           = "role"
 	ContextAttachmentRange          = "range"
 	ContextAttachmentDiffAnnotation = "diff_annotation"
 	ContextAttachmentHandoff        = "handoff"
 )
 
-// ContextAttachment represents an @file, @session, symbol, diff snippet, or portable handoff attached to a turn.
+// ContextAttachment represents an @file, @session, @role, symbol, diff snippet, or portable handoff attached to a turn.
 // For Kind == ContextAttachmentSession ("session"), Path holds the target sibling session ID and
 // Content carries a clean display title on the wire/timeline; the daemon hydrates rich
 // <skein_mentioned_session> XML on the harness turn copy only without polluting persisted events.
+// For Kind == ContextAttachmentRole ("role"), Path holds the canonical model role slug (e.g. "task", "review")
+// and Content optionally carries a clean target summary (e.g. "droid/deepseek-v4.1-flash-1017") on the wire/timeline;
+// the daemon hydrates a concise <skein_mentioned_role> XML directive on the harness turn copy only.
 type ContextAttachment struct {
-	Kind      string `json:"kind"` // "file" | "session" | "range" | "diff_annotation" | "handoff"
+	Kind      string `json:"kind"` // "file" | "session" | "role" | "range" | "diff_annotation" | "handoff"
 	Path      string `json:"path,omitempty"`
 	StartLine int    `json:"start_line,omitempty"`
 	EndLine   int    `json:"end_line,omitempty"`

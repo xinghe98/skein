@@ -422,23 +422,33 @@ type PeerRolesResult struct {
 	Roles []ResolvedModelRole `json:"roles"`
 }
 
-// QuickSelectableRoles filters resolved host model roles to those configured and
-// currently available with a concrete structured harness target, preserving order.
-func QuickSelectableRoles(roles []ResolvedModelRole) []ResolvedModelRole {
+// DelegatableRoles filters resolved host model roles to non-default roles that are
+// configured and currently available with a concrete structured harness target,
+// preserving canonical UI order for `@role` autocomplete and explicit delegation.
+func DelegatableRoles(roles []ResolvedModelRole) []ResolvedModelRole {
 	if len(roles) == 0 {
 		return nil
 	}
 	out := make([]ResolvedModelRole, 0, len(roles))
+	seen := make(map[string]struct{}, len(roles))
 	for _, r := range roles {
 		if !r.Configured || !r.Available {
+			continue
+		}
+		name := CanonicalRoleName(r.Name)
+		if name == "" || name == BuiltinRoleDefault {
+			continue
+		}
+		if _, dup := seen[name]; dup {
 			continue
 		}
 		target := r.EffectiveTarget.Normalized()
 		if !IsStructuredHarness(target.Harness) {
 			continue
 		}
+		seen[name] = struct{}{}
 		cp := r
-		cp.Name = CanonicalRoleName(r.Name)
+		cp.Name = name
 		cp.EffectiveTarget = target
 		out = append(out, cp)
 	}
@@ -448,63 +458,102 @@ func QuickSelectableRoles(roles []ResolvedModelRole) []ResolvedModelRole {
 	return out
 }
 
-// MatchActiveRole finds the best-matching quick-selectable role for the active
-// (harness, model, effort) tuple. Exact (harness + model + effort) matches win
-// over model-only matches (where the role does not pin a conflicting effort);
-// ties prefer non-default specialist roles over `default`, then list order.
-func MatchActiveRole(roles []ResolvedModelRole, harness HarnessKind, model, effort string) (ResolvedModelRole, bool) {
-	normHarness := HarnessKind(strings.ToLower(strings.TrimSpace(string(harness))))
-	normModel := strings.TrimSpace(model)
-	normEffort := strings.ToLower(strings.TrimSpace(effort))
-	if normHarness == "" {
-		return ResolvedModelRole{}, false
+// FormatRoleTargetSummary formats a concise human-readable target label for a role's
+// effective target (e.g. "droid/deepseek-v4.1-flash-1017" or "codex/gpt-5.3-codex · medium").
+func FormatRoleTargetSummary(t ModelRoleTarget) string {
+	n := t.Normalized()
+	base := string(n.Harness)
+	if n.Model != "" {
+		if base != "" {
+			base += "/"
+		}
+		base += n.Model
 	}
-	candidates := QuickSelectableRoles(roles)
-	if len(candidates) == 0 {
-		return ResolvedModelRole{}, false
+	if n.Effort != "" && base != "" {
+		return base + " · " + n.Effort
 	}
+	return base
+}
 
-	bestIdx := -1
-	bestScore := -1
-	for i, r := range candidates {
-		t := r.EffectiveTarget.Normalized()
-		if t.Harness != normHarness {
-			continue
-		}
-		if t.Model != "" {
-			if !strings.EqualFold(t.Model, normModel) {
+// ParseDirectRoleDispatch reports whether a user turn is a direct single-role
+// delegation invocation of the form `@<role> <task>` (e.g. `@task implement X`).
+//
+// It matches only when:
+//  1. attachments contains exactly one distinct non-default ContextAttachmentRole slug;
+//  2. trimmed prompt starts with `@<token>` whose CanonicalRoleName matches that slug,
+//     followed by end-of-string or whitespace (never path separators like `/` or `.`);
+//  3. after stripping the leading `@<token>`, either a non-empty task prompt remains
+//     or at least one non-role attachment (file/session/image) is present.
+//
+// Multi-role prompts or prose with embedded `@role` mentions return ok=false so
+// the parent session orchestrates them instead.
+func ParseDirectRoleDispatch(prompt string, attachments []ContextAttachment) (roleSlug string, taskPrompt string, ok bool) {
+	var distinctRoles []string
+	hasNonRoleAttachment := false
+	for _, att := range attachments {
+		kind := strings.ToLower(strings.TrimSpace(att.Kind))
+		if kind == ContextAttachmentRole {
+			slug := CanonicalRoleName(att.Path)
+			if slug == "" || slug == BuiltinRoleDefault {
 				continue
 			}
-		} else if normModel != "" {
-			// A role without a pinned model does not claim a specific chosen model unless model is also empty.
+			if !slices.Contains(distinctRoles, slug) {
+				distinctRoles = append(distinctRoles, slug)
+			}
 			continue
 		}
-		score := 0
-		if t.Model != "" {
-			score += 10
+		if kind != "peer_awareness" && kind != "memory" {
+			hasNonRoleAttachment = true
 		}
-		if t.Effort != "" {
-			if normEffort != "" && t.Effort == normEffort {
-				score += 20
-			} else if normEffort == "" {
-				score += 5
+	}
+	if len(distinctRoles) != 1 {
+		return "", "", false
+	}
+	targetSlug := distinctRoles[0]
+
+	trimmed := strings.TrimSpace(prompt)
+	if !strings.HasPrefix(trimmed, "@") {
+		return "", "", false
+	}
+	rest := trimmed[1:]
+	tokenEnd := 0
+	for tokenEnd < len(rest) {
+		ch := rest[tokenEnd]
+		isAlpha := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+		isDigit := ch >= '0' && ch <= '9'
+		if isAlpha || isDigit || ch == '-' || ch == '_' {
+			tokenEnd++
+			continue
+		}
+		break
+	}
+	if tokenEnd == 0 {
+		return "", "", false
+	}
+	leadingToken := rest[:tokenEnd]
+	if CanonicalRoleName(leadingToken) != targetSlug {
+		return "", "", false
+	}
+	after := rest[tokenEnd:]
+	if len(after) > 0 {
+		first := after[0]
+		if first != ' ' && first != '\t' && first != '\n' && first != '\r' {
+			// Reject path-like prefixes (`@task/foo.go`, `@task.go`) or attached punctuation
+			// unless it's a colon/comma separator (e.g. `@task: fix bug` or `@task：修一下`).
+			if after[0] == ':' || after[0] == ',' {
+				after = after[1:]
+			} else if strings.HasPrefix(after, "：") {
+				after = strings.TrimPrefix(after, "：")
+			} else if strings.HasPrefix(after, "，") {
+				after = strings.TrimPrefix(after, "，")
 			} else {
-				// Role explicitly pins a different reasoning effort -> not a match.
-				continue
+				return "", "", false
 			}
-		} else {
-			score += 4
-		}
-		if CanonicalRoleName(r.Name) != BuiltinRoleDefault {
-			score += 2
-		}
-		if score > bestScore {
-			bestScore = score
-			bestIdx = i
 		}
 	}
-	if bestIdx < 0 {
-		return ResolvedModelRole{}, false
+	cleanedTask := strings.TrimSpace(after)
+	if cleanedTask == "" && !hasNonRoleAttachment {
+		return "", "", false
 	}
-	return candidates[bestIdx], true
+	return targetSlug, cleanedTask, true
 }

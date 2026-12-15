@@ -246,3 +246,209 @@ func TestUserBubbleMixedImageFileAndSessionAttachments(t *testing.T) {
 		t.Errorf("store writes: %v", sw)
 	}
 }
+
+func TestExtractPromptAttachmentsRoleBoundariesAndDedup(t *testing.T) {
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	hostID := app.resolveRolesHostID(th.HostID)
+	app.offlineRoles = map[string][]protocol.ResolvedModelRole{
+		hostID: {
+			{
+				Name:            protocol.BuiltinRoleDefault,
+				Builtin:         true,
+				Configured:      true,
+				Target:          protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.3-codex"},
+				EffectiveTarget: protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.3-codex"},
+				Available:       true,
+			},
+			{
+				Name:            protocol.BuiltinRoleTask,
+				Builtin:         true,
+				Configured:      true,
+				Target:          protocol.ModelRoleTarget{Harness: protocol.HarnessDroid, Model: "deepseek-v4.1-flash-1017"},
+				EffectiveTarget: protocol.ModelRoleTarget{Harness: protocol.HarnessDroid, Model: "deepseek-v4.1-flash-1017"},
+				Available:       true,
+				When:            "Routine subtasks",
+			},
+			{
+				Name:            protocol.BuiltinRoleReview,
+				Builtin:         true,
+				Configured:      true,
+				Target:          protocol.ModelRoleTarget{Harness: protocol.HarnessOMP, Model: "anthropic/claude-sonnet-4-5", Effort: "high"},
+				EffectiveTarget: protocol.ModelRoleTarget{Harness: protocol.HarnessOMP, Model: "anthropic/claude-sonnet-4-5", Effort: "high"},
+				Available:       true,
+				AccessMode:      protocol.AccessPlan,
+			},
+			{
+				Name:            "offline_role",
+				Builtin:         false,
+				Configured:      true,
+				Target:          protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.2-codex"},
+				EffectiveTarget: protocol.ModelRoleTarget{Harness: protocol.HarnessCodex, Model: "gpt-5.2-codex"},
+				Available:       false,
+			},
+		},
+	}
+
+	// Register files that share a prefix with role names plus a sibling session containing "@task" in its title.
+	app.composerPickedFiles = map[string]bool{
+		"task/foo.go": true,
+		"task.go":     true,
+		"task":        true,
+	}
+	if pg := app.activeProject(); pg != nil {
+		pg.Threads = append(pg.Threads, &threadItem{
+			ID:        "sess-sibling-role-text",
+			ProjectID: pg.ID,
+			HostID:    th.HostID,
+			Title:     "Worker @review session",
+			Harness:   protocol.HarnessCodex,
+			Status:    protocol.SessionIdle,
+		})
+	}
+
+	// 1. Positive extraction + legacy @fast -> task alias + dedup + punctuation boundaries.
+	atts := app.extractPromptAttachments(th, "@task: fix lint, ask @fast and (@review)，also ignore @default and @offline_role")
+	var gotRoles []protocol.ContextAttachment
+	var gotFiles []protocol.ContextAttachment
+	for _, a := range atts {
+		switch a.Kind {
+		case protocol.ContextAttachmentRole:
+			gotRoles = append(gotRoles, a)
+		case protocol.ContextAttachmentFile:
+			gotFiles = append(gotFiles, a)
+		}
+	}
+	if len(gotRoles) != 2 {
+		t.Fatalf("expected exactly 2 deduplicated roles (task, review), got %+v (all=%+v)", gotRoles, atts)
+	}
+	if gotRoles[0].Path != "task" || gotRoles[0].Content != "droid/deepseek-v4.1-flash-1017" {
+		t.Fatalf("unexpected first role attachment: %+v", gotRoles[0])
+	}
+	if gotRoles[1].Path != "review" || gotRoles[1].Content != "omp/anthropic/claude-sonnet-4-5 · high" {
+		t.Fatalf("unexpected second role attachment: %+v", gotRoles[1])
+	}
+	if len(gotFiles) != 0 {
+		t.Fatalf("masked @task must not leak into @file match for file 'task', got %+v", gotFiles)
+	}
+
+	// 2. Strict false-positive guards: email, paths, bracketed session text, and '[' prefix.
+	guardPrompt := "Mail a@task.com and dev@review, check @task/foo.go and @task.go, skip [@task], @[Worker @review session], and @[Unmatched @task title]"
+	guardAtts := app.extractPromptAttachments(th, guardPrompt)
+	for _, a := range guardAtts {
+		if a.Kind == protocol.ContextAttachmentRole {
+			t.Fatalf("false-positive role extracted from guard prompt: %+v (all=%+v)", a, guardAtts)
+		}
+	}
+	wantFiles := map[string]bool{"task/foo.go": false, "task.go": false}
+	sawSession := false
+	for _, a := range guardAtts {
+		if a.Kind == protocol.ContextAttachmentFile {
+			if _, ok := wantFiles[a.Path]; ok {
+				wantFiles[a.Path] = true
+			}
+		}
+		if a.Kind == protocol.ContextAttachmentSession && a.Path == "sess-sibling-role-text" {
+			sawSession = true
+		}
+	}
+	if !sawSession || !wantFiles["task/foo.go"] || !wantFiles["task.go"] {
+		t.Fatalf("expected session + file attachments intact alongside guard prompt; got %+v", guardAtts)
+	}
+
+	// 3. Draft mode (th == nil) extracts @role cleanly too.
+	draftAtts := app.extractPromptAttachments(nil, "@fast run quick check")
+	if len(draftAtts) != 1 || draftAtts[0].Kind != protocol.ContextAttachmentRole || draftAtts[0].Path != "task" {
+		t.Fatalf("expected Draft Mode to extract @fast -> task role, got %+v", draftAtts)
+	}
+}
+
+func TestUserBubbleRoleAttachmentChipAndNoFilePreviewOpen(t *testing.T) {
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	th.PendingApproval = nil
+
+	roleAtt := protocol.ContextAttachment{
+		Kind:    protocol.ContextAttachmentRole,
+		Path:    "task",
+		Content: "droid/deepseek-v4.1-flash-1017",
+	}
+	if isPreviewableImageAttachment(roleAtt) {
+		t.Fatal("ContextAttachmentRole must never be treated as a previewable image attachment")
+	}
+
+	rawAtts := []protocol.ContextAttachment{
+		roleAtt,
+		{Kind: protocol.ContextAttachmentRole, Path: "review", Content: "omp/anthropic/claude-sonnet-4-5 · high"},
+		{Kind: protocol.ContextAttachmentSession, Path: "sess-peer-42", Content: "Backend Auth Session"},
+		{Kind: protocol.ContextAttachmentFile, Path: "cmd/skeind/main.go"},
+	}
+	chips := formatTimelineAttachmentChips(rawAtts, nil)
+	if len(chips) != 4 || chips[0] != "@task" || chips[1] != "@review" || chips[2] != "◈ @Backend Auth Session" || chips[3] != "@main.go" {
+		t.Fatalf("unexpected formatTimelineAttachmentChips output: %v", chips)
+	}
+	ctxChips := formatContextAttachmentChips(rawAtts)
+	if len(ctxChips) != 4 || ctxChips[0] != "@task" || ctxChips[1] != "@review" {
+		t.Fatalf("unexpected formatContextAttachmentChips output: %v", ctxChips)
+	}
+
+	th.Messages = []*timelineMessage{
+		{
+			ID:             1204,
+			MsgKey:         "u-role-chips",
+			Role:           protocol.RoleUser,
+			Attachments:    chips,
+			RawAttachments: rawAtts,
+			Content:        "@task @review inspect the auth changes.",
+			Done:           true,
+		},
+	}
+	app.planSteps = nil
+	app.notifyAll()
+
+	tt := ui.NewTester(app.View, 1440, 900)
+	for _, want := range []string{"@task", "@review", "◈ @Backend Auth Session", "@main.go"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected user bubble chip %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	roleRect, ok := tt.Find("@task")
+	if !ok || roleRect.W <= 0 || roleRect.H <= 0 {
+		t.Fatalf("expected rendered @task role chip with non-zero bounds, ok=%v rect=%+v", ok, roleRect)
+	}
+	// Clicking the role chip must NEVER attempt to open a local file or artifact preview.
+	tt.ClickAt(ui.Point{X: roleRect.X + roleRect.W/2, Y: roleRect.Y + roleRect.H/2})
+	if app.previewOpen {
+		t.Fatalf("clicking @role chip must not open artifact preview; previewPath=%q", app.previewPath)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned-scope signal writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("store writes: %v", sw)
+	}
+}

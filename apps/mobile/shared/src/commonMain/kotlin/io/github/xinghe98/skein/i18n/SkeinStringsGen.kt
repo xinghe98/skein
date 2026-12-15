@@ -174,6 +174,8 @@ enum class SkeinStringKey(val id: String) {
     COMPOSER_ATTACH_SHEET_TITLE("composer_attach_sheet_title"),
     COMPOSER_ATTACHMENT_READ_FAILED("composer_attachment_read_failed"),
     COMPOSER_ATTACHMENT_TOO_LARGE("composer_attachment_too_large"),
+    COMPOSER_AUTOCOMPLETE_BADGE_ROLE("composer_autocomplete_badge_role"),
+    COMPOSER_AUTOCOMPLETE_SECTION_ROLES("composer_autocomplete_section_roles"),
     COMPOSER_CONTEXT_WINDOW_A11Y("composer_context_window_a11y"),
     COMPOSER_CONTEXT_WINDOW_LIMIT("composer_context_window_limit"),
     COMPOSER_CONTEXT_WINDOW_REMAINING("composer_context_window_remaining"),
@@ -182,7 +184,6 @@ enum class SkeinStringKey(val id: String) {
     COMPOSER_PLACEHOLDER_AUTO_STEER("composer_placeholder_auto_steer"),
     COMPOSER_PLACEHOLDER_INTERRUPT_SEND("composer_placeholder_interrupt_send"),
     COMPOSER_PLACEHOLDER_QUEUE("composer_placeholder_queue"),
-    COMPOSER_QUICK_ROLES("composer_quick_roles"),
     COMPOSER_SLASH_COMMANDS("composer_slash_commands"),
     COMPOSER_SLASH_COMMANDS_HINT("composer_slash_commands_hint"),
     COMPOSER_UPLOAD_FILE("composer_upload_file"),
@@ -1214,6 +1215,8 @@ object SkeinStr {
     const val composer_attach_sheet_title: String = "composer_attach_sheet_title"
     const val composer_attachment_read_failed: String = "composer_attachment_read_failed"
     const val composer_attachment_too_large: String = "composer_attachment_too_large"
+    const val composer_autocomplete_badge_role: String = "composer_autocomplete_badge_role"
+    const val composer_autocomplete_section_roles: String = "composer_autocomplete_section_roles"
     const val composer_context_window_a11y: String = "composer_context_window_a11y"
     const val composer_context_window_limit: String = "composer_context_window_limit"
     const val composer_context_window_remaining: String = "composer_context_window_remaining"
@@ -1222,7 +1225,6 @@ object SkeinStr {
     const val composer_placeholder_auto_steer: String = "composer_placeholder_auto_steer"
     const val composer_placeholder_interrupt_send: String = "composer_placeholder_interrupt_send"
     const val composer_placeholder_queue: String = "composer_placeholder_queue"
-    const val composer_quick_roles: String = "composer_quick_roles"
     const val composer_slash_commands: String = "composer_slash_commands"
     const val composer_slash_commands_hint: String = "composer_slash_commands_hint"
     const val composer_upload_file: String = "composer_upload_file"
@@ -2162,7 +2164,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1028) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1029) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2333,6 +2335,8 @@ object SkeinStringCatalog {
         put("composer_attach_sheet_title", "Add to message")
         put("composer_attachment_read_failed", "Could not read the selected file.")
         put("composer_attachment_too_large", "File exceeds the %1\$d MB attachment limit.")
+        put("composer_autocomplete_badge_role", "Role")
+        put("composer_autocomplete_section_roles", "Roles")
         put("composer_context_window_a11y", "Context window %1\$s, %2\$s of %3\$s tokens")
         put("composer_context_window_limit", "Limit %1\$s")
         put("composer_context_window_remaining", "Free %1\$s")
@@ -2341,7 +2345,6 @@ object SkeinStringCatalog {
         put("composer_placeholder_auto_steer", "Send message (auto-steers after this turn)…")
         put("composer_placeholder_interrupt_send", "Interrupt active turn and send now…")
         put("composer_placeholder_queue", "Queue follow-up prompt after this turn…")
-        put("composer_quick_roles", "Roles")
         put("composer_slash_commands", "Slash commands")
         put("composer_slash_commands_hint", "Insert a session slash command")
         put("composer_upload_file", "Upload File")
@@ -3193,7 +3196,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1028) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1029) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3364,6 +3367,8 @@ object SkeinStringCatalog {
         put("composer_attach_sheet_title", "添加到消息")
         put("composer_attachment_read_failed", "无法读取所选文件。")
         put("composer_attachment_too_large", "文件超过 %1\$d MB 附件大小限制。")
+        put("composer_autocomplete_badge_role", "角色")
+        put("composer_autocomplete_section_roles", "角色")
         put("composer_context_window_a11y", "上下文窗口 %1\$s，已用 %2\$s / %3\$s")
         put("composer_context_window_limit", "上限 %1\$s")
         put("composer_context_window_remaining", "剩余 %1\$s")
@@ -3372,7 +3377,6 @@ object SkeinStringCatalog {
         put("composer_placeholder_auto_steer", "直接发送，本轮结束后自动引导…")
         put("composer_placeholder_interrupt_send", "打断当前轮次并立即发送…")
         put("composer_placeholder_queue", "排队，本轮结束后自动发送…")
-        put("composer_quick_roles", "角色")
         put("composer_slash_commands", "斜杠命令")
         put("composer_slash_commands_hint", "插入会话斜杠命令")
         put("composer_upload_file", "上传文件")

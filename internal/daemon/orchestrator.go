@@ -73,9 +73,40 @@ func handoffCursorKeyForHarness(harness protocol.HarnessKind) string {
 // every harness subprocess launched by Orchestrator.
 type SessionEnvBuilder func(sessionID, projectID string) map[string]string
 
-// SessionMCPBuilder builds session-scoped stdio MCP servers mounted natively by
-// MCP-capable harness adapters (e.g., ACP harnesses and Codex app-server).
-type SessionMCPBuilder func(sessionID, projectID string) []adapter.MCPServerConfig
+// DirectRoleDispatchRequest carries a user-initiated `@<role> <task>` direct dispatch
+// from Orchestrator to PeerCoordinator without waking or invoking the parent flagship model.
+type DirectRoleDispatchRequest struct {
+	ParentSessionID string
+	ProjectID       string
+	ParentTurnID    string
+	Role            string
+	Prompt          string
+	Attachments     []protocol.ContextAttachment // non-role attachments (files/sessions/images)
+}
+
+// DirectRoleDispatchHandle tracks an in-flight direct role child run.
+type DirectRoleDispatchHandle struct {
+	ChildSessionID string
+	Done           <-chan DirectRoleDispatchOutcome // closed after child finishes & subagent card settles
+}
+
+// DirectRoleDispatchOutcome reports the settled outcome of a direct role run.
+type DirectRoleDispatchOutcome struct {
+	ChildSessionID string
+	Role           string
+	Harness        protocol.HarnessKind
+	Model          string
+	FinalReply     string
+	ChangedFiles   []string
+	StopReason     string // "end_turn" | "cancelled" | "error"
+	ErrorMessage   string
+	DurationMs     int64
+}
+
+// DirectRoleDispatcher spawns and tracks a child role session for Track A `@role` turns.
+type DirectRoleDispatcher interface {
+	DispatchDirectRole(ctx context.Context, req DirectRoleDispatchRequest) (DirectRoleDispatchHandle, error)
+}
 
 // PeerAwarenessProvider compiles an incremental <skein_workspace_peers> delta block
 // for a session turn, returning "" when disabled or unchanged.
@@ -85,10 +116,6 @@ type PeerAwarenessProvider interface {
 
 type peerAwarenessPreparer interface {
 	prepareAmbientPreamble(ctx context.Context, sessionID, projectID string, tokenCap int) (string, func())
-}
-
-type peerAwarenessOptionsPreparer interface {
-	PrepareAmbientPreambleWithOptions(ctx context.Context, sessionID, projectID string, opts AmbientPreambleOptions) (string, func())
 }
 
 type worktreeBaselineMarker interface {
@@ -102,14 +129,18 @@ type conflictSteerKey struct {
 }
 
 type turnState struct {
-	turnID              string
-	prompt              string
-	attachments         []protocol.ContextAttachment
-	clientMsgID         string
-	hopDepth            int
-	hasInjectedPreamble bool
-	logMu               sync.Mutex
-	turnStartedEmitted  bool
+	turnID                string
+	prompt                string
+	attachments           []protocol.ContextAttachment
+	clientMsgID           string
+	hopDepth              int
+	hasInjectedPreamble   bool
+	isDirectRole          bool
+	directChildID         string
+	directCancelRequested bool
+	directCancel          context.CancelFunc
+	logMu                 sync.Mutex
+	turnStartedEmitted    bool
 }
 
 type steerState struct {
@@ -151,7 +182,6 @@ type liveSession struct {
 	worktreePath    string
 	harness         protocol.HarnessKind
 	handle          adapter.SessionHandle
-	peerMCPMounted  bool
 
 	mu                sync.Mutex
 	activeTurn        *turnState
@@ -172,6 +202,16 @@ type liveSession struct {
 	titleMetaLoaded   bool
 
 	diffMu sync.Mutex
+}
+
+func (ls *liveSession) getHandle() adapter.SessionHandle {
+	if ls == nil {
+		return nil
+	}
+	ls.mu.Lock()
+	h := ls.handle
+	ls.mu.Unlock()
+	return h
 }
 
 func (ls *liveSession) hasPendingSteerLocked(st *steerState) bool {
@@ -226,9 +266,10 @@ type Orchestrator struct {
 
 	peerHooksMu              sync.RWMutex
 	sessionEnvBuilder        SessionEnvBuilder
-	sessionMCPBuilder        SessionMCPBuilder
 	peerAwareness            PeerAwarenessProvider
 	sessionMentionResolver   SessionMentionResolver
+	roleMentionResolver      RoleMentionResolver
+	directRoleDispatcher     DirectRoleDispatcher
 	onSessionClosed          func(sessionID string)
 	onEphemeralChildTornDown func(ctx context.Context, parentID, childID, reason string, emitParentWorkLog bool) bool
 
@@ -272,9 +313,10 @@ type OrchestratorConfig struct {
 	OnHarnessesUpdated     func([]protocol.HarnessInfo)
 	OnSessionTurnStarted   func(projectID string)
 	SessionEnvBuilder      SessionEnvBuilder
-	SessionMCPBuilder      SessionMCPBuilder
 	PeerAwarenessProvider  PeerAwarenessProvider
 	SessionMentionResolver SessionMentionResolver
+	RoleMentionResolver    RoleMentionResolver
+	DirectRoleDispatcher   DirectRoleDispatcher
 	OnSessionClosed        func(sessionID string)
 }
 
@@ -311,9 +353,10 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		onHarnessesUpdated:     cfg.OnHarnessesUpdated,
 		onSessionTurnStarted:   cfg.OnSessionTurnStarted,
 		sessionEnvBuilder:      cfg.SessionEnvBuilder,
-		sessionMCPBuilder:      cfg.SessionMCPBuilder,
 		peerAwareness:          cfg.PeerAwarenessProvider,
 		sessionMentionResolver: cfg.SessionMentionResolver,
+		roleMentionResolver:    cfg.RoleMentionResolver,
+		directRoleDispatcher:   cfg.DirectRoleDispatcher,
 		onSessionClosed:        cfg.OnSessionClosed,
 		conflictSteered:    make(map[conflictSteerKey]struct{}),
 		live:               make(map[string]*liveSession),
@@ -416,14 +459,6 @@ func (o *Orchestrator) SetSessionEnvBuilder(fn SessionEnvBuilder) {
 	o.peerHooksMu.Unlock()
 }
 
-// SetSessionMCPBuilder installs the builder that supplies session-scoped MCP server
-// configs for non-ephemeral harness subprocesses.
-func (o *Orchestrator) SetSessionMCPBuilder(fn SessionMCPBuilder) {
-	o.peerHooksMu.Lock()
-	o.sessionMCPBuilder = fn
-	o.peerHooksMu.Unlock()
-}
-
 // SetPeerAwarenessProvider installs the provider that compiles incremental ambient peer XML.
 func (o *Orchestrator) SetPeerAwarenessProvider(p PeerAwarenessProvider) {
 	o.peerHooksMu.Lock()
@@ -437,6 +472,43 @@ func (o *Orchestrator) SetSessionMentionResolver(r SessionMentionResolver) {
 	o.peerHooksMu.Lock()
 	o.sessionMentionResolver = r
 	o.peerHooksMu.Unlock()
+}
+
+// SetRoleMentionResolver installs the resolver that hydrates explicit @role
+// ContextAttachments in compound orchestration turns into compact XML instructions.
+func (o *Orchestrator) SetRoleMentionResolver(r RoleMentionResolver) {
+	o.peerHooksMu.Lock()
+	o.roleMentionResolver = r
+	o.peerHooksMu.Unlock()
+}
+
+// SetDirectRoleDispatcher installs the dispatcher for Track A leading single `@role` turns.
+func (o *Orchestrator) SetDirectRoleDispatcher(d DirectRoleDispatcher) {
+	o.peerHooksMu.Lock()
+	o.directRoleDispatcher = d
+	o.peerHooksMu.Unlock()
+}
+
+func (o *Orchestrator) getDirectRoleDispatcher() DirectRoleDispatcher {
+	if o == nil {
+		return nil
+	}
+	o.peerHooksMu.RLock()
+	d := o.directRoleDispatcher
+	o.peerHooksMu.RUnlock()
+	return d
+}
+
+func (o *Orchestrator) shouldUseDirectRoleDispatch(
+	prompt string,
+	attachments []protocol.ContextAttachment,
+	ephemeral bool,
+	hopDepth int,
+) (string, string, bool) {
+	if ephemeral || hopDepth > 0 || o.getDirectRoleDispatcher() == nil {
+		return "", "", false
+	}
+	return protocol.ParseDirectRoleDispatch(prompt, attachments)
 }
 
 // SetOnSessionClosed installs a cleanup callback invoked whenever a session is closed or rolled back.
@@ -487,16 +559,11 @@ func (o *Orchestrator) buildSessionConfig(
 	model string,
 	reasoningEffort string,
 	accessMode protocol.AccessMode,
-	ephemeral bool,
 	sink adapter.EventSink,
 ) adapter.SessionConfig {
-	var (
-		extraEnv   map[string]string
-		mcpServers []adapter.MCPServerConfig
-	)
+	var extraEnv map[string]string
 	o.peerHooksMu.RLock()
 	envBuilder := o.sessionEnvBuilder
-	mcpBuilder := o.sessionMCPBuilder
 	o.peerHooksMu.RUnlock()
 	if envBuilder != nil {
 		if built := envBuilder(sessionID, projectID); len(built) > 0 {
@@ -504,12 +571,6 @@ func (o *Orchestrator) buildSessionConfig(
 			for k, v := range built {
 				extraEnv[k] = v
 			}
-		}
-	}
-	// Anti-recursion & isolation: never mount skein_peer MCP servers into ephemeral worker sessions.
-	if !ephemeral && mcpBuilder != nil {
-		if built := mcpBuilder(sessionID, projectID); len(built) > 0 {
-			mcpServers = cloneMCPServerConfigs(built)
 		}
 	}
 	return adapter.SessionConfig{
@@ -520,44 +581,10 @@ func (o *Orchestrator) buildSessionConfig(
 		ReasoningEffort: reasoningEffort,
 		AccessMode:      accessMode,
 		ExtraEnv:        extraEnv,
-		MCPServers:      mcpServers,
 		BinaryOverride:  o.binaryOverrides[strings.ToLower(string(harness))],
 		Sink:            sink,
 		Approvals:       o.approvals,
 	}
-}
-
-func cloneMCPServerConfigs(in []adapter.MCPServerConfig) []adapter.MCPServerConfig {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]adapter.MCPServerConfig, len(in))
-	for i, srv := range in {
-		cp := adapter.MCPServerConfig{
-			Name:    srv.Name,
-			Command: srv.Command,
-			Args:    slices.Clone(srv.Args),
-		}
-		if len(srv.Env) > 0 {
-			cp.Env = make(map[string]string, len(srv.Env))
-			for k, v := range srv.Env {
-				cp.Env[k] = v
-			}
-		}
-		out[i] = cp
-	}
-	return out
-}
-
-func isPeerMCPMounted(handle adapter.SessionHandle) bool {
-	if handle == nil {
-		return false
-	}
-	p, ok := handle.(adapter.MCPMountStatusProvider)
-	if !ok {
-		return false
-	}
-	return slices.Contains(p.MountedMCPServers(), PeerMCPServerName)
 }
 
 // RegisterDriver installs or replaces a harness Driver by its Kind().
@@ -1950,7 +1977,6 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 		sess.Model,
 		sess.ReasoningEffort,
 		sess.AccessMode,
-		params.Ephemeral,
 		sink,
 	)
 
@@ -1970,7 +1996,6 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 	}
 
 	ls.handle = handle
-	ls.peerMCPMounted = isPeerMCPMounted(handle)
 
 	sess.Capabilities = handle.Capabilities()
 	if sess.Model == "" {
@@ -2017,8 +2042,8 @@ func (o *Orchestrator) cleanupFailedSessionCreate(ls *liveSession, sessID string
 	}
 	o.liveMu.Unlock()
 
-	if ls != nil && ls.handle != nil {
-		_ = ls.handle.Close()
+	if h := ls.getHandle(); h != nil {
+		_ = h.Close()
 	}
 
 	o.notifySessionClosed(sessID)
@@ -2065,7 +2090,7 @@ func (o *Orchestrator) startTurnWithHop(ctx context.Context, params protocol.Sta
 	}
 	o.liveMu.RUnlock()
 
-	ls, _, err := o.ensureLiveSession(ctx, sessionID)
+	ls, _, err := o.ensureSessionForTurn(ctx, sessionID, params.Prompt, params.Attachments, hopDepth)
 	if err != nil {
 		return "", err
 	}
@@ -2194,10 +2219,10 @@ func (o *Orchestrator) AutoSleepEphemeralIfIdle(ctx context.Context, sessionID s
 	o.liveMu.Unlock()
 
 	o.clearSessionCommands(sid)
-	if ls.handle != nil {
-		if rtp, ok := ls.handle.(adapter.ResumeTokenProvider); ok {
+	if h := ls.getHandle(); h != nil {
+		if rtp, ok := h.(adapter.ResumeTokenProvider); ok {
 			harness := ls.harness
-			if hk := ls.handle.Kind(); hk != "" {
+			if hk := h.Kind(); hk != "" {
 				harness = hk
 			}
 			persistCtx := ctx
@@ -2206,7 +2231,7 @@ func (o *Orchestrator) AutoSleepEphemeralIfIdle(ctx context.Context, sessionID s
 			}
 			_ = o.persistResumeTokenForHarness(persistCtx, ls.projectID, sid, harness, rtp.ResumeToken())
 		}
-		_ = ls.handle.Close()
+		_ = h.Close()
 	}
 	o.notifySessionClosed(sid)
 
@@ -2338,6 +2363,22 @@ func (o *Orchestrator) startTurnOnLive(
 		o.officeBackups.SnapshotWorkspaceOfficeFiles(ls.worktreePath)
 	}
 
+	// Track A: Leading single `@<role> <task>` directly spawns and tracks the role's
+	// target Harness/Model without waking or consuming the parent flagship model.
+	if roleSlug, taskPrompt, ok := o.shouldUseDirectRoleDispatch(params.Prompt, origAttachments, ls.ephemeral, hopDepth); ok {
+		return o.startDirectRoleTurnOnLive(ctx, ls, ts, params.Prompt, origAttachments, stagedAttachments, roleSlug, taskPrompt)
+	}
+
+	handle := ls.getHandle()
+	if handle == nil {
+		var attachErr error
+		handle, attachErr = o.attachHandleToLive(ctx, ls)
+		if attachErr != nil {
+			o.releaseFailedTurnAndEvictLightweight(ls, turnID)
+			return "", attachErr
+		}
+	}
+
 	pendingHandoff := o.loadPendingHandoff(ctx, ls.projectID, sessionID)
 	var (
 		ambientXML    string
@@ -2349,9 +2390,7 @@ func (o *Orchestrator) startTurnOnLive(
 	// scoped task prompts/attachments (and explicit pendingHandoff if queued), never
 	// workspace peer preambles or full project memory dumps.
 	if !ls.ephemeral {
-		ambientXML, commitAmbient = o.prepareAmbientPreamble(ctx, sessionID, ls.projectID, AmbientPreambleOptions{
-			MCPToolsMounted: ls.peerMCPMounted,
-		})
+		ambientXML, commitAmbient = o.prepareAmbientPreamble(ctx, sessionID, ls.projectID)
 		memXML, memDigest = o.prepareProjectMemoriesPreamble(ctx, ls)
 	}
 
@@ -2362,6 +2401,15 @@ func (o *Orchestrator) startTurnOnLive(
 	if hydratedAttachments, hydrated := o.hydrateSessionMentionAttachments(ctx, sessionID, ls.projectID, attachmentsForHarness); hydrated {
 		attachmentsForHarness = hydratedAttachments
 		injected = true
+	}
+	// Track B: Compound prompts mentioning `@role` hydrate compact <skein_mentioned_role>
+	// delegation hints on the harness turn copy only (never on ephemeral leaf workers or
+	// persisted timeline events).
+	if !ls.ephemeral {
+		if roleHydratedAtts, roleHydrated := o.hydrateRoleMentionAttachments(ctx, sessionID, ls.projectID, attachmentsForHarness); roleHydrated {
+			attachmentsForHarness = roleHydratedAtts
+			injected = true
+		}
 	}
 	if pendingHandoff != "" {
 		injected = true
@@ -2398,7 +2446,7 @@ func (o *Orchestrator) startTurnOnLive(
 	// the localized auto-title.
 	o.maybeAutoNameSessionFromPrompt(ctx, ls, params.Prompt, origAttachments)
 
-	if err := ls.handle.StartTurn(ctx, adapter.TurnRequest{
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{
 		TurnID:      turnID,
 		Prompt:      promptForHarness,
 		Attachments: attachmentsForHarness,
@@ -2430,6 +2478,361 @@ func (o *Orchestrator) startTurnOnLive(
 	return turnID, nil
 }
 
+func (o *Orchestrator) releaseFailedTurnAndEvictLightweight(ls *liveSession, turnID string) {
+	if ls == nil {
+		return
+	}
+	o.liveMu.Lock()
+	ls.mu.Lock()
+	if ls.activeTurn != nil && ls.activeTurn.turnID == turnID {
+		ls.activeTurn = nil
+	}
+	if ls.handle == nil && ls.activeTurn == nil && ls.dispatchingCount == 0 && len(ls.queuedTurns) == 0 {
+		if o.live[ls.sessionID] == ls {
+			delete(o.live, ls.sessionID)
+		}
+	}
+	ls.mu.Unlock()
+	o.liveMu.Unlock()
+}
+
+func (o *Orchestrator) startDirectRoleTurnOnLive(
+	ctx context.Context,
+	ls *liveSession,
+	ts *turnState,
+	rawPrompt string,
+	origAttachments []protocol.ContextAttachment,
+	stagedAttachments []protocol.ContextAttachment,
+	roleSlug string,
+	taskPrompt string,
+) (string, error) {
+	dispatcher := o.getDirectRoleDispatcher()
+	if dispatcher == nil {
+		o.releaseFailedTurnAndEvictLightweight(ls, ts.turnID)
+		return "", protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "direct role dispatcher is unavailable", nil)
+	}
+
+	dispatchCtx, dispatchCancel := context.WithCancel(o.bgCtx)
+	ls.mu.Lock()
+	ts.isDirectRole = true
+	ts.directCancel = dispatchCancel
+	ls.mu.Unlock()
+
+	o.maybeAutoNameSessionFromPrompt(ctx, ls, rawPrompt, origAttachments)
+
+	if err := o.ensureTurnStartedLogged(ctx, ls, ts); err != nil {
+		dispatchCancel()
+		o.abortUnloggedTurn(ls, ts, ts.turnID)
+		o.releaseFailedTurnAndEvictLightweight(ls, ts.turnID)
+		return "", err
+	}
+
+	nonRoleAtts := make([]protocol.ContextAttachment, 0, len(stagedAttachments))
+	for _, att := range stagedAttachments {
+		if strings.EqualFold(strings.TrimSpace(att.Kind), protocol.ContextAttachmentRole) {
+			continue
+		}
+		nonRoleAtts = append(nonRoleAtts, att)
+	}
+
+	handle, dispatchErr := dispatcher.DispatchDirectRole(dispatchCtx, DirectRoleDispatchRequest{
+		ParentSessionID: ls.sessionID,
+		ProjectID:       ls.projectID,
+		ParentTurnID:    ts.turnID,
+		Role:            roleSlug,
+		Prompt:          taskPrompt,
+		Attachments:     nonRoleAtts,
+	})
+	if dispatchErr != nil {
+		dispatchCancel()
+		ls.mu.Lock()
+		canceled := ts.directCancelRequested
+		ls.mu.Unlock()
+
+		writeCtx := ctx
+		if writeCtx == nil || writeCtx.Err() != nil {
+			var cancelFn context.CancelFunc
+			writeCtx, cancelFn = context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancelFn()
+		}
+
+		stopReason := "error"
+		if canceled {
+			stopReason = "cancelled"
+		} else {
+			rpcErr, ok := toRPCError(dispatchErr).(*protocol.RPCError)
+			if !ok || rpcErr == nil {
+				rpcErr = protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, dispatchErr.Error(), nil)
+			}
+			if errEnv, appErr := o.store.AppendEvent(writeCtx, ls.sessionID, ts.turnID, protocol.EventSessionError, protocol.SessionErrorPayload{
+				Error:       *rpcErr,
+				Recoverable: true,
+			}); appErr == nil && o.hub != nil {
+				o.hub.Publish(errEnv)
+			}
+		}
+
+		o.completeDirectRoleTurn(writeCtx, ls, ts, stopReason, 0, "")
+		return ts.turnID, nil
+	}
+
+	ls.mu.Lock()
+	ts.directChildID = handle.ChildSessionID
+	alreadyCanceled := ts.directCancelRequested
+	ls.mu.Unlock()
+
+	if alreadyCanceled {
+		dispatchCancel()
+		o.cancelDirectRoleChild(context.Background(), ls.sessionID, handle.ChildSessionID)
+	}
+
+	started := o.goBg(func() {
+		defer dispatchCancel()
+		var outcome DirectRoleDispatchOutcome
+		if handle.Done != nil {
+			select {
+			case out, ok := <-handle.Done:
+				if ok {
+					outcome = out
+				} else {
+					outcome.StopReason = "cancelled"
+				}
+			case <-o.bgCtx.Done():
+				outcome.StopReason = "cancelled"
+			}
+		}
+		o.finishDirectRoleTurn(ls, ts, roleSlug, taskPrompt, outcome)
+	})
+	if !started {
+		dispatchCancel()
+		o.finishDirectRoleTurn(ls, ts, roleSlug, taskPrompt, DirectRoleDispatchOutcome{
+			ChildSessionID: handle.ChildSessionID,
+			Role:           roleSlug,
+			StopReason:     "cancelled",
+		})
+	}
+	return ts.turnID, nil
+}
+
+func (o *Orchestrator) cancelDirectRoleChild(ctx context.Context, parentSessionID, childSessionID string) {
+	if o == nil {
+		return
+	}
+	if ctx == nil || ctx.Err() != nil {
+		ctx = context.Background()
+	}
+	o.CancelAndSleepEphemeralChildren(ctx, parentSessionID, "parent_cancelled", true)
+	childID := strings.TrimSpace(childSessionID)
+	if childID != "" && o.IsSessionRunning(childID) {
+		cancelCtx, cancelFn := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		_ = o.CancelTurn(cancelCtx, childID, "")
+		cancelFn()
+	}
+}
+
+func (o *Orchestrator) finishDirectRoleTurn(
+	ls *liveSession,
+	ts *turnState,
+	roleSlug string,
+	taskPrompt string,
+	outcome DirectRoleDispatchOutcome,
+) {
+	if o == nil || ls == nil || ts == nil {
+		return
+	}
+	if o.isClosing() {
+		o.releaseFailedTurnAndEvictLightweight(ls, ts.turnID)
+		return
+	}
+
+	ls.mu.Lock()
+	canceled := ts.directCancelRequested
+	ls.mu.Unlock()
+
+	stopReason := strings.ToLower(strings.TrimSpace(outcome.StopReason))
+	if canceled {
+		stopReason = "cancelled"
+	} else {
+		switch stopReason {
+		case "cancelled", "error", "end_turn":
+		default:
+			stopReason = "end_turn"
+		}
+	}
+
+	writeCtx, cancel := context.WithTimeout(o.bgCtx, 5*time.Second)
+	defer cancel()
+
+	if stopReason == "error" && !canceled && strings.TrimSpace(outcome.ErrorMessage) != "" {
+		rpcErr := protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, strings.TrimSpace(outcome.ErrorMessage), map[string]any{
+			"role":             roleSlug,
+			"child_session_id": outcome.ChildSessionID,
+		})
+		if errEnv, appErr := o.store.AppendEvent(writeCtx, ls.sessionID, ts.turnID, protocol.EventSessionError, protocol.SessionErrorPayload{
+			Error:       *rpcErr,
+			Recoverable: true,
+		}); appErr == nil && o.hub != nil {
+			o.hub.Publish(errEnv)
+		}
+	}
+
+	if reply := strings.TrimSpace(outcome.FinalReply); reply != "" {
+		if msgEnv, appErr := o.store.AppendEvent(writeCtx, ls.sessionID, ts.turnID, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+			MessageID: "msg_" + ts.turnID,
+			Role:      protocol.RoleAssistant,
+			Content:   reply,
+		}); appErr == nil && o.hub != nil {
+			o.hub.Publish(msgEnv)
+		}
+	}
+
+	handoffSummary := formatDirectRoleResultHandoff(roleSlug, taskPrompt, outcome, stopReason)
+	o.completeDirectRoleTurn(writeCtx, ls, ts, stopReason, outcome.DurationMs, handoffSummary)
+}
+
+func (o *Orchestrator) completeDirectRoleTurn(
+	ctx context.Context,
+	ls *liveSession,
+	ts *turnState,
+	stopReason string,
+	durationMs int64,
+	handoffSummary string,
+) {
+	// Persist context flow-back BEFORE clearing activeTurn and publishing EventTurnCompleted
+	// so any subsequent parent turn starting immediately on turn.completed sees it.
+	if strings.TrimSpace(handoffSummary) != "" && o.store != nil {
+		_ = o.appendPendingHandoff(ctx, ls.projectID, ls.sessionID, handoffSummary)
+	}
+
+	var (
+		env     protocol.EventEnvelope
+		haveEnv bool
+	)
+	if o.store != nil {
+		if appended, appErr := o.store.AppendEvent(ctx, ls.sessionID, ts.turnID, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+			TurnID:     ts.turnID,
+			StopReason: stopReason,
+			DurationMs: durationMs,
+			Harness:    ls.harness,
+		}); appErr == nil {
+			env = appended
+			haveEnv = true
+		}
+	}
+
+	var nextQueued *queuedTurn
+	o.liveMu.Lock()
+	ls.mu.Lock()
+	if ls.activeTurn == ts {
+		ls.activeTurn = nil
+	}
+	if len(ls.queuedTurns) > 0 && (stopReason != "cancelled" || ls.queuedTurns[0].interruptDispatch) {
+		item := ls.queuedTurns[0]
+		ls.queuedTurns = ls.queuedTurns[1:]
+		ls.dispatchingCount++
+		nextQueued = &item
+	}
+	if nextQueued == nil && ls.handle == nil && ls.activeTurn == nil && ls.dispatchingCount == 0 && len(ls.queuedTurns) == 0 {
+		if o.live[ls.sessionID] == ls {
+			delete(o.live, ls.sessionID)
+		}
+	}
+	ls.mu.Unlock()
+	o.liveMu.Unlock()
+
+	o.clearConflictSteerForSession(ls.sessionID)
+	if haveEnv && o.hub != nil {
+		o.hub.Publish(env)
+	}
+	o.triggerBackgroundDiffRefresh(ls, ts.turnID)
+	if nextQueued != nil {
+		o.triggerQueuedTurnDispatch(ls, *nextQueued)
+	}
+}
+
+const (
+	maxDirectRoleResultHandoffBytes = 1400
+	maxPendingHandoffMergedBytes    = 16384
+)
+
+func formatDirectRoleResultHandoff(
+	roleSlug string,
+	taskPrompt string,
+	outcome DirectRoleDispatchOutcome,
+	stopReason string,
+) string {
+	reply := strings.TrimSpace(outcome.FinalReply)
+	if stopReason != "end_turn" && reply == "" && len(outcome.ChangedFiles) == 0 {
+		return ""
+	}
+	attrs := []string{
+		fmt.Sprintf("role=%q", sanitizeXMLAttr(roleSlug)),
+	}
+	if outcome.Harness != "" {
+		attrs = append(attrs, fmt.Sprintf("harness=%q", sanitizeXMLAttr(string(outcome.Harness))))
+	}
+	if strings.TrimSpace(outcome.Model) != "" {
+		attrs = append(attrs, fmt.Sprintf("model=%q", sanitizeXMLAttr(outcome.Model)))
+	}
+	attrs = append(attrs, fmt.Sprintf("status=%q", sanitizeXMLAttr(stopReason)))
+
+	var b strings.Builder
+	b.WriteString("<skein_direct_role_result ")
+	b.WriteString(strings.Join(attrs, " "))
+	b.WriteString(">\n")
+	if req := compactHandoffText(taskPrompt, 240); req != "" {
+		b.WriteString("<request>")
+		b.WriteString(strings.ReplaceAll(req, "</skein_direct_role_result>", `<\/skein_direct_role_result>`))
+		b.WriteString("</request>\n")
+	}
+	if reply != "" {
+		compactReply := compactHandoffText(reply, 700)
+		b.WriteString("<reply>")
+		b.WriteString(strings.ReplaceAll(compactReply, "</skein_direct_role_result>", `<\/skein_direct_role_result>`))
+		b.WriteString("</reply>\n")
+	}
+	if len(outcome.ChangedFiles) > 0 {
+		files := outcome.ChangedFiles
+		suffix := ""
+		if len(files) > 12 {
+			suffix = fmt.Sprintf(" (+%d more)", len(files)-12)
+			files = files[:12]
+		}
+		b.WriteString("<changed_files>")
+		b.WriteString(sanitizeHandoffText(strings.Join(files, ", ")) + suffix)
+		b.WriteString("</changed_files>\n")
+	}
+	b.WriteString("</skein_direct_role_result>")
+	out := b.String()
+	if len(out) > maxDirectRoleResultHandoffBytes {
+		const closing = "\n</skein_direct_role_result>"
+		out = truncateUTF8Bytes(out, maxDirectRoleResultHandoffBytes-len(closing)) + closing
+	}
+	return out
+}
+
+func (o *Orchestrator) appendPendingHandoff(ctx context.Context, projectID, sessionID, addition string) error {
+	addition = strings.TrimSpace(addition)
+	if addition == "" {
+		return nil
+	}
+	existing := o.loadPendingHandoff(ctx, projectID, sessionID)
+	merged := addition
+	if existing != "" {
+		merged = existing + "\n\n" + addition
+		if len(merged) > maxPendingHandoffMergedBytes {
+			// Preserve the newest direct-role results within the byte cap.
+			if len(addition) >= maxPendingHandoffMergedBytes {
+				merged = truncateUTF8Bytes(addition, maxPendingHandoffMergedBytes)
+			} else {
+				budget := maxPendingHandoffMergedBytes - len(addition) - 2
+				merged = truncateUTF8Bytes(existing, budget) + "\n\n" + addition
+			}
+		}
+	}
+	return o.queuePendingHandoff(ctx, projectID, sessionID, merged)
+}
+
 func (o *Orchestrator) prepareProjectMemoriesPreamble(ctx context.Context, ls *liveSession) (string, string) {
 	if o == nil || o.store == nil || ls == nil || strings.TrimSpace(ls.projectID) == "" {
 		return "", ""
@@ -2455,7 +2858,6 @@ func (o *Orchestrator) prepareAmbientPreamble(
 	ctx context.Context,
 	sessionID string,
 	projectID string,
-	opts AmbientPreambleOptions,
 ) (string, func()) {
 	o.peerHooksMu.RLock()
 	provider := o.peerAwareness
@@ -2463,13 +2865,53 @@ func (o *Orchestrator) prepareAmbientPreamble(
 	if provider == nil {
 		return "", nil
 	}
-	if prepOpts, ok := provider.(peerAwarenessOptionsPreparer); ok {
-		return prepOpts.PrepareAmbientPreambleWithOptions(ctx, sessionID, projectID, opts)
-	}
 	if prep, ok := provider.(peerAwarenessPreparer); ok {
-		return prep.prepareAmbientPreamble(ctx, sessionID, projectID, opts.TokenCap)
+		return prep.prepareAmbientPreamble(ctx, sessionID, projectID, 0)
 	}
-	return provider.BuildAmbientPreamble(ctx, sessionID, projectID, opts.TokenCap), nil
+	return provider.BuildAmbientPreamble(ctx, sessionID, projectID, 0), nil
+}
+
+func (o *Orchestrator) hydrateRoleMentionAttachments(
+	ctx context.Context,
+	sessionID string,
+	projectID string,
+	attachments []protocol.ContextAttachment,
+) ([]protocol.ContextAttachment, bool) {
+	if len(attachments) == 0 {
+		return attachments, false
+	}
+	o.peerHooksMu.RLock()
+	resolver := o.roleMentionResolver
+	o.peerHooksMu.RUnlock()
+	if resolver == nil {
+		return attachments, false
+	}
+
+	resolvedByRole := make(map[string]string)
+	hydrated := slices.Clone(attachments)
+	changed := false
+	for i, att := range hydrated {
+		if !strings.EqualFold(strings.TrimSpace(att.Kind), protocol.ContextAttachmentRole) {
+			continue
+		}
+		slug := protocol.CanonicalRoleName(att.Path)
+		if slug == "" {
+			continue
+		}
+		xml, seen := resolvedByRole[slug]
+		if !seen {
+			xml = resolver.ResolveRoleMention(ctx, sessionID, projectID, slug)
+			resolvedByRole[slug] = xml
+		}
+		if xml != "" {
+			hydrated[i].Content = xml
+			changed = true
+		}
+	}
+	if !changed {
+		return attachments, false
+	}
+	return hydrated, true
 }
 
 const (
@@ -2566,7 +3008,7 @@ func (o *Orchestrator) QueuePeerTurn(ctx context.Context, params protocol.QueueT
 		return protocol.QueueTurnResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "prompt or attachments must not be empty", nil)
 	}
 
-	ls, _, err := o.ensureLiveSession(ctx, sessionID)
+	ls, _, err := o.ensureSessionForTurn(ctx, sessionID, params.Prompt, params.Attachments, hopDepth)
 	if err != nil {
 		return protocol.QueueTurnResult{}, err
 	}
@@ -2780,13 +3222,17 @@ func (o *Orchestrator) SendTurn(
 	}
 	o.liveMu.RUnlock()
 
-	ls, sess, err := o.ensureLiveSession(ctx, sessionID)
+	directPrompt := params.Prompt
+	if len(params.Annotations) > 0 {
+		directPrompt = ""
+	}
+	ls, sess, err := o.ensureSessionForTurn(ctx, sessionID, directPrompt, params.Attachments, 0)
 	if err != nil {
 		return protocol.SendTurnResult{}, err
 	}
 	caps := sess.Capabilities
-	if ls.handle != nil {
-		caps = ls.handle.Capabilities()
+	if h := ls.getHandle(); h != nil {
+		caps = h.Capabilities()
 	}
 
 	// Stage non-image data-URI uploads and persisted image paths once before start/steer/queue
@@ -2884,10 +3330,14 @@ func (o *Orchestrator) SendTurn(
 		isBusy := ls.activeTurn != nil || ls.dispatchingCount > 0 || len(ls.queuedTurns) > 0
 		hasActiveTurn := ls.activeTurn != nil
 		activeTurnID := ""
+		activeIsDirect := false
 		if ls.activeTurn != nil {
 			activeTurnID = ls.activeTurn.turnID
+			activeIsDirect = ls.activeTurn.isDirectRole
 		}
 		ls.mu.Unlock()
+		canCancel := caps.SupportsCancel || activeIsDirect
+		canSteer := caps.CanSteer && !activeIsDirect
 
 		if !isBusy {
 			turnID, startErr := o.startTurnOnLive(ctx, ls, protocol.StartTurnParams{
@@ -2918,7 +3368,7 @@ func (o *Orchestrator) SendTurn(
 			return res, qErr
 
 		case protocol.SendDeliveryInterrupt:
-			if caps.SupportsCancel {
+			if canCancel {
 				res, becameIdle, qErr := enqueueAndMaybeInterrupt(true, true)
 				if becameIdle {
 					continue
@@ -2932,7 +3382,7 @@ func (o *Orchestrator) SendTurn(
 			return res, qErr
 
 		case protocol.SendDeliverySteer, protocol.SendDeliveryAuto:
-			if caps.CanSteer && hasActiveTurn {
+			if canSteer && hasActiveTurn {
 				steerTurnID, steerErr := o.steerTurnWithHop(ctx, protocol.SteerTurnParams{
 					SessionID:   sessionID,
 					TurnID:      activeTurnID,
@@ -2955,11 +3405,12 @@ func (o *Orchestrator) SendTurn(
 				// otherwise fall back to interrupt-and-send (explicit steer) or queue (auto).
 				ls.mu.Lock()
 				stillBusy := ls.activeTurn != nil || ls.dispatchingCount > 0 || len(ls.queuedTurns) > 0
+				stillDirect := ls.activeTurn != nil && ls.activeTurn.isDirectRole
 				ls.mu.Unlock()
 				if !stillBusy {
 					continue
 				}
-				if delivery == protocol.SendDeliverySteer && caps.SupportsCancel {
+				if delivery == protocol.SendDeliverySteer && (caps.SupportsCancel || stillDirect) {
 					res, becameIdle, qErr := enqueueAndMaybeInterrupt(true, true)
 					if becameIdle {
 						continue
@@ -2973,7 +3424,7 @@ func (o *Orchestrator) SendTurn(
 				return res, qErr
 			}
 
-			if delivery == protocol.SendDeliverySteer && caps.SupportsCancel {
+			if delivery == protocol.SendDeliverySteer && canCancel {
 				res, becameIdle, qErr := enqueueAndMaybeInterrupt(true, true)
 				if becameIdle {
 					continue
@@ -3020,8 +3471,8 @@ func (o *Orchestrator) PromoteQueuedTurn(
 		)
 	}
 	caps := sess.Capabilities
-	if ls.handle != nil {
-		caps = ls.handle.Capabilities()
+	if h := ls.getHandle(); h != nil {
+		caps = h.Capabilities()
 	}
 
 	ls.mu.Lock()
@@ -3042,8 +3493,10 @@ func (o *Orchestrator) PromoteQueuedTurn(
 	isRunning := ls.activeTurn != nil || ls.dispatchingCount > 0
 	hasActiveTurn := ls.activeTurn != nil
 	activeTurnID := ""
+	activeIsDirect := false
 	if ls.activeTurn != nil {
 		activeTurnID = ls.activeTurn.turnID
+		activeIsDirect = ls.activeTurn.isDirectRole
 	}
 	ls.mu.Unlock()
 
@@ -3115,6 +3568,7 @@ func (o *Orchestrator) PromoteQueuedTurn(
 		// Turn became busy right as we promoted; fall through to running handling.
 		ls.mu.Lock()
 		hasActiveTurn = ls.activeTurn != nil
+		activeIsDirect = ls.activeTurn != nil && ls.activeTurn.isDirectRole
 		if ls.activeTurn != nil {
 			activeTurnID = ls.activeTurn.turnID
 		}
@@ -3122,7 +3576,7 @@ func (o *Orchestrator) PromoteQueuedTurn(
 	}
 
 	// Case 2: Running + CanSteer + !Interrupt -> try mid-turn steer first.
-	if !params.Interrupt && caps.CanSteer && hasActiveTurn {
+	if !params.Interrupt && caps.CanSteer && !activeIsDirect && hasActiveTurn {
 		steerTurnID, steerErr := o.steerTurnWithHop(ctx, protocol.SteerTurnParams{
 			SessionID:   sessionID,
 			TurnID:      activeTurnID,
@@ -3169,7 +3623,7 @@ func (o *Orchestrator) PromoteQueuedTurn(
 	}
 
 	// Case 3: Running + (!CanSteer || params.Interrupt || steer fell back) -> interrupt & dispatch next.
-	if !caps.SupportsCancel {
+	if !caps.SupportsCancel && !activeIsDirect {
 		_ = restoreToQueue(false, false)
 		return protocol.SendTurnResult{}, protocol.NewRPCError(
 			protocol.CodeCapabilityUnsupported,
@@ -3207,15 +3661,30 @@ func (o *Orchestrator) triggerInterruptForQueuedItem(ls *liveSession, queueID st
 
 		ls.mu.Lock()
 		activeTurnID := ""
+		isDirect := false
+		var directCancel context.CancelFunc
+		var directChildID string
 		if ls.activeTurn != nil {
 			activeTurnID = ls.activeTurn.turnID
+			if ls.activeTurn.isDirectRole {
+				isDirect = true
+				ls.activeTurn.directCancelRequested = true
+				directCancel = ls.activeTurn.directCancel
+				directChildID = ls.activeTurn.directChildID
+			}
 		}
 		hasActive := ls.activeTurn != nil || ls.dispatchingCount > 0
+		h := ls.handle
 		ls.mu.Unlock()
 
-		if hasActive && ls.handle != nil {
+		if isDirect {
+			if directCancel != nil {
+				directCancel()
+			}
+			o.cancelDirectRoleChild(o.bgCtx, ls.sessionID, directChildID)
+		} else if hasActive && h != nil {
 			cancelCtx, cancel := context.WithTimeout(o.bgCtx, 4*time.Second)
-			_ = ls.handle.CancelTurn(cancelCtx, activeTurnID)
+			_ = h.CancelTurn(cancelCtx, activeTurnID)
 			cancel()
 		}
 
@@ -3465,8 +3934,10 @@ func (o *Orchestrator) steerTurnWithHop(
 	}
 	ls, ok := o.getLiveSession(sessionID)
 	canSteer := sess.Capabilities.CanSteer
-	if ok && ls != nil && ls.handle != nil {
-		canSteer = ls.handle.Capabilities().CanSteer
+	if ok && ls != nil {
+		if h := ls.getHandle(); h != nil {
+			canSteer = h.Capabilities().CanSteer
+		}
 	}
 	if !canSteer {
 		return "", protocol.NewRPCError(
@@ -3503,6 +3974,12 @@ func (o *Orchestrator) steerTurnWithHop(
 		projectID = sess.ProjectID
 	}
 	attachmentsForHarness, hydratedAttachments := o.hydrateSessionMentionAttachments(ctx, sessionID, projectID, stagedAttachments)
+	if !ls.ephemeral {
+		if roleHydratedAtts, roleHydrated := o.hydrateRoleMentionAttachments(ctx, sessionID, projectID, attachmentsForHarness); roleHydrated {
+			attachmentsForHarness = roleHydratedAtts
+			hydratedAttachments = true
+		}
+	}
 	hydratedAttachments = hydratedAttachments || stagedForHarness
 
 	ls.mu.Lock()
@@ -3515,6 +3992,16 @@ func (o *Orchestrator) steerTurnWithHop(
 			map[string]any{"session_id": sessionID},
 		)
 	}
+	if ls.activeTurn.isDirectRole || ls.handle == nil {
+		ls.mu.Unlock()
+		return "", protocol.NewRPCError(
+			protocol.CodeCapabilityUnsupported,
+			protocol.ErrCapabilityUnsupported,
+			"direct role turn does not support mid-turn steering",
+			map[string]any{"session_id": sessionID},
+		)
+	}
+	handle := ls.handle
 	active := ls.activeTurn
 	if minHopDepth > active.hopDepth {
 		active.hopDepth = minHopDepth
@@ -3534,7 +4021,7 @@ func (o *Orchestrator) steerTurnWithHop(
 	ls.pendingSteers = append(ls.pendingSteers, st)
 	ls.mu.Unlock()
 
-	if err := ls.handle.SteerTurn(ctx, adapter.SteerRequest{
+	if err := handle.SteerTurn(ctx, adapter.SteerRequest{
 		TurnID:      turnID,
 		Instruction: params.Instruction,
 		Attachments: slices.Clone(attachmentsForHarness),
@@ -3584,9 +4071,9 @@ func (o *Orchestrator) abortUnloggedTurn(ls *liveSession, ts *turnState, fallbac
 	}
 	ls.mu.Unlock()
 
-	if ls.handle != nil {
+	if h := ls.getHandle(); h != nil {
 		cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		cancelErr := ls.handle.CancelTurn(cancelCtx, turnID)
+		cancelErr := h.CancelTurn(cancelCtx, turnID)
 		cancel()
 		if cancelErr != nil {
 			o.liveMu.Lock()
@@ -3594,7 +4081,7 @@ func (o *Orchestrator) abortUnloggedTurn(ls *liveSession, ts *turnState, fallbac
 				delete(o.live, ls.sessionID)
 			}
 			o.liveMu.Unlock()
-			_ = ls.handle.Close()
+			_ = h.Close()
 		}
 	}
 
@@ -3621,7 +4108,32 @@ func (o *Orchestrator) CancelTurn(ctx context.Context, sessionID, turnID string)
 	if err != nil {
 		return err
 	}
-	if !sess.Capabilities.SupportsCancel {
+
+	ls, ok := o.getLiveSession(sessionID)
+	var (
+		isDirect      bool
+		directCancel  context.CancelFunc
+		directChildID string
+		handle        adapter.SessionHandle
+	)
+	if ok && ls != nil {
+		ls.mu.Lock()
+		if ls.activeTurn != nil {
+			if turnID == "" {
+				turnID = ls.activeTurn.turnID
+			}
+			if ls.activeTurn.isDirectRole {
+				isDirect = true
+				ls.activeTurn.directCancelRequested = true
+				directCancel = ls.activeTurn.directCancel
+				directChildID = ls.activeTurn.directChildID
+			}
+		}
+		handle = ls.handle
+		ls.mu.Unlock()
+	}
+
+	if !isDirect && !sess.Capabilities.SupportsCancel {
 		return protocol.NewRPCError(
 			protocol.CodeCapabilityUnsupported,
 			protocol.ErrCapabilityUnsupported,
@@ -3631,19 +4143,23 @@ func (o *Orchestrator) CancelTurn(ctx context.Context, sessionID, turnID string)
 	}
 
 	o.approvals.CancelSessionApprovals(sessionID)
+	if directCancel != nil {
+		directCancel()
+	}
 	o.CancelAndSleepEphemeralChildren(ctx, sessionID, "parent_cancelled", true)
 
-	ls, ok := o.getLiveSession(sessionID)
-	if !ok {
+	if isDirect {
+		if directChildID != "" && o.IsSessionRunning(directChildID) {
+			_ = o.CancelTurn(ctx, directChildID, "")
+		}
 		return nil
 	}
-	ls.mu.Lock()
-	if turnID == "" && ls.activeTurn != nil {
-		turnID = ls.activeTurn.turnID
-	}
-	ls.mu.Unlock()
 
-	if err := ls.handle.CancelTurn(ctx, turnID); err != nil {
+	if !ok || handle == nil {
+		return nil
+	}
+
+	if err := handle.CancelTurn(ctx, turnID); err != nil {
 		return toRPCError(err)
 	}
 	return nil
@@ -3763,6 +4279,10 @@ func (o *Orchestrator) SetModelWithEffort(ctx context.Context, sessionID, modelI
 	}
 
 	ls, isLive := o.getLiveSession(sessionID)
+	var liveHandle adapter.SessionHandle
+	if isLive {
+		liveHandle = ls.getHandle()
+	}
 
 	if modelID != "" && (modelID != sess.Model || effort == "") {
 		if !sess.Capabilities.SupportsModelSwitch {
@@ -3773,18 +4293,18 @@ func (o *Orchestrator) SetModelWithEffort(ctx context.Context, sessionID, modelI
 				map[string]any{"session_id": sessionID, "harness": string(sess.Harness)},
 			)
 		}
-		if isLive {
-			if err := ls.handle.SetModel(ctx, modelID); err != nil {
+		if liveHandle != nil {
+			if err := liveHandle.SetModel(ctx, modelID); err != nil {
 				return protocol.Session{}, toRPCError(err)
 			}
-			sess.Capabilities = ls.handle.Capabilities()
+			sess.Capabilities = liveHandle.Capabilities()
 		}
 		sess.Model = modelID
 	}
 
 	if effort != "" {
-		if isLive {
-			if setter, ok := ls.handle.(adapter.ReasoningEffortSetter); ok {
+		if liveHandle != nil {
+			if setter, ok := liveHandle.(adapter.ReasoningEffortSetter); ok {
 				if err := setter.SetReasoningEffort(ctx, effort); err != nil {
 					return protocol.Session{}, toRPCError(err)
 				}
@@ -3822,10 +4342,12 @@ func (o *Orchestrator) SetAccessMode(ctx context.Context, sessionID string, mode
 		return protocol.Session{}, err
 	}
 	if ls, ok := o.getLiveSession(sessionID); ok {
-		if err := ls.handle.SetAccessMode(ctx, mode); err != nil {
-			return protocol.Session{}, toRPCError(err)
+		if h := ls.getHandle(); h != nil {
+			if err := h.SetAccessMode(ctx, mode); err != nil {
+				return protocol.Session{}, toRPCError(err)
+			}
+			sess.Capabilities = h.Capabilities()
 		}
-		sess.Capabilities = ls.handle.Capabilities()
 	}
 	sess.AccessMode = mode
 	sess.UpdatedAt = time.Now().UTC()
@@ -4042,9 +4564,11 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 
 	oldHarness := sess.Harness
 	var oldToken string
-	if oldLive, isLive := o.getLiveSession(sess.ID); isLive && oldLive.handle != nil {
-		if rtp, ok := oldLive.handle.(adapter.ResumeTokenProvider); ok {
-			oldToken = strings.TrimSpace(rtp.ResumeToken())
+	if oldLive, isLive := o.getLiveSession(sess.ID); isLive {
+		if h := oldLive.getHandle(); h != nil {
+			if rtp, ok := h.(adapter.ResumeTokenProvider); ok {
+				oldToken = strings.TrimSpace(rtp.ResumeToken())
+			}
 		}
 	}
 	if oldToken == "" {
@@ -4116,7 +4640,6 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 		targetModel,
 		effectiveEffort,
 		sess.AccessMode,
-		sess.Ephemeral,
 		sink,
 	))
 	if err != nil {
@@ -4133,7 +4656,6 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 	}
 
 	ls.handle = newHandle
-	ls.peerMCPMounted = isPeerMCPMounted(newHandle)
 	sess.Harness = params.Harness
 	if targetModel == "" {
 		targetModel = resolveHandleActiveModel(newHandle)
@@ -4291,9 +4813,11 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 	}
 
 	var curToken string
-	if curLive, isLive := o.getLiveSession(sess.ID); isLive && curLive.handle != nil {
-		if rtp, ok := curLive.handle.(adapter.ResumeTokenProvider); ok {
-			curToken = strings.TrimSpace(rtp.ResumeToken())
+	if curLive, isLive := o.getLiveSession(sess.ID); isLive {
+		if h := curLive.getHandle(); h != nil {
+			if rtp, ok := h.(adapter.ResumeTokenProvider); ok {
+				curToken = strings.TrimSpace(rtp.ResumeToken())
+			}
 		}
 	}
 	if curToken == "" {
@@ -4345,7 +4869,6 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 			sess.Model,
 			sess.ReasoningEffort,
 			sess.AccessMode,
-			sess.Ephemeral,
 			sink,
 		))
 	}
@@ -4360,7 +4883,6 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 			sess.Model,
 			sess.ReasoningEffort,
 			sess.AccessMode,
-			sess.Ephemeral,
 			sink,
 		))
 	}
@@ -4382,7 +4904,6 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 		branch = strings.TrimSpace(proj.DefaultBranch)
 	}
 	ls.handle = newHandle
-	ls.peerMCPMounted = isPeerMCPMounted(newHandle)
 	sess.WorktreeID = targetWT
 	sess.Capabilities = newHandle.Capabilities()
 	if sess.Model == "" {
@@ -4498,9 +5019,32 @@ func (o *Orchestrator) closeLiveSession(sessionID string, cascadeEphemeral bool)
 	}
 	o.liveMu.Unlock()
 
-	var closeErr error
-	if ok && ls.handle != nil {
-		closeErr = ls.handle.Close()
+	var (
+		closeErr      error
+		directCancel  context.CancelFunc
+		directChildID string
+		handle        adapter.SessionHandle
+	)
+	if ok && ls != nil {
+		ls.mu.Lock()
+		if ls.activeTurn != nil && ls.activeTurn.isDirectRole {
+			ls.activeTurn.directCancelRequested = true
+			directCancel = ls.activeTurn.directCancel
+			directChildID = ls.activeTurn.directChildID
+		}
+		handle = ls.handle
+		ls.mu.Unlock()
+	}
+	if directCancel != nil {
+		directCancel()
+	}
+	if directChildID != "" && o.IsSessionRunning(directChildID) {
+		cancelCtx, cancelFn := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = o.CancelTurn(cancelCtx, directChildID, "")
+		cancelFn()
+	}
+	if handle != nil {
+		closeErr = handle.Close()
 	}
 	o.notifySessionClosed(sessionID)
 	return closeErr
@@ -4569,16 +5113,17 @@ func (o *Orchestrator) CancelAndSleepEphemeralChildren(ctx context.Context, pare
 			o.approvals.CancelSessionApprovals(ch.id)
 		}
 
-		if childLS, ok := o.getLiveSession(ch.id); ok && childLS != nil && childLS.handle != nil {
+		if childLS, ok := o.getLiveSession(ch.id); ok && childLS != nil {
 			childLS.mu.Lock()
 			var activeTurnID string
 			if childLS.activeTurn != nil {
 				activeTurnID = childLS.activeTurn.turnID
 			}
+			chHandle := childLS.handle
 			childLS.mu.Unlock()
-			if activeTurnID != "" {
+			if activeTurnID != "" && chHandle != nil {
 				cancelCtx, cancelFn := context.WithTimeout(context.WithoutCancel(ctx), 1500*time.Millisecond)
-				_ = childLS.handle.CancelTurn(cancelCtx, activeTurnID)
+				_ = chHandle.CancelTurn(cancelCtx, activeTurnID)
 				cancelFn()
 			}
 		}
@@ -4729,16 +5274,17 @@ func (o *Orchestrator) CloseSessionsInWorktree(ctx context.Context, worktreePath
 			if o.approvals != nil {
 				o.approvals.CancelSessionApprovals(m.id)
 			}
-			if childLS, ok := o.getLiveSession(m.id); ok && childLS != nil && childLS.handle != nil {
+			if childLS, ok := o.getLiveSession(m.id); ok && childLS != nil {
 				childLS.mu.Lock()
 				var activeTurnID string
 				if childLS.activeTurn != nil {
 					activeTurnID = childLS.activeTurn.turnID
 				}
+				chHandle := childLS.handle
 				childLS.mu.Unlock()
-				if activeTurnID != "" {
+				if activeTurnID != "" && chHandle != nil {
 					cancelCtx, cancelFn := context.WithTimeout(context.WithoutCancel(teardownCtx), 1500*time.Millisecond)
-					_ = childLS.handle.CancelTurn(cancelCtx, activeTurnID)
+					_ = chHandle.CancelTurn(cancelCtx, activeTurnID)
 					cancelFn()
 				}
 			}
@@ -4765,8 +5311,8 @@ func (o *Orchestrator) CloseSessionsInWorktree(ctx context.Context, worktreePath
 		if o.approvals != nil {
 			o.approvals.CancelSessionApprovals(ls.sessionID)
 		}
-		if ls.handle != nil {
-			if err := ls.handle.Close(); err != nil {
+		if h := ls.getHandle(); h != nil {
+			if err := h.Close(); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -4876,8 +5422,8 @@ func (o *Orchestrator) Close() error {
 	var errs []error
 	for _, ls := range all {
 		o.approvals.CancelSessionApprovals(ls.sessionID)
-		if ls.handle != nil {
-			if err := ls.handle.Close(); err != nil {
+		if h := ls.getHandle(); h != nil {
+			if err := h.Close(); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -4910,7 +5456,8 @@ func (o *Orchestrator) HandlePeerOverlapsUpdated(ctx context.Context, _ string, 
 				continue
 			}
 			ls, ok := o.getLiveSession(targetID)
-			if !ok || ls == nil || ls.handle == nil || !ls.handle.Capabilities().CanSteer {
+			h := ls.getHandle()
+			if !ok || ls == nil || h == nil || !h.Capabilities().CanSteer {
 				continue
 			}
 			ls.mu.Lock()
@@ -4988,6 +5535,146 @@ func (o *Orchestrator) clearConflictSteerForSession(sessionID string) {
 	o.conflictSteerMu.Unlock()
 }
 
+func (o *Orchestrator) ensureSessionForTurn(
+	ctx context.Context,
+	sessionID string,
+	prompt string,
+	attachments []protocol.ContextAttachment,
+	hopDepth int,
+) (*liveSession, protocol.Session, error) {
+	sess, err := o.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, protocol.Session{}, err
+	}
+	if ls, ok := o.getLiveSession(sessionID); ok && ls != nil {
+		return ls, sess, nil
+	}
+	if _, _, ok := o.shouldUseDirectRoleDispatch(prompt, attachments, sess.Ephemeral, hopDepth); ok {
+		return o.ensureLightweightLiveSession(ctx, sess)
+	}
+	return o.ensureLiveSession(ctx, sessionID)
+}
+
+func (o *Orchestrator) ensureLightweightLiveSession(ctx context.Context, sess protocol.Session) (*liveSession, protocol.Session, error) {
+	if ls, ok := o.getLiveSession(sess.ID); ok && ls != nil {
+		return ls, sess, nil
+	}
+	proj, err := o.store.GetProject(ctx, sess.ProjectID)
+	if err != nil {
+		return nil, protocol.Session{}, err
+	}
+	wtID, wtPath, err := o.resolveSessionWorktree(ctx, proj, sess.WorktreeID)
+	if err != nil {
+		return nil, protocol.Session{}, err
+	}
+	ls := &liveSession{
+		sessionID:       sess.ID,
+		projectID:       sess.ProjectID,
+		parentSessionID: strings.TrimSpace(sess.ParentSessionID),
+		role:            protocol.NormalizeRoleName(sess.Role),
+		ephemeral:       sess.Ephemeral,
+		worktreeID:      wtID,
+		worktreePath:    wtPath,
+		harness:         sess.Harness,
+		toolKinds:       make(map[string]string),
+	}
+	o.liveMu.Lock()
+	if existing, raced := o.live[sess.ID]; raced && existing != nil {
+		o.liveMu.Unlock()
+		return existing, sess, nil
+	}
+	o.live[sess.ID] = ls
+	o.liveMu.Unlock()
+	return ls, sess, nil
+}
+
+func (o *Orchestrator) attachHandleToLive(ctx context.Context, ls *liveSession) (adapter.SessionHandle, error) {
+	if ls == nil {
+		return nil, protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "live session is nil", nil)
+	}
+	if h := ls.getHandle(); h != nil {
+		return h, nil
+	}
+	sess, err := o.store.GetSession(ctx, ls.sessionID)
+	if err != nil {
+		return nil, err
+	}
+	drv, ok := o.lookupDriver(sess.Harness)
+	if !ok {
+		return nil, protocol.NewRPCError(
+			protocol.CodeHarnessUnavailable,
+			protocol.ErrHarnessUnavailable,
+			fmt.Sprintf("no driver registered for harness %q", sess.Harness),
+			map[string]any{"harness": string(sess.Harness)},
+		)
+	}
+	resumeToken := o.loadResumeTokenForHarness(ctx, sess.ProjectID, sess.ID, sess.Harness)
+	sink := &sessionEventSink{
+		orch: o,
+		ls:   ls,
+	}
+	handle, err := drv.StartSession(ctx, o.buildSessionConfig(
+		sess.ID,
+		sess.ProjectID,
+		resumeToken,
+		ls.worktreePath,
+		sess.Harness,
+		sess.Model,
+		sess.ReasoningEffort,
+		sess.AccessMode,
+		sink,
+	))
+	if err != nil {
+		return nil, toRPCError(err)
+	}
+	if handle == nil {
+		return nil, protocol.NewRPCError(
+			protocol.CodeInternalError,
+			protocol.ErrInternal,
+			"harness driver returned nil session handle",
+			map[string]any{"harness": string(sess.Harness)},
+		)
+	}
+
+	o.liveMu.Lock()
+	if cur, exists := o.live[ls.sessionID]; !exists || cur != ls {
+		o.liveMu.Unlock()
+		_ = handle.Close()
+		return nil, protocol.NewRPCError(
+			protocol.CodeConflict,
+			protocol.ErrSessionBusy,
+			"session was closed while attaching harness",
+			map[string]any{"session_id": ls.sessionID},
+		)
+	}
+	ls.mu.Lock()
+	if ls.handle != nil {
+		existing := ls.handle
+		ls.mu.Unlock()
+		o.liveMu.Unlock()
+		_ = handle.Close()
+		return existing, nil
+	}
+	ls.handle = handle
+	ls.mu.Unlock()
+	o.liveMu.Unlock()
+
+	sess.Capabilities = handle.Capabilities()
+	if sess.Model == "" {
+		if resolved := resolveHandleActiveModel(handle); resolved != "" {
+			sess.Model = resolved
+		}
+	}
+	_ = o.store.UpdateSession(ctx, sess)
+	if rtp, ok := handle.(adapter.ResumeTokenProvider); ok {
+		_ = o.persistResumeTokenForHarness(ctx, sess.ProjectID, sess.ID, sess.Harness, rtp.ResumeToken())
+	}
+
+	o.attachModelCatalogObserver(sess.Harness, handle)
+	o.attachCommandObserver(sess.ID, handle)
+	return handle, nil
+}
+
 func (o *Orchestrator) ensureLiveSession(ctx context.Context, sessionID string) (*liveSession, protocol.Session, error) {
 	sess, err := o.store.GetSession(ctx, sessionID)
 	if err != nil {
@@ -4995,6 +5682,14 @@ func (o *Orchestrator) ensureLiveSession(ctx context.Context, sessionID string) 
 	}
 
 	if ls, ok := o.getLiveSession(sessionID); ok {
+		if ls.getHandle() == nil {
+			if _, attachErr := o.attachHandleToLive(ctx, ls); attachErr != nil {
+				return nil, protocol.Session{}, attachErr
+			}
+			if fresh, gErr := o.store.GetSession(ctx, sessionID); gErr == nil {
+				sess = fresh
+			}
+		}
 		return ls, sess, nil
 	}
 
@@ -5045,7 +5740,6 @@ func (o *Orchestrator) ensureLiveSession(ctx context.Context, sessionID string) 
 		sess.Model,
 		sess.ReasoningEffort,
 		sess.AccessMode,
-		sess.Ephemeral,
 		sink,
 	))
 	if err != nil {
@@ -5053,7 +5747,6 @@ func (o *Orchestrator) ensureLiveSession(ctx context.Context, sessionID string) 
 	}
 
 	ls.handle = handle
-	ls.peerMCPMounted = isPeerMCPMounted(handle)
 	sess.Capabilities = handle.Capabilities()
 	if sess.Model == "" {
 		if resolved := resolveHandleActiveModel(handle); resolved != "" {
@@ -5069,6 +5762,11 @@ func (o *Orchestrator) ensureLiveSession(ctx context.Context, sessionID string) 
 	if existing, raced := o.live[sessionID]; raced {
 		o.liveMu.Unlock()
 		_ = handle.Close()
+		if existing.getHandle() == nil {
+			if _, attachErr := o.attachHandleToLive(ctx, existing); attachErr != nil {
+				return nil, protocol.Session{}, attachErr
+			}
+		}
 		return existing, sess, nil
 	}
 	o.live[sessionID] = ls
@@ -5901,11 +6599,11 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 		}
 		s.orch.hub.Publish(env)
 		harness := s.ls.harness
-		if s.ls.handle != nil {
-			if hk := s.ls.handle.Kind(); hk != "" {
+		if h := s.ls.getHandle(); h != nil {
+			if hk := h.Kind(); hk != "" {
 				harness = hk
 			}
-			if rtp, ok := s.ls.handle.(adapter.ResumeTokenProvider); ok {
+			if rtp, ok := h.(adapter.ResumeTokenProvider); ok {
 				_ = s.orch.persistResumeTokenForHarness(ctx, s.ls.projectID, s.ls.sessionID, harness, rtp.ResumeToken())
 			}
 		}
@@ -5933,10 +6631,10 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 	case protocol.EventSessionUpdated:
 		s.orch.hub.Publish(env)
 		if isStoppedTransition {
-			if s.ls.handle != nil {
-				if rtp, ok := s.ls.handle.(adapter.ResumeTokenProvider); ok {
+			if h := s.ls.getHandle(); h != nil {
+				if rtp, ok := h.(adapter.ResumeTokenProvider); ok {
 					harness := s.ls.harness
-					if hk := s.ls.handle.Kind(); hk != "" {
+					if hk := h.Kind(); hk != "" {
 						harness = hk
 					}
 					_ = s.orch.persistResumeTokenForHarness(ctx, s.ls.projectID, s.ls.sessionID, harness, rtp.ResumeToken())
@@ -5986,9 +6684,10 @@ func resolveHandleActiveModel(handle adapter.SessionHandle) string {
 }
 
 func (s *sessionEventSink) enrichTurnCompletedPayload(ctx context.Context, completed protocol.TurnCompletedPayload) protocol.TurnCompletedPayload {
+	h := s.ls.getHandle()
 	harness := completed.Harness
-	if harness == "" && s.ls.handle != nil {
-		if hk := s.ls.handle.Kind(); hk != "" {
+	if harness == "" && h != nil {
+		if hk := h.Kind(); hk != "" {
 			harness = hk
 		}
 	}
@@ -5998,7 +6697,7 @@ func (s *sessionEventSink) enrichTurnCompletedPayload(ctx context.Context, compl
 
 	model := strings.TrimSpace(completed.Model)
 	if model == "" {
-		model = resolveHandleActiveModel(s.ls.handle)
+		model = resolveHandleActiveModel(h)
 	}
 	if (harness == "" || model == "") && s.orch != nil && s.orch.store != nil {
 		if sess, err := s.orch.store.GetSession(ctx, s.ls.sessionID); err == nil {

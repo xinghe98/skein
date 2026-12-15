@@ -123,7 +123,7 @@ func TestWorkLogSubagentRunMetaRoundTrip(t *testing.T) {
 	}
 }
 
-func TestQuickSelectableRolesAndMatchActiveRole(t *testing.T) {
+func TestDelegatableRolesAndFormatRoleTargetSummary(t *testing.T) {
 	roles := []ResolvedModelRole{
 		{
 			Name:            BuiltinRoleDefault,
@@ -133,7 +133,7 @@ func TestQuickSelectableRolesAndMatchActiveRole(t *testing.T) {
 			EffectiveTarget: ModelRoleTarget{Harness: HarnessAntigravity, Model: "gemini-4-neon", Effort: "xhigh"},
 		},
 		{
-			Name:            BuiltinRoleTask,
+			Name:            LegacyBuiltinRoleFast,
 			Builtin:         true,
 			Configured:      true,
 			Available:       true,
@@ -147,35 +147,98 @@ func TestQuickSelectableRolesAndMatchActiveRole(t *testing.T) {
 			EffectiveTarget: ModelRoleTarget{Harness: HarnessCodex, Model: "gpt-5.3-codex", Effort: "medium"},
 		},
 		{
-			Name:            "fast_check",
+			Name:            "security_audit",
 			Configured:      true,
 			Available:       true,
-			EffectiveTarget: ModelRoleTarget{Harness: HarnessDroid, Model: "deepseek-v4.1-flash-1017", Effort: "low"},
+			EffectiveTarget: ModelRoleTarget{Harness: HarnessCodex, Model: "gpt-5.3-codex", Effort: "high"},
 		},
 	}
 
-	got := QuickSelectableRoles(roles)
-	if len(got) != 3 {
-		t.Fatalf("QuickSelectableRoles len = %d, want 3: %+v", len(got), got)
+	got := DelegatableRoles(roles)
+	if len(got) != 2 {
+		t.Fatalf("DelegatableRoles len = %d, want 2: %+v", len(got), got)
 	}
-	if got[0].Name != BuiltinRoleDefault || got[1].Name != BuiltinRoleTask || got[2].Name != "fast_check" {
-		t.Fatalf("unexpected quick roles order: %+v", got)
+	if got[0].Name != BuiltinRoleTask || got[1].Name != "security_audit" {
+		t.Fatalf("unexpected delegatable roles: %+v", got)
+	}
+	if sum := FormatRoleTargetSummary(got[0].EffectiveTarget); sum != "droid/deepseek-v4.1-flash-1017" {
+		t.Fatalf("FormatRoleTargetSummary(task) = %q", sum)
+	}
+	if sum := FormatRoleTargetSummary(got[1].EffectiveTarget); sum != "codex/gpt-5.3-codex · high" {
+		t.Fatalf("FormatRoleTargetSummary(security_audit) = %q", sum)
+	}
+}
+
+func TestParseDirectRoleDispatch(t *testing.T) {
+	taskAtt := ContextAttachment{Kind: ContextAttachmentRole, Path: "task", Content: "droid/deepseek-v4.1-flash-1017"}
+	reviewAtt := ContextAttachment{Kind: ContextAttachmentRole, Path: "review", Content: "codex/gpt-5.3-codex"}
+	fileAtt := ContextAttachment{Kind: ContextAttachmentFile, Path: "internal/daemon/orchestrator.go"}
+
+	cases := []struct {
+		name        string
+		prompt      string
+		attachments []ContextAttachment
+		wantOK      bool
+		wantRole    string
+		wantTask    string
+	}{
+		{
+			name:        "simple leading @task",
+			prompt:      "@task 去完成单测补充",
+			attachments: []ContextAttachment{taskAtt},
+			wantOK:      true,
+			wantRole:    "task",
+			wantTask:    "去完成单测补充",
+		},
+		{
+			name:        "leading @fast alias with chinese colon",
+			prompt:      "  @fast：检查下构建脚本",
+			attachments: []ContextAttachment{taskAtt},
+			wantOK:      true,
+			wantRole:    "task",
+			wantTask:    "检查下构建脚本",
+		},
+		{
+			name:        "leading @task with file attachment only",
+			prompt:      "@task",
+			attachments: []ContextAttachment{taskAtt, fileAtt},
+			wantOK:      true,
+			wantRole:    "task",
+			wantTask:    "",
+		},
+		{
+			name:        "bare @task without task text or attachments rejected",
+			prompt:      "@task",
+			attachments: []ContextAttachment{taskAtt},
+			wantOK:      false,
+		},
+		{
+			name:        "embedded @task in prose stays parent orchestration",
+			prompt:      "先理清方案，再交给 @task 写单测",
+			attachments: []ContextAttachment{taskAtt},
+			wantOK:      false,
+		},
+		{
+			name:        "multi-role prompt stays parent orchestration",
+			prompt:      "@task 写完后让 @review 审一下",
+			attachments: []ContextAttachment{taskAtt, reviewAtt},
+			wantOK:      false,
+		},
+		{
+			name:        "path-like @task/foo.go rejected",
+			prompt:      "@task/foo.go 改一下",
+			attachments: []ContextAttachment{taskAtt},
+			wantOK:      false,
+		},
 	}
 
-	// Exact effort match wins over effort-agnostic role.
-	if m, ok := MatchActiveRole(roles, HarnessDroid, "deepseek-v4.1-flash-1017", "low"); !ok || m.Name != "fast_check" {
-		t.Fatalf("expected fast_check for droid+low, got ok=%v role=%+v", ok, m)
-	}
-	// Non-matching pinned effort falls back to effort-agnostic task role.
-	if m, ok := MatchActiveRole(roles, HarnessDroid, "deepseek-v4.1-flash-1017", "high"); !ok || m.Name != BuiltinRoleTask {
-		t.Fatalf("expected task for droid+high, got ok=%v role=%+v", ok, m)
-	}
-	// Exact default match.
-	if m, ok := MatchActiveRole(roles, HarnessAntigravity, "gemini-4-neon", "xhigh"); !ok || m.Name != BuiltinRoleDefault {
-		t.Fatalf("expected default for agy+xhigh, got ok=%v role=%+v", ok, m)
-	}
-	// Conflicting effort on default -> no match.
-	if m, ok := MatchActiveRole(roles, HarnessAntigravity, "gemini-4-neon", "low"); ok {
-		t.Fatalf("expected no match for agy+low when default pins xhigh, got %+v", m)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			role, task, ok := ParseDirectRoleDispatch(tc.prompt, tc.attachments)
+			if ok != tc.wantOK || role != tc.wantRole || task != tc.wantTask {
+				t.Fatalf("ParseDirectRoleDispatch(%q) = (%q, %q, %v), want (%q, %q, %v)",
+					tc.prompt, role, task, ok, tc.wantRole, tc.wantTask, tc.wantOK)
+			}
+		})
 	}
 }

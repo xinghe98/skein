@@ -647,6 +647,7 @@
   "autocompleteFilesTitle": "文件引用",
   "autocompleteMentionsTitle": "引用",
   "autocompleteSessionsSection": "同项目会话",
+  "autocompleteSectionRoles": "角色",
   "autocompleteFilesSection": "文件引用",
   "autocompleteCommandsTitle": "斜杠命令",
   "autocompleteLoadingFiles": "正在加载工作区文件…",
@@ -658,6 +659,7 @@
   "autocompleteBadgeSkill": "技能",
   "autocompleteBadgeAgent": "命令",
   "autocompleteBadgeModified": "已修改",
+  "autocompleteBadgeRole": "角色",
   "autocompleteSessionFilesCount": "{count, plural, other {# 个文件}}",
   "settingsRowVimMode": "Vim 模式",
   "settingsRowVimModeDesc": "启用 Vim 模态编辑、hjkl/Colemak 导航、Leader 组合键与 :命令栏；关闭后为常规桌面输入与交互模式。",
@@ -1255,9 +1257,5 @@
   "worktreeChipMoving": "正在切换…",
   "toastWorktreeCreated": "已创建并切换至工作树（{branch}）。",
   "composerCreatingWorktreeSession": "正在创建工作树并启动 {harness}…",
-  "composerCreatingNamedWorktreeSession": "正在创建工作树「{branch}」并启动 {harness}…",
-  "modelPickerRolesLabel": "角色",
-  "actionDescSelectRole": "切换当前模型角色",
-  "toastRoleSwitched": "已切换至角色 {role}（{target}）。",
-  "modelPickerRoleChipTooltip": "角色：{role} · {summary}"
+  "composerCreatingNamedWorktreeSession": "正在创建工作树「{branch}」并启动 {harness}…"
 }

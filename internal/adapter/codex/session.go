@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,8 +64,7 @@ type cachedItemMeta struct {
 
 // Session implements adapter.SessionHandle, adapter.ResumeTokenProvider,
 // adapter.ReasoningEffortSetter, adapter.ActiveModelProvider, adapter.ModelCatalogObserver,
-// adapter.CommandCatalogObserver, and adapter.MCPMountStatusProvider over a dedicated
-// `codex app-server` stdio subprocess.
+// and adapter.CommandCatalogObserver over a dedicated `codex app-server` stdio subprocess.
 type Session struct {
 	proc         *adapter.ManagedProcess
 	sink         adapter.EventSink
@@ -83,7 +81,6 @@ type Session struct {
 	mu                     sync.Mutex
 	caps                   protocol.Capabilities
 	threadID               string
-	mountedMCPServers      []string
 	title                  string
 	model                  string
 	overrideModel          string
@@ -137,7 +134,6 @@ var (
 	_ adapter.ActiveModelProvider    = (*Session)(nil)
 	_ adapter.ModelCatalogObserver   = (*Session)(nil)
 	_ adapter.CommandCatalogObserver = (*Session)(nil)
-	_ adapter.MCPMountStatusProvider = (*Session)(nil)
 )
 
 func newSession(
@@ -148,7 +144,6 @@ func newSession(
 	sandbox string,
 ) *Session {
 	bgCtx, bgCancel := context.WithCancel(context.Background())
-	_, mountedMCP := buildCodexMCPServerArgs(cfg.MCPServers)
 	s := &Session{
 		proc:              proc,
 		sink:              cfg.Sink,
@@ -158,7 +153,6 @@ func newSession(
 		bgCtx:             bgCtx,
 		bgCancel:          bgCancel,
 		caps:              StaticCapabilities(),
-		mountedMCPServers: mountedMCP,
 		model:             strings.TrimSpace(cfg.Model),
 		reasoningEffort:   strings.TrimSpace(cfg.ReasoningEffort),
 		accessMode:        mode,
@@ -202,16 +196,6 @@ func (s *Session) ActiveModel() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.activeModelLocked()
-}
-
-// MountedMCPServers implements adapter.MCPMountStatusProvider.
-func (s *Session) MountedMCPServers() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.mountedMCPServers) == 0 {
-		return nil
-	}
-	return slices.Clone(s.mountedMCPServers)
 }
 
 func (s *Session) activeModelLocked() string {

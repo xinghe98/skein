@@ -326,9 +326,8 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		OnUpdated:    srv.broadcastRolesUpdated,
 	})
 	srv.peerPresence = NewPeerPresenceTracker(ctx, PeerPresenceConfig{
-		Store:               st,
-		Hub:                 hub,
-		RoleSummaryProvider: srv.roleMgr.AmbientAvailableRoles,
+		Store: st,
+		Hub:   hub,
 	})
 	srv.peerCoord = NewPeerCoordinator(PeerCoordinatorConfig{
 		Store:         st,
@@ -355,18 +354,10 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	})
 
 	orch.SetSessionEnvBuilder(srv.peerAuth.BuildSessionEnv)
-	orch.SetSessionMCPBuilder(func(sessionID, projectID string) []adapter.MCPServerConfig {
-		polCtx, cancel := context.WithTimeout(orch.bgCtx, 2*time.Second)
-		defer cancel()
-		pol := srv.peerCoord.ResolveEffectivePolicy(polCtx, projectID)
-		cfg, ok := srv.peerAuth.BuildMCPServerConfig(sessionID, projectID, pol.Policy)
-		if !ok {
-			return nil
-		}
-		return []adapter.MCPServerConfig{cfg}
-	})
 	orch.SetPeerAwarenessProvider(srv.peerPresence)
 	orch.SetSessionMentionResolver(srv.peerCoord)
+	orch.SetRoleMentionResolver(srv.peerCoord)
+	orch.SetDirectRoleDispatcher(srv.peerCoord)
 	orch.SetOnEphemeralChildTornDown(srv.peerCoord.HandleEphemeralChildTornDown)
 	orch.SetOnSessionClosed(func(sessionID string) {
 		srv.peerAuth.RevokeSession(sessionID)

@@ -25,6 +25,7 @@ const (
 )
 
 type subagentTurnOutcome struct {
+	ChildSessionID string
 	FinalReply     string
 	ChangedFiles   []string
 	Additions      int
@@ -439,9 +440,19 @@ type subagentWatcher struct {
 
 	mu           sync.Mutex
 	tracker      *subagentTurnTracker
+	onSettled    func(subagentTurnOutcome)
+	settleOnce   sync.Once
 	finalizeOnce sync.Once
 	cancelOnce   sync.Once
 	stopCh       chan struct{}
+}
+
+func (w *subagentWatcher) notifySettled(outcome subagentTurnOutcome) {
+	w.settleOnce.Do(func() {
+		if w.onSettled != nil {
+			w.onSettled(outcome)
+		}
+	})
 }
 
 func (w *subagentWatcher) cancel() {
@@ -455,9 +466,6 @@ func (w *subagentWatcher) cancel() {
 
 func (w *subagentWatcher) finalize(ctx context.Context, status string, summaryOverride string, emitWorkLog bool) {
 	w.finalizeOnce.Do(func() {
-		if !emitWorkLog || strings.TrimSpace(w.parentID) == "" || w.coord == nil || w.coord.store == nil || w.coord.hub == nil {
-			return
-		}
 		w.mu.Lock()
 		outcome := w.tracker.snapshot(time.Now().UTC())
 		w.mu.Unlock()
@@ -482,43 +490,66 @@ func (w *subagentWatcher) finalize(ctx context.Context, status string, summaryOv
 		if model == "" {
 			model = w.child.Model
 		}
+		outcome.ChildSessionID = w.child.ID
+		outcome.Harness = harness
+		outcome.Model = model
 
-		wl := protocol.WorkLogPayload{
-			EntryID:   w.entryID,
-			TurnID:    w.parentTurnID,
-			Kind:      "subagent",
-			Title:     w.child.Title,
-			Summary:   summary,
-			FilePaths: outcome.ChangedFiles,
-			Additions: outcome.Additions,
-			Deletions: outcome.Deletions,
-			Status:    status,
-			Subagent: &protocol.SubagentRunMeta{
-				ChildSessionID:  w.child.ID,
-				Role:            w.child.Role,
-				Harness:         harness,
-				Model:           model,
-				ReasoningEffort: w.child.ReasoningEffort,
-				Ephemeral:       w.child.Ephemeral,
-				Prompt:          w.prompt,
-				FinalReply:      outcome.FinalReply,
-				DurationMs:      outcome.DurationMs,
-				ActiveStreamMs:  outcome.ActiveStreamMs,
-				TTFTMs:          outcome.TTFTMs,
-				TokensPerSec:    outcome.TokensPerSec,
-				Usage:           outcome.Usage,
-			},
+		normStop := strings.ToLower(strings.TrimSpace(outcome.StopReason))
+		switch {
+		case strings.EqualFold(strings.TrimSpace(summaryOverride), "parent_cancelled") || normStop == "cancelled":
+			outcome.StopReason = "cancelled"
+		case status == "failed":
+			outcome.StopReason = "error"
+			if strings.TrimSpace(outcome.ErrorMessage) == "" && strings.TrimSpace(summaryOverride) != "" {
+				outcome.ErrorMessage = strings.TrimSpace(summaryOverride)
+			}
+		case normStop == "":
+			outcome.StopReason = "end_turn"
+		default:
+			outcome.StopReason = normStop
 		}
 
-		writeCtx := ctx
-		if writeCtx == nil || writeCtx.Err() != nil {
-			var cancelFn context.CancelFunc
-			writeCtx, cancelFn = context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancelFn()
+		if emitWorkLog && strings.TrimSpace(w.parentID) != "" && w.coord != nil && w.coord.store != nil && w.coord.hub != nil {
+			wl := protocol.WorkLogPayload{
+				EntryID:   w.entryID,
+				TurnID:    w.parentTurnID,
+				Kind:      "subagent",
+				Title:     w.child.Title,
+				Summary:   summary,
+				FilePaths: outcome.ChangedFiles,
+				Additions: outcome.Additions,
+				Deletions: outcome.Deletions,
+				Status:    status,
+				Subagent: &protocol.SubagentRunMeta{
+					ChildSessionID:  w.child.ID,
+					Role:            w.child.Role,
+					Harness:         harness,
+					Model:           model,
+					ReasoningEffort: w.child.ReasoningEffort,
+					Ephemeral:       w.child.Ephemeral,
+					Prompt:          w.prompt,
+					FinalReply:      outcome.FinalReply,
+					DurationMs:      outcome.DurationMs,
+					ActiveStreamMs:  outcome.ActiveStreamMs,
+					TTFTMs:          outcome.TTFTMs,
+					TokensPerSec:    outcome.TokensPerSec,
+					Usage:           outcome.Usage,
+				},
+			}
+
+			writeCtx := ctx
+			if writeCtx == nil || writeCtx.Err() != nil {
+				var cancelFn context.CancelFunc
+				writeCtx, cancelFn = context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancelFn()
+			}
+			if env, err := w.coord.store.AppendEvent(writeCtx, w.parentID, w.parentTurnID, protocol.EventWorkLogEntry, wl); err == nil {
+				w.coord.hub.Publish(env)
+			}
 		}
-		if env, err := w.coord.store.AppendEvent(writeCtx, w.parentID, w.parentTurnID, protocol.EventWorkLogEntry, wl); err == nil {
-			w.coord.hub.Publish(env)
-		}
+
+		// Notify direct-role waiter strictly AFTER the terminal WorkLogEntry is persisted & published.
+		w.notifySettled(outcome)
 	})
 }
 
@@ -537,6 +568,20 @@ func (w *subagentWatcher) maybeAutoSleepEphemeral() {
 func (w *subagentWatcher) run() {
 	defer func() {
 		w.coord.unregisterSubagentWatcher(w.child.ID, w)
+		w.mu.Lock()
+		fallback := w.tracker.snapshot(time.Now().UTC())
+		w.mu.Unlock()
+		fallback.ChildSessionID = w.child.ID
+		if fallback.Harness == "" {
+			fallback.Harness = w.child.Harness
+		}
+		if fallback.Model == "" {
+			fallback.Model = w.child.Model
+		}
+		if strings.TrimSpace(fallback.StopReason) == "" {
+			fallback.StopReason = "cancelled"
+		}
+		w.notifySettled(fallback)
 		w.cancel()
 		w.coord.bgWG.Done()
 	}()

@@ -50,6 +50,13 @@ type composerACItem struct {
 	SessionBranch       string
 	SessionActiveTool   string
 	SessionTouchedCount int
+	IsRole              bool
+	RoleName            string
+	RoleHarness         protocol.HarnessKind
+	RoleModel           string
+	RoleEffort          string
+	RoleAccessMode      protocol.AccessMode
+	RoleWhen            string
 }
 
 var offlineSmokeWorkspaceFiles = []string{
@@ -109,6 +116,7 @@ func (app *App) dismissComposerAutocomplete() {
 	app.composerACIdx = 0
 	app.composerACScrollNeeded = false
 	app.composerACHasSiblingSessions = false
+	app.composerACHasRoles = false
 	app.notifyComposer()
 	app.notifyOverlay()
 }
@@ -199,6 +207,7 @@ func (app *App) syncComposerAutocompleteState() {
 		app.composerACKind = composerACNone
 		app.composerACItems = nil
 		app.composerACHasSiblingSessions = false
+		app.composerACHasRoles = false
 		return
 	}
 	blocked := app.isComposerInputBlocked()
@@ -206,6 +215,7 @@ func (app *App) syncComposerAutocompleteState() {
 		app.composerACKind = composerACNone
 		app.composerACItems = nil
 		app.composerACHasSiblingSessions = false
+		app.composerACHasRoles = false
 		return
 	}
 
@@ -224,6 +234,7 @@ func (app *App) syncComposerAutocompleteState() {
 		app.composerACKind = composerACNone
 		app.composerACItems = nil
 		app.composerACHasSiblingSessions = false
+		app.composerACHasRoles = false
 		return
 	}
 
@@ -243,6 +254,7 @@ func (app *App) syncComposerAutocompleteState() {
 		app.composerACItems = nil
 		app.composerACIdx = 0
 		app.composerACHasSiblingSessions = false
+		app.composerACHasRoles = false
 		return
 	}
 
@@ -369,22 +381,25 @@ func (app *App) buildComposerACItems(th *threadItem, kind composerACKind, query 
 	case composerACFiles:
 		sessionItems, hasSiblings := app.buildSessionACItems(th, query)
 		app.composerACHasSiblingSessions = hasSiblings
+		roleItems, hasRoles := app.buildRoleACItems(th, query)
+		app.composerACHasRoles = hasRoles
 		fileItems := app.buildFileACItems(th, query)
-		if len(sessionItems) == 0 {
-			return fileItems
+		total := len(sessionItems) + len(roleItems) + len(fileItems)
+		if total == 0 {
+			return nil
 		}
-		if len(fileItems) == 0 {
-			return sessionItems
-		}
-		combined := make([]composerACItem, 0, len(sessionItems)+len(fileItems))
+		combined := make([]composerACItem, 0, total)
 		combined = append(combined, sessionItems...)
+		combined = append(combined, roleItems...)
 		combined = append(combined, fileItems...)
 		return combined
 	case composerACCommands:
 		app.composerACHasSiblingSessions = false
+		app.composerACHasRoles = false
 		return app.buildCommandACItems(th, query)
 	default:
 		app.composerACHasSiblingSessions = false
+		app.composerACHasRoles = false
 		return nil
 	}
 }
@@ -601,6 +616,131 @@ func (app *App) buildSessionACItems(th *threadItem, query string) ([]composerACI
 			SessionBranch:       cand.Branch,
 			SessionActiveTool:   cand.ActiveTool,
 			SessionTouchedCount: cand.TouchedCount,
+		})
+	}
+	return out, true
+}
+
+func (app *App) composerRoleHostID(th *threadItem) string {
+	if th != nil && strings.TrimSpace(th.HostID) != "" {
+		return strings.TrimSpace(th.HostID)
+	}
+	return app.effectiveComposerHostID()
+}
+
+// scoreRoleMatch ranks delegatable model roles by exact > prefix > contains > subsequence
+// across role Name, target Harness/short-name/Model, and When routing hint.
+func scoreRoleMatch(r protocol.ResolvedModelRole, harnessShort, queryLower string) (int, bool) {
+	if queryLower == "" {
+		return 0, true
+	}
+	name := strings.ToLower(strings.TrimSpace(r.Name))
+	target := r.EffectiveTarget.Normalized()
+	harness := strings.ToLower(strings.TrimSpace(string(target.Harness)))
+	short := strings.ToLower(strings.TrimSpace(harnessShort))
+	model := strings.ToLower(strings.TrimSpace(target.Model))
+	when := strings.ToLower(strings.TrimSpace(r.When))
+
+	if name == queryLower || (name == protocol.BuiltinRoleTask && queryLower == protocol.LegacyBuiltinRoleFast) {
+		return 0, true
+	}
+	if (harness != "" && harness == queryLower) ||
+		(short != "" && short == queryLower) ||
+		(model != "" && model == queryLower) {
+		return 1, true
+	}
+	if strings.HasPrefix(name, queryLower) {
+		return 2, true
+	}
+	if (harness != "" && strings.HasPrefix(harness, queryLower)) ||
+		(short != "" && strings.HasPrefix(short, queryLower)) ||
+		(model != "" && strings.HasPrefix(model, queryLower)) {
+		return 3, true
+	}
+	if strings.Contains(name, queryLower) {
+		return 4, true
+	}
+	if (harness != "" && strings.Contains(harness, queryLower)) ||
+		(short != "" && strings.Contains(short, queryLower)) ||
+		(model != "" && strings.Contains(model, queryLower)) {
+		return 5, true
+	}
+	if when != "" && strings.HasPrefix(when, queryLower) {
+		return 6, true
+	}
+	if when != "" && strings.Contains(when, queryLower) {
+		return 7, true
+	}
+	if isSubsequenceLower(name, queryLower) {
+		return 8, true
+	}
+	return 0, false
+}
+
+func (app *App) buildRoleACItems(th *threadItem, query string) ([]composerACItem, bool) {
+	hostID := app.composerRoleHostID(th)
+	delegatable := protocol.DelegatableRoles(app.rolesForHost(hostID))
+	if len(delegatable) == 0 {
+		return nil, false
+	}
+
+	q := strings.ToLower(strings.TrimSpace(query))
+	type rankedRole struct {
+		role  protocol.ResolvedModelRole
+		score int
+		order int
+	}
+	ranked := make([]rankedRole, 0, len(delegatable))
+	for i, r := range delegatable {
+		_, harnessShort := harnessMarkAndShortName(r.EffectiveTarget.Harness)
+		score, ok := scoreRoleMatch(r, harnessShort, q)
+		if !ok {
+			continue
+		}
+		ranked = append(ranked, rankedRole{role: r, score: score, order: i})
+	}
+	if len(ranked) == 0 {
+		return nil, true
+	}
+	if q != "" {
+		sort.Slice(ranked, func(i, j int) bool {
+			if ranked[i].score != ranked[j].score {
+				return ranked[i].score < ranked[j].score
+			}
+			return ranked[i].order < ranked[j].order
+		})
+	}
+
+	m := app.msgs()
+	out := make([]composerACItem, 0, len(ranked))
+	for _, rr := range ranked {
+		r := rr.role
+		target := r.EffectiveTarget.Normalized()
+		secondary := protocol.FormatRoleTargetSummary(target)
+		if when := strings.TrimSpace(r.When); when != "" {
+			if secondary != "" {
+				secondary += " · " + when
+			} else {
+				secondary = when
+			}
+		}
+		badge := m.AutocompleteBadgeRole()
+		if r.AccessMode == protocol.AccessPlan {
+			badge = string(protocol.AccessPlan)
+		}
+		out = append(out, composerACItem{
+			Kind:           composerACFiles,
+			InsertText:     "@" + r.Name + " ",
+			Primary:        "@" + r.Name,
+			Secondary:      secondary,
+			Badge:          badge,
+			IsRole:         true,
+			RoleName:       r.Name,
+			RoleHarness:    target.Harness,
+			RoleModel:      target.Model,
+			RoleEffort:     target.Effort,
+			RoleAccessMode: r.AccessMode,
+			RoleWhen:       strings.TrimSpace(r.When),
 		})
 	}
 	return out, true
@@ -900,7 +1040,7 @@ func (app *App) acceptComposerAutocomplete(idx int) bool {
 				SessionID: item.SessionID,
 				Title:     item.SessionTitle,
 			}
-		} else if item.FilePath != "" {
+		} else if !item.IsRole && item.FilePath != "" {
 			if app.composerPickedFiles == nil {
 				app.composerPickedFiles = make(map[string]bool)
 			}
@@ -928,6 +1068,7 @@ func (app *App) acceptComposerAutocomplete(idx int) bool {
 	app.composerACIdx = 0
 	app.composerACScrollNeeded = false
 	app.composerACHasSiblingSessions = false
+	app.composerACHasRoles = false
 	ctrl.Focus()
 	app.notifyComposer()
 	app.notifyOverlay()
@@ -986,9 +1127,42 @@ func (app *App) handleComposerAutocompleteKey(ev ui.InputEvent) bool {
 	return false
 }
 
-// extractPromptAttachments resolves @[session] / @sessionID mentions and @file mentions
-// in prompt text against picked mentions, sibling project sessions, workspace file indexes,
-// and current diff files so adapters receive native ContextAttachments.
+func isValidRoleMentionPrefixRune(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '[', '_', '-', '/', '\\', '.', '@':
+		return false
+	}
+	if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		return false
+	}
+	return unicode.IsPunct(r) || unicode.IsSymbol(r)
+}
+
+func isRoleMentionSlugByte(ch byte) bool {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-'
+}
+
+func isValidRoleMentionSuffixRune(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '/', '\\', '.', '@', '_', '-':
+		return false
+	}
+	if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		return false
+	}
+	return unicode.IsPunct(r) || unicode.IsSymbol(r)
+}
+
+// extractPromptAttachments resolves @[session] / @sessionID mentions, @<role> mentions,
+// and @file mentions in prompt text against picked mentions, sibling project sessions,
+// configured host model roles, workspace file indexes, and current diff files so
+// adapters receive native ContextAttachments.
 func (app *App) extractPromptAttachments(th *threadItem, text string) []protocol.ContextAttachment {
 	if strings.TrimSpace(text) == "" {
 		return nil
@@ -1196,6 +1370,75 @@ func (app *App) extractPromptAttachments(th *threadItem, text string) []protocol
 		pos = end
 	}
 
+	// 1.75. Resolve standalone @<role> mentions against configured & available non-default
+	// host roles after masking @[session] and @"..." spans and before parsing @file mentions.
+	delegatableRoles := protocol.DelegatableRoles(app.rolesForHost(app.composerRoleHostID(th)))
+	if len(delegatableRoles) > 0 {
+		roleByName := make(map[string]protocol.ResolvedModelRole, len(delegatableRoles))
+		for _, r := range delegatableRoles {
+			roleByName[protocol.CanonicalRoleName(r.Name)] = r
+		}
+		seenRoles := make(map[string]bool, len(delegatableRoles))
+		roleScan := string(remaining)
+		for pos := 0; pos < len(roleScan); {
+			rel := strings.IndexByte(roleScan[pos:], '@')
+			if rel < 0 {
+				break
+			}
+			atIdx := pos + rel
+			// Skip any unmatched single-line @[...] or @"..." spans so inner text cannot match @role.
+			if atIdx+1 < len(roleScan) && (roleScan[atIdx+1] == '[' || roleScan[atIdx+1] == '"') {
+				closeCh := byte(']')
+				if roleScan[atIdx+1] == '"' {
+					closeCh = '"'
+				}
+				if closeRel := strings.IndexByte(roleScan[atIdx+2:], closeCh); closeRel >= 0 &&
+					!strings.ContainsAny(roleScan[atIdx+2:atIdx+2+closeRel], "\r\n") {
+					pos = atIdx + 2 + closeRel + 1
+					continue
+				}
+			}
+			if atIdx > 0 {
+				prevRune, _ := utf8.DecodeLastRuneInString(roleScan[:atIdx])
+				if !isValidRoleMentionPrefixRune(prevRune) {
+					pos = atIdx + 1
+					continue
+				}
+			}
+			slugStart := atIdx + 1
+			slugEnd := slugStart
+			for slugEnd < len(roleScan) && isRoleMentionSlugByte(roleScan[slugEnd]) {
+				slugEnd++
+			}
+			if slugEnd == slugStart {
+				pos = atIdx + 1
+				continue
+			}
+			if slugEnd < len(roleScan) {
+				nextRune, _ := utf8.DecodeRuneInString(roleScan[slugEnd:])
+				if !isValidRoleMentionSuffixRune(nextRune) {
+					pos = slugEnd
+					continue
+				}
+			}
+			candSlug := protocol.CanonicalRoleName(roleScan[slugStart:slugEnd])
+			if role, ok := roleByName[candSlug]; ok {
+				if !seenRoles[role.Name] {
+					seenRoles[role.Name] = true
+					out = append(out, protocol.ContextAttachment{
+						Kind:    protocol.ContextAttachmentRole,
+						Path:    role.Name,
+						Content: protocol.FormatRoleTargetSummary(role.EffectiveTarget),
+					})
+				}
+				for i := atIdx; i < slugEnd; i++ {
+					remaining[i] = ' '
+				}
+			}
+			pos = slugEnd
+		}
+	}
+
 	// 2. Resolve unbracketed @<sessionID> mentions against current project siblings.
 	fields := strings.Fields(string(remaining))
 	consumedField := make([]bool, len(fields))
@@ -1260,6 +1503,14 @@ func formatContextAttachmentChips(atts []protocol.ContextAttachment) []string {
 			out = append(out, "◈ @"+label)
 			continue
 		}
+		if strings.EqualFold(strings.TrimSpace(a.Kind), protocol.ContextAttachmentRole) {
+			roleName := protocol.CanonicalRoleName(a.Path)
+			if roleName == "" {
+				continue
+			}
+			out = append(out, "@"+roleName)
+			continue
+		}
 		if strings.TrimSpace(a.Path) == "" {
 			continue
 		}
@@ -1298,6 +1549,7 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 		app.overlayRev.Get()
 		app.vimRev.Get()
 		app.sidebarRev.Get()
+		app.settingsRev.Get()
 		app.syncComposerAutocompleteState()
 		return app.isComposerAutocompleteOpen()
 	}, func() {
@@ -1313,11 +1565,12 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 					app.composerRev.Get()
 					app.overlayRev.Get()
 					app.sidebarRev.Get()
+					app.settingsRev.Get()
 					m := app.msgs()
 					if app.composerACKind == composerACCommands {
 						return m.AutocompleteCommandsTitle()
 					}
-					if app.composerACHasSiblingSessions {
+					if app.composerACHasSiblingSessions || app.composerACHasRoles {
 						return m.AutocompleteMentionsTitle()
 					}
 					return m.AutocompleteFilesTitle()
@@ -1364,11 +1617,12 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 						app.composerRev.Get()
 						app.overlayRev.Get()
 						app.sidebarRev.Get()
+						app.settingsRev.Get()
 						m := app.msgs()
 						if app.composerACKind == composerACCommands {
 							return m.AutocompleteCommandsTitle()
 						}
-						if app.composerACHasSiblingSessions {
+						if app.composerACHasSiblingSessions || app.composerACHasRoles {
 							return m.AutocompleteMentionsTitle()
 						}
 						return m.AutocompleteFilesTitle()
@@ -1403,7 +1657,8 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 						app.composerRev.Get()
 						app.overlayRev.Get()
 						app.sidebarRev.Get()
-						if app.composerACKind == composerACFiles && app.composerACHasSiblingSessions {
+						app.settingsRev.Get()
+						if app.composerACKind == composerACFiles && (app.composerACHasSiblingSessions || app.composerACHasRoles) {
 							return s.MaxHeight(280)
 						}
 						return s.MaxHeight(220)
@@ -1416,6 +1671,7 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 							app.overlayRev.Get()
 							app.themeRev.Get()
 							app.sidebarRev.Get()
+							app.settingsRev.Get()
 							app.syncComposerAutocompleteState()
 
 							curSpec := app.currentTheme()
@@ -1431,7 +1687,7 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 								msg := m.AutocompleteNoFiles()
 								if kind == composerACCommands {
 									msg = m.AutocompleteNoCommands()
-								} else if kind == composerACFiles && app.composerACHasSiblingSessions {
+								} else if kind == composerACFiles && (app.composerACHasSiblingSessions || app.composerACHasRoles) {
 									msg = m.AutocompleteNoMentions()
 								}
 								if loading {
@@ -1473,6 +1729,9 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 									} else {
 										rowLabel = it.SessionID
 									}
+								} else if it.Kind == composerACFiles && it.IsRole {
+									rowKey = "composer-ac-role-" + it.RoleName
+									rowLabel = it.Primary
 								} else if it.Secondary != "" && it.Kind == composerACFiles {
 									rowLabel = it.FilePath
 								}
@@ -1550,6 +1809,49 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 										return
 									}
 
+									if it.Kind == composerACFiles && it.IsRole {
+										iconCol := s.Palette.TextMuted
+										if isSel {
+											iconCol = s.Palette.Accent
+										}
+										ui.Image(harnessBrandLogoSVG(it.RoleHarness)).
+											Fit(ui.Contain).
+											AccessHidden(true).
+											Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(iconCol))
+										nameCol := s.Palette.Text
+										if isSel {
+											nameCol = s.Palette.Accent
+										}
+										ui.Text(it.Primary).
+											Style(s.FontSize(12), s.FontWeight(s.Bold), s.SingleLine(true), s.NoShrink(true), s.TextColor(nameCol))
+										if it.Secondary != "" {
+											ui.Text(it.Secondary).
+												Style(s.FontSize(11), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).TruncateMiddle()
+										} else {
+											ui.Spacer()
+										}
+										if it.Badge != "" {
+											badgeCol := s.Palette.Accent
+											badgeBg := s.Palette.Accent.Alpha(0.14)
+											if it.RoleAccessMode == protocol.AccessPlan {
+												badgeCol = curSpec.Tokens.StatusApproval
+												badgeBg = curSpec.Tokens.StatusApproval.Alpha(0.14)
+											}
+											ui.Text(it.Badge).
+												Style(
+													s.FontSize(10),
+													s.FontWeight(s.Bold),
+													s.SingleLine(true),
+													s.NoShrink(true),
+													s.TextColor(badgeCol),
+													s.Background(badgeBg),
+													s.Padding(1, Space1+1),
+													s.Radius(RadiusSM),
+												)
+										}
+										return
+									}
+
 									if it.Kind == composerACFiles {
 										glyphCol := s.Palette.TextMuted
 										if it.Modified || isSel {
@@ -1607,23 +1909,25 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 									}
 									sessionCount++
 								}
-								fileCount := len(items) - sessionCount
-
-								if sessionCount > 0 {
-									renderSectionHeader("composer-ac-section-sessions", "◈", s.Palette.Accent, m.AutocompleteSessionsSection(), sessionCount)
-									for i := 0; i < sessionCount; i++ {
-										renderItemRow(i, items[i])
+								roleStart := sessionCount
+								roleCount := 0
+								for i := roleStart; i < len(items); i++ {
+									if !items[i].IsRole {
+										break
 									}
+									roleCount++
 								}
+								fileStart := roleStart + roleCount
+								fileCount := len(items) - fileStart
 
-								if sessionCount > 0 && fileCount > 0 {
+								renderSectionDivider := func(key string) {
 									dividerAlpha := float32(0.50)
 									if curSpec.Dark {
 										dividerAlpha = 0.65
 									}
-									ui.Box().Key("composer-ac-section-divider").
+									ui.Box().Key(key).
 										Role(ui.RoleSeparator).
-										Label("composer-ac-section-divider").
+										Label(key).
 										Style(
 											s.Width(s.Fill),
 											s.Height(2),
@@ -1632,11 +1936,37 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 										)
 								}
 
+								if sessionCount > 0 {
+									renderSectionHeader("composer-ac-section-sessions", "◈", s.Palette.Accent, m.AutocompleteSessionsSection(), sessionCount)
+									for i := 0; i < sessionCount; i++ {
+										renderItemRow(i, items[i])
+									}
+								}
+
+								if sessionCount > 0 && (roleCount > 0 || fileCount > 0) {
+									renderSectionDivider("composer-ac-section-divider")
+								}
+
+								if roleCount > 0 {
+									renderSectionHeader("composer-ac-section-roles", "✦", s.Palette.Accent, m.AutocompleteSectionRoles(), roleCount)
+									for i := roleStart; i < fileStart; i++ {
+										renderItemRow(i, items[i])
+									}
+								}
+
+								if roleCount > 0 && fileCount > 0 {
+									divKey := "composer-ac-section-divider-roles"
+									if sessionCount == 0 {
+										divKey = "composer-ac-section-divider"
+									}
+									renderSectionDivider(divKey)
+								}
+
 								if fileCount > 0 {
-									if app.composerACHasSiblingSessions {
+									if app.composerACHasSiblingSessions || app.composerACHasRoles {
 										renderSectionHeader("composer-ac-section-files", "◫", s.Palette.TextMuted, m.AutocompleteFilesSection(), fileCount)
 									}
-									for i := sessionCount; i < len(items); i++ {
+									for i := fileStart; i < len(items); i++ {
 										renderItemRow(i, items[i])
 									}
 								}

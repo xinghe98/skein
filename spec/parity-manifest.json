@@ -592,17 +592,12 @@
     },
     {
       "id": "model_roles_and_subagent_telemetry",
-      "summary": "Model Roles configuration (built-in default/task/review/plan + custom roles with cross-harness picker, fallback targets, and ephemeral lifecycle), Composer explicit Quick Roles switcher with active non-default role badge (Desktop & Mobile parity), native session-scoped stdio MCP peer delegation server (`skeind mcp-peer` mounted on ACP/Codex with zero user-prompt tool injection), upgraded Subagent running cards & calm unboxed Run Telemetry Strip (Harness/Model/Effort/Role, Cost, 5-bar Throughput meter, Tokens, Duration & TTFT), Ephemeral session sidebar filtering, and Option A session card rightmost last-turn Harness icon",
+      "summary": "Model Roles configuration (built-in default/task/review/plan + custom roles with cross-harness picker, fallback targets, and ephemeral lifecycle), explicit `@role` autocomplete (strictly ordered Sessions -> Roles -> Files across Desktop & Mobile) with deterministic single-role direct dispatch (zero parent flagship burn + context flow-back) and compound multi-role hydration + timeline `@role` chips, upgraded Subagent running cards & calm unboxed Run Telemetry Strip (Harness/Model/Effort/Role, Cost, 5-bar Throughput meter, Tokens, Duration & TTFT), Ephemeral session sidebar filtering, and Option A session card rightmost last-turn Harness icon",
       "shared_go": [
         "pkg/protocol/roles.go",
-        "internal/adapter/adapter.go",
-        "internal/adapter/acp/session.go",
-        "internal/adapter/codex/driver.go",
-        "internal/peermcp/server.go",
-        "internal/peermcp/tools.go",
-        "cmd/skeind/mcp_cmd.go",
-        "internal/daemon/peer_auth.go",
-        "internal/daemon/peer_presence.go",
+        "pkg/protocol/entities.go",
+        "internal/daemon/peer_mention.go",
+        "internal/daemon/peer_coordinator.go",
         "internal/daemon/role_resolver.go",
         "internal/daemon/subagent_telemetry.go",
         "internal/client/subagent_collab.go",
@@ -611,8 +606,9 @@
       ],
       "desktop": [
         "apps/desktop/internal/gui/settings_roles.go",
-        "apps/desktop/internal/gui/composer_model_picker.go",
-        "apps/desktop/internal/gui/composer_ux_test.go",
+        "apps/desktop/internal/gui/composer_autocomplete.go",
+        "apps/desktop/internal/gui/composer_autocomplete_test.go",
+        "apps/desktop/internal/gui/timeline_attachments.go",
         "apps/desktop/internal/gui/timeline_subagent.go",
         "apps/desktop/internal/gui/sidebar.go"
       ],
@@ -636,7 +632,7 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SubagentCollabCards.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ModelRolesAndSubagentTelemetryParityTest.kt",
-        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ComposerRoleSwitchTest.kt"
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ComposerRoleMentionTest.kt"
       ]
     },
     {

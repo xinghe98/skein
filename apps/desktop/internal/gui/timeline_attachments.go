@@ -27,7 +27,7 @@ const (
 // image that should render as an inline thumbnail preview inside a user bubble.
 func isPreviewableImageAttachment(att protocol.ContextAttachment) bool {
 	kind := strings.ToLower(strings.TrimSpace(att.Kind))
-	if kind == protocol.ContextAttachmentSession {
+	if kind == protocol.ContextAttachmentSession || kind == protocol.ContextAttachmentRole {
 		return false
 	}
 	if kind == "image" {
@@ -204,13 +204,55 @@ func (app *App) renderUserBubbleAttachments(
 	rawAtts []protocol.ContextAttachment,
 	fallbackChips []string,
 ) {
-	renderPills := func(chips []string) {
-		if len(chips) == 0 {
+	type bubbleAttachmentPill struct {
+		label   string
+		tooltip string
+		isRole  bool
+		roleKey string
+	}
+
+	renderPills := func(pills []bubbleAttachmentPill) {
+		if len(pills) == 0 {
 			return
 		}
-		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-			for _, chip := range chips {
-				ui.Text(chip).
+		ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
+			for _, pill := range pills {
+				if pill.isRole {
+					chipRow := ui.Row().Key(pill.roleKey).
+						Label(pill.label).
+						Style(
+							s.Align(s.Center),
+							s.Gap(SpaceHair+1),
+							s.Padding(2, 6),
+							s.Radius(RadiusPill),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Accent.Alpha(0.32)),
+							s.Background(s.Palette.Accent.Alpha(0.14)),
+						)
+					if pill.tooltip != "" {
+						chipRow.Tooltip(pill.tooltip)
+					}
+					chipRow.Children(func() {
+						ui.Text("✦").
+							AccessHidden(true).
+							Style(
+								s.FontSize(9.5),
+								s.SingleLine(true),
+								s.NoShrink(true),
+								s.TextColor(s.Palette.Accent),
+							)
+						ui.Text(pill.label).
+							Style(
+								s.FontSize(11),
+								s.FontWeight(s.Semibold),
+								s.SingleLine(true),
+								s.NoShrink(true),
+								s.TextColor(s.Palette.Accent),
+							)
+					})
+					continue
+				}
+				ui.Text(pill.label).
 					Style(
 						s.FontSize(11),
 						s.TextColor(s.Palette.Accent),
@@ -223,7 +265,11 @@ func (app *App) renderUserBubbleAttachments(
 	}
 
 	if len(rawAtts) == 0 {
-		renderPills(fallbackChips)
+		fallbackPills := make([]bubbleAttachmentPill, 0, len(fallbackChips))
+		for _, chip := range fallbackChips {
+			fallbackPills = append(fallbackPills, bubbleAttachmentPill{label: chip})
+		}
+		renderPills(fallbackPills)
 		return
 	}
 
@@ -237,8 +283,28 @@ func (app *App) renderUserBubbleAttachments(
 		}
 	}
 
-	// Preserve any non-attachment chips present in fallbackChips (such as inline diff annotations).
-	otherChips := formatTimelineAttachmentChips(otherAtts, nil)
+	// Preserve structured role pills (with target summary tooltip) alongside session/file
+	// chips and any extra non-attachment chips present in fallbackChips (e.g. inline diff annotations).
+	otherPills := make([]bubbleAttachmentPill, 0, len(otherAtts))
+	for i, att := range otherAtts {
+		kind := strings.ToLower(strings.TrimSpace(att.Kind))
+		if kind == protocol.ContextAttachmentRole {
+			roleName := protocol.CanonicalRoleName(att.Path)
+			if roleName == "" {
+				continue
+			}
+			otherPills = append(otherPills, bubbleAttachmentPill{
+				label:   "@" + roleName,
+				tooltip: strings.TrimSpace(att.Content),
+				isRole:  true,
+				roleKey: fmt.Sprintf("user-att-role-%d-%d-%s", msgID, i, roleName),
+			})
+			continue
+		}
+		for _, c := range formatTimelineAttachmentChips([]protocol.ContextAttachment{att}, nil) {
+			otherPills = append(otherPills, bubbleAttachmentPill{label: c})
+		}
+	}
 	if len(fallbackChips) > 0 {
 		rawChipCounts := make(map[string]int, len(rawAtts))
 		for _, c := range formatTimelineAttachmentChips(rawAtts, nil) {
@@ -249,12 +315,12 @@ func (app *App) renderUserBubbleAttachments(
 				rawChipCounts[c]--
 				continue
 			}
-			otherChips = append(otherChips, c)
+			otherPills = append(otherPills, bubbleAttachmentPill{label: c})
 		}
 	}
 
 	if len(imageAtts) == 0 {
-		renderPills(otherChips)
+		renderPills(otherPills)
 		return
 	}
 
@@ -482,6 +548,6 @@ func (app *App) renderUserBubbleAttachments(
 				})
 			})
 		}
-		renderPills(otherChips)
+		renderPills(otherPills)
 	})
 }

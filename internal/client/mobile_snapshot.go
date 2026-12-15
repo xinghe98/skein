@@ -565,7 +565,10 @@ func sanitizeProjectedAttachments(atts []protocol.ContextAttachment) []protocol.
 	}
 	out := make([]protocol.ContextAttachment, len(atts))
 	for i, a := range atts {
-		if !strings.EqualFold(strings.TrimSpace(a.Kind), protocol.ContextAttachmentSession) && isProjectedInlineBinary(a.Content) {
+		kind := strings.TrimSpace(a.Kind)
+		if !strings.EqualFold(kind, protocol.ContextAttachmentSession) &&
+			!strings.EqualFold(kind, protocol.ContextAttachmentRole) &&
+			isProjectedInlineBinary(a.Content) {
 			a.Content = ""
 		}
 		out[i] = a

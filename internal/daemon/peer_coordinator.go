@@ -94,6 +94,18 @@ type PeerCoordinator struct {
 	closeOnce sync.Once
 }
 
+var _ DirectRoleDispatcher = (*PeerCoordinator)(nil)
+
+const maxDirectRoleParentContextBytes = 2400
+
+type peerSpawnOptions struct {
+	bypassPeerPolicy bool
+	parentTurnID     string
+	attachments      []protocol.ContextAttachment
+	cardPrompt       string
+	onWatcherSettled func(subagentTurnOutcome)
+}
+
 // NewPeerCoordinator constructs a PeerCoordinator.
 func NewPeerCoordinator(cfg PeerCoordinatorConfig) *PeerCoordinator {
 	defPol := cfg.DefaultPolicy
@@ -1512,6 +1524,185 @@ func (c *PeerCoordinator) SpawnPeerSession(
 	caller PeerCaller,
 	params protocol.PeerSpawnParams,
 ) (protocol.PeerSpawnResult, error) {
+	return c.spawnPeerSessionInternal(ctx, caller, params, peerSpawnOptions{})
+}
+
+// DispatchDirectRole executes a user-initiated `@<role> <task>` direct dispatch by
+// spawning the role's target child session directly (bypassing agent-spawn policy gates
+// and ask_on_wake approval prompts since the human explicitly invoked `@<role>`), forwarding
+// any non-role attachments, prepending compact prior parent conversation context when the
+// parent session already has history, emitting the native parent subagent WorkLogEntry card,
+// and signaling Handle.Done strictly after the subagent watcher settles the card.
+func (c *PeerCoordinator) DispatchDirectRole(
+	ctx context.Context,
+	req DirectRoleDispatchRequest,
+) (DirectRoleDispatchHandle, error) {
+	if c == nil {
+		return DirectRoleDispatchHandle{}, protocol.NewRPCError(
+			protocol.CodeInternalError,
+			protocol.ErrInternal,
+			"peer coordinator is unavailable",
+			nil,
+		)
+	}
+	roleSlug := protocol.CanonicalRoleName(req.Role)
+	if roleSlug == "" || roleSlug == protocol.BuiltinRoleDefault {
+		return DirectRoleDispatchHandle{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("invalid direct dispatch role %q", req.Role),
+			map[string]any{"role": req.Role},
+		)
+	}
+
+	taskPrompt := strings.TrimSpace(req.Prompt)
+	childPrompt := taskPrompt
+	if parentCtx := c.buildDirectRoleParentContext(ctx, req.ParentSessionID, req.ParentTurnID); parentCtx != "" {
+		if childPrompt != "" {
+			childPrompt = parentCtx + "\n\n" + childPrompt
+		} else {
+			childPrompt = parentCtx
+		}
+	}
+
+	doneCh := make(chan DirectRoleDispatchOutcome, 1)
+	var sendOnce sync.Once
+	deliverOutcome := func(out subagentTurnOutcome) {
+		sendOnce.Do(func() {
+			stopReason := strings.ToLower(strings.TrimSpace(out.StopReason))
+			switch stopReason {
+			case "cancelled", "error", "end_turn":
+			case "":
+				stopReason = "end_turn"
+			default:
+				stopReason = "end_turn"
+			}
+			doneCh <- DirectRoleDispatchOutcome{
+				ChildSessionID: out.ChildSessionID,
+				Role:           roleSlug,
+				Harness:        out.Harness,
+				Model:          out.Model,
+				FinalReply:     out.FinalReply,
+				ChangedFiles:   slices.Clone(out.ChangedFiles),
+				StopReason:     stopReason,
+				ErrorMessage:   out.ErrorMessage,
+				DurationMs:     out.DurationMs,
+			}
+			close(doneCh)
+		})
+	}
+
+	res, err := c.spawnPeerSessionInternal(ctx, PeerCaller{IsAdmin: true}, protocol.PeerSpawnParams{
+		ProjectID:     strings.TrimSpace(req.ProjectID),
+		FromSessionID: strings.TrimSpace(req.ParentSessionID),
+		Role:          roleSlug,
+		Prompt:        childPrompt,
+	}, peerSpawnOptions{
+		bypassPeerPolicy: true,
+		parentTurnID:     strings.TrimSpace(req.ParentTurnID),
+		attachments:      slices.Clone(req.Attachments),
+		cardPrompt:       taskPrompt,
+		onWatcherSettled: deliverOutcome,
+	})
+	if err != nil {
+		return DirectRoleDispatchHandle{}, err
+	}
+	return DirectRoleDispatchHandle{
+		ChildSessionID: res.Session.ID,
+		Done:           doneCh,
+	}, nil
+}
+
+func (c *PeerCoordinator) buildDirectRoleParentContext(
+	ctx context.Context,
+	parentSessionID string,
+	excludeTurnID string,
+) string {
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	excludeTurnID = strings.TrimSpace(excludeTurnID)
+	if c == nil || c.store == nil || parentSessionID == "" {
+		return ""
+	}
+	events, err := replayAllSessionEvents(ctx, c.store, parentSessionID, 0)
+	if err != nil || len(events) == 0 {
+		return ""
+	}
+
+	hasPriorHistory := false
+	currentTurnPrompt := ""
+	for _, env := range events {
+		if excludeTurnID != "" && env.TurnID == excludeTurnID {
+			if env.Type == protocol.EventTurnStarted && currentTurnPrompt == "" {
+				var p protocol.TurnStartedPayload
+				if json.Unmarshal(env.Payload, &p) == nil {
+					currentTurnPrompt = strings.TrimSpace(sanitizeHandoffText(p.Prompt))
+				}
+			}
+			continue
+		}
+		switch env.Type {
+		case protocol.EventTurnStarted,
+			protocol.EventMessageCompleted,
+			protocol.EventTurnSteered,
+			protocol.EventPlanUpdated:
+			hasPriorHistory = true
+		case protocol.EventWorkLogEntry:
+			var p protocol.WorkLogPayload
+			if json.Unmarshal(env.Payload, &p) == nil && p.Subagent != nil {
+				hasPriorHistory = true
+			}
+		}
+	}
+	if !hasPriorHistory {
+		return ""
+	}
+
+	packet, err := BuildContextHandoff(ctx, c.store, HandoffBuildOptions{
+		SourceSessionID: parentSessionID,
+		Mode:            HandoffModeFull,
+		TokenCap:        600,
+	})
+	if err != nil || strings.TrimSpace(packet.PromptText) == "" {
+		return ""
+	}
+	body := extractMentionDigestBody(packet.PromptText)
+	if body == "" {
+		return ""
+	}
+	if currentTurnPrompt != "" {
+		body = stripTrailingCurrentTurnFromDigest(body, currentTurnPrompt)
+	}
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return ""
+	}
+	body = truncateUTF8Bytes(body, maxDirectRoleParentContextBytes)
+	body = strings.ReplaceAll(body, "</parent_session_context>", `<\/parent_session_context>`)
+	return "<parent_session_context>\n" + body + "\n</parent_session_context>"
+}
+
+func stripTrailingCurrentTurnFromDigest(digest, currentPrompt string) string {
+	needle := compactHandoffText(currentPrompt, handoffCompactMaxRunes)
+	if needle == "" {
+		return digest
+	}
+	lines := strings.Split(digest, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.Contains(trimmed, needle) && (strings.Contains(trimmed, "user") || strings.HasPrefix(trimmed, "-")) {
+			lines = append(lines[:i], lines[i+1:]...)
+			break
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (c *PeerCoordinator) spawnPeerSessionInternal(
+	ctx context.Context,
+	caller PeerCaller,
+	params protocol.PeerSpawnParams,
+	opts peerSpawnOptions,
+) (protocol.PeerSpawnResult, error) {
 	// 1. Identity & project binding.
 	var (
 		fromSessionID string
@@ -1573,11 +1764,12 @@ func (c *PeerCoordinator) SpawnPeerSession(
 	}
 
 	// 2. Policy check (spawning is an active action; requires ask_on_wake or auto_collaborate).
+	// Human-initiated direct `@role` dispatch bypasses agent-spawn policy gates.
 	policy, _, err := c.EffectivePolicy(ctx, projectID)
 	if err != nil {
 		return protocol.PeerSpawnResult{}, err
 	}
-	if policy.Policy == protocol.PeerPolicyOff || policy.Policy == protocol.PeerPolicyAmbientRead {
+	if !opts.bypassPeerPolicy && (policy.Policy == protocol.PeerPolicyOff || policy.Policy == protocol.PeerPolicyAmbientRead) {
 		return protocol.PeerSpawnResult{}, protocol.NewPeerDisabledError(
 			fmt.Sprintf("peer spawn is disabled under %s policy", policy.Policy),
 			map[string]any{"project_id": projectID, "policy": string(policy.Policy)},
@@ -1872,7 +2064,8 @@ func (c *PeerCoordinator) SpawnPeerSession(
 	}
 
 	// 8. Caller-anchored ask_on_wake approval gated on BoundaryPeerSpawn.
-	if policy.Policy == protocol.PeerPolicyAskOnWake && fromSessionID != "" {
+	// Bypassed when the human user directly invoked `@role`.
+	if !opts.bypassPeerPolicy && policy.Policy == protocol.PeerPolicyAskOnWake && fromSessionID != "" {
 		grantKey := peerSpawnGrantKey{
 			fromSessionID: fromSessionID,
 			targetHarness: harness,
@@ -1941,9 +2134,13 @@ func (c *PeerCoordinator) SpawnPeerSession(
 	// 9. Atomic create + optional initial prompt dispatch + PeerMsgSpawn audit/fanout
 	//    + unified parent subagent worklog card & background auto-sleep watcher.
 	trimmedPrompt := strings.TrimSpace(params.Prompt)
+	cardPrompt := strings.TrimSpace(opts.cardPrompt)
+	if cardPrompt == "" {
+		cardPrompt = trimmedPrompt
+	}
 	childTitle := strings.TrimSpace(params.Title)
-	if childTitle == "" && trimmedPrompt != "" {
-		if derived := protocol.DeriveSessionAutoTitle(trimmedPrompt, nil, strings.TrimSpace(params.Locale)); derived != "" {
+	if childTitle == "" && (cardPrompt != "" || len(opts.attachments) > 0) {
+		if derived := protocol.DeriveSessionAutoTitle(cardPrompt, opts.attachments, strings.TrimSpace(params.Locale)); derived != "" {
 			childTitle = derived
 		}
 	}
@@ -1990,7 +2187,7 @@ func (c *PeerCoordinator) SpawnPeerSession(
 		}
 	}
 
-	spawnBody := trimmedPrompt
+	spawnBody := cardPrompt
 	if spawnBody == "" {
 		spawnBody = fmt.Sprintf("Spawned %s session %s", child.Harness, child.ID)
 		if child.Model != "" {
@@ -2031,31 +2228,33 @@ func (c *PeerCoordinator) SpawnPeerSession(
 		}
 	}
 
-	parentTurnID := ""
-	if fromSessionID != "" {
+	parentTurnID := strings.TrimSpace(opts.parentTurnID)
+	if parentTurnID == "" && fromSessionID != "" {
 		parentTurnID = c.orch.ActiveTurnID(fromSessionID)
 	}
 
+	hasInitialTurn := trimmedPrompt != "" || len(opts.attachments) > 0
 	dispatched := false
 	childTurnID := ""
-	needWatcher := trimmedPrompt != "" && c.hub != nil && (fromSessionID != "" || child.Ephemeral)
-	if trimmedPrompt != "" {
+	needWatcher := hasInitialTurn && c.hub != nil && (fromSessionID != "" || child.Ephemeral)
+	if hasInitialTurn {
 		// Subscribe BEFORE StartPeerTurn so fast completions are never missed!
 		if needWatcher {
 			watchSub, cancelWatchSub = c.hub.Subscribe([]string{child.ID})
 		}
 		childPrompt := trimmedPrompt
-		if fromSessionID != "" {
+		if fromSessionID != "" && trimmedPrompt != "" {
 			if child.Ephemeral {
 				childPrompt = formatEphemeralWorkerPrompt(trimmedPrompt, params.Artifacts)
-			} else {
+			} else if !opts.bypassPeerPolicy {
 				childPrompt = formatPeerMessagePrompt(spawnMsg)
 			}
 		}
 		var startErr error
 		childTurnID, startErr = c.orch.StartPeerTurn(ctx, protocol.StartTurnParams{
-			SessionID: child.ID,
-			Prompt:    childPrompt,
+			SessionID:   child.ID,
+			Prompt:      childPrompt,
+			Attachments: slices.Clone(opts.attachments),
 		}, nextHop)
 		if startErr != nil {
 			rollbackChild()
@@ -2104,7 +2303,7 @@ func (c *PeerCoordinator) SpawnPeerSession(
 	// background watcher so "running" always precedes "done"|"failed" in parent's event log.
 	if dispatched && needWatcher {
 		entryID := "peer_spawn_" + child.ID
-		boundedPrompt := trimmedPrompt
+		boundedPrompt := cardPrompt
 		if len(boundedPrompt) > maxSubagentPromptMetaBytes {
 			boundedPrompt = truncateUTF8Bytes(boundedPrompt, maxSubagentPromptMetaBytes)
 		}
@@ -2129,9 +2328,19 @@ func (c *PeerCoordinator) SpawnPeerSession(
 				c.hub.Publish(env)
 			}
 		}
-		c.startSubagentWatcher(watchSub, cancelWatchSub, fromSessionID, parentTurnID, entryID, child, childTurnID, boundedPrompt)
-	} else if cancelWatchSub != nil {
-		cancelWatchSub()
+		c.startSubagentWatcher(watchSub, cancelWatchSub, fromSessionID, parentTurnID, entryID, child, childTurnID, boundedPrompt, opts.onWatcherSettled)
+	} else {
+		if cancelWatchSub != nil {
+			cancelWatchSub()
+		}
+		if opts.onWatcherSettled != nil {
+			opts.onWatcherSettled(subagentTurnOutcome{
+				ChildSessionID: child.ID,
+				Harness:        child.Harness,
+				Model:          child.Model,
+				StopReason:     "end_turn",
+			})
+		}
 	}
 
 	if c.presence != nil {
@@ -2247,8 +2456,17 @@ func (c *PeerCoordinator) startSubagentWatcher(
 	child protocol.Session,
 	childTurnID string,
 	prompt string,
+	onSettled func(subagentTurnOutcome),
 ) {
 	if sub == nil {
+		if onSettled != nil {
+			onSettled(subagentTurnOutcome{
+				ChildSessionID: child.ID,
+				Harness:        child.Harness,
+				Model:          child.Model,
+				StopReason:     "cancelled",
+			})
+		}
 		return
 	}
 	var wtPath, projRoot string
@@ -2273,11 +2491,18 @@ func (c *PeerCoordinator) startSubagentWatcher(
 		subCancel:    cancelSub,
 		tracker:      newSubagentTurnTracker(child.Harness, child.Model, wtPath, projRoot, resolver, time.Now().UTC()),
 		stopCh:       make(chan struct{}),
+		onSettled:    onSettled,
 	}
 
 	c.mu.Lock()
 	if c.closing || c.bgCtx.Err() != nil {
 		c.mu.Unlock()
+		w.notifySettled(subagentTurnOutcome{
+			ChildSessionID: child.ID,
+			Harness:        child.Harness,
+			Model:          child.Model,
+			StopReason:     "cancelled",
+		})
 		w.cancel()
 		return
 	}
