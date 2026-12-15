@@ -184,7 +184,7 @@ Built-in themes are always registered first in canonical `BuiltinThemes()` order
 | 3 | `Gruvbox` | Dark | `#fabd2f` | Warm retro amber charcoal (`#1d2021` / `#282828`) |
 | 4 | `Skein Light` | Light | `#4338ca` | Crisp cool daylight (`#f8fafc` / `#ffffff`) |
 | 5 | `Dusk Dark` | Dark | `#a890c4` | Neutral near-black inset cards (`#0b0b0d` / `#121215`) with optical alpha text |
-| 6 | `Dusk Light` | Light | `#6b46b5` | Soft cool paper inset cards (`#f3f3f5` / `#ffffff`) with optical alpha text |
+| 6 | `Dusk Light` | Light | `#6b46b5` | Crisp cool-mist sidebar (`#f7f8fa` / `#ffffff`) with optical alpha text |
 
 Drop any `.toml` file into `~/.skein/themes/` to add custom themes. Missing color keys inherit defaults from `Skein Dark` (when `dark = true`) or `Skein Light` (when `dark = false`), and `finalizeThemeSpec` derives all semantic `SurfaceTokens` automatically.
 

@@ -115,9 +115,9 @@ const identityPaletteSize = 6
 // Sidebar row state contrast targets (WCAG ratio against the sidebar surface).
 // Acceptance windows: hover 1.08–1.15, selected 1.17–1.35, selected-hover ≥ 0.07.
 const (
-	sidebarHoverContrastTarget    = 1.105
-	sidebarPressedContrastTarget  = 1.165
-	sidebarSelectedContrastTarget = 1.235
+	sidebarHoverContrastTarget    = 1.095
+	sidebarPressedContrastTarget  = 1.140
+	sidebarSelectedContrastTarget = 1.190
 )
 
 // NestedRadius enforces the concentric corner invariant:

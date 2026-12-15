@@ -47,8 +47,8 @@ const val QrQuietZoneModules: Int = SkeinGeneratedTokens.QrQuietZoneModules
 // WCAG & sidebar ramp calibration constants.
 const val WcagAaMinContrast: Double = SkeinGeneratedTokens.WcagAaMinContrast
 const val WcagNonTextMinContrast: Double = 3.0
-const val SidebarHoverContrastTarget: Double = 1.105
-const val SidebarSelectedContrastTarget: Double = 1.235
+const val SidebarHoverContrastTarget: Double = 1.095
+const val SidebarSelectedContrastTarget: Double = 1.190
 const val IdentityPaletteSize: Int = 6
 
 private const val OpticalMutedAlphaDark: Float = SkeinGeneratedTokens.OpticalMutedAlphaDark

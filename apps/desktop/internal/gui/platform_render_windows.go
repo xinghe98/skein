@@ -29,17 +29,25 @@ const windowsGrayscaleSurfaceAlpha float32 = 254.0 / 255.0
 // platformDefaultUIFont returns the Windows default UI font stack.
 //
 // Bundled Geist (variable font registered via EnsureBuiltinFontsRegistered,
-// standard CSS wght 100..900) renders Latin, digits, and UI symbols cleanly,
-// while CJK falls back natively to "Microsoft YaHei UI" via DirectWrite's
-// IDWriteFontFallbackBuilder alongside Windows 11 "Segoe UI Variable Text".
+// standard CSS wght 100..900) renders Latin, digits, and UI symbols cleanly.
+// For CJK and extended glyphs, prefer Windows 11's 2D-antialiased variable
+// faces ("Segoe UI Variable Text" and inbox "Noto Sans SC", plus user-installed
+// "Noto Sans CJK SC") ahead of legacy "Microsoft YaHei UI" / "Segoe UI":
+// legacy Microsoft YaHei UI only ships weights 290/400/700 (collapsing 500
+// Medium down to 400 next to Geist 500) and requests DirectWrite NATURAL
+// (1D horizontal-only AA with aggressive TrueType grid-fitting), causing
+// jagged edges and uneven stroke weights at 100% DPI under grayscale AA.
 func platformDefaultUIFont() string {
-	return GeneratedMetrics().Typography.UIFontFamily + ", Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
+	return GeneratedMetrics().Typography.UIFontFamily + ", Segoe UI Variable Text, Noto Sans SC, Noto Sans CJK SC, Microsoft YaHei UI, Segoe UI"
 }
 
 // platformChatFont returns the Windows native OS sans stack for chat session
 // text, keeping app chrome on bundled Geist while prose renders in native sans.
+// Prefer Windows 11 "Segoe UI Variable Text" and "Noto Sans SC" (both 2D
+// NATURAL_SYMMETRIC antialiased with full 400/500/700 weight coverage) ahead
+// of legacy Windows 10 "Segoe UI" / "Microsoft YaHei UI".
 func platformChatFont() string {
-	return "Segoe UI, Microsoft YaHei UI, sans-serif"
+	return "Segoe UI Variable Text, Segoe UI, Noto Sans SC, Noto Sans CJK SC, Microsoft YaHei UI, sans-serif"
 }
 
 func platformUseGrayscaleTextBackdrop() bool {

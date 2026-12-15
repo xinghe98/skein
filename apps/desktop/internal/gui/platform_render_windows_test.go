@@ -4,6 +4,7 @@ package gui
 
 import (
 	"image/color"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,9 +18,13 @@ func TestWindowsPlatformRenderThemePreservesCanonicalAndDisablesClearType(t *tes
 		t.Fatal("BuiltinThemes() returned empty slice")
 	}
 
-	wantFont := "Geist, Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
+	wantFont := "Geist, Segoe UI Variable Text, Noto Sans SC, Noto Sans CJK SC, Microsoft YaHei UI, Segoe UI"
 	if got := platformDefaultUIFont(); got != wantFont {
 		t.Fatalf("platformDefaultUIFont() = %q, want %q", got, wantFont)
+	}
+	wantChatFont := "Segoe UI Variable Text, Segoe UI, Noto Sans SC, Noto Sans CJK SC, Microsoft YaHei UI, sans-serif"
+	if got := platformChatFont(); got != wantChatFont {
+		t.Fatalf("platformChatFont() = %q, want %q", got, wantChatFont)
 	}
 
 	for _, raw := range builtins {
@@ -129,14 +134,26 @@ func TestWindowsRenderedShellHasOpaqueBackbufferAndZeroClearTypeFringing(t *test
 }
 
 // TestWindowsGeistAndCJKFallbackWeightUniformity verifies that Windows DirectWrite
-// renders both bundled Geist Latin glyphs and Microsoft YaHei UI CJK fallback glyphs
-// with uniform, clean Semibold (600) weight progression over Regular (400).
+// renders both bundled Geist Latin glyphs and CJK fallback glyphs with uniform,
+// clean weight progression across Regular (400), Medium (500), and Semibold (600)
+// in both chrome (platformDefaultUIFont) and chat prose (platformChatFont).
 func TestWindowsGeistAndCJKFallbackWeightUniformity(t *testing.T) {
 	if err := EnsureBuiltinFontsRegistered(); err != nil {
 		t.Fatalf("EnsureBuiltinFontsRegistered() failed: %v", err)
 	}
 
-	measureInk := func(glyph string, weight style.Weight) int {
+	hasFamily := func(name string) bool {
+		for _, ff := range ui.FontFamilies() {
+			if strings.EqualFold(ff.Name, name) {
+				return true
+			}
+		}
+		return false
+	}
+	hasNotoCJK := hasFamily("Noto Sans SC") || hasFamily("Noto Sans CJK SC")
+	hasSegoeVar := hasFamily("Segoe UI Variable Text")
+
+	measureInk := func(fontStack, glyph string, weight style.Weight) int {
 		bg := style.RGB(255, 255, 255)
 		fg := style.RGB(0, 0, 0)
 		tt := ui.NewTesterWith(func() {
@@ -145,7 +162,7 @@ func TestWindowsGeistAndCJKFallbackWeightUniformity(t *testing.T) {
 			th.Background = bg.Alpha(windowsGrayscaleSurfaceAlpha)
 			th.Surface = bg.Alpha(windowsGrayscaleSurfaceAlpha)
 			th.Text = fg
-			th.Font = platformDefaultUIFont()
+			th.Font = fontStack
 			c.SetTheme(&th)
 			c.Root().Style(style.Background(style.Transparent))
 			ui.Box().Style(
@@ -172,28 +189,56 @@ func TestWindowsGeistAndCJKFallbackWeightUniformity(t *testing.T) {
 		return ink
 	}
 
+	uiFont := platformDefaultUIFont()
 	for _, ch := range []string{"A", "g", "8"} {
-		regInk := measureInk(ch, 400)
-		semiInk := measureInk(ch, style.Semibold)
+		regInk := measureInk(uiFont, ch, 400)
+		medInk := measureInk(uiFont, ch, style.Medium)
+		semiInk := measureInk(uiFont, ch, style.Semibold)
 		if regInk < 800 {
 			t.Fatalf("Latin Geist glyph %q Regular(400) ink = %d, expected rendered glyph", ch, regInk)
 		}
-		ratio := float64(semiInk) / float64(regInk)
-		if ratio < 1.20 {
+		if medRatio := float64(medInk) / float64(regInk); medRatio < 1.10 {
+			t.Errorf("Latin Geist glyph %q Medium(500) ink ratio = %.2f (regular=%d medium=%d), want >= 1.10",
+				ch, medRatio, regInk, medInk)
+		}
+		if ratio := float64(semiInk) / float64(regInk); ratio < 1.20 {
 			t.Errorf("Latin Geist glyph %q Semibold(600) ink ratio = %.2f (regular=%d semibold=%d), want >= 1.20",
 				ch, ratio, regInk, semiInk)
 		}
 	}
 	for _, ch := range []string{"无", "行", "放", "新", "差", "环", "联", "会", "话", "预"} {
-		regInk := measureInk(ch, 400)
-		semiInk := measureInk(ch, style.Semibold)
+		regInk := measureInk(uiFont, ch, 400)
+		medInk := measureInk(uiFont, ch, style.Medium)
+		semiInk := measureInk(uiFont, ch, style.Semibold)
 		if regInk < 800 {
 			t.Fatalf("CJK fallback glyph %q Regular(400) ink = %d, expected rendered glyph", ch, regInk)
 		}
-		ratio := float64(semiInk) / float64(regInk)
-		if ratio < 1.10 {
+		if hasNotoCJK {
+			if medRatio := float64(medInk) / float64(regInk); medRatio < 1.10 {
+				t.Errorf("CJK fallback glyph %q Medium(500) ink ratio = %.2f (regular=%d medium=%d), want >= 1.10 when Noto Sans SC is installed",
+					ch, medRatio, regInk, medInk)
+			}
+		}
+		if ratio := float64(semiInk) / float64(regInk); ratio < 1.10 {
 			t.Errorf("CJK fallback glyph %q Semibold(600) ink ratio = %.2f (regular=%d semibold=%d), want >= 1.10",
 				ch, ratio, regInk, semiInk)
+		}
+	}
+
+	if hasSegoeVar && hasNotoCJK {
+		chatFont := platformChatFont()
+		for _, ch := range []string{"S", "新", "会"} {
+			regInk := measureInk(chatFont, ch, 400)
+			medInk := measureInk(chatFont, ch, style.Medium)
+			semiInk := measureInk(chatFont, ch, style.Semibold)
+			if medRatio := float64(medInk) / float64(regInk); medRatio < 1.08 {
+				t.Errorf("chat font glyph %q Medium(500) ink ratio = %.2f (regular=%d medium=%d), want >= 1.08",
+					ch, medRatio, regInk, medInk)
+			}
+			if semiRatio := float64(semiInk) / float64(medInk); semiRatio < 1.08 {
+				t.Errorf("chat font glyph %q Semibold(600)/Medium(500) ink ratio = %.2f (medium=%d semibold=%d), want >= 1.08",
+					ch, semiRatio, medInk, semiInk)
+			}
 		}
 	}
 }
@@ -203,7 +248,7 @@ func TestWindowsGeistAndCJKFallbackWeightUniformity(t *testing.T) {
 // center workspace under Windows integrated titlebars (producing a dingy gray
 // center chat canvas darker than the sidebar), and verifies the Zeron canvas
 // rule's light surface allocation, read straight from the theme tokens:
-// Sidebar (SidebarBg, #F3F3F5) < Center Chat Canvas = Right Inspector
+// Sidebar (SidebarBg, #F7F8FA) < Center Chat Canvas = Right Inspector
 // (UI.Background, pure #FFFFFF; the inspector is a content pane) & Status Bar.
 func TestWindowsFlatChromeUsesPureCanvasBackgroundNotInsetFrame(t *testing.T) {
 	app := New(Options{Headless: true, InitialLocale: "zh-CN"})
@@ -232,7 +277,7 @@ func TestWindowsFlatChromeUsesPureCanvasBackgroundNotInsetFrame(t *testing.T) {
 		return d >= -1 && d <= 1
 	}
 
-	// Sidebar body (x=40, y=500) must be the SidebarBg token (#F3F3F5).
+	// Sidebar body (x=40, y=500) must be the SidebarBg token (#F7F8FA).
 	sidebarPx := img.RGBAAt(40, 500)
 	// Center chat canvas margin (x=700, y=500) must be pure UI.Background (#FFFFFF).
 	centerPx := img.RGBAAt(700, 500)

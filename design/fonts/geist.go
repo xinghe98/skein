@@ -5,8 +5,8 @@
 //
 // Geist covers Latin, digits, and technical UI symbols across the standard CSS
 // weight range (100..900), while CJK falls back cleanly to each platform's
-// native system CJK typeface (Microsoft YaHei UI on Windows, PingFang SC on
-// macOS/iOS, Noto Sans CJK on Linux/Android) with native hinting and weights.
+// native system CJK typeface (Noto Sans SC / Microsoft YaHei UI on Windows,
+// PingFang SC on macOS/iOS, Noto Sans CJK on Linux/Android) with smooth weights.
 //
 // This package intentionally has zero GUI or engine dependencies so headless
 // packages (cmd/skeind, pkg/*, internal/*) never import or embed font bytes.
