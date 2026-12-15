@@ -256,6 +256,12 @@ enum class SkeinStringKey(val id: String) {
     HARNESS_DROID("harness_droid"),
     HARNESS_OMP("harness_omp"),
     HARNESS_OPENCODE("harness_opencode"),
+    HOST_CONNECT_FAILED_RETRIES("host_connect_failed_retries"),
+    HOST_CONNECT_FAILED_RETRIES_NAMED("host_connect_failed_retries_named"),
+    HOST_CONNECT_RETRYING("host_connect_retrying"),
+    HOST_CONNECT_RETRYING_NAMED("host_connect_retrying_named"),
+    HOST_RECONNECT_RETRYING("host_reconnect_retrying"),
+    HOST_RECONNECT_RETRYING_NAMED("host_reconnect_retrying_named"),
     HOSTS_ADD_MANUAL("hosts_add_manual"),
     HOSTS_CONNECT("hosts_connect"),
     HOSTS_DELETE("hosts_delete"),
@@ -1289,6 +1295,12 @@ object SkeinStr {
     const val harness_droid: String = "harness_droid"
     const val harness_omp: String = "harness_omp"
     const val harness_opencode: String = "harness_opencode"
+    const val host_connect_failed_retries: String = "host_connect_failed_retries"
+    const val host_connect_failed_retries_named: String = "host_connect_failed_retries_named"
+    const val host_connect_retrying: String = "host_connect_retrying"
+    const val host_connect_retrying_named: String = "host_connect_retrying_named"
+    const val host_reconnect_retrying: String = "host_reconnect_retrying"
+    const val host_reconnect_retrying_named: String = "host_reconnect_retrying_named"
     const val hosts_add_manual: String = "hosts_add_manual"
     const val hosts_connect: String = "hosts_connect"
     const val hosts_delete: String = "hosts_delete"
@@ -2148,7 +2160,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1021) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1027) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2401,6 +2413,12 @@ object SkeinStringCatalog {
         put("harness_droid", "Droid")
         put("harness_omp", "Oh-My-Pi")
         put("harness_opencode", "OpenCode")
+        put("host_connect_failed_retries", "Connection failed after %1\$d retries")
+        put("host_connect_failed_retries_named", "Failed to connect to %1\$s after %2\$d retries")
+        put("host_connect_retrying", "Connection failed, retrying (%1\$d/%2\$d)…")
+        put("host_connect_retrying_named", "Connection to %1\$s failed, retrying (%2\$d/%3\$d)…")
+        put("host_reconnect_retrying", "Connection lost, reconnecting (%1\$d/%2\$d)…")
+        put("host_reconnect_retrying_named", "Disconnected from %1\$s, reconnecting (%2\$d/%3\$d)…")
         put("hosts_add_manual", "Add Local / SSH")
         put("hosts_connect", "Connect")
         put("hosts_delete", "Remove")
@@ -3172,7 +3190,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1021) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1027) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3425,6 +3443,12 @@ object SkeinStringCatalog {
         put("harness_droid", "Droid")
         put("harness_omp", "Oh-My-Pi")
         put("harness_opencode", "OpenCode")
+        put("host_connect_failed_retries", "重试 %1\$d 次后仍连接失败")
+        put("host_connect_failed_retries_named", "重试 %2\$d 次后仍无法连接 %1\$s")
+        put("host_connect_retrying", "连接失败，正在重试 (%1\$d/%2\$d)…")
+        put("host_connect_retrying_named", "连接 %1\$s 失败，正在重试 (%2\$d/%3\$d)…")
+        put("host_reconnect_retrying", "连接断开，正在重连 (%1\$d/%2\$d)…")
+        put("host_reconnect_retrying_named", "%1\$s 已断开，正在重连 (%2\$d/%3\$d)…")
         put("hosts_add_manual", "手动添加本机 / SSH")
         put("hosts_connect", "连接")
         put("hosts_delete", "移除")

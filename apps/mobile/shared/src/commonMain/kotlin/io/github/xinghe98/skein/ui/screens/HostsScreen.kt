@@ -163,7 +163,7 @@ fun HostsScreen(
             hs.host.id.ifBlank { "host-idx-$idx" }
         }
     }
-    val isAppConnecting = uiState.isAppConnecting
+    val isAppLocked = uiState.isAppConnectionLocked
 
     Box(
         modifier = modifier
@@ -179,7 +179,7 @@ fun HostsScreen(
             ),
         ) {
             item(key = "hosts-header") {
-                Box(modifier = Modifier.skeinDisabledGrayscale(disabled = isAppConnecting)) {
+                Box(modifier = Modifier.skeinDisabledGrayscale(disabled = isAppLocked)) {
                     SkeinScreenHeader(
                         title = skeinString(SkeinStr.hosts_title),
                         subtitle = if (uiState.hosts.isNotEmpty()) "$liveCount / ${uiState.hosts.size}" else null,
@@ -188,7 +188,7 @@ fun HostsScreen(
                                 icon = Icons.Outlined.Add,
                                 contentDescription = skeinString(SkeinStr.hosts_add_manual),
                                 onClick = { showManualDialog = true },
-                                enabled = !isAppConnecting,
+                                enabled = !isAppLocked,
                                 size = 30.dp,
                                 iconSize = 15.dp,
                                 containerColor = tokens.secondaryBtnBg,
@@ -198,7 +198,7 @@ fun HostsScreen(
                                 icon = Icons.Outlined.QrCodeScanner,
                                 contentDescription = skeinString(SkeinStr.hosts_pair_action),
                                 onClick = actions.onOpenPairing,
-                                enabled = !isAppConnecting,
+                                enabled = !isAppLocked,
                                 size = 30.dp,
                                 iconSize = 15.dp,
                                 containerColor = tokens.primaryBtnBg,
@@ -260,7 +260,7 @@ fun HostsScreen(
                     SkeinSectionHeader(
                         title = skeinString(SkeinStr.hosts_title),
                         count = uiState.hosts.size,
-                        modifier = Modifier.skeinDisabledGrayscale(disabled = isAppConnecting),
+                        modifier = Modifier.skeinDisabledGrayscale(disabled = isAppLocked),
                     )
                 }
 

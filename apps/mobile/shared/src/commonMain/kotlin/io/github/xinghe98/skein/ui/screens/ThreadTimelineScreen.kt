@@ -2832,7 +2832,7 @@ fun ThreadWorkspaceScreen(
             (liveBranch.isNotBlank() && liveBranch != targetMergeBranch)
         )
 
-    val lockWorkspaceForConnecting = uiState.isAppConnecting && showBackButton
+    val lockWorkspaceForConnecting = uiState.isAppConnectionLocked && showBackButton
     val parentLineage = remember(session?.parentSessionId, uiState.sessions) {
         resolveParentLineage(session = session, sessions = uiState.sessions)
     }

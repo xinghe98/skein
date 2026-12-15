@@ -67,6 +67,7 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.QuestionAnswer
+import io.github.xinghe98.skein.protocol.RPCError
 import io.github.xinghe98.skein.protocol.RankedFileCandidateDto
 import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
 import io.github.xinghe98.skein.protocol.ResolvedModelRole
@@ -666,6 +667,8 @@ data class SkeinUiState(
     val officeToolchainLoading: Boolean = false,
     val wideReadingMode: Boolean = false,
     val appUpdate: AppUpdateUiState = AppUpdateUiState(),
+    val retryingHostAttempts: Map<String, Int> = emptyMap(),
+    val connectionFailedHostIds: Set<String> = emptySet(),
 ) {
     val syncingHosts: List<HostState>
         get() = hosts.filter { it.isSyncing }
@@ -679,13 +682,24 @@ data class SkeinUiState(
     val isAnyHostLive: Boolean
         get() = hosts.any { it.isLive }
 
+    val failedConnectionHosts: List<HostState>
+        get() = hosts.filter { !it.isLive && it.host.id in connectionFailedHostIds }
+
     /**
      * True while the app is actively attempting to connect/sync and has no live host yet.
-     * Non-host-card workspace surfaces are grayed out and disabled while tabs, host cards,
-     * and local app settings remain active.
+     * Transport-level status only; UI surfaces remain visually unchanged during connect/retry
+     * and only display disabled lockout styling once retries are exhausted ([isAppConnectionLocked]).
      */
     val isAppConnecting: Boolean
         get() = !demoMode && connectingHosts.isNotEmpty() && !isAnyHostLive
+
+    /**
+     * True only after host connection retries have been exhausted (5 failed retries) and no
+     * live host is available. Controls the disabled/grayscale UI lockout surfaces while keeping
+     * navigation tabs, host cards, and local app settings accessible for recovery.
+     */
+    val isAppConnectionLocked: Boolean
+        get() = !demoMode && failedConnectionHosts.isNotEmpty() && !isAnyHostLive
 
     /**
      * True when the specific host [hostId] is currently dialing or catching up events.
@@ -697,37 +711,63 @@ data class SkeinUiState(
     }
 
     /**
+     * True when the specific host [hostId] has exhausted connection retries and is not live.
+     */
+    fun isHostConnectionLocked(hostId: String): Boolean {
+        val trimmed = hostId.trim()
+        if (trimmed.isEmpty() || demoMode) return false
+        return hosts.any { it.host.id == trimmed && !it.isLive && trimmed in connectionFailedHostIds }
+    }
+
+    /**
      * Host currently targeted by the Settings Peer Collaboration Policy rows.
-     * Prefers a live/ready host so multi-host setups remain editable while another host reconnects.
+     * Prefers a live/ready host so multi-host setups remain editable while another host is offline.
      */
     val settingsPeerTargetHost: HostState?
         get() = hosts.firstOrNull { it.isLive }
-            ?: hosts.firstOrNull { it.host.connected && !it.isConnectingOrSyncing }
+            ?: hosts.firstOrNull { it.host.connected && !it.isConnectingOrSyncing && it.host.id !in connectionFailedHostIds }
+            ?: hosts.firstOrNull { !it.isConnectingOrSyncing && it.host.id !in connectionFailedHostIds }
             ?: hosts.firstOrNull()
 
     /**
-     * True when Settings Peer Collaboration Policy rows are blocked because their target host
-     * is currently dialing/syncing, or because reconnecting is in progress with no live host.
+     * True when Settings Peer Collaboration Policy rows are locked because their target host
+     * failed all connection retries, or because connection retries are exhausted with no live host.
      */
     val isSettingsPeerPolicyLocked: Boolean
-        get() = settingsPeerTargetHost?.isConnectingOrSyncing == true ||
-            (connectingHosts.isNotEmpty() && !isAnyHostLive)
+        get() = !demoMode && (
+            settingsPeerTargetHost?.let { !it.isLive && it.host.id in connectionFailedHostIds } == true ||
+                (failedConnectionHosts.isNotEmpty() && !isAnyHostLive)
+            )
 
     /**
-     * True when Settings "Add Project" has no live host available while at least one host
-     * is dialing/syncing.
+     * True when Settings "Add Project" is locked because connection retries are exhausted
+     * and no live host is available.
      */
     val isSettingsAddProjectLocked: Boolean
-        get() = connectingHosts.isNotEmpty() && !isAnyHostLive
+        get() = isAppConnectionLocked
 
     /**
-     * True when refreshing local Usage stats is blocked for the currently queried host scope
-     * (either the selected host is reconnecting/syncing, or all hosts are connecting with none live).
+     * True when Usage refresh controls are visually locked because the targeted host scope
+     * has exhausted connection retries.
      */
     val isUsageRefreshLocked: Boolean
         get() {
             val hid = usageHostFilter.trim()
             return if (hid.isNotEmpty()) {
+                isHostConnectionLocked(hid)
+            } else {
+                isAppConnectionLocked
+            }
+        }
+
+    /**
+     * Internal guard pausing background silent usage polling ticks while the target host scope
+     * is dialing/syncing or has exhausted connection retries.
+     */
+    internal val isUsageSilentTickPaused: Boolean
+        get() {
+            val hid = usageHostFilter.trim()
+            return isUsageRefreshLocked || if (hid.isNotEmpty()) {
                 isHostConnecting(hid)
             } else {
                 isAppConnecting
@@ -1027,6 +1067,7 @@ class SkeinAppViewModel(
     private val notificationBridge: NotificationBridge = NoOpNotificationBridge,
     private val pushTokenSource: PushTokenSource = NoOpPushTokenSource,
     private val usageAutoRefreshIntervalMs: Long = USAGE_AUTO_REFRESH_INTERVAL_MS,
+    private val connectRetryDelaysMs: LongArray = DEFAULT_CONNECT_RETRY_DELAYS_MS,
 ) {
     private val _uiState = MutableStateFlow(
         SkeinUiState(
@@ -1071,6 +1112,11 @@ class SkeinAppViewModel(
 
     private val mapLock = PlatformLock()
     private val connectingHostIds = HashSet<String>()
+    private val hostConnectJobs = HashMap<String, Job>()
+    private val hostConnectGen = HashMap<String, Long>()
+    private val manualDisconnectHostIds = HashSet<String>()
+    private val retryingHostAttemptsMap = HashMap<String, Int>()
+    private val connectionFailedHostIdSet = HashSet<String>()
     private val hydratingTimelineSessionIds = HashSet<String>()
     private val peerPolicySeq = HashMap<String, Long>()
     private val optimisticPeerPolicyKeys = HashSet<String>()
@@ -1296,7 +1342,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         val snapshot = _uiState.value
         val reqSeq = mapLock.withLock {
-            if (silent && (usageRefreshInFlight || snapshot.usageLoading || snapshot.isUsageRefreshLocked)) {
+            if (silent && (usageRefreshInFlight || snapshot.usageLoading || snapshot.isUsageSilentTickPaused)) {
                 null
             } else {
                 usageRequestSeq += 1L
@@ -1537,6 +1583,8 @@ class SkeinAppViewModel(
                 usageLoading = false,
                 usageError = null,
                 appUpdate = AppUpdateUiState(),
+                retryingHostAttempts = emptyMap(),
+                connectionFailedHostIds = emptySet(),
             )
         }
         attachClient(demoMode = enabled, restorePersisted = !enabled)
@@ -1650,6 +1698,29 @@ class SkeinAppViewModel(
                 toasts = remaining,
                 bannerMessage = remaining.lastOrNull()?.title,
             )
+        }
+    }
+
+    private fun dismissToastByKey(key: String) {
+        var removedIds: List<Long> = emptyList()
+        _uiState.update { cur ->
+            val ids = cur.toasts.filter { it.key == key }.map { it.id }
+            removedIds = ids
+            if (ids.isEmpty()) {
+                cur
+            } else {
+                val remaining = cur.toasts.filterNot { it.key == key }
+                cur.copy(
+                    toasts = remaining,
+                    bannerMessage = remaining.lastOrNull()?.title,
+                )
+            }
+        }
+        if (removedIds.isNotEmpty()) {
+            val jobs = mapLock.withLock {
+                removedIds.mapNotNull { toastJobs.remove(it) }
+            }
+            jobs.forEach { it.cancel() }
         }
     }
 
@@ -2513,50 +2584,47 @@ class SkeinAppViewModel(
 
     fun connectHost(hostId: String) {
         val client = activeClient ?: return
-        if (hostId.isNotBlank()) {
-            mapLock.withLock { connectingHostIds.add(hostId) }
+        val trimmed = hostId.trim()
+        if (trimmed.isEmpty()) return
+        launchHostConnectWithRetry(
+            client = client,
+            hostId = trimmed,
+            isReconnect = false,
+        )
+    }
+
+    fun disconnectHost(hostId: String) {
+        val trimmed = hostId.trim()
+        if (trimmed.isNotEmpty()) {
+            val (prevJob, retrySnapshot, failedSnapshot) = mapLock.withLock {
+                hostConnectGen[trimmed] = (hostConnectGen[trimmed] ?: 0L) + 1L
+                val cancelled = hostConnectJobs.remove(trimmed)
+                manualDisconnectHostIds.add(trimmed)
+                connectingHostIds.remove(trimmed)
+                retryingHostAttemptsMap.remove(trimmed)
+                connectionFailedHostIdSet.remove(trimmed)
+                Triple(cancelled, retryingHostAttemptsMap.toMap(), connectionFailedHostIdSet.toSet())
+            }
+            prevJob?.cancel()
+            dismissToastByKey(hostRetryToastKey(trimmed))
+            dismissToastByKey(hostFailedToastKey(trimmed))
             _uiState.update { cur ->
                 val updatedHosts = cur.hosts.map { hs ->
-                    if (hs.host.id == hostId && !hs.isLive && !hs.isSyncing) {
+                    if (hs.host.id == trimmed && (hs.isConnectingOrSyncing || hs.lastError != null)) {
                         hs.copy(
-                            phase = connectingPhaseForMode(hs.activeMode.ifBlank { hs.host.mode }),
+                            host = hs.host.copy(connected = false),
+                            phase = ProtocolConstants.PHASE_DISCONNECTED,
                             lastError = null,
                         )
                     } else {
                         hs
                     }
                 }
-                cur.copy(hosts = updatedHosts)
-            }
-        }
-        vmScope.launch {
-            try {
-                client.connectHost(hostId).onFailure { err ->
-                    showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
-                }
-            } finally {
-                if (hostId.isNotBlank()) {
-                    finishHostConnecting(client, hostId)
-                }
-            }
-        }
-    }
-
-    fun disconnectHost(hostId: String) {
-        if (hostId.isNotBlank()) {
-            mapLock.withLock { connectingHostIds.remove(hostId) }
-            _uiState.update { cur ->
-                val updatedHosts = cur.hosts.map { hs ->
-                    if (hs.host.id == hostId && hs.isConnectingOrSyncing) {
-                        hs.copy(
-                            host = hs.host.copy(connected = false),
-                            phase = ProtocolConstants.PHASE_DISCONNECTED,
-                        )
-                    } else {
-                        hs
-                    }
-                }
-                cur.copy(hosts = updatedHosts)
+                cur.copy(
+                    hosts = updatedHosts,
+                    retryingHostAttempts = retrySnapshot,
+                    connectionFailedHostIds = failedSnapshot,
+                )
             }
         }
         flushHostSeq(hostId, force = true)
@@ -2583,6 +2651,7 @@ class SkeinAppViewModel(
             if (_uiState.value.demoMode) return@launch
             val client = activeClient ?: return@launch
             client.resumeConnections()
+            resumeDisconnectedHostsWithRetry(client)
             hydrateOpenIncompleteTimelineIfLive()
         }
     }
@@ -2611,13 +2680,53 @@ class SkeinAppViewModel(
             if (_uiState.value.demoMode) return@launch
             val client = activeClient ?: return@launch
             client.resumeConnections()
+            resumeDisconnectedHostsWithRetry(client)
             hydrateOpenIncompleteTimelineIfLive()
         }
     }
 
+    private fun resumeDisconnectedHostsWithRetry(client: SkeinMobileClient) {
+        if (activeClient !== client || _uiState.value.demoMode) return
+        val hosts = _uiState.value.hosts
+        val securityHostId = _uiState.value.securityAlert?.hostId.orEmpty()
+        hosts.forEach { hs ->
+            val hid = hs.host.id.trim()
+            if (hid.isEmpty() || hs.phase != ProtocolConstants.PHASE_DISCONNECTED) return@forEach
+            if (hid == securityHostId || isSecurityErrorCode(hs.lastError?.errorCode)) return@forEach
+            val shouldStart = mapLock.withLock {
+                hid !in manualDisconnectHostIds && hid !in connectingHostIds
+            }
+            if (shouldStart) {
+                launchHostConnectWithRetry(
+                    client = client,
+                    hostId = hid,
+                    isReconnect = true,
+                )
+            }
+        }
+    }
+
     fun removeHost(hostId: String) {
-        if (hostId.isNotBlank()) {
-            mapLock.withLock { connectingHostIds.remove(hostId) }
+        val trimmed = hostId.trim()
+        if (trimmed.isNotEmpty()) {
+            val (prevJob, retrySnapshot, failedSnapshot) = mapLock.withLock {
+                hostConnectGen[trimmed] = (hostConnectGen[trimmed] ?: 0L) + 1L
+                val cancelled = hostConnectJobs.remove(trimmed)
+                manualDisconnectHostIds.remove(trimmed)
+                connectingHostIds.remove(trimmed)
+                retryingHostAttemptsMap.remove(trimmed)
+                connectionFailedHostIdSet.remove(trimmed)
+                Triple(cancelled, retryingHostAttemptsMap.toMap(), connectionFailedHostIdSet.toSet())
+            }
+            prevJob?.cancel()
+            dismissToastByKey(hostRetryToastKey(trimmed))
+            dismissToastByKey(hostFailedToastKey(trimmed))
+            _uiState.update { cur ->
+                cur.copy(
+                    retryingHostAttempts = retrySnapshot,
+                    connectionFailedHostIds = failedSnapshot,
+                )
+            }
         }
         val client = activeClient ?: return
         vmScope.launch {
@@ -2723,7 +2832,7 @@ class SkeinAppViewModel(
             client.addHostManually(host, token.trim(), 0L).onSuccess { registered ->
                 persistHostInfoIfLive(registered, token.trim())
                 if (autoConnect) {
-                    client.connectHost(registered.id)
+                    connectHost(registered.id)
                 }
             }.onFailure { err ->
                 showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
@@ -5146,6 +5255,7 @@ class SkeinAppViewModel(
         updateDownloadJob?.cancel()
         usageAutoRefreshJob?.cancel()
         usageAutoRefreshJob = null
+        cancelAllHostConnectJobs()
         cancelAllToastJobs()
         pushTokenJob?.cancel()
         collectorJobs.forEach { it.cancel() }
@@ -5159,6 +5269,7 @@ class SkeinAppViewModel(
         updateDownloadJob = null
         usageAutoRefreshJob?.cancel()
         usageAutoRefreshJob = null
+        cancelAllHostConnectJobs()
         lastUsageRefreshAtMs = 0L
         lastSnapshotUpdatesKey = ""
         collectorJobs.forEach { it.cancel() }
@@ -5176,6 +5287,9 @@ class SkeinAppViewModel(
         mapLock.withLock {
             usageRefreshInFlight = false
             connectingHostIds.clear()
+            manualDisconnectHostIds.clear()
+            retryingHostAttemptsMap.clear()
+            connectionFailedHostIdSet.clear()
             hydratingTimelineSessionIds.clear()
             lastPersistedCandidatesByHost.clear()
             lastRegisteredPushSignatureByHost.clear()
@@ -5189,6 +5303,8 @@ class SkeinAppViewModel(
                 worktreeMoveCreating = false,
                 worktreeMoveTargetBranch = "",
                 worktreeMoveError = null,
+                retryingHostAttempts = emptyMap(),
+                connectionFailedHostIds = emptySet(),
             )
         }
 
@@ -5328,15 +5444,17 @@ class SkeinAppViewModel(
         } else if (savedRecords.isNotEmpty()) {
             vmScope.launch {
                 runCatching { client.restoreHosts(savedRecords) }
+                if (activeClient !== client) return@launch
                 savedRecords.forEach { rec ->
-                    val hid = rec.host.id
+                    val hid = rec.host.id.trim()
                     if (hid.isNotBlank()) {
-                        launch {
-                            try {
-                                client.connectHost(hid)
-                            } finally {
-                                finishHostConnecting(client, hid)
-                            }
+                        val skipped = mapLock.withLock { hid in manualDisconnectHostIds }
+                        if (!skipped) {
+                            launchHostConnectWithRetry(
+                                client = client,
+                                hostId = hid,
+                                isReconnect = false,
+                            )
                         }
                     }
                 }
@@ -5344,9 +5462,252 @@ class SkeinAppViewModel(
         }
     }
 
-    private fun finishHostConnecting(client: SkeinMobileClient, hostId: String) {
+    private fun cancelAllHostConnectJobs() {
+        val jobs = mapLock.withLock {
+            val snapshot = hostConnectJobs.values.toList()
+            hostConnectJobs.clear()
+            hostConnectGen.keys.toList().forEach { hid ->
+                hostConnectGen[hid] = (hostConnectGen[hid] ?: 0L) + 1L
+            }
+            snapshot
+        }
+        jobs.forEach { it.cancel() }
+    }
+
+    private fun retryDelayMsForAttempt(attemptIndex1Based: Int): Long {
+        if (connectRetryDelaysMs.isEmpty()) return 0L
+        val idx = (attemptIndex1Based - 1).coerceIn(0, connectRetryDelaysMs.lastIndex)
+        return connectRetryDelaysMs[idx].coerceAtLeast(0L)
+    }
+
+    private fun isSecurityBlockingFailure(hostId: String, err: Throwable?): Boolean {
+        if (_uiState.value.securityAlert?.hostId == hostId) return true
+        val snapErrCode = activeClient?.state?.value?.snapshot?.hosts
+            ?.firstOrNull { it.host.id == hostId }
+            ?.lastError?.errorCode
+        if (isSecurityErrorCode(snapErrCode)) return true
+        var cur: Throwable? = err
+        var depth = 0
+        while (cur != null && depth < 6) {
+            val msg = cur.message.orEmpty()
+            if (msg.contains(ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH) ||
+                msg.contains(ProtocolConstants.ERR_RELAY_E2EE_AUTH_FAILED)
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun launchHostConnectWithRetry(
+        client: SkeinMobileClient,
+        hostId: String,
+        isReconnect: Boolean,
+        seedError: RPCError? = null,
+    ) {
+        if (hostId.isBlank() || activeClient !== client) return
+        val (gen, prevJob, retrySnapshot, failedSnapshot) = mapLock.withLock {
+            val nextGen = (hostConnectGen[hostId] ?: 0L) + 1L
+            hostConnectGen[hostId] = nextGen
+            val oldJob = hostConnectJobs.remove(hostId)
+            manualDisconnectHostIds.remove(hostId)
+            connectionFailedHostIdSet.remove(hostId)
+            connectingHostIds.add(hostId)
+            if (isReconnect) {
+                retryingHostAttemptsMap[hostId] = 1
+            } else {
+                retryingHostAttemptsMap.remove(hostId)
+            }
+            Quad(nextGen, oldJob, retryingHostAttemptsMap.toMap(), connectionFailedHostIdSet.toSet())
+        }
+        prevJob?.cancel()
+        dismissToastByKey(hostFailedToastKey(hostId))
+        _uiState.update { cur ->
+            val updatedHosts = cur.hosts.map { hs ->
+                if (hs.host.id == hostId && !hs.isLive && !hs.isSyncing) {
+                    hs.copy(
+                        phase = connectingPhaseForMode(hs.activeMode.ifBlank { hs.host.mode }),
+                        lastError = null,
+                    )
+                } else {
+                    hs
+                }
+            }
+            cur.copy(
+                hosts = updatedHosts,
+                retryingHostAttempts = retrySnapshot,
+                connectionFailedHostIds = failedSnapshot,
+            )
+        }
+
+        val job = vmScope.launch {
+            fun stillCurrent(): Boolean =
+                activeClient === client && mapLock.withLock {
+                    hostConnectGen[hostId] == gen && hostId !in manualDisconnectHostIds
+                }
+
+            fun isHostLiveNow(): Boolean =
+                client.state.value.snapshot.hosts.any { it.host.id == hostId && it.isLive }
+
+            var lastErr: Throwable? = seedError?.let { rpc ->
+                IllegalStateException(rpc.errorCode.ifBlank { rpc.message })
+            }
+            var lastRpcErr: RPCError? = seedError
+
+            if (!isReconnect) {
+                val initialResult = try {
+                    client.connectHost(hostId)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    Result.failure(err)
+                }
+                if (!stillCurrent()) return@launch
+                if (initialResult.isSuccess || isHostLiveNow()) {
+                    completeHostConnectSuccess(client, hostId, gen)
+                    return@launch
+                }
+                val err = initialResult.exceptionOrNull()
+                lastErr = err ?: lastErr
+                lastRpcErr = client.state.value.snapshot.hosts
+                    .firstOrNull { it.host.id == hostId }?.lastError ?: lastRpcErr
+                if (isSecurityBlockingFailure(hostId, err)) {
+                    completeHostConnectAborted(client, hostId, gen)
+                    return@launch
+                }
+            }
+
+            for (retry in 1..MAX_CONNECT_RETRIES) {
+                if (!stillCurrent()) return@launch
+                if (isHostLiveNow()) {
+                    completeHostConnectSuccess(client, hostId, gen)
+                    return@launch
+                }
+                val nextRetryMap = mapLock.withLock {
+                    if (hostConnectGen[hostId] != gen || hostId in manualDisconnectHostIds) {
+                        null
+                    } else {
+                        connectingHostIds.add(hostId)
+                        retryingHostAttemptsMap[hostId] = retry
+                        retryingHostAttemptsMap.toMap()
+                    }
+                } ?: return@launch
+                _uiState.update { it.copy(retryingHostAttempts = nextRetryMap) }
+
+                val hostLabel = _uiState.value.hosts
+                    .firstOrNull { it.host.id == hostId }
+                    ?.host?.name?.trim().orEmpty()
+                val retryTitle = if (isReconnect) {
+                    if (hostLabel.isNotBlank()) {
+                        UiMessageSpec.StringKeySpec(
+                            SkeinStr.host_reconnect_retrying_named,
+                            listOf(hostLabel, retry, MAX_CONNECT_RETRIES),
+                        )
+                    } else {
+                        UiMessageSpec.StringKeySpec(
+                            SkeinStr.host_reconnect_retrying,
+                            listOf(retry, MAX_CONNECT_RETRIES),
+                        )
+                    }
+                } else {
+                    if (hostLabel.isNotBlank()) {
+                        UiMessageSpec.StringKeySpec(
+                            SkeinStr.host_connect_retrying_named,
+                            listOf(hostLabel, retry, MAX_CONNECT_RETRIES),
+                        )
+                    } else {
+                        UiMessageSpec.StringKeySpec(
+                            SkeinStr.host_connect_retrying,
+                            listOf(retry, MAX_CONNECT_RETRIES),
+                        )
+                    }
+                }
+                showToast(
+                    title = retryTitle,
+                    tone = SkeinToastTone.INFO,
+                    key = hostRetryToastKey(hostId),
+                )
+
+                val waitMs = if (isReconnect && retry == 1) {
+                    0L
+                } else {
+                    retryDelayMsForAttempt(if (isReconnect) retry - 1 else retry)
+                }
+                if (waitMs > 0L) {
+                    delay(waitMs)
+                }
+                if (!stillCurrent()) return@launch
+                if (isHostLiveNow()) {
+                    completeHostConnectSuccess(client, hostId, gen)
+                    return@launch
+                }
+
+                val attemptResult = try {
+                    client.connectHost(hostId)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    Result.failure(err)
+                }
+                if (!stillCurrent()) return@launch
+                if (attemptResult.isSuccess || isHostLiveNow()) {
+                    completeHostConnectSuccess(client, hostId, gen)
+                    return@launch
+                }
+                val retryErr = attemptResult.exceptionOrNull()
+                lastErr = retryErr ?: lastErr
+                lastRpcErr = client.state.value.snapshot.hosts
+                    .firstOrNull { it.host.id == hostId }?.lastError ?: lastRpcErr
+                if (isSecurityBlockingFailure(hostId, retryErr)) {
+                    completeHostConnectAborted(client, hostId, gen)
+                    return@launch
+                }
+            }
+
+            completeHostConnectExhausted(
+                client = client,
+                hostId = hostId,
+                gen = gen,
+                lastErr = lastErr,
+                lastRpcErr = lastRpcErr,
+                notifyDisconnected = isReconnect,
+            )
+        }
+
+        val shouldCancel = mapLock.withLock {
+            if (hostConnectGen[hostId] == gen && job.isActive) {
+                hostConnectJobs[hostId] = job
+                false
+            } else {
+                hostConnectGen[hostId] != gen
+            }
+        }
+        if (shouldCancel) {
+            job.cancel()
+        }
+    }
+
+    private fun completeHostConnectSuccess(
+        client: SkeinMobileClient,
+        hostId: String,
+        gen: Long,
+    ) {
         if (activeClient !== client) return
-        mapLock.withLock { connectingHostIds.remove(hostId) }
+        val (retrySnapshot, failedSnapshot) = mapLock.withLock {
+            if (hostConnectGen[hostId] != gen) {
+                null
+            } else {
+                hostConnectJobs.remove(hostId)
+                connectingHostIds.remove(hostId)
+                retryingHostAttemptsMap.remove(hostId)
+                connectionFailedHostIdSet.remove(hostId)
+                retryingHostAttemptsMap.toMap() to connectionFailedHostIdSet.toSet()
+            }
+        } ?: return
+        dismissToastByKey(hostRetryToastKey(hostId))
+        dismissToastByKey(hostFailedToastKey(hostId))
         val snapHost = client.state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
         _uiState.update { cur ->
             val reconciled = cur.hosts.map { hs ->
@@ -5360,7 +5721,156 @@ class SkeinAppViewModel(
                     hs
                 }
             }
-            cur.copy(hosts = reconciled)
+            cur.copy(
+                hosts = reconciled,
+                retryingHostAttempts = retrySnapshot,
+                connectionFailedHostIds = failedSnapshot,
+            )
+        }
+    }
+
+    private fun completeHostConnectAborted(
+        client: SkeinMobileClient,
+        hostId: String,
+        gen: Long,
+    ) {
+        if (activeClient !== client) return
+        val (retrySnapshot, failedSnapshot) = mapLock.withLock {
+            if (hostConnectGen[hostId] != gen) {
+                null
+            } else {
+                hostConnectJobs.remove(hostId)
+                connectingHostIds.remove(hostId)
+                retryingHostAttemptsMap.remove(hostId)
+                retryingHostAttemptsMap.toMap() to connectionFailedHostIdSet.toSet()
+            }
+        } ?: return
+        dismissToastByKey(hostRetryToastKey(hostId))
+        val snapHost = client.state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
+        _uiState.update { cur ->
+            val reconciled = cur.hosts.map { hs ->
+                if (hs.host.id != hostId) {
+                    hs
+                } else if (snapHost != null) {
+                    snapHost
+                } else if (isConnectingPhase(hs.phase)) {
+                    hs.copy(phase = ProtocolConstants.PHASE_DISCONNECTED)
+                } else {
+                    hs
+                }
+            }
+            cur.copy(
+                hosts = reconciled,
+                retryingHostAttempts = retrySnapshot,
+                connectionFailedHostIds = failedSnapshot,
+            )
+        }
+    }
+
+    private fun completeHostConnectExhausted(
+        client: SkeinMobileClient,
+        hostId: String,
+        gen: Long,
+        lastErr: Throwable?,
+        lastRpcErr: RPCError?,
+        notifyDisconnected: Boolean,
+    ) {
+        if (activeClient !== client) return
+        val (retrySnapshot, failedSnapshot) = mapLock.withLock {
+            if (hostConnectGen[hostId] != gen || hostId in manualDisconnectHostIds) {
+                null
+            } else {
+                hostConnectJobs.remove(hostId)
+                connectingHostIds.remove(hostId)
+                retryingHostAttemptsMap.remove(hostId)
+                connectionFailedHostIdSet.add(hostId)
+                retryingHostAttemptsMap.toMap() to connectionFailedHostIdSet.toSet()
+            }
+        } ?: return
+        dismissToastByKey(hostRetryToastKey(hostId))
+        val snapHost = client.state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
+        val resolvedRpcErr = snapHost?.lastError
+            ?: lastRpcErr
+            ?: lastErr?.let { err ->
+                val rawMsg = err.message?.takeIf { it.isNotBlank() } ?: err.toString()
+                RPCError(message = rawMsg)
+            }
+        val errBodySpec = when {
+            resolvedRpcErr != null && resolvedRpcErr.errorCode.isNotBlank() ->
+                SkeinErrorLocalizer.fromRpcError(resolvedRpcErr)
+            lastErr != null ->
+                SkeinErrorLocalizer.fromThrowable(lastErr)
+            resolvedRpcErr != null ->
+                SkeinErrorLocalizer.fromRpcError(resolvedRpcErr)
+            else ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_relay_unreachable)
+        }
+        var hostLabel = ""
+        _uiState.update { cur ->
+            hostLabel = cur.hosts.firstOrNull { it.host.id == hostId }?.host?.name?.trim().orEmpty()
+            val reconciled = cur.hosts.map { hs ->
+                if (hs.host.id != hostId) {
+                    hs
+                } else {
+                    val base = snapHost ?: hs
+                    base.copy(
+                        host = base.host.copy(connected = false),
+                        phase = ProtocolConstants.PHASE_DISCONNECTED,
+                        lastError = resolvedRpcErr ?: base.lastError,
+                    )
+                }
+            }
+            cur.copy(
+                hosts = reconciled,
+                retryingHostAttempts = retrySnapshot,
+                connectionFailedHostIds = failedSnapshot,
+            )
+        }
+        val failTitle = if (hostLabel.isNotBlank()) {
+            UiMessageSpec.StringKeySpec(
+                SkeinStr.host_connect_failed_retries_named,
+                listOf(hostLabel, MAX_CONNECT_RETRIES),
+            )
+        } else {
+            UiMessageSpec.StringKeySpec(
+                SkeinStr.host_connect_failed_retries,
+                listOf(MAX_CONNECT_RETRIES),
+            )
+        }
+        showToast(
+            title = failTitle,
+            body = errBodySpec,
+            tone = SkeinToastTone.DANGER,
+            action = SkeinToastAction(
+                label = UiMessageSpec.StringKeySpec(SkeinStr.common_retry),
+                onClick = { connectHost(hostId) },
+            ),
+            key = hostFailedToastKey(hostId),
+        )
+        if (notifyDisconnected && hostId in hydratedBaselineHosts) {
+            soundPlayer.play(SkeinSoundCue.ATTENTION)
+            val curState = _uiState.value
+            val effectiveLocale = resolveEffectiveLocaleTag(curState.language.tag)
+            val label = hostLabel.ifBlank { hostId }
+            val bodyText = errBodySpec.resolve(effectiveLocale).let(::summarizeTextSnippet)
+            val viewedSessionId = (curState.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+            dispatchSystemNotification(
+                event = MobileNotificationEvent(
+                    id = "host-err:$hostId:${resolvedRpcErr?.errorCode.orEmpty().ifBlank { "disconnected" }}",
+                    kind = MobileNotificationKind.ERROR,
+                    title = SkeinStringCatalog.resolve(effectiveLocale, SkeinStr.notif_title_host_disconnected, label),
+                    body = bodyText.ifBlank {
+                        SkeinStringCatalog.resolve(effectiveLocale, SkeinStr.notif_body_error_fallback)
+                    },
+                    hostId = hostId,
+                    hostName = label,
+                    deepLinkUri = "skein://hosts",
+                    vibrate = curState.notificationPrefs.vibrate,
+                    badgeCount = lastBadgeCount.coerceAtLeast(1),
+                    locale = effectiveLocale,
+                ),
+                viewedSessionId = viewedSessionId,
+            )
         }
     }
 
@@ -5558,14 +6068,34 @@ class SkeinAppViewModel(
             }
         }
 
+        val autoReconnectTargets = mutableListOf<Pair<String, RPCError?>>()
         snap.hosts.forEach { hs ->
             val hid = hs.host.id.trim()
-            if (hid.isEmpty() || hid !in hydratedBaselineHosts) return@forEach
+            if (hid.isEmpty()) return@forEach
             val prevPhase = prevHostPhaseById[hid]
             val lastErr = hs.lastError
-            if (prevPhase == ProtocolConstants.PHASE_LIVE &&
+            val isUnexpectedDisconnect = !isDemo &&
+                (prevPhase == ProtocolConstants.PHASE_LIVE || isConnectingPhase(prevPhase.orEmpty())) &&
                 hs.phase == ProtocolConstants.PHASE_DISCONNECTED &&
-                lastErr != null
+                lastErr != null &&
+                !isSecurityErrorCode(lastErr.errorCode)
+            if (isUnexpectedDisconnect) {
+                val shouldRetry = mapLock.withLock {
+                    hid !in manualDisconnectHostIds && hid !in connectingHostIds
+                }
+                if (shouldRetry) {
+                    mapLock.withLock {
+                        connectingHostIds.add(hid)
+                        retryingHostAttemptsMap[hid] = 1
+                        connectionFailedHostIdSet.remove(hid)
+                    }
+                    autoReconnectTargets += hid to lastErr
+                }
+            } else if (hid in hydratedBaselineHosts &&
+                prevPhase == ProtocolConstants.PHASE_LIVE &&
+                hs.phase == ProtocolConstants.PHASE_DISCONNECTED &&
+                lastErr != null &&
+                isSecurityErrorCode(lastErr.errorCode)
             ) {
                 sawAttention = true
                 val hostLabel = hs.host.name.ifBlank { hid }
@@ -5735,10 +6265,42 @@ class SkeinAppViewModel(
             }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, curMode, curSort, ""),
         )
 
-        val inFlightConnectingIds = mapLock.withLock { connectingHostIds.toSet() }
+        val liveHostIdsNow = snap.hosts
+            .filter { it.host.id.isNotBlank() && it.phase == ProtocolConstants.PHASE_LIVE }
+            .map { it.host.id }
+        val clearedLiveIds = mutableListOf<String>()
+        val (inFlightConnectingIds, retryAttemptsSnapshot, failedHostIdsSnapshot) = mapLock.withLock {
+            liveHostIdsNow.forEach { hid ->
+                val removedConnecting = connectingHostIds.remove(hid)
+                val removedRetry = retryingHostAttemptsMap.remove(hid) != null
+                val removedFailed = connectionFailedHostIdSet.remove(hid)
+                manualDisconnectHostIds.remove(hid)
+                if (removedConnecting || removedRetry || removedFailed) {
+                    clearedLiveIds += hid
+                }
+            }
+            Triple(
+                connectingHostIds.toSet(),
+                retryingHostAttemptsMap.toMap(),
+                connectionFailedHostIdSet.toSet(),
+            )
+        }
+        clearedLiveIds.forEach { hid ->
+            dismissToastByKey(hostRetryToastKey(hid))
+            dismissToastByKey(hostFailedToastKey(hid))
+        }
         val effectiveSnapHosts = snap.hosts.map { hs ->
-            if (hs.phase == ProtocolConstants.PHASE_DISCONNECTED && hs.host.id in inFlightConnectingIds) {
-                hs.copy(phase = connectingPhaseForMode(hs.activeMode.ifBlank { hs.host.mode }))
+            if (hs.host.id in inFlightConnectingIds) {
+                if (hs.phase == ProtocolConstants.PHASE_DISCONNECTED) {
+                    hs.copy(
+                        phase = connectingPhaseForMode(hs.activeMode.ifBlank { hs.host.mode }),
+                        lastError = null,
+                    )
+                } else if (hs.lastError != null && !isSecurityErrorCode(hs.lastError.errorCode)) {
+                    hs.copy(lastError = null)
+                } else {
+                    hs
+                }
             } else {
                 hs
             }
@@ -5765,16 +6327,27 @@ class SkeinAppViewModel(
         var latestSnapshotUpdatesKey = prevSnapshotUpdatesKey
         _uiState.update { cur ->
             val prevRolesByHost = cur.hosts.associate { it.host.id to it.roles }
+            val prevErrorByHost = cur.hosts.associate { it.host.id to it.lastError }
             val resolvedHosts = if (effectiveSnapHosts.isEmpty() && inFlightConnectingIds.isNotEmpty()) {
                 cur.hosts
             } else {
                 effectiveSnapHosts.map { hs ->
-                    if (hs.roles.isEmpty()) {
+                    var nextHs = if (hs.roles.isEmpty()) {
                         val cached = prevRolesByHost[hs.host.id].orEmpty()
                         if (cached.isNotEmpty()) hs.copy(roles = cached) else hs
                     } else {
                         hs
                     }
+                    if (nextHs.phase == ProtocolConstants.PHASE_DISCONNECTED &&
+                        nextHs.lastError == null &&
+                        nextHs.host.id in failedHostIdsSnapshot
+                    ) {
+                        val cachedErr = prevErrorByHost[nextHs.host.id]
+                        if (cachedErr != null) {
+                            nextHs = nextHs.copy(lastError = cachedErr)
+                        }
+                    }
+                    nextHs
                 }
             }
             latestSnapshotUpdatesKey = buildSnapshotUpdatesKey(resolvedHosts)
@@ -5909,9 +6482,24 @@ class SkeinAppViewModel(
                 schemaVersion = bridgeState.schemaVersion,
                 liveActivitySnapshot = liveSnap,
                 appUpdate = nextAppUpdate,
+                retryingHostAttempts = retryAttemptsSnapshot,
+                connectionFailedHostIds = failedHostIdsSnapshot,
             )
         }
         lastSnapshotUpdatesKey = latestSnapshotUpdatesKey
+        if (autoReconnectTargets.isNotEmpty()) {
+            val client = activeClient
+            if (client != null) {
+                autoReconnectTargets.forEach { (hid, seedErr) ->
+                    launchHostConnectWithRetry(
+                        client = client,
+                        hostId = hid,
+                        isReconnect = true,
+                        seedError = seedErr,
+                    )
+                }
+            }
+        }
         autoClearUnreadSessionIds.forEach { sid ->
             setSessionUnread(sid, false)
         }
@@ -6236,6 +6824,18 @@ class SkeinAppViewModel(
         private const val MAX_PTY_CHUNKS = 512
         internal const val APP_UPDATE_POLL_INTERVAL_MS = 150L
         internal const val USAGE_AUTO_REFRESH_INTERVAL_MS = 120_000L
+        internal const val MAX_CONNECT_RETRIES = 5
+        internal val DEFAULT_CONNECT_RETRY_DELAYS_MS: LongArray =
+            longArrayOf(300L, 800L, 1_200L, 1_600L, 2_000L)
+
+        internal fun hostRetryToastKey(hostId: String): String = "host-connect-retry:$hostId"
+        internal fun hostFailedToastKey(hostId: String): String = "host-connect-failed:$hostId"
+
+        internal fun isSecurityErrorCode(errorCode: String?): Boolean =
+            errorCode == ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH ||
+                errorCode == ProtocolConstants.ERR_RELAY_E2EE_AUTH_FAILED
+
+        private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
         internal fun connectingPhaseForMode(mode: String): String = when (mode.trim().lowercase()) {
             ProtocolConstants.TRANSPORT_WSS -> ProtocolConstants.PHASE_CONNECTING_WSS

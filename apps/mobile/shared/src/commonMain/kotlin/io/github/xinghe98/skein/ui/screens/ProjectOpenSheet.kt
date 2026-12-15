@@ -84,33 +84,33 @@ fun ProjectOpenSheet(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val sortedHosts = remember(uiState.hosts) {
+    val sortedHosts = remember(uiState.hosts, uiState.connectionFailedHostIds) {
         val seenIds = HashSet<String>()
         uiState.hosts
             .filter { it.host.id.isBlank() || seenIds.add(it.host.id) }
             .sortedWith(
-                compareByDescending<HostState> { it.isLive || (it.host.connected && !it.isConnectingOrSyncing) }
-                    .thenBy { it.isConnectingOrSyncing },
+                compareByDescending<HostState> { it.isLive || (it.host.connected && !uiState.isHostConnectionLocked(it.host.id)) }
+                    .thenBy { uiState.isHostConnectionLocked(it.host.id) },
             )
     }
     var selectedHostId by remember {
         mutableStateOf(
-            sortedHosts.firstOrNull { !it.isConnectingOrSyncing }?.host?.id.orEmpty(),
+            sortedHosts.firstOrNull { !uiState.isHostConnectionLocked(it.host.id) }?.host?.id.orEmpty(),
         )
     }
     var rootPath by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var showEmptyPathError by remember { mutableStateOf(false) }
 
-    LaunchedEffect(sortedHosts) {
+    LaunchedEffect(sortedHosts, uiState.connectionFailedHostIds) {
         val currentSelected = sortedHosts.firstOrNull { it.host.id == selectedHostId }
-        if (currentSelected == null || currentSelected.isConnectingOrSyncing) {
-            selectedHostId = sortedHosts.firstOrNull { !it.isConnectingOrSyncing }?.host?.id.orEmpty()
+        if (currentSelected == null || uiState.isHostConnectionLocked(currentSelected.host.id)) {
+            selectedHostId = sortedHosts.firstOrNull { !uiState.isHostConnectionLocked(it.host.id) }?.host?.id.orEmpty()
         }
     }
 
     val selectedHost = sortedHosts.firstOrNull { it.host.id == selectedHostId }
-    val canSubmitProject = selectedHost != null && !selectedHost.isConnectingOrSyncing
+    val canSubmitProject = selectedHost != null && !uiState.isHostConnectionLocked(selectedHost.host.id)
 
     val hostNames = remember(uiState.hosts) {
         uiState.hosts.associate { it.host.id to it.host.name.ifBlank { it.host.id } }
@@ -255,13 +255,13 @@ fun ProjectOpenSheet(
                                     horizontalPadding = 0.dp,
                                 ) { idx, shape ->
                                     val hs = sortedHosts[idx]
-                                    val isHostConnecting = hs.isConnectingOrSyncing
-                                    val selected = !isHostConnecting && hs.host.id == selectedHostId
+                                    val isHostLocked = uiState.isHostConnectionLocked(hs.host.id)
+                                    val selected = !isHostLocked && hs.host.id == selectedHostId
                                     SkeinSegmentedRow(
                                         shape = shape,
                                         selected = selected,
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                        onClick = if (!isHostConnecting) {
+                                        onClick = if (!isHostLocked) {
                                             { selectedHostId = hs.host.id }
                                         } else {
                                             null
@@ -271,7 +271,7 @@ fun ProjectOpenSheet(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .skeinDisabledGrayscale(
-                                                    disabled = isHostConnecting,
+                                                    disabled = isHostLocked,
                                                     consumePointerEvents = false,
                                                 ),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -336,11 +336,11 @@ fun ProjectOpenSheet(
                                     horizontalPadding = 0.dp,
                                 ) { idx, shape ->
                                     val proj = uiState.projects[idx]
-                                    val isProjHostConnecting = uiState.isHostConnecting(proj.hostId)
+                                    val isProjHostLocked = uiState.isHostConnectionLocked(proj.hostId)
                                     SkeinSegmentedRow(
                                         shape = shape,
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                        onClick = if (!isProjHostConnecting) {
+                                        onClick = if (!isProjHostLocked) {
                                             {
                                                 actions.onCloseProjectModal(false)
                                                 actions.onStartDraftSession(proj.hostId, proj.id, "")
@@ -353,7 +353,7 @@ fun ProjectOpenSheet(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .skeinDisabledGrayscale(
-                                                    disabled = isProjHostConnecting,
+                                                    disabled = isProjHostLocked,
                                                     consumePointerEvents = false,
                                                 ),
                                             verticalAlignment = Alignment.CenterVertically,

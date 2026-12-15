@@ -69,7 +69,7 @@ fun ArchivedSessionsScreen(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val listState = rememberLazyListState()
-    val isAppConnecting = uiState.isAppConnecting
+    val isAppLocked = uiState.isAppConnectionLocked
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var openSwipeSessionId by remember { mutableStateOf<String?>(null) }
@@ -173,7 +173,7 @@ fun ArchivedSessionsScreen(
                         openSwipeSessionId = null
                         actions.onRefreshArchivedSessions()
                     },
-                    enabled = !uiState.archivedSessionsLoading && !isAppConnecting,
+                    enabled = !uiState.archivedSessionsLoading && !isAppLocked,
                     size = 32.dp,
                     iconSize = 16.dp,
                 )
@@ -245,11 +245,11 @@ fun ArchivedSessionsScreen(
 
         LazyColumn(
             state = listState,
-            userScrollEnabled = !isAppConnecting,
+            userScrollEnabled = !isAppLocked,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .skeinDisabledGrayscale(disabled = isAppConnecting),
+                .skeinDisabledGrayscale(disabled = isAppLocked),
             contentPadding = PaddingValues(
                 top = 4.dp,
                 bottom = 32.dp,

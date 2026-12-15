@@ -1633,11 +1633,11 @@ private fun LazyListScope.projectsCategoryItems(
 
                 else -> {
                     val proj = projects[idx]
-                    val isProjHostConnecting = uiState.isHostConnecting(proj.hostId)
+                    val isProjHostLocked = uiState.isHostConnectionLocked(proj.hostId)
                     SkeinSegmentedRow(shape = shape) {
                         Column(
                             modifier = Modifier.skeinDisabledGrayscale(
-                                disabled = isProjHostConnecting,
+                                disabled = isProjHostLocked,
                                 consumePointerEvents = false,
                             ),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1692,7 +1692,7 @@ private fun LazyListScope.projectsCategoryItems(
                                     icon = Icons.Outlined.DeleteOutline,
                                     contentDescription = skeinString(SkeinStr.project_remove_action),
                                     onClick = { actions.onRemoveProject(proj.hostId, proj.id) },
-                                    enabled = !isProjHostConnecting,
+                                    enabled = !isProjHostLocked,
                                     size = 30.dp,
                                     iconSize = 15.dp,
                                     containerColor = lerp(colors.surfaceInset, tokens.statusFailed, 0.14f),
@@ -1718,7 +1718,7 @@ private fun LazyListScope.projectsCategoryItems(
                                     label = skeinString(SkeinStr.sidebar_new_thread),
                                     containerColor = tokens.primaryBtnBg,
                                     contentColor = tokens.primaryBtnText,
-                                    enabled = !isProjHostConnecting,
+                                    enabled = !isProjHostLocked,
                                     onClick = {
                                         actions.onStartDraftSession(proj.hostId, proj.id, "")
                                     },
@@ -1728,7 +1728,7 @@ private fun LazyListScope.projectsCategoryItems(
                                     label = skeinString(SkeinStr.settings_memories_btn),
                                     containerColor = tokens.secondaryBtnBg,
                                     contentColor = colors.text,
-                                    enabled = !isProjHostConnecting,
+                                    enabled = !isProjHostLocked,
                                     onClick = {
                                         actions.onLoadProjectMemories(proj.hostId, proj.id)
                                         onOpenProjectMemories(proj)
@@ -1739,7 +1739,7 @@ private fun LazyListScope.projectsCategoryItems(
                                     label = skeinString(SkeinStr.common_open),
                                     containerColor = tokens.secondaryBtnBg,
                                     contentColor = colors.text,
-                                    enabled = !isProjHostConnecting,
+                                    enabled = !isProjHostLocked,
                                     onClick = {
                                         actions.onSetGroupMode(SessionGroupMode.PROJECTS)
                                         actions.onSelectTab(MainTab.SESSIONS)

@@ -6,6 +6,8 @@ import io.github.xinghe98.skein.audio.SkeinSoundPlayer
 import io.github.xinghe98.skein.bridge.ClientBridgeState
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.bridge.IssuedTokenEvent
+import io.github.xinghe98.skein.bridge.MobileNotificationEvent
+import io.github.xinghe98.skein.bridge.NotificationBridge
 import io.github.xinghe98.skein.bridge.SecurityAlertEvent
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
 import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
@@ -49,6 +51,7 @@ import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SessionFilter
 import io.github.xinghe98.skein.state.SkeinAppViewModel
 import io.github.xinghe98.skein.state.SkeinThemeId
+import io.github.xinghe98.skein.state.SkeinToastTone
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.state.matchesSessionFilter
 import io.github.xinghe98.skein.state.toUiActions
@@ -63,6 +66,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
@@ -1725,31 +1731,53 @@ class SkeinAppViewModelTest {
                 vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
             )
 
+            // Initial SSH failure triggers retry 1/5 (toast only, phase stays connecting, no red error yet)
             sshConnectGate.complete(Result.failure(IllegalStateException("ERR_RELAY_UNREACHABLE")))
+            assertEquals(
+                ProtocolConstants.PHASE_CONNECTING_SSH,
+                vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
+            )
+            assertEquals(1, vm.uiState.value.retryingHostAttempts[sshHost.id])
+            assertTrue(vm.uiState.value.toasts.any { it.tone == SkeinToastTone.INFO && it.key == SkeinAppViewModel.hostRetryToastKey(sshHost.id) })
+            assertTrue(vm.uiState.value.toasts.none { it.tone == SkeinToastTone.DANGER })
+            assertFalse(vm.uiState.value.isHostConnectionLocked(sshHost.id))
+
+            // Advancing through all 5 retries reconciles SSH host to DISCONNECTED and locks only the failed host
+            advanceUntilIdle()
             assertEquals(
                 ProtocolConstants.PHASE_DISCONNECTED,
                 vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
             )
+            assertTrue(vm.uiState.value.isHostConnectionLocked(sshHost.id))
+            assertFalse(vm.uiState.value.isAppConnectionLocked) // wssHost is live
+            assertTrue(vm.uiState.value.toasts.any { it.tone == SkeinToastTone.DANGER && it.key == SkeinAppViewModel.hostFailedToastKey(sshHost.id) })
 
-            // 5. Manual reconnect shows optimistic connecting phase while dialing and reconciles in finally
+            // 5. Manual reconnect clears failed lockout, shows connecting phase while dialing, and retries 5 times on failure
             val retryGate = CompletableDeferred<Result<Unit>>()
             client.connectHostHandler = { retryGate.await() }
             vm.connectHost(sshHost.id)
+            assertFalse(vm.uiState.value.isHostConnectionLocked(sshHost.id))
             assertEquals(
                 ProtocolConstants.PHASE_CONNECTING_SSH,
                 vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
             )
             retryGate.complete(Result.failure(IllegalStateException("dial timeout")))
             assertEquals(
+                ProtocolConstants.PHASE_CONNECTING_SSH,
+                vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
+            )
+            advanceUntilIdle()
+            assertEquals(
                 ProtocolConstants.PHASE_DISCONNECTED,
                 vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
             )
+            assertTrue(vm.uiState.value.isHostConnectionLocked(sshHost.id))
 
             vm.close()
         }
 
     @Test
-    fun `isAppConnecting locks non-host surfaces during dial and sync while allowing tab switching and host disconnect`() =
+    fun `connecting and retrying keep app unlocked while exhausted 5-retry failure activates disabled lockout`() =
         runTest(UnconfinedTestDispatcher()) {
             val host = HostInfo(
                 id = "host-main",
@@ -1772,8 +1800,9 @@ class SkeinAppViewModelTest {
                 scope = this,
             )
 
-            // 1. Cold start dialing sets isAppConnecting = true
+            // 1. Cold start dialing sets isAppConnecting = true, but UI lockout remains false (app style unchanged)
             assertTrue(vm.uiState.value.isAppConnecting)
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
             assertEquals(1, vm.uiState.value.connectingHosts.size)
             assertFalse(vm.uiState.value.isAnyHostLive)
 
@@ -1781,16 +1810,19 @@ class SkeinAppViewModelTest {
             vm.selectTab(MainTab.HOSTS)
             assertEquals(MainTab.HOSTS, vm.uiState.value.currentTab)
             assertTrue(vm.uiState.value.isAppConnecting)
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
             vm.selectTab(MainTab.USAGE)
             assertEquals(MainTab.USAGE, vm.uiState.value.currentTab)
             assertTrue(vm.uiState.value.isAppConnecting)
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
             vm.selectTab(MainTab.SETTINGS)
             assertEquals(MainTab.SETTINGS, vm.uiState.value.currentTab)
             assertTrue(vm.uiState.value.isAppConnecting)
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
             vm.selectTab(MainTab.SESSIONS)
             assertEquals(MainTab.SESSIONS, vm.uiState.value.currentTab)
 
-            // 3. PHASE_SYNCING_SEQ (even with host.connected = true) remains in app-connecting state
+            // 3. PHASE_SYNCING_SEQ remains isAppConnecting = true without graying out app UI
             client.updateState { cur ->
                 cur.copy(
                     snapshot = cur.snapshot.copy(
@@ -1807,8 +1839,9 @@ class SkeinAppViewModelTest {
                 )
             }
             assertTrue(vm.uiState.value.isAppConnecting)
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
 
-            // 4. Transition to PHASE_LIVE unlocks the app
+            // 4. Transition to PHASE_LIVE clears isAppConnecting
             client.updateState { cur ->
                 cur.copy(
                     snapshot = cur.snapshot.copy(
@@ -1824,9 +1857,10 @@ class SkeinAppViewModelTest {
             }
             connectGate.complete(Result.success(Unit))
             assertFalse(vm.uiState.value.isAppConnecting)
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
             assertTrue(vm.uiState.value.isAnyHostLive)
 
-            // 5. Disconnected host is not connecting; manual reconnect re-enters isAppConnecting
+            // 5. Clean disconnect is not locked; manual reconnect enters connecting without locking UI
             client.updateState { cur ->
                 cur.copy(
                     snapshot = cur.snapshot.copy(
@@ -1841,25 +1875,30 @@ class SkeinAppViewModelTest {
                 )
             }
             assertFalse(vm.uiState.value.isAppConnecting)
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
 
             val retryGate = CompletableDeferred<Result<Unit>>()
             client.connectHostHandler = { retryGate.await() }
             vm.connectHost(host.id)
             assertTrue(vm.uiState.value.isAppConnecting)
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
 
-            // 6. Tapping Disconnect on the connecting host card immediately cancels connecting lockout
+            // 6. Tapping Disconnect on the connecting host card cancels connecting and keeps UI unlocked
             vm.disconnectHost(host.id)
             assertFalse(vm.uiState.value.isAppConnecting)
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
             assertEquals(ProtocolConstants.PHASE_DISCONNECTED, vm.uiState.value.hosts.first().phase)
 
             retryGate.complete(Result.failure(IllegalStateException("cancelled")))
+            advanceUntilIdle()
             assertFalse(vm.uiState.value.isAppConnecting)
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
 
             vm.close()
         }
 
     @Test
-    fun `settings stays interactive while reconnecting and only locks connecting host items`() =
+    fun `settings stays interactive while reconnecting and only locks host items after 5 retries fail`() =
         runTest(UnconfinedTestDispatcher()) {
             val hostA = HostInfo(
                 id = "host-a",
@@ -1890,12 +1929,14 @@ class SkeinAppViewModelTest {
                 scope = this,
             )
 
-            // 1. Single host dialing: Settings local preferences remain mutable while host-bound items lock.
+            // 1. Single host dialing: Settings stays completely unlocked while connecting/retrying.
             assertTrue(vm.uiState.value.isAppConnecting)
             assertTrue(vm.uiState.value.isHostConnecting(hostA.id))
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
+            assertFalse(vm.uiState.value.isHostConnectionLocked(hostA.id))
             assertEquals(hostA.id, vm.uiState.value.settingsPeerTargetHost?.host?.id)
-            assertTrue(vm.uiState.value.isSettingsPeerPolicyLocked)
-            assertTrue(vm.uiState.value.isSettingsAddProjectLocked)
+            assertFalse(vm.uiState.value.isSettingsPeerPolicyLocked)
+            assertFalse(vm.uiState.value.isSettingsAddProjectLocked)
 
             vm.selectTab(MainTab.SETTINGS)
             vm.setLanguage(AppLanguage.ZH_CN)
@@ -1911,17 +1952,23 @@ class SkeinAppViewModelTest {
             assertEquals(ApprovalPolicyMode.ASK_ALL, vm.uiState.value.approvalPolicy)
             assertFalse(vm.uiState.value.insetCards)
 
-            // 2. Multi-host (host-a syncing + host-b live): only host-a projects lock; host-b stays live.
+            // 2. Exhausting all 5 retries on host-a activates Settings host-bound lockouts while local prefs stay mutable.
+            connectGate.complete(Result.failure(IllegalStateException("ERR_RELAY_UNREACHABLE")))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.isAppConnectionLocked)
+            assertTrue(vm.uiState.value.isHostConnectionLocked(hostA.id))
+            assertTrue(vm.uiState.value.isSettingsPeerPolicyLocked)
+            assertTrue(vm.uiState.value.isSettingsAddProjectLocked)
+
+            // 3. Multi-host (host-a failed + host-b live): only host-a projects lock; host-b stays live.
             client.updateState { cur ->
                 cur.copy(
                     snapshot = cur.snapshot.copy(
                         hosts = listOf(
                             HostState(
-                                host = hostA.copy(connected = true),
+                                host = hostA.copy(connected = false),
                                 activeMode = hostA.mode,
-                                phase = ProtocolConstants.PHASE_SYNCING_SEQ,
-                                syncLocalSeq = 5L,
-                                syncTargetSeq = 15L,
+                                phase = ProtocolConstants.PHASE_DISCONNECTED,
                             ),
                             HostState(
                                 host = hostB.copy(connected = true),
@@ -1933,14 +1980,14 @@ class SkeinAppViewModelTest {
                     ),
                 )
             }
-            assertFalse(vm.uiState.value.isAppConnecting)
-            assertTrue(vm.uiState.value.isHostConnecting(projA.hostId))
-            assertFalse(vm.uiState.value.isHostConnecting(projB.hostId))
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
+            assertTrue(vm.uiState.value.isHostConnectionLocked(projA.hostId))
+            assertFalse(vm.uiState.value.isHostConnectionLocked(projB.hostId))
             assertEquals(hostB.id, vm.uiState.value.settingsPeerTargetHost?.host?.id)
             assertFalse(vm.uiState.value.isSettingsPeerPolicyLocked)
             assertFalse(vm.uiState.value.isSettingsAddProjectLocked)
 
-            // 3. Multi-host (host-a connecting + host-b disconnected): host-a projects + peer + add-project lock.
+            // 4. Multi-host (host-a failed + host-b disconnected): host-a projects + peer + add-project lock.
             client.updateState { cur ->
                 cur.copy(
                     snapshot = cur.snapshot.copy(
@@ -1948,7 +1995,7 @@ class SkeinAppViewModelTest {
                             HostState(
                                 host = hostA.copy(connected = false),
                                 activeMode = hostA.mode,
-                                phase = ProtocolConstants.PHASE_CONNECTING_WSS,
+                                phase = ProtocolConstants.PHASE_DISCONNECTED,
                             ),
                             HostState(
                                 host = hostB.copy(connected = false),
@@ -1960,19 +2007,349 @@ class SkeinAppViewModelTest {
                     ),
                 )
             }
-            assertTrue(vm.uiState.value.isAppConnecting)
-            assertTrue(vm.uiState.value.isHostConnecting(projA.hostId))
-            assertFalse(vm.uiState.value.isHostConnecting(projB.hostId))
+            assertTrue(vm.uiState.value.isAppConnectionLocked)
+            assertTrue(vm.uiState.value.isHostConnectionLocked(projA.hostId))
+            assertFalse(vm.uiState.value.isHostConnectionLocked(projB.hostId))
             assertTrue(vm.uiState.value.isSettingsPeerPolicyLocked)
             assertTrue(vm.uiState.value.isSettingsAddProjectLocked)
 
-            // 4. Disconnecting host-a clears all Settings host lockouts immediately.
+            // 5. Disconnecting host-a clears all Settings host lockouts immediately.
             vm.disconnectHost(hostA.id)
-            assertFalse(vm.uiState.value.isHostConnecting(projA.hostId))
+            assertFalse(vm.uiState.value.isHostConnectionLocked(projA.hostId))
             assertFalse(vm.uiState.value.isSettingsPeerPolicyLocked)
             assertFalse(vm.uiState.value.isSettingsAddProjectLocked)
 
-            connectGate.complete(Result.failure(IllegalStateException("cancelled")))
+            vm.close()
+        }
+
+    @Test
+    fun `connectHost retries up to 5 times with toast only and recovers cleanly without locking UI`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = HostInfo(
+                id = "host-flaky",
+                name = "flaky-box",
+                mode = ProtocolConstants.TRANSPORT_WSS,
+                address = "wss://10.0.0.10:49280/ws",
+            )
+            var attempts = 0
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(
+                            HostState(
+                                host = host.copy(connected = false),
+                                activeMode = host.mode,
+                                phase = ProtocolConstants.PHASE_DISCONNECTED,
+                            ),
+                        ),
+                    ),
+                ),
+            ).apply {
+                connectHostHandler = {
+                    attempts += 1
+                    // Fail initial attempt + retries 1 & 2, succeed on retry 3 (4th call total)
+                    if (attempts < 4) {
+                        Result.failure(IllegalStateException("ERR_RELAY_UNREACHABLE"))
+                    } else {
+                        updateState { cur ->
+                            cur.copy(
+                                snapshot = cur.snapshot.copy(
+                                    hosts = listOf(
+                                        HostState(
+                                            host = host.copy(connected = true),
+                                            activeMode = host.mode,
+                                            phase = ProtocolConstants.PHASE_LIVE,
+                                        ),
+                                    ),
+                                ),
+                            )
+                        }
+                        Result.success(Unit)
+                    }
+                }
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+                connectRetryDelaysMs = longArrayOf(100L, 100L, 100L, 100L, 100L),
+            )
+
+            vm.connectHost(host.id)
+            // Initial attempt failed -> now waiting for retry 1/5
+            assertEquals(1, attempts)
+            assertEquals(1, vm.uiState.value.retryingHostAttempts[host.id])
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
+            assertNull(vm.uiState.value.hosts.first().lastError)
+            assertTrue(vm.uiState.value.toasts.none { it.tone == SkeinToastTone.DANGER })
+            val retryToast1 = vm.uiState.value.toasts.firstOrNull { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) }
+            assertNotNull(retryToast1)
+            assertEquals(SkeinToastTone.INFO, retryToast1!!.tone)
+            assertEquals(SkeinStr.host_connect_retrying_named, (retryToast1.title as? UiMessageSpec.StringKeySpec)?.key)
+            assertEquals(listOf("flaky-box", 1, 5), (retryToast1.title as? UiMessageSpec.StringKeySpec)?.formatArgs)
+
+            // Retry 1 fails -> updates same toast in-place to 2/5
+            advanceTimeBy(100L)
+            runCurrent()
+            assertEquals(2, attempts)
+            assertEquals(2, vm.uiState.value.retryingHostAttempts[host.id])
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
+            val retryToast2 = vm.uiState.value.toasts.firstOrNull { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) }
+            assertNotNull(retryToast2)
+            assertEquals(retryToast1.id, retryToast2!!.id)
+            assertEquals(listOf("flaky-box", 2, 5), (retryToast2.title as? UiMessageSpec.StringKeySpec)?.formatArgs)
+
+            // Retry 2 fails -> updates same toast in-place to 3/5
+            advanceTimeBy(100L)
+            runCurrent()
+            assertEquals(3, attempts)
+            assertEquals(3, vm.uiState.value.retryingHostAttempts[host.id])
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
+
+            // Retry 3 succeeds -> dismisses retry toast, never locks UI, never emits DANGER toast
+            advanceTimeBy(100L)
+            runCurrent()
+            assertEquals(4, attempts)
+            assertTrue(vm.uiState.value.hosts.first().isLive)
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
+            assertTrue(vm.uiState.value.retryingHostAttempts.isEmpty())
+            assertTrue(vm.uiState.value.connectionFailedHostIds.isEmpty())
+            assertTrue(vm.uiState.value.toasts.none { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) })
+            assertTrue(vm.uiState.value.toasts.none { it.tone == SkeinToastTone.DANGER })
+
+            vm.close()
+        }
+
+    @Test
+    fun `connectHost reports error and enables disabled lockout only after all 5 retries fail`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = HostInfo(
+                id = "host-down",
+                name = "offline-box",
+                mode = ProtocolConstants.TRANSPORT_WSS,
+                address = "wss://10.0.0.11:49280/ws",
+            )
+            var attempts = 0
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(
+                            HostState(
+                                host = host.copy(connected = false),
+                                activeMode = host.mode,
+                                phase = ProtocolConstants.PHASE_DISCONNECTED,
+                            ),
+                        ),
+                    ),
+                ),
+            ).apply {
+                connectHostHandler = {
+                    attempts += 1
+                    Result.failure(IllegalStateException("ERR_RELAY_UNREACHABLE"))
+                }
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+                connectRetryDelaysMs = longArrayOf(100L, 100L, 100L, 100L, 100L),
+            )
+
+            vm.connectHost(host.id)
+            // Verify retries 1..5 keep UI unlocked and show only INFO retry toast
+            for (expectedRetry in 1..5) {
+                assertEquals(expectedRetry, attempts)
+                assertEquals(expectedRetry, vm.uiState.value.retryingHostAttempts[host.id])
+                assertFalse("UI must remain unlocked during retry $expectedRetry/5", vm.uiState.value.isAppConnectionLocked)
+                assertFalse(vm.uiState.value.isHostConnectionLocked(host.id))
+                assertTrue("No DANGER error toast before 5 retries fail", vm.uiState.value.toasts.none { it.tone == SkeinToastTone.DANGER })
+                val retryToast = vm.uiState.value.toasts.firstOrNull { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) }
+                assertNotNull(retryToast)
+                assertEquals(listOf("offline-box", expectedRetry, 5), (retryToast!!.title as? UiMessageSpec.StringKeySpec)?.formatArgs)
+                advanceTimeBy(100L)
+                runCurrent()
+            }
+
+            // All 5 retries failed (1 initial + 5 retries = 6 calls)
+            assertEquals(6, attempts)
+            assertTrue(vm.uiState.value.retryingHostAttempts.isEmpty())
+            assertTrue(vm.uiState.value.isAppConnectionLocked)
+            assertTrue(vm.uiState.value.isHostConnectionLocked(host.id))
+            assertTrue(vm.uiState.value.isSettingsPeerPolicyLocked)
+            assertTrue(vm.uiState.value.isSettingsAddProjectLocked)
+            assertTrue(vm.uiState.value.isUsageRefreshLocked)
+            assertEquals(ProtocolConstants.PHASE_DISCONNECTED, vm.uiState.value.hosts.first().phase)
+            assertNotNull(vm.uiState.value.hosts.first().lastError)
+
+            assertTrue(vm.uiState.value.toasts.none { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) })
+            val failToast = vm.uiState.value.toasts.firstOrNull { it.key == SkeinAppViewModel.hostFailedToastKey(host.id) }
+            assertNotNull(failToast)
+            assertEquals(SkeinToastTone.DANGER, failToast!!.tone)
+            assertEquals(SkeinStr.host_connect_failed_retries_named, (failToast.title as? UiMessageSpec.StringKeySpec)?.key)
+            assertEquals(listOf("offline-box", 5), (failToast.title as? UiMessageSpec.StringKeySpec)?.formatArgs)
+            assertNotNull(failToast.action)
+
+            // Triggering Retry clears disabled lockout immediately while starting a new attempt
+            val nextGate = CompletableDeferred<Result<Unit>>()
+            client.connectHostHandler = { nextGate.await() }
+            failToast.action!!.onClick()
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
+            assertTrue(vm.uiState.value.isAppConnecting)
+            nextGate.complete(Result.success(Unit))
+
+            vm.close()
+        }
+
+    @Test
+    fun `unexpected disconnect while live auto-retries 5 times with reconnect toast before locking or notifying`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = HostInfo(
+                id = "host-live-drop",
+                name = "work-mac",
+                mode = ProtocolConstants.TRANSPORT_WSS,
+                address = "wss://10.0.0.12:49280/ws",
+            )
+            val sentNotifs = mutableListOf<MobileNotificationEvent>()
+            val notifBridge = object : NotificationBridge {
+                override fun setAppInForeground(inForeground: Boolean) = Unit
+                override fun notify(event: MobileNotificationEvent) {
+                    sentNotifs += event
+                }
+                override fun cancelForSession(sessionId: String) = Unit
+                override fun cancelApprovals() = Unit
+                override fun updateBadgeCount(count: Int) = Unit
+            }
+            val reconnectGates = List(5) { CompletableDeferred<Result<Unit>>() }
+            var reconnectCalls = 0
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(
+                            HostState(
+                                host = host.copy(connected = true),
+                                activeMode = host.mode,
+                                phase = ProtocolConstants.PHASE_LIVE,
+                            ),
+                        ),
+                    ),
+                ),
+            ).apply {
+                connectHostHandler = {
+                    val idx = reconnectCalls
+                    reconnectCalls += 1
+                    reconnectGates[idx].await()
+                }
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+                notificationBridge = notifBridge,
+                connectRetryDelaysMs = longArrayOf(100L, 100L, 100L, 100L, 100L),
+            )
+            vm.setAppInForeground(false)
+
+            // Simulate unexpected network drop while live
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(
+                            HostState(
+                                host = host.copy(connected = false),
+                                activeMode = host.mode,
+                                phase = ProtocolConstants.PHASE_DISCONNECTED,
+                                lastError = RPCError(errorCode = ProtocolConstants.ERR_RELAY_UNREACHABLE, message = "dropped"),
+                            ),
+                        ),
+                    ),
+                )
+            }
+
+            // Immediately enters retry 1/5 with reconnect toast; UI NOT locked, no DANGER toast, no notification yet
+            assertEquals(1, reconnectCalls)
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
+            assertTrue(sentNotifs.isEmpty())
+            assertTrue(vm.uiState.value.toasts.none { it.tone == SkeinToastTone.DANGER })
+            val reconnToast = vm.uiState.value.toasts.firstOrNull { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) }
+            assertNotNull(reconnToast)
+            assertEquals(SkeinStr.host_reconnect_retrying_named, (reconnToast!!.title as? UiMessageSpec.StringKeySpec)?.key)
+            assertEquals(listOf("work-mac", 1, 5), (reconnToast.title as? UiMessageSpec.StringKeySpec)?.formatArgs)
+
+            // Fail retries 1..4 -> UI remains unlocked, no DANGER toast, no host-disconnected notification yet
+            for (i in 0 until 4) {
+                reconnectGates[i].complete(Result.failure(IllegalStateException("ERR_RELAY_UNREACHABLE")))
+                assertFalse(vm.uiState.value.isAppConnectionLocked)
+                assertTrue(sentNotifs.isEmpty())
+                assertTrue(vm.uiState.value.toasts.none { it.tone == SkeinToastTone.DANGER })
+                advanceTimeBy(100L)
+                runCurrent()
+                assertEquals(i + 2, reconnectCalls)
+                assertEquals(i + 2, vm.uiState.value.retryingHostAttempts[host.id])
+            }
+
+            // Fail retry 5 -> now reports DANGER toast, locks app UI, and dispatches host-disconnected notification
+            reconnectGates[4].complete(Result.failure(IllegalStateException("ERR_RELAY_UNREACHABLE")))
+            assertEquals(5, reconnectCalls)
+            assertTrue(vm.uiState.value.isAppConnectionLocked)
+            assertTrue(vm.uiState.value.isHostConnectionLocked(host.id))
+            assertTrue(vm.uiState.value.toasts.none { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) })
+            assertTrue(vm.uiState.value.toasts.any { it.tone == SkeinToastTone.DANGER && it.key == SkeinAppViewModel.hostFailedToastKey(host.id) })
+            assertEquals(1, sentNotifs.size)
+            assertEquals(host.id, sentNotifs.first().hostId)
+
+            vm.close()
+        }
+
+    @Test
+    fun `security blocking error aborts connect immediately without retrying 5 times`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = HostInfo(
+                id = "host-mitm",
+                name = "pinned-box",
+                mode = ProtocolConstants.TRANSPORT_WSS,
+                address = "wss://10.0.0.13:49280/ws",
+            )
+            var attempts = 0
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(
+                            HostState(
+                                host = host.copy(connected = false),
+                                activeMode = host.mode,
+                                phase = ProtocolConstants.PHASE_DISCONNECTED,
+                            ),
+                        ),
+                    ),
+                ),
+            ).apply {
+                connectHostHandler = {
+                    attempts += 1
+                    Result.failure(IllegalStateException(ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH))
+                }
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+                connectRetryDelaysMs = longArrayOf(100L, 100L, 100L, 100L, 100L),
+            )
+
+            vm.connectHost(host.id)
+            advanceUntilIdle()
+            assertEquals(1, attempts)
+            assertTrue(vm.uiState.value.retryingHostAttempts.isEmpty())
+            assertFalse(vm.uiState.value.isAppConnectionLocked)
+            assertTrue(vm.uiState.value.toasts.none { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) })
+
             vm.close()
         }
 

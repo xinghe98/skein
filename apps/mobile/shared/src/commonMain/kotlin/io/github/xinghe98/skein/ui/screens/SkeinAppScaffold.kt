@@ -669,8 +669,8 @@ private fun ExpandedSkeinShell(
                     icon = Icons.Outlined.Search,
                     contentDescription = skeinString(SkeinStr.sidebar_picker_button),
                     onClick = actions.onOpenQuickPicker,
-                    enabled = !uiState.isAppConnecting,
-                    modifier = Modifier.skeinDisabledGrayscale(disabled = uiState.isAppConnecting),
+                    enabled = !uiState.isAppConnectionLocked,
+                    modifier = Modifier.skeinDisabledGrayscale(disabled = uiState.isAppConnectionLocked),
                     size = 34.dp,
                     iconSize = 16.dp,
                 )
@@ -703,8 +703,8 @@ private fun ExpandedSkeinShell(
                         icon = Icons.AutoMirrored.Outlined.ViewSidebar,
                         contentDescription = skeinString(SkeinStr.thread_tab_diff),
                         onClick = onToggleReviewPanel,
-                        enabled = !uiState.isAppConnecting,
-                        modifier = Modifier.skeinDisabledGrayscale(disabled = uiState.isAppConnecting),
+                        enabled = !uiState.isAppConnectionLocked,
+                        modifier = Modifier.skeinDisabledGrayscale(disabled = uiState.isAppConnectionLocked),
                         size = 34.dp,
                         iconSize = 16.dp,
                         containerColor = if (reviewPanelOpen) {
@@ -837,7 +837,7 @@ private fun ExpandedSkeinShell(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .skeinDisabledGrayscale(disabled = uiState.isAppConnecting),
+                                .skeinDisabledGrayscale(disabled = uiState.isAppConnectionLocked),
                         ) {
                             if (isDraftMode || activeSessionId != null) {
                                 ThreadWorkspaceScreen(
@@ -887,7 +887,7 @@ private fun ExpandedSkeinShell(
                                         modifier = Modifier
                                             .width(360.dp)
                                             .fillMaxHeight()
-                                            .skeinDisabledGrayscale(disabled = uiState.isAppConnecting),
+                                            .skeinDisabledGrayscale(disabled = uiState.isAppConnectionLocked),
                                     ) {
                                         ReviewPanelContainer(
                                             sessionId = reviewSessionId,

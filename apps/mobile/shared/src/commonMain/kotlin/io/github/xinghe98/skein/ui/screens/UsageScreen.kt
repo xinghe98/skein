@@ -410,14 +410,14 @@ fun UsageScreen(
                         }
                         itemsIndexed(uiState.hosts, key = { idx, _ -> hostFilterKeys[idx] }) { _, hs ->
                             val label = hs.host.name.ifBlank { hs.host.id }
-                            val hostBusy = uiState.isHostConnecting(hs.host.id)
+                            val hostLocked = uiState.isHostConnectionLocked(hs.host.id)
                             SkeinActionPill(
                                 label = label,
                                 selected = uiState.usageHostFilter == hs.host.id,
-                                enabled = !hostBusy,
+                                enabled = !hostLocked,
                                 onClick = { actions.onSelectUsageHost(hs.host.id) },
                                 modifier = Modifier.skeinDisabledGrayscale(
-                                    disabled = hostBusy,
+                                    disabled = hostLocked,
                                     consumePointerEvents = false,
                                 ),
                             )

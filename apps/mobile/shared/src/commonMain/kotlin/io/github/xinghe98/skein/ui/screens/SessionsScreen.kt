@@ -460,7 +460,7 @@ fun SessionsScreen(
         actions.onOpenNewSessionProjectPicker()
     }
 
-    val isAppConnecting = uiState.isAppConnecting
+    val isAppLocked = uiState.isAppConnectionLocked
     val topContentPadding = statusBarTop + 6.dp
     val bottomContentPadding = if (compactPane) {
         60.dp
@@ -520,11 +520,11 @@ fun SessionsScreen(
 
             LazyColumn(
                 state = listState,
-                userScrollEnabled = !isAppConnecting,
+                userScrollEnabled = !isAppLocked,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .skeinDisabledGrayscale(disabled = isAppConnecting),
+                    .skeinDisabledGrayscale(disabled = isAppLocked),
                 contentPadding = PaddingValues(
                     top = 0.dp,
                     bottom = bottomContentPadding,
@@ -1266,7 +1266,7 @@ fun SessionsScreen(
                             .padding(bottom = SkeinBottomNavBarFootprint + SearchActionBarNavGap)
                     },
                 )
-                .skeinDisabledGrayscale(disabled = isAppConnecting),
+                .skeinDisabledGrayscale(disabled = isAppLocked),
         ) {
             if (compactPane) {
                 Box(

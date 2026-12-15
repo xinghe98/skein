@@ -119,7 +119,7 @@ fun ApprovalsScreen(
     }
 
     val listState = rememberLazyListState()
-    val isAppConnecting = uiState.isAppConnecting
+    val isAppLocked = uiState.isAppConnectionLocked
     val approvalKeys = remember(uiState.approvals) {
         buildUniqueLazyKeys(
             items = uiState.approvals,
@@ -159,11 +159,11 @@ fun ApprovalsScreen(
 
         LazyColumn(
             state = listState,
-            userScrollEnabled = !isAppConnecting,
+            userScrollEnabled = !isAppLocked,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .skeinDisabledGrayscale(disabled = isAppConnecting),
+                .skeinDisabledGrayscale(disabled = isAppLocked),
             contentPadding = PaddingValues(
                 top = 8.dp,
                 bottom = 32.dp,

@@ -726,11 +726,16 @@ class UsageParityTest {
     }
 
     @Test
-    fun `usage refresh lock scopes strictly to reconnecting host while keeping live hosts active`() {
+    fun `usage refresh lock scopes strictly to failed host while keeping connecting and live hosts active`() {
         val reconnHost = HostState(
             host = HostInfo(id = "host-reconn", name = "reconn", mode = ProtocolConstants.TRANSPORT_WSS, connected = false),
             activeMode = ProtocolConstants.TRANSPORT_WSS,
             phase = ProtocolConstants.PHASE_CONNECTING_WSS,
+        )
+        val failedHost = HostState(
+            host = HostInfo(id = "host-failed", name = "failed", mode = ProtocolConstants.TRANSPORT_WSS, connected = false),
+            activeMode = ProtocolConstants.TRANSPORT_WSS,
+            phase = ProtocolConstants.PHASE_DISCONNECTED,
         )
         val liveHost = HostState(
             host = HostInfo(id = "host-live", name = "live", mode = ProtocolConstants.TRANSPORT_WSS, connected = true),
@@ -738,16 +743,30 @@ class UsageParityTest {
             phase = ProtocolConstants.PHASE_LIVE,
         )
 
+        // While actively connecting/retrying, visual refresh lock stays false while silent polling pauses.
         val singleReconn = SkeinUiState(hosts = listOf(reconnHost), usageHostFilter = "")
-        assertTrue(singleReconn.isUsageRefreshLocked)
+        assertFalse(singleReconn.isUsageRefreshLocked)
+        assertTrue(singleReconn.isUsageSilentTickPaused)
 
-        val multiPartialAll = SkeinUiState(hosts = listOf(reconnHost, liveHost), usageHostFilter = "")
+        // Once retries are exhausted, refresh lock scopes strictly to failed host(s).
+        val singleFailed = SkeinUiState(
+            hosts = listOf(failedHost),
+            connectionFailedHostIds = setOf(failedHost.host.id),
+            usageHostFilter = "",
+        )
+        assertTrue(singleFailed.isUsageRefreshLocked)
+
+        val multiPartialAll = SkeinUiState(
+            hosts = listOf(failedHost, liveHost),
+            connectionFailedHostIds = setOf(failedHost.host.id),
+            usageHostFilter = "",
+        )
         assertFalse(multiPartialAll.isUsageRefreshLocked)
-        assertTrue(multiPartialAll.isHostConnecting("host-reconn"))
-        assertFalse(multiPartialAll.isHostConnecting("host-live"))
+        assertTrue(multiPartialAll.isHostConnectionLocked("host-failed"))
+        assertFalse(multiPartialAll.isHostConnectionLocked("host-live"))
 
-        val multiSelectedReconn = multiPartialAll.copy(usageHostFilter = "host-reconn")
-        assertTrue(multiSelectedReconn.isUsageRefreshLocked)
+        val multiSelectedFailed = multiPartialAll.copy(usageHostFilter = "host-failed")
+        assertTrue(multiSelectedFailed.isUsageRefreshLocked)
 
         val multiSelectedLive = multiPartialAll.copy(usageHostFilter = "host-live")
         assertFalse(multiSelectedLive.isUsageRefreshLocked)
@@ -1092,7 +1111,7 @@ class UsageParityTest {
             )
             assertEquals(20L, vm.uiState.value.usageSummary?.totals?.turns)
 
-            // 2. Host enters PHASE_CONNECTING_WSS -> isUsageRefreshLocked becomes true -> silent ticks skip
+            // 2. Host enters PHASE_CONNECTING_WSS -> UI stays unlocked while silent ticks pause
             client.updateState { cur ->
                 cur.copy(
                     snapshot = cur.snapshot.copy(
@@ -1105,11 +1124,12 @@ class UsageParityTest {
                     ),
                 )
             }
-            assertTrue(vm.uiState.value.isUsageRefreshLocked)
+            assertFalse(vm.uiState.value.isUsageRefreshLocked)
+            assertTrue(vm.uiState.value.isUsageSilentTickPaused)
 
             advanceTimeBy(3 * SkeinAppViewModel.USAGE_AUTO_REFRESH_INTERVAL_MS)
             runCurrent()
-            assertEquals("Must skip silent ticks while isUsageRefreshLocked is true", 2, client.recordedCalls.size)
+            assertEquals("Must skip silent ticks while host is reconnecting", 2, client.recordedCalls.size)
 
             // 3. Host returns to PHASE_LIVE -> applyBridgeState triggers silent refresh and resumes cadence
             client.updateState { cur ->
@@ -1120,6 +1140,7 @@ class UsageParityTest {
                 )
             }
             assertFalse(vm.uiState.value.isUsageRefreshLocked)
+            assertFalse(vm.uiState.value.isUsageSilentTickPaused)
             assertEquals(3, client.recordedCalls.size)
             assertFalse(client.recordedCalls[2].second.refreshPricing)
             assertFalse(vm.uiState.value.usageLoading)
