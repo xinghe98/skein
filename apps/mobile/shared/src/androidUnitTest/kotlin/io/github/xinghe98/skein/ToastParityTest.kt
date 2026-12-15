@@ -23,6 +23,8 @@ import io.github.xinghe98.skein.state.defaultToastDurationMs
 import io.github.xinghe98.skein.state.dismissToastById
 import io.github.xinghe98.skein.state.enqueueToast
 import io.github.xinghe98.skein.state.toUiActions
+import androidx.compose.ui.unit.dp
+import io.github.xinghe98.skein.ui.components.resolveToastCardVerticalMetrics
 import io.github.xinghe98.skein.ui.components.resolveToastVisuals
 import io.github.xinghe98.skein.ui.theme.SkeinGeneratedTokens
 import io.github.xinghe98.skein.ui.theme.WcagAaMinContrast
@@ -347,6 +349,37 @@ class ToastParityTest {
                     iconRatio >= WcagNonTextMinContrast,
                 )
             }
+        }
+    }
+
+    @Test
+    fun `toast card vertical metrics align leading icon first title line and dismiss button across font scales`() {
+        for (lineHeight in listOf(20.dp, 26.dp, 32.dp, 38.dp)) {
+            val m = resolveToastCardVerticalMetrics(titleLineHeight = lineHeight)
+            val iconCenter = m.cardVerticalPadding + m.anchorHeight / 2f
+            val titleFirstLineCenter = m.cardVerticalPadding + m.textVerticalInset + lineHeight / 2f
+            val dismissCenter = m.cardVerticalPadding + m.anchorHeight / 2f
+
+            assertEquals(
+                "lineHeight=$lineHeight: title center must match icon center",
+                iconCenter.value,
+                titleFirstLineCenter.value,
+                0.01f,
+            )
+            assertEquals(
+                "lineHeight=$lineHeight: dismiss center must match title center",
+                titleFirstLineCenter.value,
+                dismissCenter.value,
+                0.01f,
+            )
+            assertTrue(
+                "lineHeight=$lineHeight: anchorHeight must keep >= 32dp touch target",
+                m.anchorHeight >= 32.dp,
+            )
+            assertTrue(
+                "lineHeight=$lineHeight: text top padding must remain >= 12dp",
+                m.cardVerticalPadding + m.textVerticalInset >= 12.dp,
+            )
         }
     }
 }

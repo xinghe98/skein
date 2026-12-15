@@ -659,11 +659,18 @@ func (app *App) renderToastCard(c *ui.Context, entry toastEntry) {
 	tone := entry.Spec.Tone
 	isSticky := entry.Duration == 0
 
+	const (
+		toastAnchorHeight float32 = 22
+		toastTitleLineH   float32 = 20
+		toastEdgeInset    float32 = Space3 - 1 // 11px: 11 + 1px column inset = 12px (Space3) optical edge for text, while keeping the 22px icon/dismiss boxes flush & symmetric.
+		toastTextInsetY   float32 = (toastAnchorHeight - toastTitleLineH) / 2
+	)
+
 	ui.Row().Key(fmt.Sprintf("toast-%d", entryID)).
 		Group().
 		Role(ui.RoleAlert).
 		Style(
-			style.Padding(Space3, Space2, Space3, Space4),
+			style.Padding(toastEdgeInset, toastEdgeInset, toastEdgeInset, Space4),
 			style.Gap(Space3),
 			style.Align(style.Start),
 			style.Radius(RadiusXL),
@@ -690,9 +697,10 @@ func (app *App) renderToastCard(c *ui.Context, entry toastEntry) {
 			}),
 		).
 		Children(func() {
-			// Leading 16px semantic glyph optically centered against the 18px title line.
+			// Leading 16px semantic glyph centered in the shared 22px first-line anchor band.
 			ui.Box().Style(
-				style.Padding(1, 0, 0, 0),
+				style.Width(16),
+				style.Height(toastAnchorHeight),
 				style.NoShrink(true),
 				style.Align(style.Center),
 				style.Justify(style.Center),
@@ -711,10 +719,12 @@ func (app *App) renderToastCard(c *ui.Context, entry toastEntry) {
 			ui.Column().Style(
 				style.Grow(1),
 				style.MinWidth(0),
+				style.Padding(toastTextInsetY, 0, toastTextInsetY, 0),
 				style.Gap(SpaceHair),
 			).Children(func() {
 				ui.Text(entry.Spec.Title).Style(
 					style.FontSize(13),
+					style.FixedLineHeight(toastTitleLineH),
 					style.FontWeight(style.Medium),
 					style.TextColor(style.Palette.Text),
 				)
@@ -762,11 +772,10 @@ func (app *App) renderToastCard(c *ui.Context, entry toastEntry) {
 
 			// Trailing quiet dismiss icon button: always visible on sticky/danger toasts,
 			// hover-revealed (120ms opacity transition) on auto-dismissing toasts.
-			dismissRadius := max(RadiusSM, NestedRadius(RadiusXL, 1+Space2))
+			dismissRadius := max(RadiusSM, NestedRadius(RadiusXL, 1+toastEdgeInset))
 			dismissAttrs := []style.Attr{
-				style.Width(22),
-				style.Height(22),
-				style.Margin(-2, 0, 0, 0),
+				style.Width(toastAnchorHeight),
+				style.Height(toastAnchorHeight),
 				style.Radius(dismissRadius),
 				style.Align(style.Center),
 				style.Justify(style.Center),

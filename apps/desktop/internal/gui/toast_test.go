@@ -2,6 +2,7 @@ package gui
 
 import (
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -513,5 +514,103 @@ func TestToastStackHeadlessRenderSmoke(t *testing.T) {
 	}
 	if sw := tt.StoreWrites(); len(sw) > 0 {
 		t.Errorf("outside store writes: %v", sw)
+	}
+}
+
+func TestToastCardVerticalAlignment(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "zh-CN"})
+	defer app.Close()
+
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	tt := ui.NewTesterWith(app.View, 1280, 760, ui.TesterOptions{Now: baseNow})
+
+	cases := []ToastSpec{
+		{
+			Title:      "Short English toast message",
+			Tone:       ToastToneDanger,
+			Persistent: true,
+		},
+		{
+			Title:      "远端主机已断开连接，请检查网络",
+			Tone:       ToastToneDanger,
+			Persistent: true,
+		},
+		{
+			Title:      "工作区已同步完成",
+			Body:       "全部 3 个仓库均已是最新提交，无需额外操作。",
+			Tone:       ToastToneSuccess,
+			Persistent: true,
+		},
+		{
+			Title:      "发现新的版本更新可用",
+			Body:       "包含多项界面体验与稳定性修复。",
+			Tone:       ToastToneWarning,
+			Persistent: true,
+			Action: &ToastAction{
+				Label: "查看更新",
+				Run:   func() {},
+			},
+		},
+	}
+	for _, spec := range cases {
+		app.showToastSpec(spec)
+	}
+	tt.Frame()
+
+	var cards []ui.Rect
+	var dismissButtons []ui.Rect
+	dismissLabel := app.msgs().ToastDismissLabel()
+	for _, ai := range tt.AccessAll() {
+		if ai.Role == ui.RoleAlert && ai.Bounds.X > 800 {
+			cards = append(cards, ai.Bounds)
+		}
+		if ai.Name == dismissLabel {
+			dismissButtons = append(dismissButtons, ai.Bounds)
+		}
+	}
+	if len(cards) != len(cases) || len(dismissButtons) != len(cases) {
+		t.Fatalf("expected %d toast cards and dismiss buttons, got cards=%d dismiss=%d", len(cases), len(cards), len(dismissButtons))
+	}
+
+	// Render order is newest-first in the stack.
+	for i := range cases {
+		spec := cases[len(cases)-1-i]
+		card := cards[i]
+		dismiss := dismissButtons[i]
+
+		titleRect, ok := tt.Find(spec.Title)
+		if !ok {
+			t.Fatalf("toast %d (%q): title rect not found", i, spec.Title)
+		}
+
+		// Dismiss button vertical center must align with the first line of the title (20px fixed line height).
+		titleFirstLineCenterY := titleRect.Y + 10
+		dismissCenterY := dismiss.Y + dismiss.H/2
+		if diff := math.Abs(float64(titleFirstLineCenterY - dismissCenterY)); diff > 0.5 {
+			t.Errorf("toast %d (%q): title first-line centerY=%.2f vs dismiss centerY=%.2f (diff=%.2f > 0.5)",
+				i, spec.Title, titleFirstLineCenterY, dismissCenterY, diff)
+		}
+
+		// Dismiss button must sit symmetrically from the top and right inner border edges.
+		topGap := dismiss.Y - (card.Y + 1)
+		rightGap := (card.X + card.W - 1) - (dismiss.X + dismiss.W)
+		if diff := math.Abs(float64(topGap - rightGap)); diff > 0.5 {
+			t.Errorf("toast %d (%q): dismiss topGap=%.2f vs rightGap=%.2f (diff=%.2f > 0.5)",
+				i, spec.Title, topGap, rightGap, diff)
+		}
+
+		// Single-line toasts (no body, no action) must also be vertically centered within the card.
+		if spec.Body == "" && spec.Action == nil {
+			cardCenterY := card.Y + card.H/2
+			if diff := math.Abs(float64(dismissCenterY - cardCenterY)); diff > 0.5 {
+				t.Errorf("single-line toast %d (%q): dismiss centerY=%.2f vs card centerY=%.2f (diff=%.2f > 0.5)",
+					i, spec.Title, dismissCenterY, cardCenterY, diff)
+			}
+			botGap := (card.Y + card.H - 1) - (dismiss.Y + dismiss.H)
+			if diff := math.Abs(float64(topGap - botGap)); diff > 0.5 {
+				t.Errorf("single-line toast %d (%q): dismiss topGap=%.2f vs botGap=%.2f (diff=%.2f > 0.5)",
+					i, spec.Title, topGap, botGap, diff)
+			}
+		}
 	}
 }

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -60,6 +59,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
@@ -87,6 +87,36 @@ import kotlin.math.sign
 private val ToastPhoneMaxWidth: Dp = 400.dp
 private val ToastSwipeDismissThreshold: Dp = 96.dp
 private val ToastSwipeFlingDistance: Dp = 260.dp
+private val ToastDismissButtonSize: Dp = 32.dp
+
+@Immutable
+internal data class ToastCardVerticalMetrics(
+    val anchorHeight: Dp,
+    val textVerticalInset: Dp,
+    val cardVerticalPadding: Dp,
+)
+
+/**
+ * Computes symmetric vertical alignment metrics so the leading tone icon, the first line of the
+ * toast title, and the trailing dismiss button share the exact same vertical center regardless of
+ * single-line vs multi-line content or dynamic system font scaling.
+ */
+internal fun resolveToastCardVerticalMetrics(
+    titleLineHeight: Dp,
+    dismissButtonSize: Dp = ToastDismissButtonSize,
+    targetTextEdgePadding: Dp = Space3,
+    minCardVerticalPadding: Dp = SpaceTight,
+): ToastCardVerticalMetrics {
+    val safeLineHeight = titleLineHeight.coerceAtLeast(16.dp)
+    val anchorHeight = maxOf(dismissButtonSize, safeLineHeight)
+    val textVerticalInset = ((anchorHeight - safeLineHeight) / 2f).coerceAtLeast(0.dp)
+    val cardVerticalPadding = (targetTextEdgePadding - textVerticalInset).coerceAtLeast(minCardVerticalPadding)
+    return ToastCardVerticalMetrics(
+        anchorHeight = anchorHeight,
+        textVerticalInset = textVerticalInset,
+        cardVerticalPadding = cardVerticalPadding,
+    )
+}
 
 @Immutable
 data class SkeinToastVisuals(
@@ -332,29 +362,47 @@ private fun SkeinToastCard(
         border = BorderStroke(1.dp, visuals.borderColor),
         shadowElevation = 6.dp,
     ) {
+        val titleStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+        val titleLineHeightDp = if (titleStyle.lineHeight.isSpecified) {
+            with(density) { titleStyle.lineHeight.toDp() }
+        } else {
+            20.dp
+        }
+        val verticalMetrics = resolveToastCardVerticalMetrics(titleLineHeight = titleLineHeightDp)
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = Space4, end = Space2, top = Space3, bottom = Space3),
+                .padding(
+                    start = Space4,
+                    end = Space2,
+                    top = verticalMetrics.cardVerticalPadding,
+                    bottom = verticalMetrics.cardVerticalPadding,
+                ),
             horizontalArrangement = Arrangement.spacedBy(Space3),
             verticalAlignment = Alignment.Top,
         ) {
-            Icon(
-                imageVector = resolveToastIcon(item.tone),
-                contentDescription = null,
-                tint = visuals.iconTint,
-                modifier = Modifier
-                    .padding(top = 2.dp)
-                    .size(16.dp),
-            )
+            Box(
+                modifier = Modifier.height(verticalMetrics.anchorHeight),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = resolveToastIcon(item.tone),
+                    contentDescription = null,
+                    tint = visuals.iconTint,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
 
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = verticalMetrics.textVerticalInset),
                 verticalArrangement = Arrangement.spacedBy(SpaceHair),
             ) {
                 Text(
                     text = item.title.resolve(),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    style = titleStyle,
                     color = colors.text,
                 )
 
@@ -396,22 +444,27 @@ private fun SkeinToastCard(
                 colors.textMuted.copy(alpha = 0.78f)
             }
             Box(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
-                    .clip(CircleShape)
-                    .clickable(
-                        role = Role.Button,
-                        onClickLabel = skeinString(SkeinStr.common_dismiss),
-                        onClick = onDismiss,
-                    ),
+                modifier = Modifier.height(verticalMetrics.anchorHeight),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = skeinString(SkeinStr.common_dismiss),
-                    tint = dismissTint,
-                    modifier = Modifier.size(15.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(ToastDismissButtonSize)
+                        .clip(CircleShape)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = skeinString(SkeinStr.common_dismiss),
+                            onClick = onDismiss,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = skeinString(SkeinStr.common_dismiss),
+                        tint = dismissTint,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
             }
         }
     }
