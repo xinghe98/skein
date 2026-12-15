@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/apps/desktop/locales"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -357,6 +358,9 @@ func (app *App) openModelPicker() {
 	}
 	ensureString(&app.modelPickerQuery).Set("")
 	app.modelPickerSearchWasFocused = false
+	app.modelPickerForceCloseOnSettle = false
+	app.pendingRoleAccessSessionID = ""
+	app.pendingRoleAccessMode = ""
 	app.harnessSwitcherErr = ""
 	app.vim.SetMode(vim.ModeOverlay)
 	app.vim.SetContext(vim.CtxOverlay)
@@ -372,6 +376,9 @@ func (app *App) closeModelPicker() {
 	ensureBool(&app.modelPickerOpen).Set(false)
 	ensureString(&app.modelPickerQuery).Set("")
 	app.modelPickerSearchWasFocused = false
+	app.modelPickerForceCloseOnSettle = false
+	app.pendingRoleAccessSessionID = ""
+	app.pendingRoleAccessMode = ""
 	app.harnessSwitcherErr = ""
 	app.returnFocusFromComposerPopover()
 	app.notifyOverlay()
@@ -383,12 +390,27 @@ func (app *App) closeModelPicker() {
 // model or harness selection completes. If the newly active model exposes
 // multiple thinking/reasoning effort tiers, the popover stays open on the
 // selected harness tab so the user can adjust effort immediately without
-// reopening or losing overlay mode. Otherwise the popover closes cleanly.
+// reopening or losing overlay mode. Explicit role quick-switches set
+// modelPickerForceCloseOnSettle so one-click role switching closes smoothly.
 func (app *App) finishModelPickerSelection(targetHarness protocol.HarnessKind, modelID string) {
+	forceClose := app.modelPickerForceCloseOnSettle
+	app.modelPickerForceCloseOnSettle = false
+	pendingAccSID := app.pendingRoleAccessSessionID
+	pendingAccMode := app.pendingRoleAccessMode
+	app.pendingRoleAccessSessionID = ""
+	app.pendingRoleAccessMode = ""
+
+	curTh := app.activeThread()
+	if pendingAccMode != "" && curTh != nil && curTh.ID == pendingAccSID && curTh.AccessMode != pendingAccMode {
+		app.applySessionAccessMode(curTh, pendingAccMode)
+	}
 	if !ensureBool(&app.modelPickerOpen).Peek() {
 		return
 	}
-	curTh := app.activeThread()
+	if forceClose {
+		app.closeModelPicker()
+		return
+	}
 	hostID := app.effectiveComposerHostID()
 	if curTh != nil && curTh.HostID != "" {
 		hostID = curTh.HostID
@@ -603,6 +625,233 @@ func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, mode
 	app.showToastSuccess(m.ToastModelSwitched(displayLabel))
 }
 
+func (app *App) canonicalCatalogModelID(hostID string, harness protocol.HarnessKind, modelID string) string {
+	trimmed := strings.TrimSpace(modelID)
+	if trimmed == "" {
+		return ""
+	}
+	for _, hi := range app.harnessCatalogForHost(hostID) {
+		if hi.Kind != harness {
+			continue
+		}
+		for _, mod := range hi.Models {
+			if mod.ID == trimmed || strings.EqualFold(mod.ID, trimmed) {
+				return mod.ID
+			}
+		}
+		break
+	}
+	return trimmed
+}
+
+func (app *App) activeComposerRoleTuple(curTh *threadItem) (hostID string, harness protocol.HarnessKind, model, effort string) {
+	_, activeModel := app.resolveActiveModelInfo(curTh)
+	if curTh != nil {
+		hostID = curTh.HostID
+		harness = curTh.Harness
+		if harness == "" {
+			harness = app.effectiveComposerHarness()
+		}
+		model = strings.TrimSpace(curTh.ModelLabel)
+		if model == "" {
+			model = strings.TrimSpace(activeModel.ID)
+		}
+		effort = strings.ToLower(strings.TrimSpace(curTh.ReasoningEffort))
+		if effort == "" {
+			effort = strings.ToLower(strings.TrimSpace(app.resolveEffectiveEffortFor(curTh, activeModel)))
+		}
+		return hostID, harness, model, effort
+	}
+	hostID = app.effectiveComposerHostID()
+	harness = app.effectiveComposerHarness()
+	model = strings.TrimSpace(activeModel.ID)
+	if model == "" {
+		model = strings.TrimSpace(app.draftModel)
+	}
+	effort = strings.ToLower(strings.TrimSpace(app.resolveEffectiveEffortFor(nil, activeModel)))
+	if effort == "" {
+		effort = strings.ToLower(strings.TrimSpace(app.draftEffort))
+	}
+	return hostID, harness, model, effort
+}
+
+func roleQuickDisplayName(m locales.Messages, role protocol.ResolvedModelRole) string {
+	if role.Builtin || protocol.IsBuiltinRole(role.Name) {
+		title, _ := localizedBuiltinRoleCopy(m, role.Name)
+		if strings.TrimSpace(title) != "" {
+			return title
+		}
+	}
+	return protocol.CanonicalRoleName(role.Name)
+}
+
+func (app *App) roleQuickTooltip(m locales.Messages, role protocol.ResolvedModelRole) string {
+	target := role.EffectiveTarget.Normalized()
+	spec := string(target.Harness)
+	if target.Model != "" {
+		spec += "/" + target.Model
+	}
+	if target.Effort != "" {
+		spec += " (" + app.effortDisplayName(target.Effort) + ")"
+	}
+	if role.AccessMode != "" {
+		spec += " · " + localizedRoleAccessLabel(m, role.AccessMode)
+	}
+	if when := strings.TrimSpace(role.When); when != "" {
+		return spec + " — " + when
+	}
+	return spec
+}
+
+func (app *App) selectActiveThreadRole(role protocol.ResolvedModelRole) {
+	if app.harnessSwitchInFlight || app.sessionCreateInFlight {
+		return
+	}
+	target := role.EffectiveTarget.Normalized()
+	if !protocol.IsStructuredHarness(target.Harness) {
+		return
+	}
+	roleName := protocol.CanonicalRoleName(role.Name)
+	accessMode := role.AccessMode
+	m := app.msgs()
+	roleLabel := roleQuickDisplayName(m, role)
+	th := app.activeThread()
+
+	// Draft mode (activeThread == nil)
+	if th == nil {
+		if app.activeProject() == nil {
+			return
+		}
+		if app.isActiveHostSyncing() {
+			reason := m.TooltipSyncingBlocked()
+			if ensureBool(&app.modelPickerOpen).Peek() {
+				app.harnessSwitcherErr = reason
+				app.notifyOverlay()
+			} else {
+				app.showToastError(reason)
+			}
+			return
+		}
+		hostID := app.effectiveComposerHostID()
+		if selectable, _, _ := app.harnessOptionStatus(hostID, target.Harness); !selectable {
+			reason := m.ErrHarnessUnavailable(string(target.Harness))
+			if ensureBool(&app.modelPickerOpen).Peek() {
+				app.harnessSwitcherErr = reason
+				app.notifyOverlay()
+			} else {
+				app.showToastError(reason)
+			}
+			return
+		}
+		app.preferredHarness = target.Harness
+		resolvedModel := app.canonicalCatalogModelID(hostID, target.Harness, target.Model)
+		if resolvedModel == "" {
+			resolvedModel = app.resolveNewThreadModel(hostID, target.Harness)
+		}
+		app.draftModel = resolvedModel
+		if target.Effort != "" {
+			app.draftEffort = target.Effort
+		} else {
+			app.draftEffort = ""
+			_, mod := app.resolveActiveModelInfo(nil)
+			app.draftEffort = app.resolveEffectiveEffortFor(nil, mod)
+		}
+		app.setDefaultModelPreference(target.Harness, app.draftModel, app.draftEffort)
+		if accessMode != "" && accessMode != app.effectiveDraftAccessMode() {
+			app.applySessionAccessMode(nil, accessMode)
+		}
+		if ensureBool(&app.modelPickerOpen).Peek() {
+			app.closeModelPicker()
+		} else if app.vim.Mode() == vim.ModeOverlay {
+			app.returnFocusFromComposerPopover()
+		}
+		app.notifyComposer()
+		app.notifyOverlay()
+		app.notifyTimeline()
+		if roleName != "" {
+			targetDisplay, _, _, hLabel := app.resolveRoleModelDisplay(hostID, target.Harness, app.draftModel, true)
+			summary := hLabel
+			if targetDisplay != "" && !strings.EqualFold(targetDisplay, hLabel) {
+				summary = hLabel + " · " + targetDisplay
+			}
+			app.showToastSuccess(m.ToastRoleSwitched(roleLabel, summary))
+		}
+		return
+	}
+
+	// Existing session mode (th != nil)
+	if app.isThreadRunning(th) {
+		reason := m.ErrSessionBusy()
+		if ensureBool(&app.modelPickerOpen).Peek() {
+			app.harnessSwitcherErr = reason
+			app.notifyOverlay()
+		} else {
+			app.showToastError(reason)
+		}
+		return
+	}
+	if reason := app.threadControlBlockedReason(th); reason != "" {
+		if ensureBool(&app.modelPickerOpen).Peek() {
+			app.harnessSwitcherErr = reason
+			app.notifyOverlay()
+		} else {
+			app.showToastError(reason)
+		}
+		return
+	}
+
+	resolvedModel := app.canonicalCatalogModelID(th.HostID, target.Harness, target.Model)
+	needHarnessSwitch := target.Harness != th.Harness
+	if !needHarnessSwitch && resolvedModel == "" {
+		resolvedModel = strings.TrimSpace(th.ModelLabel)
+		if resolvedModel == "" {
+			resolvedModel = app.resolveNewThreadModel(th.HostID, target.Harness)
+		}
+	}
+	needModelOrEffortSwitch := !needHarnessSwitch &&
+		(resolvedModel != th.ModelLabel || (target.Effort != "" && !strings.EqualFold(target.Effort, th.ReasoningEffort)))
+	needAccessSwitch := accessMode != "" && accessMode != th.AccessMode
+
+	app.harnessSwitcherErr = ""
+	if needHarnessSwitch || needModelOrEffortSwitch {
+		app.modelPickerForceCloseOnSettle = true
+		if needAccessSwitch {
+			app.pendingRoleAccessSessionID = th.ID
+			app.pendingRoleAccessMode = accessMode
+		} else {
+			app.pendingRoleAccessSessionID = ""
+			app.pendingRoleAccessMode = ""
+		}
+		if needHarnessSwitch {
+			app.switchActiveThreadHarnessWithModel(target.Harness, resolvedModel, target.Effort)
+		} else {
+			app.selectActiveThreadModel(target.Harness, resolvedModel, target.Effort)
+		}
+		if !app.harnessSwitchInFlight && app.harnessSwitcherErr != "" {
+			app.modelPickerForceCloseOnSettle = false
+			app.pendingRoleAccessSessionID = ""
+			app.pendingRoleAccessMode = ""
+			return
+		}
+		if needAccessSwitch && th.AccessMode != accessMode {
+			app.applySessionAccessMode(th, accessMode)
+		}
+		if !app.harnessSwitchInFlight && ensureBool(&app.modelPickerOpen).Peek() {
+			app.closeModelPicker()
+		}
+		return
+	}
+
+	if needAccessSwitch {
+		app.applySessionAccessMode(th, accessMode)
+	}
+	if ensureBool(&app.modelPickerOpen).Peek() {
+		app.closeModelPicker()
+	}
+	app.notifyComposer()
+	app.notifyOverlay()
+}
+
 func (app *App) setActiveThreadEffort(th *threadItem, effort string) {
 	if app.harnessSwitchInFlight || app.sessionCreateInFlight {
 		return
@@ -783,6 +1032,7 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 		type chipSnap struct {
 			disabled    bool
 			brand       protocol.BrandID
+			roleLabel   string
 			displayName string
 			effortText  string
 			accLabel    string
@@ -795,6 +1045,7 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 			app.sidebarRev.Get()
 			app.timelineRev.Get()
 			app.shellRev.Get()
+			app.settingsRev.Get()
 			app.themeRev.Get()
 			curTh := app.activeThread()
 			m := app.msgs()
@@ -824,15 +1075,29 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 				effortText = app.effortDisplayName(activeEffort)
 			}
 
-			accLabel := harnessShort + " · " + displayName
+			roleHostID, roleHarness, roleModel, roleEffort := app.activeComposerRoleTuple(curTh)
+			roleLabel := ""
+			if matchedRole, ok := protocol.MatchActiveRole(app.rolesForHost(roleHostID), roleHarness, roleModel, roleEffort); ok &&
+				protocol.CanonicalRoleName(matchedRole.Name) != protocol.BuiltinRoleDefault {
+				roleLabel = roleQuickDisplayName(m, matchedRole)
+			}
+
+			modelSummary := harnessShort + " · " + displayName
 			if effortText != "" {
-				accLabel += " · " + effortText
+				modelSummary += " · " + effortText
+			}
+			accLabel := modelSummary
+			if roleLabel != "" {
+				accLabel = roleLabel + " · " + modelSummary
 			}
 			actionHint := m.ComposerSwitchHarnessTooltip()
 			if curTh == nil {
 				actionHint = m.ComposerChooseHarnessTooltip()
 			}
-			tip := m.ModelPickerLabel() + ": " + accLabel + " — " + actionHint
+			tip := m.ModelPickerLabel() + ": " + modelSummary + " — " + actionHint
+			if roleLabel != "" {
+				tip = m.ModelPickerRoleChipTooltip(roleLabel, modelSummary) + " — " + actionHint
+			}
 			if syncing {
 				tip = m.TooltipSyncingBlocked()
 			} else if running {
@@ -846,6 +1111,7 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 			return chipSnap{
 				disabled:    disabled,
 				brand:       brand,
+				roleLabel:   roleLabel,
 				displayName: displayName,
 				effortText:  effortText,
 				accLabel:    accLabel,
@@ -913,6 +1179,20 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 						return 1
 					}),
 				)
+			ui.Show(func() bool { return readChip().roleLabel != "" }, func() {
+				ui.Text(func() string { return readChip().roleLabel }).
+					Key("composer-model-role-badge").
+					Style(
+						style.FontSize(10.5),
+						style.FontWeight(style.Semibold),
+						style.SingleLine(true),
+						style.NoShrink(true),
+						style.TextColor(style.Palette.Accent),
+						style.Background(style.Palette.Accent.Alpha(0.14)),
+						style.Padding(1, SpaceTight),
+						style.Radius(RadiusPill),
+					)
+			})
 			ui.Text(func() string { return readChip().displayName }).
 				Style(
 					style.FontSize(12),
@@ -960,6 +1240,9 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 			}
 			ensureString(&app.modelPickerQuery).Set("")
 			app.modelPickerSearchWasFocused = false
+			app.modelPickerForceCloseOnSettle = false
+			app.pendingRoleAccessSessionID = ""
+			app.pendingRoleAccessMode = ""
 			app.harnessSwitcherErr = ""
 			if !app.isComposerInputBlocked() && (app.vim.Mode() == vim.ModeOverlay || app.vim.Context() == vim.CtxOverlay) {
 				app.returnFocusFromComposerPopover()
@@ -1101,6 +1384,9 @@ func (app *App) renderModelPickerCatalog() {
 			style.Gap(Space1),
 		).
 		Children(func() {
+			// 0. Quick Model Roles bar (only shown when host has >= 1 configured & available role)
+			app.renderModelPickerQuickRoles()
+
 			// 1. Horizontal Provider Tab Bar (Starred + Codex / OMP / OpenCode / Antigravity / Droid)
 			ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
 				ui.Row().Key("model-picker-tabs").
@@ -1338,6 +1624,9 @@ func (app *App) renderModelPickerCatalog() {
 									entries, _, _, _ := app.filteredModelsForPickerTab(curTh, catalog, tab, k.Text())
 									if len(entries) > 0 && entries[0].Available {
 										first := entries[0]
+										app.modelPickerForceCloseOnSettle = false
+										app.pendingRoleAccessSessionID = ""
+										app.pendingRoleAccessMode = ""
 										app.selectActiveThreadModel(first.Harness, first.Model.ID, first.Model.ReasoningEffort)
 									}
 								}
@@ -1655,6 +1944,9 @@ func (app *App) renderModelPickerCatalog() {
 									}
 									opt.OnClick(func() {
 										if !rowDisabled {
+											app.modelPickerForceCloseOnSettle = false
+											app.pendingRoleAccessSessionID = ""
+											app.pendingRoleAccessMode = ""
 											app.selectActiveThreadModel(entry.Harness, entry.Model.ID, entry.Model.ReasoningEffort)
 										}
 									})
@@ -1814,6 +2106,161 @@ func (app *App) renderModelPickerCatalog() {
 				app.renderModelPickerErrorCard(itemRadius)
 			})
 		})
+}
+
+func (app *App) renderModelPickerQuickRoles() {
+	type quickRolesRenderKey struct {
+		rolesSig   string
+		activeName string
+		busy       bool
+		locale     string
+		themeRev   uint64
+	}
+
+	ui.DynamicOn(func() quickRolesRenderKey {
+		app.overlayRev.Get()
+		app.composerRev.Get()
+		app.sidebarRev.Get()
+		app.shellRev.Get()
+		app.settingsRev.Get()
+		tRev := app.themeRev.Get()
+
+		curTh := app.activeThread()
+		hostID, curHarness, curModel, curEffort := app.activeComposerRoleTuple(curTh)
+		quickRoles := protocol.QuickSelectableRoles(app.rolesForHost(hostID))
+		if len(quickRoles) == 0 {
+			return quickRolesRenderKey{}
+		}
+		activeName := ""
+		if matched, ok := protocol.MatchActiveRole(quickRoles, curHarness, curModel, curEffort); ok {
+			activeName = matched.Name
+		}
+		return quickRolesRenderKey{
+			rolesSig:   rolesListSignature(quickRoles),
+			activeName: activeName,
+			busy:       app.harnessSwitchInFlight || app.sessionCreateInFlight,
+			locale:     app.effectiveLocale(),
+			themeRev:   tRev,
+		}
+	}, func(k quickRolesRenderKey) {
+		if k.rolesSig == "" {
+			return
+		}
+		curTh := app.activeThread()
+		hostID, _, _, _ := app.activeComposerRoleTuple(curTh)
+		quickRoles := protocol.QuickSelectableRoles(app.rolesForHost(hostID))
+		if len(quickRoles) == 0 {
+			return
+		}
+		curSpec := app.currentTheme()
+		m := app.msgs()
+
+		ui.Column().Key("model-picker-roles-section").
+			Style(style.Width(style.Fill), style.Gap(Space1)).
+			Children(func() {
+				ui.Row().Key("model-picker-roles-bar").
+					Style(
+						style.Width(style.Fill),
+						style.Padding(SpaceHair, popoverEdgeInset, SpaceHair, popoverEdgeInset),
+						style.Gap(Space1),
+						style.Align(style.Center),
+						style.Wrap(true),
+					).
+					Children(func() {
+						ui.Text(m.ModelPickerRolesLabel()).
+							Style(
+								style.FontSize(10.5),
+								style.FontWeight(style.Medium),
+								style.SingleLine(true),
+								style.NoShrink(true),
+								style.TextColor(style.Palette.TextMuted),
+							)
+						for _, role := range quickRoles {
+							role := role
+							isActive := k.activeName != "" && role.Name == k.activeName
+							label := roleQuickDisplayName(m, role)
+							tip := app.roleQuickTooltip(m, role)
+
+							btn := ui.ButtonBase().Key("model-picker-role-"+role.Name).
+								Role(ui.RoleButton).
+								Label(label).
+								Tooltip(tip).
+								Checked(isActive).
+								Disabled(k.busy).
+								KeepFocus().
+								Style(
+									style.NoShrink(true),
+									style.Align(style.Center),
+									style.Gap(Space1),
+									style.Padding(2, Space2),
+									style.Radius(RadiusPill),
+									style.BorderWidth(1),
+									transitionInteractiveColors().attr(),
+								)
+							if isActive {
+								btn.Style(
+									style.Background(style.Palette.Accent.Alpha(0.14)),
+									style.BorderColor(style.Palette.Accent.Alpha(0.55)),
+								)
+							} else {
+								btn.Style(
+									style.Background(curSpec.Tokens.TrayBg),
+									style.BorderColor(curSpec.Tokens.HairlineBorder),
+								)
+							}
+							if !k.busy {
+								if isActive {
+									btn.Style(
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(style.Palette.Accent.Alpha(0.22))),
+										style.Pressed(style.Background(style.Palette.Accent.Alpha(0.26))),
+									)
+								} else {
+									btn.Style(
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(style.Palette.SurfaceHover)),
+										style.Pressed(style.Background(style.Palette.SurfacePressed)),
+									)
+								}
+							}
+							btn.Children(func() {
+								target := role.EffectiveTarget.Normalized()
+								_, modInfo, _, _ := app.resolveRoleModelDisplay(hostID, target.Harness, target.Model, false)
+								brand := protocol.ResolveModelBrand(target.Model, modInfo.DisplayName, modInfo.Provider, target.Harness)
+								iconCol := style.Palette.TextMuted
+								if isActive {
+									iconCol = style.Palette.Accent
+								}
+								renderBrandLogo(brand, 11).Style(style.TextColor(iconCol), style.NoShrink(true))
+								txtCol := style.Palette.Text
+								txtWeight := style.Medium
+								if isActive {
+									txtCol = style.Palette.Accent
+									txtWeight = style.Semibold
+								}
+								ui.Text(label).Style(
+									style.FontSize(11),
+									style.FontWeight(txtWeight),
+									style.SingleLine(true),
+									style.NoShrink(true),
+									style.TextColor(txtCol),
+								)
+							})
+							btn.OnClick(func() {
+								if !app.harnessSwitchInFlight && !app.sessionCreateInFlight {
+									app.selectActiveThreadRole(role)
+								}
+							})
+						}
+					})
+
+				ui.Box().Style(
+					style.Width(style.Fill),
+					style.Height(1),
+					style.Background(curSpec.Tokens.HairlineBorder),
+				)
+			})
+	})
 }
 
 func (app *App) renderModelPickerErrorCard(radius float32) {

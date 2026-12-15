@@ -122,3 +122,60 @@ func TestWorkLogSubagentRunMetaRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected decoded usage/speed: %+v", decoded.Subagent)
 	}
 }
+
+func TestQuickSelectableRolesAndMatchActiveRole(t *testing.T) {
+	roles := []ResolvedModelRole{
+		{
+			Name:            BuiltinRoleDefault,
+			Builtin:         true,
+			Configured:      true,
+			Available:       true,
+			EffectiveTarget: ModelRoleTarget{Harness: HarnessAntigravity, Model: "gemini-4-neon", Effort: "xhigh"},
+		},
+		{
+			Name:            BuiltinRoleTask,
+			Builtin:         true,
+			Configured:      true,
+			Available:       true,
+			EffectiveTarget: ModelRoleTarget{Harness: HarnessDroid, Model: "deepseek-v4.1-flash-1017"},
+		},
+		{
+			Name:            BuiltinRoleReview,
+			Builtin:         true,
+			Configured:      true,
+			Available:       false,
+			EffectiveTarget: ModelRoleTarget{Harness: HarnessCodex, Model: "gpt-5.3-codex", Effort: "medium"},
+		},
+		{
+			Name:            "fast_check",
+			Configured:      true,
+			Available:       true,
+			EffectiveTarget: ModelRoleTarget{Harness: HarnessDroid, Model: "deepseek-v4.1-flash-1017", Effort: "low"},
+		},
+	}
+
+	got := QuickSelectableRoles(roles)
+	if len(got) != 3 {
+		t.Fatalf("QuickSelectableRoles len = %d, want 3: %+v", len(got), got)
+	}
+	if got[0].Name != BuiltinRoleDefault || got[1].Name != BuiltinRoleTask || got[2].Name != "fast_check" {
+		t.Fatalf("unexpected quick roles order: %+v", got)
+	}
+
+	// Exact effort match wins over effort-agnostic role.
+	if m, ok := MatchActiveRole(roles, HarnessDroid, "deepseek-v4.1-flash-1017", "low"); !ok || m.Name != "fast_check" {
+		t.Fatalf("expected fast_check for droid+low, got ok=%v role=%+v", ok, m)
+	}
+	// Non-matching pinned effort falls back to effort-agnostic task role.
+	if m, ok := MatchActiveRole(roles, HarnessDroid, "deepseek-v4.1-flash-1017", "high"); !ok || m.Name != BuiltinRoleTask {
+		t.Fatalf("expected task for droid+high, got ok=%v role=%+v", ok, m)
+	}
+	// Exact default match.
+	if m, ok := MatchActiveRole(roles, HarnessAntigravity, "gemini-4-neon", "xhigh"); !ok || m.Name != BuiltinRoleDefault {
+		t.Fatalf("expected default for agy+xhigh, got ok=%v role=%+v", ok, m)
+	}
+	// Conflicting effort on default -> no match.
+	if m, ok := MatchActiveRole(roles, HarnessAntigravity, "gemini-4-neon", "low"); ok {
+		t.Fatalf("expected no match for agy+low when default pins xhigh, got %+v", m)
+	}
+}

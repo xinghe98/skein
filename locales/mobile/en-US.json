@@ -1025,5 +1025,6 @@
   "toast_worktree_moved": "Moved thread to worktree (%1$s).",
   "toast_worktree_created": "Created & switched to worktree (%1$s).",
   "draft_creating_worktree_status": "Creating worktree & starting session…",
-  "draft_creating_named_worktree_status": "Creating worktree “%1$s” & starting session…"
+  "draft_creating_named_worktree_status": "Creating worktree “%1$s” & starting session…",
+  "composer_quick_roles": "Roles"
 }

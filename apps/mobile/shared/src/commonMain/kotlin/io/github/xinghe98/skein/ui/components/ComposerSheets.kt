@@ -29,7 +29,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -115,8 +117,10 @@ import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.protocol.BranchRef
 import io.github.xinghe98.skein.protocol.HarnessInfo
 import io.github.xinghe98.skein.protocol.ModelInfo
+import io.github.xinghe98.skein.protocol.ModelRoleRules
 import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.ResolvedModelRole
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.WorktreeInfo
@@ -1930,6 +1934,25 @@ private data class ModelCatalogEntry(
     val available: Boolean,
 )
 
+internal fun formatQuickRoleTargetLabel(
+    role: ResolvedModelRole,
+    harnesses: List<HarnessInfo> = emptyList(),
+): String {
+    val target = role.effectiveTarget.normalized()
+    if (target.model.isNotEmpty()) {
+        val harnessInfo = harnesses.firstOrNull { it.kind.equals(target.harness, ignoreCase = true) }
+        val matched = harnessInfo?.models?.firstOrNull {
+            it.id == target.model ||
+                it.id.equals(target.model, ignoreCase = true) ||
+                it.displayName.trim().equals(target.model, ignoreCase = true)
+        }
+        val display = matched?.displayName?.trim().orEmpty()
+        if (display.isNotEmpty()) return display
+        return target.model.substringAfterLast('/').ifBlank { target.model }
+    }
+    return if (target.harness.isNotEmpty()) harnessShortName(target.harness) else ""
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelEffortHarnessSheet(
@@ -1955,6 +1978,8 @@ fun ModelEffortHarnessSheet(
     isRefreshingForHarness: (harness: String) -> Boolean = { false },
     refreshError: UiMessageSpec? = null,
     onDismissRefreshError: () -> Unit = {},
+    roles: List<ResolvedModelRole> = emptyList(),
+    onSelectRole: ((ResolvedModelRole) -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1988,12 +2013,20 @@ fun ModelEffortHarnessSheet(
     }
     val activeEfforts = activeModel.efforts
     val resolvedActiveEffort = resolveEffectiveEffortLevel(currentEffort, activeModel)
+    val quickRoles = remember(roles) { ModelRoleRules.quickSelectableRoles(roles) }
+    val effectiveRoleEffort = resolvedActiveEffort.ifBlank {
+        if (activeHarnessInfo.models.isEmpty()) currentEffort else ""
+    }
+    val activeRole = remember(quickRoles, normalizedHarness, currentModelId, effectiveRoleEffort) {
+        ModelRoleRules.matchActiveRole(quickRoles, normalizedHarness, currentModelId, effectiveRoleEffort)
+    }
 
     var selectedTab by remember { mutableStateOf(normalizedHarness) }
     var lastHarnessTab by remember { mutableStateOf(normalizedHarness) }
     var searchQuery by remember { mutableStateOf("") }
     var lastHandledSwitchSeq by remember { mutableStateOf(switchCompletedSeq) }
     var pendingModelSelection by remember { mutableStateOf(false) }
+    var pendingRoleSelection by remember { mutableStateOf(false) }
     val autoRefreshedKeys = remember(hostId) { mutableSetOf<String>() }
 
     val focusSelectedHarnessTab: (String) -> Unit = { targetHarness ->
@@ -2008,6 +2041,7 @@ fun ModelEffortHarnessSheet(
                 (model.id == currentModelId || (currentModelId.isBlank() && model.id == activeModel.id))
             if (!isSwitchingModel && (isAlreadyActive || available)) {
                 onDismissSwitchError()
+                pendingRoleSelection = false
                 when {
                     isDraftMode -> {
                         val nextEffort = resolveEffectiveEffortLevel(currentEffort, model)
@@ -2035,7 +2069,11 @@ fun ModelEffortHarnessSheet(
     LaunchedEffect(switchCompletedSeq, isSwitchingModel, switchError) {
         if (switchCompletedSeq > lastHandledSwitchSeq) {
             lastHandledSwitchSeq = switchCompletedSeq
-            if (pendingModelSelection) {
+            if (pendingRoleSelection) {
+                pendingRoleSelection = false
+                pendingModelSelection = false
+                onDismiss()
+            } else if (pendingModelSelection) {
                 pendingModelSelection = false
                 when (resolveModelSelectionOutcome(switchLastEffortsCount)) {
                     ModelSelectionOutcome.KEEP_OPEN -> focusSelectedHarnessTab(normalizedHarness)
@@ -2044,6 +2082,7 @@ fun ModelEffortHarnessSheet(
             }
         } else if (!isSwitchingModel && switchError != null) {
             pendingModelSelection = false
+            pendingRoleSelection = false
         }
     }
 
@@ -2204,6 +2243,28 @@ fun ModelEffortHarnessSheet(
                 error = if (switchError == null) refreshError else null,
                 onDismiss = onDismissRefreshError,
             )
+
+            if (quickRoles.isNotEmpty() && onSelectRole != null) {
+                ModelSheetQuickRolesRow(
+                    quickRoles = quickRoles,
+                    activeRole = activeRole,
+                    catalog = catalog,
+                    enabled = !isSwitchingModel,
+                    onSelectRole = { role ->
+                        if (!isSwitchingModel) {
+                            onDismissSwitchError()
+                            pendingModelSelection = false
+                            if (isDraftMode) {
+                                onSelectRole(role)
+                                onDismiss()
+                            } else {
+                                pendingRoleSelection = true
+                                onSelectRole(role)
+                            }
+                        }
+                    },
+                )
+            }
 
             // Full Catalog with Icon-Only Brand SkeinSlidingPillBar Provider Switcher
             val harnessLabels = catalog.map { localizedHarnessTabName(it.kind) }
@@ -2558,6 +2619,154 @@ fun ModelEffortHarnessSheet(
                 }
             }
             Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun ModelSheetQuickRolesRow(
+    quickRoles: List<ResolvedModelRole>,
+    activeRole: ResolvedModelRole?,
+    catalog: List<HarnessInfo>,
+    enabled: Boolean,
+    onSelectRole: (ResolvedModelRole) -> Unit,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    val roleKeys = remember(quickRoles) {
+        buildUniqueLazyKeys(quickRoles) { idx, role ->
+            "quick-role-${role.name.ifBlank { "idx-$idx" }}"
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.55f),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = skeinString(SkeinStr.composer_quick_roles),
+            color = colors.textMuted,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(start = 4.dp),
+        )
+        LazyRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            itemsIndexed(
+                items = quickRoles,
+                key = { idx, _ -> roleKeys[idx] },
+            ) { _, role ->
+                val isSelected = activeRole != null && activeRole.name.equals(role.name, ignoreCase = true)
+                val target = role.effectiveTarget.normalized()
+                val matchedModel = remember(catalog, target.harness, target.model) {
+                    if (target.model.isEmpty()) {
+                        null
+                    } else {
+                        catalog.firstOrNull { it.kind.equals(target.harness, ignoreCase = true) }
+                            ?.models
+                            ?.firstOrNull {
+                                it.id == target.model ||
+                                    it.id.equals(target.model, ignoreCase = true) ||
+                                    it.displayName.trim().equals(target.model, ignoreCase = true)
+                            }
+                    }
+                }
+                val targetSubLabel = remember(role, catalog) {
+                    formatQuickRoleTargetLabel(role, catalog)
+                }
+                val chipBg by animateColorAsState(
+                    targetValue = if (isSelected) {
+                        colors.activeControlTint.copy(alpha = 0.14f)
+                    } else {
+                        SkeinTheme.cardBg
+                    },
+                    animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                    label = "quick-role-bg",
+                )
+                val chipBorderColor by animateColorAsState(
+                    targetValue = if (isSelected) {
+                        colors.activeControlTint.copy(alpha = 0.65f)
+                    } else {
+                        tokens.hairlineBorder
+                    },
+                    animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                    label = "quick-role-border",
+                )
+                val roleNameColor = if (isSelected) colors.activeControlTint else colors.text
+                val targetColor = if (isSelected) {
+                    colors.activeControlTint.copy(alpha = 0.82f)
+                } else {
+                    colors.textMuted
+                }
+
+                SkeinCompactSurface(
+                    onClick = { onSelectRole(role) },
+                    enabled = enabled,
+                    shape = CircleShape,
+                    color = chipBg,
+                    contentColor = roleNameColor,
+                    border = BorderStroke(if (isSelected) 1.dp else 0.5.dp, chipBorderColor),
+                    pressedScale = 0.97f,
+                    modifier = Modifier.semantics {
+                        this.role = Role.Button
+                        selected = isSelected
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        BrandLogo(
+                            brand = resolveModelBrand(
+                                modelId = target.model,
+                                displayName = matchedModel?.displayName.orEmpty(),
+                                provider = matchedModel?.provider.orEmpty(),
+                                harness = target.harness,
+                            ),
+                            size = 13.dp,
+                        )
+                        Text(
+                            text = role.name,
+                            color = roleNameColor,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        if (targetSubLabel.isNotEmpty()) {
+                            Text(
+                                text = "·",
+                                color = targetColor.copy(alpha = 0.7f),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Text(
+                                text = targetSubLabel,
+                                color = targetColor,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 128.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

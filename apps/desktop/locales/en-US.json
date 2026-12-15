@@ -2825,5 +2825,21 @@
       "branch": { "type": "String" },
       "harness": { "type": "String" }
     }
+  },
+  "modelPickerRolesLabel": "Roles",
+  "actionDescSelectRole": "Switch active model role",
+  "toastRoleSwitched": "Switched to role {role} ({target}).",
+  "@toastRoleSwitched": {
+    "placeholders": {
+      "role": { "type": "String" },
+      "target": { "type": "String" }
+    }
+  },
+  "modelPickerRoleChipTooltip": "Role: {role} · {summary}",
+  "@modelPickerRoleChipTooltip": {
+    "placeholders": {
+      "role": { "type": "String" },
+      "summary": { "type": "String" }
+    }
   }
 }

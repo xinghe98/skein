@@ -147,9 +147,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -175,11 +178,13 @@ import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
 import io.github.xinghe98.skein.protocol.HarnessInfo
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.MarkdownTableDto
+import io.github.xinghe98.skein.protocol.ModelRoleRules
 import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.OutlineHeadingDto
 import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.ResolvedModelRole
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionErrorPayload
 import io.github.xinghe98.skein.protocol.SessionTimeline
@@ -3511,6 +3516,20 @@ fun ThreadWorkspaceScreen(
                                     )
                                 }
 
+                                val sessionActiveRoleName = remember(
+                                    resolvedHostState?.roles,
+                                    session.harness,
+                                    session.model,
+                                    session.reasoningEffort,
+                                ) {
+                                    resolveNonDefaultRoleBadge(
+                                        roles = resolvedHostState?.roles.orEmpty(),
+                                        harness = session.harness,
+                                        model = session.model,
+                                        effort = session.reasoningEffort,
+                                    )
+                                }
+
                                 ExplicitFourVerbComposer(
                                     text = composerText,
                                     attachments = composerAttachments,
@@ -3537,6 +3556,7 @@ fun ThreadWorkspaceScreen(
                                     harness = session.harness,
                                     modelLabel = session.model,
                                     effort = session.reasoningEffort,
+                                    activeRoleName = sessionActiveRoleName,
                                     contextUsage = sessionContextUsage,
                                     onTextChanged = {
                                         composerText = it
@@ -3677,6 +3697,7 @@ fun ThreadWorkspaceScreen(
             DraftWorkspaceContent(
                 draft = draft,
                 harnesses = resolvedHostState?.harnesses.orEmpty(),
+                roles = resolvedHostState?.roles.orEmpty(),
                 projectName = projectName,
                 hostName = hostName,
                 hostPhase = resolvedHostState?.phase.orEmpty(),
@@ -4009,6 +4030,39 @@ fun ThreadWorkspaceScreen(
                 isRefreshingForHarness = { h -> uiState.isRefreshingModels(resolvedHostId, h) },
                 refreshError = uiState.modelRefreshError,
                 onDismissRefreshError = actions.onClearModelRefreshError,
+                roles = resolvedHostState?.roles.orEmpty(),
+                onSelectRole = { role ->
+                    val target = role.effectiveTarget.normalized()
+                    if (session != null) {
+                        val sameHarness = target.harness.equals(session.harness, ignoreCase = true)
+                        val sameModel = target.model.equals(session.model.trim(), ignoreCase = true)
+                        val sameEffort = target.effort.equals(session.reasoningEffort.trim(), ignoreCase = true)
+                        if (!sameHarness) {
+                            actions.onSetSessionHarness(session.id, target.harness, target.model, target.effort)
+                        } else if (!sameModel || !sameEffort) {
+                            actions.onSetSessionModel(session.id, target.model, target.effort)
+                        }
+                        val nextAccessMode = role.accessMode.trim().lowercase()
+                        if (nextAccessMode.isNotEmpty() && !nextAccessMode.equals(session.accessMode.trim(), ignoreCase = true)) {
+                            actions.onSetSessionAccessMode(session.id, nextAccessMode)
+                        }
+                    } else {
+                        if (uiState.draftSession == null && resolvedProject != null) {
+                            actions.onStartDraftSession(resolvedProject.hostId, resolvedProject.id, currentWorktreeId)
+                        }
+                        actions.onUpdateDraftSession { d ->
+                            val nextAccessMode = role.accessMode.trim().lowercase().ifBlank { d.accessMode }
+                            d.copy(
+                                harness = target.harness.ifBlank { d.harness },
+                                model = target.model,
+                                reasoningEffort = target.effort,
+                                accessMode = nextAccessMode,
+                            )
+                        }
+                    }
+                    actions.onClearModelRefreshError()
+                    activeSheet = ActiveComposerSheet.NONE
+                },
             )
         }
 
@@ -6346,6 +6400,7 @@ internal fun resolveDraftSubmittingOptimisticMessage(
 private fun DraftWorkspaceContent(
     draft: DraftSessionState?,
     harnesses: List<HarnessInfo> = emptyList(),
+    roles: List<ResolvedModelRole> = emptyList(),
     projectName: String,
     hostName: String,
     hostPhase: String,
@@ -6616,6 +6671,17 @@ private fun DraftWorkspaceContent(
                 )
             }
 
+            val draftModel = draft?.model.orEmpty()
+            val draftEffort = draft?.reasoningEffort.orEmpty()
+            val draftActiveRoleName = remember(roles, harness, draftModel, draftEffort) {
+                resolveNonDefaultRoleBadge(
+                    roles = roles,
+                    harness = harness,
+                    model = draftModel,
+                    effort = draftEffort,
+                )
+            }
+
             ExplicitFourVerbComposer(
                 text = composerText,
                 attachments = attachments,
@@ -6636,8 +6702,9 @@ private fun DraftWorkspaceContent(
                 isCreatingWorktree = isCreatingWorktree,
                 movingBranchLabel = movingBranchLabel,
                 harness = harness,
-                modelLabel = draft?.model.orEmpty(),
-                effort = draft?.reasoningEffort.orEmpty(),
+                modelLabel = draftModel,
+                effort = draftEffort,
+                activeRoleName = draftActiveRoleName,
                 contextUsage = draftContextUsage,
                 onTextChanged = onTextChanged,
                 onRemoveAttachment = onRemoveAttachment,
@@ -6747,6 +6814,41 @@ private fun DraftCreatingWorktreePill(
     }
 }
 
+internal fun resolveNonDefaultRoleBadge(
+    roles: List<ResolvedModelRole>,
+    harness: String,
+    model: String,
+    effort: String,
+): String {
+    val activeRole = ModelRoleRules.matchActiveRole(roles, harness, model, effort) ?: return ""
+    val name = activeRole.name.trim()
+    if (name.isEmpty() || name.equals(ProtocolConstants.ROLE_BUILTIN_DEFAULT, ignoreCase = true)) {
+        return ""
+    }
+    return name
+}
+
+internal fun formatComposerModelChipLabel(
+    harness: String,
+    modelLabel: String,
+    effortLabel: String,
+    activeRoleName: String = "",
+): String {
+    val rolePrefix = activeRoleName.trim()
+        .takeIf { it.isNotEmpty() && !it.equals(ProtocolConstants.ROLE_BUILTIN_DEFAULT, ignoreCase = true) }
+    return buildString {
+        if (rolePrefix != null) {
+            append(rolePrefix)
+            append(" · ")
+        }
+        append(modelLabel.ifBlank { harnessShortName(harness) })
+        if (effortLabel.isNotBlank()) {
+            append(" · ")
+            append(effortLabel)
+        }
+    }
+}
+
 @Composable
 private fun ExplicitFourVerbComposer(
     text: String,
@@ -6782,6 +6884,7 @@ private fun ExplicitFourVerbComposer(
     isMovingWorktree: Boolean = false,
     isCreatingWorktree: Boolean = false,
     movingBranchLabel: String = "",
+    activeRoleName: String = "",
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -6834,11 +6937,31 @@ private fun ExplicitFourVerbComposer(
     val maskColor = colors.text.copy(alpha = 1f)
     val focusAccent = if (colors.isDark) colors.accent else tokens.primaryBtnBg
 
-    val modelChipLabel = buildString {
-        append(modelLabel.ifBlank { harnessShortName(harness) })
-        if (effort.isNotBlank()) {
-            append(" · ")
-            append(localizedEffortLabel(effort))
+    val effortLabelText = if (effort.isNotBlank()) localizedEffortLabel(effort) else ""
+    val normalizedRolePrefix = activeRoleName.trim()
+        .takeIf { it.isNotEmpty() && !it.equals(ProtocolConstants.ROLE_BUILTIN_DEFAULT, ignoreCase = true) }
+    val modelChipPlainLabel = formatComposerModelChipLabel(
+        harness = harness,
+        modelLabel = modelLabel,
+        effortLabel = effortLabelText,
+        activeRoleName = normalizedRolePrefix.orEmpty(),
+    )
+    val modelChipAnnotated = buildAnnotatedString {
+        if (normalizedRolePrefix != null) {
+            withStyle(
+                SpanStyle(
+                    color = colors.activeControlTint,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            ) {
+                append(normalizedRolePrefix)
+            }
+            withStyle(SpanStyle(color = colors.textMuted)) {
+                append(" · ")
+            }
+            append(modelChipPlainLabel.removePrefix("$normalizedRolePrefix · "))
+        } else {
+            append(modelChipPlainLabel)
         }
     }
 
@@ -7215,7 +7338,7 @@ private fun ExplicitFourVerbComposer(
                                     size = 12.dp,
                                 )
                                 Text(
-                                    text = modelChipLabel,
+                                    text = modelChipAnnotated,
                                     color = colors.text,
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 11.5.sp,

@@ -864,6 +864,8 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescSwitchHarness()
 	case actionSelectModel:
 		return m.ModelPickerLabel()
+	case actionSelectRole:
+		return m.ActionDescSelectRole()
 	case actionSelectAccess:
 		return m.ComposerAccessLabel()
 	case actionSelectWorktree:

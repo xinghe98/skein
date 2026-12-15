@@ -1255,5 +1255,9 @@
   "worktreeChipMoving": "正在切换…",
   "toastWorktreeCreated": "已创建并切换至工作树（{branch}）。",
   "composerCreatingWorktreeSession": "正在创建工作树并启动 {harness}…",
-  "composerCreatingNamedWorktreeSession": "正在创建工作树「{branch}」并启动 {harness}…"
+  "composerCreatingNamedWorktreeSession": "正在创建工作树「{branch}」并启动 {harness}…",
+  "modelPickerRolesLabel": "角色",
+  "actionDescSelectRole": "切换当前模型角色",
+  "toastRoleSwitched": "已切换至角色 {role}（{target}）。",
+  "modelPickerRoleChipTooltip": "角色：{role} · {summary}"
 }

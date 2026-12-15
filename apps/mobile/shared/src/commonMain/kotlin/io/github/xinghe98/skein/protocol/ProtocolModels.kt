@@ -757,6 +757,87 @@ object ModelRoleRules {
             }
         return result
     }
+
+    /**
+     * Pure Kotlin Multiplatform mirror of Go `pkg/protocol.QuickSelectableRoles`.
+     * Filters resolved host model roles to those configured and currently available
+     * with a concrete structured harness target, preserving list order.
+     */
+    fun quickSelectableRoles(roles: List<ResolvedModelRole>): List<ResolvedModelRole> {
+        if (roles.isEmpty()) return emptyList()
+        val out = ArrayList<ResolvedModelRole>(roles.size)
+        for (r in roles) {
+            if (!r.configured || !r.available) continue
+            val target = r.effectiveTarget.normalized()
+            if (!isStructuredHarness(target.harness)) continue
+            out.add(
+                r.copy(
+                    name = canonicalRoleName(r.name),
+                    effectiveTarget = target,
+                ),
+            )
+        }
+        return out
+    }
+
+    /**
+     * Pure Kotlin Multiplatform mirror of Go `pkg/protocol.MatchActiveRole`.
+     * Finds the best-matching quick-selectable role for the active `(harness, model, effort)` tuple.
+     * Exact `(harness + model + effort)` matches win over model-only matches (where the role does
+     * not pin a conflicting effort); ties prefer non-default specialist roles over `default`, then
+     * list order.
+     */
+    fun matchActiveRole(
+        roles: List<ResolvedModelRole>,
+        harness: String,
+        model: String,
+        effort: String,
+    ): ResolvedModelRole? {
+        val normHarness = harness.trim().lowercase()
+        val normModel = model.trim()
+        val normEffort = effort.trim().lowercase()
+        if (normHarness.isEmpty()) return null
+        val candidates = quickSelectableRoles(roles)
+        if (candidates.isEmpty()) return null
+
+        var bestIdx = -1
+        var bestScore = -1
+        for (i in candidates.indices) {
+            val r = candidates[i]
+            val t = r.effectiveTarget.normalized()
+            if (t.harness != normHarness) continue
+            if (t.model.isNotEmpty()) {
+                if (!t.model.equals(normModel, ignoreCase = true)) continue
+            } else if (normModel.isNotEmpty()) {
+                // A role without a pinned model does not claim a specific chosen model unless model is also empty.
+                continue
+            }
+            var score = 0
+            if (t.model.isNotEmpty()) {
+                score += 10
+            }
+            if (t.effort.isNotEmpty()) {
+                if (normEffort.isNotEmpty() && t.effort == normEffort) {
+                    score += 20
+                } else if (normEffort.isEmpty()) {
+                    score += 5
+                } else {
+                    // Role explicitly pins a different reasoning effort -> not a match.
+                    continue
+                }
+            } else {
+                score += 4
+            }
+            if (canonicalRoleName(r.name) != ProtocolConstants.ROLE_BUILTIN_DEFAULT) {
+                score += 2
+            }
+            if (score > bestScore) {
+                bestScore = score
+                bestIdx = i
+            }
+        }
+        return if (bestIdx >= 0) candidates[bestIdx] else null
+    }
 }
 
 @Serializable

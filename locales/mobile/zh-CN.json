@@ -1025,5 +1025,6 @@
   "toast_worktree_moved": "已将会话切换至工作树（%1$s）。",
   "toast_worktree_created": "已创建并切换至工作树（%1$s）。",
   "draft_creating_worktree_status": "正在创建工作树并启动会话…",
-  "draft_creating_named_worktree_status": "正在创建工作树「%1$s」并启动会话…"
+  "draft_creating_named_worktree_status": "正在创建工作树「%1$s」并启动会话…",
+  "composer_quick_roles": "角色"
 }

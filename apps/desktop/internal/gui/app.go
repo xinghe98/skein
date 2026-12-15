@@ -43,6 +43,7 @@ const (
 	actionOpenInEditor     = "editor.open"
 	actionSwitchHarness    = "session.switch_harness"
 	actionSelectModel      = "session.select_model"
+	actionSelectRole       = "composer.select_role"
 	actionSelectAccess     = "session.select_access"
 	actionSelectWorktree   = "session.select_worktree"
 	actionToggleEnvMode    = "session.toggle_env_mode"
@@ -298,12 +299,15 @@ type App struct {
 	worktreeMoveTargetBranch    string
 	worktreeMoveTargetRowKey    string
 	worktreeSwitcherErr         string
-	modelPickerOpen             *ui.Signal[bool]
-	modelPickerTab              string
-	modelPickerQuery            *ui.Signal[string]
-	modelPickerSearchHandle     ui.Element
-	modelPickerSearchWasFocused bool
-	harnessSwitchInFlight       bool
+	modelPickerOpen               *ui.Signal[bool]
+	modelPickerTab                string
+	modelPickerQuery              *ui.Signal[string]
+	modelPickerSearchHandle       ui.Element
+	modelPickerSearchWasFocused   bool
+	modelPickerForceCloseOnSettle bool
+	pendingRoleAccessSessionID    string
+	pendingRoleAccessMode         protocol.AccessMode
+	harnessSwitchInFlight         bool
 	harnessSwitcherErr          string
 	refreshModelsInFlight       bool
 	autoRefreshCatalogKeys      map[string]bool
@@ -4228,6 +4232,28 @@ func (app *App) registerActions() {
 				}
 			}
 			app.selectActiveThreadModel(hk, strings.TrimSpace(args["model"]), strings.TrimSpace(args["effort"]))
+			return nil
+		}
+		app.openModelPicker()
+		return nil
+	})
+
+	reg.Register(actionSelectRole, "Switch active model role", func(args map[string]string) error {
+		if args != nil && strings.TrimSpace(args["role"]) != "" {
+			want := protocol.CanonicalRoleName(args["role"])
+			if want == "" {
+				return nil
+			}
+			hostID := app.effectiveComposerHostID()
+			if th := app.activeThread(); th != nil && strings.TrimSpace(th.HostID) != "" {
+				hostID = th.HostID
+			}
+			for _, role := range protocol.QuickSelectableRoles(app.rolesForHost(hostID)) {
+				if protocol.CanonicalRoleName(role.Name) == want {
+					app.selectActiveThreadRole(role)
+					return nil
+				}
+			}
 			return nil
 		}
 		app.openModelPicker()

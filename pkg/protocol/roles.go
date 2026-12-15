@@ -421,3 +421,90 @@ type PeerRolesParams struct {
 type PeerRolesResult struct {
 	Roles []ResolvedModelRole `json:"roles"`
 }
+
+// QuickSelectableRoles filters resolved host model roles to those configured and
+// currently available with a concrete structured harness target, preserving order.
+func QuickSelectableRoles(roles []ResolvedModelRole) []ResolvedModelRole {
+	if len(roles) == 0 {
+		return nil
+	}
+	out := make([]ResolvedModelRole, 0, len(roles))
+	for _, r := range roles {
+		if !r.Configured || !r.Available {
+			continue
+		}
+		target := r.EffectiveTarget.Normalized()
+		if !IsStructuredHarness(target.Harness) {
+			continue
+		}
+		cp := r
+		cp.Name = CanonicalRoleName(r.Name)
+		cp.EffectiveTarget = target
+		out = append(out, cp)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// MatchActiveRole finds the best-matching quick-selectable role for the active
+// (harness, model, effort) tuple. Exact (harness + model + effort) matches win
+// over model-only matches (where the role does not pin a conflicting effort);
+// ties prefer non-default specialist roles over `default`, then list order.
+func MatchActiveRole(roles []ResolvedModelRole, harness HarnessKind, model, effort string) (ResolvedModelRole, bool) {
+	normHarness := HarnessKind(strings.ToLower(strings.TrimSpace(string(harness))))
+	normModel := strings.TrimSpace(model)
+	normEffort := strings.ToLower(strings.TrimSpace(effort))
+	if normHarness == "" {
+		return ResolvedModelRole{}, false
+	}
+	candidates := QuickSelectableRoles(roles)
+	if len(candidates) == 0 {
+		return ResolvedModelRole{}, false
+	}
+
+	bestIdx := -1
+	bestScore := -1
+	for i, r := range candidates {
+		t := r.EffectiveTarget.Normalized()
+		if t.Harness != normHarness {
+			continue
+		}
+		if t.Model != "" {
+			if !strings.EqualFold(t.Model, normModel) {
+				continue
+			}
+		} else if normModel != "" {
+			// A role without a pinned model does not claim a specific chosen model unless model is also empty.
+			continue
+		}
+		score := 0
+		if t.Model != "" {
+			score += 10
+		}
+		if t.Effort != "" {
+			if normEffort != "" && t.Effort == normEffort {
+				score += 20
+			} else if normEffort == "" {
+				score += 5
+			} else {
+				// Role explicitly pins a different reasoning effort -> not a match.
+				continue
+			}
+		} else {
+			score += 4
+		}
+		if CanonicalRoleName(r.Name) != BuiltinRoleDefault {
+			score += 2
+		}
+		if score > bestScore {
+			bestScore = score
+			bestIdx = i
+		}
+	}
+	if bestIdx < 0 {
+		return ResolvedModelRole{}, false
+	}
+	return candidates[bestIdx], true
+}

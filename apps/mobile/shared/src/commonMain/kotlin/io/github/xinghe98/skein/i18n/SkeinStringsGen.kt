@@ -182,6 +182,7 @@ enum class SkeinStringKey(val id: String) {
     COMPOSER_PLACEHOLDER_AUTO_STEER("composer_placeholder_auto_steer"),
     COMPOSER_PLACEHOLDER_INTERRUPT_SEND("composer_placeholder_interrupt_send"),
     COMPOSER_PLACEHOLDER_QUEUE("composer_placeholder_queue"),
+    COMPOSER_QUICK_ROLES("composer_quick_roles"),
     COMPOSER_SLASH_COMMANDS("composer_slash_commands"),
     COMPOSER_SLASH_COMMANDS_HINT("composer_slash_commands_hint"),
     COMPOSER_UPLOAD_FILE("composer_upload_file"),
@@ -1221,6 +1222,7 @@ object SkeinStr {
     const val composer_placeholder_auto_steer: String = "composer_placeholder_auto_steer"
     const val composer_placeholder_interrupt_send: String = "composer_placeholder_interrupt_send"
     const val composer_placeholder_queue: String = "composer_placeholder_queue"
+    const val composer_quick_roles: String = "composer_quick_roles"
     const val composer_slash_commands: String = "composer_slash_commands"
     const val composer_slash_commands_hint: String = "composer_slash_commands_hint"
     const val composer_upload_file: String = "composer_upload_file"
@@ -2160,7 +2162,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1027) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1028) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2339,6 +2341,7 @@ object SkeinStringCatalog {
         put("composer_placeholder_auto_steer", "Send message (auto-steers after this turn)…")
         put("composer_placeholder_interrupt_send", "Interrupt active turn and send now…")
         put("composer_placeholder_queue", "Queue follow-up prompt after this turn…")
+        put("composer_quick_roles", "Roles")
         put("composer_slash_commands", "Slash commands")
         put("composer_slash_commands_hint", "Insert a session slash command")
         put("composer_upload_file", "Upload File")
@@ -3190,7 +3193,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1027) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1028) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3369,6 +3372,7 @@ object SkeinStringCatalog {
         put("composer_placeholder_auto_steer", "直接发送，本轮结束后自动引导…")
         put("composer_placeholder_interrupt_send", "打断当前轮次并立即发送…")
         put("composer_placeholder_queue", "排队，本轮结束后自动发送…")
+        put("composer_quick_roles", "角色")
         put("composer_slash_commands", "斜杠命令")
         put("composer_slash_commands_hint", "插入会话斜杠命令")
         put("composer_upload_file", "上传文件")
