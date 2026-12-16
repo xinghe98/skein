@@ -63,6 +63,37 @@ func assertUsageReactiveHygieneClean(t *testing.T, tt *ui.Tester) {
 	}
 }
 
+// usageHasDrawnSpinnerPixels reports whether the leading icon slot of
+// container paints a spinner arc.
+func usageHasDrawnSpinnerPixels(tt *ui.Tester, container ui.Rect) bool {
+	img := tt.Image()
+	if img == nil || container.W <= 0 || container.H <= 0 {
+		return false
+	}
+	bounds := img.Bounds()
+	x0 := max(bounds.Min.X, int(container.X)+4)
+	x1 := min(bounds.Max.X, int(container.X)+26)
+	y0 := max(bounds.Min.Y, int(container.Y+container.H/2)-8)
+	y1 := min(bounds.Max.Y, int(container.Y+container.H/2)+8)
+	if x1 <= x0 || y1 <= y0 {
+		return false
+	}
+	bg := img.RGBAAt(max(bounds.Min.X, int(container.X)+2), max(bounds.Min.Y, int(container.Y)+2))
+	diff := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			px := img.RGBAAt(x, y)
+			dr := int(px.R) - int(bg.R)
+			dg := int(px.G) - int(bg.G)
+			db := int(px.B) - int(bg.B)
+			if dr*dr+dg*dg+db*db > 120 {
+				diff++
+			}
+		}
+	}
+	return diff >= 8
+}
+
 func TestUsageEntryPoints(t *testing.T) {
 	app := New(Options{
 		Headless:      true,
@@ -312,6 +343,141 @@ func TestUsageViewSampleBilingualFiltersChartAndEmptyState(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("All Hosts") || !tt.HasText("Workstation") || !tt.HasText("BuildBox") {
 		t.Fatalf("expected multi-host filter pills when len(hosts)>1; texts=%v", tt.Texts())
+	}
+
+	assertUsageReactiveHygieneClean(t, tt)
+}
+
+func TestUsageRangeSwitchLoadingHasZeroLayoutShift(t *testing.T) {
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	baseNow := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	tt := ui.NewTesterWith(app.View, 1380, 1200, ui.TesterOptions{Now: baseNow})
+
+	app.openSettings(settingsPageUsage)
+	tt.Frame()
+
+	if app.usageSummary == nil || app.usageSummary.Totals.Turns <= 0 {
+		t.Fatalf("precondition: expected populated sample summary, got %+v", app.usageSummary)
+	}
+
+	loadingText := app.msgs().UsageLoading()
+	refreshBtn := func() ui.AccessInfo {
+		t.Helper()
+		acc, ok := tt.AccessByRole(ui.RoleButton, app.msgs().UsageRefreshBtn())
+		if !ok || acc.Bounds.W <= 0 || acc.Bounds.H <= 0 {
+			t.Fatalf("missing refresh button; access=%v texts=%v", tt.AccessAll(), tt.Texts())
+		}
+		return acc
+	}
+	anchorRect := func(name string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(name)
+		if !ok || r.W <= 0 || r.H <= 0 {
+			t.Fatalf("missing anchor %q; texts=%v", name, tt.Texts())
+		}
+		return r
+	}
+
+	btnIdle := refreshBtn()
+	rangeIdle := anchorRect(app.msgs().UsageRangeToday())
+	kpiIdle := anchorRect(app.msgs().UsageKpiSpend())
+
+	// 1. Refresh above a populated summary: no body loading row, in-place
+	// header spinner, and zero spatial shift for the range bar and KPIs.
+	app.usageRange = protocol.UsageRange7D
+	app.usageLoading = true
+	app.usageErr = ""
+	app.notifyUsage()
+	tt.Frame()
+
+	btnLoading := refreshBtn()
+	if btnLoading.Bounds != btnIdle.Bounds {
+		t.Fatalf("refresh button bounds shifted during loading: idle=%+v loading=%+v", btnIdle.Bounds, btnLoading.Bounds)
+	}
+	if btnLoading.Description != loadingText {
+		t.Fatalf("expected refresh button loading description %q, got %+v", loadingText, btnLoading)
+	}
+	if !usageHasDrawnSpinnerPixels(tt, btnLoading.Bounds) {
+		t.Fatalf("expected drawn spinner pixels inside btn-usage-refresh")
+	}
+	if rangeLoading := anchorRect(app.msgs().UsageRangeToday()); rangeLoading != rangeIdle {
+		t.Fatalf("time-range selector shifted during loading: idle=%+v loading=%+v", rangeIdle, rangeLoading)
+	}
+	if kpiLoading := anchorRect(app.msgs().UsageKpiSpend()); kpiLoading != kpiIdle {
+		t.Fatalf("KPI row shifted during loading: idle=%+v loading=%+v", kpiIdle, kpiLoading)
+	}
+	// The old full-width loading row/card is gone: no status-role loading
+	// element remains in the page body.
+	for _, acc := range tt.AccessAll() {
+		if acc.Role == ui.RoleStatus && acc.Name == loadingText {
+			t.Fatalf("unexpected layout-shifting loading status in page body: %+v", acc)
+		}
+	}
+
+	// Completion restores the same bounds with no snap.
+	app.usageLoading = false
+	app.refreshUsageSummaryAsync()
+	tt.Frame()
+	if btnDone := refreshBtn(); btnDone.Bounds != btnIdle.Bounds {
+		t.Fatalf("refresh button shifted after loading: idle=%+v done=%+v", btnIdle.Bounds, btnDone.Bounds)
+	}
+	if rangeDone := anchorRect(app.msgs().UsageRangeToday()); rangeDone != rangeIdle {
+		t.Fatalf("time-range selector shifted after loading: idle=%+v done=%+v", rangeIdle, rangeDone)
+	}
+	if kpiDone := anchorRect(app.msgs().UsageKpiSpend()); kpiDone != kpiIdle {
+		t.Fatalf("KPI row shifted after loading: idle=%+v done=%+v", kpiIdle, kpiDone)
+	}
+
+	// 2. Empty summary refreshing: the empty card stays mounted instead of
+	// flashing three zeroed KPI cards.
+	app.usageSummary = &protocol.UsageSummaryResult{
+		Range: protocol.UsageRange30D,
+		To:    baseNow,
+	}
+	app.usageRange = protocol.UsageRange30D
+	app.usageLoading = true
+	app.usageErr = ""
+	app.notifyUsage()
+	tt.Frame()
+	if !tt.HasText(app.msgs().UsageEmptyTitle()) {
+		t.Fatalf("expected empty state card to stay mounted while loading; texts=%v", tt.Texts())
+	}
+	for _, zeroed := range []string{"$0.00", app.msgs().UsageKpiTurnsCount(0)} {
+		if tt.HasText(zeroed) {
+			t.Fatalf("zeroed KPI flash %q rendered during empty-summary refresh; texts=%v", zeroed, tt.Texts())
+		}
+	}
+
+	// 3. Cold initial load keeps a dedicated loading card plus header spinner.
+	app.usageSummary = nil
+	app.usageLoading = true
+	app.usageErr = ""
+	app.notifyUsage()
+	tt.Frame()
+	if !tt.HasText(loadingText) {
+		t.Fatalf("expected initial loading card text %q; texts=%v", loadingText, tt.Texts())
+	}
+	coldBtn := refreshBtn()
+	if coldBtn.Description != loadingText {
+		t.Fatalf("expected cold-load header spinner description %q, got %+v", loadingText, coldBtn)
+	}
+	if !usageHasDrawnSpinnerPixels(tt, coldBtn.Bounds) {
+		t.Fatalf("expected drawn spinner pixels inside btn-usage-refresh during cold load")
+	}
+	initialCardFound := false
+	for _, acc := range tt.AccessAll() {
+		if acc.Role == ui.RoleStatus && acc.Name == loadingText && acc.Bounds.W > 100 {
+			initialCardFound = true
+			break
+		}
+	}
+	if !initialCardFound {
+		t.Fatalf("expected dedicated initial loading card during cold load; access=%v", tt.AccessAll())
 	}
 
 	assertUsageReactiveHygieneClean(t, tt)

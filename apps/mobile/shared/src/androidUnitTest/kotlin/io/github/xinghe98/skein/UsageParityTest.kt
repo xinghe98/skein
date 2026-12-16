@@ -34,6 +34,7 @@ import io.github.xinghe98.skein.ui.screens.formatCompactTokens
 import io.github.xinghe98.skein.ui.screens.formatCostUsd
 import io.github.xinghe98.skein.ui.screens.formatModelRatePerMtok
 import io.github.xinghe98.skein.ui.screens.resolveUsageBrand
+import io.github.xinghe98.skein.ui.screens.usageContentTargetAlpha
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -715,6 +716,17 @@ class UsageParityTest {
             assertTrue("Missing en-US value for $key", en.isNotBlank() && en != key)
             assertTrue("Missing zh-CN value for $key", zh.isNotBlank() && zh != key)
         }
+    }
+
+    @Test
+    fun `usage content alpha dims only stale-while-revalidate refreshes`() {
+        // Idle with and without data: fully opaque.
+        assertEquals(1f, usageContentTargetAlpha(loading = false, hasSummary = false), 0f)
+        assertEquals(1f, usageContentTargetAlpha(loading = false, hasSummary = true), 0f)
+        // Cold initial load has no prior data to dim.
+        assertEquals(1f, usageContentTargetAlpha(loading = true, hasSummary = false), 0f)
+        // Only a refresh above already-shown data dims, in place.
+        assertEquals(0.58f, usageContentTargetAlpha(loading = true, hasSummary = true), 0f)
     }
 
     @Test

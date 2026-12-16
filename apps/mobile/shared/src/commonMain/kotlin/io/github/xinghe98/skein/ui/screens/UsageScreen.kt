@@ -1,8 +1,10 @@
 package io.github.xinghe98.skein.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,8 +34,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,7 +50,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,8 +93,10 @@ import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
+import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
+import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
@@ -273,6 +280,13 @@ private val UsageHarnessOptions = listOf(
     ProtocolConstants.HARNESS_DROID to SkeinStr.harness_droid,
 )
 
+/**
+ * Stale-while-revalidate content opacity: dim only when refreshing with prior data shown.
+ * Cold initial loads and idle states keep full opacity, matching desktop.
+ */
+internal fun usageContentTargetAlpha(loading: Boolean, hasSummary: Boolean): Float =
+    if (loading && hasSummary) 0.58f else 1f
+
 @Composable
 fun UsageScreen(
     uiState: SkeinUiState,
@@ -282,6 +296,12 @@ fun UsageScreen(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val summary = uiState.usageSummary
+    val reducedMotion = rememberReducedMotion()
+    val contentAlpha by animateFloatAsState(
+        targetValue = usageContentTargetAlpha(uiState.usageLoading, summary != null),
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "usage-content-alpha",
+    )
     val existingSessionIds = remember(uiState.sessions) {
         uiState.sessions.mapTo(HashSet()) { it.id }
     }
@@ -318,30 +338,13 @@ fun UsageScreen(
                     title = skeinString(SkeinStr.usage_title),
                     subtitle = skeinString(SkeinStr.usage_subtitle),
                     actions = {
-                        SkeinTonalCircleButton(
-                            icon = Icons.Outlined.Refresh,
-                            contentDescription = skeinString(SkeinStr.usage_action_refresh),
-                            onClick = actions.onRefreshUsage,
-                            enabled = !uiState.usageLoading && !uiState.isUsageRefreshLocked,
-                            size = 32.dp,
-                            iconSize = 16.dp,
+                        UsageRefreshHeaderButton(
+                            loading = uiState.usageLoading,
+                            enabled = !uiState.isUsageRefreshLocked,
+                            onRefresh = actions.onRefreshUsage,
                         )
                     },
                 )
-            }
-
-            if (uiState.usageLoading && summary != null) {
-                item(key = "usage-refresh-progress") {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .height(2.dp)
-                            .clip(CircleShape),
-                        color = colors.activeControlTint,
-                        trackColor = tokens.sliderTrackBg,
-                    )
-                }
             }
 
             // Time range selector
@@ -486,12 +489,15 @@ fun UsageScreen(
                     }
                 }
             } else if (summary == null || summary.totals.turns <= 0L) {
-                if (usageError.isNullOrBlank()) {
+                // Keep the empty state mounted while a refresh is in flight so
+                // zeroed KPI cards never flash in behind it.
+                if (summary != null || usageError.isNullOrBlank()) {
                     item(key = "usage-empty") {
                         SkeinEmptyState(
                             icon = Icons.Outlined.BarChart,
                             title = skeinString(SkeinStr.usage_empty_title),
                             body = skeinString(SkeinStr.usage_empty_body),
+                            modifier = Modifier.graphicsLayer { alpha = contentAlpha },
                         )
                     }
                 }
@@ -500,7 +506,9 @@ fun UsageScreen(
                 item(key = "usage-kpis") {
                     UsageHeroKpiGrid(
                         summary = summary,
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .graphicsLayer { alpha = contentAlpha },
                     )
                 }
 
@@ -511,7 +519,9 @@ fun UsageScreen(
                             daily = summary.daily,
                             metric = uiState.usageChartMetric,
                             onSelectMetric = actions.onSelectUsageChartMetric,
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp)
+                                .graphicsLayer { alpha = contentAlpha },
                         )
                     }
                 }
@@ -522,11 +532,15 @@ fun UsageScreen(
                         SkeinSectionHeader(
                             title = skeinString(SkeinStr.usage_section_models),
                             count = summary.byModel.size,
+                            modifier = Modifier.graphicsLayer { alpha = contentAlpha },
                         )
                     }
                     item(key = "usage-models-group") {
                         val palette = tokens.identityPalette
-                        SkeinSegmentedGroup(count = summary.byModel.size) { idx, shape ->
+                        SkeinSegmentedGroup(
+                            count = summary.byModel.size,
+                            modifier = Modifier.graphicsLayer { alpha = contentAlpha },
+                        ) { idx, shape ->
                             val item = summary.byModel[idx]
                             val barColor = if (palette.isNotEmpty()) {
                                 palette[idx % palette.size]
@@ -548,11 +562,15 @@ fun UsageScreen(
                         SkeinSectionHeader(
                             title = skeinString(SkeinStr.usage_section_harnesses),
                             count = summary.byHarness.size,
+                            modifier = Modifier.graphicsLayer { alpha = contentAlpha },
                         )
                     }
                     item(key = "usage-harnesses-group") {
                         val palette = tokens.identityPalette
-                        SkeinSegmentedGroup(count = summary.byHarness.size) { idx, shape ->
+                        SkeinSegmentedGroup(
+                            count = summary.byHarness.size,
+                            modifier = Modifier.graphicsLayer { alpha = contentAlpha },
+                        ) { idx, shape ->
                             val item = summary.byHarness[idx]
                             val barColor = if (palette.isNotEmpty()) {
                                 palette[idx % palette.size]
@@ -574,11 +592,15 @@ fun UsageScreen(
                         SkeinSectionHeader(
                             title = skeinString(SkeinStr.usage_section_projects),
                             count = summary.byProject.size,
+                            modifier = Modifier.graphicsLayer { alpha = contentAlpha },
                         )
                     }
                     item(key = "usage-projects-group") {
                         val palette = tokens.identityPalette
-                        SkeinSegmentedGroup(count = summary.byProject.size) { idx, shape ->
+                        SkeinSegmentedGroup(
+                            count = summary.byProject.size,
+                            modifier = Modifier.graphicsLayer { alpha = contentAlpha },
+                        ) { idx, shape ->
                             val item = summary.byProject[idx]
                             val project = projectsById[item.projectId]
                             val barColor = if (palette.isNotEmpty()) {
@@ -603,10 +625,14 @@ fun UsageScreen(
                         SkeinSectionHeader(
                             title = skeinString(SkeinStr.usage_section_sessions),
                             count = summary.recentSessions.size,
+                            modifier = Modifier.graphicsLayer { alpha = contentAlpha },
                         )
                     }
                     item(key = "usage-sessions-group") {
-                        SkeinSegmentedGroup(count = summary.recentSessions.size) { idx, shape ->
+                        SkeinSegmentedGroup(
+                            count = summary.recentSessions.size,
+                            modifier = Modifier.graphicsLayer { alpha = contentAlpha },
+                        ) { idx, shape ->
                             val sess = summary.recentSessions[idx]
                             val canOpen = sess.sessionId.isNotBlank() && sess.sessionId in existingSessionIds
                             UsageRecentSessionRow(
@@ -632,6 +658,60 @@ fun UsageScreen(
         }
 
         SkeinStatusBarScrim(scrolled = scrolled, color = SkeinTheme.paneCanvas)
+    }
+}
+
+/**
+ * Header refresh action with a fixed `32.dp` circular footprint in both states:
+ * the icon button at rest and an in-place progress spinner while loading, so
+ * the header never shifts when a refresh starts or finishes.
+ */
+@Composable
+private fun UsageRefreshHeaderButton(
+    loading: Boolean,
+    enabled: Boolean,
+    onRefresh: () -> Unit,
+) {
+    if (!loading) {
+        SkeinTonalCircleButton(
+            icon = Icons.Outlined.Refresh,
+            contentDescription = skeinString(SkeinStr.usage_action_refresh),
+            onClick = onRefresh,
+            enabled = enabled,
+            size = 32.dp,
+            iconSize = 16.dp,
+        )
+        return
+    }
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    val loadingDescription = skeinString(SkeinStr.usage_loading)
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(tokens.secondaryBtnBg)
+            .border(0.75.dp, colors.activeControlTint.copy(alpha = 0.45f), CircleShape)
+            .semantics { contentDescription = loadingDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (reducedMotion) {
+            CircularProgressIndicator(
+                progress = { 1f / 3f },
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 1.8.dp,
+                color = colors.activeControlTint,
+                trackColor = tokens.sliderTrackBg,
+            )
+        } else {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 1.8.dp,
+                color = colors.activeControlTint,
+                trackColor = tokens.sliderTrackBg,
+            )
+        }
     }
 }
 

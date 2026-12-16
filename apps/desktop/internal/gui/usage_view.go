@@ -348,7 +348,13 @@ func (app *App) renderSettingsUsagePage(_ ThemeSpec) {
 		refreshBtn := ui.ButtonBase().Key("btn-usage-refresh").
 			Group().
 			Label(m.UsageRefreshBtn()).
-			Tooltip(m.UsageRefreshBtn()).
+			Tooltip(func() string {
+				app.usageRev.Get()
+				if app.usageLoading {
+					return m.UsageLoading()
+				}
+				return m.UsageRefreshBtn()
+			}).
 			KeepFocus().
 			Disabled(func() bool {
 				app.usageRev.Get()
@@ -367,20 +373,69 @@ func (app *App) renderSettingsUsagePage(_ ThemeSpec) {
 				s.Background(s.Palette.Surface),
 				s.BorderColor(func() s.Color {
 					app.themeRev.Get()
+					app.usageRev.Get()
+					if app.usageLoading {
+						return app.currentTheme().UI.Accent.Alpha(0.45)
+					}
 					return app.currentTheme().Tokens.HairlineBorder
 				}),
 				s.Cursor(s.CursorPointer),
+				s.When(func() bool {
+					app.usageRev.Get()
+					app.shellRev.Get()
+					app.overlayRev.Get()
+					return app.usageLoading || app.isUsageRefreshLocked()
+				}, s.Cursor(s.CursorDefault)),
+				s.Opacity(func() float32 {
+					app.usageRev.Get()
+					app.shellRev.Get()
+					app.overlayRev.Get()
+					if !app.usageLoading && app.isUsageRefreshLocked() {
+						return 0.45
+					}
+					return 1
+				}),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
 				s.Pressed(s.Background(s.Palette.SurfacePressed)),
 				transitionInteractiveColors().attr(),
 			)
 		refreshBtn.Children(func() {
-			ui.Icon(iconRefreshCw).Style(
-				s.Width(14),
-				s.Height(14),
-				s.TextColor(s.Palette.TextMuted),
-				s.GroupHover(s.TextColor(s.Palette.Text)),
-			)
+			c := ui.Current()
+			type usageRefreshIconKey struct {
+				loading      bool
+				animate      bool
+				reduceMotion bool
+				themeRev     uint64
+			}
+			ui.DynamicOn(func() usageRefreshIconKey {
+				app.usageRev.Get()
+				return usageRefreshIconKey{
+					loading:      app.usageLoading,
+					animate:      app.shouldAnimateThinkingIn(c),
+					reduceMotion: c != nil && c.Preferences().ReduceMotion,
+					themeRev:     app.themeRev.Get(),
+				}
+			}, func(k usageRefreshIconKey) {
+				if k.loading {
+					renderInlineSpinnerBox(
+						"usage-refresh-spinner",
+						14,
+						s.Palette.Accent,
+						s.Palette.TextMuted,
+						m.UsageLoading(),
+						k.animate,
+						k.reduceMotion,
+					)
+					return
+				}
+				ui.Icon(iconRefreshCw).Style(
+					s.Width(14),
+					s.Height(14),
+					s.NoShrink(true),
+					s.TextColor(s.Palette.TextMuted),
+					s.GroupHover(s.TextColor(s.Palette.Text)),
+				)
+			})
 			ui.Text(m.UsageRefreshBtn()).Style(
 				s.FontSize(12),
 				s.FontWeight(600),
@@ -543,142 +598,188 @@ func (app *App) renderSettingsUsagePage(_ ThemeSpec) {
 		})
 	})
 
-	// Reactive Usage Data Body
+	// Error banner above the stable data body: alerts stay at full opacity
+	// while stale data beneath revalidates.
 	ui.Dynamic(func() {
 		app.usageRev.Get()
 		app.themeRev.Get()
 		app.settingsRev.Get()
 		app.shellRev.Get()
-
+		if app.usageErr == "" {
+			return
+		}
 		spec := app.currentTheme()
 		m := app.msgs()
-		summary := app.usageSummary
-
-		// Error banner
-		if app.usageErr != "" {
-			ui.Row().Key("usage-error-banner").
-				Role(ui.RoleAlert).
-				Style(
-					s.Width(s.Fill),
-					s.Padding(SpaceSnug, Space3),
-					s.Gap(Space2),
-					s.Align(s.Center),
-					s.Radius(RadiusLG),
-					s.BorderWidth(1),
-					s.Background(spec.BadgeDeletion.Alpha(0.12)),
-					s.BorderColor(spec.BadgeDeletion.Alpha(0.55)),
-					transitionInlineBanner().attr(),
-				).
-				Children(func() {
-					ui.Text(m.UsageErrorPrefix(app.usageErr)).Style(
-						s.FontSize(12),
-						s.TextColor(spec.BadgeDeletion),
-						s.Grow(1),
-						s.MinWidth(0),
-					)
-				})
-		}
-
-		// Subtle loading indicator
-		if app.usageLoading {
-			ui.Row().Key("usage-loading-indicator").
-				Role(ui.RoleStatus).
-				Style(
-					s.Width(s.Fill),
-					s.Padding(Space2, Space3),
-					s.Align(s.Center),
-					s.Gap(Space2),
-					s.Radius(RadiusLG),
-					s.Background(s.Palette.Surface),
-					s.BorderWidth(1),
-					s.BorderColor(spec.Tokens.HairlineBorder),
-				).
-				Children(func() {
-					ui.Text(m.UsageLoading()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-				})
-		}
-
-		// Empty state card
-		if !app.usageLoading && (summary == nil || summary.Totals.Turns == 0) {
-			isFiltered := app.usageHarnessFilter != "" || app.usageHostFilter != ""
-			title := m.UsageEmptyTitle()
-			desc := m.UsageEmptyDesc()
-			if isFiltered {
-				title = m.UsageEmptyFilteredTitle()
-				desc = m.UsageEmptyFilteredDesc()
-			}
-			ui.Column().Key("usage-empty-card").
-				Style(
-					s.Width(s.Fill),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Padding(Space6, Space5),
-					s.Gap(Space2),
-					s.Radius(RadiusXL),
-					s.Background(s.Palette.Surface),
-					s.BorderWidth(1),
-					s.BorderColor(spec.Tokens.HairlineBorder),
-				).
-				Children(func() {
-					ui.Icon(iconBarChart3).Style(
-						s.Width(24),
-						s.Height(24),
-						s.TextColor(s.Palette.TextMuted),
-					)
-					ui.Text(title).Style(
-						s.FontSize(14),
-						s.FontWeight(s.Bold),
-						s.TextColor(s.Palette.Text),
-						s.TextAlign(s.Center),
-					)
-					ui.Text(desc).Style(
-						s.FontSize(12),
-						s.TextColor(s.Palette.TextMuted),
-						s.MaxWidth(460),
-						s.TextAlign(s.Center),
-					)
-				})
-			ui.Text(m.UsageFootnote()).Key("usage-footnote").
-				Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Padding(0, Space1))
-			return
-		}
-
-		if summary == nil {
-			return
-		}
-
-		// 1. Three Hero KPI Cards
-		app.renderUsageHeroKPIRow(spec, m, summary)
-
-		// 2. Daily Activity Bar Chart Card
-		if len(summary.Daily) > 0 {
-			app.renderUsageDailyChartCard(spec, m, summary.Daily)
-		}
-
-		// 3. By Model Section
-		if len(summary.ByModel) > 0 {
-			app.renderUsageByModelSection(spec, m, summary.ByModel)
-		}
-
-		// 4. By Harness Section
-		if len(summary.ByHarness) > 0 {
-			app.renderUsageByHarnessSection(spec, m, summary)
-		}
-
-		// 5. By Project Section
-		if len(summary.ByProject) > 0 {
-			app.renderUsageByProjectSection(spec, m, summary)
-		}
-
-		// 6. Recent Sessions Section
-		if len(summary.RecentSessions) > 0 {
-			app.renderUsageRecentSessionsSection(spec, m, summary.RecentSessions)
-		}
-
-		// 7. Offline Transparency Footnote
-		ui.Text(m.UsageFootnote()).Key("usage-footnote").
-			Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Padding(0, Space1))
+		ui.Row().Key("usage-error-banner").
+			Role(ui.RoleAlert).
+			Style(
+				s.Width(s.Fill),
+				s.Padding(SpaceSnug, Space3),
+				s.Gap(Space2),
+				s.Align(s.Center),
+				s.Radius(RadiusLG),
+				s.BorderWidth(1),
+				s.Background(spec.BadgeDeletion.Alpha(0.12)),
+				s.BorderColor(spec.BadgeDeletion.Alpha(0.55)),
+				transitionInlineBanner().attr(),
+			).
+			Children(func() {
+				ui.Text(m.UsageErrorPrefix(app.usageErr)).Style(
+					s.FontSize(12),
+					s.TextColor(spec.BadgeDeletion),
+					s.Grow(1),
+					s.MinWidth(0),
+				)
+			})
 	})
+
+	// Stable data body: a refresh dims the already-shown data in place
+	// (paint-only opacity, zero spatial shift) while the header spinner
+	// signals progress.
+	ui.Column().Key("usage-data-body").
+		Style(
+			s.Width(s.Fill),
+			s.Gap(24),
+			s.Opacity(func() float32 {
+				app.usageRev.Get()
+				if app.usageLoading && app.usageSummary != nil {
+					return 0.58
+				}
+				return 1
+			}),
+			transitionOpacityFast().attr(),
+		).
+		Children(func() {
+			ui.Dynamic(func() {
+				app.usageRev.Get()
+				app.themeRev.Get()
+				app.settingsRev.Get()
+				app.shellRev.Get()
+
+				spec := app.currentTheme()
+				m := app.msgs()
+				summary := app.usageSummary
+
+				// Cold initial load: the only dedicated loading card, since
+				// there is no prior summary to keep shown.
+				if summary == nil && app.usageLoading {
+					c := ui.Current()
+					ui.Row().Key("usage-loading-card").
+						Role(ui.RoleStatus).
+						Style(
+							s.Width(s.Fill),
+							s.Padding(Space4, Space4),
+							s.Gap(Space3),
+							s.Align(s.Center),
+							s.Radius(RadiusXL),
+							s.Background(s.Palette.Surface),
+							s.BorderWidth(1),
+							s.BorderColor(spec.Tokens.HairlineBorder),
+						).
+						Children(func() {
+							renderInlineSpinnerBox(
+								"usage-initial-spinner",
+								16,
+								s.Palette.Accent,
+								s.Palette.TextMuted,
+								"",
+								app.shouldAnimateThinkingIn(c),
+								c != nil && c.Preferences().ReduceMotion,
+							)
+							ui.Text(m.UsageLoading()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+						})
+					renderUsageFootnote(m)
+					return
+				}
+
+				// Empty state stays mounted during revalidation so zeroed KPI
+				// cards never flash in behind a refresh.
+				if summary == nil || summary.Totals.Turns == 0 {
+					// Avoid a misleading empty state when the initial RPC errored.
+					if summary == nil && app.usageErr != "" {
+						renderUsageFootnote(m)
+						return
+					}
+					isFiltered := app.usageHarnessFilter != "" || app.usageHostFilter != ""
+					title := m.UsageEmptyTitle()
+					desc := m.UsageEmptyDesc()
+					if isFiltered {
+						title = m.UsageEmptyFilteredTitle()
+						desc = m.UsageEmptyFilteredDesc()
+					}
+					ui.Column().Key("usage-empty-card").
+						Style(
+							s.Width(s.Fill),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Padding(Space6, Space5),
+							s.Gap(Space2),
+							s.Radius(RadiusXL),
+							s.Background(s.Palette.Surface),
+							s.BorderWidth(1),
+							s.BorderColor(spec.Tokens.HairlineBorder),
+						).
+						Children(func() {
+							ui.Icon(iconBarChart3).Style(
+								s.Width(24),
+								s.Height(24),
+								s.TextColor(s.Palette.TextMuted),
+							)
+							ui.Text(title).Style(
+								s.FontSize(14),
+								s.FontWeight(s.Bold),
+								s.TextColor(s.Palette.Text),
+								s.TextAlign(s.Center),
+							)
+							ui.Text(desc).Style(
+								s.FontSize(12),
+								s.TextColor(s.Palette.TextMuted),
+								s.MaxWidth(460),
+								s.TextAlign(s.Center),
+							)
+						})
+					renderUsageFootnote(m)
+					return
+				}
+
+				// 1. Three Hero KPI Cards
+				app.renderUsageHeroKPIRow(spec, m, summary)
+
+				// 2. Daily Activity Bar Chart Card
+				if len(summary.Daily) > 0 {
+					app.renderUsageDailyChartCard(spec, m, summary.Daily)
+				}
+
+				// 3. By Model Section
+				if len(summary.ByModel) > 0 {
+					app.renderUsageByModelSection(spec, m, summary.ByModel)
+				}
+
+				// 4. By Harness Section
+				if len(summary.ByHarness) > 0 {
+					app.renderUsageByHarnessSection(spec, m, summary)
+				}
+
+				// 5. By Project Section
+				if len(summary.ByProject) > 0 {
+					app.renderUsageByProjectSection(spec, m, summary)
+				}
+
+				// 6. Recent Sessions Section
+				if len(summary.RecentSessions) > 0 {
+					app.renderUsageRecentSessionsSection(spec, m, summary.RecentSessions)
+				}
+
+				// 7. Offline Transparency Footnote
+				renderUsageFootnote(m)
+			})
+		})
+}
+
+// renderUsageFootnote draws the shared offline-transparency footnote.
+func renderUsageFootnote(m locales.Messages) {
+	ui.Text(m.UsageFootnote()).Key("usage-footnote").
+		Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Padding(0, Space1))
 }
 
 func (app *App) renderUsageHeroKPIRow(spec ThemeSpec, m locales.Messages, summary *protocol.UsageSummaryResult) {

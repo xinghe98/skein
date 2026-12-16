@@ -77,6 +77,18 @@ func transitionInteractiveColors() motionTransition {
 	}
 }
 
+// transitionOpacityFast smoothly interpolates paint-only opacity changes
+// (e.g. stale-while-revalidate content dimming) with zero spatial shift.
+func transitionOpacityFast() motionTransition {
+	return motionTransition{
+		Opacity: true,
+		Animation: ui.Animation{
+			Duration: MotionDurationMicro,
+			Ease:     ui.EaseOut,
+		},
+	}
+}
+
 // transitionCardInteractive smoothly interpolates card background/border colors
 // in Oklab space alongside paint-only GPU pose transforms (such as tactile press
 // scale detents). MyGo automatically disables spatial pose under OS ReduceMotion
