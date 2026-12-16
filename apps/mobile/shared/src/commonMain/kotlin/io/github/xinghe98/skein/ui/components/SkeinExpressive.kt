@@ -120,6 +120,10 @@ import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
+import io.github.xinghe98.skein.ui.theme.Space5
+import io.github.xinghe98.skein.ui.theme.Space6
+import io.github.xinghe98.skein.ui.theme.SpaceSnug
+import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.WcagAaMinContrast
 import io.github.xinghe98.skein.ui.theme.ensureContrastOnSurfaces
 import io.github.xinghe98.skein.ui.theme.mixOklab
@@ -1954,7 +1958,7 @@ fun SkeinStatusBannerPill(
 }
 
 /**
- * Clean empty state (icon + expressive title + optional body + optional pill action).
+ * Clean empty state (mascot or icon + expressive title + optional body + optional pill action).
  */
 @Composable
 fun SkeinEmptyState(
@@ -1962,48 +1966,68 @@ fun SkeinEmptyState(
     title: String,
     modifier: Modifier = Modifier,
     body: String? = null,
+    mascot: SkeinMascot? = SkeinMascot.Empty,
     action: (@Composable () -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 32.dp, vertical = 48.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+    val windowHeightDp = LocalSkeinWindowHeightDp.current
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(colors.surfaceInset)
-                .border(0.5.dp, SkeinTheme.tokens.hairlineBorder, RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colors.textMuted,
-                modifier = Modifier.size(22.dp),
-            )
-        }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            color = colors.text,
-            textAlign = TextAlign.Center,
+        val localMaxHeight = if (constraints.hasBoundedHeight) maxHeight.value else null
+        val showMascot = shouldShowMascot(
+            mascot = mascot,
+            availableHeightDp = localMaxHeight,
+            windowHeightDp = windowHeightDp,
         )
-        if (!body.isNullOrBlank()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = Space6,
+                    vertical = if (showMascot) Space5 else 48.dp,
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(SpaceSnug),
+        ) {
+            if (showMascot && mascot != null) {
+                SkeinMascotImage(mascot = mascot)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceInset)
+                        .border(0.5.dp, SkeinTheme.tokens.hairlineBorder, RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
             Text(
-                text = body,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textMuted,
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.text,
                 textAlign = TextAlign.Center,
             )
-        }
-        if (action != null) {
-            Spacer(Modifier.height(6.dp))
-            action()
+            if (!body.isNullOrBlank()) {
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textMuted,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            if (action != null) {
+                Spacer(Modifier.height(SpaceTight))
+                action()
+            }
         }
     }
 }

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -103,6 +106,73 @@ func TestResizePreservesFlatColor(t *testing.T) {
 	for _, xy := range [][2]int{{0, 0}, {47, 47}, {24, 24}} {
 		if c := out.NRGBAAt(xy[0], xy[1]); c != (color.NRGBA{10, 200, 90, 255}) {
 			t.Fatalf("pixel %v = %v, want unchanged flat color", xy, c)
+		}
+	}
+}
+
+func TestSyncMascotsCopiesByteForByte(t *testing.T) {
+	root := t.TempDir()
+	srcDir := filepath.Join(root, filepath.FromSlash(mascotSrcDir))
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantWelcome := []byte("png-welcome-bytes")
+	wantEmpty := []byte("png-empty-bytes")
+	if err := os.WriteFile(filepath.Join(srcDir, "welcome.png"), wantWelcome, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "empty.png"), wantEmpty, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := syncMascots(root); err != nil {
+		t.Fatalf("syncMascots failed: %v", err)
+	}
+
+	checks := []struct {
+		rel  string
+		want []byte
+	}{
+		{desktopMascotDir + "/welcome.png", wantWelcome},
+		{desktopMascotDir + "/empty.png", wantEmpty},
+		{mobileMascotDir + "/mascot_welcome.png", wantWelcome},
+		{mobileMascotDir + "/mascot_empty.png", wantEmpty},
+	}
+	for _, tc := range checks {
+		got, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(tc.rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", tc.rel, err)
+		}
+		if !bytes.Equal(got, tc.want) {
+			t.Errorf("%s bytes mismatch", tc.rel)
+		}
+	}
+}
+
+func TestMascotCopiesMatchDesignSource(t *testing.T) {
+	root := filepath.Join("..", "..")
+	copies, err := mascotCopies(root)
+	if err != nil {
+		t.Fatalf("mascotCopies: %v", err)
+	}
+	seenSrc := map[string]bool{}
+	for _, c := range copies {
+		seenSrc[c.src] = true
+		srcBytes, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(c.src)))
+		if err != nil {
+			t.Fatalf("read source %s: %v", c.src, err)
+		}
+		dstBytes, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(c.dst)))
+		if err != nil {
+			t.Fatalf("read copy %s (run `go run ./cmd/skein-icongen`): %v", c.dst, err)
+		}
+		if !bytes.Equal(srcBytes, dstBytes) {
+			t.Errorf("%s differs from canonical source %s; run `go run ./cmd/skein-icongen`", c.dst, c.src)
+		}
+	}
+	for _, required := range []string{"design/mascot/welcome.png", "design/mascot/empty.png"} {
+		if !seenSrc[required] {
+			t.Errorf("missing required mascot source %s", required)
 		}
 	}
 }

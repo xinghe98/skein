@@ -951,14 +951,15 @@ func (m_app *App) renderZeroProjectEmptyState(_ ThemeSpec) {
 					Style(
 						s.Width(460),
 						s.MaxWidth(s.Percent(92)),
-						s.Padding(28, 32),
-						s.Gap(14),
+						s.Padding(Space5, Space6),
+						s.Gap(Space3),
 						s.Background(s.Palette.Surface),
 						s.BorderWidth(1),
 						s.BorderColor(s.Palette.Border),
-						s.Radius(12),
+						s.Radius(RadiusXL),
 					).
 					Children(func() {
+						renderCenteredMascotIfRoom(mascotWelcome, mascotLandingHeightDp, mascotLandingMinHeightDp)
 						ui.Text(func() string {
 							m_app.shellRev.Get()
 							return m_app.msgs().EmptyLandingTitle()

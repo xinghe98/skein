@@ -911,6 +911,7 @@ fun WorkspaceArtifactPreviewModal(
                                     icon = Icons.Outlined.BrokenImage,
                                     title = skeinString(SkeinStr.image_preview_unavailable),
                                     body = filePath,
+                                    mascot = null,
                                 )
                             }
                         }
@@ -1024,6 +1025,7 @@ fun WorkspaceArtifactPreviewModal(
                                     icon = Icons.Outlined.Description,
                                     title = skeinString(SkeinStr.table_preview_empty),
                                     body = filePath,
+                                    mascot = null,
                                 )
                             }
                         }

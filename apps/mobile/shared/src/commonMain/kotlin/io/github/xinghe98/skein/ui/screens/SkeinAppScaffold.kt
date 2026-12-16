@@ -86,9 +86,11 @@ import io.github.xinghe98.skein.state.SettingsCategory
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.ui.components.LocalSkeinWindowHeightDp
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinFloatingNavBar
 import io.github.xinghe98.skein.ui.components.SkeinFloatingNavItem
+import io.github.xinghe98.skein.ui.components.SkeinMascot
 import io.github.xinghe98.skein.ui.components.SkeinNavIconKind
 import io.github.xinghe98.skein.ui.components.SkeinNavTabGlyph
 import io.github.xinghe98.skein.ui.components.SkeinPill
@@ -184,76 +186,78 @@ fun SkeinAppScaffold(
             }
         }
 
-        if (isExpandedLayout) {
-            ExpandedSkeinShell(
-                uiState = uiState,
-                actions = actions,
-                reviewPanelOpen = reviewPanelOpen,
-                onToggleReviewPanel = { reviewPanelOpen = !reviewPanelOpen },
-                onCloseWorkspace = onCloseWorkspace,
-            )
-        } else {
-            CompactPhoneShell(
-                uiState = uiState,
-                actions = actions,
-                onCloseWorkspace = onCloseWorkspace,
-            )
-        }
+        CompositionLocalProvider(LocalSkeinWindowHeightDp provides maxHeight.value) {
+            if (isExpandedLayout) {
+                ExpandedSkeinShell(
+                    uiState = uiState,
+                    actions = actions,
+                    reviewPanelOpen = reviewPanelOpen,
+                    onToggleReviewPanel = { reviewPanelOpen = !reviewPanelOpen },
+                    onCloseWorkspace = onCloseWorkspace,
+                )
+            } else {
+                CompactPhoneShell(
+                    uiState = uiState,
+                    actions = actions,
+                    onCloseWorkspace = onCloseWorkspace,
+                )
+            }
 
-        // Real-Time App Self-Update Banner (top-center, yields z-order to security dialog)
-        AnimatedVisibility(
-            visible = showUpdateBanner,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .widthIn(max = 640.dp)
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(top = 64.dp, start = Space3, end = Space3),
-            enter = slideInVertically(
-                animationSpec = SkeinMotion.intOffsetSpatialSpec(reducedMotion),
-                initialOffsetY = { -it },
-            ) + fadeIn(SkeinMotion.fastEffectsSpec(reducedMotion)),
-            exit = slideOutVertically(
-                animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-                targetOffsetY = { -it },
-            ) + fadeOut(SkeinMotion.fastEffectsSpec(reducedMotion)),
-        ) {
-            AppUpdateFloatingBanner(
-                updateState = lastUpdateState,
-                actions = actions,
-            )
-        }
+            // Real-Time App Self-Update Banner (top-center, yields z-order to security dialog)
+            AnimatedVisibility(
+                visible = showUpdateBanner,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(top = 64.dp, start = Space3, end = Space3),
+                enter = slideInVertically(
+                    animationSpec = SkeinMotion.intOffsetSpatialSpec(reducedMotion),
+                    initialOffsetY = { -it },
+                ) + fadeIn(SkeinMotion.fastEffectsSpec(reducedMotion)),
+                exit = slideOutVertically(
+                    animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                    targetOffsetY = { -it },
+                ) + fadeOut(SkeinMotion.fastEffectsSpec(reducedMotion)),
+            ) {
+                AppUpdateFloatingBanner(
+                    updateState = lastUpdateState,
+                    actions = actions,
+                )
+            }
 
-        // Global Zeron-aligned Toast Stack (bottom-end on tablet, bottom-center above chrome on phone)
-        val toastBottomInset = when {
-            isExpandedLayout -> Space4
-            uiState.detailRoute == null && uiState.draftSession == null -> 84.dp
-            uiState.detailRoute is DetailRoute.ThreadTimeline || uiState.draftSession != null -> 92.dp
-            else -> Space4
-        }
-        if (uiState.securityAlert == null) {
-            SkeinToastHost(
-                toasts = uiState.toasts,
-                isExpandedLayout = isExpandedLayout,
-                bottomInset = toastBottomInset,
-                onDismiss = actions.onDismissToast,
-                modifier = Modifier.align(
-                    if (isExpandedLayout) Alignment.BottomEnd else Alignment.BottomCenter,
-                ),
-            )
-        }
+            // Global Zeron-aligned Toast Stack (bottom-end on tablet, bottom-center above chrome on phone)
+            val toastBottomInset = when {
+                isExpandedLayout -> Space4
+                uiState.detailRoute == null && uiState.draftSession == null -> 84.dp
+                uiState.detailRoute is DetailRoute.ThreadTimeline || uiState.draftSession != null -> 92.dp
+                else -> Space4
+            }
+            if (uiState.securityAlert == null) {
+                SkeinToastHost(
+                    toasts = uiState.toasts,
+                    isExpandedLayout = isExpandedLayout,
+                    bottomInset = toastBottomInset,
+                    onDismiss = actions.onDismissToast,
+                    modifier = Modifier.align(
+                        if (isExpandedLayout) Alignment.BottomEnd else Alignment.BottomCenter,
+                    ),
+                )
+            }
 
-        // Global Quick Picker Search Overlay (smooth scale + fade transition)
-        AnimatedVisibility(
-            visible = uiState.quickPickerOpen,
-            modifier = Modifier.fillMaxSize(),
-            enter = SkeinMotion.modalOverlayEnter(reducedMotion),
-            exit = SkeinMotion.modalOverlayExit(reducedMotion),
-        ) {
-            QuickPickerModal(
-                uiState = uiState,
-                actions = actions,
-            )
+            // Global Quick Picker Search Overlay (smooth scale + fade transition)
+            AnimatedVisibility(
+                visible = uiState.quickPickerOpen,
+                modifier = Modifier.fillMaxSize(),
+                enter = SkeinMotion.modalOverlayEnter(reducedMotion),
+                exit = SkeinMotion.modalOverlayExit(reducedMotion),
+            ) {
+                QuickPickerModal(
+                    uiState = uiState,
+                    actions = actions,
+                )
+            }
         }
     }
 
@@ -993,6 +997,7 @@ private fun ExpandedEmptyWorkspace(
             body = skeinString(
                 if (hasProjects) SkeinStr.sessions_empty else SkeinStr.project_empty_landing_body,
             ),
+            mascot = SkeinMascot.Welcome,
             modifier = Modifier.widthIn(max = 420.dp),
             action = {
                 Button(

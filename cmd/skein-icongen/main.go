@@ -1,5 +1,6 @@
 // Command skein-icongen derives every platform app-icon asset from the single
-// master illustration at design/logo/skein-master.png.
+// master illustration at design/logo/skein-master.png and mirrors the canonical
+// mascot illustrations from design/mascot/*.png into desktop and mobile assets.
 //
 // The master is a square, full-bleed cel-shaded illustration (>= 1024 px).
 // From it the tool writes:
@@ -10,7 +11,10 @@
 //   - Android: adaptive-icon foregrounds (the illustration fills the 72 dp
 //     visible viewport of the 108 dp layer), legacy square and round launcher
 //     icons, and the adaptive background color sampled from the master's top
-//     edge so the parallax margin blends in.
+//     edge so the parallax margin blends in;
+//   - mascot illustrations: byte-for-byte copies of design/mascot/*.png to
+//     apps/desktop/internal/gui/mascot/<name>.png and
+//     apps/mobile/shared/src/commonMain/composeResources/drawable/mascot_<name>.png.
 //
 // Usage (from the repository root):
 //
@@ -35,11 +39,15 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 const (
-	masterPath = "design/logo/skein-master.png"
-	androidRes = "apps/mobile/androidApp/src/main/res"
+	masterPath       = "design/logo/skein-master.png"
+	androidRes       = "apps/mobile/androidApp/src/main/res"
+	mascotSrcDir     = "design/mascot"
+	desktopMascotDir = "apps/desktop/internal/gui/mascot"
+	mobileMascotDir  = "apps/mobile/shared/src/commonMain/composeResources/drawable"
 
 	macBodyFrac      = 824.0 / 1024.0 // Big Sur icon grid body
 	adaptiveViewport = 72.0 / 108.0   // visible part of an adaptive-icon layer
@@ -113,6 +121,92 @@ func main() {
 	}
 	writeFile(*root, androidRes+"/drawable/ic_launcher_background.xml",
 		[]byte(androidBackgroundXML(edgeColor(master))))
+	if err := syncMascots(*root); err != nil {
+		log.Fatal(err)
+	}
+}
+
+type mascotCopy struct {
+	src string
+	dst string
+}
+
+// mascotCopies discovers canonical PNGs in design/mascot and returns every
+// byte-for-byte desktop/mobile destination path relative to root.
+func mascotCopies(root string) ([]mascotCopy, error) {
+	srcDir := filepath.Join(root, filepath.FromSlash(mascotSrcDir))
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return nil, fmt.Errorf("read mascot source dir %s: %w", mascotSrcDir, err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".png") {
+			continue
+		}
+		stem := strings.TrimSuffix(name, ".png")
+		if !isValidResourceStem(stem) {
+			return nil, fmt.Errorf("invalid mascot filename %q: stem must match [a-z0-9_]+", name)
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return nil, fmt.Errorf("no PNG files found in %s", mascotSrcDir)
+	}
+	out := make([]mascotCopy, 0, len(names)*2)
+	for _, name := range names {
+		srcRel := mascotSrcDir + "/" + name
+		out = append(out,
+			mascotCopy{
+				src: srcRel,
+				dst: desktopMascotDir + "/" + name,
+			},
+			mascotCopy{
+				src: srcRel,
+				dst: mobileMascotDir + "/mascot_" + name,
+			},
+		)
+	}
+	return out, nil
+}
+
+func isValidResourceStem(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func syncMascots(root string) error {
+	copies, err := mascotCopies(root)
+	if err != nil {
+		return err
+	}
+	cache := make(map[string][]byte)
+	for _, c := range copies {
+		data, ok := cache[c.src]
+		if !ok {
+			data, err = os.ReadFile(filepath.Join(root, filepath.FromSlash(c.src)))
+			if err != nil {
+				return fmt.Errorf("read %s: %w", c.src, err)
+			}
+			cache[c.src] = data
+		}
+		writeFile(root, c.dst, data)
+	}
+	return nil
 }
 
 func loadMaster(path string) (*image.NRGBA, error) {

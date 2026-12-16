@@ -2306,7 +2306,8 @@ func (app *App) renderSettingsHostsPage(_ ThemeSpec) {
 				spec := app.currentTheme()
 				hosts := app.effectiveHosts()
 				if len(hosts) == 0 {
-					ui.Box().Style(s.Width(s.Fill), s.Padding(16)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(Space5, Space4), s.Gap(Space3)).Children(func() {
+						renderMascotIfRoom(mascotEmpty, mascotPanelHeightDp, mascotPanelMinHeightDp)
 						ui.Text(m.RemotePairedClientsEmpty()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 					})
 					return
@@ -2460,7 +2461,8 @@ func (app *App) renderSettingsHostsPage(_ ThemeSpec) {
 				app.themeRev.Get()
 				spec := app.currentTheme()
 				if len(app.pairedClients) == 0 {
-					ui.Box().Style(s.Width(s.Fill), s.Padding(14, 16)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(Space5, Space4), s.Gap(Space3)).Children(func() {
+						renderMascotIfRoom(mascotEmpty, mascotPanelHeightDp, mascotPanelMinHeightDp)
 						ui.Text(m.RemotePairedClientsEmpty()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 					})
 					return

@@ -23,19 +23,22 @@ Never duplicate non-trivial business or view-projection rules across Go and Kotl
   - `ComputeLiveActivityState`
 - Mobile facade: `pkg/mobile/{bridge,pty,snapshot_coalescer}.go` (strictly `gomobile`-compatible scalar/string/`[]byte`/error signatures)
 
-### Layer 2 — Single-Source Assets + Code Generator (`cmd/skein-gen`)
-Edit only the canonical source files, then run `go run ./cmd/skein-gen --write`:
+### Layer 2 — Single-Source Assets + Code Generators (`cmd/skein-gen`, `cmd/skein-icongen`)
+Edit only the canonical source files, then run `go run ./cmd/skein-gen --write` (tokens/i18n/contract) or `go run ./cmd/skein-icongen` (app icons & mascot illustrations):
 
-| Canonical Source | Generated Targets |
-| --- | --- |
-| `design/tokens.json` | `apps/desktop/internal/gui/tokens_gen.go`<br>`apps/mobile/shared/src/commonMain/kotlin/.../ui/theme/SkeinTokensGen.kt`<br>`apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift` |
-| `locales/mobile/{en-US,zh-CN}.json` | `apps/mobile/shared/src/commonMain/kotlin/.../i18n/SkeinStringsGen.kt` |
-| `pkg/mobile/*.go` (Go AST) | `protocol/mobile_contract_gen.json` |
+| Canonical Source | Generator | Generated / Synced Targets |
+| --- | --- | --- |
+| `design/tokens.json` | `cmd/skein-gen` | `apps/desktop/internal/gui/tokens_gen.go`<br>`apps/mobile/shared/src/commonMain/kotlin/.../ui/theme/SkeinTokensGen.kt`<br>`apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift` |
+| `locales/mobile/{en-US,zh-CN}.json` | `cmd/skein-gen` | `apps/mobile/shared/src/commonMain/kotlin/.../i18n/SkeinStringsGen.kt` |
+| `pkg/mobile/*.go` (Go AST) | `cmd/skein-gen` | `protocol/mobile_contract_gen.json` |
+| `design/logo/skein-master.png` | `cmd/skein-icongen` | `apps/desktop/resources/icon*.png`<br>`apps/mobile/androidApp/src/main/res/{drawable,mipmap}-*/ic_launcher*` |
+| `design/mascot/*.png` | `cmd/skein-icongen` | `apps/desktop/internal/gui/mascot/{welcome,empty}.png`<br>`apps/mobile/shared/src/commonMain/composeResources/drawable/{mascot_welcome,mascot_empty}.png` |
 
 Verify zero drift at any time with:
 
 ```powershell
 go run ./cmd/skein-gen --check
+go test ./cmd/skein-icongen/...
 ```
 
 ### Layer 3 — Machine-Enforced Parity Gates (`spec/parity-manifest.json` + `scripts/check-parity.ps1`)

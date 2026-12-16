@@ -59,6 +59,7 @@ kotlin {
             implementation(compose.foundation)
             implementation(compose.material3)
             implementation(compose.ui)
+            implementation(compose.components.resources)
             implementation(compose.components.uiToolingPreview)
             implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
@@ -127,4 +128,9 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+}
+
+compose.resources {
+    packageOfResClass = "io.github.xinghe98.skein.resources"
+    publicResClass = false
 }

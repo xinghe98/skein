@@ -733,7 +733,8 @@ func (app *App) renderArtifactsBrowser() {
 						}
 
 						if len(visible) == 0 {
-							ui.Column().Style(s.Width(s.Fill), s.Padding(24, 16), s.Align(s.Center)).Children(func() {
+							ui.Column().Style(s.Width(s.Fill), s.Padding(Space5, Space4), s.Align(s.Center), s.Gap(Space3)).Children(func() {
+								renderMascotIfRoom(mascotEmpty, mascotPanelHeightDp, mascotPanelMinHeightDp)
 								ui.Text(m.ArtifactsEmpty()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 							})
 							return

@@ -521,8 +521,9 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 				}
 				if stage.emptySearch {
 					ui.Column().Key("sidebar-search-empty").
-						Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20, Space2)).
+						Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20, Space2), s.Gap(Space3)).
 						Children(func() {
+							renderMascotIfRoom(mascotEmpty, mascotPanelHeightDp, mascotPanelMinHeightDp)
 							ui.Text(func() string {
 								app.shellRev.Get()
 								return app.msgs().SidebarSearchEmpty(ensureString(&app.sidebarQuery).Get())

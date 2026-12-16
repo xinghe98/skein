@@ -226,6 +226,7 @@ import io.github.xinghe98.skein.ui.components.SkeinBottomGradientScrim
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinHarnessTile
+import io.github.xinghe98.skein.ui.components.SkeinMascot
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedGap
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
@@ -3159,6 +3160,7 @@ fun ThreadWorkspaceScreen(
                                         SkeinEmptyState(
                                             icon = Icons.Outlined.Forum,
                                             title = skeinString(SkeinStr.timeline_empty),
+                                            mascot = null,
                                         )
                                     }
                                 }
@@ -6657,6 +6659,7 @@ private fun DraftWorkspaceContent(
                         icon = Icons.Outlined.FolderOpen,
                         title = skeinString(SkeinStr.project_empty_landing_title),
                         body = skeinString(SkeinStr.project_empty_landing_body),
+                        mascot = SkeinMascot.Welcome,
                         action = {
                             val openInteraction = remember { MutableInteractionSource() }
                             Button(
@@ -7893,6 +7896,7 @@ fun ThreadTimelineScreen(
                         SkeinEmptyState(
                             icon = Icons.Outlined.Forum,
                             title = skeinString(SkeinStr.timeline_empty),
+                            mascot = null,
                         )
                     }
                 }

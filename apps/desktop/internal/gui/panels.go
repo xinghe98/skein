@@ -349,7 +349,8 @@ func (app *App) renderDiffTab() {
 		app.diffRev.Get()
 		return len(app.diffFiles) == 0
 	}, func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20, 16)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20, Space4), s.Gap(Space3)).Children(func() {
+			renderMascotIfRoom(mascotEmpty, mascotPanelHeightDp, mascotPanelMinHeightDp)
 			ui.Text(func() string {
 				app.shellRev.Get()
 				return app.msgs().DiffEmptyHint()
@@ -805,7 +806,8 @@ func (app *App) renderFilesTab() {
 		app.diffRev.Get()
 		return len(app.diffFiles) == 0
 	}, func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20, Space4)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20, Space4), s.Gap(Space3)).Children(func() {
+			renderMascotIfRoom(mascotEmpty, mascotPanelHeightDp, mascotPanelMinHeightDp)
 			ui.Text(func() string {
 				app.shellRev.Get()
 				return app.msgs().DiffEmptyHint()
@@ -1250,7 +1252,8 @@ func (app *App) renderPlanTab() {
 			app.planRev.Get()
 			return len(app.planSteps) == 0 && !app.planEditMode
 		}, func() {
-			ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20, Space4)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20, Space4), s.Gap(Space3)).Children(func() {
+				renderMascotIfRoom(mascotEmpty, mascotPanelHeightDp, mascotPanelMinHeightDp)
 				ui.Text(func() string {
 					app.shellRev.Get()
 					return app.msgs().PlanEmptyHint()

@@ -16,6 +16,8 @@
     "single_sources": [
       "design/tokens.json",
       "design/fonts/ttf/GeistVF.ttf",
+      "design/mascot/welcome.png",
+      "design/mascot/empty.png",
       "locales/mobile/en-US.json",
       "locales/mobile/zh-CN.json",
       "apps/desktop/locales/en-US.json",
@@ -661,6 +663,42 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/ArtifactsPane.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ToastParityTest.kt"
+      ]
+    },
+    {
+      "id": "mascot_empty_states",
+      "summary": "Single-source decorative Skein mascot illustrations (welcome 180dp on no-project/empty-workspace landing, empty 112dp on panel-level empty states) synced byte-for-byte via cmd/skein-icongen to desktop go:embed and mobile Compose Multiplatform resources, with reactive height-threshold hiding (<420dp landing, <260dp panel, <480dp compact mobile viewport), zero raw colors, and zero added copy",
+      "shared_go": [
+        "design/mascot/welcome.png",
+        "design/mascot/empty.png",
+        "cmd/skein-icongen/main.go",
+        "cmd/skein-icongen/main_test.go"
+      ],
+      "desktop": [
+        "apps/desktop/internal/gui/mascot/welcome.png",
+        "apps/desktop/internal/gui/mascot/empty.png",
+        "apps/desktop/internal/gui/mascot.go",
+        "apps/desktop/internal/gui/mascot_test.go",
+        "apps/desktop/internal/gui/project_modal.go",
+        "apps/desktop/internal/gui/panels.go",
+        "apps/desktop/internal/gui/panels_office.go",
+        "apps/desktop/internal/gui/sidebar.go",
+        "apps/desktop/internal/gui/settings.go",
+        "apps/desktop/internal/gui/archived_modal.go",
+        "apps/desktop/internal/gui/usage_view.go"
+      ],
+      "mobile": [
+        "apps/mobile/shared/build.gradle.kts",
+        "apps/mobile/shared/src/commonMain/composeResources/drawable/mascot_welcome.png",
+        "apps/mobile/shared/src/commonMain/composeResources/drawable/mascot_empty.png",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SkeinMascot.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SkeinExpressive.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/QuickPickerModal.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/ArtifactsPane.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/MascotParityTest.kt"
       ]
     }
   ],

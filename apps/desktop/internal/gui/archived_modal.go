@@ -616,11 +616,13 @@ func (app *App) renderArchivedSessionsModal(_ ThemeSpec) {
 							ui.Column().Key("archived-modal-empty").
 								Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(Space6, Space4), style.Gap(Space2)).
 								Children(func() {
-									ui.Icon(iconArchive).Style(
-										style.Width(22),
-										style.Height(22),
-										style.TextColor(style.Palette.TextMuted),
-									)
+									renderMascotIfRoom(mascotEmpty, mascotPanelHeightDp, mascotPanelMinHeightDp, func() {
+										ui.Icon(iconArchive).Style(
+											style.Width(22),
+											style.Height(22),
+											style.TextColor(style.Palette.TextMuted),
+										)
+									})
 									ui.Text(m.ArchivedSessionsEmptyTitle()).Style(
 										style.FontSize(13),
 										style.FontWeight(style.Bold),

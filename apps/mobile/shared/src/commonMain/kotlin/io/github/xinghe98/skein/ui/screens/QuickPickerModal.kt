@@ -453,6 +453,7 @@ fun QuickPickerModal(
                         SkeinEmptyState(
                             icon = Icons.Outlined.Search,
                             title = skeinString(SkeinStr.picker_empty, query.trim()),
+                            mascot = null,
                         )
                     }
                 } else {

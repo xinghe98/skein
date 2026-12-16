@@ -119,6 +119,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -156,12 +157,15 @@ import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.state.matchesSessionFilter
 import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.DiffStatsText
+import io.github.xinghe98.skein.ui.components.LocalSkeinWindowHeightDp
 import io.github.xinghe98.skein.ui.components.SkeinActionPill
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinDoneCheckCircle
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinBottomNavBarFootprint
 import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
+import io.github.xinghe98.skein.ui.components.SkeinMascot
+import io.github.xinghe98.skein.ui.components.SkeinMascotImage
 import io.github.xinghe98.skein.ui.components.SkeinNestedTreeConnector
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
@@ -174,6 +178,7 @@ import io.github.xinghe98.skein.ui.components.SkeinTreeConnector
 import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
+import io.github.xinghe98.skein.ui.components.shouldShowMascot
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
 import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
@@ -186,8 +191,12 @@ import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
 import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
+import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
+import io.github.xinghe98.skein.ui.theme.Space4
+import io.github.xinghe98.skein.ui.theme.SpaceHair
+import io.github.xinghe98.skein.ui.theme.SpaceSnug
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.ui.tooling.preview.Preview
@@ -608,6 +617,7 @@ fun SessionsScreen(
                                 EmptyProjectOnboardingCard(
                                     onOpenProject = actions.onOpenProjectModal,
                                     onDismiss = { actions.onCloseProjectModal(true) },
+                                    compactPane = compactPane,
                                 )
                             }
                         }
@@ -808,6 +818,7 @@ fun SessionsScreen(
                                     icon = Icons.Outlined.Forum,
                                     title = skeinString(SkeinStr.sidebar_all_clear),
                                     body = skeinString(SkeinStr.sessions_empty),
+                                    mascot = if (compactPane && selectedSessionId == null) null else SkeinMascot.Empty,
                                 )
                             }
                         }
@@ -872,6 +883,7 @@ fun SessionsScreen(
                                 EmptyProjectOnboardingCard(
                                     onOpenProject = actions.onOpenProjectModal,
                                     onDismiss = { actions.onCloseProjectModal(true) },
+                                    compactPane = compactPane,
                                 )
                             }
                         }
@@ -881,6 +893,7 @@ fun SessionsScreen(
                                 icon = Icons.Outlined.Forum,
                                 title = skeinString(SkeinStr.sidebar_all_clear),
                                 body = skeinString(SkeinStr.sessions_empty),
+                                mascot = if (compactPane && selectedSessionId == null) null else SkeinMascot.Empty,
                             )
                         }
                     } else {
@@ -1060,6 +1073,7 @@ fun SessionsScreen(
                                 EmptyProjectOnboardingCard(
                                     onOpenProject = actions.onOpenProjectModal,
                                     onDismiss = { actions.onCloseProjectModal(true) },
+                                    compactPane = compactPane,
                                 )
                             }
                         }
@@ -1069,6 +1083,7 @@ fun SessionsScreen(
                                 icon = Icons.Outlined.Forum,
                                 title = skeinString(SkeinStr.sidebar_all_clear),
                                 body = skeinString(SkeinStr.sessions_empty),
+                                mascot = if (compactPane && selectedSessionId == null) null else SkeinMascot.Empty,
                             )
                         }
                     } else {
@@ -1208,6 +1223,7 @@ fun SessionsScreen(
                                 EmptyProjectOnboardingCard(
                                     onOpenProject = actions.onOpenProjectModal,
                                     onDismiss = { actions.onCloseProjectModal(true) },
+                                    compactPane = compactPane,
                                 )
                             }
                         }
@@ -1217,6 +1233,7 @@ fun SessionsScreen(
                                 icon = Icons.Outlined.Forum,
                                 title = skeinString(SkeinStr.sidebar_all_clear),
                                 body = skeinString(SkeinStr.sessions_empty),
+                                mascot = if (compactPane && selectedSessionId == null) null else SkeinMascot.Empty,
                             )
                         }
                     } else {
@@ -3491,42 +3508,74 @@ internal fun DeleteSessionConfirmDialog(
 private fun EmptyProjectOnboardingCard(
     onOpenProject: () -> Unit,
     onDismiss: () -> Unit,
+    compactPane: Boolean = false,
 ) {
     val colors = SkeinTheme.colors
+    val showMascot = shouldShowMascot(
+        mascot = if (compactPane) null else SkeinMascot.Welcome,
+        windowHeightDp = LocalSkeinWindowHeightDp.current,
+    )
     SkeinOutlinedCard(
         modifier = Modifier.fillMaxWidth(),
         contentSpacing = Space3,
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(Space4),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.surfaceInset),
-                contentAlignment = Alignment.Center,
+        if (showMascot) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(SpaceSnug),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.FolderOpen,
-                    contentDescription = null,
-                    tint = colors.activeControlTint,
-                    modifier = Modifier.size(20.dp),
-                )
+                SkeinMascotImage(mascot = SkeinMascot.Welcome)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(Space1),
+                ) {
+                    Text(
+                        text = skeinString(SkeinStr.project_empty_landing_title),
+                        color = colors.text,
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = skeinString(SkeinStr.project_empty_landing_body),
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = skeinString(SkeinStr.project_empty_landing_title),
-                    color = colors.text,
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    text = skeinString(SkeinStr.project_empty_landing_body),
-                    color = colors.textMuted,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space3),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surfaceInset),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.FolderOpen,
+                        contentDescription = null,
+                        tint = colors.activeControlTint,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(SpaceHair)) {
+                    Text(
+                        text = skeinString(SkeinStr.project_empty_landing_title),
+                        color = colors.text,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = skeinString(SkeinStr.project_empty_landing_body),
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
         Row(

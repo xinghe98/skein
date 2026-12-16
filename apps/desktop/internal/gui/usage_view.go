@@ -720,11 +720,13 @@ func (app *App) renderSettingsUsagePage(_ ThemeSpec) {
 							s.BorderColor(spec.Tokens.HairlineBorder),
 						).
 						Children(func() {
-							ui.Icon(iconBarChart3).Style(
-								s.Width(24),
-								s.Height(24),
-								s.TextColor(s.Palette.TextMuted),
-							)
+							renderMascotIfRoom(mascotEmpty, mascotPanelHeightDp, mascotPanelMinHeightDp, func() {
+								ui.Icon(iconBarChart3).Style(
+									s.Width(24),
+									s.Height(24),
+									s.TextColor(s.Palette.TextMuted),
+								)
+							})
 							ui.Text(title).Style(
 								s.FontSize(14),
 								s.FontWeight(s.Bold),
