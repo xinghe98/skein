@@ -5002,7 +5002,10 @@ func (p *Pool) ensureSessionActiveAfterSend(ctx context.Context, hostID, session
 	}
 	sess, err := p.GetSession(ctx, hostID, sid)
 	if err != nil {
-		_, _ = p.ListSessions(ctx, hostID, "", false)
+		var rpcErr *protocol.RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == protocol.CodeMethodNotFound {
+			_, _ = p.ListSessions(ctx, hostID, "", false)
+		}
 		return
 	}
 	if sess.Archived {
