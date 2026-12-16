@@ -1173,6 +1173,26 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return res, nil
 
+	case protocol.MethodUsageQuotas:
+		var params protocol.UsageQuotasParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		res, err := s.orch.GetUsageQuotas(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		res.HostID = s.hostID
+		for i := range res.Entries {
+			if strings.TrimSpace(res.Entries[i].HostID) == "" {
+				res.Entries[i].HostID = s.hostID
+			}
+			if strings.TrimSpace(res.Entries[i].HostName) == "" {
+				res.Entries[i].HostName = s.hostName
+			}
+		}
+		return res, nil
+
 	case protocol.MethodMemoryList:
 		var params protocol.MemoryListParams
 		if err := decodeParams(rawParams, &params, true); err != nil {

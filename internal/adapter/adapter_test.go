@@ -67,6 +67,62 @@ func TestCatalogErrorAllowsStale(t *testing.T) {
 	}
 }
 
+func TestAntigravityUsageArgsComplianceAndQuotaErrorAllowsStale(t *testing.T) {
+	canonical := adapter.AntigravityUsageArgs()
+	if err := adapter.ValidateAntigravityUsageArgs(canonical); err != nil {
+		t.Fatalf("canonical AntigravityUsageArgs failed validation: %v", err)
+	}
+
+	forbiddenCases := [][]string{
+		{"-p", "/usage", "--output-format", "json"},
+		{"--print", "/usage"},
+		{"--prompt", "/usage"},
+		{"usage", "--json", "-p"},
+		{"-p=/usage"},
+	}
+	for _, args := range forbiddenCases {
+		err := adapter.ValidateAntigravityUsageArgs(args)
+		if err == nil {
+			t.Fatalf("expected error for forbidden usage args %v, got nil", args)
+		}
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.ErrorCode != protocol.ErrAntigravityPrintBlocked {
+			t.Fatalf("expected ErrAntigravityPrintBlocked for %v, got %v", args, err)
+		}
+	}
+
+	invalidCases := [][]string{
+		{},
+		{"usage"},
+		{"usage", "--json", "--extra"},
+		{"acp", "--stdio", "--disable-telemetry"},
+	}
+	for _, args := range invalidCases {
+		if err := adapter.ValidateAntigravityUsageArgs(args); err == nil {
+			t.Fatalf("expected validation error for non-canonical usage args %v", args)
+		}
+	}
+
+	if !(&adapter.QuotaError{Code: adapter.QuotaFailTimeout}).AllowsStale() {
+		t.Fatal("quota timeout must allow stale retention")
+	}
+	if !(&adapter.QuotaError{Code: adapter.QuotaFailTransient}).AllowsStale() {
+		t.Fatal("quota transient failure must allow stale retention")
+	}
+	if !(&adapter.QuotaError{Code: adapter.QuotaFailFailed}).AllowsStale() {
+		t.Fatal("quota generic failure must allow stale retention")
+	}
+	if (&adapter.QuotaError{Code: adapter.QuotaFailAuthRequired}).AllowsStale() {
+		t.Fatal("quota auth_required must invalidate stale cache")
+	}
+	if (&adapter.QuotaError{Code: adapter.QuotaFailMissingExecutable}).AllowsStale() {
+		t.Fatal("quota missing_executable must invalidate stale cache")
+	}
+	if (&adapter.QuotaError{Code: adapter.QuotaFailUnsupported}).AllowsStale() {
+		t.Fatal("quota unsupported must invalidate stale cache")
+	}
+}
+
 func TestCloneAndMergeSlashCommands(t *testing.T) {
 	if got := adapter.CloneSlashCommands(nil); got != nil {
 		t.Fatalf("CloneSlashCommands(nil) = %v, want nil", got)

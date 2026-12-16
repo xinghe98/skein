@@ -64,7 +64,8 @@ type cachedItemMeta struct {
 
 // Session implements adapter.SessionHandle, adapter.ResumeTokenProvider,
 // adapter.ReasoningEffortSetter, adapter.ActiveModelProvider, adapter.ModelCatalogObserver,
-// and adapter.CommandCatalogObserver over a dedicated `codex app-server` stdio subprocess.
+// adapter.CommandCatalogObserver, and adapter.QuotaLiveObserver over a dedicated
+// `codex app-server` stdio subprocess.
 type Session struct {
 	proc         *adapter.ManagedProcess
 	sink         adapter.EventSink
@@ -96,6 +97,11 @@ type Session struct {
 	onModelsChanged        func([]protocol.ModelInfo)
 	discoveredCommands     []protocol.SlashCommand
 	onCommandsChanged      func([]protocol.SlashCommand)
+	onQuotasChanged        func([]protocol.UsageQuotaEntry)
+	lastAccountInfo        *codexAccount
+	lastRateLimitSnap      *codexRateLimitSnapshot
+	lastRateLimitsByID     map[string]*codexRateLimitSnapshot
+	lastResetCredits       *codexRateLimitResetCredits
 
 	pendingRPC        map[string]*pendingCall
 	pendingApprovals  map[string]*pendingApproval
@@ -134,6 +140,7 @@ var (
 	_ adapter.ActiveModelProvider    = (*Session)(nil)
 	_ adapter.ModelCatalogObserver   = (*Session)(nil)
 	_ adapter.CommandCatalogObserver = (*Session)(nil)
+	_ adapter.QuotaLiveObserver      = (*Session)(nil)
 )
 
 func newSession(
@@ -230,6 +237,14 @@ func (s *Session) DiscoveredCommands() []protocol.SlashCommand {
 func (s *Session) SetOnCommandsChanged(fn func([]protocol.SlashCommand)) {
 	s.mu.Lock()
 	s.onCommandsChanged = fn
+	s.mu.Unlock()
+}
+
+// SetOnQuotasChanged registers a callback invoked when the live session receives
+// real-time rate-limit push updates (`account/rateLimits/updated`).
+func (s *Session) SetOnQuotasChanged(fn func([]protocol.UsageQuotaEntry)) {
+	s.mu.Lock()
+	s.onQuotasChanged = fn
 	s.mu.Unlock()
 }
 
@@ -1273,6 +1288,13 @@ func (s *Session) handleNotification(env codexEnvelope) {
 		}
 		s.mu.Unlock()
 
+	case "account/rateLimits/updated":
+		var p accountRateLimitsUpdatedNotification
+		if err := json.Unmarshal(env.Params, &p); err != nil {
+			return
+		}
+		s.handleRateLimitsUpdated(p)
+
 	case "turn/completed":
 		var p turnLifecycleParams
 		if err := json.Unmarshal(env.Params, &p); err != nil {
@@ -1623,6 +1645,74 @@ func (s *Session) boundItemOutputDelta(itemID, delta string) string {
 		s.activeItems[itemID] = cached
 	}
 	return adapter.BoundToolOutputDelta(&cached.emittedOutputBytes, delta, adapter.MaxEmittedToolOutputBytes)
+}
+
+func (s *Session) handleRateLimitsUpdated(p accountRateLimitsUpdatedNotification) {
+	if p.RateLimits == nil && len(p.RateLimitsByLimitID) == 0 {
+		return
+	}
+
+	s.mu.Lock()
+	if p.RateLimits != nil {
+		incomingID := normalizeLimitID(derefString(p.RateLimits.LimitID))
+		primaryID := ""
+		if s.lastRateLimitSnap != nil {
+			primaryID = normalizeLimitID(derefString(s.lastRateLimitSnap.LimitID))
+		}
+		if s.lastRateLimitSnap == nil ||
+			incomingID == "" ||
+			(primaryID != "" && incomingID == primaryID) ||
+			(primaryID == "" && incomingID == "codex") {
+			s.lastRateLimitSnap = mergeCodexRateLimitSnapshot(s.lastRateLimitSnap, p.RateLimits)
+		} else {
+			if s.lastRateLimitsByID == nil {
+				s.lastRateLimitsByID = make(map[string]*codexRateLimitSnapshot)
+			}
+			key := strings.TrimSpace(*p.RateLimits.LimitID)
+			s.lastRateLimitsByID[key] = mergeCodexRateLimitSnapshot(s.lastRateLimitsByID[key], p.RateLimits)
+		}
+	}
+	for k, snap := range p.RateLimitsByLimitID {
+		if snap == nil {
+			continue
+		}
+		if s.lastRateLimitsByID == nil {
+			s.lastRateLimitsByID = make(map[string]*codexRateLimitSnapshot)
+		}
+		s.lastRateLimitsByID[k] = mergeCodexRateLimitSnapshot(s.lastRateLimitsByID[k], snap)
+	}
+	if p.RateLimitResetCredits != nil {
+		cp := &codexRateLimitResetCredits{
+			AvailableCount: p.RateLimitResetCredits.AvailableCount,
+		}
+		if len(p.RateLimitResetCredits.Credits) > 0 {
+			cp.Credits = append([]json.RawMessage(nil), p.RateLimitResetCredits.Credits...)
+		}
+		s.lastResetCredits = cp
+	}
+
+	acct := cloneCodexAccount(s.lastAccountInfo)
+	res := &codexAccountRateLimitsResult{
+		RateLimits: cloneCodexRateLimitSnapshot(s.lastRateLimitSnap),
+	}
+	if len(s.lastRateLimitsByID) > 0 {
+		res.RateLimitsByLimitID = make(map[string]*codexRateLimitSnapshot, len(s.lastRateLimitsByID))
+		for k, v := range s.lastRateLimitsByID {
+			res.RateLimitsByLimitID[k] = cloneCodexRateLimitSnapshot(v)
+		}
+	}
+	if s.lastResetCredits != nil {
+		cp := *s.lastResetCredits
+		res.RateLimitResetCredits = &cp
+	}
+	cb := s.onQuotasChanged
+	s.mu.Unlock()
+
+	if cb == nil || s.closing.Load() {
+		return
+	}
+	entry := buildCodexQuotaEntry(acct, res, protocol.QuotaSourceCodexLive, time.Now().UTC())
+	cb([]protocol.UsageQuotaEntry{entry})
 }
 
 func (s *Session) handleTurnCompleted(p turnLifecycleParams) {

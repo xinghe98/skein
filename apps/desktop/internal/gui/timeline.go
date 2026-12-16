@@ -2731,18 +2731,25 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 								flashQuery       string
 								searchQuery      string
 								highlightContent string
+								mentionAttKey    string
 								themeRev         uint64
 							}
 							ui.DynamicOn(func() userBodyKey {
 								app.timelineRev.Get()
 								app.overlayRev.Get()
+								tRev := app.themeRev.Get()
 								fq := flashQueryFn()
 								sq := app.activeTimelineSearchQuery()
 								hc := ""
+								mAttKey := ""
 								skipEmpty := false
 								if _, curMsg := resolve(); curMsg != nil {
-									if fq != "" || sq != "" {
+									hasMentions := strings.ContainsRune(curMsg.Content, '@') && (len(curMsg.RawAttachments) > 0 || len(curMsg.Attachments) > 0)
+									if fq != "" || sq != "" || hasMentions {
 										hc = curMsg.Content
+									}
+									if hasMentions {
+										mAttKey = userBubbleAttachmentsCacheKey(curMsg, tRev)
 									}
 									if strings.TrimSpace(curMsg.Content) == "" && (len(curMsg.RawAttachments) > 0 || len(curMsg.Attachments) > 0) {
 										skipEmpty = true
@@ -2755,7 +2762,8 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 									flashQuery:       fq,
 									searchQuery:      sq,
 									highlightContent: hc,
-									themeRev:         app.themeRev.Get(),
+									mentionAttKey:    mAttKey,
+									themeRev:         tRev,
 								}
 							}, func(k userBodyKey) {
 								spec := app.currentTheme()
@@ -2773,6 +2781,14 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 									idx := ui.Untrack(msgIdxFn)
 									if _, curMsg := resolve(); curMsg != nil {
 										if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), curMsg.Content, style.Palette.Text) {
+											return
+										}
+									}
+								}
+								if k.mentionAttKey != "" {
+									if _, curMsg := resolve(); curMsg != nil {
+										if spans, ok := buildUserBubbleMentionSpans(spec, curMsg.Content, curMsg.RawAttachments, curMsg.Attachments, k.searchQuery); ok {
+											ui.Spans(spans).Style(chatProseStyle()).Selectable()
 											return
 										}
 									}

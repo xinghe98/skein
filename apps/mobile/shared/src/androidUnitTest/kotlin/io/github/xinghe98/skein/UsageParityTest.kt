@@ -18,9 +18,14 @@ import io.github.xinghe98.skein.protocol.SessionDigest
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TokenUsage
 import io.github.xinghe98.skein.protocol.TurnCompletedPayload
+import io.github.xinghe98.skein.protocol.UsageQuotaEntry
+import io.github.xinghe98.skein.protocol.UsageQuotaWindow
+import io.github.xinghe98.skein.protocol.UsageQuotasParams
+import io.github.xinghe98.skein.protocol.UsageQuotasResult
 import io.github.xinghe98.skein.protocol.UsageSummaryParams
 import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.UsageTotals
+import io.github.xinghe98.skein.protocol.mergeUsageQuotas
 import io.github.xinghe98.skein.security.InMemoryTokenStore
 import io.github.xinghe98.skein.security.StoredHostRecord
 import io.github.xinghe98.skein.state.DetailRoute
@@ -30,9 +35,17 @@ import io.github.xinghe98.skein.state.SkeinAppViewModel
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.state.toUiActions
 import io.github.xinghe98.skein.ui.components.SkeinBrandId
+import io.github.xinghe98.skein.ui.screens.applyElapsedQuotaResets
+import io.github.xinghe98.skein.ui.screens.filterUsageQuotaEntries
 import io.github.xinghe98.skein.ui.screens.formatCompactTokens
 import io.github.xinghe98.skein.ui.screens.formatCostUsd
 import io.github.xinghe98.skein.ui.screens.formatModelRatePerMtok
+import io.github.xinghe98.skein.ui.screens.formatQuotaRelativeAge
+import io.github.xinghe98.skein.ui.screens.formatQuotaResetCountdown
+import io.github.xinghe98.skein.ui.screens.partitionUsageQuotaEntries
+import io.github.xinghe98.skein.ui.screens.quotaAuthLoginCommand
+import io.github.xinghe98.skein.ui.screens.resolveQuotaGroupLabel
+import io.github.xinghe98.skein.ui.screens.resolveQuotaRemainingPercent
 import io.github.xinghe98.skein.ui.screens.resolveUsageBrand
 import io.github.xinghe98.skein.ui.screens.usageContentTargetAlpha
 import kotlinx.coroutines.CompletableDeferred
@@ -1163,4 +1176,741 @@ class UsageParityTest {
 
             vm.close()
         }
+
+    @Test
+    fun `usage quotas DTOs and HostState usage_quotas round-trip Go wire format accurately`() {
+        assertEquals("usage.quotas", ProtocolConstants.METHOD_USAGE_QUOTAS)
+        assertEquals("usage.quotas_updated", ProtocolConstants.NOTIFY_USAGE_QUOTAS_UPDATED)
+        assertEquals("ready", ProtocolConstants.QUOTA_STATUS_READY)
+        assertEquals("loading", ProtocolConstants.QUOTA_STATUS_LOADING)
+        assertEquals("stale", ProtocolConstants.QUOTA_STATUS_STALE)
+        assertEquals("auth_required", ProtocolConstants.QUOTA_STATUS_AUTH_REQUIRED)
+        assertEquals("unsupported", ProtocolConstants.QUOTA_STATUS_UNSUPPORTED)
+        assertEquals("unavailable", ProtocolConstants.QUOTA_STATUS_UNAVAILABLE)
+        assertEquals("error", ProtocolConstants.QUOTA_STATUS_ERROR)
+        assertEquals("ok", ProtocolConstants.QUOTA_WINDOW_OK)
+        assertEquals("warning", ProtocolConstants.QUOTA_WINDOW_WARNING)
+        assertEquals("exhausted", ProtocolConstants.QUOTA_WINDOW_EXHAUSTED)
+        assertEquals("reset_pending", ProtocolConstants.QUOTA_WINDOW_RESET_PENDING)
+        assertEquals("unknown", ProtocolConstants.QUOTA_WINDOW_UNKNOWN)
+        assertEquals("5h", ProtocolConstants.QUOTA_WINDOW_KIND_5H)
+        assertEquals("weekly", ProtocolConstants.QUOTA_WINDOW_KIND_WEEKLY)
+        assertEquals("monthly", ProtocolConstants.QUOTA_WINDOW_KIND_MONTHLY)
+        assertEquals("spend", ProtocolConstants.QUOTA_WINDOW_KIND_SPEND)
+        assertEquals("custom", ProtocolConstants.QUOTA_WINDOW_KIND_CUSTOM)
+
+        val wireJson = """
+            {
+              "host_id": "host-devbox",
+              "refreshing": true,
+              "generated_at": "2026-12-16T06:00:00Z",
+              "entries": [
+                {
+                  "id": "host-devbox:codex",
+                  "host_id": "host-devbox",
+                  "host_name": "devbox",
+                  "harness": "codex",
+                  "provider": "openai",
+                  "display_name": "Codex",
+                  "brand": "codex",
+                  "account_label": "a***@example.com",
+                  "plan": "Plus",
+                  "status": "stale",
+                  "refreshing": true,
+                  "source": "codex_rpc",
+                  "credits_balance": "$12.50",
+                  "credits_unlimited": false,
+                  "reset_credits_available": 2,
+                  "note": "cached reading",
+                  "error": "",
+                  "read_error": "timeout contacting codex",
+                  "fetched_at": "2026-12-16T05:55:00Z",
+                  "stale": true,
+                  "windows": [
+                    {
+                      "id": "5h",
+                      "group": "Core",
+                      "group_description": "Primary pool",
+                      "label": "5h",
+                      "window_kind": "5h",
+                      "duration_minutes": 300,
+                      "used_percent": 36.0,
+                      "remaining_percent": 64.0,
+                      "has_percent": true,
+                      "unlimited": false,
+                      "amount_used": 3.6,
+                      "amount_limit": 10.0,
+                      "amount_remaining": 6.4,
+                      "unit": "USD",
+                      "display_text": "$6.40 left",
+                      "resets_at": "2026-12-16T09:00:00Z",
+                      "status": "ok",
+                      "note": "rolling"
+                    },
+                    {
+                      "id": "weekly",
+                      "label": "Weekly",
+                      "window_kind": "weekly",
+                      "duration_minutes": 10080,
+                      "used_percent": 0.0,
+                      "remaining_percent": 0.0,
+                      "has_percent": false,
+                      "not_read_since": "2026-12-16T05:00:00Z",
+                      "status": "reset_pending"
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = ProtocolJson.decodeFromString<UsageQuotasResult>(wireJson)
+        assertEquals("host-devbox", decoded.hostId)
+        assertTrue(decoded.refreshing)
+        assertEquals("2026-12-16T06:00:00Z", decoded.generatedAt)
+        assertEquals(1, decoded.entries.size)
+
+        val entry = decoded.entries[0]
+        assertEquals("host-devbox:codex", entry.id)
+        assertEquals("devbox", entry.hostName)
+        assertEquals("codex", entry.harness)
+        assertEquals("a***@example.com", entry.accountLabel)
+        assertEquals("Plus", entry.plan)
+        assertEquals("stale", entry.status)
+        assertTrue(entry.stale)
+        assertTrue(entry.refreshing)
+        assertEquals("$12.50", entry.creditsBalance)
+        assertEquals(2L, entry.resetCreditsAvailable)
+        assertEquals("timeout contacting codex", entry.readError)
+        assertEquals("2026-12-16T05:55:00Z", entry.fetchedAt)
+        assertEquals(2, entry.windows.size)
+
+        val w0 = entry.windows[0]
+        assertEquals("Core", w0.group)
+        assertEquals("Primary pool", w0.groupDescription)
+        assertEquals(300L, w0.durationMinutes)
+        assertEquals(36.0, w0.usedPercent, 1e-9)
+        assertEquals(64.0, w0.remainingPercent, 1e-9)
+        assertTrue(w0.hasPercent)
+        assertEquals(3.6, w0.amountUsed!!, 1e-9)
+        assertEquals(10.0, w0.amountLimit!!, 1e-9)
+        assertEquals(6.4, w0.amountRemaining!!, 1e-9)
+        assertEquals("USD", w0.unit)
+        assertEquals("2026-12-16T09:00:00Z", w0.resetsAt)
+        assertEquals("ok", w0.status)
+
+        val w1 = entry.windows[1]
+        assertEquals("2026-12-16T05:00:00Z", w1.notReadSince)
+        assertEquals("reset_pending", w1.status)
+        assertFalse(w1.hasPercent)
+
+        // Round-trip through HostState.usageQuotas
+        val hostState = HostState(
+            host = HostInfo(id = "host-devbox", name = "devbox", connected = true),
+            phase = ProtocolConstants.PHASE_LIVE,
+            usageQuotas = decoded,
+        )
+        val encodedHost = ProtocolJson.encodeToString(hostState)
+        assertTrue(encodedHost.contains("\"usage_quotas\""))
+        val roundTrippedHost = ProtocolJson.decodeFromString<HostState>(encodedHost)
+        assertEquals(decoded, roundTrippedHost.usageQuotas)
+
+        // Go nil-slice tolerance for entries / windows
+        val nullSliceJson = """{"host_id":"h1","entries":[{"id":"h1:droid","harness":"droid","status":"unsupported","windows":null}]}"""
+        val decodedNullSlice = ProtocolJson.decodeFromString<UsageQuotasResult>(nullSliceJson)
+        assertEquals(1, decodedNullSlice.entries.size)
+        assertTrue(decodedNullSlice.entries[0].windows.isEmpty())
+
+        // UsageQuotasParams wire keys
+        val encodedParams = ProtocolJson.encodeToString(
+            UsageQuotasParams(harness = ProtocolConstants.HARNESS_CODEX, forceRefresh = true),
+        )
+        assertTrue(encodedParams.contains("\"harness\":\"codex\""))
+        assertTrue(encodedParams.contains("\"force_refresh\":true"))
+    }
+
+    @Test
+    fun `compiled gomobile Bridge exposes getUsageQuotasJSON`() {
+        val method = Bridge::class.java.methods.firstOrNull { m ->
+            m.name == "getUsageQuotasJSON" &&
+                m.parameterTypes.map { it.name } == listOf("java.lang.String", "java.lang.String")
+        }
+        assertNotNull("Bridge must expose getUsageQuotasJSON(String, String)", method)
+        assertEquals("java.lang.String", method!!.returnType.name)
+    }
+
+    @Test
+    fun `filterUsageQuotaEntries matches Go FilterUsageQuotaEntries visibility rules`() {
+        val entries = listOf(
+            UsageQuotaEntry(
+                id = "h1:codex",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                displayName = "Codex",
+                status = ProtocolConstants.QUOTA_STATUS_READY,
+                windows = listOf(UsageQuotaWindow(id = "5h", hasPercent = true, remainingPercent = 64.0)),
+            ),
+            UsageQuotaEntry(
+                id = "h1:agy",
+                harness = ProtocolConstants.HARNESS_AGY,
+                displayName = "Antigravity",
+                status = ProtocolConstants.QUOTA_STATUS_UNAVAILABLE,
+            ),
+            UsageQuotaEntry(
+                id = "h1:omp",
+                harness = ProtocolConstants.HARNESS_OMP,
+                displayName = "Anthropic (OMP)",
+                status = ProtocolConstants.QUOTA_STATUS_AUTH_REQUIRED,
+            ),
+            UsageQuotaEntry(
+                id = "h1:opencode",
+                harness = ProtocolConstants.HARNESS_OPENCODE,
+                displayName = "OpenCode",
+                status = ProtocolConstants.QUOTA_STATUS_UNSUPPORTED,
+                windows = emptyList(),
+            ),
+            UsageQuotaEntry(
+                id = "h1:droid",
+                harness = ProtocolConstants.HARNESS_DROID,
+                displayName = "Droid",
+                status = ProtocolConstants.QUOTA_STATUS_UNSUPPORTED,
+                windows = emptyList(),
+            ),
+        )
+
+        // All harnesses: omits unavailable, hides pure unsupported droid/opencode into sorted footnote list
+        val (allVisible, allUnsupported) = filterUsageQuotaEntries(entries, "")
+        assertEquals(listOf("h1:codex", "h1:omp"), allVisible.map { it.id })
+        assertEquals(
+            listOf(ProtocolConstants.HARNESS_DROID, ProtocolConstants.HARNESS_OPENCODE),
+            allUnsupported,
+        )
+
+        // Explicit droid filter returns explicit unsupported card and empty footnote list
+        val (droidVisible, droidUnsupported) = filterUsageQuotaEntries(entries, ProtocolConstants.HARNESS_DROID)
+        assertEquals(listOf("h1:droid"), droidVisible.map { it.id })
+        assertEquals(ProtocolConstants.QUOTA_STATUS_UNSUPPORTED, droidVisible[0].status)
+        assertTrue(droidUnsupported.isEmpty())
+
+        // Explicit agy filter surfaces unavailable card cleanly
+        val (agyVisible, agyUnsupported) = filterUsageQuotaEntries(entries, ProtocolConstants.HARNESS_AGY)
+        assertEquals(listOf("h1:agy"), agyVisible.map { it.id })
+        assertEquals(ProtocolConstants.QUOTA_STATUS_UNAVAILABLE, agyVisible[0].status)
+        assertTrue(agyUnsupported.isEmpty())
+    }
+
+    @Test
+    fun `formatQuotaResetCountdown matches Go FormatQuotaResetCountdown in en-US and zh-CN`() {
+        val nowMs = 1_765_843_200_000L // 2026-12-16T00:00:00Z
+        val minMs = 60_000L
+        val hourMs = 3_600_000L
+        val dayMs = 86_400_000L
+
+        val vectors = listOf(
+            Triple(io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs + 30_000L), "<1m", "<1分钟"),
+            Triple(io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs + 42L * minMs), "42m", "42分钟"),
+            Triple(io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs + 3L * hourMs), "3h", "3小时"),
+            Triple(io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs + 3L * hourMs + 51L * minMs), "3h 51m", "3小时 51分"),
+            Triple(io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs + 2L * dayMs), "2d", "2天"),
+            Triple(io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs + 3L * dayMs + 17L * hourMs), "3d 17h", "3天 17小时"),
+        )
+        vectors.forEach { (iso, expectedEn, expectedZh) ->
+            assertEquals("en-US for $iso", expectedEn, formatQuotaResetCountdown(iso, nowMs, "en-US"))
+            assertEquals("zh-CN for $iso", expectedZh, formatQuotaResetCountdown(iso, nowMs, "zh-CN"))
+        }
+
+        // Elapsed, blank, null, or invalid return ""
+        val elapsedIso = io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs - 5_000L)
+        assertEquals("", formatQuotaResetCountdown(elapsedIso, nowMs, "en-US"))
+        assertEquals("", formatQuotaResetCountdown(null, nowMs, "en-US"))
+        assertEquals("", formatQuotaResetCountdown("", nowMs, "zh-CN"))
+        assertEquals("", formatQuotaResetCountdown("not-a-timestamp", nowMs, "en-US"))
+    }
+
+    @Test
+    fun `demo preview bridge client returns subscription quotas and filters by host and harness`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val demo = DemoPreviewBridgeClient()
+
+            val all = demo.getUsageQuotas("", UsageQuotasParams()).getOrThrow()
+            assertTrue("demo quotas must include entries", all.entries.isNotEmpty())
+            val harnesses = all.entries.map { it.harness }
+            assertTrue(ProtocolConstants.HARNESS_CODEX in harnesses)
+            assertTrue(ProtocolConstants.HARNESS_AGY in harnesses)
+            assertTrue(ProtocolConstants.HARNESS_OMP in harnesses)
+            assertTrue(ProtocolConstants.HARNESS_DROID in harnesses)
+            assertTrue(ProtocolConstants.HARNESS_OPENCODE in harnesses)
+
+            // Verify canonical ordering: codex before agy before omp before droid before opencode
+            val firstIdx = { h: String -> harnesses.indexOf(h) }
+            assertTrue(firstIdx(ProtocolConstants.HARNESS_CODEX) < firstIdx(ProtocolConstants.HARNESS_AGY))
+            assertTrue(firstIdx(ProtocolConstants.HARNESS_AGY) < firstIdx(ProtocolConstants.HARNESS_OMP))
+            assertTrue(firstIdx(ProtocolConstants.HARNESS_OMP) < firstIdx(ProtocolConstants.HARNESS_DROID))
+            assertTrue(firstIdx(ProtocolConstants.HARNESS_DROID) < firstIdx(ProtocolConstants.HARNESS_OPENCODE))
+
+            val devboxOnly = demo.getUsageQuotas("host-devbox", UsageQuotasParams()).getOrThrow()
+            assertEquals("host-devbox", devboxOnly.hostId)
+            assertTrue(devboxOnly.entries.isNotEmpty())
+            assertTrue(devboxOnly.entries.all { it.hostId == "host-devbox" })
+
+            val droidOnly = demo.getUsageQuotas("", UsageQuotasParams(harness = ProtocolConstants.HARNESS_DROID)).getOrThrow()
+            assertTrue(droidOnly.entries.isNotEmpty())
+            assertTrue(droidOnly.entries.all { it.harness == ProtocolConstants.HARNESS_DROID })
+            assertTrue(droidOnly.entries.all { it.status == ProtocolConstants.QUOTA_STATUS_UNSUPPORTED })
+
+            demo.close()
+        }
+
+    @Test
+    fun `view model loads quotas on openUsage reacts to live HostState pushes and force refreshes`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val recordedQuotaCalls = mutableListOf<Pair<String, UsageQuotasParams>>()
+            val recordedSummaryCalls = mutableListOf<UsageSummaryParams>()
+
+            val hostA = HostState(
+                host = HostInfo(id = "host-a", name = "alpha", mode = ProtocolConstants.TRANSPORT_WSS, connected = true),
+                activeMode = ProtocolConstants.TRANSPORT_WSS,
+                phase = ProtocolConstants.PHASE_LIVE,
+            )
+            val hostB = HostState(
+                host = HostInfo(id = "host-b", name = "beta", mode = ProtocolConstants.TRANSPORT_RELAY, connected = true),
+                activeMode = ProtocolConstants.TRANSPORT_RELAY,
+                phase = ProtocolConstants.PHASE_LIVE,
+            )
+
+            val quotaClient = object : SkeinMobileClient {
+                private val _state = MutableStateFlow(
+                    ClientBridgeState(snapshot = StateSnapshot(hosts = listOf(hostA, hostB))),
+                )
+                override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
+                private val _tokens = MutableSharedFlow<IssuedTokenEvent>()
+                override val issuedTokens: Flow<IssuedTokenEvent> = _tokens.asSharedFlow()
+                private val _alerts = MutableSharedFlow<SecurityAlertEvent>()
+                override val securityAlerts: Flow<SecurityAlertEvent> = _alerts.asSharedFlow()
+
+                fun pushState(block: (ClientBridgeState) -> ClientBridgeState) {
+                    _state.update(block)
+                }
+
+                override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
+                override suspend fun registerAndConnectPairing(bundleJson: String) = Result.failure<HostInfo>(UnsupportedOperationException())
+                override suspend fun connectHost(hostId: String) = Result.success(Unit)
+                override suspend fun disconnectHost(hostId: String) = Result.success(Unit)
+                override suspend fun removeHost(hostId: String) = Result.success(Unit)
+                override suspend fun refreshSnapshot() = Result.success(Unit)
+                override suspend fun fetchSessionDigest(hostId: String, sessionId: String) = Result.failure<SessionDigest>(UnsupportedOperationException())
+                override suspend fun startTurn(hostId: String, sessionId: String, prompt: String, clientMsgId: String) = Result.success("")
+                override suspend fun steerTurn(hostId: String, sessionId: String, turnId: String, instruction: String, clientMsgId: String) = Result.success("")
+                override suspend fun retryOptimistic(clientMsgId: String) = Result.success(Unit)
+                override suspend fun dismissOptimistic(clientMsgId: String) = false
+                override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String) = Result.success(Unit)
+                override suspend fun respondApproval(hostId: String, sessionId: String, approvalId: String, decision: String, note: String) = Result.success(Unit)
+                override fun setLocale(localeTag: String) = Unit
+                override fun parsePairingPreview(rawJson: String) = Result.failure<PairingBundle>(UnsupportedOperationException())
+                override fun close() = Unit
+
+                override suspend fun getUsageSummary(hostId: String, params: UsageSummaryParams): Result<UsageSummaryResult> {
+                    recordedSummaryCalls += params
+                    return Result.success(UsageSummaryResult(hostId = hostId, range = params.range))
+                }
+
+                override suspend fun getUsageQuotas(hostId: String, params: UsageQuotasParams): Result<UsageQuotasResult> {
+                    recordedQuotaCalls += hostId to params
+                    return Result.success(
+                        UsageQuotasResult(
+                            hostId = hostId,
+                            entries = listOf(
+                                UsageQuotaEntry(
+                                    id = "host-a:codex",
+                                    hostId = "host-a",
+                                    hostName = "alpha",
+                                    harness = ProtocolConstants.HARNESS_CODEX,
+                                    displayName = "Codex",
+                                    status = ProtocolConstants.QUOTA_STATUS_READY,
+                                    windows = listOf(
+                                        UsageQuotaWindow(
+                                            id = "5h",
+                                            label = "5h",
+                                            windowKind = ProtocolConstants.QUOTA_WINDOW_KIND_5H,
+                                            usedPercent = 20.0,
+                                            remainingPercent = 80.0,
+                                            hasPercent = true,
+                                            status = ProtocolConstants.QUOTA_WINDOW_OK,
+                                        ),
+                                    ),
+                                ),
+                            ),
+                            generatedAt = "2026-12-16T06:00:00Z",
+                        ),
+                    )
+                }
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(demoMode = false),
+                liveClientFactory = { quotaClient },
+                scope = CoroutineScope(SupervisorJob() + dispatcher),
+            )
+            val actions = vm.toUiActions()
+
+            // 1. openUsage triggers initial quota load with forceRefresh=false
+            actions.onOpenUsage()
+            assertEquals(1, recordedQuotaCalls.size)
+            assertFalse(recordedQuotaCalls[0].second.forceRefresh)
+            assertFalse(vm.uiState.value.usageQuotasLoading)
+            assertNull(vm.uiState.value.usageQuotasError)
+            assertEquals(1, vm.uiState.value.usageQuotas?.entries?.size)
+            assertEquals(80.0, vm.uiState.value.usageQuotas!!.entries[0].windows[0].remainingPercent, 1e-9)
+
+            // 2. Live snapshot update with HostState.usageQuotas pushes immediately projects merged order
+            quotaClient.pushState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(
+                            hostB.copy(
+                                usageQuotas = UsageQuotasResult(
+                                    hostId = "host-b",
+                                    entries = listOf(
+                                        UsageQuotaEntry(
+                                            id = "host-b:omp",
+                                            harness = ProtocolConstants.HARNESS_OMP,
+                                            displayName = "Anthropic (OMP)",
+                                            status = ProtocolConstants.QUOTA_STATUS_READY,
+                                            windows = listOf(UsageQuotaWindow(id = "5h", hasPercent = true, remainingPercent = 55.0)),
+                                        ),
+                                    ),
+                                    generatedAt = "2026-12-16T06:01:00Z",
+                                ),
+                            ),
+                            hostA.copy(
+                                usageQuotas = UsageQuotasResult(
+                                    hostId = "host-a",
+                                    entries = listOf(
+                                        UsageQuotaEntry(
+                                            id = "host-a:codex",
+                                            harness = ProtocolConstants.HARNESS_CODEX,
+                                            displayName = "Codex",
+                                            status = ProtocolConstants.QUOTA_STATUS_READY,
+                                            source = ProtocolConstants.QUOTA_SOURCE_CODEX_LIVE,
+                                            windows = listOf(UsageQuotaWindow(id = "5h", hasPercent = true, remainingPercent = 64.0)),
+                                        ),
+                                    ),
+                                    generatedAt = "2026-12-16T06:02:00Z",
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+            }
+            val pushedEntries = vm.uiState.value.usageQuotas?.entries.orEmpty()
+            assertEquals(listOf("host-a:codex", "host-b:omp"), pushedEntries.map { it.id })
+            assertEquals(64.0, pushedEntries[0].windows[0].remainingPercent, 1e-9)
+            assertEquals("alpha", pushedEntries[0].hostName)
+            assertEquals("beta", pushedEntries[1].hostName)
+
+            // 3. onRefreshUsage refreshes BOTH summary (refreshPricing=true) AND quotas (forceRefresh=true)
+            val summaryCountBefore = recordedSummaryCalls.size
+            val quotaCountBefore = recordedQuotaCalls.size
+            actions.onRefreshUsage()
+            assertEquals(summaryCountBefore + 1, recordedSummaryCalls.size)
+            assertTrue(recordedSummaryCalls.last().refreshPricing)
+            assertEquals(quotaCountBefore + 1, recordedQuotaCalls.size)
+            assertTrue(recordedQuotaCalls.last().second.forceRefresh)
+
+            // 4. onRefreshUsageQuotas force-refreshes quotas ONLY (never re-queries summary)
+            actions.onRefreshUsageQuotas()
+            assertEquals(summaryCountBefore + 1, recordedSummaryCalls.size)
+            assertEquals(quotaCountBefore + 2, recordedQuotaCalls.size)
+            assertTrue(recordedQuotaCalls.last().second.forceRefresh)
+
+            vm.close()
+        }
+
+    @Test
+    fun `applyElapsedQuotaResets mirrors Go ApplyElapsedQuotaResets without fabricating 100 percent`() {
+        val nowMs = 1_765_843_200_000L // 2026-12-16T00:00:00Z
+        val fetchedBeforeReset = io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs - 30 * 60_000L)
+        val fetchedAfterReset = io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs - 1 * 60_000L)
+        val elapsedResetIso = io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs - 5 * 60_000L)
+        val futureResetIso = io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs + 45 * 60_000L)
+        val existingNotReadIso = io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs - 120 * 60_000L)
+
+        val windows = listOf(
+            UsageQuotaWindow(
+                id = "elapsed",
+                label = "5h",
+                hasPercent = true,
+                usedPercent = 65.0,
+                remainingPercent = 35.0,
+                resetsAt = elapsedResetIso,
+                status = ProtocolConstants.QUOTA_WINDOW_OK,
+            ),
+            UsageQuotaWindow(
+                id = "future",
+                label = "Weekly",
+                hasPercent = true,
+                usedPercent = 20.0,
+                remainingPercent = 80.0,
+                resetsAt = futureResetIso,
+                status = ProtocolConstants.QUOTA_WINDOW_OK,
+            ),
+            UsageQuotaWindow(
+                id = "unlimited",
+                label = "Unlimited pool",
+                unlimited = true,
+                resetsAt = elapsedResetIso,
+                status = ProtocolConstants.QUOTA_WINDOW_OK,
+            ),
+            UsageQuotaWindow(
+                id = "already-pending",
+                label = "Monthly",
+                notReadSince = existingNotReadIso,
+                status = "",
+            ),
+        )
+
+        val adjusted = applyElapsedQuotaResets(windows, fetchedBeforeReset, nowMs)
+        assertEquals(4, adjusted.size)
+
+        // Elapsed reset flips to reset_pending and zeroes percent (never fabricates 100%)
+        val wElapsed = adjusted[0]
+        assertEquals(ProtocolConstants.QUOTA_WINDOW_RESET_PENDING, wElapsed.status)
+        assertEquals(elapsedResetIso, wElapsed.notReadSince)
+        assertNull(wElapsed.resetsAt)
+        assertFalse(wElapsed.hasPercent)
+        assertEquals(0.0, wElapsed.remainingPercent, 1e-9)
+        assertEquals(0.0, wElapsed.usedPercent, 1e-9)
+
+        // Future reset remains untouched
+        val wFuture = adjusted[1]
+        assertEquals(ProtocolConstants.QUOTA_WINDOW_OK, wFuture.status)
+        assertNull(wFuture.notReadSince)
+        assertEquals(futureResetIso, wFuture.resetsAt)
+        assertTrue(wFuture.hasPercent)
+        assertEquals(80.0, wFuture.remainingPercent, 1e-9)
+
+        // Unlimited window stays untouched even when resetsAt <= now
+        val wUnlimited = adjusted[2]
+        assertTrue(wUnlimited.unlimited)
+        assertEquals(ProtocolConstants.QUOTA_WINDOW_OK, wUnlimited.status)
+        assertNull(wUnlimited.notReadSince)
+
+        // Existing notReadSince preserves timestamp and gets reset_pending status
+        val wAlreadyPending = adjusted[3]
+        assertEquals(ProtocolConstants.QUOTA_WINDOW_RESET_PENDING, wAlreadyPending.status)
+        assertEquals(existingNotReadIso, wAlreadyPending.notReadSince)
+
+        // When fetchedAt is AFTER resetsAt, clears resetsAt without marking reset_pending
+        val postResetFetch = applyElapsedQuotaResets(listOf(windows[0]), fetchedAfterReset, nowMs)
+        assertEquals(ProtocolConstants.QUOTA_WINDOW_OK, postResetFetch[0].status)
+        assertNull(postResetFetch[0].notReadSince)
+        assertNull(postResetFetch[0].resetsAt)
+        assertTrue(postResetFetch[0].hasPercent)
+        assertEquals(35.0, postResetFetch[0].remainingPercent, 1e-9)
+
+        // When fetchedAt is null/blank, elapsed reset flips to reset_pending
+        val nilFetched = applyElapsedQuotaResets(listOf(windows[0]), null, nowMs)
+        assertEquals(ProtocolConstants.QUOTA_WINDOW_RESET_PENDING, nilFetched[0].status)
+        assertEquals(elapsedResetIso, nilFetched[0].notReadSince)
+
+        // Remaining percent helper never fabricates 100% for exhausted 0/0 windows
+        assertEquals(
+            0.0,
+            resolveQuotaRemainingPercent(
+                UsageQuotaWindow(hasPercent = true, remainingPercent = 0.0, usedPercent = 0.0),
+                isResetPending = false,
+            ),
+            1e-9,
+        )
+        assertEquals(
+            64.0,
+            resolveQuotaRemainingPercent(
+                UsageQuotaWindow(hasPercent = true, remainingPercent = 0.0, usedPercent = 36.0),
+                isResetPending = false,
+            ),
+            1e-9,
+        )
+        assertEquals(
+            100.0,
+            resolveQuotaRemainingPercent(
+                UsageQuotaWindow(hasPercent = true, remainingPercent = 100.0, usedPercent = 0.0),
+                isResetPending = false,
+            ),
+            1e-9,
+        )
+        assertEquals(
+            0.0,
+            resolveQuotaRemainingPercent(
+                UsageQuotaWindow(hasPercent = true, remainingPercent = 75.0),
+                isResetPending = true,
+            ),
+            1e-9,
+        )
+    }
+
+    @Test
+    fun `formatQuotaRelativeAge matches Desktop across en-US and zh-CN buckets`() {
+        val nowMs = 1_765_843_200_000L // 2026-12-16T00:00:00Z
+        val minMs = 60_000L
+        val hourMs = 3_600_000L
+        val dayMs = 86_400_000L
+
+        val vectors = listOf(
+            Triple(io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs + 5_000L), "Just now", "刚刚"),
+            Triple(io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs - 25_000L), "Just now", "刚刚"),
+            Triple(io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs - 3L * minMs), "3m ago", "3分钟前"),
+            Triple(io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs - 2L * hourMs), "2h ago", "2小时前"),
+            Triple(io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs - 2L * dayMs), "2d ago", "2天前"),
+        )
+        vectors.forEach { (iso, expectedEn, expectedZh) ->
+            assertEquals("en-US for $iso", expectedEn, formatQuotaRelativeAge(iso, nowMs, "en-US"))
+            assertEquals("zh-CN for $iso", expectedZh, formatQuotaRelativeAge(iso, nowMs, "zh-CN"))
+        }
+
+        assertEquals("", formatQuotaRelativeAge(null, nowMs, "en-US"))
+        assertEquals("", formatQuotaRelativeAge("", nowMs, "zh-CN"))
+        assertEquals("", formatQuotaRelativeAge("invalid-ts", nowMs, "en-US"))
+    }
+
+    @Test
+    fun `partitionUsageQuotaEntries separates active ledger rail and explicit notices`() {
+        val visible = listOf(
+            UsageQuotaEntry(
+                id = "h1:codex",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                status = ProtocolConstants.QUOTA_STATUS_READY,
+                windows = listOf(UsageQuotaWindow(id = "5h", hasPercent = true, remainingPercent = 64.0)),
+            ),
+            UsageQuotaEntry(
+                id = "h1:agy-loading",
+                harness = ProtocolConstants.HARNESS_AGY,
+                status = ProtocolConstants.QUOTA_STATUS_LOADING,
+                windows = emptyList(),
+            ),
+            UsageQuotaEntry(
+                id = "h1:omp-stale-with-error",
+                harness = ProtocolConstants.HARNESS_OMP,
+                status = ProtocolConstants.QUOTA_STATUS_ERROR,
+                windows = listOf(UsageQuotaWindow(id = "5h", hasPercent = true, remainingPercent = 40.0)),
+            ),
+            UsageQuotaEntry(
+                id = "h1:omp-auth",
+                harness = ProtocolConstants.HARNESS_OMP,
+                status = ProtocolConstants.QUOTA_STATUS_AUTH_REQUIRED,
+                windows = emptyList(),
+            ),
+            UsageQuotaEntry(
+                id = "h1:agy-error",
+                harness = ProtocolConstants.HARNESS_AGY,
+                status = ProtocolConstants.QUOTA_STATUS_ERROR,
+                windows = emptyList(),
+            ),
+            UsageQuotaEntry(
+                id = "h1:droid-unsupported",
+                harness = ProtocolConstants.HARNESS_DROID,
+                status = ProtocolConstants.QUOTA_STATUS_UNSUPPORTED,
+                windows = emptyList(),
+            ),
+            UsageQuotaEntry(
+                id = "h1:codex-unavailable",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                status = ProtocolConstants.QUOTA_STATUS_UNAVAILABLE,
+                windows = emptyList(),
+            ),
+        )
+
+        val partitioned = partitionUsageQuotaEntries(visible)
+        assertEquals(
+            listOf("h1:codex", "h1:agy-loading", "h1:omp-stale-with-error"),
+            partitioned.active.map { it.id },
+        )
+        assertEquals(
+            listOf("h1:omp-auth", "h1:agy-error"),
+            partitioned.rail.map { it.id },
+        )
+        assertEquals(
+            listOf("h1:droid-unsupported", "h1:codex-unavailable"),
+            partitioned.notices.map { it.id },
+        )
+
+        // Group localization & CLI login command helpers
+        assertEquals("Gemini Models", resolveQuotaGroupLabel("Gemini Models", "en-US"))
+        assertEquals("Gemini 模型", resolveQuotaGroupLabel("Gemini Models", "zh-CN"))
+        assertEquals("Claude & GPT Models", resolveQuotaGroupLabel("Claude and GPT models", "en-US"))
+        assertEquals("Claude 与 GPT 模型", resolveQuotaGroupLabel("Claude and GPT models", "zh-CN"))
+        assertEquals("Claude 与 GPT 模型", resolveQuotaGroupLabel("Claude & GPT Models", "zh-CN"))
+        assertEquals("Custom Pool", resolveQuotaGroupLabel("Custom Pool", "zh-CN"))
+
+        assertEquals("codex login", quotaAuthLoginCommand(ProtocolConstants.HARNESS_CODEX))
+        assertEquals("agy login", quotaAuthLoginCommand(ProtocolConstants.HARNESS_AGY))
+        assertEquals("omp login", quotaAuthLoginCommand(ProtocolConstants.HARNESS_OMP))
+        assertEquals("", quotaAuthLoginCommand(ProtocolConstants.HARNESS_DROID))
+    }
+
+    @Test
+    fun `all subscription quota i18n keys resolve in both en-US and zh-CN`() {
+        val keys = listOf(
+            SkeinStr.usage_quota_section_title,
+            SkeinStr.usage_quota_provenance,
+            SkeinStr.usage_quota_refresh_btn,
+            SkeinStr.usage_quota_refreshing,
+            SkeinStr.usage_quota_loading,
+            SkeinStr.usage_quota_stale_badge,
+            SkeinStr.usage_quota_stale_with_age,
+            SkeinStr.usage_quota_live_badge,
+            SkeinStr.usage_quota_left_pct,
+            SkeinStr.usage_quota_unit_left,
+            SkeinStr.usage_quota_exhausted,
+            SkeinStr.usage_quota_unlimited,
+            SkeinStr.usage_quota_reset_in,
+            SkeinStr.usage_quota_reset_pending,
+            SkeinStr.usage_quota_age_just_now,
+            SkeinStr.usage_quota_age_minutes,
+            SkeinStr.usage_quota_age_hours,
+            SkeinStr.usage_quota_age_days,
+            SkeinStr.usage_quota_group_gemini,
+            SkeinStr.usage_quota_group_claude_gpt,
+            SkeinStr.usage_quota_window_5h,
+            SkeinStr.usage_quota_window_weekly,
+            SkeinStr.usage_quota_window_monthly,
+            SkeinStr.usage_quota_window_spend,
+            SkeinStr.usage_quota_status_auth_required,
+            SkeinStr.usage_quota_status_not_signed_in,
+            SkeinStr.usage_quota_rail_collapsed_one,
+            SkeinStr.usage_quota_rail_collapsed,
+            SkeinStr.usage_quota_copy_cmd,
+            SkeinStr.usage_quota_copied_cmd,
+            SkeinStr.usage_quota_retry,
+            SkeinStr.usage_quota_auth_hint_codex,
+            SkeinStr.usage_quota_auth_hint_agy,
+            SkeinStr.usage_quota_auth_hint_omp,
+            SkeinStr.usage_quota_auth_hint_generic,
+            SkeinStr.usage_quota_status_unsupported,
+            SkeinStr.usage_quota_unsupported_body,
+            SkeinStr.usage_quota_status_unavailable,
+            SkeinStr.usage_quota_unavailable_body,
+            SkeinStr.usage_quota_status_error,
+            SkeinStr.usage_quota_stale_read_error,
+            SkeinStr.usage_quota_error_prefix,
+            SkeinStr.usage_quota_credits_balance,
+            SkeinStr.usage_quota_credits_unlimited,
+            SkeinStr.usage_quota_reset_credits,
+            SkeinStr.usage_quota_unsupported_footnote,
+            SkeinStr.usage_quota_empty_windows,
+        )
+        assertEquals(47, keys.size)
+        keys.forEach { key ->
+            val en = SkeinStringCatalog.raw("en-US", key)
+            val zh = SkeinStringCatalog.raw("zh-CN", key)
+            assertTrue("Missing en-US value for $key", en.isNotBlank() && en != key)
+            assertTrue("Missing zh-CN value for $key", zh.isNotBlank() && zh != key)
+        }
+        assertEquals("64% left", SkeinStringCatalog.resolve("en-US", SkeinStr.usage_quota_left_pct, "64"))
+        assertEquals("剩余 64%", SkeinStringCatalog.resolve("zh-CN", SkeinStr.usage_quota_left_pct, "64"))
+        assertEquals("Cached · 5m ago", SkeinStringCatalog.resolve("en-US", SkeinStr.usage_quota_stale_with_age, "5m ago"))
+        assertEquals("缓存 · 5分钟前", SkeinStringCatalog.resolve("zh-CN", SkeinStr.usage_quota_stale_with_age, "5分钟前"))
+        assertEquals("Copied codex login", SkeinStringCatalog.resolve("en-US", SkeinStr.usage_quota_copied_cmd, "codex login"))
+        assertEquals("已复制 codex login", SkeinStringCatalog.resolve("zh-CN", SkeinStr.usage_quota_copied_cmd, "codex login"))
+    }
 }

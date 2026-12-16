@@ -217,7 +217,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (132/132 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (133/133 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -232,7 +232,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "TokenListener"
     ]
 
-    /// Complete registry of all 132 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    /// Complete registry of all 133 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
     public static let supportedBridgeMethods: Set<String> = [
         "AddLocalOrSSHHostJSON",
         "AllApprovalsJSON",
@@ -267,6 +267,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "GetPeerPolicyJSON",
         "GetSessionDigestJSON",
         "GetSessionJSON",
+        "GetUsageQuotasJSON",
         "GetUsageSummaryJSON",
         "GroupedSessionsJSON",
         "HostStateJSON",
@@ -652,6 +653,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     try bridge.getSessionJSON(
                         stringArg(args, 0),
                         sessionID: stringArg(args, 1)
+                    )
+                )
+
+            case "GetUsageQuotasJSON":
+                return encodeResult(
+                    try bridge.getUsageQuotasJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
                     )
                 )
 

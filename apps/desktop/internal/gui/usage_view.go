@@ -22,6 +22,13 @@ type pendingUsageOutcome struct {
 	silent  bool
 }
 
+type pendingUsageQuotasOutcome struct {
+	seq     uint64
+	quotas  *protocol.UsageQuotasResult
+	errText string
+	silent  bool
+}
+
 func (app *App) isUsagePageVisible() bool {
 	return app != nil && app.settingsOpen && app.settingsPage == settingsPageUsage && app.securityAlert == nil
 }
@@ -64,6 +71,7 @@ func (app *App) setUsageHarnessFilter(hk protocol.HarnessKind) {
 	}
 	app.usageHarnessFilter = hk
 	app.refreshUsageSummaryAsync()
+	app.refreshUsageQuotasAsync()
 }
 
 func (app *App) setUsageHostFilter(hostID string) {
@@ -72,7 +80,11 @@ func (app *App) setUsageHostFilter(hostID string) {
 		return
 	}
 	app.usageHostFilter = hostID
+	if app.pool != nil {
+		app.usageQuotas = app.projectUsageQuotasFromHosts(app.hosts)
+	}
 	app.refreshUsageSummaryAsync()
+	app.refreshUsageQuotasAsync()
 }
 
 // isUsageRefreshLocked scopes reconnect/sync lockout on the Usage page to the
@@ -249,6 +261,272 @@ func (app *App) drainPendingUsageResult() {
 	app.notifyUsage()
 }
 
+// isUsageQuotasBusy reports whether either an RPC request or a daemon-side
+// background harness quota probe is currently in flight.
+func (app *App) isUsageQuotasBusy() bool {
+	if app == nil {
+		return false
+	}
+	return app.usageQuotasLoading || (app.usageQuotas != nil && app.usageQuotas.Refreshing)
+}
+
+// refreshUsageQuotasAsync loads harness-delegated subscription quotas independently
+// from local SQLite usage summary queries so slow CLI probes never block local stats.
+func (app *App) refreshUsageQuotasAsync() {
+	app.refreshUsageQuotasAsyncInternal(false, false)
+}
+
+func (app *App) refreshUsageQuotasAsyncWithOptions(force bool) {
+	app.refreshUsageQuotasAsyncInternal(force, false)
+}
+
+func (app *App) refreshUsageQuotasSilentAsync() {
+	app.refreshUsageQuotasAsyncInternal(false, true)
+}
+
+func (app *App) refreshUsageQuotasAsyncInternal(force bool, silent bool) {
+	if app == nil {
+		return
+	}
+	if silent {
+		if app.usageQuotasLoading || app.usageQuotasRefreshInFlight || app.isUsageRefreshLocked() {
+			return
+		}
+		force = false
+	}
+
+	now := app.clockNow()
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	if app.pool == nil {
+		app.usageQuotasReqSeq++
+		sample := buildSampleUsageQuotas(now)
+		app.usageQuotas = &sample
+		app.usageQuotasLoading = false
+		app.usageQuotasRefreshInFlight = false
+		app.usageQuotasErr = ""
+		app.notifyUsage()
+		return
+	}
+
+	app.usageQuotasReqSeq++
+	reqSeq := app.usageQuotasReqSeq
+	harness := app.usageHarnessFilter
+	hostID := strings.TrimSpace(app.usageHostFilter)
+	msgs := app.msgs()
+
+	app.usageQuotasRefreshInFlight = true
+	if !silent || app.usageQuotas == nil {
+		app.usageQuotasLoading = true
+		app.usageQuotasErr = ""
+		app.notifyUsage()
+	}
+
+	app.bgWG.Add(1)
+	go func(seq uint64, h protocol.HarnessKind, hid string, forceRefresh bool, isSilent bool, m locales.Messages) {
+		defer app.bgWG.Done()
+		ctx, cancel := context.WithTimeout(app.bgCtx, 10*time.Second)
+		defer cancel()
+
+		params := protocol.UsageQuotasParams{
+			Harness:      h,
+			ForceRefresh: forceRefresh,
+		}
+		var (
+			res protocol.UsageQuotasResult
+			err error
+		)
+		if hid != "" {
+			res, err = app.pool.GetUsageQuotas(ctx, hid, params)
+		} else {
+			res, err = app.pool.GetAllHostsUsageQuotas(ctx, params)
+		}
+
+		outcome := &pendingUsageQuotasOutcome{seq: seq, silent: isSilent}
+		if err != nil {
+			if ctx.Err() != nil && app.bgCtx.Err() != nil {
+				return
+			}
+			outcome.errText = localizeRPCErrorWith(m, err)
+		} else {
+			cp := protocol.CloneUsageQuotasResult(&res)
+			outcome.quotas = cp
+		}
+
+		app.storePendingUsageQuotasOutcome(outcome)
+		app.postUI(app.drainPendingUsageQuotasResult)
+	}(reqSeq, harness, hostID, force, silent, msgs)
+}
+
+func (app *App) storePendingUsageQuotasOutcome(outcome *pendingUsageQuotasOutcome) {
+	if app == nil || outcome == nil {
+		return
+	}
+	app.usageMu.Lock()
+	if app.pendingUsageQuotas == nil || outcome.seq >= app.pendingUsageQuotas.seq {
+		app.pendingUsageQuotas = outcome
+	}
+	app.usageMu.Unlock()
+}
+
+func (app *App) drainPendingUsageQuotasResult() {
+	if app == nil {
+		return
+	}
+	app.usageMu.Lock()
+	out := app.pendingUsageQuotas
+	app.pendingUsageQuotas = nil
+	app.usageMu.Unlock()
+	if out == nil {
+		return
+	}
+	if out.seq != app.usageQuotasReqSeq {
+		return
+	}
+	app.usageQuotasRefreshInFlight = false
+	app.usageQuotasLoading = false
+	if out.errText != "" {
+		if !out.silent || app.usageQuotas == nil {
+			app.usageQuotasErr = out.errText
+		}
+	} else {
+		app.usageQuotasErr = ""
+		if app.pool != nil {
+			// Pull any concurrent Pool projection (including NotifyUsageQuotasUpdated pushes
+			// that may have arrived after GetUsageQuotas returned) so an older RPC response
+			// never overwrites fresher live quota state.
+			app.syncFromPoolIfNeeded()
+			if projected := app.projectUsageQuotasFromHosts(app.hosts); projected != nil {
+				app.usageQuotas = projected
+			} else {
+				app.usageQuotas = protocol.CloneUsageQuotasResult(out.quotas)
+			}
+		} else {
+			app.usageQuotas = protocol.CloneUsageQuotasResult(out.quotas)
+		}
+	}
+	app.notifyUsage()
+}
+
+func (app *App) projectUsageQuotasFromHosts(hosts []client.HostState) *protocol.UsageQuotasResult {
+	if app == nil || len(hosts) == 0 {
+		return nil
+	}
+	hostFilter := strings.TrimSpace(app.usageHostFilter)
+	collected := make([]protocol.UsageQuotasResult, 0, len(hosts))
+	for _, hs := range hosts {
+		if hs.UsageQuotas == nil {
+			continue
+		}
+		if hostFilter != "" && strings.TrimSpace(hs.Host.ID) != hostFilter {
+			continue
+		}
+		collected = append(collected, *protocol.CloneUsageQuotasResult(hs.UsageQuotas))
+	}
+	if len(collected) == 0 {
+		return nil
+	}
+	now := app.clockNow()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	merged := client.MergeUsageQuotas(now.UTC(), collected...)
+	return &merged
+}
+
+func (app *App) syncUsageQuotasFromHosts(hosts []client.HostState) bool {
+	if app == nil || app.pool == nil {
+		return false
+	}
+	projected := app.projectUsageQuotasFromHosts(hosts)
+	if projected == nil {
+		return false
+	}
+	if usageQuotasEqual(app.usageQuotas, projected) {
+		return false
+	}
+	app.usageQuotas = projected
+	app.usageQuotasErr = ""
+	app.notifyUsage()
+	return true
+}
+
+func usageQuotasEqual(a, b *protocol.UsageQuotasResult) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.HostID != b.HostID || a.Refreshing != b.Refreshing || len(a.Entries) != len(b.Entries) {
+		return false
+	}
+	for i := range a.Entries {
+		ea, eb := a.Entries[i], b.Entries[i]
+		if ea.ID != eb.ID ||
+			ea.HostID != eb.HostID ||
+			ea.HostName != eb.HostName ||
+			ea.Harness != eb.Harness ||
+			ea.Provider != eb.Provider ||
+			ea.DisplayName != eb.DisplayName ||
+			ea.Brand != eb.Brand ||
+			ea.AccountLabel != eb.AccountLabel ||
+			ea.Plan != eb.Plan ||
+			ea.Status != eb.Status ||
+			ea.Refreshing != eb.Refreshing ||
+			ea.Source != eb.Source ||
+			ea.CreditsBalance != eb.CreditsBalance ||
+			ea.CreditsUnlimited != eb.CreditsUnlimited ||
+			ea.ResetCreditsAvail != eb.ResetCreditsAvail ||
+			ea.Note != eb.Note ||
+			ea.Error != eb.Error ||
+			ea.ReadError != eb.ReadError ||
+			ea.Stale != eb.Stale ||
+			!equalTimePtr(ea.FetchedAt, eb.FetchedAt) ||
+			len(ea.Windows) != len(eb.Windows) {
+			return false
+		}
+		for j := range ea.Windows {
+			wa, wb := ea.Windows[j], eb.Windows[j]
+			if wa.ID != wb.ID ||
+				wa.Group != wb.Group ||
+				wa.GroupDescription != wb.GroupDescription ||
+				wa.Label != wb.Label ||
+				wa.WindowKind != wb.WindowKind ||
+				wa.DurationMinutes != wb.DurationMinutes ||
+				wa.UsedPercent != wb.UsedPercent ||
+				wa.RemainingPercent != wb.RemainingPercent ||
+				wa.HasPercent != wb.HasPercent ||
+				wa.Unlimited != wb.Unlimited ||
+				!equalFloatPtr(wa.AmountUsed, wb.AmountUsed) ||
+				!equalFloatPtr(wa.AmountLimit, wb.AmountLimit) ||
+				!equalFloatPtr(wa.AmountRemaining, wb.AmountRemaining) ||
+				wa.Unit != wb.Unit ||
+				wa.DisplayText != wb.DisplayText ||
+				!equalTimePtr(wa.ResetsAt, wb.ResetsAt) ||
+				!equalTimePtr(wa.NotReadSince, wb.NotReadSince) ||
+				wa.Status != wb.Status ||
+				wa.Note != wb.Note {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func equalTimePtr(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
+}
+
+func equalFloatPtr(a, b *float64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func (app *App) startUsageAutoRefreshTicker() {
 	if app == nil || !app.isUsagePageVisible() {
 		return
@@ -288,6 +566,10 @@ func (app *App) startUsageAutoRefreshTicker() {
 						return
 					}
 					app.refreshUsageSummarySilentAsync()
+					app.refreshUsageQuotasSilentAsync()
+					if app.usageQuotas != nil {
+						app.notifyUsage()
+					}
 				})
 			}
 		}
@@ -333,6 +615,7 @@ func (app *App) refreshUsageIfStaleOnFocus() {
 	}
 	if app.usageLastRefreshedAt.IsZero() || now.Sub(app.usageLastRefreshedAt) >= app.effectiveUsageRefreshInterval() {
 		app.refreshUsageSummarySilentAsync()
+		app.refreshUsageQuotasSilentAsync()
 		app.restartUsageAutoRefreshTicker()
 	}
 }
@@ -341,7 +624,7 @@ func (app *App) refreshUsageIfStaleOnFocus() {
 // Page: Usage & Spend Statistics (Local Skein Rollup)
 // -----------------------------------------------------------------------------
 
-func (app *App) renderSettingsUsagePage(_ ThemeSpec) {
+func (app *App) renderSettingsUsagePage(spec ThemeSpec) {
 	m := app.msgs()
 
 	renderSettingsPageHeader(m.SettingsPageUsage(), m.SettingsPageUsageDesc(), func() {
@@ -353,7 +636,7 @@ func (app *App) renderSettingsUsagePage(_ ThemeSpec) {
 				if app.usageLoading {
 					return m.UsageLoading()
 				}
-				return m.UsageRefreshBtn()
+				return m.UsageRefreshAllTooltip()
 			}).
 			KeepFocus().
 			Disabled(func() bool {
@@ -445,6 +728,7 @@ func (app *App) renderSettingsUsagePage(_ ThemeSpec) {
 		refreshBtn.OnClick(func() {
 			if !app.usageLoading && !app.isUsageRefreshLocked() {
 				app.refreshUsageSummaryAsyncWithOptions(true)
+				app.refreshUsageQuotasAsyncWithOptions(true)
 			}
 		})
 	})
@@ -597,6 +881,9 @@ func (app *App) renderSettingsUsagePage(_ ThemeSpec) {
 				})
 		})
 	})
+
+	// Subscription Quotas Section (always above local empty state / KPI cards)
+	app.renderUsageQuotasSection(spec, m)
 
 	// Error banner above the stable data body: alerts stay at full opacity
 	// while stale data beneath revalidates.
@@ -782,6 +1069,1181 @@ func (app *App) renderSettingsUsagePage(_ ThemeSpec) {
 func renderUsageFootnote(m locales.Messages) {
 	ui.Text(m.UsageFootnote()).Key("usage-footnote").
 		Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Padding(0, Space1))
+}
+
+// -----------------------------------------------------------------------------
+// Subscription Quotas Section (Harness-Delegated, Zero Direct OAuth API Calls)
+// -----------------------------------------------------------------------------
+
+func (app *App) renderUsageQuotasSection(spec ThemeSpec, m locales.Messages) {
+	ui.Column().Key("usage-quotas-section").
+		Role(ui.RoleGroup).
+		Label(m.UsageQuotasTitle()).
+		Style(s.Width(s.Fill), s.MaxWidth(920), s.Gap(SpaceSnug)).
+		Children(func() {
+			// Section Header: title + provenance subtitle + quiet borderless icon-only refresh button
+			ui.Row().Key("usage-quotas-header").
+				Style(s.Width(s.Fill), s.MaxWidth(920), s.Align(s.Center), s.Gap(Space2), s.Wrap(true)).
+				Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(200), s.Gap(SpaceHair)).Children(func() {
+						ui.Text(m.UsageQuotasTitle()).Style(
+							s.FontSize(13),
+							s.FontWeight(s.Bold),
+							s.TextColor(s.Palette.Text),
+						)
+						ui.Text(m.UsageQuotasSubtitle()).Style(
+							s.FontSize(11),
+							s.TextColor(s.Palette.TextMuted),
+						)
+					})
+
+					quotaRefreshBtn := ui.ButtonBase().Key("btn-usage-quotas-refresh").
+						Group().
+						Label(m.UsageQuotasRefreshLabel()).
+						Tooltip(func() string {
+							app.usageRev.Get()
+							if app.isUsageQuotasBusy() {
+								return m.UsageQuotasLoading()
+							}
+							return m.UsageQuotasRefreshLabel()
+						}).
+						KeepFocus().
+						Disabled(func() bool {
+							app.usageRev.Get()
+							app.shellRev.Get()
+							app.overlayRev.Get()
+							return app.isUsageQuotasBusy() || app.isUsageRefreshLocked()
+						}).
+						Style(
+							s.NoShrink(true),
+							s.Width(26),
+							s.Height(26),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Radius(RadiusMD),
+							s.Background(spec.Transparent),
+							s.Cursor(s.CursorPointer),
+							s.When(func() bool {
+								app.usageRev.Get()
+								app.shellRev.Get()
+								app.overlayRev.Get()
+								return app.isUsageQuotasBusy() || app.isUsageRefreshLocked()
+							}, s.Cursor(s.CursorDefault)),
+							s.Opacity(func() float32 {
+								app.usageRev.Get()
+								app.shellRev.Get()
+								app.overlayRev.Get()
+								if !app.isUsageQuotasBusy() && app.isUsageRefreshLocked() {
+									return 0.45
+								}
+								return 1
+							}),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							s.Pressed(s.Background(s.Palette.SurfacePressed)),
+							transitionInteractiveColors().attr(),
+						)
+					quotaRefreshBtn.Children(func() {
+						c := ui.Current()
+						type quotaRefreshIconKey struct {
+							loading      bool
+							animate      bool
+							reduceMotion bool
+							themeRev     uint64
+						}
+						ui.DynamicOn(func() quotaRefreshIconKey {
+							app.usageRev.Get()
+							return quotaRefreshIconKey{
+								loading:      app.isUsageQuotasBusy(),
+								animate:      app.shouldAnimateThinkingIn(c),
+								reduceMotion: c != nil && c.Preferences().ReduceMotion,
+								themeRev:     app.themeRev.Get(),
+							}
+						}, func(k quotaRefreshIconKey) {
+							if k.loading {
+								renderInlineSpinnerBox(
+									"usage-quotas-refresh-spinner",
+									13,
+									s.Palette.Accent,
+									s.Palette.TextMuted,
+									"",
+									k.animate,
+									k.reduceMotion,
+								)
+								return
+							}
+							ui.Icon(iconRefreshCw).Style(
+								s.Width(13),
+								s.Height(13),
+								s.NoShrink(true),
+								s.TextColor(s.Palette.TextMuted),
+								s.GroupHover(s.TextColor(s.Palette.Text)),
+							)
+						})
+					})
+					quotaRefreshBtn.OnClick(func() {
+						if !app.isUsageQuotasBusy() && !app.isUsageRefreshLocked() {
+							app.refreshUsageQuotasAsyncWithOptions(true)
+						}
+					})
+				})
+
+			// Reactive Quota Ledger, Action Rail, Notices & States
+			ui.Dynamic(func() {
+				app.usageRev.Get()
+				app.themeRev.Get()
+				app.settingsRev.Get()
+				app.shellRev.Get()
+
+				spec := app.currentTheme()
+				m := app.msgs()
+				quotas := app.usageQuotas
+				c := ui.Current()
+				animate := app.shouldAnimateThinkingIn(c)
+				reduceMotion := c != nil && c.Preferences().ReduceMotion
+
+				if app.usageQuotasErr != "" {
+					ui.Row().Key("usage-quotas-error-banner").
+						Role(ui.RoleAlert).
+						Style(
+							s.Width(s.Fill),
+							s.MaxWidth(920),
+							s.Padding(SpaceTight, Space3),
+							s.Gap(Space2),
+							s.Align(s.Center),
+							s.Radius(RadiusLG),
+							s.BorderWidth(1),
+							s.Background(spec.BadgeDeletion.Alpha(0.12)),
+							s.BorderColor(spec.BadgeDeletion.Alpha(0.55)),
+							transitionInlineBanner().attr(),
+						).
+						Children(func() {
+							ui.Text(m.UsageQuotasErrorPrefix(app.usageQuotasErr)).Style(
+								s.FontSize(12),
+								s.TextColor(spec.Tokens.StatusFailed),
+								s.Grow(1),
+								s.MinWidth(0),
+							)
+						})
+				}
+
+				if quotas == nil && app.usageQuotasLoading {
+					ui.Row().Key("usage-quotas-loading-card").
+						Role(ui.RoleStatus).
+						Style(
+							s.Width(s.Fill),
+							s.MaxWidth(920),
+							s.Padding(Space3, Space4),
+							s.Gap(Space2),
+							s.Align(s.Center),
+							s.Radius(RadiusXL),
+							s.Background(s.Palette.Surface),
+							s.BorderWidth(1),
+							s.BorderColor(spec.Tokens.HairlineBorder),
+						).
+						Children(func() {
+							renderInlineSpinnerBox(
+								"usage-quotas-initial-spinner",
+								14,
+								s.Palette.Accent,
+								s.Palette.TextMuted,
+								"",
+								animate,
+								reduceMotion,
+							)
+							ui.Text(m.UsageQuotasLoading()).Style(
+								s.FontSize(12),
+								s.TextColor(s.Palette.TextMuted),
+							)
+						})
+					return
+				}
+
+				if quotas == nil {
+					return
+				}
+
+				now := app.clockNow()
+				if now.IsZero() {
+					now = time.Now()
+				}
+				visible, unsupported := client.FilterUsageQuotaEntries(quotas.Entries, app.usageHarnessFilter)
+
+				if len(visible) > 0 {
+					type indexedQuotaEntry struct {
+						entry   protocol.UsageQuotaEntry
+						windows []protocol.UsageQuotaWindow
+						idx     int
+					}
+					var activeEntries, railEntries, noticeEntries []indexedQuotaEntry
+					for i, entry := range visible {
+						windows := protocol.ApplyElapsedQuotaResets(entry.Windows, entry.FetchedAt, now)
+						item := indexedQuotaEntry{entry: entry, windows: windows, idx: i}
+						switch {
+						case len(windows) == 0 && (entry.Status == protocol.QuotaStatusAuthRequired || entry.Status == protocol.QuotaStatusError):
+							railEntries = append(railEntries, item)
+						case len(windows) == 0 && (entry.Status == protocol.QuotaStatusUnsupported || entry.Status == protocol.QuotaStatusUnavailable):
+							noticeEntries = append(noticeEntries, item)
+						default:
+							activeEntries = append(activeEntries, item)
+						}
+					}
+
+					showHostBadge := len(app.hosts) > 1
+
+					if len(activeEntries) > 0 {
+						ui.Column().Key("usage-quotas-ledger").
+							Style(
+								s.Width(s.Fill),
+								s.MaxWidth(920),
+								s.Radius(RadiusXL),
+								s.Overflow(s.Clip),
+								s.Background(s.Palette.Surface),
+								s.BorderWidth(1),
+								s.BorderColor(spec.Tokens.HairlineBorder),
+							).
+							Children(func() {
+								for i, item := range activeEntries {
+									if i > 0 {
+										renderSettingsRule()
+									}
+									app.renderUsageQuotaLedgerEntry(spec, m, item.entry, item.windows, now, showHostBadge, animate, reduceMotion, item.idx)
+								}
+							})
+					}
+
+					if len(railEntries) > 0 {
+						ui.Column().Key("usage-quotas-rail").
+							Style(
+								s.Width(s.Fill),
+								s.MaxWidth(920),
+								s.Radius(RadiusXL),
+								s.Overflow(s.Clip),
+								s.Background(s.Palette.Surface),
+								s.BorderWidth(1),
+								s.BorderColor(spec.Tokens.HairlineBorder),
+							).
+							Children(func() {
+								for i, item := range railEntries {
+									if i > 0 {
+										renderSettingsRule()
+									}
+									app.renderUsageQuotaRailRow(spec, m, item.entry, showHostBadge, item.idx)
+								}
+							})
+					}
+
+					for _, item := range noticeEntries {
+						app.renderUsageQuotaNoticeCard(spec, m, item.entry, showHostBadge, item.idx)
+					}
+				} else if len(unsupported) == 0 && app.usageQuotasErr == "" {
+					ui.Row().Key("usage-quotas-empty").
+						Style(
+							s.Width(s.Fill),
+							s.MaxWidth(920),
+							s.Padding(Space3, Space4),
+							s.Radius(RadiusXL),
+							s.Background(s.Palette.Surface),
+							s.BorderWidth(1),
+							s.BorderColor(spec.Tokens.HairlineBorder),
+						).
+						Children(func() {
+							ui.Text(m.UsageQuotasEmpty()).Style(
+								s.FontSize(12),
+								s.TextColor(s.Palette.TextMuted),
+							)
+						})
+				}
+
+				if len(unsupported) > 0 {
+					names := make([]string, 0, len(unsupported))
+					for _, hk := range unsupported {
+						names = append(names, quotaHarnessDisplayName(hk))
+					}
+					sep := ", "
+					if strings.HasPrefix(strings.ToLower(app.effectiveLocale()), "zh") {
+						sep = "、"
+					}
+					ui.Text(m.UsageQuotasUnsupportedFootnote(strings.Join(names, sep))).
+						Key("usage-quotas-unsupported-footnote").
+						Style(
+							s.FontSize(11),
+							s.TextColor(s.Palette.TextMuted),
+							s.Padding(0, Space1),
+						)
+				}
+			})
+		})
+}
+
+func quotaEntryMeta(entry protocol.UsageQuotaEntry, idx int) (protocol.BrandID, string, string) {
+	brand := entry.Brand
+	if brand == "" && entry.Harness != "" {
+		brand = protocol.ResolveHarnessBrand(entry.Harness)
+	}
+	displayName := strings.TrimSpace(entry.DisplayName)
+	if displayName == "" {
+		displayName = quotaHarnessDisplayName(entry.Harness)
+	}
+	cardKey := fmt.Sprintf("usage-quota-card-%d", idx)
+	if id := strings.TrimSpace(entry.ID); id != "" {
+		cardKey = "usage-quota-card-" + id
+	}
+	return brand, displayName, cardKey
+}
+
+func (app *App) renderUsageQuotaLedgerEntry(
+	spec ThemeSpec,
+	m locales.Messages,
+	entry protocol.UsageQuotaEntry,
+	windows []protocol.UsageQuotaWindow,
+	now time.Time,
+	showHostBadge bool,
+	animate bool,
+	reduceMotion bool,
+	idx int,
+) {
+	brand, displayName, cardKey := quotaEntryMeta(entry, idx)
+
+	ui.Column().Key(cardKey).
+		Style(
+			s.Width(s.Fill),
+			s.Padding(Space3, Space4),
+			s.Gap(SpaceSnug),
+		).
+		Children(func() {
+			// Engine Header Row
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space2)).Children(func() {
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(SpaceTight)).Children(func() {
+					renderBrandLogo(brand, 16)
+					ui.Text(displayName).Style(
+						s.FontSize(13),
+						s.FontWeight(600),
+						s.SingleLine(true),
+						s.MinWidth(0),
+						s.TextColor(s.Palette.Text),
+					).TruncateMiddle().Tooltip(displayName)
+					if plan := strings.TrimSpace(entry.Plan); plan != "" {
+						ui.Text(plan).Style(
+							s.FontSize(10),
+							s.FontWeight(500),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+							s.Background(spec.Tokens.SliderTrackBg),
+							s.Padding(1, 6),
+							s.Radius(RadiusPill),
+						)
+					}
+					if showHostBadge {
+						if hName := strings.TrimSpace(entry.HostName); hName != "" {
+							ui.Text(hName).Style(
+								s.FontSize(10),
+								s.FontWeight(500),
+								s.SingleLine(true),
+								s.NoShrink(true),
+								s.TextColor(s.Palette.TextMuted),
+								s.Background(spec.Tokens.SliderTrackBg),
+								s.Padding(1, 6),
+								s.Radius(RadiusSM),
+							)
+						}
+					}
+					if acct := strings.TrimSpace(entry.AccountLabel); acct != "" {
+						ui.Text("·").Style(
+							s.FontSize(11),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+						).AccessHidden(true)
+						ui.Text(acct).Style(
+							s.FontSize(11),
+							s.SingleLine(true),
+							s.MinWidth(0),
+							s.TextColor(s.Palette.TextMuted),
+						).TruncateMiddle().Tooltip(acct)
+					}
+				})
+
+				// Right-aligned single freshness / status signal
+				ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(Space1)).Children(func() {
+					switch {
+					case entry.Refreshing:
+						renderInlineSpinnerBox(
+							cardKey+"-spinner",
+							12,
+							s.Palette.Accent,
+							s.Palette.TextMuted,
+							"",
+							animate,
+							reduceMotion,
+						)
+					case entry.Stale || entry.Status == protocol.QuotaStatusStale:
+						label := m.UsageQuotasStatusCached()
+						if entry.FetchedAt != nil && !entry.FetchedAt.IsZero() {
+							if age := formatQuotaRelativeAge(*entry.FetchedAt, now, m); age != "" {
+								label = m.UsageQuotasStatusCachedWithAge(age)
+							}
+						}
+						ui.Text(label).Style(
+							s.FontSize(11),
+							s.FontWeight(500),
+							s.FontFeatures("tnum"),
+							s.SingleLine(true),
+							s.TextColor(spec.Tokens.StatusApproval),
+						)
+					case entry.Source == protocol.QuotaSourceCodexLive &&
+						entry.Status == protocol.QuotaStatusReady &&
+						entry.FetchedAt != nil &&
+						!entry.FetchedAt.IsZero() &&
+						now.Sub(*entry.FetchedAt) < 60*time.Second:
+						ui.Box().Style(
+							s.Width(6),
+							s.Height(6),
+							s.Radius(RadiusPill),
+							s.Background(spec.Tokens.StatusDone),
+							s.NoShrink(true),
+						).AccessHidden(true)
+						ui.Text(m.UsageQuotasStatusLive()).Style(
+							s.FontSize(11),
+							s.FontWeight(600),
+							s.SingleLine(true),
+							s.TextColor(spec.Tokens.StatusDone),
+						)
+					case entry.FetchedAt != nil && !entry.FetchedAt.IsZero():
+						if age := formatQuotaRelativeAge(*entry.FetchedAt, now, m); age != "" {
+							ui.Text(age).Style(
+								s.FontSize(11),
+								s.FontFeatures("tnum"),
+								s.SingleLine(true),
+								s.TextColor(s.Palette.TextMuted),
+							)
+						}
+					}
+				})
+			})
+
+			// Optional stale cached reading warning strip
+			if readErr := strings.TrimSpace(entry.ReadError); readErr != "" {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(Space1, Space2),
+					s.Radius(RadiusMD),
+					s.BorderWidth(1),
+					s.Background(spec.Tokens.StatusApproval.Alpha(0.14)),
+					s.BorderColor(spec.Tokens.StatusApproval.Alpha(0.45)),
+				).Children(func() {
+					ui.Text(m.UsageQuotasStaleWarning(readErr)).Style(
+						s.FontSize(11),
+						s.TextColor(spec.Tokens.StatusApproval),
+						s.Grow(1),
+						s.MinWidth(0),
+					)
+				})
+			}
+
+			// Entry Body: loading, empty fallback, or explicit 2-column window/group grid
+			switch {
+			case entry.Status == protocol.QuotaStatusLoading && len(windows) == 0:
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space2)).Children(func() {
+					renderInlineSpinnerBox(
+						cardKey+"-body-spinner",
+						13,
+						s.Palette.Accent,
+						s.Palette.TextMuted,
+						"",
+						animate,
+						reduceMotion,
+					)
+					ui.Text(m.UsageQuotasEntryLoading()).Style(
+						s.FontSize(12),
+						s.TextColor(s.Palette.TextMuted),
+					)
+				})
+
+			case len(windows) == 0:
+				ui.Text(m.UsageQuotasNoWindows()).Style(
+					s.FontSize(12),
+					s.TextColor(s.Palette.TextMuted),
+				)
+
+			default:
+				groups := groupUsageQuotaWindows(windows)
+				loc := app.effectiveLocale()
+				hasNamedGroups := false
+				for _, grp := range groups {
+					if grp.name != "" {
+						hasNamedGroups = true
+						break
+					}
+				}
+
+				if hasNamedGroups {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(Space3)).Children(func() {
+						for i := 0; i < len(groups); i += 2 {
+							ui.Row().Key(fmt.Sprintf("%s-grprow-%d", cardKey, i/2)).
+								Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(24)).
+								Children(func() {
+									renderGroup := func(gi int, grp quotaWindowGroup) {
+										ui.Column().Key(fmt.Sprintf("%s-grp-%d", cardKey, gi)).
+											Style(s.Grow(1), s.MinWidth(0), s.Gap(Space2)).
+											Children(func() {
+												if grp.name != "" {
+													hdr := ui.Text(localizeQuotaGroupName(m, grp.name)).Style(
+														s.FontSize(11),
+														s.FontWeight(600),
+														s.SingleLine(true),
+														s.MinWidth(0),
+														s.TextColor(s.Palette.TextMuted),
+													).TruncateMiddle()
+													if grp.description != "" {
+														hdr.Tooltip(grp.description)
+													}
+												}
+												for wi, w := range grp.windows {
+													renderUsageQuotaWindowRow(spec, m, w, now, loc, fmt.Sprintf("%s-g%d-w%d", cardKey, gi, wi))
+												}
+											})
+									}
+									renderGroup(i, groups[i])
+									if i+1 < len(groups) {
+										renderGroup(i+1, groups[i+1])
+									} else {
+										ui.Box().Style(s.Grow(1), s.MinWidth(0)).AccessHidden(true)
+									}
+								})
+						}
+					})
+				} else {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(Space3)).Children(func() {
+						for i := 0; i < len(windows); i += 2 {
+							ui.Row().Key(fmt.Sprintf("%s-wrow-%d", cardKey, i/2)).
+								Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(24)).
+								Children(func() {
+									ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+										renderUsageQuotaWindowRow(spec, m, windows[i], now, loc, fmt.Sprintf("%s-w%d", cardKey, i))
+									})
+									if i+1 < len(windows) {
+										ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+											renderUsageQuotaWindowRow(spec, m, windows[i+1], now, loc, fmt.Sprintf("%s-w%d", cardKey, i+1))
+										})
+									} else {
+										ui.Box().Style(s.Grow(1), s.MinWidth(0)).AccessHidden(true)
+									}
+								})
+						}
+					})
+				}
+			}
+
+			// Footer credits chips (neutral pills)
+			hasCredits := entry.CreditsUnlimited || strings.TrimSpace(entry.CreditsBalance) != ""
+			hasResetCredits := entry.ResetCreditsAvail > 0
+			if hasCredits || hasResetCredits {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Gap(SpaceTight),
+					s.Wrap(true),
+					s.Padding(SpaceHair, 0, 0, 0),
+				).Children(func() {
+					chipStyle := s.Of(
+						s.FontSize(10),
+						s.FontWeight(500),
+						s.FontFeatures("tnum"),
+						s.SingleLine(true),
+						s.TextColor(s.Palette.TextMuted),
+						s.Background(spec.Tokens.SliderTrackBg),
+						s.Padding(2, 7),
+						s.Radius(RadiusPill),
+					)
+					if entry.CreditsUnlimited {
+						ui.Text(m.UsageQuotasCreditsUnlimited()).Style(chipStyle)
+					} else if bal := strings.TrimSpace(entry.CreditsBalance); bal != "" {
+						ui.Text(m.UsageQuotasCreditsBalance(bal)).Style(chipStyle)
+					}
+					if hasResetCredits {
+						ui.Text(m.UsageQuotasResetCreditsAvail(int(entry.ResetCreditsAvail))).Style(chipStyle)
+					}
+				})
+			}
+		})
+}
+
+func (app *App) renderUsageQuotaRailRow(
+	spec ThemeSpec,
+	m locales.Messages,
+	entry protocol.UsageQuotaEntry,
+	showHostBadge bool,
+	idx int,
+) {
+	brand, displayName, cardKey := quotaEntryMeta(entry, idx)
+
+	ui.Row().Key(cardKey).
+		Style(
+			s.Width(s.Fill),
+			s.Padding(SpaceTight, Space4),
+			s.Align(s.Center),
+			s.Gap(Space2),
+		).
+		Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(SpaceTight)).Children(func() {
+				renderBrandLogo(brand, 14).Style(s.Opacity(0.75))
+				ui.Text(displayName).Style(
+					s.FontSize(12),
+					s.FontWeight(500),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.TextColor(s.Palette.Text),
+				).TruncateMiddle().Tooltip(displayName)
+				ui.Text("·").Style(
+					s.FontSize(11),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.TextColor(s.Palette.TextMuted),
+				).AccessHidden(true)
+				if entry.Status == protocol.QuotaStatusError {
+					errText := ui.Text(m.UsageQuotasStatusFailed()).Style(
+						s.FontSize(11),
+						s.FontWeight(500),
+						s.SingleLine(true),
+						s.NoShrink(true),
+						s.TextColor(spec.Tokens.StatusFailed),
+					)
+					if rawErr := strings.TrimSpace(entry.Error); rawErr != "" {
+						errText.Tooltip(rawErr)
+					}
+				} else {
+					ui.Text(m.UsageQuotasStatusNotSignedIn()).Style(
+						s.FontSize(11),
+						s.SingleLine(true),
+						s.NoShrink(true),
+						s.TextColor(s.Palette.TextMuted),
+					)
+				}
+				if showHostBadge {
+					if hName := strings.TrimSpace(entry.HostName); hName != "" {
+						ui.Text(hName).Style(
+							s.FontSize(10),
+							s.FontWeight(500),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+							s.Background(spec.Tokens.SliderTrackBg),
+							s.Padding(1, 6),
+							s.Radius(RadiusSM),
+						)
+					}
+				}
+			})
+
+			if entry.Status == protocol.QuotaStatusError {
+				retryBtn := ui.ButtonBase().Key("btn-quota-retry-" + cardKey).
+					Label(m.UsageQuotasRetryBtn()).
+					Tooltip(m.UsageQuotasRefreshLabel()).
+					KeepFocus().
+					Disabled(func() bool {
+						app.usageRev.Get()
+						app.shellRev.Get()
+						app.overlayRev.Get()
+						return app.isUsageQuotasBusy() || app.isUsageRefreshLocked()
+					}).
+					Style(
+						s.NoShrink(true),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Padding(3, 8),
+						s.Radius(RadiusMD),
+						s.Background(spec.Transparent),
+						s.Cursor(s.CursorPointer),
+						s.When(func() bool {
+							app.usageRev.Get()
+							app.shellRev.Get()
+							app.overlayRev.Get()
+							return app.isUsageQuotasBusy() || app.isUsageRefreshLocked()
+						}, s.Cursor(s.CursorDefault), s.Opacity(0.45)),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+						s.Pressed(s.Background(s.Palette.SurfacePressed)),
+						transitionInteractiveColors().attr(),
+					)
+				retryBtn.Children(func() {
+					ui.Text(m.UsageQuotasRetryBtn()).Style(
+						s.FontSize(11),
+						s.FontWeight(500),
+						s.SingleLine(true),
+						s.TextColor(s.Palette.TextMuted),
+					)
+				})
+				retryBtn.OnClick(func() {
+					if !app.isUsageQuotasBusy() && !app.isUsageRefreshLocked() {
+						app.refreshUsageQuotasAsyncWithOptions(true)
+					}
+				})
+				return
+			}
+
+			if loginCmd := quotaAuthLoginCommand(entry.Harness); loginCmd != "" {
+				copyLabel := m.UsageQuotasCopyCommandLabel(loginCmd)
+				copyBtn := ui.ButtonBase().Key("btn-quota-copy-" + cardKey).
+					Group().
+					Label(copyLabel).
+					Tooltip(copyLabel).
+					KeepFocus().
+					Style(
+						s.NoShrink(true),
+						s.Align(s.Center),
+						s.Gap(SpaceTight),
+						s.Padding(3, 8),
+						s.Radius(RadiusMD),
+						s.BorderWidth(1),
+						s.BorderColor(spec.Tokens.HairlineBorder),
+						s.Background(spec.Tokens.InsetFrameBg),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+						s.Pressed(s.Background(s.Palette.SurfacePressed)),
+						transitionInteractiveColors().attr(),
+					)
+				copyBtn.Children(func() {
+					ui.Text(loginCmd).Style(
+						s.Font("monospace"),
+						s.FontSize(11),
+						s.SingleLine(true),
+						s.TextColor(s.Palette.Text),
+					)
+					ui.Box().
+						Style(s.Width(11), s.Height(11), s.NoShrink(true)).
+						AccessHidden(true).
+						Draw(func(p *ui.Painter, r ui.Rect) {
+							drawQuotaCopyGlyph(p, r, spec.UI.TextMuted)
+						})
+				})
+				copyBtn.OnClick(func() {
+					app.writeClipboardText(loginCmd)
+					app.showToastSuccess(app.msgs().UsageQuotasCopiedCmdToast(loginCmd))
+				})
+			}
+		})
+}
+
+func (app *App) renderUsageQuotaNoticeCard(
+	spec ThemeSpec,
+	m locales.Messages,
+	entry protocol.UsageQuotaEntry,
+	showHostBadge bool,
+	idx int,
+) {
+	brand, displayName, cardKey := quotaEntryMeta(entry, idx)
+
+	var bodyMsg string
+	if entry.Status == protocol.QuotaStatusUnsupported {
+		switch entry.Harness {
+		case protocol.HarnessDroid:
+			bodyMsg = m.UsageQuotasUnsupportedDroid()
+		case protocol.HarnessOpenCode:
+			bodyMsg = m.UsageQuotasUnsupportedOpenCode()
+		default:
+			bodyMsg = m.UsageQuotasUnsupportedGeneric()
+		}
+	} else {
+		bodyMsg = m.UsageQuotasUnavailableDesc(displayName)
+	}
+
+	ui.Column().Key(cardKey).
+		Style(
+			s.Width(s.Fill),
+			s.MaxWidth(920),
+			s.Radius(RadiusXL),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(1),
+			s.BorderColor(spec.Tokens.HairlineBorder),
+			s.Padding(Space3, Space4),
+			s.Gap(SpaceTight),
+		).
+		Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(SpaceTight)).Children(func() {
+				renderBrandLogo(brand, 16)
+				ui.Text(displayName).Style(
+					s.FontSize(13),
+					s.FontWeight(600),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.TextColor(s.Palette.Text),
+				).TruncateMiddle().Tooltip(displayName)
+				if showHostBadge {
+					if hName := strings.TrimSpace(entry.HostName); hName != "" {
+						ui.Text(hName).Style(
+							s.FontSize(10),
+							s.FontWeight(500),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+							s.Background(spec.Tokens.SliderTrackBg),
+							s.Padding(1, 6),
+							s.Radius(RadiusSM),
+						)
+					}
+				}
+			})
+			ui.Text(bodyMsg).Style(
+				s.FontSize(12),
+				s.TextColor(s.Palette.TextMuted),
+			)
+		})
+}
+
+// drawQuotaCopyGlyph paints a crisp 11x11 overlapping-squares copy glyph using
+// the active theme's muted ink without adding an unregistered SVG asset.
+func drawQuotaCopyGlyph(p *ui.Painter, r ui.Rect, col s.Color) {
+	if r.W < 6 || r.H < 6 {
+		return
+	}
+	resolved := resolvePainterColor(p, col)
+	if resolved.A == 0 {
+		return
+	}
+	x0, y0 := r.X, r.Y
+	w, h := r.W, r.H
+
+	var back ui.Path
+	back.MoveTo(x0+w*0.20, y0+h*0.66).
+		LineTo(x0+w*0.10, y0+h*0.66).
+		LineTo(x0+w*0.10, y0+h*0.10).
+		LineTo(x0+w*0.66, y0+h*0.10).
+		LineTo(x0+w*0.66, y0+h*0.20)
+	p.StrokePath(&back, 1.1, resolved)
+
+	fx, fy := x0+w*0.34, y0+h*0.34
+	fw, fh := w*0.56, h*0.56
+	var front ui.Path
+	front.MoveTo(fx, fy).
+		LineTo(fx+fw, fy).
+		LineTo(fx+fw, fy+fh).
+		LineTo(fx, fy+fh).
+		Close()
+	p.StrokePath(&front, 1.1, resolved)
+}
+
+func localizeQuotaGroupName(m locales.Messages, raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	switch strings.ToLower(trimmed) {
+	case "gemini models":
+		return m.UsageQuotasGroupGemini()
+	case "claude and gpt models", "claude & gpt models":
+		return m.UsageQuotasGroupClaudeGPT()
+	default:
+		return trimmed
+	}
+}
+
+func shouldRenderQuotaProgressBar(w protocol.UsageQuotaWindow, isResetPending bool) bool {
+	return w.HasPercent && !isResetPending && !w.Unlimited
+}
+
+type quotaWindowGroup struct {
+	name        string
+	description string
+	windows     []protocol.UsageQuotaWindow
+}
+
+func groupUsageQuotaWindows(windows []protocol.UsageQuotaWindow) []quotaWindowGroup {
+	if len(windows) == 0 {
+		return nil
+	}
+	var groups []quotaWindowGroup
+	idxByName := make(map[string]int, len(windows))
+	for _, w := range windows {
+		gName := strings.TrimSpace(w.Group)
+		if idx, ok := idxByName[gName]; ok {
+			groups[idx].windows = append(groups[idx].windows, w)
+			if groups[idx].description == "" && strings.TrimSpace(w.GroupDescription) != "" {
+				groups[idx].description = strings.TrimSpace(w.GroupDescription)
+			}
+			continue
+		}
+		idxByName[gName] = len(groups)
+		groups = append(groups, quotaWindowGroup{
+			name:        gName,
+			description: strings.TrimSpace(w.GroupDescription),
+			windows:     []protocol.UsageQuotaWindow{w},
+		})
+	}
+	return groups
+}
+
+func renderUsageQuotaWindowRow(
+	spec ThemeSpec,
+	m locales.Messages,
+	w protocol.UsageQuotaWindow,
+	now time.Time,
+	locale string,
+	key string,
+) {
+	isResetPending := w.Status == protocol.QuotaWindowResetPending ||
+		(w.NotReadSince != nil && !w.NotReadSince.IsZero())
+
+	status := w.Status
+	if isResetPending {
+		status = protocol.QuotaWindowResetPending
+	} else if status == "" {
+		if w.Unlimited {
+			status = protocol.QuotaWindowOK
+		} else {
+			status = protocol.ComputeQuotaWindowStatus(w.UsedPercent, w.HasPercent, w.NotReadSince)
+		}
+	}
+	if w.HasPercent && !isResetPending && !w.Unlimited && protocol.ClampPercent(w.RemainingPercent) <= 0 {
+		status = protocol.QuotaWindowExhausted
+	}
+
+	label := formatUsageQuotaWindowLabel(m, w)
+	isZh := strings.HasPrefix(strings.ToLower(locale), "zh")
+
+	ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(Space1)).Children(func() {
+		// Top line: muted window label on left, focal value on right
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Baseline), s.Gap(Space2)).Children(func() {
+			ui.Text(label).Style(
+				s.FontSize(12),
+				s.FontWeight(500),
+				s.SingleLine(true),
+				s.MinWidth(0),
+				s.TextColor(s.Palette.TextMuted),
+			).TruncateMiddle()
+			ui.Spacer()
+			switch {
+			case isResetPending:
+				ui.Text(m.UsageQuotasResetPending()).Style(
+					s.FontSize(11),
+					s.FontWeight(600),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.TextColor(spec.Tokens.StatusApproval),
+				)
+			case w.Unlimited:
+				ui.Text(m.UsageQuotasUnlimited()).Style(
+					s.FontSize(12),
+					s.FontWeight(600),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.TextColor(spec.Tokens.StatusDone),
+				)
+			case w.HasPercent && status == protocol.QuotaWindowExhausted:
+				ui.Text(m.UsageQuotasExhausted()).Style(
+					s.FontSize(12.5),
+					s.FontWeight(600),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.TextColor(spec.Tokens.StatusFailed),
+				)
+			case w.HasPercent:
+				numCol := s.Palette.Text
+				if status == protocol.QuotaWindowWarning {
+					numCol = spec.Tokens.StatusApproval
+				}
+				pctStr := formatQuotaPercentValue(w.RemainingPercent)
+				ui.Row().
+					Role(ui.RoleGroup).
+					Label(m.UsageQuotasRemainingPercent(pctStr)).
+					Style(s.Align(s.Baseline), s.Gap(Space1), s.NoShrink(true)).
+					Children(func() {
+						if disp := strings.TrimSpace(w.DisplayText); disp != "" {
+							ui.Text(disp).Style(
+								s.FontSize(11),
+								s.FontFeatures("tnum"),
+								s.SingleLine(true),
+								s.TextColor(s.Palette.TextMuted),
+							)
+						}
+						if isZh {
+							ui.Text(m.UsageQuotasUnitLeft()).Style(
+								s.FontSize(10.5),
+								s.FontWeight(400),
+								s.SingleLine(true),
+								s.TextColor(s.Palette.TextMuted),
+							)
+							ui.Text(pctStr + "%").Style(
+								s.FontSize(13.5),
+								s.FontWeight(600),
+								s.FontFeatures("tnum"),
+								s.SingleLine(true),
+								s.TextColor(numCol),
+							)
+						} else {
+							ui.Text(pctStr + "%").Style(
+								s.FontSize(13.5),
+								s.FontWeight(600),
+								s.FontFeatures("tnum"),
+								s.SingleLine(true),
+								s.TextColor(numCol),
+							)
+							ui.Text(m.UsageQuotasUnitLeft()).Style(
+								s.FontSize(10.5),
+								s.FontWeight(400),
+								s.SingleLine(true),
+								s.TextColor(s.Palette.TextMuted),
+							)
+						}
+					})
+			case strings.TrimSpace(w.DisplayText) != "":
+				ui.Text(strings.TrimSpace(w.DisplayText)).Style(
+					s.FontSize(12),
+					s.FontWeight(600),
+					s.FontFeatures("tnum"),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.TextColor(s.Palette.Text),
+				)
+			default:
+				ui.Text("—").Style(
+					s.FontSize(12),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.TextColor(s.Palette.TextMuted),
+				)
+			}
+		})
+
+		// Honest 4px progress bar ONLY for real numeric percentage windows
+		if shouldRenderQuotaProgressBar(w, isResetPending) {
+			var fillPct float32
+			var fillCol s.Color
+			switch status {
+			case protocol.QuotaWindowExhausted:
+				fillPct = 0
+				fillCol = spec.Tokens.StatusFailed
+			case protocol.QuotaWindowWarning:
+				fillPct = float32(protocol.ClampPercent(w.RemainingPercent))
+				fillCol = spec.Tokens.StatusApproval
+			default:
+				fillPct = float32(protocol.ClampPercent(w.RemainingPercent))
+				fillCol = spec.Tokens.StatusDone
+			}
+			renderUsageQuotaProgressBar(key+"-bar", fillPct, fillCol, spec.Tokens.SliderTrackBg)
+		}
+
+		// Line 3: reset countdown ONLY (never leak raw English window.Note into body text)
+		if !isResetPending && w.ResetsAt != nil && !w.ResetsAt.IsZero() {
+			if countdown := client.FormatQuotaResetCountdown(*w.ResetsAt, now, locale); countdown != "" {
+				ui.Text(m.UsageQuotasResetsIn(countdown)).Style(
+					s.FontSize(11),
+					s.FontFeatures("tnum"),
+					s.SingleLine(true),
+					s.TextColor(s.Palette.TextMuted),
+				)
+			}
+		}
+	})
+}
+
+func renderUsageQuotaProgressBar(key string, fillPct float32, fillCol, trackCol s.Color) {
+	pct := fillPct
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	if pct > 0 && pct < 2 {
+		pct = 2
+	}
+	ui.Row().Key(key).Style(
+		s.Width(s.Fill),
+		s.Height(4),
+		s.Radius(RadiusPill),
+		s.Background(trackCol),
+		s.Overflow(s.Clip),
+	).AccessHidden(true).Children(func() {
+		if pct > 0 {
+			ui.Box().Style(
+				s.Width(s.Percent(pct)),
+				s.Height(s.Fill),
+				s.Radius(RadiusPill),
+				s.Background(fillCol),
+			)
+		}
+	})
+}
+
+func formatUsageQuotaWindowLabel(m locales.Messages, w protocol.UsageQuotaWindow) string {
+	raw := strings.TrimSpace(w.Label)
+	lower := strings.ToLower(raw)
+	switch {
+	case w.WindowKind == protocol.QuotaWindowKind5H && (raw == "" || lower == "5h" || lower == "5-hour" || lower == "5 hour"):
+		return m.UsageQuotasWindow5h()
+	case lower == "7d" || lower == "7-day" || lower == "7 day":
+		return m.UsageQuotasWindow7d()
+	case w.WindowKind == protocol.QuotaWindowKindWeekly && (raw == "" || lower == "weekly" || lower == "week"):
+		return m.UsageQuotasWindowWeekly()
+	case w.WindowKind == protocol.QuotaWindowKindMonthly && (raw == "" || lower == "monthly" || lower == "month" || lower == "30d"):
+		return m.UsageQuotasWindowMonthly()
+	case w.WindowKind == protocol.QuotaWindowKindSpend && (raw == "" || lower == "spend" || lower == "spending" || lower == "spending limit" || lower == "monthly spend"):
+		return m.UsageQuotasWindowSpend()
+	case raw != "":
+		return raw
+	default:
+		return m.UsageQuotasWindowGeneric()
+	}
+}
+
+func formatQuotaPercentValue(pct float64) string {
+	clamped := protocol.ClampPercent(pct)
+	rounded := math.Round(clamped)
+	if math.Abs(clamped-rounded) < 0.05 {
+		return fmt.Sprintf("%.0f", rounded)
+	}
+	return fmt.Sprintf("%.1f", clamped)
+}
+
+func formatQuotaRelativeAge(fetchedAt, now time.Time, m locales.Messages) string {
+	if fetchedAt.IsZero() {
+		return ""
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	d := now.UTC().Sub(fetchedAt.UTC())
+	if d < time.Minute {
+		return m.UsageQuotasAgeJustNow()
+	}
+	if d < time.Hour {
+		return m.UsageQuotasAgeMinutes(int(d / time.Minute))
+	}
+	if d < 24*time.Hour {
+		return m.UsageQuotasAgeHours(int(d / time.Hour))
+	}
+	return m.UsageQuotasAgeDays(int(d / (24 * time.Hour)))
+}
+
+func quotaAuthLoginCommand(kind protocol.HarnessKind) string {
+	switch kind {
+	case protocol.HarnessCodex:
+		return "codex login"
+	case protocol.HarnessAntigravity:
+		return "agy login"
+	case protocol.HarnessOMP:
+		return "omp login"
+	default:
+		return ""
+	}
+}
+
+func quotaHarnessDisplayName(kind protocol.HarnessKind) string {
+	switch kind {
+	case protocol.HarnessCodex:
+		return "Codex"
+	case protocol.HarnessAntigravity:
+		return "Antigravity"
+	case protocol.HarnessOMP:
+		return "OMP"
+	case protocol.HarnessDroid:
+		return "Droid"
+	case protocol.HarnessOpenCode:
+		return "OpenCode"
+	default:
+		_, short := harnessMarkAndShortName(kind)
+		if short != "" {
+			return short
+		}
+		return string(kind)
+	}
 }
 
 func (app *App) renderUsageHeroKPIRow(spec ThemeSpec, m locales.Messages, summary *protocol.UsageSummaryResult) {
@@ -1829,4 +3291,177 @@ func buildSampleUsageSummary(
 	}
 
 	return out
+}
+
+func buildSampleUsageQuotas(now time.Time) protocol.UsageQuotasResult {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	fetchedAt := now.Add(-2 * time.Minute)
+	codex5h := now.Add(3*time.Hour + 42*time.Minute)
+	codex7d := now.Add(4*24*time.Hour + 11*time.Hour)
+	agy5h := now.Add(2*time.Hour + 18*time.Minute)
+	agyWeekly := now.Add(5*24*time.Hour + 6*time.Hour)
+	omp5h := now.Add(4*time.Hour + 5*time.Minute)
+	ompWeekly := now.Add(3*24*time.Hour + 17*time.Hour)
+
+	return protocol.UsageQuotasResult{
+		GeneratedAt: now,
+		Entries: []protocol.UsageQuotaEntry{
+			{
+				ID:                "sample-codex",
+				Harness:           protocol.HarnessCodex,
+				DisplayName:       "Codex",
+				Brand:             protocol.BrandCodex,
+				Plan:              "Plus",
+				AccountLabel:      "d***@example.com",
+				Status:            protocol.QuotaStatusReady,
+				Source:            protocol.QuotaSourceCodexRPC,
+				FetchedAt:         &fetchedAt,
+				CreditsBalance:    "120 credits",
+				ResetCreditsAvail: 2,
+				Windows: []protocol.UsageQuotaWindow{
+					{
+						ID:               "primary",
+						Label:            "5h",
+						WindowKind:       protocol.QuotaWindowKind5H,
+						DurationMinutes:  300,
+						UsedPercent:      18,
+						RemainingPercent: 82,
+						HasPercent:       true,
+						ResetsAt:         &codex5h,
+						Status:           protocol.QuotaWindowOK,
+					},
+					{
+						ID:               "secondary",
+						Label:            "7d",
+						WindowKind:       protocol.QuotaWindowKindWeekly,
+						DurationMinutes:  10080,
+						UsedPercent:      36,
+						RemainingPercent: 64,
+						HasPercent:       true,
+						ResetsAt:         &codex7d,
+						Status:           protocol.QuotaWindowOK,
+					},
+				},
+			},
+			{
+				ID:           "sample-agy",
+				Harness:      protocol.HarnessAntigravity,
+				DisplayName:  "Antigravity",
+				Brand:        protocol.BrandAntigravity,
+				Plan:         "Pro",
+				AccountLabel: "d***@gmail.com",
+				Status:       protocol.QuotaStatusReady,
+				Source:       protocol.QuotaSourceAgyCLI,
+				FetchedAt:    &fetchedAt,
+				Windows: []protocol.UsageQuotaWindow{
+					{
+						ID:               "gemini-5h",
+						Group:            "Gemini Models",
+						Label:            "5h",
+						WindowKind:       protocol.QuotaWindowKind5H,
+						DurationMinutes:  300,
+						UsedPercent:      12,
+						RemainingPercent: 88,
+						HasPercent:       true,
+						ResetsAt:         &agy5h,
+						Status:           protocol.QuotaWindowOK,
+					},
+					{
+						ID:               "gemini-weekly",
+						Group:            "Gemini Models",
+						Label:            "Weekly",
+						WindowKind:       protocol.QuotaWindowKindWeekly,
+						DurationMinutes:  10080,
+						UsedPercent:      25,
+						RemainingPercent: 75,
+						HasPercent:       true,
+						ResetsAt:         &agyWeekly,
+						Status:           protocol.QuotaWindowOK,
+					},
+					{
+						ID:               "claude-gpt-5h",
+						Group:            "Claude & GPT Models",
+						Label:            "5h",
+						WindowKind:       protocol.QuotaWindowKind5H,
+						DurationMinutes:  300,
+						UsedPercent:      84,
+						RemainingPercent: 16,
+						HasPercent:       true,
+						ResetsAt:         &agy5h,
+						Status:           protocol.QuotaWindowWarning,
+					},
+					{
+						ID:               "claude-gpt-weekly",
+						Group:            "Claude & GPT Models",
+						Label:            "Weekly",
+						WindowKind:       protocol.QuotaWindowKindWeekly,
+						DurationMinutes:  10080,
+						UsedPercent:      48,
+						RemainingPercent: 52,
+						HasPercent:       true,
+						ResetsAt:         &agyWeekly,
+						Status:           protocol.QuotaWindowOK,
+					},
+				},
+			},
+			{
+				ID:           "sample-omp-anthropic",
+				Harness:      protocol.HarnessOMP,
+				Provider:     "anthropic",
+				DisplayName:  "OMP · Anthropic",
+				Brand:        protocol.BrandAnthropic,
+				Plan:         "Max",
+				AccountLabel: "d***@anthropic.local",
+				Status:       protocol.QuotaStatusReady,
+				Source:       protocol.QuotaSourceOMPCLI,
+				FetchedAt:    &fetchedAt,
+				Windows: []protocol.UsageQuotaWindow{
+					{
+						ID:               "omp-5h",
+						Label:            "5h",
+						WindowKind:       protocol.QuotaWindowKind5H,
+						DurationMinutes:  300,
+						UsedPercent:      24,
+						RemainingPercent: 76,
+						HasPercent:       true,
+						ResetsAt:         &omp5h,
+						Status:           protocol.QuotaWindowOK,
+					},
+					{
+						ID:               "omp-weekly",
+						Label:            "Weekly",
+						WindowKind:       protocol.QuotaWindowKindWeekly,
+						DurationMinutes:  10080,
+						UsedPercent:      41,
+						RemainingPercent: 59,
+						HasPercent:       true,
+						ResetsAt:         &ompWeekly,
+						Status:           protocol.QuotaWindowOK,
+					},
+				},
+			},
+			{
+				ID:          "sample-droid",
+				Harness:     protocol.HarnessDroid,
+				DisplayName: "Droid",
+				Brand:       protocol.BrandDroid,
+				Status:      protocol.QuotaStatusUnsupported,
+				Source:      protocol.QuotaSourceNone,
+				Windows:     []protocol.UsageQuotaWindow{},
+			},
+			{
+				ID:          "sample-opencode",
+				Harness:     protocol.HarnessOpenCode,
+				DisplayName: "OpenCode",
+				Brand:       protocol.BrandOpenCode,
+				Status:      protocol.QuotaStatusUnsupported,
+				Source:      protocol.QuotaSourceNone,
+				Windows:     []protocol.UsageQuotaWindow{},
+			},
+		},
+	}
 }

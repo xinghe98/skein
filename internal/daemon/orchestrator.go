@@ -250,6 +250,7 @@ type Orchestrator struct {
 	pricingResolver protocol.PricingResolver
 	binaryOverrides map[string]string
 	catalogs        *ModelCatalogManager
+	quotas          *UsageQuotaManager
 
 	driversMu   sync.RWMutex
 	driverOrder []protocol.HarnessKind
@@ -262,6 +263,7 @@ type Orchestrator struct {
 
 	onUpdatedMu          sync.RWMutex
 	onHarnessesUpdated   func([]protocol.HarnessInfo)
+	onUsageQuotasUpdated func(protocol.UsageQuotasUpdatedPayload)
 	onSessionTurnStarted func(projectID string)
 
 	peerHooksMu              sync.RWMutex
@@ -311,6 +313,7 @@ type OrchestratorConfig struct {
 	BinaryOverrides       map[string]string
 	DefaultLocale         string
 	OnHarnessesUpdated     func([]protocol.HarnessInfo)
+	OnUsageQuotasUpdated   func(protocol.UsageQuotasUpdatedPayload)
 	OnSessionTurnStarted   func(projectID string)
 	SessionEnvBuilder      SessionEnvBuilder
 	PeerAwarenessProvider  PeerAwarenessProvider
@@ -351,6 +354,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		drivers:            make(map[protocol.HarnessKind]adapter.Driver),
 		lastProbed:         make(map[protocol.HarnessKind]protocol.HarnessInfo),
 		onHarnessesUpdated:     cfg.OnHarnessesUpdated,
+		onUsageQuotasUpdated:   cfg.OnUsageQuotasUpdated,
 		onSessionTurnStarted:   cfg.OnSessionTurnStarted,
 		sessionEnvBuilder:      cfg.SessionEnvBuilder,
 		peerAwareness:          cfg.PeerAwarenessProvider,
@@ -371,6 +375,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		bgCancel:           bgCancel,
 	}
 	o.catalogs = NewModelCatalogManager(cfg.HomeDir, o.onCatalogUpdated)
+	o.quotas = NewUsageQuotaManager(cfg.HomeDir, o.onQuotaUpdated)
 	for _, d := range cfg.Drivers {
 		o.RegisterDriver(d)
 	}
@@ -417,6 +422,11 @@ func (o *Orchestrator) ModelCatalogs() *ModelCatalogManager {
 	return o.catalogs
 }
 
+// UsageQuotas returns the UsageQuotaManager bound to this Orchestrator.
+func (o *Orchestrator) UsageQuotas() *UsageQuotaManager {
+	return o.quotas
+}
+
 // SetCatalogHomeDir configures the disk cache base directory for dynamic model catalogs.
 func (o *Orchestrator) SetCatalogHomeDir(homeDir string) {
 	if o.catalogs != nil {
@@ -428,6 +438,13 @@ func (o *Orchestrator) SetCatalogHomeDir(homeDir string) {
 func (o *Orchestrator) SetOnHarnessesUpdated(fn func([]protocol.HarnessInfo)) {
 	o.onUpdatedMu.Lock()
 	o.onHarnessesUpdated = fn
+	o.onUpdatedMu.Unlock()
+}
+
+// SetOnUsageQuotasUpdated registers the callback invoked whenever subscription quota snapshots update.
+func (o *Orchestrator) SetOnUsageQuotasUpdated(fn func(protocol.UsageQuotasUpdatedPayload)) {
+	o.onUpdatedMu.Lock()
+	o.onUsageQuotasUpdated = fn
 	o.onUpdatedMu.Unlock()
 }
 
@@ -1154,6 +1171,219 @@ func (o *Orchestrator) onCatalogUpdated(_ protocol.HarnessKind) {
 	})
 }
 
+func quotaHarnessRank(kind protocol.HarnessKind) int {
+	switch kind {
+	case protocol.HarnessCodex:
+		return 0
+	case protocol.HarnessAntigravity:
+		return 1
+	case protocol.HarnessOMP:
+		return 2
+	case protocol.HarnessDroid:
+		return 3
+	case protocol.HarnessOpenCode:
+		return 4
+	default:
+		return 5
+	}
+}
+
+func (o *Orchestrator) orderedQuotaDrivers(filter protocol.HarnessKind) []adapter.Driver {
+	ordered := o.orderedDrivers()
+	filtered := make([]adapter.Driver, 0, len(ordered))
+	for _, drv := range ordered {
+		if drv == nil {
+			continue
+		}
+		kind := drv.Kind()
+		if kind == protocol.HarnessPTY {
+			continue
+		}
+		if filter != "" && kind != filter {
+			continue
+		}
+		filtered = append(filtered, drv)
+	}
+	slices.SortStableFunc(filtered, func(a, b adapter.Driver) int {
+		ra, rb := quotaHarnessRank(a.Kind()), quotaHarnessRank(b.Kind())
+		if ra < rb {
+			return -1
+		}
+		if ra > rb {
+			return 1
+		}
+		return 0
+	})
+	return filtered
+}
+
+func (o *Orchestrator) quotaDisplayName(kind protocol.HarnessKind) string {
+	if info, ok := o.getLastProbed(kind); ok && strings.TrimSpace(info.DisplayName) != "" {
+		return strings.TrimSpace(info.DisplayName)
+	}
+	return defaultHarnessDisplayName(kind)
+}
+
+// GetUsageQuotas returns cached subscription quota snapshots across registered harnesses
+// (or a single harness when params.Harness is non-empty) and asynchronously triggers
+// singleflight background probes for missing/stale harnesses outside anti-ban bounds.
+func (o *Orchestrator) GetUsageQuotas(ctx context.Context, params protocol.UsageQuotasParams) (protocol.UsageQuotasResult, error) {
+	params.Harness = protocol.HarnessKind(strings.TrimSpace(string(params.Harness)))
+	if params.Harness != "" && (!params.Harness.Valid() || params.Harness == protocol.HarnessPTY) {
+		return protocol.UsageQuotasResult{}, protocol.NewRPCError(
+			protocol.CodeInvalidParams,
+			protocol.ErrInvalidParams,
+			fmt.Sprintf("unsupported harness %q", params.Harness),
+			map[string]any{"harness": string(params.Harness)},
+		)
+	}
+
+	drivers := o.orderedQuotaDrivers(params.Harness)
+	now := time.Now().UTC()
+	if o.quotas != nil {
+		now = o.quotas.now()
+	}
+	if len(drivers) == 0 || o.quotas == nil {
+		return protocol.UsageQuotasResult{
+			HostID:      o.hostID,
+			Entries:     []protocol.UsageQuotaEntry{},
+			GeneratedAt: now,
+		}, nil
+	}
+
+	perDriverEntries := make([][]protocol.UsageQuotaEntry, len(drivers))
+	perDriverRefreshing := make([]bool, len(drivers))
+
+	if len(drivers) == 1 {
+		d := drivers[0]
+		kind := d.Kind()
+		fetcher, _ := d.(adapter.QuotaFetcher)
+		perDriverEntries[0], perDriverRefreshing[0] = o.quotas.SnapshotAndTriggerAsync(
+			ctx,
+			kind,
+			o.quotaDisplayName(kind),
+			fetcher,
+			params.ForceRefresh,
+		)
+	} else {
+		var wg sync.WaitGroup
+		for i, drv := range drivers {
+			wg.Add(1)
+			go func(idx int, d adapter.Driver) {
+				defer wg.Done()
+				kind := d.Kind()
+				fetcher, _ := d.(adapter.QuotaFetcher)
+				perDriverEntries[idx], perDriverRefreshing[idx] = o.quotas.SnapshotAndTriggerAsync(
+					ctx,
+					kind,
+					o.quotaDisplayName(kind),
+					fetcher,
+					params.ForceRefresh,
+				)
+			}(i, drv)
+		}
+		wg.Wait()
+	}
+
+	allEntries := []protocol.UsageQuotaEntry{}
+	anyRefreshing := false
+	for i := range drivers {
+		if perDriverRefreshing[i] {
+			anyRefreshing = true
+		}
+		for _, e := range perDriverEntries[i] {
+			if strings.TrimSpace(e.HostID) == "" {
+				e.HostID = o.hostID
+			}
+			if e.Refreshing {
+				anyRefreshing = true
+			}
+			allEntries = append(allEntries, e)
+		}
+	}
+
+	return protocol.UsageQuotasResult{
+		HostID:      o.hostID,
+		Entries:     allEntries,
+		Refreshing:  anyRefreshing,
+		GeneratedAt: o.quotas.now(),
+	}, nil
+}
+
+// BuildCachedUsageQuotasSnapshot assembles the current in-memory cached quota snapshot
+// across registered harnesses in canonical order without spawning any probes.
+func (o *Orchestrator) BuildCachedUsageQuotasSnapshot() protocol.UsageQuotasUpdatedPayload {
+	now := time.Now().UTC()
+	if o.quotas != nil {
+		now = o.quotas.now()
+	}
+	allEntries := []protocol.UsageQuotaEntry{}
+	anyRefreshing := false
+	if o.quotas != nil {
+		for _, drv := range o.orderedQuotaDrivers("") {
+			kind := drv.Kind()
+			entries := o.quotas.CachedEntries(kind)
+			if len(entries) == 0 {
+				if _, implementsFetcher := drv.(adapter.QuotaFetcher); !implementsFetcher {
+					entries = []protocol.UsageQuotaEntry{
+						makeSyntheticQuotaEntry(
+							kind,
+							o.quotaDisplayName(kind),
+							protocol.QuotaStatusUnsupported,
+							false,
+							"",
+							"Harness CLI does not expose a subscription quota endpoint",
+						),
+					}
+				}
+			}
+			for _, e := range entries {
+				if strings.TrimSpace(e.HostID) == "" {
+					e.HostID = o.hostID
+				}
+				if e.Refreshing {
+					anyRefreshing = true
+				}
+				allEntries = append(allEntries, e)
+			}
+		}
+	}
+	return protocol.UsageQuotasUpdatedPayload{
+		HostID:      o.hostID,
+		Entries:     allEntries,
+		Refreshing:  anyRefreshing,
+		GeneratedAt: now,
+	}
+}
+
+func (o *Orchestrator) emitUsageQuotasUpdated(payload protocol.UsageQuotasUpdatedPayload) {
+	o.onUpdatedMu.RLock()
+	fn := o.onUsageQuotasUpdated
+	o.onUpdatedMu.RUnlock()
+	if fn != nil {
+		cp := protocol.UsageQuotasUpdatedPayload{
+			HostID:      payload.HostID,
+			Entries:     protocol.CloneUsageQuotaEntries(payload.Entries),
+			Refreshing:  payload.Refreshing,
+			GeneratedAt: payload.GeneratedAt,
+		}
+		if cp.Entries == nil {
+			cp.Entries = []protocol.UsageQuotaEntry{}
+		}
+		fn(cp)
+	}
+}
+
+func (o *Orchestrator) onQuotaUpdated(_ protocol.HarnessKind) {
+	o.goBg(func() {
+		if o.bgCtx.Err() != nil {
+			return
+		}
+		payload := o.BuildCachedUsageQuotasSnapshot()
+		o.emitUsageQuotasUpdated(payload)
+	})
+}
+
 func (o *Orchestrator) goBg(fn func()) bool {
 	o.bgMu.Lock()
 	if o.closing || o.bgCtx.Err() != nil {
@@ -1201,6 +1431,37 @@ func (o *Orchestrator) attachModelCatalogObserver(kind protocol.HarnessKind, han
 	if initial := obs.DiscoveredModels(); len(initial) > 0 {
 		observe(initial)
 	}
+}
+
+func (o *Orchestrator) attachQuotaLiveObserver(kind protocol.HarnessKind, handle adapter.SessionHandle) {
+	if o.quotas == nil || handle == nil {
+		return
+	}
+	obs, ok := handle.(adapter.QuotaLiveObserver)
+	if !ok {
+		return
+	}
+	obs.SetOnQuotasChanged(func(entries []protocol.UsageQuotaEntry) {
+		if len(entries) == 0 || o.isClosing() {
+			return
+		}
+		var fp string
+		if drv, ok := o.lookupDriver(kind); ok {
+			if fetcher, ok := drv.(adapter.QuotaFetcher); ok {
+				fpCtx, cancel := context.WithTimeout(o.bgCtx, defaultQuotaFingerprintTimeout)
+				if h, err := fetcher.QuotaContextFingerprint(fpCtx); err == nil {
+					fp = strings.TrimSpace(h)
+				}
+				cancel()
+			}
+		}
+		now := o.quotas.now()
+		if fp != "" {
+			o.quotas.RecordLiveSnapshotWithHash(kind, fp, entries, now)
+		} else {
+			o.quotas.RecordLiveSnapshot(kind, entries, now)
+		}
+	})
 }
 
 // SetCommandNowFunc overrides the clock used for slash-command cache TTL checks
@@ -2026,6 +2287,7 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 	o.hub.Publish(env)
 
 	o.attachModelCatalogObserver(params.Harness, handle)
+	o.attachQuotaLiveObserver(params.Harness, handle)
 	o.attachCommandObserver(sessID, handle)
 	return sess, nil
 }
@@ -4693,6 +4955,7 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 	o.liveMu.Unlock()
 
 	o.attachModelCatalogObserver(params.Harness, newHandle)
+	o.attachQuotaLiveObserver(params.Harness, newHandle)
 	o.attachCommandObserver(sess.ID, newHandle)
 
 	oldCursorSeq := oldLastSeq
@@ -4951,6 +5214,7 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 	o.liveMu.Unlock()
 
 	o.attachModelCatalogObserver(sess.Harness, newHandle)
+	o.attachQuotaLiveObserver(sess.Harness, newHandle)
 	o.clearSessionCommands(sess.ID)
 	o.attachCommandObserver(sess.ID, newHandle)
 
@@ -5409,6 +5673,9 @@ func (o *Orchestrator) Close() error {
 	if o.catalogs != nil {
 		o.catalogs.Close()
 	}
+	if o.quotas != nil {
+		o.quotas.Close()
+	}
 	o.bgWG.Wait()
 
 	o.liveMu.Lock()
@@ -5715,6 +5982,7 @@ func (o *Orchestrator) attachHandleToLive(ctx context.Context, ls *liveSession) 
 	}
 
 	o.attachModelCatalogObserver(sess.Harness, handle)
+	o.attachQuotaLiveObserver(sess.Harness, handle)
 	o.attachCommandObserver(sess.ID, handle)
 	return handle, nil
 }
@@ -5817,6 +6085,7 @@ func (o *Orchestrator) ensureLiveSession(ctx context.Context, sessionID string) 
 	o.liveMu.Unlock()
 
 	o.attachModelCatalogObserver(sess.Harness, handle)
+	o.attachQuotaLiveObserver(sess.Harness, handle)
 	o.attachCommandObserver(sessionID, handle)
 
 	return ls, sess, nil

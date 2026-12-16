@@ -1398,6 +1398,7 @@ func (app *App) syncFromPool() {
 	}
 	app.hosts = snap.Hosts
 	app.hostMap = hostMap
+	app.syncUsageQuotasFromHosts(snap.Hosts)
 
 	// Preserve smoke workspace only when no live host has connected and pool has zero data.
 	if anyLive || len(snap.Projects) > 0 || len(snap.Sessions) > 0 {
@@ -1457,6 +1458,7 @@ func (app *App) syncFromPool() {
 		}
 		if newlyLiveHost && app.isUsagePageVisible() {
 			app.refreshUsageSummarySilentAsync()
+			app.refreshUsageQuotasSilentAsync()
 			app.restartUsageAutoRefreshTicker()
 		}
 		return
@@ -2111,6 +2113,7 @@ func (app *App) syncFromPool() {
 		app.notifyOverlay()
 		if newlyLiveHost && app.isUsagePageVisible() {
 			app.refreshUsageSummarySilentAsync()
+			app.refreshUsageQuotasSilentAsync()
 			app.restartUsageAutoRefreshTicker()
 		}
 		return
@@ -2161,6 +2164,7 @@ func (app *App) syncFromPool() {
 	}
 	if newlyLiveHost && app.isUsagePageVisible() {
 		app.refreshUsageSummarySilentAsync()
+		app.refreshUsageQuotasSilentAsync()
 		app.restartUsageAutoRefreshTicker()
 	}
 }

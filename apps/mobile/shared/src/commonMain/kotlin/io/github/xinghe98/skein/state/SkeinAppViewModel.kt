@@ -81,6 +81,8 @@ import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
+import io.github.xinghe98.skein.protocol.UsageQuotasParams
+import io.github.xinghe98.skein.protocol.UsageQuotasResult
 import io.github.xinghe98.skein.protocol.UsageSummaryParams
 import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.WorkspaceArtifactsResult
@@ -91,6 +93,7 @@ import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.protocol.compareAppSemverStrings
 import io.github.xinghe98.skein.protocol.isNewerAppUpdate
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
+import io.github.xinghe98.skein.protocol.mergeUsageQuotas
 import io.github.xinghe98.skein.protocol.normalizeSha256Hex
 import io.github.xinghe98.skein.security.TokenStore
 import kotlinx.coroutines.CancellationException
@@ -657,6 +660,9 @@ data class SkeinUiState(
     val usageChartMetric: String = "tokens",
     val usageLoading: Boolean = false,
     val usageError: String? = null,
+    val usageQuotas: UsageQuotasResult? = null,
+    val usageQuotasLoading: Boolean = false,
+    val usageQuotasError: String? = null,
     val artifactsByWorkspace: Map<String, WorkspaceArtifactsResult> = emptyMap(),
     val artifactsLoading: Boolean = false,
     val activeTablePreview: WorkspaceTablePreview? = null,
@@ -1131,6 +1137,8 @@ class SkeinAppViewModel(
     private var activePairingAttemptCode: String? = null
     private var usageRequestSeq = 0L
     private var usageRefreshInFlight: Boolean = false
+    private var usageQuotasRequestSeq = 0L
+    private var usageQuotasRefreshInFlight: Boolean = false
     @kotlin.concurrent.Volatile
     private var lastUsageRefreshAtMs: Long = 0L
     private var archivedSessionsRequestSeq = 0L
@@ -1178,6 +1186,7 @@ class SkeinAppViewModel(
         _uiState.update { it.copy(currentTab = tab, detailRoute = null, draftSession = null) }
         if (tab == MainTab.USAGE) {
             refreshUsage()
+            refreshUsageQuotas(forceRefresh = false)
             syncUsageAutoRefreshTicker(reset = true)
         } else {
             syncUsageAutoRefreshTicker()
@@ -1341,6 +1350,7 @@ class SkeinAppViewModel(
                 delay(usageAutoRefreshIntervalMs)
                 if (!isUsageScreenVisible()) break
                 refreshUsage(forcePricing = false, silent = true)
+                refreshUsageQuotas(forceRefresh = false, silent = true)
             }
         }
     }
@@ -1417,6 +1427,126 @@ class SkeinAppViewModel(
         }
     }
 
+    fun refreshUsageQuotas(forceRefresh: Boolean = false, silent: Boolean = false) {
+        val client = activeClient ?: return
+        val snapshot = _uiState.value
+        val reqSeq = mapLock.withLock {
+            if (silent && (usageQuotasRefreshInFlight || snapshot.usageQuotasLoading || snapshot.isUsageSilentTickPaused)) {
+                null
+            } else {
+                usageQuotasRequestSeq += 1L
+                usageQuotasRefreshInFlight = true
+                usageQuotasRequestSeq
+            }
+        } ?: return
+        val effectiveForceRefresh = !silent && forceRefresh
+        val hostId = snapshot.usageHostFilter.trim()
+        val params = UsageQuotasParams(
+            harness = snapshot.usageHarnessFilter.trim(),
+            forceRefresh = effectiveForceRefresh,
+        )
+        if (!silent || snapshot.usageQuotas == null) {
+            _uiState.update { it.copy(usageQuotasLoading = true, usageQuotasError = null) }
+        }
+        vmScope.launch {
+            val result = try {
+                client.getUsageQuotas(hostId, params)
+            } catch (ce: CancellationException) {
+                mapLock.withLock {
+                    if (reqSeq == usageQuotasRequestSeq && activeClient === client) {
+                        usageQuotasRefreshInFlight = false
+                    }
+                }
+                throw ce
+            } catch (err: Throwable) {
+                Result.failure(err)
+            }
+            val isLatest = mapLock.withLock {
+                val latest = reqSeq == usageQuotasRequestSeq && activeClient === client
+                if (latest) {
+                    usageQuotasRefreshInFlight = false
+                }
+                latest
+            }
+            if (!isLatest || activeClient !== client) return@launch
+            result.onSuccess { quotas ->
+                _uiState.update { cur ->
+                    val merged = if (params.harness.isNotEmpty() && cur.usageQuotas != null) {
+                        mergeFilteredUsageQuotas(cur.usageQuotas, quotas, params.harness)
+                    } else {
+                        quotas
+                    }
+                    cur.copy(
+                        usageQuotas = merged,
+                        usageQuotasLoading = false,
+                        usageQuotasError = null,
+                    )
+                }
+            }.onFailure { err ->
+                if (err is UnsupportedOperationException || (silent && _uiState.value.usageQuotas != null)) {
+                    _uiState.update { it.copy(usageQuotasLoading = false) }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            usageQuotasLoading = false,
+                            usageQuotasError = err.message?.takeIf { m -> m.isNotBlank() } ?: err.toString(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun projectUsageQuotasFromHosts(
+        hosts: List<HostState>,
+        hostFilter: String,
+    ): UsageQuotasResult? {
+        val trimmedHost = hostFilter.trim()
+        val matchingHosts = if (trimmedHost.isNotEmpty()) {
+            hosts.filter { it.host.id == trimmedHost }
+        } else {
+            hosts
+        }
+        val perHost = matchingHosts.mapNotNull { hs ->
+            val q = hs.usageQuotas ?: return@mapNotNull null
+            val hid = hs.host.id.trim()
+            val hname = hs.host.name.trim().ifEmpty { hid }
+            val normalizedEntries = q.entries.map { entry ->
+                entry.copy(
+                    hostId = entry.hostId.trim().ifEmpty { hid },
+                    hostName = entry.hostName.trim().ifEmpty { hname },
+                )
+            }
+            q.copy(
+                hostId = q.hostId.trim().ifEmpty { hid },
+                entries = normalizedEntries,
+            )
+        }
+        if (perHost.isEmpty()) return null
+        return mergeUsageQuotas(perHost)
+    }
+
+    private fun mergeFilteredUsageQuotas(
+        existing: UsageQuotasResult,
+        incoming: UsageQuotasResult,
+        harness: String,
+    ): UsageQuotasResult {
+        val normalizedHarness = harness.trim().lowercase()
+        val retained = existing.entries.filterNot {
+            it.harness.trim().lowercase() == normalizedHarness
+        }
+        return mergeUsageQuotas(
+            results = listOf(
+                existing.copy(entries = retained),
+                incoming,
+            ),
+            generatedAt = incoming.generatedAt.ifBlank { existing.generatedAt },
+        ).copy(
+            hostId = incoming.hostId.ifBlank { existing.hostId },
+            refreshing = incoming.refreshing || retained.any { it.refreshing },
+        )
+    }
+
     fun selectUsageRange(range: String) {
         val normalized = range.trim().lowercase().ifEmpty { ProtocolConstants.USAGE_RANGE_30D }
         if (_uiState.value.usageRange == normalized && _uiState.value.usageSummary != null) return
@@ -1429,13 +1559,22 @@ class SkeinAppViewModel(
         if (_uiState.value.usageHarnessFilter == normalized && _uiState.value.usageSummary != null) return
         _uiState.update { it.copy(usageHarnessFilter = normalized) }
         refreshUsage()
+        refreshUsageQuotas(forceRefresh = false)
     }
 
     fun selectUsageHost(hostId: String) {
         val normalized = hostId.trim()
         if (_uiState.value.usageHostFilter == normalized && _uiState.value.usageSummary != null) return
-        _uiState.update { it.copy(usageHostFilter = normalized) }
+        _uiState.update { cur ->
+            val projected = projectUsageQuotasFromHosts(cur.hosts, normalized)
+            cur.copy(
+                usageHostFilter = normalized,
+                usageQuotas = projected,
+                usageQuotasError = null,
+            )
+        }
         refreshUsage()
+        refreshUsageQuotas(forceRefresh = false)
     }
 
     fun selectUsageChartMetric(metric: String) {
@@ -1460,6 +1599,7 @@ class SkeinAppViewModel(
                 (usageAutoRefreshIntervalMs > 0L && elapsed >= usageAutoRefreshIntervalMs)
             ) {
                 refreshUsage(forcePricing = false, silent = _uiState.value.usageSummary != null)
+                refreshUsageQuotas(forceRefresh = false, silent = _uiState.value.usageQuotas != null)
                 syncUsageAutoRefreshTicker(reset = true)
             } else {
                 syncUsageAutoRefreshTicker()
@@ -1589,6 +1729,9 @@ class SkeinAppViewModel(
                 usageHostFilter = "",
                 usageLoading = false,
                 usageError = null,
+                usageQuotas = null,
+                usageQuotasLoading = false,
+                usageQuotasError = null,
                 appUpdate = AppUpdateUiState(),
                 retryingHostAttempts = emptyMap(),
                 connectionFailedHostIds = emptySet(),
@@ -1597,6 +1740,7 @@ class SkeinAppViewModel(
         attachClient(demoMode = enabled, restorePersisted = !enabled)
         if (isUsageScreenVisible()) {
             refreshUsage()
+            refreshUsageQuotas(forceRefresh = false)
             syncUsageAutoRefreshTicker(reset = true)
         }
     }
@@ -2652,6 +2796,7 @@ class SkeinAppViewModel(
         setAppInForeground(true)
         if (isUsageScreenVisible()) {
             refreshUsage(forcePricing = false, silent = _uiState.value.usageSummary != null)
+            refreshUsageQuotas(forceRefresh = false, silent = _uiState.value.usageQuotas != null)
             syncUsageAutoRefreshTicker(reset = true)
         }
         vmScope.launch {
@@ -5558,6 +5703,8 @@ class SkeinAppViewModel(
         activePairingAttemptCode = null
         mapLock.withLock {
             usageRefreshInFlight = false
+            usageQuotasRequestSeq += 1L
+            usageQuotasRefreshInFlight = false
             connectingHostIds.clear()
             manualDisconnectHostIds.clear()
             retryingHostAttemptsMap.clear()
@@ -5573,6 +5720,7 @@ class SkeinAppViewModel(
             it.copy(
                 pushStatusByHost = emptyMap(),
                 usageLoading = false,
+                usageQuotasLoading = false,
                 worktreeMoveInFlight = false,
                 worktreeMoveCreating = false,
                 worktreeMoveTargetBranch = "",
@@ -6770,6 +6918,14 @@ class SkeinAppViewModel(
                     }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, cur.groupMode, cur.sortOrder, ""),
                 )
             }
+            val hadSnapshotQuotas = cur.hosts.any { it.usageQuotas != null }
+            val projectedQuotas = projectUsageQuotasFromHosts(resolvedHosts, cur.usageHostFilter)
+            val nextUsageQuotas = when {
+                projectedQuotas != null -> projectedQuotas
+                hadSnapshotQuotas -> null
+                else -> cur.usageQuotas
+            }
+            val nextUsageQuotasError = if (projectedQuotas != null) null else cur.usageQuotasError
             cur.copy(
                 hosts = resolvedHosts,
                 projects = snap.projects,
@@ -6791,6 +6947,8 @@ class SkeinAppViewModel(
                 peerPolicies = mergedPeerPolicies,
                 schemaVersion = bridgeState.schemaVersion,
                 liveActivitySnapshot = liveSnap,
+                usageQuotas = nextUsageQuotas,
+                usageQuotasError = nextUsageQuotasError,
                 appUpdate = nextAppUpdate,
                 retryingHostAttempts = retryAttemptsSnapshot,
                 connectionFailedHostIds = failedHostIdsSnapshot,
@@ -6828,6 +6986,7 @@ class SkeinAppViewModel(
             }
             if (isUsageScreenVisible(postState)) {
                 refreshUsage(forcePricing = false, silent = postState.usageSummary != null)
+                refreshUsageQuotas(forceRefresh = false, silent = postState.usageQuotas != null)
                 syncUsageAutoRefreshTicker(reset = true)
             }
             refreshArchivedSessions()

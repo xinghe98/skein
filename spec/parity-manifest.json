@@ -430,6 +430,45 @@
       ]
     },
     {
+      "id": "harness_subscription_quotas",
+      "summary": "Harness-delegated remaining subscription quota tracking with zero Skein login and zero direct OAuth API calls: Codex app-server JSON-RPC (account/read, account/rateLimits/read, live account/rateLimits/updated), Antigravity read-only `agy usage --json` (strictly blocking -p/--print), OMP `omp usage --json`, honest unsupported status for Droid/OpenCode, singleflight anti-ban TTL & manual-floor cache, atomic 0600 disk cache, elapsed-reset `reset_pending` guard, live `usage.quotas_updated` push, and synced Desktop & Mobile Usage screen quota cards",
+      "shared_go": [
+        "pkg/protocol/quota.go",
+        "pkg/protocol/quota_test.go",
+        "pkg/protocol/methods.go",
+        "internal/adapter/adapter.go",
+        "internal/adapter/codex/quota.go",
+        "internal/adapter/codex/quota_test.go",
+        "internal/adapter/acp/quota.go",
+        "internal/adapter/acp/quota_test.go",
+        "internal/adapter/omp/quota.go",
+        "internal/adapter/omp/quota_test.go",
+        "internal/daemon/quota_manager.go",
+        "internal/daemon/quota_manager_test.go",
+        "internal/client/quota.go",
+        "internal/client/quota_test.go",
+        "pkg/mobile/bridge.go"
+      ],
+      "desktop": [
+        "apps/desktop/internal/gui/usage_view.go",
+        "apps/desktop/internal/gui/usage_view_test.go",
+        "apps/desktop/internal/gui/pool_bridge.go",
+        "apps/desktop/internal/gui/settings.go",
+        "apps/desktop/locales/en-US.json",
+        "apps/desktop/locales/zh-CN.json"
+      ],
+      "mobile": [
+        "locales/mobile/en-US.json",
+        "locales/mobile/zh-CN.json",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ProtocolModels.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/UsageScreen.kt",
+        "apps/mobile/shared/src/androidGomobileStub/kotlin/io/github/xinghe98/skein/core/mobile/MobileBindings.kt",
+        "apps/mobile/iosApp/SkeinApp/GomobileSwiftBridge.swift",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/UsageParityTest.kt"
+      ]
+    },
+    {
       "id": "project_logo_lazy_auto_detection",
       "summary": "Lazy non-blocking repository logo auto-detection (triggered when a session turn starts, never on open/list), pure-Go multi-format & SVG-to-64x64 PNG normalization, SQLite mtime caching, project.updated live push, and synced Desktop/Mobile decoded bitmap badges with monogram fallback",
       "shared_go": [

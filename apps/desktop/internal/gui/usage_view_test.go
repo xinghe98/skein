@@ -1464,3 +1464,914 @@ func TestUsagePendingOutcomeSequenceGuard(t *testing.T) {
 		t.Fatalf("silent error with nil summary usageErr = %q, want %q", app.usageErr, "offline")
 	}
 }
+
+func TestUsageQuotasSectionEmptyTurnsFiltersResetPendingAndStates(t *testing.T) {
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	baseNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	tt := ui.NewTesterWith(app.View, 1380, 1200, ui.TesterOptions{Now: baseNow})
+
+	app.openSettings(settingsPageUsage)
+	// Force empty local usage turns (Turns == 0) to verify Subscription Quotas render ABOVE empty state.
+	app.usageSummary = &protocol.UsageSummaryResult{
+		Range: protocol.UsageRange30D,
+		To:    baseNow,
+	}
+	app.usageLoading = false
+	app.notifyUsage()
+	tt.Frame()
+
+	for _, want := range []string{
+		"Subscription Quotas",
+		"Via local harness CLIs · No direct OAuth APIs",
+		"Codex",
+		"Plus",
+		"82%",
+		"64%",
+		"left",
+		"Credits: 120 credits",
+		"2 reset credits",
+		"Antigravity",
+		"Gemini Models",
+		"Claude & GPT Models",
+		"OMP · Anthropic",
+		"CLI quota queries unavailable for Droid, OpenCode.",
+		"No local usage recorded yet",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q when local turns == 0; texts=%v", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleGroup, "82% left"); !ok {
+		t.Fatalf("expected accessible RoleGroup '82%% left' for two-tone percentage; access=%+v", tt.AccessAll())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleGroup, "64% left"); !ok {
+		t.Fatalf("expected accessible RoleGroup '64%% left' for two-tone percentage; access=%+v", tt.AccessAll())
+	}
+
+	quotaTitleRect, okQ := tt.Find("Subscription Quotas")
+	emptyTitleRect, okE := tt.Find("No local usage recorded yet")
+	if !okQ || !okE || quotaTitleRect.Y >= emptyTitleRect.Y {
+		t.Fatalf("expected Subscription Quotas (Y=%.1f) above empty state (Y=%.1f)", quotaTitleRect.Y, emptyTitleRect.Y)
+	}
+
+	// Filtering by Droid surfaces the explicit unsupported notice card mentioning /limits and omits the All-view footnote.
+	usageTestClickRole(t, tt, ui.RoleRadio, "Droid")
+	tt.Frame()
+	if !tt.HasText("Droid CLI does not expose a headless quota command") || !tt.HasText("/limits") {
+		t.Fatalf("Droid filter should render explicit unsupported explanation with /limits; texts=%v", tt.Texts())
+	}
+	if tt.HasText("CLI quota queries unavailable for") || tt.HasText("82%") {
+		t.Fatalf("Droid filter should hide footnote and Codex quota card; texts=%v", tt.Texts())
+	}
+
+	// Filtering by OpenCode surfaces the explicit OpenCode unsupported explanation.
+	usageTestClickRole(t, tt, ui.RoleRadio, "OpenCode")
+	tt.Frame()
+	if !tt.HasText("OpenCode CLI does not expose a headless quota command") || !tt.HasText("Web Console") {
+		t.Fatalf("OpenCode filter should render explicit unsupported explanation; texts=%v", tt.Texts())
+	}
+
+	// Reset filter back to All and verify zh-CN bilingual rendering (including localized group names and 、 separator).
+	app.setUsageHarnessFilter("")
+	app.localeOverride = "zh-CN"
+	app.notifyAll()
+	tt.Frame()
+	for _, want := range []string{
+		"订阅剩余额度",
+		"仅通过本机 CLI 查询 · 不直连 OAuth 接口",
+		"剩余",
+		"82%",
+		"5 小时",
+		"7 天",
+		"每周",
+		"后重置",
+		"Gemini 模型",
+		"Claude 与 GPT 模型",
+		"Droid、OpenCode 暂不支持本机 CLI 额度查询。",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("zh-CN quotas view missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleGroup, "82% 剩余"); !ok {
+		t.Fatalf("expected accessible RoleGroup '82%% 剩余' in zh-CN; access=%+v", tt.AccessAll())
+	}
+
+	// Verify reset_pending (both explicit NotReadSince and elapsed ResetsAt) NEVER fabricates 100% left,
+	// alongside compact auth rail (with copy chip + toast), stale Cached·age + ReadError warning,
+	// unlimited window, and multi-host badge.
+	fetchedPast := baseNow.Add(-2 * time.Hour)
+	elapsedReset := baseNow.Add(-15 * time.Minute)
+	futureReset := baseNow.Add(3*time.Hour + 10*time.Minute)
+	app.localeOverride = "en-US"
+	app.hosts = []client.HostState{
+		{Host: protocol.HostInfo{ID: "host-a", Name: "Workstation", Connected: true}},
+		{Host: protocol.HostInfo{ID: "host-b", Name: "BuildBox", Connected: true}},
+	}
+	app.usageQuotas = &protocol.UsageQuotasResult{
+		GeneratedAt: baseNow,
+		Entries: []protocol.UsageQuotaEntry{
+			{
+				ID:          "q-reset-pending",
+				HostID:      "host-a",
+				HostName:    "Workstation",
+				Harness:     protocol.HarnessCodex,
+				DisplayName: "Codex",
+				Brand:       protocol.BrandCodex,
+				Status:      protocol.QuotaStatusStale,
+				Stale:       true,
+				ReadError:   "probe timed out",
+				FetchedAt:   &fetchedPast,
+				Windows: []protocol.UsageQuotaWindow{
+					{
+						ID:               "explicit-pending",
+						Label:            "5h",
+						WindowKind:       protocol.QuotaWindowKind5H,
+						RemainingPercent: 100,
+						HasPercent:       true,
+						NotReadSince:     &elapsedReset,
+						Status:           protocol.QuotaWindowResetPending,
+					},
+					{
+						ID:               "elapsed-reset",
+						Label:            "7d",
+						WindowKind:       protocol.QuotaWindowKindWeekly,
+						RemainingPercent: 100,
+						HasPercent:       true,
+						ResetsAt:         &elapsedReset,
+						Status:           protocol.QuotaWindowOK,
+					},
+				},
+			},
+			{
+				ID:          "q-auth",
+				HostID:      "host-b",
+				HostName:    "BuildBox",
+				Harness:     protocol.HarnessAntigravity,
+				DisplayName: "Antigravity",
+				Brand:       protocol.BrandAntigravity,
+				Status:      protocol.QuotaStatusAuthRequired,
+				Windows:     []protocol.UsageQuotaWindow{},
+			},
+			{
+				ID:               "q-unlimited",
+				HostID:           "host-a",
+				HostName:         "Workstation",
+				Harness:          protocol.HarnessOMP,
+				DisplayName:      "OMP · Enterprise",
+				Brand:            protocol.BrandAnthropic,
+				Status:           protocol.QuotaStatusReady,
+				FetchedAt:        &baseNow,
+				CreditsUnlimited: true,
+				Windows: []protocol.UsageQuotaWindow{
+					{
+						ID:         "spend",
+						Label:      "Spending limit",
+						WindowKind: protocol.QuotaWindowKindSpend,
+						Unlimited:  true,
+						ResetsAt:   &futureReset,
+						Status:     protocol.QuotaWindowOK,
+					},
+				},
+			},
+		},
+	}
+	app.notifyAll()
+	tt.Frame()
+
+	for _, want := range []string{
+		"Reset passed · refresh",
+		"Cached · 2h ago",
+		"probe timed out",
+		"Not signed in",
+		"agy login",
+		"Unlimited",
+		"Unlimited credits",
+		"Workstation",
+		"BuildBox",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected state token %q in quotas view; texts=%v", want, tt.Texts())
+		}
+	}
+	if tt.HasText("100% left") || tt.HasText("100%") {
+		t.Fatalf("reset_pending window must NEVER fabricate '100%%'; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Sign in via terminal:") {
+		t.Fatalf("compact auth rail should not show verbose legacy login sentence; texts=%v", tt.Texts())
+	}
+
+	// Clicking the compact rail command copy chip copies the login command and raises a success toast.
+	usageTestClickRole(t, tt, ui.RoleButton, "Copy agy login")
+	tt.Frame()
+	if got := app.readClipboardText(); got != "agy login" {
+		t.Fatalf("clipboard after clicking auth copy chip = %q, want %q", got, "agy login")
+	}
+	if !tt.HasText("Copied agy login") {
+		t.Fatalf("expected toast 'Copied agy login' after clicking copy chip; texts=%v", tt.Texts())
+	}
+
+	assertUsageReactiveHygieneClean(t, tt)
+}
+
+type usageQuotasLiveMockServer struct {
+	mu           sync.Mutex
+	hostID       string
+	hostName     string
+	summary      protocol.UsageSummaryResult
+	quotas       protocol.UsageQuotasResult
+	quotasErr    *protocol.RPCError
+	summaryCalls []protocol.UsageSummaryParams
+	quotasCalls  []protocol.UsageQuotasParams
+	quotasGate   chan struct{}
+	pushCh       chan protocol.UsageQuotasUpdatedPayload
+	seq          atomic.Uint64
+}
+
+func newUsageQuotasLiveMockServer() *usageQuotasLiveMockServer {
+	s := &usageQuotasLiveMockServer{
+		hostID:   "host-quotas-live",
+		hostName: "quotas-box",
+		pushCh:   make(chan protocol.UsageQuotasUpdatedPayload, 8),
+	}
+	s.seq.Store(1)
+	return s
+}
+
+func (m *usageQuotasLiveMockServer) Mode() protocol.TransportMode { return protocol.TransportLocal }
+
+func (m *usageQuotasLiveMockServer) Dial(_ context.Context, _ transport.EndpointConfig) (transport.Stream, error) {
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	cli := &railPipeStream{r: bufio.NewReader(s2cR), rc: s2cR, w: c2sW}
+	srv := &railPipeStream{r: bufio.NewReader(c2sR), rc: c2sR, w: s2cW}
+	go m.serve(srv)
+	return cli, nil
+}
+
+func (m *usageQuotasLiveMockServer) recordedQuotasCalls() []protocol.UsageQuotasParams {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]protocol.UsageQuotasParams(nil), m.quotasCalls...)
+}
+
+func (m *usageQuotasLiveMockServer) recordedSummaryCalls() []protocol.UsageSummaryParams {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]protocol.UsageSummaryParams(nil), m.summaryCalls...)
+}
+
+func (m *usageQuotasLiveMockServer) serve(st *railPipeStream) {
+	defer st.Close()
+	var writeMu sync.Mutex
+	writeFrame := func(payload []byte) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = st.WriteFrame(context.Background(), payload)
+	}
+	sendOK := func(reqID json.RawMessage, res any) {
+		resp, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      reqID,
+			"result":  res,
+		})
+		writeFrame(resp)
+	}
+	sendErr := func(reqID json.RawMessage, rpcErr *protocol.RPCError) {
+		resp, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      reqID,
+			"error":   rpcErr,
+		})
+		writeFrame(resp)
+	}
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case payload := <-m.pushCh:
+				notif, err := protocol.NewNotification(protocol.NotifyUsageQuotasUpdated, payload)
+				if err != nil {
+					continue
+				}
+				raw, err := json.Marshal(notif)
+				if err != nil {
+					continue
+				}
+				writeFrame(raw)
+			}
+		}
+	}()
+
+	for {
+		raw, err := st.ReadFrame(context.Background())
+		if err != nil {
+			return
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			continue
+		}
+		reqID := append(json.RawMessage(nil), req.ID...)
+		switch req.Method {
+		case protocol.MethodAuthHandshake:
+			sendOK(reqID, protocol.AuthHandshakeResponse{
+				SchemaVersion: protocol.SchemaVersion,
+				DaemonVersion: "0.1.0-quotas-mock",
+				HostID:        m.hostID,
+				HostName:      m.hostName,
+				CurrentSeq:    m.seq.Load(),
+				ZeroTelemetry: true,
+			})
+		case protocol.MethodEventsReplay:
+			sendOK(reqID, protocol.ReplayEventsResult{
+				Events:     nil,
+				CurrentSeq: m.seq.Load(),
+				HasMore:    false,
+			})
+		case protocol.MethodEventsSubscribe:
+			sendOK(reqID, map[string]any{"subscribed": true})
+		case protocol.MethodProjectList:
+			sendOK(reqID, []protocol.Project{})
+		case protocol.MethodSessionList:
+			sendOK(reqID, []protocol.Session{})
+		case protocol.MethodApprovalList:
+			sendOK(reqID, []protocol.ApprovalRequest{})
+		case protocol.MethodPeerList:
+			sendOK(reqID, protocol.PeerListResult{})
+		case protocol.MethodPeerPolicyGet:
+			sendOK(reqID, protocol.DefaultPeerPolicy())
+		case protocol.MethodUsageSummary:
+			var params protocol.UsageSummaryParams
+			_ = json.Unmarshal(req.Params, &params)
+			m.mu.Lock()
+			m.summaryCalls = append(m.summaryCalls, params)
+			u := m.summary
+			m.mu.Unlock()
+			sendOK(reqID, u)
+		case protocol.MethodUsageQuotas:
+			var params protocol.UsageQuotasParams
+			_ = json.Unmarshal(req.Params, &params)
+			m.mu.Lock()
+			m.quotasCalls = append(m.quotasCalls, params)
+			gate := m.quotasGate
+			q := m.quotas
+			rpcErr := m.quotasErr
+			m.mu.Unlock()
+			go func() {
+				if gate != nil {
+					<-gate
+				}
+				if rpcErr != nil {
+					sendErr(reqID, rpcErr)
+				} else {
+					sendOK(reqID, q)
+				}
+			}()
+		default:
+			sendOK(reqID, map[string]any{})
+		}
+	}
+}
+
+func TestUsageQuotasLivePushIndependentLoadAndForceRefresh(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	baseNow := time.Date(2026, 6, 15, 14, 0, 0, 0, time.UTC)
+	resets5h := baseNow.Add(3 * time.Hour)
+	srv := newUsageQuotasLiveMockServer()
+	srv.summary = makeMockUsageSummary(baseNow, 2)
+	srv.quotasGate = make(chan struct{})
+	srv.quotas = protocol.UsageQuotasResult{
+		HostID:      srv.hostID,
+		GeneratedAt: baseNow,
+		Entries: []protocol.UsageQuotaEntry{
+			{
+				ID:           "live-codex",
+				Harness:      protocol.HarnessCodex,
+				DisplayName:  "Codex",
+				Brand:        protocol.BrandCodex,
+				Plan:         "Plus",
+				AccountLabel: "a***@example.com",
+				Status:       protocol.QuotaStatusReady,
+				Source:       protocol.QuotaSourceCodexRPC,
+				FetchedAt:    &baseNow,
+				Windows: []protocol.UsageQuotaWindow{
+					{
+						ID:               "primary",
+						Label:            "5h",
+						WindowKind:       protocol.QuotaWindowKind5H,
+						UsedPercent:      18,
+						RemainingPercent: 82,
+						HasPercent:       true,
+						ResetsAt:         &resets5h,
+						Status:           protocol.QuotaWindowOK,
+					},
+				},
+			},
+		},
+	}
+
+	pool := client.NewPool(client.PoolOptions{
+		LocalDialer:          srv,
+		DisableAutoReconnect: true,
+	})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      srv.hostID,
+		Name:    srv.hostName,
+		Mode:    protocol.TransportLocal,
+		Address: "mock://quotas-box",
+	}, "quotas-token"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, srv.hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTesterWith(app.View, 1380, 1200, ui.TesterOptions{Now: baseNow})
+	tt.Frame()
+
+	// 1. Slow usage.quotas probe must NEVER block local usage.summary rendering.
+	app.openSettings(settingsPageUsage)
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		return !app.usageLoading &&
+			app.usageSummary != nil &&
+			app.usageSummary.Totals.Turns == 2 &&
+			tt.HasText("2 turns") &&
+			app.usageQuotasLoading &&
+			tt.HasText("Checking subscription quotas…")
+	}, "local usage summary rendered while quotas probe is still blocked")
+
+	// Unblock initial quotas RPC and confirm ForceRefresh == false + 82% left renders.
+	srv.mu.Lock()
+	gate := srv.quotasGate
+	srv.quotasGate = nil
+	srv.mu.Unlock()
+	close(gate)
+
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		_, hasLabel := tt.AccessByRole(ui.RoleGroup, "82% left")
+		return !app.usageQuotasLoading && tt.HasText("82%") && tt.HasText("left") && hasLabel
+	}, "initial usage.quotas rendered 82% + left with accessible label")
+	initCalls := srv.recordedQuotasCalls()
+	if len(initCalls) == 0 || initCalls[0].ForceRefresh {
+		t.Fatalf("expected initial usage.quotas call with ForceRefresh=false, got %+v", initCalls)
+	}
+
+	// Verify top Refresh button tooltip clarifies it refreshes both usage and quotas,
+	// while the section-level quotas refresh button is a compact 26x26 icon-only ghost button.
+	if topBtn, ok := tt.AccessByRole(ui.RoleButton, "Refresh"); !ok || topBtn.Description != "Refresh usage and quotas" {
+		t.Fatalf("top Refresh button description = %q (ok=%v), want 'Refresh usage and quotas'", topBtn.Description, ok)
+	}
+	if qBtn, ok := tt.AccessByRole(ui.RoleButton, "Refresh quotas"); !ok || qBtn.Bounds.W != 26 || qBtn.Bounds.H != 26 {
+		t.Fatalf("expected 26x26 icon-only ghost 'Refresh quotas' button, got ok=%v bounds=%+v", ok, qBtn.Bounds)
+	}
+
+	// 2. Live NotifyUsageQuotasUpdated push updates Desktop cards reactively without manual refresh
+	// and shows the calm "Live" indicator for fresh codex_live readings.
+	pushedAt := baseNow.Add(30 * time.Second)
+	srv.pushCh <- protocol.UsageQuotasUpdatedPayload{
+		HostID:      srv.hostID,
+		GeneratedAt: pushedAt,
+		Entries: []protocol.UsageQuotaEntry{
+			{
+				ID:           "live-codex",
+				Harness:      protocol.HarnessCodex,
+				DisplayName:  "Codex",
+				Brand:        protocol.BrandCodex,
+				Plan:         "Plus",
+				AccountLabel: "a***@example.com",
+				Status:       protocol.QuotaStatusReady,
+				Source:       protocol.QuotaSourceCodexLive,
+				FetchedAt:    &pushedAt,
+				Windows: []protocol.UsageQuotaWindow{
+					{
+						ID:               "primary",
+						Label:            "5h",
+						WindowKind:       protocol.QuotaWindowKind5H,
+						UsedPercent:      59,
+						RemainingPercent: 41,
+						HasPercent:       true,
+						ResetsAt:         &resets5h,
+						Status:           protocol.QuotaWindowOK,
+					},
+				},
+			},
+		},
+	}
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		_, has41 := tt.AccessByRole(ui.RoleGroup, "41% left")
+		return tt.HasText("41%") && !tt.HasText("82%") && has41 && tt.HasText("Live")
+	}, "live NotifyUsageQuotasUpdated push updated ledger to 41% + Live")
+
+	// 3. Dedicated quota Refresh button sends usage.quotas with ForceRefresh == true.
+	callsBeforeQuotaRefresh := len(srv.recordedQuotasCalls())
+	usageTestClickRole(t, tt, ui.RoleButton, "Refresh quotas")
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		return len(srv.recordedQuotasCalls()) > callsBeforeQuotaRefresh && !app.usageQuotasLoading
+	}, "dedicated quota refresh button completed")
+	gotQuotaRefresh := srv.recordedQuotasCalls()[callsBeforeQuotaRefresh:]
+	if len(gotQuotaRefresh) == 0 || !gotQuotaRefresh[len(gotQuotaRefresh)-1].ForceRefresh {
+		t.Fatalf("expected dedicated quota refresh button to pass ForceRefresh=true, got %+v", gotQuotaRefresh)
+	}
+
+	// 4. Top Refresh button triggers BOTH usage.summary (RefreshPricing=true) AND usage.quotas (ForceRefresh=true).
+	summaryBeforeTop := len(srv.recordedSummaryCalls())
+	quotasBeforeTop := len(srv.recordedQuotasCalls())
+	usageTestClickRole(t, tt, ui.RoleButton, "Refresh")
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		return len(srv.recordedSummaryCalls()) > summaryBeforeTop &&
+			len(srv.recordedQuotasCalls()) > quotasBeforeTop &&
+			!app.usageLoading &&
+			!app.usageQuotasLoading
+	}, "top Refresh button reloaded both summary and quotas")
+	topSummary := srv.recordedSummaryCalls()[summaryBeforeTop:]
+	topQuotas := srv.recordedQuotasCalls()[quotasBeforeTop:]
+	if !topSummary[len(topSummary)-1].RefreshPricing {
+		t.Fatalf("expected top Refresh button to send RefreshPricing=true, got %+v", topSummary)
+	}
+	if !topQuotas[len(topQuotas)-1].ForceRefresh {
+		t.Fatalf("expected top Refresh button to send ForceRefresh=true, got %+v", topQuotas)
+	}
+
+	assertUsageReactiveHygieneClean(t, tt)
+}
+
+func TestUsageQuotasPendingOutcomeSequenceGuard(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	newer := &protocol.UsageQuotasResult{
+		GeneratedAt: now,
+		Entries: []protocol.UsageQuotaEntry{
+			{ID: "newer", Harness: protocol.HarnessCodex, DisplayName: "Codex", Status: protocol.QuotaStatusReady},
+		},
+	}
+	older := &protocol.UsageQuotasResult{
+		GeneratedAt: now,
+		Entries: []protocol.UsageQuotaEntry{
+			{ID: "older", Harness: protocol.HarnessCodex, DisplayName: "Codex", Status: protocol.QuotaStatusReady},
+		},
+	}
+
+	// 1. Newer outcome (seq=2) is queued first; slower older outcome (seq=1) must NOT overwrite it.
+	app.usageQuotasReqSeq = 2
+	app.usageQuotasLoading = true
+	app.usageQuotasRefreshInFlight = true
+	app.storePendingUsageQuotasOutcome(&pendingUsageQuotasOutcome{seq: 2, quotas: newer, silent: false})
+	app.storePendingUsageQuotasOutcome(&pendingUsageQuotasOutcome{seq: 1, quotas: older, silent: false})
+	app.drainPendingUsageQuotasResult()
+
+	if app.usageQuotasLoading || app.usageQuotasRefreshInFlight {
+		t.Fatalf("expected loading/inFlight cleared after draining seq=2")
+	}
+	if app.usageQuotas == nil || len(app.usageQuotas.Entries) != 1 || app.usageQuotas.Entries[0].ID != "newer" {
+		t.Fatalf("unexpected usageQuotas after seq=2 drain: %+v", app.usageQuotas)
+	}
+
+	// 2. Stale outcome (seq=2) arriving while seq=3 is active is ignored.
+	app.usageQuotasReqSeq = 3
+	app.usageQuotasLoading = true
+	app.usageQuotasRefreshInFlight = true
+	app.storePendingUsageQuotasOutcome(&pendingUsageQuotasOutcome{seq: 2, quotas: older, silent: false})
+	app.drainPendingUsageQuotasResult()
+	if !app.usageQuotasLoading || !app.usageQuotasRefreshInFlight {
+		t.Fatalf("stale seq=2 outcome prematurely cleared loading/inFlight for seq=3")
+	}
+	if app.usageQuotas.Entries[0].ID != "newer" {
+		t.Fatalf("stale seq=2 clobbered usageQuotas: %+v", app.usageQuotas)
+	}
+
+	// 3. Silent error preserves existing quotas without flashing usageQuotasErr.
+	app.storePendingUsageQuotasOutcome(&pendingUsageQuotasOutcome{seq: 3, errText: "transient", silent: true})
+	app.drainPendingUsageQuotasResult()
+	if app.usageQuotasErr != "" || app.usageQuotas == nil || app.usageQuotas.Entries[0].ID != "newer" {
+		t.Fatalf("silent error corrupted state: err=%q quotas=%+v", app.usageQuotasErr, app.usageQuotas)
+	}
+
+	// 4. Non-silent error surfaces usageQuotasErr.
+	app.usageQuotasReqSeq = 4
+	app.usageQuotasLoading = true
+	app.usageQuotasRefreshInFlight = true
+	app.storePendingUsageQuotasOutcome(&pendingUsageQuotasOutcome{seq: 4, errText: "probe failed", silent: false})
+	app.drainPendingUsageQuotasResult()
+	if app.usageQuotasErr != "probe failed" {
+		t.Fatalf("usageQuotasErr = %q, want %q", app.usageQuotasErr, "probe failed")
+	}
+}
+
+func TestUsageQuotasLedgerAestheticOverhaulAndInvariants(t *testing.T) {
+	// 1. Honest progress bar gating unit checks: ONLY true for real numeric percentage windows.
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	if !shouldRenderQuotaProgressBar(protocol.UsageQuotaWindow{HasPercent: true, RemainingPercent: 70}, false) {
+		t.Fatalf("expected progress bar for normal HasPercent window")
+	}
+	if !shouldRenderQuotaProgressBar(protocol.UsageQuotaWindow{HasPercent: true, RemainingPercent: 0, Status: protocol.QuotaWindowExhausted}, false) {
+		t.Fatalf("expected empty progress bar track for exhausted HasPercent window")
+	}
+	if shouldRenderQuotaProgressBar(protocol.UsageQuotaWindow{HasPercent: true, Unlimited: true}, false) {
+		t.Fatalf("Unlimited window must NEVER render a progress bar")
+	}
+	if shouldRenderQuotaProgressBar(protocol.UsageQuotaWindow{HasPercent: true, RemainingPercent: 80}, true) {
+		t.Fatalf("reset_pending window must NEVER render a progress bar")
+	}
+	if shouldRenderQuotaProgressBar(protocol.UsageQuotaWindow{HasPercent: false, DisplayText: "$12 / $50"}, false) {
+		t.Fatalf("!HasPercent window must NEVER render a progress bar")
+	}
+
+	// 2. Render full ledger + action rail in zh-CN and en-US to verify:
+	//    - Localized Antigravity group names ("Gemini Models" & "Claude and GPT models")
+	//    - Zero raw English window.Note or entry.Note leak in zh-CN
+	//    - Two-tone ZH ordering ("剩余" before "82%") and Exhausted ("已耗尽")
+	//    - Live badge ("实时" / "Live") for fresh codex_live (< 60s) vs relative age when older
+	//    - Stale amber "缓存 · 5分钟前" vs "缓存" when FetchedAt == nil
+	//    - Compact action rail error row ("查询失败" + Retry button, raw error only in tooltip)
+	//    - Explicit 2-column geometry (paired windows & paired groups side-by-side)
+	//    - Ghost refresh button disabled when quotas.Refreshing == true (isUsageQuotasBusy bugfix)
+	freshLive := now.Add(-20 * time.Second)
+	staleAt := now.Add(-5 * time.Minute)
+	future5h := now.Add(3*time.Hour + 15*time.Minute)
+	future7d := now.Add(4*24*time.Hour + 2*time.Hour)
+
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "zh-CN",
+	})
+	defer app.Close()
+
+	tt := ui.NewTesterWith(app.View, 1380, 1200, ui.TesterOptions{Now: now})
+	app.openSettings(settingsPageUsage)
+	app.usageSummary = &protocol.UsageSummaryResult{Range: protocol.UsageRange30D, To: now}
+	app.usageLoading = false
+	app.usageQuotas = &protocol.UsageQuotasResult{
+		GeneratedAt: now,
+		Entries: []protocol.UsageQuotaEntry{
+			{
+				ID:           "codex-live",
+				Harness:      protocol.HarnessCodex,
+				DisplayName:  "Codex",
+				Brand:        protocol.BrandCodex,
+				Plan:         "Plus",
+				AccountLabel: "dev@example.com",
+				Status:       protocol.QuotaStatusReady,
+				Source:       protocol.QuotaSourceCodexLive,
+				FetchedAt:    &freshLive,
+				Windows: []protocol.UsageQuotaWindow{
+					{
+						ID:               "w-5h",
+						Label:            "5h",
+						WindowKind:       protocol.QuotaWindowKind5H,
+						UsedPercent:      18,
+						RemainingPercent: 82,
+						HasPercent:       true,
+						ResetsAt:         &future5h,
+						Status:           protocol.QuotaWindowOK,
+						Note:             "You have not used any of your 5-hour quota.",
+					},
+					{
+						ID:               "w-7d",
+						Label:            "7d",
+						WindowKind:       protocol.QuotaWindowKindWeekly,
+						UsedPercent:      100,
+						RemainingPercent: 0,
+						HasPercent:       true,
+						ResetsAt:         &future7d,
+						Status:           protocol.QuotaWindowExhausted,
+					},
+				},
+			},
+			{
+				ID:          "agy-grouped",
+				Harness:     protocol.HarnessAntigravity,
+				DisplayName: "Antigravity",
+				Brand:       protocol.BrandAntigravity,
+				Plan:        "Pro",
+				Status:      protocol.QuotaStatusStale,
+				Stale:       true,
+				FetchedAt:   &staleAt,
+				Windows: []protocol.UsageQuotaWindow{
+					{
+						ID:               "g-5h",
+						Group:            "Gemini Models",
+						GroupDescription: "Internal raw English group description",
+						Label:            "5h",
+						WindowKind:       protocol.QuotaWindowKind5H,
+						UsedPercent:      20,
+						RemainingPercent: 80,
+						HasPercent:       true,
+						ResetsAt:         &future5h,
+						Status:           protocol.QuotaWindowOK,
+					},
+					{
+						ID:               "c-5h",
+						Group:            "Claude and GPT models",
+						Label:            "5h",
+						WindowKind:       protocol.QuotaWindowKind5H,
+						UsedPercent:      85,
+						RemainingPercent: 15,
+						HasPercent:       true,
+						ResetsAt:         &future5h,
+						Status:           protocol.QuotaWindowWarning,
+					},
+				},
+			},
+			{
+				ID:          "omp-no-windows",
+				Harness:     protocol.HarnessOMP,
+				DisplayName: "OMP · ReadyEmpty",
+				Brand:       protocol.BrandOMP,
+				Status:      protocol.QuotaStatusStale,
+				Stale:       true,
+				Note:        "Raw English fallback note must not leak",
+				Windows:     []protocol.UsageQuotaWindow{},
+			},
+			{
+				ID:          "rail-auth",
+				Harness:     protocol.HarnessCodex,
+				DisplayName: "Codex Work",
+				Brand:       protocol.BrandCodex,
+				Status:      protocol.QuotaStatusAuthRequired,
+				Windows:     []protocol.UsageQuotaWindow{},
+			},
+			{
+				ID:          "rail-err",
+				Harness:     protocol.HarnessOMP,
+				DisplayName: "OMP · Anthropic",
+				Brand:       protocol.BrandAnthropic,
+				Status:      protocol.QuotaStatusError,
+				Error:       "raw CLI exit status 1 stderr",
+				Windows:     []protocol.UsageQuotaWindow{},
+			},
+			{
+				ID:          "unsup-droid",
+				Harness:     protocol.HarnessDroid,
+				DisplayName: "Droid",
+				Brand:       protocol.BrandDroid,
+				Status:      protocol.QuotaStatusUnsupported,
+				Windows:     []protocol.UsageQuotaWindow{},
+			},
+			{
+				ID:          "unsup-opencode",
+				Harness:     protocol.HarnessOpenCode,
+				DisplayName: "OpenCode",
+				Brand:       protocol.BrandOpenCode,
+				Status:      protocol.QuotaStatusUnsupported,
+				Windows:     []protocol.UsageQuotaWindow{},
+			},
+		},
+	}
+	app.notifyAll()
+	tt.Frame()
+
+	for _, want := range []string{
+		"实时",
+		"剩余",
+		"82%",
+		"已耗尽",
+		"缓存 · 5分钟前",
+		"缓存",
+		"Gemini 模型",
+		"Claude 与 GPT 模型",
+		"暂未上报活跃的限额窗口。",
+		"未登录",
+		"codex login",
+		"查询失败",
+		"重试",
+		"Droid、OpenCode 暂不支持本机 CLI 额度查询。",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("zh-CN overhaul view missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// Zero raw English note / description / error body leak in zh-CN.
+	for _, forbidden := range []string{
+		"You have not used any of your 5-hour quota.",
+		"Internal raw English group description",
+		"Raw English fallback note must not leak",
+		"raw CLI exit status 1 stderr",
+		"Claude and GPT models",
+	} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("zh-CN overhaul view leaked forbidden raw text %q; texts=%v", forbidden, tt.Texts())
+		}
+	}
+	for _, txt := range tt.Texts() {
+		if txt == "0%" || txt == "0% 剩余" {
+			t.Fatalf("exhausted window must render 已耗尽 rather than %q; texts=%v", txt, tt.Texts())
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleGroup, "0% 剩余"); ok {
+		t.Fatalf("exhausted window must not expose '0%% 剩余' RoleGroup; access=%+v", tt.AccessAll())
+	}
+
+	// Verify Chinese two-tone ordering ("剩余" sits to the left of "82%") and 2-column grid alignment.
+	unitRect, okU := tt.Find("剩余")
+	valRect, okV := tt.Find("82%")
+	if !okU || !okV || unitRect.X >= valRect.X {
+		t.Fatalf("expected zh-CN muted unit '剩余' (X=%.1f) left of '82%%' (X=%.1f)", unitRect.X, valRect.X)
+	}
+	exhRect, okExh := tt.Find("已耗尽")
+	if !okExh || exhRect.X <= valRect.X || exhRect.Y < valRect.Y-4 || exhRect.Y > valRect.Y+4 {
+		t.Fatalf("expected Codex 5h ('82%%'=%+v) and 7d ('已耗尽'=%+v) side-by-side in 2-column grid", valRect, exhRect)
+	}
+	gemRect, okG := tt.Find("Gemini 模型")
+	claudeRect, okC := tt.Find("Claude 与 GPT 模型")
+	if !okG || !okC || claudeRect.X <= gemRect.X || gemRect.Y != claudeRect.Y {
+		t.Fatalf("expected Gemini 模型 and Claude 与 GPT 模型 side-by-side in 2-column grid: gem=%+v claude=%+v", gemRect, claudeRect)
+	}
+	// Verify a lone odd window stays half-width and never stretches into the right column.
+	app.usageQuotas.Entries = append(app.usageQuotas.Entries, protocol.UsageQuotaEntry{
+		ID:          "omp-single-window",
+		Harness:     protocol.HarnessOMP,
+		DisplayName: "OMP · Single",
+		Brand:       protocol.BrandOMP,
+		Status:      protocol.QuotaStatusReady,
+		FetchedAt:   &freshLive,
+		Windows: []protocol.UsageQuotaWindow{
+			{
+				ID:         "only-spend",
+				Label:      "Spending limit",
+				WindowKind: protocol.QuotaWindowKindSpend,
+				Unlimited:  true,
+				Status:     protocol.QuotaWindowOK,
+			},
+		},
+	})
+	app.notifyUsage()
+	tt.Frame()
+	unlimRect, okUnlim := tt.Find("无限制")
+	if !okUnlim || unlimRect.X+unlimRect.W >= claudeRect.X {
+		t.Fatalf("lone odd window must stay in left half column (< rightCol.X=%.1f), got 无限制=%+v", claudeRect.X, unlimRect)
+	}
+
+	// Verify error rail Retry button is interactive and clickable.
+	if retryBtn, ok := tt.AccessByRole(ui.RoleButton, "重试"); !ok || retryBtn.Disabled {
+		t.Fatalf("expected enabled ghost Retry button in action rail; ok=%v acc=%+v", ok, retryBtn)
+	}
+
+	// Click Chinese auth command copy chip and confirm clipboard + localized toast.
+	usageTestClickRole(t, tt, ui.RoleButton, "复制 codex login")
+	tt.Frame()
+	if got := app.readClipboardText(); got != "codex login" {
+		t.Fatalf("clipboard = %q, want %q", got, "codex login")
+	}
+	if !tt.HasText("已复制 codex login") {
+		t.Fatalf("expected zh-CN copy toast '已复制 codex login'; texts=%v", tt.Texts())
+	}
+
+	// Verify ghost refresh button disabled state tracks daemon Refreshing flag via isUsageQuotasBusy().
+	app.usageQuotas.Refreshing = true
+	app.notifyUsage()
+	tt.Frame()
+	if qBtn, ok := tt.AccessByRole(ui.RoleButton, "刷新额度"); !ok || !qBtn.Disabled {
+		t.Fatalf("expected ghost quota refresh button disabled while quotas.Refreshing=true; ok=%v acc=%+v", ok, qBtn)
+	}
+	app.usageQuotas.Refreshing = false
+	app.notifyUsage()
+	tt.Frame()
+	if qBtn, ok := tt.AccessByRole(ui.RoleButton, "刷新额度"); !ok || qBtn.Disabled {
+		t.Fatalf("expected ghost quota refresh button enabled after quotas.Refreshing=false; ok=%v acc=%+v", ok, qBtn)
+	}
+
+	// Verify EN two-tone ordering ("82%" left of "left"), "Exhausted", "Check failed", and "Retry".
+	app.localeOverride = "en-US"
+	app.notifyAll()
+	tt.Frame()
+	for _, want := range []string{"Live", "Exhausted", "Cached · 5m ago", "Not signed in", "Check failed", "Retry"} {
+		if !tt.HasText(want) {
+			t.Fatalf("en-US overhaul view missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	enValRect, okEV := tt.Find("82%")
+	enUnitRect, okEU := tt.Find("left")
+	if !okEV || !okEU || enValRect.X >= enUnitRect.X {
+		t.Fatalf("expected en-US '82%%' (X=%.1f) left of muted unit 'left' (X=%.1f)", enValRect.X, enUnitRect.X)
+	}
+
+	assertUsageReactiveHygieneClean(t, tt)
+}

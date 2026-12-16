@@ -22,10 +22,11 @@ const (
 	defaultDiscoveryTimeout = 25 * time.Second
 )
 
-// Driver implements adapter.Driver, adapter.ModelDiscoverer, and adapter.CommandDiscoverer
-// for OMP (`omp --mode rpc`).
+// Driver implements adapter.Driver, adapter.ModelDiscoverer, adapter.CommandDiscoverer,
+// and adapter.QuotaFetcher for OMP (`omp --mode rpc` / `omp usage --json`).
 type Driver struct {
-	binaryOverride string
+	binaryOverride  string
+	testQuotaRunner func(ctx context.Context, bin string, args []string) ([]byte, string, error)
 }
 
 var (

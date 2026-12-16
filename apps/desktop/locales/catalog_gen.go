@@ -10570,18 +10570,20 @@ func (msgs Messages) SettingsPageUsage() string {
 	return Catalog.Format(msgs.locale, "settingsPageUsage", nil)
 }
 
-// SettingsPageUsageDesc says "Local usage recorded by Skein · No external billing APIs"
+// SettingsPageUsageDesc says "Local usage recorded by Skein & harness subscription quotas"
 // in the language the app shows.
 //
-// Subtitle on the Usage settings page clarifying purely local aggregation.
+// Subtitle on the Usage settings page clarifying local Skein usage
+// recording and harness subscription quotas.
 func SettingsPageUsageDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsPageUsageDesc() })
 }
 
-// SettingsPageUsageDesc says "Local usage recorded by Skein · No external billing APIs"
+// SettingsPageUsageDesc says "Local usage recorded by Skein & harness subscription quotas"
 // in the language of msgs.
 //
-// Subtitle on the Usage settings page clarifying purely local aggregation.
+// Subtitle on the Usage settings page clarifying local Skein usage
+// recording and harness subscription quotas.
 func (msgs Messages) SettingsPageUsageDesc() string {
 	return Catalog.Format(msgs.locale, "settingsPageUsageDesc", nil)
 }
@@ -10616,6 +10618,24 @@ func UsageRefreshBtn() string {
 // Button label to reload local usage statistics.
 func (msgs Messages) UsageRefreshBtn() string {
 	return Catalog.Format(msgs.locale, "usageRefreshBtn", nil)
+}
+
+// UsageRefreshAllTooltip says "Refresh usage and quotas"
+// in the language the app shows.
+//
+// Tooltip on the Usage page header refresh button clarifying that it
+// reloads both local usage and subscription quotas.
+func UsageRefreshAllTooltip() string {
+	return i18n.Say(func(l string) string { return In(l).UsageRefreshAllTooltip() })
+}
+
+// UsageRefreshAllTooltip says "Refresh usage and quotas"
+// in the language of msgs.
+//
+// Tooltip on the Usage page header refresh button clarifying that it
+// reloads both local usage and subscription quotas.
+func (msgs Messages) UsageRefreshAllTooltip() string {
+	return Catalog.Format(msgs.locale, "usageRefreshAllTooltip", nil)
 }
 
 // UsageRangeToday says "Today"
@@ -11260,7 +11280,7 @@ func (msgs Messages) UsageJumpToSessionHint() string {
 	return Catalog.Format(msgs.locale, "usageJumpToSessionHint", nil)
 }
 
-// UsageFootnote says "Aggregated strictly from local Skein turn logs. Uses harness-reported USD cost first; unreported turns are automatica…"
+// UsageFootnote says "Aggregated strictly from local Skein turn logs. Reported provider costs are preferred; missing turns use public onlin…"
 // in the language the app shows.
 //
 // Transparency footnote at the bottom of the Usage page.
@@ -11268,12 +11288,786 @@ func UsageFootnote() string {
 	return i18n.Say(func(l string) string { return In(l).UsageFootnote() })
 }
 
-// UsageFootnote says "Aggregated strictly from local Skein turn logs. Uses harness-reported USD cost first; unreported turns are automatica…"
+// UsageFootnote says "Aggregated strictly from local Skein turn logs. Reported provider costs are preferred; missing turns use public onlin…"
 // in the language of msgs.
 //
 // Transparency footnote at the bottom of the Usage page.
 func (msgs Messages) UsageFootnote() string {
 	return Catalog.Format(msgs.locale, "usageFootnote", nil)
+}
+
+// UsageQuotasTitle says "Subscription Quotas"
+// in the language the app shows.
+//
+// Section title for live subscription remaining quotas queried through
+// local harness logins.
+func UsageQuotasTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasTitle() })
+}
+
+// UsageQuotasTitle says "Subscription Quotas"
+// in the language of msgs.
+//
+// Section title for live subscription remaining quotas queried through
+// local harness logins.
+func (msgs Messages) UsageQuotasTitle() string {
+	return Catalog.Format(msgs.locale, "usageQuotasTitle", nil)
+}
+
+// UsageQuotasSubtitle says "Via local harness CLIs · No direct OAuth APIs"
+// in the language the app shows.
+//
+// Provenance subtitle clarifying that subscription quotas are queried
+// exclusively through local harness CLIs.
+func UsageQuotasSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasSubtitle() })
+}
+
+// UsageQuotasSubtitle says "Via local harness CLIs · No direct OAuth APIs"
+// in the language of msgs.
+//
+// Provenance subtitle clarifying that subscription quotas are queried
+// exclusively through local harness CLIs.
+func (msgs Messages) UsageQuotasSubtitle() string {
+	return Catalog.Format(msgs.locale, "usageQuotasSubtitle", nil)
+}
+
+// UsageQuotasRefreshLabel says "Refresh quotas"
+// in the language the app shows.
+//
+// Accessible label and tooltip for the dedicated subscription quotas
+// refresh button.
+func UsageQuotasRefreshLabel() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasRefreshLabel() })
+}
+
+// UsageQuotasRefreshLabel says "Refresh quotas"
+// in the language of msgs.
+//
+// Accessible label and tooltip for the dedicated subscription quotas
+// refresh button.
+func (msgs Messages) UsageQuotasRefreshLabel() string {
+	return Catalog.Format(msgs.locale, "usageQuotasRefreshLabel", nil)
+}
+
+// UsageQuotasLoading says "Checking subscription quotas…"
+// in the language the app shows.
+//
+// Status text shown while fetching subscription quota snapshots from
+// connected hosts.
+func UsageQuotasLoading() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasLoading() })
+}
+
+// UsageQuotasLoading says "Checking subscription quotas…"
+// in the language of msgs.
+//
+// Status text shown while fetching subscription quota snapshots from
+// connected hosts.
+func (msgs Messages) UsageQuotasLoading() string {
+	return Catalog.Format(msgs.locale, "usageQuotasLoading", nil)
+}
+
+// UsageQuotasEntryLoading says "Probing local harness…"
+// in the language the app shows.
+//
+// Inline status inside a quota card while the host is probing that harness.
+func UsageQuotasEntryLoading() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasEntryLoading() })
+}
+
+// UsageQuotasEntryLoading says "Probing local harness…"
+// in the language of msgs.
+//
+// Inline status inside a quota card while the host is probing that harness.
+func (msgs Messages) UsageQuotasEntryLoading() string {
+	return Catalog.Format(msgs.locale, "usageQuotasEntryLoading", nil)
+}
+
+// UsageQuotasErrorPrefix says "Failed to load subscription quotas: {err}"
+// in the language the app shows.
+//
+// Error banner message when usage.quotas fails.
+func UsageQuotasErrorPrefix(err string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasErrorPrefix(err) })
+}
+
+// UsageQuotasErrorPrefix says "Failed to load subscription quotas: {err}"
+// in the language of msgs.
+//
+// Error banner message when usage.quotas fails.
+func (msgs Messages) UsageQuotasErrorPrefix(err string) string {
+	return Catalog.Format(msgs.locale, "usageQuotasErrorPrefix", map[string]any{"err": err})
+}
+
+// UsageQuotasEmpty says "No installed harnesses with quota reporting were found on this host."
+// in the language the app shows.
+//
+// Empty state shown when no visible quota entries are returned.
+func UsageQuotasEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasEmpty() })
+}
+
+// UsageQuotasEmpty says "No installed harnesses with quota reporting were found on this host."
+// in the language of msgs.
+//
+// Empty state shown when no visible quota entries are returned.
+func (msgs Messages) UsageQuotasEmpty() string {
+	return Catalog.Format(msgs.locale, "usageQuotasEmpty", nil)
+}
+
+// UsageQuotasStatusCached says "Cached"
+// in the language the app shows.
+//
+// Badge indicating a quota card is displaying a cached reading.
+func UsageQuotasStatusCached() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasStatusCached() })
+}
+
+// UsageQuotasStatusCached says "Cached"
+// in the language of msgs.
+//
+// Badge indicating a quota card is displaying a cached reading.
+func (msgs Messages) UsageQuotasStatusCached() string {
+	return Catalog.Format(msgs.locale, "usageQuotasStatusCached", nil)
+}
+
+// UsageQuotasStaleWarning says "Showing cached reading · Latest probe failed: {err}"
+// in the language the app shows.
+//
+// Inline warning banner inside a cached quota card when the latest
+// background probe errored.
+func UsageQuotasStaleWarning(err string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasStaleWarning(err) })
+}
+
+// UsageQuotasStaleWarning says "Showing cached reading · Latest probe failed: {err}"
+// in the language of msgs.
+//
+// Inline warning banner inside a cached quota card when the latest
+// background probe errored.
+func (msgs Messages) UsageQuotasStaleWarning(err string) string {
+	return Catalog.Format(msgs.locale, "usageQuotasStaleWarning", map[string]any{"err": err})
+}
+
+// UsageQuotasRemainingPercent says "{pct}% left"
+// in the language the app shows.
+//
+// Remaining quota percentage label for a rolling window.
+func UsageQuotasRemainingPercent(pct string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasRemainingPercent(pct) })
+}
+
+// UsageQuotasRemainingPercent says "{pct}% left"
+// in the language of msgs.
+//
+// Remaining quota percentage label for a rolling window.
+func (msgs Messages) UsageQuotasRemainingPercent(pct string) string {
+	return Catalog.Format(msgs.locale, "usageQuotasRemainingPercent", map[string]any{"pct": pct})
+}
+
+// UsageQuotasUnlimited says "Unlimited"
+// in the language the app shows.
+//
+// Quota label shown when a window has no numeric cap.
+func UsageQuotasUnlimited() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasUnlimited() })
+}
+
+// UsageQuotasUnlimited says "Unlimited"
+// in the language of msgs.
+//
+// Quota label shown when a window has no numeric cap.
+func (msgs Messages) UsageQuotasUnlimited() string {
+	return Catalog.Format(msgs.locale, "usageQuotasUnlimited", nil)
+}
+
+// UsageQuotasResetPending says "Reset passed · refresh"
+// in the language the app shows.
+//
+// Status shown when a cached window reset timestamp has elapsed without a
+// fresh probe.
+func UsageQuotasResetPending() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasResetPending() })
+}
+
+// UsageQuotasResetPending says "Reset passed · refresh"
+// in the language of msgs.
+//
+// Status shown when a cached window reset timestamp has elapsed without a
+// fresh probe.
+func (msgs Messages) UsageQuotasResetPending() string {
+	return Catalog.Format(msgs.locale, "usageQuotasResetPending", nil)
+}
+
+// UsageQuotasResetsIn says "Resets in {countdown}"
+// in the language the app shows.
+//
+// Countdown caption below a quota window progress bar.
+func UsageQuotasResetsIn(countdown string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasResetsIn(countdown) })
+}
+
+// UsageQuotasResetsIn says "Resets in {countdown}"
+// in the language of msgs.
+//
+// Countdown caption below a quota window progress bar.
+func (msgs Messages) UsageQuotasResetsIn(countdown string) string {
+	return Catalog.Format(msgs.locale, "usageQuotasResetsIn", map[string]any{"countdown": countdown})
+}
+
+// UsageQuotasWindow5h says "5h"
+// in the language the app shows.
+//
+// Label for a 5-hour rolling quota window.
+func UsageQuotasWindow5h() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasWindow5h() })
+}
+
+// UsageQuotasWindow5h says "5h"
+// in the language of msgs.
+//
+// Label for a 5-hour rolling quota window.
+func (msgs Messages) UsageQuotasWindow5h() string {
+	return Catalog.Format(msgs.locale, "usageQuotasWindow5h", nil)
+}
+
+// UsageQuotasWindow7d says "7d"
+// in the language the app shows.
+//
+// Label for a 7-day rolling quota window.
+func UsageQuotasWindow7d() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasWindow7d() })
+}
+
+// UsageQuotasWindow7d says "7d"
+// in the language of msgs.
+//
+// Label for a 7-day rolling quota window.
+func (msgs Messages) UsageQuotasWindow7d() string {
+	return Catalog.Format(msgs.locale, "usageQuotasWindow7d", nil)
+}
+
+// UsageQuotasWindowWeekly says "Weekly"
+// in the language the app shows.
+//
+// Label for a weekly rolling quota window.
+func UsageQuotasWindowWeekly() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasWindowWeekly() })
+}
+
+// UsageQuotasWindowWeekly says "Weekly"
+// in the language of msgs.
+//
+// Label for a weekly rolling quota window.
+func (msgs Messages) UsageQuotasWindowWeekly() string {
+	return Catalog.Format(msgs.locale, "usageQuotasWindowWeekly", nil)
+}
+
+// UsageQuotasWindowMonthly says "Monthly"
+// in the language the app shows.
+//
+// Label for a monthly rolling quota window.
+func UsageQuotasWindowMonthly() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasWindowMonthly() })
+}
+
+// UsageQuotasWindowMonthly says "Monthly"
+// in the language of msgs.
+//
+// Label for a monthly rolling quota window.
+func (msgs Messages) UsageQuotasWindowMonthly() string {
+	return Catalog.Format(msgs.locale, "usageQuotasWindowMonthly", nil)
+}
+
+// UsageQuotasWindowSpend says "Spending limit"
+// in the language the app shows.
+//
+// Label for a subscription spending limit window.
+func UsageQuotasWindowSpend() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasWindowSpend() })
+}
+
+// UsageQuotasWindowSpend says "Spending limit"
+// in the language of msgs.
+//
+// Label for a subscription spending limit window.
+func (msgs Messages) UsageQuotasWindowSpend() string {
+	return Catalog.Format(msgs.locale, "usageQuotasWindowSpend", nil)
+}
+
+// UsageQuotasWindowGeneric says "Quota"
+// in the language the app shows.
+//
+// Fallback label when a quota window has no label.
+func UsageQuotasWindowGeneric() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasWindowGeneric() })
+}
+
+// UsageQuotasWindowGeneric says "Quota"
+// in the language of msgs.
+//
+// Fallback label when a quota window has no label.
+func (msgs Messages) UsageQuotasWindowGeneric() string {
+	return Catalog.Format(msgs.locale, "usageQuotasWindowGeneric", nil)
+}
+
+// UsageQuotasNoWindows says "No active rate-limit windows reported."
+// in the language the app shows.
+//
+// Fallback card body when a ready quota entry contains zero windows.
+func UsageQuotasNoWindows() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasNoWindows() })
+}
+
+// UsageQuotasNoWindows says "No active rate-limit windows reported."
+// in the language of msgs.
+//
+// Fallback card body when a ready quota entry contains zero windows.
+func (msgs Messages) UsageQuotasNoWindows() string {
+	return Catalog.Format(msgs.locale, "usageQuotasNoWindows", nil)
+}
+
+// UsageQuotasCreditsUnlimited says "Unlimited credits"
+// in the language the app shows.
+//
+// Footer chip shown when an account reports unlimited extra credits.
+func UsageQuotasCreditsUnlimited() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasCreditsUnlimited() })
+}
+
+// UsageQuotasCreditsUnlimited says "Unlimited credits"
+// in the language of msgs.
+//
+// Footer chip shown when an account reports unlimited extra credits.
+func (msgs Messages) UsageQuotasCreditsUnlimited() string {
+	return Catalog.Format(msgs.locale, "usageQuotasCreditsUnlimited", nil)
+}
+
+// UsageQuotasCreditsBalance says "Credits: {balance}"
+// in the language the app shows.
+//
+// Footer chip displaying remaining extra credits balance.
+func UsageQuotasCreditsBalance(balance string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasCreditsBalance(balance) })
+}
+
+// UsageQuotasCreditsBalance says "Credits: {balance}"
+// in the language of msgs.
+//
+// Footer chip displaying remaining extra credits balance.
+func (msgs Messages) UsageQuotasCreditsBalance(balance string) string {
+	return Catalog.Format(msgs.locale, "usageQuotasCreditsBalance", map[string]any{"balance": balance})
+}
+
+// UsageQuotasResetCreditsAvail says "{count, plural, one {# reset credit} other {# reset credits}}"
+// in the language the app shows.
+//
+// Footer chip displaying available rate-limit reset credits.
+func UsageQuotasResetCreditsAvail(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasResetCreditsAvail(count) })
+}
+
+// UsageQuotasResetCreditsAvail says "{count, plural, one {# reset credit} other {# reset credits}}"
+// in the language of msgs.
+//
+// Footer chip displaying available rate-limit reset credits.
+func (msgs Messages) UsageQuotasResetCreditsAvail(count int) string {
+	return Catalog.Format(msgs.locale, "usageQuotasResetCreditsAvail", map[string]any{"count": count})
+}
+
+// UsageQuotasAuthRequiredDesc says "{harness} is not signed in on this host."
+// in the language the app shows.
+//
+// Explanation shown inside a quota card when the local harness CLI requires
+// login.
+func UsageQuotasAuthRequiredDesc(harness string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasAuthRequiredDesc(harness) })
+}
+
+// UsageQuotasAuthRequiredDesc says "{harness} is not signed in on this host."
+// in the language of msgs.
+//
+// Explanation shown inside a quota card when the local harness CLI requires
+// login.
+func (msgs Messages) UsageQuotasAuthRequiredDesc(harness string) string {
+	return Catalog.Format(msgs.locale, "usageQuotasAuthRequiredDesc", map[string]any{"harness": harness})
+}
+
+// UsageQuotasAuthLoginHint says "Sign in via terminal: {cmd}"
+// in the language the app shows.
+//
+// CLI command hint instructing the user how to authenticate the harness
+// locally.
+func UsageQuotasAuthLoginHint(cmd string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasAuthLoginHint(cmd) })
+}
+
+// UsageQuotasAuthLoginHint says "Sign in via terminal: {cmd}"
+// in the language of msgs.
+//
+// CLI command hint instructing the user how to authenticate the harness
+// locally.
+func (msgs Messages) UsageQuotasAuthLoginHint(cmd string) string {
+	return Catalog.Format(msgs.locale, "usageQuotasAuthLoginHint", map[string]any{"cmd": cmd})
+}
+
+// UsageQuotasUnsupportedDroid says "Droid CLI does not expose a headless quota command, and Skein does not call OAuth APIs directly. Run /limits inside D…"
+// in the language the app shows.
+//
+// Honest explanation shown when filtering subscription quotas to Droid.
+func UsageQuotasUnsupportedDroid() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasUnsupportedDroid() })
+}
+
+// UsageQuotasUnsupportedDroid says "Droid CLI does not expose a headless quota command, and Skein does not call OAuth APIs directly. Run /limits inside D…"
+// in the language of msgs.
+//
+// Honest explanation shown when filtering subscription quotas to Droid.
+func (msgs Messages) UsageQuotasUnsupportedDroid() string {
+	return Catalog.Format(msgs.locale, "usageQuotasUnsupportedDroid", nil)
+}
+
+// UsageQuotasUnsupportedOpenCode says "OpenCode CLI does not expose a headless quota command, and Skein does not call OAuth APIs directly. Check remaining l…"
+// in the language the app shows.
+//
+// Honest explanation shown when filtering subscription quotas to OpenCode.
+func UsageQuotasUnsupportedOpenCode() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasUnsupportedOpenCode() })
+}
+
+// UsageQuotasUnsupportedOpenCode says "OpenCode CLI does not expose a headless quota command, and Skein does not call OAuth APIs directly. Check remaining l…"
+// in the language of msgs.
+//
+// Honest explanation shown when filtering subscription quotas to OpenCode.
+func (msgs Messages) UsageQuotasUnsupportedOpenCode() string {
+	return Catalog.Format(msgs.locale, "usageQuotasUnsupportedOpenCode", nil)
+}
+
+// UsageQuotasUnsupportedGeneric says "This harness CLI does not expose a headless quota command, and Skein does not call OAuth APIs directly."
+// in the language the app shows.
+//
+// Fallback honest explanation for harnesses that do not expose a headless
+// quota query.
+func UsageQuotasUnsupportedGeneric() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasUnsupportedGeneric() })
+}
+
+// UsageQuotasUnsupportedGeneric says "This harness CLI does not expose a headless quota command, and Skein does not call OAuth APIs directly."
+// in the language of msgs.
+//
+// Fallback honest explanation for harnesses that do not expose a headless
+// quota query.
+func (msgs Messages) UsageQuotasUnsupportedGeneric() string {
+	return Catalog.Format(msgs.locale, "usageQuotasUnsupportedGeneric", nil)
+}
+
+// UsageQuotasUnavailableDesc says "{harness} is not installed or unavailable on this host."
+// in the language the app shows.
+//
+// Explanation shown when filtering subscription quotas to a harness
+// unavailable on the host.
+func UsageQuotasUnavailableDesc(harness string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasUnavailableDesc(harness) })
+}
+
+// UsageQuotasUnavailableDesc says "{harness} is not installed or unavailable on this host."
+// in the language of msgs.
+//
+// Explanation shown when filtering subscription quotas to a harness
+// unavailable on the host.
+func (msgs Messages) UsageQuotasUnavailableDesc(harness string) string {
+	return Catalog.Format(msgs.locale, "usageQuotasUnavailableDesc", map[string]any{"harness": harness})
+}
+
+// UsageQuotasEntryErrorFallback says "Unable to read quota from local harness."
+// in the language the app shows.
+//
+// Fallback error text when an error-status quota entry has an empty error
+// message.
+func UsageQuotasEntryErrorFallback() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasEntryErrorFallback() })
+}
+
+// UsageQuotasEntryErrorFallback says "Unable to read quota from local harness."
+// in the language of msgs.
+//
+// Fallback error text when an error-status quota entry has an empty error
+// message.
+func (msgs Messages) UsageQuotasEntryErrorFallback() string {
+	return Catalog.Format(msgs.locale, "usageQuotasEntryErrorFallback", nil)
+}
+
+// UsageQuotasUnsupportedFootnote says "CLI quota queries unavailable for {harnesses}."
+// in the language the app shows.
+//
+// Subtle footnote below the quotas ledger listing harnesses without
+// headless CLI quota queries.
+func UsageQuotasUnsupportedFootnote(harnesses string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasUnsupportedFootnote(harnesses) })
+}
+
+// UsageQuotasUnsupportedFootnote says "CLI quota queries unavailable for {harnesses}."
+// in the language of msgs.
+//
+// Subtle footnote below the quotas ledger listing harnesses without
+// headless CLI quota queries.
+func (msgs Messages) UsageQuotasUnsupportedFootnote(harnesses string) string {
+	return Catalog.Format(msgs.locale, "usageQuotasUnsupportedFootnote", map[string]any{"harnesses": harnesses})
+}
+
+// UsageQuotasStatusLive says "Live"
+// in the language the app shows.
+//
+// Freshness label shown for a live-pushed quota reading received within the
+// last minute.
+func UsageQuotasStatusLive() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasStatusLive() })
+}
+
+// UsageQuotasStatusLive says "Live"
+// in the language of msgs.
+//
+// Freshness label shown for a live-pushed quota reading received within the
+// last minute.
+func (msgs Messages) UsageQuotasStatusLive() string {
+	return Catalog.Format(msgs.locale, "usageQuotasStatusLive", nil)
+}
+
+// UsageQuotasStatusCachedWithAge says "Cached · {age}"
+// in the language the app shows.
+//
+// Freshness label shown for a stale cached quota reading together with its
+// relative age.
+func UsageQuotasStatusCachedWithAge(age string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasStatusCachedWithAge(age) })
+}
+
+// UsageQuotasStatusCachedWithAge says "Cached · {age}"
+// in the language of msgs.
+//
+// Freshness label shown for a stale cached quota reading together with its
+// relative age.
+func (msgs Messages) UsageQuotasStatusCachedWithAge(age string) string {
+	return Catalog.Format(msgs.locale, "usageQuotasStatusCachedWithAge", map[string]any{"age": age})
+}
+
+// UsageQuotasStatusNotSignedIn says "Not signed in"
+// in the language the app shows.
+//
+// Quiet status label in the compact quota action rail when a local harness
+// CLI is not authenticated.
+func UsageQuotasStatusNotSignedIn() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasStatusNotSignedIn() })
+}
+
+// UsageQuotasStatusNotSignedIn says "Not signed in"
+// in the language of msgs.
+//
+// Quiet status label in the compact quota action rail when a local harness
+// CLI is not authenticated.
+func (msgs Messages) UsageQuotasStatusNotSignedIn() string {
+	return Catalog.Format(msgs.locale, "usageQuotasStatusNotSignedIn", nil)
+}
+
+// UsageQuotasStatusFailed says "Check failed"
+// in the language the app shows.
+//
+// Compact error status label in the quota action rail when probing a local
+// harness CLI failed.
+func UsageQuotasStatusFailed() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasStatusFailed() })
+}
+
+// UsageQuotasStatusFailed says "Check failed"
+// in the language of msgs.
+//
+// Compact error status label in the quota action rail when probing a local
+// harness CLI failed.
+func (msgs Messages) UsageQuotasStatusFailed() string {
+	return Catalog.Format(msgs.locale, "usageQuotasStatusFailed", nil)
+}
+
+// UsageQuotasRetryBtn says "Retry"
+// in the language the app shows.
+//
+// Action button label in the quota action rail to retry a failed quota
+// check.
+func UsageQuotasRetryBtn() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasRetryBtn() })
+}
+
+// UsageQuotasRetryBtn says "Retry"
+// in the language of msgs.
+//
+// Action button label in the quota action rail to retry a failed quota
+// check.
+func (msgs Messages) UsageQuotasRetryBtn() string {
+	return Catalog.Format(msgs.locale, "usageQuotasRetryBtn", nil)
+}
+
+// UsageQuotasUnitLeft says "left"
+// in the language the app shows.
+//
+// Muted unit word paired with the remaining quota percentage value.
+func UsageQuotasUnitLeft() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasUnitLeft() })
+}
+
+// UsageQuotasUnitLeft says "left"
+// in the language of msgs.
+//
+// Muted unit word paired with the remaining quota percentage value.
+func (msgs Messages) UsageQuotasUnitLeft() string {
+	return Catalog.Format(msgs.locale, "usageQuotasUnitLeft", nil)
+}
+
+// UsageQuotasExhausted says "Exhausted"
+// in the language the app shows.
+//
+// Status label shown instead of 0% when a quota window has been exhausted.
+func UsageQuotasExhausted() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasExhausted() })
+}
+
+// UsageQuotasExhausted says "Exhausted"
+// in the language of msgs.
+//
+// Status label shown instead of 0% when a quota window has been exhausted.
+func (msgs Messages) UsageQuotasExhausted() string {
+	return Catalog.Format(msgs.locale, "usageQuotasExhausted", nil)
+}
+
+// UsageQuotasGroupGemini says "Gemini Models"
+// in the language the app shows.
+//
+// Localized heading for the Gemini model quota group.
+func UsageQuotasGroupGemini() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasGroupGemini() })
+}
+
+// UsageQuotasGroupGemini says "Gemini Models"
+// in the language of msgs.
+//
+// Localized heading for the Gemini model quota group.
+func (msgs Messages) UsageQuotasGroupGemini() string {
+	return Catalog.Format(msgs.locale, "usageQuotasGroupGemini", nil)
+}
+
+// UsageQuotasGroupClaudeGPT says "Claude & GPT Models"
+// in the language the app shows.
+//
+// Localized heading for the Claude and GPT model quota group.
+func UsageQuotasGroupClaudeGPT() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasGroupClaudeGPT() })
+}
+
+// UsageQuotasGroupClaudeGPT says "Claude & GPT Models"
+// in the language of msgs.
+//
+// Localized heading for the Claude and GPT model quota group.
+func (msgs Messages) UsageQuotasGroupClaudeGPT() string {
+	return Catalog.Format(msgs.locale, "usageQuotasGroupClaudeGPT", nil)
+}
+
+// UsageQuotasCopyCommandLabel says "Copy {cmd}"
+// in the language the app shows.
+//
+// Accessible label and tooltip for the clickable login command copy chip in
+// the quota action rail.
+func UsageQuotasCopyCommandLabel(cmd string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasCopyCommandLabel(cmd) })
+}
+
+// UsageQuotasCopyCommandLabel says "Copy {cmd}"
+// in the language of msgs.
+//
+// Accessible label and tooltip for the clickable login command copy chip in
+// the quota action rail.
+func (msgs Messages) UsageQuotasCopyCommandLabel(cmd string) string {
+	return Catalog.Format(msgs.locale, "usageQuotasCopyCommandLabel", map[string]any{"cmd": cmd})
+}
+
+// UsageQuotasCopiedCmdToast says "Copied {cmd}"
+// in the language the app shows.
+//
+// Toast confirmation shown after copying a harness login command from the
+// quota action rail.
+func UsageQuotasCopiedCmdToast(cmd string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasCopiedCmdToast(cmd) })
+}
+
+// UsageQuotasCopiedCmdToast says "Copied {cmd}"
+// in the language of msgs.
+//
+// Toast confirmation shown after copying a harness login command from the
+// quota action rail.
+func (msgs Messages) UsageQuotasCopiedCmdToast(cmd string) string {
+	return Catalog.Format(msgs.locale, "usageQuotasCopiedCmdToast", map[string]any{"cmd": cmd})
+}
+
+// UsageQuotasAgeJustNow says "Just now"
+// in the language the app shows.
+//
+// Freshness timestamp for a quota reading fetched under a minute ago.
+func UsageQuotasAgeJustNow() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasAgeJustNow() })
+}
+
+// UsageQuotasAgeJustNow says "Just now"
+// in the language of msgs.
+//
+// Freshness timestamp for a quota reading fetched under a minute ago.
+func (msgs Messages) UsageQuotasAgeJustNow() string {
+	return Catalog.Format(msgs.locale, "usageQuotasAgeJustNow", nil)
+}
+
+// UsageQuotasAgeMinutes says "{count}m ago"
+// in the language the app shows.
+//
+// Freshness timestamp in minutes for a quota reading.
+func UsageQuotasAgeMinutes(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasAgeMinutes(count) })
+}
+
+// UsageQuotasAgeMinutes says "{count}m ago"
+// in the language of msgs.
+//
+// Freshness timestamp in minutes for a quota reading.
+func (msgs Messages) UsageQuotasAgeMinutes(count int) string {
+	return Catalog.Format(msgs.locale, "usageQuotasAgeMinutes", map[string]any{"count": count})
+}
+
+// UsageQuotasAgeHours says "{count}h ago"
+// in the language the app shows.
+//
+// Freshness timestamp in hours for a quota reading.
+func UsageQuotasAgeHours(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasAgeHours(count) })
+}
+
+// UsageQuotasAgeHours says "{count}h ago"
+// in the language of msgs.
+//
+// Freshness timestamp in hours for a quota reading.
+func (msgs Messages) UsageQuotasAgeHours(count int) string {
+	return Catalog.Format(msgs.locale, "usageQuotasAgeHours", map[string]any{"count": count})
+}
+
+// UsageQuotasAgeDays says "{count}d ago"
+// in the language the app shows.
+//
+// Freshness timestamp in days for a quota reading.
+func UsageQuotasAgeDays(count int) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasAgeDays(count) })
+}
+
+// UsageQuotasAgeDays says "{count}d ago"
+// in the language of msgs.
+//
+// Freshness timestamp in days for a quota reading.
+func (msgs Messages) UsageQuotasAgeDays(count int) string {
+	return Catalog.Format(msgs.locale, "usageQuotasAgeDays", map[string]any{"count": count})
 }
 
 // MarkdownLinkOpenDiff says "Open in Diff"

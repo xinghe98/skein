@@ -79,6 +79,7 @@ func (app *App) openSettings(page string) {
 	}
 	if app.settingsPage == settingsPageUsage {
 		app.refreshUsageSummaryAsync()
+		app.refreshUsageQuotasAsync()
 		app.startUsageAutoRefreshTicker()
 	} else {
 		app.stopUsageAutoRefreshTicker()
@@ -153,6 +154,7 @@ func (app *App) selectSettingsPage(page string) {
 	}
 	if page == settingsPageUsage {
 		app.refreshUsageSummaryAsync()
+		app.refreshUsageQuotasAsync()
 		app.startUsageAutoRefreshTicker()
 	} else {
 		app.stopUsageAutoRefreshTicker()
@@ -974,7 +976,7 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 		{
 			ID:       "usage",
 			Page:     m.SettingsPageUsage(),
-			Keywords: m.SettingsPageUsage() + " " + m.SettingsPageUsageDesc() + " usage spend cost token tokens model models harness 用量 统计 花费 费用 模型",
+			Keywords: m.SettingsPageUsage() + " " + m.SettingsPageUsageDesc() + " usage spend cost token tokens model models harness quota quotas subscription rate limit 用量 统计 花费 费用 模型 额度 订阅 配额",
 			Render: func(spec ThemeSpec) {
 				renderSettingsRow("search-usage", m.SettingsPageUsage(), m.SettingsPageUsageDesc(), func() {
 					ui.Button(m.SettingsPageUsage() + " →").Key("btn-search-goto-usage").Style(s.Padding(5, 12)).

@@ -61,6 +61,8 @@ import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
+import io.github.xinghe98.skein.protocol.UsageQuotasParams
+import io.github.xinghe98.skein.protocol.UsageQuotasResult
 import io.github.xinghe98.skein.protocol.UsageSummaryParams
 import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.WorkspaceArtifactsResult
@@ -1510,6 +1512,18 @@ class IosBridgeClient(
                 val paramsJson = ProtocolJson.encodeToString(params)
                 val raw = invokeString("GetUsageSummaryJSON", arg(hostId), arg(paramsJson))
                 ProtocolJson.decodeFromString<UsageSummaryResult>(raw)
+            }
+        }
+
+    override suspend fun getUsageQuotas(
+        hostId: String,
+        params: UsageQuotasParams,
+    ): Result<UsageQuotasResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val paramsJson = ProtocolJson.encodeToString(params)
+                val raw = invokeString("GetUsageQuotasJSON", arg(hostId), arg(paramsJson))
+                ProtocolJson.decodeFromString<UsageQuotasResult>(raw)
             }
         }
 

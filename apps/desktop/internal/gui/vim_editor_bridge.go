@@ -51,6 +51,12 @@ type vimEditorController struct {
 	pendingG       bool
 	pendingTextObj bool
 	hasCount       bool
+
+	// Cached mention-highlight state for the writable composer editor.
+	mentionLangKey   string
+	mentionLastBuf   *editor.Buffer
+	mentionLastVer   uint64
+	mentionLastTheme uint64
 }
 
 func newVimEditorController(app *App, initial string, readOnly bool) *vimEditorController {
@@ -299,6 +305,7 @@ func (ctrl *vimEditorController) syncBeforeComposerBuild(spec ThemeSpec, placeho
 			Selection:         selCol,
 			InactiveSelection: selCol.Alpha(0.55),
 		}
+		ctrl.syncComposerMentionHighlights(spec)
 		ctrl.state.Refresh()
 		return
 	}
@@ -352,6 +359,7 @@ func (ctrl *vimEditorController) syncBeforeComposerBuild(spec ThemeSpec, placeho
 		Selection:         selCol,
 		InactiveSelection: selCol.Alpha(0.55),
 	}
+	ctrl.syncComposerMentionHighlights(spec)
 	ctrl.state.Refresh()
 }
 

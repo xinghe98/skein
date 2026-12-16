@@ -350,22 +350,28 @@ type App struct {
 	rolesEditorErr          string
 	offlineRoles            map[string][]protocol.ResolvedModelRole
 
-	// Local Usage Statistics page state
-	usageSummary         *protocol.UsageSummaryResult
-	usageRange           protocol.UsageRange
-	usageHarnessFilter   protocol.HarnessKind
-	usageHostFilter      string
-	usageChartMetric     string // "tokens" | "cost"
-	usageLoading         bool
-	usageRefreshInFlight bool
-	usageErr             string
-	usageReqSeq          uint64
-	usageMu              sync.Mutex
-	pendingUsage         *pendingUsageOutcome
-	usageTickMu          sync.Mutex
-	usageTickCancel      context.CancelFunc
-	usageRefreshInterval time.Duration
-	usageLastRefreshedAt time.Time
+	// Local Usage Statistics & Subscription Quotas page state
+	usageSummary               *protocol.UsageSummaryResult
+	usageRange                 protocol.UsageRange
+	usageHarnessFilter         protocol.HarnessKind
+	usageHostFilter            string
+	usageChartMetric           string // "tokens" | "cost"
+	usageLoading               bool
+	usageRefreshInFlight       bool
+	usageErr                   string
+	usageReqSeq                uint64
+	usageMu                    sync.Mutex
+	pendingUsage               *pendingUsageOutcome
+	usageQuotas                *protocol.UsageQuotasResult
+	usageQuotasLoading         bool
+	usageQuotasRefreshInFlight bool
+	usageQuotasErr             string
+	usageQuotasReqSeq          uint64
+	pendingUsageQuotas         *pendingUsageQuotasOutcome
+	usageTickMu                sync.Mutex
+	usageTickCancel            context.CancelFunc
+	usageRefreshInterval       time.Duration
+	usageLastRefreshedAt       time.Time
 
 	// Fine-grained retained-signals layers (Layer A splits + Layer C persistent drafts + Layer D domain revisions)
 	sidebarWidthSig        *ui.Signal[float32]

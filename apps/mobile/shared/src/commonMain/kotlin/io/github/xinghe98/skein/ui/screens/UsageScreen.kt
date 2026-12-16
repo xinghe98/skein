@@ -5,6 +5,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,25 +36,38 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -61,15 +77,23 @@ import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
+import io.github.xinghe98.skein.i18n.UiMessageSpec
 import io.github.xinghe98.skein.i18n.skeinString
+import io.github.xinghe98.skein.platform.IsoTimeParser
+import io.github.xinghe98.skein.platform.currentEpochMillis
+import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.UsageDailyPoint
 import io.github.xinghe98.skein.protocol.UsageHarnessBreakdown
 import io.github.xinghe98.skein.protocol.UsageModelBreakdown
 import io.github.xinghe98.skein.protocol.UsageProjectBreakdown
+import io.github.xinghe98.skein.protocol.UsageQuotaEntry
+import io.github.xinghe98.skein.protocol.UsageQuotaWindow
 import io.github.xinghe98.skein.protocol.UsageRecentSession
 import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.UsageTotals
+import io.github.xinghe98.skein.protocol.quotaHarnessOrder
+import io.github.xinghe98.skein.state.SkeinToastTone
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.BrandLogo
@@ -86,7 +110,6 @@ import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
-import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
@@ -100,6 +123,7 @@ import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
+import kotlinx.coroutines.delay
 import kotlin.math.round
 import kotlin.math.roundToInt
 
@@ -281,6 +305,262 @@ private val UsageHarnessOptions = listOf(
 )
 
 /**
+ * Applies the Layer 1 cross-platform subscription quota visibility rule shared by
+ * Desktop and Mobile (mirrors Go `internal/client/quota.go` `FilterUsageQuotaEntries`):
+ * - When [harnessFilter] is non-blank: returns all entries matching [harnessFilter]
+ *   (including explicit `unsupported` cards for droid/opencode and `unavailable` cards).
+ * - When [harnessFilter] is blank: omits `unavailable` entries and moves pure
+ *   `unsupported` cards with 0 windows for droid/opencode into the footnote harness list.
+ */
+fun filterUsageQuotaEntries(
+    entries: List<UsageQuotaEntry>,
+    harnessFilter: String,
+): Pair<List<UsageQuotaEntry>, List<String>> {
+    if (entries.isEmpty()) return emptyList<UsageQuotaEntry>() to emptyList()
+    val filter = harnessFilter.trim().lowercase()
+    if (filter.isNotEmpty()) {
+        return entries.filter { it.harness.trim().lowercase() == filter } to emptyList()
+    }
+    val visible = ArrayList<UsageQuotaEntry>(entries.size)
+    val seenUnsupported = LinkedHashSet<String>(2)
+    for (entry in entries) {
+        val status = entry.status.trim().lowercase()
+        val harness = entry.harness.trim().lowercase()
+        if (status == ProtocolConstants.QUOTA_STATUS_UNAVAILABLE) {
+            continue
+        }
+        if ((harness == ProtocolConstants.HARNESS_DROID || harness == ProtocolConstants.HARNESS_OPENCODE) &&
+            status == ProtocolConstants.QUOTA_STATUS_UNSUPPORTED &&
+            entry.windows.isEmpty()
+        ) {
+            seenUnsupported.add(harness)
+            continue
+        }
+        visible += entry
+    }
+    val unsupported = seenUnsupported.sortedWith(
+        compareBy<String> { quotaHarnessOrder(it) }.thenBy { it },
+    )
+    return visible to unsupported
+}
+
+/**
+ * Formats the remaining duration until [resetsAtIso] into a concise bilingual countdown
+ * matching Go `internal/client/quota.go` (`FormatQuotaResetCountdown`):
+ * - zh*: `"3天 17小时"` / `"3小时 51分"` / `"42分钟"` / `"<1分钟"`
+ * - en*: `"3d 17h"` / `"3h 51m"` / `"42m"` / `"<1m"`
+ *
+ * Returns `""` when [resetsAtIso] is null/blank/invalid or has already elapsed relative to [nowEpochMs].
+ */
+fun formatQuotaResetCountdown(
+    resetsAtIso: String?,
+    nowEpochMs: Long = currentEpochMillis(),
+    localeTag: String = "en-US",
+): String {
+    if (resetsAtIso.isNullOrBlank()) return ""
+    val targetMs = IsoTimeParser.parseEpochMillis(resetsAtIso) ?: return ""
+    val diffMs = targetMs - nowEpochMs
+    if (diffMs <= 0L) return ""
+
+    val zh = SkeinStringCatalog.isChineseLocale(localeTag)
+    if (diffMs < 60_000L) {
+        return if (zh) "<1分钟" else "<1m"
+    }
+
+    val totalMinutes = diffMs / 60_000L
+    if (totalMinutes >= 24L * 60L) {
+        val days = totalMinutes / (24L * 60L)
+        val hours = (totalMinutes % (24L * 60L)) / 60L
+        return if (hours == 0L) {
+            if (zh) "${days}天" else "${days}d"
+        } else {
+            if (zh) "${days}天 ${hours}小时" else "${days}d ${hours}h"
+        }
+    }
+    if (totalMinutes >= 60L) {
+        val hours = totalMinutes / 60L
+        val mins = totalMinutes % 60L
+        return if (mins == 0L) {
+            if (zh) "${hours}小时" else "${hours}h"
+        } else {
+            if (zh) "${hours}小时 ${mins}分" else "${hours}h ${mins}m"
+        }
+    }
+    return if (zh) "${totalMinutes}分钟" else "${totalMinutes}m"
+}
+
+internal fun formatQuotaPercentNumber(percent: Double): String {
+    val clamped = percent.finiteOrZero().coerceIn(0.0, 100.0)
+    return trimCompactDecimal(formatFixedDecimal(clamped, 1))
+}
+
+internal fun resolveQuotaRemainingPercent(
+    window: UsageQuotaWindow,
+    isResetPending: Boolean,
+): Double = when {
+    isResetPending || !window.hasPercent -> 0.0
+    window.remainingPercent > 0.0 -> window.remainingPercent.finiteOrZero().coerceIn(0.0, 100.0)
+    window.usedPercent > 0.0 -> (100.0 - window.usedPercent.finiteOrZero()).coerceIn(0.0, 100.0)
+    else -> 0.0
+}
+
+private fun computeQuotaWindowStatus(window: UsageQuotaWindow): String {
+    if (!window.notReadSince.isNullOrBlank()) {
+        return ProtocolConstants.QUOTA_WINDOW_RESET_PENDING
+    }
+    if (window.unlimited) {
+        return ProtocolConstants.QUOTA_WINDOW_OK
+    }
+    if (!window.hasPercent || !window.usedPercent.isFinite() || !window.remainingPercent.isFinite()) {
+        return ProtocolConstants.QUOTA_WINDOW_UNKNOWN
+    }
+    val effectiveUsed = when {
+        window.usedPercent > 0.0 -> window.usedPercent.coerceIn(0.0, 100.0)
+        window.remainingPercent > 0.0 -> (100.0 - window.remainingPercent.coerceIn(0.0, 100.0)).coerceIn(0.0, 100.0)
+        else -> 100.0
+    }
+    return when {
+        effectiveUsed >= 100.0 -> ProtocolConstants.QUOTA_WINDOW_EXHAUSTED
+        effectiveUsed >= 80.0 -> ProtocolConstants.QUOTA_WINDOW_WARNING
+        else -> ProtocolConstants.QUOTA_WINDOW_OK
+    }
+}
+
+/**
+ * Mirrors Go `pkg/protocol/quota.go` (`ApplyElapsedQuotaResets`): adjusts cached windows for
+ * wall-clock time [nowEpochMs] so any window whose reset boundary has elapsed without a fresh
+ * probe since then flips to `reset_pending` with `notReadSince = resetsAt` instead of
+ * fabricating 100% remaining quota while the Usage screen stays open.
+ */
+fun applyElapsedQuotaResets(
+    windows: List<UsageQuotaWindow>,
+    fetchedAtIso: String?,
+    nowEpochMs: Long = currentEpochMillis(),
+): List<UsageQuotaWindow> {
+    if (windows.isEmpty()) return emptyList()
+    val fetchedAtMs = fetchedAtIso?.let { IsoTimeParser.parseEpochMillis(it) }
+    return windows.map { w ->
+        when {
+            w.unlimited -> w
+            !w.notReadSince.isNullOrBlank() -> if (w.status.isBlank()) {
+                w.copy(status = ProtocolConstants.QUOTA_WINDOW_RESET_PENDING)
+            } else {
+                w
+            }
+            else -> {
+                val resetsAtMs = w.resetsAt?.let { IsoTimeParser.parseEpochMillis(it) }
+                if (resetsAtMs != null && nowEpochMs >= resetsAtMs) {
+                    if (fetchedAtMs == null || resetsAtMs > fetchedAtMs) {
+                        w.copy(
+                            notReadSince = w.resetsAt,
+                            resetsAt = null,
+                            hasPercent = false,
+                            usedPercent = 0.0,
+                            remainingPercent = 0.0,
+                            status = ProtocolConstants.QUOTA_WINDOW_RESET_PENDING,
+                        )
+                    } else {
+                        w.copy(resetsAt = null)
+                    }
+                } else if (w.status.isBlank()) {
+                    w.copy(status = computeQuotaWindowStatus(w))
+                } else {
+                    w
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Formats how long ago [fetchedAtIso] occurred relative to [nowEpochMs], matching Desktop
+ * `formatQuotaRelativeAge` across both `en-US` and `zh-CN`.
+ */
+fun formatQuotaRelativeAge(
+    fetchedAtIso: String?,
+    nowEpochMs: Long = currentEpochMillis(),
+    localeTag: String = "en-US",
+): String {
+    if (fetchedAtIso.isNullOrBlank()) return ""
+    val fetchedMs = IsoTimeParser.parseEpochMillis(fetchedAtIso) ?: return ""
+    val diffMs = nowEpochMs - fetchedMs
+    if (diffMs < 60_000L) {
+        return SkeinStringCatalog.resolve(localeTag, SkeinStr.usage_quota_age_just_now)
+    }
+    if (diffMs < 3_600_000L) {
+        val mins = (diffMs / 60_000L).toInt()
+        return SkeinStringCatalog.resolve(localeTag, SkeinStr.usage_quota_age_minutes, mins)
+    }
+    if (diffMs < 86_400_000L) {
+        val hours = (diffMs / 3_600_000L).toInt()
+        return SkeinStringCatalog.resolve(localeTag, SkeinStr.usage_quota_age_hours, hours)
+    }
+    val days = (diffMs / 86_400_000L).toInt()
+    return SkeinStringCatalog.resolve(localeTag, SkeinStr.usage_quota_age_days, days)
+}
+
+/**
+ * Three-way partition of visible subscription quota entries for the quiet unified ledger:
+ * - [active]: harnesses with windows or actively loading / ready / stale state
+ * - [rail]: harnesses with no windows in `auth_required` or `error` state
+ * - [notices]: explicit `unsupported` or `unavailable` notices (e.g. when filtered directly)
+ */
+data class UsageQuotaPartition(
+    val active: List<UsageQuotaEntry>,
+    val rail: List<UsageQuotaEntry>,
+    val notices: List<UsageQuotaEntry>,
+)
+
+fun partitionUsageQuotaEntries(visible: List<UsageQuotaEntry>): UsageQuotaPartition {
+    if (visible.isEmpty()) {
+        return UsageQuotaPartition(
+            active = emptyList(),
+            rail = emptyList(),
+            notices = emptyList(),
+        )
+    }
+    val active = ArrayList<UsageQuotaEntry>(visible.size)
+    val rail = ArrayList<UsageQuotaEntry>()
+    val notices = ArrayList<UsageQuotaEntry>()
+    for (entry in visible) {
+        val status = entry.status.trim().lowercase()
+        when {
+            entry.windows.isNotEmpty() ||
+                status == ProtocolConstants.QUOTA_STATUS_READY ||
+                status == ProtocolConstants.QUOTA_STATUS_STALE ||
+                status == ProtocolConstants.QUOTA_STATUS_LOADING -> active += entry
+            status == ProtocolConstants.QUOTA_STATUS_AUTH_REQUIRED ||
+                status == ProtocolConstants.QUOTA_STATUS_ERROR -> rail += entry
+            status == ProtocolConstants.QUOTA_STATUS_UNSUPPORTED ||
+                status == ProtocolConstants.QUOTA_STATUS_UNAVAILABLE -> notices += entry
+            else -> active += entry
+        }
+    }
+    return UsageQuotaPartition(
+        active = active,
+        rail = rail,
+        notices = notices,
+    )
+}
+
+internal fun quotaAuthLoginCommand(harness: String): String = when (harness.trim().lowercase()) {
+    ProtocolConstants.HARNESS_CODEX -> "codex login"
+    ProtocolConstants.HARNESS_AGY, "antigravity" -> "agy login"
+    ProtocolConstants.HARNESS_OMP -> "omp login"
+    else -> ""
+}
+
+internal fun resolveQuotaGroupLabel(rawGroup: String, localeTag: String): String {
+    val trimmed = rawGroup.trim()
+    return when (trimmed.lowercase()) {
+        "gemini models" -> SkeinStringCatalog.resolve(localeTag, SkeinStr.usage_quota_group_gemini)
+        "claude and gpt models", "claude & gpt models" ->
+            SkeinStringCatalog.resolve(localeTag, SkeinStr.usage_quota_group_claude_gpt)
+        else -> trimmed
+    }
+}
+
+/**
  * Stale-while-revalidate content opacity: dim only when refreshing with prior data shown.
  * Cold initial loads and idle states keep full opacity, matching desktop.
  */
@@ -308,6 +588,35 @@ fun UsageScreen(
     val projectsById = remember(uiState.projects) {
         uiState.projects.associateBy { it.id }
     }
+    val (visibleQuotaEntries, unsupportedQuotaHarnesses) = remember(
+        uiState.usageQuotas,
+        uiState.usageHarnessFilter,
+    ) {
+        filterUsageQuotaEntries(
+            entries = uiState.usageQuotas?.entries.orEmpty(),
+            harnessFilter = uiState.usageHarnessFilter,
+        )
+    }
+    val quotaPartition = remember(visibleQuotaEntries) {
+        partitionUsageQuotaEntries(visibleQuotaEntries)
+    }
+    val quotasRefreshing = uiState.usageQuotasLoading || uiState.usageQuotas?.refreshing == true
+    val showQuotaSection = uiState.usageQuotas != null ||
+        uiState.usageQuotasLoading ||
+        !uiState.usageQuotasError.isNullOrBlank()
+    var quotaNowEpochMs by remember { mutableStateOf(currentEpochMillis()) }
+    LaunchedEffect(uiState.usageQuotas) {
+        quotaNowEpochMs = currentEpochMillis()
+    }
+    LaunchedEffect(showQuotaSection) {
+        if (!showQuotaSection) return@LaunchedEffect
+        while (true) {
+            delay(30_000L)
+            quotaNowEpochMs = currentEpochMillis()
+        }
+    }
+    var quotaRailExpanded by rememberSaveable { mutableStateOf(false) }
+    val clipboard = rememberPlatformClipboard()
     val selectedRangeIdx = UsageRangeOptions
         .indexOfFirst { it.first == uiState.usageRange }
         .let { if (it >= 0) it else 2 }
@@ -425,6 +734,219 @@ fun UsageScreen(
                                 ),
                             )
                         }
+                    }
+                }
+            }
+
+            // Subscription Quotas (rendered above local usage empty state & KPIs so live remaining
+            // quotas stay visible even when local session turn counts are zero)
+            if (showQuotaSection) {
+                item(key = "usage-quotas-hdr") {
+                    val refreshDesc = skeinString(SkeinStr.usage_quota_refresh_btn)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        SkeinSectionHeader(
+                            title = skeinString(SkeinStr.usage_quota_section_title),
+                            count = quotaPartition.active.size.takeIf { it > 0 },
+                            trailing = {
+                                IconButton(
+                                    onClick = actions.onRefreshUsageQuotas,
+                                    enabled = !uiState.isUsageRefreshLocked && !quotasRefreshing,
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    if (quotasRefreshing) {
+                                        if (reducedMotion) {
+                                            CircularProgressIndicator(
+                                                progress = { 1f / 3f },
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .semantics { contentDescription = refreshDesc },
+                                                strokeWidth = 1.6.dp,
+                                                color = colors.activeControlTint,
+                                                trackColor = tokens.sliderTrackBg,
+                                            )
+                                        } else {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .semantics { contentDescription = refreshDesc },
+                                                strokeWidth = 1.6.dp,
+                                                color = colors.activeControlTint,
+                                                trackColor = tokens.sliderTrackBg,
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Refresh,
+                                            contentDescription = refreshDesc,
+                                            tint = if (!uiState.isUsageRefreshLocked) {
+                                                colors.textMuted
+                                            } else {
+                                                colors.textMuted.copy(alpha = 0.45f)
+                                            },
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                        Text(
+                            text = skeinString(SkeinStr.usage_quota_provenance),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
+                }
+
+                val quotaError = uiState.usageQuotasError
+                if (!quotaError.isNullOrBlank() && visibleQuotaEntries.isEmpty()) {
+                    item(key = "usage-quotas-error") {
+                        SkeinOutlinedCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            containerColor = lerp(SkeinTheme.cardBg, tokens.statusFailed, 0.12f),
+                            borderColor = tokens.statusFailed.copy(alpha = 0.45f),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Space2),
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.usage_quota_error_prefix, quotaError),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.text,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = actions.onRefreshUsageQuotas,
+                                    enabled = !uiState.isUsageRefreshLocked && !quotasRefreshing,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(
+                                        text = skeinString(SkeinStr.usage_quota_retry),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (!uiState.isUsageRefreshLocked && !quotasRefreshing) {
+                                            colors.activeControlTint
+                                        } else {
+                                            colors.textMuted
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (uiState.usageQuotasLoading && visibleQuotaEntries.isEmpty() && unsupportedQuotaHarnesses.isEmpty()) {
+                    item(key = "usage-quotas-loading") {
+                        SkeinOutlinedCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Space3),
+                            ) {
+                                BraidedThinkingIndicator(
+                                    color = colors.activeControlTint,
+                                    modifier = Modifier.size(width = 18.dp, height = 12.dp),
+                                )
+                                Text(
+                                    text = skeinString(SkeinStr.usage_quota_loading),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textMuted,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Unified Quiet Ledger for all active quota entries
+                if (quotaPartition.active.isNotEmpty()) {
+                    item(key = "usage-quotas-ledger") {
+                        SkeinOutlinedCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            contentSpacing = 12.dp,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            quotaPartition.active.forEachIndexed { idx, entry ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = tokens.hairlineBorder,
+                                    )
+                                }
+                                UsageQuotaLedgerEntry(
+                                    entry = entry,
+                                    showHostBadge = uiState.hosts.size > 1 && entry.hostName.isNotBlank(),
+                                    nowEpochMs = quotaNowEpochMs,
+                                    reducedMotion = reducedMotion,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Compact Status Rail with Progressive Disclosure (auth_required / error with 0 windows)
+                if (quotaPartition.rail.isNotEmpty()) {
+                    item(key = "usage-quotas-rail") {
+                        UsageQuotaStatusRailCard(
+                            railEntries = quotaPartition.rail,
+                            hasActiveEntries = quotaPartition.active.isNotEmpty(),
+                            expanded = quotaRailExpanded,
+                            onToggleExpanded = { quotaRailExpanded = !quotaRailExpanded },
+                            showHostBadge = uiState.hosts.size > 1,
+                            retryEnabled = !uiState.isUsageRefreshLocked && !quotasRefreshing,
+                            onRetry = actions.onRefreshUsageQuotas,
+                            onCopyLoginCommand = { cmd ->
+                                clipboard.copyText("quota_login_cmd", cmd)
+                                actions.onShowToast(
+                                    UiMessageSpec.StringKeySpec(SkeinStr.usage_quota_copied_cmd, listOf(cmd)),
+                                    SkeinToastTone.SUCCESS,
+                                )
+                            },
+                            reducedMotion = reducedMotion,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                        )
+                    }
+                }
+
+                // Explicit Notice Card when filtered directly to unsupported / unavailable harnesses
+                if (quotaPartition.notices.isNotEmpty()) {
+                    item(key = "usage-quotas-notices") {
+                        UsageQuotaNoticesCard(
+                            noticeEntries = quotaPartition.notices,
+                            showHostBadge = uiState.hosts.size > 1,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                        )
+                    }
+                }
+
+                if (unsupportedQuotaHarnesses.isNotEmpty()) {
+                    item(key = "usage-quotas-unsupported-footnote") {
+                        val localeTag = LocalSkeinLocale.current
+                        val separator = if (SkeinStringCatalog.isChineseLocale(localeTag)) "、" else ", "
+                        val names = unsupportedQuotaHarnesses.joinToString(separator) { harnessShortName(it) }
+                        Text(
+                            text = skeinString(SkeinStr.usage_quota_unsupported_footnote, names),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+                        )
                     }
                 }
             }
@@ -662,9 +1184,8 @@ fun UsageScreen(
 }
 
 /**
- * Header refresh action with a fixed `32.dp` circular footprint in both states:
- * the icon button at rest and an in-place progress spinner while loading, so
- * the header never shifts when a refresh starts or finishes.
+ * Header refresh action with a `48.dp` accessible touch target wrapping a fixed `32.dp` circular
+ * visual footprint in both states, so the header never shifts when a refresh starts or finishes.
  */
 @Composable
 private fun UsageRefreshHeaderButton(
@@ -672,45 +1193,75 @@ private fun UsageRefreshHeaderButton(
     enabled: Boolean,
     onRefresh: () -> Unit,
 ) {
-    if (!loading) {
-        SkeinTonalCircleButton(
-            icon = Icons.Outlined.Refresh,
-            contentDescription = skeinString(SkeinStr.usage_action_refresh),
-            onClick = onRefresh,
-            enabled = enabled,
-            size = 32.dp,
-            iconSize = 16.dp,
-        )
-        return
-    }
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
+    val interactionSource = remember { MutableInteractionSource() }
+    val refreshLabel = skeinString(SkeinStr.usage_action_refresh)
     val loadingDescription = skeinString(SkeinStr.usage_loading)
+
     Box(
         modifier = Modifier
-            .size(32.dp)
-            .clip(CircleShape)
-            .background(tokens.secondaryBtnBg)
-            .border(0.75.dp, colors.activeControlTint.copy(alpha = 0.45f), CircleShape)
-            .semantics { contentDescription = loadingDescription },
+            .size(48.dp)
+            .then(
+                if (!loading) {
+                    Modifier
+                        .clip(CircleShape)
+                        .clickable(
+                            enabled = enabled,
+                            interactionSource = interactionSource,
+                            indication = ripple(bounded = false, radius = 24.dp),
+                            role = Role.Button,
+                            onClickLabel = refreshLabel,
+                            onClick = onRefresh,
+                        )
+                } else {
+                    Modifier.semantics { contentDescription = loadingDescription }
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        if (reducedMotion) {
-            CircularProgressIndicator(
-                progress = { 1f / 3f },
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 1.8.dp,
-                color = colors.activeControlTint,
-                trackColor = tokens.sliderTrackBg,
-            )
+        if (!loading) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(if (enabled) tokens.secondaryBtnBg else tokens.secondaryBtnBg.copy(alpha = 0.5f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = refreshLabel,
+                    tint = if (enabled) colors.text else colors.text.copy(alpha = 0.45f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         } else {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 1.8.dp,
-                color = colors.activeControlTint,
-                trackColor = tokens.sliderTrackBg,
-            )
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(tokens.secondaryBtnBg)
+                    .border(0.75.dp, colors.activeControlTint.copy(alpha = 0.45f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (reducedMotion) {
+                    CircularProgressIndicator(
+                        progress = { 1f / 3f },
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 1.8.dp,
+                        color = colors.activeControlTint,
+                        trackColor = tokens.sliderTrackBg,
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 1.8.dp,
+                        color = colors.activeControlTint,
+                        trackColor = tokens.sliderTrackBg,
+                    )
+                }
+            }
         }
     }
 }
@@ -1488,6 +2039,936 @@ private fun UsageRightMetricsColumn(
                 softWrap = false,
             )
         }
+    }
+}
+
+@Composable
+private fun NeutralQuotaChip(
+    label: String,
+    monospace: Boolean = false,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    Surface(
+        shape = CircleShape,
+        color = colors.surfaceInset,
+        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+    ) {
+        Text(
+            text = label,
+            style = if (monospace) {
+                SkeinTypographyTokens.monoSmall.copy(
+                    fontSize = 10.5.sp,
+                    fontFeatureSettings = "tnum",
+                )
+            } else {
+                MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium)
+            },
+            color = tokens.statusMuted,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun UsageQuotaLedgerEntry(
+    entry: UsageQuotaEntry,
+    showHostBadge: Boolean,
+    nowEpochMs: Long,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val localeTag = LocalSkeinLocale.current
+    val normalizedStatus = entry.status.trim().lowercase()
+    val resolvedName = entry.displayName.ifBlank { harnessShortName(entry.harness) }
+    val brandId = resolveUsageBrand(
+        brand = entry.brand,
+        provider = entry.provider,
+        harness = entry.harness,
+    )
+    val effectiveWindows = remember(entry.windows, entry.fetchedAt, nowEpochMs) {
+        applyElapsedQuotaResets(
+            windows = entry.windows,
+            fetchedAtIso = entry.fetchedAt,
+            nowEpochMs = nowEpochMs,
+        )
+    }
+    val fetchedMs = remember(entry.fetchedAt) {
+        entry.fetchedAt?.let { IsoTimeParser.parseEpochMillis(it) }
+    }
+    val relativeAge = formatQuotaRelativeAge(
+        fetchedAtIso = entry.fetchedAt,
+        nowEpochMs = nowEpochMs,
+        localeTag = localeTag,
+    )
+    val isLiveFresh = entry.source.trim().lowercase() == ProtocolConstants.QUOTA_SOURCE_CODEX_LIVE &&
+        normalizedStatus == ProtocolConstants.QUOTA_STATUS_READY &&
+        fetchedMs != null &&
+        (nowEpochMs - fetchedMs) < 60_000L
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Engine Header Row: BrandLogo, display name, neutral Plan chip, masked account/host subline, single freshness indicator
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            BrandLogo(brand = brandId, size = 18.dp)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = resolvedName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (entry.plan.isNotBlank()) {
+                        NeutralQuotaChip(label = entry.plan)
+                    }
+                }
+                val metaParts = buildList {
+                    if (entry.accountLabel.isNotBlank()) add(entry.accountLabel)
+                    if (showHostBadge) add(entry.hostName)
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(
+                        text = metaParts.joinToString(" · "),
+                        style = SkeinTypographyTokens.monoSmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            when {
+                entry.refreshing -> {
+                    if (reducedMotion) {
+                        CircularProgressIndicator(
+                            progress = { 1f / 3f },
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.6.dp,
+                            color = colors.activeControlTint,
+                            trackColor = tokens.sliderTrackBg,
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.6.dp,
+                            color = colors.activeControlTint,
+                            trackColor = tokens.sliderTrackBg,
+                        )
+                    }
+                }
+                entry.stale || normalizedStatus == ProtocolConstants.QUOTA_STATUS_STALE -> {
+                    val staleLabel = if (relativeAge.isNotEmpty()) {
+                        skeinString(SkeinStr.usage_quota_stale_with_age, relativeAge)
+                    } else {
+                        skeinString(SkeinStr.usage_quota_stale_badge)
+                    }
+                    Text(
+                        text = staleLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = tokens.statusApproval,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                isLiveFresh -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(tokens.statusDone),
+                        )
+                        Text(
+                            text = skeinString(SkeinStr.usage_quota_live_badge),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = tokens.statusDone,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                relativeAge.isNotEmpty() -> {
+                    Text(
+                        text = relativeAge,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
+        // Body
+        if (normalizedStatus == ProtocolConstants.QUOTA_STATUS_LOADING && effectiveWindows.isEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space2),
+            ) {
+                BraidedThinkingIndicator(
+                    color = colors.activeControlTint,
+                    modifier = Modifier.size(width = 16.dp, height = 10.dp),
+                )
+                Text(
+                    text = skeinString(SkeinStr.usage_quota_loading),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                )
+            }
+        } else {
+            if (entry.readError.isNotBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = lerp(colors.surfaceInset, tokens.statusApproval, 0.14f),
+                    border = BorderStroke(0.5.dp, tokens.statusApproval.copy(alpha = 0.35f)),
+                ) {
+                    Text(
+                        text = skeinString(SkeinStr.usage_quota_stale_read_error, entry.readError),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.text,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            if (effectiveWindows.isEmpty()) {
+                Text(
+                    text = skeinString(SkeinStr.usage_quota_empty_windows),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                )
+            } else {
+                val groupedWindows = remember(effectiveWindows) {
+                    effectiveWindows.groupBy { it.group.trim() }.entries.toList()
+                }
+                val hasNamedGroups = groupedWindows.any { it.key.isNotEmpty() }
+
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val isWide = maxWidth >= 600.dp
+                    if (!isWide) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            groupedWindows.forEach { (groupName, groupWindows) ->
+                                UsageQuotaWindowGroupColumn(
+                                    groupName = groupName,
+                                    windows = groupWindows,
+                                    nowEpochMs = nowEpochMs,
+                                    localeTag = localeTag,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    } else if (hasNamedGroups) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            groupedWindows.chunked(2).forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    pair.forEach { (groupName, groupWindows) ->
+                                        UsageQuotaWindowGroupColumn(
+                                            groupName = groupName,
+                                            windows = groupWindows,
+                                            nowEpochMs = nowEpochMs,
+                                            localeTag = localeTag,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            effectiveWindows.chunked(2).forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    pair.forEach { window ->
+                                        UsageQuotaWindowRow(
+                                            window = window,
+                                            nowEpochMs = nowEpochMs,
+                                            localeTag = localeTag,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Calm neutral footer chips (credits / reset credits)
+            val hasCredits = entry.creditsUnlimited ||
+                entry.creditsBalance.isNotBlank() ||
+                entry.resetCreditsAvailable > 0L
+            if (hasCredits) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (entry.creditsUnlimited) {
+                        NeutralQuotaChip(
+                            label = skeinString(SkeinStr.usage_quota_credits_unlimited),
+                        )
+                    } else if (entry.creditsBalance.isNotBlank()) {
+                        NeutralQuotaChip(
+                            label = skeinString(SkeinStr.usage_quota_credits_balance, entry.creditsBalance),
+                            monospace = true,
+                        )
+                    }
+                    if (entry.resetCreditsAvailable > 0L) {
+                        NeutralQuotaChip(
+                            label = skeinString(SkeinStr.usage_quota_reset_credits, entry.resetCreditsAvailable),
+                            monospace = true,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsageQuotaWindowGroupColumn(
+    groupName: String,
+    windows: List<UsageQuotaWindow>,
+    nowEpochMs: Long,
+    localeTag: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (groupName.isNotEmpty()) {
+            Text(
+                text = resolveQuotaGroupLabel(groupName, localeTag),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        windows.forEach { window ->
+            UsageQuotaWindowRow(
+                window = window,
+                nowEpochMs = nowEpochMs,
+                localeTag = localeTag,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UsageQuotaStatusRailCard(
+    railEntries: List<UsageQuotaEntry>,
+    hasActiveEntries: Boolean,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    showHostBadge: Boolean,
+    retryEnabled: Boolean,
+    onRetry: () -> Unit,
+    onCopyLoginCommand: (String) -> Unit,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val showRows = !hasActiveEntries || expanded
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "quota-rail-chevron",
+    )
+
+    SkeinOutlinedCard(
+        modifier = modifier,
+        contentSpacing = 0.dp,
+        contentPadding = PaddingValues(0.dp),
+    ) {
+        if (hasActiveEntries) {
+            val summaryText = if (railEntries.size == 1) {
+                skeinString(SkeinStr.usage_quota_rail_collapsed_one)
+            } else {
+                skeinString(SkeinStr.usage_quota_rail_collapsed, railEntries.size)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(
+                        role = Role.Button,
+                        onClick = onToggleExpanded,
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = summaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .rotate(chevronRotation),
+                )
+            }
+        }
+
+        if (showRows) {
+            railEntries.forEachIndexed { idx, entry ->
+                if (hasActiveEntries || idx > 0) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = tokens.hairlineBorder,
+                    )
+                }
+                val normalizedStatus = entry.status.trim().lowercase()
+                val resolvedName = entry.displayName.ifBlank { harnessShortName(entry.harness) }
+                val brandId = resolveUsageBrand(
+                    brand = entry.brand,
+                    provider = entry.provider,
+                    harness = entry.harness,
+                )
+                if (normalizedStatus == ProtocolConstants.QUOTA_STATUS_AUTH_REQUIRED) {
+                    val loginCmd = quotaAuthLoginCommand(entry.harness)
+                    val copyDesc = if (loginCmd.isNotEmpty()) {
+                        skeinString(SkeinStr.usage_quota_copy_cmd, loginCmd)
+                    } else {
+                        null
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .then(
+                                if (loginCmd.isNotEmpty()) {
+                                    Modifier.clickable(
+                                        role = Role.Button,
+                                        onClickLabel = copyDesc,
+                                        onClick = { onCopyLoginCommand(loginCmd) },
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        BrandLogo(
+                            brand = brandId,
+                            size = 16.dp,
+                            modifier = Modifier.alpha(0.75f),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = resolvedName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val statusSubline = buildList {
+                                add(skeinString(SkeinStr.usage_quota_status_not_signed_in))
+                                if (showHostBadge && entry.hostName.isNotBlank()) add(entry.hostName)
+                            }.joinToString(" · ")
+                            Text(
+                                text = statusSubline,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (loginCmd.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.surfaceInset,
+                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Text(
+                                        text = loginCmd,
+                                        style = SkeinTypographyTokens.monoSmall,
+                                        color = colors.text,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Outlined.ContentCopy,
+                                        contentDescription = copyDesc,
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        BrandLogo(
+                            brand = brandId,
+                            size = 16.dp,
+                            modifier = Modifier.alpha(0.75f),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = resolvedName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (showHostBadge && entry.hostName.isNotBlank()) {
+                                    Text(
+                                        text = entry.hostName,
+                                        style = SkeinTypographyTokens.monoSmall,
+                                        color = colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = skeinString(SkeinStr.usage_quota_status_error),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.statusFailed,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(
+                            onClick = onRetry,
+                            enabled = retryEnabled,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.usage_quota_retry),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (retryEnabled) colors.activeControlTint else colors.textMuted,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsageQuotaNoticesCard(
+    noticeEntries: List<UsageQuotaEntry>,
+    showHostBadge: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    SkeinOutlinedCard(
+        modifier = modifier,
+        contentSpacing = 12.dp,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        noticeEntries.forEachIndexed { idx, entry ->
+            if (idx > 0) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = tokens.hairlineBorder,
+                )
+            }
+            val normalizedStatus = entry.status.trim().lowercase()
+            val resolvedName = entry.displayName.ifBlank { harnessShortName(entry.harness) }
+            val brandId = resolveUsageBrand(
+                brand = entry.brand,
+                provider = entry.provider,
+                harness = entry.harness,
+            )
+            val isUnavailable = normalizedStatus == ProtocolConstants.QUOTA_STATUS_UNAVAILABLE
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BrandLogo(
+                        brand = brandId,
+                        size = 16.dp,
+                        modifier = Modifier.alpha(0.75f),
+                    )
+                    Text(
+                        text = resolvedName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (showHostBadge && entry.hostName.isNotBlank()) {
+                        Text(
+                            text = entry.hostName,
+                            style = SkeinTypographyTokens.monoSmall,
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    NeutralQuotaChip(
+                        label = skeinString(
+                            if (isUnavailable) {
+                                SkeinStr.usage_quota_status_unavailable
+                            } else {
+                                SkeinStr.usage_quota_status_unsupported
+                            },
+                        ),
+                    )
+                }
+                Text(
+                    text = skeinString(
+                        if (isUnavailable) {
+                            SkeinStr.usage_quota_unavailable_body
+                        } else {
+                            SkeinStr.usage_quota_unsupported_body
+                        },
+                        resolvedName,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsageQuotaWindowRow(
+    window: UsageQuotaWindow,
+    nowEpochMs: Long,
+    localeTag: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val rawStatus = window.status.trim().lowercase()
+    val isResetPending = rawStatus == ProtocolConstants.QUOTA_WINDOW_RESET_PENDING ||
+        !window.notReadSince.isNullOrBlank()
+    val remainingPct = resolveQuotaRemainingPercent(window, isResetPending)
+    val effectiveStatus = when {
+        isResetPending -> ProtocolConstants.QUOTA_WINDOW_RESET_PENDING
+        rawStatus.isNotEmpty() -> rawStatus
+        !window.hasPercent -> ProtocolConstants.QUOTA_WINDOW_UNKNOWN
+        remainingPct <= 0.0 -> ProtocolConstants.QUOTA_WINDOW_EXHAUSTED
+        remainingPct <= 20.0 -> ProtocolConstants.QUOTA_WINDOW_WARNING
+        else -> ProtocolConstants.QUOTA_WINDOW_OK
+    }
+    val fillColor = when (effectiveStatus) {
+        ProtocolConstants.QUOTA_WINDOW_EXHAUSTED -> tokens.statusFailed
+        ProtocolConstants.QUOTA_WINDOW_WARNING -> tokens.statusApproval
+        ProtocolConstants.QUOTA_WINDOW_OK -> tokens.statusDone
+        else -> tokens.statusMuted
+    }
+    val windowLabel = resolveQuotaWindowLabel(window)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        // Top line: window label on left, two-tone numeric hierarchy on right
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {},
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = windowLabel,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            when {
+                isResetPending -> {
+                    Text(
+                        text = skeinString(SkeinStr.usage_quota_reset_pending),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = tokens.statusApproval,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                window.unlimited -> {
+                    Text(
+                        text = skeinString(SkeinStr.usage_quota_unlimited),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = tokens.statusDone,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                window.hasPercent && effectiveStatus == ProtocolConstants.QUOTA_WINDOW_EXHAUSTED -> {
+                    Text(
+                        text = skeinString(SkeinStr.usage_quota_exhausted),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = tokens.statusFailed,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                window.hasPercent -> {
+                    val numCol = if (effectiveStatus == ProtocolConstants.QUOTA_WINDOW_WARNING) {
+                        tokens.statusApproval
+                    } else {
+                        colors.text
+                    }
+                    val pctText = "${formatQuotaPercentNumber(remainingPct)}%"
+                    val unitText = skeinString(SkeinStr.usage_quota_unit_left)
+                    val isZh = SkeinStringCatalog.isChineseLocale(localeTag)
+                    val pctStyle = SkeinTypographyTokens.monoSmall.copy(
+                        fontSize = 15.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    )
+                    val unitStyle = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    if (isZh) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = unitText,
+                                style = unitStyle,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Text(
+                                text = pctText,
+                                style = pctStyle,
+                                color = numCol,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = pctText,
+                                style = pctStyle,
+                                color = numCol,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.alignByBaseline(),
+                            )
+                            Text(
+                                text = unitText,
+                                style = unitStyle,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.alignByBaseline(),
+                            )
+                        }
+                    }
+                }
+                window.displayText.isNotBlank() -> {
+                    Text(
+                        text = window.displayText,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = colors.text,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                else -> {
+                    Text(
+                        text = "—",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
+        // Honest 4.dp progress bar: ONLY when window has a percentage and is neither reset_pending nor unlimited
+        if (window.hasPercent && !isResetPending && !window.unlimited) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(tokens.sliderTrackBg),
+            ) {
+                if (remainingPct > 0.0) {
+                    val fraction = (remainingPct / 100.0).toFloat().coerceIn(0.02f, 1f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fraction)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(fillColor),
+                    )
+                }
+            }
+        }
+
+        // Line 3: Reset countdown ONLY (never leaks raw window.note)
+        if (!isResetPending) {
+            val countdown = formatQuotaResetCountdown(
+                resetsAtIso = window.resetsAt,
+                nowEpochMs = nowEpochMs,
+                localeTag = localeTag,
+            )
+            if (countdown.isNotEmpty()) {
+                Text(
+                    text = skeinString(SkeinStr.usage_quota_reset_in, countdown),
+                    style = SkeinTypographyTokens.monoSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun resolveQuotaWindowLabel(window: UsageQuotaWindow): String {
+    val label = window.label.trim()
+    val lower = label.lowercase()
+    val kind = window.windowKind.trim().lowercase()
+    return when {
+        kind == ProtocolConstants.QUOTA_WINDOW_KIND_5H &&
+            (label.isEmpty() || lower == "5h" || lower == "5-hour" || lower == "5 hour") ->
+            skeinString(SkeinStr.usage_quota_window_5h)
+        kind == ProtocolConstants.QUOTA_WINDOW_KIND_WEEKLY &&
+            (label.isEmpty() || lower == "weekly" || lower == "week" || lower == "7d" || lower == "7-day" || lower == "7 day") ->
+            skeinString(SkeinStr.usage_quota_window_weekly)
+        kind == ProtocolConstants.QUOTA_WINDOW_KIND_MONTHLY &&
+            (label.isEmpty() || lower == "monthly" || lower == "month" || lower == "30d") ->
+            skeinString(SkeinStr.usage_quota_window_monthly)
+        kind == ProtocolConstants.QUOTA_WINDOW_KIND_SPEND &&
+            (label.isEmpty() || lower == "spend" || lower == "spending" || lower == "spending limit" || lower == "monthly spend") ->
+            skeinString(SkeinStr.usage_quota_window_spend)
+        label.isNotEmpty() -> label
+        else -> kind.ifEmpty { "—" }
     }
 }
 

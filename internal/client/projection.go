@@ -47,6 +47,7 @@ type HostState struct {
 	Roles         []protocol.ResolvedModelRole `json:"roles,omitempty"`
 	HostedUpdates []protocol.AppUpdateRelease  `json:"hosted_updates,omitempty"`
 	UpdatesDir    string                       `json:"updates_dir,omitempty"`
+	UsageQuotas   *protocol.UsageQuotasResult  `json:"usage_quotas,omitempty"`
 }
 
 // OptimisticMessage represents a locally submitted prompt or mid-turn steer bubble
@@ -3414,6 +3415,7 @@ func cloneHostState(hs HostState) HostState {
 	cp.Harnesses = cloneHarnesses(hs.Harnesses)
 	cp.Roles = cloneResolvedModelRoles(hs.Roles)
 	cp.HostedUpdates = cloneAppUpdateReleases(hs.HostedUpdates)
+	cp.UsageQuotas = protocol.CloneUsageQuotasResult(hs.UsageQuotas)
 	return cp
 }
 

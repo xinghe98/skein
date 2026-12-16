@@ -1659,6 +1659,213 @@ func runMockCodexAppServer(args []string) int {
 		}
 	}
 
+	handleAccountRead := func(f mockInFrame) bool {
+		// Verify exact {"refreshToken": false} wire contract.
+		var rawParams map[string]any
+		if err := json.Unmarshal(f.Params, &rawParams); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "account/read invalid params: %v (%s)\n", err, string(f.Params))
+			return false
+		}
+		rt, exists := rawParams["refreshToken"]
+		if !exists || rt != false {
+			_, _ = fmt.Fprintf(os.Stderr, "account/read expected refreshToken=false, got %s\n", string(f.Params))
+			return false
+		}
+
+		mode := os.Getenv("MOCK_CODEX_QUOTA_MODE")
+		switch mode {
+		case "plus_success", "transient_429", "transient_network", "hang":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"result": map[string]any{
+					"account": map[string]any{
+						"type":     "chatgpt",
+						"email":    "alice.smith@example.com",
+						"planType": "plus",
+					},
+					"requiresOpenaiAuth": true,
+					"userId":             "user_abc123",
+				},
+			})
+			return true
+		case "account_nil_auth_required":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"result": map[string]any{
+					"account":            nil,
+					"requiresOpenaiAuth": true,
+					"userId":             nil,
+				},
+			})
+			return true
+		case "apikey_unsupported":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"result": map[string]any{
+					"account": map[string]any{
+						"type": "apiKey",
+					},
+					"requiresOpenaiAuth": true,
+				},
+			})
+			return true
+		case "bedrock_unsupported":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"result": map[string]any{
+					"account": map[string]any{
+						"type": "amazonBedrock",
+					},
+					"requiresOpenaiAuth": false,
+				},
+			})
+			return true
+		case "gcp_unsupported":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"result": map[string]any{
+					"account": map[string]any{
+						"type": "gcp",
+					},
+					"requiresOpenaiAuth": false,
+				},
+			})
+			return true
+		default:
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"error": map[string]any{
+					"code":    -32601,
+					"message": "Method not found: account/read",
+				},
+			})
+			return true
+		}
+	}
+
+	handleAccountRateLimitsRead := func(f mockInFrame) bool {
+		if trimmed := bytes.TrimSpace(f.Params); string(trimmed) != "{}" {
+			_, _ = fmt.Fprintf(os.Stderr, "account/rateLimits/read expected params={}, got %q\n", string(trimmed))
+			return false
+		}
+		mode := os.Getenv("MOCK_CODEX_QUOTA_MODE")
+		switch mode {
+		case "plus_success", "account_read_unsupported_but_limits_ok":
+			codexSnap := map[string]any{
+				"limitId":  "codex",
+				"planType": "plus",
+				"primary": map[string]any{
+					"usedPercent":        25,
+					"windowDurationMins": 300,
+					"resetsAt":           1797400000,
+				},
+				"secondary": map[string]any{
+					"usedPercent":        82,
+					"windowDurationMins": 10080,
+					"resetsAt":           1797900000,
+				},
+				"credits": map[string]any{
+					"hasCredits": true,
+					"unlimited":  false,
+					"balance":    "125",
+				},
+			}
+			sparkSnap := map[string]any{
+				"limitId":         "codex_spark",
+				"limitName":       "GPT-5.3-Codex-Spark",
+				"normalModelSlug": "gpt-5.3-codex-spark",
+				"primary": map[string]any{
+					"usedPercent":        10,
+					"windowDurationMins": 300,
+					"resetsAt":           1797405000,
+				},
+			}
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"result": map[string]any{
+					"accountId":            "acct_999",
+					"ordinaryUsageAllowed": true,
+					"rateLimits":           codexSnap,
+					"rateLimitsByLimitId": map[string]any{
+						"codex":       codexSnap,
+						"codex_spark": sparkSnap,
+					},
+					"rateLimitResetCredits": map[string]any{
+						"availableCount": 2,
+						"credits":        []any{},
+					},
+				},
+			})
+			return true
+		case "account_nil_auth_required", "rate_limits_auth_required":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"error": map[string]any{
+					"code":    -32600,
+					"message": "codex account authentication required",
+				},
+			})
+			return true
+		case "apikey_unsupported":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"error": map[string]any{
+					"code":    -32600,
+					"message": "chatgpt authentication required to read rate limits",
+				},
+			})
+			return true
+		case "bedrock_unsupported":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"error": map[string]any{
+					"code":    -32600,
+					"message": "codex account authentication required",
+				},
+			})
+			return true
+		case "gcp_unsupported":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"error": map[string]any{
+					"code":    -32600,
+					"message": "rate limits are only available for chatgpt accounts",
+				},
+			})
+			return true
+		case "transient_429":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"error": map[string]any{
+					"code":    -32000,
+					"message": "HTTP 429 Too Many Requests: please try again later",
+				},
+			})
+			return true
+		case "transient_network":
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"error": map[string]any{
+					"code":    -32000,
+					"message": "network error: dial tcp 104.18.0.1:443: connection refused",
+				},
+			})
+			return true
+		case "hang":
+			time.Sleep(5 * time.Second)
+			return false
+		default:
+			sendRaw(map[string]any{
+				"id": f.ID,
+				"error": map[string]any{
+					"code":    -32601,
+					"message": "Method not found: account/rateLimits/read",
+				},
+			})
+			return true
+		}
+	}
+
 	readFrameHandlingModels := func() (mockInFrame, bool) {
 		for {
 			f, ok := readFrame()
@@ -1681,35 +1888,39 @@ func runMockCodexAppServer(args []string) int {
 		}
 	}
 
-	// Step 3: Handle standalone `model/list` / `skills/list` OR `thread/start` / `thread/resume`
+	// Step 3: Handle standalone `model/list` / `skills/list` / `account/*` OR `thread/start` / `thread/resume`
 	threadFrame, ok := readFrame()
 	if !ok {
 		return 0
 	}
-	if threadFrame.Method == "model/list" || threadFrame.Method == "skills/list" {
-		if threadFrame.Method == "model/list" {
-			if !handleModelList(threadFrame) {
-				return 0
+	if threadFrame.Method == "model/list" ||
+		threadFrame.Method == "skills/list" ||
+		threadFrame.Method == "account/read" ||
+		threadFrame.Method == "account/rateLimits/read" {
+		dispatchStandalone := func(f mockInFrame) bool {
+			switch f.Method {
+			case "model/list":
+				return handleModelList(f)
+			case "skills/list":
+				return handleSkillsList(f)
+			case "account/read":
+				return handleAccountRead(f)
+			case "account/rateLimits/read":
+				return handleAccountRateLimitsRead(f)
+			default:
+				return true
 			}
-		} else {
-			if !handleSkillsList(threadFrame) {
-				return 0
-			}
+		}
+		if !dispatchStandalone(threadFrame) {
+			return 0
 		}
 		for {
 			f, ok := readFrame()
 			if !ok {
 				return 0
 			}
-			switch f.Method {
-			case "model/list":
-				if !handleModelList(f) {
-					return 0
-				}
-			case "skills/list":
-				if !handleSkillsList(f) {
-					return 0
-				}
+			if !dispatchStandalone(f) {
+				return 0
 			}
 		}
 	}
@@ -1810,6 +2021,9 @@ func runMockCodexAppServer(args []string) int {
 
 	case "multi_step_usage_totals":
 		return runScenarioMultiStepUsageTotals(readFrameHandlingModels, sendRaw, activeThreadID)
+
+	case "live_rate_limits":
+		return runScenarioLiveRateLimits(readFrameHandlingModels, sendRaw, activeThreadID)
 
 	case "ignore_stdin_eof":
 		for {
@@ -3551,5 +3765,91 @@ func TestIdleSubprocessExitTransitionsToStoppedWithoutError(t *testing.T) {
 	var rpcErr *protocol.RPCError
 	if !errors.As(turnErr, &rpcErr) {
 		t.Fatalf("expected *protocol.RPCError after idle exit, got %T: %v", turnErr, turnErr)
+	}
+}
+
+func runScenarioLiveRateLimits(
+	readFrame func() (mockInFrame, bool),
+	sendRaw func(map[string]any),
+	threadID string,
+) int {
+	f1, ok := readFrame()
+	if !ok || f1.Method != "turn/start" {
+		return 2
+	}
+	turnID := "turn_live_rl_1"
+	sendRaw(map[string]any{
+		"id":     f1.ID,
+		"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
+	})
+
+	// 1. Full initial snapshot with planType, credits, primary (5h), secondary (7d).
+	sendRaw(map[string]any{
+		"method": "account/rateLimits/updated",
+		"params": map[string]any{
+			"rateLimits": map[string]any{
+				"limitId":  "codex",
+				"planType": "pro",
+				"primary": map[string]any{
+					"usedPercent":        20,
+					"windowDurationMins": 300,
+					"resetsAt":           1797400000,
+				},
+				"secondary": map[string]any{
+					"usedPercent":        45,
+					"windowDurationMins": 10080,
+					"resetsAt":           1797900000,
+				},
+				"credits": map[string]any{
+					"hasCredits": true,
+					"unlimited":  false,
+					"balance":    "250",
+				},
+			},
+		},
+	})
+
+	// 2. Sparse rolling update: omits planType, credits, secondary, limitId, windowDurationMins, resetsAt!
+	// Previously observed metadata MUST be preserved!
+	sendRaw(map[string]any{
+		"method": "account/rateLimits/updated",
+		"params": map[string]any{
+			"rateLimits": map[string]any{
+				"primary": map[string]any{
+					"usedPercent": 85,
+				},
+			},
+		},
+	})
+
+	// 3. Separate model bucket update (`codex_spark`) MUST NOT clobber primary `codex` bucket.
+	sendRaw(map[string]any{
+		"method": "account/rateLimits/updated",
+		"params": map[string]any{
+			"rateLimits": map[string]any{
+				"limitId":         "codex_spark",
+				"limitName":       "GPT-5.3-Codex-Spark",
+				"normalModelSlug": "gpt-5.3-codex-spark",
+				"primary": map[string]any{
+					"usedPercent":        12,
+					"windowDurationMins": 300,
+					"resetsAt":           1797401111,
+				},
+			},
+		},
+	})
+
+	sendRaw(map[string]any{
+		"method": "turn/completed",
+		"params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": turnID, "status": "completed", "durationMs": 30},
+		},
+	})
+
+	for {
+		if _, ok := readFrame(); !ok {
+			return 0
+		}
 	}
 }

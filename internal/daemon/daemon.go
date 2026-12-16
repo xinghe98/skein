@@ -376,6 +376,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		WG:             &srv.bgWG,
 	})
 	orch.SetOnHarnessesUpdated(srv.broadcastHarnessesUpdated)
+	orch.SetOnUsageQuotasUpdated(srv.broadcastUsageQuotasUpdated)
 	orch.SetOnSessionTurnStarted(srv.projectIcons.ScheduleProbe)
 	return srv, nil
 }
@@ -1261,6 +1262,39 @@ func (s *Server) broadcastHarnessesUpdated(harnesses []protocol.HarnessInfo) {
 		protocol.NotifyHarnessesUpdated,
 		protocol.HarnessesUpdatedPayload{Harnesses: harnesses},
 	)
+	if err != nil {
+		return
+	}
+	raw, err := json.Marshal(notif)
+	if err != nil {
+		return
+	}
+	s.broadcastNotification(raw)
+}
+
+func (s *Server) broadcastUsageQuotasUpdated(payload protocol.UsageQuotasUpdatedPayload) {
+	select {
+	case <-s.shutdownCh:
+		return
+	default:
+	}
+	if strings.TrimSpace(payload.HostID) == "" {
+		payload.HostID = s.hostID
+	}
+	if payload.Entries == nil {
+		payload.Entries = []protocol.UsageQuotaEntry{}
+	} else {
+		payload.Entries = protocol.CloneUsageQuotaEntries(payload.Entries)
+	}
+	for i := range payload.Entries {
+		if strings.TrimSpace(payload.Entries[i].HostID) == "" {
+			payload.Entries[i].HostID = s.hostID
+		}
+		if strings.TrimSpace(payload.Entries[i].HostName) == "" {
+			payload.Entries[i].HostName = s.hostName
+		}
+	}
+	notif, err := protocol.NewNotification(protocol.NotifyUsageQuotasUpdated, payload)
 	if err != nil {
 		return
 	}

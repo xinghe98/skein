@@ -3841,6 +3841,276 @@ func TestMobileBridgeGetUsageSummaryJSON(t *testing.T) {
 	}
 }
 
+func TestMobileBridgeGetUsageQuotasJSON(t *testing.T) {
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+	resetAt := now.Add(3 * time.Hour)
+
+	makeHost := func(
+		hostID string,
+		hostName string,
+		quotaFn func(protocol.UsageQuotasParams) protocol.UsageQuotasResult,
+	) (string, transport.RelayIdentity, *protocol.UsageQuotasParams, *sync.Mutex, chan protocol.UsageQuotasUpdatedPayload) {
+		relaySrv, relayID := newMockRelayServer(t)
+		var mu sync.Mutex
+		var last protocol.UsageQuotasParams
+		pushCh := make(chan protocol.UsageQuotasUpdatedPayload, 4)
+
+		serveHostStream := func(ctx context.Context, stream transport.Stream) {
+			var writeMu sync.Mutex
+			writeFrame := func(raw []byte) error {
+				writeMu.Lock()
+				defer writeMu.Unlock()
+				return stream.WriteFrame(ctx, raw)
+			}
+
+			done := make(chan struct{})
+			defer close(done)
+			go func() {
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-done:
+						return
+					case payload := <-pushCh:
+						notif, err := protocol.NewNotification(protocol.NotifyUsageQuotasUpdated, payload)
+						if err != nil {
+							continue
+						}
+						raw, err := json.Marshal(notif)
+						if err != nil {
+							continue
+						}
+						_ = writeFrame(raw)
+					}
+				}
+			}()
+
+			for {
+				raw, err := stream.ReadFrame(ctx)
+				if err != nil {
+					return
+				}
+				var req protocol.Request
+				if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+					continue
+				}
+				var resp *protocol.Response
+				switch req.Method {
+				case protocol.MethodAuthHandshake:
+					resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+						HostID:        hostID,
+						HostName:      hostName,
+						DaemonVersion: "0.2.0",
+						SchemaVersion: protocol.SchemaVersion,
+						CurrentSeq:    0,
+						ZeroTelemetry: true,
+					})
+				case protocol.MethodEventsReplay:
+					resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{CurrentSeq: 0})
+				case protocol.MethodEventsSubscribe:
+					resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+				case protocol.MethodUsageQuotas:
+					var p protocol.UsageQuotasParams
+					_ = json.Unmarshal(req.Params, &p)
+					mu.Lock()
+					last = p
+					mu.Unlock()
+					resp, _ = protocol.NewResponse(*req.ID, quotaFn(p))
+				default:
+					resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+				}
+				out, _ := json.Marshal(resp)
+				_ = writeFrame(out)
+			}
+		}
+		startMockRelayHost(t, relaySrv, relayID, serveHostStream)
+		return relaySrv.URL(), relayID, &last, &mu, pushCh
+	}
+
+	relayURL1, relayID1, lastParams1, mu1, pushCh1 := makeHost("host-quota-1", "Alpha Host", func(p protocol.UsageQuotasParams) protocol.UsageQuotasResult {
+		return protocol.UsageQuotasResult{
+			Entries: []protocol.UsageQuotaEntry{{
+				ID:           "codex-1",
+				Harness:      protocol.HarnessCodex,
+				DisplayName:  "Codex CLI",
+				AccountLabel: "alice@example.com",
+				Plan:         "Plus",
+				Status:       protocol.QuotaStatusReady,
+				Source:       protocol.QuotaSourceCodexRPC,
+				Windows: []protocol.UsageQuotaWindow{{
+					ID:               "5h",
+					Label:            "5h",
+					UsedPercent:      25,
+					RemainingPercent: 75,
+					HasPercent:       true,
+					ResetsAt:         &resetAt,
+					Status:           protocol.QuotaWindowOK,
+				}},
+				FetchedAt: &now,
+			}},
+			GeneratedAt: now,
+		}
+	})
+
+	relayURL2, relayID2, _, _, _ := makeHost("host-quota-2", "Beta Host", func(p protocol.UsageQuotasParams) protocol.UsageQuotasResult {
+		return protocol.UsageQuotasResult{
+			Refreshing: true,
+			Entries: []protocol.UsageQuotaEntry{{
+				ID:          "agy-2",
+				Harness:     protocol.HarnessAntigravity,
+				DisplayName: "Antigravity",
+				Status:      protocol.QuotaStatusLoading,
+				Refreshing:  true,
+				Windows:     []protocol.UsageQuotaWindow{},
+			}},
+			GeneratedAt: now,
+		}
+	})
+
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+
+	// 1. 0 connected hosts returns initialized empty JSON.
+	emptyJSON, err := bridge.GetUsageQuotasJSON("", "")
+	if err != nil {
+		t.Fatalf("GetUsageQuotasJSON(0 hosts): %v", err)
+	}
+	var emptyRes protocol.UsageQuotasResult
+	if err := json.Unmarshal([]byte(emptyJSON), &emptyRes); err != nil {
+		t.Fatalf("unmarshal empty quota JSON: %v (raw=%s)", err, emptyJSON)
+	}
+	if emptyRes.Entries == nil || len(emptyRes.Entries) != 0 {
+		t.Fatalf("unexpected 0-host quota result: %+v", emptyRes)
+	}
+
+	// Register and connect both hosts.
+	for _, spec := range []struct {
+		id   string
+		name string
+		url  string
+		rid  transport.RelayIdentity
+	}{
+		{"host-quota-1", "Alpha Host", relayURL1, relayID1},
+		{"host-quota-2", "Beta Host", relayURL2, relayID2},
+	} {
+		hostBytes, _ := json.Marshal(protocol.HostInfo{
+			ID:                  spec.id,
+			Name:                spec.name,
+			Mode:                protocol.TransportRelay,
+			Address:             spec.url,
+			RelayURL:            spec.url,
+			RelayRouteID:        spec.rid.RouteID,
+			HostPublicKeyX25519: spec.rid.PublicKeyX25519,
+		})
+		if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok-"+spec.id); err != nil {
+			t.Fatalf("AddLocalOrSSHHostJSON(%s): %v", spec.id, err)
+		}
+		if err := bridge.ConnectHost(spec.id); err != nil {
+			t.Fatalf("ConnectHost(%s): %v", spec.id, err)
+		}
+	}
+
+	// 2. Single-host query with explicit paramsJSON.
+	singleJSON, err := bridge.GetUsageQuotasJSON("host-quota-1", `{"harness":"codex","force_refresh":true}`)
+	if err != nil {
+		t.Fatalf("GetUsageQuotasJSON(single): %v", err)
+	}
+	var singleRes protocol.UsageQuotasResult
+	if err := json.Unmarshal([]byte(singleJSON), &singleRes); err != nil {
+		t.Fatalf("unmarshal single quota JSON: %v", err)
+	}
+	mu1.Lock()
+	gotP1 := *lastParams1
+	mu1.Unlock()
+	if gotP1.Harness != protocol.HarnessCodex || !gotP1.ForceRefresh {
+		t.Fatalf("unexpected RPC params forwarded: %+v", gotP1)
+	}
+	if singleRes.HostID != "host-quota-1" || len(singleRes.Entries) != 1 || singleRes.Entries[0].HostName != "Alpha Host" || singleRes.Entries[0].AccountLabel != "a***@example.com" {
+		t.Fatalf("unexpected single-host quota result: %+v", singleRes)
+	}
+
+	// 3. All-hosts aggregated query merges deterministically across both hosts and ORs Refreshing.
+	allJSON, err := bridge.GetUsageQuotasJSON("", "{}")
+	if err != nil {
+		t.Fatalf("GetUsageQuotasJSON(all): %v", err)
+	}
+	var allRes protocol.UsageQuotasResult
+	if err := json.Unmarshal([]byte(allJSON), &allRes); err != nil {
+		t.Fatalf("unmarshal all quota JSON: %v", err)
+	}
+	if allRes.HostID != "" || !allRes.Refreshing || len(allRes.Entries) != 2 {
+		t.Fatalf("unexpected all-hosts quota result: %+v", allRes)
+	}
+	if allRes.Entries[0].Harness != protocol.HarnessCodex || allRes.Entries[1].Harness != protocol.HarnessAntigravity {
+		t.Fatalf("unexpected merged harness order: [%s, %s]", allRes.Entries[0].Harness, allRes.Entries[1].Harness)
+	}
+
+	// 4. Invalid paramsJSON returns error; invalid harness returns CodeInvalidParams RPCError.
+	if out, err := bridge.GetUsageQuotasJSON("host-quota-1", "{bad-json"); err == nil || out != "" {
+		t.Fatalf("expected error on invalid paramsJSON, got out=%q err=%v", out, err)
+	}
+	if out, err := bridge.GetUsageQuotasJSON("", `{"harness":"bogus"}`); err == nil || out != "" {
+		t.Fatalf("expected error on invalid harness, got out=%q err=%v", out, err)
+	} else {
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeInvalidParams {
+			t.Fatalf("expected CodeInvalidParams RPCError, got %T (%v)", err, err)
+		}
+	}
+
+	// 5. NotifyUsageQuotasUpdated pushed by host flows into bridge.SnapshotJSON() under HostState.UsageQuotas.
+	pushCh1 <- protocol.UsageQuotasUpdatedPayload{
+		HostID: "host-quota-1",
+		Entries: []protocol.UsageQuotaEntry{{
+			ID:           "codex-1",
+			Harness:      protocol.HarnessCodex,
+			DisplayName:  "Codex CLI",
+			AccountLabel: "live@example.com",
+			Status:       protocol.QuotaStatusReady,
+			Source:       protocol.QuotaSourceCodexLive,
+			Windows: []protocol.UsageQuotaWindow{{
+				ID:               "5h",
+				Label:            "5h",
+				UsedPercent:      88,
+				RemainingPercent: 12,
+				HasPercent:       true,
+				Status:           protocol.QuotaWindowWarning,
+			}},
+			FetchedAt: &now,
+		}},
+		GeneratedAt: now.Add(time.Minute),
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	foundLiveInSnapshot := false
+	for time.Now().Before(deadline) {
+		snapJSON, err := bridge.SnapshotJSON()
+		if err != nil {
+			t.Fatalf("SnapshotJSON: %v", err)
+		}
+		var snap client.StateSnapshot
+		if err := json.Unmarshal([]byte(snapJSON), &snap); err != nil {
+			t.Fatalf("unmarshal SnapshotJSON: %v", err)
+		}
+		for _, h := range snap.Hosts {
+			if h.Host.ID == "host-quota-1" && h.UsageQuotas != nil && len(h.UsageQuotas.Entries) == 1 &&
+				h.UsageQuotas.Entries[0].Source == protocol.QuotaSourceCodexLive &&
+				h.UsageQuotas.Entries[0].Windows[0].RemainingPercent == 12 {
+				foundLiveInSnapshot = true
+				break
+			}
+		}
+		if foundLiveInSnapshot {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !foundLiveInSnapshot {
+		t.Fatalf("timed out waiting for NotifyUsageQuotasUpdated to flow into bridge.SnapshotJSON()")
+	}
+}
+
 func TestMobileBridgeOfficeRPCsAndPresenterHelpers(t *testing.T) {
 	relaySrv, relayID := newMockRelayServer(t)
 

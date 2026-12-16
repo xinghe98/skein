@@ -700,6 +700,71 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 		t.Fatalf("UsageFootnote unexpectedly empty")
 	}
 
+	// Verify Subscription Quotas bilingual entries.
+	if got := en.UsageQuotasTitle(); got != "Subscription Quotas" || zh.UsageQuotasTitle() != "订阅剩余额度" {
+		t.Fatalf("UsageQuotasTitle unexpected: en=%q zh=%q", en.UsageQuotasTitle(), zh.UsageQuotasTitle())
+	}
+	if got := en.UsageQuotasRefreshLabel(); got != "Refresh quotas" || zh.UsageQuotasRefreshLabel() != "刷新额度" {
+		t.Fatalf("UsageQuotasRefreshLabel unexpected: en=%q zh=%q", en.UsageQuotasRefreshLabel(), zh.UsageQuotasRefreshLabel())
+	}
+	if got := en.UsageQuotasRemainingPercent("64"); got != "64% left" || zh.UsageQuotasRemainingPercent("64") != "64% 剩余" {
+		t.Fatalf("UsageQuotasRemainingPercent unexpected: en=%q zh=%q", en.UsageQuotasRemainingPercent("64"), zh.UsageQuotasRemainingPercent("64"))
+	}
+	if got := en.UsageQuotasResetPending(); got != "Reset passed · refresh" || zh.UsageQuotasResetPending() != "已过重置时间 · 待刷新" {
+		t.Fatalf("UsageQuotasResetPending unexpected: en=%q zh=%q", en.UsageQuotasResetPending(), zh.UsageQuotasResetPending())
+	}
+	if got := en.UsageQuotasResetsIn("3d 17h"); got != "Resets in 3d 17h" {
+		t.Fatalf("en-US UsageQuotasResetsIn = %q", got)
+	}
+	if got := zh.UsageQuotasResetsIn("3天 17小时"); got != "3天 17小时后重置" {
+		t.Fatalf("zh-CN UsageQuotasResetsIn = %q", got)
+	}
+	if got := en.UsageQuotasResetCreditsAvail(1); got != "1 reset credit" {
+		t.Fatalf("en-US UsageQuotasResetCreditsAvail(1) = %q", got)
+	}
+	if got := en.UsageQuotasResetCreditsAvail(3); got != "3 reset credits" || zh.UsageQuotasResetCreditsAvail(3) != "3 次重置额度" {
+		t.Fatalf("UsageQuotasResetCreditsAvail(3) unexpected: en=%q zh=%q", en.UsageQuotasResetCreditsAvail(3), zh.UsageQuotasResetCreditsAvail(3))
+	}
+	if got := en.UsageQuotasUnsupportedDroid(); !strings.Contains(got, "/limits") || !strings.Contains(zh.UsageQuotasUnsupportedDroid(), "/limits") {
+		t.Fatalf("UsageQuotasUnsupportedDroid should mention /limits: en=%q zh=%q", en.UsageQuotasUnsupportedDroid(), zh.UsageQuotasUnsupportedDroid())
+	}
+	if got := en.UsageQuotasUnsupportedFootnote("Droid, OpenCode"); !strings.Contains(got, "Droid, OpenCode") || !strings.Contains(zh.UsageQuotasUnsupportedFootnote("Droid, OpenCode"), "Droid, OpenCode") {
+		t.Fatalf("UsageQuotasUnsupportedFootnote unexpected: en=%q zh=%q", en.UsageQuotasUnsupportedFootnote("Droid, OpenCode"), zh.UsageQuotasUnsupportedFootnote("Droid, OpenCode"))
+	}
+	for _, pair := range [][2]string{
+		{en.UsageQuotasSubtitle(), zh.UsageQuotasSubtitle()},
+		{en.UsageQuotasLoading(), zh.UsageQuotasLoading()},
+		{en.UsageQuotasEntryLoading(), zh.UsageQuotasEntryLoading()},
+		{en.UsageQuotasErrorPrefix("timeout"), zh.UsageQuotasErrorPrefix("timeout")},
+		{en.UsageQuotasEmpty(), zh.UsageQuotasEmpty()},
+		{en.UsageQuotasStatusCached(), zh.UsageQuotasStatusCached()},
+		{en.UsageQuotasStaleWarning("offline"), zh.UsageQuotasStaleWarning("offline")},
+		{en.UsageQuotasUnlimited(), zh.UsageQuotasUnlimited()},
+		{en.UsageQuotasWindow5h(), zh.UsageQuotasWindow5h()},
+		{en.UsageQuotasWindow7d(), zh.UsageQuotasWindow7d()},
+		{en.UsageQuotasWindowWeekly(), zh.UsageQuotasWindowWeekly()},
+		{en.UsageQuotasWindowMonthly(), zh.UsageQuotasWindowMonthly()},
+		{en.UsageQuotasWindowSpend(), zh.UsageQuotasWindowSpend()},
+		{en.UsageQuotasWindowGeneric(), zh.UsageQuotasWindowGeneric()},
+		{en.UsageQuotasNoWindows(), zh.UsageQuotasNoWindows()},
+		{en.UsageQuotasCreditsUnlimited(), zh.UsageQuotasCreditsUnlimited()},
+		{en.UsageQuotasCreditsBalance("120"), zh.UsageQuotasCreditsBalance("120")},
+		{en.UsageQuotasAuthRequiredDesc("Codex"), zh.UsageQuotasAuthRequiredDesc("Codex")},
+		{en.UsageQuotasAuthLoginHint("codex login"), zh.UsageQuotasAuthLoginHint("codex login")},
+		{en.UsageQuotasUnsupportedOpenCode(), zh.UsageQuotasUnsupportedOpenCode()},
+		{en.UsageQuotasUnsupportedGeneric(), zh.UsageQuotasUnsupportedGeneric()},
+		{en.UsageQuotasUnavailableDesc("Codex"), zh.UsageQuotasUnavailableDesc("Codex")},
+		{en.UsageQuotasEntryErrorFallback(), zh.UsageQuotasEntryErrorFallback()},
+		{en.UsageQuotasAgeJustNow(), zh.UsageQuotasAgeJustNow()},
+		{en.UsageQuotasAgeMinutes(3), zh.UsageQuotasAgeMinutes(3)},
+		{en.UsageQuotasAgeHours(2), zh.UsageQuotasAgeHours(2)},
+		{en.UsageQuotasAgeDays(1), zh.UsageQuotasAgeDays(1)},
+	} {
+		if pair[0] == "" || pair[1] == "" {
+			t.Fatalf("usage quotas locale entry unexpectedly empty: en=%q zh=%q", pair[0], pair[1])
+		}
+	}
+
 	// Verify @session mention autocomplete bilingual entries.
 	if got := en.AutocompleteMentionsTitle(); got != "Mentions" || zh.AutocompleteMentionsTitle() != "引用" {
 		t.Fatalf("AutocompleteMentionsTitle unexpected: en=%q zh=%q", en.AutocompleteMentionsTitle(), zh.AutocompleteMentionsTitle())

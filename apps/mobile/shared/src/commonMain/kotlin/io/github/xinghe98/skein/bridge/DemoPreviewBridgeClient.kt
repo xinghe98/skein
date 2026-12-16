@@ -78,10 +78,15 @@ import io.github.xinghe98.skein.protocol.UsageDailyPoint
 import io.github.xinghe98.skein.protocol.UsageHarnessBreakdown
 import io.github.xinghe98.skein.protocol.UsageModelBreakdown
 import io.github.xinghe98.skein.protocol.UsageProjectBreakdown
+import io.github.xinghe98.skein.protocol.UsageQuotaEntry
+import io.github.xinghe98.skein.protocol.UsageQuotaWindow
+import io.github.xinghe98.skein.protocol.UsageQuotasParams
+import io.github.xinghe98.skein.protocol.UsageQuotasResult
 import io.github.xinghe98.skein.protocol.UsageRecentSession
 import io.github.xinghe98.skein.protocol.UsageSummaryParams
 import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.UsageTotals
+import io.github.xinghe98.skein.protocol.mergeUsageQuotas
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorkspaceArtifactsResult
 import io.github.xinghe98.skein.protocol.WorkspaceBackupEntry
@@ -2297,6 +2302,27 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         buildDemoUsageSummary(hostId = hostId, params = params)
     }
 
+    override suspend fun getUsageQuotas(
+        hostId: String,
+        params: UsageQuotasParams,
+    ): Result<UsageQuotasResult> = runCatching {
+        val result = buildDemoUsageQuotas(hostId = hostId, params = params)
+        if (params.forceRefresh) {
+            val nowMs = currentEpochMillis()
+            _state.update { cur ->
+                val nextHosts = cur.snapshot.hosts.map { hs ->
+                    if (hostId.isBlank() || hs.host.id == hostId.trim()) {
+                        hs.copy(usageQuotas = buildDemoHostQuotas(hs.host.id, hs.host.name, nowMs))
+                    } else {
+                        hs
+                    }
+                }
+                cur.copy(snapshot = cur.snapshot.copy(hosts = nextHosts))
+            }
+        }
+        result
+    }
+
     override suspend fun checkAppUpdate(
         hostId: String,
         target: String,
@@ -3055,6 +3081,265 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             )
         }
 
+        private fun buildDemoHostQuotas(
+            hostId: String,
+            hostName: String,
+            nowMs: Long = currentEpochMillis(),
+        ): UsageQuotasResult {
+            val hourMs = 3_600_000L
+            val minMs = 60_000L
+            val dayMs = 86_400_000L
+            val fetchedIso = IsoTimeParser.formatEpochMillis(nowMs)
+            val resolvedName = hostName.ifBlank { hostId }
+            val entries = when (hostId) {
+                "host-devbox" -> listOf(
+                    UsageQuotaEntry(
+                        id = "$hostId:codex",
+                        hostId = hostId,
+                        hostName = resolvedName,
+                        harness = ProtocolConstants.HARNESS_CODEX,
+                        provider = "openai",
+                        displayName = "Codex",
+                        brand = "codex",
+                        accountLabel = "d***@example.com",
+                        plan = "Plus",
+                        status = ProtocolConstants.QUOTA_STATUS_READY,
+                        source = ProtocolConstants.QUOTA_SOURCE_CODEX_RPC,
+                        windows = listOf(
+                            UsageQuotaWindow(
+                                id = "5h",
+                                label = "5h",
+                                windowKind = ProtocolConstants.QUOTA_WINDOW_KIND_5H,
+                                durationMinutes = 300L,
+                                usedPercent = 36.0,
+                                remainingPercent = 64.0,
+                                hasPercent = true,
+                                resetsAt = IsoTimeParser.formatEpochMillis(nowMs + 2L * hourMs + 18L * minMs),
+                                status = ProtocolConstants.QUOTA_WINDOW_OK,
+                            ),
+                            UsageQuotaWindow(
+                                id = "weekly",
+                                label = "Weekly",
+                                windowKind = ProtocolConstants.QUOTA_WINDOW_KIND_WEEKLY,
+                                durationMinutes = 10_080L,
+                                usedPercent = 72.0,
+                                remainingPercent = 28.0,
+                                hasPercent = true,
+                                resetsAt = IsoTimeParser.formatEpochMillis(nowMs + 3L * dayMs + 17L * hourMs),
+                                status = ProtocolConstants.QUOTA_WINDOW_OK,
+                            ),
+                        ),
+                        creditsBalance = "$18.40",
+                        fetchedAt = fetchedIso,
+                    ),
+                    UsageQuotaEntry(
+                        id = "$hostId:agy",
+                        hostId = hostId,
+                        hostName = resolvedName,
+                        harness = ProtocolConstants.HARNESS_AGY,
+                        provider = "google",
+                        displayName = "Antigravity",
+                        brand = "antigravity",
+                        accountLabel = "d***@gmail.com",
+                        plan = "Pro",
+                        status = ProtocolConstants.QUOTA_STATUS_READY,
+                        source = ProtocolConstants.QUOTA_SOURCE_AGY_CLI,
+                        windows = listOf(
+                            UsageQuotaWindow(
+                                id = "agy-gemini-pro",
+                                group = "Gemini 3 Pro",
+                                groupDescription = "Shared reasoning pool",
+                                label = "5h",
+                                windowKind = ProtocolConstants.QUOTA_WINDOW_KIND_5H,
+                                durationMinutes = 300L,
+                                usedPercent = 22.0,
+                                remainingPercent = 78.0,
+                                hasPercent = true,
+                                resetsAt = IsoTimeParser.formatEpochMillis(nowMs + 3L * hourMs + 45L * minMs),
+                                status = ProtocolConstants.QUOTA_WINDOW_OK,
+                            ),
+                            UsageQuotaWindow(
+                                id = "agy-claude-oss",
+                                group = "Claude / OSS",
+                                label = "5h",
+                                windowKind = ProtocolConstants.QUOTA_WINDOW_KIND_5H,
+                                durationMinutes = 300L,
+                                usedPercent = 85.0,
+                                remainingPercent = 15.0,
+                                hasPercent = true,
+                                resetsAt = IsoTimeParser.formatEpochMillis(nowMs + 1L * hourMs + 12L * minMs),
+                                status = ProtocolConstants.QUOTA_WINDOW_WARNING,
+                            ),
+                        ),
+                        resetCreditsAvailable = 2L,
+                        fetchedAt = fetchedIso,
+                    ),
+                    UsageQuotaEntry(
+                        id = "$hostId:omp:anthropic",
+                        hostId = hostId,
+                        hostName = resolvedName,
+                        harness = ProtocolConstants.HARNESS_OMP,
+                        provider = "anthropic",
+                        displayName = "Anthropic (OMP)",
+                        brand = "anthropic",
+                        accountLabel = "d***@example.com",
+                        plan = "Max",
+                        status = ProtocolConstants.QUOTA_STATUS_READY,
+                        source = ProtocolConstants.QUOTA_SOURCE_OMP_CLI,
+                        windows = listOf(
+                            UsageQuotaWindow(
+                                id = "5h",
+                                label = "5h",
+                                windowKind = ProtocolConstants.QUOTA_WINDOW_KIND_5H,
+                                durationMinutes = 300L,
+                                usedPercent = 18.0,
+                                remainingPercent = 82.0,
+                                hasPercent = true,
+                                resetsAt = IsoTimeParser.formatEpochMillis(nowMs + 4L * hourMs + 5L * minMs),
+                                status = ProtocolConstants.QUOTA_WINDOW_OK,
+                            ),
+                            UsageQuotaWindow(
+                                id = "weekly",
+                                label = "7d",
+                                windowKind = ProtocolConstants.QUOTA_WINDOW_KIND_WEEKLY,
+                                durationMinutes = 10_080L,
+                                usedPercent = 41.0,
+                                remainingPercent = 59.0,
+                                hasPercent = true,
+                                resetsAt = IsoTimeParser.formatEpochMillis(nowMs + 4L * dayMs + 9L * hourMs),
+                                status = ProtocolConstants.QUOTA_WINDOW_OK,
+                            ),
+                        ),
+                        fetchedAt = fetchedIso,
+                    ),
+                    UsageQuotaEntry(
+                        id = "$hostId:droid",
+                        hostId = hostId,
+                        hostName = resolvedName,
+                        harness = ProtocolConstants.HARNESS_DROID,
+                        displayName = "Droid",
+                        brand = "droid",
+                        status = ProtocolConstants.QUOTA_STATUS_UNSUPPORTED,
+                        source = ProtocolConstants.QUOTA_SOURCE_NONE,
+                        windows = emptyList(),
+                        fetchedAt = fetchedIso,
+                    ),
+                    UsageQuotaEntry(
+                        id = "$hostId:opencode",
+                        hostId = hostId,
+                        hostName = resolvedName,
+                        harness = ProtocolConstants.HARNESS_OPENCODE,
+                        displayName = "OpenCode",
+                        brand = "opencode",
+                        status = ProtocolConstants.QUOTA_STATUS_UNSUPPORTED,
+                        source = ProtocolConstants.QUOTA_SOURCE_NONE,
+                        windows = emptyList(),
+                        fetchedAt = fetchedIso,
+                    ),
+                )
+                "host-lab-gpu-01" -> listOf(
+                    UsageQuotaEntry(
+                        id = "$hostId:codex",
+                        hostId = hostId,
+                        hostName = resolvedName,
+                        harness = ProtocolConstants.HARNESS_CODEX,
+                        provider = "openai",
+                        displayName = "Codex",
+                        brand = "codex",
+                        accountLabel = "l***@example.net",
+                        plan = "Team",
+                        status = ProtocolConstants.QUOTA_STATUS_READY,
+                        source = ProtocolConstants.QUOTA_SOURCE_CODEX_LIVE,
+                        windows = listOf(
+                            UsageQuotaWindow(
+                                id = "5h",
+                                label = "5h",
+                                windowKind = ProtocolConstants.QUOTA_WINDOW_KIND_5H,
+                                durationMinutes = 300L,
+                                usedPercent = 54.0,
+                                remainingPercent = 46.0,
+                                hasPercent = true,
+                                resetsAt = IsoTimeParser.formatEpochMillis(nowMs + 1L * hourMs + 32L * minMs),
+                                status = ProtocolConstants.QUOTA_WINDOW_OK,
+                            ),
+                            UsageQuotaWindow(
+                                id = "weekly",
+                                label = "Weekly",
+                                windowKind = ProtocolConstants.QUOTA_WINDOW_KIND_WEEKLY,
+                                durationMinutes = 10_080L,
+                                usedPercent = 88.0,
+                                remainingPercent = 12.0,
+                                hasPercent = true,
+                                resetsAt = IsoTimeParser.formatEpochMillis(nowMs + 2L * dayMs + 6L * hourMs),
+                                status = ProtocolConstants.QUOTA_WINDOW_WARNING,
+                            ),
+                        ),
+                        fetchedAt = fetchedIso,
+                    ),
+                    UsageQuotaEntry(
+                        id = "$hostId:droid",
+                        hostId = hostId,
+                        hostName = resolvedName,
+                        harness = ProtocolConstants.HARNESS_DROID,
+                        displayName = "Droid",
+                        brand = "droid",
+                        status = ProtocolConstants.QUOTA_STATUS_UNSUPPORTED,
+                        source = ProtocolConstants.QUOTA_SOURCE_NONE,
+                        windows = emptyList(),
+                        fetchedAt = fetchedIso,
+                    ),
+                    UsageQuotaEntry(
+                        id = "$hostId:opencode",
+                        hostId = hostId,
+                        hostName = resolvedName,
+                        harness = ProtocolConstants.HARNESS_OPENCODE,
+                        displayName = "OpenCode",
+                        brand = "opencode",
+                        status = ProtocolConstants.QUOTA_STATUS_UNSUPPORTED,
+                        source = ProtocolConstants.QUOTA_SOURCE_NONE,
+                        windows = emptyList(),
+                        fetchedAt = fetchedIso,
+                    ),
+                )
+                else -> emptyList()
+            }
+            return UsageQuotasResult(
+                hostId = hostId,
+                entries = entries,
+                refreshing = false,
+                generatedAt = fetchedIso,
+            )
+        }
+
+        private fun buildDemoUsageQuotas(
+            hostId: String,
+            params: UsageQuotasParams,
+        ): UsageQuotasResult {
+            val nowMs = currentEpochMillis()
+            val generatedIso = IsoTimeParser.formatEpochMillis(nowMs)
+            val hostFilter = hostId.trim()
+            val harnessFilter = params.harness.trim().lowercase()
+            val perHost = buildList {
+                if (hostFilter.isEmpty() || hostFilter == "host-devbox") {
+                    add(buildDemoHostQuotas("host-devbox", "devbox", nowMs))
+                }
+                if (hostFilter.isEmpty() || hostFilter == "host-lab-gpu-01") {
+                    add(buildDemoHostQuotas("host-lab-gpu-01", "lab-gpu-01", nowMs))
+                }
+            }
+            val merged = mergeUsageQuotas(perHost, generatedAt = generatedIso)
+            val filteredEntries = if (harnessFilter.isEmpty()) {
+                merged.entries
+            } else {
+                merged.entries.filter { it.harness.equals(harnessFilter, ignoreCase = true) }
+            }
+            return merged.copy(
+                hostId = hostFilter,
+                entries = filteredEntries,
+                generatedAt = generatedIso,
+            )
+        }
+
         private fun defaultDemoHarnesses(): List<HarnessInfo> {
             val stdEfforts = listOf("low", "medium", "high", "max")
             return listOf(
@@ -3244,6 +3529,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
 
             val demoHarnesses = defaultDemoHarnesses()
             val demoRoles = ModelRoleRules.resolveRoles(defaultDemoRoleConfigs(), demoHarnesses)
+            val initialQuotaNowMs = currentEpochMillis()
             val hostStates = listOf(
                 HostState(
                     host = labHost,
@@ -3253,6 +3539,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     syncTargetSeq = 148L,
                     harnesses = demoHarnesses,
                     roles = demoRoles,
+                    usageQuotas = buildDemoHostQuotas(labHost.id, labHost.name, initialQuotaNowMs),
                 ),
                 HostState(
                     host = devboxHost,
@@ -3262,6 +3549,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     syncTargetSeq = 104L,
                     harnesses = demoHarnesses,
                     roles = demoRoles,
+                    usageQuotas = buildDemoHostQuotas(devboxHost.id, devboxHost.name, initialQuotaNowMs),
                 ),
             )
 

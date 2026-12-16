@@ -3228,21 +3228,59 @@ fun formatFileMentionToken(path: String): String {
     }
 }
 
-private val QUOTED_OR_PLAIN_FILE_MENTION_REGEX = Regex("""(?:^|\s)@(?:"([^"\n]+)"|([^\s"]+))""")
-
 /**
- * Extracts all `@path` and `@"path with spaces.xlsx"` file mentions from composer text.
+ * Extracts all `@path` and `@"path with spaces.xlsx"` file mentions from composer text,
+ * honoring CJK prefixes and punctuation boundaries while skipping `@[...]` session mentions.
  */
 fun extractFileMentions(text: String): List<String> {
-    if (!text.contains('@')) return emptyList()
-    return QUOTED_OR_PLAIN_FILE_MENTION_REGEX.findAll(text)
-        .mapNotNull { match ->
-            (match.groupValues[1].ifBlank { match.groupValues[2] })
-                .trim()
-                .takeIf { it.isNotEmpty() }
+    if (text.isEmpty() || !text.contains('@')) return emptyList()
+    val results = LinkedHashSet<String>()
+    var pos = 0
+    while (pos < text.length) {
+        val atIdx = text.indexOf('@', startIndex = pos)
+        if (atIdx < 0 || atIdx + 1 >= text.length) break
+        val next = text[atIdx + 1]
+        if (next == '[') {
+            val closeIdx = text.indexOf(']', startIndex = atIdx + 2)
+            if (closeIdx >= 0 && !text.substring(atIdx + 2, closeIdx).any { it == '\r' || it == '\n' }) {
+                pos = closeIdx + 1
+                continue
+            }
+            pos = atIdx + 2
+            continue
         }
-        .distinct()
-        .toList()
+        if (next == '"') {
+            if (atIdx > 0 && !isBracketMentionPrefixBoundary(text[atIdx - 1])) {
+                pos = atIdx + 2
+                continue
+            }
+            val closeIdx = text.indexOf('"', startIndex = atIdx + 2)
+            if (closeIdx < 0) break
+            val inner = text.substring(atIdx + 2, closeIdx)
+            if (!inner.any { it == '\r' || it == '\n' }) {
+                val cleaned = inner.trim()
+                if (cleaned.isNotEmpty()) {
+                    results += cleaned
+                }
+            }
+            pos = closeIdx + 1
+            continue
+        }
+        if (atIdx > 0 && !isMentionPrefixBoundary(text[atIdx - 1])) {
+            pos = atIdx + 1
+            continue
+        }
+        var tokEnd = atIdx + 1
+        while (tokEnd < text.length && !isFileMentionStopChar(text[tokEnd])) {
+            tokEnd++
+        }
+        val cleaned = trimMentionTrailingAsciiPunctuation(text.substring(atIdx + 1, tokEnd)).trim()
+        if (cleaned.isNotEmpty()) {
+            results += cleaned
+        }
+        pos = maxOf(atIdx + 1, tokEnd)
+    }
+    return results.toList()
 }
 
 internal data class FileAutocompleteCandidate(

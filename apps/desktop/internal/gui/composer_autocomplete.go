@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -509,21 +508,11 @@ func (app *App) candidateProjectSessions(th *threadItem) (
 }
 
 func sanitizeSessionMentionLabel(raw, fallbackID string) string {
-	replacer := strings.NewReplacer("\r", " ", "\n", " ", "[", " ", "]", " ")
-	fields := strings.Fields(replacer.Replace(raw))
-	if len(fields) > 0 {
-		return strings.Join(fields, " ")
-	}
-	return strings.TrimSpace(fallbackID)
+	return protocol.SanitizeSessionMentionLabel(raw, fallbackID)
 }
 
 func shortSessionMentionID(sessionID string) string {
-	id := strings.TrimSpace(sessionID)
-	runes := []rune(id)
-	if len(runes) <= 8 {
-		return id
-	}
-	return string(runes[len(runes)-6:])
+	return protocol.ShortSessionMentionID(sessionID)
 }
 
 func sessionMentionLabelMap(siblings []client.RankedSessionCandidate) map[string]string {
@@ -1128,35 +1117,15 @@ func (app *App) handleComposerAutocompleteKey(ev ui.InputEvent) bool {
 }
 
 func isValidRoleMentionPrefixRune(r rune) bool {
-	if unicode.IsSpace(r) {
-		return true
-	}
-	switch r {
-	case '[', '_', '-', '/', '\\', '.', '@':
-		return false
-	}
-	if unicode.IsLetter(r) || unicode.IsDigit(r) {
-		return false
-	}
-	return unicode.IsPunct(r) || unicode.IsSymbol(r)
+	return protocol.IsMentionPrefixBoundary(r)
 }
 
 func isRoleMentionSlugByte(ch byte) bool {
-	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-'
+	return protocol.IsRoleMentionSlugByte(ch)
 }
 
 func isValidRoleMentionSuffixRune(r rune) bool {
-	if unicode.IsSpace(r) {
-		return true
-	}
-	switch r {
-	case '/', '\\', '.', '@', '_', '-':
-		return false
-	}
-	if unicode.IsLetter(r) || unicode.IsDigit(r) {
-		return false
-	}
-	return unicode.IsPunct(r) || unicode.IsSymbol(r)
+	return protocol.IsRoleMentionSuffixBoundary(r)
 }
 
 // extractPromptAttachments resolves @[session] / @sessionID mentions, @<role> mentions,
@@ -1167,323 +1136,9 @@ func (app *App) extractPromptAttachments(th *threadItem, text string) []protocol
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-
-	sessions, presences, worktrees, currentSessionID, projectID := app.candidateProjectSessions(th)
-	allLimit := max(len(sessions), client.DefaultRankedSessionsLimit)
-	allSiblings := client.RankProjectSessions(sessions, presences, worktrees, currentSessionID, projectID, "", allLimit)
-	siblingLabels := sessionMentionLabelMap(allSiblings)
-
-	bySessID := make(map[string]client.RankedSessionCandidate, len(allSiblings))
-	bySessLabel := make(map[string]client.RankedSessionCandidate, len(allSiblings))
-	bySessTitle := make(map[string]client.RankedSessionCandidate, len(allSiblings))
-	titleCount := make(map[string]int, len(allSiblings))
-	bySessRawTitle := make(map[string]client.RankedSessionCandidate, len(allSiblings))
-	rawTitleCount := make(map[string]int, len(allSiblings))
-
-	for _, cand := range allSiblings {
-		bySessID[strings.ToLower(cand.SessionID)] = cand
-		if lbl := strings.TrimSpace(siblingLabels[cand.SessionID]); lbl != "" {
-			bySessLabel[strings.ToLower(lbl)] = cand
-		}
-		san := strings.ToLower(sanitizeSessionMentionLabel(cand.Title, cand.SessionID))
-		titleCount[san]++
-		if titleCount[san] == 1 {
-			bySessTitle[san] = cand
-		} else {
-			delete(bySessTitle, san)
-		}
-		rawT := strings.ToLower(strings.TrimSpace(cand.Title))
-		if rawT != "" {
-			rawTitleCount[rawT]++
-			if rawTitleCount[rawT] == 1 {
-				bySessRawTitle[rawT] = cand
-			} else {
-				delete(bySessRawTitle, rawT)
-			}
-		}
-	}
-
-	var out []protocol.ContextAttachment
-	seenSessions := make(map[string]bool)
-	addSession := func(id, title string) {
-		id = strings.TrimSpace(id)
-		if id == "" || seenSessions[id] {
-			return
-		}
-		title = strings.TrimSpace(title)
-		if title == "" {
-			if cand, ok := bySessID[strings.ToLower(id)]; ok {
-				title = strings.TrimSpace(cand.Title)
-			}
-		}
-		if title == "" {
-			title = id
-		}
-		seenSessions[id] = true
-		out = append(out, protocol.ContextAttachment{
-			Kind:    protocol.ContextAttachmentSession,
-			Path:    id,
-			Content: title,
-		})
-	}
-
-	// 1. Resolve bracketed @[...] session mentions and mask matched spans so inner words
-	// cannot falsely match @file mentions.
-	remaining := []byte(text)
-	for pos := 0; pos < len(text); {
-		rel := strings.Index(text[pos:], "@[")
-		if rel < 0 {
-			break
-		}
-		start := pos + rel
-		if start > 0 {
-			prevRune, _ := utf8.DecodeLastRuneInString(text[:start])
-			if !unicode.IsSpace(prevRune) && !strings.ContainsRune("([{,;:", prevRune) {
-				pos = start + 2
-				continue
-			}
-		}
-		closeRel := strings.IndexByte(text[start+2:], ']')
-		if closeRel < 0 {
-			break
-		}
-		end := start + 2 + closeRel + 1
-		tok := text[start:end]
-		inner := text[start+2 : end-1]
-		matched := false
-
-		if picked, ok := app.composerPickedSessions[tok]; ok && strings.TrimSpace(picked.SessionID) != "" {
-			addSession(picked.SessionID, picked.Title)
-			matched = true
-		} else {
-			innerSanLower := strings.ToLower(sanitizeSessionMentionLabel(inner, ""))
-			innerRawLower := strings.ToLower(strings.TrimSpace(inner))
-			switch {
-			case innerSanLower != "" && bySessLabel[innerSanLower].SessionID != "":
-				cand := bySessLabel[innerSanLower]
-				addSession(cand.SessionID, cand.Title)
-				matched = true
-			case innerSanLower != "" && bySessTitle[innerSanLower].SessionID != "":
-				cand := bySessTitle[innerSanLower]
-				addSession(cand.SessionID, cand.Title)
-				matched = true
-			case innerRawLower != "" && bySessRawTitle[innerRawLower].SessionID != "":
-				cand := bySessRawTitle[innerRawLower]
-				addSession(cand.SessionID, cand.Title)
-				matched = true
-			case innerRawLower != "" && bySessID[innerRawLower].SessionID != "":
-				cand := bySessID[innerRawLower]
-				addSession(cand.SessionID, cand.Title)
-				matched = true
-			}
-		}
-
-		if matched {
-			for i := start; i < end; i++ {
-				remaining[i] = ' '
-			}
-		}
-		pos = end
-	}
-
-	// Build workspace file index early so both quoted @"..." and unquoted @file mentions share it.
-	files, _ := app.candidateWorkspaceFiles(th)
-	knownExact := make(map[string]string, len(files)+len(app.composerPickedFiles))
-	byBase := make(map[string]string, len(files))
-	baseCount := make(map[string]int, len(files))
-
-	register := func(fp string) {
-		clean := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(fp), "\\", "/"), "./")
-		if clean == "" {
-			return
-		}
-		knownExact[clean] = clean
-		b := path.Base(clean)
-		baseCount[b]++
-		if baseCount[b] == 1 {
-			byBase[b] = clean
-		} else {
-			delete(byBase, b)
-		}
-	}
-	for fp := range app.composerPickedFiles {
-		register(fp)
-	}
-	for _, fp := range files {
-		register(fp)
-	}
-
-	seenFiles := make(map[string]bool)
-	addFileAttachment := func(matched string) {
-		matched = strings.TrimSpace(matched)
-		if matched == "" || seenFiles[matched] {
-			return
-		}
-		seenFiles[matched] = true
-		out = append(out, protocol.ContextAttachment{
-			Kind: protocol.ContextAttachmentFile,
-			Path: matched,
-		})
-	}
-
-	// 1.5. Resolve quoted @"..." file mentions (supporting filenames with spaces and CJK)
-	// before whitespace splitting, masking matched spans just like @[session].
-	remStr := string(remaining)
-	for pos := 0; pos < len(remStr); {
-		rel := strings.Index(remStr[pos:], "@\"")
-		if rel < 0 {
-			break
-		}
-		start := pos + rel
-		if start > 0 {
-			prevRune, _ := utf8.DecodeLastRuneInString(remStr[:start])
-			if !unicode.IsSpace(prevRune) && !strings.ContainsRune("([{,;:", prevRune) {
-				pos = start + 2
-				continue
-			}
-		}
-		closeRel := strings.IndexByte(remStr[start+2:], '"')
-		if closeRel < 0 {
-			break
-		}
-		end := start + 2 + closeRel + 1
-		inner := remStr[start+2 : end-1]
-		if !strings.ContainsAny(inner, "\r\n") {
-			clean := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(inner), "\\", "/"), "./")
-			matched := ""
-			if clean != "" {
-				if exact, ok := knownExact[clean]; ok {
-					matched = exact
-				} else if uniq, ok := byBase[clean]; ok {
-					matched = uniq
-				} else if !strings.HasPrefix(clean, "../") && clean != ".." && hasRecognizedFileExtension(path.Base(clean)) {
-					matched = clean
-				}
-			}
-			if matched != "" {
-				addFileAttachment(matched)
-				for i := start; i < end; i++ {
-					remaining[i] = ' '
-				}
-			}
-		}
-		pos = end
-	}
-
-	// 1.75. Resolve standalone @<role> mentions against configured & available non-default
-	// host roles after masking @[session] and @"..." spans and before parsing @file mentions.
-	delegatableRoles := protocol.DelegatableRoles(app.rolesForHost(app.composerRoleHostID(th)))
-	if len(delegatableRoles) > 0 {
-		roleByName := make(map[string]protocol.ResolvedModelRole, len(delegatableRoles))
-		for _, r := range delegatableRoles {
-			roleByName[protocol.CanonicalRoleName(r.Name)] = r
-		}
-		seenRoles := make(map[string]bool, len(delegatableRoles))
-		roleScan := string(remaining)
-		for pos := 0; pos < len(roleScan); {
-			rel := strings.IndexByte(roleScan[pos:], '@')
-			if rel < 0 {
-				break
-			}
-			atIdx := pos + rel
-			// Skip any unmatched single-line @[...] or @"..." spans so inner text cannot match @role.
-			if atIdx+1 < len(roleScan) && (roleScan[atIdx+1] == '[' || roleScan[atIdx+1] == '"') {
-				closeCh := byte(']')
-				if roleScan[atIdx+1] == '"' {
-					closeCh = '"'
-				}
-				if closeRel := strings.IndexByte(roleScan[atIdx+2:], closeCh); closeRel >= 0 &&
-					!strings.ContainsAny(roleScan[atIdx+2:atIdx+2+closeRel], "\r\n") {
-					pos = atIdx + 2 + closeRel + 1
-					continue
-				}
-			}
-			if atIdx > 0 {
-				prevRune, _ := utf8.DecodeLastRuneInString(roleScan[:atIdx])
-				if !isValidRoleMentionPrefixRune(prevRune) {
-					pos = atIdx + 1
-					continue
-				}
-			}
-			slugStart := atIdx + 1
-			slugEnd := slugStart
-			for slugEnd < len(roleScan) && isRoleMentionSlugByte(roleScan[slugEnd]) {
-				slugEnd++
-			}
-			if slugEnd == slugStart {
-				pos = atIdx + 1
-				continue
-			}
-			if slugEnd < len(roleScan) {
-				nextRune, _ := utf8.DecodeRuneInString(roleScan[slugEnd:])
-				if !isValidRoleMentionSuffixRune(nextRune) {
-					pos = slugEnd
-					continue
-				}
-			}
-			candSlug := protocol.CanonicalRoleName(roleScan[slugStart:slugEnd])
-			if role, ok := roleByName[candSlug]; ok {
-				if !seenRoles[role.Name] {
-					seenRoles[role.Name] = true
-					out = append(out, protocol.ContextAttachment{
-						Kind:    protocol.ContextAttachmentRole,
-						Path:    role.Name,
-						Content: protocol.FormatRoleTargetSummary(role.EffectiveTarget),
-					})
-				}
-				for i := atIdx; i < slugEnd; i++ {
-					remaining[i] = ' '
-				}
-			}
-			pos = slugEnd
-		}
-	}
-
-	// 2. Resolve unbracketed @<sessionID> mentions against current project siblings.
-	fields := strings.Fields(string(remaining))
-	consumedField := make([]bool, len(fields))
-	for i, field := range fields {
-		if !strings.HasPrefix(field, "@") || len(field) < 2 {
-			continue
-		}
-		raw := strings.TrimPrefix(field, "@")
-		for _, candStr := range []string{raw, strings.TrimRight(raw, ",.;:!?)]}")} {
-			if candStr == "" {
-				continue
-			}
-			if cand, ok := bySessID[strings.ToLower(candStr)]; ok {
-				addSession(cand.SessionID, cand.Title)
-				consumedField[i] = true
-				break
-			}
-		}
-	}
-
-	// 3. Resolve unquoted @file mentions against picked files, workspace indexes, and diff files.
-	for i, field := range fields {
-		if consumedField[i] || !strings.HasPrefix(field, "@") || len(field) < 2 {
-			continue
-		}
-		raw := strings.TrimPrefix(field, "@")
-		candidates := []string{raw, strings.TrimRight(raw, ",.;:!?)]}")}
-		matched := ""
-		for _, cand := range candidates {
-			cand = strings.TrimPrefix(strings.ReplaceAll(cand, "\\", "/"), "./")
-			if cand == "" {
-				continue
-			}
-			if exact, ok := knownExact[cand]; ok {
-				matched = exact
-				break
-			}
-			if uniq, ok := byBase[cand]; ok {
-				matched = uniq
-				break
-			}
-		}
-		addFileAttachment(matched)
-	}
-	return out
+	lookup, _ := app.buildComposerMentionLookup(th)
+	_, atts := protocol.FindMentionSpans(text, lookup)
+	return atts
 }
 
 func formatContextAttachmentChips(atts []protocol.ContextAttachment) []string {
@@ -1853,10 +1508,7 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 									}
 
 									if it.Kind == composerACFiles {
-										glyphCol := s.Palette.TextMuted
-										if it.Modified || isSel {
-											glyphCol = s.Palette.Accent
-										}
+										glyphCol := mentionColorForKind(curSpec, protocol.MentionKindFile)
 										ui.Text("◫").Style(s.FontSize(11), s.NoShrink(true), s.TextColor(glyphCol))
 										ui.Text(it.Primary).
 											Style(s.FontSize(12), s.FontWeight(s.Bold), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.Text))
@@ -1937,7 +1589,7 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 								}
 
 								if sessionCount > 0 {
-									renderSectionHeader("composer-ac-section-sessions", "◈", s.Palette.Accent, m.AutocompleteSessionsSection(), sessionCount)
+									renderSectionHeader("composer-ac-section-sessions", "◈", mentionColorForKind(curSpec, protocol.MentionKindSession), m.AutocompleteSessionsSection(), sessionCount)
 									for i := 0; i < sessionCount; i++ {
 										renderItemRow(i, items[i])
 									}
@@ -1948,7 +1600,7 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 								}
 
 								if roleCount > 0 {
-									renderSectionHeader("composer-ac-section-roles", "✦", s.Palette.Accent, m.AutocompleteSectionRoles(), roleCount)
+									renderSectionHeader("composer-ac-section-roles", "✦", mentionColorForKind(curSpec, protocol.MentionKindRole), m.AutocompleteSectionRoles(), roleCount)
 									for i := roleStart; i < fileStart; i++ {
 										renderItemRow(i, items[i])
 									}
@@ -1964,7 +1616,7 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 
 								if fileCount > 0 {
 									if app.composerACHasSiblingSessions || app.composerACHasRoles {
-										renderSectionHeader("composer-ac-section-files", "◫", s.Palette.TextMuted, m.AutocompleteFilesSection(), fileCount)
+										renderSectionHeader("composer-ac-section-files", "◫", mentionColorForKind(curSpec, protocol.MentionKindFile), m.AutocompleteFilesSection(), fileCount)
 									}
 									for i := fileStart; i < len(items); i++ {
 										renderItemRow(i, items[i])

@@ -983,6 +983,53 @@ enum class SkeinStringKey(val id: String) {
     USAGE_MODEL_META("usage_model_meta"),
     USAGE_MODEL_UNKNOWN("usage_model_unknown"),
     USAGE_PROJECT_UNKNOWN("usage_project_unknown"),
+    USAGE_QUOTA_AGE_DAYS("usage_quota_age_days"),
+    USAGE_QUOTA_AGE_HOURS("usage_quota_age_hours"),
+    USAGE_QUOTA_AGE_JUST_NOW("usage_quota_age_just_now"),
+    USAGE_QUOTA_AGE_MINUTES("usage_quota_age_minutes"),
+    USAGE_QUOTA_AUTH_HINT_AGY("usage_quota_auth_hint_agy"),
+    USAGE_QUOTA_AUTH_HINT_CODEX("usage_quota_auth_hint_codex"),
+    USAGE_QUOTA_AUTH_HINT_GENERIC("usage_quota_auth_hint_generic"),
+    USAGE_QUOTA_AUTH_HINT_OMP("usage_quota_auth_hint_omp"),
+    USAGE_QUOTA_COPIED_CMD("usage_quota_copied_cmd"),
+    USAGE_QUOTA_COPY_CMD("usage_quota_copy_cmd"),
+    USAGE_QUOTA_CREDITS_BALANCE("usage_quota_credits_balance"),
+    USAGE_QUOTA_CREDITS_UNLIMITED("usage_quota_credits_unlimited"),
+    USAGE_QUOTA_EMPTY_WINDOWS("usage_quota_empty_windows"),
+    USAGE_QUOTA_ERROR_PREFIX("usage_quota_error_prefix"),
+    USAGE_QUOTA_EXHAUSTED("usage_quota_exhausted"),
+    USAGE_QUOTA_GROUP_CLAUDE_GPT("usage_quota_group_claude_gpt"),
+    USAGE_QUOTA_GROUP_GEMINI("usage_quota_group_gemini"),
+    USAGE_QUOTA_LEFT_PCT("usage_quota_left_pct"),
+    USAGE_QUOTA_LIVE_BADGE("usage_quota_live_badge"),
+    USAGE_QUOTA_LOADING("usage_quota_loading"),
+    USAGE_QUOTA_PROVENANCE("usage_quota_provenance"),
+    USAGE_QUOTA_RAIL_COLLAPSED("usage_quota_rail_collapsed"),
+    USAGE_QUOTA_RAIL_COLLAPSED_ONE("usage_quota_rail_collapsed_one"),
+    USAGE_QUOTA_REFRESH_BTN("usage_quota_refresh_btn"),
+    USAGE_QUOTA_REFRESHING("usage_quota_refreshing"),
+    USAGE_QUOTA_RESET_CREDITS("usage_quota_reset_credits"),
+    USAGE_QUOTA_RESET_IN("usage_quota_reset_in"),
+    USAGE_QUOTA_RESET_PENDING("usage_quota_reset_pending"),
+    USAGE_QUOTA_RETRY("usage_quota_retry"),
+    USAGE_QUOTA_SECTION_TITLE("usage_quota_section_title"),
+    USAGE_QUOTA_STALE_BADGE("usage_quota_stale_badge"),
+    USAGE_QUOTA_STALE_READ_ERROR("usage_quota_stale_read_error"),
+    USAGE_QUOTA_STALE_WITH_AGE("usage_quota_stale_with_age"),
+    USAGE_QUOTA_STATUS_AUTH_REQUIRED("usage_quota_status_auth_required"),
+    USAGE_QUOTA_STATUS_ERROR("usage_quota_status_error"),
+    USAGE_QUOTA_STATUS_NOT_SIGNED_IN("usage_quota_status_not_signed_in"),
+    USAGE_QUOTA_STATUS_UNAVAILABLE("usage_quota_status_unavailable"),
+    USAGE_QUOTA_STATUS_UNSUPPORTED("usage_quota_status_unsupported"),
+    USAGE_QUOTA_UNAVAILABLE_BODY("usage_quota_unavailable_body"),
+    USAGE_QUOTA_UNIT_LEFT("usage_quota_unit_left"),
+    USAGE_QUOTA_UNLIMITED("usage_quota_unlimited"),
+    USAGE_QUOTA_UNSUPPORTED_BODY("usage_quota_unsupported_body"),
+    USAGE_QUOTA_UNSUPPORTED_FOOTNOTE("usage_quota_unsupported_footnote"),
+    USAGE_QUOTA_WINDOW_5H("usage_quota_window_5h"),
+    USAGE_QUOTA_WINDOW_MONTHLY("usage_quota_window_monthly"),
+    USAGE_QUOTA_WINDOW_SPEND("usage_quota_window_spend"),
+    USAGE_QUOTA_WINDOW_WEEKLY("usage_quota_window_weekly"),
     USAGE_RANGE_30D("usage_range_30d"),
     USAGE_RANGE_7D("usage_range_7d"),
     USAGE_RANGE_ALL("usage_range_all"),
@@ -2025,6 +2072,53 @@ object SkeinStr {
     const val usage_model_meta: String = "usage_model_meta"
     const val usage_model_unknown: String = "usage_model_unknown"
     const val usage_project_unknown: String = "usage_project_unknown"
+    const val usage_quota_age_days: String = "usage_quota_age_days"
+    const val usage_quota_age_hours: String = "usage_quota_age_hours"
+    const val usage_quota_age_just_now: String = "usage_quota_age_just_now"
+    const val usage_quota_age_minutes: String = "usage_quota_age_minutes"
+    const val usage_quota_auth_hint_agy: String = "usage_quota_auth_hint_agy"
+    const val usage_quota_auth_hint_codex: String = "usage_quota_auth_hint_codex"
+    const val usage_quota_auth_hint_generic: String = "usage_quota_auth_hint_generic"
+    const val usage_quota_auth_hint_omp: String = "usage_quota_auth_hint_omp"
+    const val usage_quota_copied_cmd: String = "usage_quota_copied_cmd"
+    const val usage_quota_copy_cmd: String = "usage_quota_copy_cmd"
+    const val usage_quota_credits_balance: String = "usage_quota_credits_balance"
+    const val usage_quota_credits_unlimited: String = "usage_quota_credits_unlimited"
+    const val usage_quota_empty_windows: String = "usage_quota_empty_windows"
+    const val usage_quota_error_prefix: String = "usage_quota_error_prefix"
+    const val usage_quota_exhausted: String = "usage_quota_exhausted"
+    const val usage_quota_group_claude_gpt: String = "usage_quota_group_claude_gpt"
+    const val usage_quota_group_gemini: String = "usage_quota_group_gemini"
+    const val usage_quota_left_pct: String = "usage_quota_left_pct"
+    const val usage_quota_live_badge: String = "usage_quota_live_badge"
+    const val usage_quota_loading: String = "usage_quota_loading"
+    const val usage_quota_provenance: String = "usage_quota_provenance"
+    const val usage_quota_rail_collapsed: String = "usage_quota_rail_collapsed"
+    const val usage_quota_rail_collapsed_one: String = "usage_quota_rail_collapsed_one"
+    const val usage_quota_refresh_btn: String = "usage_quota_refresh_btn"
+    const val usage_quota_refreshing: String = "usage_quota_refreshing"
+    const val usage_quota_reset_credits: String = "usage_quota_reset_credits"
+    const val usage_quota_reset_in: String = "usage_quota_reset_in"
+    const val usage_quota_reset_pending: String = "usage_quota_reset_pending"
+    const val usage_quota_retry: String = "usage_quota_retry"
+    const val usage_quota_section_title: String = "usage_quota_section_title"
+    const val usage_quota_stale_badge: String = "usage_quota_stale_badge"
+    const val usage_quota_stale_read_error: String = "usage_quota_stale_read_error"
+    const val usage_quota_stale_with_age: String = "usage_quota_stale_with_age"
+    const val usage_quota_status_auth_required: String = "usage_quota_status_auth_required"
+    const val usage_quota_status_error: String = "usage_quota_status_error"
+    const val usage_quota_status_not_signed_in: String = "usage_quota_status_not_signed_in"
+    const val usage_quota_status_unavailable: String = "usage_quota_status_unavailable"
+    const val usage_quota_status_unsupported: String = "usage_quota_status_unsupported"
+    const val usage_quota_unavailable_body: String = "usage_quota_unavailable_body"
+    const val usage_quota_unit_left: String = "usage_quota_unit_left"
+    const val usage_quota_unlimited: String = "usage_quota_unlimited"
+    const val usage_quota_unsupported_body: String = "usage_quota_unsupported_body"
+    const val usage_quota_unsupported_footnote: String = "usage_quota_unsupported_footnote"
+    const val usage_quota_window_5h: String = "usage_quota_window_5h"
+    const val usage_quota_window_monthly: String = "usage_quota_window_monthly"
+    const val usage_quota_window_spend: String = "usage_quota_window_spend"
+    const val usage_quota_window_weekly: String = "usage_quota_window_weekly"
     const val usage_range_30d: String = "usage_range_30d"
     const val usage_range_7d: String = "usage_range_7d"
     const val usage_range_all: String = "usage_range_all"
@@ -2166,7 +2260,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1030) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1077) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -3146,6 +3240,53 @@ object SkeinStringCatalog {
         put("usage_model_meta", "%1\$d turns · In %2\$s · Out %3\$s")
         put("usage_model_unknown", "Unknown Model")
         put("usage_project_unknown", "Unnamed Project")
+        put("usage_quota_age_days", "%1\$dd ago")
+        put("usage_quota_age_hours", "%1\$dh ago")
+        put("usage_quota_age_just_now", "Just now")
+        put("usage_quota_age_minutes", "%1\$dm ago")
+        put("usage_quota_auth_hint_agy", "Sign in to Antigravity on the host to view subscription quotas.")
+        put("usage_quota_auth_hint_codex", "Run codex login on the host to view subscription quotas.")
+        put("usage_quota_auth_hint_generic", "Sign in to this harness on the host, then refresh.")
+        put("usage_quota_auth_hint_omp", "Run omp login on the host to view subscription quotas.")
+        put("usage_quota_copied_cmd", "Copied %1\$s")
+        put("usage_quota_copy_cmd", "Copy %1\$s")
+        put("usage_quota_credits_balance", "Credits %1\$s")
+        put("usage_quota_credits_unlimited", "Unlimited credits")
+        put("usage_quota_empty_windows", "No active quota windows reported.")
+        put("usage_quota_error_prefix", "Could not load subscription quotas: %1\$s")
+        put("usage_quota_exhausted", "Exhausted")
+        put("usage_quota_group_claude_gpt", "Claude & GPT Models")
+        put("usage_quota_group_gemini", "Gemini Models")
+        put("usage_quota_left_pct", "%1\$s%% left")
+        put("usage_quota_live_badge", "Live")
+        put("usage_quota_loading", "Checking subscription quotas…")
+        put("usage_quota_provenance", "Via local harness CLIs · No direct OAuth APIs")
+        put("usage_quota_rail_collapsed", "%1\$d harnesses need attention")
+        put("usage_quota_rail_collapsed_one", "1 harness needs attention")
+        put("usage_quota_refresh_btn", "Refresh")
+        put("usage_quota_refreshing", "Refreshing…")
+        put("usage_quota_reset_credits", "%1\$d reset credits")
+        put("usage_quota_reset_in", "Resets in %1\$s")
+        put("usage_quota_reset_pending", "Reset passed · refresh")
+        put("usage_quota_retry", "Retry")
+        put("usage_quota_section_title", "Subscription Quotas")
+        put("usage_quota_stale_badge", "Cached")
+        put("usage_quota_stale_read_error", "Showing cached quota (%1\$s)")
+        put("usage_quota_stale_with_age", "Cached · %1\$s")
+        put("usage_quota_status_auth_required", "Sign in required")
+        put("usage_quota_status_error", "Unavailable")
+        put("usage_quota_status_not_signed_in", "Not signed in")
+        put("usage_quota_status_unavailable", "Not installed")
+        put("usage_quota_status_unsupported", "Not supported")
+        put("usage_quota_unavailable_body", "%1\$s CLI was not detected on this host.")
+        put("usage_quota_unit_left", "left")
+        put("usage_quota_unlimited", "Unlimited")
+        put("usage_quota_unsupported_body", "%1\$s does not expose subscription quota queries through its local CLI.")
+        put("usage_quota_unsupported_footnote", "CLI quota queries unavailable for %1\$s.")
+        put("usage_quota_window_5h", "5h")
+        put("usage_quota_window_monthly", "Monthly")
+        put("usage_quota_window_spend", "Spending limit")
+        put("usage_quota_window_weekly", "Weekly")
         put("usage_range_30d", "30d")
         put("usage_range_7d", "7d")
         put("usage_range_all", "All")
@@ -3157,7 +3298,7 @@ object SkeinStringCatalog {
         put("usage_session_meta", "%1\$s · %2\$d turns")
         put("usage_settings_row_subtitle", "Local models, tokens, and estimated cost")
         put("usage_settings_row_title", "Usage & Spend")
-        put("usage_subtitle", "Local Skein activity · No external billing APIs")
+        put("usage_subtitle", "Local Skein session usage and harness quotas")
         put("usage_title", "Usage")
         put("where_back", "Back")
         put("where_branch_current", "Current")
@@ -3199,7 +3340,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1030) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1077) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4179,6 +4320,53 @@ object SkeinStringCatalog {
         put("usage_model_meta", "%1\$d 轮 · 输入 %2\$s · 输出 %3\$s")
         put("usage_model_unknown", "未知模型")
         put("usage_project_unknown", "未命名项目")
+        put("usage_quota_age_days", "%1\$d天前")
+        put("usage_quota_age_hours", "%1\$d小时前")
+        put("usage_quota_age_just_now", "刚刚")
+        put("usage_quota_age_minutes", "%1\$d分钟前")
+        put("usage_quota_auth_hint_agy", "请在主机登录 Antigravity 后查看订阅额度。")
+        put("usage_quota_auth_hint_codex", "请在主机运行 codex login 登录后查看订阅额度。")
+        put("usage_quota_auth_hint_generic", "请在主机登录该引擎后刷新查看。")
+        put("usage_quota_auth_hint_omp", "请在主机运行 omp login 登录后查看订阅额度。")
+        put("usage_quota_copied_cmd", "已复制 %1\$s")
+        put("usage_quota_copy_cmd", "复制 %1\$s")
+        put("usage_quota_credits_balance", "余额 %1\$s")
+        put("usage_quota_credits_unlimited", "无限额度")
+        put("usage_quota_empty_windows", "暂未返回有效的额度窗口。")
+        put("usage_quota_error_prefix", "无法查询订阅额度：%1\$s")
+        put("usage_quota_exhausted", "已耗尽")
+        put("usage_quota_group_claude_gpt", "Claude 与 GPT 模型")
+        put("usage_quota_group_gemini", "Gemini 模型")
+        put("usage_quota_left_pct", "剩余 %1\$s%%")
+        put("usage_quota_live_badge", "实时")
+        put("usage_quota_loading", "正在查询订阅剩余额度…")
+        put("usage_quota_provenance", "仅通过本机 CLI 查询 · 不直连 OAuth 接口")
+        put("usage_quota_rail_collapsed", "%1\$d 个引擎待登录或重试")
+        put("usage_quota_rail_collapsed_one", "1 个引擎待登录或重试")
+        put("usage_quota_refresh_btn", "刷新")
+        put("usage_quota_refreshing", "刷新中…")
+        put("usage_quota_reset_credits", "%1\$d 次重置额度")
+        put("usage_quota_reset_in", "%1\$s 后重置")
+        put("usage_quota_reset_pending", "已过重置时间 · 待刷新")
+        put("usage_quota_retry", "重试")
+        put("usage_quota_section_title", "订阅剩余额度")
+        put("usage_quota_stale_badge", "缓存")
+        put("usage_quota_stale_read_error", "当前显示缓存额度（%1\$s）")
+        put("usage_quota_stale_with_age", "缓存 · %1\$s")
+        put("usage_quota_status_auth_required", "需要登录")
+        put("usage_quota_status_error", "查询失败")
+        put("usage_quota_status_not_signed_in", "未登录")
+        put("usage_quota_status_unavailable", "未安装")
+        put("usage_quota_status_unsupported", "暂不支持")
+        put("usage_quota_unavailable_body", "当前主机未检测到 %1\$s 命令行工具。")
+        put("usage_quota_unit_left", "剩余")
+        put("usage_quota_unlimited", "无限制")
+        put("usage_quota_unsupported_body", "%1\$s 的本地命令行暂未提供订阅额度查询接口。")
+        put("usage_quota_unsupported_footnote", "%1\$s 暂不支持本机 CLI 额度查询。")
+        put("usage_quota_window_5h", "5 小时")
+        put("usage_quota_window_monthly", "每月")
+        put("usage_quota_window_spend", "消费限额")
+        put("usage_quota_window_weekly", "每周")
         put("usage_range_30d", "30天")
         put("usage_range_7d", "7天")
         put("usage_range_all", "全部")
@@ -4190,7 +4378,7 @@ object SkeinStringCatalog {
         put("usage_session_meta", "%1\$s · %2\$d 轮")
         put("usage_settings_row_subtitle", "统计本地模型、Token 消耗与估算花费")
         put("usage_settings_row_title", "用量与花费")
-        put("usage_subtitle", "仅统计本地通过 Skein 使用的记录，不请求外部余额接口")
+        put("usage_subtitle", "本地会话用量与本机引擎订阅额度")
         put("usage_title", "用量统计")
         put("where_back", "返回")
         put("where_branch_current", "当前")

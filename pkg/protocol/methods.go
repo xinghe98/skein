@@ -56,6 +56,7 @@ const (
 	MethodRolesSet  = "roles.set"
 
 	MethodUsageSummary = "usage.summary"
+	MethodUsageQuotas  = "usage.quotas"
 
 	MethodMemoryList   = "memory.list"
 	MethodMemoryUpsert = "memory.upsert"
@@ -107,6 +108,7 @@ const (
 	NotifyRolesUpdated       = "roles.updated"
 	NotifyProjectUpdated     = "project.updated"
 	NotifyAppUpdateAvailable = "app.update_available"
+	NotifyUsageQuotasUpdated = "usage.quotas_updated"
 )
 
 // SubscribeEventsParams subscribes the connection to canonical events with seq > AfterSeq.

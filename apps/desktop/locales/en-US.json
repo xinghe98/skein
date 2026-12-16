@@ -1748,9 +1748,9 @@
   "@settingsPageUsage": {
     "description": "Settings navigation item and page title for local Skein usage statistics."
   },
-  "settingsPageUsageDesc": "Local usage recorded by Skein · No external billing APIs",
+  "settingsPageUsageDesc": "Local usage recorded by Skein & harness subscription quotas",
   "@settingsPageUsageDesc": {
-    "description": "Subtitle on the Usage settings page clarifying purely local aggregation."
+    "description": "Subtitle on the Usage settings page clarifying local Skein usage recording and harness subscription quotas."
   },
   "actionDescUsageOpen": "Open Usage & Spend",
   "@actionDescUsageOpen": {
@@ -1759,6 +1759,10 @@
   "usageRefreshBtn": "Refresh",
   "@usageRefreshBtn": {
     "description": "Button label to reload local usage statistics."
+  },
+  "usageRefreshAllTooltip": "Refresh usage and quotas",
+  "@usageRefreshAllTooltip": {
+    "description": "Tooltip on the Usage page header refresh button clarifying that it reloads both local usage and subscription quotas."
   },
   "usageRangeToday": "Today",
   "@usageRangeToday": {
@@ -1964,9 +1968,241 @@
   "@usageJumpToSessionHint": {
     "description": "Tooltip on clickable recent session rows."
   },
-  "usageFootnote": "Aggregated strictly from local Skein turn logs. Uses harness-reported USD cost first; unreported turns are automatically calculated from synced public model input/output pricing with local cache and offline fallback.",
+  "usageFootnote": "Aggregated strictly from local Skein turn logs. Reported provider costs are preferred; missing turns use public online per-model input/output pricing with local cache and offline fallback.",
   "@usageFootnote": {
     "description": "Transparency footnote at the bottom of the Usage page."
+  },
+  "usageQuotasTitle": "Subscription Quotas",
+  "@usageQuotasTitle": {
+    "description": "Section title for live subscription remaining quotas queried through local harness logins."
+  },
+  "usageQuotasSubtitle": "Via local harness CLIs · No direct OAuth APIs",
+  "@usageQuotasSubtitle": {
+    "description": "Provenance subtitle clarifying that subscription quotas are queried exclusively through local harness CLIs."
+  },
+  "usageQuotasRefreshLabel": "Refresh quotas",
+  "@usageQuotasRefreshLabel": {
+    "description": "Accessible label and tooltip for the dedicated subscription quotas refresh button."
+  },
+  "usageQuotasLoading": "Checking subscription quotas…",
+  "@usageQuotasLoading": {
+    "description": "Status text shown while fetching subscription quota snapshots from connected hosts."
+  },
+  "usageQuotasEntryLoading": "Probing local harness…",
+  "@usageQuotasEntryLoading": {
+    "description": "Inline status inside a quota card while the host is probing that harness."
+  },
+  "usageQuotasErrorPrefix": "Failed to load subscription quotas: {err}",
+  "@usageQuotasErrorPrefix": {
+    "description": "Error banner message when usage.quotas fails.",
+    "placeholders": {
+      "err": { "type": "String" }
+    }
+  },
+  "usageQuotasEmpty": "No installed harnesses with quota reporting were found on this host.",
+  "@usageQuotasEmpty": {
+    "description": "Empty state shown when no visible quota entries are returned."
+  },
+  "usageQuotasStatusCached": "Cached",
+  "@usageQuotasStatusCached": {
+    "description": "Badge indicating a quota card is displaying a cached reading."
+  },
+  "usageQuotasStaleWarning": "Showing cached reading · Latest probe failed: {err}",
+  "@usageQuotasStaleWarning": {
+    "description": "Inline warning banner inside a cached quota card when the latest background probe errored.",
+    "placeholders": {
+      "err": { "type": "String" }
+    }
+  },
+  "usageQuotasRemainingPercent": "{pct}% left",
+  "@usageQuotasRemainingPercent": {
+    "description": "Remaining quota percentage label for a rolling window.",
+    "placeholders": {
+      "pct": { "type": "String" }
+    }
+  },
+  "usageQuotasUnlimited": "Unlimited",
+  "@usageQuotasUnlimited": {
+    "description": "Quota label shown when a window has no numeric cap."
+  },
+  "usageQuotasResetPending": "Reset passed · refresh",
+  "@usageQuotasResetPending": {
+    "description": "Status shown when a cached window reset timestamp has elapsed without a fresh probe."
+  },
+  "usageQuotasResetsIn": "Resets in {countdown}",
+  "@usageQuotasResetsIn": {
+    "description": "Countdown caption below a quota window progress bar.",
+    "placeholders": {
+      "countdown": { "type": "String" }
+    }
+  },
+  "usageQuotasWindow5h": "5h",
+  "@usageQuotasWindow5h": {
+    "description": "Label for a 5-hour rolling quota window."
+  },
+  "usageQuotasWindow7d": "7d",
+  "@usageQuotasWindow7d": {
+    "description": "Label for a 7-day rolling quota window."
+  },
+  "usageQuotasWindowWeekly": "Weekly",
+  "@usageQuotasWindowWeekly": {
+    "description": "Label for a weekly rolling quota window."
+  },
+  "usageQuotasWindowMonthly": "Monthly",
+  "@usageQuotasWindowMonthly": {
+    "description": "Label for a monthly rolling quota window."
+  },
+  "usageQuotasWindowSpend": "Spending limit",
+  "@usageQuotasWindowSpend": {
+    "description": "Label for a subscription spending limit window."
+  },
+  "usageQuotasWindowGeneric": "Quota",
+  "@usageQuotasWindowGeneric": {
+    "description": "Fallback label when a quota window has no label."
+  },
+  "usageQuotasNoWindows": "No active rate-limit windows reported.",
+  "@usageQuotasNoWindows": {
+    "description": "Fallback card body when a ready quota entry contains zero windows."
+  },
+  "usageQuotasCreditsUnlimited": "Unlimited credits",
+  "@usageQuotasCreditsUnlimited": {
+    "description": "Footer chip shown when an account reports unlimited extra credits."
+  },
+  "usageQuotasCreditsBalance": "Credits: {balance}",
+  "@usageQuotasCreditsBalance": {
+    "description": "Footer chip displaying remaining extra credits balance.",
+    "placeholders": {
+      "balance": { "type": "String" }
+    }
+  },
+  "usageQuotasResetCreditsAvail": "{count, plural, one {# reset credit} other {# reset credits}}",
+  "@usageQuotasResetCreditsAvail": {
+    "description": "Footer chip displaying available rate-limit reset credits.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "usageQuotasAuthRequiredDesc": "{harness} is not signed in on this host.",
+  "@usageQuotasAuthRequiredDesc": {
+    "description": "Explanation shown inside a quota card when the local harness CLI requires login.",
+    "placeholders": {
+      "harness": { "type": "String" }
+    }
+  },
+  "usageQuotasAuthLoginHint": "Sign in via terminal: {cmd}",
+  "@usageQuotasAuthLoginHint": {
+    "description": "CLI command hint instructing the user how to authenticate the harness locally.",
+    "placeholders": {
+      "cmd": { "type": "String" }
+    }
+  },
+  "usageQuotasUnsupportedDroid": "Droid CLI does not expose a headless quota command, and Skein does not call OAuth APIs directly. Run /limits inside Droid to inspect subscription limits.",
+  "@usageQuotasUnsupportedDroid": {
+    "description": "Honest explanation shown when filtering subscription quotas to Droid."
+  },
+  "usageQuotasUnsupportedOpenCode": "OpenCode CLI does not expose a headless quota command, and Skein does not call OAuth APIs directly. Check remaining limits in your provider's Web Console.",
+  "@usageQuotasUnsupportedOpenCode": {
+    "description": "Honest explanation shown when filtering subscription quotas to OpenCode."
+  },
+  "usageQuotasUnsupportedGeneric": "This harness CLI does not expose a headless quota command, and Skein does not call OAuth APIs directly.",
+  "@usageQuotasUnsupportedGeneric": {
+    "description": "Fallback honest explanation for harnesses that do not expose a headless quota query."
+  },
+  "usageQuotasUnavailableDesc": "{harness} is not installed or unavailable on this host.",
+  "@usageQuotasUnavailableDesc": {
+    "description": "Explanation shown when filtering subscription quotas to a harness unavailable on the host.",
+    "placeholders": {
+      "harness": { "type": "String" }
+    }
+  },
+  "usageQuotasEntryErrorFallback": "Unable to read quota from local harness.",
+  "@usageQuotasEntryErrorFallback": {
+    "description": "Fallback error text when an error-status quota entry has an empty error message."
+  },
+  "usageQuotasUnsupportedFootnote": "CLI quota queries unavailable for {harnesses}.",
+  "@usageQuotasUnsupportedFootnote": {
+    "description": "Subtle footnote below the quotas ledger listing harnesses without headless CLI quota queries.",
+    "placeholders": {
+      "harnesses": { "type": "String" }
+    }
+  },
+  "usageQuotasStatusLive": "Live",
+  "@usageQuotasStatusLive": {
+    "description": "Freshness label shown for a live-pushed quota reading received within the last minute."
+  },
+  "usageQuotasStatusCachedWithAge": "Cached · {age}",
+  "@usageQuotasStatusCachedWithAge": {
+    "description": "Freshness label shown for a stale cached quota reading together with its relative age.",
+    "placeholders": {
+      "age": { "type": "String" }
+    }
+  },
+  "usageQuotasStatusNotSignedIn": "Not signed in",
+  "@usageQuotasStatusNotSignedIn": {
+    "description": "Quiet status label in the compact quota action rail when a local harness CLI is not authenticated."
+  },
+  "usageQuotasStatusFailed": "Check failed",
+  "@usageQuotasStatusFailed": {
+    "description": "Compact error status label in the quota action rail when probing a local harness CLI failed."
+  },
+  "usageQuotasRetryBtn": "Retry",
+  "@usageQuotasRetryBtn": {
+    "description": "Action button label in the quota action rail to retry a failed quota check."
+  },
+  "usageQuotasUnitLeft": "left",
+  "@usageQuotasUnitLeft": {
+    "description": "Muted unit word paired with the remaining quota percentage value."
+  },
+  "usageQuotasExhausted": "Exhausted",
+  "@usageQuotasExhausted": {
+    "description": "Status label shown instead of 0% when a quota window has been exhausted."
+  },
+  "usageQuotasGroupGemini": "Gemini Models",
+  "@usageQuotasGroupGemini": {
+    "description": "Localized heading for the Gemini model quota group."
+  },
+  "usageQuotasGroupClaudeGPT": "Claude & GPT Models",
+  "@usageQuotasGroupClaudeGPT": {
+    "description": "Localized heading for the Claude and GPT model quota group."
+  },
+  "usageQuotasCopyCommandLabel": "Copy {cmd}",
+  "@usageQuotasCopyCommandLabel": {
+    "description": "Accessible label and tooltip for the clickable login command copy chip in the quota action rail.",
+    "placeholders": {
+      "cmd": { "type": "String" }
+    }
+  },
+  "usageQuotasCopiedCmdToast": "Copied {cmd}",
+  "@usageQuotasCopiedCmdToast": {
+    "description": "Toast confirmation shown after copying a harness login command from the quota action rail.",
+    "placeholders": {
+      "cmd": { "type": "String" }
+    }
+  },
+  "usageQuotasAgeJustNow": "Just now",
+  "@usageQuotasAgeJustNow": {
+    "description": "Freshness timestamp for a quota reading fetched under a minute ago."
+  },
+  "usageQuotasAgeMinutes": "{count}m ago",
+  "@usageQuotasAgeMinutes": {
+    "description": "Freshness timestamp in minutes for a quota reading.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "usageQuotasAgeHours": "{count}h ago",
+  "@usageQuotasAgeHours": {
+    "description": "Freshness timestamp in hours for a quota reading.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "usageQuotasAgeDays": "{count}d ago",
+  "@usageQuotasAgeDays": {
+    "description": "Freshness timestamp in days for a quota reading.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
   },
   "markdownLinkOpenDiff": "Open in Diff",
   "@markdownLinkOpenDiff": {

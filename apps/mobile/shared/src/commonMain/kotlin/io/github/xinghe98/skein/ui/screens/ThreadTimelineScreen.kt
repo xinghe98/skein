@@ -150,6 +150,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -218,6 +219,10 @@ import io.github.xinghe98.skein.ui.components.MASCOT_TIMELINE_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
 import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.MarkdownText
+import io.github.xinghe98.skein.ui.components.MentionAttachmentPill
+import io.github.xinghe98.skein.ui.components.MentionHighlightVisualTransformation
+import io.github.xinghe98.skein.ui.components.MentionLookup
+import io.github.xinghe98.skein.ui.components.MentionSpanKind
 import io.github.xinghe98.skein.ui.components.ModelEffortHarnessSheet
 import io.github.xinghe98.skein.ui.components.ParsedFileLink
 import io.github.xinghe98.skein.ui.components.PeerCard
@@ -242,7 +247,9 @@ import io.github.xinghe98.skein.ui.components.TimelineLiveStatusBar
 import io.github.xinghe98.skein.ui.components.TurnMetricsFooter
 import io.github.xinghe98.skein.ui.components.UserBubbleImageAttachmentStrip
 import io.github.xinghe98.skein.ui.components.WhereWorktreeSheet
+import io.github.xinghe98.skein.ui.components.buildComposerMentionLookup
 import io.github.xinghe98.skein.ui.components.buildSearchHighlightedText
+import io.github.xinghe98.skein.ui.components.buildUserBubbleAnnotatedText
 import io.github.xinghe98.skein.ui.components.collectRecentPreviewArtifactPaths
 import io.github.xinghe98.skein.ui.components.contextUsageFillColor
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
@@ -252,6 +259,7 @@ import io.github.xinghe98.skein.ui.components.enrichTriggerFromPeerMessage
 import io.github.xinghe98.skein.ui.components.extractFileMentions
 import io.github.xinghe98.skein.ui.components.extractSearchSnippet
 import io.github.xinghe98.skein.ui.components.fileExtensionLower
+import io.github.xinghe98.skein.ui.components.findMentionSpans
 import io.github.xinghe98.skein.ui.components.formatFileMentionToken
 import io.github.xinghe98.skein.ui.components.formatFileSizeBytes
 import io.github.xinghe98.skein.ui.components.formatPeerTriggerTag
@@ -259,8 +267,10 @@ import io.github.xinghe98.skein.ui.components.guessMimeTypeForPath
 import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.isAgentArtifactSubpath
 import io.github.xinghe98.skein.ui.components.isDocumentPreviewExtension
+import io.github.xinghe98.skein.ui.components.isMentionPrefixBoundary
 import io.github.xinghe98.skein.ui.components.isOfficeDeliverableExtension
 import io.github.xinghe98.skein.ui.components.isPreviewableArtifactExtension
+import io.github.xinghe98.skein.ui.components.isRoleMentionSuffixBoundary
 import io.github.xinghe98.skein.ui.components.localizedEffortLabel
 import io.github.xinghe98.skein.ui.components.parsePeerTurnPrompt
 import io.github.xinghe98.skein.ui.components.peerKindTint
@@ -3546,10 +3556,29 @@ fun ThreadWorkspaceScreen(
                                     )
                                 }
 
+                                val composerMentionLookup = remember(
+                                    projectSessions,
+                                    sid,
+                                    resolvedProjectId,
+                                    resolvedHostState?.roles,
+                                    effectiveWorktreeFiles,
+                                    modifiedFileSet,
+                                ) {
+                                    buildComposerMentionLookup(
+                                        sessions = projectSessions,
+                                        roles = resolvedHostState?.roles.orEmpty(),
+                                        worktreeFiles = effectiveWorktreeFiles,
+                                        modifiedFiles = modifiedFileSet,
+                                        currentSessionId = sid,
+                                        projectId = resolvedProjectId,
+                                    )
+                                }
+
                                 ExplicitFourVerbComposer(
                                     text = composerText,
                                     attachments = composerAttachments,
                                     attachmentError = attachmentError,
+                                    mentionLookup = composerMentionLookup,
                                     hostName = hostName,
                                     hostPhase = resolvedHostState?.phase.orEmpty(),
                                     isRunning = isTurnActive,
@@ -4269,40 +4298,12 @@ fun ThreadWorkspaceScreen(
     }
 }
 
-private val ROLE_MENTION_BOUNDARY_CATEGORIES = setOf(
-    CharCategory.START_PUNCTUATION,
-    CharCategory.END_PUNCTUATION,
-    CharCategory.INITIAL_QUOTE_PUNCTUATION,
-    CharCategory.FINAL_QUOTE_PUNCTUATION,
-    CharCategory.OTHER_PUNCTUATION,
-    CharCategory.DASH_PUNCTUATION,
-    CharCategory.CONNECTOR_PUNCTUATION,
-    CharCategory.MATH_SYMBOL,
-    CharCategory.CURRENCY_SYMBOL,
-    CharCategory.MODIFIER_SYMBOL,
-    CharCategory.OTHER_SYMBOL,
-)
-
 private fun isRoleSlugChar(ch: Char): Boolean =
     (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '_' || ch == '-'
 
-private fun isRoleMentionLeftBoundary(ch: Char): Boolean {
-    if (ch.isWhitespace()) return true
-    if (ch == '[' || ch == '/' || ch == '\\' || ch == '.' || ch == '_' || ch == '-' || ch == '+' || ch == '@') {
-        return false
-    }
-    if (ch.isLetterOrDigit()) return false
-    return ch.category in ROLE_MENTION_BOUNDARY_CATEGORIES
-}
+private fun isRoleMentionLeftBoundary(ch: Char): Boolean = isMentionPrefixBoundary(ch)
 
-private fun isRoleMentionRightBoundary(ch: Char): Boolean {
-    if (ch.isWhitespace()) return true
-    if (ch == '/' || ch == '\\' || ch == '.' || ch == '_' || ch == '-' || ch == '@') {
-        return false
-    }
-    if (ch.isLetterOrDigit()) return false
-    return ch.category in ROLE_MENTION_BOUNDARY_CATEGORIES
-}
+private fun isRoleMentionRightBoundary(ch: Char): Boolean = isRoleMentionSuffixBoundary(ch)
 
 private fun maskBracketAndQuotedMentions(text: String): CharArray {
     val chars = text.toCharArray()
@@ -4422,8 +4423,21 @@ internal fun mergeComposerMentionAttachments(
     roles: List<ResolvedModelRole>,
 ): List<ContextAttachment> {
     val (roleAttachments, textWithoutRoles) = extractRoleMentionsWithMask(text, roles)
-    val mentions = extractFileMentions(textWithoutRoles)
-    if (roleAttachments.isEmpty() && mentions.isEmpty()) return existing
+    val lookup = buildComposerMentionLookup(
+        roles = roles,
+        worktreeFiles = worktreeFiles,
+    )
+    val resolvedSpans = findMentionSpans(text, lookup)
+    val spanFileMentions = resolvedSpans.filter { it.kind == MentionSpanKind.FILE }
+    val maskedForFallback = textWithoutRoles.toCharArray()
+    for (span in resolvedSpans) {
+        val end = span.end.coerceAtMost(maskedForFallback.size)
+        for (i in span.start until end) {
+            maskedForFallback[i] = ' '
+        }
+    }
+    val fallbackMentions = extractFileMentions(maskedForFallback.concatToString())
+    if (roleAttachments.isEmpty() && spanFileMentions.isEmpty() && fallbackMentions.isEmpty()) return existing
 
     val out = existing.toMutableList()
     for (roleAtt in roleAttachments) {
@@ -4437,9 +4451,20 @@ internal fun mergeComposerMentionAttachments(
         }
     }
 
-    if (mentions.isNotEmpty() && worktreeFiles.isNotEmpty()) {
+    for (fileSpan in spanFileMentions) {
+        val matched = fileSpan.target
+        if (out.none { it.kind.equals(ProtocolConstants.ATTACHMENT_FILE, ignoreCase = true) && it.path == matched }) {
+            out += ContextAttachment(
+                kind = ProtocolConstants.ATTACHMENT_FILE,
+                path = matched,
+                startLine = fileSpan.startLine,
+            )
+        }
+    }
+
+    if (fallbackMentions.isNotEmpty() && worktreeFiles.isNotEmpty()) {
         val knownFiles = worktreeFiles.toSet()
-        for (mention in mentions) {
+        for (mention in fallbackMentions) {
             val matched = when {
                 mention in knownFiles -> mention
                 else -> worktreeFiles.firstOrNull {
@@ -5190,9 +5215,11 @@ private fun UserChatBubbleSurface(
                         when {
                             att.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true) -> {
                                 val label = att.content.trim().ifEmpty { att.path }
-                                SkeinPill(
+                                MentionAttachmentPill(
                                     label = "◈ @$label",
-                                    accentColor = colors.statusInfo,
+                                    glyph = null,
+                                    accentColor = tokens.statusWorking,
+                                    bubbleBg = bubbleBg,
                                     monospace = false,
                                 )
                             }
@@ -5200,19 +5227,23 @@ private fun UserChatBubbleSurface(
                                 val roleSlug = ModelRoleRules.canonicalRoleName(att.path)
                                     .ifEmpty { att.path.trim() }
                                 if (roleSlug.isNotEmpty()) {
-                                    SkeinPill(
+                                    MentionAttachmentPill(
                                         label = "@$roleSlug",
-                                        accentColor = colors.activeControlTint,
-                                        monospace = true,
+                                        glyph = "✦",
+                                        accentColor = colors.accent,
+                                        bubbleBg = bubbleBg,
+                                        monospace = false,
                                     )
                                 }
                             }
                             else -> {
                                 val base = att.path.substringAfterLast('/').ifBlank { att.path }
                                 val label = if (att.startLine > 0) "@$base:L${att.startLine}" else "@$base"
-                                SkeinPill(
+                                MentionAttachmentPill(
                                     label = label,
-                                    accentColor = if (colors.isDark) colors.accent else colors.text,
+                                    glyph = "◫",
+                                    accentColor = tokens.colleague2,
+                                    bubbleBg = bubbleBg,
                                     monospace = true,
                                 )
                             }
@@ -5220,7 +5251,13 @@ private fun UserChatBubbleSurface(
                     }
                     annotations.forEach { ann ->
                         val base = ann.filePath.substringAfterLast('/').ifBlank { ann.filePath }
-                        SkeinPill(label = "@$base:L${ann.line}", accentColor = tokens.statusPlan, monospace = true)
+                        MentionAttachmentPill(
+                            label = "@$base:L${ann.line}",
+                            glyph = "◫",
+                            accentColor = tokens.statusPlan,
+                            bubbleBg = bubbleBg,
+                            monospace = true,
+                        )
                     }
                 }
             }
@@ -5237,15 +5274,30 @@ private fun UserChatBubbleSurface(
             }
 
             if (text.isNotBlank() || (imageAttachments.isEmpty() && nonImageAttachments.isEmpty() && annotations.isEmpty())) {
-                val styledText = if (searchQuery.isNotBlank()) {
-                    buildSearchHighlightedText(
+                val styledText = remember(
+                    text,
+                    attachments,
+                    annotations,
+                    searchQuery,
+                    tokens.statusWorking,
+                    colors.accent,
+                    tokens.colleague2,
+                    bubbleBg,
+                    highlightBg,
+                    colors.text,
+                ) {
+                    buildUserBubbleAnnotatedText(
                         text = text,
-                        query = searchQuery,
-                        highlightBg = highlightBg,
-                        highlightFg = colors.text,
+                        attachments = attachments,
+                        annotations = annotations,
+                        searchQuery = searchQuery,
+                        sessionColor = tokens.statusWorking,
+                        roleColor = colors.accent,
+                        fileColor = tokens.colleague2,
+                        bubbleBg = bubbleBg,
+                        searchHighlightBg = highlightBg,
+                        searchHighlightFg = colors.text,
                     )
-                } else {
-                    AnnotatedString(text)
                 }
                 if (onClick != null) {
                     Text(
@@ -6875,10 +6927,22 @@ private fun DraftWorkspaceContent(
                 )
             }
 
+            val draftMentionLookup = remember(projectSessions, projectId, roles, worktreeFiles) {
+                buildComposerMentionLookup(
+                    sessions = projectSessions,
+                    roles = roles,
+                    worktreeFiles = worktreeFiles,
+                    modifiedFiles = emptySet(),
+                    currentSessionId = null,
+                    projectId = projectId,
+                )
+            }
+
             ExplicitFourVerbComposer(
                 text = composerText,
                 attachments = attachments,
                 attachmentError = attachmentError,
+                mentionLookup = draftMentionLookup,
                 hostName = hostName,
                 hostPhase = hostPhase,
                 isRunning = false,
@@ -7041,6 +7105,7 @@ private fun ExplicitFourVerbComposer(
     isMovingWorktree: Boolean = false,
     isCreatingWorktree: Boolean = false,
     movingBranchLabel: String = "",
+    mentionLookup: MentionLookup = MentionLookup.Empty,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -7216,17 +7281,23 @@ private fun ExplicitFourVerbComposer(
                             }
                             val isImg = !isSession && !isRole && isImageContextAttachment(att)
                             val isUploadedFile = !isSession && !isRole && !isImg && att.content.isNotBlank()
+                            val isFileMention = !isSession && !isRole && !isImg && !isUploadedFile
+                            val chipContainerColor = when {
+                                isSession -> lerp(colors.composerBg, tokens.statusWorking, 0.12f)
+                                isRole -> lerp(colors.composerBg, colors.accent, 0.12f)
+                                isFileMention -> lerp(colors.composerBg, tokens.colleague2, 0.12f)
+                                else -> SkeinTheme.chipBg
+                            }
+                            val chipBorderColor = when {
+                                isSession -> tokens.statusWorking.copy(alpha = 0.35f)
+                                isRole -> colors.accent.copy(alpha = 0.35f)
+                                isFileMention -> tokens.colleague2.copy(alpha = 0.35f)
+                                else -> tokens.hairlineBorder
+                            }
                             Surface(
                                 shape = RoundedCornerShape(7.dp),
-                                color = SkeinTheme.chipBg,
-                                border = BorderStroke(
-                                    0.5.dp,
-                                    if (isSession || isRole) {
-                                        colors.activeControlTint.copy(alpha = 0.35f)
-                                    } else {
-                                        tokens.hairlineBorder
-                                    },
-                                ),
+                                color = chipContainerColor,
+                                border = BorderStroke(0.5.dp, chipBorderColor),
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -7239,14 +7310,14 @@ private fun ExplicitFourVerbComposer(
                                         Icon(
                                             imageVector = Icons.Outlined.Forum,
                                             contentDescription = null,
-                                            tint = colors.activeControlTint,
+                                            tint = tokens.statusWorking,
                                             modifier = Modifier.size(12.dp),
                                         )
                                     } else if (isRole) {
                                         Icon(
                                             imageVector = Icons.Outlined.Hub,
                                             contentDescription = null,
-                                            tint = colors.activeControlTint,
+                                            tint = colors.accent,
                                             modifier = Modifier.size(12.dp),
                                         )
                                     } else if (isImg) {
@@ -7261,6 +7332,13 @@ private fun ExplicitFourVerbComposer(
                                             imageVector = Icons.Outlined.AttachFile,
                                             contentDescription = null,
                                             tint = colors.textMuted,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Description,
+                                            contentDescription = null,
+                                            tint = tokens.colleague2,
                                             modifier = Modifier.size(12.dp),
                                         )
                                     }
@@ -7303,15 +7381,24 @@ private fun ExplicitFourVerbComposer(
                                             }
                                             else -> "@$base$lineTag"
                                         },
-                                        color = if (isRole) colors.activeControlTint else colors.text,
+                                        color = when {
+                                            isSession -> tokens.statusWorking
+                                            isRole -> colors.accent
+                                            isFileMention -> tokens.colleague2
+                                            else -> colors.text
+                                        },
                                         style = when {
                                             isSession -> MaterialTheme.typography.labelSmall.copy(
                                                 fontSize = 11.sp,
-                                                fontWeight = FontWeight.Medium,
+                                                fontWeight = FontWeight.SemiBold,
                                             )
                                             isRole -> SkeinTypographyTokens.monoSmall.copy(
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold,
+                                            )
+                                            isFileMention -> SkeinTypographyTokens.monoSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
                                             )
                                             else -> SkeinTypographyTokens.monoSmall.copy(fontSize = 11.sp)
                                         },
@@ -7377,6 +7464,26 @@ private fun ExplicitFourVerbComposer(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val composerSurfaceBg = SkeinTheme.composerBg
+                    val mentionVisualTransformation = remember(
+                        mentionLookup,
+                        tokens.statusWorking,
+                        colors.accent,
+                        tokens.colleague2,
+                        composerSurfaceBg,
+                    ) {
+                        if (mentionLookup.isEmpty) {
+                            VisualTransformation.None
+                        } else {
+                            MentionHighlightVisualTransformation(
+                                lookup = mentionLookup,
+                                sessionColor = tokens.statusWorking,
+                                roleColor = colors.accent,
+                                fileColor = tokens.colleague2,
+                                surfaceBg = composerSurfaceBg,
+                            )
+                        }
+                    }
                     BasicTextField(
                         value = text,
                         onValueChange = onTextChanged,
@@ -7387,6 +7494,7 @@ private fun ExplicitFourVerbComposer(
                         maxLines = 6,
                         textStyle = inputTextStyle.copy(color = colors.text),
                         cursorBrush = SolidColor(focusAccent),
+                        visualTransformation = mentionVisualTransformation,
                     )
                 }
 

@@ -908,6 +908,32 @@ func (b *Bridge) GetUsageSummaryJSON(hostID, paramsJSON string) (string, error) 
 	return marshalJSONString(res)
 }
 
+// GetUsageQuotasJSON fetches harness-delegated subscription quota readings from a specific host
+// (when hostID is non-empty) or aggregated across all connected hosts (when hostID is empty).
+// paramsJSON is an optional JSON-encoded protocol.UsageQuotasParams.
+func (b *Bridge) GetUsageQuotasJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.GetUsageQuotasJSON")
+	var params protocol.UsageQuotasParams
+	if trimmed := strings.TrimSpace(paramsJSON); trimmed != "" {
+		if err := json.Unmarshal([]byte(trimmed), &params); err != nil {
+			return "", err
+		}
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+
+	var res protocol.UsageQuotasResult
+	if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID == "" {
+		res, err = b.pool.GetAllHostsUsageQuotas(ctx, params)
+	} else {
+		res, err = b.pool.GetUsageQuotas(ctx, trimmedHostID, params)
+	}
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(res)
+}
+
 // CreateSessionJSON creates a new orchestrated agent session on hostID (optionally
 // creating an isolated worktree when createWorktree is true) and returns protocol.Session JSON.
 func (b *Bridge) CreateSessionJSON(hostID, projectID, worktreeID, title, harness, model, accessMode string, createWorktree bool) (string, error) {

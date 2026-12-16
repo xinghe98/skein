@@ -2,6 +2,8 @@ package daemon_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +17,7 @@ import (
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/daemon"
 	"github.com/xinghe98/skein/internal/pricing"
+	"github.com/xinghe98/skein/internal/transport"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -391,5 +394,355 @@ func TestDaemonUsageAutoCalculatesCostFromOnlinePricingAndRefresh(t *testing.T) 
 	}
 	if len(sum2.ByModel) != 1 || sum2.ByModel[0].InputPricePerMTok != 6.0 || sum2.ByModel[0].OutputPricePerMTok != 30.0 {
 		t.Fatalf("v2 ByModel unit pricing mismatch: %+v", sum2.ByModel)
+	}
+}
+
+type quotaMockDriver struct {
+	usageMockDriver
+	fingerprint string
+	freshTTL    time.Duration
+	manualFloor time.Duration
+	timeout     time.Duration
+	fetchFn     func(ctx context.Context) (adapter.QuotaFetchResult, error)
+	fetchCalls  atomic.Int32
+
+	mu      sync.Mutex
+	handles []*quotaMockLiveHandle
+}
+
+var _ adapter.QuotaFetcher = (*quotaMockDriver)(nil)
+
+func (d *quotaMockDriver) QuotaContextFingerprint(context.Context) (string, error) {
+	return d.fingerprint, nil
+}
+func (d *quotaMockDriver) FetchQuotas(ctx context.Context) (adapter.QuotaFetchResult, error) {
+	d.fetchCalls.Add(1)
+	return d.fetchFn(ctx)
+}
+func (d *quotaMockDriver) QuotaFreshTTL() time.Duration    { return d.freshTTL }
+func (d *quotaMockDriver) QuotaManualFloor() time.Duration { return d.manualFloor }
+func (d *quotaMockDriver) QuotaTimeout() time.Duration     { return d.timeout }
+
+func (d *quotaMockDriver) StartSession(_ context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	model := cfg.Model
+	if model == "" {
+		model = d.defaultModel
+	}
+	h := &quotaMockLiveHandle{
+		usageMockHandle: usageMockHandle{
+			kind:  d.kind,
+			cfg:   cfg,
+			model: model,
+			usage: d.nextUsage,
+		},
+	}
+	d.mu.Lock()
+	d.handles = append(d.handles, h)
+	d.mu.Unlock()
+	return h, nil
+}
+
+func (d *quotaMockDriver) latestHandle() *quotaMockLiveHandle {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.handles) == 0 {
+		return nil
+	}
+	return d.handles[len(d.handles)-1]
+}
+
+type quotaMockLiveHandle struct {
+	usageMockHandle
+	quotaMu   sync.Mutex
+	onChanged func([]protocol.UsageQuotaEntry)
+}
+
+var _ adapter.QuotaLiveObserver = (*quotaMockLiveHandle)(nil)
+
+func (h *quotaMockLiveHandle) SetOnQuotasChanged(fn func([]protocol.UsageQuotaEntry)) {
+	h.quotaMu.Lock()
+	h.onChanged = fn
+	h.quotaMu.Unlock()
+}
+
+func (h *quotaMockLiveHandle) pushLiveQuotas(entries []protocol.UsageQuotaEntry) {
+	h.quotaMu.Lock()
+	fn := h.onChanged
+	h.quotaMu.Unlock()
+	if fn != nil {
+		fn(entries)
+	}
+}
+
+func TestDaemonUsageQuotasRPCBroadcastAndLiveObserver(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	homeDir := filepath.Join(t.TempDir(), "skein-quotas-e2e")
+	repoRoot := initGitRepo(t)
+
+	codexStarted := make(chan struct{}, 2)
+	codexRelease := make(chan struct{})
+	resetsAt := time.Now().UTC().Add(3 * time.Hour)
+
+	codexDrv := &quotaMockDriver{
+		usageMockDriver: usageMockDriver{
+			kind:         protocol.HarnessCodex,
+			defaultModel: "gpt-5.3-codex",
+		},
+		fingerprint: "fp-codex-1",
+		freshTTL:    5 * time.Minute,
+		manualFloor: 15 * time.Second,
+		timeout:     5 * time.Second,
+		fetchFn: func(fctx context.Context) (adapter.QuotaFetchResult, error) {
+			codexStarted <- struct{}{}
+			select {
+			case <-codexRelease:
+			case <-fctx.Done():
+				return adapter.QuotaFetchResult{}, fctx.Err()
+			}
+			now := time.Now().UTC()
+			return adapter.QuotaFetchResult{
+				ContextHash: "fp-codex-1",
+				FetchedAt:   now,
+				Entries: []protocol.UsageQuotaEntry{{
+					ID:           "codex",
+					Harness:      protocol.HarnessCodex,
+					Provider:     "openai",
+					DisplayName:  "Codex CLI",
+					Brand:        protocol.BrandCodex,
+					AccountLabel: "dev@example.com",
+					Plan:         "Plus",
+					Status:       protocol.QuotaStatusReady,
+					Source:       protocol.QuotaSourceCodexRPC,
+					Windows: []protocol.UsageQuotaWindow{{
+						ID:               "5h",
+						Label:            "5h",
+						WindowKind:       protocol.QuotaWindowKind5H,
+						UsedPercent:      35,
+						RemainingPercent: 65,
+						HasPercent:       true,
+						ResetsAt:         &resetsAt,
+						Status:           protocol.QuotaWindowOK,
+					}},
+					FetchedAt: &now,
+				}},
+			}, nil
+		},
+	}
+
+	agyDrv := &quotaMockDriver{
+		usageMockDriver: usageMockDriver{
+			kind:         protocol.HarnessAntigravity,
+			defaultModel: "gemini-3-pro",
+		},
+		fingerprint: "fp-agy-1",
+		freshTTL:    5 * time.Minute,
+		manualFloor: 15 * time.Second,
+		timeout:     5 * time.Second,
+		fetchFn: func(context.Context) (adapter.QuotaFetchResult, error) {
+			return adapter.QuotaFetchResult{}, &adapter.QuotaError{
+				Code: adapter.QuotaFailAuthRequired,
+				Err:  errors.New("agy login required"),
+			}
+		},
+	}
+
+	// Register in non-canonical order (droid, agy, codex) to verify canonical ordering.
+	droidDrv := &usageMockDriver{
+		kind:         protocol.HarnessDroid,
+		defaultModel: "claude-opus-4-6",
+	}
+
+	srv, _ := startTestServer(t, daemon.Config{
+		HomeDir:        homeDir,
+		HostID:         "host-quotas-e2e",
+		HostName:       "quota-box",
+		LoopbackListen: "127.0.0.1:0",
+		WriteEndpoint:  true,
+		Drivers:        []adapter.Driver{droidDrv, agyDrv, codexDrv},
+	})
+
+	// Anti-ban boot guarantee: starting the daemon must trigger ZERO quota probes!
+	time.Sleep(100 * time.Millisecond)
+	if codexDrv.fetchCalls.Load() != 0 || agyDrv.fetchCalls.Load() != 0 {
+		t.Fatalf("daemon boot must never prewarm/poll quotas: codex=%d agy=%d", codexDrv.fetchCalls.Load(), agyDrv.fetchCalls.Load())
+	}
+
+	// Connect admin Pool.
+	pool := client.NewPool(client.PoolOptions{HomeDir: homeDir})
+	defer pool.Close()
+	hs, err := pool.ConnectLocal(ctx, homeDir, false, nil)
+	if err != nil {
+		t.Fatalf("ConnectLocal: %v", err)
+	}
+
+	// Connect a least-privilege peer connection to verify RBAC + broadcast isolation.
+	peerCred, _, err := srv.PeerAuth().IssueForSession("sess-peer-quota", "proj-peer-quota")
+	if err != nil {
+		t.Fatalf("IssueForSession: %v", err)
+	}
+	peerStream, err := transport.NewLocalDialer().Dial(ctx, transport.EndpointConfig{
+		HostID:      "local",
+		PrimaryMode: protocol.TransportLocal,
+		Address:     srv.LoopbackWSURL(),
+		Token:       peerCred.Token,
+	})
+	if err != nil {
+		t.Fatalf("dial peer: %v", err)
+	}
+	peerNotifs := make(chan string, 16)
+	peerConn := client.NewRPCConn(peerStream, func(method string, _ json.RawMessage) {
+		peerNotifs <- method
+	}, nil)
+	defer func() { _ = peerConn.Close() }()
+
+	var peerHS protocol.AuthHandshakeResponse
+	if err := peerConn.Call(ctx, protocol.MethodAuthHandshake, protocol.AuthHandshakeRequest{
+		Token:         peerCred.Token,
+		ClientName:    "peer-quota-test",
+		ClientVersion: "0.1.0",
+		SchemaVersion: protocol.SchemaVersion,
+	}, &peerHS); err != nil {
+		t.Fatalf("peer handshake: %v", err)
+	}
+
+	// Peer calling usage.quotas MUST be rejected with ErrUnauthorized.
+	if err := peerConn.Call(ctx, protocol.MethodUsageQuotas, protocol.UsageQuotasParams{}, nil); !protocol.IsErrorCode(err, protocol.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for peer usage.quotas, got %v", err)
+	}
+
+	// Admin calling usage.quotas with invalid harness MUST return CodeInvalidParams.
+	if _, err := pool.GetUsageQuotas(ctx, hs.Host.ID, protocol.UsageQuotasParams{Harness: "bogus"}); err == nil {
+		t.Fatalf("expected error for invalid harness")
+	} else {
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.CodeInvalidParams {
+			t.Fatalf("expected CodeInvalidParams, got %T (%v)", err, err)
+		}
+	}
+
+	// Admin invokes usage.quotas -> returns immediately (non-blocking) in canonical order: codex -> agy -> droid.
+	initial, err := pool.GetUsageQuotas(ctx, hs.Host.ID, protocol.UsageQuotasParams{})
+	if err != nil {
+		t.Fatalf("GetUsageQuotas: %v", err)
+	}
+	if !initial.Refreshing || len(initial.Entries) != 3 {
+		t.Fatalf("expected 3 entries with refreshing=true, got refreshing=%v len=%d entries=%+v", initial.Refreshing, len(initial.Entries), initial.Entries)
+	}
+	if initial.Entries[0].Harness != protocol.HarnessCodex || initial.Entries[1].Harness != protocol.HarnessAntigravity || initial.Entries[2].Harness != protocol.HarnessDroid {
+		t.Fatalf("unexpected canonical harness order: [%s, %s, %s]", initial.Entries[0].Harness, initial.Entries[1].Harness, initial.Entries[2].Harness)
+	}
+	if initial.Entries[0].Status != protocol.QuotaStatusLoading || initial.Entries[2].Status != protocol.QuotaStatusUnsupported {
+		t.Fatalf("unexpected initial statuses: codex=%q droid=%q", initial.Entries[0].Status, initial.Entries[2].Status)
+	}
+
+	// Release codex probe -> NotifyUsageQuotasUpdated broadcasts to admin Pool and updates HostState.UsageQuotas!
+	<-codexStarted
+	close(codexRelease)
+
+	deadline := time.Now().Add(5 * time.Second)
+	var projected *protocol.UsageQuotasResult
+	for time.Now().Before(deadline) {
+		snap := pool.Snapshot()
+		if hState, ok := snap.HostByID(hs.Host.ID); ok && hState.UsageQuotas != nil && !hState.UsageQuotas.Refreshing {
+			foundCodexReady := false
+			foundAgyAuth := false
+			for _, e := range hState.UsageQuotas.Entries {
+				if e.Harness == protocol.HarnessCodex && e.Status == protocol.QuotaStatusReady {
+					foundCodexReady = true
+				}
+				if e.Harness == protocol.HarnessAntigravity && e.Status == protocol.QuotaStatusAuthRequired {
+					foundAgyAuth = true
+				}
+			}
+			if foundCodexReady && foundAgyAuth {
+				projected = hState.UsageQuotas
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if projected == nil {
+		t.Fatalf("timed out waiting for NotifyUsageQuotasUpdated projection on admin Pool")
+	}
+	if projected.Entries[0].AccountLabel != "d***@example.com" || projected.Entries[0].Windows[0].RemainingPercent != 65 {
+		t.Fatalf("unexpected projected codex quota: %+v", projected.Entries[0])
+	}
+
+	// Start a live codex session and push a real-time QuotaLiveObserver update -> admin gets push with 0 extra FetchQuotas calls!
+	proj, err := pool.OpenProject(ctx, hs.Host.ID, repoRoot, "quota-proj")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	if _, err := pool.CreateSession(ctx, hs.Host.ID, protocol.CreateSessionParams{
+		ProjectID:  proj.ID,
+		Title:      "Live Quota Thread",
+		Harness:    protocol.HarnessCodex,
+		AccessMode: protocol.AccessAsk,
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	liveHandle := codexDrv.latestHandle()
+	if liveHandle == nil {
+		t.Fatalf("expected live codex handle")
+	}
+
+	callsBeforeLive := codexDrv.fetchCalls.Load()
+	liveHandle.pushLiveQuotas([]protocol.UsageQuotaEntry{{
+		ID:      "codex",
+		Harness: protocol.HarnessCodex,
+		Status:  protocol.QuotaStatusReady,
+		Source:  protocol.QuotaSourceCodexLive,
+		Windows: []protocol.UsageQuotaWindow{{
+			ID:               "5h",
+			Label:            "5h",
+			WindowKind:       protocol.QuotaWindowKind5H,
+			UsedPercent:      72,
+			RemainingPercent: 28,
+			HasPercent:       true,
+			ResetsAt:         &resetsAt,
+			Status:           protocol.QuotaWindowOK,
+		}},
+	}})
+
+	liveUpdated := false
+	liveDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(liveDeadline) {
+		snap := pool.Snapshot()
+		if hState, ok := snap.HostByID(hs.Host.ID); ok && hState.UsageQuotas != nil {
+			for _, e := range hState.UsageQuotas.Entries {
+				if e.Harness == protocol.HarnessCodex && len(e.Windows) == 1 && e.Windows[0].RemainingPercent == 28 && e.Source == protocol.QuotaSourceCodexLive {
+					if e.AccountLabel != "d***@example.com" {
+						t.Fatalf("live push lost existing masked AccountLabel: %+v", e)
+					}
+					liveUpdated = true
+					break
+				}
+			}
+		}
+		if liveUpdated {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !liveUpdated {
+		t.Fatalf("timed out waiting for QuotaLiveObserver push to reach admin Pool HostState.UsageQuotas")
+	}
+	if codexDrv.fetchCalls.Load() != callsBeforeLive {
+		t.Fatalf("live quota push must not spawn FetchQuotas: before=%d after=%d", callsBeforeLive, codexDrv.fetchCalls.Load())
+	}
+
+	// Verify peer connection NEVER received NotifyUsageQuotasUpdated across both probe and live pushes!
+	drainDeadline := time.After(150 * time.Millisecond)
+	for {
+		select {
+		case m := <-peerNotifs:
+			if m == protocol.NotifyUsageQuotasUpdated {
+				t.Fatalf("peer connection must NEVER receive %s", protocol.NotifyUsageQuotasUpdated)
+			}
+		case <-drainDeadline:
+			return
+		}
 	}
 }

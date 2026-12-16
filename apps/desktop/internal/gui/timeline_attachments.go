@@ -204,11 +204,19 @@ func (app *App) renderUserBubbleAttachments(
 	rawAtts []protocol.ContextAttachment,
 	fallbackChips []string,
 ) {
+	type bubblePillKind int
+	const (
+		pillKindFile bubblePillKind = iota
+		pillKindSession
+		pillKindRole
+		pillKindAnnotation
+	)
 	type bubbleAttachmentPill struct {
-		label   string
-		tooltip string
-		isRole  bool
-		roleKey string
+		key       string
+		kind      bubblePillKind
+		label     string
+		tooltip   string
+		clickDest string // optional markdown/session link destination (never set for roles)
 	}
 
 	renderPills := func(pills []bubbleAttachmentPill) {
@@ -216,58 +224,124 @@ func (app *App) renderUserBubbleAttachments(
 			return
 		}
 		ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
-			for _, pill := range pills {
-				if pill.isRole {
-					chipRow := ui.Row().Key(pill.roleKey).
-						Label(pill.label).
-						Style(
-							s.Align(s.Center),
-							s.Gap(SpaceHair+1),
-							s.Padding(2, 6),
-							s.Radius(RadiusPill),
-							s.BorderWidth(1),
-							s.BorderColor(s.Palette.Accent.Alpha(0.32)),
-							s.Background(s.Palette.Accent.Alpha(0.14)),
-						)
-					if pill.tooltip != "" {
-						chipRow.Tooltip(pill.tooltip)
+			for i, pill := range pills {
+				pill := pill
+				var col s.Color
+				var glyph string
+				weight := s.Semibold
+				switch pill.kind {
+				case pillKindSession:
+					col = mentionColorForKind(spec, protocol.MentionKindSession)
+				case pillKindRole:
+					col = mentionColorForKind(spec, protocol.MentionKindRole)
+					glyph = "✦"
+				case pillKindAnnotation:
+					col = spec.Tokens.StatusPlan
+					if col.A == 0 {
+						col = mentionColorForKind(spec, protocol.MentionKindFile)
 					}
-					chipRow.Children(func() {
-						ui.Text("✦").
+					glyph = "◫"
+					weight = s.Medium
+				default:
+					col = mentionColorForKind(spec, protocol.MentionKindFile)
+					glyph = "◫"
+					weight = s.Medium
+				}
+
+				key := pill.key
+				if key == "" {
+					key = fmt.Sprintf("user-att-pill-%d-%d", msgID, i)
+				}
+				baseAttrs := []s.Attr{
+					s.Align(s.Center),
+					s.Gap(SpaceHair + 1),
+					s.Padding(2, 7),
+					s.Radius(RadiusPill),
+					s.BorderWidth(1),
+					s.BorderColor(col.Alpha(mentionPillBorderAlpha)),
+					s.Background(col.Alpha(mentionPillBgAlpha)),
+				}
+
+				renderContent := func() {
+					if glyph != "" {
+						ui.Text(glyph).
 							AccessHidden(true).
 							Style(
 								s.FontSize(9.5),
 								s.SingleLine(true),
 								s.NoShrink(true),
-								s.TextColor(s.Palette.Accent),
+								s.TextColor(col),
 							)
-						ui.Text(pill.label).
-							Style(
-								s.FontSize(11),
-								s.FontWeight(s.Semibold),
-								s.SingleLine(true),
-								s.NoShrink(true),
-								s.TextColor(s.Palette.Accent),
-							)
+					}
+					ui.Text(pill.label).
+						Style(
+							s.FontSize(11),
+							s.FontWeight(weight),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(col),
+						)
+				}
+
+				if pill.clickDest != "" {
+					dest := pill.clickDest
+					row := ui.Row().Key(key).
+						Label(pill.label).
+						KeepFocus().
+						Style(append(baseAttrs,
+							s.Cursor(s.CursorPointer),
+							transitionInteractiveColors().attr(),
+							s.Hover(s.BorderColor(col.Alpha(mentionPillHoverBorder))),
+							s.Pressed(s.BorderColor(col)),
+						)...)
+					if pill.tooltip != "" {
+						row.Tooltip(pill.tooltip)
+					}
+					row.Children(renderContent)
+					row.OnClick(func() {
+						app.handleMarkdownLink(dest)
 					})
 					continue
 				}
-				ui.Text(pill.label).
-					Style(
-						s.FontSize(11),
-						s.TextColor(s.Palette.Accent),
-						s.Background(s.Palette.Accent.Alpha(0.14)),
-						s.Padding(2, 6),
-						s.Radius(RadiusSM),
-					)
+
+				chipRow := ui.Row().Key(key).
+					Label(pill.label).
+					Style(baseAttrs...)
+				if pill.tooltip != "" {
+					chipRow.Tooltip(pill.tooltip)
+				}
+				chipRow.Children(renderContent)
 			}
 		})
 	}
 
+	classifyFallbackChip := func(idx int, chip string) bubbleAttachmentPill {
+		trimmed := strings.TrimSpace(chip)
+		if strings.HasPrefix(trimmed, "◈ @") {
+			return bubbleAttachmentPill{
+				key:   fmt.Sprintf("user-att-fb-sess-%d-%d", msgID, idx),
+				kind:  pillKindSession,
+				label: chip,
+			}
+		}
+		if strings.Contains(trimmed, ":L") {
+			return bubbleAttachmentPill{
+				key:   fmt.Sprintf("user-att-fb-ann-%d-%d", msgID, idx),
+				kind:  pillKindAnnotation,
+				label: chip,
+			}
+		}
+		return bubbleAttachmentPill{
+			key:   fmt.Sprintf("user-att-fb-file-%d-%d", msgID, idx),
+			kind:  pillKindFile,
+			label: chip,
+		}
+	}
+
 	if len(rawAtts) == 0 {
 		fallbackPills := make([]bubbleAttachmentPill, 0, len(fallbackChips))
-		for _, chip := range fallbackChips {
-			fallbackPills = append(fallbackPills, bubbleAttachmentPill{label: chip})
+		for i, chip := range fallbackChips {
+			fallbackPills = append(fallbackPills, classifyFallbackChip(i, chip))
 		}
 		renderPills(fallbackPills)
 		return
@@ -283,8 +357,8 @@ func (app *App) renderUserBubbleAttachments(
 		}
 	}
 
-	// Preserve structured role pills (with target summary tooltip) alongside session/file
-	// chips and any extra non-attachment chips present in fallbackChips (e.g. inline diff annotations).
+	// Preserve structured role, session, and file pills alongside any extra non-attachment
+	// chips present in fallbackChips (e.g. inline diff annotations).
 	otherPills := make([]bubbleAttachmentPill, 0, len(otherAtts))
 	for i, att := range otherAtts {
 		kind := strings.ToLower(strings.TrimSpace(att.Kind))
@@ -294,15 +368,52 @@ func (app *App) renderUserBubbleAttachments(
 				continue
 			}
 			otherPills = append(otherPills, bubbleAttachmentPill{
+				key:     fmt.Sprintf("user-att-role-%d-%d-%s", msgID, i, roleName),
+				kind:    pillKindRole,
 				label:   "@" + roleName,
 				tooltip: strings.TrimSpace(att.Content),
-				isRole:  true,
-				roleKey: fmt.Sprintf("user-att-role-%d-%d-%s", msgID, i, roleName),
 			})
 			continue
 		}
+		if kind == protocol.ContextAttachmentSession {
+			sessID := strings.TrimSpace(att.Path)
+			title := strings.TrimSpace(att.Content)
+			if title == "" {
+				title = sessID
+			}
+			if title == "" {
+				continue
+			}
+			tip := title
+			if sessID != "" && sessID != title {
+				tip = title + " (" + shortSessionMentionID(sessID) + ")"
+			}
+			clickDest := ""
+			if sessID != "" {
+				clickDest = "skein://session/" + sessID
+			}
+			otherPills = append(otherPills, bubbleAttachmentPill{
+				key:       fmt.Sprintf("user-att-sess-%d-%d-%s", msgID, i, sessID),
+				kind:      pillKindSession,
+				label:     "◈ @" + title,
+				tooltip:   tip,
+				clickDest: clickDest,
+			})
+			continue
+		}
+		filePath := strings.TrimSpace(att.Path)
 		for _, c := range formatTimelineAttachmentChips([]protocol.ContextAttachment{att}, nil) {
-			otherPills = append(otherPills, bubbleAttachmentPill{label: c})
+			clickDest := filePath
+			if clickDest != "" && att.StartLine > 0 {
+				clickDest = fmt.Sprintf("%s:L%d", clickDest, att.StartLine)
+			}
+			otherPills = append(otherPills, bubbleAttachmentPill{
+				key:       fmt.Sprintf("user-att-file-%d-%d", msgID, i),
+				kind:      pillKindFile,
+				label:     c,
+				tooltip:   filePath,
+				clickDest: clickDest,
+			})
 		}
 	}
 	if len(fallbackChips) > 0 {
@@ -310,12 +421,12 @@ func (app *App) renderUserBubbleAttachments(
 		for _, c := range formatTimelineAttachmentChips(rawAtts, nil) {
 			rawChipCounts[c]++
 		}
-		for _, c := range fallbackChips {
+		for i, c := range fallbackChips {
 			if rawChipCounts[c] > 0 {
 				rawChipCounts[c]--
 				continue
 			}
-			otherPills = append(otherPills, bubbleAttachmentPill{label: c})
+			otherPills = append(otherPills, classifyFallbackChip(len(otherPills)+i, c))
 		}
 	}
 

@@ -229,8 +229,10 @@ object ProtocolConstants {
     const val PUSH_EVENT_ERROR = "error"
     const val PUSH_EVENT_PEER_ALERT = "peer_alert"
 
-    // Local usage statistics RPC method, ranges, cost sources, and pricing sources (pkg/protocol/usage.go + methods.go)
+    // Local usage statistics & subscription quota RPC methods, ranges, cost sources, and pricing sources (pkg/protocol/usage.go + quota.go + methods.go)
     const val METHOD_USAGE_SUMMARY = "usage.summary"
+    const val METHOD_USAGE_QUOTAS = "usage.quotas"
+    const val NOTIFY_USAGE_QUOTAS_UPDATED = "usage.quotas_updated"
     const val METHOD_ROLES_LIST = "roles.list"
     const val METHOD_ROLES_SET = "roles.set"
 
@@ -264,6 +266,33 @@ object ProtocolConstants {
     const val USAGE_PRICING_SOURCE_ONLINE = "online"
     const val USAGE_PRICING_SOURCE_CACHE = "cache"
     const val USAGE_PRICING_SOURCE_BUILTIN = "builtin"
+
+    // Subscription quota statuses, window health, provenance sources, and kinds (pkg/protocol/quota.go)
+    const val QUOTA_STATUS_READY = "ready"
+    const val QUOTA_STATUS_LOADING = "loading"
+    const val QUOTA_STATUS_STALE = "stale"
+    const val QUOTA_STATUS_AUTH_REQUIRED = "auth_required"
+    const val QUOTA_STATUS_UNSUPPORTED = "unsupported"
+    const val QUOTA_STATUS_UNAVAILABLE = "unavailable"
+    const val QUOTA_STATUS_ERROR = "error"
+
+    const val QUOTA_WINDOW_OK = "ok"
+    const val QUOTA_WINDOW_WARNING = "warning"
+    const val QUOTA_WINDOW_EXHAUSTED = "exhausted"
+    const val QUOTA_WINDOW_RESET_PENDING = "reset_pending"
+    const val QUOTA_WINDOW_UNKNOWN = "unknown"
+
+    const val QUOTA_SOURCE_CODEX_RPC = "codex_rpc"
+    const val QUOTA_SOURCE_CODEX_LIVE = "codex_live"
+    const val QUOTA_SOURCE_AGY_CLI = "agy_cli"
+    const val QUOTA_SOURCE_OMP_CLI = "omp_cli"
+    const val QUOTA_SOURCE_NONE = "none"
+
+    const val QUOTA_WINDOW_KIND_5H = "5h"
+    const val QUOTA_WINDOW_KIND_WEEKLY = "weekly"
+    const val QUOTA_WINDOW_KIND_MONTHLY = "monthly"
+    const val QUOTA_WINDOW_KIND_SPEND = "spend"
+    const val QUOTA_WINDOW_KIND_CUSTOM = "custom"
 
     // Event types (pkg/protocol/events.go)
     const val EVENT_SESSION_CREATED = "session.created"
@@ -435,6 +464,7 @@ data class HostState(
     @SerialName("last_error") val lastError: RPCError? = null,
     val harnesses: List<HarnessInfo> = emptyList(),
     val roles: List<ResolvedModelRole> = emptyList(),
+    @SerialName("usage_quotas") val usageQuotas: UsageQuotasResult? = null,
     @SerialName("hosted_updates") val hostedUpdates: List<AppUpdateRelease> = emptyList(),
     @SerialName("updates_dir") val updatesDir: String = "",
 ) {
@@ -1999,6 +2029,140 @@ data class UsageSummaryResult(
     @SerialName("pricing_synced_at") val pricingSyncedAt: String? = null,
     @SerialName("generated_at") val generatedAt: String = "",
 )
+
+// -----------------------------------------------------------------------------
+// Subscription Quota DTOs & Layer 1 Merge Helpers (pkg/protocol/quota.go + internal/client/quota.go)
+// -----------------------------------------------------------------------------
+
+@Serializable
+data class UsageQuotasParams(
+    val harness: String = "",
+    @SerialName("force_refresh") val forceRefresh: Boolean = false,
+)
+
+@Serializable
+data class UsageQuotaWindow(
+    val id: String = "",
+    val group: String = "",
+    @SerialName("group_description") val groupDescription: String = "",
+    val label: String = "",
+    @SerialName("window_kind") val windowKind: String = "",
+    @SerialName("duration_minutes") val durationMinutes: Long = 0L,
+    @SerialName("used_percent") val usedPercent: Double = 0.0,
+    @SerialName("remaining_percent") val remainingPercent: Double = 0.0,
+    @SerialName("has_percent") val hasPercent: Boolean = false,
+    val unlimited: Boolean = false,
+    @SerialName("amount_used") val amountUsed: Double? = null,
+    @SerialName("amount_limit") val amountLimit: Double? = null,
+    @SerialName("amount_remaining") val amountRemaining: Double? = null,
+    val unit: String = "",
+    @SerialName("display_text") val displayText: String = "",
+    @SerialName("resets_at") val resetsAt: String? = null,
+    @SerialName("not_read_since") val notReadSince: String? = null,
+    val status: String = "",
+    val note: String = "",
+)
+
+@Serializable
+data class UsageQuotaEntry(
+    val id: String = "",
+    @SerialName("host_id") val hostId: String = "",
+    @SerialName("host_name") val hostName: String = "",
+    val harness: String = "",
+    val provider: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    val brand: String = "",
+    @SerialName("account_label") val accountLabel: String = "",
+    val plan: String = "",
+    val status: String = "",
+    val refreshing: Boolean = false,
+    val source: String = "",
+    val windows: List<UsageQuotaWindow> = emptyList(),
+    @SerialName("credits_balance") val creditsBalance: String = "",
+    @SerialName("credits_unlimited") val creditsUnlimited: Boolean = false,
+    @SerialName("reset_credits_available") val resetCreditsAvailable: Long = 0L,
+    val note: String = "",
+    val error: String = "",
+    @SerialName("read_error") val readError: String = "",
+    @SerialName("fetched_at") val fetchedAt: String? = null,
+    val stale: Boolean = false,
+)
+
+@Serializable
+data class UsageQuotasResult(
+    @SerialName("host_id") val hostId: String = "",
+    val entries: List<UsageQuotaEntry> = emptyList(),
+    val refreshing: Boolean = false,
+    @SerialName("generated_at") val generatedAt: String = "",
+)
+
+internal fun quotaHarnessOrder(kind: String): Int = when (kind.trim().lowercase()) {
+    ProtocolConstants.HARNESS_CODEX -> 0
+    ProtocolConstants.HARNESS_AGY -> 1
+    ProtocolConstants.HARNESS_OMP -> 2
+    ProtocolConstants.HARNESS_DROID -> 3
+    ProtocolConstants.HARNESS_OPENCODE -> 4
+    else -> 5
+}
+
+internal fun sortUsageQuotaEntries(entries: List<UsageQuotaEntry>): List<UsageQuotaEntry> =
+    entries.sortedWith(
+        compareBy<UsageQuotaEntry> { quotaHarnessOrder(it.harness) }
+            .thenBy { it.harness }
+            .thenBy { it.hostName.trim().lowercase() }
+            .thenBy { it.hostName }
+            .thenBy { it.hostId }
+            .thenBy { it.displayName.trim().lowercase() }
+            .thenBy { it.displayName }
+            .thenBy { it.id },
+    )
+
+/**
+ * Deterministically merges one or more per-host [UsageQuotasResult] snapshots
+ * matching Go `internal/client/quota.go` (`MergeUsageQuotas`).
+ */
+fun mergeUsageQuotas(
+    results: List<UsageQuotasResult>,
+    generatedAt: String = "",
+): UsageQuotasResult {
+    if (results.isEmpty()) {
+        return UsageQuotasResult(generatedAt = generatedAt)
+    }
+    val singleHostId = if (results.size == 1) results[0].hostId.trim() else ""
+    var anyRefreshing = false
+    val mergedEntries = ArrayList<UsageQuotaEntry>()
+    var latestGeneratedAt = generatedAt
+    for (r in results) {
+        val rHostId = r.hostId.trim()
+        if (r.refreshing) {
+            anyRefreshing = true
+        }
+        if (generatedAt.isBlank() && r.generatedAt > latestGeneratedAt) {
+            latestGeneratedAt = r.generatedAt
+        }
+        for (e in r.entries) {
+            val resolvedHostId = e.hostId.trim().ifEmpty { rHostId }
+            val resolvedBrand = e.brand.trim().ifEmpty {
+                e.harness.trim().lowercase().let { h ->
+                    if (h == ProtocolConstants.HARNESS_AGY) "antigravity" else h
+                }
+            }
+            if (e.refreshing) {
+                anyRefreshing = true
+            }
+            mergedEntries += e.copy(
+                hostId = resolvedHostId,
+                brand = resolvedBrand,
+            )
+        }
+    }
+    return UsageQuotasResult(
+        hostId = singleHostId,
+        entries = sortUsageQuotaEntries(mergedEntries),
+        refreshing = anyRefreshing,
+        generatedAt = latestGeneratedAt,
+    )
+}
 
 @Serializable
 data class ThoughtDeltaPayload(

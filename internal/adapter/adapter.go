@@ -181,6 +181,83 @@ type CommandCatalogObserver interface {
 	SetOnCommandsChanged(fn func([]protocol.SlashCommand))
 }
 
+// QuotaFetchCode classifies subscription quota probe failures so UsageQuotaManager
+// knows whether previously cached readings may be retained as stale (transient/timeout)
+// or must be invalidated immediately (auth_required / missing_executable / unsupported).
+type QuotaFetchCode string
+
+const (
+	QuotaFailTimeout           QuotaFetchCode = "timeout"
+	QuotaFailTransient         QuotaFetchCode = "transient"
+	QuotaFailFailed            QuotaFetchCode = "failed"
+	QuotaFailAuthRequired      QuotaFetchCode = "auth_required"
+	QuotaFailMissingExecutable QuotaFetchCode = "missing_executable"
+	QuotaFailUnsupported       QuotaFetchCode = "unsupported"
+)
+
+// QuotaError wraps a harness subscription quota fetch failure with a machine-readable code.
+type QuotaError struct {
+	Code QuotaFetchCode
+	Err  error
+}
+
+func (e *QuotaError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err == nil {
+		return string(e.Code)
+	}
+	return fmt.Sprintf("%s: %v", e.Code, e.Err)
+}
+
+func (e *QuotaError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// AllowsStale reports whether a previously cached quota snapshot may be kept as stale
+// after this failure. Auth loss, missing binaries, and unsupported CLIs invalidate stale data.
+func (e *QuotaError) AllowsStale() bool {
+	if e == nil {
+		return true
+	}
+	switch e.Code {
+	case QuotaFailAuthRequired, QuotaFailMissingExecutable, QuotaFailUnsupported:
+		return false
+	default:
+		return true
+	}
+}
+
+// QuotaFetchResult carries normalized subscription quota entries reported directly
+// by an installed harness CLI/RPC alongside its context fingerprint.
+type QuotaFetchResult struct {
+	Entries     []protocol.UsageQuotaEntry
+	ContextHash string
+	FetchedAt   time.Time
+}
+
+// QuotaFetcher is an optional extension implemented by Drivers that can query
+// remaining subscription quotas strictly via the installed harness's own CLI/RPC
+// and harness-managed login (never reading OAuth tokens or calling vendor APIs directly).
+type QuotaFetcher interface {
+	QuotaContextFingerprint(ctx context.Context) (string, error)
+	FetchQuotas(ctx context.Context) (QuotaFetchResult, error)
+	QuotaFreshTTL() time.Duration
+	QuotaManualFloor() time.Duration
+	QuotaTimeout() time.Duration
+}
+
+// QuotaLiveObserver is an optional extension implemented by live SessionHandles
+// that receive real-time rate-limit / quota push notifications during active sessions
+// (e.g. Codex `account/rateLimits/updated`).
+type QuotaLiveObserver interface {
+	SetOnQuotasChanged(fn func([]protocol.UsageQuotaEntry))
+}
+
 // Driver probes availability and spawns isolated SessionHandles for a HarnessKind.
 type Driver interface {
 	Kind() protocol.HarnessKind
@@ -192,6 +269,44 @@ type Driver interface {
 // for starting Antigravity in ACP stdio mode with telemetry disabled.
 func AntigravityACPArgs() []string {
 	return []string{"acp", "--stdio", "--disable-telemetry"}
+}
+
+// AntigravityUsageArgs returns the canonical read-only CLI arguments for querying
+// Antigravity account subscription quotas (`agy usage --json`, available in agy >= 1.5.22).
+// It NEVER invokes print mode (`-p` / `--print`).
+func AntigravityUsageArgs() []string {
+	return []string{"usage", "--json"}
+}
+
+// ValidateAntigravityUsageArgs enforces that read-only Antigravity quota queries
+// strictly invoke the official `usage` subcommand in JSON mode and unconditionally
+// block `-p`, `--print`, or `--prompt`.
+func ValidateAntigravityUsageArgs(args []string) error {
+	for _, raw := range args {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "-p" ||
+			trimmed == "--print" ||
+			trimmed == "--prompt" ||
+			strings.HasPrefix(trimmed, "-p=") ||
+			strings.HasPrefix(trimmed, "--print=") ||
+			strings.HasPrefix(trimmed, "--prompt=") {
+			return protocol.NewRPCError(
+				protocol.CodePolicyViolation,
+				protocol.ErrAntigravityPrintBlocked,
+				"antigravity compliance violation: -p/--print/--prompt is strictly forbidden",
+				map[string]any{"arg": trimmed},
+			)
+		}
+	}
+	if len(args) != 2 || strings.TrimSpace(args[0]) != "usage" || strings.TrimSpace(args[1]) != "--json" {
+		return protocol.NewRPCError(
+			protocol.CodePolicyViolation,
+			protocol.ErrInvalidParams,
+			"antigravity quota query must use exact read-only args `usage --json`",
+			map[string]any{"args": args},
+		)
+	}
+	return nil
 }
 
 // ValidateAntigravityArgs enforces the non-negotiable compliance rule that

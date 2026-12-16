@@ -254,6 +254,7 @@ func (app *App) drainAllAsyncAndSync() {
 		app.poolDirty.Store(true)
 	}
 	app.syncFromPoolIfNeeded()
+	app.drainPendingUsageQuotasResult()
 	app.drainPendingDiffParse()
 	if harnessSucceeded {
 		app.settleAsyncModelPickerSuccess()

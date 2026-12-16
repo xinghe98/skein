@@ -90,13 +90,16 @@ type Driver struct {
 	binaryOverride string
 
 	// Internal test hooks (unexported; accessible only within package acp tests).
-	// Note: ValidateAntigravityArgs is ALWAYS enforced unconditionally before any
-	// transport or subprocess is created, even when test hooks are configured.
-	testArgsOverride     []string
-	testProbeEnv         map[string]string
-	testDiscoverEnv      map[string]string
-	testSpawnAttempted   func(binary string, args []string)
-	testTransportFactory func(ctx context.Context, cfg adapter.SessionConfig, args []string) (sessionTransport, error)
+	// Note: ValidateAntigravityArgs / ValidateAntigravityUsageArgs are ALWAYS enforced
+	// unconditionally before any transport or subprocess is created, even when test hooks are configured.
+	testArgsOverride      []string
+	testProbeEnv          map[string]string
+	testDiscoverEnv       map[string]string
+	testSpawnAttempted    func(binary string, args []string)
+	testTransportFactory  func(ctx context.Context, cfg adapter.SessionConfig, args []string) (sessionTransport, error)
+	testQuotaRunner       func(ctx context.Context, bin string, args []string) ([]byte, string, error)
+	testUsageArgsOverride []string
+	testQuotaVersion      string
 }
 
 var (

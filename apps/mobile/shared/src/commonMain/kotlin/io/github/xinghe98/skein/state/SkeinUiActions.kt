@@ -238,9 +238,10 @@ data class SkeinUiActions(
     val onSaveModelRoles: (hostId: String, roles: Map<String, ModelRoleConfig>) -> Unit = { _, _ -> },
     val onClearModelRolesError: () -> Unit = {},
 
-    // Local Usage Statistics
+    // Local Usage Statistics & Subscription Quotas
     val onOpenUsage: () -> Unit = {},
     val onRefreshUsage: () -> Unit = {},
+    val onRefreshUsageQuotas: () -> Unit = {},
     val onSelectUsageRange: (String) -> Unit = {},
     val onSelectUsageHarness: (String) -> Unit = {},
     val onSelectUsageHost: (String) -> Unit = {},
@@ -406,7 +407,11 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onSaveModelRoles = ::saveModelRoles,
         onClearModelRolesError = ::clearModelRolesError,
         onOpenUsage = ::openUsage,
-        onRefreshUsage = { refreshUsage(forcePricing = true) },
+        onRefreshUsage = {
+            refreshUsage(forcePricing = true)
+            refreshUsageQuotas(forceRefresh = true)
+        },
+        onRefreshUsageQuotas = { refreshUsageQuotas(forceRefresh = true) },
         onSelectUsageRange = ::selectUsageRange,
         onSelectUsageHarness = ::selectUsageHarness,
         onSelectUsageHost = ::selectUsageHost,

@@ -2879,6 +2879,30 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 			p.notifySubscribers()
 		}
 
+	case protocol.NotifyUsageQuotasUpdated:
+		var payload protocol.UsageQuotasUpdatedPayload
+		if err := json.Unmarshal(params, &payload); err != nil {
+			return
+		}
+		trimmedHostID := strings.TrimSpace(hostID)
+		updated := false
+		p.mu.Lock()
+		if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+			res := protocol.UsageQuotasResult{
+				HostID:      trimmedHostID,
+				Entries:     payload.Entries,
+				Refreshing:  payload.Refreshing,
+				GeneratedAt: payload.GeneratedAt,
+			}
+			normalizeUsageQuotasResult(&res, trimmedHostID, strings.TrimSpace(e.state.Host.Name))
+			e.state.UsageQuotas = protocol.CloneUsageQuotasResult(&res)
+			updated = true
+		}
+		p.mu.Unlock()
+		if updated {
+			p.notifySubscribers()
+		}
+
 	case protocol.NotifyProjectUpdated:
 		var payload protocol.ProjectUpdatedPayload
 		if err := json.Unmarshal(params, &payload); err != nil {

@@ -917,6 +917,27 @@ class Bridge internal constructor(
     }
 
     @Throws(Exception::class)
+    fun getUsageQuotasJSON(hostID: String, paramsJSON: String): String {
+        val trimmedHost = hostID.trim()
+        if (trimmedHost.isNotEmpty()) {
+            requireConnectedHost(trimmedHost)
+        }
+        val trimmedParams = paramsJSON.trim()
+        if (trimmedParams.isNotEmpty()) {
+            json.parseToJsonElement(trimmedParams).jsonObject
+        }
+        val now = Instant.now().toString()
+        return buildJsonObject {
+            if (trimmedHost.isNotEmpty()) {
+                put("host_id", JsonPrimitive(trimmedHost))
+            }
+            put("entries", buildJsonArray {})
+            put("refreshing", JsonPrimitive(false))
+            put("generated_at", JsonPrimitive(now))
+        }.toString()
+    }
+
+    @Throws(Exception::class)
     fun createSessionJSON(
         hostID: String,
         projectID: String,
