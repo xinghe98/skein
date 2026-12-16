@@ -1967,6 +1967,7 @@ fun SkeinEmptyState(
     modifier: Modifier = Modifier,
     body: String? = null,
     mascot: SkeinMascot? = SkeinMascot.Empty,
+    mascotHeight: Dp? = null,
     action: (@Composable () -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
@@ -1992,7 +1993,10 @@ fun SkeinEmptyState(
             verticalArrangement = Arrangement.spacedBy(SpaceSnug),
         ) {
             if (showMascot && mascot != null) {
-                SkeinMascotImage(mascot = mascot)
+                SkeinMascotImage(
+                    mascot = mascot,
+                    height = mascotHeight ?: mascot.defaultHeightDp.dp,
+                )
             } else {
                 Box(
                     modifier = Modifier

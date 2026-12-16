@@ -25,6 +25,7 @@ const (
 
 const (
 	mascotLandingHeightDp    float32 = 180
+	mascotTimelineHeightDp   float32 = 160
 	mascotPanelHeightDp      float32 = 112
 	mascotLandingMinHeightDp float32 = 420
 	mascotPanelMinHeightDp   float32 = 260

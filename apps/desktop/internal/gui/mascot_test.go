@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,9 @@ import (
 )
 
 func TestMascotEmbeddedBitmapsAndMemoization(t *testing.T) {
+	if mascotTimelineHeightDp != 160 {
+		t.Fatalf("mascotTimelineHeightDp = %v, want 160", mascotTimelineHeightDp)
+	}
 	cases := []struct {
 		name      string
 		kind      mascotKind
@@ -29,6 +33,14 @@ func TestMascotEmbeddedBitmapsAndMemoization(t *testing.T) {
 			wantW:     594,
 			wantH:     640,
 			targetH:   mascotLandingHeightDp,
+			wantRatio: 594.0 / 640.0,
+		},
+		{
+			name:      "welcome_timeline",
+			kind:      mascotWelcome,
+			wantW:     594,
+			wantH:     640,
+			targetH:   mascotTimelineHeightDp,
 			wantRatio: 594.0 / 640.0,
 		},
 		{
@@ -415,5 +427,348 @@ func TestPanelMascotIfRoomThresholdAndFallback(t *testing.T) {
 	}
 	if sw := tt.StoreWrites(); len(sw) > 0 {
 		t.Errorf("detected %d outside store writes:\n%v", len(sw), sw)
+	}
+}
+
+func TestTimelineEmptyStateMascotVisibilityAndHygiene(t *testing.T) {
+	now := time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name       string
+		withThread bool
+	}{
+		{name: "empty_active_session", withThread: true},
+		{name: "draft_ready_project", withThread: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			srv := newProjectIconMockServer()
+			srv.projects = []protocol.Project{
+				{
+					ID:            "proj-nebula",
+					HostID:        srv.hostID,
+					Name:          "nebula",
+					RootPath:      "/workspace/nebula",
+					DefaultBranch: "main",
+				},
+			}
+			srv.worktrees["proj-nebula"] = []protocol.WorktreeInfo{
+				{
+					ID:        "wt-neb-main",
+					ProjectID: "proj-nebula",
+					Name:      "main",
+					Path:      "/workspace/nebula",
+					Branch:    "main",
+					IsMain:    true,
+				},
+			}
+			if tc.withThread {
+				srv.sessions = []protocol.Session{
+					{
+						ID:         "sess-nebula-empty",
+						ProjectID:  "proj-nebula",
+						HostID:     srv.hostID,
+						WorktreeID: "wt-neb-main",
+						Title:      "Empty timeline session",
+						Harness:    protocol.HarnessCodex,
+						Model:      "gpt-5.3-codex",
+						Status:     protocol.SessionIdle,
+						CreatedAt:  now.Add(-5 * time.Minute),
+						UpdatedAt:  now.Add(-2 * time.Minute),
+					},
+				}
+			}
+
+			pool := client.NewPool(client.PoolOptions{
+				LocalDialer:          srv,
+				DisableAutoReconnect: true,
+			})
+			defer pool.Close()
+
+			if err := pool.AddHost(protocol.HostInfo{
+				ID:            srv.hostID,
+				Name:          srv.hostName,
+				Mode:          protocol.TransportLocal,
+				Address:       "mock://timeline-mascot",
+				ZeroTelemetry: true,
+			}, "timeline-mascot-token"); err != nil {
+				t.Fatalf("AddHost: %v", err)
+			}
+			if err := pool.ConnectHost(ctx, srv.hostID); err != nil {
+				t.Fatalf("ConnectHost: %v", err)
+			}
+			if _, err := pool.ListProjects(ctx, srv.hostID); err != nil {
+				t.Fatalf("ListProjects: %v", err)
+			}
+			if _, err := pool.ListSessions(ctx, srv.hostID, "", false); err != nil {
+				t.Fatalf("ListSessions: %v", err)
+			}
+
+			app := New(Options{
+				Headless:      true,
+				InitialLocale: "en-US",
+				Pool:          pool,
+			})
+			defer app.Close()
+
+			tt := ui.NewTesterWith(app.View, 1280, 800, ui.TesterOptions{Now: now})
+			if app.IsProjectModalOpen() {
+				app.closeOpenProjectModal(true)
+			}
+
+			wantHint := func() string {
+				m := app.msgs()
+				if tc.withThread {
+					if !app.vimEnabled {
+						return m.TimelineEmptyHintStandard()
+					}
+					return m.TimelineEmptyHint(app.vim.InsertHintKey())
+				}
+				pg := app.activeProject()
+				if pg == nil {
+					return ""
+				}
+				br := app.resolveDraftBranch(pg)
+				if !app.vimEnabled {
+					return m.TimelineDraftReadyHintStandard(pg.Name, br, string(app.effectiveComposerHarness()))
+				}
+				return m.TimelineDraftReadyHint(pg.Name, br, string(app.effectiveComposerHarness()), app.vim.InsertHintKey())
+			}
+
+			deadline := time.Now().Add(4 * time.Second)
+			for time.Now().Before(deadline) {
+				tt.Frame()
+				hint := wantHint()
+				ready := hint != "" && tt.HasText(hint)
+				if tc.withThread {
+					ready = ready && app.activeThread() != nil && len(app.activeTimelineMessages()) == 0
+				} else {
+					ready = ready && app.activeThread() == nil && app.activeProject() != nil
+				}
+				if ready {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			tt.Frame()
+
+			hintText := wantHint()
+			if hintText == "" || !tt.HasText(hintText) {
+				t.Fatalf("expected timeline empty hint %q; texts=%v", hintText, tt.Texts())
+			}
+			if tc.withThread {
+				if app.activeThread() == nil {
+					t.Fatal("expected active session for empty_active_session case")
+				}
+			} else {
+				if app.activeThread() != nil {
+					t.Fatalf("expected nil active thread in draft_ready_project case, got %q", app.activeThread().ID)
+				}
+				if !strings.Contains(hintText, "Ready in nebula") {
+					t.Fatalf("expected draft-ready hint for nebula, got %q", hintText)
+				}
+			}
+
+			locateLogAndHint := func(step string) (logBounds, hintBounds, composerBounds ui.Rect) {
+				t.Helper()
+				var hasLog, hasHint bool
+				for _, acc := range tt.AccessAll() {
+					if acc.Role == ui.RoleImage {
+						t.Fatalf("[%s] decorative welcome mascot must be AccessHidden(true), found RoleImage: %+v", step, acc)
+					}
+					if acc.Role == ui.RoleLog {
+						logBounds = acc.Bounds
+						hasLog = true
+					}
+					if acc.Name == hintText || strings.Contains(acc.Name, hintText) {
+						hintBounds = acc.Bounds
+						hasHint = true
+					}
+				}
+				if !hasLog || logBounds.W < 400 || logBounds.H < 100 {
+					t.Fatalf("[%s] expected valid RoleLog bounds, found=%v bounds=%+v", step, hasLog, logBounds)
+				}
+				if !hasHint {
+					if r, ok := tt.Find(hintText); ok {
+						hintBounds = r
+						hasHint = true
+					}
+				}
+				if !hasHint {
+					t.Fatalf("[%s] could not locate hint %q; texts=%v", step, hintText, tt.Texts())
+				}
+				if !app.composerHandle.Valid() {
+					t.Fatalf("[%s] expected valid composerHandle", step)
+				}
+				composerBounds = app.composerHandle.Bounds()
+				if composerBounds.W <= 0 || composerBounds.H <= 0 {
+					t.Fatalf("[%s] expected non-empty composer bounds, got %+v", step, composerBounds)
+				}
+				return logBounds, hintBounds, composerBounds
+			}
+
+			assertMascotVisibleCentered := func(step string) {
+				t.Helper()
+				logBounds, hintBounds, composerBounds := locateLogAndHint(step)
+
+				// Timeline viewport (RoleLog) and hint text must stay strictly above the bottom composer.
+				if logBounds.Y+logBounds.H > composerBounds.Y {
+					t.Fatalf("[%s] RoleLog overlaps bottom composer: log=%+v composer=%+v", step, logBounds, composerBounds)
+				}
+				if hintBounds.Y+hintBounds.H > logBounds.Y+logBounds.H+1 || hintBounds.Y+hintBounds.H > composerBounds.Y {
+					t.Fatalf("[%s] hint text extends past RoleLog or overlaps composer: hint=%+v log=%+v composer=%+v",
+						step, hintBounds, logBounds, composerBounds)
+				}
+
+				// Hint text must be horizontally centered inside RoleLog.
+				logCenterX := logBounds.X + logBounds.W/2
+				hintCenterX := hintBounds.X + hintBounds.W/2
+				if diff := math.Abs(float64(hintCenterX - logCenterX)); diff > 24 {
+					t.Fatalf("[%s] hint text not horizontally centered in RoleLog: logCenterX=%.1f hintCenterX=%.1f log=%+v hint=%+v",
+						step, logCenterX, hintCenterX, logBounds, hintBounds)
+				}
+
+				// Welcome mascot sits centered horizontally above hintText inside RoleLog.
+				wantW, wantH := mascotDisplaySize(mascotBitmap(mascotWelcome), mascotTimelineHeightDp)
+				mascotTop := max(int(logBounds.Y)+2, int(hintBounds.Y-Space3-wantH-6))
+				mascotBot := max(mascotTop+4, int(hintBounds.Y-4))
+				mascotBand := image.Rect(
+					max(int(logBounds.X)+4, int(logCenterX-wantW/2-8)),
+					mascotTop,
+					min(int(logBounds.X+logBounds.W)-4, int(logCenterX+wantW/2+8)),
+					mascotBot,
+				)
+				if float32(mascotBand.Max.Y) > composerBounds.Y || float32(mascotBand.Max.Y) > logBounds.Y+logBounds.H {
+					t.Fatalf("[%s] mascot band extends past RoleLog/composer: band=%v log=%+v composer=%+v",
+						step, mascotBand, logBounds, composerBounds)
+				}
+
+				frame := tt.Image()
+				distinct := countDistinctColorsInRect(frame, mascotBand)
+				if distinct < 32 {
+					t.Fatalf("[%s] expected rich welcome mascot pixels centered above hint in %v (log=%+v hint=%+v), got only %d distinct colors",
+						step, mascotBand, logBounds, hintBounds, distinct)
+				}
+
+				// Verify painted mascot artwork is centered horizontally in RoleLog (not flush left/right).
+				bg := frame.RGBAAt(int(logBounds.X)+6, int(logBounds.Y)+6)
+				minX, maxX := mascotBand.Max.X, mascotBand.Min.X
+				for y := mascotBand.Min.Y; y < mascotBand.Max.Y; y++ {
+					for x := mascotBand.Min.X; x < mascotBand.Max.X; x++ {
+						px := frame.RGBAAt(x, y)
+						dr := int(px.R) - int(bg.R)
+						dg := int(px.G) - int(bg.G)
+						db := int(px.B) - int(bg.B)
+						if dr < 0 {
+							dr = -dr
+						}
+						if dg < 0 {
+							dg = -dg
+						}
+						if db < 0 {
+							db = -db
+						}
+						if dr > 10 || dg > 10 || db > 10 {
+							if x < minX {
+								minX = x
+							}
+							if x > maxX {
+								maxX = x
+							}
+						}
+					}
+				}
+				if maxX <= minX {
+					t.Fatalf("[%s] expected non-background mascot pixels in %v", step, mascotBand)
+				}
+				artCenterX := float32(minX+maxX) / 2
+				if diff := math.Abs(float64(artCenterX - logCenterX)); diff > 16 {
+					t.Fatalf("[%s] welcome mascot artwork not centered in RoleLog: artCenterX=%.1f (x=%d..%d) logCenterX=%.1f",
+						step, artCenterX, minX, maxX, logCenterX)
+				}
+			}
+
+			// 1. At 1280x800 (>= mascotLandingMinHeightDp): welcome mascot renders centered above hint and above composer.
+			assertMascotVisibleCentered("initial-1280x800")
+
+			// 2. For draft-ready state, verify sessionCreateInFlight hides the mascot so it doesn't clutter the starting spinner.
+			if !tc.withThread {
+				app.sessionCreateInFlight = true
+				app.notifyTimeline()
+				app.notifyComposer()
+				tt.Frame()
+
+				statusText := app.composerStartingStatusText(app.effectiveComposerHarness())
+				statusAcc, ok := tt.AccessByRole(ui.RoleStatus, statusText)
+				if !ok {
+					t.Fatalf("expected RoleStatus %q when sessionCreateInFlight is true; access=%+v", statusText, tt.AccessAll())
+				}
+				var logBounds ui.Rect
+				for _, acc := range tt.AccessAll() {
+					if acc.Role == ui.RoleImage {
+						t.Fatalf("found unexpected RoleImage while sessionCreateInFlight: %+v", acc)
+					}
+					if acc.Role == ui.RoleLog {
+						logBounds = acc.Bounds
+					}
+				}
+				aboveStatus := image.Rect(
+					int(logBounds.X+logBounds.W*0.20),
+					int(logBounds.Y)+4,
+					int(logBounds.X+logBounds.W*0.80),
+					max(int(logBounds.Y)+8, int(statusAcc.Bounds.Y)-8),
+				)
+				if distinct := countDistinctColorsInRect(tt.Image(), aboveStatus); distinct > 8 {
+					t.Fatalf("expected welcome mascot hidden above draft-starting-status in %v, got %d distinct colors", aboveStatus, distinct)
+				}
+
+				app.sessionCreateInFlight = false
+				app.notifyTimeline()
+				app.notifyComposer()
+				tt.Frame()
+				assertMascotVisibleCentered("after-starting-cleared-1280x800")
+			}
+
+			// 3. At 1280x360 (< mascotLandingMinHeightDp): hint stays visible, mascot hides reactively.
+			tt.Resize(1280, 360)
+			tt.Frame()
+
+			logShort, hintShort, composerShort := locateLogAndHint("short-1280x360")
+			if logShort.Y+logShort.H > composerShort.Y {
+				t.Fatalf("[short-1280x360] RoleLog overlaps bottom composer: log=%+v composer=%+v", logShort, composerShort)
+			}
+			aboveHintShort := image.Rect(
+				int(logShort.X+logShort.W*0.20),
+				int(logShort.Y)+4,
+				int(logShort.X+logShort.W*0.80),
+				max(int(logShort.Y)+8, int(hintShort.Y)-6),
+			)
+			if distinct := countDistinctColorsInRect(tt.Image(), aboveHintShort); distinct > 8 {
+				t.Fatalf("[short-1280x360] expected welcome mascot hidden above hint in %v (log=%+v hint=%+v), got %d distinct colors",
+					aboveHintShort, logShort, hintShort, distinct)
+			}
+
+			// 4. Resize back to 1280x800: welcome mascot reappears cleanly.
+			tt.Resize(1280, 800)
+			tt.Frame()
+			assertMascotVisibleCentered("restored-1280x800")
+
+			// 5. Reactive hygiene must remain 100% clean across mount, state transitions, and resizes.
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Errorf("detected %d untracked signal reads:\n%v", len(u), u)
+			}
+			if w := tt.OwnedWrites(); len(w) > 0 {
+				t.Errorf("detected %d owned-scope signal writes:\n%v", len(w), w)
+			}
+			if st := tt.StaticEffects(); len(st) > 0 {
+				t.Errorf("detected %d static effects:\n%v", len(st), st)
+			}
+			if sw := tt.StoreWrites(); len(sw) > 0 {
+				t.Errorf("detected %d outside store writes:\n%v", len(sw), sw)
+			}
+		})
 	}
 }

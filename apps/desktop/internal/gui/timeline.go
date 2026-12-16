@@ -1937,11 +1937,21 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 								style.Bottom(0),
 								style.Left(0),
 								style.Padding(18, 24),
+								style.Gap(Space3),
 								style.Align(style.Center),
 								style.Justify(style.Center),
 								style.Overflow(style.Scroll),
 							).
 							Children(func() {
+								ui.Show(func() bool {
+									app.timelineRev.Get()
+									app.sidebarRev.Get()
+									app.shellRev.Get()
+									app.composerRev.Get()
+									return !(app.activeThread() == nil && app.sessionCreateInFlight)
+								}, func() {
+									renderMascotIfRoom(mascotWelcome, mascotTimelineHeightDp, mascotLandingMinHeightDp)
+								})
 								ui.Dynamic(func() {
 									app.timelineRev.Get()
 									app.sidebarRev.Get()

@@ -667,7 +667,7 @@
     },
     {
       "id": "mascot_empty_states",
-      "summary": "Single-source decorative Skein mascot illustrations (welcome 180dp on no-project/empty-workspace landing, empty 112dp on panel-level empty states) synced byte-for-byte via cmd/skein-icongen to desktop go:embed and mobile Compose Multiplatform resources, with reactive height-threshold hiding (<420dp landing, <260dp panel, <480dp compact mobile viewport), zero raw colors, and zero added copy",
+      "summary": "Single-source decorative Skein mascot illustrations (welcome 180dp on no-project/empty-workspace landing, welcome 160dp on empty session/draft timeline, empty 112dp on panel-level empty states) synced byte-for-byte via cmd/skein-icongen to desktop go:embed and mobile Compose Multiplatform resources, with reactive height-threshold hiding (<420dp landing/timeline, <260dp panel, <480dp compact mobile viewport), zero raw colors, and zero added copy",
       "shared_go": [
         "design/mascot/welcome.png",
         "design/mascot/empty.png",
@@ -680,6 +680,7 @@
         "apps/desktop/internal/gui/mascot.go",
         "apps/desktop/internal/gui/mascot_test.go",
         "apps/desktop/internal/gui/project_modal.go",
+        "apps/desktop/internal/gui/timeline.go",
         "apps/desktop/internal/gui/panels.go",
         "apps/desktop/internal/gui/panels_office.go",
         "apps/desktop/internal/gui/sidebar.go",

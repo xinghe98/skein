@@ -15,6 +15,7 @@ import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 
 const val MASCOT_WELCOME_HEIGHT_DP = 180
+const val MASCOT_TIMELINE_HEIGHT_DP = 160
 const val MASCOT_EMPTY_HEIGHT_DP = 112
 const val MASCOT_WELCOME_MIN_HEIGHT_DP = 420
 const val MASCOT_EMPTY_MIN_HEIGHT_DP = 260

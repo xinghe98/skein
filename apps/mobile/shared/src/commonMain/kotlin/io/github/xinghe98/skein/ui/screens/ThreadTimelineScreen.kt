@@ -18,6 +18,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -211,6 +212,8 @@ import io.github.xinghe98.skein.ui.components.ComposerAutocompleteTray
 import io.github.xinghe98.skein.ui.components.ComposerContextDetailStrip
 import io.github.xinghe98.skein.ui.components.ComposerTopMetaRow
 import io.github.xinghe98.skein.ui.components.DiffStatsText
+import io.github.xinghe98.skein.ui.components.LocalSkeinWindowHeightDp
+import io.github.xinghe98.skein.ui.components.MASCOT_TIMELINE_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
 import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.MarkdownText
@@ -227,6 +230,7 @@ import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinHarnessTile
 import io.github.xinghe98.skein.ui.components.SkeinMascot
+import io.github.xinghe98.skein.ui.components.SkeinMascotImage
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedGap
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
@@ -263,6 +267,7 @@ import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
 import io.github.xinghe98.skein.ui.components.resolvePeerCoupling
 import io.github.xinghe98.skein.ui.components.resolvePeerReplyContext
+import io.github.xinghe98.skein.ui.components.shouldShowMascot
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinInsetGroupBorder
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
@@ -284,6 +289,7 @@ import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
+import io.github.xinghe98.skein.ui.theme.Space4
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.glyphStrokeWeight
 import io.github.xinghe98.skein.ui.theme.peerRelayStitchColor
@@ -3160,7 +3166,8 @@ fun ThreadWorkspaceScreen(
                                         SkeinEmptyState(
                                             icon = Icons.Outlined.Forum,
                                             title = skeinString(SkeinStr.timeline_empty),
-                                            mascot = null,
+                                            mascot = SkeinMascot.Welcome,
+                                            mascotHeight = MASCOT_TIMELINE_HEIGHT_DP.dp,
                                         )
                                     }
                                 }
@@ -6648,7 +6655,7 @@ private fun DraftWorkspaceContent(
                 }
             }
         } else {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = dockHeight + 24.dp),
@@ -6683,74 +6690,93 @@ private fun DraftWorkspaceContent(
                         },
                     )
                 } else {
-                    Surface(
+                    val windowHeightDp = LocalSkeinWindowHeightDp.current
+                    val localMaxHeight = if (constraints.hasBoundedHeight) maxHeight.value else null
+                    val showDraftMascot = draft?.isSubmitting != true && shouldShowMascot(
+                        mascot = SkeinMascot.Welcome,
+                        availableHeightDp = localMaxHeight,
+                        windowHeightDp = windowHeightDp,
+                    )
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = SkeinTheme.cardBg,
-                        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(Space4),
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        if (showDraftMascot) {
+                            SkeinMascotImage(
+                                mascot = SkeinMascot.Welcome,
+                                height = MASCOT_TIMELINE_HEIGHT_DP.dp,
+                            )
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = SkeinTheme.cardBg,
+                            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                SkeinHarnessTile(
-                                    harness = harness,
-                                    projectName = projectName.ifBlank { harnessShortName(harness) },
-                                    size = 32.dp,
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = skeinString(SkeinStr.draft_thread_title),
-                                        color = colors.text,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    SkeinHarnessTile(
+                                        harness = harness,
+                                        projectName = projectName.ifBlank { harnessShortName(harness) },
+                                        size = 32.dp,
                                     )
-                                    if (hostName.isNotBlank()) {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "${skeinString(SkeinStr.where_host_label)}: $hostName",
-                                            color = colors.textMuted,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                            text = skeinString(SkeinStr.draft_thread_title),
+                                            color = colors.text,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
                                         )
+                                        if (hostName.isNotBlank()) {
+                                            Text(
+                                                text = "${skeinString(SkeinStr.where_host_label)}: $hostName",
+                                                color = colors.textMuted,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                            if (draft?.isSubmitting == true) {
-                                if (draft.createWorktree) {
-                                    DraftCreatingWorktreePill(branchName = draft.branch.trim())
+                                if (draft?.isSubmitting == true) {
+                                    if (draft.createWorktree) {
+                                        DraftCreatingWorktreePill(branchName = draft.branch.trim())
+                                    } else {
+                                        Text(
+                                            text = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness)),
+                                            color = colors.text,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                    }
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(3.dp)
+                                            .clip(CircleShape),
+                                        color = tokens.primaryBtnBg,
+                                        trackColor = tokens.hairlineBorder,
+                                    )
                                 } else {
                                     Text(
-                                        text = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness)),
-                                        color = colors.text,
+                                        text = skeinString(
+                                            SkeinStr.draft_ready_hint,
+                                            projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) },
+                                            branchLabel.ifBlank { "main" },
+                                            harnessShortName(harness),
+                                        ),
+                                        color = colors.textMuted,
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
                                 }
-                                LinearProgressIndicator(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(3.dp)
-                                        .clip(CircleShape),
-                                    color = tokens.primaryBtnBg,
-                                    trackColor = tokens.hairlineBorder,
-                                )
-                            } else {
-                                Text(
-                                    text = skeinString(
-                                        SkeinStr.draft_ready_hint,
-                                        projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) },
-                                        branchLabel.ifBlank { "main" },
-                                        harnessShortName(harness),
-                                    ),
-                                    color = colors.textMuted,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
                             }
                         }
                     }
@@ -7896,7 +7922,8 @@ fun ThreadTimelineScreen(
                         SkeinEmptyState(
                             icon = Icons.Outlined.Forum,
                             title = skeinString(SkeinStr.timeline_empty),
-                            mascot = null,
+                            mascot = SkeinMascot.Welcome,
+                            mascotHeight = MASCOT_TIMELINE_HEIGHT_DP.dp,
                         )
                     }
                 }

@@ -6,6 +6,7 @@ import io.github.xinghe98.skein.resources.mascot_welcome
 import io.github.xinghe98.skein.ui.components.MASCOT_COMPACT_WINDOW_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MASCOT_EMPTY_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MASCOT_EMPTY_MIN_HEIGHT_DP
+import io.github.xinghe98.skein.ui.components.MASCOT_TIMELINE_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MASCOT_WELCOME_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MASCOT_WELCOME_MIN_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.SkeinMascot
@@ -71,6 +72,7 @@ class MascotParityTest {
         assertEquals("mascot_welcome", SkeinMascot.Welcome.resourceName)
         assertEquals(180, MASCOT_WELCOME_HEIGHT_DP)
         assertEquals(180, SkeinMascot.Welcome.defaultHeightDp)
+        assertEquals(160, MASCOT_TIMELINE_HEIGHT_DP)
         assertEquals(420, MASCOT_WELCOME_MIN_HEIGHT_DP)
         assertEquals(420, SkeinMascot.Welcome.minContainerHeightDp)
 
@@ -172,6 +174,10 @@ class MascotParityTest {
             "SkeinEmptyState must default mascot parameter to SkeinMascot.Empty",
             expressiveSrc.contains("mascot: SkeinMascot? = SkeinMascot.Empty"),
         )
+        assertTrue(
+            "SkeinEmptyState must expose optional mascotHeight override defaulting to null",
+            expressiveSrc.contains("mascotHeight: Dp? = null"),
+        )
 
         // QuickPickerModal: picker_empty explicitly excludes mascot
         val quickPickerSrc = locateRepoPath(
@@ -184,7 +190,8 @@ class MascotParityTest {
             quickPickerCalls.single().contains("mascot = null"),
         )
 
-        // ThreadTimelineScreen: both timeline_empty sites pass mascot = null; DraftWorkspaceContent !hasProjects passes Welcome
+        // ThreadTimelineScreen: both timeline_empty sites pass Welcome at MASCOT_TIMELINE_HEIGHT_DP;
+        // DraftWorkspaceContent !hasProjects passes Welcome and hasProjects renders Welcome above the draft card
         val timelineSrc = locateRepoPath(
             "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
         ).readText(Charsets.UTF_8)
@@ -193,15 +200,62 @@ class MascotParityTest {
         val timelineEmptyCalls = timelineCalls.filter { it.contains("SkeinStr.timeline_empty") }
         assertEquals("Expected 2 timeline_empty calls in ThreadTimelineScreen.kt", 2, timelineEmptyCalls.size)
         timelineEmptyCalls.forEach { call ->
-            assertTrue(
-                "timeline_empty must explicitly pass mascot = null:\n$call",
+            assertFalse(
+                "timeline_empty must not suppress mascot with mascot = null:\n$call",
                 call.contains("mascot = null"),
+            )
+            assertTrue(
+                "timeline_empty must pass mascot = SkeinMascot.Welcome:\n$call",
+                call.contains("mascot = SkeinMascot.Welcome"),
+            )
+            assertTrue(
+                "timeline_empty must pass mascotHeight = MASCOT_TIMELINE_HEIGHT_DP.dp:\n$call",
+                call.contains("mascotHeight = MASCOT_TIMELINE_HEIGHT_DP.dp"),
             )
         }
         val draftNoProjectCall = timelineCalls.single { it.contains("SkeinStr.project_empty_landing_title") }
         assertTrue(
             "DraftWorkspaceContent no-project landing must pass mascot = SkeinMascot.Welcome",
             draftNoProjectCall.contains("mascot = SkeinMascot.Welcome"),
+        )
+        val draftStart = timelineSrc.indexOf("private fun DraftWorkspaceContent(")
+        assertTrue("Expected DraftWorkspaceContent in ThreadTimelineScreen.kt", draftStart >= 0)
+        val draftNoProjectIdx = timelineSrc.indexOf("SkeinStr.project_empty_landing_title", draftStart)
+        assertTrue("Expected no-project branch in DraftWorkspaceContent", draftNoProjectIdx >= 0)
+        val draftHasProjectsStart = timelineSrc.indexOf("} else {", draftNoProjectIdx)
+        val draftHasProjectsEnd = timelineSrc.indexOf("SkeinBottomGradientScrim(", draftHasProjectsStart)
+        assertTrue(
+            "Expected hasProjects == true branch in DraftWorkspaceContent",
+            draftHasProjectsStart in 0 until draftHasProjectsEnd,
+        )
+        val draftHasProjectsBranch = timelineSrc.substring(draftHasProjectsStart, draftHasProjectsEnd)
+        assertTrue(
+            "DraftWorkspaceContent hasProjects branch must contain draft_thread_title",
+            draftHasProjectsBranch.contains("SkeinStr.draft_thread_title"),
+        )
+        assertTrue(
+            "DraftWorkspaceContent hasProjects branch must read LocalSkeinWindowHeightDp",
+            draftHasProjectsBranch.contains("LocalSkeinWindowHeightDp"),
+        )
+        assertTrue(
+            "DraftWorkspaceContent hasProjects branch must gate mascot on draft?.isSubmitting != true",
+            draftHasProjectsBranch.contains("draft?.isSubmitting != true"),
+        )
+        assertTrue(
+            "DraftWorkspaceContent hasProjects branch must gate mascot via shouldShowMascot",
+            draftHasProjectsBranch.contains("shouldShowMascot("),
+        )
+        assertTrue(
+            "DraftWorkspaceContent hasProjects branch must render SkeinMascotImage",
+            draftHasProjectsBranch.contains("SkeinMascotImage("),
+        )
+        assertTrue(
+            "DraftWorkspaceContent hasProjects branch must use SkeinMascot.Welcome",
+            draftHasProjectsBranch.contains("SkeinMascot.Welcome"),
+        )
+        assertTrue(
+            "DraftWorkspaceContent hasProjects branch must size mascot to MASCOT_TIMELINE_HEIGHT_DP.dp",
+            draftHasProjectsBranch.contains("MASCOT_TIMELINE_HEIGHT_DP.dp"),
         )
 
         // ArtifactsPane: empty deliverables list uses default Empty mascot; preview dialogs explicitly pass mascot = null
