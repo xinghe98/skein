@@ -27,7 +27,7 @@ const (
 	settingsPageUsage      = "usage"
 	settingsPageAbout      = "about"
 
-	desktopAppVersion = "0.1.0"
+	desktopAppVersion = "0.1.1"
 )
 
 type segmentedOption struct {
@@ -79,9 +79,9 @@ func (app *App) openSettings(page string) {
 	}
 	if app.settingsPage == settingsPageUsage {
 		app.refreshUsageSummaryAsync()
-		app.refreshUsageQuotasAsync()
 		app.startUsageAutoRefreshTicker()
 	} else {
+		app.closeUsageQuotasDrawer()
 		app.stopUsageAutoRefreshTicker()
 	}
 	if app.settingsPage == settingsPageGeneral {
@@ -109,6 +109,7 @@ func (app *App) closeSettings() {
 	app.keymapEditErr = ""
 	app.keymapEditOrigSlot = nil
 	app.closeRoleEditor()
+	app.closeUsageQuotasDrawer()
 	app.settingsOpen = false
 	ensureString(&app.settingsQuery).Set("")
 	app.stopPairingTicker()
@@ -154,9 +155,9 @@ func (app *App) selectSettingsPage(page string) {
 	}
 	if page == settingsPageUsage {
 		app.refreshUsageSummaryAsync()
-		app.refreshUsageQuotasAsync()
 		app.startUsageAutoRefreshTicker()
 	} else {
+		app.closeUsageQuotasDrawer()
 		app.stopUsageAutoRefreshTicker()
 	}
 	if page == settingsPageGeneral {
@@ -343,11 +344,13 @@ func (app *App) renderSettingsShell(_ ThemeSpec) {
 		picker := ensureBool(&app.pickerOpen).Get()
 		remote := ensureBool(&app.remoteModalOpen).Get()
 		archived := ensureBool(&app.archivedModalOpen).Get()
+		quotasDrawer := ensureBool(&app.usageQuotasDrawerOpen).Get()
 		proj := ensureBool(&app.projectModalOpen).Get()
 		return !app.isStrictModalOpen() &&
 			!picker &&
 			!remote &&
 			!archived &&
+			!quotasDrawer &&
 			!proj &&
 			!app.commandOpen &&
 			!app.isFlashActive() &&

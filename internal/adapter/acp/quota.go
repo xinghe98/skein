@@ -37,16 +37,25 @@ var _ adapter.QuotaFetcher = (*Driver)(nil)
 
 // QuotaFreshTTL returns the anti-ban freshness window for ACP harness quota snapshots.
 func (d *Driver) QuotaFreshTTL() time.Duration {
+	if d.profile.kind == protocol.HarnessDroid {
+		return droidQuotaFreshTTL
+	}
 	return antigravityQuotaFreshTTL
 }
 
 // QuotaManualFloor returns the minimum interval between manual quota refreshes.
 func (d *Driver) QuotaManualFloor() time.Duration {
+	if d.profile.kind == protocol.HarnessDroid {
+		return droidQuotaManualFloor
+	}
 	return antigravityQuotaManualFloor
 }
 
-// QuotaTimeout returns the subprocess timeout for a read-only quota probe.
+// QuotaTimeout returns the probe timeout for a read-only quota query.
 func (d *Driver) QuotaTimeout() time.Duration {
+	if d.profile.kind == protocol.HarnessDroid {
+		return droidQuotaTimeout
+	}
 	return antigravityQuotaTimeout
 }
 
@@ -120,6 +129,10 @@ func (d *Driver) quotaContextFingerprintForBin(binPath string) string {
 		}
 
 	case protocol.HarnessDroid:
+		// Strictly exclude auth.v2.keyring / auth.v2.file / auth.v2.key from
+		// ComputeContextFingerprint so no secret bytes are ever read during
+		// fingerprinting; only non-secret os.Stat metadata of auth files is
+		// mixed in below via droidQuotaFingerprint.
 		if home != "" {
 			configPaths = append(configPaths,
 				filepath.Join(home, ".factory", "settings.json"),
@@ -130,30 +143,41 @@ func (d *Driver) quotaContextFingerprintForBin(binPath string) string {
 			configPaths = append(configPaths, filepath.Join(xdgCfg, "factory", "settings.json"))
 		}
 		if factoryHome := strings.TrimSpace(os.Getenv("FACTORY_HOME")); factoryHome != "" {
-			configPaths = append(configPaths, filepath.Join(factoryHome, "settings.json"))
+			configPaths = append(configPaths,
+				filepath.Join(factoryHome, "settings.json"),
+				filepath.Join(factoryHome, "host.json"),
+			)
+		}
+		if hooks := d.getDroidTestHooks(); strings.TrimSpace(hooks.factoryDir) != "" {
+			configPaths = append(configPaths,
+				filepath.Join(hooks.factoryDir, "settings.json"),
+				filepath.Join(hooks.factoryDir, "host.json"),
+			)
 		}
 		envKeys = []string{
 			"FACTORY_HOME",
+			"FACTORY_DISABLE_KEYRING",
+			"FACTORY_API_URL",
 			"XDG_CONFIG_HOME",
 		}
+		baseHash := adapter.ComputeContextFingerprint(binPath, configPaths, envKeys)
+		return d.droidQuotaFingerprint(baseHash)
 	}
 
 	return adapter.ComputeContextFingerprint(binPath, configPaths, envKeys)
 }
 
-// FetchQuotas queries remaining subscription quotas strictly via the installed harness's
-// official read-only CLI command (never reading OAuth tokens or calling vendor APIs directly).
+// FetchQuotas queries remaining subscription quotas strictly read-only:
 //
 //   - Antigravity (`agy`): runs `agy usage --json` (agy >= 1.5.22), unconditionally blocking
 //     `-p`, `--print`, and `--prompt` via adapter.ValidateAntigravityUsageArgs.
-//   - Droid & OpenCode: return QuotaFailUnsupported immediately with zero subprocess spawns.
+//   - Droid (`droid`): reuses Droid CLI's existing v2 session token read-only to query
+//     `GET /api/billing/limits` with zero OAuth login/refresh or credential writes.
+//   - OpenCode: returns QuotaFailUnsupported immediately with zero subprocess spawns.
 func (d *Driver) FetchQuotas(ctx context.Context) (adapter.QuotaFetchResult, error) {
 	switch d.profile.kind {
 	case protocol.HarnessDroid:
-		return adapter.QuotaFetchResult{}, &adapter.QuotaError{
-			Code: adapter.QuotaFailUnsupported,
-			Err:  errors.New("Droid CLI does not expose a headless subscription quota command; check interactive /limits in Droid"),
-		}
+		return d.fetchDroidQuotas(ctx)
 	case protocol.HarnessOpenCode:
 		return adapter.QuotaFetchResult{}, &adapter.QuotaError{
 			Code: adapter.QuotaFailUnsupported,

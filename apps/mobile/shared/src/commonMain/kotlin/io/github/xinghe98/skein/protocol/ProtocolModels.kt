@@ -286,6 +286,7 @@ object ProtocolConstants {
     const val QUOTA_SOURCE_CODEX_LIVE = "codex_live"
     const val QUOTA_SOURCE_AGY_CLI = "agy_cli"
     const val QUOTA_SOURCE_OMP_CLI = "omp_cli"
+    const val QUOTA_SOURCE_DROID_LIMITS = "droid_limits"
     const val QUOTA_SOURCE_NONE = "none"
 
     const val QUOTA_WINDOW_KIND_5H = "5h"

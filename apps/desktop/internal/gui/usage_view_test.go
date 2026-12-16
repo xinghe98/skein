@@ -1476,7 +1476,8 @@ func TestUsageQuotasSectionEmptyTurnsFiltersResetPendingAndStates(t *testing.T) 
 	tt := ui.NewTesterWith(app.View, 1380, 1200, ui.TesterOptions{Now: baseNow})
 
 	app.openSettings(settingsPageUsage)
-	// Force empty local usage turns (Turns == 0) to verify Subscription Quotas render ABOVE empty state.
+	// Force empty local usage turns (Turns == 0) to verify the Usage page shows the
+	// compact "Quotas" trigger button and does NOT render inline quotas or probe early.
 	app.usageSummary = &protocol.UsageSummaryResult{
 		Range: protocol.UsageRange30D,
 		To:    baseNow,
@@ -1485,9 +1486,51 @@ func TestUsageQuotasSectionEmptyTurnsFiltersResetPendingAndStates(t *testing.T) 
 	app.notifyUsage()
 	tt.Frame()
 
+	if app.IsUsageQuotasDrawerOpen() {
+		t.Fatalf("expected quotas drawer closed when opening Usage page")
+	}
+	if app.usageQuotas != nil {
+		t.Fatalf("expected usageQuotas to stay nil before opening drawer (on-demand), got %+v", app.usageQuotas)
+	}
+	if !tt.HasText("Quotas") || !tt.HasText("No local usage recorded yet") {
+		t.Fatalf("expected Quotas trigger and empty local usage card; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Subscription Quotas") || tt.HasText("82%") {
+		t.Fatalf("Usage page must NOT render inline quota ledger before opening drawer; texts=%v", tt.Texts())
+	}
+
+	// Verify "Quotas" trigger button matches "Refresh" button height and sits to its left.
+	quotasBtn, okQB := tt.AccessByRole(ui.RoleButton, "Quotas")
+	refreshBtn, okRB := tt.AccessByRole(ui.RoleButton, "Refresh")
+	if !okQB || !okRB {
+		t.Fatalf("expected both Quotas and Refresh buttons in Usage header; access=%+v", tt.AccessAll())
+	}
+	if quotasBtn.Bounds.H != refreshBtn.Bounds.H {
+		t.Fatalf("Quotas button height (%.1f) should match Refresh button height (%.1f)", quotasBtn.Bounds.H, refreshBtn.Bounds.H)
+	}
+	if quotasBtn.Bounds.X >= refreshBtn.Bounds.X {
+		t.Fatalf("Quotas button (X=%.1f) should sit to the left of Refresh (X=%.1f)", quotasBtn.Bounds.X, refreshBtn.Bounds.X)
+	}
+
+	// Clicking "Quotas" opens the right-side slide-over drawer and loads sample quotas on demand.
+	usageTestClickRole(t, tt, ui.RoleButton, "Quotas")
+	tt.Frame()
+	if !app.IsUsageQuotasDrawerOpen() {
+		t.Fatalf("expected quotas drawer open after clicking Quotas button")
+	}
+
+	// Drawer dialog must align flush to the right edge at 500px wide and full window height.
+	drawerAcc, okDrawer := tt.AccessByRole(ui.RoleDialog, "Subscription Quotas")
+	if !okDrawer {
+		t.Fatalf("missing RoleDialog 'Subscription Quotas'; access=%+v", tt.AccessAll())
+	}
+	if drawerAcc.Bounds.W != 500 || drawerAcc.Bounds.H != 1200 || drawerAcc.Bounds.Y != 0 || drawerAcc.Bounds.X+drawerAcc.Bounds.W != 1380 {
+		t.Fatalf("expected 500x1200 right-edge slide-over drawer at X=880, got %+v", drawerAcc.Bounds)
+	}
+
 	for _, want := range []string{
 		"Subscription Quotas",
-		"Via local harness CLIs · No direct OAuth APIs",
+		"Uses local harness logins · No sign-in in Skein",
 		"Codex",
 		"Plus",
 		"82%",
@@ -1499,11 +1542,19 @@ func TestUsageQuotasSectionEmptyTurnsFiltersResetPendingAndStates(t *testing.T) 
 		"Gemini Models",
 		"Claude & GPT Models",
 		"OMP · Anthropic",
-		"CLI quota queries unavailable for Droid, OpenCode.",
-		"No local usage recorded yet",
+		"Droid",
+		"Standard",
+		"Droid Core",
+		"Monthly",
+		"92%",
+		"84%",
+		"95%",
+		"100%",
+		"98%",
+		"CLI quota queries unavailable for OpenCode.",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("expected %q when local turns == 0; texts=%v", want, tt.Texts())
+			t.Fatalf("expected %q inside Quotas drawer; texts=%v", want, tt.Texts())
 		}
 	}
 	if _, ok := tt.AccessByRole(ui.RoleGroup, "82% left"); !ok {
@@ -1512,54 +1563,106 @@ func TestUsageQuotasSectionEmptyTurnsFiltersResetPendingAndStates(t *testing.T) 
 	if _, ok := tt.AccessByRole(ui.RoleGroup, "64% left"); !ok {
 		t.Fatalf("expected accessible RoleGroup '64%% left' for two-tone percentage; access=%+v", tt.AccessAll())
 	}
-
-	quotaTitleRect, okQ := tt.Find("Subscription Quotas")
-	emptyTitleRect, okE := tt.Find("No local usage recorded yet")
-	if !okQ || !okE || quotaTitleRect.Y >= emptyTitleRect.Y {
-		t.Fatalf("expected Subscription Quotas (Y=%.1f) above empty state (Y=%.1f)", quotaTitleRect.Y, emptyTitleRect.Y)
+	if _, ok := tt.AccessByRole(ui.RoleGroup, "92% left"); !ok {
+		t.Fatalf("expected accessible RoleGroup '92%% left' for sample Droid window; access=%+v", tt.AccessAll())
+	}
+	if tt.HasText("Filtered:") {
+		t.Fatalf("filter strip must stay hidden when no harness/host filter is active; texts=%v", tt.Texts())
 	}
 
-	// Filtering by Droid surfaces the explicit unsupported notice card mentioning /limits and omits the All-view footnote.
+	// Pressing Esc closes ONLY the Quotas drawer and keeps Settings -> Usage open.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.IsUsageQuotasDrawerOpen() {
+		t.Fatalf("expected Esc to close Quotas drawer; settingsOpen=%v page=%q texts=%v access=%+v", app.settingsOpen, app.settingsPage, tt.Texts(), tt.AccessAll())
+	}
+	if !app.settingsOpen || app.settingsPage != settingsPageUsage {
+		t.Fatalf("Esc while Quotas drawer is open must keep Settings -> Usage open; open=%v page=%q", app.settingsOpen, app.settingsPage)
+	}
+
+	// Filtering by Droid on Usage page and opening Quotas surfaces the filter context strip
+	// ("Filtered: Droid" + "Show all") and Droid's grouped Standard + Droid Core quota windows.
 	usageTestClickRole(t, tt, ui.RoleRadio, "Droid")
 	tt.Frame()
-	if !tt.HasText("Droid CLI does not expose a headless quota command") || !tt.HasText("/limits") {
-		t.Fatalf("Droid filter should render explicit unsupported explanation with /limits; texts=%v", tt.Texts())
+	usageTestClickRole(t, tt, ui.RoleButton, "Quotas")
+	tt.Frame()
+	if !tt.HasText("Filtered: Droid") || !tt.HasText("Show all") {
+		t.Fatalf("expected active filter strip inside drawer for Droid; texts=%v", tt.Texts())
+	}
+	for _, want := range []string{"Standard", "Droid Core", "Monthly", "92%", "84%", "95%", "100%", "98%"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Droid filter should render sample Droid quota window %q; texts=%v", want, tt.Texts())
+		}
 	}
 	if tt.HasText("CLI quota queries unavailable for") || tt.HasText("82%") {
 		t.Fatalf("Droid filter should hide footnote and Codex quota card; texts=%v", tt.Texts())
 	}
 
-	// Filtering by OpenCode surfaces the explicit OpenCode unsupported explanation.
-	usageTestClickRole(t, tt, ui.RoleRadio, "OpenCode")
+	// Clicking "Show all" in the filter context strip clears the filter in place.
+	usageTestClickRole(t, tt, ui.RoleButton, "Show all")
 	tt.Frame()
-	if !tt.HasText("OpenCode CLI does not expose a headless quota command") || !tt.HasText("Web Console") {
-		t.Fatalf("OpenCode filter should render explicit unsupported explanation; texts=%v", tt.Texts())
+	if app.usageHarnessFilter != "" || app.usageHostFilter != "" {
+		t.Fatalf("expected Show all to clear filters, got harness=%q host=%q", app.usageHarnessFilter, app.usageHostFilter)
+	}
+	if tt.HasText("Filtered:") || !tt.HasText("82%") {
+		t.Fatalf("expected Show all to hide filter strip and restore full quota ledger; texts=%v", tt.Texts())
 	}
 
-	// Reset filter back to All and verify zh-CN bilingual rendering (including localized group names and 、 separator).
-	app.setUsageHarnessFilter("")
+	// Close drawer, filter by OpenCode, reopen drawer -> verifies OpenCode notice card.
+	usageTestClickRole(t, tt, ui.RoleButton, "Close")
+	tt.Frame()
+	if app.IsUsageQuotasDrawerOpen() {
+		t.Fatalf("expected Close button to close Quotas drawer")
+	}
+	usageTestClickRole(t, tt, ui.RoleRadio, "OpenCode")
+	tt.Frame()
+	usageTestClickRole(t, tt, ui.RoleButton, "Quotas")
+	tt.Frame()
+	if !tt.HasText("Filtered: OpenCode") || !tt.HasText("OpenCode CLI does not expose a headless quota command") || !tt.HasText("Web Console") {
+		t.Fatalf("OpenCode filter should render filter strip and explicit unsupported explanation; texts=%v", tt.Texts())
+	}
+
+	// Switch to zh-CN while filter is active -> verify localized filter strip & show all button.
 	app.localeOverride = "zh-CN"
 	app.notifyAll()
 	tt.Frame()
+	if !tt.HasText("当前筛选：OpenCode") || !tt.HasText("查看全部") {
+		t.Fatalf("expected zh-CN filter strip '当前筛选：OpenCode' and '查看全部'; texts=%v", tt.Texts())
+	}
+
+	// Clear filter back to All and verify zh-CN bilingual rendering inside drawer.
+	usageTestClickRole(t, tt, ui.RoleButton, "查看全部")
+	tt.Frame()
 	for _, want := range []string{
 		"订阅剩余额度",
-		"仅通过本机 CLI 查询 · 不直连 OAuth 接口",
+		"复用本机引擎登录态查询 · 无需在 Skein 登录",
 		"剩余",
 		"82%",
 		"5 小时",
 		"7 天",
 		"每周",
+		"每月",
 		"后重置",
 		"Gemini 模型",
 		"Claude 与 GPT 模型",
-		"Droid、OpenCode 暂不支持本机 CLI 额度查询。",
+		"标准模型",
+		"Droid Core",
+		"92%",
+		"84%",
+		"95%",
+		"100%",
+		"98%",
+		"OpenCode 暂不支持本机 CLI 额度查询。",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("zh-CN quotas view missing %q; texts=%v", want, tt.Texts())
+			t.Fatalf("zh-CN quotas drawer missing %q; texts=%v", want, tt.Texts())
 		}
 	}
 	if _, ok := tt.AccessByRole(ui.RoleGroup, "82% 剩余"); !ok {
 		t.Fatalf("expected accessible RoleGroup '82%% 剩余' in zh-CN; access=%+v", tt.AccessAll())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleGroup, "92% 剩余"); !ok {
+		t.Fatalf("expected accessible RoleGroup '92%% 剩余' for sample Droid window in zh-CN; access=%+v", tt.AccessAll())
 	}
 
 	// Verify reset_pending (both explicit NotReadSince and elapsed ResetsAt) NEVER fabricates 100% left,
@@ -1619,6 +1722,16 @@ func TestUsageQuotasSectionEmptyTurnsFiltersResetPendingAndStates(t *testing.T) 
 				Windows:     []protocol.UsageQuotaWindow{},
 			},
 			{
+				ID:          "q-auth-droid",
+				HostID:      "host-b",
+				HostName:    "BuildBox",
+				Harness:     protocol.HarnessDroid,
+				DisplayName: "Droid",
+				Brand:       protocol.BrandDroid,
+				Status:      protocol.QuotaStatusAuthRequired,
+				Windows:     []protocol.UsageQuotaWindow{},
+			},
+			{
 				ID:               "q-unlimited",
 				HostID:           "host-a",
 				HostName:         "Workstation",
@@ -1650,14 +1763,18 @@ func TestUsageQuotasSectionEmptyTurnsFiltersResetPendingAndStates(t *testing.T) 
 		"probe timed out",
 		"Not signed in",
 		"agy login",
+		"droid",
 		"Unlimited",
 		"Unlimited credits",
 		"Workstation",
 		"BuildBox",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("expected state token %q in quotas view; texts=%v", want, tt.Texts())
+			t.Fatalf("expected state token %q in quotas drawer; texts=%v", want, tt.Texts())
 		}
+	}
+	if got := quotaAuthLoginCommand(protocol.HarnessDroid); got != "droid" {
+		t.Fatalf("quotaAuthLoginCommand(HarnessDroid) = %q, want %q", got, "droid")
 	}
 	if tt.HasText("100% left") || tt.HasText("100%") {
 		t.Fatalf("reset_pending window must NEVER fabricate '100%%'; texts=%v", tt.Texts())
@@ -1666,14 +1783,59 @@ func TestUsageQuotasSectionEmptyTurnsFiltersResetPendingAndStates(t *testing.T) 
 		t.Fatalf("compact auth rail should not show verbose legacy login sentence; texts=%v", tt.Texts())
 	}
 
-	// Clicking the compact rail command copy chip copies the login command and raises a success toast.
+	// Clicking the compact rail command copy chips copies each login command and raises a success toast above the drawer.
 	usageTestClickRole(t, tt, ui.RoleButton, "Copy agy login")
 	tt.Frame()
 	if got := app.readClipboardText(); got != "agy login" {
 		t.Fatalf("clipboard after clicking auth copy chip = %q, want %q", got, "agy login")
 	}
 	if !tt.HasText("Copied agy login") {
-		t.Fatalf("expected toast 'Copied agy login' after clicking copy chip; texts=%v", tt.Texts())
+		t.Fatalf("expected toast 'Copied agy login' floating above drawer; texts=%v", tt.Texts())
+	}
+	usageTestClickRole(t, tt, ui.RoleButton, "Copy droid")
+	tt.Frame()
+	if got := app.readClipboardText(); got != "droid" {
+		t.Fatalf("clipboard after clicking Droid auth copy chip = %q, want %q", got, "droid")
+	}
+	if !tt.HasText("Copied droid") {
+		t.Fatalf("expected toast 'Copied droid' floating above drawer; texts=%v", tt.Texts())
+	}
+
+	// Navigating to another Settings page closes the drawer cleanly.
+	app.selectSettingsPage(settingsPageGeneral)
+	tt.Frame()
+	if app.IsUsageQuotasDrawerOpen() {
+		t.Fatalf("expected selectSettingsPage(General) to close Quotas drawer")
+	}
+
+	// Reopening Usage, opening drawer, pressing Esc twice: first closes drawer, second closes Settings.
+	// Reopening Usage, opening drawer, clicking backdrop closes ONLY drawer, then reopen and verify double-Esc.
+	app.selectSettingsPage(settingsPageUsage)
+	tt.Frame()
+	usageTestClickRole(t, tt, ui.RoleButton, "Quotas")
+	tt.Frame()
+	if !app.IsUsageQuotasDrawerOpen() {
+		t.Fatalf("expected Quotas drawer open before backdrop click check")
+	}
+	tt.ClickAt(ui.Point{X: 200, Y: 600})
+	tt.Frame()
+	if app.IsUsageQuotasDrawerOpen() || !app.settingsOpen || app.settingsPage != settingsPageUsage {
+		t.Fatalf("backdrop click should close only drawer: drawer=%v settingsOpen=%v page=%q", app.IsUsageQuotasDrawerOpen(), app.settingsOpen, app.settingsPage)
+	}
+	usageTestClickRole(t, tt, ui.RoleButton, "Quotas")
+	tt.Frame()
+	if !app.IsUsageQuotasDrawerOpen() {
+		t.Fatalf("expected Quotas drawer open before double-Esc check")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.IsUsageQuotasDrawerOpen() || !app.settingsOpen || app.settingsPage != settingsPageUsage {
+		t.Fatalf("first Esc should close only drawer: drawer=%v settingsOpen=%v page=%q", app.IsUsageQuotasDrawerOpen(), app.settingsOpen, app.settingsPage)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.settingsOpen {
+		t.Fatalf("second Esc should close Settings")
 	}
 
 	assertUsageReactiveHygieneClean(t, tt)
@@ -1914,16 +2076,74 @@ func TestUsageQuotasLivePushIndependentLoadAndForceRefresh(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, 1380, 1200, ui.TesterOptions{Now: baseNow})
 	tt.Frame()
 
-	// 1. Slow usage.quotas probe must NEVER block local usage.summary rendering.
+	// 1. Opening Usage page loads local usage.summary and sends ZERO unsolicited usage.quotas RPCs.
 	app.openSettings(settingsPageUsage)
 	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
 		return !app.usageLoading &&
 			app.usageSummary != nil &&
 			app.usageSummary.Totals.Turns == 2 &&
-			tt.HasText("2 turns") &&
+			tt.HasText("2 turns")
+	}, "local usage summary rendered without probing quotas")
+
+	if got := srv.recordedQuotasCalls(); len(got) != 0 {
+		t.Fatalf("opening Usage page must send 0 usage.quotas RPC calls, got %+v", got)
+	}
+	if tt.HasText("Subscription Quotas") || tt.HasText("Checking subscription quotas…") {
+		t.Fatalf("Usage page must not render inline quotas before opening drawer; texts=%v", tt.Texts())
+	}
+	if topBtn, ok := tt.AccessByRole(ui.RoleButton, "Refresh"); !ok || topBtn.Description != "Refresh" {
+		t.Fatalf("top Refresh button description when drawer closed = %q (ok=%v), want 'Refresh'", topBtn.Description, ok)
+	}
+
+	// 2. Clicking top Refresh while drawer is closed refreshes usage.summary (RefreshPricing=true)
+	// WITHOUT triggering usage.quotas! Filter changes while closed also send 0 usage.quotas RPCs.
+	summaryBeforeClosedTop := len(srv.recordedSummaryCalls())
+	usageTestClickRole(t, tt, ui.RoleButton, "Refresh")
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		return len(srv.recordedSummaryCalls()) > summaryBeforeClosedTop && !app.usageLoading
+	}, "top Refresh while drawer closed reloaded usage.summary")
+	closedTopSummary := srv.recordedSummaryCalls()[summaryBeforeClosedTop:]
+	if !closedTopSummary[len(closedTopSummary)-1].RefreshPricing {
+		t.Fatalf("expected top Refresh while drawer closed to send RefreshPricing=true, got %+v", closedTopSummary)
+	}
+	usageTestClickRole(t, tt, ui.RoleRadio, "Codex")
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool { return !app.usageLoading }, "Codex filter summary settled")
+	app.setUsageHarnessFilter("")
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool { return !app.usageLoading }, "All filter summary settled")
+
+	// Stale window refocus and host->PhaseLive while drawer is closed refresh summary ONLY (0 usage.quotas RPCs).
+	summaryBeforeStale := len(srv.recordedSummaryCalls())
+	app.SetHeadlessWindowBlurredForTest(true)
+	tt.Advance(client.UsageAutoRefreshInterval)
+	app.SetHeadlessWindowBlurredForTest(false)
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		return len(srv.recordedSummaryCalls()) > summaryBeforeStale && !app.usageRefreshInFlight
+	}, "stale focus refresh while drawer closed reloaded summary")
+
+	summaryBeforeHostLive := len(srv.recordedSummaryCalls())
+	app.hosts = []client.HostState{
+		{
+			Host:  protocol.HostInfo{ID: srv.hostID, Name: srv.hostName, Mode: protocol.TransportLocal},
+			Phase: client.PhaseConnectingLocal,
+		},
+	}
+	app.SyncFromPool()
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		return len(srv.recordedSummaryCalls()) > summaryBeforeHostLive && !app.usageRefreshInFlight
+	}, "host becoming live while drawer closed reloaded summary")
+
+	if got := srv.recordedQuotasCalls(); len(got) != 0 {
+		t.Fatalf("closed-drawer top Refresh / filters / focus / host-live must send 0 usage.quotas RPCs, got %+v", got)
+	}
+
+	// 3. Clicking "Quotas" opens the slide-over drawer and triggers usage.quotas (ForceRefresh=false).
+	// While blocked on quotasGate, the drawer displays its loading card cleanly.
+	usageTestClickRole(t, tt, ui.RoleButton, "Quotas")
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		return app.IsUsageQuotasDrawerOpen() &&
 			app.usageQuotasLoading &&
 			tt.HasText("Checking subscription quotas…")
-	}, "local usage summary rendered while quotas probe is still blocked")
+	}, "Quotas drawer opened and displayed loading card while probe blocked")
 
 	// Unblock initial quotas RPC and confirm ForceRefresh == false + 82% left renders.
 	srv.mu.Lock()
@@ -1935,24 +2155,21 @@ func TestUsageQuotasLivePushIndependentLoadAndForceRefresh(t *testing.T) {
 	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
 		_, hasLabel := tt.AccessByRole(ui.RoleGroup, "82% left")
 		return !app.usageQuotasLoading && tt.HasText("82%") && tt.HasText("left") && hasLabel
-	}, "initial usage.quotas rendered 82% + left with accessible label")
+	}, "initial usage.quotas rendered 82% + left with accessible label inside drawer")
 	initCalls := srv.recordedQuotasCalls()
-	if len(initCalls) == 0 || initCalls[0].ForceRefresh {
-		t.Fatalf("expected initial usage.quotas call with ForceRefresh=false, got %+v", initCalls)
+	if len(initCalls) != 1 || initCalls[0].ForceRefresh {
+		t.Fatalf("expected exactly 1 initial usage.quotas call with ForceRefresh=false, got %+v", initCalls)
 	}
 
-	// Verify top Refresh button tooltip clarifies it refreshes both usage and quotas,
-	// while the section-level quotas refresh button is a compact 26x26 icon-only ghost button.
-	if topBtn, ok := tt.AccessByRole(ui.RoleButton, "Refresh"); !ok || topBtn.Description != "Refresh usage and quotas" {
-		t.Fatalf("top Refresh button description = %q (ok=%v), want 'Refresh usage and quotas'", topBtn.Description, ok)
-	}
-	if qBtn, ok := tt.AccessByRole(ui.RoleButton, "Refresh quotas"); !ok || qBtn.Bounds.W != 26 || qBtn.Bounds.H != 26 {
-		t.Fatalf("expected 26x26 icon-only ghost 'Refresh quotas' button, got ok=%v bounds=%+v", ok, qBtn.Bounds)
+	// Verify drawer-header refresh button is a compact 28x28 icon-only ghost button.
+	if qBtn, ok := tt.AccessByRole(ui.RoleButton, "Refresh quotas"); !ok || qBtn.Bounds.W < 27.5 || qBtn.Bounds.W > 28.5 || qBtn.Bounds.H < 27.5 || qBtn.Bounds.H > 28.5 {
+		t.Fatalf("expected 28x28 icon-only ghost 'Refresh quotas' button in drawer header, got ok=%v bounds=%+v", ok, qBtn.Bounds)
 	}
 
-	// 2. Live NotifyUsageQuotasUpdated push updates Desktop cards reactively without manual refresh
+	// 4. Live NotifyUsageQuotasUpdated push updates drawer reactively without manual refresh
 	// and shows the calm "Live" indicator for fresh codex_live readings.
-	pushedAt := baseNow.Add(30 * time.Second)
+	curClock := baseNow.Add(client.UsageAutoRefreshInterval)
+	pushedAt := curClock.Add(-15 * time.Second)
 	srv.pushCh <- protocol.UsageQuotasUpdatedPayload{
 		HostID:      srv.hostID,
 		GeneratedAt: pushedAt,
@@ -1985,9 +2202,9 @@ func TestUsageQuotasLivePushIndependentLoadAndForceRefresh(t *testing.T) {
 	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
 		_, has41 := tt.AccessByRole(ui.RoleGroup, "41% left")
 		return tt.HasText("41%") && !tt.HasText("82%") && has41 && tt.HasText("Live")
-	}, "live NotifyUsageQuotasUpdated push updated ledger to 41% + Live")
+	}, "live NotifyUsageQuotasUpdated push updated drawer ledger to 41% + Live")
 
-	// 3. Dedicated quota Refresh button sends usage.quotas with ForceRefresh == true.
+	// 5. Dedicated drawer quota Refresh button sends usage.quotas with ForceRefresh == true.
 	callsBeforeQuotaRefresh := len(srv.recordedQuotasCalls())
 	usageTestClickRole(t, tt, ui.RoleButton, "Refresh quotas")
 	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
@@ -1998,24 +2215,70 @@ func TestUsageQuotasLivePushIndependentLoadAndForceRefresh(t *testing.T) {
 		t.Fatalf("expected dedicated quota refresh button to pass ForceRefresh=true, got %+v", gotQuotaRefresh)
 	}
 
-	// 4. Top Refresh button triggers BOTH usage.summary (RefreshPricing=true) AND usage.quotas (ForceRefresh=true).
-	summaryBeforeTop := len(srv.recordedSummaryCalls())
-	quotasBeforeTop := len(srv.recordedQuotasCalls())
-	usageTestClickRole(t, tt, ui.RoleButton, "Refresh")
+	// 6. Top header refresh while drawer is open triggers BOTH usage.summary (RefreshPricing=true)
+	// AND usage.quotas (ForceRefresh=true).
+	summaryBeforeOpenTop := len(srv.recordedSummaryCalls())
+	quotasBeforeOpenTop := len(srv.recordedQuotasCalls())
+	app.triggerUsageHeaderRefresh()
 	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
-		return len(srv.recordedSummaryCalls()) > summaryBeforeTop &&
-			len(srv.recordedQuotasCalls()) > quotasBeforeTop &&
+		return len(srv.recordedSummaryCalls()) > summaryBeforeOpenTop &&
+			len(srv.recordedQuotasCalls()) > quotasBeforeOpenTop &&
 			!app.usageLoading &&
 			!app.usageQuotasLoading
-	}, "top Refresh button reloaded both summary and quotas")
-	topSummary := srv.recordedSummaryCalls()[summaryBeforeTop:]
-	topQuotas := srv.recordedQuotasCalls()[quotasBeforeTop:]
+	}, "top header refresh while drawer open reloaded both summary and quotas")
+	topSummary := srv.recordedSummaryCalls()[summaryBeforeOpenTop:]
+	topQuotas := srv.recordedQuotasCalls()[quotasBeforeOpenTop:]
 	if !topSummary[len(topSummary)-1].RefreshPricing {
-		t.Fatalf("expected top Refresh button to send RefreshPricing=true, got %+v", topSummary)
+		t.Fatalf("expected top header refresh to send RefreshPricing=true, got %+v", topSummary)
 	}
 	if !topQuotas[len(topQuotas)-1].ForceRefresh {
-		t.Fatalf("expected top Refresh button to send ForceRefresh=true, got %+v", topQuotas)
+		t.Fatalf("expected top header refresh while drawer open to send ForceRefresh=true, got %+v", topQuotas)
 	}
+
+	// 7. Esc closes ONLY the drawer and keeps Usage page open; passive live push with Warning
+	// updates usageQuotasAlertSeverity() even while drawer stays closed.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.IsUsageQuotasDrawerOpen() {
+		t.Fatalf("expected Esc to close Quotas drawer")
+	}
+	if !app.settingsOpen || app.settingsPage != settingsPageUsage {
+		t.Fatalf("expected Settings -> Usage to remain open after Esc closed drawer")
+	}
+	if got := app.usageQuotasAlertSeverity(); got != "" {
+		t.Fatalf("healthy 41%% window should produce empty alert severity, got %q", got)
+	}
+	warnPushAt := curClock.Add(-5 * time.Second)
+	srv.pushCh <- protocol.UsageQuotasUpdatedPayload{
+		HostID:      srv.hostID,
+		GeneratedAt: warnPushAt,
+		Entries: []protocol.UsageQuotaEntry{
+			{
+				ID:          "live-codex",
+				Harness:     protocol.HarnessCodex,
+				DisplayName: "Codex",
+				Brand:       protocol.BrandCodex,
+				Status:      protocol.QuotaStatusReady,
+				Source:      protocol.QuotaSourceCodexLive,
+				FetchedAt:   &warnPushAt,
+				Windows: []protocol.UsageQuotaWindow{
+					{
+						ID:               "primary",
+						Label:            "5h",
+						WindowKind:       protocol.QuotaWindowKind5H,
+						UsedPercent:      88,
+						RemainingPercent: 12,
+						HasPercent:       true,
+						ResetsAt:         &resets5h,
+						Status:           protocol.QuotaWindowWarning,
+					},
+				},
+			},
+		},
+	}
+	usageTestWaitFor(t, tt, 3*time.Second, func() bool {
+		return app.usageQuotasAlertSeverity() == protocol.QuotaWindowWarning
+	}, "passive live push updated alert severity dot while drawer closed")
 
 	assertUsageReactiveHygieneClean(t, tt)
 }
@@ -2127,6 +2390,12 @@ func TestUsageQuotasLedgerAestheticOverhaulAndInvariants(t *testing.T) {
 	app.openSettings(settingsPageUsage)
 	app.usageSummary = &protocol.UsageSummaryResult{Range: protocol.UsageRange30D, To: now}
 	app.usageLoading = false
+	tt.Frame()
+	usageTestClickRole(t, tt, ui.RoleButton, "订阅额度")
+	tt.Frame()
+	if !app.IsUsageQuotasDrawerOpen() {
+		t.Fatalf("expected zh-CN '订阅额度' button to open Quotas drawer")
+	}
 	app.usageQuotas = &protocol.UsageQuotasResult{
 		GeneratedAt: now,
 		Entries: []protocol.UsageQuotaEntry{
@@ -2184,6 +2453,17 @@ func TestUsageQuotasLedgerAestheticOverhaulAndInvariants(t *testing.T) {
 						RemainingPercent: 80,
 						HasPercent:       true,
 						ResetsAt:         &future5h,
+						Status:           protocol.QuotaWindowOK,
+					},
+					{
+						ID:               "g-weekly",
+						Group:            "Gemini Models",
+						Label:            "Weekly",
+						WindowKind:       protocol.QuotaWindowKindWeekly,
+						UsedPercent:      35,
+						RemainingPercent: 65,
+						HasPercent:       true,
+						ResetsAt:         &future7d,
 						Status:           protocol.QuotaWindowOK,
 					},
 					{
@@ -2289,7 +2569,7 @@ func TestUsageQuotasLedgerAestheticOverhaulAndInvariants(t *testing.T) {
 		t.Fatalf("exhausted window must not expose '0%% 剩余' RoleGroup; access=%+v", tt.AccessAll())
 	}
 
-	// Verify Chinese two-tone ordering ("剩余" sits to the left of "82%") and 2-column grid alignment.
+	// Verify Chinese two-tone ordering ("剩余" sits to the left of "82%") and drawer-tuned 2-column grid alignment.
 	unitRect, okU := tt.Find("剩余")
 	valRect, okV := tt.Find("82%")
 	if !okU || !okV || unitRect.X >= valRect.X {
@@ -2299,10 +2579,16 @@ func TestUsageQuotasLedgerAestheticOverhaulAndInvariants(t *testing.T) {
 	if !okExh || exhRect.X <= valRect.X || exhRect.Y < valRect.Y-4 || exhRect.Y > valRect.Y+4 {
 		t.Fatalf("expected Codex 5h ('82%%'=%+v) and 7d ('已耗尽'=%+v) side-by-side in 2-column grid", valRect, exhRect)
 	}
+	// Named groups stack vertically inside the 500px drawer, while windows inside a group sit side-by-side in 2 columns.
 	gemRect, okG := tt.Find("Gemini 模型")
 	claudeRect, okC := tt.Find("Claude 与 GPT 模型")
-	if !okG || !okC || claudeRect.X <= gemRect.X || gemRect.Y != claudeRect.Y {
-		t.Fatalf("expected Gemini 模型 and Claude 与 GPT 模型 side-by-side in 2-column grid: gem=%+v claude=%+v", gemRect, claudeRect)
+	if !okG || !okC || claudeRect.Y <= gemRect.Y {
+		t.Fatalf("expected named groups stacked vertically inside drawer: gem=%+v claude=%+v", gemRect, claudeRect)
+	}
+	gem5hRect, okG5 := tt.Find("80%")
+	gemWkRect, okGW := tt.Find("65%")
+	if !okG5 || !okGW || gemWkRect.X <= gem5hRect.X || gemWkRect.Y < gem5hRect.Y-4 || gemWkRect.Y > gem5hRect.Y+4 {
+		t.Fatalf("expected Gemini group windows ('80%%'=%+v, '65%%'=%+v) side-by-side in 2-column grid", gem5hRect, gemWkRect)
 	}
 	// Verify a lone odd window stays half-width and never stretches into the right column.
 	app.usageQuotas.Entries = append(app.usageQuotas.Entries, protocol.UsageQuotaEntry{
@@ -2325,8 +2611,8 @@ func TestUsageQuotasLedgerAestheticOverhaulAndInvariants(t *testing.T) {
 	app.notifyUsage()
 	tt.Frame()
 	unlimRect, okUnlim := tt.Find("无限制")
-	if !okUnlim || unlimRect.X+unlimRect.W >= claudeRect.X {
-		t.Fatalf("lone odd window must stay in left half column (< rightCol.X=%.1f), got 无限制=%+v", claudeRect.X, unlimRect)
+	if !okUnlim || unlimRect.X+unlimRect.W >= exhRect.X {
+		t.Fatalf("lone odd window must stay in left half column (< rightCol.X=%.1f), got 无限制=%+v", exhRect.X, unlimRect)
 	}
 
 	// Verify error rail Retry button is interactive and clickable.

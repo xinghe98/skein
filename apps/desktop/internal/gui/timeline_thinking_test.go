@@ -426,6 +426,7 @@ func TestTimelineThinkingAnimationDeterministicHeadlessReduceMotionAndThemes(t *
 	appDesktop := New(Options{Headless: false, InitialLocale: "en-US"})
 	defer appDesktop.Close()
 	thD := appDesktop.activeThread()
+	thD.PendingApproval = nil
 	thD.Status = protocol.SessionRunning
 	liveD := &timelineMessage{
 		ID:               915,

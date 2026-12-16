@@ -1976,9 +1976,9 @@
   "@usageQuotasTitle": {
     "description": "Section title for live subscription remaining quotas queried through local harness logins."
   },
-  "usageQuotasSubtitle": "Via local harness CLIs · No direct OAuth APIs",
+  "usageQuotasSubtitle": "Uses local harness logins · No sign-in in Skein",
   "@usageQuotasSubtitle": {
-    "description": "Provenance subtitle clarifying that subscription quotas are queried exclusively through local harness CLIs."
+    "description": "Provenance subtitle clarifying that subscription quotas reuse existing local harness logins with no sign-in in Skein."
   },
   "usageQuotasRefreshLabel": "Refresh quotas",
   "@usageQuotasRefreshLabel": {
@@ -2165,6 +2165,14 @@
   "@usageQuotasGroupClaudeGPT": {
     "description": "Localized heading for the Claude and GPT model quota group."
   },
+  "usageQuotasGroupStandard": "Standard",
+  "@usageQuotasGroupStandard": {
+    "description": "Localized heading for Factory Droid's Standard model quota pool."
+  },
+  "usageQuotasGroupDroidCore": "Droid Core",
+  "@usageQuotasGroupDroidCore": {
+    "description": "Localized heading for Factory Droid's Droid Core model quota pool."
+  },
   "usageQuotasCopyCommandLabel": "Copy {cmd}",
   "@usageQuotasCopyCommandLabel": {
     "description": "Accessible label and tooltip for the clickable login command copy chip in the quota action rail.",
@@ -2203,6 +2211,25 @@
     "placeholders": {
       "count": { "type": "int" }
     }
+  },
+  "usageQuotasDrawerBtn": "Quotas",
+  "@usageQuotasDrawerBtn": {
+    "description": "Compact Usage page header button label that opens the Subscription Quotas slide-over drawer."
+  },
+  "usageQuotasDrawerTooltip": "View subscription quotas from local harnesses",
+  "@usageQuotasDrawerTooltip": {
+    "description": "Tooltip for the Usage page header button that opens the Subscription Quotas drawer."
+  },
+  "usageQuotasFilterActive": "Filtered: {filter}",
+  "@usageQuotasFilterActive": {
+    "description": "Context strip label inside the Subscription Quotas drawer showing the currently active Usage filter.",
+    "placeholders": {
+      "filter": { "type": "String" }
+    }
+  },
+  "usageQuotasShowAllBtn": "Show all",
+  "@usageQuotasShowAllBtn": {
+    "description": "Action button in the Subscription Quotas drawer filter strip to clear active Usage filters."
   },
   "markdownLinkOpenDiff": "Open in Diff",
   "@markdownLinkOpenDiff": {

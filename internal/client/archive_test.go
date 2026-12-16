@@ -2,7 +2,11 @@ package client_test
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -596,5 +600,833 @@ func TestPoolHydrateArchivedSessionPreservesTimelineAndSendMessageReactivates(t 
 	}
 	if restored.Archived {
 		t.Fatalf("expected restored session %q to have Archived=false", sess.ID)
+	}
+}
+
+type syncWriteStream struct {
+	transport.Stream
+	writeMu sync.Mutex
+}
+
+func (s *syncWriteStream) WriteFrame(ctx context.Context, payload []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.Stream.WriteFrame(ctx, payload)
+}
+
+func startArchiveRPCServer(
+	t *testing.T,
+	mock *mockDaemonServer,
+	onTurnSend func(p protocol.SendTurnParams) (protocol.SendTurnResult, *protocol.RPCError),
+) *httptest.Server {
+	t.Helper()
+	serve := func(ctx context.Context, rawStream transport.Stream) {
+		stream := &syncWriteStream{Stream: rawStream}
+		var (
+			authMu        sync.RWMutex
+			authenticated bool
+			reqWG         sync.WaitGroup
+		)
+		defer func() {
+			reqWG.Wait()
+			mock.subsMu.Lock()
+			for i, s := range mock.subscribers {
+				if s == stream {
+					mock.subscribers = append(mock.subscribers[:i], mock.subscribers[i+1:]...)
+					break
+				}
+			}
+			mock.subsMu.Unlock()
+		}()
+
+		handleReq := func(req protocol.Request) {
+			id := *req.ID
+			var (
+				result  any
+				rpcErr  *protocol.RPCError
+				dropNow bool
+			)
+			authMu.RLock()
+			isAuthed := authenticated
+			authMu.RUnlock()
+
+			if isAuthed && req.Method == protocol.MethodSessionSetState {
+				var p protocol.SetSessionStateParams
+				_ = json.Unmarshal(req.Params, &p)
+				mock.mu.Lock()
+				s, ok := mock.sessions[p.SessionID]
+				if !ok {
+					mock.mu.Unlock()
+					rpcErr = protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "session not found", nil)
+				} else {
+					if mock.archived[p.SessionID] {
+						s.Archived = true
+					}
+					if p.Unread != nil {
+						s.Unread = *p.Unread
+					}
+					if p.Muted != nil {
+						s.Muted = *p.Muted
+					}
+					if p.Pinned != nil {
+						s.Pinned = *p.Pinned
+					}
+					mock.sessions[p.SessionID] = s
+					mock.mu.Unlock()
+
+					ev := mock.appendEvent(p.SessionID, "", protocol.EventSessionUpdated, s)
+					mock.mu.Lock()
+					s = mock.sessions[p.SessionID]
+					s.LastSeq = ev.Seq
+					mock.sessions[p.SessionID] = s
+					mock.mu.Unlock()
+					result = s
+				}
+			} else if isAuthed && req.Method == protocol.MethodSessionRename {
+				var p struct {
+					SessionID string `json:"session_id"`
+					Title     string `json:"title"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mock.mu.Lock()
+				s, ok := mock.sessions[p.SessionID]
+				if !ok {
+					mock.mu.Unlock()
+					rpcErr = protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "session not found", nil)
+				} else {
+					if mock.archived[p.SessionID] {
+						s.Archived = true
+					}
+					s.Title = p.Title
+					mock.sessions[p.SessionID] = s
+					mock.mu.Unlock()
+
+					ev := mock.appendEvent(p.SessionID, "", protocol.EventSessionUpdated, s)
+					mock.mu.Lock()
+					s = mock.sessions[p.SessionID]
+					s.LastSeq = ev.Seq
+					mock.sessions[p.SessionID] = s
+					mock.mu.Unlock()
+					result = s
+				}
+			} else if isAuthed && req.Method == protocol.MethodTurnSend && onTurnSend != nil {
+				var p protocol.SendTurnParams
+				_ = json.Unmarshal(req.Params, &p)
+				result, rpcErr = onTurnSend(p)
+			} else {
+				authCopy := isAuthed
+				result, rpcErr, dropNow = mock.dispatch(ctx, stream, &authCopy, req.Method, req.Params)
+				if authCopy && !isAuthed {
+					authMu.Lock()
+					authenticated = true
+					authMu.Unlock()
+				}
+			}
+			if dropNow {
+				_ = stream.Close()
+				return
+			}
+
+			var resp *protocol.Response
+			if rpcErr != nil {
+				resp = protocol.NewErrorResponse(id, rpcErr)
+			} else {
+				var rErr error
+				resp, rErr = protocol.NewResponse(id, result)
+				if rErr != nil {
+					resp = protocol.NewErrorResponse(id, protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, rErr.Error(), nil))
+				}
+			}
+			out, _ := json.Marshal(resp)
+			_ = stream.WriteFrame(ctx, out)
+		}
+
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil {
+				continue
+			}
+			if req.ID == nil || req.ID.IsZero() {
+				continue
+			}
+			authMu.RLock()
+			isAuthed := authenticated
+			authMu.RUnlock()
+			if !isAuthed {
+				handleReq(req)
+				continue
+			}
+			reqWG.Add(1)
+			go func(r protocol.Request) {
+				defer reqWG.Done()
+				handleReq(r)
+			}(req)
+		}
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("/ws", transport.NewWSServerHandler(
+		protocol.TransportLocal,
+		transport.StaticBearerAuth(mock.staticToken),
+		serve,
+	))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func seedArchivedSessionOnMock(mock *mockDaemonServer, sess protocol.Session, seedFn func(sid string)) protocol.Session {
+	mock.mu.Lock()
+	mock.sessions[sess.ID] = sess
+	mock.mu.Unlock()
+
+	evCreate := mock.appendEvent(sess.ID, "", protocol.EventSessionCreated, sess)
+	sess.LastSeq = evCreate.Seq
+	if seedFn != nil {
+		seedFn(sess.ID)
+	}
+	sess.Archived = true
+	sess.Status = protocol.SessionStopped
+	evArch := mock.appendEvent(sess.ID, "", protocol.EventSessionUpdated, sess)
+	sess.LastSeq = evArch.Seq
+
+	mock.mu.Lock()
+	mock.archived[sess.ID] = true
+	mock.sessions[sess.ID] = sess
+	mock.mu.Unlock()
+	return sess
+}
+
+func TestPoolInspectUnreadArchivedSessionSetStateAndSendMessagePreservesHistory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	const hostID = "host-arch-unread"
+	mock := newMockDaemonServer(hostID, "arch-unread-box", token, nil)
+
+	var latestSendFinalSeq atomic.Uint64
+	srv := startArchiveRPCServer(t, mock, func(p protocol.SendTurnParams) (protocol.SendTurnResult, *protocol.RPCError) {
+		mock.mu.Lock()
+		s, ok := mock.sessions[p.SessionID]
+		if !ok {
+			mock.mu.Unlock()
+			return protocol.SendTurnResult{}, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "not found", nil)
+		}
+		wasArchived := s.Archived || mock.archived[p.SessionID]
+		mock.archived[p.SessionID] = false
+		s.Archived = false
+		mock.sessions[p.SessionID] = s
+		mock.mu.Unlock()
+
+		if wasArchived {
+			unarchEv := mock.appendEvent(p.SessionID, "", protocol.EventSessionUpdated, s)
+			mock.mu.Lock()
+			s = mock.sessions[p.SessionID]
+			s.LastSeq = unarchEv.Seq
+			mock.sessions[p.SessionID] = s
+			mock.mu.Unlock()
+		}
+
+		const turnID = "turn-follow-2"
+		startEv := mock.appendEvent(p.SessionID, turnID, protocol.EventTurnStarted, map[string]any{
+			"turn_id":       turnID,
+			"prompt":        p.Prompt,
+			"harness":       protocol.HarnessCodex,
+			"client_msg_id": p.ClientMsgID,
+		})
+		replyEv := mock.appendEvent(p.SessionID, turnID, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+			MessageID: "msg-follow-2",
+			Role:      protocol.RoleAssistant,
+			Content:   "Follow-up A2",
+		})
+		doneEv := mock.appendEvent(p.SessionID, turnID, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+			TurnID:     turnID,
+			StopReason: "end_turn",
+		})
+		mock.mu.Lock()
+		s = mock.sessions[p.SessionID]
+		s.Status = protocol.SessionIdle
+		s.LastSeq = doneEv.Seq
+		mock.sessions[p.SessionID] = s
+		mock.mu.Unlock()
+		latestSendFinalSeq.Store(max(startEv.Seq, max(replyEv.Seq, doneEv.Seq)))
+
+		return protocol.SendTurnResult{
+			SessionID:   p.SessionID,
+			Action:      "started",
+			TurnID:      turnID,
+			ClientMsgID: p.ClientMsgID,
+		}, nil
+	})
+	wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	// Seed an unread archived session BEFORE the client connects.
+	seeded := seedArchivedSessionOnMock(mock, protocol.Session{
+		ID:        "sess-unread-arch",
+		ProjectID: "proj-1",
+		HostID:    hostID,
+		Title:     "Unread Archived Thread",
+		Harness:   protocol.HarnessCodex,
+		Status:    protocol.SessionIdle,
+		Unread:    true,
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}, func(sid string) {
+		mock.appendEvent(sid, "turn-hist-1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+			TurnID:  "turn-hist-1",
+			Prompt:  "Historical Q1",
+			Harness: protocol.HarnessCodex,
+		})
+		mock.appendEvent(sid, "turn-hist-1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+			MessageID: "msg-hist-1",
+			Role:      protocol.RoleAssistant,
+			Content:   "Historical A1",
+		})
+		mock.appendEvent(sid, "turn-hist-1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+			TurnID:     "turn-hist-1",
+			StopReason: "end_turn",
+		})
+	})
+
+	pool := client.NewPool(client.PoolOptions{})
+	defer func() { _ = pool.Close() }()
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      hostID,
+		Name:    "arch-unread-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsURL,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// 1. Open archived session -> HydrateSessionTimeline loads historical messages.
+	if err := pool.HydrateSessionTimeline(ctx, hostID, seeded.ID); err != nil {
+		t.Fatalf("HydrateSessionTimeline: %v", err)
+	}
+	snap1 := pool.Snapshot()
+	if _, leaked := snap1.Sessions[seeded.ID]; leaked {
+		t.Fatalf("archived session must not leak into StateSnapshot.Sessions after HydrateSessionTimeline")
+	}
+	if tl := snap1.Timelines[seeded.ID]; tl == nil || len(tl.Messages) != 2 {
+		t.Fatalf("expected 2 hydrated messages after open, got %+v", tl)
+	}
+
+	// 2. UI clears unread badge via SetSessionState(Unread=false) and renames while archived;
+	//    both return Session{Archived: true} AND push live EventSessionUpdated{Archived: true}.
+	unreadFalse := false
+	if _, err := pool.SetSessionState(ctx, hostID, protocol.SetSessionStateParams{
+		SessionID: seeded.ID,
+		Unread:    &unreadFalse,
+	}); err != nil {
+		t.Fatalf("SetSessionState(Unread=false): %v", err)
+	}
+	renamed, err := pool.RenameSession(ctx, hostID, seeded.ID, "Renamed Archived Thread")
+	if err != nil {
+		t.Fatalf("RenameSession(archived): %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		hs, _ := pool.HostState(hostID)
+		if hs.SyncLocalSeq >= renamed.LastSeq {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	snap2 := pool.Snapshot()
+	if _, leaked := snap2.Sessions[seeded.ID]; leaked {
+		t.Fatalf("SetSessionState/RenameSession on archived session must NOT insert %q into StateSnapshot.Sessions", seeded.ID)
+	}
+	if !pool.IsSessionTimelineBackfilled(seeded.ID) {
+		t.Fatalf("expected IsSessionTimelineBackfilled=true preserved across live EventSessionUpdated{Archived: true}")
+	}
+	tl2 := snap2.Timelines[seeded.ID]
+	if tl2 == nil || len(tl2.Messages) != 2 || tl2.Messages[0].Content != "Historical Q1" || tl2.Messages[1].Content != "Historical A1" {
+		t.Fatalf("regression: inspected archived timeline was wiped by SetSessionState / EventSessionUpdated{Archived: true}: %+v", tl2)
+	}
+
+	// 3. User sends a follow-up message to auto-reactivate: historical messages + new turn must both remain!
+	if _, err := pool.SendMessage(ctx, hostID, protocol.SendTurnParams{
+		SessionID: seeded.ID,
+		Prompt:    "Follow-up Q2",
+		Delivery:  protocol.SendDeliveryAuto,
+	}, "cmsg-unread-arch-send"); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+
+	targetSeq := latestSendFinalSeq.Load()
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		hs, _ := pool.HostState(hostID)
+		if hs.SyncLocalSeq >= targetSeq {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	snap3 := pool.Snapshot()
+	activeSess, ok := snap3.Sessions[seeded.ID]
+	if !ok || activeSess.Archived {
+		t.Fatalf("expected reactivated session in StateSnapshot.Sessions with Archived=false, got ok=%v sess=%+v", ok, activeSess)
+	}
+	tl3 := snap3.Timelines[seeded.ID]
+	if tl3 == nil || len(tl3.Messages) != 4 {
+		t.Fatalf("expected 4 chronological messages (2 historical + 2 new), got %+v", tl3)
+	}
+	wantContents := []string{"Historical Q1", "Historical A1", "Follow-up Q2", "Follow-up A2"}
+	for i, want := range wantContents {
+		if tl3.Messages[i].Content != want {
+			t.Fatalf("message[%d] = %q, want %q (all=%+v)", i, tl3.Messages[i].Content, want, tl3.Messages)
+		}
+	}
+}
+
+func TestPoolSendMessageToUnhydratedArchivedSessionMarksIncompleteAndAutoBackfillsOrdered(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	const hostID = "host-arch-unhydrated"
+	mock := newMockDaemonServer(hostID, "arch-unhydrated-box", token, nil)
+
+	const sessID = "sess-unhydrated-arch"
+	backfillEntered := make(chan struct{})
+	var backfillEnteredOnce sync.Once
+	allowBackfill := make(chan struct{})
+
+	mock.customReplay = func(p protocol.ReplayEventsParams) (protocol.ReplayEventsResult, *protocol.RPCError, bool) {
+		if p.SessionID == sessID {
+			backfillEnteredOnce.Do(func() { close(backfillEntered) })
+			select {
+			case <-allowBackfill:
+			case <-ctx.Done():
+				return protocol.ReplayEventsResult{}, protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "context canceled", nil), false
+			}
+		}
+		mock.mu.Lock()
+		curSeq := mock.nextSeq
+		var page []protocol.EventEnvelope
+		for _, ev := range mock.events {
+			if ev.Seq <= p.AfterSeq {
+				continue
+			}
+			if p.SessionID != "" && ev.SessionID != p.SessionID {
+				continue
+			}
+			if p.ExcludeDiffs && ev.Type == protocol.EventDiffUpdated {
+				continue
+			}
+			page = append(page, ev)
+		}
+		mock.mu.Unlock()
+		return protocol.ReplayEventsResult{
+			Events:     page,
+			CurrentSeq: curSeq,
+			HasMore:    false,
+		}, nil, false
+	}
+
+	var liveWorkLogSeq atomic.Uint64
+	srv := startArchiveRPCServer(t, mock, func(p protocol.SendTurnParams) (protocol.SendTurnResult, *protocol.RPCError) {
+		mock.mu.Lock()
+		s := mock.sessions[p.SessionID]
+		mock.archived[p.SessionID] = false
+		s.Archived = false
+		s.Status = protocol.SessionRunning
+		mock.sessions[p.SessionID] = s
+		mock.mu.Unlock()
+
+		unarchEv := mock.appendEvent(p.SessionID, "", protocol.EventSessionUpdated, s)
+		const turnID = "turn-live-2"
+		_ = mock.appendEvent(p.SessionID, turnID, protocol.EventTurnStarted, map[string]any{
+			"turn_id":       turnID,
+			"prompt":        p.Prompt,
+			"harness":       protocol.HarnessCodex,
+			"client_msg_id": p.ClientMsgID,
+		})
+		_ = mock.appendEvent(p.SessionID, turnID, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+			ToolCallID: "call-live-2",
+			Name:       "edit_file",
+			Kind:       "edit",
+			Status:     "running",
+		})
+		wlEv := mock.appendEvent(p.SessionID, turnID, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+			EntryID: "call-live-2",
+			TurnID:  turnID,
+			Kind:    "edit",
+			Title:   "Edit current.go",
+			Status:  "running",
+		})
+		mock.mu.Lock()
+		s = mock.sessions[p.SessionID]
+		s.LastSeq = max(unarchEv.Seq, wlEv.Seq)
+		mock.sessions[p.SessionID] = s
+		mock.mu.Unlock()
+		liveWorkLogSeq.Store(wlEv.Seq)
+
+		return protocol.SendTurnResult{
+			SessionID:   p.SessionID,
+			Action:      "started",
+			TurnID:      turnID,
+			ClientMsgID: p.ClientMsgID,
+		}, nil
+	})
+	wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	// Seed pre-archive conversation history + tool calls + worklogs BEFORE client connects.
+	seedArchivedSessionOnMock(mock, protocol.Session{
+		ID:        sessID,
+		ProjectID: "proj-1",
+		HostID:    hostID,
+		Title:     "Unhydrated Archived Session",
+		Harness:   protocol.HarnessCodex,
+		Status:    protocol.SessionIdle,
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}, func(sid string) {
+		mock.appendEvent(sid, "turn-hist-1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+			TurnID:  "turn-hist-1",
+			Prompt:  "Pre-archive prompt",
+			Harness: protocol.HarnessCodex,
+		})
+		mock.appendEvent(sid, "turn-hist-1", protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+			EntryID: "sub-hist-1",
+			TurnID:  "turn-hist-1",
+			Kind:    "subagent",
+			Title:   "Historical Subagent",
+			Status:  "done",
+		})
+		mock.appendEvent(sid, "turn-hist-1", protocol.EventToolCallStarted, protocol.ToolCallPayload{
+			ToolCallID: "call-hist-1",
+			Name:       "read_file",
+			Kind:       "read",
+			Status:     "done",
+		})
+		mock.appendEvent(sid, "turn-hist-1", protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+			EntryID: "call-hist-1",
+			TurnID:  "turn-hist-1",
+			Kind:    "read",
+			Title:   "Read legacy.go",
+			Status:  "done",
+		})
+		mock.appendEvent(sid, "turn-hist-1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+			MessageID: "msg-hist-1",
+			Role:      protocol.RoleAssistant,
+			Content:   "Pre-archive answer",
+		})
+		mock.appendEvent(sid, "turn-hist-1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+			TurnID:     "turn-hist-1",
+			StopReason: "end_turn",
+		})
+	})
+
+	pool := client.NewPool(client.PoolOptions{})
+	defer func() { _ = pool.Close() }()
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      hostID,
+		Name:    "arch-unhydrated-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsURL,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// Send message WITHOUT ever calling HydrateSessionTimeline first!
+	if _, err := pool.SendMessage(ctx, hostID, protocol.SendTurnParams{
+		SessionID: sessID,
+		Prompt:    "Reactivate without prior open",
+		Delivery:  protocol.SendDeliveryAuto,
+	}, "cmsg-unhydrated-send"); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+
+	// Confirm automatic async backfill was triggered and pause before replay returns.
+	select {
+	case <-backfillEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected triggerSessionTimelineBackfillAsync to start HydrateSessionTimeline automatically")
+	}
+
+	targetLiveSeq := liveWorkLogSeq.Load()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		hs, _ := pool.HostState(hostID)
+		if hs.SyncLocalSeq >= targetLiveSeq {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Before backfill completes, live EventSessionUpdated{Archived:false} + EventTurnStarted are already
+	// projected (1 message in timeline, sess.LastSeq == sessionLastProjectedSeq), yet TimelineIncomplete
+	// MUST be true because pre-archive history is missing!
+	snapBeforeBackfill := pool.Snapshot()
+	if active, ok := snapBeforeBackfill.Sessions[sessID]; !ok || active.Archived {
+		t.Fatalf("expected active session in snapshot before backfill finishes, got ok=%v sess=%+v", ok, active)
+	}
+	tlBefore := snapBeforeBackfill.Timelines[sessID]
+	if tlBefore == nil || !tlBefore.TimelineIncomplete {
+		t.Fatalf("expected TimelineIncomplete=true before pre-archive history backfills, got %+v", tlBefore)
+	}
+	if !pool.NeedsSessionTimelineBackfill(sessID) || !pool.HasIncompleteSessionTimelines(hostID) {
+		t.Fatalf("expected NeedsSessionTimelineBackfill=true and HasIncompleteSessionTimelines=true before backfill")
+	}
+
+	// Release automatic background backfill and wait for completion.
+	close(allowBackfill)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if pool.IsSessionTimelineBackfilled(sessID) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !pool.IsSessionTimelineBackfilled(sessID) {
+		t.Fatal("timed out waiting for automatic background backfill to complete")
+	}
+
+	snapAfter := pool.Snapshot()
+	tlAfter := snapAfter.Timelines[sessID]
+	if tlAfter == nil {
+		t.Fatal("expected non-nil timeline after backfill")
+	}
+	if tlAfter.TimelineIncomplete {
+		t.Fatalf("expected TimelineIncomplete=false after backfill completed, got true")
+	}
+	if len(tlAfter.Messages) != 3 {
+		t.Fatalf("expected 3 messages after backfill, got %+v", tlAfter.Messages)
+	}
+	wantMsgs := []string{"Pre-archive prompt", "Pre-archive answer", "Reactivate without prior open"}
+	for i, want := range wantMsgs {
+		if tlAfter.Messages[i].Content != want {
+			t.Fatalf("messages[%d] = %q, want %q (all=%+v)", i, tlAfter.Messages[i].Content, want, tlAfter.Messages)
+		}
+	}
+	if len(tlAfter.ToolCalls) != 2 || tlAfter.ToolCalls[0].ToolCallID != "call-hist-1" || tlAfter.ToolCalls[1].ToolCallID != "call-live-2" {
+		t.Fatalf("expected chronological ToolCalls [call-hist-1, call-live-2], got %+v", tlAfter.ToolCalls)
+	}
+	if len(tlAfter.WorkLog) != 3 {
+		t.Fatalf("expected 3 WorkLog entries after backfill, got %+v", tlAfter.WorkLog)
+	}
+	if tlAfter.WorkLog[0].TurnID != "turn-hist-1" || tlAfter.WorkLog[1].TurnID != "turn-hist-1" || tlAfter.WorkLog[2].EntryID != "call-live-2" {
+		t.Fatalf("expected historical WorkLog entries sorted before live turn WorkLog, got %+v", tlAfter.WorkLog)
+	}
+}
+
+func TestPoolConcurrentHydrateArchivedSessionAndSendMessageKeepsActiveSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	const hostID = "host-arch-race"
+	const sessID = "sess-arch-hydrate-race"
+	mock := newMockDaemonServer(hostID, "arch-race-box", token, nil)
+	mock.replayPageMax = 2 // Multi-page replay while unarchive happens mid-flight!
+
+	replayStarted := make(chan struct{})
+	var replayOnce sync.Once
+	releaseReplay := make(chan struct{})
+
+	mock.customReplay = func(p protocol.ReplayEventsParams) (protocol.ReplayEventsResult, *protocol.RPCError, bool) {
+		if p.SessionID == sessID {
+			replayOnce.Do(func() { close(replayStarted) })
+			select {
+			case <-releaseReplay:
+			case <-ctx.Done():
+				return protocol.ReplayEventsResult{}, protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "context canceled", nil), false
+			}
+		}
+		limit := p.Limit
+		if limit <= 0 {
+			limit = 500
+		}
+		if mock.replayPageMax > 0 && limit > mock.replayPageMax {
+			limit = mock.replayPageMax
+		}
+		mock.mu.Lock()
+		curSeq := mock.nextSeq
+		var page []protocol.EventEnvelope
+		hasMore := false
+		for _, ev := range mock.events {
+			if ev.Seq <= p.AfterSeq {
+				continue
+			}
+			if p.SessionID != "" && ev.SessionID != p.SessionID {
+				continue
+			}
+			if p.ExcludeDiffs && ev.Type == protocol.EventDiffUpdated {
+				continue
+			}
+			if len(page) == limit {
+				hasMore = true
+				break
+			}
+			page = append(page, ev)
+		}
+		mock.mu.Unlock()
+		return protocol.ReplayEventsResult{
+			Events:     page,
+			CurrentSeq: curSeq,
+			HasMore:    hasMore,
+		}, nil, false
+	}
+
+	var liveDeltaSeq atomic.Uint64
+	srv := startArchiveRPCServer(t, mock, func(p protocol.SendTurnParams) (protocol.SendTurnResult, *protocol.RPCError) {
+		mock.mu.Lock()
+		s := mock.sessions[p.SessionID]
+		mock.archived[p.SessionID] = false
+		s.Archived = false
+		s.Status = protocol.SessionRunning
+		mock.sessions[p.SessionID] = s
+		mock.mu.Unlock()
+
+		_ = mock.appendEvent(p.SessionID, "", protocol.EventSessionUpdated, s)
+		const turnID = "turn-race-2"
+		_ = mock.appendEvent(p.SessionID, turnID, protocol.EventTurnStarted, map[string]any{
+			"turn_id":       turnID,
+			"prompt":        p.Prompt,
+			"harness":       protocol.HarnessCodex,
+			"client_msg_id": p.ClientMsgID,
+		})
+		deltaEv := mock.appendEvent(p.SessionID, turnID, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: "msg-race-stream",
+			Role:      protocol.RoleAssistant,
+			Delta:     "Streaming live reply...",
+		})
+		mock.mu.Lock()
+		s = mock.sessions[p.SessionID]
+		s.LastSeq = deltaEv.Seq
+		mock.sessions[p.SessionID] = s
+		mock.mu.Unlock()
+		liveDeltaSeq.Store(deltaEv.Seq)
+
+		return protocol.SendTurnResult{
+			SessionID:   p.SessionID,
+			Action:      "started",
+			TurnID:      turnID,
+			ClientMsgID: p.ClientMsgID,
+		}, nil
+	})
+	wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	seedArchivedSessionOnMock(mock, protocol.Session{
+		ID:        sessID,
+		ProjectID: "proj-1",
+		HostID:    hostID,
+		Title:     "Concurrent Hydrate Race Session",
+		Harness:   protocol.HarnessCodex,
+		Status:    protocol.SessionIdle,
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}, func(sid string) {
+		mock.appendEvent(sid, "turn-hist-1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+			TurnID:  "turn-hist-1",
+			Prompt:  "Archived history Q",
+			Harness: protocol.HarnessCodex,
+		})
+		mock.appendEvent(sid, "turn-hist-1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+			MessageID: "msg-hist-1",
+			Role:      protocol.RoleAssistant,
+			Content:   "Archived history A",
+		})
+		mock.appendEvent(sid, "turn-hist-1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+			TurnID:     "turn-hist-1",
+			StopReason: "end_turn",
+		})
+	})
+
+	pool := client.NewPool(client.PoolOptions{})
+	defer func() { _ = pool.Close() }()
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      hostID,
+		Name:    "arch-race-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsURL,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// Start HydrateSessionTimeline while the session is still archived (archivedHistoryOnly = true initially).
+	hydrateErrCh := make(chan error, 1)
+	go func() {
+		hydrateErrCh <- pool.HydrateSessionTimeline(ctx, hostID, sessID)
+	}()
+
+	select {
+	case <-replayStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for in-flight HydrateSessionTimeline to enter events.replay")
+	}
+
+	// Concurrently unarchive via SendMessage while HydrateSessionTimeline is mid-flight!
+	if _, err := pool.SendMessage(ctx, hostID, protocol.SendTurnParams{
+		SessionID: sessID,
+		Prompt:    "Unarchive mid-hydration",
+		Delivery:  protocol.SendDeliveryAuto,
+	}, "cmsg-race-send"); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+
+	targetSeq := liveDeltaSeq.Load()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		hs, _ := pool.HostState(hostID)
+		if hs.SyncLocalSeq >= targetSeq {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Unblock multi-page events.replay and wait for HydrateSessionTimeline to finish.
+	close(releaseReplay)
+	if hErr := <-hydrateErrCh; hErr != nil {
+		t.Fatalf("HydrateSessionTimeline failed: %v", hErr)
+	}
+
+	snap := pool.Snapshot()
+	activeSess, ok := snap.Sessions[sessID]
+	if !ok {
+		t.Fatalf("regression: concurrent in-flight HydrateSessionTimeline deleted reactivated session %q from StateSnapshot.Sessions", sessID)
+	}
+	if activeSess.Archived {
+		t.Fatalf("expected activeSess.Archived=false, got true")
+	}
+	tl := snap.Timelines[sessID]
+	if tl == nil || len(tl.Messages) != 4 {
+		t.Fatalf("expected 4 chronological messages after concurrent hydrate+send, got %+v", tl)
+	}
+	want := []string{"Archived history Q", "Archived history A", "Unarchive mid-hydration", "Streaming live reply..."}
+	for i, w := range want {
+		if tl.Messages[i].Content != w {
+			t.Fatalf("messages[%d] = %q, want %q (all=%+v)", i, tl.Messages[i].Content, w, tl.Messages)
+		}
+	}
+	if !tl.Messages[3].Streaming {
+		t.Fatalf("regression: in-flight HydrateSessionTimeline cleared active streaming flag on live turn message: %+v", tl.Messages[3])
 	}
 }

@@ -398,6 +398,9 @@ func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, 
 		}
 
 		p.mu.Lock()
+		if curSess, ok := p.proj.sessions[trimmedSID]; ok && !curSess.Archived {
+			archivedHistoryOnly = false
+		}
 		wasIncomplete := p.proj.isSessionTimelineIncompleteLocked(trimmedSID)
 		changed, insertedOlder := p.proj.applySessionHistoryEventsCore(trimmedHostID, trimmedSID, page.Events, true, archivedHistoryOnly)
 		if changed {
@@ -416,6 +419,7 @@ func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, 
 				anyInsertedOlder = false
 			}
 			p.proj.sessionBackfilled[trimmedSID] = true
+			delete(p.proj.sessionMissingHistory, trimmedSID)
 			if !page.HasMore && page.CurrentSeq > p.proj.sessionBackfillCursor[trimmedSID] {
 				p.proj.sessionBackfillCursor[trimmedSID] = page.CurrentSeq
 			}

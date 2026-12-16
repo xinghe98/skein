@@ -1,7 +1,11 @@
 package io.github.xinghe98.skein
 
+import androidx.compose.ui.unit.dp
+import io.github.xinghe98.skein.protocol.SessionCardStatusDot
 import io.github.xinghe98.skein.resources.Res
 import io.github.xinghe98.skein.resources.mascot_empty
+import io.github.xinghe98.skein.resources.mascot_sidebar_needs_input
+import io.github.xinghe98.skein.resources.mascot_sidebar_working
 import io.github.xinghe98.skein.resources.mascot_welcome
 import io.github.xinghe98.skein.ui.components.MASCOT_COMPACT_WINDOW_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MASCOT_EMPTY_HEIGHT_DP
@@ -9,9 +13,22 @@ import io.github.xinghe98.skein.ui.components.MASCOT_EMPTY_MIN_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MASCOT_TIMELINE_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MASCOT_WELCOME_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MASCOT_WELCOME_MIN_HEIGHT_DP
+import io.github.xinghe98.skein.ui.components.SIDEBAR_MASCOT_FRAME_COUNT
+import io.github.xinghe98.skein.ui.components.SIDEBAR_NEEDS_INPUT_FRAME_MS
+import io.github.xinghe98.skein.ui.components.SIDEBAR_WORKING_FRAME_MS
+import io.github.xinghe98.skein.ui.components.SidebarMascotNestedSize
+import io.github.xinghe98.skein.ui.components.SidebarMascotOverlayMetrics
+import io.github.xinghe98.skein.ui.components.SidebarMascotSize
+import io.github.xinghe98.skein.ui.components.SidebarUnreadBadgeCompactSize
+import io.github.xinghe98.skein.ui.components.SidebarUnreadBadgeSize
 import io.github.xinghe98.skein.ui.components.SkeinMascot
 import io.github.xinghe98.skein.ui.components.drawableResource
 import io.github.xinghe98.skein.ui.components.shouldShowMascot
+import io.github.xinghe98.skein.ui.components.sidebarMascotCompositeWidth
+import io.github.xinghe98.skein.ui.components.sidebarMascotFrameIndex
+import io.github.xinghe98.skein.ui.components.sidebarMascotOverlayMetrics
+import io.github.xinghe98.skein.ui.components.sidebarMascotPhaseOffset
+import io.github.xinghe98.skein.ui.components.sidebarMascotVerticalBobDp
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +37,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import kotlin.math.PI
+import kotlin.math.sin
 
 class MascotParityTest {
 
@@ -302,5 +321,316 @@ class MascotParityTest {
                 call.contains("if (compactPane && selectedSessionId == null) null else SkeinMascot.Empty"),
             )
         }
+    }
+
+    private fun readPngDimensions(bytes: ByteArray): Pair<Int, Int> {
+        assertTrue("PNG payload too short for IHDR header", bytes.size >= 24)
+        val chunkType = bytes.copyOfRange(12, 16).decodeToString()
+        assertEquals("Expected IHDR chunk immediately after PNG signature", "IHDR", chunkType)
+        fun readIntBE(offset: Int): Int =
+            ((bytes[offset].toInt() and 0xFF) shl 24) or
+                ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
+                ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
+                (bytes[offset + 3].toInt() and 0xFF)
+        return readIntBE(16) to readIntBE(20)
+    }
+
+    @Test
+    fun `sidebar animated mascot sprite sheets exist match canonical assets byte-for-byte and have 4x1 512x128 geometry`() {
+        val pairs = listOf(
+            "design/mascot/sidebar_working.png" to "apps/mobile/shared/src/commonMain/composeResources/drawable/mascot_sidebar_working.png",
+            "design/mascot/sidebar_needs_input.png" to "apps/mobile/shared/src/commonMain/composeResources/drawable/mascot_sidebar_needs_input.png",
+        )
+        val pngMagic = byteArrayOf(
+            0x89.toByte(),
+            0x50,
+            0x4E,
+            0x47,
+            0x0D,
+            0x0A,
+            0x1A,
+            0x0A,
+        )
+
+        for ((canonicalPath, mobilePath) in pairs) {
+            val canonicalFile = locateRepoPath(canonicalPath)
+            val mobileFile = locateRepoPath(mobilePath)
+            assertTrue("Expected canonical sidebar mascot sprite at $canonicalPath", canonicalFile.isFile)
+            assertTrue("Expected mobile compose resource at $mobilePath", mobileFile.isFile)
+
+            val canonicalBytes = canonicalFile.readBytes()
+            val mobileBytes = mobileFile.readBytes()
+            assertTrue("Expected non-empty PNG payload in $mobilePath", mobileBytes.size > pngMagic.size)
+            assertArrayEquals(
+                "Expected valid PNG signature in $mobilePath",
+                pngMagic,
+                mobileBytes.copyOfRange(0, pngMagic.size),
+            )
+            assertArrayEquals(
+                "Mobile compose resource $mobilePath must match $canonicalPath byte-for-byte",
+                canonicalBytes,
+                mobileBytes,
+            )
+
+            val (width, height) = readPngDimensions(mobileBytes)
+            assertEquals("Expected 512px width for 4-frame sprite sheet $mobilePath", 512, width)
+            assertEquals("Expected 128px height for 4-frame sprite sheet $mobilePath", 128, height)
+            assertEquals(
+                "Expected exact ${SIDEBAR_MASCOT_FRAME_COUNT}:1 aspect ratio for $mobilePath",
+                height * SIDEBAR_MASCOT_FRAME_COUNT,
+                width,
+            )
+        }
+
+        val workingRes = Res.drawable.mascot_sidebar_working
+        val needsInputRes = Res.drawable.mascot_sidebar_needs_input
+        assertNotNull(workingRes)
+        assertNotNull(needsInputRes)
+        assertNotEquals(workingRes, needsInputRes)
+        assertNotEquals(workingRes, Res.drawable.mascot_welcome)
+        assertNotEquals(needsInputRes, Res.drawable.mascot_empty)
+    }
+
+    @Test
+    fun `sidebar mascot animation constants phase hash frame cycling and vertical bob match desktop spec`() {
+        // 1. Constants match desktop Go parity contract
+        assertEquals(4, SIDEBAR_MASCOT_FRAME_COUNT)
+        assertEquals(140L, SIDEBAR_WORKING_FRAME_MS)
+        assertEquals(190L, SIDEBAR_NEEDS_INPUT_FRAME_MS)
+        assertEquals(24.dp, SidebarMascotSize)
+        assertEquals(20.dp, SidebarMascotNestedSize)
+        assertEquals(9.dp, SidebarUnreadBadgeSize)
+        assertEquals(8.dp, SidebarUnreadBadgeCompactSize)
+
+        // Overlay metrics & composite width parity for standard and compact cards
+        val standardMetrics = sidebarMascotOverlayMetrics(compact = false)
+        assertEquals(
+            SidebarMascotOverlayMetrics(
+                mascotSize = 24.dp,
+                chipSize = 15.dp,
+                logoSize = 10.dp,
+                firstLeft = 15.dp,
+                topOffset = 9.dp,
+                stride = 9.dp,
+            ),
+            standardMetrics,
+        )
+        val compactMetrics = sidebarMascotOverlayMetrics(compact = true)
+        assertEquals(
+            SidebarMascotOverlayMetrics(
+                mascotSize = 20.dp,
+                chipSize = 13.dp,
+                logoSize = 8.5.dp,
+                firstLeft = 12.dp,
+                topOffset = 7.dp,
+                stride = 8.dp,
+            ),
+            compactMetrics,
+        )
+
+        listOf("standard" to standardMetrics, "compact" to compactMetrics).forEach { (label, m) ->
+            assertTrue(
+                "$label overlay must genuinely overlap the mascot (firstLeft=${m.firstLeft} < mascotSize=${m.mascotSize})",
+                m.firstLeft < m.mascotSize,
+            )
+            assertTrue(
+                "$label overlay must extend past mascot right edge (firstLeft+chipSize=${m.firstLeft + m.chipSize} > mascotSize=${m.mascotSize})",
+                m.firstLeft + m.chipSize > m.mascotSize,
+            )
+            assertEquals(
+                "$label overlay chip must align cleanly to mascot bottom edge",
+                m.mascotSize,
+                m.topOffset + m.chipSize,
+            )
+        }
+
+        // Composite width across 0/1/2/3/5 harnesses (standard & compact)
+        assertEquals(24.dp, sidebarMascotCompositeWidth(0, compact = false))
+        assertEquals(30.dp, sidebarMascotCompositeWidth(1, compact = false))
+        assertEquals(39.dp, sidebarMascotCompositeWidth(2, compact = false))
+        assertEquals(48.dp, sidebarMascotCompositeWidth(3, compact = false))
+        assertEquals(48.dp, sidebarMascotCompositeWidth(5, compact = false))
+
+        assertEquals(20.dp, sidebarMascotCompositeWidth(0, compact = true))
+        assertEquals(25.dp, sidebarMascotCompositeWidth(1, compact = true))
+        assertEquals(33.dp, sidebarMascotCompositeWidth(2, compact = true))
+        assertEquals(41.dp, sidebarMascotCompositeWidth(3, compact = true))
+        assertEquals(41.dp, sidebarMascotCompositeWidth(5, compact = true))
+
+        // Live cross-check against desktop sidebar_mascot_anim.go when present in repo
+        val desktopAnim = generateSequence(File(".").absoluteFile) { it.parentFile }
+            .map { File(it, "apps/desktop/internal/gui/sidebar_mascot_anim.go") }
+            .firstOrNull { it.exists() }
+        if (desktopAnim != null) {
+            val goSrc = desktopAnim.readText(Charsets.UTF_8)
+            val frameCountMatch = Regex("""sidebarMascotFrameCount\s*(?:\w+\s*)?=\s*(\d+)""").find(goSrc)
+            assertNotNull("Expected sidebarMascotFrameCount in sidebar_mascot_anim.go", frameCountMatch)
+            assertEquals(
+                "Desktop and mobile sidebar mascot frame count must match",
+                frameCountMatch!!.groupValues[1].toInt(),
+                SIDEBAR_MASCOT_FRAME_COUNT,
+            )
+
+            val workingMsMatch = Regex("""sidebarWorkingFrameDuration\s*(?:\w+\s*)?=\s*(\d+)""").find(goSrc)
+            assertNotNull("Expected sidebarWorkingFrameDuration in sidebar_mascot_anim.go", workingMsMatch)
+            assertEquals(
+                "Desktop and mobile sidebar working frame ms must match",
+                workingMsMatch!!.groupValues[1].toLong(),
+                SIDEBAR_WORKING_FRAME_MS,
+            )
+
+            val needsInputMsMatch = Regex("""sidebarNeedsInputFrameDuration\s*(?:\w+\s*)?=\s*(\d+)""").find(goSrc)
+            assertNotNull("Expected sidebarNeedsInputFrameDuration in sidebar_mascot_anim.go", needsInputMsMatch)
+            assertEquals(
+                "Desktop and mobile sidebar needs-input frame ms must match",
+                needsInputMsMatch!!.groupValues[1].toLong(),
+                SIDEBAR_NEEDS_INPUT_FRAME_MS,
+            )
+
+            val badgeSizeMatch = Regex("""sidebarUnreadBadgeSize\s*(?:\w+\s*)?=\s*(\d+(?:\.\d+)?)""").find(goSrc)
+            assertNotNull("Expected sidebarUnreadBadgeSize in sidebar_mascot_anim.go", badgeSizeMatch)
+            assertEquals(
+                "Desktop and mobile sidebar unread badge size must match",
+                badgeSizeMatch!!.groupValues[1].toFloat(),
+                SidebarUnreadBadgeSize.value,
+                1e-4f,
+            )
+
+            val badgeCompactMatch = Regex("""sidebarUnreadBadgeCompactSize\s*(?:\w+\s*)?=\s*(\d+(?:\.\d+)?)""").find(goSrc)
+            assertNotNull("Expected sidebarUnreadBadgeCompactSize in sidebar_mascot_anim.go", badgeCompactMatch)
+            assertEquals(
+                "Desktop and mobile sidebar compact unread badge size must match",
+                badgeCompactMatch!!.groupValues[1].toFloat(),
+                SidebarUnreadBadgeCompactSize.value,
+                1e-4f,
+            )
+        }
+
+        // 2. Deterministic FNV-1a 32-bit phase offset over UTF-8 bytes
+        assertEquals(0, sidebarMascotPhaseOffset(""))
+        assertEquals(0, sidebarMascotPhaseOffset("   \t\n "))
+
+        fun referenceFnv1aMod4(input: String): Int {
+            var h = 0x811c9dc5u
+            for (b in input.toByteArray(Charsets.UTF_8)) {
+                h = h xor (b.toInt() and 0xFF).toUInt()
+                h *= 0x01000193u
+            }
+            return (h % 4u).toInt()
+        }
+
+        val sampleIds = listOf("s-1", "s-2", "s-3", "s-work", "s-appr", "session-alpha", "session-beta", "会话-42")
+        sampleIds.forEach { sid ->
+            val phase = sidebarMascotPhaseOffset(sid)
+            assertTrue("Phase offset for '$sid' must be in 0..3, got $phase", phase in 0 until SIDEBAR_MASCOT_FRAME_COUNT)
+            assertEquals("FNV-1a 32-bit mismatch for '$sid'", referenceFnv1aMod4(sid), phase)
+            assertEquals("Phase offset must be deterministic for '$sid'", phase, sidebarMascotPhaseOffset(sid))
+        }
+        val observedPhases = (0 until 32).map { sidebarMascotPhaseOffset("session-$it") }.toSet()
+        assertEquals("Diverse session IDs must span all 4 phase slots", setOf(0, 1, 2, 3), observedPhases)
+
+        // 3. Reduced motion & non-animated states lock frame to 0 and bob to 0f
+        for (dot in SessionCardStatusDot.entries) {
+            for (ms in listOf(-50L, 0L, 70L, 140L, 190L, 380L, 560L, 760L, 12345L)) {
+                assertEquals(
+                    "reducedMotion must lock frame to 0 for $dot @ ${ms}ms",
+                    0,
+                    sidebarMascotFrameIndex(dot, "s-work", ms, reducedMotion = true),
+                )
+                assertEquals(
+                    "reducedMotion must lock vertical bob to 0f for $dot @ ${ms}ms",
+                    0f,
+                    sidebarMascotVerticalBobDp(dot, "s-work", ms, reducedMotion = true),
+                    1e-6f,
+                )
+            }
+        }
+        for (nonAnimated in listOf(SessionCardStatusDot.NONE, SessionCardStatusDot.COMPLETED_UNREAD)) {
+            assertEquals(0, sidebarMascotFrameIndex(nonAnimated, "s-work", 350L, reducedMotion = false))
+            assertEquals(0f, sidebarMascotVerticalBobDp(nonAnimated, "s-work", 350L, reducedMotion = false), 1e-6f)
+        }
+
+        // 4. Exact 140ms (WORKING) and 190ms (NEEDS_INPUT) frame cycling + session phase shift
+        val workingExpectedSteps = listOf(
+            -100L to 0,
+            0L to 0,
+            139L to 0,
+            140L to 1,
+            279L to 1,
+            280L to 2,
+            419L to 2,
+            420L to 3,
+            559L to 3,
+            560L to 0,
+            700L to 1,
+        )
+        workingExpectedSteps.forEach { (ms, step) ->
+            assertEquals(
+                "WORKING blank-session frame @ ${ms}ms",
+                step,
+                sidebarMascotFrameIndex(SessionCardStatusDot.WORKING, "", ms, reducedMotion = false),
+            )
+            val sid = "s-work"
+            val phase = sidebarMascotPhaseOffset(sid)
+            assertEquals(
+                "WORKING phased frame @ ${ms}ms",
+                (step + phase) % SIDEBAR_MASCOT_FRAME_COUNT,
+                sidebarMascotFrameIndex(SessionCardStatusDot.WORKING, sid, ms, reducedMotion = false),
+            )
+        }
+
+        val needsInputExpectedSteps = listOf(
+            -50L to 0,
+            0L to 0,
+            189L to 0,
+            190L to 1,
+            379L to 1,
+            380L to 2,
+            569L to 2,
+            570L to 3,
+            759L to 3,
+            760L to 0,
+            950L to 1,
+        )
+        needsInputExpectedSteps.forEach { (ms, step) ->
+            assertEquals(
+                "NEEDS_INPUT blank-session frame @ ${ms}ms",
+                step,
+                sidebarMascotFrameIndex(SessionCardStatusDot.NEEDS_INPUT, "", ms, reducedMotion = false),
+            )
+            val sid = "s-appr"
+            val phase = sidebarMascotPhaseOffset(sid)
+            assertEquals(
+                "NEEDS_INPUT phased frame @ ${ms}ms",
+                (step + phase) % SIDEBAR_MASCOT_FRAME_COUNT,
+                sidebarMascotFrameIndex(SessionCardStatusDot.NEEDS_INPUT, sid, ms, reducedMotion = false),
+            )
+        }
+
+        // 5. Vertical bob wave amplitudes, continuity at loop boundary, and phase shift
+        assertEquals(0f, sidebarMascotVerticalBobDp(SessionCardStatusDot.WORKING, "", 0L, false), 1e-5f)
+        assertEquals(0.55f, sidebarMascotVerticalBobDp(SessionCardStatusDot.WORKING, "", 70L, false), 1e-5f)
+        assertEquals(-0.55f, sidebarMascotVerticalBobDp(SessionCardStatusDot.WORKING, "", 210L, false), 1e-5f)
+        assertEquals(0f, sidebarMascotVerticalBobDp(SessionCardStatusDot.WORKING, "", 560L, false), 1e-5f)
+
+        assertEquals(0f, sidebarMascotVerticalBobDp(SessionCardStatusDot.NEEDS_INPUT, "", 0L, false), 1e-5f)
+        assertEquals(0.75f, sidebarMascotVerticalBobDp(SessionCardStatusDot.NEEDS_INPUT, "", 190L, false), 1e-5f)
+        assertEquals(-0.75f, sidebarMascotVerticalBobDp(SessionCardStatusDot.NEEDS_INPUT, "", 570L, false), 1e-5f)
+        assertEquals(0f, sidebarMascotVerticalBobDp(SessionCardStatusDot.NEEDS_INPUT, "", 760L, false), 1e-5f)
+
+        val phasedId = "s-work"
+        val phasedOffset = sidebarMascotPhaseOffset(phasedId)
+        val wantWorkingBob = (0.55 * sin((0.12 / 0.28) * 2.0 * PI + phasedOffset * PI / 2.0)).toFloat()
+        assertEquals(
+            wantWorkingBob,
+            sidebarMascotVerticalBobDp(SessionCardStatusDot.WORKING, phasedId, 120L, false),
+            1e-5f,
+        )
+        val wantNeedsBob = (0.75 * sin((0.25 / 0.76) * 2.0 * PI + phasedOffset * PI / 2.0)).toFloat()
+        assertEquals(
+            wantNeedsBob,
+            sidebarMascotVerticalBobDp(SessionCardStatusDot.NEEDS_INPUT, phasedId, 250L, false),
+            1e-5f,
+        )
     }
 }

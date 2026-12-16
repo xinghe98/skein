@@ -2,12 +2,7 @@ package io.github.xinghe98.skein.ui.screens
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -109,7 +104,6 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -158,6 +152,9 @@ import io.github.xinghe98.skein.state.matchesSessionFilter
 import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.LocalSkeinWindowHeightDp
+import io.github.xinghe98.skein.ui.components.SidebarMascotWithHarnessOverlap
+import io.github.xinghe98.skein.ui.components.SidebarUnreadCornerBadge
+import io.github.xinghe98.skein.ui.components.sidebarMascotCompositeWidth
 import io.github.xinghe98.skein.ui.components.SkeinActionPill
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinDoneCheckCircle
@@ -185,7 +182,6 @@ import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
-import io.github.xinghe98.skein.ui.theme.EaseInOutStandard
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
@@ -1559,6 +1555,7 @@ private fun LazyListScope.skeinSessionBucketItems(
                     } else {
                         SkeinTheme.tokens.insetSidebarSelectedBg
                     },
+                    surfaceBackdropColor = if (containerBg.alpha > 0f) containerBg else SkeinTheme.colors.surfaceInset,
                     onClick = {
                         if (isSwipeRevealedOrOffset) {
                             onDismissSwipe()
@@ -2491,6 +2488,7 @@ internal fun SkeinSessionRow(
     isEffectivelyRunning: Boolean = isSessionEffectivelyRunning(session, null),
     containerColor: Color = SkeinTheme.cardBg,
     selectedContainerColor: Color = SkeinTheme.tokens.insetSidebarSelectedBg,
+    surfaceBackdropColor: Color = SkeinTheme.paneCanvas,
     onClick: () -> Unit,
     onBeforeOpenMenu: () -> Unit = {},
     onRename: () -> Unit,
@@ -2503,7 +2501,6 @@ internal fun SkeinSessionRow(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val reducedMotion = rememberReducedMotion()
     val haptics = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -2581,49 +2578,6 @@ internal fun SkeinSessionRow(
             },
         ) {
             val rowInnerContent: @Composable RowScope.() -> Unit = {
-                if (statusDot != SessionCardStatusDot.NONE) {
-                    val targetDotColor = when (statusDot) {
-                        SessionCardStatusDot.NEEDS_INPUT -> tokens.statusNeedsInput
-                        SessionCardStatusDot.WORKING -> tokens.statusWorking
-                        SessionCardStatusDot.COMPLETED_UNREAD -> tokens.statusDone
-                        SessionCardStatusDot.NONE -> Color.Transparent
-                    }
-                    val dotLabel = when (statusDot) {
-                        SessionCardStatusDot.NEEDS_INPUT -> skeinString(SkeinStr.sidebar_status_dot_needs_input)
-                        SessionCardStatusDot.WORKING -> skeinString(SkeinStr.sidebar_status_dot_working)
-                        SessionCardStatusDot.COMPLETED_UNREAD -> skeinString(SkeinStr.sidebar_status_dot_completed_unread)
-                        SessionCardStatusDot.NONE -> ""
-                    }
-                    val dotColor by animateColorAsState(
-                        targetValue = targetDotColor,
-                        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-                        label = "session-card-status-dot",
-                    )
-                    val workingDotAlpha = if (statusDot == SessionCardStatusDot.WORKING && !reducedMotion) {
-                        val infiniteTransition = rememberInfiniteTransition(label = "session-working-dot-pulse")
-                        val pulse by infiniteTransition.animateFloat(
-                            initialValue = 0.55f,
-                            targetValue = 1.0f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(durationMillis = 1100, easing = EaseInOutStandard),
-                                repeatMode = RepeatMode.Reverse,
-                            ),
-                            label = "session-working-dot-alpha",
-                        )
-                        pulse
-                    } else {
-                        1f
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .graphicsLayer { alpha = workingDotAlpha }
-                            .clip(CircleShape)
-                            .background(dotColor)
-                            .semantics { contentDescription = dotLabel },
-                    )
-                }
-
                 val isRecededTitle = !session.archived && !selected && !isNeedsApproval && !isError && !isRunning && !session.unread && isSleeping
                 val titleFontWeight = when {
                     isNestedChild -> if (selected) FontWeight.Medium else FontWeight.Normal
@@ -2639,24 +2593,62 @@ internal fun SkeinSessionRow(
                 val titleFontSize = if (isNestedChild) 13.5.sp else 14.sp
                 val titleLineHeight = if (isNestedChild) 18.sp else 19.sp
 
+                val hasMascot = statusDot == SessionCardStatusDot.WORKING || statusDot == SessionCardStatusDot.NEEDS_INPUT
+                val statusLabel = when (statusDot) {
+                    SessionCardStatusDot.NEEDS_INPUT -> skeinString(SkeinStr.sidebar_status_dot_needs_input)
+                    SessionCardStatusDot.WORKING -> skeinString(SkeinStr.sidebar_status_dot_working)
+                    SessionCardStatusDot.COMPLETED_UNREAD -> skeinString(SkeinStr.sidebar_status_dot_completed_unread)
+                    SessionCardStatusDot.NONE -> ""
+                }
                 val displayHarnesses = sessionDisplayHarnesses(session, extraHarnesses)
-                val harnessStackWidth = sessionHarnessStackWidth(displayHarnesses.size, compact = isNestedChild)
+                val leadingSlotWidth = if (hasMascot) {
+                    sidebarMascotCompositeWidth(displayHarnesses.size, compact = isNestedChild)
+                } else {
+                    sessionHarnessStackWidth(displayHarnesses.size, compact = isNestedChild)
+                }
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 34.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
-                    // Line 1: left Harness icon / overlapping stack (main session first) + single-line Session Title + optional Pin/Mute + right-aligned compact status indicator
+                    // Line 1: left Mascot+Harness overlap (WORKING/NEEDS_INPUT) or Harness icon stack (COMPLETED_UNREAD/NONE) + single-line Session Title + optional Pin/Mute + right-aligned compact status indicator
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (displayHarnesses.isNotEmpty()) {
+                        val showUnreadBadge = statusDot == SessionCardStatusDot.COMPLETED_UNREAD
+                        val unreadBadgeContentDescription = if (showUnreadBadge) statusLabel else ""
+                        val rawRowSurfaceColor = if (selected) selectedContainerColor else containerColor
+                        val badgeRingColor = when {
+                            rawRowSurfaceColor.alpha > 0f -> rawRowSurfaceColor
+                            surfaceBackdropColor.alpha > 0f -> surfaceBackdropColor
+                            else -> colors.surfaceInset
+                        }
+                        if (hasMascot) {
+                            SidebarMascotWithHarnessOverlap(
+                                statusDot = statusDot,
+                                sessionId = session.id,
+                                statusContentDescription = statusLabel,
+                                harnesses = displayHarnesses,
+                                selected = selected,
+                                cutoutRingColor = badgeRingColor,
+                                compact = isNestedChild,
+                            )
+                        } else if (displayHarnesses.isNotEmpty()) {
                             SessionHarnessIconStack(
                                 harnesses = displayHarnesses,
                                 selected = selected,
+                                compact = isNestedChild,
+                                showUnreadBadge = showUnreadBadge,
+                                unreadBadgeContentDescription = unreadBadgeContentDescription,
+                                badgeRingColor = badgeRingColor,
+                            )
+                        } else if (showUnreadBadge) {
+                            SidebarUnreadCornerBadge(
+                                ringColor = badgeRingColor,
+                                contentDescription = unreadBadgeContentDescription,
                                 compact = isNestedChild,
                             )
                         }
@@ -2699,11 +2691,11 @@ internal fun SkeinSessionRow(
                         )
                     }
 
-                    // Line 2: subtle quiet branch/worktree line cleanly indented under the title to match single icon or stacked icons
+                    // Line 2: subtle quiet branch/worktree line cleanly indented under the title to match leading slot width
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = if (harnessStackWidth > 0.dp) harnessStackWidth + 6.dp else 0.dp),
+                            .padding(start = if (leadingSlotWidth > 0.dp) leadingSlotWidth + 6.dp else 0.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -3055,25 +3047,56 @@ private fun SessionHarnessIconStack(
     harnesses: List<String>,
     selected: Boolean,
     compact: Boolean = false,
+    showUnreadBadge: Boolean = false,
+    unreadBadgeContentDescription: String = "",
+    badgeRingColor: Color = SkeinTheme.cardBg,
     modifier: Modifier = Modifier,
 ) {
     if (harnesses.isEmpty()) return
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val badgeOffset = if (compact) 2.5.dp else 3.dp
     if (harnesses.size == 1) {
         val primary = harnesses.first()
-        CompositionLocalProvider(
-            LocalContentColor provides if (selected) colors.text else colors.textMuted,
-        ) {
-            BrandLogo(
-                brand = resolveHarnessBrand(primary),
-                size = if (compact) 13.dp else 15.dp,
-                contentDescription = skeinString(
-                    SkeinStr.sidebar_last_turn_harness_cd,
-                    harnessShortName(primary),
-                ),
-                modifier = modifier,
-            )
+        val singleSize = if (compact) 13.dp else 15.dp
+        val harnessCd = skeinString(
+            SkeinStr.sidebar_last_turn_harness_cd,
+            harnessShortName(primary),
+        )
+        if (showUnreadBadge) {
+            Box(
+                modifier = modifier.size(singleSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                CompositionLocalProvider(
+                    LocalContentColor provides if (selected) colors.text else colors.textMuted,
+                ) {
+                    BrandLogo(
+                        brand = resolveHarnessBrand(primary),
+                        size = singleSize,
+                        contentDescription = harnessCd,
+                    )
+                }
+                SidebarUnreadCornerBadge(
+                    ringColor = badgeRingColor,
+                    contentDescription = unreadBadgeContentDescription,
+                    compact = compact,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = badgeOffset, y = -badgeOffset),
+                )
+            }
+        } else {
+            CompositionLocalProvider(
+                LocalContentColor provides if (selected) colors.text else colors.textMuted,
+            ) {
+                BrandLogo(
+                    brand = resolveHarnessBrand(primary),
+                    size = singleSize,
+                    contentDescription = harnessCd,
+                    modifier = modifier,
+                )
+            }
         }
         return
     }
@@ -3118,6 +3141,16 @@ private fun SessionHarnessIconStack(
                     )
                 }
             }
+        }
+        if (showUnreadBadge) {
+            SidebarUnreadCornerBadge(
+                ringColor = badgeRingColor,
+                contentDescription = unreadBadgeContentDescription,
+                compact = compact,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = badgeOffset, y = -badgeOffset),
+            )
         }
     }
 }

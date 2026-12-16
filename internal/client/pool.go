@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultClientName         = "skein-client"
-	defaultClientVersion      = "0.1.0"
+	defaultClientVersion      = "0.1.1"
 	defaultWSSDialTimeout     = 4 * time.Second
 	defaultResumePingTimeout  = 2 * time.Second
 	defaultWSSCandidateStagger = 150 * time.Millisecond
@@ -3953,6 +3953,8 @@ func (p *Pool) CreateSession(ctx context.Context, hostID string, params protocol
 			p.proj.ensureTimeline(sess.ID)
 			p.proj.bumpSessionRev(sess.ID)
 		} else {
+			p.proj.sessionSawCreate[sess.ID] = true
+			delete(p.proj.sessionMissingHistory, sess.ID)
 			p.proj.upsertAuthoritativeSession(sess, true)
 		}
 		p.mu.Unlock()
@@ -4075,6 +4077,7 @@ func (p *Pool) ArchiveSession(ctx context.Context, hostID, sessionID string, arc
 			// Fall back to refreshing active sessions if GetSession is unavailable on an older mock/host.
 			_, _ = p.ListSessions(ctx, hostID, "", false)
 		}
+		p.triggerSessionTimelineBackfillAsync(hostID, sessionID)
 	}
 	return nil
 }
@@ -5009,6 +5012,36 @@ func (p *Pool) SendMessage(
 	return res, nil
 }
 
+func (p *Pool) triggerSessionTimelineBackfillAsync(hostID, sessionID string) {
+	if p == nil {
+		return
+	}
+	trimmedHostID := strings.TrimSpace(hostID)
+	trimmedSID := strings.TrimSpace(sessionID)
+	if trimmedHostID == "" || trimmedSID == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.closed.Load() || p.bgCtx.Err() != nil {
+		p.mu.Unlock()
+		return
+	}
+	e, ok := p.hosts[trimmedHostID]
+	if !ok || e.conn == nil || p.proj == nil || p.proj.sessionBackfilled[trimmedSID] {
+		p.mu.Unlock()
+		return
+	}
+	p.backfillWG.Add(1)
+	p.mu.Unlock()
+
+	go func() {
+		defer p.backfillWG.Done()
+		hydrateCtx, cancel := context.WithTimeout(p.bgCtx, 45*time.Second)
+		defer cancel()
+		_ = p.HydrateSessionTimeline(hydrateCtx, trimmedHostID, trimmedSID)
+	}()
+}
+
 // ensureSessionActiveAfterSend reconciles local projection when a message is sent to
 // a session that was not yet in active StateSnapshot.Sessions (e.g. an archived session
 // auto-reactivated by sending a message). If connected to an older daemon that did not
@@ -5021,20 +5054,23 @@ func (p *Pool) ensureSessionActiveAfterSend(ctx context.Context, hostID, session
 	p.mu.RLock()
 	_, isActive := p.proj.sessions[sid]
 	p.mu.RUnlock()
-	if isActive {
-		return
-	}
-	sess, err := p.GetSession(ctx, hostID, sid)
-	if err != nil {
-		var rpcErr *protocol.RPCError
-		if errors.As(err, &rpcErr) && rpcErr.Code == protocol.CodeMethodNotFound {
-			_, _ = p.ListSessions(ctx, hostID, "", false)
+	if !isActive {
+		sess, err := p.GetSession(ctx, hostID, sid)
+		if err != nil {
+			var rpcErr *protocol.RPCError
+			if errors.As(err, &rpcErr) && rpcErr.Code == protocol.CodeMethodNotFound {
+				_, _ = p.ListSessions(ctx, hostID, "", false)
+			}
+			p.triggerSessionTimelineBackfillAsync(hostID, sid)
+			return
 		}
-		return
+		if sess.Archived {
+			if archiveErr := p.ArchiveSession(ctx, hostID, sid, false); archiveErr == nil {
+				return
+			}
+		}
 	}
-	if sess.Archived {
-		_ = p.ArchiveSession(ctx, hostID, sid, false)
-	}
+	p.triggerSessionTimelineBackfillAsync(hostID, sid)
 }
 
 func isSessionActiveForSend(sess protocol.Session, hasSess bool, tl *SessionTimeline) bool {
@@ -5175,6 +5211,10 @@ func (p *Pool) PromoteQueuedTurn(
 	if err != nil {
 		return protocol.SendTurnResult{}, err
 	}
+	sid := strings.TrimSpace(sessionID)
+	p.mu.RLock()
+	_, hadSess := p.proj.sessions[sid]
+	p.mu.RUnlock()
 	var res protocol.SendTurnResult
 	err = conn.Call(ctx, protocol.MethodTurnPromote, protocol.PromoteQueuedTurnParams{
 		SessionID: sessionID,
@@ -5182,6 +5222,9 @@ func (p *Pool) PromoteQueuedTurn(
 		Interrupt: interrupt,
 	}, &res)
 	if err == nil && strings.TrimSpace(res.Action) != "" {
+		if !hadSess && sid != "" {
+			p.ensureSessionActiveAfterSend(ctx, hostID, sid)
+		}
 		return res, nil
 	}
 	if err != nil {

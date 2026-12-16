@@ -47,6 +47,7 @@ import io.github.xinghe98.skein.state.toUiActions
 import io.github.xinghe98.skein.ui.screens.hasPrecomputedSidebarGroupsForMode
 import io.github.xinghe98.skein.ui.screens.sessionHarnessStackWidth
 import io.github.xinghe98.skein.ui.theme.WcagAaMinContrast
+import io.github.xinghe98.skein.ui.theme.WcagNonTextMinContrast
 import io.github.xinghe98.skein.ui.theme.blendOver
 import io.github.xinghe98.skein.ui.theme.contrastRatio
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
@@ -506,6 +507,41 @@ class SidebarGroupingTest {
             "SessionsScreen.kt must wire buildSidebarTreeRows",
             sessionsSrc.contains("buildSidebarTreeRows("),
         )
+        assertTrue(
+            "SessionsScreen.kt must route WORKING/NEEDS_INPUT to SidebarMascotWithHarnessOverlap",
+            sessionsSrc.contains("SidebarMascotWithHarnessOverlap(") &&
+                sessionsSrc.contains("statusDot == SessionCardStatusDot.WORKING || statusDot == SessionCardStatusDot.NEEDS_INPUT"),
+        )
+        assertFalse(
+            "SessionsScreen.kt must not render a separate standalone SidebarMascotIndicator outside SidebarMascotWithHarnessOverlap",
+            sessionsSrc.contains("SidebarMascotIndicator("),
+        )
+        assertTrue(
+            "SessionsScreen.kt must route COMPLETED_UNREAD to showUnreadBadge on SessionHarnessIconStack",
+            sessionsSrc.contains("val showUnreadBadge = statusDot == SessionCardStatusDot.COMPLETED_UNREAD") &&
+                sessionsSrc.contains("showUnreadBadge = showUnreadBadge") &&
+                sessionsSrc.contains("SidebarUnreadCornerBadge("),
+        )
+
+        val mascotIndicatorSrc = locateRepoFile(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SidebarMascotIndicator.kt",
+        ).readText(Charsets.UTF_8)
+        assertFalse(
+            "SidebarMascotIndicator.kt must use SkeinTheme tokens instead of raw Color literals",
+            rawColorRegex.containsMatchIn(mascotIndicatorSrc),
+        )
+        assertFalse(
+            "SidebarMascotIndicator.kt must have zero java.* imports",
+            Regex("""^\s*import\s+java\.""", RegexOption.MULTILINE).containsMatchIn(mascotIndicatorSrc),
+        )
+        assertFalse(
+            "SidebarMascotIndicator.kt must have zero android.* imports",
+            Regex("""^\s*import\s+android\.""", RegexOption.MULTILINE).containsMatchIn(mascotIndicatorSrc),
+        )
+        assertFalse(
+            "SidebarMascotIndicator.kt must never reference WebView",
+            mascotIndicatorSrc.contains("WebView"),
+        )
 
         val expressiveSrc = locateRepoFile(
             "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SkeinExpressive.kt",
@@ -644,21 +680,30 @@ class SidebarGroupingTest {
             )
 
             val selectedCardBg = blendOver(tok.insetSidebarSelectedBg, tok.cardBg)
+            val sidebarSelectedBg = blendOver(tok.sidebarSelectedBg, colors.surfaceInset)
             listOf(
                 "statusNeedsInput" to tok.statusNeedsInput,
                 "statusWorking" to tok.statusWorking,
                 "statusDone" to tok.statusDone,
+                "statusFailed" to tok.statusFailed,
             ).forEach { (tokenName, dotColor) ->
                 val cardRatio = contrastRatio(dotColor, tok.cardBg)
                 assertTrue(
-                    "${themeId.name} $tokenName on cardBg ratio $cardRatio < 4.5",
-                    cardRatio >= 4.5,
+                    "${themeId.name} $tokenName on cardBg ratio $cardRatio < $WcagAaMinContrast",
+                    cardRatio >= WcagAaMinContrast,
                 )
-                val selectedRatio = contrastRatio(dotColor, selectedCardBg)
-                assertTrue(
-                    "${themeId.name} $tokenName on selected card ratio $selectedRatio < 3.0",
-                    selectedRatio >= 3.0,
-                )
+                listOf(
+                    "background" to colors.background,
+                    "surfaceInset" to colors.surfaceInset,
+                    "selectedCardBg" to selectedCardBg,
+                    "sidebarSelectedBg" to sidebarSelectedBg,
+                ).forEach { (surfaceName, bg) ->
+                    val ratio = contrastRatio(dotColor, bg)
+                    assertTrue(
+                        "${themeId.name} $tokenName on $surfaceName ratio $ratio < $WcagNonTextMinContrast",
+                        ratio >= WcagNonTextMinContrast,
+                    )
+                }
             }
         }
     }

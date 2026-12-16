@@ -1030,7 +1030,7 @@
   "composer_autocomplete_section_roles": "角色",
   "composer_autocomplete_badge_role": "角色",
   "usage_quota_section_title": "订阅剩余额度",
-  "usage_quota_provenance": "仅通过本机 CLI 查询 · 不直连 OAuth 接口",
+  "usage_quota_provenance": "复用本机引擎登录态查询 · 无需在 Skein 登录",
   "usage_quota_refresh_btn": "刷新",
   "usage_quota_refreshing": "刷新中…",
   "usage_quota_loading": "正在查询订阅剩余额度…",
@@ -1049,6 +1049,8 @@
   "usage_quota_age_days": "%1$d天前",
   "usage_quota_group_gemini": "Gemini 模型",
   "usage_quota_group_claude_gpt": "Claude 与 GPT 模型",
+  "usage_quota_group_standard": "标准模型",
+  "usage_quota_group_droid_core": "Droid Core",
   "usage_quota_window_5h": "5 小时",
   "usage_quota_window_weekly": "每周",
   "usage_quota_window_monthly": "每月",
@@ -1075,5 +1077,10 @@
   "usage_quota_credits_unlimited": "无限额度",
   "usage_quota_reset_credits": "%1$d 次重置额度",
   "usage_quota_unsupported_footnote": "%1$s 暂不支持本机 CLI 额度查询。",
-  "usage_quota_empty_windows": "暂未返回有效的额度窗口。"
+  "usage_quota_empty_windows": "暂未返回有效的额度窗口。",
+  "usage_quota_drawer_btn": "订阅额度",
+  "usage_quota_drawer_cd": "查看订阅剩余额度",
+  "usage_quota_filter_active": "当前筛选：%1$s",
+  "usage_quota_show_all": "查看全部",
+  "usage_quota_empty": "当前主机未检测到支持额度查询的已安装引擎。"
 }

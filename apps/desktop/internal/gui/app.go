@@ -130,6 +130,8 @@ type App struct {
 	uiSyncScheduled      atomic.Bool
 	poolEverSynced       bool
 	syncedSessionRevs    map[string]uint64
+	hydratingThreads     map[string]bool
+	hydrateRetryAfter    map[string]time.Time
 	usingLivePool                  bool
 	localConnectInFlight           bool
 	localConnectErr                string
@@ -368,6 +370,7 @@ type App struct {
 	usageQuotasErr             string
 	usageQuotasReqSeq          uint64
 	pendingUsageQuotas         *pendingUsageQuotasOutcome
+	usageQuotasDrawerOpen      *ui.Signal[bool]
 	usageTickMu                sync.Mutex
 	usageTickCancel            context.CancelFunc
 	usageRefreshInterval       time.Duration
@@ -794,6 +797,8 @@ func New(opts Options) *App {
 		bgCtx:                      bgCtx,
 		bgCancel:                   bgCancel,
 		hostMap:                    make(map[string]client.HostState),
+		hydratingThreads:           make(map[string]bool),
+		hydrateRetryAfter:          make(map[string]time.Time),
 		autoRefreshCatalogKeys:     make(map[string]bool),
 		composerACFilesInFlight:    make(map[string]bool),
 		composerACFilesLoaded:      make(map[string]bool),
@@ -920,6 +925,7 @@ func New(opts Options) *App {
 	app.outlineScroll = ui.NewScrollState()
 	app.initSignals()
 	app.initRolesSignals()
+	app.usageQuotasDrawerOpen = ui.NewSignal(false)
 	if opts.InitialLocale != "" {
 		app.localePinnedByUser = true
 	}
@@ -1259,6 +1265,7 @@ func (app *App) isComposerInputBlocked() bool {
 		app.settingsOpen || app.pickerOpen.Peek() ||
 		app.commandOpen || app.remoteModalOpen.Peek() ||
 		app.archivedModalOpen.Peek() ||
+		ensureBool(&app.usageQuotasDrawerOpen).Peek() ||
 		app.isFlashActive())
 }
 
@@ -1569,6 +1576,7 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	app.commandErr = ""
 	app.remoteModalOpen.Set(false)
 	app.archivedModalOpen.Set(false)
+	ensureBool(&app.usageQuotasDrawerOpen).Set(false)
 	app.projectModalOpen.Set(false)
 	app.openProjModalErr = ""
 	app.deleteConfirmOpen.Set(false)
@@ -1688,6 +1696,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 	}
 	app.vim.SetActiveTarget(th.ID)
 	app.syncActiveThreadPanelsFromPool(th)
+	app.clearThreadHydrateBackoff(th.ID)
 	app.ensureThreadTimelineHydrated(th)
 	if switching {
 		app.focusStandardComposerIfReady()
@@ -6041,6 +6050,7 @@ func (app *App) View() {
 				app.pickerOpen.Get() ||
 				app.remoteModalOpen.Get() ||
 				app.archivedModalOpen.Get() ||
+				ensureBool(&app.usageQuotasDrawerOpen).Get() ||
 				app.accessPopoverOpen.Get() ||
 				app.wherePopoverOpen.Get() ||
 				app.modelPickerOpen.Get() ||
@@ -6115,6 +6125,7 @@ func (app *App) View() {
 	app.renderPickerModal(spec)
 	app.renderRemoteHostsModal(spec)
 	app.renderArchivedSessionsModal(spec)
+	app.renderUsageQuotasDrawer(spec)
 	app.renderOpenProjectModal(spec)
 	app.renderDeleteSessionConfirmModal(spec)
 	app.renderKeymapRecorderModal(spec)
@@ -6371,7 +6382,7 @@ func (app *App) renderCenterColumn(_ ThemeSpec) {
 }
 
 func (app *App) bindWindowShortcuts() {
-	if app.isStrictModalOpen() || app.pickerOpen.Peek() || app.remoteModalOpen.Peek() || app.archivedModalOpen.Peek() || app.hasComposerNonModalPopoverOpen() || app.commandOpen || app.timelineSearchOpen || app.keymapEditOpen {
+	if app.isStrictModalOpen() || app.pickerOpen.Peek() || app.remoteModalOpen.Peek() || app.archivedModalOpen.Peek() || ensureBool(&app.usageQuotasDrawerOpen).Peek() || app.hasComposerNonModalPopoverOpen() || app.commandOpen || app.timelineSearchOpen || app.keymapEditOpen {
 		return
 	}
 	curMode := app.vim.Mode()
@@ -6596,6 +6607,19 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 	if app.settingsOpen && !app.commandOpen && !app.pickerOpen.Peek() && !app.isFlashActive() {
 		if app.keymapEditOpen {
 			return app.handleKeymapRecorderInput(now, ev)
+		}
+		if app.IsUsageQuotasDrawerOpen() {
+			if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+				app.closeUsageQuotasDrawer()
+				return true
+			}
+			if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab {
+				return false
+			}
+			if ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText {
+				return true
+			}
+			return false
 		}
 		nonModalTextFocused := app.isNonModalTextFocused()
 		if ev.Kind == ui.InputKeyDown {

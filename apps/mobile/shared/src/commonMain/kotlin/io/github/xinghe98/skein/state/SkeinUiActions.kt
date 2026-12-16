@@ -241,6 +241,8 @@ data class SkeinUiActions(
     // Local Usage Statistics & Subscription Quotas
     val onOpenUsage: () -> Unit = {},
     val onRefreshUsage: () -> Unit = {},
+    val onOpenUsageQuotasDrawer: () -> Unit = {},
+    val onCloseUsageQuotasDrawer: () -> Unit = {},
     val onRefreshUsageQuotas: () -> Unit = {},
     val onSelectUsageRange: (String) -> Unit = {},
     val onSelectUsageHarness: (String) -> Unit = {},
@@ -409,8 +411,12 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onOpenUsage = ::openUsage,
         onRefreshUsage = {
             refreshUsage(forcePricing = true)
-            refreshUsageQuotas(forceRefresh = true)
+            if (isUsageQuotasDrawerVisible()) {
+                refreshUsageQuotas(forceRefresh = true)
+            }
         },
+        onOpenUsageQuotasDrawer = ::openUsageQuotasDrawer,
+        onCloseUsageQuotasDrawer = ::closeUsageQuotasDrawer,
         onRefreshUsageQuotas = { refreshUsageQuotas(forceRefresh = true) },
         onSelectUsageRange = ::selectUsageRange,
         onSelectUsageHarness = ::selectUsageHarness,

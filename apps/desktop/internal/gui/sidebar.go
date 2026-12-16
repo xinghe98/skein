@@ -3,7 +3,6 @@ package gui
 import (
 	"fmt"
 	"hash/fnv"
-	"math"
 	"runtime"
 	"strings"
 	"unicode"
@@ -1215,7 +1214,6 @@ const (
 	sidebarStatusFontSize       float32 = 11
 	sidebarProjectHeaderSize    float32 = 14
 	sidebarWorkingLoaderSize    float32 = 11
-	sidebarDotPulsePeriodSec            = 1.40
 )
 
 func sidebarTitleFontWeight(receded bool) int {
@@ -1316,64 +1314,79 @@ func (app *App) threadStatusDot(th *threadItem) client.SessionCardStatusDot {
 	)
 }
 
-func (app *App) renderThreadStatusDot(spec ThemeSpec, keyPrefix string, th *threadItem, size float32, animate, reduceMotion bool) {
-	dot := app.threadStatusDot(th)
-	if dot == client.SessionCardDotNone {
+func (app *App) effectiveSidebarRestingBg(spec ThemeSpec) s.Color {
+	app.uiCtxMu.Lock()
+	c := app.uiCtx
+	app.uiCtxMu.Unlock()
+	inset := app.insetCards
+	if c != nil {
+		inset = app.usesInsetCardChrome(computeTitleBarClearance(c.TitleBar().Get()))
+	}
+	if inset {
+		return spec.Tokens.CardBg
+	}
+	return spec.SidebarBg
+}
+
+type sidebarHarnessUnreadBadge struct {
+	show      bool
+	keyPrefix string
+	label     string
+	compact   bool
+}
+
+func (app *App) renderSidebarUnreadBadgeOverlay(
+	spec ThemeSpec,
+	threadID string,
+	badge sidebarHarnessUnreadBadge,
+	isSelFn func() bool,
+	absolute bool,
+) {
+	if !badge.show {
 		return
 	}
-	m := app.msgs()
-	var col s.Color
-	var label string
-	switch dot {
-	case client.SessionCardDotNeedsInput:
-		col = spec.Tokens.StatusNeedsInput
-		label = m.SidebarStatusDotNeedsInput()
-	case client.SessionCardDotWorking:
-		col = spec.Tokens.StatusWorking
-		label = m.SidebarStatusDotWorking()
-	case client.SessionCardDotCompletedUnread:
-		col = spec.Tokens.StatusDone
-		label = m.SidebarStatusDotCompletedUnread()
-	default:
-		return
+	badgeDim := sidebarUnreadBadgeSize
+	insetTop := float32(-2.5)
+	insetRight := float32(-2.5)
+	if badge.compact {
+		badgeDim = sidebarUnreadBadgeCompactSize
+		insetTop = -2
+		insetRight = -2
 	}
-	box := ui.Box().Key(keyPrefix+"-"+th.ID).
-		Role(ui.RoleStatus).
-		Label(label).
-		Tooltip(label)
-	if dot == client.SessionCardDotWorking && animate && !reduceMotion {
-		thID := th.ID
-		box.Style(
-			s.Width(size),
-			s.Height(size),
-			s.Radius(RadiusPill),
-			s.NoShrink(true),
-		).Draw(func(p *ui.Painter, r ui.Rect) {
-			if r.W <= 0 || r.H <= 0 {
-				return
-			}
-			baseCol := resolvePainterColor(p, col)
-			cur := app.threadByID(thID)
-			liveNow := cur != nil && app.isThreadRunning(cur) && !p.ReduceMotion()
-			alpha := float32(1.0)
-			if liveNow {
-				p.AnimationFrameRate(thinkingLoaderSlowFPS)
-				phase := (thinkingAnimSeconds(p.Now()) / sidebarDotPulsePeriodSec) * 2.0 * math.Pi
-				wave := float32(0.5 + 0.5*math.Sin(phase))
-				alpha = 0.52 + 0.48*wave
-			}
-			p.Fill(r, baseCol.Alpha(alpha), r.W*0.5)
-		})
-		return
-	}
-	box.Style(
-		s.Width(size),
-		s.Height(size),
+	attrs := []s.Attr{
+		s.Width(badgeDim),
+		s.Height(badgeDim),
 		s.Radius(RadiusPill),
 		s.NoShrink(true),
-		s.Background(col),
-		transitionInteractiveColors().attr(),
-	)
+		s.Background(spec.Tokens.StatusFailed),
+		s.BorderWidth(1),
+		s.Dynamic(func() s.Attr {
+			app.themeRev.Get()
+			app.shellRev.Get()
+			curSpec := app.currentTheme()
+			rowHover, rowSelected := app.effectiveSidebarRowStateBg(curSpec)
+			if isSelFn != nil && isSelFn() {
+				return s.BorderColor(rowSelected)
+			}
+			return s.Of(
+				s.BorderColor(app.effectiveSidebarRestingBg(curSpec)),
+				s.GroupHover(s.BorderColor(rowHover)),
+			)
+		}),
+	}
+	if absolute {
+		attrs = append(attrs,
+			s.Position(s.Absolute),
+			s.Top(insetTop),
+			s.Right(insetRight),
+		)
+	}
+	ui.Box().
+		Key(badge.keyPrefix + "-" + threadID).
+		Role(ui.RoleStatus).
+		Label(badge.label).
+		Tooltip(badge.label).
+		Style(attrs...)
 }
 
 type threadRowContentKey struct {
@@ -1585,6 +1598,14 @@ func (app *App) renderThreadRowByID(
 			}
 			spec := app.currentTheme()
 			m := app.msgs()
+			dot := app.threadStatusDot(th)
+			hasMascot := dot == client.SessionCardDotWorking || dot == client.SessionCardDotNeedsInput
+			unreadBadge := sidebarHarnessUnreadBadge{
+				show:      dot == client.SessionCardDotCompletedUnread,
+				keyPrefix: "thread-status-dot",
+				label:     m.SidebarStatusDotCompletedUnread(),
+				compact:   k.nestedUnderParent,
+			}
 			recededUnselected := isSidebarThreadReceded(app, th, false)
 			isSelFn := func() bool {
 				activeID := ensureString(&app.activeThreadIDSig).Get()
@@ -1687,16 +1708,35 @@ func (app *App) renderThreadRowByID(
 			}
 
 			renderRowContent := func() {
-				app.renderThreadStatusDot(spec, "thread-status-dot", th, 7, k.animate, k.reduceMotion)
 				harnesses := th.displayHarnesses()
-				harnessStackW := sidebarHarnessStackWidth(len(harnesses), iconSize)
+				leadW := sidebarHarnessStackWidth(len(harnesses), iconSize)
+				if hasMascot {
+					leadW = sidebarMascotCompositeWidth(len(harnesses), k.nestedUnderParent)
+				}
+				renderTitleLeading := func() {
+					if hasMascot {
+						app.renderSidebarMascotWithHarnessOverlap(
+							spec,
+							th,
+							"thread-status-dot",
+							"thread-last-harness",
+							dot,
+							k.nestedUnderParent,
+							isSelFn,
+							k.animate,
+							k.reduceMotion,
+						)
+						return
+					}
+					app.renderSidebarLastTurnHarnessLogo(spec, th, "thread-last-harness", iconSize, isSelFn, unreadBadge)
+				}
 
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					if omitProjectLine {
 						// Clean 2-line thread card inside a Project folder:
-						// Line 1: [left harness icon / overlapping stack] [1-9 shortcut badge] Title + [pin] [mute] + right-aligned Status / ○✓
+						// Line 1: [leading harness / mascot+harness overlap] [1-9 shortcut badge] Title + [pin] [mute] + right-aligned Status / ○✓
 						ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-							app.renderSidebarLastTurnHarnessLogo(th, "thread-last-harness", iconSize, isSelFn)
+							renderTitleLeading()
 							app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
 							renderThreadTitle(false)
 							if th.Pinned {
@@ -1745,9 +1785,9 @@ func (app *App) renderThreadRowByID(
 							app.renderThreadLine1Status(spec, th, k.animate, k.reduceMotion)
 						})
 
-						// Line 2: [left harness icon / overlapping stack] [1-9 shortcut badge] Thread Title + Pin/Mute
+						// Line 2: [leading harness / mascot+harness overlap] [1-9 shortcut badge] Thread Title + Pin/Mute
 						ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-							app.renderSidebarLastTurnHarnessLogo(th, "thread-last-harness", iconSize, isSelFn)
+							renderTitleLeading()
 							app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
 							renderThreadTitle(false)
 							if th.Pinned {
@@ -1764,11 +1804,11 @@ func (app *App) renderThreadRowByID(
 						})
 					}
 
-					// Branch/Worktree line (indented cleanly under title text to match single icon or stacked icons):
+					// Branch/Worktree line (indented cleanly under title text to match single icon, stacked icons, or mascot+harness overlap):
 					// [child lineage pill] + worktree icon + branch + overlap + diff stats.
 					branchPadLeft := float32(0)
-					if harnessStackW > 0 {
-						branchPadLeft = harnessStackW + Space1
+					if leadW > 0 {
+						branchPadLeft = leadW + Space1
 					}
 					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, branchPadLeft), s.Gap(Space1), s.Align(s.Center)).Children(func() {
 						app.renderSidebarChildLineageBadge(spec, th, k.depth)
@@ -1840,8 +1880,19 @@ func (app *App) renderThreadRowByID(
 				if !k.omitProjectLine {
 					stubStartY = sidebarParentStubStartY3Line
 				}
+				mascotPresent := hasMascot
+				is2Line := k.omitProjectLine
+				padTop := padV
 				contentRow.Draw(func(p *ui.Painter, r ui.Rect) {
-					drawSidebarParentDownStub(p, r, innerCol, stubStartY)
+					y := stubStartY
+					if mascotPresent && is2Line {
+						// Start below the title-line mascot artwork so the vertical stub never strikes through it.
+						mascotBottom := padTop + sidebarMascotSize + 1
+						if mascotBottom > y {
+							y = mascotBottom
+						}
+					}
+					drawSidebarParentDownStub(p, r, innerCol, y)
 				})
 			}
 			contentRow.Children(renderRowContent)
@@ -2008,12 +2059,22 @@ func (app *App) threadLastTurnHarnessTooltip(th *threadItem) string {
 	return m.SidebarLastTurnHarnessTooltip(mainLabel)
 }
 
-func (app *App) renderSidebarLastTurnHarnessLogo(th *threadItem, keyPrefix string, size float32, isSelFn func() bool) {
+func (app *App) renderSidebarLastTurnHarnessLogo(
+	spec ThemeSpec,
+	th *threadItem,
+	keyPrefix string,
+	size float32,
+	isSelFn func() bool,
+	unreadBadge sidebarHarnessUnreadBadge,
+) {
 	if th == nil {
 		return
 	}
 	harnesses := th.displayHarnesses()
 	if len(harnesses) == 0 {
+		if unreadBadge.show {
+			app.renderSidebarUnreadBadgeOverlay(spec, th.ID, unreadBadge, isSelFn, false)
+		}
 		return
 	}
 	if size <= 0 {
@@ -2023,22 +2084,41 @@ func (app *App) renderSidebarLastTurnHarnessLogo(th *threadItem, keyPrefix strin
 	if len(harnesses) == 1 {
 		eff := harnesses[0]
 		_, shortName := harnessMarkAndShortName(eff)
-		renderBrandLogo(protocol.ResolveHarnessBrand(eff), size).
-			Key(keyPrefix+"-"+th.ID).
-			Label(shortName).
-			Tooltip(tip).
+		renderSingle := func() {
+			renderBrandLogo(protocol.ResolveHarnessBrand(eff), size).
+				Key(keyPrefix+"-"+th.ID).
+				Label(shortName).
+				Tooltip(tip).
+				Style(
+					s.Dynamic(func() s.Attr {
+						app.themeRev.Get()
+						if isSelFn != nil && isSelFn() {
+							return s.TextColor(s.Palette.Text)
+						}
+						return s.Of(
+							s.TextColor(s.Palette.TextMuted),
+							s.GroupHover(s.TextColor(s.Palette.Text)),
+						)
+					}),
+				)
+		}
+		if !unreadBadge.show {
+			renderSingle()
+			return
+		}
+		ui.Box().
+			Key(keyPrefix+"-wrap-"+th.ID).
 			Style(
-				s.Dynamic(func() s.Attr {
-					app.themeRev.Get()
-					if isSelFn != nil && isSelFn() {
-						return s.TextColor(s.Palette.Text)
-					}
-					return s.Of(
-						s.TextColor(s.Palette.TextMuted),
-						s.GroupHover(s.TextColor(s.Palette.Text)),
-					)
-				}),
-			)
+				s.Width(size),
+				s.Height(size),
+				s.NoShrink(true),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+			).
+			Children(func() {
+				renderSingle()
+				app.renderSidebarUnreadBadgeOverlay(spec, th.ID, unreadBadge, isSelFn, true)
+			})
 		return
 	}
 
@@ -2107,6 +2187,7 @@ func (app *App) renderSidebarLastTurnHarnessLogo(th *threadItem, keyPrefix strin
 							)
 					})
 			}
+			app.renderSidebarUnreadBadgeOverlay(spec, th.ID, unreadBadge, isSelFn, true)
 		})
 }
 
@@ -2307,14 +2388,19 @@ func (app *App) renderSettledCompactRowByID(
 				})
 			}
 			contentRow.Children(func() {
-				app.renderThreadStatusDot(spec, "settled-status-dot", th, 6, k.animate, k.reduceMotion)
+				settledUnreadBadge := sidebarHarnessUnreadBadge{
+					show:      app.threadStatusDot(th) == client.SessionCardDotCompletedUnread,
+					keyPrefix: "settled-status-dot",
+					label:     m.SidebarStatusDotCompletedUnread(),
+					compact:   true,
+				}
 				app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
 				projName := strings.TrimSpace(th.ProjectName)
 				if projName != "" {
 					iconHash, iconB64 := app.resolveThreadProjectIcon(th)
 					renderProjectBadge(spec, th.ProjectID, projName, iconHash, iconB64, 14, 14, 9, 1, 3)
 				}
-				app.renderSidebarLastTurnHarnessLogo(th, "settled-last-harness", 13, isSettledSelFn)
+				app.renderSidebarLastTurnHarnessLogo(spec, th, "settled-last-harness", 13, isSettledSelFn, settledUnreadBadge)
 				app.renderSidebarChildLineageBadge(spec, th, k.depth)
 				ui.Text(th.Title).
 					Style(

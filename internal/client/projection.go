@@ -361,6 +361,7 @@ type projectionStore struct {
 	sessionBackfilled           map[string]bool
 	sessionBackfillCursor       map[string]uint64
 	sessionSawCreate            map[string]bool
+	sessionMissingHistory       map[string]bool
 	turnStreamTrack             map[string]*turnStreamTracker
 
 	// Per-session revision counters & lazy ActivitySummary cache.
@@ -424,6 +425,7 @@ func newProjectionStore() *projectionStore {
 		sessionBackfilled:           make(map[string]bool),
 		sessionBackfillCursor:       make(map[string]uint64),
 		sessionSawCreate:            make(map[string]bool),
+		sessionMissingHistory:       make(map[string]bool),
 		turnStreamTrack:             make(map[string]*turnStreamTracker),
 		sessionRev:                  make(map[string]uint64),
 		activityRev:                 make(map[string]uint64),
@@ -1077,6 +1079,7 @@ func (ps *projectionStore) evictSessionProjection(sessionID string) {
 	delete(ps.sessionBackfilled, targetID)
 	delete(ps.sessionBackfillCursor, targetID)
 	delete(ps.sessionSawCreate, targetID)
+	delete(ps.sessionMissingHistory, targetID)
 	delete(ps.sessionRev, targetID)
 	delete(ps.activityRev, targetID)
 	delete(ps.deltaBufs, targetID)
@@ -1122,6 +1125,24 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 	if sess.ID == "" {
 		return
 	}
+	if sess.Archived {
+		if _, hadActive := ps.sessions[sess.ID]; hadActive {
+			ps.evictSessionProjection(sess.ID)
+			return
+		}
+		delete(ps.sessions, sess.ID)
+		delete(ps.sessionStatusSeq, sess.ID)
+		delete(ps.sessionLatestStatus, sess.ID)
+		delete(ps.sessionSyntheticPlaceholder, sess.ID)
+		if tl, hasTL := ps.timelines[sess.ID]; hasTL && tl != nil {
+			if sess.Status == protocol.SessionStopped || sess.Status == protocol.SessionIdle {
+				tl.LastError = nil
+				ps.clearTimelineStreamingForSession(sess.ID, tl)
+			}
+		}
+		ps.bumpSessionRev(sess.ID)
+		return
+	}
 	tl := ps.ensureTimeline(sess.ID)
 	authLastSeq := sess.LastSeq
 
@@ -1130,6 +1151,9 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 		ps.sessionLatestStatus[sess.ID] != ""
 
 	existing, hadExisting := ps.sessions[sess.ID]
+	if !hadExisting && !ps.sessionBackfilled[sess.ID] && !ps.sessionSawCreate[sess.ID] && authLastSeq > 0 && ps.sessionLastProjectedSeq[sess.ID] == 0 {
+		ps.sessionMissingHistory[sess.ID] = true
+	}
 	if hadExisting {
 		if strings.TrimSpace(sess.Role) == "" && strings.TrimSpace(existing.Role) != "" {
 			sess.Role = existing.Role
@@ -1262,6 +1286,9 @@ func (ps *projectionStore) isSessionTimelineIncompleteLocked(sessionID string) b
 	if !ok {
 		return false
 	}
+	if !ps.sessionBackfilled[sid] && ps.sessionMissingHistory[sid] {
+		return true
+	}
 	if !ps.sessionBackfilled[sid] && ps.sessionBackfillCursor[sid] > 0 {
 		// Paginated backfill started (e.g. Page 1 applied) and aborted before !HasMore.
 		return true
@@ -1368,6 +1395,9 @@ func (ps *projectionStore) needsSessionTimelineBackfill(sessionID string) bool {
 	if !ok {
 		return false
 	}
+	if !ps.sessionBackfilled[sid] && ps.sessionMissingHistory[sid] {
+		return true
+	}
 	if !ps.sessionBackfilled[sid] && ps.sessionBackfillCursor[sid] > 0 {
 		// Backfill previously started (e.g. Page 1 applied) and aborted before reaching !HasMore.
 		return true
@@ -1423,6 +1453,51 @@ func (ps *projectionStore) sortSessionTimelineBySeq(sessionID string) {
 	if len(tl.ToolCalls) > 1 {
 		sort.SliceStable(tl.ToolCalls, func(i, j int) bool {
 			return seqOrderKey(tl.ToolCalls[i].Seq) < seqOrderKey(tl.ToolCalls[j].Seq)
+		})
+		ps.bumpActivityRev(sid)
+	}
+	if len(tl.WorkLog) > 1 {
+		toolSeqByID := make(map[string]uint64, len(tl.ToolCalls))
+		turnEarliestSeq := make(map[string]uint64)
+		recordTurnSeq := func(turnID string, seq uint64) {
+			tid := strings.TrimSpace(turnID)
+			if tid == "" || seq == 0 {
+				return
+			}
+			if prev, exists := turnEarliestSeq[tid]; !exists || seq < prev {
+				turnEarliestSeq[tid] = seq
+			}
+		}
+		for i := range tl.Messages {
+			recordTurnSeq(tl.Messages[i].TurnID, tl.Messages[i].Seq)
+		}
+		for i := range tl.Thoughts {
+			recordTurnSeq(tl.Thoughts[i].TurnID, tl.Thoughts[i].Seq)
+		}
+		for i := range tl.ToolCalls {
+			tc := &tl.ToolCalls[i]
+			if id := strings.TrimSpace(tc.ToolCallID); id != "" && tc.Seq > 0 {
+				if prev, exists := toolSeqByID[id]; !exists || tc.Seq < prev {
+					toolSeqByID[id] = tc.Seq
+				}
+			}
+			recordTurnSeq(tc.TurnID, tc.Seq)
+		}
+		workLogOrderKey := func(w protocol.WorkLogPayload) uint64 {
+			if id := strings.TrimSpace(w.EntryID); id != "" {
+				if seq := toolSeqByID[id]; seq > 0 {
+					return seq
+				}
+			}
+			if tid := strings.TrimSpace(w.TurnID); tid != "" {
+				if seq := turnEarliestSeq[tid]; seq > 0 {
+					return seq
+				}
+			}
+			return ^uint64(0)
+		}
+		sort.SliceStable(tl.WorkLog, func(i, j int) bool {
+			return workLogOrderKey(tl.WorkLog[i]) < workLogOrderKey(tl.WorkLog[j])
 		})
 		ps.bumpActivityRev(sid)
 	}
@@ -1546,6 +1621,7 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 	}
 	if ev.Type == protocol.EventSessionCreated && sid != "" {
 		ps.sessionSawCreate[sid] = true
+		delete(ps.sessionMissingHistory, sid)
 	}
 
 	switch ev.Type {
@@ -1563,6 +1639,7 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			}
 			if ev.Type == protocol.EventSessionCreated {
 				ps.sessionSawCreate[sess.ID] = true
+				delete(ps.sessionMissingHistory, sess.ID)
 			}
 			updatedStatus := sess.Status
 			existing, hadExisting := ps.sessions[sess.ID]
@@ -1582,7 +1659,8 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				sess.LastSeq = ev.Seq
 			}
 			if sess.Archived && !isHistoricalBackfill {
-				if preserveTimelineOnArchive {
+				_, hasInspectedTimeline := ps.timelines[sess.ID]
+				if preserveTimelineOnArchive || (!hadExisting && hasInspectedTimeline) {
 					delete(ps.sessions, sess.ID)
 					delete(ps.sessionStatusSeq, sess.ID)
 					delete(ps.sessionLatestStatus, sess.ID)
@@ -1597,6 +1675,9 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				}
 				ps.evictSessionProjection(sess.ID)
 				break
+			}
+			if ev.Type == protocol.EventSessionUpdated && !isHistoricalBackfill && !hadExisting && !ps.sessionBackfilled[sess.ID] && !ps.sessionSawCreate[sess.ID] {
+				ps.sessionMissingHistory[sess.ID] = true
 			}
 			ps.sessions[sess.ID] = cloneSession(sess)
 			ps.bumpSessionRev(sess.ID)

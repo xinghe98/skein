@@ -11314,20 +11314,20 @@ func (msgs Messages) UsageQuotasTitle() string {
 	return Catalog.Format(msgs.locale, "usageQuotasTitle", nil)
 }
 
-// UsageQuotasSubtitle says "Via local harness CLIs · No direct OAuth APIs"
+// UsageQuotasSubtitle says "Uses local harness logins · No sign-in in Skein"
 // in the language the app shows.
 //
-// Provenance subtitle clarifying that subscription quotas are queried
-// exclusively through local harness CLIs.
+// Provenance subtitle clarifying that subscription quotas reuse existing
+// local harness logins with no sign-in in Skein.
 func UsageQuotasSubtitle() string {
 	return i18n.Say(func(l string) string { return In(l).UsageQuotasSubtitle() })
 }
 
-// UsageQuotasSubtitle says "Via local harness CLIs · No direct OAuth APIs"
+// UsageQuotasSubtitle says "Uses local harness logins · No sign-in in Skein"
 // in the language of msgs.
 //
-// Provenance subtitle clarifying that subscription quotas are queried
-// exclusively through local harness CLIs.
+// Provenance subtitle clarifying that subscription quotas reuse existing
+// local harness logins with no sign-in in Skein.
 func (msgs Messages) UsageQuotasSubtitle() string {
 	return Catalog.Format(msgs.locale, "usageQuotasSubtitle", nil)
 }
@@ -11970,6 +11970,38 @@ func (msgs Messages) UsageQuotasGroupClaudeGPT() string {
 	return Catalog.Format(msgs.locale, "usageQuotasGroupClaudeGPT", nil)
 }
 
+// UsageQuotasGroupStandard says "Standard"
+// in the language the app shows.
+//
+// Localized heading for Factory Droid's Standard model quota pool.
+func UsageQuotasGroupStandard() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasGroupStandard() })
+}
+
+// UsageQuotasGroupStandard says "Standard"
+// in the language of msgs.
+//
+// Localized heading for Factory Droid's Standard model quota pool.
+func (msgs Messages) UsageQuotasGroupStandard() string {
+	return Catalog.Format(msgs.locale, "usageQuotasGroupStandard", nil)
+}
+
+// UsageQuotasGroupDroidCore says "Droid Core"
+// in the language the app shows.
+//
+// Localized heading for Factory Droid's Droid Core model quota pool.
+func UsageQuotasGroupDroidCore() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasGroupDroidCore() })
+}
+
+// UsageQuotasGroupDroidCore says "Droid Core"
+// in the language of msgs.
+//
+// Localized heading for Factory Droid's Droid Core model quota pool.
+func (msgs Messages) UsageQuotasGroupDroidCore() string {
+	return Catalog.Format(msgs.locale, "usageQuotasGroupDroidCore", nil)
+}
+
 // UsageQuotasCopyCommandLabel says "Copy {cmd}"
 // in the language the app shows.
 //
@@ -12068,6 +12100,78 @@ func UsageQuotasAgeDays(count int) string {
 // Freshness timestamp in days for a quota reading.
 func (msgs Messages) UsageQuotasAgeDays(count int) string {
 	return Catalog.Format(msgs.locale, "usageQuotasAgeDays", map[string]any{"count": count})
+}
+
+// UsageQuotasDrawerBtn says "Quotas"
+// in the language the app shows.
+//
+// Compact Usage page header button label that opens the Subscription Quotas
+// slide-over drawer.
+func UsageQuotasDrawerBtn() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasDrawerBtn() })
+}
+
+// UsageQuotasDrawerBtn says "Quotas"
+// in the language of msgs.
+//
+// Compact Usage page header button label that opens the Subscription Quotas
+// slide-over drawer.
+func (msgs Messages) UsageQuotasDrawerBtn() string {
+	return Catalog.Format(msgs.locale, "usageQuotasDrawerBtn", nil)
+}
+
+// UsageQuotasDrawerTooltip says "View subscription quotas from local harnesses"
+// in the language the app shows.
+//
+// Tooltip for the Usage page header button that opens the Subscription
+// Quotas drawer.
+func UsageQuotasDrawerTooltip() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasDrawerTooltip() })
+}
+
+// UsageQuotasDrawerTooltip says "View subscription quotas from local harnesses"
+// in the language of msgs.
+//
+// Tooltip for the Usage page header button that opens the Subscription
+// Quotas drawer.
+func (msgs Messages) UsageQuotasDrawerTooltip() string {
+	return Catalog.Format(msgs.locale, "usageQuotasDrawerTooltip", nil)
+}
+
+// UsageQuotasFilterActive says "Filtered: {filter}"
+// in the language the app shows.
+//
+// Context strip label inside the Subscription Quotas drawer showing the
+// currently active Usage filter.
+func UsageQuotasFilterActive(filter string) string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasFilterActive(filter) })
+}
+
+// UsageQuotasFilterActive says "Filtered: {filter}"
+// in the language of msgs.
+//
+// Context strip label inside the Subscription Quotas drawer showing the
+// currently active Usage filter.
+func (msgs Messages) UsageQuotasFilterActive(filter string) string {
+	return Catalog.Format(msgs.locale, "usageQuotasFilterActive", map[string]any{"filter": filter})
+}
+
+// UsageQuotasShowAllBtn says "Show all"
+// in the language the app shows.
+//
+// Action button in the Subscription Quotas drawer filter strip to clear
+// active Usage filters.
+func UsageQuotasShowAllBtn() string {
+	return i18n.Say(func(l string) string { return In(l).UsageQuotasShowAllBtn() })
+}
+
+// UsageQuotasShowAllBtn says "Show all"
+// in the language of msgs.
+//
+// Action button in the Subscription Quotas drawer filter strip to clear
+// active Usage filters.
+func (msgs Messages) UsageQuotasShowAllBtn() string {
+	return Catalog.Format(msgs.locale, "usageQuotasShowAllBtn", nil)
 }
 
 // MarkdownLinkOpenDiff says "Open in Diff"

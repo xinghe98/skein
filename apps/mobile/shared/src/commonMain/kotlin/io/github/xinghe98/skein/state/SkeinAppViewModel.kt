@@ -80,6 +80,7 @@ import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
 import io.github.xinghe98.skein.protocol.UsageQuotasParams
 import io.github.xinghe98.skein.protocol.UsageQuotasResult
@@ -663,6 +664,7 @@ data class SkeinUiState(
     val usageQuotas: UsageQuotasResult? = null,
     val usageQuotasLoading: Boolean = false,
     val usageQuotasError: String? = null,
+    val usageQuotasDrawerOpen: Boolean = false,
     val artifactsByWorkspace: Map<String, WorkspaceArtifactsResult> = emptyMap(),
     val artifactsLoading: Boolean = false,
     val activeTablePreview: WorkspaceTablePreview? = null,
@@ -1183,10 +1185,16 @@ class SkeinAppViewModel(
 
     fun selectTab(tab: MainTab) {
         returnSettingsCategoryAfterPairing = null
-        _uiState.update { it.copy(currentTab = tab, detailRoute = null, draftSession = null) }
+        _uiState.update {
+            it.copy(
+                currentTab = tab,
+                detailRoute = null,
+                draftSession = null,
+                usageQuotasDrawerOpen = false,
+            )
+        }
         if (tab == MainTab.USAGE) {
             refreshUsage()
-            refreshUsageQuotas(forceRefresh = false)
             syncUsageAutoRefreshTicker(reset = true)
         } else {
             syncUsageAutoRefreshTicker()
@@ -1199,6 +1207,7 @@ class SkeinAppViewModel(
             it.copy(
                 draftSession = null,
                 detailRoute = DetailRoute.ThreadTimeline(sessionId),
+                usageQuotasDrawerOpen = false,
             )
         }
         syncUsageAutoRefreshTicker()
@@ -1224,7 +1233,13 @@ class SkeinAppViewModel(
     fun openPairing() {
         val currentSettingsCat = (_uiState.value.detailRoute as? DetailRoute.SettingsCategoryDetail)?.category
         returnSettingsCategoryAfterPairing = currentSettingsCat
-        _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.QrPairing) }
+        _uiState.update {
+            it.copy(
+                draftSession = null,
+                detailRoute = DetailRoute.QrPairing,
+                usageQuotasDrawerOpen = false,
+            )
+        }
         syncUsageAutoRefreshTicker()
     }
 
@@ -1232,16 +1247,37 @@ class SkeinAppViewModel(
         selectTab(MainTab.USAGE)
     }
 
+    fun openUsageQuotasDrawer() {
+        _uiState.update { it.copy(usageQuotasDrawerOpen = true) }
+        refreshUsageQuotas(forceRefresh = false)
+    }
+
+    fun closeUsageQuotasDrawer() {
+        _uiState.update { it.copy(usageQuotasDrawerOpen = false) }
+    }
+
     fun openApprovals() {
         returnSettingsCategoryAfterPairing = null
-        _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.Approvals) }
+        _uiState.update {
+            it.copy(
+                draftSession = null,
+                detailRoute = DetailRoute.Approvals,
+                usageQuotasDrawerOpen = false,
+            )
+        }
         syncUsageAutoRefreshTicker()
         runCatching { notificationBridge.cancelApprovals() }
     }
 
     fun openArchivedSessions() {
         returnSettingsCategoryAfterPairing = null
-        _uiState.update { it.copy(draftSession = null, detailRoute = DetailRoute.ArchivedSessions) }
+        _uiState.update {
+            it.copy(
+                draftSession = null,
+                detailRoute = DetailRoute.ArchivedSessions,
+                usageQuotasDrawerOpen = false,
+            )
+        }
         syncUsageAutoRefreshTicker()
         refreshArchivedSessions()
     }
@@ -1254,6 +1290,7 @@ class SkeinAppViewModel(
                 lastSettingsCategory = category,
                 draftSession = null,
                 detailRoute = DetailRoute.SettingsCategoryDetail(category),
+                usageQuotasDrawerOpen = false,
             )
         }
         syncUsageAutoRefreshTicker()
@@ -1335,6 +1372,9 @@ class SkeinAppViewModel(
             state.detailRoute == null &&
             state.draftSession == null
 
+    internal fun isUsageQuotasDrawerVisible(state: SkeinUiState = _uiState.value): Boolean =
+        isUsageScreenVisible(state) && state.usageQuotasDrawerOpen
+
     private fun syncUsageAutoRefreshTicker(reset: Boolean = false) {
         if (!isUsageScreenVisible() || usageAutoRefreshIntervalMs <= 0L) {
             usageAutoRefreshJob?.cancel()
@@ -1350,7 +1390,9 @@ class SkeinAppViewModel(
                 delay(usageAutoRefreshIntervalMs)
                 if (!isUsageScreenVisible()) break
                 refreshUsage(forcePricing = false, silent = true)
-                refreshUsageQuotas(forceRefresh = false, silent = true)
+                if (isUsageQuotasDrawerVisible()) {
+                    refreshUsageQuotas(forceRefresh = false, silent = true)
+                }
             }
         }
     }
@@ -1559,7 +1601,9 @@ class SkeinAppViewModel(
         if (_uiState.value.usageHarnessFilter == normalized && _uiState.value.usageSummary != null) return
         _uiState.update { it.copy(usageHarnessFilter = normalized) }
         refreshUsage()
-        refreshUsageQuotas(forceRefresh = false)
+        if (isUsageQuotasDrawerVisible()) {
+            refreshUsageQuotas(forceRefresh = false)
+        }
     }
 
     fun selectUsageHost(hostId: String) {
@@ -1574,7 +1618,9 @@ class SkeinAppViewModel(
             )
         }
         refreshUsage()
-        refreshUsageQuotas(forceRefresh = false)
+        if (isUsageQuotasDrawerVisible()) {
+            refreshUsageQuotas(forceRefresh = false)
+        }
     }
 
     fun selectUsageChartMetric(metric: String) {
@@ -1599,7 +1645,9 @@ class SkeinAppViewModel(
                 (usageAutoRefreshIntervalMs > 0L && elapsed >= usageAutoRefreshIntervalMs)
             ) {
                 refreshUsage(forcePricing = false, silent = _uiState.value.usageSummary != null)
-                refreshUsageQuotas(forceRefresh = false, silent = _uiState.value.usageQuotas != null)
+                if (isUsageQuotasDrawerVisible()) {
+                    refreshUsageQuotas(forceRefresh = false, silent = _uiState.value.usageQuotas != null)
+                }
                 syncUsageAutoRefreshTicker(reset = true)
             } else {
                 syncUsageAutoRefreshTicker()
@@ -1640,6 +1688,7 @@ class SkeinAppViewModel(
                             currentTab = MainTab.SESSIONS,
                             draftSession = null,
                             detailRoute = DetailRoute.ThreadTimeline(sid),
+                            usageQuotasDrawerOpen = false,
                         )
                     }
                     syncUsageAutoRefreshTicker()
@@ -1732,6 +1781,7 @@ class SkeinAppViewModel(
                 usageQuotas = null,
                 usageQuotasLoading = false,
                 usageQuotasError = null,
+                usageQuotasDrawerOpen = false,
                 appUpdate = AppUpdateUiState(),
                 retryingHostAttempts = emptyMap(),
                 connectionFailedHostIds = emptySet(),
@@ -1740,7 +1790,9 @@ class SkeinAppViewModel(
         attachClient(demoMode = enabled, restorePersisted = !enabled)
         if (isUsageScreenVisible()) {
             refreshUsage()
-            refreshUsageQuotas(forceRefresh = false)
+            if (isUsageQuotasDrawerVisible()) {
+                refreshUsageQuotas(forceRefresh = false)
+            }
             syncUsageAutoRefreshTicker(reset = true)
         }
     }
@@ -2659,6 +2711,7 @@ class SkeinAppViewModel(
                             pairingDraft = PairingDraftState(),
                             detailRoute = null,
                             currentTab = MainTab.HOSTS,
+                            usageQuotasDrawerOpen = false,
                         )
                     }
                 }.onFailure { err ->
@@ -2700,6 +2753,7 @@ class SkeinAppViewModel(
                         pairingDraft = PairingDraftState(),
                         detailRoute = null,
                         currentTab = MainTab.HOSTS,
+                        usageQuotasDrawerOpen = false,
                     )
                 }
             }.onFailure { err ->
@@ -2796,7 +2850,9 @@ class SkeinAppViewModel(
         setAppInForeground(true)
         if (isUsageScreenVisible()) {
             refreshUsage(forcePricing = false, silent = _uiState.value.usageSummary != null)
-            refreshUsageQuotas(forceRefresh = false, silent = _uiState.value.usageQuotas != null)
+            if (isUsageQuotasDrawerVisible()) {
+                refreshUsageQuotas(forceRefresh = false, silent = _uiState.value.usageQuotas != null)
+            }
             syncUsageAutoRefreshTicker(reset = true)
         }
         vmScope.launch {
@@ -3780,6 +3836,7 @@ class SkeinAppViewModel(
                 currentTab = MainTab.SESSIONS,
                 newSessionProjectPickerOpen = false,
                 detailRoute = null,
+                usageQuotasDrawerOpen = false,
                 draftSession = DraftSessionState(
                     hostId = resolvedHostId,
                     projectId = resolvedProjectId,
@@ -4105,6 +4162,18 @@ class SkeinAppViewModel(
         if (needRefresh && hostId.isNotBlank()) {
             refreshSessions(hostId, "", false)
         }
+        val postState = _uiState.value
+        if (!postState.demoMode) {
+            val tl = postState.timelines[sessionId]
+            val resolvedHostState = postState.resolveHostState(hostId.ifBlank { session.hostId })
+            if (resolvedHostState != null &&
+                resolvedHostState.host.id.isNotBlank() &&
+                resolvedHostState.isLive &&
+                (tl == null || !tl.hasConversationHistory() || tl.timelineIncomplete)
+            ) {
+                hydrateSessionTimeline(resolvedHostState.host.id, sessionId)
+            }
+        }
     }
 
     fun archiveSession(sessionId: String, archived: Boolean = true) {
@@ -4186,7 +4255,31 @@ class SkeinAppViewModel(
         val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         vmScope.launch {
-            client.setSessionState(session.hostId, sessionId, unread = unread).onFailure { err ->
+            client.setSessionState(session.hostId, sessionId, unread = unread).onSuccess { updated ->
+                if (activeClient !== client) return@onSuccess
+                val resolvedUnread = if (updated.id.isNotBlank()) updated.unread else unread
+                _uiState.update { cur ->
+                    val nextSessions = if (cur.sessions.any { it.id == sessionId && it.unread != resolvedUnread }) {
+                        cur.sessions.map { s ->
+                            if (s.id == sessionId) s.copy(unread = resolvedUnread) else s
+                        }
+                    } else {
+                        cur.sessions
+                    }
+                    val nextArchived = if (cur.archivedSessions.any { it.id == sessionId && it.unread != resolvedUnread }) {
+                        cur.archivedSessions.map { s ->
+                            if (s.id == sessionId) s.copy(unread = resolvedUnread) else s
+                        }
+                    } else {
+                        cur.archivedSessions
+                    }
+                    if (nextSessions === cur.sessions && nextArchived === cur.archivedSessions) {
+                        cur
+                    } else {
+                        cur.copy(sessions = nextSessions, archivedSessions = nextArchived)
+                    }
+                }
+            }.onFailure { err ->
                 showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
@@ -4196,7 +4289,31 @@ class SkeinAppViewModel(
         val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         vmScope.launch {
-            client.setSessionState(session.hostId, sessionId, muted = muted).onFailure { err ->
+            client.setSessionState(session.hostId, sessionId, muted = muted).onSuccess { updated ->
+                if (activeClient !== client) return@onSuccess
+                val resolvedMuted = if (updated.id.isNotBlank()) updated.muted else muted
+                _uiState.update { cur ->
+                    val nextSessions = if (cur.sessions.any { it.id == sessionId && it.muted != resolvedMuted }) {
+                        cur.sessions.map { s ->
+                            if (s.id == sessionId) s.copy(muted = resolvedMuted) else s
+                        }
+                    } else {
+                        cur.sessions
+                    }
+                    val nextArchived = if (cur.archivedSessions.any { it.id == sessionId && it.muted != resolvedMuted }) {
+                        cur.archivedSessions.map { s ->
+                            if (s.id == sessionId) s.copy(muted = resolvedMuted) else s
+                        }
+                    } else {
+                        cur.archivedSessions
+                    }
+                    if (nextSessions === cur.sessions && nextArchived === cur.archivedSessions) {
+                        cur
+                    } else {
+                        cur.copy(sessions = nextSessions, archivedSessions = nextArchived)
+                    }
+                }
+            }.onFailure { err ->
                 showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
@@ -5641,6 +5758,7 @@ class SkeinAppViewModel(
                 securityAlert = null,
                 draftSession = null,
                 detailRoute = DetailRoute.QrPairing,
+                usageQuotasDrawerOpen = false,
             )
         }
         syncUsageAutoRefreshTicker()
@@ -6669,6 +6787,7 @@ class SkeinAppViewModel(
         if (snap.hosts.isEmpty() && snap.sessions.isNotEmpty()) {
             hydratedBaselineHosts.add("")
         }
+        val prevSnapSessionIds = prevSessionStatusById.keys
         prevApprovalIds = currentApprovalIds
         prevSessionStatusById = currentSessionStatuses
         prevSessionErrorKeyById = currentSessionErrors
@@ -6755,9 +6874,11 @@ class SkeinAppViewModel(
             .toSet()
         var shouldRefreshArchived = false
         var detailRouteClearedByRemoval = false
+        var prevTimelines: Map<String, SessionTimeline> = emptyMap()
         val prevSnapshotUpdatesKey = lastSnapshotUpdatesKey
         var latestSnapshotUpdatesKey = prevSnapshotUpdatesKey
         _uiState.update { cur ->
+            prevTimelines = cur.timelines
             val prevRolesByHost = cur.hosts.associate { it.host.id to it.roles }
             val prevErrorByHost = cur.hosts.associate { it.host.id to it.lastError }
             val resolvedHosts = if (effectiveSnapHosts.isEmpty() && inFlightConnectingIds.isNotEmpty()) {
@@ -6899,6 +7020,10 @@ class SkeinAppViewModel(
                                 timelineIncomplete = snapTl.timelineIncomplete || prevTl.timelineIncomplete,
                             )
                         }
+                    } else if (snapTl.timelineIncomplete || (!prevTl.timelineIncomplete && sid in pendingReactivatingIds)) {
+                        mergeOlderHydratedHistory(prevTl, snapTl)?.let { merged ->
+                            mergedTimelines[sid] = merged
+                        }
                     }
                 }
             }
@@ -6971,22 +7096,32 @@ class SkeinAppViewModel(
         autoClearUnreadSessionIds.forEach { sid ->
             setSessionUnread(sid, false)
         }
-        if (newlyLiveHostIds.isNotEmpty()) {
-            val postState = _uiState.value
+        val postState = _uiState.value
+        if (!postState.demoMode) {
             val openSid = (postState.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
             if (!openSid.isNullOrBlank()) {
                 val openTl = postState.timelines[openSid]
-                if (openTl == null || !openTl.hasConversationHistory() || openTl.timelineIncomplete) {
-                    val openSess = postState.findSession(openSid)
-                    val openHostId = postState.resolveHostId(openSess?.hostId.orEmpty())
-                    if (openHostId in newlyLiveHostIds) {
-                        hydrateSessionTimeline(openHostId, openSid)
+                val openSess = postState.findSession(openSid)
+                val openHostState = postState.resolveHostState(openSess?.hostId.orEmpty())
+                if (openHostState != null && openHostState.host.id.isNotBlank() && openHostState.isLive) {
+                    val hostEnteredLive = openHostState.host.id in enteredLiveHostIds
+                    val timelineBecameIncomplete = openTl?.timelineIncomplete == true &&
+                        prevTimelines[openSid]?.timelineIncomplete != true
+                    val newlyEnteredActiveSessions = openSid in snap.sessions &&
+                        openSid !in prevSnapSessionIds
+                    val needsHydration = openTl == null || !openTl.hasConversationHistory() || openTl.timelineIncomplete
+                    if (needsHydration && (hostEnteredLive || timelineBecameIncomplete || newlyEnteredActiveSessions)) {
+                        hydrateSessionTimeline(openHostState.host.id, openSid)
                     }
                 }
             }
+        }
+        if (newlyLiveHostIds.isNotEmpty()) {
             if (isUsageScreenVisible(postState)) {
                 refreshUsage(forcePricing = false, silent = postState.usageSummary != null)
-                refreshUsageQuotas(forceRefresh = false, silent = postState.usageQuotas != null)
+                if (isUsageQuotasDrawerVisible(postState)) {
+                    refreshUsageQuotas(forceRefresh = false, silent = postState.usageQuotas != null)
+                }
                 syncUsageAutoRefreshTicker(reset = true)
             }
             refreshArchivedSessions()
@@ -7324,6 +7459,89 @@ class SkeinAppViewModel(
 
         private fun SessionTimeline.isTranscriptBlank(): Boolean =
             !hasConversationHistory() && optimistic.isEmpty()
+
+        private fun mergeOlderHydratedHistory(
+            prevTl: SessionTimeline,
+            snapTl: SessionTimeline,
+        ): SessionTimeline? {
+            val snapMsgIds = HashSet<String>(snapTl.messages.size)
+            val snapClientMsgIds = HashSet<String>(snapTl.messages.size)
+            var minSnapPositiveSeq: Long? = null
+            for (m in snapTl.messages) {
+                if (m.id.isNotBlank()) snapMsgIds.add(m.id)
+                if (m.clientMsgId.isNotBlank()) snapClientMsgIds.add(m.clientMsgId)
+                if (m.seq > 0L && (minSnapPositiveSeq == null || m.seq < minSnapPositiveSeq)) {
+                    minSnapPositiveSeq = m.seq
+                }
+            }
+            if (snapTl.messages.isEmpty() && snapTl.optimistic.isEmpty()) {
+                return null
+            }
+
+            val seenMsgIds = HashSet<String>(prevTl.messages.size)
+            val seenClientMsgIds = HashSet<String>(prevTl.messages.size)
+            val olderMessages = ArrayList<TimelineMessage>()
+            for (m in prevTl.messages) {
+                if (m.id.isNotBlank() && (m.id in snapMsgIds || !seenMsgIds.add(m.id))) continue
+                if (m.clientMsgId.isNotBlank() && (m.clientMsgId in snapClientMsgIds || !seenClientMsgIds.add(m.clientMsgId))) continue
+                if (m.id.isBlank() && m.clientMsgId.isBlank() && m in snapTl.messages) continue
+                val isOlder = minSnapPositiveSeq == null || m.seq <= 0L || m.seq < minSnapPositiveSeq
+                if (isOlder) {
+                    olderMessages.add(m)
+                }
+            }
+            if (olderMessages.isEmpty()) {
+                return null
+            }
+
+            val snapThoughtIds = snapTl.thoughts.mapNotNullTo(HashSet()) { it.thoughtId.takeIf(String::isNotBlank) }
+            val seenThoughtIds = HashSet<String>(prevTl.thoughts.size)
+            val olderThoughts = prevTl.thoughts.filter { t ->
+                val notDuplicate = if (t.thoughtId.isNotBlank()) {
+                    t.thoughtId !in snapThoughtIds && seenThoughtIds.add(t.thoughtId)
+                } else {
+                    t !in snapTl.thoughts
+                }
+                val isOlder = minSnapPositiveSeq == null || t.seq <= 0L || t.seq < minSnapPositiveSeq
+                notDuplicate && isOlder
+            }
+
+            val snapToolIds = snapTl.toolCalls.mapNotNullTo(HashSet()) { it.toolCallId.takeIf(String::isNotBlank) }
+            val seenToolIds = HashSet<String>(prevTl.toolCalls.size)
+            val olderToolCalls = prevTl.toolCalls.filter { tc ->
+                val notDuplicate = if (tc.toolCallId.isNotBlank()) {
+                    tc.toolCallId !in snapToolIds && seenToolIds.add(tc.toolCallId)
+                } else {
+                    tc !in snapTl.toolCalls
+                }
+                val isOlder = minSnapPositiveSeq == null || tc.seq <= 0L || tc.seq < minSnapPositiveSeq
+                notDuplicate && isOlder
+            }
+
+            val snapWorkLogIds = snapTl.workLog.mapNotNullTo(HashSet()) { it.entryId.takeIf(String::isNotBlank) }
+            val olderTurnIds = olderMessages.mapNotNullTo(HashSet()) { it.turnId.takeIf(String::isNotBlank) }
+            val snapTurnIds = snapTl.messages.mapNotNullTo(HashSet()) { it.turnId.takeIf(String::isNotBlank) }
+            val seenWorkLogIds = HashSet<String>(prevTl.workLog.size)
+            val olderWorkLogs = prevTl.workLog.filter { wl ->
+                val notDuplicate = if (wl.entryId.isNotBlank()) {
+                    wl.entryId !in snapWorkLogIds && seenWorkLogIds.add(wl.entryId)
+                } else {
+                    wl !in snapTl.workLog
+                }
+                val belongsToOlderTurn = wl.turnId.isBlank() || wl.turnId in olderTurnIds || wl.turnId !in snapTurnIds
+                notDuplicate && belongsToOlderTurn
+            }
+
+            return snapTl.copy(
+                messages = olderMessages + snapTl.messages,
+                thoughts = olderThoughts + snapTl.thoughts,
+                toolCalls = olderToolCalls + snapTl.toolCalls,
+                workLog = olderWorkLogs + snapTl.workLog,
+                turns = if (prevTl.turns.isEmpty()) snapTl.turns else prevTl.turns + snapTl.turns,
+                activitySummary = snapTl.activitySummary ?: prevTl.activitySummary,
+                timelineIncomplete = snapTl.timelineIncomplete,
+            )
+        }
 
         internal fun parseIsoEpochMs(iso: String): Long {
             if (iso.isBlank()) return 0L

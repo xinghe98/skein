@@ -174,6 +174,10 @@ type archivedMockDaemon struct {
 	nextSeq       uint64
 	archiveCalls  []archivedArchiveRPC
 	turnSendCalls []archivedTurnSendRPC
+	setStateCalls []protocol.SetSessionStateParams
+	replayCalls   []protocol.ReplayEventsParams
+	replayGates   map[string]chan struct{}
+	replayEntered map[string]chan struct{}
 	listArchived  int
 }
 
@@ -252,17 +256,50 @@ func (m *archivedMockDaemon) serve(s *archivedPipeStream) {
 			var p protocol.ReplayEventsParams
 			_ = json.Unmarshal(req.Params, &p)
 			m.mu.Lock()
-			curSeq := m.currentSeqLocked()
-			var events []protocol.EventEnvelope
 			if p.SessionID != "" {
-				for _, ev := range m.sessionEvents[p.SessionID] {
-					if ev.Seq > p.AfterSeq {
-						events = append(events, ev)
-					}
-				}
+				m.replayCalls = append(m.replayCalls, p)
+			}
+			var gate chan struct{}
+			var entered chan struct{}
+			if p.SessionID != "" {
+				gate = m.replayGates[p.SessionID]
+				entered = m.replayEntered[p.SessionID]
 			}
 			m.mu.Unlock()
-			sendOK(protocol.ReplayEventsResult{Events: events, CurrentSeq: curSeq, HasMore: false})
+			if entered != nil {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+			}
+			respondReplay := func(reqID json.RawMessage, rp protocol.ReplayEventsParams) {
+				m.mu.Lock()
+				curSeq := m.currentSeqLocked()
+				var events []protocol.EventEnvelope
+				if rp.SessionID != "" {
+					for _, ev := range m.sessionEvents[rp.SessionID] {
+						if ev.Seq > rp.AfterSeq {
+							events = append(events, ev)
+						}
+					}
+				}
+				m.mu.Unlock()
+				resp, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      reqID,
+					"result":  protocol.ReplayEventsResult{Events: events, CurrentSeq: curSeq, HasMore: false},
+				})
+				_ = s.WriteFrame(context.Background(), resp)
+			}
+			if gate != nil {
+				reqIDCopy := append(json.RawMessage(nil), req.ID...)
+				go func(g chan struct{}, id json.RawMessage, rp protocol.ReplayEventsParams) {
+					<-g
+					respondReplay(id, rp)
+				}(gate, reqIDCopy, p)
+				continue
+			}
+			respondReplay(req.ID, p)
 		case protocol.MethodDaemonPing:
 			sendOK(map[string]any{"pong": true, "schema_version": protocol.SchemaVersion})
 		case protocol.MethodDaemonInfo:
@@ -344,6 +381,65 @@ func (m *archivedMockDaemon) serve(s *archivedPipeStream) {
 			delete(m.sessions, p.SessionID)
 			m.mu.Unlock()
 			sendOK(map[string]any{"ok": true})
+		case protocol.MethodSessionSetState:
+			var p protocol.SetSessionStateParams
+			_ = json.Unmarshal(req.Params, &p)
+			now := time.Now().UTC()
+			m.mu.Lock()
+			m.setStateCalls = append(m.setStateCalls, p)
+			sess, ok := m.sessions[p.SessionID]
+			var pushed *protocol.EventEnvelope
+			if ok {
+				if p.Unread != nil {
+					sess.Unread = *p.Unread
+				}
+				if p.Muted != nil {
+					sess.Muted = *p.Muted
+				}
+				if p.Pinned != nil && !sess.Archived {
+					sess.Pinned = *p.Pinned
+				}
+				sess.UpdatedAt = now
+				seq := m.currentSeqLocked() + 1
+				m.nextSeq = seq
+				sess.LastSeq = seq
+				m.sessions[p.SessionID] = sess
+				evUpd := protocol.EventEnvelope{
+					Seq:       seq,
+					SessionID: p.SessionID,
+					Type:      protocol.EventSessionUpdated,
+					Timestamp: now,
+					Payload:   mustMarshalRawJSON(sess),
+				}
+				if m.sessionEvents == nil {
+					m.sessionEvents = make(map[string][]protocol.EventEnvelope)
+				}
+				m.sessionEvents[p.SessionID] = append(m.sessionEvents[p.SessionID], evUpd)
+				pushed = &evUpd
+			}
+			m.mu.Unlock()
+			if !ok {
+				resp, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"error": map[string]any{
+						"code":       -32000,
+						"error_code": protocol.ErrSessionNotFound,
+						"message":    "not found",
+					},
+				})
+				_ = s.WriteFrame(context.Background(), resp)
+				continue
+			}
+			if pushed != nil {
+				notif, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  protocol.NotifyEvent,
+					"params":  *pushed,
+				})
+				_ = s.WriteFrame(context.Background(), notif)
+			}
+			sendOK(map[string]any{"session": sess})
 		case protocol.MethodTurnSend:
 			var p protocol.SendTurnParams
 			_ = json.Unmarshal(req.Params, &p)
@@ -354,16 +450,20 @@ func (m *archivedMockDaemon) serve(s *archivedPipeStream) {
 				Prompt:    p.Prompt,
 			})
 			turnID := "turn-auto-reactivate-1"
+			if len(m.turnSendCalls) > 1 {
+				turnID = "turn-auto-reactivate-" + string(rune('0'+min(9, len(m.turnSendCalls))))
+			}
 			var pushed []protocol.EventEnvelope
 			if sess, ok := m.sessions[p.SessionID]; ok {
 				wasArchived := sess.Archived
 				sess.Archived = false
 				sess.Status = protocol.SessionRunning
 				sess.UpdatedAt = now
-				m.sessions[p.SessionID] = sess
 				if wasArchived {
 					seq := m.currentSeqLocked() + 1
 					m.nextSeq = seq
+					sess.LastSeq = seq
+					m.sessions[p.SessionID] = sess
 					evUpd := protocol.EventEnvelope{
 						Seq:       seq,
 						SessionID: p.SessionID,
@@ -379,16 +479,24 @@ func (m *archivedMockDaemon) serve(s *archivedPipeStream) {
 				}
 				seq := m.currentSeqLocked() + 1
 				m.nextSeq = seq
+				sess.LastSeq = seq
+				m.sessions[p.SessionID] = sess
 				evTurn := protocol.EventEnvelope{
 					Seq:       seq,
 					SessionID: p.SessionID,
 					TurnID:    turnID,
 					Type:      protocol.EventTurnStarted,
 					Timestamp: now,
-					Payload: mustMarshalRawJSON(protocol.TurnStartedPayload{
-						TurnID:  turnID,
-						Prompt:  p.Prompt,
-						Harness: sess.Harness,
+					Payload: mustMarshalRawJSON(struct {
+						protocol.TurnStartedPayload
+						ClientMsgID string `json:"client_msg_id,omitempty"`
+					}{
+						TurnStartedPayload: protocol.TurnStartedPayload{
+							TurnID:  turnID,
+							Prompt:  p.Prompt,
+							Harness: sess.Harness,
+						},
+						ClientMsgID: p.ClientMsgID,
 					}),
 				}
 				if m.sessionEvents == nil {
@@ -1030,6 +1138,667 @@ func TestArchivedSessionLivePoolClickHydrateAndSendAutoReactivates(t *testing.T)
 	}
 	if !hasHistQ || !hasHistA || !hasFollowUp {
 		t.Fatalf("expected historical + follow-up messages preserved after reactivation; got %+v", cur.Messages)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("detected %d untracked signal reads:\n%v", len(u), u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("detected %d owned-scope signal writes:\n%v", len(w), w)
+	}
+	if s := tt.StaticEffects(); len(s) > 0 {
+		t.Errorf("detected %d static effects:\n%v", len(s), s)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("detected %d outside store writes:\n%v", len(sw), sw)
+	}
+}
+
+func indexOfTimelineContent(msgs []*timelineMessage, want string) int {
+	for i, m := range msgs {
+		if m != nil && m.Content == want {
+			return i
+		}
+	}
+	return -1
+}
+
+func countTimelineContent(msgs []*timelineMessage, want string) int {
+	n := 0
+	for _, m := range msgs {
+		if m != nil && m.Content == want {
+			n++
+		}
+	}
+	return n
+}
+
+func TestArchivedUnreadSessionViewSetStateAndSendAutoReactivates(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	t0 := time.Date(2026, 6, 2, 9, 0, 0, 0, time.UTC)
+	unreadArchivedSess := protocol.Session{
+		ID:         "sess-arch-unread",
+		HostID:     "local",
+		ProjectID:  "proj-arch",
+		WorktreeID: "wt-main",
+		Title:      "Unread Archived Thread",
+		Harness:    protocol.HarnessCodex,
+		Status:     protocol.SessionIdle,
+		Unread:     true,
+		Archived:   true,
+		LastSeq:    8,
+		CreatedAt:  t0,
+		UpdatedAt:  t0.Add(2 * time.Hour),
+	}
+
+	mockSrv := &archivedMockDaemon{
+		project: protocol.Project{
+			ID:            "proj-arch",
+			HostID:        "host-arch",
+			Name:          "skein-core",
+			RootPath:      "/repo/skein",
+			DefaultBranch: "main",
+		},
+		worktrees: []protocol.WorktreeInfo{
+			{ID: "wt-main", ProjectID: "proj-arch", Name: "main", Branch: "main", IsMain: true},
+		},
+		sessions: map[string]protocol.Session{
+			"sess-active": {
+				ID:         "sess-active",
+				HostID:     "host-arch",
+				ProjectID:  "proj-arch",
+				WorktreeID: "wt-main",
+				Title:      "Active Baseline Thread",
+				Harness:    protocol.HarnessCodex,
+				Status:     protocol.SessionIdle,
+				CreatedAt:  t0,
+				UpdatedAt:  t0.Add(3 * time.Hour),
+			},
+			"sess-arch-unread": unreadArchivedSess,
+		},
+		sessionEvents: map[string][]protocol.EventEnvelope{
+			"sess-arch-unread": {
+				{
+					Seq:       2,
+					SessionID: "sess-arch-unread",
+					TurnID:    "turn-unread-1",
+					Type:      protocol.EventTurnStarted,
+					Timestamp: t0.Add(5 * time.Minute),
+					Payload: mustMarshalRawJSON(protocol.TurnStartedPayload{
+						TurnID:  "turn-unread-1",
+						Prompt:  "Unread archive question 1",
+						Harness: protocol.HarnessCodex,
+					}),
+				},
+				{
+					Seq:       3,
+					SessionID: "sess-arch-unread",
+					TurnID:    "turn-unread-1",
+					Type:      protocol.EventMessageCompleted,
+					Timestamp: t0.Add(6 * time.Minute),
+					Payload: mustMarshalRawJSON(protocol.MessageCompletedPayload{
+						MessageID: "msg-unread-1",
+						Role:      protocol.RoleAssistant,
+						Content:   "Unread archive answer 1",
+					}),
+				},
+				{
+					Seq:       4,
+					SessionID: "sess-arch-unread",
+					TurnID:    "turn-unread-1",
+					Type:      protocol.EventTurnCompleted,
+					Timestamp: t0.Add(7 * time.Minute),
+					Payload: mustMarshalRawJSON(protocol.TurnCompletedPayload{
+						TurnID:     "turn-unread-1",
+						StopReason: "end_turn",
+					}),
+				},
+				{
+					Seq:       5,
+					SessionID: "sess-arch-unread",
+					TurnID:    "turn-unread-2",
+					Type:      protocol.EventTurnStarted,
+					Timestamp: t0.Add(15 * time.Minute),
+					Payload: mustMarshalRawJSON(protocol.TurnStartedPayload{
+						TurnID:  "turn-unread-2",
+						Prompt:  "Unread archive question 2",
+						Harness: protocol.HarnessCodex,
+					}),
+				},
+				{
+					Seq:       6,
+					SessionID: "sess-arch-unread",
+					TurnID:    "turn-unread-2",
+					Type:      protocol.EventMessageCompleted,
+					Timestamp: t0.Add(16 * time.Minute),
+					Payload: mustMarshalRawJSON(protocol.MessageCompletedPayload{
+						MessageID: "msg-unread-2",
+						Role:      protocol.RoleAssistant,
+						Content:   "Unread archive answer 2",
+					}),
+				},
+				{
+					Seq:       7,
+					SessionID: "sess-arch-unread",
+					TurnID:    "turn-unread-2",
+					Type:      protocol.EventTurnCompleted,
+					Timestamp: t0.Add(17 * time.Minute),
+					Payload: mustMarshalRawJSON(protocol.TurnCompletedPayload{
+						TurnID:     "turn-unread-2",
+						StopReason: "end_turn",
+					}),
+				},
+				{
+					Seq:       8,
+					SessionID: "sess-arch-unread",
+					Type:      protocol.EventSessionUpdated,
+					Timestamp: t0.Add(2 * time.Hour),
+					Payload:   mustMarshalRawJSON(unreadArchivedSess),
+				},
+			},
+		},
+	}
+
+	pool := client.NewPool(client.PoolOptions{LocalDialer: mockSrv, DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:            "host-arch",
+		Name:          "archbox",
+		Mode:          protocol.TransportLocal,
+		Address:       "mock://archbox",
+		ZeroTelemetry: true,
+	}, "tok"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-arch"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	if _, err := pool.ListProjects(ctx, "host-arch"); err != nil {
+		t.Fatalf("ListProjects: %v", err)
+	}
+	if _, err := pool.ListWorktrees(ctx, "host-arch", "proj-arch"); err != nil {
+		t.Fatalf("ListWorktrees: %v", err)
+	}
+	if _, err := pool.ListSessions(ctx, "host-arch", "", false); err != nil {
+		t.Fatalf("ListSessions active: %v", err)
+	}
+
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 900)
+	waitUntilGUI(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Active Baseline Thread")
+	}, "initial active baseline thread synced")
+
+	// 1. Open Archived Sessions modal and click the unread archived session.
+	//    selectActiveThread triggers setThreadUnread(th, false) -> session.set_state while archived.
+	app.openArchivedModal()
+	waitUntilGUI(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Unread Archived Thread")
+	}, "unread archived session loaded in modal")
+
+	if err := tt.Click("Unread Archived Thread"); err != nil {
+		t.Fatalf("click Unread Archived Thread row: %v", err)
+	}
+
+	wantHist := []string{
+		"Unread archive question 1",
+		"Unread archive answer 1",
+		"Unread archive question 2",
+		"Unread archive answer 2",
+	}
+
+	waitUntilGUI(t, tt, 5*time.Second, func() bool {
+		mockSrv.mu.Lock()
+		sawUnreadClear := false
+		for _, c := range mockSrv.setStateCalls {
+			if c.SessionID == "sess-arch-unread" && c.Unread != nil && !*c.Unread {
+				sawUnreadClear = true
+				break
+			}
+		}
+		mockSrv.mu.Unlock()
+		if !sawUnreadClear {
+			return false
+		}
+		cur := app.activeThread()
+		if cur == nil || cur.ID != "sess-arch-unread" || !cur.Archived || cur.Unread {
+			return false
+		}
+		for _, w := range wantHist {
+			if indexOfTimelineContent(cur.Messages, w) < 0 || !tt.HasText(w) {
+				return false
+			}
+		}
+		return true
+	}, "unread archived session cleared unread via session.set_state and hydrated full history")
+
+	// Settle across extra frames after session.set_state + EventSessionUpdated(Archived=true)
+	// to ensure historical messages are never evicted while viewing the archived session.
+	time.Sleep(30 * time.Millisecond)
+	app.SyncFromPool()
+	tt.Frame()
+	if _, leaked := pool.Snapshot().Sessions["sess-arch-unread"]; leaked {
+		t.Fatal("session.set_state on an archived session must not leak it into StateSnapshot.Sessions")
+	}
+	for _, w := range wantHist {
+		if indexOfTimelineContent(app.activeThread().Messages, w) < 0 || !tt.HasText(w) {
+			t.Fatalf("historical message %q disappeared after session.set_state while archived; texts=%v", w, tt.Texts())
+		}
+	}
+
+	// 2. Send a composer message to auto-reactivate -> all historical turns + new turn remain visible.
+	const followUp = "Follow-up on unread archived thread"
+	app.composerDraft = followUp
+	app.submitPrompt()
+
+	waitUntilGUI(t, tt, 5*time.Second, func() bool {
+		cur := app.activeThread()
+		if cur == nil || cur.ID != "sess-arch-unread" || cur.Archived || app.viewingArchivedThread != nil {
+			return false
+		}
+		for _, w := range wantHist {
+			if indexOfTimelineContent(cur.Messages, w) < 0 || !tt.HasText(w) {
+				return false
+			}
+		}
+		return indexOfTimelineContent(cur.Messages, followUp) >= 0 && tt.HasText(followUp)
+	}, "unread archived session auto-reactivated with all historical + follow-up messages rendered")
+
+	cur := app.activeThread()
+	allExpected := append(append([]string(nil), wantHist...), followUp)
+	prevPos := -1
+	for _, exp := range allExpected {
+		pos := indexOfTimelineContent(cur.Messages, exp)
+		if pos <= prevPos {
+			t.Fatalf("expected %q in strictly ascending chronological order (pos=%d, prev=%d); messages=%+v", exp, pos, prevPos, cur.Messages)
+		}
+		if cnt := countTimelineContent(cur.Messages, exp); cnt != 1 {
+			t.Fatalf("expected message %q exactly once, got %d copies", exp, cnt)
+		}
+		prevPos = pos
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("detected %d untracked signal reads:\n%v", len(u), u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("detected %d owned-scope signal writes:\n%v", len(w), w)
+	}
+	if s := tt.StaticEffects(); len(s) > 0 {
+		t.Errorf("detected %d static effects:\n%v", len(s), s)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("detected %d outside store writes:\n%v", len(sw), sw)
+	}
+}
+
+func TestArchivedSessionSendBeforeReplayFinishesPreservesAndHydratesHistory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	t0 := time.Date(2026, 6, 3, 10, 0, 0, 0, time.UTC)
+	coldArchivedSess := protocol.Session{
+		ID:         "sess-arch-cold-race",
+		HostID:     "host-arch",
+		ProjectID:  "proj-arch",
+		WorktreeID: "wt-main",
+		Title:      "Cold Archived Race Thread",
+		Harness:    protocol.HarnessCodex,
+		Status:     protocol.SessionStopped,
+		Archived:   true,
+		LastSeq:    5,
+		CreatedAt:  t0,
+		UpdatedAt:  t0.Add(1 * time.Hour),
+	}
+	activeSess := protocol.Session{
+		ID:         "sess-active-warm",
+		HostID:     "host-arch",
+		ProjectID:  "proj-arch",
+		WorktreeID: "wt-main",
+		Title:      "Warm Active Thread",
+		Harness:    protocol.HarnessCodex,
+		Status:     protocol.SessionIdle,
+		LastSeq:    8,
+		CreatedAt:  t0,
+		UpdatedAt:  t0.Add(3 * time.Hour),
+	}
+
+	coldGate := make(chan struct{})
+	coldEntered := make(chan struct{}, 1)
+
+	mockSrv := &archivedMockDaemon{
+		project: protocol.Project{
+			ID:            "proj-arch",
+			HostID:        "host-arch",
+			Name:          "skein-core",
+			RootPath:      "/repo/skein",
+			DefaultBranch: "main",
+		},
+		worktrees: []protocol.WorktreeInfo{
+			{ID: "wt-main", ProjectID: "proj-arch", Name: "main", Branch: "main", IsMain: true},
+		},
+		sessions: map[string]protocol.Session{
+			"sess-active-warm":    activeSess,
+			"sess-arch-cold-race": coldArchivedSess,
+		},
+		replayGates: map[string]chan struct{}{
+			"sess-arch-cold-race": coldGate,
+		},
+		replayEntered: map[string]chan struct{}{
+			"sess-arch-cold-race": coldEntered,
+		},
+		sessionEvents: map[string][]protocol.EventEnvelope{
+			"sess-arch-cold-race": {
+				{
+					Seq:       2,
+					SessionID: "sess-arch-cold-race",
+					TurnID:    "turn-cold-1",
+					Type:      protocol.EventTurnStarted,
+					Timestamp: t0.Add(10 * time.Minute),
+					Payload: mustMarshalRawJSON(protocol.TurnStartedPayload{
+						TurnID:  "turn-cold-1",
+						Prompt:  "Cold historical question",
+						Harness: protocol.HarnessCodex,
+					}),
+				},
+				{
+					Seq:       3,
+					SessionID: "sess-arch-cold-race",
+					TurnID:    "turn-cold-1",
+					Type:      protocol.EventMessageCompleted,
+					Timestamp: t0.Add(11 * time.Minute),
+					Payload: mustMarshalRawJSON(protocol.MessageCompletedPayload{
+						MessageID: "msg-cold-1",
+						Role:      protocol.RoleAssistant,
+						Content:   "Cold historical answer",
+					}),
+				},
+				{
+					Seq:       4,
+					SessionID: "sess-arch-cold-race",
+					TurnID:    "turn-cold-1",
+					Type:      protocol.EventTurnCompleted,
+					Timestamp: t0.Add(12 * time.Minute),
+					Payload: mustMarshalRawJSON(protocol.TurnCompletedPayload{
+						TurnID:     "turn-cold-1",
+						StopReason: "end_turn",
+					}),
+				},
+				{
+					Seq:       5,
+					SessionID: "sess-arch-cold-race",
+					Type:      protocol.EventSessionUpdated,
+					Timestamp: t0.Add(1 * time.Hour),
+					Payload:   mustMarshalRawJSON(coldArchivedSess),
+				},
+			},
+			"sess-active-warm": {
+				{
+					Seq:       6,
+					SessionID: "sess-active-warm",
+					TurnID:    "turn-warm-1",
+					Type:      protocol.EventTurnStarted,
+					Timestamp: t0.Add(30 * time.Minute),
+					Payload: mustMarshalRawJSON(protocol.TurnStartedPayload{
+						TurnID:  "turn-warm-1",
+						Prompt:  "Warm historical question",
+						Harness: protocol.HarnessCodex,
+					}),
+				},
+				{
+					Seq:       7,
+					SessionID: "sess-active-warm",
+					TurnID:    "turn-warm-1",
+					Type:      protocol.EventMessageCompleted,
+					Timestamp: t0.Add(31 * time.Minute),
+					Payload: mustMarshalRawJSON(protocol.MessageCompletedPayload{
+						MessageID: "msg-warm-1",
+						Role:      protocol.RoleAssistant,
+						Content:   "Warm historical answer",
+					}),
+				},
+				{
+					Seq:       8,
+					SessionID: "sess-active-warm",
+					TurnID:    "turn-warm-1",
+					Type:      protocol.EventTurnCompleted,
+					Timestamp: t0.Add(32 * time.Minute),
+					Payload: mustMarshalRawJSON(protocol.TurnCompletedPayload{
+						TurnID:     "turn-warm-1",
+						StopReason: "end_turn",
+					}),
+				},
+			},
+		},
+	}
+
+	pool := client.NewPool(client.PoolOptions{LocalDialer: mockSrv, DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:            "host-arch",
+		Name:          "archbox",
+		Mode:          protocol.TransportLocal,
+		Address:       "mock://archbox",
+		ZeroTelemetry: true,
+	}, "tok"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-arch"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	if _, err := pool.ListProjects(ctx, "host-arch"); err != nil {
+		t.Fatalf("ListProjects: %v", err)
+	}
+	if _, err := pool.ListWorktrees(ctx, "host-arch", "proj-arch"); err != nil {
+		t.Fatalf("ListWorktrees: %v", err)
+	}
+	if _, err := pool.ListSessions(ctx, "host-arch", "", false); err != nil {
+		t.Fatalf("ListSessions active: %v", err)
+	}
+
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 900)
+	waitUntilGUI(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Warm Active Thread") &&
+			tt.HasText("Warm historical question") &&
+			tt.HasText("Warm historical answer")
+	}, "warm active thread hydrated on startup")
+
+	// Part A: Cold archived session opened and auto-reactivated BEFORE events.replay finishes.
+	app.openArchivedModal()
+	waitUntilGUI(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Cold Archived Race Thread")
+	}, "cold archived session visible in modal")
+
+	if err := tt.Click("Cold Archived Race Thread"); err != nil {
+		t.Fatalf("click Cold Archived Race Thread: %v", err)
+	}
+
+	select {
+	case <-coldEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for gated events.replay on sess-arch-cold-race")
+	}
+
+	// Send composer prompt immediately while events.replay is still blocked on coldGate.
+	const coldFollowUp = "Immediate message before replay finishes"
+	app.composerDraft = coldFollowUp
+	app.submitPrompt()
+
+	waitUntilGUI(t, tt, 5*time.Second, func() bool {
+		cur := app.activeThread()
+		return cur != nil &&
+			cur.ID == "sess-arch-cold-race" &&
+			!cur.Archived &&
+			app.viewingArchivedThread == nil &&
+			indexOfTimelineContent(cur.Messages, coldFollowUp) >= 0 &&
+			tt.HasText(coldFollowUp)
+	}, "cold archived session promoted into active thread while events.replay is still gated")
+
+	// Release coldGate: historical messages must hydrate seamlessly into the active thread without switching away.
+	close(coldGate)
+	waitUntilGUI(t, tt, 5*time.Second, func() bool {
+		cur := app.activeThread()
+		if cur == nil || cur.ID != "sess-arch-cold-race" || cur.TimelineIncomplete {
+			return false
+		}
+		return indexOfTimelineContent(cur.Messages, "Cold historical question") >= 0 &&
+			indexOfTimelineContent(cur.Messages, "Cold historical answer") >= 0 &&
+			indexOfTimelineContent(cur.Messages, coldFollowUp) >= 0 &&
+			tt.HasText("Cold historical question") &&
+			tt.HasText("Cold historical answer") &&
+			tt.HasText(coldFollowUp)
+	}, "cold archived session historical + new messages hydrated seamlessly after replay completes")
+
+	coldCur := app.activeThread()
+	qIdx := indexOfTimelineContent(coldCur.Messages, "Cold historical question")
+	aIdx := indexOfTimelineContent(coldCur.Messages, "Cold historical answer")
+	fIdx := indexOfTimelineContent(coldCur.Messages, coldFollowUp)
+	if !(qIdx >= 0 && qIdx < aIdx && aIdx < fIdx) {
+		t.Fatalf("expected chronological order [Cold question (%d), Cold answer (%d), Follow-up (%d)]; messages=%+v", qIdx, aIdx, fIdx, coldCur.Messages)
+	}
+
+	// Part B: Zero-flicker preservation of already-hydrated promotedArchived.Messages during
+	// transient TimelineIncomplete promotion + raw store HostID ("local") resolution & deduplication.
+	var warmTh *threadItem
+	for _, item := range app.flatThreads {
+		if item != nil && item.ID == "sess-active-warm" {
+			warmTh = item
+			break
+		}
+	}
+	if warmTh == nil {
+		t.Fatal("expected sess-active-warm in active flatThreads")
+	}
+	app.selectActiveThread(warmTh)
+	waitUntilGUI(t, tt, 5*time.Second, func() bool {
+		cur := app.activeThread()
+		return cur != nil &&
+			cur.ID == "sess-active-warm" &&
+			indexOfTimelineContent(cur.Messages, "Warm historical question") >= 0 &&
+			indexOfTimelineContent(cur.Messages, "Warm historical answer") >= 0
+	}, "selected sess-active-warm with hydrated messages")
+
+	app.archiveThread(warmTh, true)
+	waitUntilGUI(t, tt, 5*time.Second, func() bool {
+		mockSrv.mu.Lock()
+		defer mockSrv.mu.Unlock()
+		for _, c := range mockSrv.archiveCalls {
+			if c.SessionID == "sess-active-warm" && c.Archived {
+				return true
+			}
+		}
+		return false
+	}, "sess-active-warm archived on daemon and evicted from active pool projection")
+
+	warmGate := make(chan struct{})
+	warmEntered := make(chan struct{}, 1)
+	mockSrv.mu.Lock()
+	mockSrv.replayGates["sess-active-warm"] = warmGate
+	mockSrv.replayEntered["sess-active-warm"] = warmEntered
+	baselineWarmReplays := 0
+	for _, rc := range mockSrv.replayCalls {
+		if rc.SessionID == "sess-active-warm" {
+			baselineWarmReplays++
+		}
+	}
+	mockSrv.mu.Unlock()
+
+	var localArchWarm *threadItem
+	for _, item := range app.archivedThreads {
+		if item != nil && item.ID == "sess-active-warm" {
+			localArchWarm = item
+			break
+		}
+	}
+	if localArchWarm == nil || len(localArchWarm.Messages) < 2 {
+		t.Fatalf("expected archived sess-active-warm with cached Messages, got %+v", localArchWarm)
+	}
+	// Simulate raw SQLite store host_id ("local") on the archived thread to verify resolvePoolHostID normalization.
+	localArchWarm.HostID = "local"
+	app.openArchivedThread(localArchWarm)
+
+	select {
+	case <-warmEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ensureThreadTimelineHydrated with raw HostID='local' to reach events.replay")
+	}
+
+	const warmFollowUp = "Zero-flicker promotion prompt"
+	app.composerDraft = warmFollowUp
+	app.submitPrompt()
+
+	// While warmGate is STILL blocked (TimelineIncomplete == true), promotion must preserve
+	// the already-hydrated Warm historical messages with zero flicker and zero duplicate replay goroutines.
+	waitUntilGUI(t, tt, 5*time.Second, func() bool {
+		cur := app.activeThread()
+		return cur != nil &&
+			cur.ID == "sess-active-warm" &&
+			!cur.Archived &&
+			app.viewingArchivedThread == nil &&
+			indexOfTimelineContent(cur.Messages, warmFollowUp) >= 0
+	}, "sess-active-warm promoted into active thread while warmGate is still blocked")
+
+	tt.Frame()
+	promotedMidFlight := app.activeThread()
+	if !promotedMidFlight.TimelineIncomplete {
+		t.Fatal("expected TimelineIncomplete=true while warmGate is still blocking events.replay")
+	}
+	for _, want := range []string{"Warm historical question", "Warm historical answer", warmFollowUp} {
+		if indexOfTimelineContent(promotedMidFlight.Messages, want) < 0 || !tt.HasText(want) {
+			t.Fatalf("expected %q preserved with zero flicker while TimelineIncomplete=true; messages=%+v, texts=%v",
+				want, promotedMidFlight.Messages, tt.Texts())
+		}
+	}
+
+	mockSrv.mu.Lock()
+	midFlightWarmReplays := 0
+	for _, rc := range mockSrv.replayCalls {
+		if rc.SessionID == "sess-active-warm" {
+			midFlightWarmReplays++
+		}
+	}
+	mockSrv.mu.Unlock()
+	if midFlightWarmReplays != baselineWarmReplays+1 {
+		t.Fatalf("expected hydratingThreads to deduplicate in-flight replay calls to 1, got %d", midFlightWarmReplays-baselineWarmReplays)
+	}
+
+	close(warmGate)
+	waitUntilGUI(t, tt, 5*time.Second, func() bool {
+		cur := app.activeThread()
+		return cur != nil && cur.ID == "sess-active-warm" && !cur.TimelineIncomplete
+	}, "sess-active-warm backfill completed after releasing warmGate")
+
+	warmCur := app.activeThread()
+	prevPos := -1
+	for _, exp := range []string{"Warm historical question", "Warm historical answer", warmFollowUp} {
+		pos := indexOfTimelineContent(warmCur.Messages, exp)
+		if pos <= prevPos {
+			t.Fatalf("expected %q in strictly ascending order (pos=%d, prev=%d); messages=%+v", exp, pos, prevPos, warmCur.Messages)
+		}
+		if cnt := countTimelineContent(warmCur.Messages, exp); cnt != 1 {
+			t.Fatalf("expected %q exactly once after backfill settled, got %d copies", exp, cnt)
+		}
+		if !tt.HasText(exp) {
+			t.Fatalf("expected %q rendered in timeline after backfill settled; texts=%v", exp, tt.Texts())
+		}
+		prevPos = pos
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

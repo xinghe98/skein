@@ -6907,3 +6907,186 @@ func TestOrchestratorSendMessageAutoReactivatesArchivedSession(t *testing.T) {
 		t.Fatalf("expected StartPeerTurn to preserve Archived=true, got %+v err=%v", persistedPeer, err)
 	}
 }
+
+type startSessionEmitDriver struct {
+	*mockDriver
+}
+
+func (d *startSessionEmitDriver) StartSession(ctx context.Context, cfg adapter.SessionConfig) (adapter.SessionHandle, error) {
+	base, err := d.mockDriver.StartSession(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	// Simulate a harness (e.g. Codex / ACP / OMP) emitting EventSessionUpdated immediately during StartSession.
+	_ = cfg.Sink.Emit(ctx, protocol.EventSessionUpdated, "", protocol.Session{
+		ID:     cfg.SessionID,
+		Status: protocol.SessionIdle,
+		Model:  "gpt-5.3-codex",
+	})
+	return base, nil
+}
+
+func TestOrchestratorSendMessageAutoReactivatesBeforeStartSessionEvents(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := &startSessionEmitDriver{mockDriver: newMockDriver(protocol.HarnessCodex, false)}
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		SkipCatalogPrewarm: true,
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repoDir := initGitRepo(t)
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repoDir}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var sess protocol.Session
+	if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: openRes.ID,
+		Title:     "Archived StartSession Emit",
+		Harness:   protocol.HarnessCodex,
+	}, &sess); err != nil {
+		t.Fatalf("session.create: %v", err)
+	}
+	archTrue := true
+	if err := cli.Call(ctx, protocol.MethodSessionArchive, daemon.SessionArchiveParams{
+		SessionID: sess.ID,
+		Archived:  &archTrue,
+	}, nil); err != nil {
+		t.Fatalf("session.archive: %v", err)
+	}
+	archivedSess, err := srv.Store().GetSession(ctx, sess.ID)
+	if err != nil || !archivedSess.Archived {
+		t.Fatalf("expected archived session in store, got %+v err=%v", archivedSess, err)
+	}
+	afterArchiveSeq := archivedSess.LastSeq
+
+	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{
+		SessionIDs: []string{sess.ID},
+		AfterSeq:   afterArchiveSeq,
+	}, nil); err != nil {
+		t.Fatalf("events.subscribe: %v", err)
+	}
+	// Drain any duplicate <= afterArchiveSeq replay frame before turn.send starts.
+drainPreSend:
+	for {
+		select {
+		case <-cli.eventsCh:
+		case <-time.After(30 * time.Millisecond):
+			break drainPreSend
+		}
+	}
+
+	var sendRes protocol.SendTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+		SessionID:   sess.ID,
+		Prompt:      "resume archived thread cleanly",
+		Delivery:    protocol.SendDeliveryAuto,
+		ClientMsgID: "cmsg-no-archived-leak",
+	}, &sendRes); err != nil {
+		t.Fatalf("turn.send: %v", err)
+	}
+
+	// Wait until turn completes while inspecting every live event pushed after turn.send began.
+	sawLiveUnarchive := false
+	deadline := time.After(5 * time.Second)
+	for done := false; !done; {
+		select {
+		case env := <-cli.eventsCh:
+			if env.SessionID != sess.ID || env.Seq <= afterArchiveSeq {
+				continue
+			}
+			if env.Type == protocol.EventSessionUpdated {
+				var updated protocol.Session
+				if err := json.Unmarshal(env.Payload, &updated); err != nil {
+					t.Fatalf("unmarshal live EventSessionUpdated: %v", err)
+				}
+				if updated.Archived {
+					t.Fatalf("regression: live EventSessionUpdated{Archived: true} emitted after turn.send started (seq=%d payload=%s)", env.Seq, string(env.Payload))
+				}
+				sawLiveUnarchive = true
+			}
+			if env.Type == protocol.EventTurnCompleted && env.TurnID == sendRes.TurnID {
+				done = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for EventTurnCompleted after auto-reactivate")
+		}
+	}
+	if !sawLiveUnarchive {
+		t.Fatal("expected live EventSessionUpdated{Archived: false} during auto-reactivate")
+	}
+
+	replayed, err := srv.Store().ReplayEvents(ctx, protocol.ReplayEventsParams{
+		SessionID: sess.ID,
+		AfterSeq:  afterArchiveSeq,
+		Limit:     100,
+	})
+	if err != nil {
+		t.Fatalf("ReplayEvents: %v", err)
+	}
+	var sessionUpdateCount int
+	for _, env := range replayed.Events {
+		if env.Type == protocol.EventSessionUpdated {
+			sessionUpdateCount++
+			var updated protocol.Session
+			if err := json.Unmarshal(env.Payload, &updated); err != nil {
+				t.Fatalf("unmarshal replayed EventSessionUpdated: %v", err)
+			}
+			if updated.Archived {
+				t.Fatalf("regression: persisted EventSessionUpdated{Archived: true} at seq=%d after turn.send started", env.Seq)
+			}
+		}
+	}
+	if sessionUpdateCount < 2 {
+		t.Fatalf("expected both reactivate and StartSession EventSessionUpdated events with Archived=false, got %d", sessionUpdateCount)
+	}
+
+	// Pre-validation check: sending to an archived session with an unavailable harness driver
+	// must fail with CodeHarnessUnavailable WITHOUT unarchiving the session.
+	badSess := protocol.Session{
+		ID:         "sess_archived_missing_drv",
+		ProjectID:  openRes.ID,
+		WorktreeID: openRes.Worktrees[0].ID,
+		HostID:     "local",
+		Title:      "Archived Unavailable Driver",
+		Harness:    protocol.HarnessOMP,
+		AccessMode: protocol.AccessAsk,
+		Status:     protocol.SessionStopped,
+		Archived:   true,
+	}
+	if err := srv.Store().CreateSession(ctx, badSess); err != nil {
+		t.Fatalf("Store.CreateSession(omp): %v", err)
+	}
+	if err := cli.Call(ctx, protocol.MethodSessionArchive, daemon.SessionArchiveParams{
+		SessionID: badSess.ID,
+		Archived:  &archTrue,
+	}, nil); err != nil {
+		t.Fatalf("session.archive(omp): %v", err)
+	}
+	badArchived, err := srv.Store().GetSession(ctx, badSess.ID)
+	if err != nil || !badArchived.Archived {
+		t.Fatalf("expected badSess archived, got %+v err=%v", badArchived, err)
+	}
+	err = cli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+		SessionID: badSess.ID,
+		Prompt:    "should fail pre-validation",
+	}, &sendRes)
+	if err == nil {
+		t.Fatal("expected turn.send on unavailable harness to fail")
+	}
+	stillArchived, gErr := srv.Store().GetSession(ctx, badSess.ID)
+	if gErr != nil || !stillArchived.Archived {
+		t.Fatalf("expected failed pre-validation to leave Archived=true untouched, got %+v err=%v", stillArchived, gErr)
+	}
+	badReplay, rErr := srv.Store().ReplayEvents(ctx, protocol.ReplayEventsParams{
+		SessionID: badSess.ID,
+		AfterSeq:  badArchived.LastSeq,
+	})
+	if rErr != nil || len(badReplay.Events) != 0 {
+		t.Fatalf("expected 0 events appended after failed pre-validation, got events=%+v err=%v", badReplay.Events, rErr)
+	}
+}

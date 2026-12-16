@@ -5842,10 +5842,37 @@ func (o *Orchestrator) ensureSessionForTurn(
 	if err != nil {
 		return nil, protocol.Session{}, err
 	}
+	_, _, isDirectRole := o.shouldUseDirectRoleDispatch(prompt, attachments, sess.Ephemeral, hopDepth)
+	if autoReactivate && sess.Archived {
+		if existing, ok := o.getLiveSession(sessionID); !ok || existing == nil {
+			if !isDirectRole {
+				if _, ok := o.lookupDriver(sess.Harness); !ok {
+					return nil, protocol.Session{}, protocol.NewRPCError(
+						protocol.CodeHarnessUnavailable,
+						protocol.ErrHarnessUnavailable,
+						fmt.Sprintf("no driver registered for harness %q", sess.Harness),
+						map[string]any{"harness": string(sess.Harness)},
+					)
+				}
+			}
+			proj, pErr := o.store.GetProject(ctx, sess.ProjectID)
+			if pErr != nil {
+				return nil, protocol.Session{}, pErr
+			}
+			if _, _, wtErr := o.resolveSessionWorktree(ctx, proj, sess.WorktreeID); wtErr != nil {
+				return nil, protocol.Session{}, wtErr
+			}
+		}
+		unarchived, uErr := o.reactivateArchivedSession(ctx, sessionID)
+		if uErr != nil {
+			return nil, protocol.Session{}, uErr
+		}
+		sess = unarchived
+	}
 	var ls *liveSession
 	if existing, ok := o.getLiveSession(sessionID); ok && existing != nil {
 		ls = existing
-	} else if _, _, ok := o.shouldUseDirectRoleDispatch(prompt, attachments, sess.Ephemeral, hopDepth); ok {
+	} else if isDirectRole {
 		ls, sess, err = o.ensureLightweightLiveSession(ctx, sess)
 		if err != nil {
 			return nil, protocol.Session{}, err
@@ -5856,12 +5883,8 @@ func (o *Orchestrator) ensureSessionForTurn(
 			return nil, protocol.Session{}, err
 		}
 	}
-	if autoReactivate && sess.Archived {
-		unarchived, uErr := o.reactivateArchivedSession(ctx, sessionID)
-		if uErr != nil {
-			return nil, protocol.Session{}, uErr
-		}
-		sess = unarchived
+	if autoReactivate {
+		sess.Archived = false
 	}
 	return ls, sess, nil
 }

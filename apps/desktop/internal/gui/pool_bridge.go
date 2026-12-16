@@ -813,6 +813,19 @@ func (app *App) refreshHostWorkspace(ctx context.Context, hostID string) {
 	app.invalidateUI()
 }
 
+func (app *App) clearThreadHydrateBackoff(sessionID string) {
+	if app == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	app.poolMu.Lock()
+	delete(app.hydrateRetryAfter, sid)
+	app.poolMu.Unlock()
+}
+
 func (app *App) ensureThreadTimelineHydrated(th *threadItem) {
 	if app.pool == nil || th == nil || app.bgCtx == nil || app.bgCtx.Err() != nil {
 		return
@@ -827,6 +840,20 @@ func (app *App) ensureThreadTimelineHydrated(th *threadItem) {
 			hid = strings.TrimSpace(pg.HostID)
 		}
 	}
+	hid = strings.TrimSpace(app.resolvePoolHostID(hid))
+	if hid != "" {
+		if _, ok := app.pool.HostState(hid); !ok {
+			if pg := app.projectByID(th.ProjectID); pg != nil && strings.TrimSpace(pg.HostID) != "" {
+				cand := strings.TrimSpace(app.resolvePoolHostID(strings.TrimSpace(pg.HostID)))
+				if _, okCand := app.pool.HostState(cand); okCand {
+					hid = cand
+				}
+			}
+		}
+	}
+	if hid == "" {
+		hid = strings.TrimSpace(app.resolvePoolHostID(app.activeHostID()))
+	}
 	if hid == "" {
 		return
 	}
@@ -834,12 +861,48 @@ func (app *App) ensureThreadTimelineHydrated(th *threadItem) {
 	if !th.TimelineIncomplete && !needsArchivedHydrate && !app.pool.NeedsSessionTimelineBackfill(sid) {
 		return
 	}
+	app.poolMu.Lock()
+	if app.hydratingThreads == nil {
+		app.hydratingThreads = make(map[string]bool)
+	}
+	if app.hydratingThreads[sid] {
+		app.poolMu.Unlock()
+		return
+	}
+	if retryAt, hasBackoff := app.hydrateRetryAfter[sid]; hasBackoff && time.Now().Before(retryAt) {
+		app.poolMu.Unlock()
+		return
+	}
+	delete(app.hydrateRetryAfter, sid)
+	app.hydratingThreads[sid] = true
+	app.poolMu.Unlock()
+
 	app.bgWG.Add(1)
 	go func() {
 		defer app.bgWG.Done()
+		cleaned := false
+		defer func() {
+			if !cleaned {
+				app.poolMu.Lock()
+				delete(app.hydratingThreads, sid)
+				app.poolMu.Unlock()
+			}
+		}()
 		callCtx, cancel := context.WithTimeout(app.bgCtx, 30*time.Second)
 		defer cancel()
-		_ = app.pool.HydrateSessionTimeline(callCtx, hid, sid)
+		err := app.pool.HydrateSessionTimeline(callCtx, hid, sid)
+		app.poolMu.Lock()
+		delete(app.hydratingThreads, sid)
+		if err != nil {
+			if app.hydrateRetryAfter == nil {
+				app.hydrateRetryAfter = make(map[string]time.Time)
+			}
+			app.hydrateRetryAfter[sid] = time.Now().Add(time.Second)
+		} else {
+			delete(app.hydrateRetryAfter, sid)
+		}
+		cleaned = true
+		app.poolMu.Unlock()
 		app.poolDirty.Store(true)
 		app.invalidateUI()
 	}()
@@ -1329,6 +1392,126 @@ func planStepsEqual(a, b []protocol.PlanStep) bool {
 	return true
 }
 
+func isTransientPendingTimelineMessage(pm *timelineMessage) bool {
+	if pm == nil || pm.IsOptimistic {
+		return true
+	}
+	if strings.HasPrefix(pm.MsgKey, "turn-pending-") {
+		return true
+	}
+	if pm.TurnID == "" && (strings.HasPrefix(pm.MsgKey, "thought-") || strings.HasPrefix(pm.MsgKey, "tool-")) {
+		return true
+	}
+	return false
+}
+
+func findOverlappingTimelineMessage(pm *timelineMessage, current []*timelineMessage) int {
+	if pm == nil {
+		return -1
+	}
+	for i, nm := range current {
+		if nm == nil || (pm.PeerCard != nil) != (nm.PeerCard != nil) {
+			continue
+		}
+		if pm.PeerCard != nil && nm.PeerCard != nil {
+			pid := strings.TrimSpace(pm.PeerCard.MessageID)
+			nid := strings.TrimSpace(nm.PeerCard.MessageID)
+			if pid != "" && nid != "" && pid == nid {
+				return i
+			}
+		}
+		if pm.MsgKey != "" && nm.MsgKey != "" && pm.MsgKey == nm.MsgKey {
+			return i
+		}
+		if pm.ID != 0 && nm.ID != 0 && pm.ID == nm.ID && pm.Role == nm.Role {
+			return i
+		}
+	}
+	pTurn := strings.TrimSpace(pm.TurnID)
+	pContent := strings.TrimSpace(pm.Content)
+	for i, nm := range current {
+		if nm == nil || nm.IsOptimistic || (pm.PeerCard != nil) != (nm.PeerCard != nil) {
+			continue
+		}
+		if pm.PeerCard != nil && nm.PeerCard != nil {
+			pid := strings.TrimSpace(pm.PeerCard.MessageID)
+			nid := strings.TrimSpace(nm.PeerCard.MessageID)
+			if pid != "" && nid != "" && pid != nid {
+				continue
+			}
+		}
+		nTurn := strings.TrimSpace(nm.TurnID)
+		if pTurn != "" && nTurn != "" {
+			if pTurn != nTurn || pm.Role != nm.Role {
+				continue
+			}
+			if pm.Role == protocol.RoleUser {
+				if pContent == strings.TrimSpace(nm.Content) {
+					return i
+				}
+				continue
+			}
+			if pm.MsgKey != "" && nm.MsgKey != "" && pm.MsgKey != nm.MsgKey &&
+				!strings.HasPrefix(nm.MsgKey, "turn-pending-") {
+				continue
+			}
+			return i
+		}
+		if pm.Role == nm.Role && pContent != "" && pContent == strings.TrimSpace(nm.Content) {
+			return i
+		}
+	}
+	return -1
+}
+
+// mergePreservedTimelineMessages preserves non-overlapping historical messages from
+// older ahead of (or anchored within) current while a timeline snapshot is transiently
+// incomplete (e.g. immediately after promoting an archived thread before events.replay
+// finishes catching up), preventing previously hydrated history from flickering away.
+func mergePreservedTimelineMessages(older, current []*timelineMessage) []*timelineMessage {
+	if len(older) == 0 {
+		return current
+	}
+	if len(current) == 0 {
+		return append([]*timelineMessage(nil), older...)
+	}
+	var leading []*timelineMessage
+	afterIdx := make(map[int][]*timelineMessage)
+	lastMatched := -1
+	preservedCount := 0
+
+	for _, pm := range older {
+		if isTransientPendingTimelineMessage(pm) {
+			continue
+		}
+		if ci := findOverlappingTimelineMessage(pm, current); ci >= 0 {
+			if ci > lastMatched {
+				lastMatched = ci
+			}
+			continue
+		}
+		cp := *pm
+		preservedCount++
+		if lastMatched < 0 {
+			leading = append(leading, &cp)
+		} else {
+			afterIdx[lastMatched] = append(afterIdx[lastMatched], &cp)
+		}
+	}
+	if preservedCount == 0 {
+		return current
+	}
+	out := make([]*timelineMessage, 0, len(current)+preservedCount)
+	out = append(out, leading...)
+	for i, nm := range current {
+		out = append(out, nm)
+		if extras := afterIdx[i]; len(extras) > 0 {
+			out = append(out, extras...)
+		}
+	}
+	return out
+}
+
 func (app *App) syncFromPool() {
 	if app.pool == nil {
 		return
@@ -1458,7 +1641,9 @@ func (app *App) syncFromPool() {
 		}
 		if newlyLiveHost && app.isUsagePageVisible() {
 			app.refreshUsageSummarySilentAsync()
-			app.refreshUsageQuotasSilentAsync()
+			if app.isUsageQuotasDrawerVisible() {
+				app.refreshUsageQuotasSilentAsync()
+			}
 			app.restartUsageAutoRefreshTicker()
 		}
 		return
@@ -1868,13 +2053,25 @@ func (app *App) syncFromPool() {
 		)
 
 		msgs := app.buildTimelineFromSnapshotIndexed(sess, tl, diffPayload, snap, pendingExpandedByKey)
-		if prevTh != nil && len(prevTh.Messages) > 0 && len(msgs) > 0 {
-			reconcileTimelineMessages(prevTh.Messages, msgs)
+		if prevTh != nil && len(prevTh.Messages) > 0 {
+			if len(msgs) == 0 {
+				if tl == nil || tl.TimelineIncomplete {
+					msgs = append([]*timelineMessage(nil), prevTh.Messages...)
+				}
+			} else if tl != nil && tl.TimelineIncomplete {
+				msgs = mergePreservedTimelineMessages(prevTh.Messages, msgs)
+				reconcileTimelineMessages(prevTh.Messages, msgs)
+			} else {
+				reconcileTimelineMessages(prevTh.Messages, msgs)
+			}
 		} else if promotedArchived != nil && promotedArchived.ID == sess.ID && len(promotedArchived.Messages) > 0 {
-			if len(msgs) > 0 {
+			if len(msgs) == 0 {
+				msgs = append([]*timelineMessage(nil), promotedArchived.Messages...)
+			} else if tl != nil && tl.TimelineIncomplete {
+				msgs = mergePreservedTimelineMessages(promotedArchived.Messages, msgs)
 				reconcileTimelineMessages(promotedArchived.Messages, msgs)
-			} else if tl == nil {
-				msgs = promotedArchived.Messages
+			} else {
+				reconcileTimelineMessages(promotedArchived.Messages, msgs)
 			}
 		}
 		nextTh := threadItem{
@@ -2075,7 +2272,11 @@ func (app *App) syncFromPool() {
 			app.applyDefaultRightTabForProject(pg)
 		}
 		diffChanged, planChanged = app.syncActiveThreadPanelsDelta(activeTh, snap, fullSnapshot || changedSessions[activeTh.ID])
-		if !curBootConnecting && (activeThreadSwitched || newlyLiveHost || bootConnectingChanged) {
+		explicitHydrate := activeThreadSwitched || promotedArchived != nil || newlyLiveHost || bootConnectingChanged
+		if !curBootConnecting && (explicitHydrate || activeTh.TimelineIncomplete) {
+			if explicitHydrate {
+				app.clearThreadHydrateBackoff(activeTh.ID)
+			}
 			app.ensureThreadTimelineHydrated(activeTh)
 		}
 	} else if pg := app.activeProject(); pg != nil {
@@ -2113,7 +2314,9 @@ func (app *App) syncFromPool() {
 		app.notifyOverlay()
 		if newlyLiveHost && app.isUsagePageVisible() {
 			app.refreshUsageSummarySilentAsync()
-			app.refreshUsageQuotasSilentAsync()
+			if app.isUsageQuotasDrawerVisible() {
+				app.refreshUsageQuotasSilentAsync()
+			}
 			app.restartUsageAutoRefreshTicker()
 		}
 		return
@@ -2164,7 +2367,9 @@ func (app *App) syncFromPool() {
 	}
 	if newlyLiveHost && app.isUsagePageVisible() {
 		app.refreshUsageSummarySilentAsync()
-		app.refreshUsageQuotasSilentAsync()
+		if app.isUsageQuotasDrawerVisible() {
+			app.refreshUsageQuotasSilentAsync()
+		}
 		app.restartUsageAutoRefreshTicker()
 	}
 }
@@ -2276,8 +2481,18 @@ func (app *App) syncViewingArchivedThreadFromSnapshot(
 	)
 
 	msgs := app.buildTimelineFromSnapshotIndexed(archSess, tl, diffPayload, snap, pendingExpandedByKey)
-	if len(th.Messages) > 0 && len(msgs) > 0 {
-		reconcileTimelineMessages(th.Messages, msgs)
+	if len(th.Messages) > 0 {
+		archIncomplete := tl.TimelineIncomplete || (app.pool != nil && !app.pool.IsSessionTimelineBackfilled(archID))
+		if len(msgs) == 0 {
+			if archIncomplete {
+				msgs = append([]*timelineMessage(nil), th.Messages...)
+			}
+		} else if archIncomplete {
+			msgs = mergePreservedTimelineMessages(th.Messages, msgs)
+			reconcileTimelineMessages(th.Messages, msgs)
+		} else {
+			reconcileTimelineMessages(th.Messages, msgs)
+		}
 	}
 	th.Messages = msgs
 	th.TimelineIncomplete = tl.TimelineIncomplete

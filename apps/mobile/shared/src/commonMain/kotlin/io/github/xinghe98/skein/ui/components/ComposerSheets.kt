@@ -3174,41 +3174,47 @@ data class AutocompleteTrigger(
     val tokenEnd: Int,
 )
 
-fun detectAutocompleteTrigger(text: String): AutocompleteTrigger {
+fun detectAutocompleteTrigger(text: String, cursor: Int = text.length): AutocompleteTrigger {
     if (text.isEmpty()) return AutocompleteTrigger(AutocompleteKind.NONE, "", 0, 0)
-    // Line-start slash command: `/query` with no whitespace after it
-    if (text.startsWith("/") && !text.any { it.isWhitespace() }) {
+    val safeCursor = cursor.coerceIn(0, text.length)
+    if (safeCursor == 0) return AutocompleteTrigger(AutocompleteKind.NONE, "", 0, 0)
+    if (safeCursor < text.length && !text[safeCursor].isWhitespace()) {
+        return AutocompleteTrigger(AutocompleteKind.NONE, "", 0, 0)
+    }
+    val beforeCursor = text.substring(0, safeCursor)
+    // Line-start slash command: `/query` with no whitespace before caret
+    if (beforeCursor.startsWith("/") && !beforeCursor.any { it.isWhitespace() }) {
         return AutocompleteTrigger(
             kind = AutocompleteKind.COMMANDS,
-            query = text.drop(1),
+            query = beforeCursor.drop(1),
             tokenStart = 0,
-            tokenEnd = text.length,
+            tokenEnd = safeCursor,
         )
     }
-    // Quoted `@"file with spaces` mention trigger (unclosed quote at end of input)
-    val quotedStart = text.lastIndexOf("@\"")
+    // Quoted `@"file with spaces` mention trigger (unclosed quote before caret)
+    val quotedStart = beforeCursor.lastIndexOf("@\"")
     if (quotedStart >= 0) {
-        val boundaryOk = quotedStart == 0 || text[quotedStart - 1].isWhitespace()
-        val afterOpenQuote = text.substring(quotedStart + 2)
+        val boundaryOk = quotedStart == 0 || beforeCursor[quotedStart - 1].isWhitespace()
+        val afterOpenQuote = beforeCursor.substring(quotedStart + 2)
         if (boundaryOk && !afterOpenQuote.contains('"') && !afterOpenQuote.contains('\n')) {
             return AutocompleteTrigger(
                 kind = AutocompleteKind.FILES,
                 query = afterOpenQuote,
                 tokenStart = quotedStart,
-                tokenEnd = text.length,
+                tokenEnd = safeCursor,
             )
         }
     }
-    // Trailing unquoted `@file` mention token
-    val lastSpace = text.indexOfLast { it.isWhitespace() }
+    // Trailing unquoted `@mention` token before caret
+    val lastSpace = beforeCursor.indexOfLast { it.isWhitespace() }
     val tokenStart = lastSpace + 1
-    val token = text.substring(tokenStart)
+    val token = beforeCursor.substring(tokenStart)
     if (token.startsWith("@")) {
         return AutocompleteTrigger(
             kind = AutocompleteKind.FILES,
             query = token.drop(1),
             tokenStart = tokenStart,
-            tokenEnd = text.length,
+            tokenEnd = safeCursor,
         )
     }
     return AutocompleteTrigger(AutocompleteKind.NONE, "", 0, 0)

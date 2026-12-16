@@ -1030,7 +1030,7 @@
   "composer_autocomplete_section_roles": "Roles",
   "composer_autocomplete_badge_role": "Role",
   "usage_quota_section_title": "Subscription Quotas",
-  "usage_quota_provenance": "Via local harness CLIs · No direct OAuth APIs",
+  "usage_quota_provenance": "Uses local harness logins · No sign-in in Skein",
   "usage_quota_refresh_btn": "Refresh",
   "usage_quota_refreshing": "Refreshing…",
   "usage_quota_loading": "Checking subscription quotas…",
@@ -1049,6 +1049,8 @@
   "usage_quota_age_days": "%1$dd ago",
   "usage_quota_group_gemini": "Gemini Models",
   "usage_quota_group_claude_gpt": "Claude & GPT Models",
+  "usage_quota_group_standard": "Standard",
+  "usage_quota_group_droid_core": "Droid Core",
   "usage_quota_window_5h": "5h",
   "usage_quota_window_weekly": "Weekly",
   "usage_quota_window_monthly": "Monthly",
@@ -1075,5 +1077,10 @@
   "usage_quota_credits_unlimited": "Unlimited credits",
   "usage_quota_reset_credits": "%1$d reset credits",
   "usage_quota_unsupported_footnote": "CLI quota queries unavailable for %1$s.",
-  "usage_quota_empty_windows": "No active quota windows reported."
+  "usage_quota_empty_windows": "No active quota windows reported.",
+  "usage_quota_drawer_btn": "Quotas",
+  "usage_quota_drawer_cd": "Open subscription quotas",
+  "usage_quota_filter_active": "Filtered: %1$s",
+  "usage_quota_show_all": "Show all",
+  "usage_quota_empty": "No supported local harnesses detected on this host."
 }

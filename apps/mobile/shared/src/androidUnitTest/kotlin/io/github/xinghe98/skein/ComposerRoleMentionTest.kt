@@ -1,5 +1,7 @@
 package io.github.xinghe98.skein
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.platform.isImageContextAttachment
@@ -16,10 +18,14 @@ import io.github.xinghe98.skein.ui.components.buildMentionAutocompletePlan
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
 import io.github.xinghe98.skein.ui.components.rankRoleAutocompleteCandidates
 import io.github.xinghe98.skein.ui.screens.extractRoleMentionAttachments
+import io.github.xinghe98.skein.ui.screens.insertAtMentionTokenValue
+import io.github.xinghe98.skein.ui.screens.insertSlashCommandTokenValue
 import io.github.xinghe98.skein.ui.screens.mergeComposerMentionAttachments
 import io.github.xinghe98.skein.ui.screens.replaceAutocompleteToken
+import io.github.xinghe98.skein.ui.screens.replaceAutocompleteTokenValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -554,5 +560,77 @@ class ComposerRoleMentionTest {
         assertTrue(timelineSrc.contains("ProtocolConstants.CONTEXT_ATTACHMENT_ROLE"))
         assertTrue(timelineSrc.contains("extractRoleMentionAttachments"))
         assertTrue(timelineSrc.contains("mergeComposerMentionAttachments"))
+        assertTrue(timelineSrc.contains("replaceAutocompleteTokenValue"))
+        assertTrue(timelineSrc.contains("stateSaver = TextFieldValue.Saver"))
+    }
+
+    @Test
+    fun `role autocomplete advances TextFieldValue cursor past inserted mention and clears IME composition`() {
+        // 1. Bare "@" (caret at 1, right after '@') -> "@task " must move caret to 6, NOT stay at 1 ("@|task ").
+        val bareAt = TextFieldValue(text = "@", selection = TextRange(1))
+        val bareTrigger = detectAutocompleteTrigger(bareAt.text, bareAt.selection.end)
+        assertEquals(AutocompleteKind.FILES, bareTrigger.kind)
+        val bareReplaced = replaceAutocompleteTokenValue(bareAt, bareTrigger, "@task ")!!
+        assertEquals("@task ", bareReplaced.text)
+        assertEquals(TextRange(6), bareReplaced.selection)
+        assertNull(bareReplaced.composition)
+        assertEquals(AutocompleteKind.NONE, detectAutocompleteTrigger(bareReplaced.text, bareReplaced.selection.end).kind)
+
+        // 2. CJK prefix + partial role query with active IME composition -> caret at end of "@task ", composition cleared.
+        val cjkPartial = TextFieldValue(
+            text = "请让 @ta",
+            selection = TextRange(6),
+            composition = TextRange(4, 6),
+        )
+        val cjkTrigger = detectAutocompleteTrigger(cjkPartial.text, cjkPartial.selection.end)
+        assertEquals(AutocompleteKind.FILES, cjkTrigger.kind)
+        assertEquals("ta", cjkTrigger.query)
+        val cjkReplaced = replaceAutocompleteTokenValue(cjkPartial, cjkTrigger, "@task ")!!
+        assertEquals("请让 @task ", cjkReplaced.text)
+        assertEquals(TextRange("请让 @task ".length), cjkReplaced.selection)
+        assertNull(cjkReplaced.composition)
+
+        // 3. Mid-sentence "@" before whitespace -> triggers at caret and places caret immediately after "@review ".
+        val midSentence = TextFieldValue(text = "请让 @ 复核一下", selection = TextRange(4))
+        val midTrigger = detectAutocompleteTrigger(midSentence.text, midSentence.selection.end)
+        assertEquals(AutocompleteKind.FILES, midTrigger.kind)
+        assertEquals(3, midTrigger.tokenStart)
+        assertEquals(4, midTrigger.tokenEnd)
+        val midReplaced = replaceAutocompleteTokenValue(midSentence, midTrigger, "@review ")!!
+        assertEquals("请让 @review  复核一下", midReplaced.text)
+        assertEquals(TextRange(3 + "@review ".length), midReplaced.selection)
+        assertNull(midReplaced.composition)
+
+        // 4. Cursor placed inside existing "@task " between '@' and 't' must NOT spuriously trigger mid-word autocomplete.
+        assertEquals(
+            AutocompleteKind.NONE,
+            detectAutocompleteTrigger("@task ", cursor = 1).kind,
+        )
+
+        // 5. Slash command & spaced file autocomplete also place caret at the end of inserted token.
+        val slash = TextFieldValue(text = "/", selection = TextRange(1))
+        val slashTrigger = detectAutocompleteTrigger(slash.text, slash.selection.end)
+        assertEquals(AutocompleteKind.COMMANDS, slashTrigger.kind)
+        val slashReplaced = replaceAutocompleteTokenValue(slash, slashTrigger, "/plan ")!!
+        assertEquals("/plan ", slashReplaced.text)
+        assertEquals(TextRange(6), slashReplaced.selection)
+
+        val quotedFile = TextFieldValue(text = """看 @"Q3""", selection = TextRange(6))
+        val fileTrigger = detectAutocompleteTrigger(quotedFile.text, quotedFile.selection.end)
+        assertEquals(AutocompleteKind.FILES, fileTrigger.kind)
+        val fileReplaced = replaceAutocompleteTokenValue(quotedFile, fileTrigger, """@"Q3 Budget.xlsx" """)!!
+        assertEquals("""看 @"Q3 Budget.xlsx" """, fileReplaced.text)
+        assertEquals(TextRange(fileReplaced.text.length), fileReplaced.selection)
+
+        // 6. Attach-sheet @ and / insertions place caret immediately after inserted trigger.
+        val atInserted = insertAtMentionTokenValue(TextFieldValue(text = "你好", selection = TextRange(2)))
+        assertEquals("你好 @", atInserted.text)
+        assertEquals(TextRange(4), atInserted.selection)
+        assertEquals(AutocompleteKind.FILES, detectAutocompleteTrigger(atInserted.text, atInserted.selection.end).kind)
+
+        val slashInserted = insertSlashCommandTokenValue(TextFieldValue(text = "", selection = TextRange(0)))
+        assertEquals("/", slashInserted.text)
+        assertEquals(TextRange(1), slashInserted.selection)
+        assertEquals(AutocompleteKind.COMMANDS, detectAutocompleteTrigger(slashInserted.text, slashInserted.selection.end).kind)
     }
 }

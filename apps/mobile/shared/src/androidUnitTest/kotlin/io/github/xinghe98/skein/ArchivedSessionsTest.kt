@@ -5,6 +5,7 @@ import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.bridge.IssuedTokenEvent
 import io.github.xinghe98.skein.bridge.SecurityAlertEvent
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
+import io.github.xinghe98.skein.bridge.applyPatchedSessionStateToSessions
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.protocol.ContextAttachment
@@ -18,7 +19,11 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.SendTurnResult
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.ThoughtBlock
+import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.security.InMemoryTokenStore
 import io.github.xinghe98.skein.security.StoredHostRecord
 import io.github.xinghe98.skein.state.DetailRoute
@@ -74,8 +79,14 @@ class ArchivedSessionsTest {
         val sendMessageCalls = mutableListOf<Triple<String, String, String>>() // sessionId, prompt, delivery
         val submitAnnotationsCalls = mutableListOf<Pair<String, String>>() // hostId, paramsJson
         val updatePlanCalls = mutableListOf<Triple<String, Boolean, Int>>() // sessionId, sendToAgent, stepsSize
+        val hydrateTimelineCalls = mutableListOf<Pair<String, String>>() // hostId, sessionId
+        val setSessionStateCalls = mutableListOf<Pair<String, Boolean?>>() // sessionId, unread
+        val serverHistoricalTimelines = LinkedHashMap<String, SessionTimeline>()
         var sendMessageGate: CompletableDeferred<Unit>? = null
         var sendMessageFailure: Throwable? = null
+        var hydrateTimelineGate: CompletableDeferred<Unit>? = null
+        var emitIncompleteTimelineOnSend: Boolean = false
+        private var nextGeneratedSeq: Long = 100L
 
         private fun reactivateInStore(sessionId: String) {
             val restored = archivedStore.remove(sessionId)?.copy(archived = false, pinned = false) ?: return
@@ -103,6 +114,70 @@ class ArchivedSessionsTest {
             Result.success("cmsg-1")
         override suspend fun steerTurn(hostId: String, sessionId: String, turnId: String, instruction: String, clientMsgId: String): Result<String> =
             Result.success("cmsg-1")
+        override suspend fun hydrateSessionTimeline(hostId: String, sessionId: String): Result<Unit> {
+            hydrateTimelineCalls += hostId to sessionId
+            hydrateTimelineGate?.await()
+            val historical = serverHistoricalTimelines[sessionId] ?: return Result.success(Unit)
+            _state.update { cur ->
+                val liveTl = cur.snapshot.timelines[sessionId]
+                val existingIds = historical.messages.map { it.id }.toSet()
+                val liveNewer = liveTl?.messages.orEmpty().filter { it.id !in existingIds }
+                val backfilled = (liveTl ?: historical).copy(
+                    sessionId = sessionId,
+                    messages = historical.messages + liveNewer,
+                    thoughts = (historical.thoughts + liveTl?.thoughts.orEmpty())
+                        .distinctBy { it.thoughtId.ifBlank { "${it.seq}:${it.content}" } },
+                    toolCalls = (historical.toolCalls + liveTl?.toolCalls.orEmpty())
+                        .distinctBy { it.toolCallId.ifBlank { "${it.seq}:${it.name}" } },
+                    workLog = (historical.workLog + liveTl?.workLog.orEmpty())
+                        .distinctBy { it.entryId.ifBlank { "${it.turnId}:${it.title}" } },
+                    timelineIncomplete = false,
+                )
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        timelines = cur.snapshot.timelines + (sessionId to backfilled),
+                    ),
+                )
+            }
+            return Result.success(Unit)
+        }
+        override suspend fun setSessionState(
+            hostId: String,
+            sessionId: String,
+            unread: Boolean?,
+            muted: Boolean?,
+            pinned: Boolean?,
+        ): Result<Session> {
+            setSessionStateCalls += sessionId to unread
+            val existingActive = _state.value.snapshot.sessions[sessionId]
+            val existingArchived = archivedStore[sessionId]
+            val base = existingActive ?: existingArchived
+                ?: return Result.failure(IllegalStateException("Not found: $sessionId"))
+            val updated = base.copy(
+                unread = unread ?: base.unread,
+                muted = muted ?: base.muted,
+                pinned = if (base.archived) false else (pinned ?: base.pinned),
+            )
+            if (updated.archived) {
+                archivedStore[sessionId] = updated
+            }
+            _state.update { cur ->
+                val nextSessions = applyPatchedSessionStateToSessions(
+                    currentSessions = cur.snapshot.sessions,
+                    resolvedId = sessionId,
+                    decodedSession = updated,
+                    unread = unread,
+                    muted = muted,
+                    pinned = pinned,
+                )
+                if (nextSessions === cur.snapshot.sessions) {
+                    cur
+                } else {
+                    cur.copy(snapshot = cur.snapshot.copy(sessions = nextSessions))
+                }
+            }
+            return Result.success(updated)
+        }
         override suspend fun sendMessage(
             hostId: String,
             sessionId: String,
@@ -115,14 +190,51 @@ class ArchivedSessionsTest {
             sendMessageCalls += Triple(sessionId, prompt, delivery)
             sendMessageGate?.await()
             sendMessageFailure?.let { return Result.failure(it) }
-            reactivateInStore(sessionId)
+            val seq = nextGeneratedSeq++
+            val turnId = "turn-$seq"
+            val resolvedClientMsgId = clientMsgId.ifBlank { "cmsg-$seq" }
+            if (emitIncompleteTimelineOnSend) {
+                val newMsg = TimelineMessage(
+                    id = "msg-$seq",
+                    seq = seq,
+                    turnId = turnId,
+                    role = ProtocolConstants.ROLE_USER,
+                    content = prompt,
+                    clientMsgId = resolvedClientMsgId,
+                    timestamp = "2026-12-16T12:00:00Z",
+                )
+                _state.update { cur ->
+                    val restored = archivedStore.remove(sessionId)?.copy(archived = false, pinned = false)
+                    val nextSessions = if (autoReactivateInSnapshot && restored != null) {
+                        cur.snapshot.sessions + (sessionId to restored)
+                    } else {
+                        if (restored != null) {
+                            archivedStore[sessionId] = restored.copy(archived = true)
+                        }
+                        cur.snapshot.sessions
+                    }
+                    val incompleteTl = SessionTimeline(
+                        sessionId = sessionId,
+                        messages = listOf(newMsg),
+                        timelineIncomplete = true,
+                    )
+                    cur.copy(
+                        snapshot = cur.snapshot.copy(
+                            sessions = nextSessions,
+                            timelines = cur.snapshot.timelines + (sessionId to incompleteTl),
+                        ),
+                    )
+                }
+            } else {
+                reactivateInStore(sessionId)
+            }
             val action = if (delivery == ProtocolConstants.DELIVERY_QUEUE) "queued" else "started"
             return Result.success(
                 SendTurnResult(
                     sessionId = sessionId,
                     action = action,
-                    turnId = "turn-1",
-                    clientMsgId = clientMsgId.ifBlank { "cmsg-1" },
+                    turnId = turnId,
+                    clientMsgId = resolvedClientMsgId,
                 ),
             )
         }
@@ -957,6 +1069,309 @@ class ArchivedSessionsTest {
             assertEquals(DetailRoute.ThreadTimeline(archivedSess.id), vm.uiState.value.detailRoute)
             assertTrue(vm.uiState.value.archivedSessions.any { it.id == archivedSess.id && it.archived })
             assertFalse(vm.uiState.value.sessions.any { it.id == archivedSess.id })
+
+            vm.close()
+        }
+
+    @Test
+    fun `opening unread archived session clears unread without leaking into active snapshot and preserves hydrated history across incomplete reactivation snapshot`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val activeSess = Session(
+                id = "sess-active-keep",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Active Keep",
+                updatedAt = "2026-12-13T10:00:00Z",
+                archived = false,
+            )
+            val archivedUnread = Session(
+                id = "sess-arch-unread",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Unread Archived Thread",
+                updatedAt = "2026-12-12T08:00:00Z",
+                archived = true,
+                unread = true,
+            )
+
+            // Verify GomobileBridgeClient helper directly: archived session never leaks into active snapshot.sessions
+            // and is evicted if it was transiently present.
+            val activeMap = mapOf(activeSess.id to activeSess)
+            val afterUnreadClear = applyPatchedSessionStateToSessions(
+                currentSessions = activeMap,
+                resolvedId = archivedUnread.id,
+                decodedSession = archivedUnread.copy(unread = false),
+                unread = false,
+                muted = null,
+                pinned = null,
+            )
+            assertFalse(afterUnreadClear.containsKey(archivedUnread.id))
+            val leakedMap = activeMap + (archivedUnread.id to archivedUnread)
+            val evictedMap = applyPatchedSessionStateToSessions(
+                currentSessions = leakedMap,
+                resolvedId = archivedUnread.id,
+                decodedSession = archivedUnread.copy(unread = false),
+                unread = false,
+                muted = null,
+                pinned = null,
+            )
+            assertFalse(evictedMap.containsKey(archivedUnread.id))
+
+            val historicalTimeline = SessionTimeline(
+                sessionId = archivedUnread.id,
+                messages = listOf(
+                    TimelineMessage(
+                        id = "msg-hist-1",
+                        seq = 1L,
+                        turnId = "turn-hist-1",
+                        role = ProtocolConstants.ROLE_USER,
+                        content = "Historical question",
+                    ),
+                    TimelineMessage(
+                        id = "msg-hist-2",
+                        seq = 4L,
+                        turnId = "turn-hist-1",
+                        role = ProtocolConstants.ROLE_ASSISTANT,
+                        content = "Historical answer",
+                    ),
+                ),
+                thoughts = listOf(
+                    ThoughtBlock(
+                        thoughtId = "thought-hist-1",
+                        seq = 2L,
+                        turnId = "turn-hist-1",
+                        content = "Historical reasoning",
+                        completed = true,
+                    ),
+                ),
+                toolCalls = listOf(
+                    ToolCallState(
+                        toolCallId = "tool-hist-1",
+                        seq = 3L,
+                        turnId = "turn-hist-1",
+                        name = "read_file",
+                        status = "completed",
+                    ),
+                ),
+                timelineIncomplete = false,
+            )
+
+            val client = FakeArchivedClient(
+                initialSnapshot = StateSnapshot(
+                    hosts = listOf(
+                        HostState(
+                            host = HostInfo(id = "host-1", name = "devbox", connected = true),
+                            phase = ProtocolConstants.PHASE_LIVE,
+                        ),
+                    ),
+                    projects = listOf(Project(id = "proj-1", hostId = "host-1", name = "skein", rootPath = "/srv/skein")),
+                    sessions = mapOf(activeSess.id to activeSess),
+                ),
+                initialArchived = listOf(archivedUnread),
+                autoReactivateInSnapshot = true,
+            ).apply {
+                serverHistoricalTimelines[archivedUnread.id] = historicalTimeline
+                emitIncompleteTimelineOnSend = true
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+
+            // 1. Open ArchivedSessions, then tap unread archived session
+            actions.onOpenArchivedSessions()
+            assertTrue(vm.uiState.value.archivedSessions.any { it.id == archivedUnread.id && it.unread })
+
+            actions.onOpenThread(archivedUnread.id)
+            assertEquals(DetailRoute.ThreadTimeline(archivedUnread.id), vm.uiState.value.detailRoute)
+            assertEquals(listOf(archivedUnread.id to false), client.setSessionStateCalls)
+            assertFalse(
+                "setSessionState on archived session must NOT leak it into active snapshot.sessions",
+                client.state.value.snapshot.sessions.containsKey(archivedUnread.id),
+            )
+            assertFalse(
+                "Unread archived session must remain out of active uiState.sessions while merely viewing",
+                vm.uiState.value.sessions.any { it.id == archivedUnread.id },
+            )
+            assertEquals(
+                "archivedSessions entry must flip unread=false cleanly",
+                false,
+                vm.uiState.value.archivedSessions.firstOrNull { it.id == archivedUnread.id }?.unread,
+            )
+            assertEquals(
+                listOf("Historical question", "Historical answer"),
+                vm.uiState.value.timelines[archivedUnread.id]?.messages?.map { it.content },
+            )
+            assertFalse(vm.uiState.value.timelines[archivedUnread.id]?.timelineIncomplete ?: true)
+
+            // 2. Send a message to auto-reactivate while holding hydrateSessionTimeline in flight so we can
+            // inspect the interim incomplete snapshot (which only contains the new turn!).
+            val rehydrateGate = CompletableDeferred<Unit>()
+            client.hydrateTimelineGate = rehydrateGate
+            client.hydrateTimelineCalls.clear()
+
+            actions.onSubmitComposerMessage(archivedUnread.id, "Follow-up after archive", emptyList())
+
+            // Interim snapshot arrived with timelineIncomplete = true and only 1 new message in client.state:
+            assertEquals(1, client.state.value.snapshot.timelines[archivedUnread.id]?.messages?.size)
+            assertTrue(client.state.value.snapshot.timelines[archivedUnread.id]?.timelineIncomplete == true)
+
+            // ViewModel MUST preserve already-hydrated historical conversation + new message and trigger hydration!
+            assertTrue(
+                "Interim incomplete timeline after reactivation must trigger hydrateSessionTimeline",
+                client.hydrateTimelineCalls.contains("host-1" to archivedUnread.id),
+            )
+            val interimUiTl = vm.uiState.value.timelines[archivedUnread.id]
+            assertNotNull(interimUiTl)
+            assertEquals(
+                listOf("Historical question", "Historical answer", "Follow-up after archive"),
+                interimUiTl!!.messages.map { it.content },
+            )
+            assertEquals(1, interimUiTl.thoughts.size)
+            assertEquals(1, interimUiTl.toolCalls.size)
+
+            // Even if an additional streaming delta snapshot arrives before hydration finishes, history stays intact:
+            client.emitSnapshotUpdate { snap ->
+                val curSnapTl = snap.timelines[archivedUnread.id]!!
+                val streamingReply = TimelineMessage(
+                    id = "msg-101",
+                    seq = 101L,
+                    turnId = curSnapTl.messages.last().turnId,
+                    role = ProtocolConstants.ROLE_ASSISTANT,
+                    content = "Streaming reply...",
+                    streaming = true,
+                )
+                snap.copy(
+                    timelines = snap.timelines + (
+                        archivedUnread.id to curSnapTl.copy(
+                            messages = curSnapTl.messages + streamingReply,
+                            timelineIncomplete = true,
+                        )
+                    ),
+                )
+            }
+            assertEquals(
+                listOf("Historical question", "Historical answer", "Follow-up after archive", "Streaming reply..."),
+                vm.uiState.value.timelines[archivedUnread.id]?.messages?.map { it.content },
+            )
+
+            // 3. Complete hydration -> authoritative complete timeline settles with zero duplicates
+            rehydrateGate.complete(Unit)
+            val finalUiTl = vm.uiState.value.timelines[archivedUnread.id]
+            assertNotNull(finalUiTl)
+            assertFalse(finalUiTl!!.timelineIncomplete)
+            assertEquals(
+                listOf("Historical question", "Historical answer", "Follow-up after archive", "Streaming reply..."),
+                finalUiTl.messages.map { it.content },
+            )
+
+            vm.close()
+        }
+
+    @Test
+    fun `auto-reactivating unhydrated archived session invokes hydrateSessionTimeline and backfills full conversation`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val archivedUnhydrated = Session(
+                id = "sess-arch-unhydrated",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Unhydrated Archived Thread",
+                updatedAt = "2026-12-12T08:00:00Z",
+                archived = true,
+            )
+            val historicalTimeline = SessionTimeline(
+                sessionId = archivedUnhydrated.id,
+                messages = listOf(
+                    TimelineMessage(
+                        id = "msg-old-1",
+                        seq = 1L,
+                        turnId = "turn-old-1",
+                        role = ProtocolConstants.ROLE_USER,
+                        content = "Earlier user prompt",
+                    ),
+                    TimelineMessage(
+                        id = "msg-old-2",
+                        seq = 2L,
+                        turnId = "turn-old-1",
+                        role = ProtocolConstants.ROLE_ASSISTANT,
+                        content = "Earlier assistant response",
+                    ),
+                ),
+                timelineIncomplete = false,
+            )
+            // Start host in PHASE_SYNCING_SEQ so opening the archived thread cannot hydrate yet,
+            // then flip host to PHASE_LIVE right as the user sends a message on the unhydrated timeline.
+            val client = FakeArchivedClient(
+                initialSnapshot = StateSnapshot(
+                    hosts = listOf(
+                        HostState(
+                            host = HostInfo(id = "host-1", name = "devbox", connected = true),
+                            phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+                        ),
+                    ),
+                    projects = listOf(Project(id = "proj-1", hostId = "host-1", name = "skein", rootPath = "/srv/skein")),
+                    sessions = emptyMap(),
+                ),
+                initialArchived = listOf(archivedUnhydrated),
+                autoReactivateInSnapshot = true,
+            ).apply {
+                serverHistoricalTimelines[archivedUnhydrated.id] = historicalTimeline
+                emitIncompleteTimelineOnSend = true
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+
+            actions.onOpenArchivedSessions()
+            assertEquals(listOf(archivedUnhydrated.id), vm.uiState.value.archivedSessions.map { it.id })
+
+            // Open thread while host is still syncing -> timeline is not hydrated yet
+            actions.onOpenThread(archivedUnhydrated.id)
+            assertNull(vm.uiState.value.timelines[archivedUnhydrated.id])
+            assertTrue(client.hydrateTimelineCalls.isEmpty())
+
+            // Host becomes PHASE_LIVE, and test exercises auto-reactivation when timeline was still unhydrated:
+            // Temporarily hold hydration during PHASE_LIVE transition or test reactivation hydration directly:
+            // First, suppress serverHistoricalTimelines during the PHASE_LIVE transition so timeline stays unhydrated,
+            // then restore serverHistoricalTimelines and send a message to auto-reactivate!
+            client.serverHistoricalTimelines.remove(archivedUnhydrated.id)
+            client.emitSnapshotUpdate { snap ->
+                snap.copy(
+                    hosts = snap.hosts.map { it.copy(phase = ProtocolConstants.PHASE_LIVE) },
+                )
+            }
+            // Verify PHASE_LIVE transition itself attempted hydration via enteredLiveHostIds:
+            assertEquals(listOf("host-1" to archivedUnhydrated.id), client.hydrateTimelineCalls)
+            assertNull(vm.uiState.value.timelines[archivedUnhydrated.id])
+
+            // Now restore serverHistoricalTimelines and send a message on the unhydrated archived session:
+            client.hydrateTimelineCalls.clear()
+            client.serverHistoricalTimelines[archivedUnhydrated.id] = historicalTimeline
+            actions.onSubmitComposerMessage(archivedUnhydrated.id, "Wake up and continue", emptyList())
+
+            assertTrue(
+                "Auto-reactivating an unhydrated archived session with timelineIncomplete=true must invoke hydrateSessionTimeline",
+                client.hydrateTimelineCalls.contains("host-1" to archivedUnhydrated.id),
+            )
+            assertTrue(vm.uiState.value.sessions.any { it.id == archivedUnhydrated.id && !it.archived })
+            assertFalse(vm.uiState.value.archivedSessions.any { it.id == archivedUnhydrated.id })
+
+            val hydratedTl = vm.uiState.value.timelines[archivedUnhydrated.id]
+            assertNotNull(hydratedTl)
+            assertFalse(hydratedTl!!.timelineIncomplete)
+            assertEquals(
+                listOf("Earlier user prompt", "Earlier assistant response", "Wake up and continue"),
+                hydratedTl.messages.map { it.content },
+            )
 
             vm.close()
         }

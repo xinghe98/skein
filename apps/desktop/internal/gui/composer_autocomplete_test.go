@@ -1508,3 +1508,80 @@ func TestComposerAtRoleAutocompleteZhCNAndDraftMode(t *testing.T) {
 		t.Fatalf("expected @task role available in Draft Mode; access=%+v", tt.AccessAll())
 	}
 }
+
+func TestComposerAtRoleAutocompleteCursorAtEnd(t *testing.T) {
+	runCase := func(t *testing.T, vimEnabled bool, prefix, after string, viaClick bool) {
+		t.Helper()
+		srv := newMultiSessionACMockServer()
+		srv.roles = testDelegatableACRoles()
+
+		_, app, tt, cleanup := setupACTestAppWithServer(t, srv, "zh-CN", 1100, 720, "sess-ac-1")
+		defer cleanup()
+
+		if !vimEnabled {
+			if err := app.Vim().Registry().Execute(vim.ActionToggleVimMode, nil); err != nil {
+				t.Fatalf("disable Vim mode: %v", err)
+			}
+			tt.Frame()
+		} else {
+			tt.Type("i")
+			tt.Frame()
+		}
+
+		if prefix != "" {
+			tt.Type(prefix)
+			tt.Frame()
+		}
+		if after != "" {
+			tt.Type(after)
+			tt.Frame()
+			for range []rune(after) {
+				tt.Key(0, ui.KeyLeft)
+			}
+			tt.Frame()
+		}
+		tt.Type("@")
+		waitForACItems(t, tt, app, "file", 10)
+
+		if viaClick {
+			taskAcc, ok := tt.AccessByRole(ui.RoleListItem, "@task")
+			if !ok {
+				t.Fatalf("missing @task item; access=%+v", tt.AccessAll())
+			}
+			tt.ClickAt(ui.Point{
+				X: taskAcc.Bounds.X + taskAcc.Bounds.W/2,
+				Y: taskAcc.Bounds.Y + taskAcc.Bounds.H/2,
+			})
+		} else {
+			// Move from 2 sibling sessions down to first role (@task) and accept with Enter
+			tt.Key(0, ui.KeyDown)
+			tt.Key(0, ui.KeyDown)
+			tt.Frame()
+			tt.Key(0, ui.KeyEnter)
+		}
+		tt.Frame()
+
+		wantText := prefix + "@task " + after
+		wantCur := len(prefix) + len("@task ")
+		if got := app.ComposerDraft(); got != wantText {
+			t.Fatalf("draft = %q, want %q", got, wantText)
+		}
+		if got := app.ComposerCursor(); got != wantCur {
+			t.Fatalf("composer cursor = %d, want %d (text=%q)", got, wantCur, app.ComposerDraft())
+		}
+
+		// Typing immediately after accepting @task must insert AFTER "@task ", never between "@" and "task".
+		tt.Type("看看")
+		tt.Frame()
+		wantTyped := prefix + "@task 看看" + after
+		if got := app.ComposerDraft(); got != wantTyped {
+			t.Fatalf("after follow-up typing: draft = %q, want %q (cur=%d)", got, wantTyped, app.ComposerCursor())
+		}
+	}
+
+	t.Run("standard_bare_at_click", func(t *testing.T) { runCase(t, false, "", "", true) })
+	t.Run("standard_bare_at_enter", func(t *testing.T) { runCase(t, false, "", "", false) })
+	t.Run("vim_bare_at_click", func(t *testing.T) { runCase(t, true, "", "", true) })
+	t.Run("vim_cjk_prefix_click", func(t *testing.T) { runCase(t, true, "请让 ", "", true) })
+	t.Run("standard_cjk_mid_sentence_click", func(t *testing.T) { runCase(t, false, "请让 ", " 复核一下", true) })
+}

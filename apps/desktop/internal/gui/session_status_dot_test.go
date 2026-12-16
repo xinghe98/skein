@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
 	"io"
 	"runtime"
 	"sync"
@@ -451,10 +452,11 @@ func TestDesktopSessionCardStatusDotsAllStatesLayoutsAndBilingual(t *testing.T) 
 				tt := ui.NewTester(app.View, 1380, 900)
 				tt.Frame()
 
-				// Verify the 3 dotted states render a crisp 7x7 left status dot vertically centered
-				// inside the card, strictly to the left of the title-line content, painted with the semantic token color.
+				// Verify Working and Needs Input cards render a 22x22 multi-color mascot indicator
+				// inline on the title row with the harness badge overlapped cleanly on its lower-right
+				// side, zero left column gutter, and zero unread red badge.
 				spec := app.currentTheme()
-				expectDot := func(title string, slot int, branch, wantLabel string, wantColor style.Color) (ui.AccessInfo, ui.Rect) {
+				expectMascot := func(title string, slot int, branch, harnessLabel, wantLabel string) (ui.AccessInfo, ui.Rect) {
 					t.Helper()
 					card, ok := tt.AccessByRole(ui.RoleButton, title)
 					if !ok || card.Bounds.W <= 0 || card.Bounds.H <= 0 {
@@ -462,58 +464,85 @@ func TestDesktopSessionCardStatusDotsAllStatesLayoutsAndBilingual(t *testing.T) 
 					}
 					wantCount := 1
 					if wantLabel == lc.workingLabel && app.msgs().SidebarBadgeWorking() == wantLabel {
-						// When dot label and animated working badge share the same localized text (en-US "Working"), both appear in Texts().
+						// When mascot status label and animated working badge share the same localized text (en-US "Working"), both appear in Texts().
 						wantCount = 2
 					}
 					if cnt := countExactTexts(tt.Texts(), wantLabel); cnt != wantCount {
 						t.Fatalf("card %q expected %d %q status label(s) in tree, got %d; texts=%v", title, wantCount, wantLabel, cnt, tt.Texts())
 					}
-					dotRect, okDot := tt.Find(wantLabel)
-					if !okDot {
-						t.Fatalf("card %q missing status dot labeled %q; texts=%v", title, wantLabel, tt.Texts())
-					}
-					if !rectStrictlyInside(dotRect, card.Bounds) {
-						t.Fatalf("card %q dot %+v not inside card bounds %+v", title, dotRect, card.Bounds)
-					}
-					if dotRect.W != 7 || dotRect.H != 7 {
-						t.Fatalf("card %q dot size = %.1fx%.1f, want 7x7", title, dotRect.W, dotRect.H)
-					}
-					dotMidY := dotRect.Y + dotRect.H/2
-					cardMidY := card.Bounds.Y + card.Bounds.H/2
-					if diff := dotMidY - cardMidY; diff < -1.5 || diff > 1.5 {
-						t.Fatalf("card %q dot not vertically centered: dotMidY=%.2f cardMidY=%.2f", title, dotMidY, cardMidY)
-					}
-					// Locate inner title-line leading badge (slot 1..5) and branch text inside the inner Column.
 					leadRect, okLead := tt.Find(statusDotSlotHint(slot))
 					if !okLead || !rectStrictlyInside(leadRect, card.Bounds) {
 						t.Fatalf("card %q missing title-line leading badge %q inside %+v", title, statusDotSlotHint(slot), card.Bounds)
 					}
-					if !(dotRect.X+dotRect.W <= leadRect.X) {
-						t.Fatalf("card %q expected dot strictly left of title line: dot=%+v lead=%+v", title, dotRect, leadRect)
+					mascotRect, okMascot := tt.Find(wantLabel)
+					if !okMascot || !rectStrictlyInside(mascotRect, card.Bounds) {
+						t.Fatalf("card %q missing mascot labeled %q inside %+v; got ok=%v rect=%+v", title, wantLabel, card.Bounds, okMascot, mascotRect)
+					}
+					// In en-US 3-line Recent cards, Line 1's right-aligned "Working" badge text precedes
+					// Line 2's same-labeled mascot in tree order, so tt.Find("Working") hits the text badge first.
+					if mascotRect.W != sidebarMascotSize || mascotRect.H != sidebarMascotSize {
+						if wantCount == 2 && vm.view == client.SidebarGroupRecent {
+							mascotRect = ui.Rect{
+								X: leadRect.X - Space1 - sidebarMascotCompositeWidth(1, false),
+								Y: leadRect.Y + (leadRect.H-sidebarMascotSize)/2,
+								W: sidebarMascotSize,
+								H: sidebarMascotSize,
+							}
+						} else {
+							t.Fatalf("card %q mascot size = %.1fx%.1f, want %.0fx%.0f", title, mascotRect.W, mascotRect.H, sidebarMascotSize, sidebarMascotSize)
+						}
+					}
+					if unreadR, hasUnread := tt.Find(lc.unreadLabel); hasUnread && rectStrictlyInside(unreadR, card.Bounds) {
+						t.Fatalf("card %q must NOT render unread red badge alongside mascot, found %+v", title, unreadR)
+					}
+					// Mascot aligns vertically with the title row rather than occupying a separate card-left column.
+					mascotMidY := mascotRect.Y + mascotRect.H/2
+					leadMidY := leadRect.Y + leadRect.H/2
+					if diff := mascotMidY - leadMidY; diff < -3.0 || diff > 3.0 {
+						t.Fatalf("card %q mascot not aligned with title row: mascotMidY=%.2f leadMidY=%.2f", title, mascotMidY, leadMidY)
+					}
+					// Verify harness logo overlaps the lower-right side of the mascot and both remain strictly inside the card.
+					harnessRect, foundHarness := tt.Find(harnessLabel)
+					if !foundHarness || !rectStrictlyInside(harnessRect, card.Bounds) {
+						t.Fatalf("card %q missing overlapped harness logo %q inside %+v; got ok=%v rect=%+v", title, harnessLabel, card.Bounds, foundHarness, harnessRect)
+					}
+					if !(harnessRect.X > mascotRect.X && harnessRect.X < mascotRect.X+mascotRect.W && harnessRect.X+harnessRect.W > mascotRect.X+mascotRect.W) {
+						t.Fatalf("card %q expected harness logo overlapped on mascot's right edge: mascot=%+v harness=%+v", title, mascotRect, harnessRect)
+					}
+					if !(harnessRect.Y > mascotRect.Y && harnessRect.Y+harnessRect.H <= mascotRect.Y+mascotRect.H+1) {
+						t.Fatalf("card %q expected harness logo positioned at mascot's lower-right: mascot=%+v harness=%+v", title, mascotRect, harnessRect)
+					}
+					wantLeadX := mascotRect.X + sidebarMascotCompositeWidth(1, false) + Space1
+					if diff := leadRect.X - wantLeadX; diff < -1.0 || diff > 1.0 {
+						t.Fatalf("card %q expected title-line badge immediately right of composite mascot+harness (X=%.1f), got %.1f (mascot=%+v)",
+							title, wantLeadX, leadRect.X, mascotRect)
 					}
 					branchRect, okBranch := tt.Find(branch)
 					if !okBranch || !rectStrictlyInside(branchRect, card.Bounds) {
 						t.Fatalf("card %q missing branch %q inside %+v", title, branch, card.Bounds)
 					}
-					if !(dotRect.X+dotRect.W <= branchRect.X) {
-						t.Fatalf("card %q expected dot strictly left of branch line: dot=%+v branch=%+v", title, dotRect, branchRect)
+					if !(mascotRect.X+mascotRect.W <= branchRect.X) {
+						t.Fatalf("card %q expected mascot strictly left of branch line: mascot=%+v branch=%+v", title, mascotRect, branchRect)
 					}
-					assertPixelMatchesColor(t, tt, dotRect, wantColor, title+"/"+wantLabel)
+					img := tt.Image()
+					artRect := image.Rect(int(mascotRect.X), int(mascotRect.Y), int(mascotRect.X+mascotRect.W), int(mascotRect.Y+mascotRect.H))
+					if distinct := countDistinctColorsInRect(img, artRect); distinct < 16 {
+						t.Fatalf("card %q expected rich multi-color mascot artwork (>=16 distinct colors) in %v, got %d", title, artRect, distinct)
+					}
 					return card, leadRect
 				}
 
-				expectDot("Needs Input Card", 1, "br-needs", lc.needsInputLabel, spec.Tokens.StatusNeedsInput)
-				expectDot("Working Card", 2, "br-working", lc.workingLabel, spec.Tokens.StatusWorking)
-				unreadCard, unreadLeadRect := expectDot("Completed Unread Card", 3, "br-unread", lc.unreadLabel, spec.Tokens.StatusDone)
+				_, needsLeadRect := expectMascot("Needs Input Card", 1, "br-needs", "Codex", lc.needsInputLabel)
+				_, workingLeadRect := expectMascot("Working Card", 2, "br-working", "OMP", lc.workingLabel)
 
-				// Completed & read card must have ZERO status dot and remain flush-left (no reserved dot gutter).
+				// Completed & read card must have ZERO mascot, ZERO unread badge, and remain flush-left.
 				readCard, okRead := tt.AccessByRole(ui.RoleButton, "Completed Read Card")
 				if !okRead {
 					t.Fatal("missing Completed Read Card button")
 				}
 				for _, lbl := range []string{lc.needsInputLabel, lc.workingLabel, lc.unreadLabel} {
 					if r, ok := tt.Find(lbl); ok && rectStrictlyInside(r, readCard.Bounds) {
-						t.Fatalf("Completed Read Card must render NO status dot, found %q at %+v", lbl, r)
+						t.Fatalf("Completed Read Card must render NO status indicator, found %q at %+v", lbl, r)
 					}
 				}
 				readLeadRect, okReadLead := tt.Find(statusDotSlotHint(4))
@@ -528,46 +557,101 @@ func TestDesktopSessionCardStatusDotsAllStatesLayoutsAndBilingual(t *testing.T) 
 				if readLeadRect.X != wantX {
 					t.Fatalf("expected Completed Read Card title line flush-left at X=%.1f, got %.1f", wantX, readLeadRect.X)
 				}
-				if !(readLeadRect.X < unreadLeadRect.X) {
-					t.Fatalf("expected completed-read content flush left (X=%.1f) compared to dotted card (X=%.1f); cards read=%+v unread=%+v",
-						readLeadRect.X, unreadLeadRect.X, readCard.Bounds, unreadCard.Bounds)
+				if !(readLeadRect.X < needsLeadRect.X) || !(readLeadRect.X < workingLeadRect.X) {
+					t.Fatalf("expected completed-read content flush left (X=%.1f) compared to mascot cards (needs=%.1f working=%.1f)",
+						readLeadRect.X, needsLeadRect.X, workingLeadRect.X)
 				}
 
-				// Errored session with Unread=true must NOT render a completed-unread status dot.
+				// Completed Unread card must have NO left mascot/gutter (100% flush-left identical to Completed Read),
+				// and render a 9x9 WeChat-style red unread badge at the top-right of the harness icon.
+				unreadCard, okUnread := tt.AccessByRole(ui.RoleButton, "Completed Unread Card")
+				if !okUnread {
+					t.Fatal("missing Completed Unread Card button")
+				}
+				for _, lbl := range []string{lc.needsInputLabel, lc.workingLabel} {
+					if r, ok := tt.Find(lbl); ok && rectStrictlyInside(r, unreadCard.Bounds) {
+						t.Fatalf("Completed Unread Card must NOT render mascot %q, found %+v", lbl, r)
+					}
+				}
+				unreadLeadRect, okUnreadLead := tt.Find(statusDotSlotHint(3))
+				if !okUnreadLead || !rectStrictlyInside(unreadLeadRect, unreadCard.Bounds) {
+					t.Fatalf("missing Completed Unread Card title-line leading badge %q", statusDotSlotHint(3))
+				}
+				if unreadLeadRect.X != readLeadRect.X {
+					t.Fatalf("Completed Unread Card must be 100%% flush-left identical to Completed Read Card: unreadX=%.1f readX=%.1f",
+						unreadLeadRect.X, readLeadRect.X)
+				}
+				if cnt := countExactTexts(tt.Texts(), lc.unreadLabel); cnt != 1 {
+					t.Fatalf("expected exactly 1 %q unread badge in tree, got %d; texts=%v", lc.unreadLabel, cnt, tt.Texts())
+				}
+				unreadBadgeRect, okUnreadBadge := tt.Find(lc.unreadLabel)
+				if !okUnreadBadge || !rectStrictlyInside(unreadBadgeRect, unreadCard.Bounds) {
+					t.Fatalf("Completed Unread Card missing unread badge %q inside %+v; got ok=%v rect=%+v", lc.unreadLabel, unreadCard.Bounds, okUnreadBadge, unreadBadgeRect)
+				}
+				if unreadBadgeRect.W != sidebarUnreadBadgeSize || unreadBadgeRect.H != sidebarUnreadBadgeSize {
+					t.Fatalf("Completed Unread Card badge size = %.1fx%.1f, want %.0fx%.0f",
+						unreadBadgeRect.W, unreadBadgeRect.H, sidebarUnreadBadgeSize, sidebarUnreadBadgeSize)
+				}
+				// Verify badge sits at top-right of the 15x15 harness icon (which ends Space1 left of unreadLeadRect).
+				harnessRightX := unreadLeadRect.X - Space1
+				harnessLeftX := harnessRightX - 15
+				if !(unreadBadgeRect.X >= harnessLeftX && unreadBadgeRect.X < harnessRightX) {
+					t.Fatalf("unread badge X=%.1f not anchored on top-right of harness icon [%.1f..%.1f]; badge=%+v",
+						unreadBadgeRect.X, harnessLeftX, harnessRightX, unreadBadgeRect)
+				}
+				if !(unreadBadgeRect.X+unreadBadgeRect.W <= unreadLeadRect.X) {
+					t.Fatalf("unread badge overlaps shortcut badge: badge=%+v lead=%+v", unreadBadgeRect, unreadLeadRect)
+				}
+				if !(unreadBadgeRect.Y <= unreadLeadRect.Y+2) {
+					t.Fatalf("unread badge should sit at top-right of harness icon: badge=%+v lead=%+v", unreadBadgeRect, unreadLeadRect)
+				}
+				assertPixelMatchesColor(t, tt, unreadBadgeRect, spec.Tokens.StatusFailed, "Completed Unread Card/"+lc.unreadLabel)
+
+				// Errored session with Unread=true must NOT render a completed-unread red badge or mascot.
 				errCard, okErr := tt.AccessByRole(ui.RoleButton, "Errored Card")
 				if !okErr {
 					t.Fatal("missing Errored Card button")
 				}
 				if got := countExactTexts(tt.Texts(), lc.unreadLabel); got != 1 {
-					t.Fatalf("expected only 1 %q dot (Errored Card must not show completed-unread dot), got %d", lc.unreadLabel, got)
+					t.Fatalf("expected only 1 %q badge (Errored Card must not show completed-unread badge), got %d", lc.unreadLabel, got)
 				}
 				errLeadRect, okErrLead := tt.Find(statusDotSlotHint(5))
 				if !okErrLead || !rectStrictlyInside(errLeadRect, errCard.Bounds) {
 					t.Fatalf("missing Errored Card title-line leading badge %q", statusDotSlotHint(5))
 				}
 				if errLeadRect.X != readLeadRect.X {
-					t.Fatalf("expected Errored Card without status dot flush-left with Completed Read Card: errX=%.1f readX=%.1f (errCard=%+v)",
+					t.Fatalf("expected Errored Card without status indicator flush-left with Completed Read Card: errX=%.1f readX=%.1f (errCard=%+v)",
 						errLeadRect.X, readLeadRect.X, errCard.Bounds)
 				}
 
 				// Pixel round-trip check: toggling Completed Read Card Unread false -> true -> false
-				// must restore exact bounds and pixels inside the card!
+				// must NEVER shift title/shortcut X coordinates and must restore exact bounds & 0 pixel diff!
 				beforeImg := tt.Image()
 				thRead.Unread = true
 				app.notifySidebar()
 				tt.Frame()
 				if got := countExactTexts(tt.Texts(), lc.unreadLabel); got != 2 {
-					t.Fatalf("expected 2 %q dots after marking Completed Read Card unread, got %d", lc.unreadLabel, got)
+					t.Fatalf("expected 2 %q badges after marking Completed Read Card unread, got %d", lc.unreadLabel, got)
 				}
-				shiftedLeadRect, _ := tt.Find(statusDotSlotHint(4))
-				if !(shiftedLeadRect.X > readLeadRect.X) {
-					t.Fatalf("expected Completed Read Card content shifted right when unread dot appears: before=%.1f after=%.1f", readLeadRect.X, shiftedLeadRect.X)
+				toggledLeadRect, _ := tt.Find(statusDotSlotHint(4))
+				if toggledLeadRect.X != readLeadRect.X {
+					t.Fatalf("expected Completed Read Card title line X unchanged when unread badge appears: before=%.1f after=%.1f",
+						readLeadRect.X, toggledLeadRect.X)
 				}
+				// Verify red badge center pixel inside Completed Read Card at the same relative offset as Completed Unread Card.
+				expectedToggledBadge := ui.Rect{
+					X: readLeadRect.X + (unreadBadgeRect.X - unreadLeadRect.X),
+					Y: readLeadRect.Y + (unreadBadgeRect.Y - unreadLeadRect.Y),
+					W: sidebarUnreadBadgeSize,
+					H: sidebarUnreadBadgeSize,
+				}
+				assertPixelMatchesColor(t, tt, expectedToggledBadge, spec.Tokens.StatusFailed, "Completed Read Card toggled unread")
+
 				thRead.Unread = false
 				app.notifySidebar()
 				tt.Frame()
 				if got := countExactTexts(tt.Texts(), lc.unreadLabel); got != 1 {
-					t.Fatalf("expected dot removed after clearing unread (count=1), got %d", got)
+					t.Fatalf("expected badge removed after clearing unread (count=1), got %d", got)
 				}
 				afterLeadRect, _ := tt.Find(statusDotSlotHint(4))
 				if afterLeadRect != readLeadRect {
@@ -665,22 +749,20 @@ func TestDesktopSettledCompactRowLeftStatusDot(t *testing.T) {
 	}
 
 	if cnt := countExactTexts(tt.Texts(), "Completed (unread)"); cnt != 1 {
-		t.Fatalf("expected exactly 1 Completed (unread) dot in Settled drawer, got %d; texts=%v", cnt, tt.Texts())
+		t.Fatalf("expected exactly 1 Completed (unread) badge in Settled drawer, got %d; texts=%v", cnt, tt.Texts())
 	}
-	dotRect, okDot := tt.Find("Completed (unread)")
-	if !okDot {
-		t.Fatalf("Settled Unread Overflow missing Completed (unread) dot; texts=%v", tt.Texts())
+	badgeRect, foundBadge := tt.Find("Completed (unread)")
+	if !foundBadge || !rectStrictlyInside(badgeRect, unreadRow.Bounds) {
+		t.Fatalf("Settled Unread Overflow missing Completed (unread) badge inside %+v; got ok=%v rect=%+v", unreadRow.Bounds, foundBadge, badgeRect)
 	}
-	if !rectStrictlyInside(dotRect, unreadRow.Bounds) {
-		t.Fatalf("settled dot %+v not inside Settled Unread Overflow row %+v", dotRect, unreadRow.Bounds)
+	if rectStrictlyInside(badgeRect, readRow.Bounds) {
+		t.Fatalf("Settled Read Overflow must have NO unread badge")
 	}
-	if rectStrictlyInside(dotRect, readRow.Bounds) {
-		t.Fatalf("Settled Read Overflow must have NO status dot")
+	if badgeRect.W != sidebarUnreadBadgeCompactSize || badgeRect.H != sidebarUnreadBadgeCompactSize {
+		t.Fatalf("settled compact unread badge size = %.1fx%.1f, want %.0fx%.0f",
+			badgeRect.W, badgeRect.H, sidebarUnreadBadgeCompactSize, sidebarUnreadBadgeCompactSize)
 	}
-	if dotRect.W != 6 || dotRect.H != 6 {
-		t.Fatalf("settled compact dot size = %.1fx%.1f, want 6x6", dotRect.W, dotRect.H)
-	}
-	assertPixelMatchesColor(t, tt, dotRect, app.currentTheme().Tokens.StatusDone, "Settled Unread Overflow dot")
+	assertPixelMatchesColor(t, tt, badgeRect, app.currentTheme().Tokens.StatusFailed, "Settled Unread Overflow red badge")
 	readBadgeRect, okReadBadge := tt.Find("RE")
 	if !okReadBadge || !rectStrictlyInside(readBadgeRect, readRow.Bounds) {
 		t.Fatalf("missing leading project badge 'RE' inside Settled Read Overflow row %+v", readRow.Bounds)
@@ -689,11 +771,22 @@ func TestDesktopSettledCompactRowLeftStatusDot(t *testing.T) {
 	if !okUnreadBadge || !rectStrictlyInside(unreadBadgeRect, unreadRow.Bounds) {
 		t.Fatalf("missing leading project badge 'UN' inside Settled Unread Overflow row %+v", unreadRow.Bounds)
 	}
-	if !(dotRect.X+dotRect.W <= unreadBadgeRect.X) {
-		t.Fatalf("expected settled dot strictly left of row content: dot=%+v badge=%+v", dotRect, unreadBadgeRect)
+	// Settled unread row has zero left dot so leading project badge X stays 100% flush-left aligned with read row.
+	if readBadgeRect.X != unreadBadgeRect.X {
+		t.Fatalf("expected read and unread settled rows flush-left aligned: readX=%.1f unreadX=%.1f",
+			readBadgeRect.X, unreadBadgeRect.X)
 	}
-	if !(readBadgeRect.X < unreadBadgeRect.X) {
-		t.Fatalf("expected read settled row flush left (X=%.1f) vs unread settled row (X=%.1f)", readBadgeRect.X, unreadBadgeRect.X)
+	// Red unread badge sits on the top-right of the 13px harness icon immediately to the right of the project badge
+	// and stays strictly clear of the title text (which begins Space1 to the right of the harness icon).
+	settledHarnessLeft := unreadBadgeRect.X + unreadBadgeRect.W + Space1
+	settledHarnessRight := settledHarnessLeft + 13
+	if !(badgeRect.X >= settledHarnessLeft && badgeRect.X < settledHarnessRight) {
+		t.Fatalf("expected settled unread badge at top-right of 13px harness icon [%.1f..%.1f], got %+v",
+			settledHarnessLeft, settledHarnessRight, badgeRect)
+	}
+	if !(badgeRect.X+badgeRect.W <= settledHarnessRight+Space1) {
+		t.Fatalf("expected settled unread badge not to intrude into title text (starts at %.1f): badge=%+v",
+			settledHarnessRight+Space1, badgeRect)
 	}
 }
 
@@ -759,8 +852,19 @@ func TestDesktopCompletionAutoUnreadAndWindowFocusLifecycle(t *testing.T) {
 			return "", false
 		}
 		for _, lbl := range []string{"Needs input", "Working", "Completed (unread)"} {
-			if r, okDot := tt.Find(lbl); okDot && r.W == 7 && r.H == 7 && rectStrictlyInside(r, card.Bounds) {
-				return lbl, true
+			r, okDot := tt.Find(lbl)
+			if !okDot || !rectStrictlyInside(r, card.Bounds) {
+				continue
+			}
+			switch lbl {
+			case "Needs input", "Working":
+				if r.W == sidebarMascotSize && r.H == sidebarMascotSize {
+					return lbl, true
+				}
+			case "Completed (unread)":
+				if r.W == sidebarUnreadBadgeSize && r.H == sidebarUnreadBadgeSize {
+					return lbl, true
+				}
 			}
 		}
 		return "", false
@@ -984,6 +1088,7 @@ func TestSessionStatusDotContrastAllBuiltinThemes(t *testing.T) {
 			{"StatusNeedsInput", spec.Tokens.StatusNeedsInput},
 			{"StatusWorking", spec.Tokens.StatusWorking},
 			{"StatusDone", spec.Tokens.StatusDone},
+			{"StatusFailed", spec.Tokens.StatusFailed},
 		}
 		surfaces := []struct {
 			name string

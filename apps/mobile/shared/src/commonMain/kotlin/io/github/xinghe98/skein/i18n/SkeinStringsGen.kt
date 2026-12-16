@@ -995,11 +995,17 @@ enum class SkeinStringKey(val id: String) {
     USAGE_QUOTA_COPY_CMD("usage_quota_copy_cmd"),
     USAGE_QUOTA_CREDITS_BALANCE("usage_quota_credits_balance"),
     USAGE_QUOTA_CREDITS_UNLIMITED("usage_quota_credits_unlimited"),
+    USAGE_QUOTA_DRAWER_BTN("usage_quota_drawer_btn"),
+    USAGE_QUOTA_DRAWER_CD("usage_quota_drawer_cd"),
+    USAGE_QUOTA_EMPTY("usage_quota_empty"),
     USAGE_QUOTA_EMPTY_WINDOWS("usage_quota_empty_windows"),
     USAGE_QUOTA_ERROR_PREFIX("usage_quota_error_prefix"),
     USAGE_QUOTA_EXHAUSTED("usage_quota_exhausted"),
+    USAGE_QUOTA_FILTER_ACTIVE("usage_quota_filter_active"),
     USAGE_QUOTA_GROUP_CLAUDE_GPT("usage_quota_group_claude_gpt"),
+    USAGE_QUOTA_GROUP_DROID_CORE("usage_quota_group_droid_core"),
     USAGE_QUOTA_GROUP_GEMINI("usage_quota_group_gemini"),
+    USAGE_QUOTA_GROUP_STANDARD("usage_quota_group_standard"),
     USAGE_QUOTA_LEFT_PCT("usage_quota_left_pct"),
     USAGE_QUOTA_LIVE_BADGE("usage_quota_live_badge"),
     USAGE_QUOTA_LOADING("usage_quota_loading"),
@@ -1013,6 +1019,7 @@ enum class SkeinStringKey(val id: String) {
     USAGE_QUOTA_RESET_PENDING("usage_quota_reset_pending"),
     USAGE_QUOTA_RETRY("usage_quota_retry"),
     USAGE_QUOTA_SECTION_TITLE("usage_quota_section_title"),
+    USAGE_QUOTA_SHOW_ALL("usage_quota_show_all"),
     USAGE_QUOTA_STALE_BADGE("usage_quota_stale_badge"),
     USAGE_QUOTA_STALE_READ_ERROR("usage_quota_stale_read_error"),
     USAGE_QUOTA_STALE_WITH_AGE("usage_quota_stale_with_age"),
@@ -2084,11 +2091,17 @@ object SkeinStr {
     const val usage_quota_copy_cmd: String = "usage_quota_copy_cmd"
     const val usage_quota_credits_balance: String = "usage_quota_credits_balance"
     const val usage_quota_credits_unlimited: String = "usage_quota_credits_unlimited"
+    const val usage_quota_drawer_btn: String = "usage_quota_drawer_btn"
+    const val usage_quota_drawer_cd: String = "usage_quota_drawer_cd"
+    const val usage_quota_empty: String = "usage_quota_empty"
     const val usage_quota_empty_windows: String = "usage_quota_empty_windows"
     const val usage_quota_error_prefix: String = "usage_quota_error_prefix"
     const val usage_quota_exhausted: String = "usage_quota_exhausted"
+    const val usage_quota_filter_active: String = "usage_quota_filter_active"
     const val usage_quota_group_claude_gpt: String = "usage_quota_group_claude_gpt"
+    const val usage_quota_group_droid_core: String = "usage_quota_group_droid_core"
     const val usage_quota_group_gemini: String = "usage_quota_group_gemini"
+    const val usage_quota_group_standard: String = "usage_quota_group_standard"
     const val usage_quota_left_pct: String = "usage_quota_left_pct"
     const val usage_quota_live_badge: String = "usage_quota_live_badge"
     const val usage_quota_loading: String = "usage_quota_loading"
@@ -2102,6 +2115,7 @@ object SkeinStr {
     const val usage_quota_reset_pending: String = "usage_quota_reset_pending"
     const val usage_quota_retry: String = "usage_quota_retry"
     const val usage_quota_section_title: String = "usage_quota_section_title"
+    const val usage_quota_show_all: String = "usage_quota_show_all"
     const val usage_quota_stale_badge: String = "usage_quota_stale_badge"
     const val usage_quota_stale_read_error: String = "usage_quota_stale_read_error"
     const val usage_quota_stale_with_age: String = "usage_quota_stale_with_age"
@@ -2260,7 +2274,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1077) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1084) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -3252,15 +3266,21 @@ object SkeinStringCatalog {
         put("usage_quota_copy_cmd", "Copy %1\$s")
         put("usage_quota_credits_balance", "Credits %1\$s")
         put("usage_quota_credits_unlimited", "Unlimited credits")
+        put("usage_quota_drawer_btn", "Quotas")
+        put("usage_quota_drawer_cd", "Open subscription quotas")
+        put("usage_quota_empty", "No supported local harnesses detected on this host.")
         put("usage_quota_empty_windows", "No active quota windows reported.")
         put("usage_quota_error_prefix", "Could not load subscription quotas: %1\$s")
         put("usage_quota_exhausted", "Exhausted")
+        put("usage_quota_filter_active", "Filtered: %1\$s")
         put("usage_quota_group_claude_gpt", "Claude & GPT Models")
+        put("usage_quota_group_droid_core", "Droid Core")
         put("usage_quota_group_gemini", "Gemini Models")
+        put("usage_quota_group_standard", "Standard")
         put("usage_quota_left_pct", "%1\$s%% left")
         put("usage_quota_live_badge", "Live")
         put("usage_quota_loading", "Checking subscription quotas…")
-        put("usage_quota_provenance", "Via local harness CLIs · No direct OAuth APIs")
+        put("usage_quota_provenance", "Uses local harness logins · No sign-in in Skein")
         put("usage_quota_rail_collapsed", "%1\$d harnesses need attention")
         put("usage_quota_rail_collapsed_one", "1 harness needs attention")
         put("usage_quota_refresh_btn", "Refresh")
@@ -3270,6 +3290,7 @@ object SkeinStringCatalog {
         put("usage_quota_reset_pending", "Reset passed · refresh")
         put("usage_quota_retry", "Retry")
         put("usage_quota_section_title", "Subscription Quotas")
+        put("usage_quota_show_all", "Show all")
         put("usage_quota_stale_badge", "Cached")
         put("usage_quota_stale_read_error", "Showing cached quota (%1\$s)")
         put("usage_quota_stale_with_age", "Cached · %1\$s")
@@ -3340,7 +3361,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1077) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1084) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4332,15 +4353,21 @@ object SkeinStringCatalog {
         put("usage_quota_copy_cmd", "复制 %1\$s")
         put("usage_quota_credits_balance", "余额 %1\$s")
         put("usage_quota_credits_unlimited", "无限额度")
+        put("usage_quota_drawer_btn", "订阅额度")
+        put("usage_quota_drawer_cd", "查看订阅剩余额度")
+        put("usage_quota_empty", "当前主机未检测到支持额度查询的已安装引擎。")
         put("usage_quota_empty_windows", "暂未返回有效的额度窗口。")
         put("usage_quota_error_prefix", "无法查询订阅额度：%1\$s")
         put("usage_quota_exhausted", "已耗尽")
+        put("usage_quota_filter_active", "当前筛选：%1\$s")
         put("usage_quota_group_claude_gpt", "Claude 与 GPT 模型")
+        put("usage_quota_group_droid_core", "Droid Core")
         put("usage_quota_group_gemini", "Gemini 模型")
+        put("usage_quota_group_standard", "标准模型")
         put("usage_quota_left_pct", "剩余 %1\$s%%")
         put("usage_quota_live_badge", "实时")
         put("usage_quota_loading", "正在查询订阅剩余额度…")
-        put("usage_quota_provenance", "仅通过本机 CLI 查询 · 不直连 OAuth 接口")
+        put("usage_quota_provenance", "复用本机引擎登录态查询 · 无需在 Skein 登录")
         put("usage_quota_rail_collapsed", "%1\$d 个引擎待登录或重试")
         put("usage_quota_rail_collapsed_one", "1 个引擎待登录或重试")
         put("usage_quota_refresh_btn", "刷新")
@@ -4350,6 +4377,7 @@ object SkeinStringCatalog {
         put("usage_quota_reset_pending", "已过重置时间 · 待刷新")
         put("usage_quota_retry", "重试")
         put("usage_quota_section_title", "订阅剩余额度")
+        put("usage_quota_show_all", "查看全部")
         put("usage_quota_stale_badge", "缓存")
         put("usage_quota_stale_read_error", "当前显示缓存额度（%1\$s）")
         put("usage_quota_stale_with_age", "缓存 · %1\$s")

@@ -31,6 +31,14 @@
 2. **零遥测 / 端到端受控远程**：不引入任何分析 SDK 或云账号锁定；远程连接支持本机回环、SSH 隧道、Tailscale/WireGuard 自托管 `wss://`，以及**零遥测端到端加密（E2EE）盲转发 Relay**（经解耦 Provider 抽象 `internal/transport/relaybridge` 默认对接可自托管的 `yetone/alma-relay` Node / Cloudflare Workers 适配器 `internal/transport/almarelay`，双端出站穿透 NAT；中继节点仅转发不透明 E2EE AEAD 密文，无权解密明文载荷，宿主机桥接层对明文 HTTP 严格返回 `403`、仅放行 `/__skein_e2e__` E2EE WebSocket 隧道）。
 3. **Antigravity 合规**：仅调用官方 `agy acp --stdio --disable-telemetry`，**严禁调用 `agy -p` / `--print`**。
 4. **全端同步演进（禁止跨端功能欠账）**：除物理隔离的桌面专属 Vim/Lua 插件与硬件键盘/`$EDITOR` 交互外，所有功能、协议扩展、主题与 UI/UX 实现均须在 `apps/desktop` 与 `apps/mobile` 同步实现并通过 `scripts/check-parity.ps1` 验收门禁，严禁以“先做一端、另一端后续再补”为由留下跨端断层。
+5. **版本单调递增（每次 push 前全仓版本号 +0.0.1）**：每次 `git push` 之前，必须先把本项目的所有对外版本号按语义化补丁位统一 +0.0.1（如 `0.1.0` → `0.1.1`；带后缀的保留后缀，如 `0.1.0-wave2` → `0.1.1-wave2`），同一次交付内所有版本号必须完全一致，严禁只改一端或漏改；递增后再提交、再 push、再打包，严禁先 push 后补版本号。
+   - **必须同步递增的版本真源**（逐项核对，缺一不可）：
+     - 后端 / CLI：`cmd/skeind/main.go`（`daemonVersion`）、`internal/daemon/daemon.go`（`cfg.DaemonVersion` 为空时的兜底字面量）、`internal/client/pool.go`（`defaultClientVersion`）、`internal/peercli/client.go`（`peerClientVersion`）。
+     - 桌面端：`apps/desktop/mygo.json`（`version`）、`apps/desktop/internal/gui/settings.go`（`desktopAppVersion`）。
+     - 移动端：`apps/mobile/androidApp/build.gradle.kts` 与 `apps/mobile/shared/build.gradle.kts`（`versionName` 兜底值）、`apps/mobile/iosApp/project.yml`（`MARKETING_VERSION`）、`apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.ios.kt`（`versionName`）、`scripts/publish-mobile-update.ps1`（`-VersionName` 默认值与文件名兜底值）。
+     - Android `versionCode` 由 `publish-mobile-update.ps1` 依据历史 manifest 单调自增，严禁手工修改。
+   - **不参与递增**：单元测试与测试夹具（`*_test.go`、`androidUnitTest/**`、`protocol/fixtures/**` 等）中的示例版本、`DemoPreviewBridgeClient.kt` 演示数据、`docs/**` 协议样例、`plugins/*/plugin.toml` 插件版本与任何第三方依赖版本，一律保持原值。
+   - **固定交付顺序**：递增全部版本 → 跑 `check-parity.ps1`、`check-cross-compile.ps1` 与双端单测 → 版本递增与功能改动并入同一提交 → `push` → 打包发布（Android 走 `scripts/publish-mobile-update.ps1` 产出签名 Release APK 并发布；涉及桌面交付时按 `apps/desktop/mygo.json` 版本产出安装包）。
 
 ## 项目上下文
 

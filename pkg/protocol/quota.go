@@ -27,13 +27,14 @@ const (
 	QuotaWindowUnknown      = "unknown"
 )
 
-// Canonical quota data source labels (all strictly harness-delegated, zero direct OAuth calls).
+// Canonical quota data source labels (all strictly read-only, zero direct OAuth login/refresh calls).
 const (
-	QuotaSourceCodexRPC  = "codex_rpc"
-	QuotaSourceCodexLive = "codex_live"
-	QuotaSourceAgyCLI    = "agy_cli"
-	QuotaSourceOMPCLI    = "omp_cli"
-	QuotaSourceNone      = "none"
+	QuotaSourceCodexRPC    = "codex_rpc"
+	QuotaSourceCodexLive   = "codex_live"
+	QuotaSourceAgyCLI      = "agy_cli"
+	QuotaSourceOMPCLI      = "omp_cli"
+	QuotaSourceDroidLimits = "droid_limits"
+	QuotaSourceNone        = "none"
 )
 
 // Canonical quota window kind identifiers.

@@ -36,6 +36,7 @@ import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.state.toUiActions
 import io.github.xinghe98.skein.ui.components.SkeinBrandId
 import io.github.xinghe98.skein.ui.screens.applyElapsedQuotaResets
+import io.github.xinghe98.skein.ui.screens.computeUsageQuotasAlertTone
 import io.github.xinghe98.skein.ui.screens.filterUsageQuotaEntries
 import io.github.xinghe98.skein.ui.screens.formatCompactTokens
 import io.github.xinghe98.skein.ui.screens.formatCostUsd
@@ -1198,6 +1199,7 @@ class UsageParityTest {
         assertEquals("monthly", ProtocolConstants.QUOTA_WINDOW_KIND_MONTHLY)
         assertEquals("spend", ProtocolConstants.QUOTA_WINDOW_KIND_SPEND)
         assertEquals("custom", ProtocolConstants.QUOTA_WINDOW_KIND_CUSTOM)
+        assertEquals("droid_limits", ProtocolConstants.QUOTA_SOURCE_DROID_LIMITS)
 
         val wireJson = """
             {
@@ -1455,7 +1457,25 @@ class UsageParityTest {
             val droidOnly = demo.getUsageQuotas("", UsageQuotasParams(harness = ProtocolConstants.HARNESS_DROID)).getOrThrow()
             assertTrue(droidOnly.entries.isNotEmpty())
             assertTrue(droidOnly.entries.all { it.harness == ProtocolConstants.HARNESS_DROID })
-            assertTrue(droidOnly.entries.all { it.status == ProtocolConstants.QUOTA_STATUS_UNSUPPORTED })
+            assertTrue(droidOnly.entries.all { it.status == ProtocolConstants.QUOTA_STATUS_READY })
+            assertTrue(droidOnly.entries.all { it.source == ProtocolConstants.QUOTA_SOURCE_DROID_LIMITS })
+            val droidEntry = droidOnly.entries.first()
+            assertEquals("d***@factory.local", droidEntry.accountLabel)
+            val standardWindows = droidEntry.windows.filter { it.group == "Standard" }
+            val coreWindows = droidEntry.windows.filter { it.group == "Droid Core" }
+            assertEquals(3, standardWindows.size)
+            assertEquals(listOf(92.0, 84.0, 95.0), standardWindows.map { it.remainingPercent })
+            assertEquals(2, coreWindows.size)
+            assertEquals(listOf(100.0, 98.0), coreWindows.map { it.remainingPercent })
+
+            val opencodeOnly = demo.getUsageQuotas("", UsageQuotasParams(harness = ProtocolConstants.HARNESS_OPENCODE)).getOrThrow()
+            assertTrue(opencodeOnly.entries.isNotEmpty())
+            assertTrue(opencodeOnly.entries.all { it.harness == ProtocolConstants.HARNESS_OPENCODE })
+            assertTrue(opencodeOnly.entries.all { it.status == ProtocolConstants.QUOTA_STATUS_UNSUPPORTED })
+
+            val (visibleAll, unsupportedAll) = filterUsageQuotaEntries(all.entries, "")
+            assertTrue(visibleAll.any { it.harness == ProtocolConstants.HARNESS_DROID && it.status == ProtocolConstants.QUOTA_STATUS_READY })
+            assertEquals(listOf(ProtocolConstants.HARNESS_OPENCODE), unsupportedAll)
 
             demo.close()
         }
@@ -1554,16 +1574,27 @@ class UsageParityTest {
             )
             val actions = vm.toUiActions()
 
-            // 1. openUsage triggers initial quota load with forceRefresh=false
+            // 1. openUsage keeps drawer closed and triggers ZERO getUsageQuotas RPC calls (on-demand anti-ban)
             actions.onOpenUsage()
-            assertEquals(1, recordedQuotaCalls.size)
-            assertFalse(recordedQuotaCalls[0].second.forceRefresh)
-            assertFalse(vm.uiState.value.usageQuotasLoading)
-            assertNull(vm.uiState.value.usageQuotasError)
-            assertEquals(1, vm.uiState.value.usageQuotas?.entries?.size)
-            assertEquals(80.0, vm.uiState.value.usageQuotas!!.entries[0].windows[0].remainingPercent, 1e-9)
+            assertEquals(MainTab.USAGE, vm.uiState.value.currentTab)
+            assertFalse(vm.uiState.value.usageQuotasDrawerOpen)
+            assertEquals(0, recordedQuotaCalls.size)
+            assertEquals(1, recordedSummaryCalls.size)
 
-            // 2. Live snapshot update with HostState.usageQuotas pushes immediately projects merged order
+            // 2. While drawer is closed, onRefreshUsage refreshes summary ONLY (zero quota RPCs)
+            actions.onRefreshUsage()
+            assertEquals(2, recordedSummaryCalls.size)
+            assertTrue(recordedSummaryCalls.last().refreshPricing)
+            assertEquals(0, recordedQuotaCalls.size)
+
+            // 3. While drawer is closed, harness filter & foreground resume trigger ZERO quota RPCs
+            actions.onSelectUsageHarness(ProtocolConstants.HARNESS_CODEX)
+            vm.onAppForeground()
+            assertEquals(0, recordedQuotaCalls.size)
+            actions.onSelectUsageHarness("")
+            assertEquals(0, recordedQuotaCalls.size)
+
+            // 4. Live snapshot update with HostState.usageQuotas pushes still projects reactively while drawer is closed
             quotaClient.pushState { cur ->
                 cur.copy(
                     snapshot = cur.snapshot.copy(
@@ -1603,13 +1634,32 @@ class UsageParityTest {
                     ),
                 )
             }
+            assertEquals(0, recordedQuotaCalls.size)
             val pushedEntries = vm.uiState.value.usageQuotas?.entries.orEmpty()
             assertEquals(listOf("host-a:codex", "host-b:omp"), pushedEntries.map { it.id })
             assertEquals(64.0, pushedEntries[0].windows[0].remainingPercent, 1e-9)
             assertEquals("alpha", pushedEntries[0].hostName)
             assertEquals("beta", pushedEntries[1].hostName)
 
-            // 3. onRefreshUsage refreshes BOTH summary (refreshPricing=true) AND quotas (forceRefresh=true)
+            // 5. Switching host filter while drawer is closed re-projects cached HostState.usageQuotas with ZERO quota RPCs
+            actions.onSelectUsageHost("host-b")
+            assertEquals(0, recordedQuotaCalls.size)
+            assertEquals(listOf("host-b:omp"), vm.uiState.value.usageQuotas?.entries?.map { it.id })
+            actions.onSelectUsageHost("")
+            assertEquals(0, recordedQuotaCalls.size)
+            assertEquals(listOf("host-a:codex", "host-b:omp"), vm.uiState.value.usageQuotas?.entries?.map { it.id })
+
+            // 6. Opening the quotas drawer sets usageQuotasDrawerOpen=true and triggers getUsageQuotas(forceRefresh=false)
+            actions.onOpenUsageQuotasDrawer()
+            assertTrue(vm.uiState.value.usageQuotasDrawerOpen)
+            assertEquals(1, recordedQuotaCalls.size)
+            assertFalse(recordedQuotaCalls[0].second.forceRefresh)
+            assertFalse(vm.uiState.value.usageQuotasLoading)
+            assertNull(vm.uiState.value.usageQuotasError)
+            assertEquals(1, vm.uiState.value.usageQuotas?.entries?.size)
+            assertEquals(80.0, vm.uiState.value.usageQuotas!!.entries[0].windows[0].remainingPercent, 1e-9)
+
+            // 7. While drawer is OPEN, onRefreshUsage refreshes BOTH summary (refreshPricing=true) AND quotas (forceRefresh=true)
             val summaryCountBefore = recordedSummaryCalls.size
             val quotaCountBefore = recordedQuotaCalls.size
             actions.onRefreshUsage()
@@ -1618,14 +1668,151 @@ class UsageParityTest {
             assertEquals(quotaCountBefore + 1, recordedQuotaCalls.size)
             assertTrue(recordedQuotaCalls.last().second.forceRefresh)
 
-            // 4. onRefreshUsageQuotas force-refreshes quotas ONLY (never re-queries summary)
+            // 8. onRefreshUsageQuotas force-refreshes quotas ONLY (never re-queries summary)
             actions.onRefreshUsageQuotas()
             assertEquals(summaryCountBefore + 1, recordedSummaryCalls.size)
             assertEquals(quotaCountBefore + 2, recordedQuotaCalls.size)
             assertTrue(recordedQuotaCalls.last().second.forceRefresh)
 
+            // 9. Closing drawer sets usageQuotasDrawerOpen=false and stops onRefreshUsage from querying quotas
+            actions.onCloseUsageQuotasDrawer()
+            assertFalse(vm.uiState.value.usageQuotasDrawerOpen)
+            val quotaCountAfterClose = recordedQuotaCalls.size
+            val summaryCountAfterClose = recordedSummaryCalls.size
+            actions.onRefreshUsage()
+            assertEquals(summaryCountAfterClose + 1, recordedSummaryCalls.size)
+            assertEquals(quotaCountAfterClose, recordedQuotaCalls.size)
+
+            // 10. Navigating away from Usage (selectTab / detail routes) resets usageQuotasDrawerOpen=false
+            actions.onOpenUsageQuotasDrawer()
+            assertTrue(vm.uiState.value.usageQuotasDrawerOpen)
+            actions.onSelectTab(MainTab.SESSIONS)
+            assertEquals(MainTab.SESSIONS, vm.uiState.value.currentTab)
+            assertFalse(vm.uiState.value.usageQuotasDrawerOpen)
+
+            actions.onOpenUsage()
+            actions.onOpenUsageQuotasDrawer()
+            assertTrue(vm.uiState.value.usageQuotasDrawerOpen)
+            actions.onOpenApprovals()
+            assertFalse(vm.uiState.value.usageQuotasDrawerOpen)
+
             vm.close()
         }
+
+    @Test
+    fun `computeUsageQuotasAlertTone surfaces exhausted and warning dots and ignores healthy or elapsed reset_pending`() {
+        val nowMs = 1_765_843_200_000L // 2026-12-16T00:00:00Z
+        val fetchedBeforeReset = io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs - 30 * 60_000L)
+        val elapsedResetIso = io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs - 5 * 60_000L)
+        val futureResetIso = io.github.xinghe98.skein.platform.IsoTimeParser.formatEpochMillis(nowMs + 45 * 60_000L)
+
+        // Empty list -> null
+        assertNull(computeUsageQuotasAlertTone(emptyList(), "", nowMs))
+
+        // Healthy & unlimited -> null
+        val healthyEntry = UsageQuotaEntry(
+            id = "h1:codex",
+            harness = ProtocolConstants.HARNESS_CODEX,
+            status = ProtocolConstants.QUOTA_STATUS_READY,
+            fetchedAt = fetchedBeforeReset,
+            windows = listOf(
+                UsageQuotaWindow(
+                    id = "5h",
+                    hasPercent = true,
+                    usedPercent = 30.0,
+                    remainingPercent = 70.0,
+                    resetsAt = futureResetIso,
+                    status = ProtocolConstants.QUOTA_WINDOW_OK,
+                ),
+                UsageQuotaWindow(
+                    id = "bonus",
+                    unlimited = true,
+                    status = ProtocolConstants.QUOTA_WINDOW_OK,
+                ),
+            ),
+        )
+        assertNull(computeUsageQuotasAlertTone(listOf(healthyEntry), "", nowMs))
+
+        // Warning window -> "warning"
+        val warningEntry = UsageQuotaEntry(
+            id = "h1:omp",
+            harness = ProtocolConstants.HARNESS_OMP,
+            status = ProtocolConstants.QUOTA_STATUS_READY,
+            fetchedAt = fetchedBeforeReset,
+            windows = listOf(
+                UsageQuotaWindow(
+                    id = "5h",
+                    hasPercent = true,
+                    usedPercent = 85.0,
+                    remainingPercent = 15.0,
+                    resetsAt = futureResetIso,
+                    status = ProtocolConstants.QUOTA_WINDOW_WARNING,
+                ),
+            ),
+        )
+        assertEquals(
+            ProtocolConstants.QUOTA_WINDOW_WARNING,
+            computeUsageQuotasAlertTone(listOf(healthyEntry, warningEntry), "", nowMs),
+        )
+
+        // Exhausted window -> "exhausted" (takes precedence over warning)
+        val exhaustedEntry = UsageQuotaEntry(
+            id = "h1:agy",
+            harness = ProtocolConstants.HARNESS_AGY,
+            status = ProtocolConstants.QUOTA_STATUS_READY,
+            fetchedAt = fetchedBeforeReset,
+            windows = listOf(
+                UsageQuotaWindow(
+                    id = "5h",
+                    hasPercent = true,
+                    usedPercent = 100.0,
+                    remainingPercent = 0.0,
+                    resetsAt = futureResetIso,
+                    status = ProtocolConstants.QUOTA_WINDOW_EXHAUSTED,
+                ),
+            ),
+        )
+        assertEquals(
+            ProtocolConstants.QUOTA_WINDOW_EXHAUSTED,
+            computeUsageQuotasAlertTone(listOf(healthyEntry, warningEntry, exhaustedEntry), "", nowMs),
+        )
+
+        // Active harness filter scopes alert tone strictly to matching visible harness
+        assertNull(
+            computeUsageQuotasAlertTone(
+                entries = listOf(healthyEntry, warningEntry, exhaustedEntry),
+                harnessFilter = ProtocolConstants.HARNESS_CODEX,
+                nowEpochMs = nowMs,
+            ),
+        )
+        assertEquals(
+            ProtocolConstants.QUOTA_WINDOW_WARNING,
+            computeUsageQuotasAlertTone(
+                entries = listOf(healthyEntry, warningEntry, exhaustedEntry),
+                harnessFilter = ProtocolConstants.HARNESS_OMP,
+                nowEpochMs = nowMs,
+            ),
+        )
+
+        // Elapsed exhausted/warning windows flip to reset_pending -> null (no stale red/amber dot)
+        val elapsedExhaustedEntry = UsageQuotaEntry(
+            id = "h1:codex-elapsed",
+            harness = ProtocolConstants.HARNESS_CODEX,
+            status = ProtocolConstants.QUOTA_STATUS_READY,
+            fetchedAt = fetchedBeforeReset,
+            windows = listOf(
+                UsageQuotaWindow(
+                    id = "5h",
+                    hasPercent = true,
+                    usedPercent = 100.0,
+                    remainingPercent = 0.0,
+                    resetsAt = elapsedResetIso,
+                    status = ProtocolConstants.QUOTA_WINDOW_EXHAUSTED,
+                ),
+            ),
+        )
+        assertNull(computeUsageQuotasAlertTone(listOf(elapsedExhaustedEntry), "", nowMs))
+    }
 
     @Test
     fun `applyElapsedQuotaResets mirrors Go ApplyElapsedQuotaResets without fabricating 100 percent`() {
@@ -1840,12 +2027,17 @@ class UsageParityTest {
         assertEquals("Claude & GPT Models", resolveQuotaGroupLabel("Claude and GPT models", "en-US"))
         assertEquals("Claude 与 GPT 模型", resolveQuotaGroupLabel("Claude and GPT models", "zh-CN"))
         assertEquals("Claude 与 GPT 模型", resolveQuotaGroupLabel("Claude & GPT Models", "zh-CN"))
+        assertEquals("Standard", resolveQuotaGroupLabel("Standard", "en-US"))
+        assertEquals("标准模型", resolveQuotaGroupLabel("Standard", "zh-CN"))
+        assertEquals("Droid Core", resolveQuotaGroupLabel("Droid Core", "en-US"))
+        assertEquals("Droid Core", resolveQuotaGroupLabel("Droid Core", "zh-CN"))
         assertEquals("Custom Pool", resolveQuotaGroupLabel("Custom Pool", "zh-CN"))
 
         assertEquals("codex login", quotaAuthLoginCommand(ProtocolConstants.HARNESS_CODEX))
         assertEquals("agy login", quotaAuthLoginCommand(ProtocolConstants.HARNESS_AGY))
         assertEquals("omp login", quotaAuthLoginCommand(ProtocolConstants.HARNESS_OMP))
-        assertEquals("", quotaAuthLoginCommand(ProtocolConstants.HARNESS_DROID))
+        assertEquals("droid", quotaAuthLoginCommand(ProtocolConstants.HARNESS_DROID))
+        assertEquals("", quotaAuthLoginCommand(ProtocolConstants.HARNESS_OPENCODE))
     }
 
     @Test
@@ -1871,6 +2063,8 @@ class UsageParityTest {
             SkeinStr.usage_quota_age_days,
             SkeinStr.usage_quota_group_gemini,
             SkeinStr.usage_quota_group_claude_gpt,
+            SkeinStr.usage_quota_group_standard,
+            SkeinStr.usage_quota_group_droid_core,
             SkeinStr.usage_quota_window_5h,
             SkeinStr.usage_quota_window_weekly,
             SkeinStr.usage_quota_window_monthly,
@@ -1898,8 +2092,13 @@ class UsageParityTest {
             SkeinStr.usage_quota_reset_credits,
             SkeinStr.usage_quota_unsupported_footnote,
             SkeinStr.usage_quota_empty_windows,
+            SkeinStr.usage_quota_drawer_btn,
+            SkeinStr.usage_quota_drawer_cd,
+            SkeinStr.usage_quota_filter_active,
+            SkeinStr.usage_quota_show_all,
+            SkeinStr.usage_quota_empty,
         )
-        assertEquals(47, keys.size)
+        assertEquals(54, keys.size)
         keys.forEach { key ->
             val en = SkeinStringCatalog.raw("en-US", key)
             val zh = SkeinStringCatalog.raw("zh-CN", key)
@@ -1912,5 +2111,7 @@ class UsageParityTest {
         assertEquals("缓存 · 5分钟前", SkeinStringCatalog.resolve("zh-CN", SkeinStr.usage_quota_stale_with_age, "5分钟前"))
         assertEquals("Copied codex login", SkeinStringCatalog.resolve("en-US", SkeinStr.usage_quota_copied_cmd, "codex login"))
         assertEquals("已复制 codex login", SkeinStringCatalog.resolve("zh-CN", SkeinStr.usage_quota_copied_cmd, "codex login"))
+        assertEquals("Filtered: Codex", SkeinStringCatalog.resolve("en-US", SkeinStr.usage_quota_filter_active, "Codex"))
+        assertEquals("当前筛选：Codex", SkeinStringCatalog.resolve("zh-CN", SkeinStr.usage_quota_filter_active, "Codex"))
     }
 }

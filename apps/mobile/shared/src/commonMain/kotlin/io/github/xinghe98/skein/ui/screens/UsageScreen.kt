@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -36,17 +38,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -543,10 +551,56 @@ fun partitionUsageQuotaEntries(visible: List<UsageQuotaEntry>): UsageQuotaPartit
     )
 }
 
+/**
+ * Evaluates already-cached/live visible quota windows (applying [filterUsageQuotaEntries] and
+ * [applyElapsedQuotaResets] for wall-clock honesty) and returns:
+ * - `"exhausted"` when any visible non-elapsed window is [ProtocolConstants.QUOTA_WINDOW_EXHAUSTED]
+ * - `"warning"` when no window is exhausted and at least one visible window is [ProtocolConstants.QUOTA_WINDOW_WARNING]
+ * - `null` otherwise (healthy, unlimited, reset_pending, unknown, or no windows).
+ */
+fun computeUsageQuotasAlertTone(
+    entries: List<UsageQuotaEntry>,
+    harnessFilter: String = "",
+    nowEpochMs: Long = currentEpochMillis(),
+): String? {
+    if (entries.isEmpty()) return null
+    val (visibleEntries, _) = filterUsageQuotaEntries(entries, harnessFilter)
+    if (visibleEntries.isEmpty()) return null
+    var hasWarning = false
+    for (entry in visibleEntries) {
+        if (entry.windows.isEmpty()) continue
+        val effectiveWindows = applyElapsedQuotaResets(
+            windows = entry.windows,
+            fetchedAtIso = entry.fetchedAt,
+            nowEpochMs = nowEpochMs,
+        )
+        for (window in effectiveWindows) {
+            val rawStatus = window.status.trim().lowercase()
+            val isResetPending = rawStatus == ProtocolConstants.QUOTA_WINDOW_RESET_PENDING ||
+                !window.notReadSince.isNullOrBlank()
+            if (isResetPending || window.unlimited) continue
+            val remainingPct = resolveQuotaRemainingPercent(window, isResetPending = false)
+            val effectiveStatus = when {
+                rawStatus.isNotEmpty() -> rawStatus
+                !window.hasPercent -> ProtocolConstants.QUOTA_WINDOW_UNKNOWN
+                remainingPct <= 0.0 -> ProtocolConstants.QUOTA_WINDOW_EXHAUSTED
+                remainingPct <= 20.0 -> ProtocolConstants.QUOTA_WINDOW_WARNING
+                else -> ProtocolConstants.QUOTA_WINDOW_OK
+            }
+            when (effectiveStatus) {
+                ProtocolConstants.QUOTA_WINDOW_EXHAUSTED -> return ProtocolConstants.QUOTA_WINDOW_EXHAUSTED
+                ProtocolConstants.QUOTA_WINDOW_WARNING -> hasWarning = true
+            }
+        }
+    }
+    return if (hasWarning) ProtocolConstants.QUOTA_WINDOW_WARNING else null
+}
+
 internal fun quotaAuthLoginCommand(harness: String): String = when (harness.trim().lowercase()) {
     ProtocolConstants.HARNESS_CODEX -> "codex login"
     ProtocolConstants.HARNESS_AGY, "antigravity" -> "agy login"
     ProtocolConstants.HARNESS_OMP -> "omp login"
+    ProtocolConstants.HARNESS_DROID -> "droid"
     else -> ""
 }
 
@@ -556,6 +610,8 @@ internal fun resolveQuotaGroupLabel(rawGroup: String, localeTag: String): String
         "gemini models" -> SkeinStringCatalog.resolve(localeTag, SkeinStr.usage_quota_group_gemini)
         "claude and gpt models", "claude & gpt models" ->
             SkeinStringCatalog.resolve(localeTag, SkeinStr.usage_quota_group_claude_gpt)
+        "standard" -> SkeinStringCatalog.resolve(localeTag, SkeinStr.usage_quota_group_standard)
+        "droid core" -> SkeinStringCatalog.resolve(localeTag, SkeinStr.usage_quota_group_droid_core)
         else -> trimmed
     }
 }
@@ -601,19 +657,28 @@ fun UsageScreen(
         partitionUsageQuotaEntries(visibleQuotaEntries)
     }
     val quotasRefreshing = uiState.usageQuotasLoading || uiState.usageQuotas?.refreshing == true
-    val showQuotaSection = uiState.usageQuotas != null ||
-        uiState.usageQuotasLoading ||
-        !uiState.usageQuotasError.isNullOrBlank()
     var quotaNowEpochMs by remember { mutableStateOf(currentEpochMillis()) }
     LaunchedEffect(uiState.usageQuotas) {
         quotaNowEpochMs = currentEpochMillis()
     }
-    LaunchedEffect(showQuotaSection) {
-        if (!showQuotaSection) return@LaunchedEffect
+    LaunchedEffect(uiState.usageQuotasDrawerOpen) {
+        if (!uiState.usageQuotasDrawerOpen) return@LaunchedEffect
+        quotaNowEpochMs = currentEpochMillis()
         while (true) {
             delay(30_000L)
             quotaNowEpochMs = currentEpochMillis()
         }
+    }
+    val quotaAlertTone = remember(
+        uiState.usageQuotas,
+        uiState.usageHarnessFilter,
+        quotaNowEpochMs,
+    ) {
+        computeUsageQuotasAlertTone(
+            entries = uiState.usageQuotas?.entries.orEmpty(),
+            harnessFilter = uiState.usageHarnessFilter,
+            nowEpochMs = quotaNowEpochMs,
+        )
     }
     var quotaRailExpanded by rememberSaveable { mutableStateOf(false) }
     val clipboard = rememberPlatformClipboard()
@@ -647,11 +712,22 @@ fun UsageScreen(
                     title = skeinString(SkeinStr.usage_title),
                     subtitle = skeinString(SkeinStr.usage_subtitle),
                     actions = {
-                        UsageRefreshHeaderButton(
-                            loading = uiState.usageLoading,
-                            enabled = !uiState.isUsageRefreshLocked,
-                            onRefresh = actions.onRefreshUsage,
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            UsageQuotasDrawerButton(
+                                refreshing = quotasRefreshing,
+                                alertTone = quotaAlertTone,
+                                reducedMotion = reducedMotion,
+                                onClick = actions.onOpenUsageQuotasDrawer,
+                            )
+                            UsageRefreshHeaderButton(
+                                loading = uiState.usageLoading,
+                                enabled = !uiState.isUsageRefreshLocked,
+                                onRefresh = actions.onRefreshUsage,
+                            )
+                        }
                     },
                 )
             }
@@ -734,219 +810,6 @@ fun UsageScreen(
                                 ),
                             )
                         }
-                    }
-                }
-            }
-
-            // Subscription Quotas (rendered above local usage empty state & KPIs so live remaining
-            // quotas stay visible even when local session turn counts are zero)
-            if (showQuotaSection) {
-                item(key = "usage-quotas-hdr") {
-                    val refreshDesc = skeinString(SkeinStr.usage_quota_refresh_btn)
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        SkeinSectionHeader(
-                            title = skeinString(SkeinStr.usage_quota_section_title),
-                            count = quotaPartition.active.size.takeIf { it > 0 },
-                            trailing = {
-                                IconButton(
-                                    onClick = actions.onRefreshUsageQuotas,
-                                    enabled = !uiState.isUsageRefreshLocked && !quotasRefreshing,
-                                    modifier = Modifier.size(48.dp),
-                                ) {
-                                    if (quotasRefreshing) {
-                                        if (reducedMotion) {
-                                            CircularProgressIndicator(
-                                                progress = { 1f / 3f },
-                                                modifier = Modifier
-                                                    .size(14.dp)
-                                                    .semantics { contentDescription = refreshDesc },
-                                                strokeWidth = 1.6.dp,
-                                                color = colors.activeControlTint,
-                                                trackColor = tokens.sliderTrackBg,
-                                            )
-                                        } else {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier
-                                                    .size(14.dp)
-                                                    .semantics { contentDescription = refreshDesc },
-                                                strokeWidth = 1.6.dp,
-                                                color = colors.activeControlTint,
-                                                trackColor = tokens.sliderTrackBg,
-                                            )
-                                        }
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Refresh,
-                                            contentDescription = refreshDesc,
-                                            tint = if (!uiState.isUsageRefreshLocked) {
-                                                colors.textMuted
-                                            } else {
-                                                colors.textMuted.copy(alpha = 0.45f)
-                                            },
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                            },
-                        )
-                        Text(
-                            text = skeinString(SkeinStr.usage_quota_provenance),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textMuted,
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                        )
-                    }
-                }
-
-                val quotaError = uiState.usageQuotasError
-                if (!quotaError.isNullOrBlank() && visibleQuotaEntries.isEmpty()) {
-                    item(key = "usage-quotas-error") {
-                        SkeinOutlinedCard(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            containerColor = lerp(SkeinTheme.cardBg, tokens.statusFailed, 0.12f),
-                            borderColor = tokens.statusFailed.copy(alpha = 0.45f),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Space2),
-                            ) {
-                                Text(
-                                    text = skeinString(SkeinStr.usage_quota_error_prefix, quotaError),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.text,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = actions.onRefreshUsageQuotas,
-                                    enabled = !uiState.isUsageRefreshLocked && !quotasRefreshing,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Text(
-                                        text = skeinString(SkeinStr.usage_quota_retry),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (!uiState.isUsageRefreshLocked && !quotasRefreshing) {
-                                            colors.activeControlTint
-                                        } else {
-                                            colors.textMuted
-                                        },
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } else if (uiState.usageQuotasLoading && visibleQuotaEntries.isEmpty() && unsupportedQuotaHarnesses.isEmpty()) {
-                    item(key = "usage-quotas-loading") {
-                        SkeinOutlinedCard(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Space3),
-                            ) {
-                                BraidedThinkingIndicator(
-                                    color = colors.activeControlTint,
-                                    modifier = Modifier.size(width = 18.dp, height = 12.dp),
-                                )
-                                Text(
-                                    text = skeinString(SkeinStr.usage_quota_loading),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textMuted,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Unified Quiet Ledger for all active quota entries
-                if (quotaPartition.active.isNotEmpty()) {
-                    item(key = "usage-quotas-ledger") {
-                        SkeinOutlinedCard(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            contentSpacing = 12.dp,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        ) {
-                            quotaPartition.active.forEachIndexed { idx, entry ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        thickness = 0.5.dp,
-                                        color = tokens.hairlineBorder,
-                                    )
-                                }
-                                UsageQuotaLedgerEntry(
-                                    entry = entry,
-                                    showHostBadge = uiState.hosts.size > 1 && entry.hostName.isNotBlank(),
-                                    nowEpochMs = quotaNowEpochMs,
-                                    reducedMotion = reducedMotion,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Compact Status Rail with Progressive Disclosure (auth_required / error with 0 windows)
-                if (quotaPartition.rail.isNotEmpty()) {
-                    item(key = "usage-quotas-rail") {
-                        UsageQuotaStatusRailCard(
-                            railEntries = quotaPartition.rail,
-                            hasActiveEntries = quotaPartition.active.isNotEmpty(),
-                            expanded = quotaRailExpanded,
-                            onToggleExpanded = { quotaRailExpanded = !quotaRailExpanded },
-                            showHostBadge = uiState.hosts.size > 1,
-                            retryEnabled = !uiState.isUsageRefreshLocked && !quotasRefreshing,
-                            onRetry = actions.onRefreshUsageQuotas,
-                            onCopyLoginCommand = { cmd ->
-                                clipboard.copyText("quota_login_cmd", cmd)
-                                actions.onShowToast(
-                                    UiMessageSpec.StringKeySpec(SkeinStr.usage_quota_copied_cmd, listOf(cmd)),
-                                    SkeinToastTone.SUCCESS,
-                                )
-                            },
-                            reducedMotion = reducedMotion,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                        )
-                    }
-                }
-
-                // Explicit Notice Card when filtered directly to unsupported / unavailable harnesses
-                if (quotaPartition.notices.isNotEmpty()) {
-                    item(key = "usage-quotas-notices") {
-                        UsageQuotaNoticesCard(
-                            noticeEntries = quotaPartition.notices,
-                            showHostBadge = uiState.hosts.size > 1,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                        )
-                    }
-                }
-
-                if (unsupportedQuotaHarnesses.isNotEmpty()) {
-                    item(key = "usage-quotas-unsupported-footnote") {
-                        val localeTag = LocalSkeinLocale.current
-                        val separator = if (SkeinStringCatalog.isChineseLocale(localeTag)) "、" else ", "
-                        val names = unsupportedQuotaHarnesses.joinToString(separator) { harnessShortName(it) }
-                        Text(
-                            text = skeinString(SkeinStr.usage_quota_unsupported_footnote, names),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textMuted,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
-                        )
                     }
                 }
             }
@@ -1180,6 +1043,467 @@ fun UsageScreen(
         }
 
         SkeinStatusBarScrim(scrolled = scrolled, color = SkeinTheme.paneCanvas)
+
+        if (uiState.usageQuotasDrawerOpen) {
+            UsageQuotasDrawerSheet(
+                uiState = uiState,
+                actions = actions,
+                visibleQuotaEntries = visibleQuotaEntries,
+                unsupportedQuotaHarnesses = unsupportedQuotaHarnesses,
+                quotaPartition = quotaPartition,
+                quotasRefreshing = quotasRefreshing,
+                quotaNowEpochMs = quotaNowEpochMs,
+                quotaRailExpanded = quotaRailExpanded,
+                onToggleQuotaRailExpanded = { quotaRailExpanded = !quotaRailExpanded },
+                onCopyLoginCommand = { cmd ->
+                    clipboard.copyText("quota_login_cmd", cmd)
+                    actions.onShowToast(
+                        UiMessageSpec.StringKeySpec(SkeinStr.usage_quota_copied_cmd, listOf(cmd)),
+                        SkeinToastTone.SUCCESS,
+                    )
+                },
+                reducedMotion = reducedMotion,
+            )
+        }
+    }
+}
+
+/**
+ * Compact header trigger for the on-demand Subscription Quotas bottom sheet.
+ * Wraps a `32.dp`-tall pill inside a `>=48.dp` accessible touch target and displays a subtle
+ * `6.dp` status dot only when already-cached/live quota windows report warning or exhaustion.
+ */
+@Composable
+private fun UsageQuotasDrawerButton(
+    refreshing: Boolean,
+    alertTone: String?,
+    reducedMotion: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val interactionSource = remember { MutableInteractionSource() }
+    val openCd = skeinString(SkeinStr.usage_quota_drawer_cd)
+
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .widthIn(min = 48.dp)
+            .clip(CircleShape)
+            .semantics { contentDescription = openCd }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                role = Role.Button,
+                onClickLabel = openCd,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier.height(32.dp),
+            shape = CircleShape,
+            color = SkeinTheme.cardBg,
+            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (refreshing) {
+                    if (reducedMotion) {
+                        CircularProgressIndicator(
+                            progress = { 1f / 3f },
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.6.dp,
+                            color = colors.activeControlTint,
+                            trackColor = tokens.sliderTrackBg,
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.6.dp,
+                            color = colors.activeControlTint,
+                            trackColor = tokens.sliderTrackBg,
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.DataUsage,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Text(
+                    text = skeinString(SkeinStr.usage_quota_drawer_btn),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.text,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                val dotColor = when (alertTone) {
+                    ProtocolConstants.QUOTA_WINDOW_EXHAUSTED -> tokens.statusFailed
+                    ProtocolConstants.QUOTA_WINDOW_WARNING -> tokens.statusApproval
+                    else -> null
+                }
+                if (dotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * On-demand Material 3 bottom sheet drawer presenting Subscription Quotas across connected hosts.
+ * Uses deterministic bounded scrolling height so short and long quota lists both frame cleanly
+ * without collapsing or overflowing off-screen.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UsageQuotasDrawerSheet(
+    uiState: SkeinUiState,
+    actions: SkeinUiActions,
+    visibleQuotaEntries: List<UsageQuotaEntry>,
+    unsupportedQuotaHarnesses: List<String>,
+    quotaPartition: UsageQuotaPartition,
+    quotasRefreshing: Boolean,
+    quotaNowEpochMs: Long,
+    quotaRailExpanded: Boolean,
+    onToggleQuotaRailExpanded: () -> Unit,
+    onCopyLoginCommand: (String) -> Unit,
+    reducedMotion: Boolean,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val refreshDesc = skeinString(SkeinStr.usage_quota_refresh_btn)
+    val activeFilterSummary = remember(
+        uiState.usageHarnessFilter,
+        uiState.usageHostFilter,
+        uiState.hosts,
+    ) {
+        buildList {
+            if (uiState.usageHarnessFilter.isNotBlank()) {
+                add(harnessShortName(uiState.usageHarnessFilter))
+            }
+            if (uiState.usageHostFilter.isNotBlank()) {
+                val hostLabel = uiState.hosts
+                    .firstOrNull { it.host.id == uiState.usageHostFilter }
+                    ?.let { it.host.name.ifBlank { it.host.id } }
+                    ?: uiState.usageHostFilter
+                add(hostLabel)
+            }
+        }.joinToString(" · ")
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = actions.onCloseUsageQuotasDrawer,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        containerColor = SkeinTheme.sheetBg,
+        contentColor = colors.text,
+        scrimColor = tokens.backdropScrim,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.borderControl.copy(alpha = 0.7f)) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+        ) {
+            // Sticky Sheet Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = skeinString(SkeinStr.usage_quota_section_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = skeinString(SkeinStr.usage_quota_provenance),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = actions.onRefreshUsageQuotas,
+                    enabled = !uiState.isUsageRefreshLocked && !quotasRefreshing,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    if (quotasRefreshing) {
+                        if (reducedMotion) {
+                            CircularProgressIndicator(
+                                progress = { 1f / 3f },
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .semantics { contentDescription = refreshDesc },
+                                strokeWidth = 1.6.dp,
+                                color = colors.activeControlTint,
+                                trackColor = tokens.sliderTrackBg,
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .semantics { contentDescription = refreshDesc },
+                                strokeWidth = 1.6.dp,
+                                color = colors.activeControlTint,
+                                trackColor = tokens.sliderTrackBg,
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = refreshDesc,
+                            tint = if (!uiState.isUsageRefreshLocked) {
+                                colors.textMuted
+                            } else {
+                                colors.textMuted.copy(alpha = 0.45f)
+                            },
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = actions.onCloseUsageQuotasDrawer,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = skeinString(SkeinStr.common_close),
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+
+            // Active Filter Context Strip
+            if (activeFilterSummary.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surfaceInset)
+                        .heightIn(min = 48.dp)
+                        .padding(start = 16.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = skeinString(SkeinStr.usage_quota_filter_active, activeFilterSummary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            if (uiState.usageHarnessFilter.isNotBlank()) {
+                                actions.onSelectUsageHarness("")
+                            }
+                            if (uiState.usageHostFilter.isNotBlank()) {
+                                actions.onSelectUsageHost("")
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.usage_quota_show_all),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.activeControlTint,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+            }
+
+            // Scrollable Sheet Body
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .heightIn(max = 560.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val quotaError = uiState.usageQuotasError
+                if (!quotaError.isNullOrBlank() && visibleQuotaEntries.isEmpty()) {
+                    item(key = "usage-quotas-error") {
+                        SkeinOutlinedCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            containerColor = lerp(SkeinTheme.cardBg, tokens.statusFailed, 0.12f),
+                            borderColor = tokens.statusFailed.copy(alpha = 0.45f),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Space2),
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.usage_quota_error_prefix, quotaError),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.text,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = actions.onRefreshUsageQuotas,
+                                    enabled = !uiState.isUsageRefreshLocked && !quotasRefreshing,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(
+                                        text = skeinString(SkeinStr.usage_quota_retry),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (!uiState.isUsageRefreshLocked && !quotasRefreshing) {
+                                            colors.activeControlTint
+                                        } else {
+                                            colors.textMuted
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (uiState.usageQuotasLoading && visibleQuotaEntries.isEmpty() && unsupportedQuotaHarnesses.isEmpty()) {
+                    item(key = "usage-quotas-loading") {
+                        SkeinOutlinedCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Space3),
+                            ) {
+                                BraidedThinkingIndicator(
+                                    color = colors.activeControlTint,
+                                    modifier = Modifier.size(width = 18.dp, height = 12.dp),
+                                )
+                                Text(
+                                    text = skeinString(SkeinStr.usage_quota_loading),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textMuted,
+                                )
+                            }
+                        }
+                    }
+                } else if (visibleQuotaEntries.isEmpty() && unsupportedQuotaHarnesses.isEmpty()) {
+                    item(key = "usage-quotas-empty") {
+                        SkeinOutlinedCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.usage_quota_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textMuted,
+                            )
+                        }
+                    }
+                }
+
+                // Unified Quiet Ledger for all active quota entries
+                if (quotaPartition.active.isNotEmpty()) {
+                    item(key = "usage-quotas-ledger") {
+                        SkeinOutlinedCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentSpacing = 12.dp,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            quotaPartition.active.forEachIndexed { idx, entry ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = tokens.hairlineBorder,
+                                    )
+                                }
+                                UsageQuotaLedgerEntry(
+                                    entry = entry,
+                                    showHostBadge = uiState.hosts.size > 1 && entry.hostName.isNotBlank(),
+                                    nowEpochMs = quotaNowEpochMs,
+                                    reducedMotion = reducedMotion,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Compact Status Rail with Progressive Disclosure (auth_required / error with 0 windows)
+                if (quotaPartition.rail.isNotEmpty()) {
+                    item(key = "usage-quotas-rail") {
+                        UsageQuotaStatusRailCard(
+                            railEntries = quotaPartition.rail,
+                            hasActiveEntries = quotaPartition.active.isNotEmpty(),
+                            expanded = quotaRailExpanded,
+                            onToggleExpanded = onToggleQuotaRailExpanded,
+                            showHostBadge = uiState.hosts.size > 1,
+                            retryEnabled = !uiState.isUsageRefreshLocked && !quotasRefreshing,
+                            onRetry = actions.onRefreshUsageQuotas,
+                            onCopyLoginCommand = onCopyLoginCommand,
+                            reducedMotion = reducedMotion,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
+                // Explicit Notice Card when filtered directly to unsupported / unavailable harnesses
+                if (quotaPartition.notices.isNotEmpty()) {
+                    item(key = "usage-quotas-notices") {
+                        UsageQuotaNoticesCard(
+                            noticeEntries = quotaPartition.notices,
+                            showHostBadge = uiState.hosts.size > 1,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
+                if (unsupportedQuotaHarnesses.isNotEmpty()) {
+                    item(key = "usage-quotas-unsupported-footnote") {
+                        val localeTag = LocalSkeinLocale.current
+                        val separator = if (SkeinStringCatalog.isChineseLocale(localeTag)) "、" else ", "
+                        val names = unsupportedQuotaHarnesses.joinToString(separator) { harnessShortName(it) }
+                        Text(
+                            text = skeinString(SkeinStr.usage_quota_unsupported_footnote, names),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

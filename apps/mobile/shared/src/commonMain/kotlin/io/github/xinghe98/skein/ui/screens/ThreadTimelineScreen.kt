@@ -149,7 +149,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -477,6 +479,59 @@ internal fun replaceAutocompleteToken(
     val before = composerText.substring(0, safeStart)
     val after = composerText.substring(safeEnd)
     return "$before$replacement$after"
+}
+
+internal fun replaceAutocompleteTokenValue(
+    value: TextFieldValue,
+    activeTrigger: AutocompleteTrigger,
+    replacement: String,
+): TextFieldValue? {
+    if (activeTrigger.kind == AutocompleteKind.NONE) return null
+    val text = value.text
+    val safeStart = activeTrigger.tokenStart.coerceIn(0, text.length)
+    val safeEnd = activeTrigger.tokenEnd.coerceIn(safeStart, text.length)
+    val before = text.substring(0, safeStart)
+    val after = text.substring(safeEnd)
+    val nextText = "$before$replacement$after"
+    val nextCursor = (safeStart + replacement.length).coerceIn(0, nextText.length)
+    return TextFieldValue(
+        text = nextText,
+        selection = TextRange(nextCursor),
+        composition = null,
+    )
+}
+
+internal fun insertAtMentionTokenValue(value: TextFieldValue): TextFieldValue {
+    val text = value.text
+    val safeStart = minOf(value.selection.start, value.selection.end).coerceIn(0, text.length)
+    val safeEnd = maxOf(value.selection.start, value.selection.end).coerceIn(safeStart, text.length)
+    val before = text.substring(0, safeStart)
+    val after = text.substring(safeEnd)
+    val needsLeadingSpace = before.isNotEmpty() && !before.last().isWhitespace()
+    val insertion = if (needsLeadingSpace) " @" else "@"
+    val nextText = "$before$insertion$after"
+    val nextCursor = (safeStart + insertion.length).coerceIn(0, nextText.length)
+    return TextFieldValue(
+        text = nextText,
+        selection = TextRange(nextCursor),
+        composition = null,
+    )
+}
+
+internal fun insertSlashCommandTokenValue(value: TextFieldValue): TextFieldValue {
+    val text = value.text
+    if (text.startsWith("/")) return value
+    val nextText = "/$text"
+    val nextCursor = if (text.isEmpty()) {
+        1
+    } else {
+        (maxOf(value.selection.start, value.selection.end) + 1).coerceIn(1, nextText.length)
+    }
+    return TextFieldValue(
+        text = nextText,
+        selection = TextRange(nextCursor),
+        composition = null,
+    )
 }
 
 internal fun isToolCallActive(status: String): Boolean =
@@ -2558,8 +2613,19 @@ fun ThreadWorkspaceScreen(
     var activeSheet by remember { mutableStateOf(ActiveComposerSheet.NONE) }
     var activeModal by remember { mutableStateOf(ActiveSessionModal.NONE) }
 
-    // Composer text, attachments & autocomplete dismissal
-    var composerText by rememberSaveable(session?.id ?: "draft") { mutableStateOf(draft?.prompt.orEmpty()) }
+    // Composer text + selection, attachments & autocomplete dismissal
+    var composerValue by rememberSaveable(
+        session?.id ?: "draft",
+        stateSaver = TextFieldValue.Saver,
+    ) {
+        val initialPrompt = draft?.prompt.orEmpty()
+        mutableStateOf(
+            TextFieldValue(
+                text = initialPrompt,
+                selection = TextRange(initialPrompt.length),
+            ),
+        )
+    }
     val composerAttachments = remember(session?.id ?: "draft") {
         mutableStateListOf<ContextAttachment>().apply {
             if (isDraftMode && draft != null) addAll(draft.attachments)
@@ -3390,8 +3456,11 @@ fun ThreadWorkspaceScreen(
                             }
 
                             // Telescoping Trays + Autocomplete + Floating Composer Dock
-                            val rawTrigger = remember(composerText) { detectAutocompleteTrigger(composerText) }
-                            val activeTrigger = if (dismissedAutocompleteText == composerText) {
+                            val rawTrigger = remember(composerValue.text, composerValue.selection) {
+                                val cursor = if (composerValue.selection.collapsed) composerValue.selection.end else 0
+                                detectAutocompleteTrigger(composerValue.text, cursor)
+                            }
+                            val activeTrigger = if (dismissedAutocompleteText == composerValue.text) {
                                 rawTrigger.copy(kind = AutocompleteKind.NONE)
                             } else {
                                 rawTrigger
@@ -3473,8 +3542,8 @@ fun ThreadWorkspaceScreen(
                                         } else {
                                             ""
                                         }
-                                        val nextText = replaceAutocompleteToken(
-                                            composerText = composerText,
+                                        val nextValue = replaceAutocompleteTokenValue(
+                                            value = composerValue,
                                             activeTrigger = activeTrigger,
                                             replacement = replacement,
                                         ) ?: return@ComposerAutocompleteTray
@@ -3486,27 +3555,27 @@ fun ThreadWorkspaceScreen(
                                                 ContextAttachment(kind = ProtocolConstants.ATTACHMENT_FILE, path = filePath),
                                             )
                                         }
-                                        composerText = nextText
+                                        composerValue = nextValue
                                         dismissedAutocompleteText = null
                                     },
                                     onSelectCommand = { cmd ->
-                                        val nextText = replaceAutocompleteToken(
-                                            composerText = composerText,
+                                        val nextValue = replaceAutocompleteTokenValue(
+                                            value = composerValue,
                                             activeTrigger = activeTrigger,
                                             replacement = "/${cmd.name} ",
                                         ) ?: return@ComposerAutocompleteTray
-                                        composerText = nextText
+                                        composerValue = nextValue
                                         dismissedAutocompleteText = null
                                     },
-                                    onDismiss = { dismissedAutocompleteText = composerText },
+                                    onDismiss = { dismissedAutocompleteText = composerValue.text },
                                     projectSessions = projectSessions,
                                     currentSessionId = sid,
                                     projectId = resolvedProjectId,
                                     peerPresences = uiState.peerPresences,
                                     worktrees = projectWorktrees,
                                     onSelectSession = { targetSession ->
-                                        val nextText = replaceAutocompleteToken(
-                                            composerText = composerText,
+                                        val nextValue = replaceAutocompleteTokenValue(
+                                            value = composerValue,
                                             activeTrigger = activeTrigger,
                                             replacement = "",
                                         ) ?: return@ComposerAutocompleteTray
@@ -3522,19 +3591,19 @@ fun ThreadWorkspaceScreen(
                                                 ),
                                             )
                                         }
-                                        composerText = nextText
+                                        composerValue = nextValue
                                         dismissedAutocompleteText = null
                                     },
                                     roles = resolvedHostState?.roles.orEmpty(),
                                     onSelectRole = { selectedRole ->
                                         val canonical = ModelRoleRules.canonicalRoleName(selectedRole.name)
                                         if (canonical.isNotEmpty()) {
-                                            val nextText = replaceAutocompleteToken(
-                                                composerText = composerText,
+                                            val nextValue = replaceAutocompleteTokenValue(
+                                                value = composerValue,
                                                 activeTrigger = activeTrigger,
                                                 replacement = "@$canonical ",
                                             ) ?: return@ComposerAutocompleteTray
-                                            composerText = nextText
+                                            composerValue = nextValue
                                             dismissedAutocompleteText = null
                                         }
                                     },
@@ -3575,7 +3644,7 @@ fun ThreadWorkspaceScreen(
                                 }
 
                                 ExplicitFourVerbComposer(
-                                    text = composerText,
+                                    value = composerValue,
                                     attachments = composerAttachments,
                                     attachmentError = attachmentError,
                                     mentionLookup = composerMentionLookup,
@@ -3602,9 +3671,11 @@ fun ThreadWorkspaceScreen(
                                     modelLabel = session.model,
                                     effort = session.reasoningEffort,
                                     contextUsage = sessionContextUsage,
-                                    onTextChanged = {
-                                        composerText = it
-                                        dismissedAutocompleteText = null
+                                    onValueChange = { next ->
+                                        if (next.text != composerValue.text) {
+                                            dismissedAutocompleteText = null
+                                        }
+                                        composerValue = next
                                     },
                                     onRemoveAttachment = { att -> composerAttachments.remove(att) },
                                     onDismissAttachmentError = { attachmentError = null },
@@ -3613,7 +3684,7 @@ fun ThreadWorkspaceScreen(
                                         activeSheet = ActiveComposerSheet.ATTACH
                                     },
                                     onSendOrSteer = {
-                                        val trimmed = composerText.trim()
+                                        val trimmed = composerValue.text.trim()
                                         if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
                                             focusManager.clearFocus(force = true)
                                             keyboardController?.hide()
@@ -3625,13 +3696,13 @@ fun ThreadWorkspaceScreen(
                                             )
                                             autoScrollController.onUserMessageSubmitted()
                                             actions.onSubmitComposerMessage(sid, trimmed, atts)
-                                            composerText = ""
+                                            composerValue = TextFieldValue("")
                                             composerAttachments.clear()
                                             attachmentError = null
                                         }
                                     },
                                     onInterruptAndSend = {
-                                        val trimmed = composerText.trim()
+                                        val trimmed = composerValue.text.trim()
                                         if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
                                             focusManager.clearFocus(force = true)
                                             keyboardController?.hide()
@@ -3643,13 +3714,13 @@ fun ThreadWorkspaceScreen(
                                             )
                                             autoScrollController.onUserMessageSubmitted()
                                             actions.onInterruptAndSend(sid, trimmed, atts)
-                                            composerText = ""
+                                            composerValue = TextFieldValue("")
                                             composerAttachments.clear()
                                             attachmentError = null
                                         }
                                     },
                                     onQueueTurn = {
-                                        val trimmed = composerText.trim()
+                                        val trimmed = composerValue.text.trim()
                                         if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
                                             focusManager.clearFocus(force = true)
                                             keyboardController?.hide()
@@ -3661,7 +3732,7 @@ fun ThreadWorkspaceScreen(
                                             )
                                             autoScrollController.onUserMessageSubmitted()
                                             actions.onQueueTurn(sid, trimmed, atts)
-                                            composerText = ""
+                                            composerValue = TextFieldValue("")
                                             composerAttachments.clear()
                                             attachmentError = null
                                         }
@@ -3758,7 +3829,7 @@ fun ThreadWorkspaceScreen(
                     projectName.ifBlank { skeinString(SkeinStr.workspace_kind_folder_badge) }
                 },
                 hasProjects = uiState.projects.isNotEmpty(),
-                composerText = composerText,
+                composerValue = composerValue,
                 attachments = composerAttachments,
                 attachmentError = attachmentError,
                 worktreeFiles = uiState.worktreeFiles[currentWorktreeId].orEmpty(),
@@ -3767,11 +3838,14 @@ fun ThreadWorkspaceScreen(
                 peerPresences = uiState.peerPresences,
                 worktrees = projectWorktrees,
                 dismissedAutocompleteText = dismissedAutocompleteText,
-                onDismissAutocomplete = { dismissedAutocompleteText = composerText },
-                onTextChanged = {
-                    composerText = it
-                    dismissedAutocompleteText = null
-                    actions.onUpdateDraftSession { d -> d.copy(prompt = it) }
+                onDismissAutocomplete = { dismissedAutocompleteText = composerValue.text },
+                onValueChange = { next ->
+                    val textChanged = next.text != composerValue.text
+                    composerValue = next
+                    if (textChanged) {
+                        dismissedAutocompleteText = null
+                        actions.onUpdateDraftSession { d -> d.copy(prompt = next.text) }
+                    }
                 },
                 onAddAttachment = { filePath ->
                     if (composerAttachments.none {
@@ -3808,7 +3882,7 @@ fun ThreadWorkspaceScreen(
                     activeSheet = ActiveComposerSheet.ATTACH
                 },
                 onSubmitDraft = {
-                    val trimmed = composerText.trim()
+                    val trimmed = composerValue.text.trim()
                     if (trimmed.isNotEmpty() || composerAttachments.isNotEmpty()) {
                         focusManager.clearFocus(force = true)
                         keyboardController?.hide()
@@ -3836,7 +3910,7 @@ fun ThreadWorkspaceScreen(
                             actions.onStartDraftSession(resolvedProject.hostId, resolvedProject.id, currentWorktreeId)
                         }
                         actions.onSubmitDraftSession(effectivePrompt, atts)
-                        composerText = ""
+                        composerValue = TextFieldValue("")
                         composerAttachments.clear()
                         attachmentError = null
                     }
@@ -3890,22 +3964,16 @@ fun ThreadWorkspaceScreen(
                     if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
                         actions.onRefreshPeers(resolvedHostId, resolvedProjectId)
                     }
-                    composerText = if (composerText.isEmpty() || composerText.last().isWhitespace()) {
-                        "$composerText@"
-                    } else {
-                        "$composerText @"
-                    }
+                    composerValue = insertAtMentionTokenValue(composerValue)
                     dismissedAutocompleteText = null
                     if (isDraftMode) {
-                        actions.onUpdateDraftSession { d -> d.copy(prompt = composerText) }
+                        actions.onUpdateDraftSession { d -> d.copy(prompt = composerValue.text) }
                     }
                 },
                 onInsertSlashCommand = {
                     if (session != null) {
                         actions.onRefreshSessionCommands(session.id)
-                        if (!composerText.startsWith("/")) {
-                            composerText = "/$composerText"
-                        }
+                        composerValue = insertSlashCommandTokenValue(composerValue)
                         dismissedAutocompleteText = null
                     }
                 },
@@ -6634,7 +6702,7 @@ private fun DraftWorkspaceContent(
     isMovingWorktree: Boolean = false,
     isCreatingWorktree: Boolean = false,
     movingBranchLabel: String = "",
-    composerText: String,
+    composerValue: TextFieldValue,
     attachments: List<ContextAttachment>,
     attachmentError: String?,
     worktreeFiles: List<String>,
@@ -6644,7 +6712,7 @@ private fun DraftWorkspaceContent(
     worktrees: List<WorktreeInfo>,
     dismissedAutocompleteText: String?,
     onDismissAutocomplete: () -> Unit,
-    onTextChanged: (String) -> Unit,
+    onValueChange: (TextFieldValue) -> Unit,
     onAddAttachment: (String) -> Unit,
     onAddSessionAttachment: (Session) -> Unit,
     onRemoveAttachment: (ContextAttachment) -> Unit,
@@ -6852,8 +6920,11 @@ private fun DraftWorkspaceContent(
             color = if (colors.isDark) colors.background else colors.surface,
         )
 
-        val rawTrigger = remember(composerText) { detectAutocompleteTrigger(composerText) }
-        val activeTrigger = if (dismissedAutocompleteText == composerText || rawTrigger.kind == AutocompleteKind.COMMANDS) {
+        val rawTrigger = remember(composerValue.text, composerValue.selection) {
+            val cursor = if (composerValue.selection.collapsed) composerValue.selection.end else 0
+            detectAutocompleteTrigger(composerValue.text, cursor)
+        }
+        val activeTrigger = if (dismissedAutocompleteText == composerValue.text || rawTrigger.kind == AutocompleteKind.COMMANDS) {
             rawTrigger.copy(kind = AutocompleteKind.NONE)
         } else {
             rawTrigger
@@ -6879,13 +6950,13 @@ private fun DraftWorkspaceContent(
                     } else {
                         ""
                     }
-                    val nextText = replaceAutocompleteToken(
-                        composerText = composerText,
+                    val nextValue = replaceAutocompleteTokenValue(
+                        value = composerValue,
                         activeTrigger = activeTrigger,
                         replacement = replacement,
                     ) ?: return@ComposerAutocompleteTray
                     onAddAttachment(filePath)
-                    onTextChanged(nextText)
+                    onValueChange(nextValue)
                 },
                 onSelectCommand = {},
                 onDismiss = onDismissAutocomplete,
@@ -6895,24 +6966,24 @@ private fun DraftWorkspaceContent(
                 peerPresences = peerPresences,
                 worktrees = worktrees,
                 onSelectSession = { targetSession ->
-                    val nextText = replaceAutocompleteToken(
-                        composerText = composerText,
+                    val nextValue = replaceAutocompleteTokenValue(
+                        value = composerValue,
                         activeTrigger = activeTrigger,
                         replacement = "",
                     ) ?: return@ComposerAutocompleteTray
                     onAddSessionAttachment(targetSession)
-                    onTextChanged(nextText)
+                    onValueChange(nextValue)
                 },
                 roles = roles,
                 onSelectRole = { selectedRole ->
                     val canonical = ModelRoleRules.canonicalRoleName(selectedRole.name)
                     if (canonical.isNotEmpty()) {
-                        val nextText = replaceAutocompleteToken(
-                            composerText = composerText,
+                        val nextValue = replaceAutocompleteTokenValue(
+                            value = composerValue,
                             activeTrigger = activeTrigger,
                             replacement = "@$canonical ",
                         ) ?: return@ComposerAutocompleteTray
-                        onTextChanged(nextText)
+                        onValueChange(nextValue)
                     }
                 },
             )
@@ -6939,7 +7010,7 @@ private fun DraftWorkspaceContent(
             }
 
             ExplicitFourVerbComposer(
-                text = composerText,
+                value = composerValue,
                 attachments = attachments,
                 attachmentError = attachmentError,
                 mentionLookup = draftMentionLookup,
@@ -6962,7 +7033,7 @@ private fun DraftWorkspaceContent(
                 modelLabel = draft?.model.orEmpty(),
                 effort = draft?.reasoningEffort.orEmpty(),
                 contextUsage = draftContextUsage,
-                onTextChanged = onTextChanged,
+                onValueChange = onValueChange,
                 onRemoveAttachment = onRemoveAttachment,
                 onDismissAttachmentError = onDismissAttachmentError,
                 onOpenAttachSheet = onOpenAttachSheet,
@@ -7072,7 +7143,7 @@ private fun DraftCreatingWorktreePill(
 
 @Composable
 private fun ExplicitFourVerbComposer(
-    text: String,
+    value: TextFieldValue,
     attachments: List<ContextAttachment>,
     attachmentError: String?,
     @Suppress("UNUSED_PARAMETER") hostName: String,
@@ -7089,7 +7160,7 @@ private fun ExplicitFourVerbComposer(
     harness: String,
     modelLabel: String,
     effort: String,
-    onTextChanged: (String) -> Unit,
+    onValueChange: (TextFieldValue) -> Unit,
     onRemoveAttachment: (ContextAttachment) -> Unit,
     onDismissAttachmentError: () -> Unit,
     onOpenAttachSheet: () -> Unit,
@@ -7135,7 +7206,7 @@ private fun ExplicitFourVerbComposer(
     )
     val contextTrackColor = colors.textMuted.copy(alpha = 0.18f)
 
-    val hasPayload = text.isNotBlank() || attachments.isNotEmpty()
+    val hasPayload = value.text.isNotBlank() || attachments.isNotEmpty()
     val canSubmitText = hasPayload && !isSubmittingDraft
     val presentation = resolveComposerActionPresentation(isRunning = isRunning, canSteer = canSteer)
     val canToggleDelivery = isRunning && (canSteer || supportsCancel)
@@ -7455,7 +7526,7 @@ private fun ExplicitFourVerbComposer(
                         .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (text.isEmpty()) {
+                    if (value.text.isEmpty()) {
                         Text(
                             text = placeholder,
                             color = colors.textMuted,
@@ -7485,8 +7556,8 @@ private fun ExplicitFourVerbComposer(
                         }
                     }
                     BasicTextField(
-                        value = text,
-                        onValueChange = onTextChanged,
+                        value = value,
+                        onValueChange = onValueChange,
                         enabled = !isSubmittingDraft,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -7904,7 +7975,10 @@ fun ThreadTimelineScreen(
     val expandedThoughts = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
     val expandedTools = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
     val expandedActivityItems = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
-    var draftText by rememberSaveable(sessionKey) { mutableStateOf("") }
+    var draftValue by rememberSaveable(
+        sessionKey,
+        stateSaver = TextFieldValue.Saver,
+    ) { mutableStateOf(TextFieldValue("")) }
     var dockHeight by remember(sessionKey) { mutableStateOf(132.dp) }
     val listState = key(sessionKey) { rememberLazyListState() }
     val chatCanvasBg = if (colors.isDark) colors.background else colors.surface
@@ -8217,7 +8291,7 @@ fun ThreadTimelineScreen(
                             )
                         }
                         ExplicitFourVerbComposer(
-                            text = draftText,
+                            value = draftValue,
                             attachments = emptyList(),
                             attachmentError = null,
                             hostName = hostLabel,
@@ -8235,12 +8309,12 @@ fun ThreadTimelineScreen(
                             modelLabel = session.model,
                             effort = session.reasoningEffort,
                             contextUsage = legacyContextUsage,
-                            onTextChanged = { draftText = it },
+                            onValueChange = { draftValue = it },
                             onRemoveAttachment = {},
                             onDismissAttachmentError = {},
                             onOpenAttachSheet = {},
                             onSendOrSteer = {
-                                val toSend = draftText.trim()
+                                val toSend = draftValue.text.trim()
                                 if (toSend.isNotEmpty()) {
                                     focusManager.clearFocus(force = true)
                                     keyboardController?.hide()
@@ -8250,17 +8324,17 @@ fun ThreadTimelineScreen(
                                     } else {
                                         onSendOrSteer(toSend)
                                     }
-                                    draftText = ""
+                                    draftValue = TextFieldValue("")
                                 }
                             },
                             onQueueTurn = {
-                                val toSend = draftText.trim()
+                                val toSend = draftValue.text.trim()
                                 if (toSend.isNotEmpty()) {
                                     focusManager.clearFocus(force = true)
                                     keyboardController?.hide()
                                     autoScrollController.onUserMessageSubmitted()
                                     onQueueTurn(toSend)
-                                    draftText = ""
+                                    draftValue = TextFieldValue("")
                                 }
                             },
                             onStopTurn = onCancelTurn,
