@@ -2058,7 +2058,7 @@ func (o *Orchestrator) cleanupFailedSessionCreate(ls *liveSession, sessID string
 // context handoff preamble without truncating the user's prompt, and preserving clientMsgID
 // verbatim inside the persisted EventTurnStarted JSON payload.
 func (o *Orchestrator) StartTurn(ctx context.Context, params protocol.StartTurnParams, clientMsgID string) (string, error) {
-	return o.startTurnWithHop(ctx, params, clientMsgID, 0)
+	return o.startTurnWithHop(ctx, params, clientMsgID, 0, true)
 }
 
 // StartPeerTurn begins a peer-woken turn on an idle session with the propagated hopDepth.
@@ -2066,10 +2066,10 @@ func (o *Orchestrator) StartPeerTurn(ctx context.Context, params protocol.StartT
 	if hopDepth < 0 {
 		hopDepth = 0
 	}
-	return o.startTurnWithHop(ctx, params, "", hopDepth)
+	return o.startTurnWithHop(ctx, params, "", hopDepth, false)
 }
 
-func (o *Orchestrator) startTurnWithHop(ctx context.Context, params protocol.StartTurnParams, clientMsgID string, hopDepth int) (string, error) {
+func (o *Orchestrator) startTurnWithHop(ctx context.Context, params protocol.StartTurnParams, clientMsgID string, hopDepth int, autoReactivate bool) (string, error) {
 	sessionID := strings.TrimSpace(params.SessionID)
 	if sessionID == "" {
 		return "", protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "session_id is required", nil)
@@ -2090,7 +2090,7 @@ func (o *Orchestrator) startTurnWithHop(ctx context.Context, params protocol.Sta
 	}
 	o.liveMu.RUnlock()
 
-	ls, _, err := o.ensureSessionForTurn(ctx, sessionID, params.Prompt, params.Attachments, hopDepth)
+	ls, _, err := o.ensureSessionForTurn(ctx, sessionID, params.Prompt, params.Attachments, hopDepth, autoReactivate)
 	if err != nil {
 		return "", err
 	}
@@ -2992,11 +2992,18 @@ func (o *Orchestrator) hydrateSessionMentionAttachments(
 // QueueTurn enqueues a follow-up prompt into the session's FIFO queue when a turn is active,
 // or dispatches it immediately when the session is idle.
 func (o *Orchestrator) QueueTurn(ctx context.Context, params protocol.QueueTurnParams) (protocol.QueueTurnResult, error) {
-	return o.QueuePeerTurn(ctx, params, 0)
+	return o.queueTurnWithHop(ctx, params, 0, true)
 }
 
 // QueuePeerTurn enqueues a follow-up prompt with the propagated peer hopDepth.
 func (o *Orchestrator) QueuePeerTurn(ctx context.Context, params protocol.QueueTurnParams, hopDepth int) (protocol.QueueTurnResult, error) {
+	if hopDepth < 0 {
+		hopDepth = 0
+	}
+	return o.queueTurnWithHop(ctx, params, hopDepth, false)
+}
+
+func (o *Orchestrator) queueTurnWithHop(ctx context.Context, params protocol.QueueTurnParams, hopDepth int, autoReactivate bool) (protocol.QueueTurnResult, error) {
 	if hopDepth < 0 {
 		hopDepth = 0
 	}
@@ -3008,7 +3015,7 @@ func (o *Orchestrator) QueuePeerTurn(ctx context.Context, params protocol.QueueT
 		return protocol.QueueTurnResult{}, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "prompt or attachments must not be empty", nil)
 	}
 
-	ls, _, err := o.ensureSessionForTurn(ctx, sessionID, params.Prompt, params.Attachments, hopDepth)
+	ls, _, err := o.ensureSessionForTurn(ctx, sessionID, params.Prompt, params.Attachments, hopDepth, autoReactivate)
 	if err != nil {
 		return protocol.QueueTurnResult{}, err
 	}
@@ -3226,7 +3233,7 @@ func (o *Orchestrator) SendTurn(
 	if len(params.Annotations) > 0 {
 		directPrompt = ""
 	}
-	ls, sess, err := o.ensureSessionForTurn(ctx, sessionID, directPrompt, params.Attachments, 0)
+	ls, sess, err := o.ensureSessionForTurn(ctx, sessionID, directPrompt, params.Attachments, 0, true)
 	if err != nil {
 		return protocol.SendTurnResult{}, err
 	}
@@ -5535,24 +5542,61 @@ func (o *Orchestrator) clearConflictSteerForSession(sessionID string) {
 	o.conflictSteerMu.Unlock()
 }
 
+func (o *Orchestrator) reactivateArchivedSession(ctx context.Context, sessionID string) (protocol.Session, error) {
+	changed, err := o.store.UnarchiveSessionIfArchived(ctx, sessionID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	sess, err := o.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	sess.Archived = false
+	if changed {
+		if env, evErr := o.store.AppendEvent(ctx, sess.ID, "", protocol.EventSessionUpdated, sess); evErr == nil {
+			sess.LastSeq = env.Seq
+			if o.hub != nil {
+				o.hub.Publish(env)
+			}
+		}
+	}
+	return sess, nil
+}
+
 func (o *Orchestrator) ensureSessionForTurn(
 	ctx context.Context,
 	sessionID string,
 	prompt string,
 	attachments []protocol.ContextAttachment,
 	hopDepth int,
+	autoReactivate bool,
 ) (*liveSession, protocol.Session, error) {
 	sess, err := o.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, protocol.Session{}, err
 	}
-	if ls, ok := o.getLiveSession(sessionID); ok && ls != nil {
-		return ls, sess, nil
+	var ls *liveSession
+	if existing, ok := o.getLiveSession(sessionID); ok && existing != nil {
+		ls = existing
+	} else if _, _, ok := o.shouldUseDirectRoleDispatch(prompt, attachments, sess.Ephemeral, hopDepth); ok {
+		ls, sess, err = o.ensureLightweightLiveSession(ctx, sess)
+		if err != nil {
+			return nil, protocol.Session{}, err
+		}
+	} else {
+		ls, sess, err = o.ensureLiveSession(ctx, sessionID)
+		if err != nil {
+			return nil, protocol.Session{}, err
+		}
 	}
-	if _, _, ok := o.shouldUseDirectRoleDispatch(prompt, attachments, sess.Ephemeral, hopDepth); ok {
-		return o.ensureLightweightLiveSession(ctx, sess)
+	if autoReactivate && sess.Archived {
+		unarchived, uErr := o.reactivateArchivedSession(ctx, sessionID)
+		if uErr != nil {
+			return nil, protocol.Session{}, uErr
+		}
+		sess = unarchived
 	}
-	return o.ensureLiveSession(ctx, sessionID)
+	return ls, sess, nil
 }
 
 func (o *Orchestrator) ensureLightweightLiveSession(ctx context.Context, sess protocol.Session) (*liveSession, protocol.Session, error) {

@@ -394,10 +394,15 @@ func (app *App) sortedThreadsForProject(pg *projectGroup) []*threadItem {
 	if pg == nil || len(pg.Threads) == 0 {
 		return nil
 	}
-	out := make([]*threadItem, len(pg.Threads))
-	copy(out, pg.Threads)
+	out := make([]*threadItem, 0, len(pg.Threads))
+	for _, th := range pg.Threads {
+		if th == nil || th.Ephemeral {
+			continue
+		}
+		out = append(out, th)
+	}
 	sortThreadsByOrder(out, client.NormalizeSidebarSortOrder(app.sidebarSort))
-	return out
+	return orderThreadsWithChildren(out)
 }
 
 func (app *App) unpinnedThreadsForProject(pg *projectGroup) []*threadItem {
@@ -406,13 +411,13 @@ func (app *App) unpinnedThreadsForProject(pg *projectGroup) []*threadItem {
 	}
 	out := make([]*threadItem, 0, len(pg.Threads))
 	for _, th := range pg.Threads {
-		if th == nil || th.Pinned {
+		if th == nil || th.Pinned || th.Ephemeral {
 			continue
 		}
 		out = append(out, th)
 	}
 	sortThreadsByOrder(out, client.NormalizeSidebarSortOrder(app.sidebarSort))
-	return out
+	return orderThreadsWithChildren(out)
 }
 
 func (app *App) buildPinnedGroup(threads []*threadItem, sortOrder client.SidebarSortOrder) (*sidebarThreadGroup, []*threadItem) {
@@ -434,6 +439,7 @@ func (app *App) buildPinnedGroup(threads []*threadItem, sortOrder client.Sidebar
 		return nil, unpinned
 	}
 	sortThreadsByOrder(pinned, sortOrder)
+	pinned = orderThreadsWithChildren(pinned)
 	return &sidebarThreadGroup{
 		Key:         client.SidebarGroupKindPinned,
 		CollapseKey: client.SidebarGroupKindPinned,
@@ -467,6 +473,7 @@ func (app *App) buildProjectGroups(threads []*threadItem, sortOrder client.Sideb
 			continue
 		}
 		sortThreadsByOrder(items, sortOrder)
+		items = orderThreadsWithChildren(items)
 		groups = append(groups, sidebarThreadGroup{
 			Key:         pg.ID,
 			CollapseKey: "project:" + pg.ID,
@@ -482,6 +489,9 @@ func (app *App) collectSidebarMatchedThreads() []*threadItem {
 	var matched []*threadItem
 	for _, pg := range app.projects {
 		for _, th := range pg.Threads {
+			if th == nil || th.Ephemeral {
+				continue
+			}
 			if q != "" &&
 				!strings.Contains(strings.ToLower(th.Title), q) &&
 				!strings.Contains(strings.ToLower(pg.Name), q) &&
@@ -537,6 +547,7 @@ func (app *App) buildStatusGroups(threads []*threadItem, sortOrder client.Sideba
 			continue
 		}
 		sortThreadsByOrder(items, sortOrder)
+		items = orderThreadsWithChildren(items)
 		groups = append(groups, sidebarThreadGroup{
 			Key:          spec.key,
 			CollapseKey:  "status:" + spec.key,
@@ -647,6 +658,7 @@ func (app *App) buildHostGroups(threads []*threadItem, sortOrder client.SidebarS
 	for _, k := range orderKeys {
 		g := byKey[k]
 		sortThreadsByOrder(g.Threads, sortOrder)
+		g.Threads = orderThreadsWithChildren(g.Threads)
 		groups = append(groups, *g)
 	}
 
@@ -700,6 +712,7 @@ func (app *App) buildHarnessGroups(threads []*threadItem, sortOrder client.Sideb
 			return
 		}
 		sortThreadsByOrder(items, sortOrder)
+		items = orderThreadsWithChildren(items)
 		mark, shortName := harnessMarkAndShortName(kind)
 		groups = append(groups, sidebarThreadGroup{
 			Key:            string(kind),
@@ -985,13 +998,15 @@ func (app *App) renderSidebarCollapsibleGroupByKey(
 					}, func(threadID string) {
 						app.renderThreadRowByID(threadID, false, false, shortcutSlots, sidebarTreeLineSpec{
 							enabled: true,
-							isLastChild: func() bool {
+							metaFn: func() client.SidebarTreeRowMeta {
 								g, ok := resolveGroup()
 								if !ok || len(g.Threads) == 0 {
-									return true
+									return client.SidebarTreeRowMeta{IsLastBranch: true}
 								}
-								ids := threadIDsOf(g.Threads)
-								return len(ids) == 0 || ids[len(ids)-1] == threadID
+								if meta, found := buildThreadTreeMeta(g.Threads)[threadID]; found {
+									return meta
+								}
+								return client.SidebarTreeRowMeta{IsLastBranch: true}
 							},
 						})
 					})

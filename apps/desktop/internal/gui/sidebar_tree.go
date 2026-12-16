@@ -3,6 +3,7 @@ package gui
 import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/internal/client"
 )
 
 const (
@@ -10,41 +11,90 @@ const (
 	sidebarTreeStemX      float32 = 14.0
 	sidebarTreeElbowY     float32 = 15.0
 	sidebarTreeCurveR     float32 = 4.5
+
+	sidebarSubTreeIndentW        float32 = 18
+	sidebarSubTreeStemX          float32 = 9.0
+	sidebarSubTreeElbowY         float32 = 11.0
+	sidebarParentStubStartY2Line float32 = 25.0
+	sidebarParentStubStartY3Line float32 = 43.0
 )
 
 type sidebarTreeLineSpec struct {
-	enabled     bool
-	isLastChild func() bool
+	enabled bool
+	metaFn  func() client.SidebarTreeRowMeta
 }
 
-// drawSidebarTreeConnector paints a crisp 1px curved tree branch line connecting
-// a project/group header badge above to a child session row.
-func drawSidebarTreeConnector(p *ui.Painter, r ui.Rect, lineCol s.Color, isLastChild bool) {
-	if r.W <= 0 || r.H <= 0 {
-		return
+func threadTreeNodesOf(threads []*threadItem) []client.SidebarTreeNode {
+	if len(threads) == 0 {
+		return nil
 	}
+	nodes := make([]client.SidebarTreeNode, len(threads))
+	for i, th := range threads {
+		if th == nil {
+			continue
+		}
+		nodes[i] = client.SidebarTreeNode{
+			ID:              th.ID,
+			ParentSessionID: th.ParentSessionID,
+		}
+	}
+	return nodes
+}
+
+// orderThreadsWithChildren arranges an already-sorted slice of sidebar threads
+// into deterministic DFS pre-order so any child whose parent is in the same
+// group appears directly beneath its parent while preserving sibling order.
+func orderThreadsWithChildren(threads []*threadItem) []*threadItem {
+	if len(threads) <= 1 {
+		return threads
+	}
+	order := client.OrderSidebarTreeIndices(threadTreeNodesOf(threads))
+	out := make([]*threadItem, len(order))
+	for i, srcIdx := range order {
+		out[i] = threads[srcIdx]
+	}
+	return out
+}
+
+// buildThreadTreeMeta computes per-thread nesting depth and connector topology
+// for an ordered sidebar group/bucket via Layer 1 client.BuildSidebarTreeRows.
+func buildThreadTreeMeta(threads []*threadItem) map[string]client.SidebarTreeRowMeta {
+	if len(threads) == 0 {
+		return nil
+	}
+	rows := client.BuildSidebarTreeRows(threadTreeNodesOf(threads))
+	meta := make(map[string]client.SidebarTreeRowMeta, len(rows))
+	for i, th := range threads {
+		if th == nil || th.ID == "" {
+			continue
+		}
+		if _, exists := meta[th.ID]; !exists {
+			meta[th.ID] = rows[i]
+		}
+	}
+	return meta
+}
+
+func drawSidebarTreeBranch(p *ui.Painter, stemX, topY, bottomY, elbowY, endX float32, lineCol s.Color, isLast bool) {
 	col := resolvePainterColor(p, lineCol)
-	if col.A == 0 {
+	if col.A == 0 || bottomY <= topY {
 		return
 	}
-	stemX := r.X + sidebarTreeStemX
-	elbowY := r.Y + sidebarTreeElbowY
-	maxY := r.Y + r.H - 1
+	maxY := bottomY - 1
 	if elbowY > maxY {
-		elbowY = r.Y + r.H*0.5
+		elbowY = topY + (bottomY-topY)*0.5
 	}
 	curveR := sidebarTreeCurveR
-	if avail := elbowY - r.Y; avail < curveR {
+	if avail := elbowY - topY; avail < curveR {
 		curveR = max(float32(0), avail)
 	}
-	endX := r.X + r.W - 2
 	if endX < stemX+curveR {
 		endX = stemX + curveR
 	}
 
-	if !isLastChild {
+	if !isLast {
 		var stem ui.Path
-		stem.MoveTo(stemX, r.Y).LineTo(stemX, r.Y+r.H)
+		stem.MoveTo(stemX, topY).LineTo(stemX, bottomY)
 		p.StrokePath(&stem, 1.0, col)
 
 		var elbow ui.Path
@@ -56,11 +106,75 @@ func drawSidebarTreeConnector(p *ui.Painter, r ui.Rect, lineCol s.Color, isLastC
 	}
 
 	var branch ui.Path
-	branch.MoveTo(stemX, r.Y).
+	branch.MoveTo(stemX, topY).
 		LineTo(stemX, elbowY-curveR).
 		QuadTo(stemX, elbowY, stemX+curveR, elbowY).
 		LineTo(endX, elbowY)
 	p.StrokePath(&branch, 1.0, col)
+}
+
+// drawSidebarTreeConnector paints a crisp 1px curved tree branch line connecting
+// a project/group header badge above to a root session row.
+func drawSidebarTreeConnector(p *ui.Painter, r ui.Rect, lineCol s.Color, isLastChild bool) {
+	if r.W <= 0 || r.H <= 0 {
+		return
+	}
+	drawSidebarTreeBranch(p, r.X+sidebarTreeStemX, r.Y, r.Y+r.H, r.Y+sidebarTreeElbowY, r.X+r.W-2, lineCol, isLastChild)
+}
+
+// drawSidebarNestedTreeConnector paints a two-level connector for a nested
+// sub-agent row. When hasOuterRail is true, it optionally continues the outer
+// group vertical rail straight down and paints the inner sub-agent branch at
+// sidebarTreeConnectorW + sidebarSubTreeStemX; in flat lists (hasOuterRail == false)
+// it paints only the inner sub-agent branch at sidebarSubTreeStemX.
+func drawSidebarNestedTreeConnector(
+	p *ui.Painter,
+	r ui.Rect,
+	outerCol, innerCol s.Color,
+	hasOuterRail, outerStemContinues, isLastBranch bool,
+) {
+	if r.W <= 0 || r.H <= 0 {
+		return
+	}
+	innerStemX := r.X + sidebarSubTreeStemX
+	if hasOuterRail {
+		if outerStemContinues {
+			resolvedOuter := resolvePainterColor(p, outerCol)
+			if resolvedOuter.A != 0 {
+				outerX := r.X + sidebarTreeStemX
+				var stem ui.Path
+				stem.MoveTo(outerX, r.Y).LineTo(outerX, r.Y+r.H)
+				p.StrokePath(&stem, 1.0, resolvedOuter)
+			}
+		}
+		innerStemX = r.X + sidebarTreeConnectorW + sidebarSubTreeStemX
+	}
+	drawSidebarTreeBranch(p, innerStemX, r.Y, r.Y+r.H, r.Y+sidebarSubTreeElbowY, r.X+r.W-2, innerCol, isLastBranch)
+}
+
+// drawSidebarParentDownStub paints a subtle 1px vertical stub extending from
+// below a parent row's harness icon column down to the row's bottom edge so its
+// nested child branch visibly grows out of the parent row at the exact same X.
+func drawSidebarParentDownStub(p *ui.Painter, r ui.Rect, innerCol s.Color, startOffsetY float32) {
+	if r.W <= sidebarSubTreeStemX+1 || r.H <= 4 {
+		return
+	}
+	col := resolvePainterColor(p, innerCol)
+	if col.A == 0 {
+		return
+	}
+	startY := r.Y + startOffsetY
+	maxStart := r.Y + r.H - 4
+	if startY > maxStart {
+		startY = maxStart
+	}
+	if startY < r.Y {
+		startY = r.Y
+	}
+	stemX := r.X + sidebarSubTreeStemX
+	var stub ui.Path
+	stub.MoveTo(stemX, startY).LineTo(stemX, r.Y+r.H)
+	p.StrokePath(&stub, 1.0, col)
 }
 
 // drawSidebarDoneCheckCircle paints a 15x15 circular outline checkmark for idle/done

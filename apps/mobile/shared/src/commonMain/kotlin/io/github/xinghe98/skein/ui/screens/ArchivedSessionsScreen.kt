@@ -85,6 +85,9 @@ fun ArchivedSessionsScreen(
     val approvalsBySession = remember(uiState.approvals) {
         uiState.approvals.groupBy { it.sessionId }
     }
+    val allKnownSessions = remember(uiState.sessions, uiState.archivedSessions) {
+        uiState.sessions + uiState.archivedSessions
+    }
 
     val allArchived = remember(uiState.archivedSessions, uiState.sessions) {
         val merged = LinkedHashMap<String, Session>()
@@ -324,6 +327,11 @@ fun ArchivedSessionsScreen(
                         uiState.overlapsForSession(session.id).size,
                         uiState.digests[session.id]?.overlapCount ?: 0,
                     )
+                    val parentDisplayTitle = if (session.parentSessionId.isNotBlank()) {
+                        resolveParentLineage(session = session, sessions = allKnownSessions)?.displayTitle.orEmpty()
+                    } else {
+                        ""
+                    }
                     val isSwipeRevealed = openSwipeSessionId == session.id
 
                     Box(
@@ -374,6 +382,8 @@ fun ArchivedSessionsScreen(
                                 showBottomDivider = showDivider,
                                 selected = false,
                                 showProjectBadge = true,
+                                lineageDepth = 0,
+                                parentDisplayTitle = parentDisplayTitle,
                                 onClick = {
                                     if (isSwipeRevealedOrOffset) {
                                         onDismissSwipe()

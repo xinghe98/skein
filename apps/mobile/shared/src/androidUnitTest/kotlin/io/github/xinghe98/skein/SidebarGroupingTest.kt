@@ -1,5 +1,6 @@
 package io.github.xinghe98.skein
 
+import androidx.compose.ui.graphics.lerp
 import io.github.xinghe98.skein.bridge.ClientBridgeState
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.bridge.IssuedTokenEvent
@@ -24,10 +25,15 @@ import io.github.xinghe98.skein.protocol.SessionSourceContext
 import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
+import io.github.xinghe98.skein.protocol.SidebarTreeNode
+import io.github.xinghe98.skein.protocol.SidebarTreeRowMeta
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.protocol.buildSidebarTreeRows
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
+import io.github.xinghe98.skein.protocol.orderSessionsWithChildren
+import io.github.xinghe98.skein.protocol.orderSidebarTreeIndices
 import io.github.xinghe98.skein.protocol.resolveSessionCardStatusDot
 import io.github.xinghe98.skein.security.InMemoryTokenStore
 import io.github.xinghe98.skein.security.StoredHostRecord
@@ -39,6 +45,8 @@ import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.state.matchesSessionFilter
 import io.github.xinghe98.skein.state.toUiActions
 import io.github.xinghe98.skein.ui.screens.hasPrecomputedSidebarGroupsForMode
+import io.github.xinghe98.skein.ui.screens.sessionHarnessStackWidth
+import io.github.xinghe98.skein.ui.theme.WcagAaMinContrast
 import io.github.xinghe98.skein.ui.theme.blendOver
 import io.github.xinghe98.skein.ui.theme.contrastRatio
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
@@ -447,6 +455,7 @@ class SidebarGroupingTest {
             "sidebar_section_settled",
             "sidebar_section_pinned",
             "sidebar_badge_pinned",
+            "sidebar_child_badge",
             "thread_action_pin",
             "thread_action_unpin",
             "sidebar_host_local",
@@ -488,6 +497,34 @@ class SidebarGroupingTest {
         assertFalse(
             "SessionsScreen.kt must never import WebView",
             sessionsSrc.contains("WebView"),
+        )
+        assertTrue(
+            "SessionsScreen.kt must wire SkeinNestedTreeConnector",
+            sessionsSrc.contains("SkeinNestedTreeConnector("),
+        )
+        assertTrue(
+            "SessionsScreen.kt must wire buildSidebarTreeRows",
+            sessionsSrc.contains("buildSidebarTreeRows("),
+        )
+
+        val expressiveSrc = locateRepoFile(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SkeinExpressive.kt",
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "SkeinExpressive.kt must define SkeinNestedTreeConnector",
+            expressiveSrc.contains("fun SkeinNestedTreeConnector("),
+        )
+
+        val archivedSrc = locateRepoFile(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ArchivedSessionsScreen.kt",
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "ArchivedSessionsScreen.kt must forward parentDisplayTitle to SkeinSessionRow",
+            archivedSrc.contains("parentDisplayTitle ="),
+        )
+        assertFalse(
+            "ArchivedSessionsScreen.kt must use SkeinTheme tokens instead of raw Color literals",
+            rawColorRegex.containsMatchIn(archivedSrc),
         )
     }
 
@@ -1252,4 +1289,285 @@ class SidebarGroupingTest {
             assertNotNull("Banner error should surface on pin failure", failVm.uiState.value.bannerMessage)
             failVm.close()
         }
+
+    @Test
+    fun `parent-child ordering nests in-group children beneath parent across all modes while preserving sort order, detached roots, and cycle safety`() {
+        val snap = StateSnapshot(
+            hosts = listOf(
+                HostState(
+                    host = HostInfo(id = "host-local", name = "local", mode = ProtocolConstants.TRANSPORT_LOCAL),
+                    activeMode = ProtocolConstants.TRANSPORT_LOCAL,
+                ),
+            ),
+            projects = listOf(
+                Project(id = "proj-a", hostId = "host-local", name = "skein"),
+            ),
+            sessions = mapOf(
+                // Parent P1 updated earlier than its children C1/C2.
+                "s-p1" to Session(
+                    id = "s-p1",
+                    projectId = "proj-a",
+                    hostId = "host-local",
+                    title = "Logo Redesign",
+                    harness = ProtocolConstants.HARNESS_AGY,
+                    status = ProtocolConstants.SESSION_IDLE,
+                    createdAt = "2026-12-16T01:01:00Z",
+                    updatedAt = "2026-12-16T01:01:00Z",
+                ),
+                // Child C1: updated latest (01:05), created earlier (01:03), same harness (agy), idle.
+                "s-c1" to Session(
+                    id = "s-c1",
+                    projectId = "proj-a",
+                    hostId = "host-local",
+                    parentSessionId = "s-p1",
+                    title = "Add Mascot Child A",
+                    harness = ProtocolConstants.HARNESS_AGY,
+                    status = ProtocolConstants.SESSION_IDLE,
+                    createdAt = "2026-12-16T01:03:00Z",
+                    updatedAt = "2026-12-16T01:05:00Z",
+                ),
+                // Child C2: updated 01:04, created 01:04 (newer creation than C1), codex harness, running!
+                "s-c2" to Session(
+                    id = "s-c2",
+                    projectId = "proj-a",
+                    hostId = "host-local",
+                    parentSessionId = "s-p1",
+                    title = "Add Mascot Child B",
+                    harness = ProtocolConstants.HARNESS_CODEX,
+                    status = ProtocolConstants.SESSION_RUNNING,
+                    createdAt = "2026-12-16T01:04:00Z",
+                    updatedAt = "2026-12-16T01:04:00Z",
+                ),
+                // Root P2 updated between P1 and C1.
+                "s-p2" to Session(
+                    id = "s-p2",
+                    projectId = "proj-a",
+                    hostId = "host-local",
+                    title = "Archive Auto Reactivate",
+                    harness = ProtocolConstants.HARNESS_AGY,
+                    status = ProtocolConstants.SESSION_IDLE,
+                    createdAt = "2026-12-16T01:02:00Z",
+                    updatedAt = "2026-12-16T01:02:00Z",
+                ),
+                // Detached child whose parent is pinned (in separate Pinned group) -> stays root in project group.
+                "s-pinned-parent" to Session(
+                    id = "s-pinned-parent",
+                    projectId = "proj-a",
+                    hostId = "host-local",
+                    title = "Pinned Parent",
+                    harness = ProtocolConstants.HARNESS_AGY,
+                    pinned = true,
+                    status = ProtocolConstants.SESSION_IDLE,
+                    createdAt = "2026-12-16T01:00:00Z",
+                    updatedAt = "2026-12-16T01:06:00Z",
+                ),
+                "s-detached-child" to Session(
+                    id = "s-detached-child",
+                    projectId = "proj-a",
+                    hostId = "host-local",
+                    parentSessionId = "s-pinned-parent",
+                    title = "Detached Child",
+                    harness = ProtocolConstants.HARNESS_AGY,
+                    status = ProtocolConstants.SESSION_IDLE,
+                    createdAt = "2026-12-16T01:05:00Z",
+                    updatedAt = "2026-12-16T01:03:00Z",
+                ),
+                // Detached child whose parent was deleted -> stays root.
+                "s-orphan-child" to Session(
+                    id = "s-orphan-child",
+                    projectId = "proj-a",
+                    hostId = "host-local",
+                    parentSessionId = "s-deleted-parent",
+                    title = "Orphan Child",
+                    harness = ProtocolConstants.HARNESS_AGY,
+                    status = ProtocolConstants.SESSION_IDLE,
+                    createdAt = "2026-12-16T01:00:30Z",
+                    updatedAt = "2026-12-16T01:00:30Z",
+                ),
+            ),
+        )
+
+        // 1. PROJECTS (UPDATED): pinned separated; in proj-a, roots ordered by updated desc with s-c1, s-c2 directly under s-p1.
+        val projUpdated = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.PROJECTS, SessionSortOrder.UPDATED)
+        assertEquals(2, projUpdated.size)
+        assertEquals(listOf("s-pinned-parent"), projUpdated[0].sessionIds)
+        assertEquals(
+            listOf("s-detached-child", "s-p2", "s-p1", "s-c1", "s-c2", "s-orphan-child"),
+            projUpdated[1].sessionIds,
+        )
+
+        // 2. PROJECTS (CREATED): s-c2 (01:04) sorts ahead of s-c1 (01:03) directly beneath s-p1.
+        val projCreated = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.PROJECTS, SessionSortOrder.CREATED)
+        assertEquals(
+            listOf("s-detached-child", "s-p2", "s-p1", "s-c2", "s-c1", "s-orphan-child"),
+            projCreated[1].sessionIds,
+        )
+
+        // 3. HARNESS: s-c2 (codex) stays in harness:codex; s-c1 nests under s-p1 in harness:antigravity.
+        val harnessGroups = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.HARNESS, SessionSortOrder.UPDATED)
+        val codexGroup = harnessGroups.first { it.key == "harness:codex" }
+        val agyGroup = harnessGroups.first { it.key == "harness:antigravity" }
+        assertEquals(listOf("s-c2"), codexGroup.sessionIds)
+        assertEquals(listOf("s-detached-child", "s-p2", "s-p1", "s-c1", "s-orphan-child"), agyGroup.sessionIds)
+
+        // 4. STATUS: s-c2 (running) stays in status:working; s-c1 (idle) nests under s-p1 in status:settled.
+        val statusGroups = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.STATUS, SessionSortOrder.UPDATED)
+        assertEquals(listOf("pinned", "status:working", "status:settled"), statusGroups.map { it.key })
+        assertEquals(listOf("s-c2"), statusGroups[1].sessionIds)
+        assertEquals(listOf("s-detached-child", "s-p2", "s-p1", "s-c1", "s-orphan-child"), statusGroups[2].sessionIds)
+
+        // 5. ATTENTION: per sub-bucket (pinned -> working -> settled) keeps buckets intact & nests in-bucket children.
+        val attentionGroups = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.ATTENTION, SessionSortOrder.UPDATED)
+        assertEquals(1, attentionGroups.size)
+        assertEquals(
+            listOf("s-pinned-parent", "s-c2", "s-detached-child", "s-p2", "s-p1", "s-c1", "s-orphan-child"),
+            attentionGroups[0].sessionIds,
+        )
+
+        // 6. RECENT: flat single list where even s-detached-child nests beneath s-pinned-parent, and s-c1/s-c2 under s-p1.
+        val recentGroups = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.RECENT, SessionSortOrder.UPDATED)
+        assertEquals(1, recentGroups.size)
+        assertEquals(
+            listOf("s-pinned-parent", "s-detached-child", "s-p2", "s-p1", "s-c1", "s-c2", "s-orphan-child"),
+            recentGroups[0].sessionIds,
+        )
+
+        // 7. Cycle safety: pure cycle A <-> B and self-parent A -> A never drop items or loop infinitely.
+        val cycled = orderSidebarTreeIndices(
+            listOf(
+                SidebarTreeNode(id = "a", parentSessionId = "b"),
+                SidebarTreeNode(id = "b", parentSessionId = "a"),
+            ),
+        )
+        assertEquals(listOf(0, 1), cycled)
+
+        val selfParent = orderSidebarTreeIndices(
+            listOf(
+                SidebarTreeNode(id = "self", parentSessionId = "self"),
+                SidebarTreeNode(id = "other", parentSessionId = ""),
+            ),
+        )
+        assertEquals(listOf(0, 1), selfParent)
+        assertEquals(emptyList<Session>(), orderSessionsWithChildren(emptyList()))
+    }
+
+    @Test
+    fun `buildSidebarTreeRows produces exact connector topology matching Go BuildSidebarTreeRows`() {
+        assertEquals(emptyList<SidebarTreeRowMeta>(), buildSidebarTreeRows(emptyList()))
+
+        // Scenario A: Parent P1 with 2 children (C1, C2) followed by Root P2 (last root) with 1 child (C3).
+        val nodes = listOf(
+            SidebarTreeNode(id = "p1"),
+            SidebarTreeNode(id = "c1", parentSessionId = "p1"),
+            SidebarTreeNode(id = "c2", parentSessionId = "p1"),
+            SidebarTreeNode(id = "p2"),
+            SidebarTreeNode(id = "c3", parentSessionId = "p2"),
+        )
+        val want = listOf(
+            // p1: root, has nested children, another root p2 follows -> outer ├─ + downward stub
+            SidebarTreeRowMeta(depth = 0, nestedUnderParent = false, hasNestedChildren = true, outerStemContinues = true, isLastBranch = false),
+            // c1: child 1 of p1 -> outer │ continues, inner ├─
+            SidebarTreeRowMeta(depth = 1, nestedUnderParent = true, hasNestedChildren = false, outerStemContinues = true, isLastBranch = false),
+            // c2: last child of p1 -> outer │ continues, inner └─
+            SidebarTreeRowMeta(depth = 1, nestedUnderParent = true, hasNestedChildren = false, outerStemContinues = true, isLastBranch = true),
+            // p2: last root, has nested child c3 -> outer └─ (stops!) + downward stub
+            SidebarTreeRowMeta(depth = 0, nestedUnderParent = false, hasNestedChildren = true, outerStemContinues = false, isLastBranch = true),
+            // c3: last child of last root p2 -> NO outer stem, inner └─
+            SidebarTreeRowMeta(depth = 1, nestedUnderParent = true, hasNestedChildren = false, outerStemContinues = false, isLastBranch = true),
+        )
+        assertEquals(want, buildSidebarTreeRows(nodes))
+
+        // Scenario B: Detached child (parent absent from group) stays depth 0 root.
+        val detached = buildSidebarTreeRows(
+            listOf(
+                SidebarTreeNode(id = "orphan", parentSessionId = "missing-parent"),
+                SidebarTreeNode(id = "root-2"),
+            ),
+        )
+        assertEquals(
+            listOf(
+                SidebarTreeRowMeta(depth = 0, nestedUnderParent = false, hasNestedChildren = false, outerStemContinues = true, isLastBranch = false),
+                SidebarTreeRowMeta(depth = 0, nestedUnderParent = false, hasNestedChildren = false, outerStemContinues = false, isLastBranch = true),
+            ),
+            detached,
+        )
+
+        // Scenario C: Grandchild (depth = 2) keeps parent c1 non-last within root p1's subtree and terminates at g1.
+        val grand = buildSidebarTreeRows(
+            listOf(
+                SidebarTreeNode(id = "p1"),
+                SidebarTreeNode(id = "c1", parentSessionId = "p1"),
+                SidebarTreeNode(id = "g1", parentSessionId = "c1"),
+                SidebarTreeNode(id = "p2"),
+            ),
+        )
+        assertEquals(
+            listOf(
+                SidebarTreeRowMeta(depth = 0, nestedUnderParent = false, hasNestedChildren = true, outerStemContinues = true, isLastBranch = false),
+                SidebarTreeRowMeta(depth = 1, nestedUnderParent = true, hasNestedChildren = false, outerStemContinues = true, isLastBranch = false),
+                SidebarTreeRowMeta(depth = 2, nestedUnderParent = true, hasNestedChildren = false, outerStemContinues = true, isLastBranch = true),
+                SidebarTreeRowMeta(depth = 0, nestedUnderParent = false, hasNestedChildren = false, outerStemContinues = false, isLastBranch = true),
+            ),
+            grand,
+        )
+
+        // Scenario D: Multi-bucket flat list (e.g. Attention pinned + needsYou + settled) where
+        // an unrelated root sits between parent P and child C must keep C detached at depth 0.
+        val separated = buildSidebarTreeRows(
+            listOf(
+                SidebarTreeNode(id = "p-pinned"),
+                SidebarTreeNode(id = "x-unrelated"),
+                SidebarTreeNode(id = "c-settled", parentSessionId = "p-pinned"),
+            ),
+        )
+        assertEquals(
+            listOf(
+                SidebarTreeRowMeta(depth = 0, nestedUnderParent = false, hasNestedChildren = false, outerStemContinues = true, isLastBranch = false),
+                SidebarTreeRowMeta(depth = 0, nestedUnderParent = false, hasNestedChildren = false, outerStemContinues = true, isLastBranch = false),
+                SidebarTreeRowMeta(depth = 0, nestedUnderParent = false, hasNestedChildren = false, outerStemContinues = false, isLastBranch = true),
+            ),
+            separated,
+        )
+    }
+
+    @Test
+    fun `sub-agent child badge resolves bilingually, compact harness stack scales cleanly, and statusPlan tinted pill meets WCAG AA across all 6 themes`() {
+        assertEquals("Child", SkeinStringCatalog.resolve("en-US", SkeinStr.sidebar_child_badge))
+        assertEquals("子会话", SkeinStringCatalog.resolve("zh-CN", SkeinStr.sidebar_child_badge))
+        assertEquals("From Logo Redesign", SkeinStringCatalog.resolve("en-US", SkeinStr.thread_parent_badge, "Logo Redesign"))
+        assertEquals("派生自 Logo Redesign", SkeinStringCatalog.resolve("zh-CN", SkeinStr.thread_parent_badge, "Logo Redesign"))
+
+        // Compact subordinate harness widths match nested child scaling while default stays intact
+        assertEquals(15f, sessionHarnessStackWidth(1).value)
+        assertEquals(26f, sessionHarnessStackWidth(2).value)
+        assertEquals(36f, sessionHarnessStackWidth(3).value)
+        assertEquals(13f, sessionHarnessStackWidth(1, compact = true).value)
+        assertEquals(23f, sessionHarnessStackWidth(2, compact = true).value)
+        assertEquals(32f, sessionHarnessStackWidth(3, compact = true).value)
+        assertEquals(32f, sessionHarnessStackWidth(5, compact = true).value)
+
+        // WCAG AA contrast for statusPlan foreground on 12%-tinted pill over cardBg, canvas, and surfaceInset across all 6 themes
+        assertEquals("Expected all 6 themes", 6, SkeinThemeId.entries.size)
+        SkeinThemeId.entries.forEach { themeId ->
+            val colors = skeinColorsFor(themeId)
+            val tok = colors.tokens
+            val pillLerpCard = lerp(tok.cardBg, tok.statusPlan, 0.12f)
+            val pillBlendCard = blendOver(tok.statusPlan.copy(alpha = 0.12f), tok.cardBg)
+            val pillBlendCanvas = blendOver(tok.statusPlan.copy(alpha = 0.12f), colors.background)
+            val pillBlendInset = blendOver(tok.statusPlan.copy(alpha = 0.12f), colors.surfaceInset)
+
+            listOf(
+                "lerp(cardBg, statusPlan, 0.12f)" to pillLerpCard,
+                "blend(statusPlan@12%, cardBg)" to pillBlendCard,
+                "blend(statusPlan@12%, background)" to pillBlendCanvas,
+                "blend(statusPlan@12%, surfaceInset)" to pillBlendInset,
+            ).forEach { (surfaceLabel, bg) ->
+                val ratio = contrastRatio(tok.statusPlan, bg)
+                assertTrue(
+                    "${themeId.name} statusPlan on $surfaceLabel ratio $ratio < $WcagAaMinContrast",
+                    ratio >= WcagAaMinContrast,
+                )
+            }
+        }
+    }
 }

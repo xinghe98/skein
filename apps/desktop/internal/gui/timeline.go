@@ -631,7 +631,9 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 					ensureString(&app.activeThreadIDSig).Get()
 					app.shellRev.Get()
 					app.sidebarRev.Get()
-					return app.activeThread() != nil
+					app.archivedRev.Get()
+					cur := app.activeThread()
+					return cur != nil && !cur.Archived
 				}, func() {
 					ui.Button("").Key("btn-toggle-pin").
 						Label(func() string {

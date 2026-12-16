@@ -26,10 +26,11 @@ import (
 type peerMockDaemon struct {
 	mu           sync.Mutex
 	hostID       string
-	projects     []protocol.Project
-	worktrees    map[string][]protocol.WorktreeInfo
-	sessions     []protocol.Session
-	timelines    map[string][]protocol.EventEnvelope
+	projects         []protocol.Project
+	worktrees        map[string][]protocol.WorktreeInfo
+	sessions         []protocol.Session
+	archivedSessions []protocol.Session
+	timelines        map[string][]protocol.EventEnvelope
 	presences    []protocol.PeerPresence
 	overlaps     []protocol.FileOverlap
 	peerMessages []protocol.PeerMessage
@@ -294,8 +295,15 @@ func (m *peerMockDaemon) serve(s *pipeJSONStream) {
 		case protocol.MethodWorktreeBranches:
 			writeOK(map[string]any{"branches": []protocol.BranchRef{}})
 		case protocol.MethodSessionList:
+			var p struct {
+				IncludeArchived bool `json:"include_archived"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
 			m.mu.Lock()
 			list := append([]protocol.Session(nil), m.sessions...)
+			if p.IncludeArchived && len(m.archivedSessions) > 0 {
+				list = append(list, m.archivedSessions...)
+			}
 			m.mu.Unlock()
 			writeOK(map[string]any{"sessions": list})
 		case protocol.MethodApprovalList:
@@ -1698,6 +1706,313 @@ func TestSessionLineageHeaderPillAndSidebarIndicator(t *testing.T) {
 	tt.Frame()
 	if app.Vim().ActiveTarget() != "sess-orphan" {
 		t.Fatalf("expected clicking disabled deleted-parent pill to remain on sess-orphan, got %q", app.Vim().ActiveTarget())
+	}
+}
+
+func TestSidebarNestedChildTreeOrderingBadgesAndHygiene(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	// Set timestamps so child (sess-beta) and grandchild (sess-gamma) are NEWER than
+	// both their parent (sess-alpha) and an unrelated root (sess-newer-root).
+	// Expected Projects order: sess-orphan (-20s), sess-newer-root (-45s),
+	// sess-alpha (-2m) -> sess-beta (-10s, depth 1) -> sess-gamma (-5s, depth 2),
+	// sess-clean (-3m).
+	mock.sessions[0].UpdatedAt = now.Add(-2 * time.Minute) // sess-alpha (Codex, root)
+	mock.sessions[1].ParentSessionID = "sess-alpha"
+	mock.sessions[1].UpdatedAt = now.Add(-10 * time.Second) // sess-beta (OMP, direct child of sess-alpha)
+	mock.sessions[2].UpdatedAt = now.Add(-3 * time.Minute)  // sess-clean (OpenCode, root)
+	mock.sessions = append(mock.sessions,
+		protocol.Session{
+			ID:         "sess-newer-root",
+			ProjectID:  "proj-peer",
+			WorktreeID: "wt-main",
+			HostID:     "host-local",
+			Title:      "Newer Root Thread",
+			Harness:    protocol.HarnessCodex,
+			Model:      "gpt-5.3-codex",
+			AccessMode: protocol.AccessAsk,
+			Status:     protocol.SessionIdle,
+			CreatedAt:  now.Add(-50 * time.Second),
+			UpdatedAt:  now.Add(-45 * time.Second),
+		},
+		protocol.Session{
+			ID:              "sess-gamma",
+			ProjectID:       "proj-peer",
+			WorktreeID:      "wt-beta",
+			HostID:          "host-local",
+			ParentSessionID: "sess-beta",
+			Title:           "Gamma Sub-Worker",
+			Harness:         protocol.HarnessOMP,
+			Model:           "anthropic/claude-opus-4-6",
+			AccessMode:      protocol.AccessAsk,
+			Status:          protocol.SessionIdle,
+			CreatedAt:       now.Add(-8 * time.Second),
+			UpdatedAt:       now.Add(-5 * time.Second),
+		},
+		protocol.Session{
+			ID:              "sess-orphan",
+			ProjectID:       "proj-peer",
+			WorktreeID:      "wt-main",
+			HostID:          "host-local",
+			ParentSessionID: "sess-deleted-991122",
+			Title:           "Orphan Spawned Worker",
+			Harness:         protocol.HarnessCodex,
+			Model:           "gpt-5.3-codex",
+			AccessMode:      protocol.AccessAsk,
+			Status:          protocol.SessionIdle,
+			CreatedAt:       now.Add(-25 * time.Second),
+			UpdatedAt:       now.Add(-20 * time.Second),
+		},
+	)
+	mock.archivedSessions = []protocol.Session{
+		{
+			ID:              "sess-arch-child",
+			ProjectID:       "proj-peer",
+			WorktreeID:      "wt-beta",
+			HostID:          "host-local",
+			ParentSessionID: "sess-alpha",
+			Title:           "Archived Sub-Agent Worker",
+			Harness:         protocol.HarnessOMP,
+			Status:          protocol.SessionIdle,
+			Archived:        true,
+			CreatedAt:       now.Add(-10 * time.Minute),
+			UpdatedAt:       now.Add(-5 * time.Minute),
+		},
+		{
+			ID:         "sess-arch-root",
+			ProjectID:  "proj-peer",
+			WorktreeID: "wt-main",
+			HostID:     "host-local",
+			Title:      "Archived Root Session",
+			Harness:    protocol.HarnessCodex,
+			Status:     protocol.SessionIdle,
+			Archived:   true,
+			CreatedAt:  now.Add(-12 * time.Minute),
+			UpdatedAt:  now.Add(-6 * time.Minute),
+		},
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	app.SyncFromPool()
+
+	// Select a root session so no chat header parent pill interferes with sidebar text checks.
+	if !app.JumpToThread("host-local", "sess-alpha") {
+		t.Fatal("expected JumpToThread(sess-alpha) to succeed")
+	}
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewProjects, nil); err != nil {
+		t.Fatalf("switch to Projects view: %v", err)
+	}
+	tt.Frame()
+
+	// 1. Verify parent-child visual ordering in Projects view:
+	//    sess-orphan < sess-newer-root < sess-alpha < sess-beta < sess-gamma < sess-clean
+	btnOrphan := requireAccess(t, tt, ui.RoleButton, "Orphan Spawned Worker")
+	btnNewerRoot := requireAccess(t, tt, ui.RoleButton, "Newer Root Thread")
+	btnAlpha := requireAccess(t, tt, ui.RoleButton, "Alpha Router Refactor")
+	btnBeta := requireAccess(t, tt, ui.RoleButton, "Beta Handler Tests")
+	btnGamma := requireAccess(t, tt, ui.RoleButton, "Gamma Sub-Worker")
+	btnClean := requireAccess(t, tt, ui.RoleButton, "Clean Docs Thread")
+	if !(btnOrphan.Bounds.Y < btnNewerRoot.Bounds.Y &&
+		btnNewerRoot.Bounds.Y < btnAlpha.Bounds.Y &&
+		btnAlpha.Bounds.Y < btnBeta.Bounds.Y &&
+		btnBeta.Bounds.Y < btnGamma.Bounds.Y &&
+		btnGamma.Bounds.Y < btnClean.Bounds.Y) {
+		t.Fatalf("unexpected Projects visual vertical order: orphan=%.1f newerRoot=%.1f alpha=%.1f beta=%.1f gamma=%.1f clean=%.1f",
+			btnOrphan.Bounds.Y, btnNewerRoot.Bounds.Y, btnAlpha.Bounds.Y, btnBeta.Bounds.Y, btnGamma.Bounds.Y, btnClean.Bounds.Y)
+	}
+
+	// 2. Verify semantic badges and zero noise on root sessions (en-US).
+	if !tt.HasText("Child") {
+		t.Fatalf("expected direct nested child sess-beta to render visible 'Child' badge; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("From Beta Handler Tests") {
+		t.Fatalf("expected grandchild sess-gamma (depth=2) to render visible 'From Beta Handler Tests' badge; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("From 991122") {
+		t.Fatalf("expected detached child sess-orphan (depth=0) to render visible 'From 991122' badge; texts=%v", tt.Texts())
+	}
+
+	countExactText := func(target string) int {
+		n := 0
+		for _, txt := range tt.Texts() {
+			if txt == target {
+				n++
+			}
+		}
+		return n
+	}
+	if got := countExactText("↳"); got != 3 {
+		t.Fatalf("expected exactly 3 '↳' glyphs (zero noise on 3 root threads), got %d; texts=%v", got, tt.Texts())
+	}
+	if got := countExactText("Child"); got != 1 {
+		t.Fatalf("expected exactly 1 visible 'Child' badge (direct nested child sess-beta only), got %d; texts=%v", got, tt.Texts())
+	}
+
+	// Verify nested child badge is horizontally indented past detached depth-0 child badge,
+	// and nested child row uses tighter vertical padding than root row.
+	badgeOrphan, ok := tt.Find("Child · From 991122")
+	if !ok {
+		t.Fatalf("expected to find bounds for detached badge 'Child · From 991122'")
+	}
+	badgeBeta, ok := tt.Find("Child · From Alpha Router Refactor")
+	if !ok {
+		t.Fatalf("expected to find bounds for nested badge 'Child · From Alpha Router Refactor'")
+	}
+	badgeGamma, ok := tt.Find("Child · From Beta Handler Tests")
+	if !ok {
+		t.Fatalf("expected to find bounds for grandchild badge 'Child · From Beta Handler Tests'")
+	}
+	if !(badgeBeta.X > badgeOrphan.X && badgeGamma.X > badgeOrphan.X) {
+		t.Fatalf("expected nested child badges to be horizontally indented past depth-0 badge: orphanX=%.1f betaX=%.1f gammaX=%.1f",
+			badgeOrphan.X, badgeBeta.X, badgeGamma.X)
+	}
+	if badgeBeta.W <= 0 || badgeBeta.H <= 0 {
+		t.Fatalf("expected non-zero bounds for nested child badge, got %+v", badgeBeta)
+	}
+	if btnBeta.Bounds.H >= btnAlpha.Bounds.H {
+		t.Fatalf("expected nested child row height (%.1f) < root row height (%.1f) due to tighter vertical padding",
+			btnBeta.Bounds.H, btnAlpha.Bounds.H)
+	}
+
+	// Verify flatThreads / Ctrl+1..9 keyboard shortcut ordering matches visual order 1:1
+	// (slot 3 = sess-alpha, slot 4 = sess-beta, slot 5 = sess-gamma).
+	if err := app.Vim().Registry().Execute(vim.ActionSessionSelect4, nil); err != nil {
+		t.Fatalf("ActionSessionSelect4: %v", err)
+	}
+	tt.Frame()
+	if app.Vim().ActiveTarget() != "sess-beta" {
+		t.Fatalf("expected Ctrl+4 to select nested child sess-beta in visual slot 4, got %q", app.Vim().ActiveTarget())
+	}
+	if !app.JumpToThread("host-local", "sess-alpha") {
+		t.Fatal("expected JumpToThread(sess-alpha) to succeed")
+	}
+	tt.Frame()
+
+	// 3. Verify zh-CN localization of nested, grandchild, and detached badges.
+	if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+		t.Fatalf("toggle locale to zh-CN: %v", err)
+	}
+	tt.Frame()
+	for _, wantZH := range []string{"子会话", "派生自 Beta Handler Tests", "派生自 991122"} {
+		if !tt.HasText(wantZH) {
+			t.Fatalf("expected zh-CN Projects sidebar badge %q; texts=%v", wantZH, tt.Texts())
+		}
+	}
+	if got := countExactText("子会话"); got != 1 {
+		t.Fatalf("expected exactly 1 visible '子会话' badge on direct nested child, got %d; texts=%v", got, tt.Texts())
+	}
+	if err := app.Vim().Registry().Execute(vim.ActionToggleLocale, nil); err != nil {
+		t.Fatalf("toggle locale back to en-US: %v", err)
+	}
+	tt.Frame()
+
+	// 4. Verify Attention & Recent flat modes keep parent-child nesting and horizontal indentation.
+	for _, tc := range []struct {
+		name   string
+		action string
+	}{
+		{"Attention", vim.ActionSidebarViewAttention},
+		{"Recent", vim.ActionSidebarViewRecent},
+	} {
+		if err := app.Vim().Registry().Execute(tc.action, nil); err != nil {
+			t.Fatalf("switch to %s view: %v", tc.name, err)
+		}
+		tt.Frame()
+		aBtn := requireAccess(t, tt, ui.RoleButton, "Alpha Router Refactor")
+		bBtn := requireAccess(t, tt, ui.RoleButton, "Beta Handler Tests")
+		gBtn := requireAccess(t, tt, ui.RoleButton, "Gamma Sub-Worker")
+		if !(aBtn.Bounds.Y < bBtn.Bounds.Y && bBtn.Bounds.Y < gBtn.Bounds.Y) {
+			t.Fatalf("[%s] expected alpha < beta < gamma vertical order, got alpha=%.1f beta=%.1f gamma=%.1f",
+				tc.name, aBtn.Bounds.Y, bBtn.Bounds.Y, gBtn.Bounds.Y)
+		}
+		oBadge, ok := tt.Find("Child · From 991122")
+		if !ok {
+			t.Fatalf("[%s] expected to find detached badge 'Child · From 991122'", tc.name)
+		}
+		bBadge, ok := tt.Find("Child · From Alpha Router Refactor")
+		if !ok {
+			t.Fatalf("[%s] expected to find nested badge 'Child · From Alpha Router Refactor'", tc.name)
+		}
+		if bBadge.X <= oBadge.X {
+			t.Fatalf("[%s] expected nested child badge indented in flat list: orphanX=%.1f betaX=%.1f",
+				tc.name, oBadge.X, bBadge.X)
+		}
+		if !tt.HasText("Child") || !tt.HasText("From 991122") {
+			t.Fatalf("[%s] expected 'Child' and 'From 991122' badges; texts=%v", tc.name, tt.Texts())
+		}
+	}
+
+	// 5. Verify Harness mode detaches cross-harness child: sess-alpha is Codex while sess-beta is OMP,
+	//    so sess-beta is Depth 0 in the OMP group ("From Alpha Router Refactor") while sess-gamma (OMP)
+	//    nests directly under sess-beta ("Child")!
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewHarness, nil); err != nil {
+		t.Fatalf("switch to Harness view: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("From Alpha Router Refactor") {
+		t.Fatalf("expected cross-harness detached child sess-beta to display 'From Alpha Router Refactor' in Harness view; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Child") {
+		t.Fatalf("expected same-harness child sess-gamma to display 'Child' beneath sess-beta in Harness view; texts=%v", tt.Texts())
+	}
+	hBetaBadge, ok := tt.Find("Child · From Alpha Router Refactor")
+	if !ok {
+		t.Fatalf("[Harness] expected to find detached badge 'Child · From Alpha Router Refactor'")
+	}
+	hGammaBadge, ok := tt.Find("Child · From Beta Handler Tests")
+	if !ok {
+		t.Fatalf("[Harness] expected to find nested badge 'Child · From Beta Handler Tests'")
+	}
+	if hGammaBadge.X <= hBetaBadge.X {
+		t.Fatalf("[Harness] expected sess-gamma indented beneath detached sess-beta: betaX=%.1f gammaX=%.1f",
+			hBetaBadge.X, hGammaBadge.X)
+	}
+
+	// 6. Verify Archived Sessions modal renders detached child lineage badge on archived sub-agent
+	//    sessions and zero lineage noise on archived root sessions.
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewProjects, nil); err != nil {
+		t.Fatalf("switch back to Projects view: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("View archived sessions"); err != nil {
+		t.Fatalf("open Archived sessions modal: %v", err)
+	}
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("Archived Sub-Agent Worker") && tt.HasText("Archived Root Session")
+	}, "archived sessions list to hydrate in modal")
+
+	if !tt.HasText("From Alpha Router Refactor") {
+		t.Fatalf("expected archived child session row to display detached 'From Alpha Router Refactor' badge; texts=%v", tt.Texts())
+	}
+	// Sidebar has 3 '↳' glyphs + archived modal adds exactly 1 more (for sess-arch-child, zero for sess-arch-root).
+	if got := countExactText("↳"); got != 4 {
+		t.Fatalf("expected exactly 4 total '↳' glyphs (3 sidebar + 1 archived child, zero on archived root), got %d; texts=%v", got, tt.Texts())
+	}
+
+	// 7. Verify zero reactive hygiene violations across all view transitions, selections, and modal flows.
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("detected %d untracked signal reads:\n%v", len(u), u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("detected %d owned-scope signal writes:\n%v", len(w), w)
+	}
+	if st := tt.StaticEffects(); len(st) > 0 {
+		t.Errorf("detected %d static effects:\n%v", len(st), st)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("detected %d outside store writes:\n%v", len(sw), sw)
 	}
 }
 

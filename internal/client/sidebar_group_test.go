@@ -1,6 +1,7 @@
 package client
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -482,5 +483,163 @@ func TestEffectiveLastTurnHarness(t *testing.T) {
 		Harness: protocol.HarnessOMP,
 	}); got != protocol.HarnessOMP {
 		t.Fatalf("EffectiveLastTurnHarness fallback = %q, want %q", got, protocol.HarnessOMP)
+	}
+}
+
+func TestGroupSessionsNestsChildrenDirectlyUnderParentAndPreservesDetachedAndCycleSafety(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	snap := StateSnapshot{
+		Hosts: []HostState{
+			{Host: protocol.HostInfo{ID: "host-local", Name: "local", Mode: protocol.TransportLocal}},
+		},
+		Projects: []protocol.Project{
+			{ID: "proj-a", HostID: "host-local", Name: "skein"},
+		},
+		Sessions: map[string]protocol.Session{
+			// Root P1 updated oldest, but its child C1 updated newest — C1 must still nest directly under P1!
+			"s-p1": {
+				ID: "s-p1", ProjectID: "proj-a", HostID: "host-local",
+				Title: "Logo Redesign", Harness: protocol.HarnessAntigravity,
+				Status: protocol.SessionIdle, UpdatedAt: t0.Add(1 * time.Minute), CreatedAt: t0.Add(1 * time.Minute),
+			},
+			"s-c1": {
+				ID: "s-c1", ProjectID: "proj-a", HostID: "host-local",
+				ParentSessionID: "s-p1", Title: "Add Mascot Child A", Harness: protocol.HarnessAntigravity,
+				Status: protocol.SessionIdle, UpdatedAt: t0.Add(5 * time.Minute), CreatedAt: t0.Add(3 * time.Minute),
+			},
+			"s-c2": {
+				ID: "s-c2", ProjectID: "proj-a", HostID: "host-local",
+				ParentSessionID: "s-p1", Title: "Add Mascot Child B", Harness: protocol.HarnessCodex,
+				Status: protocol.SessionIdle, UpdatedAt: t0.Add(4 * time.Minute), CreatedAt: t0.Add(4 * time.Minute),
+			},
+			// Root P2 updated between P1 and C1.
+			"s-p2": {
+				ID: "s-p2", ProjectID: "proj-a", HostID: "host-local",
+				Title: "Archive Auto Reactivate", Harness: protocol.HarnessAntigravity,
+				Status: protocol.SessionIdle, UpdatedAt: t0.Add(2 * time.Minute), CreatedAt: t0.Add(2 * time.Minute),
+			},
+			// Detached child whose parent is pinned (in separate Pinned group) -> stays root in project group.
+			"s-pinned-parent": {
+				ID: "s-pinned-parent", ProjectID: "proj-a", HostID: "host-local",
+				Title: "Pinned Parent", Harness: protocol.HarnessAntigravity, Pinned: true,
+				Status: protocol.SessionIdle, UpdatedAt: t0.Add(6 * time.Minute), CreatedAt: t0.Add(0),
+			},
+			"s-detached-child": {
+				ID: "s-detached-child", ProjectID: "proj-a", HostID: "host-local",
+				ParentSessionID: "s-pinned-parent", Title: "Detached Child", Harness: protocol.HarnessAntigravity,
+				Status: protocol.SessionIdle, UpdatedAt: t0.Add(3 * time.Minute), CreatedAt: t0.Add(5 * time.Minute),
+			},
+		},
+	}
+
+	// 1. Projects mode (Updated desc):
+	//    Pinned group: [s-pinned-parent]
+	//    Project group roots ordered by Updated desc: s-detached-child (t+3m), s-p2 (t+2m), s-p1 (t+1m) -> children [s-c1 (t+5m), s-c2 (t+4m)]
+	groups := GroupSessions(snap, SidebarGroupProjects, SidebarSortUpdated, "")
+	if len(groups) != 2 {
+		t.Fatalf("expected 2 groups (pinned + project), got %+v", groups)
+	}
+	wantPinned := []string{"s-pinned-parent"}
+	if strings.Join(groups[0].SessionIDs, ",") != strings.Join(wantPinned, ",") {
+		t.Fatalf("pinned IDs = %v, want %v", groups[0].SessionIDs, wantPinned)
+	}
+	wantProj := []string{"s-detached-child", "s-p2", "s-p1", "s-c1", "s-c2"}
+	if strings.Join(groups[1].SessionIDs, ",") != strings.Join(wantProj, ",") {
+		t.Fatalf("project IDs = %v, want %v", groups[1].SessionIDs, wantProj)
+	}
+
+	// 2. Projects mode (Created desc):
+	//    s-c2 (t+4m) sorts before s-c1 (t+3m) under s-p1!
+	groupsCreated := GroupSessions(snap, SidebarGroupProjects, SidebarSortCreated, "")
+	wantProjCreated := []string{"s-detached-child", "s-p2", "s-p1", "s-c2", "s-c1"}
+	if strings.Join(groupsCreated[1].SessionIDs, ",") != strings.Join(wantProjCreated, ",") {
+		t.Fatalf("project IDs (created) = %v, want %v", groupsCreated[1].SessionIDs, wantProjCreated)
+	}
+
+	// 3. Harness mode: s-c2 (codex) is in a different harness group than s-p1 (agy),
+	//    so s-c2 stays cleanly in codex while s-c1 nests under s-p1 in agy.
+	harnessGroups := GroupSessions(snap, SidebarGroupHarness, SidebarSortUpdated, "")
+	var codexIDs, agyIDs []string
+	for _, g := range harnessGroups {
+		switch g.Harness {
+		case protocol.HarnessCodex:
+			codexIDs = g.SessionIDs
+		case protocol.HarnessAntigravity:
+			agyIDs = g.SessionIDs
+		}
+	}
+	if strings.Join(codexIDs, ",") != "s-c2" {
+		t.Fatalf("codex group IDs = %v, want [s-c2]", codexIDs)
+	}
+	if strings.Join(agyIDs, ",") != "s-detached-child,s-p2,s-p1,s-c1" {
+		t.Fatalf("agy group IDs = %v, want [s-detached-child s-p2 s-p1 s-c1]", agyIDs)
+	}
+
+	// 4. Cycle safety: pure cycle A <-> B never drops items or loops infinitely.
+	cycled := OrderSidebarTreeIndices([]SidebarTreeNode{
+		{ID: "a", ParentSessionID: "b"},
+		{ID: "b", ParentSessionID: "a"},
+	})
+	if len(cycled) != 2 || cycled[0] != 0 || cycled[1] != 1 {
+		t.Fatalf("expected cycle fallback [0 1], got %v", cycled)
+	}
+}
+
+func TestBuildSidebarTreeRowsExactConnectorTopology(t *testing.T) {
+	// Scenario A: Parent P1 with 2 children (C1, C2) followed by Root P2 (last root) with 1 child (C3).
+	nodes := []SidebarTreeNode{
+		{ID: "p1"},
+		{ID: "c1", ParentSessionID: "p1"},
+		{ID: "c2", ParentSessionID: "p1"},
+		{ID: "p2"},
+		{ID: "c3", ParentSessionID: "p2"},
+	}
+	rows := BuildSidebarTreeRows(nodes)
+	if len(rows) != len(nodes) {
+		t.Fatalf("len(rows) = %d, want %d", len(rows), len(nodes))
+	}
+
+	want := []SidebarTreeRowMeta{
+		// p1: root, has nested children, another root p2 follows -> outer ├─ + downward stub
+		{Depth: 0, NestedUnderParent: false, HasNestedChildren: true, OuterStemContinues: true, IsLastBranch: false},
+		// c1: child 1 of p1 -> outer │ continues, inner ├─
+		{Depth: 1, NestedUnderParent: true, HasNestedChildren: false, OuterStemContinues: true, IsLastBranch: false},
+		// c2: last child of p1 -> outer │ continues, inner └─
+		{Depth: 1, NestedUnderParent: true, HasNestedChildren: false, OuterStemContinues: true, IsLastBranch: true},
+		// p2: last root, has nested child c3 -> outer └─ (stops!) + downward stub
+		{Depth: 0, NestedUnderParent: false, HasNestedChildren: true, OuterStemContinues: false, IsLastBranch: true},
+		// c3: last child of last root p2 -> NO outer stem, inner └─
+		{Depth: 1, NestedUnderParent: true, HasNestedChildren: false, OuterStemContinues: false, IsLastBranch: true},
+	}
+	for i := range want {
+		if rows[i] != want[i] {
+			t.Fatalf("row[%d] (%s) = %+v, want %+v", i, nodes[i].ID, rows[i], want[i])
+		}
+	}
+
+	// Scenario B: Detached child (parent absent from group) remains Depth=0 root.
+	detached := BuildSidebarTreeRows([]SidebarTreeNode{
+		{ID: "orphan", ParentSessionID: "missing-parent"},
+		{ID: "root-2"},
+	})
+	if detached[0].Depth != 0 || detached[0].NestedUnderParent || !detached[0].OuterStemContinues || detached[0].IsLastBranch {
+		t.Fatalf("unexpected detached row meta: %+v", detached[0])
+	}
+	if detached[1].Depth != 0 || detached[1].OuterStemContinues || !detached[1].IsLastBranch {
+		t.Fatalf("unexpected second root row meta: %+v", detached[1])
+	}
+
+	// Scenario C: Multi-bucket flat list (e.g. Attention pinned + needsYou + settled) where
+	// an unrelated root sits between parent P and child C must keep C detached (Depth == 0).
+	separated := BuildSidebarTreeRows([]SidebarTreeNode{
+		{ID: "p-pinned"},
+		{ID: "x-unrelated"},
+		{ID: "c-settled", ParentSessionID: "p-pinned"},
+	})
+	if separated[0].HasNestedChildren || !separated[0].OuterStemContinues {
+		t.Fatalf("unexpected separated parent meta: %+v", separated[0])
+	}
+	if separated[2].Depth != 0 || separated[2].NestedUnderParent || separated[2].OuterStemContinues || !separated[2].IsLastBranch {
+		t.Fatalf("expected separated child to remain detached Depth=0, got %+v", separated[2])
 	}
 }

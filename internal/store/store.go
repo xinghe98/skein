@@ -1021,6 +1021,22 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, archived b
 	return nil
 }
 
+// UnarchiveSessionIfArchived atomically unarchives sessionID when it is currently archived.
+// It returns true iff the session transitioned from archived=1 to archived=0.
+func (s *Store) UnarchiveSessionIfArchived(ctx context.Context, sessionID string) (bool, error) {
+	res, err := s.writeDB.ExecContext(ctx, `
+		UPDATE sessions
+		SET archived = 0,
+		    updated_at_ms = ?
+		WHERE id = ? AND archived = 1
+	`, time.Now().UTC().UnixMilli(), sessionID)
+	if err != nil {
+		return false, fmt.Errorf("store: unarchive session %q: %w", sessionID, err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 // UpdateSessionPrefs updates per-session unread, muted, and/or pinned preference flags
 // without bumping updated_at_ms (so toggling unread/mute/pin never alters chronological timestamps).
 func (s *Store) UpdateSessionPrefs(ctx context.Context, sessionID string, unread *bool, muted *bool, pinned *bool) (protocol.Session, error) {

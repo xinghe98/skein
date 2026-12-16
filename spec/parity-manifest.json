@@ -153,7 +153,7 @@
     },
     {
       "id": "attention_triage_and_projects_sidebar",
-      "summary": "6-mode session classification (Projects default, Attention, Status, Host, Harness, Recent), 2-order sorting (Updated default, Created), persistent session pinning (always hoisted to the very top across all 6 modes with multi-pin tie-breaking by active sort order; swipe-right dual action + long-press/header overflow on mobile; sidebar context menu + header pin button + ActionRegistry/Vim `p` on desktop), collapsible groups, archived sessions viewer & reactivation (swipe-right on mobile, modal on desktop), Global New Session Project Picker (searchable popover on desktop, host-grouped bottom sheet on mobile), Draft Project Mode, and Open Project modal",
+      "summary": "6-mode session classification (Projects default, Attention, Status, Host, Harness, Recent), 2-order sorting (Updated default, Created), persistent session pinning (always hoisted to the very top across all 6 modes with multi-pin tie-breaking by active sort order; swipe-right dual action + long-press/header overflow on mobile; sidebar context menu + header pin button + ActionRegistry/Vim `p` on desktop), collapsible groups, archived sessions viewer & click-to-inspect with send-to-reactivate (plus manual reactivate via swipe-right/banner on mobile and modal/banner on desktop), Global New Session Project Picker (searchable popover on desktop, host-grouped bottom sheet on mobile), Draft Project Mode, and Open Project modal",
       "shared_go": [
         "pkg/protocol/entities.go",
         "pkg/protocol/session_title.go",

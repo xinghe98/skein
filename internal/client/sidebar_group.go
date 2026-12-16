@@ -328,7 +328,7 @@ func GroupSessions(snap StateSnapshot, mode SidebarGroupMode, sortOrder SidebarS
 		pinned, unpinned := splitPinnedSessions(sessions)
 		return prependPinnedGroup(pinned, groupSessionsByHarness(unpinned))
 	case SidebarGroupRecent:
-		ids := extractSessionIDs(sessions)
+		ids := extractSessionIDs(OrderSessionsWithChildren(sessions))
 		if len(ids) == 0 {
 			return []SidebarGroup{}
 		}
@@ -360,7 +360,7 @@ func prependPinnedGroup(pinned []protocol.Session, groups []SidebarGroup) []Side
 	if len(pinned) == 0 {
 		return groups
 	}
-	ids := extractSessionIDs(pinned)
+	ids := extractSessionIDs(OrderSessionsWithChildren(pinned))
 	out := make([]SidebarGroup, 0, len(groups)+1)
 	out = append(out, SidebarGroup{
 		Key:        SidebarGroupKindPinned,
@@ -404,7 +404,7 @@ func groupSessionsByProject(
 		if hs, ok := hostByID[proj.HostID]; ok && strings.TrimSpace(hs.Host.Name) != "" {
 			hostLabel = hs.Host.Name
 		}
-		ids := extractSessionIDs(list)
+		ids := extractSessionIDs(OrderSessionsWithChildren(list))
 		out = append(out, SidebarGroup{
 			Key:        "project:" + proj.ID,
 			Kind:       "project",
@@ -426,7 +426,7 @@ func groupSessionsByProject(
 	sort.Strings(orphanIDs)
 	for _, pid := range orphanIDs {
 		list := byProj[pid]
-		ids := extractSessionIDs(list)
+		ids := extractSessionIDs(OrderSessionsWithChildren(list))
 		label := pid
 		if p, ok := projectByID[pid]; ok && strings.TrimSpace(p.Name) != "" {
 			label = p.Name
@@ -447,10 +447,10 @@ func groupSessionsByProject(
 }
 
 func groupSessionsForAttention(snap StateSnapshot, sessions []protocol.Session) []SidebarGroup {
-	var pinned, needsYou, working, settled []string
+	var pinned, needsYou, working, settled []protocol.Session
 	for _, sess := range sessions {
 		if sess.Pinned && !sess.Archived {
-			pinned = append(pinned, sess.ID)
+			pinned = append(pinned, sess)
 			continue
 		}
 		hasAppr := len(snap.Approvals[sess.ID]) > 0 || sess.UnreadApprovals > 0
@@ -461,18 +461,18 @@ func groupSessionsForAttention(snap StateSnapshot, sessions []protocol.Session) 
 		}
 		switch SessionStatusBucket(effStatus, hasAppr) {
 		case "needs_you":
-			needsYou = append(needsYou, sess.ID)
+			needsYou = append(needsYou, sess)
 		case "working":
-			working = append(working, sess.ID)
+			working = append(working, sess)
 		default:
-			settled = append(settled, sess.ID)
+			settled = append(settled, sess)
 		}
 	}
 	ordered := make([]string, 0, len(sessions))
-	ordered = append(ordered, pinned...)
-	ordered = append(ordered, needsYou...)
-	ordered = append(ordered, working...)
-	ordered = append(ordered, settled...)
+	ordered = append(ordered, extractSessionIDs(OrderSessionsWithChildren(pinned))...)
+	ordered = append(ordered, extractSessionIDs(OrderSessionsWithChildren(needsYou))...)
+	ordered = append(ordered, extractSessionIDs(OrderSessionsWithChildren(working))...)
+	ordered = append(ordered, extractSessionIDs(OrderSessionsWithChildren(settled))...)
 	if len(ordered) == 0 {
 		return []SidebarGroup{}
 	}
@@ -486,7 +486,7 @@ func groupSessionsForAttention(snap StateSnapshot, sessions []protocol.Session) 
 }
 
 func groupSessionsByStatus(snap StateSnapshot, sessions []protocol.Session) []SidebarGroup {
-	buckets := map[string][]string{
+	buckets := map[string][]protocol.Session{
 		"needs_you": nil,
 		"working":   nil,
 		"settled":   nil,
@@ -499,15 +499,16 @@ func groupSessionsByStatus(snap StateSnapshot, sessions []protocol.Session) []Si
 			effStatus = protocol.SessionRunning
 		}
 		b := SessionStatusBucket(effStatus, hasAppr)
-		buckets[b] = append(buckets[b], sess.ID)
+		buckets[b] = append(buckets[b], sess)
 	}
 	order := []string{"needs_you", "working", "settled"}
 	out := make([]SidebarGroup, 0, len(order))
 	for _, key := range order {
-		ids := buckets[key]
-		if len(ids) == 0 {
+		list := buckets[key]
+		if len(list) == 0 {
 			continue
 		}
+		ids := extractSessionIDs(OrderSessionsWithChildren(list))
 		out = append(out, SidebarGroup{
 			Key:        "status:" + key,
 			Kind:       "status",
@@ -556,7 +557,7 @@ func groupSessionsByHost(sessions []protocol.Session, hostByID map[string]HostSt
 				subtitle = string(hs.Host.Mode)
 			}
 		}
-		ids := extractSessionIDs(list)
+		ids := extractSessionIDs(OrderSessionsWithChildren(list))
 		out = append(out, SidebarGroup{
 			Key:        "host:" + hid,
 			Kind:       "host",
@@ -605,7 +606,7 @@ func groupSessionsByHarness(sessions []protocol.Session) []SidebarGroup {
 
 	out := make([]SidebarGroup, 0, len(orderedKinds))
 	for _, h := range orderedKinds {
-		ids := extractSessionIDs(byHarness[h])
+		ids := extractSessionIDs(OrderSessionsWithChildren(byHarness[h]))
 		key := string(h)
 		if key == "" {
 			key = "unknown"
@@ -698,6 +699,194 @@ func extractSessionIDs(list []protocol.Session) []string {
 		ids = append(ids, s.ID)
 	}
 	return ids
+}
+
+// SidebarTreeNode is a minimal identity+lineage descriptor used by
+// OrderSidebarTreeIndices and BuildSidebarTreeRows so Desktop and Mobile share
+// identical parent-child nesting and connector topology rules.
+type SidebarTreeNode struct {
+	ID              string
+	ParentSessionID string
+}
+
+// SidebarTreeRowMeta describes the visual tree topology for one ordered row
+// inside a sidebar group or bucket.
+type SidebarTreeRowMeta struct {
+	// Depth is the nesting depth within the current group (0 = root or detached child,
+	// 1 = direct child of an in-group parent, 2+ = deeper descendant).
+	Depth int
+	// NestedUnderParent is true when Depth > 0 (parent is rendered above in the same group).
+	NestedUnderParent bool
+	// HasNestedChildren is true on a root row (Depth == 0) immediately followed by
+	// one or more nested descendant rows in the same group.
+	HasNestedChildren bool
+	// OuterStemContinues is true when another root-level subtree follows this row's
+	// root ancestor in the same group (so an outer group/project vertical rail continues).
+	OuterStemContinues bool
+	// IsLastBranch is true when this row terminates its active rail:
+	// - For Depth == 0: this root (and its subtree) is the last root in the group.
+	// - For Depth > 0: this row is the last nested descendant under its root parent.
+	IsLastBranch bool
+}
+
+// OrderSidebarTreeIndices reorders an already-sorted slice of SidebarTreeNodes
+// into deterministic cycle-safe DFS pre-order where any node whose parent is
+// present in the same slice is placed immediately beneath its parent while
+// preserving the relative sort order among sibling roots and sibling children.
+func OrderSidebarTreeIndices(nodes []SidebarTreeNode) []int {
+	n := len(nodes)
+	if n == 0 {
+		return nil
+	}
+	if n == 1 {
+		return []int{0}
+	}
+
+	inGroup := make(map[string]bool, n)
+	for _, node := range nodes {
+		if id := strings.TrimSpace(node.ID); id != "" {
+			inGroup[id] = true
+		}
+	}
+
+	childrenByParent := make(map[string][]int)
+	roots := make([]int, 0, n)
+	for i, node := range nodes {
+		id := strings.TrimSpace(node.ID)
+		pid := strings.TrimSpace(node.ParentSessionID)
+		if id != "" && pid != "" && pid != id && inGroup[pid] {
+			childrenByParent[pid] = append(childrenByParent[pid], i)
+		} else {
+			roots = append(roots, i)
+		}
+	}
+	if len(childrenByParent) == 0 {
+		out := make([]int, n)
+		for i := range out {
+			out[i] = i
+		}
+		return out
+	}
+
+	visited := make([]bool, n)
+	out := make([]int, 0, n)
+	var visit func(idx int)
+	visit = func(idx int) {
+		if visited[idx] {
+			return
+		}
+		visited[idx] = true
+		out = append(out, idx)
+		id := strings.TrimSpace(nodes[idx].ID)
+		if id == "" {
+			return
+		}
+		for _, childIdx := range childrenByParent[id] {
+			visit(childIdx)
+		}
+	}
+
+	for _, r := range roots {
+		visit(r)
+	}
+	// Cycle fallback: ensure any disconnected pure-cycle nodes are still emitted deterministically.
+	for i := 0; i < n; i++ {
+		if !visited[i] {
+			visit(i)
+		}
+	}
+	return out
+}
+
+// OrderSessionsWithChildren arranges an already-sorted slice of sessions so any
+// child whose parent is present in the same slice appears directly beneath its
+// parent, preserving sibling sort order.
+func OrderSessionsWithChildren(list []protocol.Session) []protocol.Session {
+	if len(list) <= 1 {
+		return list
+	}
+	nodes := make([]SidebarTreeNode, len(list))
+	for i, s := range list {
+		nodes[i] = SidebarTreeNode{ID: s.ID, ParentSessionID: s.ParentSessionID}
+	}
+	order := OrderSidebarTreeIndices(nodes)
+	out := make([]protocol.Session, len(list))
+	for i, srcIdx := range order {
+		out[i] = list[srcIdx]
+	}
+	return out
+}
+
+// BuildSidebarTreeRows computes deterministic per-row nesting depth and tree
+// connector metadata for an already-ordered group/bucket of SidebarTreeNodes.
+// Only rows whose parent sits on the active contiguous ancestor stack above
+// them are nested; children separated from their parent across independent
+// sub-buckets (e.g., pinned vs settled in Attention view) cleanly stay detached
+// at Depth == 0 instead of falsely branching off an intervening root.
+func BuildSidebarTreeRows(nodes []SidebarTreeNode) []SidebarTreeRowMeta {
+	n := len(nodes)
+	if n == 0 {
+		return nil
+	}
+
+	depth := make([]int, n)
+	rootIdx := make([]int, n)
+	stack := make([]int, 0, 4)
+	lastRootIdx := 0
+
+	for i, node := range nodes {
+		id := strings.TrimSpace(node.ID)
+		pid := strings.TrimSpace(node.ParentSessionID)
+		matchedPos := -1
+		if pid != "" && pid != id {
+			for j := len(stack) - 1; j >= 0; j-- {
+				if strings.TrimSpace(nodes[stack[j]].ID) == pid {
+					matchedPos = j
+					break
+				}
+			}
+		}
+		if matchedPos >= 0 {
+			stack = stack[:matchedPos+1]
+			depth[i] = len(stack)
+			rootIdx[i] = stack[0]
+			if id != "" {
+				stack = append(stack, i)
+			}
+		} else {
+			depth[i] = 0
+			rootIdx[i] = i
+			lastRootIdx = i
+			if id != "" {
+				stack = append(stack[:0], i)
+			} else {
+				stack = stack[:0]
+			}
+		}
+	}
+
+	out := make([]SidebarTreeRowMeta, n)
+	for i := 0; i < n; i++ {
+		d := depth[i]
+		r := rootIdx[i]
+		outerContinues := r < lastRootIdx
+		var isLast bool
+		var hasNested bool
+		if d == 0 {
+			isLast = !outerContinues
+			hasNested = i+1 < n && depth[i+1] > 0 && rootIdx[i+1] == r
+		} else {
+			isLast = i+1 >= n || rootIdx[i+1] != r
+		}
+		out[i] = SidebarTreeRowMeta{
+			Depth:              d,
+			NestedUnderParent:  d > 0,
+			HasNestedChildren:  hasNested,
+			OuterStemContinues: outerContinues,
+			IsLastBranch:       isLast,
+		}
+	}
+	return out
 }
 
 func nonEmptyString(vals ...string) string {

@@ -2178,6 +2178,10 @@
   "@archivedSessionsLoading": {
     "description": "Status text displayed while fetching archived sessions from connected hosts."
   },
+  "archivedSessionsBannerBody": "This session is archived. Sending a message will reactivate it.",
+  "@archivedSessionsBannerBody": {
+    "description": "Inline notice displayed above an archived session explaining that sending a message automatically reactivates it."
+  },
   "timelineTurnMetricsDetailCacheWrite": "Cache write {tokens}",
   "@timelineTurnMetricsDetailCacheWrite": {
     "description": "Cache write token count entry in the assistant reply metrics tooltip.",

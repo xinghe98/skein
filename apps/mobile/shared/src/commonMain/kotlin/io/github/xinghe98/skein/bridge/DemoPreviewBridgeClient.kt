@@ -131,6 +131,43 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     private var activeLocale: String = "en-US"
     private val archivedSessionIds = mutableSetOf<String>()
     private val archivedSessionsById = LinkedHashMap<String, Session>()
+
+    private fun resolveDemoSession(curSnap: StateSnapshot, sessionId: String): Session? =
+        curSnap.sessions[sessionId] ?: stateLock.withLock { archivedSessionsById[sessionId] }
+
+    private fun reactivateArchivedDemoSessionLocked(
+        sessionId: String,
+        nowIso: String = currentIsoTimestamp(),
+    ): Session? {
+        archivedSessionIds -= sessionId
+        return archivedSessionsById.remove(sessionId)?.copy(
+            archived = false,
+            pinned = false,
+            updatedAt = nowIso,
+        )
+    }
+
+    private fun mergeReactivatedDemoSession(
+        sessions: Map<String, Session>,
+        sessionId: String,
+        reactivated: Session?,
+        nowIso: String,
+    ): Pair<Map<String, Session>, Session?> {
+        val activeExisting = sessions[sessionId]
+        if (activeExisting != null) {
+            return if (activeExisting.archived) {
+                val unarchived = activeExisting.copy(archived = false, pinned = false, updatedAt = nowIso)
+                (sessions + (sessionId to unarchived)) to unarchived
+            } else {
+                sessions to activeExisting
+            }
+        }
+        return if (reactivated != null) {
+            (sessions + (sessionId to reactivated)) to reactivated
+        } else {
+            sessions to null
+        }
+    }
     private val demoMemories = mutableListOf<MemoryRecord>()
     private val demoRolesByHost = LinkedHashMap<String, Map<String, ModelRoleConfig>>().apply {
         put("host-lab-gpu-01", defaultDemoRoleConfigs())
@@ -349,7 +386,14 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         val msgId = clientMsgId.ifBlank { "cmsg-${randomUuidString().take(8)}" }
         val nowMs = currentEpochMillis()
         val now = IsoTimeParser.formatEpochMillis(nowMs)
+        val reactivated = stateLock.withLock { reactivateArchivedDemoSessionLocked(sessionId, now) }
         _state.update { cur ->
+            val (nextSessions, session) = mergeReactivatedDemoSession(
+                sessions = cur.snapshot.sessions,
+                sessionId = sessionId,
+                reactivated = reactivated,
+                nowIso = now,
+            )
             val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
             val newMsg = TimelineMessage(
                 id = "msg-$msgId",
@@ -369,7 +413,6 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 streaming = false,
                 timestamp = now,
             )
-            val session = cur.snapshot.sessions[sessionId]
             val hostHarnesses = cur.snapshot.hosts.firstOrNull { it.host.id == hostId }?.harnesses.orEmpty()
             val prevContextUsed = ContextWindowFallback.computeSessionContextUsage(
                 harness = session?.harness.orEmpty(),
@@ -408,6 +451,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 turns = tl.turns + (newMsg.turnId to demoTurn),
             )
             val nextSnap = cur.snapshot.copy(
+                sessions = nextSessions,
                 timelines = cur.snapshot.timelines + (sessionId to nextTl),
             )
             cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
@@ -424,7 +468,14 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     ): Result<String> = runCatching {
         val msgId = clientMsgId.ifBlank { "cmsg-${randomUuidString().take(8)}" }
         val now = currentIsoTimestamp()
+        val reactivated = stateLock.withLock { reactivateArchivedDemoSessionLocked(sessionId, now) }
         _state.update { cur ->
+            val (nextSessions, _) = mergeReactivatedDemoSession(
+                sessions = cur.snapshot.sessions,
+                sessionId = sessionId,
+                reactivated = reactivated,
+                nowIso = now,
+            )
             val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
             val steerMsg = TimelineMessage(
                 id = "steer-$msgId",
@@ -438,6 +489,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             )
             val nextTl = tl.copy(messages = tl.messages + steerMsg)
             val nextSnap = cur.snapshot.copy(
+                sessions = nextSessions,
                 timelines = cur.snapshot.timelines + (sessionId to nextTl),
             )
             cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
@@ -709,17 +761,30 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         harness: String,
         model: String,
     ): Result<Session> = runCatching {
-        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
-        val updated = existing.copy(
-            harness = harness.trim().ifEmpty { existing.harness },
-            model = model.ifBlank { existing.model },
-            updatedAt = currentIsoTimestamp(),
-        )
-        _state.update { cur ->
-            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
-            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        val activeExisting = _state.value.snapshot.sessions[sessionId]
+        if (activeExisting != null) {
+            val updated = activeExisting.copy(
+                harness = harness.trim().ifEmpty { activeExisting.harness },
+                model = model.ifBlank { activeExisting.model },
+                updatedAt = currentIsoTimestamp(),
+            )
+            _state.update { cur ->
+                val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+                cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+            }
+            return@runCatching updated
         }
-        updated
+        val archivedUpdated = stateLock.withLock {
+            val archivedExisting = archivedSessionsById[sessionId] ?: return@withLock null
+            val next = archivedExisting.copy(
+                harness = harness.trim().ifEmpty { archivedExisting.harness },
+                model = model.ifBlank { archivedExisting.model },
+                updatedAt = currentIsoTimestamp(),
+            )
+            archivedSessionsById[sessionId] = next
+            next
+        }
+        archivedUpdated ?: error("Unknown demo session $sessionId")
     }
 
     override suspend fun moveSessionWorktree(
@@ -730,7 +795,8 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         baseBranch: String,
         createWorktree: Boolean,
     ): Result<Session> = runCatching {
-        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val existing = resolveDemoSession(_state.value.snapshot, sessionId)
+            ?: error("Unknown demo session $sessionId")
         val resolvedWtId = when {
             worktreeId.isNotBlank() -> worktreeId
             createWorktree -> createWorktree(
@@ -742,9 +808,17 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             else -> existing.worktreeId
         }
         val updated = existing.copy(worktreeId = resolvedWtId, updatedAt = currentIsoTimestamp())
-        _state.update { cur ->
-            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
-            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        if (_state.value.snapshot.sessions.containsKey(sessionId)) {
+            _state.update { cur ->
+                val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+                cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+            }
+        } else {
+            stateLock.withLock {
+                if (archivedSessionsById.containsKey(sessionId)) {
+                    archivedSessionsById[sessionId] = updated
+                }
+            }
         }
         updated
     }
@@ -754,7 +828,8 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         sessionId: String,
         targetHarness: String,
     ): Result<ContextHandoffPacket> = runCatching {
-        val sess = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
+        val sess = resolveDemoSession(_state.value.snapshot, sessionId)
+            ?: error("Unknown demo session $sessionId")
         val resolvedTarget = targetHarness.trim().ifEmpty { sess.harness }
         ContextHandoffPacket(
             sourceSessionId = sess.id,
@@ -884,12 +959,21 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         sessionId: String,
         model: String,
     ): Result<Unit> = runCatching {
-        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
-        val updated = existing.copy(model = model, updatedAt = currentIsoTimestamp())
-        _state.update { cur ->
-            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
-            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        val activeExisting = _state.value.snapshot.sessions[sessionId]
+        if (activeExisting != null) {
+            val updated = activeExisting.copy(model = model, updatedAt = currentIsoTimestamp())
+            _state.update { cur ->
+                val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+                cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+            }
+            return@runCatching
         }
+        val updatedArchived = stateLock.withLock {
+            val archivedExisting = archivedSessionsById[sessionId] ?: return@withLock false
+            archivedSessionsById[sessionId] = archivedExisting.copy(model = model, updatedAt = currentIsoTimestamp())
+            true
+        }
+        if (!updatedArchived) error("Unknown demo session $sessionId")
     }
 
     override suspend fun setSessionAccessMode(
@@ -897,15 +981,27 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         sessionId: String,
         mode: String,
     ): Result<Unit> = runCatching {
-        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
-        val updated = existing.copy(
-            accessMode = mode.trim().ifEmpty { existing.accessMode },
-            updatedAt = currentIsoTimestamp(),
-        )
-        _state.update { cur ->
-            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
-            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        val activeExisting = _state.value.snapshot.sessions[sessionId]
+        if (activeExisting != null) {
+            val updated = activeExisting.copy(
+                accessMode = mode.trim().ifEmpty { activeExisting.accessMode },
+                updatedAt = currentIsoTimestamp(),
+            )
+            _state.update { cur ->
+                val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+                cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+            }
+            return@runCatching
         }
+        val updatedArchived = stateLock.withLock {
+            val archivedExisting = archivedSessionsById[sessionId] ?: return@withLock false
+            archivedSessionsById[sessionId] = archivedExisting.copy(
+                accessMode = mode.trim().ifEmpty { archivedExisting.accessMode },
+                updatedAt = currentIsoTimestamp(),
+            )
+            true
+        }
+        if (!updatedArchived) error("Unknown demo session $sessionId")
     }
 
     override suspend fun listRoles(
@@ -964,8 +1060,24 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         hostId: String,
         paramsJson: String,
     ): Result<Unit> = runCatching {
-        require(ProtocolJson.parseToJsonElement(paramsJson) is JsonObject) {
-            "ERR_INVALID_PARAMS: JSON object expected"
+        val obj = ProtocolJson.parseToJsonElement(paramsJson) as? JsonObject
+            ?: throw IllegalArgumentException("ERR_INVALID_PARAMS: JSON object expected")
+        val sessionId = (obj["session_id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        if (sessionId.isNotEmpty()) {
+            val now = currentIsoTimestamp()
+            val reactivated = stateLock.withLock { reactivateArchivedDemoSessionLocked(sessionId, now) }
+            if (reactivated != null || _state.value.snapshot.sessions[sessionId]?.archived == true) {
+                _state.update { cur ->
+                    val (nextSessions, _) = mergeReactivatedDemoSession(
+                        sessions = cur.snapshot.sessions,
+                        sessionId = sessionId,
+                        reactivated = reactivated,
+                        nowIso = now,
+                    )
+                    val nextSnap = cur.snapshot.copy(sessions = nextSessions)
+                    cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+                }
+            }
         }
     }
 
@@ -1587,22 +1699,40 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         model: String,
         reasoningEffort: String,
     ): Result<Session> = runCatching {
-        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
-        val resolvedHarness = harness.trim().ifEmpty { existing.harness }
-        val updated = existing.copy(
-            harness = resolvedHarness,
-            model = model.ifBlank { existing.model },
-            reasoningEffort = reasoningEffort.ifBlank { existing.reasoningEffort },
-            capabilities = existing.capabilities.copy(
-                canSteer = resolvedHarness != ProtocolConstants.HARNESS_OPENCODE,
-            ),
-            updatedAt = currentIsoTimestamp(),
-        )
-        _state.update { cur ->
-            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
-            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        val activeExisting = _state.value.snapshot.sessions[sessionId]
+        if (activeExisting != null) {
+            val resolvedHarness = harness.trim().ifEmpty { activeExisting.harness }
+            val updated = activeExisting.copy(
+                harness = resolvedHarness,
+                model = model.ifBlank { activeExisting.model },
+                reasoningEffort = reasoningEffort.ifBlank { activeExisting.reasoningEffort },
+                capabilities = activeExisting.capabilities.copy(
+                    canSteer = resolvedHarness != ProtocolConstants.HARNESS_OPENCODE,
+                ),
+                updatedAt = currentIsoTimestamp(),
+            )
+            _state.update { cur ->
+                val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+                cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+            }
+            return@runCatching updated
         }
-        updated
+        val archivedUpdated = stateLock.withLock {
+            val archivedExisting = archivedSessionsById[sessionId] ?: return@withLock null
+            val resolvedHarness = harness.trim().ifEmpty { archivedExisting.harness }
+            val next = archivedExisting.copy(
+                harness = resolvedHarness,
+                model = model.ifBlank { archivedExisting.model },
+                reasoningEffort = reasoningEffort.ifBlank { archivedExisting.reasoningEffort },
+                capabilities = archivedExisting.capabilities.copy(
+                    canSteer = resolvedHarness != ProtocolConstants.HARNESS_OPENCODE,
+                ),
+                updatedAt = currentIsoTimestamp(),
+            )
+            archivedSessionsById[sessionId] = next
+            next
+        }
+        archivedUpdated ?: error("Unknown demo session $sessionId")
     }
 
     override suspend fun setSessionModelWithEffort(
@@ -1611,16 +1741,29 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         model: String,
         reasoningEffort: String,
     ): Result<Unit> = runCatching {
-        val existing = _state.value.snapshot.sessions[sessionId] ?: error("Unknown demo session $sessionId")
-        val updated = existing.copy(
-            model = model.ifBlank { existing.model },
-            reasoningEffort = reasoningEffort.ifBlank { existing.reasoningEffort },
-            updatedAt = currentIsoTimestamp(),
-        )
-        _state.update { cur ->
-            val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
-            cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+        val activeExisting = _state.value.snapshot.sessions[sessionId]
+        if (activeExisting != null) {
+            val updated = activeExisting.copy(
+                model = model.ifBlank { activeExisting.model },
+                reasoningEffort = reasoningEffort.ifBlank { activeExisting.reasoningEffort },
+                updatedAt = currentIsoTimestamp(),
+            )
+            _state.update { cur ->
+                val nextSnap = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated))
+                cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
+            }
+            return@runCatching
         }
+        val updatedArchived = stateLock.withLock {
+            val archivedExisting = archivedSessionsById[sessionId] ?: return@withLock false
+            archivedSessionsById[sessionId] = archivedExisting.copy(
+                model = model.ifBlank { archivedExisting.model },
+                reasoningEffort = reasoningEffort.ifBlank { archivedExisting.reasoningEffort },
+                updatedAt = currentIsoTimestamp(),
+            )
+            true
+        }
+        if (!updatedArchived) error("Unknown demo session $sessionId")
     }
 
     override suspend fun listSessionCommands(hostId: String, sessionId: String): Result<List<SlashCommand>> =
@@ -1654,8 +1797,14 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         val msgId = clientMsgId.ifBlank { "cmsg-${randomUuidString().take(8)}" }
         val nowMs = currentEpochMillis()
         val now = IsoTimeParser.formatEpochMillis(nowMs)
+        val reactivated = stateLock.withLock { reactivateArchivedDemoSessionLocked(sessionId, now) }
         _state.update { cur ->
-            val sess = cur.snapshot.sessions[sessionId]
+            val (nextSessions, sess) = mergeReactivatedDemoSession(
+                sessions = cur.snapshot.sessions,
+                sessionId = sessionId,
+                reactivated = reactivated,
+                nowIso = now,
+            )
             val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
             val newMsg = TimelineMessage(
                 id = "msg-$msgId",
@@ -1697,7 +1846,10 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 messages = tl.messages + newMsg + replyMsg,
                 turns = tl.turns + (newMsg.turnId to demoTurn),
             )
-            val nextSnap = cur.snapshot.copy(timelines = cur.snapshot.timelines + (sessionId to nextTl))
+            val nextSnap = cur.snapshot.copy(
+                sessions = nextSessions,
+                timelines = cur.snapshot.timelines + (sessionId to nextTl),
+            )
             cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
         }
         msgId
@@ -1713,7 +1865,14 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     ): Result<String> = runCatching {
         val msgId = clientMsgId.ifBlank { "cmsg-${randomUuidString().take(8)}" }
         val now = currentIsoTimestamp()
+        val reactivated = stateLock.withLock { reactivateArchivedDemoSessionLocked(sessionId, now) }
         _state.update { cur ->
+            val (nextSessions, _) = mergeReactivatedDemoSession(
+                sessions = cur.snapshot.sessions,
+                sessionId = sessionId,
+                reactivated = reactivated,
+                nowIso = now,
+            )
             val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
             val steerMsg = TimelineMessage(
                 id = "steer-$msgId",
@@ -1727,7 +1886,10 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 timestamp = now,
             )
             val nextTl = tl.copy(messages = tl.messages + steerMsg)
-            val nextSnap = cur.snapshot.copy(timelines = cur.snapshot.timelines + (sessionId to nextTl))
+            val nextSnap = cur.snapshot.copy(
+                sessions = nextSessions,
+                timelines = cur.snapshot.timelines + (sessionId to nextTl),
+            )
             cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
         }
         msgId
@@ -1744,7 +1906,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             "ERR_INVALID_PARAMS: prompt or attachments must not be empty"
         }
         val curSnap = _state.value.snapshot
-        val session = curSnap.sessions[sessionId]
+        val session = resolveDemoSession(curSnap, sessionId)
         val existingQueue = curSnap.timelines[sessionId]?.queuedTurns.orEmpty()
         val isBusy = session?.status == ProtocolConstants.SESSION_RUNNING ||
             session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
@@ -1758,19 +1920,28 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             )
         }
         val queueId = "q-demo-${randomUuidString().take(8)}"
+        val now = currentIsoTimestamp()
+        val reactivated = stateLock.withLock { reactivateArchivedDemoSessionLocked(sessionId, now) }
         var position = 1
         _state.update { cur ->
+            val (nextSessions, _) = mergeReactivatedDemoSession(
+                sessions = cur.snapshot.sessions,
+                sessionId = sessionId,
+                reactivated = reactivated,
+                nowIso = now,
+            )
             val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
             val item = QueuedTurn(
                 queueId = queueId,
                 sessionId = sessionId,
                 prompt = trimmed,
                 attachments = attachments,
-                createdAt = currentIsoTimestamp(),
+                createdAt = now,
             )
             val nextQueued = tl.queuedTurns + item
             position = nextQueued.size
             val nextSnap = cur.snapshot.copy(
+                sessions = nextSessions,
                 timelines = cur.snapshot.timelines + (sessionId to tl.copy(queuedTurns = nextQueued)),
             )
             cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
@@ -1807,7 +1978,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             "ERR_INVALID_PARAMS: prompt or attachments must not be empty"
         }
         val curSnap = _state.value.snapshot
-        val session = curSnap.sessions[sessionId]
+        val session = resolveDemoSession(curSnap, sessionId)
         val isActive = session?.status == ProtocolConstants.SESSION_RUNNING ||
             session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
         val canSteer = session?.capabilities?.canSteer == true
@@ -1840,7 +2011,15 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             effectiveDelivery == ProtocolConstants.DELIVERY_INTERRUPT ||
                 (effectiveDelivery == ProtocolConstants.DELIVERY_STEER && !canSteer) -> {
                 val queueId = "q-demo-${randomUuidString().take(8)}"
+                val now = currentIsoTimestamp()
+                val reactivated = stateLock.withLock { reactivateArchivedDemoSessionLocked(sessionId, now) }
                 _state.update { cur ->
+                    val (nextSessions, _) = mergeReactivatedDemoSession(
+                        sessions = cur.snapshot.sessions,
+                        sessionId = sessionId,
+                        reactivated = reactivated,
+                        nowIso = now,
+                    )
                     val tl = cur.snapshot.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
                     val item = QueuedTurn(
                         queueId = queueId,
@@ -1848,9 +2027,10 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                         prompt = trimmed,
                         attachments = attachments,
                         interrupt = true,
-                        createdAt = currentIsoTimestamp(),
+                        createdAt = now,
                     )
                     val nextSnap = cur.snapshot.copy(
+                        sessions = nextSessions,
                         timelines = cur.snapshot.timelines + (sessionId to tl.copy(queuedTurns = listOf(item) + tl.queuedTurns)),
                     )
                     cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
@@ -1883,7 +2063,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         interrupt: Boolean,
     ): Result<SendTurnResult> = runCatching {
         val curSnap = _state.value.snapshot
-        val session = curSnap.sessions[sessionId]
+        val session = resolveDemoSession(curSnap, sessionId)
         val queued = curSnap.timelines[sessionId]?.queuedTurns?.firstOrNull { it.queueId == queueId }
             ?: error("queued turn not found")
         val isActive = session?.status == ProtocolConstants.SESSION_RUNNING ||
@@ -1905,11 +2085,20 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             val id = steerTurnWithAnnotations(hostId, sessionId, activeTurnId, queued.prompt).getOrThrow()
             return@runCatching SendTurnResult(sessionId = sessionId, action = "steered", turnId = activeTurnId, queueId = queueId, clientMsgId = id)
         }
+        val now = currentIsoTimestamp()
+        val reactivated = stateLock.withLock { reactivateArchivedDemoSessionLocked(sessionId, now) }
         _state.update { cur ->
+            val (nextSessions, _) = mergeReactivatedDemoSession(
+                sessions = cur.snapshot.sessions,
+                sessionId = sessionId,
+                reactivated = reactivated,
+                nowIso = now,
+            )
             val tl = cur.snapshot.timelines[sessionId] ?: return@update cur
             val rest = tl.queuedTurns.filterNot { it.queueId == queueId }
             val nextQueued = listOf(queued.copy(interrupt = true)) + rest
             val nextSnap = cur.snapshot.copy(
+                sessions = nextSessions,
                 timelines = cur.snapshot.timelines + (sessionId to tl.copy(queuedTurns = nextQueued)),
             )
             cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
@@ -1924,8 +2113,27 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         sendToAgent: Boolean,
         note: String,
     ): Result<Unit> = runCatching {
+        val now = currentIsoTimestamp()
+        val reactivated = if (sendToAgent) {
+            stateLock.withLock { reactivateArchivedDemoSessionLocked(sessionId, now) }
+        } else {
+            null
+        }
         _state.update { cur ->
-            val nextSnap = cur.snapshot.copy(plans = cur.snapshot.plans + (sessionId to steps))
+            val nextSessions = if (sendToAgent) {
+                mergeReactivatedDemoSession(
+                    sessions = cur.snapshot.sessions,
+                    sessionId = sessionId,
+                    reactivated = reactivated,
+                    nowIso = now,
+                ).first
+            } else {
+                cur.snapshot.sessions
+            }
+            val nextSnap = cur.snapshot.copy(
+                sessions = nextSessions,
+                plans = cur.snapshot.plans + (sessionId to steps),
+            )
             cur.copy(snapshot = nextSnap, digests = buildDigestsFromSnapshot(nextSnap))
         }
     }

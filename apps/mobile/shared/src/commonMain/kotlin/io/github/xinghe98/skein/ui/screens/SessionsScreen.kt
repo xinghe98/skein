@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -99,11 +101,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -136,6 +140,9 @@ import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
+import io.github.xinghe98.skein.protocol.SidebarTreeNode
+import io.github.xinghe98.skein.protocol.SidebarTreeRowMeta
+import io.github.xinghe98.skein.protocol.buildSidebarTreeRows
 import io.github.xinghe98.skein.protocol.canonicalHarnessKind
 import io.github.xinghe98.skein.protocol.effectiveLastTurnHarness
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
@@ -155,6 +162,7 @@ import io.github.xinghe98.skein.ui.components.SkeinDoneCheckCircle
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinBottomNavBarFootprint
 import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
+import io.github.xinghe98.skein.ui.components.SkeinNestedTreeConnector
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinProjectTile
@@ -1410,6 +1418,10 @@ private fun LazyListScope.skeinSessionBucketItems(
     val bucketKeys = buildUniqueLazyKeys(sessions) { idx, s ->
         "$keyPrefix:${s.id.ifBlank { "idx-$idx" }}"
     }
+    val treeRows = buildSidebarTreeRows(
+        sessions.map { SidebarTreeNode(id = it.id, parentSessionId = it.parentSessionId) },
+    )
+    val allKnownSessions = uiState.sessions + uiState.archivedSessions
     val childHarnessesByParent = buildMap<String, MutableList<String>> {
         uiState.sessions
             .filter { it.parentSessionId.isNotBlank() && it.parentSessionId != it.id }
@@ -1423,6 +1435,20 @@ private fun LazyListScope.skeinSessionBucketItems(
             }
     }
     itemsIndexed(sessions, key = { idx, _ -> bucketKeys[idx] }) { index, session ->
+        val treeMeta = treeRows.getOrElse(index) {
+            SidebarTreeRowMeta(
+                depth = 0,
+                nestedUnderParent = false,
+                hasNestedChildren = false,
+                outerStemContinues = index < sessions.lastIndex,
+                isLastBranch = index == sessions.lastIndex,
+            )
+        }
+        val parentDisplayTitle = if (session.parentSessionId.isNotBlank()) {
+            resolveParentLineage(session = session, sessions = allKnownSessions)?.displayTitle.orEmpty()
+        } else {
+            ""
+        }
         val shape = if (treeConnected) {
             RoundedCornerShape(8.dp)
         } else {
@@ -1504,6 +1530,11 @@ private fun LazyListScope.skeinSessionBucketItems(
                     showBottomDivider = showDivider,
                     selected = isSelected,
                     showProjectBadge = showProjectBadge,
+                    lineageDepth = treeMeta.depth,
+                    parentDisplayTitle = parentDisplayTitle,
+                    showInlineNestedConnector = !treeConnected && treeMeta.nestedUnderParent,
+                    isLastInlineNestedBranch = treeMeta.isLastBranch,
+                    hasInlineNestedChildren = !treeConnected && treeMeta.hasNestedChildren,
                     isEffectivelyRunning = isSessionEffectivelyRunning(session, uiState.timelines[session.id]),
                     containerColor = if (treeConnected) Color.Transparent else SkeinTheme.cardBg,
                     selectedContainerColor = if (treeConnected) {
@@ -1538,21 +1569,55 @@ private fun LazyListScope.skeinSessionBucketItems(
         }
 
         if (treeConnected) {
+            val parentStubColor = SkeinTheme.tokens.statusPlan.copy(alpha = 0.55f)
             Row(
                 modifier = Modifier
                     .animateItem()
                     .fillMaxWidth()
                     .padding(horizontal = horizontalPad)
-                    .height(IntrinsicSize.Min),
+                    .height(IntrinsicSize.Min)
+                    .then(
+                        if (!treeMeta.nestedUnderParent && treeMeta.hasNestedChildren) {
+                            Modifier.drawWithContent {
+                                drawContent()
+                                val strokePx = 1.dp.toPx()
+                                val stubX = 24.dp.toPx() + 9.dp.toPx()
+                                val startY = 32.dp.toPx().coerceIn(0f, size.height)
+                                if (startY < size.height) {
+                                    drawLine(
+                                        color = parentStubColor,
+                                        start = Offset(stubX, startY),
+                                        end = Offset(stubX, size.height),
+                                        strokeWidth = strokePx,
+                                        cap = StrokeCap.Butt,
+                                    )
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SkeinTreeConnector(
-                    isLast = index == sessions.lastIndex,
-                    elbowOffsetY = 18.dp,
-                    modifier = Modifier
-                        .width(24.dp)
-                        .fillMaxHeight(),
-                )
+                if (treeMeta.nestedUnderParent) {
+                    SkeinNestedTreeConnector(
+                        showOuterRail = true,
+                        outerStemContinues = treeMeta.outerStemContinues,
+                        isLastSubChild = treeMeta.isLastBranch,
+                        elbowOffsetY = 16.dp,
+                        modifier = Modifier
+                            .width(42.dp)
+                            .fillMaxHeight(),
+                    )
+                } else {
+                    SkeinTreeConnector(
+                        isLast = treeMeta.isLastBranch,
+                        elbowOffsetY = 18.dp,
+                        modifier = Modifier
+                            .width(24.dp)
+                            .fillMaxHeight(),
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -2401,6 +2466,11 @@ internal fun SkeinSessionRow(
     showBottomDivider: Boolean,
     selected: Boolean,
     showProjectBadge: Boolean,
+    lineageDepth: Int = 0,
+    parentDisplayTitle: String = "",
+    showInlineNestedConnector: Boolean = false,
+    isLastInlineNestedBranch: Boolean = true,
+    hasInlineNestedChildren: Boolean = false,
     isEffectivelyRunning: Boolean = isSessionEffectivelyRunning(session, null),
     containerColor: Color = SkeinTheme.cardBg,
     selectedContainerColor: Color = SkeinTheme.tokens.insetSidebarSelectedBg,
@@ -2419,6 +2489,11 @@ internal fun SkeinSessionRow(
     val reducedMotion = rememberReducedMotion()
     val haptics = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
+
+    val isNestedChild = lineageDepth > 0
+    val rowVerticalPad = if (isNestedChild) 6.dp else 7.dp
+    val dividerStartIndent = if (showInlineNestedConnector || hasInlineNestedChildren) 30.dp else 10.dp
+    val inlineParentStubColor = tokens.statusPlan.copy(alpha = 0.55f)
 
     val isNeedsApproval = session.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
         pendingApprovalCount > 0 ||
@@ -2448,13 +2523,39 @@ internal fun SkeinSessionRow(
     Box {
         SkeinSegmentedRow(
             shape = shape,
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            modifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .then(
+                    if (hasInlineNestedChildren) {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            val strokePx = 1.dp.toPx()
+                            val stubX = 10.dp.toPx() + 20.dp.toPx() * 0.42f
+                            val startY = 32.dp.toPx().coerceIn(0f, size.height)
+                            if (startY < size.height) {
+                                drawLine(
+                                    color = inlineParentStubColor,
+                                    start = Offset(stubX, startY),
+                                    end = Offset(stubX, size.height),
+                                    strokeWidth = strokePx,
+                                    cap = StrokeCap.Butt,
+                                )
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
             selected = selected,
             containerColor = containerColor,
             selectedContainerColor = selectedContainerColor,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+            contentPadding = if (showInlineNestedConnector) {
+                PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+            } else {
+                PaddingValues(horizontal = 10.dp, vertical = rowVerticalPad)
+            },
             showBottomDivider = showBottomDivider,
-            dividerStartIndent = 10.dp,
+            dividerStartIndent = dividerStartIndent,
             onClick = onClick,
             onLongClick = {
                 onBeforeOpenMenu()
@@ -2462,11 +2563,7 @@ internal fun SkeinSessionRow(
                 menuExpanded = true
             },
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
+            val rowInnerContent: @Composable RowScope.() -> Unit = {
                 if (statusDot != SessionCardStatusDot.NONE) {
                     val targetDotColor = when (statusDot) {
                         SessionCardStatusDot.NEEDS_INPUT -> tokens.statusNeedsInput
@@ -2511,11 +2608,22 @@ internal fun SkeinSessionRow(
                 }
 
                 val isRecededTitle = !session.archived && !selected && !isNeedsApproval && !isError && !isRunning && !session.unread && isSleeping
-                val titleFontWeight = if (isRecededTitle) FontWeight.Normal else FontWeight.Medium
-                val titleColor = if (isRecededTitle) colors.text.copy(alpha = 0.72f) else colors.text
+                val titleFontWeight = when {
+                    isNestedChild -> if (selected) FontWeight.Medium else FontWeight.Normal
+                    isRecededTitle -> FontWeight.Normal
+                    else -> FontWeight.Medium
+                }
+                val titleColor = when {
+                    selected -> colors.text
+                    isRecededTitle -> colors.text.copy(alpha = 0.72f)
+                    isNestedChild -> colors.text.copy(alpha = 0.86f)
+                    else -> colors.text
+                }
+                val titleFontSize = if (isNestedChild) 13.5.sp else 14.sp
+                val titleLineHeight = if (isNestedChild) 18.sp else 19.sp
 
                 val displayHarnesses = sessionDisplayHarnesses(session, extraHarnesses)
-                val harnessStackWidth = sessionHarnessStackWidth(displayHarnesses.size)
+                val harnessStackWidth = sessionHarnessStackWidth(displayHarnesses.size, compact = isNestedChild)
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -2532,13 +2640,14 @@ internal fun SkeinSessionRow(
                             SessionHarnessIconStack(
                                 harnesses = displayHarnesses,
                                 selected = selected,
+                                compact = isNestedChild,
                             )
                         }
                         Text(
                             text = session.title.ifBlank { session.id },
                             style = MaterialTheme.typography.titleSmall.copy(
-                                fontSize = 14.sp,
-                                lineHeight = 19.sp,
+                                fontSize = titleFontSize,
+                                lineHeight = titleLineHeight,
                             ),
                             fontWeight = titleFontWeight,
                             color = titleColor,
@@ -2600,15 +2709,18 @@ internal fun SkeinSessionRow(
                             )
                         }
                         if (session.parentSessionId.isNotBlank()) {
-                            Text(
-                                text = "↳",
-                                style = SkeinTypographyTokens.monoSmall.copy(
-                                    fontSize = 12.sp,
-                                    lineHeight = 15.sp,
-                                ),
-                                color = colors.textMuted,
-                                maxLines = 1,
-                                softWrap = false,
+                            val resolvedParentTitle = parentDisplayTitle.trim().ifEmpty {
+                                val pid = session.parentSessionId.trim()
+                                if (pid.length > 12) "${pid.take(12)}…" else pid
+                            }
+                            val lineagePillLabel = if (lineageDepth == 1) {
+                                skeinString(SkeinStr.sidebar_child_badge)
+                            } else {
+                                skeinString(SkeinStr.thread_parent_badge, resolvedParentTitle)
+                            }
+                            SkeinSubagentLineagePill(
+                                label = lineagePillLabel,
+                                constrainWidth = lineageDepth != 1,
                             )
                         }
                         Icon(
@@ -2656,6 +2768,41 @@ internal fun SkeinSessionRow(
                         }
                     }
                 }
+            }
+
+            if (showInlineNestedConnector) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .height(IntrinsicSize.Min),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SkeinNestedTreeConnector(
+                        showOuterRail = false,
+                        outerStemContinues = false,
+                        isLastSubChild = isLastInlineNestedBranch,
+                        elbowOffsetY = 16.dp,
+                        modifier = Modifier
+                            .width(20.dp)
+                            .fillMaxHeight(),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = rowVerticalPad),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        content = rowInnerContent,
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    content = rowInnerContent,
+                )
             }
         }
 
@@ -2822,14 +2969,67 @@ internal fun SkeinSessionRow(
     }
 }
 
+@Composable
+private fun SkeinSubagentLineagePill(
+    label: String,
+    constrainWidth: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = SkeinTheme.tokens
+    val pillTint = tokens.statusPlan
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = pillTint.copy(alpha = 0.12f),
+        border = BorderStroke(0.5.dp, pillTint.copy(alpha = 0.30f)),
+        modifier = modifier.then(
+            if (constrainWidth) Modifier.widthIn(max = 148.dp) else Modifier,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = "↳",
+                style = SkeinTypographyTokens.monoSmall.copy(
+                    fontSize = 10.5.sp,
+                    lineHeight = 13.sp,
+                ),
+                fontWeight = FontWeight.SemiBold,
+                color = pillTint,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                    fontSize = 10.5.sp,
+                    lineHeight = 13.sp,
+                ),
+                fontWeight = FontWeight.SemiBold,
+                color = pillTint,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 private const val SessionHarnessStackMaxVisible = 3
 
-internal fun sessionHarnessStackWidth(count: Int): Dp = when {
+internal fun sessionHarnessStackWidth(count: Int, compact: Boolean = false): Dp = when {
     count <= 0 -> 0.dp
-    count == 1 -> 15.dp
+    count == 1 -> if (compact) 13.dp else 15.dp
     else -> {
         val visible = count.coerceAtMost(SessionHarnessStackMaxVisible)
-        16.dp + 10.dp * (visible - 1)
+        if (compact) {
+            14.dp + 9.dp * (visible - 1)
+        } else {
+            16.dp + 10.dp * (visible - 1)
+        }
     }
 }
 
@@ -2837,6 +3037,7 @@ internal fun sessionHarnessStackWidth(count: Int): Dp = when {
 private fun SessionHarnessIconStack(
     harnesses: List<String>,
     selected: Boolean,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     if (harnesses.isEmpty()) return
@@ -2849,7 +3050,7 @@ private fun SessionHarnessIconStack(
         ) {
             BrandLogo(
                 brand = resolveHarnessBrand(primary),
-                size = 15.dp,
+                size = if (compact) 13.dp else 15.dp,
                 contentDescription = skeinString(
                     SkeinStr.sidebar_last_turn_harness_cd,
                     harnessShortName(primary),
@@ -2864,10 +3065,10 @@ private fun SessionHarnessIconStack(
     val mainName = harnessShortName(visible.first())
     val othersNames = harnesses.drop(1).map(::harnessShortName).filter(String::isNotBlank).joinToString(", ")
     val stackCd = skeinString(SkeinStr.sidebar_harness_stack_cd, mainName, othersNames)
-    val chipSize = 16.dp
-    val innerLogoSize = 10.dp
-    val stride = 10.dp
-    val totalWidth = sessionHarnessStackWidth(visible.size)
+    val chipSize = if (compact) 14.dp else 16.dp
+    val innerLogoSize = if (compact) 9.dp else 10.dp
+    val stride = if (compact) 9.dp else 10.dp
+    val totalWidth = sessionHarnessStackWidth(visible.size, compact = compact)
 
     Box(
         modifier = modifier

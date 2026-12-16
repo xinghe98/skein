@@ -958,6 +958,7 @@
   "archivedSessionsEmptyTitle": "暂无已归档会话",
   "archivedSessionsEmptyBody": "归档后的会话会显示在这里，随时可以重新激活。",
   "archivedSessionsLoading": "正在加载已归档会话…",
+  "archivedSessionsBannerBody": "当前会话已归档，发送消息将自动重新激活。",
   "timelineTurnMetricsDetailCacheWrite": "缓存写入 {tokens}",
   "timelineTurnMetricsLabelSpeed": "吞吐速度",
   "timelineTurnMetricsHintSpeed": "生成期间的平均输出速率",

@@ -11908,6 +11908,24 @@ func (msgs Messages) ArchivedSessionsLoading() string {
 	return Catalog.Format(msgs.locale, "archivedSessionsLoading", nil)
 }
 
+// ArchivedSessionsBannerBody says "This session is archived. Sending a message will reactivate it."
+// in the language the app shows.
+//
+// Inline notice displayed above an archived session explaining that sending
+// a message automatically reactivates it.
+func ArchivedSessionsBannerBody() string {
+	return i18n.Say(func(l string) string { return In(l).ArchivedSessionsBannerBody() })
+}
+
+// ArchivedSessionsBannerBody says "This session is archived. Sending a message will reactivate it."
+// in the language of msgs.
+//
+// Inline notice displayed above an archived session explaining that sending
+// a message automatically reactivates it.
+func (msgs Messages) ArchivedSessionsBannerBody() string {
+	return Catalog.Format(msgs.locale, "archivedSessionsBannerBody", nil)
+}
+
 // TimelineTurnMetricsDetailCacheWrite says "Cache write {tokens}"
 // in the language the app shows.
 //

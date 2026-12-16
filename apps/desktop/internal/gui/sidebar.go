@@ -623,20 +623,31 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 							}, func() {
 								renderEmptyThreadsCue()
 							}, func() {
+								attentionMainThreads := func() []*threadItem {
+									hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Peek()) != ""
+									if hasQuery {
+										return app.flatThreads
+									}
+									_, mainThreads, _ := classifySidebarThreads(app, app.flatThreads)
+									return mainThreads
+								}
 								ui.For(func() []string {
 									app.sidebarRev.Get()
 									app.shellRev.Get()
-									hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
-									list := app.flatThreads
-									if !hasQuery {
-										_, mainThreads, _ := classifySidebarThreads(app, app.flatThreads)
-										list = mainThreads
-									}
-									return threadIDsOf(list)
+									ensureString(&app.sidebarQuery).Get()
+									return threadIDsOf(attentionMainThreads())
 								}, func(id string) string {
 									return id
 								}, func(threadID string) {
-									app.renderThreadRowByID(threadID, false, false, shortcutSlotsMemo, sidebarTreeLineSpec{})
+									app.renderThreadRowByID(threadID, false, false, shortcutSlotsMemo, sidebarTreeLineSpec{
+										enabled: false,
+										metaFn: func() client.SidebarTreeRowMeta {
+											if meta, ok := buildThreadTreeMeta(attentionMainThreads())[threadID]; ok {
+												return meta
+											}
+											return client.SidebarTreeRowMeta{IsLastBranch: true}
+										},
+									})
 								})
 							})
 
@@ -657,7 +668,15 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 								}, func(id string) string {
 									return id
 								}, func(threadID string) {
-									app.renderThreadRowByID(threadID, false, false, shortcutSlotsMemo, sidebarTreeLineSpec{})
+									app.renderThreadRowByID(threadID, false, false, shortcutSlotsMemo, sidebarTreeLineSpec{
+										enabled: false,
+										metaFn: func() client.SidebarTreeRowMeta {
+											if meta, ok := buildThreadTreeMeta(app.flatThreads)[threadID]; ok {
+												return meta
+											}
+											return client.SidebarTreeRowMeta{IsLastBranch: true}
+										},
+									})
 								})
 							})
 						}
@@ -749,7 +768,16 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 											}, func(id string) string {
 												return id
 											}, func(threadID string) {
-												app.renderThreadRowByID(threadID, true, false, shortcutSlotsMemo, sidebarTreeLineSpec{})
+												app.renderThreadRowByID(threadID, true, false, shortcutSlotsMemo, sidebarTreeLineSpec{
+													enabled: false,
+													metaFn: func() client.SidebarTreeRowMeta {
+														workingThreads, _, _ := classifySidebarThreads(app, app.flatThreads)
+														if meta, ok := buildThreadTreeMeta(workingThreads)[threadID]; ok {
+															return meta
+														}
+														return client.SidebarTreeRowMeta{IsLastBranch: true}
+													},
+												})
 											})
 										})
 								})
@@ -803,7 +831,16 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 											}, func(id string) string {
 												return id
 											}, func(threadID string) {
-												app.renderSettledCompactRowByID(threadID, shortcutSlotsMemo)
+												app.renderSettledCompactRowByID(threadID, shortcutSlotsMemo, sidebarTreeLineSpec{
+													enabled: false,
+													metaFn: func() client.SidebarTreeRowMeta {
+														_, _, settledThreads := classifySidebarThreads(app, app.flatThreads)
+														if meta, ok := buildThreadTreeMeta(settledThreads)[threadID]; ok {
+															return meta
+														}
+														return client.SidebarTreeRowMeta{IsLastBranch: true}
+													},
+												})
 											})
 										})
 								})
@@ -1339,40 +1376,45 @@ func (app *App) renderThreadStatusDot(spec ThemeSpec, keyPrefix string, th *thre
 }
 
 type threadRowContentKey struct {
-	exists          bool
-	title           string
-	projectID       string
-	projectName     string
-	iconHash        string
-	branch          string
-	isMainWT        bool
-	status          protocol.SessionStatus
-	running         bool
-	hasPendingAppr  bool
-	apprIsQuestion  bool
-	apprSummary     string
-	hasLastErr      bool
-	lastErrCode     string
-	unread          bool
-	muted           bool
-	pinned          bool
-	age             string
-	additions       int
-	deletions       int
-	harness          protocol.HarnessKind
-	lastTurnHarness  protocol.HarnessKind
-	usedHarnessesKey string
-	parentSessionID  string
-	overlapCount    int
-	shortcutSlot    int
-	shortcutHint    string
-	omitProjectLine bool
-	hasTreeLine     bool
-	isLastChild     bool
-	themeRev        uint64
-	locale          string
-	animate         bool
-	reduceMotion    bool
+	exists             bool
+	title              string
+	projectID          string
+	projectName        string
+	iconHash           string
+	branch             string
+	isMainWT           bool
+	status             protocol.SessionStatus
+	running            bool
+	hasPendingAppr     bool
+	apprIsQuestion     bool
+	apprSummary        string
+	hasLastErr         bool
+	lastErrCode        string
+	unread             bool
+	muted              bool
+	pinned             bool
+	age                string
+	additions          int
+	deletions          int
+	harness            protocol.HarnessKind
+	lastTurnHarness    protocol.HarnessKind
+	usedHarnessesKey   string
+	parentSessionID    string
+	parentLabel        string
+	overlapCount       int
+	shortcutSlot       int
+	shortcutHint       string
+	omitProjectLine    bool
+	hasTreeLine        bool
+	depth              int
+	nestedUnderParent  bool
+	hasNestedChildren  bool
+	outerStemContinues bool
+	isLastChild        bool
+	themeRev           uint64
+	locale             string
+	animate            bool
+	reduceMotion       bool
 }
 
 func (app *App) renderThreadRowByID(
@@ -1390,19 +1432,13 @@ func (app *App) renderThreadRowByID(
 		s.Radius(RadiusLG),
 		s.Cursor(s.CursorPointer),
 		transitionCardInteractive().attr(),
+		s.Gap(0),
+		s.Align(s.Stretch),
 	}
 	if tree.enabled {
-		rowLayoutAttrs = append(rowLayoutAttrs,
-			s.Padding(0, Space2, 0, 0),
-			s.Gap(0),
-			s.Align(s.Stretch),
-		)
+		rowLayoutAttrs = append(rowLayoutAttrs, s.Padding(0, Space2, 0, 0))
 	} else {
-		rowLayoutAttrs = append(rowLayoutAttrs,
-			s.Padding(SpaceTight, Space2),
-			s.Gap(SpaceTight),
-			s.Align(s.Center),
-		)
+		rowLayoutAttrs = append(rowLayoutAttrs, s.Padding(0, Space2, 0, Space2))
 	}
 	rowLayoutAttrs = append(rowLayoutAttrs,
 		s.Dynamic(func() s.Attr {
@@ -1471,12 +1507,10 @@ func (app *App) renderThreadRowByID(
 			app.shellRev.Get()
 			themeRev := app.themeRev.Get()
 			app.settingsRev.Get()
-			isLast := false
-			if tree.enabled {
+			var treeMeta client.SidebarTreeRowMeta
+			if tree.metaFn != nil {
 				ensureString(&app.sidebarQuery).Get()
-				if tree.isLastChild != nil {
-					isLast = tree.isLastChild()
-				}
+				treeMeta = tree.metaFn()
 			}
 			th := app.threadByID(threadID)
 			if th == nil {
@@ -1498,41 +1532,50 @@ func (app *App) renderThreadRowByID(
 			if th.LastError != nil {
 				lastErrCode = string(th.LastError.Error.ErrorCode)
 			}
+			parentLabel := ""
+			if strings.TrimSpace(th.ParentSessionID) != "" {
+				_, parentLabel, _ = app.resolveParentThread(th)
+			}
 			return threadRowContentKey{
-				exists:          true,
-				title:           th.Title,
-				projectID:       th.ProjectID,
-				projectName:     th.ProjectName,
-				iconHash:        iconHash,
-				branch:          th.SourceBranch(),
-				isMainWT:        th.IsMainWorktree,
-				status:          th.Status,
-				running:         app.isThreadRunning(th),
-				hasPendingAppr:  th.PendingApproval != nil,
-				apprIsQuestion:  isQuestionApproval(th.PendingApproval),
-				apprSummary:     apprSummary,
-				hasLastErr:      th.LastError != nil,
-				lastErrCode:     lastErrCode,
-				unread:          th.Unread,
-				muted:           th.Muted,
-				pinned:          th.Pinned,
-				age:             th.Age,
-				additions:       th.Additions,
-				deletions:       th.Deletions,
-				harness:          th.Harness,
-				lastTurnHarness:  th.effectiveLastTurnHarness(),
-				usedHarnessesKey: th.displayHarnessesKey(),
-				parentSessionID:  th.ParentSessionID,
-				overlapCount:    th.OverlapCount,
-				shortcutSlot:    slot,
-				shortcutHint:    hint,
-				omitProjectLine: omitProjectLine,
-				hasTreeLine:     tree.enabled,
-				isLastChild:     isLast,
-				themeRev:        themeRev,
-				locale:          app.effectiveLocale(),
-				animate:         app.shouldAnimateThinkingIn(c),
-				reduceMotion:    c != nil && c.Preferences().ReduceMotion,
+				exists:             true,
+				title:              th.Title,
+				projectID:          th.ProjectID,
+				projectName:        th.ProjectName,
+				iconHash:           iconHash,
+				branch:             th.SourceBranch(),
+				isMainWT:           th.IsMainWorktree,
+				status:             th.Status,
+				running:            app.isThreadRunning(th),
+				hasPendingAppr:     th.PendingApproval != nil,
+				apprIsQuestion:     isQuestionApproval(th.PendingApproval),
+				apprSummary:        apprSummary,
+				hasLastErr:         th.LastError != nil,
+				lastErrCode:        lastErrCode,
+				unread:             th.Unread,
+				muted:              th.Muted,
+				pinned:             th.Pinned,
+				age:                th.Age,
+				additions:          th.Additions,
+				deletions:          th.Deletions,
+				harness:            th.Harness,
+				lastTurnHarness:    th.effectiveLastTurnHarness(),
+				usedHarnessesKey:   th.displayHarnessesKey(),
+				parentSessionID:    th.ParentSessionID,
+				parentLabel:        parentLabel,
+				overlapCount:       th.OverlapCount,
+				shortcutSlot:       slot,
+				shortcutHint:       hint,
+				omitProjectLine:    omitProjectLine,
+				hasTreeLine:        tree.enabled,
+				depth:              treeMeta.Depth,
+				nestedUnderParent:  treeMeta.NestedUnderParent,
+				hasNestedChildren:  treeMeta.HasNestedChildren,
+				outerStemContinues: treeMeta.OuterStemContinues,
+				isLastChild:        treeMeta.IsLastBranch,
+				themeRev:           themeRev,
+				locale:             app.effectiveLocale(),
+				animate:            app.shouldAnimateThinkingIn(c),
+				reduceMotion:       c != nil && c.Preferences().ReduceMotion,
 			}
 		}, func(k threadRowContentKey) {
 			th := app.threadByID(threadID)
@@ -1545,6 +1588,15 @@ func (app *App) renderThreadRowByID(
 			isSelFn := func() bool {
 				activeID := ensureString(&app.activeThreadIDSig).Get()
 				return activeID != "" && activeID == threadID
+			}
+
+			titleFontSize := sidebarTitleFontSize
+			iconSize := float32(15)
+			padV := SpaceTight
+			if k.nestedUnderParent {
+				titleFontSize = sidebarSettledTitleFontSize
+				iconSize = 13
+				padV = SpaceHair
 			}
 
 			renderThreadTitle := func(fillWidth bool) {
@@ -1575,9 +1627,9 @@ func (app *App) renderThreadRowByID(
 								app.currentTheme(),
 								"thread:"+th.ID,
 								th.Title,
-								sidebarTitleFontSize,
+								titleFontSize,
 								s.Palette.Text,
-								sidebarTitleFontWeight(false),
+								sidebarTitleFontWeight(k.nestedUnderParent),
 								false,
 							)
 						})
@@ -1585,7 +1637,7 @@ func (app *App) renderThreadRowByID(
 					}
 					ui.Text(th.Title).
 						Style(
-							s.FontSize(sidebarTitleFontSize),
+							s.FontSize(titleFontSize),
 							s.SingleLine(true),
 							s.MinWidth(0),
 							widthAttr,
@@ -1597,10 +1649,30 @@ func (app *App) renderThreadRowByID(
 									)
 								}
 								if recededUnselected {
+									if k.nestedUnderParent {
+										return s.Of(
+											s.FontWeight(sidebarTitleFontWeight(true)),
+											s.TextColor(s.Palette.Text.Alpha(0.72)),
+											s.GroupHover(
+												s.FontWeight(sidebarTitleFontWeight(false)),
+												s.TextColor(s.Palette.Text),
+											),
+										)
+									}
 									return s.Of(
 										s.FontWeight(sidebarTitleFontWeight(true)),
 										s.TextColor(s.Palette.Text.Alpha(0.72)),
 										s.GroupHover(s.TextColor(s.Palette.Text)),
+									)
+								}
+								if k.nestedUnderParent {
+									return s.Of(
+										s.FontWeight(sidebarTitleFontWeight(true)),
+										s.TextColor(s.Palette.Text.Alpha(0.84)),
+										s.GroupHover(
+											s.FontWeight(sidebarTitleFontWeight(false)),
+											s.TextColor(s.Palette.Text),
+										),
 									)
 								}
 								return s.Of(
@@ -1616,14 +1688,14 @@ func (app *App) renderThreadRowByID(
 			renderRowContent := func() {
 				app.renderThreadStatusDot(spec, "thread-status-dot", th, 7, k.animate, k.reduceMotion)
 				harnesses := th.displayHarnesses()
-				harnessStackW := sidebarHarnessStackWidth(len(harnesses), 15)
+				harnessStackW := sidebarHarnessStackWidth(len(harnesses), iconSize)
 
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					if omitProjectLine {
 						// Clean 2-line thread card inside a Project folder:
 						// Line 1: [left harness icon / overlapping stack] [1-9 shortcut badge] Title + [pin] [mute] + right-aligned Status / ○✓
 						ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-							app.renderSidebarLastTurnHarnessLogo(th, "thread-last-harness", 15, isSelFn)
+							app.renderSidebarLastTurnHarnessLogo(th, "thread-last-harness", iconSize, isSelFn)
 							app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
 							renderThreadTitle(false)
 							if th.Pinned {
@@ -1674,7 +1746,7 @@ func (app *App) renderThreadRowByID(
 
 						// Line 2: [left harness icon / overlapping stack] [1-9 shortcut badge] Thread Title + Pin/Mute
 						ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-							app.renderSidebarLastTurnHarnessLogo(th, "thread-last-harness", 15, isSelFn)
+							app.renderSidebarLastTurnHarnessLogo(th, "thread-last-harness", iconSize, isSelFn)
 							app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
 							renderThreadTitle(false)
 							if th.Pinned {
@@ -1692,12 +1764,13 @@ func (app *App) renderThreadRowByID(
 					}
 
 					// Branch/Worktree line (indented cleanly under title text to match single icon or stacked icons):
-					// worktree icon + branch + lineage/overlap + diff stats.
+					// [child lineage pill] + worktree icon + branch + overlap + diff stats.
 					branchPadLeft := float32(0)
 					if harnessStackW > 0 {
 						branchPadLeft = harnessStackW + Space1
 					}
 					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, branchPadLeft), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+						app.renderSidebarChildLineageBadge(spec, th, k.depth)
 						branch := th.SourceBranch()
 						if branch == "" {
 							branch = "main"
@@ -1714,7 +1787,6 @@ func (app *App) renderThreadRowByID(
 							).
 							TruncateMiddle()
 
-						app.renderSidebarChildLineageBadge(spec, th)
 						app.renderSidebarOverlapPill(spec, th)
 
 						if th.Additions > 0 {
@@ -1729,25 +1801,49 @@ func (app *App) renderThreadRowByID(
 				})
 			}
 
-			if k.hasTreeLine {
+			lineCol := spec.Tokens.HairlineBorder
+			innerCol := spec.Tokens.StatusPlan.Alpha(0.55)
+			if k.nestedUnderParent {
+				connW := sidebarSubTreeIndentW
+				if k.hasTreeLine {
+					connW = sidebarTreeConnectorW + sidebarSubTreeIndentW
+				}
+				hasOuter := k.hasTreeLine
+				outerCont := k.outerStemContinues
 				isLast := k.isLastChild
-				lineCol := spec.Tokens.HairlineBorder
+				ui.Box().Key("thread-tree-"+th.ID).
+					AccessHidden(true).
+					Style(s.Width(connW), s.Height(s.Fill), s.NoShrink(true)).
+					Draw(func(p *ui.Painter, r ui.Rect) {
+						drawSidebarNestedTreeConnector(p, r, lineCol, innerCol, hasOuter, outerCont, isLast)
+					})
+			} else if k.hasTreeLine {
+				isLast := k.isLastChild
 				ui.Box().Key("thread-tree-"+th.ID).
 					AccessHidden(true).
 					Style(s.Width(sidebarTreeConnectorW), s.Height(s.Fill), s.NoShrink(true)).
 					Draw(func(p *ui.Painter, r ui.Rect) {
 						drawSidebarTreeConnector(p, r, lineCol, isLast)
 					})
-				ui.Row().Style(
-					s.Grow(1),
-					s.MinWidth(0),
-					s.Align(s.Center),
-					s.Gap(SpaceTight),
-					s.Padding(SpaceTight, 0),
-				).Children(renderRowContent)
-			} else {
-				renderRowContent()
 			}
+
+			contentRow := ui.Row().Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Align(s.Center),
+				s.Gap(SpaceTight),
+				s.Padding(padV, 0),
+			)
+			if !k.nestedUnderParent && k.hasNestedChildren {
+				stubStartY := sidebarParentStubStartY2Line
+				if !k.omitProjectLine {
+					stubStartY = sidebarParentStubStartY3Line
+				}
+				contentRow.Draw(func(p *ui.Painter, r ui.Rect) {
+					drawSidebarParentDownStub(p, r, innerCol, stubStartY)
+				})
+			}
+			contentRow.Children(renderRowContent)
 		})
 	})
 }
@@ -2014,31 +2110,39 @@ func (app *App) renderSidebarLastTurnHarnessLogo(th *threadItem, keyPrefix strin
 }
 
 type settledRowContentKey struct {
-	exists           bool
-	title            string
-	projectID        string
-	projectName      string
-	iconHash         string
-	status           protocol.SessionStatus
-	running          bool
-	unread           bool
-	muted            bool
-	pinned           bool
-	age              string
-	harness          protocol.HarnessKind
-	lastTurnHarness  protocol.HarnessKind
-	usedHarnessesKey string
-	shortcutSlot     int
-	shortcutHint     string
-	themeRev         uint64
-	locale           string
-	animate          bool
-	reduceMotion     bool
+	exists             bool
+	title              string
+	projectID          string
+	projectName        string
+	iconHash           string
+	status             protocol.SessionStatus
+	running            bool
+	unread             bool
+	muted              bool
+	pinned             bool
+	age                string
+	harness            protocol.HarnessKind
+	lastTurnHarness    protocol.HarnessKind
+	usedHarnessesKey   string
+	parentSessionID    string
+	parentLabel        string
+	depth              int
+	nestedUnderParent  bool
+	hasNestedChildren  bool
+	outerStemContinues bool
+	isLastChild        bool
+	shortcutSlot       int
+	shortcutHint       string
+	themeRev           uint64
+	locale             string
+	animate            bool
+	reduceMotion       bool
 }
 
 func (app *App) renderSettledCompactRowByID(
 	threadID string,
 	shortcutSlots *ui.Memo[map[string]int],
+	tree sidebarTreeLineSpec,
 ) {
 	c := ui.Current()
 	row := ui.Row().Key("settled-item-"+threadID).
@@ -2056,9 +2160,9 @@ func (app *App) renderSettledCompactRowByID(
 		TabStop(false).
 		Style(
 			s.Width(s.Fill),
-			s.Padding(3, Space2),
-			s.Gap(Space1),
-			s.Align(s.Center),
+			s.Padding(0, Space2, 0, Space2),
+			s.Gap(0),
+			s.Align(s.Stretch),
 			s.Radius(RadiusMD),
 			s.Cursor(s.CursorPointer),
 			transitionCardInteractive().attr(),
@@ -2112,6 +2216,11 @@ func (app *App) renderSettledCompactRowByID(
 			app.shellRev.Get()
 			themeRev := app.themeRev.Get()
 			app.settingsRev.Get()
+			var treeMeta client.SidebarTreeRowMeta
+			if tree.metaFn != nil {
+				ensureString(&app.sidebarQuery).Get()
+				treeMeta = tree.metaFn()
+			}
 			th := app.threadByID(threadID)
 			if th == nil {
 				return settledRowContentKey{}
@@ -2124,27 +2233,38 @@ func (app *App) renderSettledCompactRowByID(
 			}
 			hint, _ := app.sessionSlotShortcutHint(slot)
 			iconHash, _ := app.resolveThreadProjectIcon(th)
+			parentLabel := ""
+			if strings.TrimSpace(th.ParentSessionID) != "" {
+				_, parentLabel, _ = app.resolveParentThread(th)
+			}
 			return settledRowContentKey{
-				exists:       true,
-				title:        th.Title,
-				projectID:    th.ProjectID,
-				projectName:  th.ProjectName,
-				iconHash:     iconHash,
-				status:       th.Status,
-				running:      app.isThreadRunning(th),
-				unread:       th.Unread,
-				muted:        th.Muted,
-				pinned:          th.Pinned,
-				age:             th.Age,
-				harness:          th.Harness,
-				lastTurnHarness:  th.effectiveLastTurnHarness(),
-				usedHarnessesKey: th.displayHarnessesKey(),
-				shortcutSlot:     slot,
-				shortcutHint: hint,
-				themeRev:     themeRev,
-				locale:       app.effectiveLocale(),
-				animate:      app.shouldAnimateThinkingIn(c),
-				reduceMotion: c != nil && c.Preferences().ReduceMotion,
+				exists:             true,
+				title:              th.Title,
+				projectID:          th.ProjectID,
+				projectName:        th.ProjectName,
+				iconHash:           iconHash,
+				status:             th.Status,
+				running:            app.isThreadRunning(th),
+				unread:             th.Unread,
+				muted:              th.Muted,
+				pinned:             th.Pinned,
+				age:                th.Age,
+				harness:            th.Harness,
+				lastTurnHarness:    th.effectiveLastTurnHarness(),
+				usedHarnessesKey:   th.displayHarnessesKey(),
+				parentSessionID:    th.ParentSessionID,
+				parentLabel:        parentLabel,
+				depth:              treeMeta.Depth,
+				nestedUnderParent:  treeMeta.NestedUnderParent,
+				hasNestedChildren:  treeMeta.HasNestedChildren,
+				outerStemContinues: treeMeta.OuterStemContinues,
+				isLastChild:        treeMeta.IsLastBranch,
+				shortcutSlot:       slot,
+				shortcutHint:       hint,
+				themeRev:           themeRev,
+				locale:             app.effectiveLocale(),
+				animate:            app.shouldAnimateThinkingIn(c),
+				reduceMotion:       c != nil && c.Preferences().ReduceMotion,
 			}
 		}, func(k settledRowContentKey) {
 			th := app.threadByID(threadID)
@@ -2157,57 +2277,88 @@ func (app *App) renderSettledCompactRowByID(
 				activeID := ensureString(&app.activeThreadIDSig).Get()
 				return activeID != "" && activeID == threadID
 			}
-			app.renderThreadStatusDot(spec, "settled-status-dot", th, 6, k.animate, k.reduceMotion)
-			app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
-			projName := strings.TrimSpace(th.ProjectName)
-			if projName != "" {
-				iconHash, iconB64 := app.resolveThreadProjectIcon(th)
-				renderProjectBadge(spec, th.ProjectID, projName, iconHash, iconB64, 14, 14, 9, 1, 3)
+			innerCol := spec.Tokens.StatusPlan.Alpha(0.55)
+			if k.nestedUnderParent {
+				isLast := k.isLastChild
+				lineCol := spec.Tokens.HairlineBorder
+				ui.Box().Key("settled-tree-"+th.ID).
+					AccessHidden(true).
+					Style(s.Width(sidebarSubTreeIndentW), s.Height(s.Fill), s.NoShrink(true)).
+					Draw(func(p *ui.Painter, r ui.Rect) {
+						drawSidebarNestedTreeConnector(p, r, lineCol, innerCol, false, false, isLast)
+					})
 			}
-			app.renderSidebarLastTurnHarnessLogo(th, "settled-last-harness", 13, isSettledSelFn)
-			ui.Text(th.Title).
-				Style(
-					s.FontSize(sidebarSettledTitleFontSize),
-					s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
-					s.SingleLine(true),
-					s.MinWidth(0),
-					s.Grow(1),
-					s.Dynamic(func() s.Attr {
-						activeID := ensureString(&app.activeThreadIDSig).Get()
-						if activeID != "" && activeID == threadID {
-							return s.TextColor(s.Palette.Text)
-						}
-						return s.Of(
-							s.TextColor(s.Palette.Text.Alpha(0.75)),
-							s.GroupHover(s.TextColor(s.Palette.Text)),
-						)
-					}),
-				)
 
-			if th.Pinned {
-				ui.Icon(iconPin).
-					Key("settled-pinned-icon-"+th.ID).
-					Role(ui.RoleImage).
-					Label(m.SidebarBadgePinned()).
-					Tooltip(m.SidebarBadgePinned()).
-					Style(s.Width(10), s.Height(10), s.NoShrink(true), s.TextColor(s.Palette.Accent))
+			padV := float32(3)
+			if k.nestedUnderParent {
+				padV = SpaceHair
 			}
-			if th.Muted {
-				ui.Icon(iconBellOff).
-					Key("settled-muted-icon-"+th.ID).
-					Role(ui.RoleImage).
-					Label(m.SidebarBadgeMuted()).
-					Tooltip(m.SidebarBadgeMuted()).
-					Style(s.Width(10), s.Height(10), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+			contentRow := ui.Row().Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Align(s.Center),
+				s.Gap(Space1),
+				s.Padding(padV, 0),
+			)
+			if !k.nestedUnderParent && k.hasNestedChildren {
+				contentRow.Draw(func(p *ui.Painter, r ui.Rect) {
+					drawSidebarParentDownStub(p, r, innerCol, 18)
+				})
 			}
-			if th.Status == protocol.SessionStopped {
-				ui.Text("☾").
-					Key("settled-sleeping-badge-"+th.ID).
-					Role(ui.RoleStatus).
-					Label(m.SidebarBadgeSleeping()).
-					Tooltip(m.SidebarBadgeSleeping()).
-					Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-			}
+			contentRow.Children(func() {
+				app.renderThreadStatusDot(spec, "settled-status-dot", th, 6, k.animate, k.reduceMotion)
+				app.renderSidebarShortcutBadgeReactive(th.ID, k.shortcutSlot)
+				projName := strings.TrimSpace(th.ProjectName)
+				if projName != "" {
+					iconHash, iconB64 := app.resolveThreadProjectIcon(th)
+					renderProjectBadge(spec, th.ProjectID, projName, iconHash, iconB64, 14, 14, 9, 1, 3)
+				}
+				app.renderSidebarLastTurnHarnessLogo(th, "settled-last-harness", 13, isSettledSelFn)
+				app.renderSidebarChildLineageBadge(spec, th, k.depth)
+				ui.Text(th.Title).
+					Style(
+						s.FontSize(sidebarSettledTitleFontSize),
+						s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+						s.SingleLine(true),
+						s.MinWidth(0),
+						s.Grow(1),
+						s.Dynamic(func() s.Attr {
+							activeID := ensureString(&app.activeThreadIDSig).Get()
+							if activeID != "" && activeID == threadID {
+								return s.TextColor(s.Palette.Text)
+							}
+							return s.Of(
+								s.TextColor(s.Palette.Text.Alpha(0.75)),
+								s.GroupHover(s.TextColor(s.Palette.Text)),
+							)
+						}),
+					)
+
+				if th.Pinned {
+					ui.Icon(iconPin).
+						Key("settled-pinned-icon-"+th.ID).
+						Role(ui.RoleImage).
+						Label(m.SidebarBadgePinned()).
+						Tooltip(m.SidebarBadgePinned()).
+						Style(s.Width(10), s.Height(10), s.NoShrink(true), s.TextColor(s.Palette.Accent))
+				}
+				if th.Muted {
+					ui.Icon(iconBellOff).
+						Key("settled-muted-icon-"+th.ID).
+						Role(ui.RoleImage).
+						Label(m.SidebarBadgeMuted()).
+						Tooltip(m.SidebarBadgeMuted()).
+						Style(s.Width(10), s.Height(10), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+				}
+				if th.Status == protocol.SessionStopped {
+					ui.Text("☾").
+						Key("settled-sleeping-badge-"+th.ID).
+						Role(ui.RoleStatus).
+						Label(m.SidebarBadgeSleeping()).
+						Tooltip(m.SidebarBadgeSleeping()).
+						Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+				}
+			})
 		})
 	})
 }
@@ -2329,25 +2480,38 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 		return pg != nil && app.activeThread() == nil && projIdx == app.activeProjectIndex()
 	}
 
-	visibleProjectThreadIDs := func() []string {
+	visibleProjectThreads := func() []*threadItem {
 		hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Peek()) != ""
 		_, pg := resolveProj()
 		if pg == nil {
 			return nil
 		}
-		unpinnedThreads := app.unpinnedThreadsForProject(pg)
-		ids := make([]string, 0, len(unpinnedThreads))
-		seen := make(map[string]bool, len(unpinnedThreads))
-		for _, th := range unpinnedThreads {
-			if th == nil || th.ID == "" || th.Ephemeral || seen[th.ID] {
+		if !hasQuery {
+			unpinnedThreads := app.unpinnedThreadsForProject(pg)
+			out := make([]*threadItem, 0, len(unpinnedThreads))
+			seen := make(map[string]bool, len(unpinnedThreads))
+			for _, th := range unpinnedThreads {
+				if th == nil || th.ID == "" || th.Ephemeral || seen[th.ID] {
+					continue
+				}
+				seen[th.ID] = true
+				out = append(out, th)
+			}
+			return out
+		}
+		out := make([]*threadItem, 0, len(pg.Threads))
+		seen := make(map[string]bool, len(pg.Threads))
+		for _, th := range pg.Threads {
+			if th == nil || th.ID == "" || th.Pinned || th.Ephemeral || seen[th.ID] {
 				continue
 			}
-			if !hasQuery || app.indexOfThread(th.ID) >= 0 {
+			if app.indexOfThread(th.ID) >= 0 {
 				seen[th.ID] = true
-				ids = append(ids, th.ID)
+				out = append(out, th)
 			}
 		}
-		return ids
+		sortThreadsByOrder(out, client.NormalizeSidebarSortOrder(app.sidebarSort))
+		return orderThreadsWithChildren(out)
 	}
 
 	ui.Column().Key("proj-"+projID).Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
@@ -2554,15 +2718,18 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 							app.sidebarRev.Get()
 							app.shellRev.Get()
 							ensureString(&app.sidebarQuery).Get()
-							return visibleProjectThreadIDs()
+							return threadIDsOf(visibleProjectThreads())
 						}, func(id string) string {
 							return id
 						}, func(threadID string) {
 							app.renderThreadRowByID(threadID, false, true, shortcutSlots, sidebarTreeLineSpec{
 								enabled: true,
-								isLastChild: func() bool {
-									ids := visibleProjectThreadIDs()
-									return len(ids) == 0 || ids[len(ids)-1] == threadID
+								metaFn: func() client.SidebarTreeRowMeta {
+									threads := visibleProjectThreads()
+									if meta, ok := buildThreadTreeMeta(threads)[threadID]; ok {
+										return meta
+									}
+									return client.SidebarTreeRowMeta{IsLastBranch: true}
 								},
 							})
 						})
@@ -2737,7 +2904,7 @@ func (app *App) indexOfThread(id string) int {
 	}
 	return -1
 }
-func (app *App) renderSidebarChildLineageBadge(spec ThemeSpec, th *threadItem) {
+func (app *App) renderSidebarChildLineageBadge(spec ThemeSpec, th *threadItem, depth int) {
 	if th == nil || strings.TrimSpace(th.ParentSessionID) == "" {
 		return
 	}
@@ -2745,23 +2912,57 @@ func (app *App) renderSidebarChildLineageBadge(spec ThemeSpec, th *threadItem) {
 	_, parentLabel, _ := app.resolveParentThread(th)
 	fromText := m.ThreadParentBadge(parentLabel)
 	a11yLabel := m.SidebarChildBadge() + " · " + fromText
-	ui.Text("↳").
+
+	detachedOrDeep := depth != 1
+	displayLabel := m.SidebarChildBadge()
+	if detachedOrDeep {
+		displayLabel = fromText
+	}
+
+	containerAttrs := []s.Attr{
+		s.Align(s.Center),
+		s.Gap(2),
+		s.NoShrink(true),
+		s.Padding(1, 5),
+		s.Radius(RadiusSM),
+		s.Background(spec.Tokens.StatusPlan.Alpha(0.12)),
+		s.BorderWidth(1),
+		s.BorderColor(spec.Tokens.StatusPlan.Alpha(0.30)),
+	}
+	if detachedOrDeep {
+		containerAttrs = append(containerAttrs, s.MaxWidth(150))
+	}
+
+	ui.Row().
 		Key("child-lineage-badge-"+th.ID).
 		Role(ui.RoleStatus).
 		Label(a11yLabel).
 		Tooltip(a11yLabel).
-		Style(
-			s.FontSize(10),
-			s.FontWeight(600),
-			s.SingleLine(true),
-			s.NoShrink(true),
-			s.TextColor(spec.Tokens.StatusPlan),
-			s.Background(spec.Tokens.TrayBg),
-			s.BorderWidth(1),
-			s.BorderColor(spec.Tokens.HairlineBorder),
-			s.Padding(0, 4),
-			s.Radius(RadiusSM),
-		)
+		Style(containerAttrs...).
+		Children(func() {
+			ui.Text("↳").
+				Style(
+					s.FontSize(10),
+					s.FontWeight(600),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.TextColor(spec.Tokens.StatusPlan),
+				)
+			labelAttrs := []s.Attr{
+				s.FontSize(10),
+				s.FontWeight(600),
+				s.SingleLine(true),
+				s.MinWidth(0),
+				s.TextColor(spec.Tokens.StatusPlan),
+			}
+			if detachedOrDeep {
+				labelAttrs = append(labelAttrs, s.MaxWidth(140))
+			}
+			lbl := ui.Text(displayLabel).Style(labelAttrs...)
+			if detachedOrDeep {
+				lbl.TruncateMiddle()
+			}
+		})
 }
 
 func (app *App) renderSidebarOverlapPill(spec ThemeSpec, th *threadItem) {

@@ -332,6 +332,7 @@ func (p *Pool) HydrateSessionTimeline(ctx context.Context, hostID, sessionID str
 
 func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, trimmedSID string, conn *RPCConn) error {
 	p.mu.RLock()
+	_, hadActiveBefore := p.proj.sessions[trimmedSID]
 	var afterSeq uint64
 	if p.proj.sessionBackfilled[trimmedSID] {
 		afterSeq = max(p.proj.sessionLastProjectedSeq[trimmedSID], p.proj.sessionBackfillCursor[trimmedSID])
@@ -339,6 +340,16 @@ func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, 
 		afterSeq = p.proj.sessionBackfillCursor[trimmedSID]
 	}
 	p.mu.RUnlock()
+
+	archivedHistoryOnly := false
+	if !hadActiveBefore {
+		metaCtx, cancelMeta := context.WithTimeout(ctx, 8*time.Second)
+		sess, getErr := p.GetSession(metaCtx, trimmedHostID, trimmedSID)
+		cancelMeta()
+		if getErr == nil && sess.ID != "" && sess.Archived {
+			archivedHistoryOnly = true
+		}
+	}
 
 	anyChanged := false
 	anyInsertedOlder := false
@@ -388,7 +399,7 @@ func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, 
 
 		p.mu.Lock()
 		wasIncomplete := p.proj.isSessionTimelineIncompleteLocked(trimmedSID)
-		changed, insertedOlder := p.proj.applySessionHistoryEventsCore(trimmedHostID, trimmedSID, page.Events, true)
+		changed, insertedOlder := p.proj.applySessionHistoryEventsCore(trimmedHostID, trimmedSID, page.Events, true, archivedHistoryOnly)
 		if changed {
 			anyChanged = true
 		}
@@ -408,7 +419,12 @@ func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, 
 			if !page.HasMore && page.CurrentSeq > p.proj.sessionBackfillCursor[trimmedSID] {
 				p.proj.sessionBackfillCursor[trimmedSID] = page.CurrentSeq
 			}
-			if sess, ok := p.proj.sessions[trimmedSID]; ok && sess.Status != protocol.SessionRunning {
+			if archivedHistoryOnly {
+				tl := p.proj.ensureTimeline(trimmedSID)
+				p.proj.clearTimelineStreamingForSession(trimmedSID, tl)
+				p.proj.bumpSessionRev(trimmedSID)
+				anyChanged = true
+			} else if sess, ok := p.proj.sessions[trimmedSID]; ok && sess.Status != protocol.SessionRunning {
 				if authStatus := p.proj.sessionLatestStatus[trimmedSID]; authStatus != "" && authStatus != protocol.SessionRunning {
 					if authSeq := p.proj.sessionStatusSeq[trimmedSID]; authSeq > 0 {
 						p.proj.clearTimelineStreamingUpToSeq(trimmedSID, p.proj.timelines[trimmedSID], authSeq)

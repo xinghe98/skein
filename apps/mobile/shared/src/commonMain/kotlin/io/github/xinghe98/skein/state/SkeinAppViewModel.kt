@@ -1118,6 +1118,8 @@ class SkeinAppViewModel(
     private val retryingHostAttemptsMap = HashMap<String, Int>()
     private val connectionFailedHostIdSet = HashSet<String>()
     private val hydratingTimelineSessionIds = HashSet<String>()
+    private val inFlightReactivationCounts = HashMap<String, Int>()
+    private val locallyPromotedReactivatingIds = HashSet<String>()
     private val peerPolicySeq = HashMap<String, Long>()
     private val optimisticPeerPolicyKeys = HashSet<String>()
     private val lastPersistedSeqByHost = HashMap<String, Long>()
@@ -1299,9 +1301,14 @@ class SkeinAppViewModel(
             if (!isLatest || activeClient !== client) return@launch
             if (anySuccess) {
                 val sorted = collected.values.sortedByDescending { it.updatedAt }
+                val promotedIds = mapLock.withLock { locallyPromotedReactivatingIds.toSet() }
                 _uiState.update { cur ->
+                    val activeIds = cur.sessions.asSequence()
+                        .filter { !it.archived }
+                        .map { it.id }
+                        .toHashSet()
                     cur.copy(
-                        archivedSessions = sorted,
+                        archivedSessions = sorted.filterNot { it.id in promotedIds || it.id in activeIds },
                         archivedSessionsLoading = false,
                     )
                 }
@@ -3854,61 +3861,168 @@ class SkeinAppViewModel(
         }
     }
 
+    private fun isSessionArchivedInState(state: SkeinUiState, session: Session): Boolean =
+        session.archived || state.sessions.none { it.id == session.id }
+
+    private fun beginPendingReactivation(sessionId: String) {
+        if (sessionId.isBlank()) return
+        mapLock.withLock {
+            inFlightReactivationCounts[sessionId] = (inFlightReactivationCounts[sessionId] ?: 0) + 1
+        }
+    }
+
+    private fun clearPendingReactivation(sessionId: String) {
+        if (sessionId.isBlank()) return
+        mapLock.withLock {
+            inFlightReactivationCounts.remove(sessionId)
+            locallyPromotedReactivatingIds.remove(sessionId)
+        }
+    }
+
+    private fun completePendingReactivationFailure(sessionId: String) {
+        if (sessionId.isBlank()) return
+        mapLock.withLock {
+            val rem = (inFlightReactivationCounts[sessionId] ?: 0) - 1
+            if (rem > 0) {
+                inFlightReactivationCounts[sessionId] = rem
+            } else {
+                inFlightReactivationCounts.remove(sessionId)
+            }
+        }
+    }
+
+    private fun promoteArchivedSessionToActiveLocally(session: Session) {
+        val sessionId = session.id
+        if (sessionId.isBlank()) return
+        _uiState.update { cur ->
+            val nextArchived = cur.archivedSessions.filterNot { it.id == sessionId }
+            val existingActive = cur.sessions.firstOrNull { it.id == sessionId }
+            val existingArchived = cur.archivedSessions.firstOrNull { it.id == sessionId }
+            val reactivated = (existingActive ?: existingArchived ?: session).copy(
+                archived = false,
+                pinned = false,
+            )
+            val nextSessions = if (existingActive != null) {
+                cur.sessions.map { if (it.id == sessionId) reactivated else it }
+            } else {
+                (cur.sessions + reactivated).sortedWith(
+                    compareByDescending<Session> { it.unreadApprovals > 0 }
+                        .thenByDescending { it.status == ProtocolConstants.SESSION_RUNNING }
+                        .thenByDescending { it.updatedAt },
+                )
+            }
+            val updatedState = cur.copy(
+                archivedSessions = nextArchived,
+                sessions = nextSessions,
+            )
+            updatedState.copy(
+                groupedSessions = SidebarGroupingFallback.sanitizeGroups(
+                    SidebarGroupingFallback.groupSessions(
+                        snap = updatedState.toGroupingSnapshot(),
+                        mode = updatedState.groupMode,
+                        sortOrder = updatedState.sortOrder,
+                        query = "",
+                    ),
+                ),
+            )
+        }
+    }
+
+    private fun completePendingReactivationSuccess(
+        client: SkeinMobileClient,
+        session: Session,
+        hostId: String,
+    ) {
+        val sessionId = session.id
+        if (sessionId.isBlank()) return
+        val alreadyInBridgeSnap = client.state.value.snapshot.sessions.containsKey(sessionId)
+        if (!alreadyInBridgeSnap) {
+            mapLock.withLock {
+                locallyPromotedReactivatingIds.add(sessionId)
+            }
+        }
+        promoteArchivedSessionToActiveLocally(session)
+        val needRefresh = mapLock.withLock {
+            val rem = (inFlightReactivationCounts[sessionId] ?: 0) - 1
+            if (rem > 0) {
+                inFlightReactivationCounts[sessionId] = rem
+            } else {
+                inFlightReactivationCounts.remove(sessionId)
+            }
+            if (alreadyInBridgeSnap) {
+                locallyPromotedReactivatingIds.remove(sessionId)
+                false
+            } else {
+                locallyPromotedReactivatingIds.add(sessionId)
+                true
+            }
+        }
+        if (needRefresh && hostId.isNotBlank()) {
+            refreshSessions(hostId, "", false)
+        }
+    }
+
     fun archiveSession(sessionId: String, archived: Boolean = true) {
         val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
+        if (archived) {
+            clearPendingReactivation(sessionId)
+        } else {
+            beginPendingReactivation(sessionId)
+        }
         vmScope.launch {
-            client.archiveSession(session.hostId, sessionId, archived).onSuccess {
-                if (activeClient !== client) return@onSuccess
-                if (archived) {
-                    _uiState.update { cur ->
-                        val archivedEntry = session.copy(archived = true, pinned = false)
-                        val nextArchived = (cur.archivedSessions.filterNot { it.id == sessionId } + archivedEntry)
-                            .sortedByDescending { it.updatedAt }
-                        val nextRoute = if ((cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId == sessionId) {
-                            null
-                        } else {
-                            cur.detailRoute
-                        }
-                        cur.copy(
-                            archivedSessions = nextArchived,
-                            detailRoute = nextRoute,
-                        )
-                    }
-                    syncUsageAutoRefreshTicker()
-                } else {
-                    _uiState.update { cur ->
-                        val nextArchived = cur.archivedSessions.filterNot { it.id == sessionId }
-                        val reactivated = session.copy(archived = false, pinned = false)
-                        val hasInActive = cur.sessions.any { it.id == sessionId }
-                        val nextSessions = if (hasInActive) {
-                            cur.sessions.map { if (it.id == sessionId) reactivated else it }
-                        } else {
-                            (cur.sessions + reactivated).sortedWith(
-                                compareByDescending<Session> { it.unreadApprovals > 0 }
-                                    .thenByDescending { it.status == ProtocolConstants.SESSION_RUNNING }
-                                    .thenByDescending { it.updatedAt },
+            var settled = false
+            try {
+                client.archiveSession(session.hostId, sessionId, archived).onSuccess {
+                    settled = true
+                    if (activeClient !== client) return@onSuccess
+                    if (archived) {
+                        clearPendingReactivation(sessionId)
+                        _uiState.update { cur ->
+                            val archivedEntry = session.copy(archived = true, pinned = false)
+                            val nextArchived = (cur.archivedSessions.filterNot { it.id == sessionId } + archivedEntry)
+                                .sortedByDescending { it.updatedAt }
+                            val nextSessions = cur.sessions.filterNot { it.id == sessionId }
+                            val nextRoute = if ((cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId == sessionId) {
+                                null
+                            } else {
+                                cur.detailRoute
+                            }
+                            val updatedState = cur.copy(
+                                sessions = nextSessions,
+                                archivedSessions = nextArchived,
+                                detailRoute = nextRoute,
+                            )
+                            updatedState.copy(
+                                groupedSessions = SidebarGroupingFallback.sanitizeGroups(
+                                    SidebarGroupingFallback.groupSessions(
+                                        snap = updatedState.toGroupingSnapshot(),
+                                        mode = updatedState.groupMode,
+                                        sortOrder = updatedState.sortOrder,
+                                        query = "",
+                                    ),
+                                ),
                             )
                         }
-                        val updatedState = cur.copy(
-                            archivedSessions = nextArchived,
-                            sessions = nextSessions,
-                        )
-                        updatedState.copy(
-                            groupedSessions = SidebarGroupingFallback.groupSessions(
-                                snap = updatedState.toGroupingSnapshot(),
-                                mode = updatedState.groupMode,
-                                sortOrder = updatedState.sortOrder,
-                                query = "",
-                            ),
+                        syncUsageAutoRefreshTicker()
+                    } else {
+                        completePendingReactivationSuccess(
+                            client = client,
+                            session = session,
+                            hostId = session.hostId,
                         )
                     }
-                    if (session.hostId.isNotBlank()) {
-                        refreshSessions(session.hostId, "", false)
+                }.onFailure { err ->
+                    settled = true
+                    if (!archived && activeClient === client) {
+                        completePendingReactivationFailure(sessionId)
                     }
+                    showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
                 }
-            }.onFailure { err ->
-                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+            } finally {
+                if (!archived && !settled && activeClient === client) {
+                    completePendingReactivationFailure(sessionId)
+                }
             }
         }
     }
@@ -4009,6 +4123,7 @@ class SkeinAppViewModel(
     fun deleteSession(sessionId: String) {
         val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
+        clearPendingReactivation(sessionId)
         _uiState.update { cur ->
             val nextRoute = if ((cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId == sessionId) {
                 null
@@ -4062,7 +4177,7 @@ class SkeinAppViewModel(
         reasoningEffort: String = "",
     ) {
         if (_uiState.value.modelSwitchInFlight) return
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         _uiState.update { it.copy(modelSwitchInFlight = true, modelSwitchError = null) }
         vmScope.launch {
@@ -4085,7 +4200,7 @@ class SkeinAppViewModel(
                             harness = resolvedHarness,
                             modelId = resolvedModel,
                         )
-                        val updatedSessions = cur.sessions.map { existing ->
+                        fun patchSession(existing: Session): Session =
                             if (existing.id == sessionId) {
                                 existing.copy(
                                     harness = resolvedHarness.ifBlank { existing.harness },
@@ -4100,9 +4215,15 @@ class SkeinAppViewModel(
                             } else {
                                 existing
                             }
+                        val updatedSessions = cur.sessions.map(::patchSession)
+                        val updatedArchived = if (cur.archivedSessions.any { it.id == sessionId }) {
+                            cur.archivedSessions.map(::patchSession)
+                        } else {
+                            cur.archivedSessions
                         }
                         cur.copy(
                             sessions = updatedSessions,
+                            archivedSessions = updatedArchived,
                             handoffPreview = null,
                             modelSwitchInFlight = false,
                             modelSwitchError = null,
@@ -4130,7 +4251,7 @@ class SkeinAppViewModel(
 
     fun setSessionModel(sessionId: String, model: String, reasoningEffort: String = "") {
         if (_uiState.value.modelSwitchInFlight) return
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         _uiState.update { it.copy(modelSwitchInFlight = true, modelSwitchError = null) }
         vmScope.launch {
@@ -4139,7 +4260,7 @@ class SkeinAppViewModel(
                     .onSuccess {
                         if (activeClient !== client) return@onSuccess
                         _uiState.update { cur ->
-                            val curSession = cur.sessions.firstOrNull { it.id == sessionId } ?: session
+                            val curSession = cur.findSession(sessionId) ?: session
                             val resolvedModel = model.trim().ifBlank { curSession.model }
                             val resolvedEffort = reasoningEffort.trim()
                             val effortsCount = resolveModelEffortsCount(
@@ -4148,7 +4269,7 @@ class SkeinAppViewModel(
                                 harness = curSession.harness,
                                 modelId = resolvedModel,
                             )
-                            val updatedSessions = cur.sessions.map { existing ->
+                            fun patchSession(existing: Session): Session =
                                 if (existing.id == sessionId) {
                                     existing.copy(
                                         model = resolvedModel,
@@ -4157,9 +4278,15 @@ class SkeinAppViewModel(
                                 } else {
                                     existing
                                 }
+                            val updatedSessions = cur.sessions.map(::patchSession)
+                            val updatedArchived = if (cur.archivedSessions.any { it.id == sessionId }) {
+                                cur.archivedSessions.map(::patchSession)
+                            } else {
+                                cur.archivedSessions
                             }
                             cur.copy(
                                 sessions = updatedSessions,
+                                archivedSessions = updatedArchived,
                                 modelSwitchInFlight = false,
                                 modelSwitchError = null,
                                 modelSwitchCompletedSeq = cur.modelSwitchCompletedSeq + 1L,
@@ -4187,7 +4314,7 @@ class SkeinAppViewModel(
     fun setSessionAccessMode(sessionId: String, mode: String) {
         val trimmed = mode.trim()
         if (trimmed.isEmpty()) return
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         if (trimmed != ProtocolConstants.ACCESS_PLAN) {
             _uiState.update { cur ->
                 cur.copy(nonPlanAccessModeBySession = cur.nonPlanAccessModeBySession + (sessionId to trimmed))
@@ -4195,14 +4322,27 @@ class SkeinAppViewModel(
         }
         val client = activeClient ?: return
         vmScope.launch {
-            client.setSessionAccessMode(session.hostId, sessionId, trimmed).onFailure { err ->
+            client.setSessionAccessMode(session.hostId, sessionId, trimmed).onSuccess {
+                if (activeClient !== client) return@onSuccess
+                _uiState.update { cur ->
+                    if (cur.archivedSessions.none { it.id == sessionId }) {
+                        cur
+                    } else {
+                        cur.copy(
+                            archivedSessions = cur.archivedSessions.map { existing ->
+                                if (existing.id == sessionId) existing.copy(accessMode = trimmed) else existing
+                            },
+                        )
+                    }
+                }
+            }.onFailure { err ->
                 showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
         }
     }
 
     fun togglePlanMode(sessionId: String) {
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         if (session.accessMode == ProtocolConstants.ACCESS_PLAN) {
             val restored = _uiState.value.nonPlanAccessModeBySession[sessionId]
                 ?.takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
@@ -4231,7 +4371,7 @@ class SkeinAppViewModel(
         createWorktree: Boolean = false,
     ) {
         if (_uiState.value.worktreeMoveInFlight) return
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         val targetBranchHint = branch.trim().ifBlank {
             if (!createWorktree && worktreeId.isNotBlank()) {
@@ -4293,8 +4433,16 @@ class SkeinAppViewModel(
                                 existing
                             }
                         }
+                        val nextArchived = if (updatedWtId.isNotBlank() && cur.archivedSessions.any { it.id == sessionId }) {
+                            cur.archivedSessions.map { existing ->
+                                if (existing.id == sessionId) existing.copy(worktreeId = updatedWtId) else existing
+                            }
+                        } else {
+                            cur.archivedSessions
+                        }
                         cur.copy(
                             sessions = nextSessions,
+                            archivedSessions = nextArchived,
                             worktrees = nextWorktrees,
                             worktreeMoveInFlight = false,
                             worktreeMoveCreating = false,
@@ -4334,7 +4482,7 @@ class SkeinAppViewModel(
     }
 
     fun previewSessionHandoff(sessionId: String, targetHarness: String = "") {
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         vmScope.launch {
             client.previewSessionHandoff(session.hostId, sessionId, targetHarness).onSuccess { pkt ->
@@ -4617,7 +4765,7 @@ class SkeinAppViewModel(
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
         val state = _uiState.value
-        val session = state.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = state.findSession(sessionId) ?: return
         val client = activeClient ?: return
         val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
         if (hostId.isBlank()) return
@@ -4629,16 +4777,40 @@ class SkeinAppViewModel(
                 attachments = attachments,
             )
         }
+        val wasArchived = isSessionArchivedInState(state, session)
+        if (wasArchived) {
+            beginPendingReactivation(sessionId)
+        }
 
         vmScope.launch {
-            client.sendMessage(
-                hostId = hostId,
-                sessionId = sessionId,
-                prompt = trimmed,
-                attachments = attachments,
-                delivery = delivery,
-            ).onFailure { err ->
-                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+            var settled = false
+            try {
+                client.sendMessage(
+                    hostId = hostId,
+                    sessionId = sessionId,
+                    prompt = trimmed,
+                    attachments = attachments,
+                    delivery = delivery,
+                ).onSuccess {
+                    settled = true
+                    if (wasArchived && activeClient === client) {
+                        completePendingReactivationSuccess(
+                            client = client,
+                            session = session,
+                            hostId = hostId,
+                        )
+                    }
+                }.onFailure { err ->
+                    settled = true
+                    if (wasArchived && activeClient === client) {
+                        completePendingReactivationFailure(sessionId)
+                    }
+                    showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+                }
+            } finally {
+                if (wasArchived && !settled && activeClient === client) {
+                    completePendingReactivationFailure(sessionId)
+                }
             }
         }
     }
@@ -4651,7 +4823,7 @@ class SkeinAppViewModel(
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
         val state = _uiState.value
-        val session = state.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = state.findSession(sessionId) ?: return
         val client = activeClient ?: return
         val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
         if (hostId.isBlank()) return
@@ -4663,15 +4835,39 @@ class SkeinAppViewModel(
                 attachments = attachments,
             )
         }
+        val wasArchived = isSessionArchivedInState(state, session)
+        if (wasArchived) {
+            beginPendingReactivation(sessionId)
+        }
         vmScope.launch {
-            client.sendMessage(
-                hostId = hostId,
-                sessionId = sessionId,
-                prompt = trimmed,
-                attachments = attachments,
-                delivery = ProtocolConstants.DELIVERY_QUEUE,
-            ).onFailure { err ->
-                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+            var settled = false
+            try {
+                client.sendMessage(
+                    hostId = hostId,
+                    sessionId = sessionId,
+                    prompt = trimmed,
+                    attachments = attachments,
+                    delivery = ProtocolConstants.DELIVERY_QUEUE,
+                ).onSuccess {
+                    settled = true
+                    if (wasArchived && activeClient === client) {
+                        completePendingReactivationSuccess(
+                            client = client,
+                            session = session,
+                            hostId = hostId,
+                        )
+                    }
+                }.onFailure { err ->
+                    settled = true
+                    if (wasArchived && activeClient === client) {
+                        completePendingReactivationFailure(sessionId)
+                    }
+                    showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+                }
+            } finally {
+                if (wasArchived && !settled && activeClient === client) {
+                    completePendingReactivationFailure(sessionId)
+                }
             }
         }
     }
@@ -4680,7 +4876,7 @@ class SkeinAppViewModel(
         val trimmedQueueId = queueId.trim()
         if (trimmedQueueId.isEmpty()) return
         val state = _uiState.value
-        val session = state.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = state.findSession(sessionId) ?: return
         val client = activeClient ?: return
         val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
         if (hostId.isBlank()) return
@@ -4693,21 +4889,45 @@ class SkeinAppViewModel(
 
     fun promoteQueuedTurn(sessionId: String, queueId: String) {
         val state = _uiState.value
-        val session = state.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = state.findSession(sessionId) ?: return
         val client = activeClient ?: return
         val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
         if (hostId.isBlank()) return
         val isActive = session.status == ProtocolConstants.SESSION_RUNNING ||
             session.status == ProtocolConstants.SESSION_WAITING_APPROVAL
         val interrupt = isActive && !session.capabilities.canSteer
+        val wasArchived = isSessionArchivedInState(state, session)
+        if (wasArchived) {
+            beginPendingReactivation(sessionId)
+        }
         vmScope.launch {
-            client.promoteQueuedTurn(
-                hostId = hostId,
-                sessionId = sessionId,
-                queueId = queueId,
-                interrupt = interrupt,
-            ).onFailure { err ->
-                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+            var settled = false
+            try {
+                client.promoteQueuedTurn(
+                    hostId = hostId,
+                    sessionId = sessionId,
+                    queueId = queueId,
+                    interrupt = interrupt,
+                ).onSuccess {
+                    settled = true
+                    if (wasArchived && activeClient === client) {
+                        completePendingReactivationSuccess(
+                            client = client,
+                            session = session,
+                            hostId = hostId,
+                        )
+                    }
+                }.onFailure { err ->
+                    settled = true
+                    if (wasArchived && activeClient === client) {
+                        completePendingReactivationFailure(sessionId)
+                    }
+                    showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+                }
+            } finally {
+                if (wasArchived && !settled && activeClient === client) {
+                    completePendingReactivationFailure(sessionId)
+                }
             }
         }
     }
@@ -4751,22 +4971,48 @@ class SkeinAppViewModel(
     }
 
     fun sendAllAnnotations(sessionId: String, prompt: String = "") {
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
-        val annotations = _uiState.value.pendingAnnotationsBySession[sessionId].orEmpty()
+        val state = _uiState.value
+        val session = state.findSession(sessionId) ?: return
+        val annotations = state.pendingAnnotationsBySession[sessionId].orEmpty()
         if (annotations.isEmpty()) return
         val client = activeClient ?: return
+        val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
         val paramsJson = buildJsonObject {
             put("session_id", JsonPrimitive(sessionId))
             if (prompt.isNotBlank()) put("prompt", JsonPrimitive(prompt.trim()))
             put("annotations", ProtocolJson.encodeToJsonElement(annotations))
         }.toString()
+        val wasArchived = isSessionArchivedInState(state, session)
+        if (wasArchived) {
+            beginPendingReactivation(sessionId)
+        }
         vmScope.launch {
-            client.submitAnnotationsJSON(session.hostId, paramsJson).onSuccess {
-                _uiState.update { cur ->
-                    cur.copy(pendingAnnotationsBySession = cur.pendingAnnotationsBySession - sessionId)
+            var settled = false
+            try {
+                client.submitAnnotationsJSON(hostId, paramsJson).onSuccess {
+                    settled = true
+                    if (activeClient !== client) return@onSuccess
+                    _uiState.update { cur ->
+                        cur.copy(pendingAnnotationsBySession = cur.pendingAnnotationsBySession - sessionId)
+                    }
+                    if (wasArchived) {
+                        completePendingReactivationSuccess(
+                            client = client,
+                            session = session,
+                            hostId = hostId,
+                        )
+                    }
+                }.onFailure { err ->
+                    settled = true
+                    if (wasArchived && activeClient === client) {
+                        completePendingReactivationFailure(sessionId)
+                    }
+                    showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
                 }
-            }.onFailure { err ->
-                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+            } finally {
+                if (wasArchived && !settled && activeClient === client) {
+                    completePendingReactivationFailure(sessionId)
+                }
             }
         }
     }
@@ -4777,18 +5023,44 @@ class SkeinAppViewModel(
         sendToAgent: Boolean = true,
         note: String = "",
     ) {
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val state = _uiState.value
+        val session = state.findSession(sessionId) ?: return
         val client = activeClient ?: return
+        val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
+        val shouldReactivate = sendToAgent && isSessionArchivedInState(state, session)
+        if (shouldReactivate) {
+            beginPendingReactivation(sessionId)
+        }
         vmScope.launch {
-            client.updatePlan(session.hostId, sessionId, steps, sendToAgent, note).onSuccess {
-                if (sendToAgent) {
-                    showToast(
-                        title = UiMessageSpec.StringKeySpec(SkeinStr.plan_revised_toast),
-                        tone = SkeinToastTone.SUCCESS,
-                    )
+            var settled = false
+            try {
+                client.updatePlan(hostId, sessionId, steps, sendToAgent, note).onSuccess {
+                    settled = true
+                    if (activeClient !== client) return@onSuccess
+                    if (shouldReactivate) {
+                        completePendingReactivationSuccess(
+                            client = client,
+                            session = session,
+                            hostId = hostId,
+                        )
+                    }
+                    if (sendToAgent) {
+                        showToast(
+                            title = UiMessageSpec.StringKeySpec(SkeinStr.plan_revised_toast),
+                            tone = SkeinToastTone.SUCCESS,
+                        )
+                    }
+                }.onFailure { err ->
+                    settled = true
+                    if (shouldReactivate && activeClient === client) {
+                        completePendingReactivationFailure(sessionId)
+                    }
+                    showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
                 }
-            }.onFailure { err ->
-                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+            } finally {
+                if (shouldReactivate && !settled && activeClient === client) {
+                    completePendingReactivationFailure(sessionId)
+                }
             }
         }
     }
@@ -5129,7 +5401,7 @@ class SkeinAppViewModel(
     }
 
     fun cancelActiveTurn(sessionId: String) {
-        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val session = _uiState.value.findSession(sessionId) ?: return
         if (!session.capabilities.supportsCancel) {
             showToast(
                 title = SkeinErrorLocalizer.fromErrorCode(ProtocolConstants.ERR_CAPABILITY_UNSUPPORTED),
@@ -5171,7 +5443,7 @@ class SkeinAppViewModel(
         if (state.isHostSyncingForSession(approval.sessionId)) {
             return
         }
-        val sessionHostId = state.sessions.firstOrNull { it.id == approval.sessionId }?.hostId
+        val sessionHostId = state.findSession(approval.sessionId)?.hostId
             ?: state.hosts.firstOrNull()?.host?.id
             ?: ""
         val client = activeClient ?: return
@@ -5196,7 +5468,7 @@ class SkeinAppViewModel(
         if (state.isHostSyncingForSession(approval.sessionId)) {
             return
         }
-        val sessionHostId = state.sessions.firstOrNull { it.id == approval.sessionId }?.hostId
+        val sessionHostId = state.findSession(approval.sessionId)?.hostId
             ?: state.hosts.firstOrNull()?.host?.id
             ?: ""
         val client = activeClient ?: return
@@ -5291,6 +5563,8 @@ class SkeinAppViewModel(
             retryingHostAttemptsMap.clear()
             connectionFailedHostIdSet.clear()
             hydratingTimelineSessionIds.clear()
+            inFlightReactivationCounts.clear()
+            locallyPromotedReactivatingIds.clear()
             lastPersistedCandidatesByHost.clear()
             lastRegisteredPushSignatureByHost.clear()
             inFlightPushSignatureByHost.clear()
@@ -6315,6 +6589,16 @@ class SkeinAppViewModel(
             }
         }
 
+        val (pendingReactivatingIds, locallyPromotedIds) = mapLock.withLock {
+            snap.sessions.keys.forEach { sid ->
+                locallyPromotedReactivatingIds.remove(sid)
+            }
+            val pending = HashSet<String>(inFlightReactivationCounts.size + locallyPromotedReactivatingIds.size)
+            pending.addAll(inFlightReactivationCounts.keys)
+            pending.addAll(locallyPromotedReactivatingIds)
+            pending to locallyPromotedReactivatingIds.toSet()
+        }
+
         val activeHostIds = snap.hosts.map { it.host.id }.filter { it.isNotBlank() }.toSet()
         val liveOrConnectedHostIds = effectiveSnapHosts
             .filter { it.isLive || it.host.connected }
@@ -6401,8 +6685,25 @@ class SkeinAppViewModel(
             optKeys.forEach { key ->
                 cur.peerPolicies[key]?.let { mergedPeerPolicies[key] = it }
             }
+            val preservedLocallyPromoted = if (locallyPromotedIds.isEmpty()) {
+                emptyList()
+            } else {
+                cur.sessions
+                    .filter { it.id in locallyPromotedIds && it.id !in snap.sessions }
+                    .map { it.copy(archived = false, pinned = false) }
+            }
+            val finalOrderedSessions = if (preservedLocallyPromoted.isEmpty()) {
+                effectiveOrderedSessions
+            } else {
+                (effectiveOrderedSessions + preservedLocallyPromoted).sortedWith(
+                    compareByDescending<Session> { it.unreadApprovals > 0 }
+                        .thenByDescending { it.status == ProtocolConstants.SESSION_RUNNING }
+                        .thenByDescending { it.updatedAt },
+                )
+            }
+
             val prevActiveIds = cur.sessions.map { it.id }.filter { it.isNotBlank() }.toSet()
-            val newActiveIds = effectiveOrderedSessions.map { it.id }.filter { it.isNotBlank() }.toSet()
+            val newActiveIds = finalOrderedSessions.map { it.id }.filter { it.isNotBlank() }.toSet()
             val activeSetChanged = prevActiveIds != newActiveIds
 
             val activeDetailSid = (cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
@@ -6413,16 +6714,17 @@ class SkeinAppViewModel(
             }
             val detailSessionRemotelyRemoved = prevActiveDetailSession != null &&
                 activeDetailSid !in snap.sessions &&
+                activeDetailSid !in pendingReactivatingIds &&
                 (prevActiveDetailSession.hostId.isBlank() ||
                     prevActiveDetailSession.hostId !in inFlightConnectingIds)
             detailRouteClearedByRemoval = detailSessionRemotelyRemoved
             val nextDetailRoute = if (detailSessionRemotelyRemoved) null else cur.detailRoute
             val effectiveDetailSid = (nextDetailRoute as? DetailRoute.ThreadTimeline)?.sessionId
 
-            val nextArchivedSessions = if (cur.archivedSessions.isEmpty() || newActiveIds.isEmpty()) {
+            val nextArchivedSessions = if (cur.archivedSessions.isEmpty() || (newActiveIds.isEmpty() && locallyPromotedIds.isEmpty())) {
                 cur.archivedSessions
             } else {
-                cur.archivedSessions.filterNot { it.id in newActiveIds }
+                cur.archivedSessions.filterNot { it.id in newActiveIds || it.id in locallyPromotedIds }
             }
             shouldRefreshArchived = activeSetChanged &&
                 nextDetailRoute is DetailRoute.ArchivedSessions &&
@@ -6432,6 +6734,7 @@ class SkeinAppViewModel(
             val mergedTimelines = snap.timelines.toMutableMap()
             cur.timelines.forEach { (sid, prevTl) ->
                 val keepOnDisconnectOrTransient = sid in snap.sessions ||
+                    sid in pendingReactivatingIds ||
                     (sid == effectiveDetailSid && cur.findSession(sid)?.let { prevSess ->
                         prevSess.hostId in activeHostIds || (prevSess.hostId.isBlank() && activeHostIds.isNotEmpty())
                     } == true)
@@ -6451,7 +6754,14 @@ class SkeinAppViewModel(
                     }
                 }
             }
-            val groupsForState = if (cur.groupMode == curMode && cur.sortOrder == curSort) {
+            val groupsForState = if (preservedLocallyPromoted.isNotEmpty()) {
+                val groupedSnap = snap.copy(
+                    sessions = snap.sessions + preservedLocallyPromoted.associateBy { it.id },
+                )
+                SidebarGroupingFallback.sanitizeGroups(
+                    SidebarGroupingFallback.groupSessions(groupedSnap, cur.groupMode, cur.sortOrder, ""),
+                )
+            } else if (cur.groupMode == curMode && cur.sortOrder == curSort) {
                 computedGroups
             } else {
                 SidebarGroupingFallback.sanitizeGroups(
@@ -6466,7 +6776,7 @@ class SkeinAppViewModel(
                 worktrees = snap.worktrees,
                 branches = snap.branches,
                 worktreeFiles = snap.worktreeFiles,
-                sessions = effectiveOrderedSessions,
+                sessions = finalOrderedSessions,
                 archivedSessions = nextArchivedSessions,
                 detailRoute = nextDetailRoute,
                 groupedSessions = groupsForState,

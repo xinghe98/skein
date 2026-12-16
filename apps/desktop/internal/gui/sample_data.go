@@ -73,6 +73,7 @@ type threadItem struct {
 	Unread              bool
 	Muted               bool
 	Pinned              bool
+	Archived            bool
 	Capabilities        protocol.Capabilities
 	SourceContext       *protocol.SessionSourceContext
 	QueuedTurns         []client.QueuedTurn

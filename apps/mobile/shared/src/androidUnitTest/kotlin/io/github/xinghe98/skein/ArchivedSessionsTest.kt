@@ -7,10 +7,15 @@ import io.github.xinghe98.skein.bridge.SecurityAlertEvent
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
+import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.PairingBundle
+import io.github.xinghe98.skein.protocol.PlanStep
+import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.SendTurnResult
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
 import io.github.xinghe98.skein.protocol.StateSnapshot
@@ -24,6 +29,7 @@ import io.github.xinghe98.skein.state.toUiActions
 import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import io.github.xinghe98.skein.ui.theme.WcagAaMinContrast
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -47,6 +53,7 @@ class ArchivedSessionsTest {
     private class FakeArchivedClient(
         initialSnapshot: StateSnapshot,
         initialArchived: List<Session>,
+        var autoReactivateInSnapshot: Boolean = true,
     ) : SkeinMobileClient {
         private val _state = MutableStateFlow(ClientBridgeState(snapshot = initialSnapshot))
         override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
@@ -64,6 +71,24 @@ class ArchivedSessionsTest {
         val archiveCalls = mutableListOf<Pair<String, Boolean>>()
         val renameCalls = mutableListOf<Pair<String, String>>()
         val deleteCalls = mutableListOf<String>()
+        val sendMessageCalls = mutableListOf<Triple<String, String, String>>() // sessionId, prompt, delivery
+        val submitAnnotationsCalls = mutableListOf<Pair<String, String>>() // hostId, paramsJson
+        val updatePlanCalls = mutableListOf<Triple<String, Boolean, Int>>() // sessionId, sendToAgent, stepsSize
+        var sendMessageGate: CompletableDeferred<Unit>? = null
+        var sendMessageFailure: Throwable? = null
+
+        private fun reactivateInStore(sessionId: String) {
+            val restored = archivedStore.remove(sessionId)?.copy(archived = false, pinned = false) ?: return
+            if (autoReactivateInSnapshot) {
+                _state.update { cur ->
+                    cur.copy(snapshot = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to restored)))
+                }
+            } else {
+                // Keep a copy in archivedStore only until remote snapshot catches up if needed;
+                // test will invoke simulateRemoteUnarchive or inspect local promotion.
+                archivedStore[sessionId] = restored.copy(archived = true)
+            }
+        }
 
         override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
         override suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo> =
@@ -78,6 +103,95 @@ class ArchivedSessionsTest {
             Result.success("cmsg-1")
         override suspend fun steerTurn(hostId: String, sessionId: String, turnId: String, instruction: String, clientMsgId: String): Result<String> =
             Result.success("cmsg-1")
+        override suspend fun sendMessage(
+            hostId: String,
+            sessionId: String,
+            prompt: String,
+            attachments: List<ContextAttachment>,
+            annotations: List<InlineAnnotation>,
+            delivery: String,
+            clientMsgId: String,
+        ): Result<SendTurnResult> {
+            sendMessageCalls += Triple(sessionId, prompt, delivery)
+            sendMessageGate?.await()
+            sendMessageFailure?.let { return Result.failure(it) }
+            reactivateInStore(sessionId)
+            val action = if (delivery == ProtocolConstants.DELIVERY_QUEUE) "queued" else "started"
+            return Result.success(
+                SendTurnResult(
+                    sessionId = sessionId,
+                    action = action,
+                    turnId = "turn-1",
+                    clientMsgId = clientMsgId.ifBlank { "cmsg-1" },
+                ),
+            )
+        }
+        override suspend fun submitAnnotationsJSON(hostId: String, paramsJson: String): Result<Unit> {
+            submitAnnotationsCalls += hostId to paramsJson
+            val sid = Regex("\"session_id\"\\s*:\\s*\"([^\"]+)\"").find(paramsJson)?.groupValues?.getOrNull(1).orEmpty()
+            if (sid.isNotBlank()) {
+                reactivateInStore(sid)
+            }
+            return Result.success(Unit)
+        }
+        override suspend fun updatePlan(
+            hostId: String,
+            sessionId: String,
+            steps: List<PlanStep>,
+            sendToAgent: Boolean,
+            note: String,
+        ): Result<Unit> {
+            updatePlanCalls += Triple(sessionId, sendToAgent, steps.size)
+            if (sendToAgent) {
+                reactivateInStore(sessionId)
+            }
+            return Result.success(Unit)
+        }
+        override suspend fun setSessionHarnessWithEffort(
+            hostId: String,
+            sessionId: String,
+            harness: String,
+            model: String,
+            reasoningEffort: String,
+        ): Result<Session> {
+            val existing = _state.value.snapshot.sessions[sessionId] ?: archivedStore[sessionId]
+                ?: return Result.failure(IllegalStateException("Not found: $sessionId"))
+            val updated = existing.copy(
+                harness = harness.ifBlank { existing.harness },
+                model = model.ifBlank { existing.model },
+                reasoningEffort = reasoningEffort,
+            )
+            if (_state.value.snapshot.sessions.containsKey(sessionId)) {
+                _state.update { cur ->
+                    cur.copy(snapshot = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated)))
+                }
+            } else {
+                archivedStore[sessionId] = updated
+            }
+            return Result.success(updated)
+        }
+        override suspend fun setSessionModelWithEffort(
+            hostId: String,
+            sessionId: String,
+            model: String,
+            reasoningEffort: String,
+        ): Result<Unit> {
+            val existing = _state.value.snapshot.sessions[sessionId] ?: archivedStore[sessionId]
+                ?: return Result.failure(IllegalStateException("Not found: $sessionId"))
+            val updated = existing.copy(
+                model = model.ifBlank { existing.model },
+                reasoningEffort = reasoningEffort,
+            )
+            if (_state.value.snapshot.sessions.containsKey(sessionId)) {
+                _state.update { cur ->
+                    cur.copy(snapshot = cur.snapshot.copy(sessions = cur.snapshot.sessions + (sessionId to updated)))
+                }
+            } else {
+                archivedStore[sessionId] = updated
+            }
+            return Result.success(Unit)
+        }
+        override suspend fun listSessionCommands(hostId: String, sessionId: String) = Result.success(emptyList<io.github.xinghe98.skein.protocol.SlashCommand>())
         override suspend fun retryOptimistic(clientMsgId: String): Result<Unit> = Result.success(Unit)
         override suspend fun dismissOptimistic(clientMsgId: String): Boolean = false
         override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String): Result<Unit> = Result.success(Unit)
@@ -319,6 +433,14 @@ class ArchivedSessionsTest {
         assertEquals("Reactivate", SkeinStringCatalog.resolve("en-US", SkeinStr.thread_swipe_reactivate))
         assertEquals("激活", SkeinStringCatalog.resolve("zh-CN", SkeinStr.thread_swipe_reactivate))
         assertEquals("重新激活", SkeinStringCatalog.resolve("zh-CN", SkeinStr.thread_action_reactivate))
+        assertEquals(
+            "This session is archived. Sending a message will reactivate it.",
+            SkeinStringCatalog.resolve("en-US", SkeinStr.archived_sessions_banner_body),
+        )
+        assertEquals(
+            "当前会话已归档，发送消息将自动重新激活。",
+            SkeinStringCatalog.resolve("zh-CN", SkeinStr.archived_sessions_banner_body),
+        )
     }
 
     @Test
@@ -481,6 +603,360 @@ class ArchivedSessionsTest {
                 "Off-screen active set change should not trigger unnecessary archived sessions RPC",
                 client.listSessionsCalls.isEmpty(),
             )
+
+            vm.close()
+        }
+
+    @Test
+    fun `sending composer message on opened archived session auto-reactivates it without exiting thread`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val activeSess = Session(
+                id = "sess-active-1",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Active Thread",
+                updatedAt = "2026-12-13T10:00:00Z",
+                archived = false,
+            )
+            val archivedSess = Session(
+                id = "sess-arch-1",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Archived Thread",
+                updatedAt = "2026-12-12T08:00:00Z",
+                archived = true,
+            )
+            val client = FakeArchivedClient(
+                initialSnapshot = StateSnapshot(
+                    hosts = listOf(
+                        HostState(
+                            host = HostInfo(id = "host-1", name = "devbox", connected = true),
+                            phase = ProtocolConstants.PHASE_LIVE,
+                        ),
+                    ),
+                    projects = listOf(Project(id = "proj-1", hostId = "host-1", name = "skein", rootPath = "/srv/skein")),
+                    sessions = mapOf(activeSess.id to activeSess),
+                ),
+                initialArchived = listOf(archivedSess),
+                autoReactivateInSnapshot = true,
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+
+            // Enter ArchivedSessions -> click archived session -> stays archived until message is sent
+            actions.onOpenArchivedSessions()
+            assertEquals(DetailRoute.ArchivedSessions, vm.uiState.value.detailRoute)
+            actions.onOpenThread(archivedSess.id)
+            assertEquals(DetailRoute.ThreadTimeline(archivedSess.id), vm.uiState.value.detailRoute)
+            assertTrue(vm.uiState.value.archivedSessions.any { it.id == archivedSess.id && it.archived })
+            assertFalse(vm.uiState.value.sessions.any { it.id == archivedSess.id })
+
+            // Send composer message -> auto-reactivates archived session and keeps ThreadTimeline open
+            actions.onSubmitComposerMessage(archivedSess.id, "continue work", emptyList())
+
+            assertEquals(
+                listOf(Triple(archivedSess.id, "continue work", ProtocolConstants.DELIVERY_AUTO)),
+                client.sendMessageCalls,
+            )
+            assertEquals(DetailRoute.ThreadTimeline(archivedSess.id), vm.uiState.value.detailRoute)
+            assertFalse(
+                "Reactivated session must be removed from archivedSessions",
+                vm.uiState.value.archivedSessions.any { it.id == archivedSess.id },
+            )
+            assertTrue(
+                "Reactivated session must appear in active sessions with archived=false",
+                vm.uiState.value.sessions.any { it.id == archivedSess.id && !it.archived },
+            )
+            assertTrue(
+                "Reactivated session must appear in groupedSessions",
+                vm.uiState.value.groupedSessions.flatMap { it.sessionIds }.contains(archivedSess.id),
+            )
+
+            vm.close()
+        }
+
+    @Test
+    fun `queueTurn sendAllAnnotations and updatePlan with sendToAgent auto-reactivate archived sessions`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val archQueue = Session(
+                id = "sess-arch-queue",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Archived Queue",
+                updatedAt = "2026-12-12T10:00:00Z",
+                archived = true,
+            )
+            val archAnnot = Session(
+                id = "sess-arch-annot",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Archived Annotations",
+                updatedAt = "2026-12-12T09:00:00Z",
+                archived = true,
+            )
+            val archPlan = Session(
+                id = "sess-arch-plan",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Archived Plan",
+                updatedAt = "2026-12-12T08:00:00Z",
+                archived = true,
+            )
+            val client = FakeArchivedClient(
+                initialSnapshot = StateSnapshot(
+                    hosts = listOf(
+                        HostState(
+                            host = HostInfo(id = "host-1", name = "devbox", connected = true),
+                            phase = ProtocolConstants.PHASE_LIVE,
+                        ),
+                    ),
+                    projects = listOf(Project(id = "proj-1", hostId = "host-1", name = "skein", rootPath = "/srv/skein")),
+                    sessions = emptyMap(),
+                ),
+                initialArchived = listOf(archQueue, archAnnot, archPlan),
+                autoReactivateInSnapshot = true,
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+            actions.onOpenArchivedSessions()
+
+            // 1. queueTurn auto-reactivates
+            actions.onOpenThread(archQueue.id)
+            actions.onQueueTurn(archQueue.id, "queued follow-up", emptyList())
+            assertTrue(client.sendMessageCalls.any { it.first == archQueue.id && it.third == ProtocolConstants.DELIVERY_QUEUE })
+            assertEquals(DetailRoute.ThreadTimeline(archQueue.id), vm.uiState.value.detailRoute)
+            assertTrue(vm.uiState.value.sessions.any { it.id == archQueue.id && !it.archived })
+            assertFalse(vm.uiState.value.archivedSessions.any { it.id == archQueue.id })
+
+            // 2. sendAllAnnotations auto-reactivates
+            actions.onOpenThread(archAnnot.id)
+            actions.onAddInlineAnnotation(archAnnot.id, "src/Main.kt", "new", 12, 0, "Fix nil check")
+            actions.onSendAllAnnotations(archAnnot.id, "Please address review notes")
+            assertEquals(1, client.submitAnnotationsCalls.size)
+            assertEquals(DetailRoute.ThreadTimeline(archAnnot.id), vm.uiState.value.detailRoute)
+            assertTrue(vm.uiState.value.sessions.any { it.id == archAnnot.id && !it.archived })
+            assertFalse(vm.uiState.value.archivedSessions.any { it.id == archAnnot.id })
+
+            // 3. updatePlan(sendToAgent = false) keeps archived; updatePlan(sendToAgent = true) auto-reactivates
+            actions.onOpenThread(archPlan.id)
+            val steps = listOf(PlanStep(id = "s1", title = "Verify migration", status = ProtocolConstants.PLAN_PENDING))
+            actions.onUpdatePlan(archPlan.id, steps, false, "")
+            assertTrue(vm.uiState.value.archivedSessions.any { it.id == archPlan.id })
+            assertFalse(vm.uiState.value.sessions.any { it.id == archPlan.id })
+
+            actions.onUpdatePlan(archPlan.id, steps, true, "Proceed with revised plan")
+            assertEquals(DetailRoute.ThreadTimeline(archPlan.id), vm.uiState.value.detailRoute)
+            assertTrue(vm.uiState.value.sessions.any { it.id == archPlan.id && !it.archived })
+            assertFalse(vm.uiState.value.archivedSessions.any { it.id == archPlan.id })
+
+            vm.close()
+        }
+
+    @Test
+    fun `intermediate snapshot without reactivating session does not exit open archived thread`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val activeOther = Session(
+                id = "sess-active-other",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Other Active",
+                updatedAt = "2026-12-13T10:00:00Z",
+                archived = false,
+            )
+            val archivedSess = Session(
+                id = "sess-arch-race",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Archived Race Thread",
+                updatedAt = "2026-12-12T08:00:00Z",
+                archived = true,
+            )
+            val gate = CompletableDeferred<Unit>()
+            val client = FakeArchivedClient(
+                initialSnapshot = StateSnapshot(
+                    hosts = listOf(
+                        HostState(
+                            host = HostInfo(id = "host-1", name = "devbox", connected = true),
+                            phase = ProtocolConstants.PHASE_LIVE,
+                        ),
+                    ),
+                    projects = listOf(Project(id = "proj-1", hostId = "host-1", name = "skein", rootPath = "/srv/skein")),
+                    sessions = mapOf(activeOther.id to activeOther),
+                ),
+                initialArchived = listOf(archivedSess),
+                autoReactivateInSnapshot = false,
+            ).apply {
+                sendMessageGate = gate
+            }
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+
+            actions.onOpenArchivedSessions()
+            actions.onOpenThread(archivedSess.id)
+            assertEquals(DetailRoute.ThreadTimeline(archivedSess.id), vm.uiState.value.detailRoute)
+
+            // Start send while RPC is suspended in flight
+            actions.onSubmitComposerMessage(archivedSess.id, "wake up", emptyList())
+
+            // Intermediate snapshot arrives while sendMessage is still in flight (archivedSess not in snap.sessions)
+            client.emitSnapshotUpdate { snap ->
+                snap.copy(
+                    sessions = snap.sessions + (activeOther.id to activeOther.copy(title = "Other Active Tick 1")),
+                )
+            }
+            assertEquals(
+                "Intermediate snapshot during in-flight send must NOT exit ThreadTimeline",
+                DetailRoute.ThreadTimeline(archivedSess.id),
+                vm.uiState.value.detailRoute,
+            )
+
+            // Complete sendMessage (bridge snapshot STILL hasn't emitted archivedSess; local promotion runs)
+            gate.complete(Unit)
+            assertEquals(DetailRoute.ThreadTimeline(archivedSess.id), vm.uiState.value.detailRoute)
+            assertTrue(
+                "Local promotion must place session into active sessions immediately",
+                vm.uiState.value.sessions.any { it.id == archivedSess.id && !it.archived },
+            )
+            assertFalse(vm.uiState.value.archivedSessions.any { it.id == archivedSess.id })
+
+            // Another stale coalesced snapshot arrives BEFORE daemon's EventSessionUpdated(Archived=false)
+            client.emitSnapshotUpdate { snap ->
+                snap.copy(
+                    sessions = snap.sessions + (activeOther.id to activeOther.copy(title = "Other Active Tick 2")),
+                )
+            }
+            assertEquals(
+                "Coalesced snapshot after local promotion must NOT clear detailRoute while awaiting bridge catch-up",
+                DetailRoute.ThreadTimeline(archivedSess.id),
+                vm.uiState.value.detailRoute,
+            )
+            assertTrue(
+                "Locally promoted session must stay visible in active sessions until authoritative snapshot arrives",
+                vm.uiState.value.sessions.any { it.id == archivedSess.id && !it.archived },
+            )
+
+            // Authoritative daemon snapshot finally arrives with archivedSess in snap.sessions
+            client.simulateRemoteUnarchive(archivedSess.id)
+            assertEquals(DetailRoute.ThreadTimeline(archivedSess.id), vm.uiState.value.detailRoute)
+            assertTrue(vm.uiState.value.sessions.any { it.id == archivedSess.id && !it.archived })
+
+            // Subsequent genuine remote archive after catch-up MUST exit cleanly (proving pending guard was cleared)
+            client.simulateRemoteArchive(archivedSess.id)
+            assertNull(
+                "Subsequent genuine remote archive must exit ThreadTimeline after pending reactivation settled",
+                vm.uiState.value.detailRoute,
+            )
+
+            vm.close()
+        }
+
+    @Test
+    fun `demo preview client auto-reactivates archived session on sendMessage`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val demo = DemoPreviewBridgeClient()
+            val target = demo.state.value.snapshot.sessions.values.first {
+                it.status == ProtocolConstants.SESSION_IDLE
+            }
+            val initialMsgCount = demo.state.value.snapshot.timelines[target.id]?.messages?.size ?: 0
+
+            demo.archiveSession(target.hostId, target.id, archived = true).getOrThrow()
+            assertFalse(demo.state.value.snapshot.sessions.containsKey(target.id))
+
+            val sendRes = demo.sendMessage(
+                hostId = target.hostId,
+                sessionId = target.id,
+                prompt = "resume archived demo thread",
+            ).getOrThrow()
+            assertEquals("started", sendRes.action)
+
+            val restored = demo.state.value.snapshot.sessions[target.id]
+            assertNotNull("sendMessage must restore archived demo session into snapshot.sessions", restored)
+            assertFalse(restored!!.archived)
+
+            val messages = demo.state.value.snapshot.timelines[target.id]?.messages.orEmpty()
+            assertTrue(
+                "Timeline must contain the new user and assistant messages after sendMessage",
+                messages.size >= initialMsgCount + 2,
+            )
+            assertTrue(messages.any { it.role == ProtocolConstants.ROLE_USER && it.content == "resume archived demo thread" })
+            assertTrue(messages.any { it.role == ProtocolConstants.ROLE_ASSISTANT && it.seq > (messages.lastOrNull { m -> m.role == ProtocolConstants.ROLE_USER }?.seq ?: 0L) })
+
+            demo.close()
+        }
+
+    @Test
+    fun `archived session picker updates reflect in place before sending and failed send keeps session archived`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val archivedSess = Session(
+                id = "sess-arch-picker",
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Archived Picker Thread",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                model = "gpt-5-codex",
+                updatedAt = "2026-12-12T08:00:00Z",
+                archived = true,
+            )
+            val client = FakeArchivedClient(
+                initialSnapshot = StateSnapshot(
+                    hosts = listOf(
+                        HostState(
+                            host = HostInfo(id = "host-1", name = "devbox", connected = true),
+                            phase = ProtocolConstants.PHASE_LIVE,
+                        ),
+                    ),
+                    sessions = emptyMap(),
+                ),
+                initialArchived = listOf(archivedSess),
+                autoReactivateInSnapshot = true,
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+
+            actions.onOpenArchivedSessions()
+            actions.onOpenThread(archivedSess.id)
+
+            // Harness and model updates reflect in-place while remaining archived
+            actions.onSetSessionHarness(archivedSess.id, ProtocolConstants.HARNESS_OMP, "claude-sonnet-4", "high")
+            val afterHarness = vm.uiState.value.findSession(archivedSess.id)
+            assertNotNull(afterHarness)
+            assertTrue(afterHarness!!.archived)
+            assertEquals(ProtocolConstants.HARNESS_OMP, afterHarness.harness)
+            assertEquals("claude-sonnet-4", afterHarness.model)
+            assertEquals("high", afterHarness.reasoningEffort)
+
+            actions.onSetSessionModel(archivedSess.id, "claude-opus-4-6", "max")
+            val afterModel = vm.uiState.value.findSession(archivedSess.id)
+            assertEquals("claude-opus-4-6", afterModel?.model)
+            assertEquals("max", afterModel?.reasoningEffort)
+            assertTrue(afterModel?.archived == true)
+
+            // Failed send leaves session archived and keeps ThreadTimeline open
+            client.sendMessageFailure = IllegalStateException("network timeout")
+            actions.onSubmitComposerMessage(archivedSess.id, "try sending", emptyList())
+            assertEquals(DetailRoute.ThreadTimeline(archivedSess.id), vm.uiState.value.detailRoute)
+            assertTrue(vm.uiState.value.archivedSessions.any { it.id == archivedSess.id && it.archived })
+            assertFalse(vm.uiState.value.sessions.any { it.id == archivedSess.id })
 
             vm.close()
         }

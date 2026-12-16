@@ -837,6 +837,24 @@ func (p *Pool) NeedsSessionTimelineBackfill(sessionID string) bool {
 	return p.proj.needsSessionTimelineBackfill(sessionID)
 }
 
+// IsSessionTimelineBackfilled reports whether sessionID has completed full
+// per-session history backfill (including explicitly inspected archived sessions).
+func (p *Pool) IsSessionTimelineBackfilled(sessionID string) bool {
+	if p == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.proj == nil {
+		return false
+	}
+	return p.proj.sessionBackfilled[sid]
+}
+
 // HasIncompleteSessionTimelines reports whether any non-archived session on hostID
 // currently has an incomplete projected timeline.
 func (p *Pool) HasIncompleteSessionTimelines(hostID string) bool {
@@ -4725,6 +4743,7 @@ func (p *Pool) StartTurn(
 	}
 	conn := e.conn
 	epoch := e.liveEpoch
+	_, hadSess := p.proj.sessions[params.SessionID]
 	p.proj.putOptimistic(&optimisticRecord{
 		hostID:    hostID,
 		liveEpoch: epoch,
@@ -4765,6 +4784,9 @@ func (p *Pool) StartTurn(
 		}
 		return msgID, err
 	}
+	if !hadSess {
+		p.ensureSessionActiveAfterSend(ctx, hostID, params.SessionID)
+	}
 	return msgID, nil
 }
 
@@ -4794,6 +4816,7 @@ func (p *Pool) SteerTurn(
 	}
 	conn := e.conn
 	epoch := e.liveEpoch
+	_, hadSess := p.proj.sessions[params.SessionID]
 	p.proj.putOptimistic(&optimisticRecord{
 		hostID:    hostID,
 		liveEpoch: epoch,
@@ -4833,6 +4856,9 @@ func (p *Pool) SteerTurn(
 			p.notifySubscribers()
 		}
 		return msgID, err
+	}
+	if !hadSess {
+		p.ensureSessionActiveAfterSend(ctx, hostID, params.SessionID)
 	}
 	return msgID, nil
 }
@@ -4917,7 +4943,11 @@ func (p *Pool) SendMessage(
 	if err != nil {
 		var rpcErr *protocol.RPCError
 		if errors.As(err, &rpcErr) && rpcErr.Code == protocol.CodeMethodNotFound {
-			return p.sendMessageLegacyFallback(ctx, conn, hostID, paramsCopy, msgID)
+			legacyRes, legacyErr := p.sendMessageLegacyFallback(ctx, conn, hostID, paramsCopy, msgID)
+			if legacyErr == nil && !hasSess {
+				p.ensureSessionActiveAfterSend(ctx, hostID, sessionID)
+			}
+			return legacyRes, legacyErr
 		}
 		p.mu.Lock()
 		changed := p.proj.setOptimisticFailed(msgID, true)
@@ -4928,7 +4958,11 @@ func (p *Pool) SendMessage(
 		return protocol.SendTurnResult{SessionID: sessionID, ClientMsgID: msgID}, err
 	}
 	if strings.TrimSpace(res.Action) == "" {
-		return p.sendMessageLegacyFallback(ctx, conn, hostID, paramsCopy, msgID)
+		legacyRes, legacyErr := p.sendMessageLegacyFallback(ctx, conn, hostID, paramsCopy, msgID)
+		if legacyErr == nil && !hasSess {
+			p.ensureSessionActiveAfterSend(ctx, hostID, sessionID)
+		}
+		return legacyRes, legacyErr
 	}
 
 	if res.ClientMsgID == "" {
@@ -4945,7 +4979,35 @@ func (p *Pool) SendMessage(
 			p.notifySubscribers()
 		}
 	}
+	if !hasSess {
+		p.ensureSessionActiveAfterSend(ctx, hostID, sessionID)
+	}
 	return res, nil
+}
+
+// ensureSessionActiveAfterSend reconciles local projection when a message is sent to
+// a session that was not yet in active StateSnapshot.Sessions (e.g. an archived session
+// auto-reactivated by sending a message). If connected to an older daemon that did not
+// auto-unarchive on send, it falls back to explicitly calling ArchiveSession(..., false).
+func (p *Pool) ensureSessionActiveAfterSend(ctx context.Context, hostID, sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	p.mu.RLock()
+	_, isActive := p.proj.sessions[sid]
+	p.mu.RUnlock()
+	if isActive {
+		return
+	}
+	sess, err := p.GetSession(ctx, hostID, sid)
+	if err != nil {
+		_, _ = p.ListSessions(ctx, hostID, "", false)
+		return
+	}
+	if sess.Archived {
+		_ = p.ArchiveSession(ctx, hostID, sid, false)
+	}
 }
 
 func isSessionActiveForSend(sess protocol.Session, hasSess bool, tl *SessionTimeline) bool {
@@ -5211,7 +5273,17 @@ func (p *Pool) SubmitAnnotations(ctx context.Context, hostID string, params prot
 	if err != nil {
 		return err
 	}
-	return conn.Call(ctx, protocol.MethodTurnSubmitAnnotations, params, nil)
+	sid := strings.TrimSpace(params.SessionID)
+	p.mu.RLock()
+	_, hadSess := p.proj.sessions[sid]
+	p.mu.RUnlock()
+	if err := conn.Call(ctx, protocol.MethodTurnSubmitAnnotations, params, nil); err != nil {
+		return err
+	}
+	if !hadSess && sid != "" {
+		p.ensureSessionActiveAfterSend(ctx, hostID, sid)
+	}
+	return nil
 }
 
 // QueueTurn enqueues a follow-up prompt into the session's FIFO queue on hostID.
@@ -5220,9 +5292,16 @@ func (p *Pool) QueueTurn(ctx context.Context, hostID string, params protocol.Que
 	if err != nil {
 		return protocol.QueueTurnResult{}, err
 	}
+	sid := strings.TrimSpace(params.SessionID)
+	p.mu.RLock()
+	_, hadSess := p.proj.sessions[sid]
+	p.mu.RUnlock()
 	var res protocol.QueueTurnResult
 	if err := conn.Call(ctx, protocol.MethodTurnQueue, params, &res); err != nil {
 		return protocol.QueueTurnResult{}, err
+	}
+	if !hadSess && sid != "" {
+		p.ensureSessionActiveAfterSend(ctx, hostID, sid)
 	}
 	return res, nil
 }
@@ -5269,11 +5348,16 @@ func (p *Pool) UpdatePlan(ctx context.Context, hostID string, params protocol.Up
 		steps = slices.Clone(updated.Steps)
 	}
 	if strings.TrimSpace(params.SessionID) != "" {
+		sid := strings.TrimSpace(params.SessionID)
 		p.mu.Lock()
-		p.proj.plans[params.SessionID] = steps
-		p.proj.bumpSessionRev(params.SessionID)
+		_, hadSess := p.proj.sessions[sid]
+		p.proj.plans[sid] = steps
+		p.proj.bumpSessionRev(sid)
 		p.mu.Unlock()
 		p.notifySubscribers()
+		if params.SendToAgent && !hadSess {
+			p.ensureSessionActiveAfterSend(ctx, hostID, sid)
+		}
 	}
 	return nil
 }

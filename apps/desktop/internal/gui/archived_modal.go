@@ -63,6 +63,7 @@ func (app *App) upsertArchivedThreadLocal(th *threadItem) {
 		return
 	}
 	cp := *th
+	cp.Archived = true
 	if cp.Age == "" && !cp.UpdatedAt.IsZero() {
 		cp.Age = formatRelativeAge(cp.UpdatedAt)
 	}
@@ -260,8 +261,35 @@ func archivedThreadItemFromSession(
 		Status:          sess.Status,
 		Unread:          sess.Unread,
 		Muted:           sess.Muted,
+		Archived:        true,
 		Capabilities:    sess.Capabilities,
 		SourceContext:   srcCtx,
+	}
+}
+
+func (app *App) openArchivedThread(th *threadItem) {
+	if app == nil || th == nil || strings.TrimSpace(th.ID) == "" {
+		return
+	}
+	cp := *th
+	cp.Archived = true
+	if strings.TrimSpace(cp.HostID) == "" {
+		if pg := app.projectByID(cp.ProjectID); pg != nil {
+			cp.HostID = pg.HostID
+		}
+	}
+	if len(th.Messages) > 0 {
+		cp.Messages = append([]*timelineMessage(nil), th.Messages...)
+	}
+	app.closeArchivedModal()
+	app.viewingArchivedThread = &cp
+	if app.pool != nil {
+		delete(app.syncedSessionRevs, cp.ID)
+	}
+	app.selectActiveThread(&cp)
+	if app.pool != nil {
+		app.poolDirty.Store(true)
+		app.syncFromPool()
 	}
 }
 
@@ -630,7 +658,7 @@ func (app *App) renderArchivedSessionRow(spec ThemeSpec, th *threadItem) {
 		Style(
 			style.Width(style.Fill),
 			style.Align(style.Center),
-			style.Padding(Space2, SpaceSnug),
+			style.Padding(Space1, SpaceSnug, Space1, Space1),
 			style.Gap(Space2),
 			style.Background(style.Palette.Surface),
 			style.BorderWidth(1),
@@ -639,74 +667,98 @@ func (app *App) renderArchivedSessionRow(spec ThemeSpec, th *threadItem) {
 			transitionInteractiveColors().attr(),
 		).
 		Children(func() {
-			// Project badge
-			if projName != "" {
-				iconHash, iconB64 := app.resolveThreadProjectIcon(th)
-				renderProjectBadge(spec, th.ProjectID, projName, iconHash, iconB64, 22, 22, 10, 1, 5)
-			} else {
-				ui.Box().Style(
-					style.Width(22),
-					style.Height(22),
-					style.Radius(5),
-					style.NoShrink(true),
+			openBtn := ui.ButtonBase().Key("btn-archived-open-"+th.ID).
+				Role(ui.RoleButton).
+				Label(th.Title).
+				KeepFocus().
+				Style(
+					style.Grow(1),
+					style.MinWidth(0),
 					style.Align(style.Center),
-					style.Justify(style.Center),
-					style.Background(spec.Tokens.TrayBg),
-				).Children(func() {
-					ui.Icon(iconArchive).Style(
-						style.Width(12),
-						style.Height(12),
-						style.TextColor(style.Palette.TextMuted),
-					)
-				})
-			}
-
-			// Title + Metadata
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Text(th.Title).
-					Style(
-						style.FontSize(14),
-						style.FontWeight(GeneratedMetrics().Typography.VFWeightMedium),
-						style.SingleLine(true),
-						style.MinWidth(0),
-						style.TextColor(style.Palette.Text),
-					)
-
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
-					if projName != "" {
-						ui.Text(projName).
-							Style(style.FontSize(11), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
-						ui.Text("·").
-							Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
-					}
-
-					renderBrandLogo(protocol.ResolveHarnessBrand(effHarness), 12).
-						Label(shortHarness).
-						Tooltip(app.threadLastTurnHarnessTooltip(th))
-					if shortHarness != "" {
-						ui.Text(shortHarness).
-							Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
-					}
-
-					ui.Text("·").
-						Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
-					ui.Icon(worktreeIcon(th.IsMainWorktree)).Style(
-						style.Width(11),
-						style.Height(11),
+					style.Gap(Space2),
+					style.Padding(Space1, SpaceTight),
+					style.Radius(RadiusMD),
+					style.Cursor(style.CursorPointer),
+					transitionInteractiveColors().attr(),
+					style.Hover(style.Background(style.Palette.SurfaceHover)),
+					style.Pressed(style.Background(style.Palette.SurfaceHover)),
+				)
+			openBtn.Children(func() {
+				// Project badge
+				if projName != "" {
+					iconHash, iconB64 := app.resolveThreadProjectIcon(th)
+					renderProjectBadge(spec, th.ProjectID, projName, iconHash, iconB64, 22, 22, 10, 1, 5)
+				} else {
+					ui.Box().Style(
+						style.Width(22),
+						style.Height(22),
+						style.Radius(5),
 						style.NoShrink(true),
-						style.TextColor(style.Palette.TextMuted),
-					)
-					ui.Text(branch).
-						Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
-						TruncateMiddle()
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Background(spec.Tokens.TrayBg),
+					).Children(func() {
+						ui.Icon(iconArchive).Style(
+							style.Width(12),
+							style.Height(12),
+							style.TextColor(style.Palette.TextMuted),
+						)
+					})
+				}
 
-					if strings.TrimSpace(th.Age) != "" {
+				// Title + Metadata
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(th.Title).
+						Style(
+							style.FontSize(14),
+							style.FontWeight(GeneratedMetrics().Typography.VFWeightMedium),
+							style.SingleLine(true),
+							style.MinWidth(0),
+							style.TextColor(style.Palette.Text),
+						)
+
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
+						if strings.TrimSpace(th.ParentSessionID) != "" {
+							app.renderSidebarChildLineageBadge(spec, th, 0)
+						}
+						if projName != "" {
+							ui.Text(projName).
+								Style(style.FontSize(11), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
+							ui.Text("·").
+								Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+						}
+
+						renderBrandLogo(protocol.ResolveHarnessBrand(effHarness), 12).
+							Label(shortHarness).
+							Tooltip(app.threadLastTurnHarnessTooltip(th))
+						if shortHarness != "" {
+							ui.Text(shortHarness).
+								Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+						}
+
 						ui.Text("·").
 							Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
-						ui.Text(th.Age).
-							Style(style.FontSize(11), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
-					}
+						ui.Icon(worktreeIcon(th.IsMainWorktree)).Style(
+							style.Width(11),
+							style.Height(11),
+							style.NoShrink(true),
+							style.TextColor(style.Palette.TextMuted),
+						)
+						ui.Text(branch).
+							Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
+							TruncateMiddle()
+
+						if strings.TrimSpace(th.Age) != "" {
+							ui.Text("·").
+								Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+							ui.Text(th.Age).
+								Style(style.FontSize(11), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+						}
+					})
 				})
+			})
+			openBtn.OnClick(func() {
+				app.openArchivedThread(th)
 			})
 
 			// Actions: Reactivate + Delete
@@ -783,4 +835,104 @@ func (app *App) renderArchivedSessionRow(spec ThemeSpec, th *threadItem) {
 				})
 			})
 		})
+}
+
+func (app *App) renderArchivedSessionBanner(_ ThemeSpec) {
+	ui.Show(func() bool {
+		ensureString(&app.activeThreadIDSig).Get()
+		app.shellRev.Get()
+		app.sidebarRev.Get()
+		app.archivedRev.Get()
+		cur := app.activeThread()
+		return cur != nil && cur.Archived
+	}, func() {
+		ui.Row().Key("archived-session-banner").
+			Role(ui.RoleStatus).
+			Style(
+				style.Width(style.Fill),
+				style.Padding(SpaceTight, 14),
+				style.Gap(Space2),
+				style.Align(style.Center),
+				style.BorderWidth(0, 0, 1, 0),
+				transitionInlineBanner().attr(),
+				style.Dynamic(func() style.Attr {
+					app.themeRev.Get()
+					spec := app.currentTheme()
+					return style.Of(
+						style.Background(spec.Tokens.StatusDone.Alpha(0.10)),
+						style.BorderColor(spec.Tokens.HairlineBorder),
+					)
+				}),
+			).
+			Children(func() {
+				ui.Icon(iconArchive).Style(
+					style.Width(14),
+					style.Height(14),
+					style.NoShrink(true),
+					style.TextColor(style.Palette.TextMuted),
+				)
+				ui.Text(func() string {
+					app.shellRev.Get()
+					app.archivedRev.Get()
+					return app.msgs().ArchivedSessionsBannerBody()
+				}).Style(
+					style.FontSize(12),
+					style.MinWidth(0),
+					style.Grow(1),
+					style.TextColor(style.Palette.Text),
+				)
+
+				reactivateBtn := ui.ButtonBase().Key("btn-archived-banner-reactivate").
+					Role(ui.RoleButton).
+					Group().
+					Label(func() string {
+						app.shellRev.Get()
+						return app.msgs().SessionActionReactivate()
+					}).
+					Tooltip(func() string {
+						app.shellRev.Get()
+						return app.msgs().SessionActionReactivate()
+					}).
+					KeepFocus().
+					Style(
+						style.Height(26),
+						style.Padding(0, Space2),
+						style.Gap(Space1),
+						style.Radius(RadiusMD),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
+						style.BorderWidth(1),
+						style.BorderColor(style.Palette.Accent.Alpha(0.35)),
+						style.Background(style.Palette.Accent.Alpha(0.14)),
+						style.Hover(style.Background(style.Palette.Accent.Alpha(0.22))),
+						style.Pressed(style.Background(style.Palette.Accent.Alpha(0.26))),
+						transitionInteractiveColors().attr(),
+					)
+				reactivateBtn.Children(func() {
+					ui.Icon(iconArchiveRestore).Style(
+						style.Width(13),
+						style.Height(13),
+						style.NoShrink(true),
+						style.TextColor(style.Palette.Accent),
+					)
+					ui.Text(func() string {
+						app.shellRev.Get()
+						return app.msgs().SessionActionReactivate()
+					}).Style(
+						style.FontSize(11.5),
+						style.FontWeight(style.Medium),
+						style.SingleLine(true),
+						style.NoShrink(true),
+						style.TextColor(style.Palette.Accent),
+					)
+				})
+				reactivateBtn.OnClick(func() {
+					if cur := app.activeThread(); cur != nil && cur.Archived {
+						app.archiveThread(cur, false)
+					}
+				})
+			})
+	})
 }

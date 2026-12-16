@@ -98,4 +98,37 @@ func TestStoreSessionArchivedRoundTrip(t *testing.T) {
 	if len(activeAgain) != 1 || activeAgain[0].Archived {
 		t.Fatalf("expected 1 restored active session, got %+v", activeAgain)
 	}
+
+	// UnarchiveSessionIfArchived is atomic: returns false when already active or missing,
+	// and true only on the first archived -> active transition.
+	changed, err := st.UnarchiveSessionIfArchived(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("UnarchiveSessionIfArchived(active): %v", err)
+	}
+	if changed {
+		t.Fatal("expected UnarchiveSessionIfArchived to return false on already-active session")
+	}
+
+	if err := st.ArchiveSession(ctx, sess.ID, true); err != nil {
+		t.Fatalf("ArchiveSession(true) second: %v", err)
+	}
+	changed, err = st.UnarchiveSessionIfArchived(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("UnarchiveSessionIfArchived(archived): %v", err)
+	}
+	if !changed {
+		t.Fatal("expected UnarchiveSessionIfArchived to return true on archived session")
+	}
+	gotAuto, err := st.GetSession(ctx, sess.ID)
+	if err != nil || gotAuto.Archived {
+		t.Fatalf("expected Archived=false after UnarchiveSessionIfArchived, got %+v err=%v", gotAuto, err)
+	}
+	changedAgain, err := st.UnarchiveSessionIfArchived(ctx, sess.ID)
+	if err != nil || changedAgain {
+		t.Fatalf("expected second UnarchiveSessionIfArchived to return (false, nil), got (%v, %v)", changedAgain, err)
+	}
+	changedMissing, err := st.UnarchiveSessionIfArchived(ctx, "sess-does-not-exist")
+	if err != nil || changedMissing {
+		t.Fatalf("expected missing UnarchiveSessionIfArchived to return (false, nil), got (%v, %v)", changedMissing, err)
+	}
 }

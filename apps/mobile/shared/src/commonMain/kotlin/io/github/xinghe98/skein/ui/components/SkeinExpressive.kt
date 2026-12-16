@@ -2069,6 +2069,92 @@ fun SkeinTreeConnector(
 }
 
 /**
+ * Two-level nested sub-agent tree connector rendered to the left of child session rows.
+ *
+ * When [showOuterRail] is true (grouped views such as Projects / Pinned / Status / Host / Harness),
+ * reserves a `24.dp` outer slot for the group/project rail (drawing a `1.dp` hairline vertical stem
+ * top-to-bottom iff [outerStemContinues]) plus an `18.dp` inner sub-agent slot (`42.dp` total width)
+ * drawing a `1.dp` semantic `statusPlan` rounded `├─` / `└─` branch.
+ *
+ * When [showOuterRail] is false (flat Attention / Recent inset card lists), draws only the compact
+ * inner `statusPlan` rounded `├─` / `└─` branch cleanly inside the row's left margin.
+ */
+@Composable
+fun SkeinNestedTreeConnector(
+    showOuterRail: Boolean,
+    outerStemContinues: Boolean,
+    isLastSubChild: Boolean,
+    elbowOffsetY: Dp = 16.dp,
+    modifier: Modifier = Modifier,
+) {
+    val outerColor = SkeinTheme.tokens.hairlineBorder
+    val innerColor = SkeinTheme.tokens.statusPlan.copy(alpha = 0.55f)
+    Canvas(modifier = modifier) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
+        val strokePx = 1.dp.toPx()
+        val elbowY = elbowOffsetY.toPx().coerceIn(strokePx, (size.height - strokePx).coerceAtLeast(strokePx))
+        val endX = (size.width - 2.dp.toPx()).coerceAtLeast(0f)
+
+        val innerStemX = if (showOuterRail) {
+            val outerSlotPx = 24.dp.toPx()
+            if (outerStemContinues) {
+                val outerStemX = outerSlotPx * 0.48f
+                drawLine(
+                    color = outerColor,
+                    start = Offset(outerStemX, 0f),
+                    end = Offset(outerStemX, size.height),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Butt,
+                )
+            }
+            outerSlotPx + 9.dp.toPx()
+        } else {
+            size.width * 0.42f
+        }
+
+        val clampedEndX = endX.coerceAtLeast(innerStemX)
+        val curveR = minOf(5.dp.toPx(), elbowY, (clampedEndX - innerStemX).coerceAtLeast(0f)).coerceAtLeast(0f)
+        val strokeStyle = Stroke(
+            width = strokePx,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+
+        if (!isLastSubChild) {
+            drawLine(
+                color = innerColor,
+                start = Offset(innerStemX, 0f),
+                end = Offset(innerStemX, size.height),
+                strokeWidth = strokePx,
+                cap = StrokeCap.Butt,
+            )
+            val elbowPath = Path().apply {
+                moveTo(innerStemX, (elbowY - curveR).coerceAtLeast(0f))
+                quadraticTo(innerStemX, elbowY, (innerStemX + curveR).coerceAtMost(clampedEndX), elbowY)
+                lineTo(clampedEndX, elbowY)
+            }
+            drawPath(
+                path = elbowPath,
+                color = innerColor,
+                style = strokeStyle,
+            )
+        } else {
+            val lPath = Path().apply {
+                moveTo(innerStemX, 0f)
+                lineTo(innerStemX, (elbowY - curveR).coerceAtLeast(0f))
+                quadraticTo(innerStemX, elbowY, (innerStemX + curveR).coerceAtMost(clampedEndX), elbowY)
+                lineTo(clampedEndX, elbowY)
+            }
+            drawPath(
+                path = lPath,
+                color = innerColor,
+                style = strokeStyle,
+            )
+        }
+    }
+}
+
+/**
  * Compact circular outline with an inner checkmark (`○✓`) indicating a settled/done session.
  */
 @Composable

@@ -468,3 +468,133 @@ func TestPoolSessionPanelStateLookupAndCloning(t *testing.T) {
 		t.Fatalf("unexpected fallback diff for sess-b: %+v", fbDiff)
 	}
 }
+
+func TestPoolHydrateArchivedSessionPreservesTimelineAndSendMessageReactivates(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-arch-view", "arch-view-box", token, nil)
+	mock.replayPageMax = 2 // Force multi-page replay to verify archived session never leaks mid-pagination.
+	srv := startMockHTTPServer(t, mock)
+	wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{})
+	defer func() { _ = pool.Close() }()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-arch-view",
+		Name:    "arch-view-box",
+		Mode:    protocol.TransportLocal,
+		Address: wsURL,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-arch-view"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	proj, err := pool.OpenProject(ctx, "host-arch-view", "/repo/arch-view", "arch-view")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	sess, err := pool.CreateSession(ctx, "host-arch-view", protocol.CreateSessionParams{
+		ProjectID: proj.ID,
+		Title:     "Archived History Session",
+		Harness:   protocol.HarnessCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Seed conversation history + archive EventSessionUpdated{Archived: true} on mock daemon.
+	mock.appendEvent(sess.ID, "", protocol.EventSessionCreated, sess)
+	mock.appendEvent(sess.ID, "turn-hist-1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  "turn-hist-1",
+		Prompt:  "Previous question before archive",
+		Harness: protocol.HarnessCodex,
+	})
+	mock.appendEvent(sess.ID, "turn-hist-1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-hist-1",
+		Role:      protocol.RoleAssistant,
+		Content:   "Previous answer before archive",
+	})
+	mock.appendEvent(sess.ID, "turn-hist-1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     "turn-hist-1",
+		StopReason: "end_turn",
+	})
+	if err := pool.ArchiveSession(ctx, "host-arch-view", sess.ID, true); err != nil {
+		t.Fatalf("ArchiveSession(true): %v", err)
+	}
+	archivedCopy := sess
+	archivedCopy.Archived = true
+	archivedCopy.Status = protocol.SessionStopped
+	archEv := mock.appendEvent(sess.ID, "", protocol.EventSessionUpdated, archivedCopy)
+
+	// Wait for the live EventSessionUpdated{Archived: true} to arrive and evict sess.ID.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		hs, _ := pool.HostState("host-arch-view")
+		_, stillInSnap := pool.Snapshot().Sessions[sess.ID]
+		if hs.SyncLocalSeq >= archEv.Seq && !stillInSnap {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Confirm archived session is evicted from both Sessions and Timelines before inspection.
+	snapBefore := pool.Snapshot()
+	if _, ok := snapBefore.Sessions[sess.ID]; ok {
+		t.Fatalf("expected archived session %q absent from StateSnapshot.Sessions", sess.ID)
+	}
+	if pool.IsSessionTimelineBackfilled(sess.ID) {
+		t.Fatalf("expected IsSessionTimelineBackfilled=false after eviction")
+	}
+
+	// 1. Inspecting archived session calls HydrateSessionTimeline: must restore full history in
+	//    StateSnapshot.Timelines WITHOUT leaking sess.ID into active StateSnapshot.Sessions.
+	if err := pool.HydrateSessionTimeline(ctx, "host-arch-view", sess.ID); err != nil {
+		t.Fatalf("HydrateSessionTimeline(archived): %v", err)
+	}
+	if !pool.IsSessionTimelineBackfilled(sess.ID) {
+		t.Fatal("expected IsSessionTimelineBackfilled=true after archived hydration")
+	}
+	snapAfterHydrate := pool.Snapshot()
+	if _, leaked := snapAfterHydrate.Sessions[sess.ID]; leaked {
+		t.Fatalf("HydrateSessionTimeline must NOT leak archived session %q into StateSnapshot.Sessions", sess.ID)
+	}
+	tl := snapAfterHydrate.Timelines[sess.ID]
+	if tl == nil || len(tl.Messages) < 2 {
+		t.Fatalf("expected hydrated archived timeline with >=2 messages, got %+v", tl)
+	}
+	if tl.Messages[0].Content != "Previous question before archive" || tl.Messages[1].Content != "Previous answer before archive" {
+		t.Fatalf("unexpected hydrated archived timeline messages: %+v", tl.Messages)
+	}
+
+	// 2. Sending a message to the archived session via SendMessage reactivates it into
+	//    StateSnapshot.Sessions (even against a mock daemon that does not auto-unarchive,
+	//    via ensureSessionActiveAfterSend legacy fallback!).
+	res, err := pool.SendMessage(ctx, "host-arch-view", protocol.SendTurnParams{
+		SessionID: sess.ID,
+		Prompt:    "Continue archived conversation",
+		Delivery:  protocol.SendDeliveryAuto,
+	}, "cmsg-reactivate-1")
+	if err != nil {
+		t.Fatalf("SendMessage on archived session: %v", err)
+	}
+	if res.SessionID != sess.ID {
+		t.Fatalf("unexpected SendMessage result: %+v", res)
+	}
+
+	snapAfterSend := pool.Snapshot()
+	restored, ok := snapAfterSend.Sessions[sess.ID]
+	if !ok {
+		t.Fatalf("expected SendMessage on archived session %q to restore it into StateSnapshot.Sessions", sess.ID)
+	}
+	if restored.Archived {
+		t.Fatalf("expected restored session %q to have Archived=false", sess.ID)
+	}
+}

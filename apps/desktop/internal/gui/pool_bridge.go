@@ -613,6 +613,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	}
 	if activeTID != "" && !createNavSuppressed {
 		app.draftProjectMode = false
+		app.viewingArchivedThread = nil
 		app.awaitingNewThreadID = activeTID
 		app.awaitingNewThreadUntil = app.clockNow().Add(10 * time.Second)
 		app.rebuildFlatThreads()
@@ -829,7 +830,8 @@ func (app *App) ensureThreadTimelineHydrated(th *threadItem) {
 	if hid == "" {
 		return
 	}
-	if !th.TimelineIncomplete && !app.pool.NeedsSessionTimelineBackfill(sid) {
+	needsArchivedHydrate := th.Archived && !app.pool.IsSessionTimelineBackfilled(sid)
+	if !th.TimelineIncomplete && !needsArchivedHydrate && !app.pool.NeedsSessionTimelineBackfill(sid) {
 		return
 	}
 	app.bgWG.Add(1)
@@ -915,6 +917,7 @@ type activeThreadHeaderMeta struct {
 	parentSessionID string
 	title           string
 	pinned          bool
+	archived        bool
 	additions       int
 	deletions       int
 	branch          string
@@ -1067,6 +1070,7 @@ func captureActiveThreadMeta(th *threadItem) activeThreadMetaSnapshot {
 			parentSessionID: th.ParentSessionID,
 			title:           th.Title,
 			pinned:          th.Pinned,
+			archived:        th.Archived,
 			additions:       th.Additions,
 			deletions:       th.Deletions,
 			branch:          branch,
@@ -1422,6 +1426,7 @@ func (app *App) syncFromPool() {
 		app.syncedSessionRevs = nil
 		app.projects = nil
 		app.flatThreads = nil
+		app.viewingArchivedThread = nil
 		app.activeThreadID = ""
 		app.syncActiveThreadIDSig()
 		app.setFocusedMsgIdx(-1)
@@ -1479,7 +1484,11 @@ func (app *App) syncFromPool() {
 
 	var prevActiveMsgIDs []int
 	var prevActiveMeta activeThreadMetaSnapshot
-	if prevActive := prevThreadsByID[prevActiveID]; prevActive != nil {
+	prevActive := prevThreadsByID[prevActiveID]
+	if prevActive == nil && app.viewingArchivedThread != nil && app.viewingArchivedThread.ID == prevActiveID {
+		prevActive = app.viewingArchivedThread
+	}
+	if prevActive != nil {
 		prevActiveMeta = captureActiveThreadMeta(prevActive)
 		prevActiveMsgIDs = make([]int, len(prevActive.Messages))
 		for i, m := range prevActive.Messages {
@@ -1587,6 +1596,18 @@ func (app *App) syncFromPool() {
 	fullSnapshot := app.syncedSessionRevs == nil
 	changedSessions := make(map[string]bool)
 	sidebarChanged := false
+
+	var promotedArchived *threadItem
+	if app.viewingArchivedThread != nil {
+		archID := app.viewingArchivedThread.ID
+		if _, isNowActive := snap.Sessions[archID]; isNowActive {
+			promotedArchived = app.viewingArchivedThread
+			app.viewingArchivedThread = nil
+			prevActiveID = archID
+			app.draftProjectMode = false
+			sidebarChanged = true
+		}
+	}
 
 	for _, sess := range sessionList {
 		pg := groupsByProj[sess.ProjectID]
@@ -1847,6 +1868,12 @@ func (app *App) syncFromPool() {
 		msgs := app.buildTimelineFromSnapshotIndexed(sess, tl, diffPayload, snap, pendingExpandedByKey)
 		if prevTh != nil && len(prevTh.Messages) > 0 && len(msgs) > 0 {
 			reconcileTimelineMessages(prevTh.Messages, msgs)
+		} else if promotedArchived != nil && promotedArchived.ID == sess.ID && len(promotedArchived.Messages) > 0 {
+			if len(msgs) > 0 {
+				reconcileTimelineMessages(promotedArchived.Messages, msgs)
+			} else if tl == nil {
+				msgs = promotedArchived.Messages
+			}
 		}
 		nextTh := threadItem{
 			ID:                  sess.ID,
@@ -1929,6 +1956,7 @@ func (app *App) syncFromPool() {
 					app.selectedProjIdx = i
 					app.selectedProjectID = pg.ID
 					app.pendingFocusProjectID = ""
+					app.viewingArchivedThread = nil
 					if len(pg.Threads) > 0 {
 						prevActiveID = pg.Threads[0].ID
 						app.draftProjectMode = false
@@ -1965,6 +1993,7 @@ func (app *App) syncFromPool() {
 		app.pendingFocusProjectID = ""
 		app.selectedProjIdx = 0
 		app.draftProjectMode = false
+		app.viewingArchivedThread = nil
 	}
 	switchedAwaiting := false
 	if app.awaitingNewThreadID != "" {
@@ -1984,6 +2013,7 @@ func (app *App) syncFromPool() {
 			switchedAwaiting = app.awaitingNewThreadID != prevActiveID
 			prevActiveID = app.awaitingNewThreadID
 			app.draftProjectMode = false
+			app.viewingArchivedThread = nil
 			app.awaitingNewThreadID = ""
 			app.awaitingNewThreadUntil = time.Time{}
 		} else if !app.awaitingNewThreadUntil.IsZero() && app.clockNow().After(app.awaitingNewThreadUntil) {
@@ -2007,6 +2037,22 @@ func (app *App) syncFromPool() {
 		ensureString(&app.commitMsgDraft).Set("")
 		app.mergeConflict = nil
 		app.mergeErrText = ""
+	}
+	if app.viewingArchivedThread != nil {
+		if pg := groupsByProj[app.viewingArchivedThread.ProjectID]; pg != nil {
+			if strings.TrimSpace(pg.Name) != "" {
+				app.viewingArchivedThread.ProjectName = pg.Name
+			}
+			if strings.TrimSpace(pg.HostID) != "" {
+				app.viewingArchivedThread.HostID = pg.HostID
+			}
+			if strings.TrimSpace(pg.HostCapsule) != "" {
+				app.viewingArchivedThread.HostCapsule = pg.HostCapsule
+			}
+			app.viewingArchivedThread.IconHash = pg.IconHash
+			app.viewingArchivedThread.IconPNGBase64 = pg.IconPNGBase64
+		}
+		app.syncViewingArchivedThreadFromSnapshot(snap, currentRevs, hostMap, pendingExpandedByKey, changedSessions)
 	}
 	origActiveID := app.activeThreadID
 	app.activeThreadID = prevActiveID
@@ -2086,9 +2132,12 @@ func (app *App) syncFromPool() {
 		bumpRev(app.timelineListRev)
 	}
 	autocompleteOpen := app.composerACKind != composerACNone
-	if hostsChanged || projectsChanged || activeThreadSwitched || activeComposerChanged ||
+	if hostsChanged || projectsChanged || activeThreadSwitched || activeComposerChanged || promotedArchived != nil ||
 		(autocompleteOpen && (activeSessionChanged || sidebarChanged)) {
 		bumpRev(app.composerRev)
+	}
+	if promotedArchived != nil {
+		bumpRev(app.archivedRev)
 	}
 	if activeThreadSwitched || diffChanged {
 		bumpRev(app.diffRev)
@@ -2114,6 +2163,124 @@ func (app *App) syncFromPool() {
 		app.refreshUsageSummarySilentAsync()
 		app.restartUsageAutoRefreshTicker()
 	}
+}
+
+func (app *App) syncViewingArchivedThreadFromSnapshot(
+	snap client.StateSnapshot,
+	currentRevs map[string]uint64,
+	hostMap map[string]client.HostState,
+	pendingExpandedByKey map[string][]string,
+	changedSessions map[string]bool,
+) {
+	th := app.viewingArchivedThread
+	if th == nil || strings.TrimSpace(th.ID) == "" {
+		return
+	}
+	archID := th.ID
+	tl := snap.Timelines[archID]
+	curRev := currentRevs[archID]
+	prevRev, hadPrevRev := app.syncedSessionRevs[archID]
+
+	var diffPayload protocol.DiffUpdatedPayload
+	hasDiffPayload := false
+	if d, ok := snap.Diffs[archID]; ok {
+		diffPayload = d
+		hasDiffPayload = true
+	} else if th.WorktreeID != "" {
+		if d, ok := snap.DiffForWorktree(th.WorktreeID); ok {
+			diffPayload = d
+			hasDiffPayload = true
+		}
+	}
+
+	if hasDiffPayload {
+		additions, deletions := 0, 0
+		for _, f := range diffPayload.Files {
+			if f.Additions > 0 {
+				additions += f.Additions
+			}
+			if f.Deletions > 0 {
+				deletions += f.Deletions
+			}
+		}
+		if additions == 0 && diffPayload.TotalAdditions > 0 {
+			additions = diffPayload.TotalAdditions
+		}
+		if deletions == 0 && diffPayload.TotalDeletions > 0 {
+			deletions = diffPayload.TotalDeletions
+		}
+		th.Additions = additions
+		th.Deletions = deletions
+		th.RawPatch = diffPayload.Patch
+	}
+
+	if tl == nil {
+		return
+	}
+	if hadPrevRev && prevRev != 0 && prevRev == curRev && len(th.Messages) > 0 {
+		return
+	}
+
+	archSess := protocol.Session{
+		ID:              th.ID,
+		ProjectID:       th.ProjectID,
+		HostID:          th.HostID,
+		ParentSessionID: th.ParentSessionID,
+		WorktreeID:      th.WorktreeID,
+		Title:           th.Title,
+		CreatedAt:       th.CreatedAt,
+		UpdatedAt:       th.UpdatedAt,
+		Harness:         th.Harness,
+		LastTurnHarness: th.LastTurnHarness,
+		UsedHarnesses:   th.UsedHarnesses,
+		Role:            th.Role,
+		Ephemeral:       th.Ephemeral,
+		Model:           th.ModelLabel,
+		ReasoningEffort: th.ReasoningEffort,
+		AccessMode:      th.AccessMode,
+		Status:          th.Status,
+		Unread:          th.Unread,
+		Muted:           th.Muted,
+		Pinned:          th.Pinned,
+		Archived:        true,
+		Capabilities:    th.Capabilities,
+		SourceContext:   th.SourceContext,
+	}
+
+	var lastErr *protocol.SessionErrorPayload
+	if tl.LastError != nil {
+		cpErr := *tl.LastError
+		lastErr = &cpErr
+	}
+	var queuedTurns []client.QueuedTurn
+	if len(tl.QueuedTurns) > 0 {
+		queuedTurns = append([]client.QueuedTurn(nil), tl.QueuedTurns...)
+	}
+
+	var hostHarnesses []protocol.HarnessInfo
+	if hs, ok := snap.HostByID(th.HostID); ok {
+		hostHarnesses = hs.Harnesses
+	} else if hs, ok := lookupPoolHostState(th.HostID, hostMap, snap.Hosts); ok {
+		hostHarnesses = hs.Harnesses
+	}
+	contextUsage := client.ComputeSessionContextUsage(
+		archSess.Harness,
+		archSess.Model,
+		hostHarnesses,
+		tl,
+		false,
+	)
+
+	msgs := app.buildTimelineFromSnapshotIndexed(archSess, tl, diffPayload, snap, pendingExpandedByKey)
+	if len(th.Messages) > 0 && len(msgs) > 0 {
+		reconcileTimelineMessages(th.Messages, msgs)
+	}
+	th.Messages = msgs
+	th.TimelineIncomplete = tl.TimelineIncomplete
+	th.QueuedTurns = queuedTurns
+	th.LastError = lastErr
+	th.ContextUsage = contextUsage
+	changedSessions[archID] = true
 }
 
 func (app *App) syncArchivedModalWithActiveSessions(prevActiveIDs map[string]struct{}, activeSessions map[string]protocol.Session) {

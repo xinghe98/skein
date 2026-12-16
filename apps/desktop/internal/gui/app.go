@@ -217,6 +217,7 @@ type App struct {
 	archivedSearchHandle   ui.Element
 	archivedFocusPending   bool
 	archivedThreads        []*threadItem
+	viewingArchivedThread  *threadItem
 	archivedLoading        bool
 	archivedRev            *ui.Signal[uint64]
 	archivedFetchSeq       atomic.Uint64
@@ -1589,7 +1590,13 @@ func (app *App) selectActiveThread(th *threadItem) {
 		return
 	}
 	wasDraftProjectMode := app.draftProjectMode
+	wasViewingArchived := app.viewingArchivedThread != nil
 	app.draftProjectMode = false
+	if th.Archived {
+		app.viewingArchivedThread = th
+	} else {
+		app.viewingArchivedThread = nil
+	}
 	switching := th.ID != app.activeThreadID
 	if app.sessionCreateInFlight && th.ID != app.draftPendingSessionID && th.ID != app.awaitingNewThreadID {
 		app.sessionCreateUserNavigatedAway = true
@@ -1680,6 +1687,10 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.focusStandardComposerIfReady()
 	}
 	app.notifyThreadSwitch(wasDraftProjectMode)
+	if wasViewingArchived != (app.viewingArchivedThread != nil) {
+		app.notifyShell()
+		app.notifyArchived()
+	}
 	app.notifyOverlay()
 }
 
@@ -1884,6 +1895,14 @@ func (app *App) renameActiveSession(th *threadItem) {
 		return
 	}
 	app.titleEditOrig = title
+	if th.Archived {
+		for _, item := range app.archivedThreads {
+			if item != nil && item.ID == th.ID {
+				item.Title = title
+			}
+		}
+		app.notifyArchived()
+	}
 	if app.pool == nil {
 		return
 	}
@@ -2303,7 +2322,13 @@ func (app *App) msgs() locales.Messages {
 }
 
 func (app *App) activeThread() *threadItem {
-	if app.draftProjectMode || len(app.flatThreads) == 0 {
+	if app.draftProjectMode {
+		return nil
+	}
+	if app.viewingArchivedThread != nil {
+		return app.viewingArchivedThread
+	}
+	if len(app.flatThreads) == 0 {
 		return nil
 	}
 	idx := max(0, min(app.activeIdx, len(app.flatThreads)-1))
@@ -2331,6 +2356,9 @@ func (app *App) syncActiveThreadIDSig() {
 func (app *App) threadByID(threadID string) *threadItem {
 	if threadID == "" {
 		return nil
+	}
+	if app.viewingArchivedThread != nil && app.viewingArchivedThread.ID == threadID {
+		return app.viewingArchivedThread
 	}
 	for _, th := range app.flatThreads {
 		if th != nil && th.ID == threadID {
@@ -2404,6 +2432,7 @@ func (app *App) selectProject(projIdx int) {
 		}
 	} else {
 		app.draftProjectMode = true
+		app.viewingArchivedThread = nil
 		app.activeThreadID = ""
 		app.setFocusedMsgIdx(-1)
 		app.syncFocusToViewport = false
@@ -2515,6 +2544,7 @@ func (app *App) rebuildFlatThreads() {
 				}
 			}
 			sortThreadsByOrder(projMatched, sortOrder)
+			projMatched = orderThreadsWithChildren(projMatched)
 			app.flatThreads = append(app.flatThreads, projMatched...)
 		}
 
@@ -2536,6 +2566,10 @@ func (app *App) rebuildFlatThreads() {
 		sortThreadsByOrder(needsYou, sortOrder)
 		sortThreadsByOrder(working, sortOrder)
 		sortThreadsByOrder(ready, sortOrder)
+		pinned = orderThreadsWithChildren(pinned)
+		needsYou = orderThreadsWithChildren(needsYou)
+		working = orderThreadsWithChildren(working)
+		ready = orderThreadsWithChildren(ready)
 		app.flatThreads = append(app.flatThreads, pinned...)
 		app.flatThreads = append(app.flatThreads, needsYou...)
 		app.flatThreads = append(app.flatThreads, working...)
@@ -2567,6 +2601,7 @@ func (app *App) rebuildFlatThreads() {
 
 	case client.SidebarGroupRecent:
 		sortThreadsByOrder(matched, sortOrder)
+		matched = orderThreadsWithChildren(matched)
 		app.flatThreads = append(app.flatThreads, matched...)
 	}
 
@@ -2857,6 +2892,9 @@ func (app *App) sendAllDiffNotes() {
 		}()
 		return
 	}
+	if th != nil && th.Archived {
+		th = app.reactivateViewingArchivedThreadOffline(th)
+	}
 	for _, n := range notes {
 		app.sendAnnotationToAgent(n)
 	}
@@ -3000,7 +3038,7 @@ func (app *App) moveNav(delta int) {
 	case vim.CtxSidebar:
 		if len(app.flatThreads) > 0 {
 			app.activeIdx = max(0, min(len(app.flatThreads)-1, app.activeIdx+delta))
-			app.selectActiveThread(app.activeThread())
+			app.selectActiveThread(app.flatThreads[app.activeIdx])
 		}
 	default: // CtxTimeline / CtxChat primary buffer
 		prevY := app.timelineScroll.Y()
@@ -3057,7 +3095,7 @@ func (app *App) jumpNavExtreme(top bool, count int) {
 				idx = max(0, min(len(app.flatThreads)-1, count-1))
 			}
 			app.activeIdx = idx
-			app.selectActiveThread(app.activeThread())
+			app.selectActiveThread(app.flatThreads[app.activeIdx])
 		}
 	default: // CtxTimeline / CtxChat primary buffer
 		app.syncFocusToViewport = false
@@ -3331,6 +3369,9 @@ func (app *App) submitRevisedPlan() {
 		return
 	}
 
+	if th.Archived {
+		th = app.reactivateViewingArchivedThreadOffline(th)
+	}
 	var summary strings.Builder
 	summary.WriteString(app.msgs().PlanSendRevisedBtn())
 	summary.WriteString(":\n")
@@ -4725,7 +4766,7 @@ func (app *App) setThreadMuted(th *threadItem, muted bool) {
 }
 
 func (app *App) setThreadPinned(th *threadItem, pinned bool) {
-	if th == nil || th.Pinned == pinned {
+	if th == nil || th.Archived || th.Pinned == pinned {
 		return
 	}
 	sessionID := th.ID
@@ -4771,6 +4812,9 @@ func (app *App) archiveThread(th *threadItem, archived bool) {
 
 	if archived {
 		wasActive := app.activeThreadID == sessionID
+		if app.viewingArchivedThread != nil && app.viewingArchivedThread.ID == sessionID {
+			app.viewingArchivedThread = nil
+		}
 		for _, pg := range app.projects {
 			if pg == nil {
 				continue
@@ -4850,24 +4894,34 @@ func (app *App) archiveThread(th *threadItem, archived bool) {
 		if targetProj == nil && len(app.projects) > 0 {
 			targetProj = app.projects[0]
 		}
+		var restoredPtr *threadItem
 		if targetProj != nil {
-			exists := false
 			for _, item := range targetProj.Threads {
 				if item != nil && item.ID == sessionID {
-					exists = true
+					item.Archived = false
+					restoredPtr = item
 					break
 				}
 			}
-			if !exists {
+			if restoredPtr == nil {
 				restored := *th
+				restored.Archived = false
 				restored.ProjectID = targetProj.ID
 				if strings.TrimSpace(restored.ProjectName) == "" {
 					restored.ProjectName = targetProj.Name
 				}
-				targetProj.Threads = append(targetProj.Threads, &restored)
+				restoredPtr = &restored
+				targetProj.Threads = append(targetProj.Threads, restoredPtr)
 			}
 		}
+		wasViewingThis := app.viewingArchivedThread != nil && app.viewingArchivedThread.ID == sessionID
+		if wasViewingThis {
+			app.viewingArchivedThread = nil
+		}
 		app.rebuildFlatThreads()
+		if wasViewingThis && restoredPtr != nil {
+			app.selectActiveThread(restoredPtr)
+		}
 		app.notifySidebar()
 		app.notifyTimelineList()
 		app.notifyTimeline()
@@ -4906,6 +4960,69 @@ func (app *App) archiveThread(th *threadItem, archived bool) {
 	}
 }
 
+func (app *App) reactivateViewingArchivedThreadOffline(th *threadItem) *threadItem {
+	if app == nil || th == nil || !th.Archived {
+		return th
+	}
+	sessionID := th.ID
+	th.Archived = false
+	app.removeArchivedThreadLocal(sessionID)
+	app.archivedFetchSeq.Add(1)
+
+	var targetProj *projectGroup
+	for _, pg := range app.projects {
+		if pg != nil && pg.ID == th.ProjectID {
+			targetProj = pg
+			break
+		}
+	}
+	if targetProj == nil && len(app.projects) > 0 {
+		targetProj = app.projects[0]
+	}
+
+	active := th
+	if targetProj != nil {
+		var existing *threadItem
+		for _, item := range targetProj.Threads {
+			if item != nil && item.ID == sessionID {
+				existing = item
+				break
+			}
+		}
+		if existing != nil {
+			existing.Archived = false
+			active = existing
+		} else {
+			th.ProjectID = targetProj.ID
+			if strings.TrimSpace(th.ProjectName) == "" {
+				th.ProjectName = targetProj.Name
+			}
+			targetProj.Threads = append(targetProj.Threads, th)
+			active = th
+		}
+	}
+	if app.viewingArchivedThread != nil && app.viewingArchivedThread.ID == sessionID {
+		app.viewingArchivedThread = nil
+	}
+	app.draftProjectMode = false
+	app.activeThreadID = active.ID
+	app.rebuildFlatThreads()
+	for i, item := range app.flatThreads {
+		if item != nil && item.ID == active.ID {
+			app.activeIdx = i
+			break
+		}
+	}
+	app.syncActiveThreadIDSig()
+	app.notifySidebar()
+	app.notifyShell()
+	app.notifyArchived()
+	app.notifyTimelineList()
+	app.notifyTimeline()
+	app.notifyComposer()
+	return active
+}
+
 func (app *App) deleteThread(th *threadItem) {
 	if th == nil {
 		return
@@ -4913,6 +5030,9 @@ func (app *App) deleteThread(th *threadItem) {
 	sessionID := th.ID
 	hostID := app.resolvePoolHostID(th.HostID)
 	wasActive := app.activeThreadID == sessionID
+	if app.viewingArchivedThread != nil && app.viewingArchivedThread.ID == sessionID {
+		app.viewingArchivedThread = nil
+	}
 
 	for _, pg := range app.projects {
 		if pg == nil {
@@ -5564,6 +5684,9 @@ func (app *App) queuePromptTextWithAttachments(text string, atts []protocol.Cont
 		}()
 		return
 	}
+	if th.Archived {
+		th = app.reactivateViewingArchivedThreadOffline(th)
+	}
 	app.nextQueueSeq++
 	th.QueuedTurns = append(th.QueuedTurns, client.QueuedTurn{
 		QueueID:   fmt.Sprintf("q-%d", app.nextQueueSeq),
@@ -5699,6 +5822,9 @@ func (app *App) submitPromptTextWithAttachments(text string, atts []protocol.Con
 		return
 	}
 
+	if th.Archived {
+		th = app.reactivateViewingArchivedThreadOffline(th)
+	}
 	steered := app.isThreadRunning(th) && th.Capabilities.CanSteer
 	app.nextMsgID++
 	th.Messages = append(th.Messages, &timelineMessage{
@@ -6113,6 +6239,7 @@ func (app *App) renderWorkspaceArea(_ ThemeSpec) {
 			app.renderChatHeader(app.currentTheme())
 			app.renderTabline(app.currentTheme())
 			app.renderDiagnosticBanner(app.currentTheme())
+			app.renderArchivedSessionBanner(app.currentTheme())
 			ui.Box().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
 				app.renderCenterColumn(app.currentTheme())
 			})

@@ -115,6 +115,177 @@ fun sessionDisplayHarnesses(
 }
 
 /**
+ * Minimal identity + lineage descriptor used by [orderSidebarTreeIndices] and
+ * [buildSidebarTreeRows] so Desktop and Mobile share identical parent-child nesting
+ * and connector topology rules. Mirrors Go `client.SidebarTreeNode`.
+ */
+data class SidebarTreeNode(
+    val id: String,
+    val parentSessionId: String = "",
+)
+
+/**
+ * Visual tree topology metadata for one ordered row inside a sidebar group or bucket.
+ * Mirrors Go `client.SidebarTreeRowMeta`:
+ * - [depth]: `0` = root or detached child, `1` = direct child of an in-group parent, `2+` = deeper descendant.
+ * - [nestedUnderParent]: `true` when [depth] > 0 (parent is rendered above in the same group).
+ * - [hasNestedChildren]: `true` on a `depth == 0` row immediately followed by nested descendant rows.
+ * - [outerStemContinues]: `true` when another root subtree follows this row's root ancestor in the same group.
+ * - [isLastBranch]: for `depth == 0`, `!outerStemContinues`; for `depth > 0`, this row is the last nested descendant under its root parent.
+ */
+data class SidebarTreeRowMeta(
+    val depth: Int,
+    val nestedUnderParent: Boolean,
+    val hasNestedChildren: Boolean,
+    val outerStemContinues: Boolean,
+    val isLastBranch: Boolean,
+)
+
+/**
+ * Reorders an already-sorted list of [SidebarTreeNode] into deterministic cycle-safe DFS pre-order
+ * where any node whose parent is present in the same list is placed immediately beneath its parent
+ * while preserving the relative sort order among sibling roots and sibling children.
+ * Mirrors Go `client.OrderSidebarTreeIndices`.
+ */
+fun orderSidebarTreeIndices(nodes: List<SidebarTreeNode>): List<Int> {
+    val n = nodes.size
+    if (n == 0) return emptyList()
+    if (n == 1) return listOf(0)
+
+    val inGroup = HashSet<String>(n)
+    for (node in nodes) {
+        val id = node.id.trim()
+        if (id.isNotEmpty()) {
+            inGroup.add(id)
+        }
+    }
+
+    val childrenByParent = HashMap<String, MutableList<Int>>()
+    val roots = ArrayList<Int>(n)
+    for (i in 0 until n) {
+        val node = nodes[i]
+        val id = node.id.trim()
+        val pid = node.parentSessionId.trim()
+        if (id.isNotEmpty() && pid.isNotEmpty() && pid != id && pid in inGroup) {
+            childrenByParent.getOrPut(pid) { mutableListOf() }.add(i)
+        } else {
+            roots.add(i)
+        }
+    }
+    if (childrenByParent.isEmpty()) {
+        return List(n) { it }
+    }
+
+    val visited = BooleanArray(n)
+    val out = ArrayList<Int>(n)
+    fun visit(idx: Int) {
+        if (visited[idx]) return
+        visited[idx] = true
+        out.add(idx)
+        val id = nodes[idx].id.trim()
+        if (id.isEmpty()) return
+        childrenByParent[id]?.forEach { childIdx ->
+            visit(childIdx)
+        }
+    }
+
+    for (r in roots) {
+        visit(r)
+    }
+    // Cycle fallback: ensure any disconnected pure-cycle nodes are still emitted deterministically.
+    for (i in 0 until n) {
+        if (!visited[i]) {
+            visit(i)
+        }
+    }
+    return out
+}
+
+/**
+ * Arranges an already-sorted list of [Session] so any child whose parent is present in the same
+ * list appears directly beneath its parent, preserving sibling sort order.
+ * Mirrors Go `client.OrderSessionsWithChildren`.
+ */
+fun orderSessionsWithChildren(list: List<Session>): List<Session> {
+    if (list.size <= 1) return list
+    val nodes = list.map { SidebarTreeNode(id = it.id, parentSessionId = it.parentSessionId) }
+    val order = orderSidebarTreeIndices(nodes)
+    return order.map { list[it] }
+}
+
+/**
+ * Computes deterministic per-row nesting depth and tree connector metadata for an already-ordered
+ * group/bucket of [SidebarTreeNode]. Only rows whose parent sits on the active contiguous ancestor
+ * stack above them are nested; children separated from their parent across independent sub-buckets
+ * (e.g., pinned vs settled in Attention view) stay detached at depth 0 instead of falsely branching
+ * off an intervening root. Mirrors Go `client.BuildSidebarTreeRows`.
+ */
+fun buildSidebarTreeRows(nodes: List<SidebarTreeNode>): List<SidebarTreeRowMeta> {
+    val n = nodes.size
+    if (n == 0) return emptyList()
+
+    val depth = IntArray(n)
+    val rootIdx = IntArray(n)
+    val stack = ArrayList<Int>(4)
+    var lastRootIdx = 0
+
+    for (i in 0 until n) {
+        val node = nodes[i]
+        val id = node.id.trim()
+        val pid = node.parentSessionId.trim()
+        var matchedPos = -1
+        if (pid.isNotEmpty() && pid != id) {
+            for (j in stack.lastIndex downTo 0) {
+                if (nodes[stack[j]].id.trim() == pid) {
+                    matchedPos = j
+                    break
+                }
+            }
+        }
+        if (matchedPos >= 0) {
+            while (stack.size > matchedPos + 1) {
+                stack.removeAt(stack.lastIndex)
+            }
+            depth[i] = stack.size
+            rootIdx[i] = stack[0]
+            if (id.isNotEmpty()) {
+                stack.add(i)
+            }
+        } else {
+            depth[i] = 0
+            rootIdx[i] = i
+            lastRootIdx = i
+            stack.clear()
+            if (id.isNotEmpty()) {
+                stack.add(i)
+            }
+        }
+    }
+
+    return List(n) { i ->
+        val d = depth[i]
+        val r = rootIdx[i]
+        val outerContinues = r < lastRootIdx
+        val isLast: Boolean
+        val hasNested: Boolean
+        if (d == 0) {
+            isLast = !outerContinues
+            hasNested = i + 1 < n && depth[i + 1] > 0 && rootIdx[i + 1] == r
+        } else {
+            isLast = i + 1 >= n || rootIdx[i + 1] != r
+            hasNested = false
+        }
+        SidebarTreeRowMeta(
+            depth = d,
+            nestedUnderParent = d > 0,
+            hasNestedChildren = hasNested,
+            outerStemContinues = outerContinues,
+            isLastBranch = isLast,
+        )
+    }
+}
+
+/**
  * Pure Kotlin Multiplatform fallback mirror of Go `internal/client/sidebar_group.go`
  * (`GroupSessions`). Zero `java.*` or Android platform imports so both Android JVM
  * and iOS Kotlin/Native compile cleanly.
@@ -264,7 +435,7 @@ object SidebarGroupingFallback {
                 prependPinnedGroup(pinned, groupSessionsByHarness(unpinned))
             }
             SessionGroupMode.RECENT -> {
-                val ids = sessions.map { it.id }.distinct()
+                val ids = orderSessionsWithChildren(sessions).map { it.id }.distinct()
                 if (ids.isEmpty()) {
                     emptyList()
                 } else {
@@ -343,7 +514,7 @@ object SidebarGroupingFallback {
 
     private fun prependPinnedGroup(pinned: List<Session>, groups: List<SidebarGroup>): List<SidebarGroup> {
         if (pinned.isEmpty()) return groups
-        val ids = pinned.map { it.id }.distinct()
+        val ids = orderSessionsWithChildren(pinned).map { it.id }.distinct()
         if (ids.isEmpty()) return groups
         val out = ArrayList<SidebarGroup>(groups.size + 1)
         out.add(
@@ -385,7 +556,7 @@ object SidebarGroupingFallback {
                 continue
             }
             val hostLabel = hostById[proj.hostId.trim()]?.host?.name?.trim()?.takeIf { it.isNotEmpty() } ?: proj.hostId
-            val ids = list.map { it.id }.distinct()
+            val ids = orderSessionsWithChildren(list).map { it.id }.distinct()
             out.add(
                 SidebarGroup(
                     key = "project:$projId",
@@ -403,7 +574,7 @@ object SidebarGroupingFallback {
         val orphanIds = byProj.keys.filter { it !in seen }.sorted()
         for (pid in orphanIds) {
             val list = byProj[pid].orEmpty()
-            val ids = list.map { it.id }.distinct()
+            val ids = orderSessionsWithChildren(list).map { it.id }.distinct()
             val label = projectById[pid]?.name?.trim()?.takeIf { it.isNotEmpty() } ?: pid
             out.add(
                 SidebarGroup(
@@ -423,29 +594,29 @@ object SidebarGroupingFallback {
         snap: StateSnapshot,
         sessions: List<Session>,
     ): List<SidebarGroup> {
-        val pinned = ArrayList<String>()
-        val needsYou = ArrayList<String>()
-        val working = ArrayList<String>()
-        val settled = ArrayList<String>()
+        val pinned = ArrayList<Session>()
+        val needsYou = ArrayList<Session>()
+        val working = ArrayList<Session>()
+        val settled = ArrayList<Session>()
         for (sess in sessions) {
             if (sess.pinned && !sess.archived) {
-                pinned.add(sess.id)
+                pinned.add(sess)
                 continue
             }
             val hasAppr = snap.approvals[sess.id].orEmpty().isNotEmpty() || sess.unreadApprovals > 0
             val effStatus = effectiveStatusForBucket(sess, snap.timelines[sess.id])
             when (sessionStatusBucket(effStatus, hasAppr)) {
-                ProtocolConstants.SIDEBAR_STATUS_NEEDS_YOU -> needsYou.add(sess.id)
-                ProtocolConstants.SIDEBAR_STATUS_WORKING -> working.add(sess.id)
-                else -> settled.add(sess.id)
+                ProtocolConstants.SIDEBAR_STATUS_NEEDS_YOU -> needsYou.add(sess)
+                ProtocolConstants.SIDEBAR_STATUS_WORKING -> working.add(sess)
+                else -> settled.add(sess)
             }
         }
         val ordered = ArrayList<String>(sessions.size).apply {
-            addAll(pinned)
-            addAll(needsYou)
-            addAll(working)
-            addAll(settled)
-        }
+            orderSessionsWithChildren(pinned).forEach { add(it.id) }
+            orderSessionsWithChildren(needsYou).forEach { add(it.id) }
+            orderSessionsWithChildren(working).forEach { add(it.id) }
+            orderSessionsWithChildren(settled).forEach { add(it.id) }
+        }.distinct()
         if (ordered.isEmpty()) return emptyList()
         return listOf(
             SidebarGroup(
@@ -462,7 +633,7 @@ object SidebarGroupingFallback {
         snap: StateSnapshot,
         sessions: List<Session>,
     ): List<SidebarGroup> {
-        val buckets = LinkedHashMap<String, MutableList<String>>(3).apply {
+        val buckets = LinkedHashMap<String, MutableList<Session>>(3).apply {
             put(ProtocolConstants.SIDEBAR_STATUS_NEEDS_YOU, mutableListOf())
             put(ProtocolConstants.SIDEBAR_STATUS_WORKING, mutableListOf())
             put(ProtocolConstants.SIDEBAR_STATUS_SETTLED, mutableListOf())
@@ -471,7 +642,7 @@ object SidebarGroupingFallback {
             val hasAppr = snap.approvals[sess.id].orEmpty().isNotEmpty() || sess.unreadApprovals > 0
             val effStatus = effectiveStatusForBucket(sess, snap.timelines[sess.id])
             val bucket = sessionStatusBucket(effStatus, hasAppr)
-            buckets.getValue(bucket).add(sess.id)
+            buckets.getValue(bucket).add(sess)
         }
 
         val out = ArrayList<SidebarGroup>(3)
@@ -480,8 +651,9 @@ object SidebarGroupingFallback {
             ProtocolConstants.SIDEBAR_STATUS_WORKING,
             ProtocolConstants.SIDEBAR_STATUS_SETTLED,
         )) {
-            val ids = buckets[key].orEmpty()
-            if (ids.isEmpty()) continue
+            val list = buckets[key].orEmpty()
+            if (list.isEmpty()) continue
+            val ids = orderSessionsWithChildren(list).map { it.id }.distinct()
             out.add(
                 SidebarGroup(
                     key = "status:$key",
@@ -522,7 +694,7 @@ object SidebarGroupingFallback {
             val hs = hostById[hid]
             val label = hs?.host?.name?.trim()?.takeIf { it.isNotEmpty() } ?: hid
             val subtitle = hs?.activeMode?.trim()?.ifEmpty { hs.host.mode.trim() }.orEmpty()
-            val ids = list.map { it.id }
+            val ids = orderSessionsWithChildren(list).map { it.id }.distinct()
             out.add(
                 SidebarGroup(
                     key = "host:$hid",
@@ -563,7 +735,7 @@ object SidebarGroupingFallback {
 
         val out = ArrayList<SidebarGroup>(orderedKinds.size)
         for (h in orderedKinds) {
-            val ids = byHarness[h].orEmpty().map { it.id }
+            val ids = orderSessionsWithChildren(byHarness[h].orEmpty()).map { it.id }.distinct()
             val key = h.ifEmpty { "unknown" }
             out.add(
                 SidebarGroup(

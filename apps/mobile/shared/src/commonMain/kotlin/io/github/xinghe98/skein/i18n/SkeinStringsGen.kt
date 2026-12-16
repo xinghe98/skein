@@ -730,6 +730,7 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_BUCKET_READY("sidebar_bucket_ready"),
     SIDEBAR_BUCKET_SETTLED("sidebar_bucket_settled"),
     SIDEBAR_BUCKET_WORKING("sidebar_bucket_working"),
+    SIDEBAR_CHILD_BADGE("sidebar_child_badge"),
     SIDEBAR_GROUP_BY_LABEL("sidebar_group_by_label"),
     SIDEBAR_GROUP_MENU_LABEL("sidebar_group_menu_label"),
     SIDEBAR_HARNESS_STACK_CD("sidebar_harness_stack_cd"),
@@ -1771,6 +1772,7 @@ object SkeinStr {
     const val sidebar_bucket_ready: String = "sidebar_bucket_ready"
     const val sidebar_bucket_settled: String = "sidebar_bucket_settled"
     const val sidebar_bucket_working: String = "sidebar_bucket_working"
+    const val sidebar_child_badge: String = "sidebar_child_badge"
     const val sidebar_group_by_label: String = "sidebar_group_by_label"
     const val sidebar_group_menu_label: String = "sidebar_group_menu_label"
     const val sidebar_harness_stack_cd: String = "sidebar_harness_stack_cd"
@@ -2164,7 +2166,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1029) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1030) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2204,7 +2206,7 @@ object SkeinStringCatalog {
         put("approvals_reason_label", "Reason: %1\$s")
         put("approvals_syncing_lockout", "Syncing missed events (%1\$s)… approvals are temporarily locked to prevent stale decisions.")
         put("approvals_title", "Approvals")
-        put("archived_sessions_banner_body", "This session is archived.")
+        put("archived_sessions_banner_body", "This session is archived. Sending a message will reactivate it.")
         put("archived_sessions_empty_body", "Archived sessions appear here. Swipe right on any session to reactivate it.")
         put("archived_sessions_empty_title", "No archived sessions")
         put("archived_sessions_loading", "Loading archived sessions...")
@@ -2891,6 +2893,7 @@ object SkeinStringCatalog {
         put("sidebar_bucket_ready", "Ready (%1\$d)")
         put("sidebar_bucket_settled", "Settled (%1\$d)")
         put("sidebar_bucket_working", "Working (%1\$d)")
+        put("sidebar_child_badge", "Child")
         put("sidebar_group_by_label", "Group by")
         put("sidebar_group_menu_label", "Group & sort sessions")
         put("sidebar_harness_stack_cd", "Main: %1\$s · Also used: %2\$s")
@@ -3196,7 +3199,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1029) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1030) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3236,7 +3239,7 @@ object SkeinStringCatalog {
         put("approvals_reason_label", "原因: %1\$s")
         put("approvals_syncing_lockout", "正在同步历史事件 (%1\$s)…暂不允许审批以防过期误操作。")
         put("approvals_title", "审批队列")
-        put("archived_sessions_banner_body", "当前会话已归档。")
+        put("archived_sessions_banner_body", "当前会话已归档，发送消息将自动重新激活。")
         put("archived_sessions_empty_body", "归档后的会话会显示在这里，右滑任意会话可快速激活。")
         put("archived_sessions_empty_title", "暂无已归档会话")
         put("archived_sessions_loading", "正在加载已归档会话…")
@@ -3923,6 +3926,7 @@ object SkeinStringCatalog {
         put("sidebar_bucket_ready", "就绪 (%1\$d)")
         put("sidebar_bucket_settled", "已就绪 (%1\$d)")
         put("sidebar_bucket_working", "运行中 (%1\$d)")
+        put("sidebar_child_badge", "子会话")
         put("sidebar_group_by_label", "分组方式")
         put("sidebar_group_menu_label", "会话分组与排序")
         put("sidebar_harness_stack_cd", "主会话：%1\$s · 其他：%2\$s")

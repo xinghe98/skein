@@ -288,6 +288,19 @@ class Bridge internal constructor(
         snapshotListener.get()?.onSnapshotUpdated(rev, immediate)
     }
 
+    private fun unarchiveIfArchived(sessionId: String): Boolean {
+        val id = sessionId.trim()
+        if (id.isEmpty() || archivedSessions[id] != true) return false
+        archivedSessions[id] = false
+        sessions[id]?.let { existing ->
+            sessions[id] = existing.copy(
+                pinned = false,
+                updatedAt = Instant.now().toString(),
+            )
+        }
+        return true
+    }
+
     fun schemaVersion(): String = "v1"
 
     fun setLocale(localeTag: String) {
@@ -1324,6 +1337,8 @@ class Bridge internal constructor(
         if (host == null || !host.connected) {
             throw IllegalStateException("mobile: host disconnected (preview mode)")
         }
+        val unarchived = unarchiveIfArchived(sessionID)
+        var appended = false
         if (sessionID.isNotBlank() && prompt.isNotBlank()) {
             val seq = idCounter.getAndIncrement().toLong()
             timelineMessages.computeIfAbsent(sessionID) { CopyOnWriteArrayList() }.add(
@@ -1335,6 +1350,9 @@ class Bridge internal constructor(
                     content = prompt,
                 ),
             )
+            appended = true
+        }
+        if (unarchived || appended) {
             notifySnapshotUpdated(true)
         }
         return msgId
@@ -1369,6 +1387,8 @@ class Bridge internal constructor(
         val prompt = obj["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val clientMsgID = obj["client_msg_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val msgId = clientMsgID.ifBlank { "cmsg-${UUID.randomUUID()}" }
+        val unarchived = unarchiveIfArchived(sessionId)
+        var appended = false
         if (sessionId.isNotBlank() && prompt.isNotBlank()) {
             val seq = idCounter.getAndIncrement().toLong()
             timelineMessages.computeIfAbsent(sessionId) { CopyOnWriteArrayList() }.add(
@@ -1380,6 +1400,9 @@ class Bridge internal constructor(
                     content = prompt,
                 ),
             )
+            appended = true
+        }
+        if (unarchived || appended) {
             notifySnapshotUpdated(true)
         }
         return msgId
@@ -1400,6 +1423,7 @@ class Bridge internal constructor(
         val sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val prompt = obj["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val attachments = obj["attachments"] as? JsonArray
+        unarchiveIfArchived(sessionId)
         val queueId = "q-stub-${idCounter.getAndIncrement()}"
         val list = queuedTurns.computeIfAbsent(sessionId) { CopyOnWriteArrayList() }
         list.add(
@@ -1437,9 +1461,13 @@ class Bridge internal constructor(
         val delivery = obj["delivery"]?.jsonPrimitive?.contentOrNull?.ifBlank { "auto" } ?: "auto"
         val clientMsgId = obj["client_msg_id"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
             ?: "cmsg-${UUID.randomUUID()}"
+        val unarchived = unarchiveIfArchived(sessionId)
         val isBusy = sessions[sessionId]?.status.let { it == "running" || it == "waiting_approval" }
         val canSteer = sessions[sessionId]?.harness != "opencode"
         if (!isBusy) {
+            if (unarchived) {
+                notifySnapshotUpdated(true)
+            }
             return buildJsonObject {
                 put("session_id", JsonPrimitive(sessionId))
                 put("action", JsonPrimitive("started"))
@@ -1448,6 +1476,9 @@ class Bridge internal constructor(
             }.toString()
         }
         if (delivery == "steer" && canSteer || (delivery == "auto" && canSteer)) {
+            if (unarchived) {
+                notifySnapshotUpdated(true)
+            }
             return buildJsonObject {
                 put("session_id", JsonPrimitive(sessionId))
                 put("action", JsonPrimitive("steered"))
@@ -1487,6 +1518,7 @@ class Bridge internal constructor(
         val existing = list?.firstOrNull { it.queueId == queueID.trim() }
             ?: throw IllegalStateException("queued turn not found")
         list.removeIf { it.queueId == existing.queueId }
+        unarchiveIfArchived(sessionID)
         val isBusy = sessions[sessionID]?.status.let { it == "running" || it == "waiting_approval" }
         val canSteer = sessions[sessionID]?.harness != "opencode"
         val action = when {
@@ -1515,6 +1547,7 @@ class Bridge internal constructor(
         requireConnectedHost(hostID)
         val obj = json.parseToJsonElement(paramsJSON).jsonObject
         val sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val sendToAgent = obj["send_to_agent"]?.jsonPrimitive?.booleanOrNull ?: false
         val stepsArr = obj["steps"]?.jsonArray ?: JsonArray(emptyList())
         val parsedSteps = stepsArr.mapIndexed { idx, elem ->
             val so = elem.jsonObject
@@ -1525,6 +1558,9 @@ class Bridge internal constructor(
             )
         }
         plans[sessionId] = parsedSteps
+        if (sendToAgent) {
+            unarchiveIfArchived(sessionId)
+        }
         notifySnapshotUpdated(true)
     }
 
@@ -1541,7 +1577,11 @@ class Bridge internal constructor(
     @Throws(Exception::class)
     fun submitAnnotationsJSON(hostID: String, paramsJSON: String) {
         requireConnectedHost(hostID)
-        json.parseToJsonElement(paramsJSON).jsonObject
+        val obj = json.parseToJsonElement(paramsJSON).jsonObject
+        val sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (unarchiveIfArchived(sessionId)) {
+            notifySnapshotUpdated(true)
+        }
     }
 
     @Throws(Exception::class)

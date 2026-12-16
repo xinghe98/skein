@@ -6742,3 +6742,168 @@ func TestShutdownDropsSpuriousSessionErrorAndStoppedEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestOrchestratorSendMessageAutoReactivatesArchivedSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	drv := &controlledDriver{kind: protocol.HarnessCodex, canSteer: true, blocking: false}
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		SkipCatalogPrewarm: true,
+	})
+	cli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repoDir := initGitRepo(t)
+
+	var openRes daemon.ProjectOpenResult
+	if err := cli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repoDir}, &openRes); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	createAndArchive := func(title string) protocol.Session {
+		t.Helper()
+		var sess protocol.Session
+		if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+			ProjectID: openRes.ID,
+			Title:     title,
+			Harness:   protocol.HarnessCodex,
+		}, &sess); err != nil {
+			t.Fatalf("session.create(%s): %v", title, err)
+		}
+		archTrue := true
+		if err := cli.Call(ctx, protocol.MethodSessionArchive, daemon.SessionArchiveParams{
+			SessionID: sess.ID,
+			Archived:  &archTrue,
+		}, nil); err != nil {
+			t.Fatalf("session.archive(%s): %v", sess.ID, err)
+		}
+		got, err := srv.Store().GetSession(ctx, sess.ID)
+		if err != nil || !got.Archived {
+			t.Fatalf("expected %s archived in store, got %+v err=%v", sess.ID, got, err)
+		}
+		return got
+	}
+
+	// 1. turn.send on an archived session atomically unarchives it, emits EventSessionUpdated{Archived: false}
+	//    BEFORE EventTurnStarted, and completes the turn cleanly.
+	sessSend := createAndArchive("Archived Send Target")
+	if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{
+		SessionIDs: []string{sessSend.ID},
+	}, nil); err != nil {
+		t.Fatalf("events.subscribe: %v", err)
+	}
+	afterArchiveSeq := sessSend.LastSeq
+
+	var sendRes protocol.SendTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnSend, protocol.SendTurnParams{
+		SessionID:   sessSend.ID,
+		Prompt:      "wake up and continue",
+		Delivery:    protocol.SendDeliveryAuto,
+		ClientMsgID: "cmsg-arch-send-1",
+	}, &sendRes); err != nil {
+		t.Fatalf("turn.send on archived session: %v", err)
+	}
+	if sendRes.Action != "started" || sendRes.TurnID == "" {
+		t.Fatalf("unexpected turn.send result: %+v", sendRes)
+	}
+
+	cli.WaitForEvent(t, 5*time.Second, func(env protocol.EventEnvelope) bool {
+		return env.SessionID == sessSend.ID && env.Type == protocol.EventTurnStarted && env.TurnID == sendRes.TurnID
+	})
+
+	replayed, err := srv.Store().ReplayEvents(ctx, protocol.ReplayEventsParams{
+		SessionID: sessSend.ID,
+		AfterSeq:  afterArchiveSeq,
+		Limit:     50,
+	})
+	if err != nil {
+		t.Fatalf("ReplayEvents: %v", err)
+	}
+	var unarchiveSeq, turnStartSeq uint64
+	for _, env := range replayed.Events {
+		switch env.Type {
+		case protocol.EventSessionUpdated:
+			var p protocol.Session
+			if err := json.Unmarshal(env.Payload, &p); err == nil && !p.Archived && unarchiveSeq == 0 {
+				unarchiveSeq = env.Seq
+			}
+		case protocol.EventTurnStarted:
+			if turnStartSeq == 0 {
+				turnStartSeq = env.Seq
+			}
+		}
+	}
+	if unarchiveSeq == 0 || turnStartSeq == 0 {
+		t.Fatalf("expected both unarchive EventSessionUpdated and EventTurnStarted in replay, got unarchiveSeq=%d turnStartSeq=%d events=%+v", unarchiveSeq, turnStartSeq, replayed.Events)
+	}
+	if unarchiveSeq >= turnStartSeq {
+		t.Fatalf("expected EventSessionUpdated(archived=false) seq (%d) < EventTurnStarted seq (%d)", unarchiveSeq, turnStartSeq)
+	}
+	persistedSend, err := srv.Store().GetSession(ctx, sessSend.ID)
+	if err != nil || persistedSend.Archived {
+		t.Fatalf("expected sessSend unarchived in store, got %+v err=%v", persistedSend, err)
+	}
+
+	// 2. turn.start on an archived session also auto-reactivates it.
+	sessStart := createAndArchive("Archived Start Target")
+	var startRes daemon.StartTurnRPCResult
+	if err := cli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{
+			SessionID: sessStart.ID,
+			Prompt:    "start directly on archived",
+		},
+		ClientMsgID: "cmsg-arch-start-1",
+	}, &startRes); err != nil {
+		t.Fatalf("turn.start on archived session: %v", err)
+	}
+	persistedStart, err := srv.Store().GetSession(ctx, sessStart.ID)
+	if err != nil || persistedStart.Archived {
+		t.Fatalf("expected sessStart unarchived after turn.start, got %+v err=%v", persistedStart, err)
+	}
+
+	// 3. turn.queue on an archived session also auto-reactivates it.
+	sessQueue := createAndArchive("Archived Queue Target")
+	var qRes protocol.QueueTurnResult
+	if err := cli.Call(ctx, protocol.MethodTurnQueue, protocol.QueueTurnParams{
+		SessionID: sessQueue.ID,
+		Prompt:    "queue directly on archived",
+	}, &qRes); err != nil {
+		t.Fatalf("turn.queue on archived session: %v", err)
+	}
+	persistedQueue, err := srv.Store().GetSession(ctx, sessQueue.ID)
+	if err != nil || persistedQueue.Archived {
+		t.Fatalf("expected sessQueue unarchived after turn.queue, got %+v err=%v", persistedQueue, err)
+	}
+
+	// 4. annotations.submit on an archived session also auto-reactivates it.
+	sessAnn := createAndArchive("Archived Annotations Target")
+	var annRes daemon.SubmitAnnotationsRPCResult
+	if err := cli.Call(ctx, protocol.MethodTurnSubmitAnnotations, daemon.SubmitAnnotationsRPCParams{
+		SubmitAnnotationsParams: protocol.SubmitAnnotationsParams{
+			SessionID: sessAnn.ID,
+			Prompt:    "fix this line",
+			Annotations: []protocol.InlineAnnotation{
+				{ID: "ann-1", FilePath: "README.md", Side: "new", Line: 1, Comment: "clarify"},
+			},
+		},
+	}, &annRes); err != nil {
+		t.Fatalf("annotations.submit on archived session: %v", err)
+	}
+	persistedAnn, err := srv.Store().GetSession(ctx, sessAnn.ID)
+	if err != nil || persistedAnn.Archived {
+		t.Fatalf("expected sessAnn unarchived after annotations.submit, got %+v err=%v", persistedAnn, err)
+	}
+
+	// 5. Peer-originated turns (StartPeerTurn / QueuePeerTurn) must NOT silently unarchive an archived session.
+	sessPeer := createAndArchive("Archived Peer Guard")
+	if _, err := srv.Orchestrator().StartPeerTurn(ctx, protocol.StartTurnParams{
+		SessionID: sessPeer.ID,
+		Prompt:    "peer ping",
+	}, 1); err != nil {
+		t.Fatalf("StartPeerTurn: %v", err)
+	}
+	persistedPeer, err := srv.Store().GetSession(ctx, sessPeer.ID)
+	if err != nil || !persistedPeer.Archived {
+		t.Fatalf("expected StartPeerTurn to preserve Archived=true, got %+v err=%v", persistedPeer, err)
+	}
+}

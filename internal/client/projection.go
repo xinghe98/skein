@@ -1388,7 +1388,7 @@ func (ps *projectionStore) applySessionHistoryEvents(
 	hostID, sessionID string,
 	events []protocol.EventEnvelope,
 ) bool {
-	changed, needsSort := ps.applySessionHistoryEventsCore(hostID, sessionID, events, false)
+	changed, needsSort := ps.applySessionHistoryEventsCore(hostID, sessionID, events, false, false)
 	_ = needsSort
 	return changed
 }
@@ -1432,6 +1432,7 @@ func (ps *projectionStore) applySessionHistoryEventsCore(
 	hostID, sessionID string,
 	events []protocol.EventEnvelope,
 	deferSort bool,
+	archivedHistoryOnly bool,
 ) (changed bool, insertedOlder bool) {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" || len(events) == 0 {
@@ -1466,10 +1467,23 @@ func (ps *projectionStore) applySessionHistoryEventsCore(
 		if hadPrevSess && !prevWasPlaceholder && authoritativeSeq > 0 && ev.Seq > authoritativeSeq {
 			sawNewerThanAuthoritative = true
 		}
-		ps.applyEventWithFP(hostID, ev, fp)
+		ps.applyEventWithFP(hostID, ev, fp, true)
 		changed = true
 	}
 	ps.endEventBatch()
+
+	if archivedHistoryOnly {
+		delete(ps.sessions, sid)
+		delete(ps.sessionStatusSeq, sid)
+		delete(ps.sessionLatestStatus, sid)
+		delete(ps.sessionSyntheticPlaceholder, sid)
+		ps.ensureTimeline(sid)
+		ps.bumpSessionRev(sid)
+		if insertedOlder && !deferSort {
+			ps.sortSessionTimelineBySeq(sid)
+		}
+		return changed, insertedOlder
+	}
 
 	if hadPrevSess && !prevWasPlaceholder && authoritativeSeq > 0 && !sawNewerThanAuthoritative {
 		if curSess, ok := ps.sessions[sid]; ok {
@@ -1515,10 +1529,10 @@ func (ps *projectionStore) applySessionHistoryEventsCore(
 
 // applyEvent projects one of the canonical protocol.EventType envelopes into ps.
 func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) {
-	ps.applyEventWithFP(hostID, ev, 0)
+	ps.applyEventWithFP(hostID, ev, 0, false)
 }
 
-func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnvelope, precomputedFP uint64) {
+func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnvelope, precomputedFP uint64, preserveTimelineOnArchive bool) {
 	sid := strings.TrimSpace(ev.SessionID)
 	if sid != "" && ev.Seq > 0 {
 		fp := precomputedFP
@@ -1567,6 +1581,19 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				sess.LastSeq = ev.Seq
 			}
 			if sess.Archived && !isHistoricalBackfill {
+				if preserveTimelineOnArchive {
+					delete(ps.sessions, sess.ID)
+					delete(ps.sessionStatusSeq, sess.ID)
+					delete(ps.sessionLatestStatus, sess.ID)
+					delete(ps.sessionSyntheticPlaceholder, sess.ID)
+					tl := ps.ensureTimeline(sess.ID)
+					if updatedStatus == protocol.SessionStopped || updatedStatus == protocol.SessionIdle {
+						tl.LastError = nil
+						ps.clearTimelineStreamingForSession(sess.ID, tl)
+					}
+					ps.bumpSessionRev(sess.ID)
+					break
+				}
 				ps.evictSessionProjection(sess.ID)
 				break
 			}
