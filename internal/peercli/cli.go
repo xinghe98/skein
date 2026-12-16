@@ -722,8 +722,8 @@ func runSpawn(
 	fs.StringVar(&reasoningEffort, "reasoning-effort", "", "alias for --effort")
 	fs.StringVar(&prompt, "prompt", "", "initial task prompt for the spawned session")
 	fs.StringVar(&title, "title", "", "optional session title")
-	fs.BoolVar(&ephemeral, "ephemeral", false, "run as ephemeral subagent (hidden from main sidebar, auto-sleeps on completion)")
-	fs.BoolVar(&keepOpen, "keep-open", false, "keep spawned child session visible and awake (ephemeral=false)")
+	fs.BoolVar(&ephemeral, "ephemeral", false, "run as ephemeral subagent (default when spawning from a parent session; hidden from sidebar, auto-sleeps on completion)")
+	fs.BoolVar(&keepOpen, "keep-open", false, "opt into a persistent, visible standalone child session in the sidebar (ephemeral=false)")
 	fs.BoolVar(&createWorktree, "worktree", false, "create an isolated Git worktree for the spawned session")
 	fs.StringVar(&worktreeID, "worktree-id", "", "bind the spawned session to an existing worktree ID")
 	fs.StringVar(&branch, "branch", "", "branch name for a newly created worktree (implies --worktree)")
@@ -1059,7 +1059,7 @@ Subcommands:
   claim <path...>                       Declare or release advisory file/glob claims
   harnesses                             List available harnesses, models, and effort tiers
   roles                                 List configured model roles and routing hints
-  spawn [--role|--harness] [flags]      Spawn a managed child session in the current project
+  spawn [--role|--harness] [flags]      Spawn a managed subagent (ephemeral by default; --keep-open for visible child)
 
 Use --json on any subcommand for machine-readable output.`)
 }

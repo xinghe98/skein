@@ -3783,8 +3783,12 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 	// synthesized trigger notices, then interleave chronologically / by sequence
 	// with normal timeline messages.
 	peerReplyIndex := client.IndexPeerMessagesByID(allPeerMsgs)
+	ephemeralSubagentChildIDs := client.EphemeralSubagentCardChildIDs(tl.WorkLog)
 	var peerEntries []timelineBuildEntry
 	for idx, pm := range allPeerMsgs {
+		if client.IsSubsumedEphemeralSpawnPeerMessage(sess.ID, pm, ephemeralSubagentChildIDs) {
+			continue
+		}
 		fromHarness := pm.FromHarness
 		fromBranch := strings.TrimSpace(pm.FromBranch)
 		fromTitle := strings.TrimSpace(pm.FromTitle)

@@ -156,6 +156,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
+import io.github.xinghe98.skein.bridge.LocalPresenterRules
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.IsoTimeParser
@@ -1203,7 +1204,16 @@ internal fun buildInterleavedTimelineItems(
         )
     }
 
-    val realPeerEntries = orderedPeers.mapIndexed { idx, pm ->
+    val ephemeralSubagentChildIds = LocalPresenterRules.ephemeralSubagentCardChildIds(timeline.workLog)
+    val realPeerEntries = orderedPeers.mapIndexedNotNull { idx, pm ->
+        if (LocalPresenterRules.isSubsumedEphemeralSpawnPeerMessage(
+                selfSessionId = timeline.sessionId,
+                pm = pm,
+                ephemeralChildIds = ephemeralSubagentChildIds,
+            )
+        ) {
+            return@mapIndexedNotNull null
+        }
         val rawPeerId = pm.id.trim()
         val peerKey = "peer-${rawPeerId.ifBlank { "${timeline.sessionId}-${pm.deliveredSeq}-$idx" }}"
         val replyCtx = resolveReplyContextIndexed(pm)

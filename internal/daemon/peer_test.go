@@ -2345,9 +2345,9 @@ func TestPeerSpawnHappyPathWorktreeAndAtomicRollback(t *testing.T) {
 	hParent := drvCodex.HandleForSession(parentSess.ID)
 	peerParent := dialLocalRPC(t, ctx, srv, hParent.extraEnv["SKEIN_PEER_TOKEN"])
 
-	// 1. Happy path spawn: explicit harness/model/effort/prompt, inherits caller worktree by default,
-	//    allows monotonic downgrade (auto_edit -> plan), sets ParentSessionID, dispatches at hop=1,
-	//    emits PeerMsgSpawn, and includes <reply_hint> in child's Turn 1 prompt!
+	// 1. Happy path spawn (explicit --keep-open / Ephemeral=false): explicit harness/model/effort/prompt,
+	//    inherits caller worktree by default, allows monotonic downgrade (auto_edit -> plan), sets ParentSessionID,
+	//    dispatches at hop=1, emits PeerMsgSpawn, and includes <reply_hint> in child's Turn 1 prompt!
 	drvOMP.SetHoldNewTurns(true)
 	var spawnRes protocol.PeerSpawnResult
 	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
@@ -2358,14 +2358,15 @@ func TestPeerSpawnHappyPathWorktreeAndAtomicRollback(t *testing.T) {
 		Prompt:          "Audit internal/auth.go for token leaks",
 		Artifacts:       []string{"internal/auth.go"},
 		AccessMode:      protocol.AccessPlan,
+		Ephemeral:       ptrBool(false),
 	}, &spawnRes); err != nil {
 		t.Fatalf("peer.spawn happy path: %v", err)
 	}
 	drvOMP.SetHoldNewTurns(false)
 
 	child := spawnRes.Session
-	if child.ID == "" || child.ParentSessionID != parentSess.ID {
-		t.Fatalf("expected child ParentSessionID=%q, got %+v", parentSess.ID, child)
+	if child.ID == "" || child.ParentSessionID != parentSess.ID || child.Ephemeral {
+		t.Fatalf("expected non-ephemeral child ParentSessionID=%q, got %+v", parentSess.ID, child)
 	}
 	if child.WorktreeID != wtA.ID {
 		t.Fatalf("expected child to inherit caller worktree %q, got %q", wtA.ID, child.WorktreeID)
@@ -2431,6 +2432,76 @@ func TestPeerSpawnHappyPathWorktreeAndAtomicRollback(t *testing.T) {
 	if !foundChildInList {
 		t.Fatalf("expected peer.list to include spawned child %q, got %+v", child.ID, listRes.Peers)
 	}
+
+	// 1b. Default cross-harness peer.spawn (omitting Ephemeral) MUST default to ephemeral=true,
+	//     deliver clean formatEphemeralWorkerPrompt (no <reply_hint> / <skein_peer_message>),
+	//     emit parent subagent WorkLogEntry with target harness/model, and auto-sleep on completion!
+	drvOMP.SetHoldNewTurns(true)
+	var defSpawnRes protocol.PeerSpawnResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness:         protocol.HarnessOMP,
+		Model:           "Claude Sonnet 4",
+		ReasoningEffort: "HIGH",
+		Prompt:          "Check cross-harness default ephemeral behavior",
+		Artifacts:       []string{"internal/auth.go"},
+	}, &defSpawnRes); err != nil {
+		t.Fatalf("peer.spawn default ephemeral cross-harness: %v", err)
+	}
+	drvOMP.SetHoldNewTurns(false)
+	defChild := defSpawnRes.Session
+	if !defChild.Ephemeral || defChild.ParentSessionID != parentSess.ID || defChild.Harness != protocol.HarnessOMP || defChild.Model != "claude-sonnet-4" {
+		t.Fatalf("expected default cross-harness spawn to be ephemeral subagent, got %+v", defChild)
+	}
+	hDefChild := drvOMP.HandleForSession(defChild.ID)
+	if hDefChild == nil {
+		t.Fatal("expected live handle for default ephemeral child")
+	}
+	defReqs := hDefChild.TurnRequests()
+	if len(defReqs) != 1 {
+		t.Fatalf("expected 1 turn request on default ephemeral child, got %d", len(defReqs))
+	}
+	if strings.Contains(defReqs[0].Prompt, "<skein_peer_message") || strings.Contains(defReqs[0].Prompt, "<reply_hint>") {
+		t.Fatalf("default ephemeral child prompt must not contain interactive peer wrapper:\n%s", defReqs[0].Prompt)
+	}
+	if !strings.Contains(defReqs[0].Prompt, "Check cross-harness default ephemeral behavior") || !strings.Contains(defReqs[0].Prompt, "<artifacts>internal/auth.go</artifacts>") {
+		t.Fatalf("default ephemeral child prompt missing task/artifacts:\n%s", defReqs[0].Prompt)
+	}
+	hDefChild.ReleaseAllTurns()
+	waitForCondition(t, 4*time.Second, "default ephemeral cross-harness child auto-sleeps", func() bool {
+		if !hDefChild.closed.Load() {
+			return false
+		}
+		var s protocol.Session
+		if err := adminCli.Call(ctx, protocol.MethodSessionGet, map[string]any{"session_id": defChild.ID}, &s); err != nil {
+			return false
+		}
+		return s.Status == protocol.SessionStopped
+	})
+	waitForCondition(t, 4*time.Second, "parent receives done cross-harness subagent WorkLogEntry", func() bool {
+		var rep protocol.ReplayEventsResult
+		if err := adminCli.Call(ctx, protocol.MethodEventsReplay, protocol.ReplayEventsParams{
+			SessionID: parentSess.ID, Limit: 200,
+		}, &rep); err != nil {
+			return false
+		}
+		for _, env := range rep.Events {
+			if env.Type != protocol.EventWorkLogEntry {
+				continue
+			}
+			var wl protocol.WorkLogPayload
+			if json.Unmarshal(env.Payload, &wl) == nil &&
+				wl.EntryID == "peer_spawn_"+defChild.ID &&
+				wl.Kind == "subagent" &&
+				wl.Status == "done" &&
+				wl.Subagent != nil &&
+				wl.Subagent.Ephemeral &&
+				wl.Subagent.Harness == protocol.HarnessOMP &&
+				wl.Subagent.Model == "claude-sonnet-4" {
+				return true
+			}
+		}
+		return false
+	})
 
 	// 2. Spawn with CreateWorktree: true creates an isolated worktree and rejects pre-existing branch with CodeConflict.
 	var isoRes protocol.PeerSpawnResult
@@ -2760,15 +2831,23 @@ func TestPeerSpawnSecurityGuardrails(t *testing.T) {
 			t.Fatalf("expected ErrPeerScopeDenied when plan caller requests access_mode=%s, got %v", higher, err)
 		}
 	}
-	// Plan caller omitting AccessMode inherits AccessPlan safely.
+	// Plan caller omitting AccessMode inherits AccessPlan safely (and defaults to ephemeral=true).
 	var planChildRes protocol.PeerSpawnResult
 	if err := peerPlan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
 		Harness: protocol.HarnessCodex,
 	}, &planChildRes); err != nil {
 		t.Fatalf("plan caller default access_mode spawn failed: %v", err)
 	}
-	if planChildRes.Session.AccessMode != protocol.AccessPlan {
-		t.Fatalf("expected inherited AccessPlan, got %q", planChildRes.Session.AccessMode)
+	if planChildRes.Session.AccessMode != protocol.AccessPlan || !planChildRes.Session.Ephemeral {
+		t.Fatalf("expected inherited AccessPlan and default Ephemeral=true, got %+v", planChildRes.Session)
+	}
+	// Default ephemeral child is a leaf worker and MUST NOT recursively spawn grandchildren.
+	peerDefaultEph := dialLocalRPC(t, ctx, srv, drvCodex.HandleForSession(planChildRes.Session.ID).extraEnv["SKEIN_PEER_TOKEN"])
+	var blockedGrandchild protocol.PeerSpawnResult
+	if err := peerDefaultEph.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness: protocol.HarnessCodex,
+	}, &blockedGrandchild); !protocol.IsErrorCode(err, protocol.ErrPeerHopLimitExceeded) {
+		t.Fatalf("expected default ephemeral child blocked from recursive spawn with ErrPeerHopLimitExceeded, got %v", err)
 	}
 
 	// 5. Cross-project project_id & worktree_id rejected with ErrPeerScopeDenied.
@@ -2816,12 +2895,20 @@ func TestPeerSpawnSecurityGuardrails(t *testing.T) {
 		}
 	}
 
-	// 7. Lineage depth circuit breaker (max_hop_depth = 2):
-	//    planChildRes is depth 1 -> can spawn grandchild (depth 2) -> grandchild CANNOT spawn depth 3!
-	peerDepth1 := dialLocalRPC(t, ctx, srv, drvCodex.HandleForSession(planChildRes.Session.ID).extraEnv["SKEIN_PEER_TOKEN"])
+	// 7. Lineage depth circuit breaker (max_hop_depth = 2) on persistent (--keep-open / Ephemeral=false) children:
+	//    persistentChildRes is depth 1 -> can spawn grandchild (depth 2) -> grandchild CANNOT spawn depth 3!
+	var persistentChildRes protocol.PeerSpawnResult
+	if err := peerPlan.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness:   protocol.HarnessCodex,
+		Ephemeral: ptrBool(false),
+	}, &persistentChildRes); err != nil {
+		t.Fatalf("depth 0 -> depth 1 persistent spawn failed: %v", err)
+	}
+	peerDepth1 := dialLocalRPC(t, ctx, srv, drvCodex.HandleForSession(persistentChildRes.Session.ID).extraEnv["SKEIN_PEER_TOKEN"])
 	var depth2Res protocol.PeerSpawnResult
 	if err := peerDepth1.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-		Harness: protocol.HarnessCodex,
+		Harness:   protocol.HarnessCodex,
+		Ephemeral: ptrBool(false),
 	}, &depth2Res); err != nil {
 		t.Fatalf("depth 1 -> depth 2 spawn failed: %v", err)
 	}
@@ -2831,7 +2918,8 @@ func TestPeerSpawnSecurityGuardrails(t *testing.T) {
 	peerDepth2 := dialLocalRPC(t, ctx, srv, drvCodex.HandleForSession(depth2Res.Session.ID).extraEnv["SKEIN_PEER_TOKEN"])
 	var depth3Res protocol.PeerSpawnResult
 	if err := peerDepth2.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
-		Harness: protocol.HarnessCodex,
+		Harness:   protocol.HarnessCodex,
+		Ephemeral: ptrBool(false),
 	}, &depth3Res); !protocol.IsErrorCode(err, protocol.ErrPeerHopLimitExceeded) {
 		t.Fatalf("expected ErrPeerHopLimitExceeded at lineage depth 3 (max=2), got %v", err)
 	}
@@ -2988,6 +3076,8 @@ func TestPeerSoloToolsHintFirstTurnAndDelta(t *testing.T) {
 		`<skein_peer_tools policy="auto_collaborate">`,
 		"skeind peer harnesses",
 		"skeind peer spawn",
+		"ephemeral parent-embedded subagents by default",
+		"--keep-open",
 		"</skein_peer_tools>",
 	} {
 		if !strings.Contains(toolsAtt, want) {

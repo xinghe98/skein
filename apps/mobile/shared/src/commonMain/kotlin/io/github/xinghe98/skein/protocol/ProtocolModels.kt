@@ -590,9 +590,7 @@ object ModelRoleRules {
 
     fun defaultRoleEphemeral(role: String): Boolean =
         when (canonicalRoleName(role)) {
-            ProtocolConstants.ROLE_BUILTIN_DEFAULT,
-            ProtocolConstants.ROLE_BUILTIN_PLAN,
-            -> false
+            ProtocolConstants.ROLE_BUILTIN_DEFAULT -> false
             else -> true
         }
 

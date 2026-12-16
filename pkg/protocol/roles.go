@@ -152,12 +152,13 @@ func IsValidRoleAccessMode(mode AccessMode) bool {
 }
 
 // DefaultRoleEphemeral returns the default ephemeral lifecycle flag for role when
-// no explicit override is configured. `default` and `plan` remain visible regular
-// sessions; `task`, `review`, and user-defined subagent roles default to ephemeral
-// (hidden from main sidebar list, auto-slept on completion).
+// no explicit override is configured. Only `default` (the top-level session preset)
+// remains a visible regular session; `task`, `review`, `plan`, and user-defined
+// subagent roles default to ephemeral (hidden from main sidebar list, surfaced in
+// parent's subagent UI, auto-slept on completion).
 func DefaultRoleEphemeral(role string) bool {
 	switch CanonicalRoleName(role) {
-	case BuiltinRoleDefault, BuiltinRolePlan:
+	case BuiltinRoleDefault:
 		return false
 	default:
 		return true

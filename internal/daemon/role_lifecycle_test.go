@@ -379,7 +379,7 @@ func TestRoleResolverPrimaryFallbackErrorsAndOrdering(t *testing.T) {
 		t.Fatalf("default role must default to Ephemeral=false")
 	}
 	planRole := findResolvedRole(t, roles, "plan")
-	if !planRole.Builtin || planRole.Configured || planRole.AccessMode != protocol.AccessPlan || planRole.Ephemeral {
+	if !planRole.Builtin || planRole.Configured || planRole.AccessMode != protocol.AccessPlan || !planRole.Ephemeral {
 		t.Fatalf("unexpected plan role resolution: %+v", planRole)
 	}
 
@@ -790,6 +790,11 @@ func TestEphemeralSubagentTelemetryAutoSleepAndWaitEnrichment(t *testing.T) {
 		Drivers:            []adapter.Driver{drvParent, drvWorker},
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
+			protocol.BuiltinRoleDefault: {
+				Harness:   protocol.HarnessCodex,
+				Model:     "gpt-5-mini",
+				Ephemeral: ptrBool(false),
+			},
 			protocol.BuiltinRoleTask: {
 				Harness: protocol.HarnessCodex,
 				Model:   "gpt-5-mini",
@@ -799,7 +804,7 @@ func TestEphemeralSubagentTelemetryAutoSleepAndWaitEnrichment(t *testing.T) {
 			protocol.BuiltinRolePlan: {
 				Harness: protocol.HarnessOMP,
 				Model:   "claude-sonnet-4-6",
-				When:    "persistent planner (non-ephemeral)",
+				When:    "planner role (ephemeral by default)",
 			},
 		},
 	})
@@ -966,17 +971,59 @@ func TestEphemeralSubagentTelemetryAutoSleepAndWaitEnrichment(t *testing.T) {
 		t.Fatalf("subagent CostUSD (%.8f) must match usage.summary CostUSD (%.8f)", sa.Usage.CostUSD, usageSum.Totals.CostUSD)
 	}
 
-	// Verify non-ephemeral role (`plan`, Ephemeral=false) does NOT auto-sleep on turn completion.
-	var planSpawn protocol.PeerSpawnResult
+	// Verify spawning `--role default` from a parent session STILL defaults to Ephemeral=true
+	// (even though `default` has Ephemeral=false as the top-level session preset) and auto-sleeps.
+	var defaultRoleSpawn protocol.PeerSpawnResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Role:   protocol.BuiltinRoleDefault,
+		Title:  "Default Role Subagent",
+		Prompt: "Run focused check via default role",
+	}, &defaultRoleSpawn); err != nil {
+		t.Fatalf("peer.spawn default role: %v", err)
+	}
+	if !defaultRoleSpawn.Session.Ephemeral {
+		t.Fatalf("expected --role default child spawned from parent to default Ephemeral=true, got %+v", defaultRoleSpawn.Session)
+	}
+	waitForCondition(t, 5*time.Second, "default-role ephemeral child auto-sleeps", func() bool {
+		var s protocol.Session
+		if err := adminCli.Call(ctx, protocol.MethodSessionGet, map[string]any{"session_id": defaultRoleSpawn.Session.ID}, &s); err != nil {
+			return false
+		}
+		return s.Status == protocol.SessionStopped && srv.Orchestrator().LiveSessionCountForTest() == 1
+	})
+
+	// Verify built-in `plan` role also defaults to Ephemeral=true with AccessPlan and auto-sleeps.
+	var planDefaultSpawn protocol.PeerSpawnResult
 	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
 		Role:   protocol.BuiltinRolePlan,
-		Title:  "Persistent Planner",
-		Prompt: "Draft architecture plan",
+		Title:  "Ephemeral Planner",
+		Prompt: "Draft ephemeral architecture plan",
+	}, &planDefaultSpawn); err != nil {
+		t.Fatalf("peer.spawn plan default: %v", err)
+	}
+	if !planDefaultSpawn.Session.Ephemeral || planDefaultSpawn.Session.AccessMode != protocol.AccessPlan {
+		t.Fatalf("expected default plan child Ephemeral=true AccessPlan, got %+v", planDefaultSpawn.Session)
+	}
+	waitForCondition(t, 5*time.Second, "default plan ephemeral child auto-sleeps", func() bool {
+		var s protocol.Session
+		if err := adminCli.Call(ctx, protocol.MethodSessionGet, map[string]any{"session_id": planDefaultSpawn.Session.ID}, &s); err != nil {
+			return false
+		}
+		return s.Status == protocol.SessionStopped && srv.Orchestrator().LiveSessionCountForTest() == 1
+	})
+
+	// Verify explicit `--keep-open` (Ephemeral=false) does NOT auto-sleep on turn completion.
+	var planSpawn protocol.PeerSpawnResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Role:      protocol.BuiltinRolePlan,
+		Title:     "Persistent Planner",
+		Prompt:    "Draft architecture plan",
+		Ephemeral: ptrBool(false),
 	}, &planSpawn); err != nil {
-		t.Fatalf("peer.spawn plan: %v", err)
+		t.Fatalf("peer.spawn plan keep-open: %v", err)
 	}
 	if planSpawn.Session.Ephemeral || planSpawn.Session.AccessMode != protocol.AccessPlan {
-		t.Fatalf("expected plan child Ephemeral=false AccessPlan, got %+v", planSpawn.Session)
+		t.Fatalf("expected keep-open plan child Ephemeral=false AccessPlan, got %+v", planSpawn.Session)
 	}
 	waitForCondition(t, 5*time.Second, "plan child finishes turn", func() bool {
 		return !srv.Orchestrator().IsSessionRunning(planSpawn.Session.ID)
@@ -1105,7 +1152,7 @@ func TestParentCascadeTeardownEphemeralChildren(t *testing.T) {
 		SkipCatalogPrewarm: true,
 		ModelRoles: map[string]protocol.ModelRoleConfig{
 			protocol.BuiltinRoleTask: {Harness: protocol.HarnessCodex},
-			protocol.BuiltinRolePlan: {Harness: protocol.HarnessCodex},
+			protocol.BuiltinRolePlan: {Harness: protocol.HarnessCodex, Ephemeral: ptrBool(false)},
 		},
 	})
 	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())

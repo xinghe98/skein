@@ -868,14 +868,14 @@ func TestPeerSpawnLiveProjectionEndToEnd(t *testing.T) {
 		t.Fatalf("peer.spawn: %v", err)
 	}
 	child := spawnRes.Session
-	if child.ParentSessionID != parent.ID || !spawnRes.Dispatched || spawnRes.Message == nil || spawnRes.Message.Kind != protocol.PeerMsgSpawn {
+	if child.ParentSessionID != parent.ID || !child.Ephemeral || !spawnRes.Dispatched || spawnRes.Message == nil || spawnRes.Message.Kind != protocol.PeerMsgSpawn {
 		t.Fatalf("unexpected peer.spawn result: %+v", spawnRes)
 	}
 
-	waitUntil(t, 5*time.Second, "client.Pool projects child ParentSessionID and PeerMsgSpawn on both parent & child timelines", func() bool {
+	waitUntil(t, 5*time.Second, "client.Pool projects ephemeral cross-harness child WorkLogEntry and PeerMsgSpawn", func() bool {
 		snap := pool.Snapshot()
 		projChild, ok := snap.Sessions[child.ID]
-		if !ok || projChild.ParentSessionID != parent.ID {
+		if !ok || projChild.ParentSessionID != parent.ID || !projChild.Ephemeral {
 			return false
 		}
 		tlParent := snap.Timelines[parent.ID]
@@ -891,6 +891,23 @@ func TestPeerSpawnLiveProjectionEndToEnd(t *testing.T) {
 			}
 			return false
 		}
-		return hasSpawn(tlParent) && hasSpawn(tlChild)
+		hasSubagentCard := false
+		for _, wl := range tlParent.WorkLog {
+			if wl.Kind == "subagent" && wl.Subagent != nil && wl.Subagent.ChildSessionID == child.ID && wl.Subagent.Ephemeral && wl.Subagent.Harness == protocol.HarnessOMP {
+				hasSubagentCard = true
+				break
+			}
+		}
+		if !hasSpawn(tlParent) || !hasSpawn(tlChild) || !hasSubagentCard {
+			return false
+		}
+		// Parent timeline presentation must surface the cross-harness Colleague Card
+		// and suppress the duplicate outgoing PeerMsgSpawn card.
+		for _, it := range client.BuildInterleavedTimeline(tlParent, parent.Harness, nil, false) {
+			if it.Kind == client.TimelineKindPeer && it.PeerMessage != nil && it.PeerMessage.ID == spawnRes.Message.ID {
+				return false
+			}
+		}
+		return true
 	})
 }

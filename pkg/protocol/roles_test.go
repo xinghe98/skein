@@ -22,8 +22,8 @@ func TestRoleValidationAndDefaults(t *testing.T) {
 	if DefaultRoleEphemeral(BuiltinRoleDefault) {
 		t.Fatalf("default role must not be ephemeral by default")
 	}
-	if DefaultRoleEphemeral(BuiltinRolePlan) {
-		t.Fatalf("plan role must not be ephemeral by default")
+	if !DefaultRoleEphemeral(BuiltinRolePlan) {
+		t.Fatalf("plan role should default to ephemeral")
 	}
 	if !DefaultRoleEphemeral(BuiltinRoleTask) || !DefaultRoleEphemeral("fast") || !DefaultRoleEphemeral(BuiltinRoleReview) || !DefaultRoleEphemeral("custom_worker") {
 		t.Fatalf("task, review, and custom roles should default to ephemeral")

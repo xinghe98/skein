@@ -1426,7 +1426,7 @@ func renderPeerToolsXML(mode protocol.PeerPolicyMode) string {
 				"Workspace peer CLI (`skeind peer`, auth pre-configured via SKEIN_* env):\n"+
 				"- Read-only inspection (any sibling session, including non-working): `skeind peer list`, `skeind peer read <id>`, `skeind peer diff <id>`\n"+
 				"- Live collaboration (working `status=running` siblings only; non-working sessions are read-only): `skeind peer send <id> \"<msg>\" [--wake] [--steer]`, `skeind peer ask <id> \"<msg>\"`, `skeind peer wait <id>`\n"+
-				"- Discover harnesses/roles & spawn child: `skeind peer harnesses [--refresh] [--json]`, `skeind peer roles [--json]`, `skeind peer spawn (--role <name> | --harness <kind> [--model <id>] [--effort <level>]) [--prompt \"<task>\"] [--worktree] [--wait]`\n"+
+				"- Subagent delegation (use sparingly — handle routine work directly; spawns run as ephemeral parent-embedded subagents by default and auto-sleep on completion; pass `--keep-open` only when a persistent standalone child session is explicitly needed): `skeind peer harnesses [--refresh] [--json]`, `skeind peer roles [--json]`, `skeind peer spawn (--role <name> | --harness <kind> [--model <id>] [--effort <level>]) [--prompt \"<task>\"] [--worktree] [--wait] [--keep-open]`\n"+
 				"</skein_peer_tools>",
 			sanitizeXMLAttr(string(mode)),
 		)

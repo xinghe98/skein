@@ -14,6 +14,7 @@ import io.github.xinghe98.skein.protocol.ModelInfo
 import io.github.xinghe98.skein.protocol.ModelRoleConfig
 import io.github.xinghe98.skein.protocol.ModelRoleRules
 import io.github.xinghe98.skein.protocol.ModelRoleTarget
+import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
@@ -22,12 +23,14 @@ import io.github.xinghe98.skein.protocol.RolesListResult
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
+import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.SubagentCollab
 import io.github.xinghe98.skein.protocol.SubagentCollabFallback
 import io.github.xinghe98.skein.protocol.SubagentRunMeta
 import io.github.xinghe98.skein.protocol.SubagentTelemetry
+import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.TokenUsage
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
@@ -46,6 +49,8 @@ import io.github.xinghe98.skein.ui.components.formatSubagentCostText
 import io.github.xinghe98.skein.ui.components.formatSubagentTokensSummary
 import io.github.xinghe98.skein.ui.components.orderWhereWorktrees
 import io.github.xinghe98.skein.ui.screens.ROLE_PICKER_TAB_STARRED
+import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
+import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
 import io.github.xinghe98.skein.ui.screens.buildStructuredRoleCatalog
 import io.github.xinghe98.skein.ui.screens.filterRoleCatalogModels
 import io.github.xinghe98.skein.ui.screens.reconcileRoleEffort
@@ -363,7 +368,7 @@ class ModelRolesAndSubagentTelemetryParityTest {
         assertTrue(ModelRoleRules.isBuiltinRole("fast"))
 
         assertFalse(ModelRoleRules.defaultRoleEphemeral("default"))
-        assertFalse(ModelRoleRules.defaultRoleEphemeral("plan"))
+        assertTrue(ModelRoleRules.defaultRoleEphemeral("plan"))
         assertTrue(ModelRoleRules.defaultRoleEphemeral("task"))
         assertTrue(ModelRoleRules.defaultRoleEphemeral("fast"))
         assertTrue(ModelRoleRules.defaultRoleEphemeral("review"))
@@ -799,4 +804,174 @@ class ModelRolesAndSubagentTelemetryParityTest {
 
             vm.close()
         }
+
+    @Test
+    fun `buildInterleavedTimelineItems suppresses outgoing PeerMsgSpawn for ephemeral subagent while preserving activity card, non-ephemeral spawn, and incoming child spawn`() {
+        val parentSessionId = "sess-parent"
+        val ephemeralChildId = "sess-child-agy-eph"
+        val keepOpenChildId = "sess-child-keep-open"
+
+        val ephemeralWorkLog = WorkLogPayload(
+            entryId = "wl-sub-eph-1",
+            turnId = "turn-1",
+            kind = "subagent",
+            title = "Cross-harness AGY Worker",
+            summary = "Inspecting mobile timeline parity",
+            status = "done",
+            subagent = SubagentRunMeta(
+                childSessionId = ephemeralChildId,
+                role = "",
+                harness = ProtocolConstants.HARNESS_AGY,
+                model = "gemini-4-neon",
+                ephemeral = true,
+                prompt = "Audit timeline peer spawn deduplication.",
+                finalReply = "Confirmed ephemeral spawn suppression matches Go presenter.",
+            ),
+        )
+        val keepOpenWorkLog = WorkLogPayload(
+            entryId = "wl-sub-keep-1",
+            turnId = "turn-1",
+            kind = "subagent",
+            title = "Persistent Worker",
+            summary = "Running long-lived branch task",
+            status = "running",
+            subagent = SubagentRunMeta(
+                childSessionId = keepOpenChildId,
+                role = ProtocolConstants.ROLE_BUILTIN_PLAN,
+                harness = ProtocolConstants.HARNESS_CODEX,
+                model = "gpt-5.3-codex",
+                ephemeral = false,
+                prompt = "Keep session open for follow-up.",
+            ),
+        )
+
+        val outgoingEphemeralSpawn = PeerMessage(
+            id = "pm-spawn-eph",
+            projectId = "proj-1",
+            fromSessionId = parentSessionId,
+            fromTitle = "Parent Session",
+            fromHarness = ProtocolConstants.HARNESS_OMP,
+            toSessionId = ephemeralChildId,
+            toTitle = "Cross-harness AGY Worker",
+            kind = ProtocolConstants.PEER_MSG_SPAWN,
+            body = "Audit timeline peer spawn deduplication.",
+            deliveredSeq = 20L,
+            createdAt = "2026-12-16T04:00:01Z",
+        )
+        val outgoingKeepOpenSpawn = PeerMessage(
+            id = "pm-spawn-keep",
+            projectId = "proj-1",
+            fromSessionId = parentSessionId,
+            fromTitle = "Parent Session",
+            fromHarness = ProtocolConstants.HARNESS_OMP,
+            toSessionId = keepOpenChildId,
+            toTitle = "Persistent Worker",
+            kind = ProtocolConstants.PEER_MSG_SPAWN,
+            body = "Keep session open for follow-up.",
+            deliveredSeq = 21L,
+            createdAt = "2026-12-16T04:00:02Z",
+        )
+        val replyToSuppressedSpawn = PeerMessage(
+            id = "pm-reply-eph",
+            projectId = "proj-1",
+            fromSessionId = ephemeralChildId,
+            fromTitle = "Cross-harness AGY Worker",
+            fromHarness = ProtocolConstants.HARNESS_AGY,
+            toSessionId = parentSessionId,
+            toTitle = "Parent Session",
+            kind = ProtocolConstants.PEER_MSG_ANSWER,
+            replyToId = outgoingEphemeralSpawn.id,
+            body = "Done auditing timeline parity.",
+            deliveredSeq = 25L,
+            createdAt = "2026-12-16T04:00:05Z",
+        )
+
+        val parentTimeline = SessionTimeline(
+            sessionId = parentSessionId,
+            messages = listOf(
+                TimelineMessage(
+                    id = "msg-u-1",
+                    seq = 10L,
+                    turnId = "turn-1",
+                    role = ProtocolConstants.ROLE_USER,
+                    content = "Delegate to AGY and persistent worker",
+                    timestamp = "2026-12-16T04:00:00Z",
+                    harness = ProtocolConstants.HARNESS_OMP,
+                ),
+                TimelineMessage(
+                    id = "msg-a-1",
+                    seq = 30L,
+                    turnId = "turn-1",
+                    role = ProtocolConstants.ROLE_ASSISTANT,
+                    content = "Delegated both tasks.",
+                    timestamp = "2026-12-16T04:00:10Z",
+                    harness = ProtocolConstants.HARNESS_OMP,
+                ),
+            ),
+            workLog = listOf(ephemeralWorkLog, keepOpenWorkLog),
+            peerMessages = listOf(outgoingEphemeralSpawn, outgoingKeepOpenSpawn, replyToSuppressedSpawn),
+        )
+
+        val parentItems = buildInterleavedTimelineItems(
+            timeline = parentTimeline,
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+        )
+        val parentPeerItems = parentItems.filterIsInstance<TimelineDisplayItem.PeerMessageItem>()
+        assertFalse(
+            "Outgoing PeerMsgSpawn for ephemeral subagent covered by parent WorkLog must be suppressed",
+            parentPeerItems.any { it.peerMessage.id == outgoingEphemeralSpawn.id },
+        )
+        assertTrue(
+            "Outgoing PeerMsgSpawn for non-ephemeral (--keep-open) child must be preserved",
+            parentPeerItems.any { it.peerMessage.id == outgoingKeepOpenSpawn.id },
+        )
+        val replyItem = parentPeerItems.singleOrNull { it.peerMessage.id == replyToSuppressedSpawn.id }
+        assertNotNull("Reply peer message must remain visible", replyItem)
+        assertTrue(
+            "peerById lookup must remain intact for replies referencing a suppressed spawn message",
+            replyItem!!.replyToPreview.contains("Audit timeline peer spawn deduplication"),
+        )
+
+        val assistantBlock = parentItems.filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>().single()
+        assertTrue(
+            "Parent turn must keep ephemeral subagent in pinnedSubagents",
+            assistantBlock.pinnedSubagents.any { it.subagent?.childSessionId == ephemeralChildId },
+        )
+        val subagentCollabs = assistantBlock.activitySummary?.subagentItems().orEmpty().mapNotNull { it.collab }
+        val agyCollab = subagentCollabs.singleOrNull { it.childSessionId == ephemeralChildId }
+        assertNotNull("Cross-harness SubagentCollab activity card must stay on parent turn", agyCollab)
+        assertEquals("", agyCollab!!.role)
+        assertEquals(ProtocolConstants.HARNESS_AGY, agyCollab.harness)
+        assertEquals("gemini-4-neon", agyCollab.modelDisplay)
+        assertTrue(agyCollab.ephemeral)
+
+        // Parity check against LocalPresenterRules (Layer 1 Kotlin mirror)
+        val presenterParentItems = LocalPresenterRules.buildInterleavedTimeline(
+            timeline = parentTimeline,
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+        )
+        val presenterParentPeerIds = presenterParentItems
+            .filter { it.kind == ProtocolConstants.TIMELINE_KIND_PEER }
+            .mapNotNull { it.peerMessage?.id }
+        assertFalse(outgoingEphemeralSpawn.id in presenterParentPeerIds)
+        assertTrue(outgoingKeepOpenSpawn.id in presenterParentPeerIds)
+        assertTrue(replyToSuppressedSpawn.id in presenterParentPeerIds)
+
+        // Child session still sees incoming PeerMsgSpawn card
+        val childTimeline = SessionTimeline(
+            sessionId = ephemeralChildId,
+            peerMessages = listOf(outgoingEphemeralSpawn),
+        )
+        val childUiPeerIds = buildInterleavedTimelineItems(
+            timeline = childTimeline,
+            sessionHarness = ProtocolConstants.HARNESS_AGY,
+        ).filterIsInstance<TimelineDisplayItem.PeerMessageItem>().map { it.peerMessage.id }
+        assertEquals(listOf(outgoingEphemeralSpawn.id), childUiPeerIds)
+
+        val childPresenterPeerIds = LocalPresenterRules.buildInterleavedTimeline(
+            timeline = childTimeline,
+            sessionHarness = ProtocolConstants.HARNESS_AGY,
+        ).filter { it.kind == ProtocolConstants.TIMELINE_KIND_PEER }.mapNotNull { it.peerMessage?.id }
+        assertEquals(listOf(outgoingEphemeralSpawn.id), childPresenterPeerIds)
+    }
 }

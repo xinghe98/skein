@@ -672,8 +672,12 @@ func BuildInterleavedTimeline(
 		}
 	}
 
+	ephemeralSubagentChildIDs := EphemeralSubagentCardChildIDs(tl.WorkLog)
 	peerEntries := make([]indexedTimelineEntry, 0, len(orderedPeers))
 	for idx, pm := range orderedPeers {
+		if IsSubsumedEphemeralSpawnPeerMessage(tl.SessionID, pm, ephemeralSubagentChildIDs) {
+			continue
+		}
 		pmCopy := clonePeerMessage(pm)
 		rawPeerID := strings.TrimSpace(pm.ID)
 		peerKeyID := rawPeerID
@@ -1632,6 +1636,49 @@ func orderToolCallsForPresenter(in []ToolCallState) []ToolCallState {
 		})
 	}
 	return out
+}
+
+// EphemeralSubagentCardChildIDs returns the set of child session IDs that already
+// have a parent-embedded ephemeral subagent WorkLogEntry card (Kind == "subagent"
+// with Subagent.Ephemeral == true). Outgoing PeerMsgSpawn cards targeting these
+// hidden ephemeral workers are redundant with the richer Colleague Card UI.
+func EphemeralSubagentCardChildIDs(workLogs []protocol.WorkLogPayload) map[string]struct{} {
+	var out map[string]struct{}
+	for _, wl := range workLogs {
+		if !strings.EqualFold(strings.TrimSpace(wl.Kind), "subagent") || wl.Subagent == nil || !wl.Subagent.Ephemeral {
+			continue
+		}
+		cid := strings.TrimSpace(wl.Subagent.ChildSessionID)
+		if cid == "" {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]struct{})
+		}
+		out[cid] = struct{}{}
+	}
+	return out
+}
+
+// IsSubsumedEphemeralSpawnPeerMessage reports whether pm is an outgoing PeerMsgSpawn
+// from selfSessionID targeting an ephemeral child session already rendered as a
+// dedicated parent-embedded Colleague Card in selfSessionID's timeline.
+func IsSubsumedEphemeralSpawnPeerMessage(
+	selfSessionID string,
+	pm protocol.PeerMessage,
+	ephemeralChildIDs map[string]struct{},
+) bool {
+	if pm.Kind != protocol.PeerMsgSpawn || len(ephemeralChildIDs) == 0 {
+		return false
+	}
+	selfID := strings.TrimSpace(selfSessionID)
+	fromID := strings.TrimSpace(pm.FromSessionID)
+	toID := strings.TrimSpace(pm.ToSessionID)
+	if selfID == "" || fromID != selfID || toID == "" {
+		return false
+	}
+	_, covered := ephemeralChildIDs[toID]
+	return covered
 }
 
 func orderPeerMessagesForPresenter(in []protocol.PeerMessage) []protocol.PeerMessage {

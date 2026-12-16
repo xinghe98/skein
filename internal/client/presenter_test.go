@@ -1260,6 +1260,88 @@ func TestPresenterPeerSpawnTimelineAndAttentionBoundary(t *testing.T) {
 		t.Fatalf("expected interleaved PeerMsgSpawn item at index 1, got %+v", items)
 	}
 
+	// Outgoing PeerMsgSpawn targeting a hidden ephemeral subagent already surfaced as a
+	// parent Colleague Card (WorkLogEntry Kind="subagent", Subagent.Ephemeral=true) MUST
+	// be suppressed in the parent timeline while non-ephemeral (--keep-open) spawns remain.
+	tlEphemeral := &client.SessionTimeline{
+		SessionID: "s-parent",
+		Messages:  tl.Messages,
+		WorkLog: []protocol.WorkLogPayload{
+			{
+				EntryID: "peer_spawn_s-ephemeral",
+				TurnID:  "t1",
+				Kind:    "subagent",
+				Title:   "Cross-Harness Reviewer",
+				Status:  "done",
+				Subagent: &protocol.SubagentRunMeta{
+					ChildSessionID: "s-ephemeral",
+					Harness:        protocol.HarnessAntigravity,
+					Model:          "gemini-4-neon",
+					Ephemeral:      true,
+					Prompt:         "Audit sidebar_tree.go",
+					FinalReply:     "Looks clean.",
+				},
+			},
+			{
+				EntryID: "peer_spawn_s-persistent",
+				TurnID:  "t1",
+				Kind:    "subagent",
+				Title:   "Persistent Child",
+				Status:  "done",
+				Subagent: &protocol.SubagentRunMeta{
+					ChildSessionID: "s-persistent",
+					Harness:        protocol.HarnessOMP,
+					Model:          "claude-sonnet-4-6",
+					Ephemeral:      false,
+					Prompt:         "Keep open",
+				},
+			},
+		},
+		PeerMessages: []protocol.PeerMessage{
+			{
+				ID:            "pm-spawn-eph",
+				ProjectID:     "p1",
+				FromSessionID: "s-parent",
+				ToSessionID:   "s-ephemeral",
+				Kind:          protocol.PeerMsgSpawn,
+				Body:          "Audit sidebar_tree.go",
+				DeliveredSeq:  2,
+				CreatedAt:     base.Add(2 * time.Second),
+			},
+			{
+				ID:            "pm-spawn-keepopen",
+				ProjectID:     "p1",
+				FromSessionID: "s-parent",
+				ToSessionID:   "s-persistent",
+				Kind:          protocol.PeerMsgSpawn,
+				Body:          "Keep open",
+				DeliveredSeq:  3,
+				CreatedAt:     base.Add(3 * time.Second),
+			},
+		},
+	}
+	ephItems := client.BuildInterleavedTimeline(tlEphemeral, protocol.HarnessCodex, nil, false)
+	var seenPeerIDs []string
+	var seenSubagentCard bool
+	for _, it := range ephItems {
+		if it.Kind == client.TimelineKindPeer && it.PeerMessage != nil {
+			seenPeerIDs = append(seenPeerIDs, it.PeerMessage.ID)
+		}
+		if it.Kind == client.TimelineKindAssistantTurn {
+			for _, wl := range it.PinnedSubagents {
+				if wl.Subagent != nil && wl.Subagent.ChildSessionID == "s-ephemeral" && wl.Subagent.Harness == protocol.HarnessAntigravity && wl.Subagent.Ephemeral {
+					seenSubagentCard = true
+				}
+			}
+		}
+	}
+	if !seenSubagentCard {
+		t.Fatalf("expected parent timeline to keep cross-harness ephemeral Colleague Card, got %+v", ephItems)
+	}
+	if len(seenPeerIDs) != 1 || seenPeerIDs[0] != "pm-spawn-keepopen" {
+		t.Fatalf("expected redundant ephemeral PeerMsgSpawn suppressed and keep-open preserved, got peerIDs=%v", seenPeerIDs)
+	}
+
 	snap := client.StateSnapshot{
 		Hosts:    []client.HostState{{Host: protocol.HostInfo{ID: "h1", Name: "dev-box"}}},
 		Projects: []protocol.Project{{ID: "p1", HostID: "h1", Name: "skein"}},

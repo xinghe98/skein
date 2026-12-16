@@ -1782,6 +1782,11 @@ func (c *PeerCoordinator) spawnPeerSessionInternal(
 	}
 
 	// 3. Role or explicit Harness validation.
+	// Child sessions spawned from a parent session default to ephemeral subagents
+	// (hidden from the main sidebar, surfaced inside the parent's Colleague Card UI,
+	// and auto-slept on completion) so standalone sidebar child sessions appear only
+	// when explicitly requested via `--keep-open` (`ephemeral=false`) or an explicit
+	// non-ephemeral subagent role configuration.
 	roleName := protocol.NormalizeRoleName(params.Role)
 	var (
 		harness               protocol.HarnessKind
@@ -1809,6 +1814,11 @@ func (c *PeerCoordinator) spawnPeerSessionInternal(
 		roleDefaultEffort = resolvedRole.EffectiveTarget.Effort
 		roleDefaultAccessMode = resolvedRole.AccessMode
 		ephemeral = resolvedRole.Ephemeral
+		if fromSessionID != "" && roleName == protocol.BuiltinRoleDefault {
+			// `default` is the top-level main session preset (ephemeral=false for new
+			// root sessions), never an implicit opt-in for a visible sidebar child.
+			ephemeral = true
+		}
 		if params.Ephemeral != nil {
 			ephemeral = *params.Ephemeral
 		}
@@ -1821,6 +1831,9 @@ func (c *PeerCoordinator) spawnPeerSessionInternal(
 				fmt.Sprintf("unsupported structured session harness %q", params.Harness),
 				map[string]any{"harness": string(params.Harness)},
 			)
+		}
+		if fromSessionID != "" {
+			ephemeral = true
 		}
 		if params.Ephemeral != nil {
 			ephemeral = *params.Ephemeral
@@ -2082,7 +2095,7 @@ func (c *PeerCoordinator) spawnPeerSessionInternal(
 				)
 			}
 			callerTurnID := c.orch.ActiveTurnID(fromSessionID)
-			cmdDesc := formatPeerSpawnApprovalCommand(roleName, harness, resolvedModel, requestedEffort, params.CreateWorktree, worktreeBranch, params.Prompt)
+			cmdDesc := formatPeerSpawnApprovalCommand(roleName, harness, resolvedModel, requestedEffort, ephemeral, params.CreateWorktree, worktreeBranch, params.Prompt)
 			aprRes, aprErr := c.approvals.RequestApproval(ctx, protocol.ApprovalRequest{
 				SessionID:  fromSessionID, // MUST anchor on caller session!
 				TurnID:     callerTurnID,
@@ -2590,6 +2603,7 @@ func formatPeerSpawnApprovalCommand(
 	harness protocol.HarnessKind,
 	model string,
 	effort string,
+	ephemeral bool,
 	createWorktree bool,
 	worktreeBranch string,
 	prompt string,
@@ -2612,6 +2626,9 @@ func formatPeerSpawnApprovalCommand(
 			b.WriteString(effort)
 		}
 		b.WriteByte(')')
+	}
+	if !ephemeral {
+		b.WriteString(" [keep-open]")
 	}
 	if createWorktree {
 		if worktreeBranch != "" {

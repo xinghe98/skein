@@ -47,6 +47,44 @@ object LocalPresenterRules {
         else -> false
     }
 
+    /**
+     * Returns the set of child session IDs that already have a parent-embedded ephemeral subagent
+     * WorkLog entry (`kind == "subagent"` with `subagent.ephemeral == true`). Outgoing
+     * `PeerMsgSpawn` cards targeting these hidden ephemeral workers are redundant with the richer
+     * Colleague Card UI. Exact parity with Go `internal/client.EphemeralSubagentCardChildIDs`.
+     */
+    fun ephemeralSubagentCardChildIds(workLog: List<WorkLogPayload>): Set<String> {
+        var out: MutableSet<String>? = null
+        for (wl in workLog) {
+            val sub = wl.subagent ?: continue
+            if (!wl.kind.trim().equals("subagent", ignoreCase = true) || !sub.ephemeral) continue
+            val cid = sub.childSessionId.trim()
+            if (cid.isEmpty()) continue
+            if (out == null) out = HashSet()
+            out.add(cid)
+        }
+        return out ?: emptySet()
+    }
+
+    /**
+     * Reports whether [pm] is an outgoing `PeerMsgSpawn` from [selfSessionId] targeting an
+     * ephemeral child session already rendered as a dedicated parent-embedded Colleague Card.
+     * Exact parity with Go `internal/client.IsSubsumedEphemeralSpawnPeerMessage`.
+     */
+    fun isSubsumedEphemeralSpawnPeerMessage(
+        selfSessionId: String,
+        pm: PeerMessage,
+        ephemeralChildIds: Set<String>,
+    ): Boolean {
+        if (ephemeralChildIds.isEmpty()) return false
+        if (!pm.kind.trim().equals(ProtocolConstants.PEER_MSG_SPAWN, ignoreCase = true)) return false
+        val selfId = selfSessionId.trim()
+        val fromId = pm.fromSessionId.trim()
+        val toId = pm.toSessionId.trim()
+        if (selfId.isEmpty() || fromId != selfId || toId.isEmpty()) return false
+        return toId in ephemeralChildIds
+    }
+
     fun buildInterleavedTimeline(
         snap: StateSnapshot,
         sessionId: String,
@@ -357,7 +395,10 @@ object LocalPresenterRules {
         }
 
         // Two-pointer merge peer messages chronologically / by delivered_seq
-        val orderedPeers = orderPeers(timeline.peerMessages)
+        val ephemeralSubagentChildIds = ephemeralSubagentCardChildIds(timeline.workLog)
+        val orderedPeers = orderPeers(timeline.peerMessages).filterNot { pm ->
+            isSubsumedEphemeralSpawnPeerMessage(timeline.sessionId, pm, ephemeralSubagentChildIds)
+        }
         val merged = mutableListOf<TimelineRenderItemDto>()
         var ei = 0
         var pi = 0

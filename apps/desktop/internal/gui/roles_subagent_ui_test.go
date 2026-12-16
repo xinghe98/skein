@@ -575,6 +575,9 @@ func TestSettingsModelRolesNavigationSearchCRUDAndLivePool(t *testing.T) {
 type desktopRolesMockServer struct {
 	mu                 sync.Mutex
 	roles              []protocol.ResolvedModelRole
+	customSessions     []protocol.Session
+	timelines          map[string][]protocol.EventEnvelope
+	peerMessages       []protocol.PeerMessage
 	listCalls          int
 	sessionListCalls   int
 	refreshModelsCalls []protocol.RefreshHarnessModelsParams
@@ -608,11 +611,22 @@ func (m *desktopRolesMockServer) start(t *testing.T) string {
 			var resp *protocol.Response
 			switch req.Method {
 			case protocol.MethodAuthHandshake:
+				m.mu.Lock()
+				var maxSeq uint64
+				for _, evs := range m.timelines {
+					for _, ev := range evs {
+						if ev.Seq > maxSeq {
+							maxSeq = ev.Seq
+						}
+					}
+				}
+				m.mu.Unlock()
 				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
 					SchemaVersion: protocol.SchemaVersion,
 					HostID:        "host-roles-live",
 					HostName:      "roles-devbox",
 					DaemonVersion: "0.1.0-test",
+					CurrentSeq:    maxSeq,
 					ZeroTelemetry: true,
 					Harnesses: []protocol.HarnessInfo{
 						{
@@ -626,8 +640,42 @@ func (m *desktopRolesMockServer) start(t *testing.T) string {
 							Kind: protocol.HarnessOpenCode, DisplayName: "OpenCode", Available: true,
 							Models: []protocol.ModelInfo{{ID: "deepseek-chat", DisplayName: "DeepSeek Chat", Default: true}},
 						},
+						{
+							Kind: protocol.HarnessAntigravity, DisplayName: "Antigravity", Available: true,
+							Models: []protocol.ModelInfo{{ID: "gemini-4-neon", DisplayName: "Gemini 4 Neon", Default: true}},
+						},
 					},
 				})
+			case protocol.MethodEventsReplay:
+				var p protocol.ReplayEventsParams
+				_ = json.Unmarshal(req.Params, &p)
+				m.mu.Lock()
+				var replay []protocol.EventEnvelope
+				var maxSeq uint64
+				for sid, evs := range m.timelines {
+					for _, ev := range evs {
+						if ev.Seq > maxSeq {
+							maxSeq = ev.Seq
+						}
+						if p.SessionID != "" && sid != p.SessionID {
+							continue
+						}
+						if ev.Seq > p.AfterSeq {
+							replay = append(replay, ev)
+						}
+					}
+				}
+				m.mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+					Events:     replay,
+					CurrentSeq: maxSeq,
+					HasMore:    false,
+				})
+			case protocol.MethodPeerMessages:
+				m.mu.Lock()
+				msgs := append([]protocol.PeerMessage(nil), m.peerMessages...)
+				m.mu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PeerMessagesResult{Messages: msgs})
 			case protocol.MethodHarnessRefreshModels:
 				var p protocol.RefreshHarnessModelsParams
 				_ = json.Unmarshal(req.Params, &p)
@@ -661,7 +709,19 @@ func (m *desktopRolesMockServer) start(t *testing.T) string {
 				_ = json.Unmarshal(req.Params, &p)
 				m.mu.Lock()
 				m.sessionListCalls++
+				custom := append([]protocol.Session(nil), m.customSessions...)
 				m.mu.Unlock()
+				if len(custom) > 0 {
+					var sessions []protocol.Session
+					for _, s := range custom {
+						if s.Archived && !p.IncludeArchived {
+							continue
+						}
+						sessions = append(sessions, s)
+					}
+					resp, _ = protocol.NewResponse(*req.ID, sessions)
+					break
+				}
 				sessions := []protocol.Session{
 					{ID: "sess-visible", ProjectID: "proj-1", HostID: "host-roles-live", Title: "Visible Main Session", Harness: protocol.HarnessCodex, LastTurnHarness: protocol.HarnessOMP, Status: protocol.SessionIdle},
 					{ID: "sess-hidden-ephemeral", ProjectID: "proj-1", HostID: "host-roles-live", Title: "Hidden Ephemeral Child", Harness: protocol.HarnessOpenCode, Role: "task", Ephemeral: true, Status: protocol.SessionStopped},
@@ -1355,5 +1415,375 @@ func TestSettingsModelRolesComposerGradePickerAndTaskMigration(t *testing.T) {
 	}
 	if sw := tt.StoreWrites(); len(sw) > 0 {
 		t.Errorf("Composer-grade role picker store writes: %v", sw)
+	}
+}
+
+func TestCrossHarnessEphemeralSpawnColleagueCardSuppressesPeerSpawnAndPlanDefaultEphemeral(t *testing.T) {
+	// 1. Built-in 'plan' role defaults to Ephemeral: true in canonicalResolvedRoles(nil)
+	//    (only 'default' stays non-ephemeral; 'task', 'review', 'plan' default to ephemeral).
+	canonDefaults := canonicalResolvedRoles(nil)
+	byName := make(map[string]protocol.ResolvedModelRole, len(canonDefaults))
+	for _, r := range canonDefaults {
+		byName[r.Name] = r
+	}
+	if byName[protocol.BuiltinRoleDefault].Ephemeral {
+		t.Fatalf("expected built-in 'default' role Ephemeral=false in canonicalResolvedRoles(nil), got %+v", byName[protocol.BuiltinRoleDefault])
+	}
+	for _, ephRole := range []string{protocol.BuiltinRoleTask, protocol.BuiltinRoleReview, protocol.BuiltinRolePlan} {
+		r, ok := byName[ephRole]
+		if !ok || !r.Ephemeral {
+			t.Fatalf("expected built-in %q role Ephemeral=true in canonicalResolvedRoles(nil), got %+v", ephRole, r)
+		}
+	}
+
+	// 2. Live pool -> pool_bridge.go projection:
+	//    a) Cross-harness ephemeral subagent spawned WITHOUT --role (Role:"", Harness:agy, Model:"gemini-4-neon", Ephemeral:true)
+	//       renders inside the parent's Colleague Card UI (with target title + model, hidden from sidebar)
+	//       and suppresses its redundant outgoing PeerMsgSpawn card ("Spawned"/"已拉起" NOT emitted for it).
+	//    b) Non-ephemeral --keep-open child (Ephemeral:false) in the same parent timeline STILL emits its outgoing PeerMsgSpawn card cleanly.
+	const hostID = "host-roles-live"
+	baseTS := time.Date(2026, 12, 16, 4, 30, 0, 0, time.UTC)
+
+	mustMarshal := func(v any) json.RawMessage {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		return b
+	}
+
+	mock := &desktopRolesMockServer{
+		customSessions: []protocol.Session{
+			{
+				ID:        "sess-parent",
+				ProjectID: "proj-1",
+				HostID:    hostID,
+				Title:     "Parent Coordinator",
+				Harness:   protocol.HarnessCodex,
+				Model:     "gpt-5.3-codex",
+				Status:    protocol.SessionIdle,
+				LastSeq:   4,
+				CreatedAt: baseTS,
+				UpdatedAt: baseTS.Add(5 * time.Second),
+			},
+			{
+				ID:              "sess-ephemeral-agy",
+				ProjectID:       "proj-1",
+				HostID:          hostID,
+				ParentSessionID: "sess-parent",
+				Title:           "Hidden Antigravity Auditor",
+				Harness:         protocol.HarnessAntigravity,
+				Model:           "gemini-4-neon",
+				Role:            "",
+				Ephemeral:       true,
+				Status:          protocol.SessionStopped,
+				CreatedAt:       baseTS.Add(1 * time.Second),
+				UpdatedAt:       baseTS.Add(2 * time.Second),
+			},
+			{
+				ID:              "sess-keepopen-omp",
+				ProjectID:       "proj-1",
+				HostID:          hostID,
+				ParentSessionID: "sess-parent",
+				Title:           "Keep-Open OMP Worker",
+				Harness:         protocol.HarnessOMP,
+				Model:           "claude-sonnet-4-6",
+				Role:            "",
+				Ephemeral:       false,
+				Status:          protocol.SessionIdle,
+				CreatedAt:       baseTS.Add(2 * time.Second),
+				UpdatedAt:       baseTS.Add(3 * time.Second),
+			},
+		},
+		timelines: map[string][]protocol.EventEnvelope{
+			"sess-parent": {
+				{
+					Seq:       1,
+					SessionID: "sess-parent",
+					TurnID:    "turn-1",
+					Type:      protocol.EventTurnStarted,
+					Timestamp: baseTS,
+					Payload: mustMarshal(protocol.TurnStartedPayload{
+						TurnID: "turn-1",
+						Prompt: "Run cross-harness audit and open persistent OMP helper",
+					}),
+				},
+				{
+					Seq:       2,
+					SessionID: "sess-parent",
+					TurnID:    "turn-1",
+					Type:      protocol.EventWorkLogEntry,
+					Timestamp: baseTS.Add(2 * time.Second),
+					Payload: mustMarshal(protocol.WorkLogPayload{
+						EntryID: "peer_spawn_sess-ephemeral-agy",
+						TurnID:  "turn-1",
+						Kind:    "subagent",
+						Title:   "Cross-Harness Sidebar Auditor",
+						Summary: "Audited sidebar_tree.go cleanly",
+						Status:  "done",
+						Subagent: &protocol.SubagentRunMeta{
+							ChildSessionID: "sess-ephemeral-agy",
+							Role:           "",
+							Harness:        protocol.HarnessAntigravity,
+							Model:          "gemini-4-neon",
+							Ephemeral:      true,
+							Prompt:         "Audit sidebar_tree.go for bounds clipping.",
+							FinalReply:     "Verified sidebar_tree.go bounds; zero clipping found.",
+						},
+					}),
+				},
+				{
+					Seq:       3,
+					SessionID: "sess-parent",
+					TurnID:    "turn-1",
+					Type:      protocol.EventWorkLogEntry,
+					Timestamp: baseTS.Add(3 * time.Second),
+					Payload: mustMarshal(protocol.WorkLogPayload{
+						EntryID: "peer_spawn_sess-keepopen-omp",
+						TurnID:  "turn-1",
+						Kind:    "subagent",
+						Title:   "Keep-Open OMP Worker",
+						Summary: "Interactive child session opened",
+						Status:  "done",
+						Subagent: &protocol.SubagentRunMeta{
+							ChildSessionID: "sess-keepopen-omp",
+							Role:           "",
+							Harness:        protocol.HarnessOMP,
+							Model:          "claude-sonnet-4-6",
+							Ephemeral:      false,
+							Prompt:         "Keep working interactively on follow-up tests.",
+						},
+					}),
+				},
+				{
+					Seq:       4,
+					SessionID: "sess-parent",
+					TurnID:    "turn-1",
+					Type:      protocol.EventMessageCompleted,
+					Timestamp: baseTS.Add(4 * time.Second),
+					Payload: mustMarshal(protocol.MessageCompletedPayload{
+						MessageID: "asst-parent-1",
+						Role:      protocol.RoleAssistant,
+						Content:   "Delegated audit to Antigravity and opened persistent OMP worker.",
+					}),
+				},
+			},
+		},
+		peerMessages: []protocol.PeerMessage{
+			{
+				ID:            "pm-spawn-ephemeral",
+				ProjectID:     "proj-1",
+				FromSessionID: "sess-parent",
+				FromTitle:     "Parent Coordinator",
+				FromHarness:   protocol.HarnessCodex,
+				ToSessionID:   "sess-ephemeral-agy",
+				ToTitle:       "Hidden Antigravity Auditor",
+				Kind:          protocol.PeerMsgSpawn,
+				Body:          "Ephemeral spawn body that must be suppressed in parent timeline.",
+				DeliveredSeq:  2,
+				CreatedAt:     baseTS.Add(2 * time.Second),
+			},
+			{
+				ID:            "pm-spawn-keepopen",
+				ProjectID:     "proj-1",
+				FromSessionID: "sess-parent",
+				FromTitle:     "Parent Coordinator",
+				FromHarness:   protocol.HarnessCodex,
+				ToSessionID:   "sess-keepopen-omp",
+				ToTitle:       "Keep-Open OMP Worker",
+				Kind:          protocol.PeerMsgSpawn,
+				Body:          "Keep-open spawn body that must remain visible.",
+				DeliveredSeq:  3,
+				CreatedAt:     baseTS.Add(3 * time.Second),
+			},
+		},
+	}
+	wsURL := mock.start(t)
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      hostID,
+		Name:    "roles-devbox",
+		Mode:    protocol.TransportLocal,
+		Address: wsURL,
+	}, "tok-cross-harness-spawn"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	if err := pool.HydrateHostWorkspace(ctx, hostID); err != nil {
+		t.Fatalf("HydrateHostWorkspace: %v", err)
+	}
+
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 900)
+	app.SyncFromPool()
+	if !app.JumpToThread(hostID, "sess-parent") {
+		t.Fatal("expected JumpToThread(sess-parent) to succeed")
+	}
+	tt.Frame()
+
+	// Sidebar check: ephemeral cross-harness worker is hidden; keep-open worker remains visible.
+	for _, th := range app.flatThreads {
+		if th.ID == "sess-ephemeral-agy" {
+			t.Fatalf("ephemeral cross-harness subagent leaked into flatThreads: %+v", th)
+		}
+	}
+	if app.threadByID("sess-keepopen-omp") == nil {
+		t.Fatal("expected non-ephemeral --keep-open child to remain visible in sidebar")
+	}
+	if tt.HasText("Hidden Antigravity Auditor") {
+		t.Fatalf("ephemeral cross-harness child leaked into sidebar or peer card UI; texts=%v", tt.Texts())
+	}
+
+	// Projected timeline data check:
+	// - Ephemeral subagent is projected into parent's Colleague Card Activity with target harness/model.
+	// - Redundant outgoing PeerMsgSpawn for sess-ephemeral-agy is suppressed.
+	// - Non-ephemeral --keep-open PeerMsgSpawn for sess-keepopen-omp is preserved.
+	parentTh := app.threadByID("sess-parent")
+	if parentTh == nil {
+		t.Fatal("missing projected parent thread")
+	}
+	var peerCards []*timelinePeerCard
+	var foundEphemeralColleague bool
+	for _, msg := range parentTh.Messages {
+		if msg.PeerCard != nil {
+			peerCards = append(peerCards, msg.PeerCard)
+		}
+		for _, it := range msg.Activity.Items {
+			if it.Category == client.ActivityCategorySubagent && it.Collab != nil &&
+				it.Collab.ChildSessionID == "sess-ephemeral-agy" &&
+				it.Collab.Harness == protocol.HarnessAntigravity &&
+				it.Collab.ModelRaw == "gemini-4-neon" &&
+				it.Collab.Ephemeral {
+				foundEphemeralColleague = true
+			}
+		}
+	}
+	if !foundEphemeralColleague {
+		t.Fatalf("expected cross-harness ephemeral subagent projected into parent Colleague Card activity; messages=%+v", parentTh.Messages)
+	}
+	if len(peerCards) != 1 || peerCards[0].MessageID != "pm-spawn-keepopen" || peerCards[0].ToSessionID != "sess-keepopen-omp" || peerCards[0].Kind != protocol.PeerMsgSpawn {
+		t.Fatalf("expected ONLY non-ephemeral --keep-open PeerMsgSpawn card preserved (ephemeral spawn suppressed), got %+v", peerCards)
+	}
+
+	// Rendered UI check (en-US):
+	// - Colleague Card renders title + target model "gemini-4-neon" (without needing --role).
+	// - Suppressed ephemeral PeerMsgSpawn body is absent; keep-open PeerMsgSpawn card renders "Spawned".
+	if !tt.HasText("Cross-Harness Sidebar Auditor") || !tt.HasText("gemini-4-neon") {
+		t.Fatalf("expected parent Colleague Card to render title and target model 'gemini-4-neon'; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Ephemeral spawn body that must be suppressed in parent timeline.") {
+		t.Fatalf("suppressed ephemeral PeerMsgSpawn body leaked into rendered timeline; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Keep-open spawn body that must remain visible.") {
+		t.Fatalf("expected non-ephemeral --keep-open PeerMsgSpawn card body in rendered timeline; texts=%v", tt.Texts())
+	}
+	spawnCountEN := 0
+	for _, txt := range tt.Texts() {
+		if txt == "Spawned" {
+			spawnCountEN++
+		}
+	}
+	if spawnCountEN != 1 {
+		t.Fatalf("expected exactly 1 'Spawned' peer card badge (for keep-open child only), got %d; texts=%v", spawnCountEN, tt.Texts())
+	}
+
+	// Clicking the cross-harness Colleague Card opens its ledger with Antigravity + gemini-4-neon + final reply.
+	if err := tt.Click("Cross-Harness Sidebar Auditor"); err != nil {
+		t.Fatalf("click Cross-Harness Sidebar Auditor colleague card: %v", err)
+	}
+	if !tt.HasText("Antigravity · gemini-4-neon") || !tt.HasText("Verified sidebar_tree.go bounds; zero clipping found.") {
+		t.Fatalf("expected cross-harness colleague ledger to display 'Antigravity · gemini-4-neon' and final reply; texts=%v", tt.Texts())
+	}
+
+	// Rendered UI check (zh-CN): exactly 1 "已拉起" badge (only for keep-open child).
+	app.localeOverride = "zh-CN"
+	app.notifyTheme()
+	app.notifyTimeline()
+	tt.Frame()
+	spawnCountZH := 0
+	for _, txt := range tt.Texts() {
+		if txt == "已拉起" {
+			spawnCountZH++
+		}
+	}
+	if spawnCountZH != 1 {
+		t.Fatalf("expected exactly 1 zh-CN '已拉起' peer card badge (for keep-open child only), got %d; texts=%v", spawnCountZH, tt.Texts())
+	}
+
+	// 3. Verify peerReplyIndex is still built from ALL peer messages even when a PeerMsgSpawn is suppressed.
+	replyTL := &client.SessionTimeline{
+		SessionID: "sess-parent",
+		WorkLog: []protocol.WorkLogPayload{
+			{
+				EntryID: "peer_spawn_sess-ephemeral-agy",
+				TurnID:  "turn-1",
+				Kind:    "subagent",
+				Title:   "Cross-Harness Sidebar Auditor",
+				Status:  "done",
+				Subagent: &protocol.SubagentRunMeta{
+					ChildSessionID: "sess-ephemeral-agy",
+					Harness:        protocol.HarnessAntigravity,
+					Model:          "gemini-4-neon",
+					Ephemeral:      true,
+				},
+			},
+		},
+		PeerMessages: []protocol.PeerMessage{
+			{
+				ID:            "pm-spawn-ephemeral",
+				ProjectID:     "proj-1",
+				FromSessionID: "sess-parent",
+				FromHarness:   protocol.HarnessCodex,
+				ToSessionID:   "sess-ephemeral-agy",
+				Kind:          protocol.PeerMsgSpawn,
+				Body:          "Original ephemeral spawn prompt for reply index",
+				DeliveredSeq:  2,
+				CreatedAt:     baseTS.Add(2 * time.Second),
+			},
+			{
+				ID:            "pm-answer-followup",
+				ProjectID:     "proj-1",
+				FromSessionID: "sess-ephemeral-agy",
+				FromHarness:   protocol.HarnessAntigravity,
+				ToSessionID:   "sess-parent",
+				Kind:          protocol.PeerMsgAnswer,
+				ReplyToID:     "pm-spawn-ephemeral",
+				Body:          "Follow-up peer answer referencing suppressed spawn.",
+				DeliveredSeq:  3,
+				CreatedAt:     baseTS.Add(3 * time.Second),
+			},
+		},
+	}
+	replyMsgs := app.buildTimelineFromSnapshotWithState(
+		protocol.Session{ID: "sess-parent", ProjectID: "proj-1", Harness: protocol.HarnessCodex},
+		replyTL,
+		protocol.DiffUpdatedPayload{},
+		client.StateSnapshot{},
+	)
+	var replyPeerCards []*timelinePeerCard
+	for _, m := range replyMsgs {
+		if m.PeerCard != nil {
+			replyPeerCards = append(replyPeerCards, m.PeerCard)
+		}
+	}
+	if len(replyPeerCards) != 1 || replyPeerCards[0].MessageID != "pm-answer-followup" {
+		t.Fatalf("expected suppressed spawn excluded and answer card kept, got %+v", replyPeerCards)
+	}
+	if !strings.Contains(replyPeerCards[0].ReplyToPreview, "Original ephemeral spawn prompt") {
+		t.Fatalf("expected peerReplyIndex to still resolve ReplyToPreview from suppressed PeerMsgSpawn, got %+v", replyPeerCards[0])
 	}
 }
