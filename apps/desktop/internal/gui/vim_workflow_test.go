@@ -3,6 +3,7 @@ package gui_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1530,12 +1531,12 @@ func TestVimRound2SearchHighlightEscClearAndSettingsCompactSearch(t *testing.T) 
 	}
 
 	// Jump back to match 1 ("1/3") so we explicitly assert search counter, RoleSearch bar, and Match: pills clear on <Esc>
-	// (checking "1/3" + RoleSearch since right-panel Diff header renders unrelated "Hunk 1/4").
+	// (using exact text match on "1/3" since right-panel Diff header renders "Hunk 1/4" and sidebar host status renders "1/3 hosts connected").
 	tt.Type("gg")
 	tt.Type("/")
 	tt.Type("Ed25519")
 	tt.Key(0, ui.KeyEnter)
-	if !tt.HasText("1/3") || !tt.HasText("Match:") {
+	if !slices.Contains(tt.Texts(), "1/3") || !tt.HasText("Match:") {
 		t.Fatalf("expected both '1/3' counter and 'Match:' snippet pill visible while confirmed; texts=%v", tt.Texts())
 	}
 	hasConfirmedSearchBar := false
@@ -1550,7 +1551,7 @@ func TestVimRound2SearchHighlightEscClearAndSettingsCompactSearch(t *testing.T) 
 	}
 
 	tt.Key(0, ui.KeyEscape)
-	if tt.HasText("1/3") || tt.HasText("Match:") {
+	if slices.Contains(tt.Texts(), "1/3") || tt.HasText("Match:") {
 		t.Fatalf("expected single <Esc> in Timeline NORMAL to clear confirmed search bar & Match: pills; texts=%v", tt.Texts())
 	}
 	for _, acc := range tt.AccessAll() {

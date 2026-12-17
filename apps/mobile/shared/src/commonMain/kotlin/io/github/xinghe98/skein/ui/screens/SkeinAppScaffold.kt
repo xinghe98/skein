@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -93,7 +94,6 @@ import io.github.xinghe98.skein.ui.components.SkeinFloatingNavItem
 import io.github.xinghe98.skein.ui.components.SkeinMascot
 import io.github.xinghe98.skein.ui.components.SkeinNavIconKind
 import io.github.xinghe98.skein.ui.components.SkeinNavTabGlyph
-import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinToastHost
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
@@ -208,7 +208,7 @@ fun SkeinAppScaffold(
                 visible = showUpdateBanner,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .widthIn(max = 640.dp)
+                    .widthIn(max = 460.dp)
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .padding(top = 64.dp, start = Space3, end = Space3),
@@ -1030,6 +1030,26 @@ private fun AppUpdateFloatingBanner(
     val isIosTarget = PlatformBuildInfo.targetPlatform == ProtocolConstants.UPDATE_TARGET_IOS ||
         (release.externalUrl.isNotBlank() && release.fileName.isBlank())
 
+    val hasError = updateState.errorMessage != null ||
+        updateState.download.phase == ProtocolConstants.UPDATE_PHASE_FAILED
+    val isReady = updateState.isDownloadReady && !hasError && !updateState.isDownloadingOrVerifying
+
+    val borderColor = when {
+        hasError -> lerp(tokens.hairlineBorder, tokens.statusFailed, 0.40f)
+        updateState.isDownloadingOrVerifying -> tokens.hairlineBorder
+        updateState.signingCertMismatch -> lerp(tokens.hairlineBorder, tokens.statusApproval, 0.40f)
+        isReady -> lerp(tokens.hairlineBorder, colors.badgeSuccess, 0.35f)
+        else -> tokens.hairlineBorder
+    }
+
+    val (statusIcon, statusInk) = when {
+        hasError -> Icons.Outlined.WarningAmber to tokens.statusFailed
+        updateState.isDownloadingOrVerifying -> Icons.Outlined.SystemUpdate to colors.accent
+        updateState.signingCertMismatch -> Icons.Outlined.WarningAmber to tokens.statusApproval
+        isReady -> Icons.Outlined.CheckCircle to colors.badgeSuccess
+        else -> Icons.Outlined.SystemUpdate to colors.accent
+    }
+
     val titleText = when {
         updateState.download.phase == ProtocolConstants.UPDATE_PHASE_VERIFYING ->
             skeinString(SkeinStr.update_banner_verifying)
@@ -1043,6 +1063,20 @@ private fun AppUpdateFloatingBanner(
             skeinString(SkeinStr.update_banner_title)
     }
 
+    val currentVer = PlatformBuildInfo.versionName.trim().removePrefix("v").removePrefix("V")
+    val nextVer = release.versionName.trim().removePrefix("v").removePrefix("V")
+    val versionTransitionLabel = when {
+        currentVer.isNotEmpty() && nextVer.isNotEmpty() && currentVer != nextVer ->
+            "v$currentVer → v$nextVer"
+        nextVer.isNotEmpty() && release.versionCode > 0L ->
+            "v$nextVer (#${release.versionCode})"
+        nextVer.isNotEmpty() ->
+            "v$nextVer"
+        release.versionCode > 0L ->
+            "#${release.versionCode}"
+        else -> ""
+    }
+
     val metaParts = buildList {
         val hostLabel = updateState.availableHostName.ifBlank { updateState.availableHostId }
         if (hostLabel.isNotBlank()) add(hostLabel)
@@ -1052,84 +1086,95 @@ private fun AppUpdateFloatingBanner(
         if (shortCommit.isNotBlank()) add(shortCommit)
     }
 
+    val buttonContentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+    val hasFooterActions = updateState.isDownloadingOrVerifying ||
+        updateState.needsInstallPermission ||
+        updateState.isDownloadReady ||
+        !isIosTarget ||
+        release.externalUrl.isNotBlank()
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(RadiusCard),
         color = SkeinTheme.cardBg,
-        border = BorderStroke(1.dp, tokens.hairlineBorder),
-        shadowElevation = 3.dp,
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 6.dp,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(Space2),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // Band 1: Clean uncluttered header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(lerp(colors.surfaceInset, colors.accent, 0.14f)),
-                    contentAlignment = Alignment.Center,
+                Surface(
+                    modifier = Modifier.size(36.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = lerp(colors.surfaceInset, statusInk, 0.12f),
+                    border = BorderStroke(0.5.dp, statusInk.copy(alpha = 0.24f)),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.SystemUpdate,
-                        contentDescription = null,
-                        tint = colors.accent,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = statusIcon,
+                            contentDescription = null,
+                            tint = statusInk,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Space2),
-                    ) {
-                        Text(
-                            text = titleText,
-                            color = colors.text,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        val versionTag = if (release.versionCode > 0L) {
-                            "v${release.versionName} · #${release.versionCode}"
-                        } else {
-                            "v${release.versionName}"
+                    Text(
+                        text = titleText,
+                        color = colors.text,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+
+                    if (versionTransitionLabel.isNotEmpty() || metaParts.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (versionTransitionLabel.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = colors.surfaceInset,
+                                    border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                                ) {
+                                    Text(
+                                        text = versionTransitionLabel,
+                                        color = colors.text,
+                                        style = SkeinTypographyTokens.monoSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            if (metaParts.isNotEmpty()) {
+                                Text(
+                                    text = metaParts.joinToString(" · "),
+                                    color = colors.textMuted,
+                                    style = SkeinTypographyTokens.monoSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
                         }
-                        SkeinPill(
-                            label = versionTag,
-                            accentColor = colors.accent,
-                            monospace = true,
-                        )
-                    }
-                    if (metaParts.isNotEmpty()) {
-                        Text(
-                            text = metaParts.joinToString(" · "),
-                            color = colors.textMuted,
-                            style = SkeinTypographyTokens.monoSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (release.notes.isNotBlank() && !updateState.isDownloadingOrVerifying) {
-                        Text(
-                            text = release.notes.trim(),
-                            color = colors.textMuted,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
 
@@ -1146,82 +1191,120 @@ private fun AppUpdateFloatingBanner(
                 }
             }
 
+            // Band 2: Contextual body
+            if (release.notes.isNotBlank() && !updateState.isDownloadingOrVerifying) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surfaceInset)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = release.notes.trim(),
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             if (updateState.signingCertMismatch) {
-                Surface(
+                AppUpdateCalloutBanner(
+                    text = skeinString(SkeinStr.update_signing_mismatch_warning),
+                    tone = tokens.statusApproval,
+                )
+            }
+
+            if (updateState.isDownloadingOrVerifying) {
+                val dl = updateState.download
+                val fraction = updateState.downloadProgressFraction
+                val isDownloading = dl.phase == ProtocolConstants.UPDATE_PHASE_DOWNLOADING
+                val progressLabel = when {
+                    dl.downloadedBytes > 0L || dl.totalBytes > 0L -> {
+                        val dlStr = formatAppUpdateBytes(dl.downloadedBytes).ifBlank { "0 B" }
+                        val totalStr = formatAppUpdateBytes(dl.totalBytes)
+                        if (totalStr.isNotBlank()) "$dlStr / $totalStr" else dlStr
+                    }
+                    isDownloading && release.sizeBytes > 0L ->
+                        "0 B / ${formatAppUpdateBytes(release.sizeBytes)}"
+                    !isDownloading ->
+                        skeinString(SkeinStr.update_banner_verifying)
+                    else ->
+                        skeinString(SkeinStr.common_loading)
+                }
+                val pctLabel = if (isDownloading && fraction != null) {
+                    "${(fraction * 100f).toInt().coerceIn(0, 100)}%"
+                } else {
+                    ""
+                }
+
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    color = lerp(colors.surfaceInset, tokens.statusApproval, 0.14f),
-                    border = BorderStroke(0.5.dp, tokens.statusApproval.copy(alpha = 0.45f)),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(Space2),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.WarningAmber,
-                            contentDescription = null,
-                            tint = tokens.statusApproval,
-                            modifier = Modifier.size(16.dp),
-                        )
                         Text(
-                            text = skeinString(SkeinStr.update_signing_mismatch_warning),
-                            color = colors.text,
-                            style = MaterialTheme.typography.bodySmall,
+                            text = progressLabel,
+                            color = colors.textMuted,
+                            style = SkeinTypographyTokens.monoSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (pctLabel.isNotEmpty()) {
+                            Spacer(Modifier.width(Space2))
+                            Text(
+                                text = pctLabel,
+                                color = colors.text,
+                                style = SkeinTypographyTokens.monoSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+
+                    if (isDownloading && fraction != null) {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(CircleShape),
+                            color = colors.accent,
+                            trackColor = tokens.sliderTrackBg,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(CircleShape),
+                            color = colors.accent,
+                            trackColor = tokens.sliderTrackBg,
                         )
                     }
                 }
             }
 
-            if (updateState.isDownloadingOrVerifying) {
-                val fraction = updateState.downloadProgressFraction
-                if (updateState.download.phase == ProtocolConstants.UPDATE_PHASE_DOWNLOADING && fraction != null) {
-                    LinearProgressIndicator(
-                        progress = { fraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(CircleShape),
-                        color = colors.accent,
-                        trackColor = tokens.sliderTrackBg,
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(CircleShape),
-                        color = colors.accent,
-                        trackColor = tokens.sliderTrackBg,
-                    )
-                }
-                val dl = updateState.download
-                if (dl.downloadedBytes > 0L || dl.totalBytes > 0L) {
-                    val dlStr = formatAppUpdateBytes(dl.downloadedBytes).ifBlank { "0 B" }
-                    val totalStr = formatAppUpdateBytes(dl.totalBytes)
-                    val progressLabel = if (totalStr.isNotBlank()) "$dlStr / $totalStr" else dlStr
-                    Text(
-                        text = progressLabel,
-                        color = colors.textMuted,
-                        style = SkeinTypographyTokens.monoSmall,
-                    )
-                }
-            }
-
             if (updateState.needsInstallPermission) {
-                Text(
+                AppUpdateCalloutBanner(
                     text = skeinString(SkeinStr.update_banner_permission_needed),
-                    color = tokens.statusApproval,
-                    style = MaterialTheme.typography.bodySmall,
+                    tone = tokens.statusApproval,
                 )
             }
 
             val errSpec = updateState.errorMessage
             if (errSpec != null) {
-                Text(
+                AppUpdateCalloutBanner(
                     text = skeinString(SkeinStr.update_banner_failed, errSpec.resolve()),
-                    color = tokens.statusFailed,
-                    style = MaterialTheme.typography.bodySmall,
+                    tone = tokens.statusFailed,
                 )
             }
 
@@ -1233,48 +1316,70 @@ private fun AppUpdateFloatingBanner(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Space2),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                when {
-                    updateState.isDownloadingOrVerifying -> {
-                        OutlinedButton(
-                            onClick = actions.onCancelAppUpdateDownload,
-                            modifier = Modifier.heightIn(min = 44.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, tokens.hairlineBorder),
-                            colors = skeinOutlinedButtonColors(),
-                        ) {
-                            Text(
-                                text = skeinString(SkeinStr.update_action_cancel),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-
-                    updateState.needsInstallPermission -> {
-                        Button(
-                            onClick = actions.onAllowUnknownAppInstalls,
-                            modifier = Modifier.heightIn(min = 44.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = skeinPrimaryButtonColors(),
-                        ) {
-                            Text(
-                                text = skeinString(SkeinStr.update_action_allow_install),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        if (updateState.isDownloadReady) {
+            // Band 3: Right-aligned touch-ergonomic footer actions
+            if (hasFooterActions) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Space2, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when {
+                        updateState.isDownloadingOrVerifying -> {
                             OutlinedButton(
-                                onClick = actions.onInstallDownloadedAppUpdate,
+                                onClick = actions.onCancelAppUpdateDownload,
                                 modifier = Modifier.heightIn(min = 44.dp),
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, tokens.hairlineBorder),
                                 colors = skeinOutlinedButtonColors(),
+                                contentPadding = buttonContentPadding,
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.update_action_cancel),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+
+                        updateState.needsInstallPermission -> {
+                            if (updateState.isDownloadReady) {
+                                OutlinedButton(
+                                    onClick = actions.onInstallDownloadedAppUpdate,
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, tokens.hairlineBorder),
+                                    colors = skeinOutlinedButtonColors(),
+                                    contentPadding = buttonContentPadding,
+                                ) {
+                                    Text(
+                                        text = skeinString(SkeinStr.update_action_install),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = actions.onAllowUnknownAppInstalls,
+                                modifier = Modifier.heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = skeinPrimaryButtonColors(),
+                                contentPadding = buttonContentPadding,
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.update_action_allow_install),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+
+                        updateState.isDownloadReady -> {
+                            Button(
+                                onClick = actions.onInstallDownloadedAppUpdate,
+                                modifier = Modifier.heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = skeinPrimaryButtonColors(),
+                                contentPadding = buttonContentPadding,
                             ) {
                                 Text(
                                     text = skeinString(SkeinStr.update_action_install),
@@ -1283,64 +1388,84 @@ private fun AppUpdateFloatingBanner(
                                 )
                             }
                         }
-                    }
 
-                    updateState.isDownloadReady -> {
-                        Button(
-                            onClick = actions.onInstallDownloadedAppUpdate,
-                            modifier = Modifier.heightIn(min = 44.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = skeinPrimaryButtonColors(),
-                        ) {
-                            Text(
-                                text = skeinString(SkeinStr.update_action_install),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                        isIosTarget -> {
+                            if (release.externalUrl.isNotBlank()) {
+                                Button(
+                                    onClick = { actions.onOpenExternalAppUpdateUrl(release.externalUrl) },
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = skeinPrimaryButtonColors(),
+                                    contentPadding = buttonContentPadding,
+                                ) {
+                                    Text(
+                                        text = skeinString(SkeinStr.update_action_open_link),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
                         }
-                    }
 
-                    isIosTarget -> {
-                        if (release.externalUrl.isNotBlank()) {
+                        else -> {
+                            val actionLabel = if (hasError) {
+                                skeinString(SkeinStr.update_action_retry)
+                            } else {
+                                skeinString(SkeinStr.update_action_download)
+                            }
                             Button(
-                                onClick = { actions.onOpenExternalAppUpdateUrl(release.externalUrl) },
+                                onClick = actions.onStartAppUpdateDownload,
                                 modifier = Modifier.heightIn(min = 44.dp),
                                 shape = RoundedCornerShape(10.dp),
                                 colors = skeinPrimaryButtonColors(),
+                                contentPadding = buttonContentPadding,
                             ) {
                                 Text(
-                                    text = skeinString(SkeinStr.update_action_open_link),
+                                    text = actionLabel,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
                         }
                     }
-
-                    else -> {
-                        val actionLabel = if (
-                            updateState.download.phase == ProtocolConstants.UPDATE_PHASE_FAILED ||
-                            updateState.errorMessage != null
-                        ) {
-                            skeinString(SkeinStr.update_action_retry)
-                        } else {
-                            skeinString(SkeinStr.update_action_download)
-                        }
-                        Button(
-                            onClick = actions.onStartAppUpdateDownload,
-                            modifier = Modifier.heightIn(min = 44.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = skeinPrimaryButtonColors(),
-                        ) {
-                            Text(
-                                text = actionLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AppUpdateCalloutBanner(
+    text: String,
+    tone: Color,
+) {
+    val colors = SkeinTheme.colors
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = lerp(colors.surfaceInset, tone, 0.12f),
+        border = BorderStroke(0.5.dp, tone.copy(alpha = 0.35f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(Space2),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.WarningAmber,
+                contentDescription = null,
+                tint = tone,
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(16.dp),
+            )
+            Text(
+                text = text,
+                color = colors.text,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }

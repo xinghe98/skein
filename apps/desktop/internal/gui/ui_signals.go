@@ -22,6 +22,7 @@ func (app *App) initSignals() {
 	app.wherePopoverOpen = ui.NewSignal(false)
 	app.modelPickerOpen = ui.NewSignal(false)
 	app.commitPopoverOpen = ui.NewSignal(false)
+	app.sidebarHostPanelOpen = ui.NewSignal(false)
 	app.sidebarGroupMenuOpen = ui.NewSignal(false)
 	app.newThreadProjPickerOpen = ui.NewSignal(false)
 	app.attachMenuOpen = ui.NewSignal(false)

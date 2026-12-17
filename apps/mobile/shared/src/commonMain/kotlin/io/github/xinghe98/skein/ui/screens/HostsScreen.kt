@@ -788,7 +788,7 @@ private fun HostSegmentedRow(
     }
 }
 
-private fun compactHostEndpoint(rawUrl: String): String {
+internal fun compactHostEndpoint(rawUrl: String): String {
     val trimmed = rawUrl.trim()
     if (trimmed.isEmpty()) return ""
     val withoutScheme = trimmed

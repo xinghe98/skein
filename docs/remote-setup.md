@@ -307,6 +307,8 @@ From a Windows workstation checkout, use [`scripts/publish-all-updates.ps1`](../
 
 `publish-all-updates.ps1` uploads each archive atomically (`*.tmp` -> `mv -f`), merges `manifest.json` while preserving untouched targets on the remote host, prunes stale archives per target (retaining the 2 most recent), and triggers `skeind updates refresh` on the server so connected clients receive `app.update_available` immediately.
 
+When `windows/amd64` is included and `mygo` is available on `PATH`, `publish-desktop-update.ps1` and `publish-all-updates.ps1` also automatically generate the standard Windows NSIS installer at `dist/skein-setup-<version>-amd64.exe` (bundling `skein.exe`, `skeind.exe`, `ghostty-vt.dll`, icons, and shortcuts) and pack the exact same icon-embedded `skein.exe` (with `desktopAppBuildCode` and `desktopAppGitCommit` injected via `MYGO_LDFLAGS`) into the self-update `.zip`. Pass `-SkipInstaller` to skip generating the NSIS `.exe` installer.
+
 ### Desktop Self-Update & Dev-Build Protection
 
 - **Daily installed desktop clients**: Clients installed in a user-writable directory (e.g., `%LOCALAPPDATA%\Programs\skein`, `/Applications/skein.app`, `~/.local/bin`) self-update in one click—verifying SHA-256, replacing both `skein` and its companion `skeind` atomically, and restarting cleanly.

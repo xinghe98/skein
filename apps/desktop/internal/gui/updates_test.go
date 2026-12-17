@@ -789,32 +789,38 @@ func TestDesktopSelfUpdateBannerDownloadAtomicInstallAndRelaunch(t *testing.T) {
 		t.Fatal("expected desktop update banner hidden when only android release is hosted")
 	}
 
-	// 2. Real-time push of desktop v0.2.0 from home-server surfaces workspace banner.
+	// 2. Real-time push of desktop v0.2.0 from home-server surfaces elevated top-right release card.
 	srv.pushUpdateAvailable([]protocol.AppUpdateRelease{androidRel, desktopV1}, "/home/lcg/.skein/updates")
 	waitOfficeCond(t, tt, 3*time.Second, func() bool {
 		return app.shouldShowDesktopUpdateBanner() &&
-			tt.HasText("Desktop update v0.2.0 available from home-server") &&
+			app.shouldShowFloatingDesktopUpdateCard() &&
+			tt.HasText("Update available") &&
+			tt.HasText("v0.1.3 → v0.2.0") &&
+			tt.HasText("LAN Linux distributed update v0.2.0") &&
+			tt.HasText("Details") &&
 			tt.HasText("Download & Update")
-	}, "real-time desktop update banner on v0.2.0 push")
+	}, "real-time floating desktop update card on v0.2.0 push")
 
-	// 3. Dismissing hides banner for v0.2.0, while a still-newer v0.2.1 re-shows it.
+	// 3. Dismissing hides card for v0.2.0, while a still-newer v0.2.1 re-shows it.
 	app.dismissDesktopUpdateBanner()
 	tt.Frame()
 	if app.shouldShowDesktopUpdateBanner() {
-		t.Fatal("expected dismissed banner to stay hidden for v0.2.0")
+		t.Fatal("expected dismissed card to stay hidden for v0.2.0")
 	}
 
 	srv.pushUpdateAvailable([]protocol.AppUpdateRelease{androidRel, desktopV2}, "/home/lcg/.skein/updates")
 	waitOfficeCond(t, tt, 3*time.Second, func() bool {
 		return app.shouldShowDesktopUpdateBanner() &&
-			tt.HasText("Desktop update v0.2.1 available from home-server")
-	}, "re-show banner when newer v0.2.1 arrives")
+			tt.HasText("v0.1.3 → v0.2.1") &&
+			tt.HasText("LAN Linux distributed update v0.2.1")
+	}, "re-show floating card when newer v0.2.1 arrives")
 
 	// 4. Download & verify v0.2.1 over RPC chunks into updates-cache.
 	app.startDesktopUpdateDownloadAsync()
 	waitOfficeCond(t, tt, 5*time.Second, func() bool {
 		return app.isDesktopUpdateReadyFor(desktopV2) &&
-			tt.HasText("Update v0.2.1 verified and ready to install") &&
+			tt.HasText("Ready to install") &&
+			tt.HasText("SHA-256 verified") &&
 			tt.HasText("Install & Restart")
 	}, "desktop update download & SHA-256 verification")
 
@@ -833,13 +839,14 @@ func TestDesktopSelfUpdateBannerDownloadAtomicInstallAndRelaunch(t *testing.T) {
 		t.Fatalf("replaced daemon binary mismatch: err=%v content=%q", err, string(gotDaemonBytes))
 	}
 
-	// 6. ActionRegistry app.check_updates opens Settings -> About and checks all connected hosts.
+	// 6. ActionRegistry app.check_updates opens Settings -> About (suppressing duplicate floating card) and checks all hosts.
 	if err := app.vim.Registry().Execute(actionAppCheckUpdates, nil); err != nil {
 		t.Fatalf("Execute(%s): %v", actionAppCheckUpdates, err)
 	}
 	waitOfficeCond(t, tt, 3*time.Second, func() bool {
 		return app.settingsOpen &&
 			app.settingsPage == settingsPageAbout &&
+			!app.shouldShowFloatingDesktopUpdateCard() &&
 			!app.desktopUpdate.checkingAll &&
 			tt.HasText("Found desktop update v0.2.1 on home-server.")
 	}, "ActionRegistry app.check_updates Settings About feedback")

@@ -97,6 +97,7 @@ func (app *App) openProjectModal(auto bool) {
 	app.commandWasFocused = false
 	app.commandErr = ""
 	app.closeComposerNonModalPopovers()
+	ensureBool(&app.sidebarHostPanelOpen).Set(false)
 	app.resetNewThreadProjectPickerForDismiss()
 	app.resetRemoteDirectoryBrowser()
 	ensureBool(&app.projectModalOpen).Set(true)

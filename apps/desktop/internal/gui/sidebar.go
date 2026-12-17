@@ -1,10 +1,12 @@
 package gui
 
 import (
+	"context"
 	"fmt"
 	"hash/fnv"
 	"runtime"
 	"strings"
+	"time"
 	"unicode"
 
 	s "github.com/egoist/mygo/style"
@@ -428,13 +430,13 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 				})
 			})
 
-		// 2.5. Top-Level Host Scope Bar (auto-displayed only when >= 2 hosts exist)
+		// 2.5. Top-Level Connected Hosts Status & Expandable Filter Panel
 		ui.Show(func() bool {
 			app.sidebarRev.Get()
 			app.shellRev.Get()
-			return len(app.sidebarHostScopeEntries()) >= 2
+			return len(app.sidebarHostScopeEntries()) >= 1
 		}, func() {
-			app.renderSidebarHostScopeBar(isCompact)
+			app.renderSidebarHostStatusPanel(isCompact)
 		})
 
 		// 3. Quiet Section Header (Projects) + Group/Sort Popover Trigger
@@ -446,7 +448,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 				s.Dynamic(func() s.Attr {
 					app.sidebarRev.Get()
 					app.shellRev.Get()
-					if len(app.sidebarHostScopeEntries()) >= 2 {
+					if len(app.sidebarHostScopeEntries()) >= 1 {
 						return s.Padding(SpaceHair, Space2, SpaceHair, Space3)
 					}
 					return s.Padding(SpaceSnug, Space2, Space1, Space3)
@@ -1154,212 +1156,828 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 	})
 }
 
-func (app *App) renderSidebarHostScopeBar(_ func() bool) {
-	pillStyle := func(selectedFn func() bool) []s.Attr {
-		return []s.Attr{
-			s.NoShrink(true),
-			s.Height(20),
-			s.Padding(0, 5),
-			s.Gap(3),
-			s.Radius(RadiusPill),
-			s.Align(s.Center),
-			s.Cursor(s.CursorPointer),
-			s.BorderWidth(1),
-			transitionInteractiveColors().attr(),
-			s.Dynamic(func() s.Attr {
-				app.themeRev.Get()
-				app.shellRev.Get()
-				app.sidebarRev.Get()
-				spec := app.currentTheme()
-				rowHover, _ := app.effectiveSidebarRowStateBg(spec)
-				if selectedFn() {
-					return s.Of(
-						s.Background(spec.Tokens.MenuSelectedBg),
-						s.BorderColor(spec.UI.Accent.Alpha(0.38)),
-					)
-				}
-				return s.Of(
-					s.Background(spec.Transparent),
-					s.BorderColor(spec.Tokens.HairlineBorder),
-					s.Hover(s.Background(rowHover)),
-					s.Pressed(s.Background(rowHover)),
-				)
-			}),
+func (app *App) renderSidebarHostStatusPanel(_ func() bool) {
+	hostPanelOpen := ensureBool(&app.sidebarHostPanelOpen)
+	reg := app.vim.Registry()
+
+	isConnectingOrSyncing := func(hs client.HostState) bool {
+		switch hs.Phase {
+		case client.PhaseConnectingLocal,
+			client.PhaseConnectingSSH,
+			client.PhaseConnectingWSS,
+			client.PhaseFallbackRelay,
+			client.PhaseSyncingSeq:
+			return true
+		default:
+			return false
 		}
 	}
 
-	pillTextStyle := func(selectedFn func() bool) s.Attr {
-		return s.Dynamic(func() s.Attr {
-			app.sidebarRev.Get()
-			app.shellRev.Get()
-			if selectedFn() {
-				return s.Of(s.FontWeight(600), s.TextColor(s.Palette.Text))
+	buildHostLookup := func() map[string]client.HostState {
+		out := make(map[string]client.HostState, len(app.hosts))
+		for _, hs := range app.hosts {
+			if strings.TrimSpace(hs.Host.ID) == "" {
+				continue
 			}
-			return s.Of(
-				s.FontWeight(500),
-				s.TextColor(s.Palette.TextMuted),
-				s.GroupHover(s.TextColor(s.Palette.Text)),
-			)
-		})
+			out[normalizeSidebarHostID(hs.Host.ID)] = hs
+		}
+		return out
 	}
 
-	ui.Row().Key("sidebar-host-scope-bar").
-		Label(func() string {
-			app.shellRev.Get()
-			return app.msgs().SidebarHostScopeLabel()
-		}).
+	isEntryLive := func(e client.SidebarHostScopeEntry, hs *client.HostState) bool {
+		if hs != nil {
+			return hs.Phase == client.PhaseLive || hs.Host.Connected
+		}
+		if len(app.hosts) == 0 {
+			return e.Connected || e.IsLocal
+		}
+		return e.Connected
+	}
+
+	type hostStatusSummary struct {
+		text       string
+		connecting bool
+		liveCount  int
+		totalCount int
+	}
+
+	computeSummary := func() hostStatusSummary {
+		entries := app.sidebarHostScopeEntries()
+		total := len(entries)
+		m := app.msgs()
+		if total == 0 {
+			return hostStatusSummary{text: m.SidebarHostConnecting()}
+		}
+		hostsMap := buildHostLookup()
+		liveCount := 0
+		var connectingHS *client.HostState
+		var connectingName string
+		for _, e := range entries {
+			var hsPtr *client.HostState
+			if hs, ok := hostsMap[e.HostID]; ok {
+				hsCopy := hs
+				hsPtr = &hsCopy
+			}
+			if hsPtr != nil && isConnectingOrSyncing(*hsPtr) && connectingHS == nil {
+				connectingHS = hsPtr
+				connectingName = app.localizedHostDisplayName(e)
+			}
+			if isEntryLive(e, hsPtr) {
+				liveCount++
+			}
+		}
+		if connectingHS != nil {
+			txt := m.SidebarHostConnecting()
+			if strings.TrimSpace(connectingName) != "" {
+				txt = m.SidebarHostConnectingNamed(connectingName)
+			}
+			if connectingHS.Phase == client.PhaseSyncingSeq && connectingHS.SyncTargetSeq > 0 {
+				txt += fmt.Sprintf(" · %d/%d", connectingHS.SyncLocalSeq, connectingHS.SyncTargetSeq)
+			}
+			return hostStatusSummary{
+				text:       txt,
+				connecting: true,
+				liveCount:  liveCount,
+				totalCount: total,
+			}
+		}
+		if liveCount == 1 && total == 1 {
+			return hostStatusSummary{
+				text:       m.SidebarHostOnlineNamed(app.localizedHostDisplayName(entries[0])),
+				liveCount:  liveCount,
+				totalCount: total,
+			}
+		}
+		if liveCount > 0 {
+			return hostStatusSummary{
+				text:       m.SidebarHostOnlineCount(liveCount, total),
+				liveCount:  liveCount,
+				totalCount: total,
+			}
+		}
+		return hostStatusSummary{
+			text:       m.SidebarHostOfflineNamed(app.localizedHostDisplayName(entries[0])),
+			liveCount:  0,
+			totalCount: total,
+		}
+	}
+
+	rowHoverStyle := s.Dynamic(func() s.Attr {
+		app.themeRev.Get()
+		app.shellRev.Get()
+		rowHover, _ := app.effectiveSidebarRowStateBg(app.currentTheme())
+		return s.Of(s.Hover(s.Background(rowHover)), s.Pressed(s.Background(rowHover)))
+	})
+
+	ui.Column().Key("sidebar-host-status-section").
 		Style(
 			s.Width(s.Fill),
-			s.Wrap(true),
 			s.Padding(SpaceHair, Space2, 0, Space2),
-			s.Gap(3),
-			s.Align(s.Center),
+			s.Gap(Space1),
 		).
 		Children(func() {
-			isAllSelected := func() bool {
-				app.sidebarRev.Get()
-				app.shellRev.Get()
-				return app.effectiveSidebarHostFilter() == ""
-			}
-			allBtn := ui.ButtonBase().Key("btn-sidebar-host-all").
+			// Collapsed Trigger Bar
+			triggerBtn := ui.ButtonBase().Key("btn-sidebar-host-status").
 				Group().
 				Role(ui.RoleButton).
 				Label(func() string {
+					app.sidebarRev.Get()
 					app.shellRev.Get()
-					return app.msgs().SidebarHostScopeAll()
+					return computeSummary().text
 				}).
 				Tooltip(func() string {
 					app.shellRev.Get()
-					return app.msgs().SidebarHostScopeAll()
+					return app.msgs().SidebarHostToggleDetails()
 				}).
-				Checked(isAllSelected).
 				KeepFocus().
 				TabStop(false).
-				Style(pillStyle(isAllSelected)...)
-			allBtn.Children(func() {
-				ui.Text(func() string {
-					app.shellRev.Get()
-					return app.msgs().SidebarHostScopeAll()
-				}).Style(
-					s.FontSize(10.5),
-					s.SingleLine(true),
-					s.MinWidth(0),
-					s.MaxWidth(116),
-					pillTextStyle(isAllSelected),
-				).TruncateMiddle()
-			})
-			allBtn.OnClick(func() {
-				app.SetSidebarHostFilter("")
-			})
-
-			ui.For(func() []string {
-				app.sidebarRev.Get()
-				app.shellRev.Get()
-				entries := app.sidebarHostScopeEntries()
-				ids := make([]string, len(entries))
-				for i, e := range entries {
-					ids[i] = e.HostID
-				}
-				return ids
-			}, func(id string) string {
-				return id
-			}, func(hostID string) {
-				resolveEntry := func() (client.SidebarHostScopeEntry, bool) {
-					for _, e := range app.sidebarHostScopeEntries() {
-						if e.HostID == hostID {
-							return e, true
+				Style(
+					s.Width(s.Fill),
+					s.Height(28),
+					s.Padding(0, Space2),
+					s.Gap(SpaceTight),
+					s.Radius(RadiusMD),
+					s.Align(s.Center),
+					s.Justify(s.Start),
+					s.Cursor(s.CursorPointer),
+					s.BorderWidth(1),
+					transitionInteractiveColors().attr(),
+					s.Dynamic(func() s.Attr {
+						app.themeRev.Get()
+						app.shellRev.Get()
+						spec := app.currentTheme()
+						rowHover, _ := app.effectiveSidebarRowStateBg(spec)
+						borderCol := spec.Tokens.HairlineBorder
+						if hostPanelOpen.Get() {
+							borderCol = spec.UI.Accent.Alpha(0.38)
 						}
-					}
-					return client.SidebarHostScopeEntry{}, false
-				}
-				isSelected := func() bool {
+						return s.Of(
+							s.Background(spec.Tokens.TrayBg),
+							s.BorderColor(borderCol),
+							s.Hover(s.Background(rowHover)),
+							s.Pressed(s.Background(rowHover)),
+						)
+					}),
+				)
+			triggerBtn.Children(func() {
+				ui.Box().Style(
+					s.Width(6),
+					s.Height(6),
+					s.NoShrink(true),
+					s.Radius(RadiusPill),
+					s.Background(func() s.Color {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						app.themeRev.Get()
+						spec := app.currentTheme()
+						sum := computeSummary()
+						if sum.connecting {
+							return spec.Tokens.StatusApproval
+						}
+						if sum.liveCount > 0 {
+							return spec.Tokens.StatusDone
+						}
+						return s.Palette.TextMuted.Alpha(0.55)
+					}),
+				)
+
+				ui.Text(func() string {
 					app.sidebarRev.Get()
 					app.shellRev.Get()
-					return app.effectiveSidebarHostFilter() == hostID
-				}
-				btn := ui.ButtonBase().Key("btn-sidebar-host-"+hostID).
-					Group().
-					Role(ui.RoleButton).
-					Label(func() string {
-						app.sidebarRev.Get()
-						app.shellRev.Get()
-						if e, ok := resolveEntry(); ok {
-							return app.localizedHostDisplayName(e)
-						}
-						return hostID
-					}).
-					Tooltip(func() string {
-						app.sidebarRev.Get()
-						app.shellRev.Get()
-						if e, ok := resolveEntry(); ok {
-							name := app.localizedHostDisplayName(e)
-							if badge := formatHostTransportBadge(e.Transport); badge != "" {
-								return name + " · " + badge
-							}
-							return name
-						}
-						return hostID
-					}).
-					Checked(isSelected).
-					KeepFocus().
-					TabStop(false).
-					Style(pillStyle(isSelected)...)
-				btn.Children(func() {
-					ui.Box().Style(
-						s.Width(5),
-						s.Height(5),
-						s.NoShrink(true),
-						s.Radius(RadiusPill),
-						s.Background(func() s.Color {
-							app.sidebarRev.Get()
-							app.shellRev.Get()
+					return computeSummary().text
+				}).Style(
+					s.FontSize(11.5),
+					s.FontWeight(500),
+					s.SingleLine(true),
+					s.Grow(1),
+					s.MinWidth(0),
+					s.TextColor(s.Palette.Text),
+				).TruncateMiddle()
+
+				ui.Show(func() bool {
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					return len(app.sidebarHostScopeEntries()) >= 2 && app.effectiveSidebarHostFilter() != ""
+				}, func() {
+					ui.Row().Key("sidebar-host-active-filter-chip").
+						Style(
+							s.NoShrink(true),
+							s.Align(s.Center),
+							s.Radius(RadiusPill),
+							s.Padding(1, 5),
+							s.BorderWidth(1),
+							s.Dynamic(func() s.Attr {
+								app.themeRev.Get()
+								spec := app.currentTheme()
+								return s.Of(
+									s.Background(spec.Tokens.MenuSelectedBg),
+									s.BorderColor(spec.UI.Accent.Alpha(0.38)),
+								)
+							}),
+						).
+						Children(func() {
+							ui.Text(func() string {
+								app.sidebarRev.Get()
+								app.shellRev.Get()
+								eff := app.effectiveSidebarHostFilter()
+								for _, e := range app.sidebarHostScopeEntries() {
+									if e.HostID == eff {
+										return app.localizedHostDisplayName(e)
+									}
+								}
+								return eff
+							}).Style(
+								s.FontSize(10),
+								s.FontWeight(600),
+								s.SingleLine(true),
+								s.MinWidth(0),
+								s.MaxWidth(84),
+								s.TextColor(s.Palette.Text),
+							).TruncateMiddle()
+						})
+				})
+
+				ui.Text(func() string {
+					if hostPanelOpen.Get() {
+						return "▴"
+					}
+					return "▾"
+				}).Style(
+					s.FontSize(10),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.TextColor(s.Palette.TextMuted),
+					s.GroupHover(s.TextColor(s.Palette.Text)),
+				)
+			})
+			triggerBtn.OnClick(func() {
+				hostPanelOpen.Set(!hostPanelOpen.Peek())
+				app.notifySidebar()
+			})
+
+			// Expanded Inline Details & Scope Panel
+			ui.Show(hostPanelOpen, func() {
+				ui.Column().Key("sidebar-host-details-panel").
+					Style(
+						s.Width(s.Fill),
+						s.Radius(RadiusLG),
+						s.BorderWidth(1),
+						s.Padding(Space1),
+						s.Gap(Space1),
+						transitionDisclosureBody().attr(),
+						s.Dynamic(func() s.Attr {
 							app.themeRev.Get()
 							spec := app.currentTheme()
-							if e, ok := resolveEntry(); ok && (e.Connected || e.IsLocal) {
-								return spec.Tokens.StatusDone
-							}
-							return s.Palette.TextMuted.Alpha(0.55)
+							return s.Of(
+								s.BorderColor(spec.Tokens.HairlineBorder),
+								s.Background(spec.Tokens.CardBg),
+							)
 						}),
-					)
-					ui.Text(func() string {
-						app.sidebarRev.Get()
-						app.shellRev.Get()
-						if e, ok := resolveEntry(); ok {
-							return app.localizedHostDisplayName(e)
-						}
-						return hostID
-					}).Style(
-						s.FontSize(10.5),
-						s.SingleLine(true),
-						s.MinWidth(0),
-						s.MaxWidth(116),
-						pillTextStyle(isSelected),
-					).TruncateMiddle()
-					ui.Show(func() bool {
-						app.sidebarRev.Get()
-						app.shellRev.Get()
-						e, ok := resolveEntry()
-						return ok && e.ProjectCount > 0
-					}, func() {
-						ui.Text(func() string {
-							app.sidebarRev.Get()
-							app.shellRev.Get()
-							if e, ok := resolveEntry(); ok {
-								return fmt.Sprintf("%d", e.ProjectCount)
-							}
-							return ""
-						}).Style(
-							s.FontSize(10),
-							s.FontFeatures("tnum"),
-							s.SingleLine(true),
-							s.NoShrink(true),
-							s.TextColor(s.Palette.TextMuted),
+					).
+					Children(func() {
+						ui.ScrollView().Key("sidebar-host-details-scroll").
+							Style(s.MaxHeight(s.Px(260)), s.Width(s.Fill)).
+							Children(func() {
+								ui.Column().Key("sidebar-host-details-list").
+									Style(s.Width(s.Fill), s.Gap(SpaceHair)).
+									Children(func() {
+										// 1. Multi-host filter section caption + "All Hosts" row (only when >= 2 hosts)
+										ui.Show(func() bool {
+											app.sidebarRev.Get()
+											app.shellRev.Get()
+											return len(app.sidebarHostScopeEntries()) >= 2
+										}, func() {
+											ui.Text(func() string {
+												app.shellRev.Get()
+												return app.msgs().SidebarHostScopeLabel()
+											}).Style(
+												s.FontSize(10),
+												s.FontWeight(600),
+												s.SingleLine(true),
+												s.TextColor(s.Palette.TextMuted),
+												s.Padding(SpaceHair, Space2),
+											)
+
+											isAllSelected := func() bool {
+												app.sidebarRev.Get()
+												app.shellRev.Get()
+												return app.effectiveSidebarHostFilter() == ""
+											}
+											allBtn := ui.ButtonBase().Key("btn-sidebar-host-all").
+												Group().
+												Role(ui.RoleButton).
+												Label(func() string {
+													app.shellRev.Get()
+													return app.msgs().SidebarHostScopeAll()
+												}).
+												Checked(isAllSelected).
+												KeepFocus().
+												TabStop(false).
+												Style(
+													s.Width(s.Fill),
+													s.Padding(SpaceTight, Space2),
+													s.Gap(Space2),
+													s.Radius(RadiusMD),
+													s.Align(s.Center),
+													s.Justify(s.Start),
+													s.Cursor(s.CursorPointer),
+													transitionInteractiveColors().attr(),
+													s.Dynamic(func() s.Attr {
+														app.themeRev.Get()
+														app.shellRev.Get()
+														app.sidebarRev.Get()
+														spec := app.currentTheme()
+														rowHover, _ := app.effectiveSidebarRowStateBg(spec)
+														if isAllSelected() {
+															return s.Of(
+																s.Background(spec.Tokens.MenuSelectedBg),
+																s.Hover(s.Background(spec.Tokens.MenuSelectedBg)),
+															)
+														}
+														return s.Of(
+															s.Background(spec.Transparent),
+															s.Hover(s.Background(rowHover)),
+															s.Pressed(s.Background(rowHover)),
+														)
+													}),
+												)
+											allBtn.Children(func() {
+												ui.Icon(iconMonitorSmartphone).Style(
+													s.Width(13),
+													s.Height(13),
+													s.NoShrink(true),
+													s.Dynamic(func() s.Attr {
+														app.sidebarRev.Get()
+														app.shellRev.Get()
+														if isAllSelected() {
+															return s.TextColor(s.Palette.Accent)
+														}
+														return s.TextColor(s.Palette.TextMuted)
+													}),
+												)
+												ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+													ui.Text(func() string {
+														app.shellRev.Get()
+														return app.msgs().SidebarHostScopeAll()
+													}).Style(
+														s.FontSize(11.5),
+														s.SingleLine(true),
+														s.MinWidth(0),
+														s.TextColor(s.Palette.Text),
+														s.Dynamic(func() s.Attr {
+															app.sidebarRev.Get()
+															app.shellRev.Get()
+															if isAllSelected() {
+																return s.FontWeight(600)
+															}
+															return s.FontWeight(500)
+														}),
+													).TruncateMiddle()
+													ui.Text(func() string {
+														app.sidebarRev.Get()
+														app.shellRev.Get()
+														totalProjects, totalSessions := 0, 0
+														for _, e := range app.sidebarHostScopeEntries() {
+															totalProjects += e.ProjectCount
+															totalSessions += e.SessionCount
+														}
+														return app.msgs().SidebarHostCountsSummary(totalProjects, totalSessions)
+													}).Style(
+														s.FontSize(10),
+														s.SingleLine(true),
+														s.MinWidth(0),
+														s.TextColor(s.Palette.TextMuted),
+													).TruncateMiddle()
+												})
+												ui.Show(isAllSelected, func() {
+													ui.Text("✓").Style(
+														s.FontSize(11),
+														s.FontWeight(600),
+														s.NoShrink(true),
+														s.TextColor(s.Palette.Accent),
+													)
+												})
+											})
+											allBtn.OnClick(func() {
+												app.SetSidebarHostFilter("")
+												hostPanelOpen.Set(false)
+												app.notifySidebar()
+											})
+
+											ui.Box().Style(
+												s.Width(s.Fill),
+												s.Height(1),
+												s.Margin(SpaceHair, 0),
+												s.Background(func() s.Color {
+													app.themeRev.Get()
+													return app.currentTheme().Tokens.HairlineBorder
+												}),
+											)
+										})
+
+										// 2. Host detail rows
+										ui.For(func() []string {
+											app.sidebarRev.Get()
+											app.shellRev.Get()
+											entries := app.sidebarHostScopeEntries()
+											ids := make([]string, len(entries))
+											for i, e := range entries {
+												ids[i] = e.HostID
+											}
+											return ids
+										}, func(id string) string {
+											return id
+										}, func(hostID string) {
+											resolveEntry := func() (client.SidebarHostScopeEntry, bool) {
+												for _, e := range app.sidebarHostScopeEntries() {
+													if e.HostID == hostID {
+														return e, true
+													}
+												}
+												return client.SidebarHostScopeEntry{}, false
+											}
+											resolveHostState := func() (client.HostState, bool) {
+												hs, ok := buildHostLookup()[hostID]
+												return hs, ok
+											}
+											hasMultipleHosts := func() bool {
+												return len(app.sidebarHostScopeEntries()) >= 2
+											}
+											isSelected := func() bool {
+												app.sidebarRev.Get()
+												app.shellRev.Get()
+												return hasMultipleHosts() && app.effectiveSidebarHostFilter() == hostID
+											}
+
+											ui.Row().Key("sidebar-host-row-"+hostID).
+												Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Gap(Space1)).
+												Children(func() {
+													btn := ui.ButtonBase().Key("btn-sidebar-host-"+hostID).
+														Group().
+														Role(ui.RoleButton).
+														Label(func() string {
+															app.sidebarRev.Get()
+															app.shellRev.Get()
+															if e, ok := resolveEntry(); ok {
+																return app.localizedHostDisplayName(e)
+															}
+															return hostID
+														}).
+														Checked(isSelected).
+														KeepFocus().
+														TabStop(false).
+														Style(
+															s.Grow(1),
+															s.MinWidth(0),
+															s.Padding(SpaceTight, Space2),
+															s.Gap(Space2),
+															s.Radius(RadiusMD),
+															s.Align(s.Center),
+															s.Justify(s.Start),
+															transitionInteractiveColors().attr(),
+															s.Dynamic(func() s.Attr {
+																app.themeRev.Get()
+																app.shellRev.Get()
+																app.sidebarRev.Get()
+																spec := app.currentTheme()
+																rowHover, _ := app.effectiveSidebarRowStateBg(spec)
+																if isSelected() {
+																	return s.Of(
+																		s.Cursor(s.CursorPointer),
+																		s.Background(spec.Tokens.MenuSelectedBg),
+																		s.Hover(s.Background(spec.Tokens.MenuSelectedBg)),
+																	)
+																}
+																if hasMultipleHosts() {
+																	return s.Of(
+																		s.Cursor(s.CursorPointer),
+																		s.Background(spec.Transparent),
+																		s.Hover(s.Background(rowHover)),
+																		s.Pressed(s.Background(rowHover)),
+																	)
+																}
+																return s.Of(s.Background(spec.Transparent))
+															}),
+														)
+													btn.Children(func() {
+														ui.Box().Style(
+															s.Width(6),
+															s.Height(6),
+															s.NoShrink(true),
+															s.Radius(RadiusPill),
+															s.Background(func() s.Color {
+																app.sidebarRev.Get()
+																app.shellRev.Get()
+																app.themeRev.Get()
+																spec := app.currentTheme()
+																e, ok := resolveEntry()
+																var hsPtr *client.HostState
+																if hs, hasHS := resolveHostState(); hasHS {
+																	hsCopy := hs
+																	hsPtr = &hsCopy
+																}
+																if hsPtr != nil && isConnectingOrSyncing(*hsPtr) {
+																	return spec.Tokens.StatusApproval
+																}
+																if ok && isEntryLive(e, hsPtr) {
+																	return spec.Tokens.StatusDone
+																}
+																return s.Palette.TextMuted.Alpha(0.55)
+															}),
+														)
+
+														ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+															// Line 1: Host Name + Transport Badge
+															ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space1)).Children(func() {
+																ui.Text(func() string {
+																	app.sidebarRev.Get()
+																	app.shellRev.Get()
+																	if e, ok := resolveEntry(); ok {
+																		return app.localizedHostDisplayName(e)
+																	}
+																	return hostID
+																}).Style(
+																	s.FontSize(11.5),
+																	s.SingleLine(true),
+																	s.MinWidth(0),
+																	s.TextColor(s.Palette.Text),
+																	s.Dynamic(func() s.Attr {
+																		app.sidebarRev.Get()
+																		app.shellRev.Get()
+																		if isSelected() || !hasMultipleHosts() {
+																			return s.FontWeight(600)
+																		}
+																		return s.FontWeight(500)
+																	}),
+																).TruncateMiddle()
+
+																ui.Show(func() bool {
+																	app.sidebarRev.Get()
+																	app.shellRev.Get()
+																	e, ok := resolveEntry()
+																	return ok && formatHostTransportBadge(e.Transport) != ""
+																}, func() {
+																	ui.Text(func() string {
+																		app.sidebarRev.Get()
+																		app.shellRev.Get()
+																		if e, ok := resolveEntry(); ok {
+																			return formatHostTransportBadge(e.Transport)
+																		}
+																		return ""
+																	}).Style(
+																		s.FontSize(9),
+																		s.FontWeight(500),
+																		s.SingleLine(true),
+																		s.NoShrink(true),
+																		s.TextColor(s.Palette.TextMuted),
+																		s.Padding(1, Space1),
+																		s.Radius(RadiusSM),
+																		s.Dynamic(func() s.Attr {
+																			app.themeRev.Get()
+																			spec := app.currentTheme()
+																			return s.Of(
+																				s.Background(spec.Tokens.TrayBg),
+																				s.BorderWidth(1),
+																				s.BorderColor(spec.Tokens.HairlineBorder),
+																			)
+																		}),
+																	)
+																})
+															})
+
+															// Line 2: Host details (error or phase · endpoint/version · counts)
+															ui.Text(func() string {
+																app.sidebarRev.Get()
+																app.shellRev.Get()
+																m := app.msgs()
+																e, ok := resolveEntry()
+																if !ok {
+																	return ""
+																}
+																hs, hasHS := resolveHostState()
+																if hasHS && hs.LastError != nil {
+																	return app.localizeRPCError(hs.LastError)
+																}
+																parts := make([]string, 0, 4)
+																if hasHS {
+																	phaseLbl := app.localizedPhase(hs.Phase)
+																	if hs.Phase == client.PhaseSyncingSeq && hs.SyncTargetSeq > 0 {
+																		phaseLbl = fmt.Sprintf("%s %d/%d", phaseLbl, hs.SyncLocalSeq, hs.SyncTargetSeq)
+																	}
+																	parts = append(parts, phaseLbl)
+																} else if isEntryLive(e, nil) {
+																	parts = append(parts, m.HostPhaseLive())
+																} else {
+																	parts = append(parts, m.HostPhaseDisconnected())
+																}
+																endpoint := ""
+																if hasHS && !e.IsLocal {
+																	endpoint = compactWSSAddressLabel(hs.Host.Address)
+																	if endpoint == "" {
+																		endpoint = compactWSSAddressLabel(hs.Host.RelayURL)
+																	}
+																	if endpoint != "" {
+																		parts = append(parts, endpoint)
+																	}
+																}
+																if hasHS && endpoint == "" {
+																	if dv := strings.TrimSpace(hs.Host.DaemonVersion); dv != "" {
+																		parts = append(parts, "v"+strings.TrimPrefix(dv, "v"))
+																	}
+																}
+																if e.ProjectCount == 0 && e.SessionCount == 0 {
+																	parts = append(parts, m.SidebarHostEmptyProjects())
+																} else {
+																	parts = append(parts, m.SidebarHostCountsSummary(e.ProjectCount, e.SessionCount))
+																}
+																return strings.Join(parts, " · ")
+															}).Style(
+																s.FontSize(10),
+																s.SingleLine(true),
+																s.MinWidth(0),
+																s.Dynamic(func() s.Attr {
+																	app.sidebarRev.Get()
+																	app.shellRev.Get()
+																	app.themeRev.Get()
+																	if hs, hasHS := resolveHostState(); hasHS && hs.LastError != nil {
+																		return s.TextColor(app.currentTheme().BadgeDeletion)
+																	}
+																	return s.TextColor(s.Palette.TextMuted)
+																}),
+															).TruncateMiddle()
+														})
+
+														ui.Show(isSelected, func() {
+															ui.Text("✓").Style(
+																s.FontSize(11),
+																s.FontWeight(600),
+																s.NoShrink(true),
+																s.TextColor(s.Palette.Accent),
+															)
+														})
+													})
+													btn.OnClick(func() {
+														if len(app.sidebarHostScopeEntries()) >= 2 {
+															app.SetSidebarHostFilter(hostID)
+															hostPanelOpen.Set(false)
+															app.notifySidebar()
+														}
+													})
+
+													// Trailing inline Reconnect button when disconnected in live pool mode
+													ui.Show(func() bool {
+														app.sidebarRev.Get()
+														app.shellRev.Get()
+														if app.pool == nil {
+															return false
+														}
+														hs, hasHS := resolveHostState()
+														return hasHS && hs.Phase == client.PhaseDisconnected
+													}, func() {
+														reconnBtn := ui.ButtonBase().Key("btn-sidebar-host-reconnect-"+hostID).
+															Group().
+															Role(ui.RoleButton).
+															Label(func() string {
+																app.shellRev.Get()
+																return app.msgs().RemoteReconnectAction()
+															}).
+															Tooltip(func() string {
+																app.shellRev.Get()
+																if e, ok := resolveEntry(); ok {
+																	return app.msgs().RemoteHostConnectLabel(app.localizedHostDisplayName(e))
+																}
+																return app.msgs().RemoteReconnectAction()
+															}).
+															KeepFocus().
+															TabStop(false).
+															Style(
+																s.NoShrink(true),
+																s.Height(22),
+																s.Padding(0, SpaceTight),
+																s.Radius(RadiusSM),
+																s.Align(s.Center),
+																s.Justify(s.Center),
+																s.Cursor(s.CursorPointer),
+																s.BorderWidth(1),
+																transitionInteractiveColors().attr(),
+																s.Dynamic(func() s.Attr {
+																	app.themeRev.Get()
+																	app.shellRev.Get()
+																	spec := app.currentTheme()
+																	rowHover, _ := app.effectiveSidebarRowStateBg(spec)
+																	return s.Of(
+																		s.Background(spec.Tokens.TrayBg),
+																		s.BorderColor(spec.Tokens.HairlineBorder),
+																		s.Hover(s.Background(rowHover)),
+																		s.Pressed(s.Background(rowHover)),
+																	)
+																}),
+															)
+														reconnBtn.Children(func() {
+															ui.Text(func() string {
+																app.shellRev.Get()
+																return app.msgs().RemoteReconnectAction()
+															}).Style(
+																s.FontSize(10),
+																s.FontWeight(500),
+																s.SingleLine(true),
+																s.TextColor(s.Palette.Text),
+															)
+														})
+														reconnBtn.OnClick(func() {
+															if app.pool == nil {
+																return
+															}
+															hs, hasHS := resolveHostState()
+															if !hasHS {
+																return
+															}
+															if isLocalHostState(hs) {
+																app.retryLocalConnect()
+																return
+															}
+															hid := hs.Host.ID
+															app.bgWG.Add(1)
+															go func() {
+																defer app.bgWG.Done()
+																ctx, cancel := context.WithTimeout(app.bgCtx, 30*time.Second)
+																defer cancel()
+																if err := app.pool.ConnectHost(ctx, hid); err != nil {
+																	app.enqueueActionError(err)
+																} else {
+																	app.refreshHostWorkspace(app.bgCtx, hid)
+																}
+																app.poolDirty.Store(true)
+																app.invalidateUI()
+															}()
+														})
+													})
+												})
+										})
+									})
+							})
+
+						// 3. Footer action row: Manage hosts & pairing
+						ui.Box().Style(
+							s.Width(s.Fill),
+							s.Height(1),
+							s.Background(func() s.Color {
+								app.themeRev.Get()
+								return app.currentTheme().Tokens.HairlineBorder
+							}),
 						)
+						manageBtn := ui.ButtonBase().Key("btn-sidebar-host-manage").
+							Group().
+							Role(ui.RoleButton).
+							Label(func() string {
+								app.shellRev.Get()
+								return app.msgs().SidebarHostDetailsManage()
+							}).
+							KeepFocus().
+							TabStop(false).
+							Style(
+								s.Width(s.Fill),
+								s.Height(26),
+								s.Padding(0, Space2),
+								s.Gap(Space2),
+								s.Radius(RadiusMD),
+								s.Align(s.Center),
+								s.Justify(s.Start),
+								s.Cursor(s.CursorPointer),
+								transitionInteractiveColors().attr(),
+								rowHoverStyle,
+							)
+						manageBtn.Children(func() {
+							ui.Icon(iconMonitorSmartphone).Style(
+								s.Width(13),
+								s.Height(13),
+								s.NoShrink(true),
+								s.TextColor(s.Palette.TextMuted),
+								s.GroupHover(s.TextColor(s.Palette.Text)),
+							)
+							ui.Text(func() string {
+								app.shellRev.Get()
+								return app.msgs().SidebarHostDetailsManage()
+							}).Style(
+								s.FontSize(11),
+								s.SingleLine(true),
+								s.MinWidth(0),
+								s.TextColor(s.Palette.TextMuted),
+								s.GroupHover(s.TextColor(s.Palette.Text)),
+							).TruncateMiddle()
+							ui.Spacer()
+							ui.Text("›").Style(
+								s.FontSize(12),
+								s.NoShrink(true),
+								s.TextColor(s.Palette.TextMuted),
+								s.GroupHover(s.TextColor(s.Palette.Text)),
+							)
+						})
+						manageBtn.OnClick(func() {
+							hostPanelOpen.Set(false)
+							_ = reg.Execute(actionRemoteHostsOpen, nil)
+						})
 					})
-				})
-				btn.OnClick(func() {
-					app.SetSidebarHostFilter(hostID)
-				})
 			})
 		})
 }

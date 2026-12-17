@@ -57,6 +57,7 @@ var iconFiles = []struct {
 	{"info.svg", &iconInfo},
 	{"circle-check.svg", &iconCircleCheck},
 	{"triangle-alert.svg", &iconTriangleAlert},
+	{"download.svg", &iconAppUpdate},
 	{"x.svg", &iconX},
 }
 
@@ -96,6 +97,7 @@ var (
 	iconInfo              *ui.SVG // toast info / neutral glyph
 	iconCircleCheck       *ui.SVG // toast success glyph
 	iconTriangleAlert     *ui.SVG // toast warning / danger glyph
+	iconAppUpdate         *ui.SVG // in-app update download & availability glyph
 	iconX                 *ui.SVG // toast / compact overlay dismiss glyph
 
 	menuIconMu    sync.Mutex

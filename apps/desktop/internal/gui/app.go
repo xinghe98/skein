@@ -480,6 +480,7 @@ type App struct {
 	sidebarView              string
 	sidebarSort              string
 	sidebarHostFilter        string
+	sidebarHostPanelOpen     *ui.Signal[bool]
 	sidebarGroupMenuOpen             *ui.Signal[bool]
 	newThreadProjPickerOpen          *ui.Signal[bool]
 	newThreadProjQuery               *ui.Signal[string]
@@ -1616,6 +1617,7 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	app.deleteConfirmTargetID = ""
 	app.deleteConfirmTargetTitle = ""
 	app.sidebarGroupMenuOpen.Set(false)
+	ensureBool(&app.sidebarHostPanelOpen).Set(false)
 	app.resetNewThreadProjectPickerForDismiss()
 	if app.timelineSearchOpen {
 		app.timelineSearchOpen = false
@@ -2114,6 +2116,11 @@ func (app *App) OpenProjectTargetHostID() string { return app.openProjTargetHost
 // IsSidebarGroupMenuOpen reports whether the sidebar classification & sort popover is open.
 func (app *App) IsSidebarGroupMenuOpen() bool {
 	return app.sidebarGroupMenuOpen.Peek()
+}
+
+// IsSidebarHostPanelOpen reports whether the inline sidebar connected-hosts details & filter panel is open.
+func (app *App) IsSidebarHostPanelOpen() bool {
+	return ensureBool(&app.sidebarHostPanelOpen).Peek()
 }
 
 // InsetCards reports whether inset card framing is enabled.
@@ -6379,7 +6386,6 @@ func (app *App) renderWorkspaceArea(_ ThemeSpec) {
 			app.renderChatHeader(app.currentTheme())
 			app.renderTabline(app.currentTheme())
 			app.renderDiagnosticBanner(app.currentTheme())
-			app.renderDesktopUpdateBanner(app.currentTheme())
 			app.renderArchivedSessionBanner(app.currentTheme())
 			ui.Box().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
 				app.renderCenterColumn(app.currentTheme())
@@ -6403,7 +6409,6 @@ func (app *App) renderWorkspaceArea(_ ThemeSpec) {
 			wrapCenterCard(func() {
 				app.renderChatHeader(app.currentTheme())
 				app.renderDiagnosticBanner(app.currentTheme())
-				app.renderDesktopUpdateBanner(app.currentTheme())
 				ui.Box().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
 					app.renderZeroProjectEmptyState(app.currentTheme())
 				})

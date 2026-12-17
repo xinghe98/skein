@@ -1,5 +1,6 @@
 package io.github.xinghe98.skein.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -41,6 +43,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PushPin
@@ -52,6 +55,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -111,6 +115,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -121,7 +126,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
+import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.platform.currentEpochMillis
@@ -345,6 +352,8 @@ fun SessionsScreen(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    var hostDetailsExpanded by rememberSaveable { mutableStateOf(false) }
     var pinnedExpanded by rememberSaveable { mutableStateOf(true) }
     var workingExpanded by rememberSaveable { mutableStateOf(true) }
     var readyExpanded by rememberSaveable { mutableStateOf(true) }
@@ -354,6 +363,9 @@ fun SessionsScreen(
 
     val hostNames = remember(uiState.hosts) {
         uiState.hosts.associate { it.host.id to it.host.name.ifBlank { it.host.id } }
+    }
+    val hostStateById = remember(uiState.hosts) {
+        uiState.hosts.associateBy { it.host.id.trim().ifEmpty { "host-local" } }
     }
     val projectMap = remember(uiState.projects) {
         uiState.projects.associateBy { it.id }
@@ -368,11 +380,27 @@ fun SessionsScreen(
             sessions = uiState.sessions,
         )
     }
+    val canExpandHosts = uiState.hosts.isNotEmpty()
+    LaunchedEffect(canExpandHosts) {
+        if (!canExpandHosts) {
+            hostDetailsExpanded = false
+        }
+    }
     val effectiveHostFilter = SidebarGroupingFallback.normalizeSidebarHostFilter(
         hostId = uiState.selectedHostFilterId,
         entries = hostScopeEntries,
     )
     val isMultiHost = hostScopeEntries.size >= 2
+    val activeFilterHostEntry = if (isMultiHost && effectiveHostFilter.isNotEmpty()) {
+        hostScopeEntries.firstOrNull { it.hostId == effectiveHostFilter }
+    } else {
+        null
+    }
+    val activeFilterHostLabel = when {
+        activeFilterHostEntry != null -> localizedHostScopeName(activeFilterHostEntry)
+        isMultiHost && effectiveHostFilter.isNotEmpty() -> hostNames[effectiveHostFilter] ?: effectiveHostFilter
+        else -> null
+    }
     fun matchesHostScope(rawHostId: String): Boolean {
         if (effectiveHostFilter.isEmpty()) return true
         return rawHostId.trim().ifEmpty { "host-local" } == effectiveHostFilter
@@ -531,11 +559,14 @@ fun SessionsScreen(
                     hosts = uiState.hosts,
                     liveHostCount = liveHostCount,
                     totalHostCount = totalHostCount,
+                    expanded = hostDetailsExpanded && canExpandHosts,
+                    canExpand = canExpandHosts,
+                    activeFilterLabel = activeFilterHostLabel,
                     onClick = {
-                        if (uiState.hosts.isEmpty()) {
+                        if (!canExpandHosts) {
                             actions.onOpenPairing()
                         } else {
-                            actions.onSelectTab(MainTab.HOSTS)
+                            hostDetailsExpanded = !hostDetailsExpanded
                         }
                     },
                     onReconnect = { hostId -> actions.onConnectHost(hostId) },
@@ -558,6 +589,29 @@ fun SessionsScreen(
                 )
             }
 
+            AnimatedVisibility(
+                visible = hostDetailsExpanded && canExpandHosts,
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
+            ) {
+                SessionsHostDetailsPanel(
+                    hostScopeEntries = hostScopeEntries,
+                    hostStateById = hostStateById,
+                    effectiveHostFilter = effectiveHostFilter,
+                    isMultiHost = isMultiHost,
+                    horizontalPad = horizontalPad,
+                    onSelectHostFilter = { hostId ->
+                        actions.onSelectHostFilter(hostId)
+                        hostDetailsExpanded = false
+                    },
+                    onReconnectHost = { hostId -> actions.onConnectHost(hostId) },
+                    onManageHosts = {
+                        hostDetailsExpanded = false
+                        actions.onSelectTab(MainTab.HOSTS)
+                    },
+                )
+            }
+
             LazyColumn(
                 state = listState,
                 userScrollEnabled = !isAppLocked,
@@ -570,45 +624,6 @@ fun SessionsScreen(
                     bottom = bottomContentPadding,
                 ),
             ) {
-                // Top-level Host Scope Bar (auto-shown ONLY when >= 2 hosts exist)
-                if (isMultiHost) {
-                    item(key = "toolbar-host-scope") {
-                        val hostScopeDesc = skeinString(SkeinStr.sidebar_host_scope_label)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { contentDescription = hostScopeDesc }
-                                .horizontalScroll(rememberScrollState())
-                                .padding(start = horizontalPad, end = horizontalPad, top = 4.dp, bottom = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SkeinHostScopePill(
-                                label = skeinString(SkeinStr.sidebar_host_scope_all),
-                                selected = effectiveHostFilter.isEmpty(),
-                                statusDotColor = null,
-                                count = null,
-                                onClick = { actions.onSelectHostFilter("") },
-                            )
-                            hostScopeEntries.forEach { entry ->
-                                val hostLabel = localizedHostScopeName(entry)
-                                val dotColor = if (entry.connected || entry.isLocal) {
-                                    tokens.statusDone
-                                } else {
-                                    tokens.statusMuted
-                                }
-                                SkeinHostScopePill(
-                                    label = hostLabel,
-                                    selected = effectiveHostFilter == entry.hostId,
-                                    statusDotColor = dotColor,
-                                    count = entry.projectCount.takeIf { it > 0 },
-                                    onClick = { actions.onSelectHostFilter(entry.hostId) },
-                                )
-                            }
-                        }
-                    }
-                }
-
                 // Compact single-row toolbar: Group/Sort dropdown pill + status filter pills
                 item(key = "toolbar-filters") {
                 Row(
@@ -1942,12 +1957,16 @@ private fun SessionsHostStatusRow(
     hosts: List<HostState>,
     liveHostCount: Int,
     totalHostCount: Int,
+    expanded: Boolean,
+    canExpand: Boolean,
+    activeFilterLabel: String?,
     onClick: () -> Unit,
     onReconnect: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
     val activeConnectingHost = hosts.firstOrNull { it.isConnectingOrSyncing }
     val isConnectingOrSyncing = activeConnectingHost != null
     val firstOfflineHost = if (!isConnectingOrSyncing && liveHostCount == 0) hosts.firstOrNull() else null
@@ -1986,13 +2005,18 @@ private fun SessionsHostStatusRow(
         liveHostCount > 0 -> colors.text
         else -> colors.textMuted
     }
+    val borderColor by animateColorAsState(
+        targetValue = if (expanded) colors.activeControlTint.copy(alpha = 0.45f) else tokens.hairlineBorder,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "host-status-row-border",
+    )
 
     SkeinCompactSurface(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
         color = SkeinTheme.cardBg,
         contentColor = statusTextColor,
-        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+        border = BorderStroke(if (expanded) 1.dp else 0.5.dp, borderColor),
         pressedScale = 0.99f,
         modifier = modifier
             .fillMaxWidth()
@@ -2029,7 +2053,7 @@ private fun SessionsHostStatusRow(
                 modifier = Modifier.weight(1f),
             )
 
-            if (firstOfflineHost != null && firstOfflineHost.host.id.isNotBlank()) {
+            if (!expanded && firstOfflineHost != null && firstOfflineHost.host.id.isNotBlank()) {
                 SkeinCompactSurface(
                     onClick = { onReconnect(firstOfflineHost.host.id) },
                     shape = RoundedCornerShape(6.dp),
@@ -2048,100 +2072,365 @@ private fun SessionsHostStatusRow(
                 }
             }
 
-            Icon(
-                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                contentDescription = null,
-                tint = colors.textMuted,
-                modifier = Modifier.size(14.dp),
-            )
+            if (!activeFilterLabel.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(tokens.menuSelectedBg)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = activeFilterLabel,
+                        color = colors.activeControlTint,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 96.dp),
+                    )
+                }
+            }
+
+            if (!canExpand) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(14.dp),
+                )
+            } else {
+                val chevronRotation by animateFloatAsState(
+                    targetValue = if (expanded) 180f else 0f,
+                    animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                    label = "host-status-chevron",
+                )
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = skeinString(SkeinStr.sidebar_host_toggle_details_cd),
+                    tint = if (expanded) colors.activeControlTint else colors.textMuted,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .rotate(chevronRotation),
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun SkeinHostScopePill(
-    label: String,
-    selected: Boolean,
-    statusDotColor: Color?,
-    count: Int?,
-    onClick: () -> Unit,
+private fun SessionsHostDetailsPanel(
+    hostScopeEntries: List<SidebarHostScopeEntry>,
+    hostStateById: Map<String, HostState>,
+    effectiveHostFilter: String,
+    isMultiHost: Boolean,
+    horizontalPad: Dp,
+    onSelectHostFilter: (String) -> Unit,
+    onReconnectHost: (String) -> Unit,
+    onManageHosts: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val reducedMotion = rememberReducedMotion()
-    val container by animateColorAsState(
-        targetValue = if (selected) tokens.menuSelectedBg else SkeinTheme.cardBg,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-        label = "host-scope-pill-bg",
-    )
-    val fg by animateColorAsState(
-        targetValue = if (selected) colors.activeControlTint else colors.text,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-        label = "host-scope-pill-fg",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) colors.activeControlTint.copy(alpha = 0.55f) else tokens.hairlineBorder,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-        label = "host-scope-pill-border",
-    )
-    SkeinCompactSurface(
-        onClick = onClick,
-        shape = RoundedCornerShape(9.dp),
-        color = container,
-        contentColor = fg,
-        border = BorderStroke(if (selected) 1.dp else 0.5.dp, borderColor),
-        pressedScale = 0.97f,
-        modifier = modifier.semantics { this.selected = selected },
+    val totalProjects = remember(hostScopeEntries) { hostScopeEntries.sumOf { it.projectCount } }
+    val totalSessions = remember(hostScopeEntries) { hostScopeEntries.sumOf { it.sessionCount } }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = horizontalPad, end = horizontalPad, top = 2.dp, bottom = 6.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = SkeinTheme.cardBg,
+        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
     ) {
-        Row(
+        Column(
             modifier = Modifier
-                .defaultMinSize(minHeight = 30.dp)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                .fillMaxWidth()
+                .heightIn(max = 320.dp)
+                .verticalScroll(rememberScrollState()),
         ) {
-            if (statusDotColor != null) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(statusDotColor),
+            if (isMultiHost) {
+                val allSelected = effectiveHostFilter.isEmpty()
+                Text(
+                    text = skeinString(SkeinStr.sidebar_host_scope_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
                 )
-            }
-            Text(
-                text = label,
-                color = fg,
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-            )
-            if (count != null && count > 0) {
-                Box(
+                Row(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(
-                            if (selected) {
-                                colors.activeControlTint.copy(alpha = 0.14f)
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .background(if (allSelected) tokens.menuSelectedBg else Color.Transparent)
+                        .semantics {
+                            role = Role.Button
+                            selected = allSelected
+                        }
+                        .clickable(role = Role.Button) {
+                            onSelectHostFilter("")
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Dns,
+                        contentDescription = null,
+                        tint = if (allSelected) colors.activeControlTint else colors.textMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.sidebar_host_scope_all),
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
+                            fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (allSelected) colors.activeControlTint else colors.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = skeinString(SkeinStr.sidebar_host_counts_summary, totalProjects, totalSessions),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (allSelected) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = null,
+                            tint = colors.activeControlTint,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+            }
+
+            hostScopeEntries.forEachIndexed { index, entry ->
+                val hostState = hostStateById[entry.hostId]
+                val isConnectingOrSyncing = hostState?.isConnectingOrSyncing == true
+                val isConnected = hostState?.let {
+                    it.isLive || (it.host.connected && !it.isConnectingOrSyncing)
+                } ?: (entry.connected || entry.isLocal)
+                val isSelected = isMultiHost && effectiveHostFilter == entry.hostId
+                val hostTitle = localizedHostScopeName(entry)
+                val transportLabel = localizedTransportLabel(entry.transport)
+
+                val rpcError = hostState?.lastError
+                val detailText = if (rpcError != null) {
+                    SkeinErrorLocalizer.fromRpcError(rpcError).resolve()
+                } else {
+                    val phaseText = if (hostState != null) {
+                        if (hostState.isSyncing && hostState.syncTargetSeq > 0L) {
+                            skeinString(
+                                SkeinStr.sync_progress_label,
+                                hostState.syncLocalSeq,
+                                hostState.syncTargetSeq,
+                            )
+                        } else {
+                            when (hostState.phase) {
+                                ProtocolConstants.PHASE_LIVE -> skeinString(SkeinStr.phase_live)
+                                ProtocolConstants.PHASE_SYNCING_SEQ -> skeinString(SkeinStr.phase_syncing_seq)
+                                ProtocolConstants.PHASE_CONNECTING_WSS -> skeinString(SkeinStr.phase_connecting_wss)
+                                ProtocolConstants.PHASE_FALLBACK_RELAY -> skeinString(SkeinStr.phase_fallback_relay)
+                                ProtocolConstants.PHASE_CONNECTING_SSH -> skeinString(SkeinStr.phase_connecting_ssh)
+                                ProtocolConstants.PHASE_CONNECTING_LOCAL -> skeinString(SkeinStr.phase_connecting_local)
+                                else -> skeinString(SkeinStr.phase_disconnected)
+                            }
+                        }
+                    } else if (isConnected) {
+                        skeinString(SkeinStr.phase_live)
+                    } else {
+                        skeinString(SkeinStr.phase_disconnected)
+                    }
+
+                    val endpointText = if (!entry.isLocal && hostState != null) {
+                        compactHostEndpoint(hostState.host.address).ifBlank {
+                            compactHostEndpoint(hostState.host.relayUrl)
+                        }
+                    } else {
+                        ""
+                    }
+
+                    val daemonVersionText = if (hostState != null && endpointText.isBlank() && hostState.host.daemonVersion.isNotBlank()) {
+                        "v" + hostState.host.daemonVersion.trim().removePrefix("v")
+                    } else {
+                        ""
+                    }
+
+                    val countsText = if (entry.projectCount == 0 && entry.sessionCount == 0) {
+                        skeinString(SkeinStr.sidebar_host_empty_projects)
+                    } else {
+                        skeinString(SkeinStr.sidebar_host_counts_summary, entry.projectCount, entry.sessionCount)
+                    }
+
+                    buildList {
+                        if (phaseText.isNotBlank()) add(phaseText)
+                        if (endpointText.isNotBlank()) add(endpointText)
+                        if (daemonVersionText.isNotBlank()) add(daemonVersionText)
+                        if (countsText.isNotBlank()) add(countsText)
+                    }.joinToString(" · ")
+                }
+
+                val detailColor = when {
+                    rpcError != null -> tokens.statusFailed
+                    isConnectingOrSyncing -> tokens.statusApproval
+                    else -> colors.textMuted
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 52.dp)
+                        .background(if (isSelected) tokens.menuSelectedBg else Color.Transparent)
+                        .then(
+                            if (isMultiHost) {
+                                Modifier
+                                    .semantics {
+                                        role = Role.Button
+                                        selected = isSelected
+                                    }
+                                    .clickable(role = Role.Button) {
+                                        onSelectHostFilter(entry.hostId)
+                                    }
                             } else {
-                                colors.surfaceInset
+                                Modifier
                             },
                         )
-                        .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = "$count",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        color = if (selected) colors.activeControlTint else colors.textMuted,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false,
+                    Box(
+                        modifier = Modifier.width(16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isConnectingOrSyncing) {
+                            BraidedThinkingIndicator(
+                                color = tokens.statusApproval,
+                                modifier = Modifier.size(width = 14.dp, height = 10.dp),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isConnected) tokens.statusDone else tokens.statusMuted),
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = hostTitle,
+                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
+                                fontWeight = if (isSelected || !isMultiHost) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isSelected) colors.activeControlTint else colors.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (transportLabel.isNotBlank()) {
+                                SkeinPill(
+                                    label = transportLabel,
+                                    accentColor = colors.textMuted,
+                                    monospace = true,
+                                )
+                            }
+                        }
+                        Text(
+                            text = detailText,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            color = detailColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (!isConnected && !isConnectingOrSyncing && hostState != null && hostState.host.id.isNotBlank()) {
+                        SkeinCompactSurface(
+                            onClick = { onReconnectHost(hostState.host.id) },
+                            shape = RoundedCornerShape(6.dp),
+                            color = tokens.secondaryBtnBg,
+                            contentColor = colors.activeControlTint,
+                            pressedScale = 0.96f,
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.hosts_reconnect),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = null,
+                            tint = colors.activeControlTint,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+
+                if (index < hostScopeEntries.lastIndex) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = tokens.hairlineBorder,
+                        modifier = Modifier.padding(start = 32.dp),
                     )
                 }
+            }
+
+            if (isMultiHost || hostScopeEntries.isNotEmpty()) {
+                HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 44.dp)
+                    .clickable(role = Role.Button, onClick = onManageHosts)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Dns,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = skeinString(SkeinStr.sidebar_host_details_manage),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textMuted,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(15.dp),
+                )
             }
         }
     }

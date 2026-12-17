@@ -478,6 +478,9 @@ class SidebarGroupingTest {
             "sidebar_host_scope_label",
             "sidebar_host_open_project",
             "sidebar_host_empty_projects",
+            "sidebar_host_details_manage",
+            "sidebar_host_counts_summary",
+            "sidebar_host_toggle_details_cd",
             "sidebar_harness_unknown",
             "sidebar_status_dot_completed_unread",
             "sidebar_status_dot_working",
@@ -494,6 +497,31 @@ class SidebarGroupingTest {
             assertTrue("Blank en-US key '$key'", enVal!!.isNotBlank())
             assertTrue("Blank zh-CN key '$key'", zhVal!!.isNotBlank())
         }
+
+        assertEquals(
+            "Manage hosts & pairing",
+            SkeinStringCatalog.resolve("en-US", SkeinStr.sidebar_host_details_manage),
+        )
+        assertEquals(
+            "管理主机与配对",
+            SkeinStringCatalog.resolve("zh-CN", SkeinStr.sidebar_host_details_manage),
+        )
+        assertEquals(
+            "2 projects · 5 threads",
+            SkeinStringCatalog.resolve("en-US", SkeinStr.sidebar_host_counts_summary, 2, 5),
+        )
+        assertEquals(
+            "2 个项目 · 5 个会话",
+            SkeinStringCatalog.resolve("zh-CN", SkeinStr.sidebar_host_counts_summary, 2, 5),
+        )
+        assertEquals(
+            "Connected hosts details and filter",
+            SkeinStringCatalog.resolve("en-US", SkeinStr.sidebar_host_toggle_details_cd),
+        )
+        assertEquals(
+            "已连接主机详情与筛选",
+            SkeinStringCatalog.resolve("zh-CN", SkeinStr.sidebar_host_toggle_details_cd),
+        )
 
         val fallbackFile = locateRepoFile(
             "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/SidebarGroupingFallback.kt",
@@ -518,11 +546,13 @@ class SidebarGroupingTest {
             sessionsSrc.contains("WebView"),
         )
         assertTrue(
-            "SessionsScreen.kt must wire SkeinHostScopePill, HostPartitionSectionHeader, and selectableModes",
-            sessionsSrc.contains("SkeinHostScopePill(") &&
+            "SessionsScreen.kt must wire SessionsHostDetailsPanel, HostPartitionSectionHeader, and selectableModes without standalone host scope pill bar",
+            sessionsSrc.contains("SessionsHostDetailsPanel(") &&
                 sessionsSrc.contains("HostPartitionSectionHeader(") &&
                 sessionsSrc.contains("SessionGroupMode.selectableModes.forEach") &&
-                !sessionsSrc.contains("SessionGroupMode.entries.forEach"),
+                !sessionsSrc.contains("SessionGroupMode.entries.forEach") &&
+                !sessionsSrc.contains("toolbar-host-scope") &&
+                !sessionsSrc.contains("SkeinHostScopePill("),
         )
         val settingsPagesSrc = locateRepoFile(
             "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsCategoryPages.kt",

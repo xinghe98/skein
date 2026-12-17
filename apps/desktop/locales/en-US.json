@@ -3198,5 +3198,46 @@
     }
   },
   "desktopUpdateNoHostsConnected": "Connect a host to check for desktop updates.",
-  "desktopUpdateRestartNote": "Restarting updates both the desktop app and its local daemon."
+  "desktopUpdateRestartNote": "Restarting updates both the desktop app and its local daemon.",
+  "desktopUpdateCardHeadingAvailable": "Update available",
+  "desktopUpdateCardHeadingDownloading": "Downloading update…",
+  "desktopUpdateCardHeadingReady": "Ready to install",
+  "desktopUpdateActionDetails": "Details",
+  "desktopUpdateActionLater": "Later",
+  "desktopUpdateCardVerifiedSubtitle": "SHA-256 verified · Restarts app and local daemon",
+  "sidebarHostConnecting": "Connecting…",
+  "sidebarHostConnectingNamed": "Connecting · {host}",
+  "@sidebarHostConnectingNamed": {
+    "placeholders": {
+      "host": { "type": "String" }
+    }
+  },
+  "sidebarHostOnlineNamed": "Connected · {host}",
+  "@sidebarHostOnlineNamed": {
+    "placeholders": {
+      "host": { "type": "String" }
+    }
+  },
+  "sidebarHostOnlineCount": "{live}/{total} hosts connected",
+  "@sidebarHostOnlineCount": {
+    "placeholders": {
+      "live": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "sidebarHostOfflineNamed": "Disconnected · {host}",
+  "@sidebarHostOfflineNamed": {
+    "placeholders": {
+      "host": { "type": "String" }
+    }
+  },
+  "sidebarHostDetailsManage": "Manage hosts & pairing",
+  "sidebarHostToggleDetails": "Connected hosts details and filter",
+  "sidebarHostCountsSummary": "{projects, plural, one {# project} other {# projects}} · {threads, plural, one {# thread} other {# threads}}",
+  "@sidebarHostCountsSummary": {
+    "placeholders": {
+      "projects": { "type": "int" },
+      "threads": { "type": "int" }
+    }
+  }
 }

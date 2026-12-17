@@ -1371,5 +1371,19 @@
   "desktopUpdateAllHostsUpToDate": "已检查所有已连接主机 — 当前桌面端已是最新版本。",
   "desktopUpdateAllHostsFound": "在主机 {host} 发现桌面端更新 v{version}。",
   "desktopUpdateNoHostsConnected": "连接至少一台主机后即可检查桌面端更新。",
-  "desktopUpdateRestartNote": "重启将同步更新桌面客户端与本机守护进程。"
+  "desktopUpdateRestartNote": "重启将同步更新桌面客户端与本机守护进程。",
+  "desktopUpdateCardHeadingAvailable": "有可用更新",
+  "desktopUpdateCardHeadingDownloading": "正在下载更新…",
+  "desktopUpdateCardHeadingReady": "更新已就绪",
+  "desktopUpdateActionDetails": "详情",
+  "desktopUpdateActionLater": "稍后",
+  "desktopUpdateCardVerifiedSubtitle": "已通过 SHA-256 校验 · 重启将同步更新本地服务",
+  "sidebarHostConnecting": "正在连接…",
+  "sidebarHostConnectingNamed": "正在连接 · {host}",
+  "sidebarHostOnlineNamed": "已连接 · {host}",
+  "sidebarHostOnlineCount": "{live}/{total} 台主机已连接",
+  "sidebarHostOfflineNamed": "未连接 · {host}",
+  "sidebarHostDetailsManage": "管理主机与配对",
+  "sidebarHostToggleDetails": "已连接主机详情与筛选",
+  "sidebarHostCountsSummary": "{projects} 个项目 · {threads} 个会话"
 }

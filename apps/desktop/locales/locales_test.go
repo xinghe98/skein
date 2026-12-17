@@ -1028,6 +1028,12 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 		{en.DesktopUpdateAllHostsUpToDate(), zh.DesktopUpdateAllHostsUpToDate()},
 		{en.DesktopUpdateNoHostsConnected(), zh.DesktopUpdateNoHostsConnected()},
 		{en.DesktopUpdateRestartNote(), zh.DesktopUpdateRestartNote()},
+		{en.DesktopUpdateCardHeadingAvailable(), zh.DesktopUpdateCardHeadingAvailable()},
+		{en.DesktopUpdateCardHeadingDownloading(), zh.DesktopUpdateCardHeadingDownloading()},
+		{en.DesktopUpdateCardHeadingReady(), zh.DesktopUpdateCardHeadingReady()},
+		{en.DesktopUpdateActionDetails(), zh.DesktopUpdateActionDetails()},
+		{en.DesktopUpdateActionLater(), zh.DesktopUpdateActionLater()},
+		{en.DesktopUpdateCardVerifiedSubtitle(), zh.DesktopUpdateCardVerifiedSubtitle()},
 	} {
 		if pair[0] == "" || pair[1] == "" {
 			t.Fatalf("desktop self-update locale entry unexpectedly empty: en=%q zh=%q", pair[0], pair[1])
@@ -1119,6 +1125,38 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 		if strings.Contains(pair[0], "—") || strings.Contains(pair[1], "—") {
 			t.Fatalf("collab locale entry contains forbidden em-dash: en=%q zh=%q", pair[0], pair[1])
 		}
+	}
+
+	// Verify collapsible connected-hosts status panel bilingual entries.
+	if got := en.SidebarHostConnecting(); got != "Connecting…" || zh.SidebarHostConnecting() != "正在连接…" {
+		t.Fatalf("SidebarHostConnecting unexpected: en=%q zh=%q", en.SidebarHostConnecting(), zh.SidebarHostConnecting())
+	}
+	if got := en.SidebarHostConnectingNamed("devbox"); got != "Connecting · devbox" || zh.SidebarHostConnectingNamed("devbox") != "正在连接 · devbox" {
+		t.Fatalf("SidebarHostConnectingNamed unexpected: en=%q zh=%q", en.SidebarHostConnectingNamed("devbox"), zh.SidebarHostConnectingNamed("devbox"))
+	}
+	if got := en.SidebarHostOnlineNamed("Local"); got != "Connected · Local" || zh.SidebarHostOnlineNamed("本机") != "已连接 · 本机" {
+		t.Fatalf("SidebarHostOnlineNamed unexpected: en=%q zh=%q", en.SidebarHostOnlineNamed("Local"), zh.SidebarHostOnlineNamed("本机"))
+	}
+	if got := en.SidebarHostOnlineCount(2, 3); got != "2/3 hosts connected" || zh.SidebarHostOnlineCount(2, 3) != "2/3 台主机已连接" {
+		t.Fatalf("SidebarHostOnlineCount unexpected: en=%q zh=%q", en.SidebarHostOnlineCount(2, 3), zh.SidebarHostOnlineCount(2, 3))
+	}
+	if got := en.SidebarHostOfflineNamed("lab"); got != "Disconnected · lab" || zh.SidebarHostOfflineNamed("lab") != "未连接 · lab" {
+		t.Fatalf("SidebarHostOfflineNamed unexpected: en=%q zh=%q", en.SidebarHostOfflineNamed("lab"), zh.SidebarHostOfflineNamed("lab"))
+	}
+	if got := en.SidebarHostDetailsManage(); got != "Manage hosts & pairing" || zh.SidebarHostDetailsManage() != "管理主机与配对" {
+		t.Fatalf("SidebarHostDetailsManage unexpected: en=%q zh=%q", en.SidebarHostDetailsManage(), zh.SidebarHostDetailsManage())
+	}
+	if got := en.SidebarHostToggleDetails(); got != "Connected hosts details and filter" || zh.SidebarHostToggleDetails() != "已连接主机详情与筛选" {
+		t.Fatalf("SidebarHostToggleDetails unexpected: en=%q zh=%q", en.SidebarHostToggleDetails(), zh.SidebarHostToggleDetails())
+	}
+	if got := en.SidebarHostCountsSummary(1, 1); got != "1 project · 1 thread" {
+		t.Fatalf("en-US SidebarHostCountsSummary(1, 1) = %q", got)
+	}
+	if got := en.SidebarHostCountsSummary(3, 5); got != "3 projects · 5 threads" {
+		t.Fatalf("en-US SidebarHostCountsSummary(3, 5) = %q", got)
+	}
+	if got := zh.SidebarHostCountsSummary(3, 5); got != "3 个项目 · 5 个会话" {
+		t.Fatalf("zh-CN SidebarHostCountsSummary(3, 5) = %q", got)
 	}
 }
 

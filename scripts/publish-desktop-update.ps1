@@ -4,10 +4,12 @@
 .DESCRIPTION
     Cross-compiles static CGO_ENABLED=0 builds of ./cmd/skeind and ./apps/desktop for the
     requested desktop targets, packages deterministic archives (.zip for Windows, .tar.gz with
-    0755 POSIX executable bits for macOS/Linux) via cmd/skein-pack, atomically publishes the
-    archives and updates/manifest.json matching pkg/protocol/update.go, prunes stale archives
-    (keeping the 2 most recent per target), optionally installs the Windows build locally,
-    and notifies a running local skeind instance when present.
+    0755 POSIX executable bits for macOS/Linux) via cmd/skein-pack, builds the standard Windows
+    NSIS installer (dist/skein-setup-<version>-amd64.exe) when windows/amd64 is targeted and
+    'mygo' CLI is available (unless -SkipInstaller), atomically publishes the archives and
+    updates/manifest.json matching pkg/protocol/update.go, prunes stale archives (keeping the 2
+    most recent per target), optionally installs the Windows build locally, and notifies a running
+    local skeind instance when present.
 .EXAMPLE
     .\scripts\publish-desktop-update.ps1
     .\scripts\publish-desktop-update.ps1 -Targets windows/amd64 -InstallLocal
@@ -23,6 +25,8 @@ param(
     [int]$VersionCode = 0,
     [string]$Notes = "",
     [switch]$SkipNotify,
+    [switch]$SkipInstaller,
+    [string]$DistDir = "",
     [switch]$InstallLocal,
     [string]$LocalInstallDir = ""
 )
@@ -173,7 +177,7 @@ function Sanitize-FileNameSegment {
     }
     $sanitized = $sanitized.Trim('.-')
     if ([string]::IsNullOrWhiteSpace($sanitized)) {
-        return "0.1.4"
+        return "0.1.5"
     }
     return $sanitized
 }
@@ -342,11 +346,18 @@ if ([string]::IsNullOrWhiteSpace($resolvedVersionName)) {
     throw "Invalid -VersionName: must not be empty."
 }
 
+if (-not [string]::IsNullOrWhiteSpace($DistDir)) {
+    $resolvedDistDir = Resolve-FullPath -PathValue $DistDir
+} else {
+    $resolvedDistDir = Join-Path $repoRoot "dist"
+}
+
 $savedEnv = @{
-    CGO_ENABLED = $env:CGO_ENABLED
-    GOOS        = $env:GOOS
-    GOARCH      = $env:GOARCH
-    GOTOOLCHAIN = $env:GOTOOLCHAIN
+    CGO_ENABLED  = $env:CGO_ENABLED
+    GOOS         = $env:GOOS
+    GOARCH       = $env:GOARCH
+    GOTOOLCHAIN  = $env:GOTOOLCHAIN
+    MYGO_LDFLAGS = $env:MYGO_LDFLAGS
 }
 
 $stagingRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("skein-desktop-publish-" + [System.Guid]::NewGuid().ToString("N"))
@@ -437,6 +448,10 @@ try {
     $publishedSummaries = New-Object System.Collections.Generic.List[object]
     $windowsStagedGui = ""
     $windowsStagedDaemon = ""
+    $windowsMyGoBundleDir = ""
+    $windowsInstallerPath = ""
+    $windowsInstallerStatus = ""
+    $mygoCmd = Get-Command mygo -ErrorAction SilentlyContinue
     $manifestUpdatedAtUtc = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
 
     foreach ($spec in $targetSpecs) {
@@ -466,28 +481,156 @@ try {
         }
 
         # Build ./apps/desktop
-        $desktopLdParts = New-Object System.Collections.Generic.List[string]
-        $desktopLdParts.Add("-s")
-        $desktopLdParts.Add("-w")
-        if ($spec.IsWindowsGui) {
-            $desktopLdParts.Add("-H=windowsgui")
-        }
-        $desktopLdParts.Add("-X")
-        $desktopLdParts.Add("github.com/xinghe98/skein/apps/desktop/internal/gui.desktopAppBuildCode=$resolvedVersionCode")
-        if (-not [string]::IsNullOrWhiteSpace($gitCommit)) {
-            $desktopLdParts.Add("-X")
-            $desktopLdParts.Add("github.com/xinghe98/skein/apps/desktop/internal/gui.desktopAppGitCommit=$gitCommit")
-        }
-        $desktopLdFlags = $desktopLdParts -join " "
-
-        $guiBuildRes = Invoke-NativeCaptured -FilePath $goExe -Arguments @(
-            "build", "-trimpath", "-ldflags", $desktopLdFlags, "-o", $stagedGuiPath, "./apps/desktop"
-        )
-        if ($guiBuildRes.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $stagedGuiPath -PathType Leaf)) {
-            if (-not [string]::IsNullOrWhiteSpace($guiBuildRes.Output)) {
-                Write-Host $guiBuildRes.Output
+        $builtWindowsViaMyGo = $false
+        if ($spec.TargetKey -eq "desktop-windows-amd64" -and $null -ne $mygoCmd) {
+            $mygoOutDir = Join-Path $targetStageDir "mygo-out"
+            $desktopDir = Join-Path $repoRoot "apps\desktop"
+            $stagedResDir = Join-Path $desktopDir "resources\windows-amd64"
+            $stagedResDaemon = Join-Path $stagedResDir "skeind.exe"
+            $catalogGenPath = Join-Path $desktopDir "locales\catalog_gen.go"
+            $hadCatalogGen = Test-Path -LiteralPath $catalogGenPath -PathType Leaf
+            $savedCatalogBytes = $null
+            if ($hadCatalogGen) {
+                $savedCatalogBytes = [System.IO.File]::ReadAllBytes($catalogGenPath)
             }
-            throw "Failed compiling ./apps/desktop for $($spec.GOOS)/$($spec.GOARCH) (exit code $($guiBuildRes.ExitCode))."
+            $hadStagedResDir = Test-Path -LiteralPath $stagedResDir
+
+            $mygoLdParts = New-Object System.Collections.Generic.List[string]
+            $mygoLdParts.Add("-X")
+            $mygoLdParts.Add("github.com/xinghe98/skein/apps/desktop/internal/gui.desktopAppBuildCode=$resolvedVersionCode")
+            if (-not [string]::IsNullOrWhiteSpace($gitCommit)) {
+                $mygoLdParts.Add("-X")
+                $mygoLdParts.Add("github.com/xinghe98/skein/apps/desktop/internal/gui.desktopAppGitCommit=$gitCommit")
+            }
+
+            $mygoArgs = New-Object System.Collections.Generic.List[string]
+            $mygoArgs.Add("build")
+            $mygoArgs.Add("-platform"); $mygoArgs.Add("windows/amd64")
+            $mygoArgs.Add("-version"); $mygoArgs.Add($resolvedVersionName)
+            $mygoArgs.Add("-o"); $mygoArgs.Add($mygoOutDir)
+            if ($SkipInstaller) {
+                $mygoArgs.Add("-skip-installer")
+            }
+
+            $modeLabel = if ($SkipInstaller) { "icon-embedded skein.exe (installer skipped)" } else { "icon-embedded skein.exe + NSIS setup installer" }
+            Write-Host "==> [$($spec.TargetKey)] Building $modeLabel via mygo build..." -ForegroundColor Cyan
+
+            try {
+                New-Item -ItemType Directory -Force -Path $stagedResDir | Out-Null
+                Copy-Item -LiteralPath $stagedDaemonPath -Destination $stagedResDaemon -Force
+
+                Remove-Item Env:\GOOS -ErrorAction SilentlyContinue
+                Remove-Item Env:\GOARCH -ErrorAction SilentlyContinue
+                $env:GOTOOLCHAIN = "auto"
+                $env:CGO_ENABLED = "0"
+                $env:MYGO_LDFLAGS = ($mygoLdParts -join " ")
+
+                Push-Location $desktopDir
+                try {
+                    $mygoRes = Invoke-NativeCaptured -FilePath $mygoCmd.Source -Arguments $mygoArgs.ToArray()
+                } finally {
+                    Pop-Location
+                }
+                if ($mygoRes.ExitCode -ne 0) {
+                    if (-not [string]::IsNullOrWhiteSpace($mygoRes.Output)) {
+                        Write-Host $mygoRes.Output
+                    }
+                    throw "mygo build failed for windows/amd64 (exit code $($mygoRes.ExitCode))."
+                }
+            } finally {
+                if ($null -eq $savedEnv["MYGO_LDFLAGS"]) {
+                    Remove-Item Env:\MYGO_LDFLAGS -ErrorAction SilentlyContinue
+                } else {
+                    $env:MYGO_LDFLAGS = $savedEnv["MYGO_LDFLAGS"]
+                }
+                if (-not $hadStagedResDir -and (Test-Path -LiteralPath $stagedResDir)) {
+                    Remove-Item -LiteralPath $stagedResDir -Recurse -Force -ErrorAction SilentlyContinue
+                } elseif (Test-Path -LiteralPath $stagedResDaemon -PathType Leaf) {
+                    Remove-Item -LiteralPath $stagedResDaemon -Force -ErrorAction SilentlyContinue
+                }
+                # Preserve original catalog_gen.go bytes so an older PATH mygo CLI never dirties git status.
+                if ($hadCatalogGen -and $null -ne $savedCatalogBytes) {
+                    [System.IO.File]::WriteAllBytes($catalogGenPath, $savedCatalogBytes)
+                }
+            }
+
+            $mygoWinDir = Join-Path $mygoOutDir "windows-amd64"
+            $mygoBuiltGui = Join-Path $mygoWinDir "skein.exe"
+            if (-not (Test-Path -LiteralPath $mygoBuiltGui -PathType Leaf)) {
+                throw "mygo build succeeded but '$mygoBuiltGui' was not found."
+            }
+            Copy-Item -LiteralPath $mygoBuiltGui -Destination $stagedGuiPath -Force
+            $windowsMyGoBundleDir = $mygoWinDir
+            $builtWindowsViaMyGo = $true
+
+            if ($SkipInstaller) {
+                $windowsInstallerStatus = "skipped (-SkipInstaller)"
+            } else {
+                $installerCandidate = Join-Path $mygoWinDir "skein-setup-$resolvedVersionName-amd64.exe"
+                if (-not (Test-Path -LiteralPath $installerCandidate -PathType Leaf)) {
+                    $foundSetup = Get-ChildItem -LiteralPath $mygoOutDir -Filter "skein-setup-*-amd64.exe" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if ($null -ne $foundSetup) {
+                        $installerCandidate = $foundSetup.FullName
+                    }
+                }
+                if (Test-Path -LiteralPath $installerCandidate -PathType Leaf) {
+                    New-Item -ItemType Directory -Force -Path $resolvedDistDir | Out-Null
+                    $destInstallerName = "skein-setup-$safeVersionSegment-amd64.exe"
+                    $destInstallerPath = Join-Path $resolvedDistDir $destInstallerName
+                    $destInstallerTmp = "$destInstallerPath.tmp"
+                    Copy-Item -LiteralPath $installerCandidate -Destination $destInstallerTmp -Force
+                    Move-Item -LiteralPath $destInstallerTmp -Destination $destInstallerPath -Force
+                    $windowsInstallerPath = $destInstallerPath
+                    $installerMB = [math]::Round((Get-Item -LiteralPath $destInstallerPath).Length / 1MB, 2)
+                    $windowsInstallerStatus = "$destInstallerPath (${installerMB} MB)"
+                    Write-Host "  [OK] Windows NSIS installer -> $destInstallerPath (${installerMB} MB)" -ForegroundColor Green
+
+                    # Best-effort sync of unpacked dist/windows-amd64 folder (non-fatal if currently running).
+                    $distWinDir = Join-Path $resolvedDistDir "windows-amd64"
+                    try {
+                        New-Item -ItemType Directory -Force -Path $distWinDir | Out-Null
+                        foreach ($f in (Get-ChildItem -LiteralPath $mygoWinDir -File -ErrorAction SilentlyContinue)) {
+                            if ($f.Name -like "skein-setup-*.exe") { continue }
+                            $dstFile = Join-Path $distWinDir $f.Name
+                            Copy-Item -LiteralPath $f.FullName -Destination $dstFile -Force -ErrorAction Stop
+                        }
+                    } catch {
+                        Write-Warning "Skipped refreshing unpacked '$distWinDir' (likely in use): $($_.Exception.Message)"
+                    }
+                } else {
+                    $windowsInstallerStatus = "warning: mygo build did not produce skein-setup-*-amd64.exe"
+                    Write-Warning $windowsInstallerStatus
+                }
+            }
+        }
+
+        if (-not $builtWindowsViaMyGo) {
+            if ($spec.TargetKey -eq "desktop-windows-amd64") {
+                $windowsInstallerStatus = if ($SkipInstaller) { "skipped (-SkipInstaller)" } else { "skipped ('mygo' CLI not found on PATH)" }
+            }
+            $desktopLdParts = New-Object System.Collections.Generic.List[string]
+            $desktopLdParts.Add("-s")
+            $desktopLdParts.Add("-w")
+            if ($spec.IsWindowsGui) {
+                $desktopLdParts.Add("-H=windowsgui")
+            }
+            $desktopLdParts.Add("-X")
+            $desktopLdParts.Add("github.com/xinghe98/skein/apps/desktop/internal/gui.desktopAppBuildCode=$resolvedVersionCode")
+            if (-not [string]::IsNullOrWhiteSpace($gitCommit)) {
+                $desktopLdParts.Add("-X")
+                $desktopLdParts.Add("github.com/xinghe98/skein/apps/desktop/internal/gui.desktopAppGitCommit=$gitCommit")
+            }
+            $desktopLdFlags = $desktopLdParts -join " "
+
+            $guiBuildRes = Invoke-NativeCaptured -FilePath $goExe -Arguments @(
+                "build", "-trimpath", "-ldflags", $desktopLdFlags, "-o", $stagedGuiPath, "./apps/desktop"
+            )
+            if ($guiBuildRes.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $stagedGuiPath -PathType Leaf)) {
+                if (-not [string]::IsNullOrWhiteSpace($guiBuildRes.Output)) {
+                    Write-Host $guiBuildRes.Output
+                }
+                throw "Failed compiling ./apps/desktop for $($spec.GOOS)/$($spec.GOARCH) (exit code $($guiBuildRes.ExitCode))."
+            }
         }
 
         if ($spec.TargetKey -eq "desktop-windows-amd64") {
@@ -636,6 +779,21 @@ try {
                 Copy-Item -LiteralPath $windowsStagedDaemon -Destination $destDaemonTmp -Force
                 Move-Item -LiteralPath $destDaemonTmp -Destination $destDaemon -Force
 
+                # Copy bundled runtime resources (e.g. ghostty-vt.dll, icon*.png) when produced by mygo build.
+                if (-not [string]::IsNullOrWhiteSpace($windowsMyGoBundleDir) -and (Test-Path -LiteralPath $windowsMyGoBundleDir -PathType Container)) {
+                    foreach ($resFile in (Get-ChildItem -LiteralPath $windowsMyGoBundleDir -File -ErrorAction SilentlyContinue)) {
+                        if ($resFile.Name -ieq "skein.exe" -or $resFile.Name -ieq "skeind.exe" -or $resFile.Name -like "skein-setup-*.exe" -or $resFile.Name -ieq ".mygo-files") {
+                            continue
+                        }
+                        $destRes = Join-Path $resolvedInstallDir $resFile.Name
+                        try {
+                            Copy-Item -LiteralPath $resFile.FullName -Destination $destRes -Force -ErrorAction Stop
+                        } catch {
+                            # Resource (e.g. ghostty-vt.dll) may already be present and loaded; non-fatal.
+                        }
+                    }
+                }
+
                 $localInstallStatus = $destGui
                 Write-Host "  [OK] Installed locally: $destGui (and skeind.exe)" -ForegroundColor Green
             } catch {
@@ -724,6 +882,9 @@ try {
     foreach ($item in $publishedSummaries) { $totalPruned += $item.PrunedCount }
     if ($totalPruned -gt 0) {
         Write-Host "  Pruned Archives : $totalPruned"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($windowsInstallerStatus)) {
+        Write-Host "  Win Installer   : $windowsInstallerStatus"
     }
     if (-not [string]::IsNullOrWhiteSpace($localInstallStatus)) {
         Write-Host "  Local Install   : $localInstallStatus"

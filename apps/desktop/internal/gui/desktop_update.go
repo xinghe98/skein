@@ -560,29 +560,301 @@ func desktopUpdateProgressPct(dl protocol.AppUpdateDownloadState) int {
 	return pct
 }
 
-// renderDesktopUpdateBanner renders the real-time self-update notification bar at
-// the top of the workspace whenever a newer desktop release is advertised by any
-// connected host (e.g. a LAN Linux distribution server).
-func (app *App) renderDesktopUpdateBanner(_ ThemeSpec) {
+func (app *App) shouldShowFloatingDesktopUpdateCard() bool {
+	if !app.shouldShowDesktopUpdateBanner() {
+		return false
+	}
+	// Avoid duplicating the card while the user is already viewing Settings -> About.
+	if app.settingsOpen && app.settingsPage == settingsPageAbout {
+		return false
+	}
+	return true
+}
+
+func (app *App) desktopUpdateCardWidth(winW, rightOffset float32) float32 {
+	const targetW float32 = 372
+	w := targetW
+	if winW > 0 {
+		availW := winW - rightOffset - Space4
+		sideW := app.sidebarWidthSig.Get()
+		if sideW <= 0 {
+			sideW = app.sidebarWidth
+		}
+		if app.sidebarOpen && !app.settingsOpen && sideW > 0 && availW-sideW >= 260 {
+			availW -= sideW
+		}
+		w = min(w, max(float32(260), availW))
+	}
+	return w
+}
+
+func (app *App) desktopVersionTransitionLabel(rel protocol.AppUpdateRelease) string {
+	cur := desktopUpdateCleanVersion(app.desktopUpdateVersionName())
+	next := desktopUpdateCleanVersion(rel.VersionName)
+	if next != cur {
+		return fmt.Sprintf("v%s → v%s", cur, next)
+	}
+	if rel.VersionCode > 0 {
+		return fmt.Sprintf("v%s (#%d)", next, rel.VersionCode)
+	}
+	return "v" + next
+}
+
+func desktopUpdateCardSurface(spec ThemeSpec, ready, failed bool) (bg, border s.Color) {
+	switch {
+	case failed:
+		return BlendOver(spec.BadgeDeletion.Alpha(0.05), spec.Tokens.PopoverBg),
+			BlendOver(spec.BadgeDeletion.Alpha(0.34), spec.Tokens.HairlineBorder)
+	case ready:
+		return BlendOver(spec.BadgeSuccess.Alpha(0.05), spec.Tokens.PopoverBg),
+			BlendOver(spec.BadgeSuccess.Alpha(0.32), spec.Tokens.HairlineBorder)
+	default:
+		return spec.Tokens.PopoverBg, spec.Tokens.HairlineBorder
+	}
+}
+
+func desktopUpdateSemanticIcon(spec ThemeSpec, ready, failed, warn bool) (svg *ui.SVG, ink s.Color) {
+	switch {
+	case failed:
+		return iconTriangleAlert, spec.BadgeDeletion
+	case ready:
+		return iconCircleCheck, spec.BadgeSuccess
+	case warn:
+		return iconTriangleAlert, spec.BadgeWarning
+	default:
+		return iconAppUpdate, spec.UI.Accent
+	}
+}
+
+func (app *App) renderUpdateBadgeTile(spec ThemeSpec, size float32, svg *ui.SVG, ink s.Color) {
+	ui.Box().Style(
+		s.Width(size),
+		s.Height(size),
+		s.NoShrink(true),
+		s.Radius(RadiusLG),
+		s.BorderWidth(1),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(BlendOver(ink.Alpha(0.11), spec.Tokens.TrayBg)),
+		s.BorderColor(ink.Alpha(0.24)),
+	).Children(func() {
+		ui.Icon(svg).Style(
+			s.Width(16),
+			s.Height(16),
+			s.TextColor(ink),
+		)
+	})
+}
+
+func (app *App) renderUpdatePrimaryActionBtn(spec ThemeSpec, key, label string, leading *ui.SVG, disabled bool, onClick func()) {
+	attrs := []s.Attr{
+		s.Padding(SpaceTight, Space3+2),
+		s.Radius(RadiusLG),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Gap(SpaceTight),
+		s.NoShrink(true),
+		transitionInteractiveColors().attr(),
+	}
+	fg := spec.Tokens.PrimaryBtnText
+	if disabled {
+		fg = spec.UI.TextMuted
+		attrs = append(attrs,
+			s.Background(spec.Tokens.SecondaryBtnBg),
+			s.Opacity(0.55),
+		)
+	} else {
+		attrs = append(attrs,
+			s.Cursor(s.CursorPointer),
+			s.Background(spec.Tokens.PrimaryBtnBg),
+			s.Hover(s.Background(spec.Tokens.PrimaryBtnHoverBg)),
+			s.Pressed(s.Background(spec.Tokens.PrimaryBtnActiveBg)),
+		)
+	}
+	btn := ui.ButtonBase().Key(key).
+		Role(ui.RoleButton).
+		Label(label).
+		Disabled(disabled).
+		KeepFocus().
+		Style(attrs...)
+	if !disabled && onClick != nil {
+		btn.OnClick(onClick)
+	}
+	btn.Children(func() {
+		if leading != nil {
+			ui.Icon(leading).Style(s.Width(13), s.Height(13), s.TextColor(fg))
+		}
+		ui.Text(label).Style(
+			s.FontSize(12),
+			s.FontWeight(s.Medium),
+			s.SingleLine(true),
+			s.TextColor(fg),
+		)
+	})
+}
+
+func (app *App) renderUpdateSecondaryActionBtn(spec ThemeSpec, key, label string, disabled bool, onClick func()) {
+	attrs := []s.Attr{
+		s.Padding(SpaceTight, Space3),
+		s.Radius(RadiusLG),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.NoShrink(true),
+		transitionInteractiveColors().attr(),
+	}
+	fg := spec.UI.Text
+	if disabled {
+		fg = spec.UI.TextMuted
+		attrs = append(attrs,
+			s.Background(spec.Tokens.SecondaryBtnBg),
+			s.Opacity(0.55),
+		)
+	} else {
+		attrs = append(attrs,
+			s.Cursor(s.CursorPointer),
+			s.Background(spec.Tokens.SecondaryBtnBg),
+			s.Hover(s.Background(spec.Tokens.SecondaryBtnHover)),
+			s.Pressed(s.Background(spec.Tokens.SecondaryBtnActive)),
+		)
+	}
+	btn := ui.ButtonBase().Key(key).
+		Role(ui.RoleButton).
+		Label(label).
+		Disabled(disabled).
+		KeepFocus().
+		Style(attrs...)
+	if !disabled && onClick != nil {
+		btn.OnClick(onClick)
+	}
+	btn.Children(func() {
+		ui.Text(label).Style(
+			s.FontSize(12),
+			s.FontWeight(s.Medium),
+			s.SingleLine(true),
+			s.TextColor(fg),
+		)
+	})
+}
+
+func (app *App) renderUpdateProgressBlock(spec ThemeSpec, m locales.Messages, dl protocol.AppUpdateDownloadState, keyPrefix string) {
+	pct := desktopUpdateProgressPct(dl)
+	leftText := m.DesktopUpdatePhaseVerifying()
+	rightText := ""
+	if dl.Phase == protocol.UpdateDownloadPhaseDownloading {
+		if dl.TotalBytes > 0 {
+			leftText = fmt.Sprintf("%s / %s", formatUpdateBytes(dl.DownloadedBytes), formatUpdateBytes(dl.TotalBytes))
+		} else {
+			leftText = m.DesktopUpdatePhaseDownloading(pct, formatUpdateBytes(dl.DownloadedBytes), formatUpdateBytes(dl.TotalBytes))
+		}
+		rightText = fmt.Sprintf("%d%%", pct)
+	}
+	fillPct := float32(pct)
+	if dl.Phase == protocol.UpdateDownloadPhaseVerifying && fillPct < 100 {
+		fillPct = 100
+	}
+
+	ui.Column().Key(keyPrefix+"-progress-wrap").
+		Style(s.Width(s.Fill), s.Gap(SpaceTight)).
+		Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(Space2)).Children(func() {
+				ui.Text(leftText).
+					Key(keyPrefix+"-progress-label").
+					Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted))
+				if rightText != "" {
+					ui.Text(rightText).
+						Key(keyPrefix+"-progress-pct").
+						Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.NoShrink(true), s.TextColor(s.Palette.Text))
+				}
+			})
+
+			ui.Box().Key(keyPrefix+"-progress").
+				Style(
+					s.Width(s.Fill),
+					s.Height(5),
+					s.Radius(RadiusPill),
+					s.Overflow(s.Clip),
+					s.Background(spec.Tokens.SliderTrackBg),
+				).
+				Children(func() {
+					ui.Box().Style(
+						s.Width(s.Percent(fillPct)),
+						s.Height(s.Fill),
+						s.Radius(RadiusPill),
+						s.Background(s.Palette.Accent),
+					)
+				})
+		})
+}
+
+func (app *App) renderUpdateCallout(key string, ink s.Color, text string, isAlert bool) {
+	box := ui.Row().Key(key).
+		Style(
+			s.Width(s.Fill),
+			s.Padding(Space2, SpaceSnug),
+			s.Gap(Space2),
+			s.Align(s.Start),
+			s.Radius(RadiusLG),
+			s.BorderWidth(1),
+			s.Background(ink.Alpha(0.10)),
+			s.BorderColor(ink.Alpha(0.28)),
+		)
+	if isAlert {
+		box.Role(ui.RoleAlert)
+	}
+	box.Children(func() {
+		ui.Box().Style(s.Width(14), s.Height(16), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Icon(iconTriangleAlert).Style(s.Width(14), s.Height(14), s.TextColor(ink))
+		})
+		ui.Text(text).Style(
+			s.FontSize(11.5),
+			s.Grow(1),
+			s.MinWidth(0),
+			s.TextColor(s.Palette.Text),
+		)
+	})
+}
+
+// renderDesktopUpdateFloatingCard renders the elevated top-right release card
+// inside the unified notification dock whenever a newer desktop release is
+// advertised by any connected host (e.g. a LAN Linux distribution server).
+func (app *App) renderDesktopUpdateFloatingCard(c *ui.Context) {
 	ui.Show(func() bool {
 		app.shellRev.Get()
 		app.settingsRev.Get()
 		app.overlayRev.Get()
-		return app.shouldShowDesktopUpdateBanner()
+		return app.shouldShowFloatingDesktopUpdateCard()
 	}, func() {
 		ui.Column().Key("desktop-update-banner").
 			Role(ui.RoleStatus).
 			Style(
-				s.Width(s.Fill),
-				s.Padding(7, 14),
-				s.Gap(6),
-				s.BorderWidth(0, 0, 1, 0),
-				transitionInlineBanner().attr(),
+				s.Padding(14, Space4, 14, Space4),
+				s.Gap(SpaceSnug),
+				s.Radius(RadiusCard),
+				s.BorderWidth(1),
+				transitionToast().attr(),
 				s.Dynamic(func() s.Attr {
 					app.themeRev.Get()
+					app.shellRev.Get()
+					app.settingsRev.Get()
+					winW := c.Size().Get().Width
+					rightOffset := app.toastRightOffset(winW)
+					spec := app.currentTheme()
+					cand, hasCand := app.bestDesktopUpdateCandidate()
+					dl := app.desktopUpdate.download
+					isReady := hasCand && app.isDesktopUpdateReadyFor(cand.Release)
+					isFailed := strings.TrimSpace(app.desktopUpdate.installErr) != "" || dl.Phase == protocol.UpdateDownloadPhaseFailed
+					cardBg, cardBorder := desktopUpdateCardSurface(spec, isReady, isFailed)
 					return s.Of(
-						s.Background(s.Palette.Accent.Alpha(0.11)),
-						s.BorderColor(s.Palette.Accent.Alpha(0.38)),
+						s.Width(app.desktopUpdateCardWidth(winW, rightOffset)),
+						s.Background(cardBg),
+						s.BorderColor(cardBorder),
+						s.Shadow(s.BoxShadow{
+							X:      0,
+							Y:      12,
+							Blur:   32,
+							Spread: 0,
+							Color:  spec.Tokens.ModalShadow,
+						}),
 					)
 				}),
 			).
@@ -597,6 +869,9 @@ func (app *App) renderDesktopUpdateBanner(_ ThemeSpec) {
 					dl := app.desktopUpdate.download
 					target := app.desktopInstallTarget()
 					canInstall := target.CanSelfUpdate()
+					isReady := hasCand && app.isDesktopUpdateReadyFor(cand.Release)
+					isBusy := app.isDesktopUpdateDownloadingOrVerifying()
+					isFailed := strings.TrimSpace(app.desktopUpdate.installErr) != "" || dl.Phase == protocol.UpdateDownloadPhaseFailed
 
 					hostLabel := strings.TrimSpace(cand.HostName)
 					if hostLabel == "" {
@@ -605,105 +880,183 @@ func (app *App) renderDesktopUpdateBanner(_ ThemeSpec) {
 					if hostLabel == "" {
 						hostLabel = app.desktopUpdate.downloadHostName
 					}
-					if hostLabel == "" {
-						hostLabel = "skeind"
-					}
-					verText := desktopUpdateCleanVersion(cand.Release.VersionName)
-					if !hasCand && dl.VersionName != "" {
-						verText = desktopUpdateCleanVersion(dl.VersionName)
-					}
 
-					var titleText string
+					var heading string
 					switch {
 					case app.desktopUpdate.installing:
-						titleText = m.DesktopUpdatePhaseInstalling()
+						heading = m.DesktopUpdatePhaseInstalling()
 					case dl.Phase == protocol.UpdateDownloadPhaseDownloading:
-						titleText = m.DesktopUpdatePhaseDownloading(
-							desktopUpdateProgressPct(dl),
-							formatUpdateBytes(dl.DownloadedBytes),
-							formatUpdateBytes(dl.TotalBytes),
-						)
+						heading = m.DesktopUpdateCardHeadingDownloading()
 					case dl.Phase == protocol.UpdateDownloadPhaseVerifying:
-						titleText = m.DesktopUpdatePhaseVerifying()
-					case hasCand && app.isDesktopUpdateReadyFor(cand.Release):
-						titleText = m.DesktopUpdatePhaseReady(verText)
+						heading = m.DesktopUpdatePhaseVerifying()
+					case isReady:
+						heading = m.DesktopUpdateCardHeadingReady()
 					default:
-						titleText = m.DesktopUpdateBannerTitle(verText, hostLabel)
+						heading = m.DesktopUpdateCardHeadingAvailable()
 					}
 
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-						ui.Text(titleText).
-							Key("desktop-update-banner-title").
-							Style(s.FontSize(12), s.FontWeight(s.Bold), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.Text), s.Grow(1)).
-							TruncateMiddle()
+					metaParts := make([]string, 0, 3)
+					if hostLabel != "" {
+						metaParts = append(metaParts, hostLabel)
+					}
+					if hasCand && cand.Release.SizeBytes > 0 {
+						metaParts = append(metaParts, formatUpdateBytes(cand.Release.SizeBytes))
+					}
+					if hasCand {
+						if shortCommit := shortUpdateCommit(cand.Release.GitCommit); shortCommit != "—" {
+							metaParts = append(metaParts, shortCommit)
+						}
+					}
 
-						ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(6)).Children(func() {
-							switch {
-							case app.desktopUpdate.installing:
-								// Busy installing & restarting; buttons hidden to avoid duplicate clicks.
-							case app.isDesktopUpdateDownloadingOrVerifying():
-								ui.Button(m.DesktopUpdateActionCancel()).
-									Key("btn-desktop-update-banner-cancel").
-									KeepFocus().Style(s.Padding(3, 10)).
-									OnClick(func() {
-										app.cancelDesktopUpdateDownload()
-									})
-							case hasCand && app.isDesktopUpdateReadyFor(cand.Release):
-								ui.PrimaryButton(m.DesktopUpdateActionInstallRestart()).
-									Key("btn-desktop-update-banner-install").
-									Disabled(!canInstall).
-									KeepFocus().Style(s.Padding(3, 10)).
-									OnClick(func() {
-										app.installDesktopUpdateAndRestartAsync()
-									})
-								ui.Button(m.DesktopUpdateActionDismiss()).
-									Key("btn-desktop-update-banner-dismiss").
-									KeepFocus().Style(s.Padding(3, 8)).
-									OnClick(func() {
-										app.dismissDesktopUpdateBanner()
-									})
-							case hasCand:
-								primaryLabel := m.DesktopUpdateActionDownload()
-								if dl.Phase == protocol.UpdateDownloadPhaseFailed {
-									primaryLabel = m.DesktopUpdateActionRetry()
+					badgeSVG, badgeInk := desktopUpdateSemanticIcon(spec, isReady, isFailed, !canInstall && hasCand)
+
+					// Band 1: Header (36px semantic badge + aligned 2-line title/version & metadata + quiet × dismiss)
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space3)).Children(func() {
+						app.renderUpdateBadgeTile(spec, 36, badgeSVG, badgeInk)
+
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space2)).Children(func() {
+								ui.Text(heading).
+									Key("desktop-update-banner-title").
+									Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.FixedLineHeight(19), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.Text))
+
+								if hasCand {
+									ui.Text(app.desktopVersionTransitionLabel(cand.Release)).
+										Key("desktop-update-banner-version").
+										Style(
+											s.Font("monospace"),
+											s.FontSize(11),
+											s.FontWeight(s.Medium),
+											s.NoShrink(true),
+											s.TextColor(s.Palette.Text),
+											s.Background(spec.Tokens.TrayBg),
+											s.BorderWidth(1),
+											s.BorderColor(spec.Tokens.HairlineBorder),
+											s.Padding(1, SpaceTight),
+											s.Radius(RadiusMD),
+										)
 								}
-								ui.PrimaryButton(primaryLabel).
-									Key("btn-desktop-update-banner-download").
-									KeepFocus().Style(s.Padding(3, 10)).
-									OnClick(func() {
-										app.startDesktopUpdateDownloadAsync()
-									})
-								ui.Button(m.DesktopUpdateActionDismiss()).
-									Key("btn-desktop-update-banner-dismiss").
-									KeepFocus().Style(s.Padding(3, 8)).
-									OnClick(func() {
-										app.dismissDesktopUpdateBanner()
-									})
+							})
+
+							if len(metaParts) > 0 {
+								ui.Text(strings.Join(metaParts, " · ")).
+									Key("desktop-update-banner-meta").
+									Style(s.Font("monospace"), s.FontSize(11), s.FixedLineHeight(15), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted))
 							}
 						})
+
+						if !isBusy && !app.desktopUpdate.installing {
+							ui.ButtonBase().Key("btn-desktop-update-banner-dismiss").
+								Role(ui.RoleButton).
+								Label(m.DesktopUpdateActionDismiss()).
+								Tooltip(m.DesktopUpdateActionDismiss()).
+								KeepFocus().
+								Style(
+									s.Width(26),
+									s.Height(26),
+									s.Radius(RadiusMD),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.NoShrink(true),
+									s.Cursor(s.CursorPointer),
+									transitionInteractiveColors().attr(),
+									s.Hover(s.Background(spec.Tokens.SecondaryBtnBg)),
+									s.Pressed(s.Background(spec.Tokens.SecondaryBtnHover)),
+								).
+								OnClick(func() {
+									app.dismissDesktopUpdateBanner()
+								}).
+								Children(func() {
+									ui.Icon(iconX).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+								})
+						}
 					})
 
-					if app.isDesktopUpdateDownloadingOrVerifying() {
-						pct := desktopUpdateProgressPct(dl)
-						ui.ProgressBar(float64(pct)/100.0).
-							Key("desktop-update-banner-progress").
-							Style(s.Width(s.Fill), s.Height(4), s.TextColor(s.Palette.Accent))
+					// Band 2: Contextual Body (release notes, progress telemetry, verified summary, or alert callout)
+					if isBusy {
+						app.renderUpdateProgressBlock(spec, m, dl, "desktop-update-banner")
+					} else if isReady && !app.desktopUpdate.installing {
+						ui.Row().Key("desktop-update-banner-verified").
+							Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(SpaceTight)).
+							Children(func() {
+								ui.Icon(iconCircleCheck).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(spec.BadgeSuccess))
+								ui.Text(m.DesktopUpdateCardVerifiedSubtitle()).
+									Style(s.FontSize(11.5), s.Grow(1), s.MinWidth(0), s.TextColor(s.Palette.TextMuted))
+							})
+					} else if hasCand && !app.desktopUpdate.installing {
+						if notes := strings.TrimSpace(cand.Release.Notes); notes != "" {
+							ui.Box().Key("desktop-update-banner-notes").
+								Style(
+									s.Width(s.Fill),
+									s.Background(spec.Tokens.TrayBg),
+									s.Radius(RadiusLG),
+									s.Padding(Space2, SpaceSnug),
+								).
+								Children(func() {
+									ui.Text(notes).Style(
+										s.FontSize(12),
+										s.TextColor(s.Palette.TextMuted),
+									)
+								})
+						}
 					}
 
 					if errMsg := strings.TrimSpace(app.desktopUpdate.installErr); errMsg != "" {
-						ui.Text(errMsg).
-							Key("desktop-update-banner-err").
-							Role(ui.RoleAlert).
-							Style(s.FontSize(11.5), s.TextColor(spec.BadgeDeletion))
+						app.renderUpdateCallout("desktop-update-banner-err", spec.BadgeDeletion, errMsg, true)
 					} else if dl.Phase == protocol.UpdateDownloadPhaseFailed && strings.TrimSpace(dl.ErrorMessage) != "" {
-						ui.Text(dl.ErrorMessage).
-							Key("desktop-update-banner-dl-err").
-							Role(ui.RoleAlert).
-							Style(s.FontSize(11.5), s.TextColor(spec.BadgeDeletion))
+						app.renderUpdateCallout("desktop-update-banner-dl-err", spec.BadgeDeletion, dl.ErrorMessage, true)
 					} else if !canInstall && hasCand && !app.desktopUpdate.installing {
-						ui.Text(app.localizedInstallBlockedHint(m, target)).
-							Key("desktop-update-banner-blocked").
-							Style(s.FontSize(11.5), s.TextColor(spec.BadgeWarning))
+						app.renderUpdateCallout("desktop-update-banner-blocked", spec.BadgeWarning, app.localizedInstallBlockedHint(m, target), false)
+					}
+
+					// Band 3: Footer Action Bar (quiet Details link flush-left + monochrome primary CTA on right)
+					if !app.desktopUpdate.installing {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(Space2)).Children(func() {
+							ui.ButtonBase().Key("btn-desktop-update-banner-details").
+								Role(ui.RoleButton).
+								Label(m.DesktopUpdateActionDetails()).
+								KeepFocus().
+								Style(
+									s.Padding(SpaceTight, SpaceSnug),
+									s.Radius(RadiusLG),
+									s.Cursor(s.CursorPointer),
+									transitionInteractiveColors().attr(),
+									s.Background(spec.Tokens.TrayBg),
+									s.Hover(s.Background(spec.Tokens.SecondaryBtnBg)),
+									s.Pressed(s.Background(spec.Tokens.SecondaryBtnHover)),
+								).
+								OnClick(func() {
+									app.openSettings(settingsPageAbout)
+								}).
+								Children(func() {
+									ui.Text(m.DesktopUpdateActionDetails()).Style(
+										s.FontSize(12),
+										s.FontWeight(s.Medium),
+										s.TextColor(s.Palette.TextMuted),
+									)
+								})
+
+							ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(Space2)).Children(func() {
+								switch {
+								case isBusy:
+									app.renderUpdateSecondaryActionBtn(spec, "btn-desktop-update-banner-cancel", m.DesktopUpdateActionCancel(), false, func() {
+										app.cancelDesktopUpdateDownload()
+									})
+								case isReady:
+									app.renderUpdatePrimaryActionBtn(spec, "btn-desktop-update-banner-install", m.DesktopUpdateActionInstallRestart(), iconRefreshCw, !canInstall, func() {
+										app.installDesktopUpdateAndRestartAsync()
+									})
+								case hasCand:
+									primaryLabel := m.DesktopUpdateActionDownload()
+									if dl.Phase == protocol.UpdateDownloadPhaseFailed {
+										primaryLabel = m.DesktopUpdateActionRetry()
+									}
+									app.renderUpdatePrimaryActionBtn(spec, "btn-desktop-update-banner-download", primaryLabel, iconAppUpdate, false, func() {
+										app.startDesktopUpdateDownloadAsync()
+									})
+								}
+							})
+						})
 					}
 				})
 			})
@@ -715,28 +1068,44 @@ func (app *App) renderDesktopUpdateBanner(_ ThemeSpec) {
 func (app *App) renderDesktopSelfUpdateGroup(m locales.Messages) {
 	renderSettingsGroup("desktop-self-update", func() {
 		ui.Column().Key("settings-row-desktop-self-update").
-			Style(s.Width(s.Fill), s.Padding(12, 16), s.Gap(8)).
+			Style(s.Width(s.Fill), s.Padding(14, Space4), s.Gap(Space3)).
 			Children(func() {
-					ui.Dynamic(func() {
-						app.settingsRev.Get()
-						app.shellRev.Get()
-						app.themeRev.Get()
-						spec := app.currentTheme()
-						cand, hasCand := app.bestDesktopUpdateCandidate()
-						dl := app.desktopUpdate.download
-						target := app.desktopInstallTarget()
-						canInstall := target.CanSelfUpdate()
+				ui.Dynamic(func() {
+					app.settingsRev.Get()
+					app.shellRev.Get()
+					app.themeRev.Get()
+					spec := app.currentTheme()
+					cand, hasCand := app.bestDesktopUpdateCandidate()
+					dl := app.desktopUpdate.download
+					target := app.desktopInstallTarget()
+					canInstall := target.CanSelfUpdate()
+					isReady := hasCand && app.isDesktopUpdateReadyFor(cand.Release)
+					isBusy := app.isDesktopUpdateDownloadingOrVerifying()
+					isFailed := strings.TrimSpace(app.desktopUpdate.installErr) != "" || dl.Phase == protocol.UpdateDownloadPhaseFailed
 
-						// Header row: title + status pill + primary actions
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
-							ui.Row().Style(s.Grow(1), s.MinWidth(200), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+					badgeSVG, badgeInk := desktopUpdateSemanticIcon(spec, isReady || !hasCand, isFailed, !canInstall && hasCand)
+					if !hasCand && !isFailed {
+						badgeSVG = iconCircleCheck
+						badgeInk = spec.BadgeSuccess
+					}
+
+					// Header row: semantic badge + title + status pill + tactile actions
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space3), s.Wrap(true)).Children(func() {
+						ui.Row().Style(s.Grow(1), s.MinWidth(220), s.Align(s.Center), s.Gap(SpaceSnug), s.Wrap(true)).Children(func() {
+							app.renderUpdateBadgeTile(spec, 34, badgeSVG, badgeInk)
+
+							ui.Row().Style(s.Align(s.Center), s.Gap(Space2), s.Wrap(true)).Children(func() {
 								ui.Text(m.DesktopUpdateCardTitle()).
-									Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+									Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 
 								pillText := m.DesktopUpdateUpToDate()
 								pillFg := spec.BadgeSuccess
 								pillBg := spec.BadgeSuccess.Alpha(0.14)
-								if hasCand {
+								if isReady {
+									pillText = m.DesktopUpdateCardHeadingReady()
+									pillFg = spec.BadgeSuccess
+									pillBg = spec.BadgeSuccess.Alpha(0.14)
+								} else if hasCand {
 									pillText = m.DesktopUpdateAvailablePill()
 									pillFg = s.Palette.Accent
 									pillBg = s.Palette.Accent.Alpha(0.14)
@@ -744,147 +1113,130 @@ func (app *App) renderDesktopSelfUpdateGroup(m locales.Messages) {
 								ui.Text(pillText).Key("desktop-self-update-pill").Style(
 									s.FontSize(11), s.FontWeight(s.Bold),
 									s.TextColor(pillFg), s.Background(pillBg),
-									s.Padding(2, 8), s.Radius(RadiusPill),
+									s.Padding(2, Space2), s.Radius(RadiusPill),
 								)
-							})
-
-							ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-								checkDisabled := app.desktopUpdate.checkingAll || app.desktopUpdate.installing || app.pool == nil
-								checkLabel := m.DesktopUpdateActionCheckAll()
-								if app.desktopUpdate.checkingAll {
-									checkLabel = m.SettingsUpdatesChecking()
-								}
-								ui.Button(checkLabel).
-									Key("btn-desktop-update-check-all").
-									Disabled(checkDisabled).
-									KeepFocus().Style(s.Padding(4, 10)).
-									OnClick(func() {
-										app.checkAllHostsDesktopUpdatesAsync()
-									})
-
-								switch {
-								case app.desktopUpdate.installing:
-									ui.PrimaryButton(m.DesktopUpdatePhaseInstalling()).
-										Key("btn-desktop-update-installing").
-										Disabled(true).
-										KeepFocus().Style(s.Padding(4, 10))
-								case app.isDesktopUpdateDownloadingOrVerifying():
-									ui.Button(m.DesktopUpdateActionCancel()).
-										Key("btn-desktop-update-cancel").
-										KeepFocus().Style(s.Padding(4, 10)).
-										OnClick(func() {
-											app.cancelDesktopUpdateDownload()
-										})
-								case hasCand && app.isDesktopUpdateReadyFor(cand.Release):
-									ui.PrimaryButton(m.DesktopUpdateActionInstallRestart()).
-										Key("btn-desktop-update-install").
-										Disabled(!canInstall).
-										KeepFocus().Style(s.Padding(4, 10)).
-										OnClick(func() {
-											app.installDesktopUpdateAndRestartAsync()
-										})
-								case hasCand:
-									btnLabel := m.DesktopUpdateActionDownload()
-									if dl.Phase == protocol.UpdateDownloadPhaseFailed {
-										btnLabel = m.DesktopUpdateActionRetry()
-									}
-									ui.PrimaryButton(btnLabel).
-										Key("btn-desktop-update-download").
-										KeepFocus().Style(s.Padding(4, 10)).
-										OnClick(func() {
-											app.startDesktopUpdateDownloadAsync()
-										})
-								}
 							})
 						})
 
-						// Build metadata rows
-						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-								ui.Text(m.DesktopUpdateCurrentBuild()).
-									Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-								ui.Text(app.desktopCurrentBuildDisplay()).
-									Key("desktop-self-update-current").
-									Style(s.Font("monospace"), s.FontSize(12), s.TextColor(s.Palette.Text))
+						ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(Space2), s.Wrap(true)).Children(func() {
+							checkDisabled := app.desktopUpdate.checkingAll || app.desktopUpdate.installing || app.pool == nil
+							checkLabel := m.DesktopUpdateActionCheckAll()
+							if app.desktopUpdate.checkingAll {
+								checkLabel = m.SettingsUpdatesChecking()
+							}
+							app.renderUpdateSecondaryActionBtn(spec, "btn-desktop-update-check-all", checkLabel, checkDisabled, func() {
+								app.checkAllHostsDesktopUpdatesAsync()
 							})
+
+							switch {
+							case app.desktopUpdate.installing:
+								app.renderUpdatePrimaryActionBtn(spec, "btn-desktop-update-installing", m.DesktopUpdatePhaseInstalling(), iconAppUpdate, true, nil)
+							case isBusy:
+								app.renderUpdateSecondaryActionBtn(spec, "btn-desktop-update-cancel", m.DesktopUpdateActionCancel(), false, func() {
+									app.cancelDesktopUpdateDownload()
+								})
+							case isReady:
+								app.renderUpdatePrimaryActionBtn(spec, "btn-desktop-update-install", m.DesktopUpdateActionInstallRestart(), iconRefreshCw, !canInstall, func() {
+									app.installDesktopUpdateAndRestartAsync()
+								})
+							case hasCand:
+								btnLabel := m.DesktopUpdateActionDownload()
+								if dl.Phase == protocol.UpdateDownloadPhaseFailed {
+									btnLabel = m.DesktopUpdateActionRetry()
+								}
+								app.renderUpdatePrimaryActionBtn(spec, "btn-desktop-update-download", btnLabel, iconAppUpdate, false, func() {
+									app.startDesktopUpdateDownloadAsync()
+								})
+							}
+						})
+					})
+
+					// Recessed key-value build metadata panel (symmetric with Mobile Settings card)
+					ui.Column().Key("desktop-self-update-meta-tray").
+						Style(
+							s.Width(s.Fill),
+							s.Background(spec.Tokens.TrayBg),
+							s.Radius(RadiusLG),
+							s.Padding(SpaceSnug, Space3),
+							s.Gap(SpaceTight),
+						).
+						Children(func() {
+							renderKV := func(label, val, valKey string, valColor s.Color, bold bool) {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(Space3), s.Wrap(true)).Children(func() {
+									ui.Text(label).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+									valAttrs := []s.Attr{
+										s.Font("monospace"),
+										s.FontSize(12),
+										s.TextColor(valColor),
+									}
+									if bold {
+										valAttrs = append(valAttrs, s.FontWeight(s.Semibold))
+									}
+									t := ui.Text(val).Style(valAttrs...)
+									if valKey != "" {
+										t.Key(valKey)
+									}
+								})
+							}
+
+							renderKV(m.DesktopUpdateCurrentBuild(), app.desktopCurrentBuildDisplay(), "desktop-self-update-current", spec.UI.Text, false)
 
 							if hasCand {
 								hostLabel := strings.TrimSpace(cand.HostName)
 								if hostLabel == "" {
 									hostLabel = cand.HostID
 								}
-								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-									ui.Text(m.DesktopUpdateLatestBuild()).
-										Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-									ui.Text(formatUpdateVersionLabel(cand.Release)).
-										Key("desktop-self-update-latest").
-										Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent))
-									if hostLabel != "" {
-										ui.Text(fmt.Sprintf("· %s: %s", m.DesktopUpdateSourceHost(), hostLabel)).
-											Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-									}
-								})
-								ui.Text(formatUpdateReleaseMeta(m, cand.Release)).
-									Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+								latestParts := []string{formatUpdateVersionLabel(cand.Release)}
+								if cand.Release.SizeBytes > 0 {
+									latestParts = append(latestParts, formatUpdateBytes(cand.Release.SizeBytes))
+								}
+								if shortCommit := shortUpdateCommit(cand.Release.GitCommit); shortCommit != "—" {
+									latestParts = append(latestParts, shortCommit)
+								}
+								renderKV(m.DesktopUpdateLatestBuild(), strings.Join(latestParts, " · "), "desktop-self-update-latest", spec.UI.Accent, true)
+								if hostLabel != "" {
+									renderKV(m.DesktopUpdateSourceHost(), hostLabel, "desktop-self-update-host", spec.UI.Text, false)
+								}
+								if shortSHA := shortUpdateSHA256(cand.Release.SHA256); shortSHA != "—" {
+									renderKV("SHA-256", shortSHA, "desktop-self-update-sha", spec.UI.TextMuted, false)
+								}
 								if notes := strings.TrimSpace(cand.Release.Notes); notes != "" {
-									ui.Text(notes).
-										Style(s.FontSize(12), s.TextColor(s.Palette.Text))
+									ui.Text(notes).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 								}
 							}
 						})
 
-						// Progress bar while downloading / verifying
-						if app.isDesktopUpdateDownloadingOrVerifying() {
-							pct := desktopUpdateProgressPct(dl)
-							statusLine := m.DesktopUpdatePhaseVerifying()
-							if dl.Phase == protocol.UpdateDownloadPhaseDownloading {
-								statusLine = m.DesktopUpdatePhaseDownloading(
-									pct,
-									formatUpdateBytes(dl.DownloadedBytes),
-									formatUpdateBytes(dl.TotalBytes),
-								)
-							}
-							ui.Text(statusLine).
-								Key("desktop-self-update-progress-label").
-								Style(s.FontSize(12), s.TextColor(s.Palette.Text))
-							ui.ProgressBar(float64(pct)/100.0).
-								Key("desktop-self-update-progress").
-								Style(s.Width(s.Fill), s.Height(5), s.TextColor(s.Palette.Accent))
-						} else if hasCand && app.isDesktopUpdateReadyFor(cand.Release) {
-							ui.Text(m.DesktopUpdatePhaseReady(desktopUpdateCleanVersion(cand.Release.VersionName)) + " · " + m.DesktopUpdateRestartNote()).
-								Key("desktop-self-update-ready-note").
-								Style(s.FontSize(12), s.TextColor(spec.BadgeSuccess))
-						}
+					// Progress telemetry bar while downloading / verifying
+					if isBusy {
+						app.renderUpdateProgressBlock(spec, m, dl, "desktop-self-update")
+					} else if isReady {
+						ui.Row().Key("desktop-self-update-ready-note").
+							Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(SpaceTight)).
+							Children(func() {
+								ui.Icon(iconCircleCheck).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(spec.BadgeSuccess))
+								ui.Text(m.DesktopUpdateCardVerifiedSubtitle()).
+									Style(s.FontSize(12), s.TextColor(spec.BadgeSuccess))
+							})
+					}
 
-						// Non-writable / dev-build guidance
-						if !canInstall {
-							ui.Text(app.localizedInstallBlockedHint(m, target)).
-								Key("desktop-self-update-blocked-hint").
-								Style(s.FontSize(11.5), s.TextColor(spec.BadgeWarning))
-						}
+					// Non-writable / dev-build guidance
+					if !canInstall {
+						app.renderUpdateCallout("desktop-self-update-blocked-hint", spec.BadgeWarning, app.localizedInstallBlockedHint(m, target), false)
+					}
 
-						// Status / error feedback
-						if errMsg := strings.TrimSpace(app.desktopUpdate.installErr); errMsg != "" {
-							ui.Text(errMsg).
-								Key("desktop-self-update-install-err").
-								Role(ui.RoleAlert).
-								Style(s.FontSize(12), s.TextColor(spec.BadgeDeletion))
-						} else if dl.Phase == protocol.UpdateDownloadPhaseFailed && strings.TrimSpace(dl.ErrorMessage) != "" {
-							ui.Text(dl.ErrorMessage).
-								Key("desktop-self-update-dl-err").
-								Role(ui.RoleAlert).
-								Style(s.FontSize(12), s.TextColor(spec.BadgeDeletion))
-						} else if app.desktopUpdate.checkAllErr != "" {
-							ui.Text(app.desktopUpdate.checkAllErr).
-								Key("desktop-self-update-check-err").
-								Role(ui.RoleAlert).
-								Style(s.FontSize(12), s.TextColor(spec.BadgeDeletion))
-						} else if app.desktopUpdate.checkAllStatus != "" {
-							ui.Text(app.desktopUpdate.checkAllStatus).
-								Key("desktop-self-update-check-status").
-								Style(s.FontSize(12), s.TextColor(spec.BadgeSuccess))
-						}
-					})
+					// Status / error feedback
+					if errMsg := strings.TrimSpace(app.desktopUpdate.installErr); errMsg != "" {
+						app.renderUpdateCallout("desktop-self-update-install-err", spec.BadgeDeletion, errMsg, true)
+					} else if dl.Phase == protocol.UpdateDownloadPhaseFailed && strings.TrimSpace(dl.ErrorMessage) != "" {
+						app.renderUpdateCallout("desktop-self-update-dl-err", spec.BadgeDeletion, dl.ErrorMessage, true)
+					} else if app.desktopUpdate.checkAllErr != "" {
+						app.renderUpdateCallout("desktop-self-update-check-err", spec.BadgeDeletion, app.desktopUpdate.checkAllErr, true)
+					} else if app.desktopUpdate.checkAllStatus != "" {
+						ui.Text(app.desktopUpdate.checkAllStatus).
+							Key("desktop-self-update-check-status").
+							Style(s.FontSize(12), s.TextColor(spec.BadgeSuccess))
+					}
 				})
+			})
 	})
 }

@@ -28,6 +28,8 @@ param(
     [switch]$SkipGoCore,
     [switch]$SkipLocalPublish,
     [switch]$SkipNotify,
+    [switch]$SkipInstaller,
+    [string]$DistDir = "",
     [string[]]$DesktopTargets = @("windows/amd64", "darwin/arm64", "linux/amd64"),
     [string]$HomeDir = "",
     [switch]$DevHome,
@@ -491,6 +493,12 @@ try {
         if ($SkipLocalPublish -or $SkipNotify) {
             $desktopParams["SkipNotify"] = $true
         }
+        if ($SkipInstaller) {
+            $desktopParams["SkipInstaller"] = $true
+        }
+        if (-not [string]::IsNullOrWhiteSpace($DistDir)) {
+            $desktopParams["DistDir"] = $DistDir
+        }
 
         $global:LASTEXITCODE = 0
         & $desktopPublishScript @desktopParams
@@ -823,6 +831,19 @@ try {
         Write-Host "  Local Manifest  : $(Join-Path $workingUpdatesDir 'manifest.json')"
     } else {
         Write-Host "  Local Publish   : skipped (-SkipLocalPublish)"
+    }
+    if (-not $SkipDesktop -and -not $SkipInstaller) {
+        $resolvedSummaryDistDir = if (-not [string]::IsNullOrWhiteSpace($DistDir)) {
+            Resolve-FullPath -PathValue $DistDir
+        } else {
+            Join-Path $repoRoot "dist"
+        }
+        $safeVerSeg = $resolvedVersionName.Trim() -replace '[\\/:*?"<>|\s]+', '-'
+        $summarySetupPath = Join-Path $resolvedSummaryDistDir "skein-setup-$safeVerSeg-amd64.exe"
+        if (Test-Path -LiteralPath $summarySetupPath -PathType Leaf) {
+            $setupMB = [math]::Round((Get-Item -LiteralPath $summarySetupPath).Length / 1MB, 2)
+            Write-Host "  Win Installer   : $summarySetupPath (${setupMB} MB)"
+        }
     }
     if ($hasRemote) {
         Write-Host "  Remote Target   : $remoteTargetTrimmed"

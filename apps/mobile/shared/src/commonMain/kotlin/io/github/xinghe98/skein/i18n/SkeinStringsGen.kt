@@ -755,11 +755,14 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_GROUP_MENU_LABEL("sidebar_group_menu_label"),
     SIDEBAR_HARNESS_STACK_CD("sidebar_harness_stack_cd"),
     SIDEBAR_HARNESS_UNKNOWN("sidebar_harness_unknown"),
+    SIDEBAR_HOST_COUNTS_SUMMARY("sidebar_host_counts_summary"),
+    SIDEBAR_HOST_DETAILS_MANAGE("sidebar_host_details_manage"),
     SIDEBAR_HOST_EMPTY_PROJECTS("sidebar_host_empty_projects"),
     SIDEBAR_HOST_LOCAL("sidebar_host_local"),
     SIDEBAR_HOST_OPEN_PROJECT("sidebar_host_open_project"),
     SIDEBAR_HOST_SCOPE_ALL("sidebar_host_scope_all"),
     SIDEBAR_HOST_SCOPE_LABEL("sidebar_host_scope_label"),
+    SIDEBAR_HOST_TOGGLE_DETAILS_CD("sidebar_host_toggle_details_cd"),
     SIDEBAR_JUMP_NEEDS_YOU("sidebar_jump_needs_you"),
     SIDEBAR_LAST_TURN_HARNESS_CD("sidebar_last_turn_harness_cd"),
     SIDEBAR_NEEDS_YOU_COUNT("sidebar_needs_you_count"),
@@ -1875,11 +1878,14 @@ object SkeinStr {
     const val sidebar_group_menu_label: String = "sidebar_group_menu_label"
     const val sidebar_harness_stack_cd: String = "sidebar_harness_stack_cd"
     const val sidebar_harness_unknown: String = "sidebar_harness_unknown"
+    const val sidebar_host_counts_summary: String = "sidebar_host_counts_summary"
+    const val sidebar_host_details_manage: String = "sidebar_host_details_manage"
     const val sidebar_host_empty_projects: String = "sidebar_host_empty_projects"
     const val sidebar_host_local: String = "sidebar_host_local"
     const val sidebar_host_open_project: String = "sidebar_host_open_project"
     const val sidebar_host_scope_all: String = "sidebar_host_scope_all"
     const val sidebar_host_scope_label: String = "sidebar_host_scope_label"
+    const val sidebar_host_toggle_details_cd: String = "sidebar_host_toggle_details_cd"
     const val sidebar_jump_needs_you: String = "sidebar_jump_needs_you"
     const val sidebar_last_turn_harness_cd: String = "sidebar_last_turn_harness_cd"
     const val sidebar_needs_you_count: String = "sidebar_needs_you_count"
@@ -2322,7 +2328,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1108) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1111) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -3074,11 +3080,14 @@ object SkeinStringCatalog {
         put("sidebar_group_menu_label", "Group & sort sessions")
         put("sidebar_harness_stack_cd", "Main: %1\$s · Also used: %2\$s")
         put("sidebar_harness_unknown", "Other")
+        put("sidebar_host_counts_summary", "%1\$d projects · %2\$d threads")
+        put("sidebar_host_details_manage", "Manage hosts & pairing")
         put("sidebar_host_empty_projects", "No projects on this host yet")
         put("sidebar_host_local", "Local")
         put("sidebar_host_open_project", "Open project on %1\$s")
         put("sidebar_host_scope_all", "All Hosts")
         put("sidebar_host_scope_label", "Filter by host")
+        put("sidebar_host_toggle_details_cd", "Connected hosts details and filter")
         put("sidebar_jump_needs_you", "Next Needs You")
         put("sidebar_last_turn_harness_cd", "Last turn: %1\$s")
         put("sidebar_needs_you_count", "%1\$d needs you")
@@ -3433,7 +3442,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1108) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1111) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4185,11 +4194,14 @@ object SkeinStringCatalog {
         put("sidebar_group_menu_label", "会话分组与排序")
         put("sidebar_harness_stack_cd", "主会话：%1\$s · 其他：%2\$s")
         put("sidebar_harness_unknown", "其他")
+        put("sidebar_host_counts_summary", "%1\$d 个项目 · %2\$d 个会话")
+        put("sidebar_host_details_manage", "管理主机与配对")
         put("sidebar_host_empty_projects", "该主机暂无项目")
         put("sidebar_host_local", "本机")
         put("sidebar_host_open_project", "在 %1\$s 打开项目")
         put("sidebar_host_scope_all", "全部主机")
         put("sidebar_host_scope_label", "按主机筛选")
+        put("sidebar_host_toggle_details_cd", "已连接主机详情与筛选")
         put("sidebar_jump_needs_you", "下一待办")
         put("sidebar_last_turn_harness_cd", "上一轮：%1\$s")
         put("sidebar_needs_you_count", "%1\$d 项需要你")

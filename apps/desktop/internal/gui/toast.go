@@ -617,7 +617,9 @@ func (app *App) renderToastStack(_ ThemeSpec) {
 	c := ui.Current()
 	ui.Show(func() bool {
 		app.overlayRev.Get()
-		return app.hasVisibleToasts() && app.securityAlert == nil
+		app.shellRev.Get()
+		app.settingsRev.Get()
+		return app.securityAlert == nil && (app.hasVisibleToasts() || app.shouldShowFloatingDesktopUpdateCard())
 	}, func() {
 		ui.Overlay(func() {
 			ui.Column().Key("toast-stack").
@@ -641,6 +643,7 @@ func (app *App) renderToastStack(_ ThemeSpec) {
 					}),
 				).
 				Children(func() {
+					app.renderDesktopUpdateFloatingCard(c)
 					ui.Dynamic(func() {
 						app.overlayRev.Get()
 						entries := app.visibleToasts()
